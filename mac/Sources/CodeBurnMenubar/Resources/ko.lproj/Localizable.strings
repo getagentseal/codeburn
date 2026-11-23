@@ -67,7 +67,7 @@
 
 /* MARK: Session counts */
 "Older session logs may be unavailable." = "이전 세션 로그는 확인되지 않을 수 있습니다.";
-"Session identities are unavailable across devices." = "세션 식별 정보는 기기 간에 공유되지 않습니다.";
+"Summed across devices. A session synced to more than one device counts once per device." = "기기별 합계입니다. 여러 기기에 동기화된 세션은 기기마다 한 번씩 계산됩니다.";
 "Session count unavailable" = "세션 수 확인 불가";
 "At least 1 session" = "최소 1개 세션";
 "At least %lld sessions" = "최소 %lld개 세션";

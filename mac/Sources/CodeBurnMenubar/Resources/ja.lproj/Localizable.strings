@@ -67,7 +67,7 @@
 
 /* MARK: Session counts */
 "Older session logs may be unavailable." = "古いセッションログは利用できない場合があります。";
-"Session identities are unavailable across devices." = "セッションIDはデバイス間で共有されません。";
+"Summed across devices. A session synced to more than one device counts once per device." = "各デバイスの合計です。複数のデバイスに同期されたセッションはデバイスごとに数えられます。";
 "Session count unavailable" = "セッション数を取得できません";
 "At least 1 session" = "1 セッション以上";
 "At least %lld sessions" = "%lld セッション以上";
