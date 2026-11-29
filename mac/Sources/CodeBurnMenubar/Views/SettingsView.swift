@@ -429,7 +429,7 @@ private struct GeneralSettingsTab: View {
             Section(L("Display")) {
                 Picker(L("Currency"), selection: Binding(
                     get: { store.currency },
-                    set: { applyCurrency(code: $0) }
+                    set: { store.applyCurrency(code: $0) }
                 )) {
                     ForEach(SupportedCurrency.allCases) { currency in
                         Text(currency.pickerLabel).tag(currency.rawValue)
@@ -648,21 +648,6 @@ private struct GeneralSettingsTab: View {
         }
         .formStyle(.grouped)
         .padding()
-    }
-
-    private func applyCurrency(code: String) {
-        let symbol = CurrencyState.symbolForCode(code)
-        Task {
-            let cached = await FXRateCache.shared.cachedRate(for: code)
-            if let cached {
-                store.currency = code
-                CurrencyState.shared.apply(code: code, rate: cached, symbol: symbol)
-            }
-            let fresh = await FXRateCache.shared.rate(for: code)
-            store.currency = code
-            CurrencyState.shared.apply(code: code, rate: fresh ?? cached, symbol: symbol)
-        }
-        CLICurrencyConfig.persist(code: code)
     }
 }
 

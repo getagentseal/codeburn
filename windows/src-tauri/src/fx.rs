@@ -123,13 +123,21 @@ async fn fetch_rate(code: &str) -> Option<f64> {
         .https_only(true)
         .build()
         .ok()?;
-    let url = format!("{}{}", FRANKFURTER_URL, code);
+    let url = if code == "RUB" {
+        "https://api.frankfurter.dev/v2/rate/USD/RUB".to_owned()
+    } else {
+        format!("{}{}", FRANKFURTER_URL, code)
+    };
     let response = client.get(&url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
     let body: serde_json::Value = response.json().await.ok()?;
-    body.get("rates")?.get(code)?.as_f64()
+    if code == "RUB" {
+        body.get("rate")?.as_f64()
+    } else {
+        body.get("rates")?.get(code)?.as_f64()
+    }
 }
 
 /// Prefers a handwritten glyph over whatever Intl returns for a given code, since some
@@ -143,6 +151,7 @@ pub fn symbol_for(code: &str) -> String {
         "JPY" | "CNY" => "\u{00A5}".into(),
         "KRW" => "\u{20A9}".into(),
         "INR" => "\u{20B9}".into(),
+        "RUB" => "₽".into(),
         "BRL" => "R$".into(),
         "CHF" => "CHF".into(),
         "SEK" | "DKK" => "kr".into(),
