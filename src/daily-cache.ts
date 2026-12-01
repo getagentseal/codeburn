@@ -390,7 +390,8 @@ import type { DateRange, ProjectSummary } from './types.js'
 // with calls unchanged or rising, which the bump alone re-derives.
 // v80: settled days pick up Kimi Code managed workspaces (wm_*). Discovery only
 // adds calls, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 80
+// v81: reprice settled Antigravity days for users who already configured rates or discounts.
+export const DAILY_CACHE_VERSION = 81
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

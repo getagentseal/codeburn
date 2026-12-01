@@ -897,7 +897,7 @@ describe('devin cost basis', () => {
     })
     for (const provider of ['devin', 'antigravity']) {
       const call = cachedCallToApiCall(cached(provider))
-      expect(call.costUSD).toBe(0.0045)
+      expect(call.costUSD).toBeCloseTo(0.0045, 12)
       expect(call.costBasis).toBe('calculated')
     }
     expect(cachedCallToApiCall(cached('cline-cli')).costBasis).toBe('recorded')
