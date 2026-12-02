@@ -401,7 +401,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // so cached calls regain their thinking share of the output.
   // sidechain-output-estimate-v1: subagent messages from Claude Code before
   // 2.1.307 that never got a final usage row have their output estimated.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1',
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -410,9 +410,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // hold costUSD: undefined and get re-priced from tokens on every read.
   // cache-inclusive-input-v1: cached calls hold inputTokens with cache reads
   // and writes still inside it, so they must re-parse.
-  'cline-cli': 'reported-cost-v1-est-reprice-v1-cache-inclusive-input-v1',
-  codewhale: 'aggregate-session-v1-est-cost',
-  'command-code': 'cache-inclusive-input-v1',
+  'cline-cli': 'reported-cost-v1-est-reprice-v1-cache-inclusive-input-v1-multiline-bash-v1',
+  codewhale: 'aggregate-session-v1-est-cost-multiline-bash-v1',
+  'command-code': 'cache-inclusive-input-v1-multiline-bash-v1',
   // Bump when the Codex parser changes attribution so unchanged, already-cached
   // session files re-parse (session-cache.json serves them without invoking the
   // provider parser otherwise). Covers native mcp_tool_call_end (#513) and
@@ -482,7 +482,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // the whole agent stream.
   // cap-resume-v1: agent-stream ids past the lookup cap were never billed on
   // an unchanged DB.
-  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1',
+  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1',
   // full-turn-accounting: every assistant message counts as a turn
   // (previously only the first after each user message survived), tool_use
   // inputs join the output text, and input tokens use the full user text
@@ -551,22 +551,22 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // instead of model 'auto' at $0.
   // jetbrains-guid-case-v1: JetBrains conversation GUIDs match in any case, so
   // a store using uppercase or mixed-case ids re-attributes its turns.
-  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1',
+  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1',
   // authoritative-usage-v4: persist one Grok session call from top-level
   // authoritative totals, use modelUsage only for priced attribution, clamp
   // reasoning per record, and label mixed sessions estimated.
   // unified-log-v1: per-request usage from logs/unified.jsonl replaces the
   // session-dir rollup for every session the log holds.
-  grok: 'authoritative-usage-v4-unified-log-v1',
+  grok: 'authoritative-usage-v4-unified-log-v1-multiline-bash-v1',
   // Estimated from message text: Grok Bot's local mirror records no tokens.
   // import-guess-est-v1: synced Grok Bot rows with no dollar amount are estimated.
   grokbot: 'estimated-usage-v1-import-guess-est-v1',
   // sqlite-utc-timestamp-v1: zoneless SQLite timestamps are UTC, so cached
   // sessions stamped as local time re-parse.
-  goose: 'sqlite-utc-timestamp-v1',
+  goose: 'sqlite-utc-timestamp-v1-multiline-bash-v1',
   // v0-v4 generations, embedded attempt streams, retry accounting, and the
   // version-specific inherited-prefix rules all change cached DSH calls.
-  dsh: 'session-formats-v0-v4-attempts-v6',
+  dsh: 'session-formats-v0-v4-attempts-v6-multiline-bash-v1',
   // model-minor-version-v1: undated ids keep their minor version
   // (claude-opus-4-6 no longer stored and priced as claude-opus-4).
   droid: 'model-minor-version-v1',
@@ -590,7 +590,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // sqlite-store-v1: id-less dedup keys now carry an occurrence index
   // (`h:<hash>:<n>`) instead of the bare payload hash; cached turns hold the
   // old keys, so without this bump they would suppress the re-parsed calls.
-  openclaw: 'reported-cost-v1-sqlite-store-v1',
+  openclaw: 'reported-cost-v1-sqlite-store-v1-multiline-bash-v1',
   // sessions-db-v1: usage now comes from sessions.db message_nodes, one
   // source per session keyed by request_id; transcripts are read only when the
   // database is unusable. The legacy metadata.metrics path no longer carves
@@ -630,11 +630,11 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // re-priced from tokens on every read. (omp, the same parser, has carried
   // reported costs since reported-cost-v2 below.) Cached calls hold
   // costUSD: undefined, so they must re-parse once.
-  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1',
+  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1',
   // project-group-by-abs-v1: shared Pi/OMP serve grouping uses abs identity.
   // model-usage-v1: counts OMP side calls (`model_usage` entries: find, judge,
   // cache warming), so cached sessions must re-parse to gain them.
-  omp: 'nested-agent-v1-reported-cost-v2-cwd-project-path-v1-project-group-by-abs-v1-model-usage-v1',
+  omp: 'nested-agent-v1-reported-cost-v2-cwd-project-path-v1-project-group-by-abs-v1-model-usage-v1-multiline-bash-v1',
   // archived-subtree-v1 (#1362): the subtree walk no longer filters
   // `time_archived IS NULL`. An archived ROOT self-heals — it was evicted as an
   // undiscovered non-durable source and comes back new — but a root whose CHILD
@@ -657,8 +657,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cached-prompt-v1: promptTokenCount includes the cached tokens, which
   // were billed again as fresh input.
   // output-thoughts-v1: thoughts already inside candidates are not added again.
-  qwen: 'cached-prompt-v1-output-thoughts-v1',
-  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1',
+  qwen: 'cached-prompt-v1-output-thoughts-v1-multiline-bash-v1',
+  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1',
   // snapshot-db-v1: sessions.db estimates are replaced on re-parse, so an
   // estimate superseded by metrics no longer stays cached beside them.
   quickdesk: 'emf-sqlite-v2-est-cost-snapshot-db-v1',
@@ -674,13 +674,13 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // on that folder instead of a path decoded from the wd_ directory name.
   // tool-sequence-v1: calls carry each tool call's path and shell command, so
   // optimize sees commits/PRs and retries per file. Costs are unchanged.
-  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1',
+  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-multiline-bash-v1',
   // subagent-session-id-v1: subagent wire logs take `<session>/<subagent>` as
   // their session id, so cached subagents merged across sessions re-parse.
-  kimi: 'subagent-session-id-v1',
+  kimi: 'subagent-session-id-v1-multiline-bash-v1',
   // archived-subtree-v1: KiloCode shares the SQLite parser and the same schema.
   // billing-routes-v2: its warm cache must move with both shared route fields.
-  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-reported-cost-v1',
+  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-reported-cost-v1-multiline-bash-v1',
   // billing-cost-v1: Warp's own billing record (total_provider_cost_in_cents,
   // total_charged_usage, credits_spent) now rides on each call as
   // `costFromBilling` and is preserved by providerCallToCachedCall. Entries
@@ -692,7 +692,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // exchange-share-v1: cached exchanges keep their share of a conversation's
   // cost and only new spend goes to new exchanges (parser.ts
   // keepCachedWarpShares); unchanged databases re-parse once onto that rule.
-  warp: 'worktree-project-grouping-v1-est-cost-billing-cost-v1-billed-cost-v1-exchange-share-v1',
+  warp: 'worktree-project-grouping-v1-est-cost-billing-cost-v1-billed-cost-v1-exchange-share-v1-multiline-bash-v1',
   // cache-read-v1-est-cost: gen_metadata and RPC usage now carry cache-read
   // tokens, fields 9/10 read as thinking/response (they were swapped), and
   // placeholder-only models are priced and flagged costIsEstimated.
@@ -706,7 +706,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // into a generic antigravity-cli bucket.
   // rpc-output-total-v1: RPC calls without a response/thinking split now keep
   // outputTokens as their output instead of 0 (results cache v11 in lockstep).
-  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1',
+  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1',
   // pr-attribution-v1: the parser now reads the `message`/`part` tables for
   // per-turn user prompt text and the GitHub PR URLs it references. Cached
   // ZCode sessions hold empty userMessage turns and no session prLinks, so
@@ -714,6 +714,12 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // userMessage / per-turn prRefs / session prLinks. Cost totals are
   // unchanged.
   zcode: 'pr-attribution-v1',
+  codebuff: 'multiline-bash-v1',
+  forge: 'multiline-bash-v1',
+  gemini: 'multiline-bash-v1',
+  'mistral-vibe': 'multiline-bash-v1',
+  mux: 'multiline-bash-v1',
+  openclaude: 'multiline-bash-v1',
 }
 
 function getLegacyCachePath(): string {

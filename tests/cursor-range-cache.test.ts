@@ -96,6 +96,6 @@ describe.skipIf(!isSqliteAvailable())('cursor parse cached across ranges', () =>
   })
 
   it('re-parses Cursor sources cached before the lookup-cap fix', () => {
-    expect(PROVIDER_PARSE_VERSIONS['cursor']).toMatch(/-cap-resume-v1$/)
+    expect(PROVIDER_PARSE_VERSIONS['cursor']).toMatch(/-cap-resume-v1-multiline-bash-v1$/)
   })
 })
