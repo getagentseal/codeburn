@@ -186,7 +186,7 @@
         }
       ],
       "category": "Development",
-      "icon": "build/icon.png",
+      "icon": "build/linux-icons",
       "maintainer": "AgentSeal <hello@agentseal.org>",
       "executableName": "codeburn"
     },
