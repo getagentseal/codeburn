@@ -54,6 +54,8 @@ function conversationRoots(): readonly AntigravityConversationRoot[] {
   ]
 }
 const CACHE_VERSION = 11
+export const STATUSLINE_KEY_PREFIX = 'antigravity-statusline:'
+
 export const ANTIGRAVITY_CACHE_VERSION = CACHE_VERSION
 export const ANTIGRAVITY_LEGACY_CACHE_FILE = 'antigravity-results.json'
 export function antigravityCacheFileName(version = CACHE_VERSION): string {
@@ -1565,7 +1567,7 @@ async function parseStatusLineCalls(source: SessionSource, seenKeys: Set<string>
       previousSnapshotUsage = event.usage
       if (!usageHasTokens(billableUsage)) continue
 
-      const dedupKey = `antigravity-statusline:${event.conversationId}:${turnIndex}:${signature}`
+      const dedupKey = `${STATUSLINE_KEY_PREFIX}${event.conversationId}:${turnIndex}:${signature}`
       turnIndex += 1
       if (seenKeys.has(dedupKey)) continue
 

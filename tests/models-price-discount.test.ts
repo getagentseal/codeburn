@@ -117,6 +117,17 @@ describe('price discounts', () => {
     expect(discounted.costBasis).toBe('calculated')
   })
 
+  it('keeps Antigravity statusline calls on base rates when repricing', () => {
+    const usage = { ...cachedCall().usage, inputTokens: 300_000, outputTokens: 2_000 }
+    const call = (deduplicationKey: string) => cachedCall({ provider: 'antigravity', model: 'gemini-3.1-pro', usage, deduplicationKey })
+    const statusline = call('antigravity-statusline:c:0:s')
+    const base = calculateCost('gemini-3.1-pro', 300_000, 2_000, 0, 0, 0)
+    expect(cachedCallToApiCall(statusline).costUSD).toBeCloseTo(base, 12)
+    expect(cachedCallToApiCall(call('other')).costUSD).toBeGreaterThan(base)
+    setPriceDiscounts({ antigravity: 50 })
+    expect(cachedCallToApiCall(statusline).costUSD).toBeCloseTo(base / 2, 12)
+  })
+
   it('prices the why-it-cost parts with the discount so they sum to the call', () => {
     const usage = { inputTokens: 2_000, outputTokens: 3_000, cacheCreationInputTokens: 40_000, cacheReadInputTokens: 90_000, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0, cacheCreationOneHourTokens: 0 }
     const recordedList = partsOf(cachedCallToApiCall(cachedCall({ usage, costUSD: 1.23 })))
