@@ -14,7 +14,7 @@ import { estimateTokensFromChars } from './token-estimate.js'
 import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider } from './providers/index.js'
 import { copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
-import { antigravityCascadeIdFromPath, flushAntigravityCache, preloadAntigravityCache, shouldReparseAntigravitySource } from './providers/antigravity.js'
+import { antigravityCascadeIdFromPath, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { kimicodeLineageForSource } from './providers/kimicode.js'
@@ -2901,7 +2901,6 @@ export function extractPrUrlsFromText(text: string): string[] {
 // re-priced from tokens forever.
 export const REPORTED_COST_PROVIDERS: ReadonlySet<string> = new Set([
   'mistral-vibe',
-  'antigravity',
   'devin',
   'vercel-gateway',
   'hermes',
@@ -2911,11 +2910,6 @@ export const REPORTED_COST_PROVIDERS: ReadonlySet<string> = new Set([
   'cline-cli',
   'omp',
 ])
-
-// Members of REPORTED_COST_PROVIDERS whose stored cost CodeBurn itself priced
-// from tokens at parse time (the cached `model` is not always the id it was
-// priced as). The cost is kept, but it is not the tool's own figure.
-const PARSE_PRICED_COST_PROVIDERS: ReadonlySet<string> = new Set(['devin', 'antigravity'])
 
 function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
   return {
@@ -3095,14 +3089,20 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   // through billableOutputTokens so a cached read and a cold parse can never
   // disagree about whether reasoning is already inside output (#1075).
   const outputForCost = billableOutputTokens(call.provider, u.outputTokens, u.reasoningTokens)
+  const isAntigravity = call.provider === 'antigravity'
+  const modelForCost = isAntigravity ? antigravityPricingModel(call.model) : call.model
+  // Older Antigravity session shards stored a token-derived price alongside the usage.
+  const storedCostUSD = isAntigravity ? undefined : call.costUSD
   const priceAt = (applyDiscount: boolean, output = outputForCost) => calculateCost(
-    pricingModelAt(call.model, call.timestamp), u.inputTokens, output,
+    pricingModelAt(modelForCost, call.timestamp), u.inputTokens, output,
     u.cacheCreationInputTokens, u.cacheReadInputTokens,
     u.webSearchRequests, call.speed, u.cacheCreationOneHourTokens, call.provider, applyDiscount,
+    // A statusline call is a usage delta that can span several requests, so no per-request tier.
+    call.deduplicationKey.startsWith(STATUSLINE_KEY_PREFIX) ? 0 : undefined,
   )
   const listCostUSD = priceAt(false)
-  const fallbackCostUSD = call.costUSD === undefined ? recordedCostFallback(call.model, listCostUSD, call.fallbackCostUSD) : undefined
-  const tokenPriced = call.costUSD === undefined && fallbackCostUSD === undefined
+  const fallbackCostUSD = storedCostUSD === undefined ? recordedCostFallback(call.model, listCostUSD, call.fallbackCostUSD) : undefined
+  const tokenPriced = storedCostUSD === undefined && fallbackCostUSD === undefined
   const discounted = tokenPriced && hasPriceDiscounts()
   const costUSD = discounted ? priceAt(true) : listCostUSD
   const apiCall = applyLocalModelSavings({
@@ -3117,8 +3117,8 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
       reasoningTokens: u.reasoningTokens,
       webSearchRequests: u.webSearchRequests,
     },
-    costUSD: call.costUSD ?? fallbackCostUSD ?? costUSD,
-    isEstimated: call.isEstimated || (call.costUSD === undefined && isStandInPricedAt(call.model, call.timestamp)) || undefined,
+    costUSD: storedCostUSD ?? fallbackCostUSD ?? costUSD,
+    isEstimated: call.isEstimated || (storedCostUSD === undefined && isStandInPricedAt(call.model, call.timestamp)) || undefined,
     tools: call.tools,
     mcpTools: extractMcpTools(call.tools),
     skills: call.skills,
@@ -3142,10 +3142,11 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
       ? { supplementaryAccounting: true }
       : {}),
   })
-  apiCall.costBasis = call.billing === 'subscription' && call.costUSD === 0 ? 'included'
+  // Devin keeps its parse-time price because its cached model may differ from the pricing ID.
+  apiCall.costBasis = call.billing === 'subscription' && storedCostUSD === 0 ? 'included'
     : apiCall.isEstimated ? 'estimated'
-    : (call.costUSD !== undefined && !PARSE_PRICED_COST_PROVIDERS.has(call.provider)) || fallbackCostUSD !== undefined ? 'recorded'
-    : apiCall.costUSD === 0 && findUnpricedModels([{ model: call.model, calls: 1, cost: 0 }]).length > 0 ? 'unpriced'
+    : (storedCostUSD !== undefined && call.provider !== 'devin') || fallbackCostUSD !== undefined ? 'recorded'
+    : apiCall.costUSD === 0 && findUnpricedModels([{ model: modelForCost, calls: 1, cost: 0 }]).length > 0 ? 'unpriced'
     : 'calculated'
   // A cached Claude call is flagged only for its estimated placeholder output;
   // its input and cache tokens are recorded, so only the output share is estimated.

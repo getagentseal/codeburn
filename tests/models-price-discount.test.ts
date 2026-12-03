@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { calculateCost, getPriceOverridesConfigHash, getPricingGenerationKey, setPriceDiscounts } from '../src/models.js'
+import { calculateCost, getPriceOverridesConfigHash, getPricingGenerationKey, setPriceDiscounts, setPriceOverrides } from '../src/models.js'
 import { cachedCallToApiCall } from '../src/parser.js'
 import { partsOf } from '../src/session-why.js'
 import { getDailyCacheConfigHash } from '../src/usage-aggregator.js'
@@ -96,6 +96,36 @@ describe('price discounts', () => {
     const included = cachedCallToApiCall(cachedCall({ costUSD: 0, billing: 'subscription' }))
     expect(included.costBasis).toBe('included')
     expect(included.listCostUSD).toBeUndefined()
+  })
+
+  it('reprices a cached Antigravity call with the current override and discount', ({ onTestFinished }) => {
+    onTestFinished(() => setPriceOverrides({}))
+    const call = cachedCall({
+      provider: 'antigravity',
+      model: 'gemini-pro-agent',
+      usage: { ...cachedCall().usage, reasoningTokens: 500 },
+      costUSD: 0.125,
+    })
+    setPriceOverrides({ 'gemini-3.1-pro': { input: 10, output: 20 } })
+    expect(cachedCallToApiCall(call).costUSD).toBeCloseTo(0.04, 12)
+
+    setPriceDiscounts({ antigravity: 50 })
+    const discounted = cachedCallToApiCall(call)
+    expect(discounted.costUSD).toBeCloseTo(0.02, 12)
+    expect(discounted.listCostUSD).toBeCloseTo(0.04, 12)
+    expect(discounted.model).toBe(call.model)
+    expect(discounted.costBasis).toBe('calculated')
+  })
+
+  it('keeps Antigravity statusline calls on base rates when repricing', () => {
+    const usage = { ...cachedCall().usage, inputTokens: 300_000, outputTokens: 2_000 }
+    const call = (deduplicationKey: string) => cachedCall({ provider: 'antigravity', model: 'gemini-3.1-pro', usage, deduplicationKey })
+    const statusline = call('antigravity-statusline:c:0:s')
+    const base = calculateCost('gemini-3.1-pro', 300_000, 2_000, 0, 0, 0)
+    expect(cachedCallToApiCall(statusline).costUSD).toBeCloseTo(base, 12)
+    expect(cachedCallToApiCall(call('other')).costUSD).toBeGreaterThan(base)
+    setPriceDiscounts({ antigravity: 50 })
+    expect(cachedCallToApiCall(statusline).costUSD).toBeCloseTo(base / 2, 12)
   })
 
   it('prices the why-it-cost parts with the discount so they sum to the call', () => {
