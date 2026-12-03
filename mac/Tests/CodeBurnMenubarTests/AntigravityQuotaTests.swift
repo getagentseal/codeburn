@@ -46,6 +46,14 @@ final class AntigravityQuotaTests: XCTestCase {
         func record(_ executable: String) { invocations.append(executable) }
     }
 
+    /// Counts `agy` spawns from concurrent tasks.
+    private final class SpawnCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func increment() { lock.lock(); count += 1; lock.unlock() }
+        var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    }
+
     private static func makeDeps(
         ps: String,
         lsof: String = "",
@@ -434,6 +442,65 @@ final class AntigravityQuotaTests: XCTestCase {
             XCTFail("unexpected error: \(error)")
         }
         XCTAssertFalse(log.lines.joined(separator: " ").contains("AGY-SECRET-BODY"))
+    }
+
+    /// A language server that was found but failed its probe is a running
+    /// Antigravity: a click must not boot the CLI's own server next to it.
+    /// The fallback is only for "no server found at all".
+    func testFoundServerWhoseProbeFailsDoesNotSpawnTheAgyCLI() async {
+        let agyRecorder = AgyRecorder()
+        let recorder = CallRecorder()
+        let deps = Self.makeDeps(
+            ps: Self.appLine,
+            lsof: "language_ 1234 user 10u IPv4 0x0 0t0 TCP 127.0.0.1:60555 (LISTEN)",
+            agy: { _ in Self.agyPayload },
+            agyInstalled: true,
+            agyRecorder: agyRecorder,
+            recorder: recorder
+        ) { _, _, _ in nil }
+        do {
+            _ = try await AntigravitySubscriptionService.refresh(deps: deps, allowCLIFallback: true)
+            XCTFail("expected disconnected")
+        } catch let error as AntigravitySubscriptionService.FetchError {
+            guard case .disconnected = error else {
+                return XCTFail("expected disconnected, got \(error)")
+            }
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+        XCTAssertFalse(recorder.calls.isEmpty, "the found server must still be probed")
+        XCTAssertEqual(agyRecorder.invocations, [])
+    }
+
+    /// Two clicks while a run is in flight share that run: concurrent `agy`
+    /// runs make its throwaway server answer 503, so a second spawn would
+    /// make both fail.
+    func testOverlappingClicksShareOneAgyRun() async throws {
+        let spawns = SpawnCounter()
+        let recorder = CallRecorder()
+        let deps = Self.makeDeps(
+            ps: "",
+            agy: { _ in
+                spawns.increment()
+                try await Task.sleep(nanoseconds: 300_000_000)
+                return Self.agyPayload
+            },
+            agyInstalled: true,
+            recorder: recorder
+        ) { _, _, _ in nil }
+
+        async let first = AntigravitySubscriptionService.refresh(deps: deps, allowCLIFallback: true)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        async let second = AntigravitySubscriptionService.refresh(deps: deps, allowCLIFallback: true)
+        let (a, b) = try await (first, second)
+
+        XCTAssertEqual(spawns.value, 1)
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(a.details.count, 2)
+
+        // Once that run is over, the next click spawns again.
+        _ = try await AntigravitySubscriptionService.refresh(deps: deps, allowCLIFallback: true)
+        XCTAssertEqual(spawns.value, 2)
     }
 
     func testDecodeAgyOutputReadsSnakeCaseGroups() {

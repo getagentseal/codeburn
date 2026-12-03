@@ -25,8 +25,8 @@ struct AntigravityUsage: Sendable, Equatable {
 /// Live Antigravity quota from LOCAL surfaces only — the Antigravity app's own
 /// language server or a signed-in `agy` CLI's embedded server, derived from
 /// observed Antigravity client traffic. This protocol is internal
-/// and experimental). When no local server answers, a user-initiated refresh
-/// may also spawn `agy -p /usage` once — the CLI boots a throwaway server and
+/// and experimental). When discovery finds no local server, a user-initiated
+/// refresh may also spawn `agy -p /usage` once — the CLI boots a throwaway server and
 /// prints the same groups — but the refresh cadence never spawns it. No
 /// Google OAuth fallback: when no local server answers, the provider reports
 /// disconnected and the UI shows its Connect affordance.
@@ -78,9 +78,11 @@ enum AntigravitySubscriptionService {
         /// means the CLI is not installed and the fallback is skipped.
         var findAgyExecutable: @Sendable () -> String? = { agyBinaryPath() }
         /// Runs `agy -p /usage --output-format json` for the CLI fallback.
-        /// Long timeout: the CLI boots a throwaway language server (~20-60s
-        /// cold). Only a user-initiated refresh may call this; the throwing
-        /// default keeps fixture-built Deps compiling.
+        /// The CLI boots a throwaway language server (~20-60s cold), so the
+        /// hard limit is the CLI's own `--print-timeout 60s`; the 75s passed
+        /// to `runProcess` is only its silence watchdog, which kills a CLI
+        /// that stops writing altogether. Only a user-initiated refresh may
+        /// call this; the throwing default keeps fixture-built Deps compiling.
         var execAgy: @Sendable (_ executable: String) async throws -> String = { _ in
             throw FetchError.disconnected
         }
@@ -433,6 +435,14 @@ enum AntigravitySubscriptionService {
     static func refresh(deps: Deps = .live, allowCLIFallback: Bool = false) async throws -> AntigravityUsage {
         do {
             let candidates = try await discoverCandidates(deps: deps)
+            if candidates.isEmpty {
+                // Only when discovery finds no server at all: a server that
+                // was found but failed its probe is a running Antigravity,
+                // and booting the CLI's own server next to it would only
+                // add a second one.
+                if allowCLIFallback, let usage = await refreshViaAgyCLI(deps: deps) { return usage }
+                throw FetchError.disconnected
+            }
             for candidate in candidates {
                 var ports = await listeningPorts(deps: deps, pid: candidate.pid)
                 if let extPort = candidate.extPort, !ports.contains(extPort) {
@@ -445,7 +455,6 @@ enum AntigravitySubscriptionService {
                     }
                 }
             }
-            if allowCLIFallback, let usage = await refreshViaAgyCLI(deps: deps) { return usage }
             throw FetchError.disconnected
         } catch let error as FetchError {
             throw error
@@ -467,7 +476,29 @@ enum AntigravitySubscriptionService {
         return nil
     }
 
+    /// One `agy` run at a time. Concurrent runs make the CLI's throwaway
+    /// server answer 503 without quota, so a second click must not start a
+    /// second run: it waits for the one in flight and takes its result.
+    private actor AgyCLIRun {
+        private var inFlight: Task<AntigravityUsage?, Never>?
+
+        func run(_ body: @escaping @Sendable () async -> AntigravityUsage?) async -> AntigravityUsage? {
+            if let inFlight { return await inFlight.value }
+            let task = Task { await body() }
+            inFlight = task
+            let result = await task.value
+            inFlight = nil
+            return result
+        }
+    }
+
+    private static let agyCLIRun = AgyCLIRun()
+
     private static func refreshViaAgyCLI(deps: Deps) async -> AntigravityUsage? {
+        await agyCLIRun.run { await runAgyCLIOnce(deps: deps) }
+    }
+
+    private static func runAgyCLIOnce(deps: Deps) async -> AntigravityUsage? {
         guard let agy = deps.findAgyExecutable() else { return nil }
         let output: String
         do {

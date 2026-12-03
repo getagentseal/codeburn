@@ -28,6 +28,12 @@ struct AntigravityQuotaPresentationTests {
         #expect(Presentation.planContent(loadState: .loaded, hasUsage: true) == .usage(idle: false))
     }
 
+    @Test("a click's refresh shows progress even over a cached snapshot")
+    func userRefreshShowsLoadingOverCachedUsage() {
+        #expect(Presentation.planContent(loadState: .loading, hasUsage: true) == .loading)
+        #expect(Presentation.planContent(loadState: .loading, hasUsage: false) == .loading)
+    }
+
     @Test("transient failure keeps the last snapshot, else shows the retry screen")
     func transientFailureFallsBackToUsage() {
         #expect(Presentation.planContent(loadState: .transientFailure(retryAt: nil), hasUsage: true) == .usage(idle: false))

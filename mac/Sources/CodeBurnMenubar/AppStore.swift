@@ -2072,7 +2072,10 @@ final class AppStore {
         // credential file to poll for, the probe IS the availability check.
         if case .notBootstrapped = antigravityLoadState { return false }
         let gen = antigravityRefreshGen
-        if antigravityUsage == nil { antigravityLoadState = .loading }
+        // A click shows progress even over a cached snapshot: its CLI
+        // fallback can take up to a minute. The cadence keeps the cached
+        // bars on screen while it refreshes quietly.
+        if antigravityUsage == nil || userInitiated { antigravityLoadState = .loading }
         do {
             let usage = try await AntigravitySubscriptionService.refresh(allowCLIFallback: userInitiated)
             guard gen == antigravityRefreshGen else { return false }
