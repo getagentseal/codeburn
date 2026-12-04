@@ -483,6 +483,42 @@ describe('antigravity provider helpers', () => {
     }
   })
 
+  it('matches RPC-covered conversation ids exactly, including ids with colons', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codeburn-antigravity-statusline-rpc-ids-'))
+    process.env['CODEBURN_CACHE_DIR'] = dir
+
+    try {
+      for (const conversationId of ['rpc:covered', 'rpc:covered-other']) {
+        expect(await recordAntigravityStatusLinePayload({
+          conversation_id: conversationId,
+          session_id: 'session-1',
+          model: 'Gemini 3.5 Flash (High)',
+          context_window: {
+            current_usage: {
+              input_tokens: 1000,
+              output_tokens: 100,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+            },
+          },
+        })).toBe(true)
+      }
+
+      const parser = createAntigravityProvider().createSessionParser({
+        path: getAntigravityStatusLineEventsPath(),
+        project: 'antigravity-cli',
+        provider: 'antigravity',
+      }, new Set(['antigravity:rpc:covered:response-1']))
+
+      const calls = []
+      for await (const call of parser.parse()) calls.push(call)
+
+      expect(calls.map(call => call.sessionId)).toEqual(['rpc:covered-other'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('skips singleton statusLine snapshots and deltas monotonic usage', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'codeburn-antigravity-statusline-runs-'))
     process.env['CODEBURN_CACHE_DIR'] = dir

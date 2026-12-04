@@ -1512,17 +1512,27 @@ function parseStatusLineEvent(input: unknown): StatusLineEvent | null {
   }
 }
 
-function hasRpcCacheForConversation(seenKeys: Set<string>, conversationId: string): boolean {
-  const prefix = `antigravity:${conversationId}:`
+// Conversation ids that the RPC cache already covers. Built once per parse:
+// a scan of seenKeys for each statusLine event is O(events x keys), and the
+// statusLine log grows by one line per status line refresh.
+function rpcCachedConversationIds(seenKeys: Set<string>): Set<string> {
+  const prefix = 'antigravity:'
+  const ids = new Set<string>()
   for (const key of seenKeys) {
-    if (key.startsWith(prefix)) return true
+    if (!key.startsWith(prefix)) continue
+    // Add every colon-delimited prefix so that the lookup matches
+    // key.startsWith(`antigravity:${conversationId}:`) for any id.
+    for (let end = key.indexOf(':', prefix.length); end !== -1; end = key.indexOf(':', end + 1)) {
+      ids.add(key.slice(prefix.length, end))
+    }
   }
-  return false
+  return ids
 }
 
 async function parseStatusLineCalls(source: SessionSource, seenKeys: Set<string>): Promise<ParsedProviderCall[]> {
   const raw = await readFile(source.path, 'utf-8').catch(() => '')
   const runsByConversation = new Map<string, Array<{ event: StatusLineEvent; signature: string; count: number }>>()
+  const rpcConversationIds = rpcCachedConversationIds(seenKeys)
 
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim()) continue
@@ -1535,7 +1545,7 @@ async function parseStatusLineCalls(source: SessionSource, seenKeys: Set<string>
 
     const event = parseStatusLineEvent(parsed)
     if (!event) continue
-    if (hasRpcCacheForConversation(seenKeys, event.conversationId)) continue
+    if (rpcConversationIds.has(event.conversationId)) continue
 
     const signature = usageSignature(event)
     const runs = runsByConversation.get(event.conversationId) ?? []
