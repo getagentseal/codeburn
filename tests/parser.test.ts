@@ -2023,6 +2023,47 @@ describe.skipIf(!isSqliteAvailable())('(c5) compaction-initiated store rows', ()
     expect(storeCalls.reduce((s, c) => s + c.usage.inputTokens, 0)).toBe((272139 - 267005) + 6272)
     expect(totalOutput(projects)).toBe(400 + 3085)
   })
+
+  it('does not emit a duplicate shutdown residual when cumulative totals cover pre- and post-compaction rows (#1968)', async () => {
+    const { sessionStateDir, dbPath } = await setup('cumulative-shutdown-1968')
+    const dir = join(sessionStateDir, 'sess-cum')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'workspace.yaml'), 'id: sess-cum\ncwd: /home/user/testproj\n')
+
+    const day1First = '2026-12-01T10:00:00.000Z'
+    const day1Compact = '2026-12-01T10:01:00.000Z'
+    const day1Last = '2026-12-01T10:02:00.000Z'
+    const day2Shutdown = '2026-12-02T10:00:00.000Z'
+
+    await writeFile(join(dir, 'events.jsonl'), [
+      JSON.stringify({ type: 'session.start', timestamp: day1First, data: { selectedModel: 'claude-sonnet-4-5' } }),
+      JSON.stringify({ type: 'session.compaction_complete', timestamp: day1Compact, data: { success: true } }),
+      JSON.stringify({
+        type: 'session.shutdown',
+        timestamp: day2Shutdown,
+        data: {
+          shutdownType: 'routine',
+          modelMetrics: {
+            'claude-sonnet-4-5': {
+              requests: { count: 2, cost: 2 },
+              usage: { inputTokens: 110_000, outputTokens: 1_100, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
+            },
+          },
+        },
+      }),
+    ].join('\n') + '\n')
+
+    insertLabelled(dbPath, 'sess-cum', 100_000, day1First, 'user', { output: 1_000 })
+    insertLabelled(dbPath, 'sess-cum', 10_000, day1Last, 'user', { output: 100 })
+
+    const day1 = await parseAllSessions({ start: new Date('2026-12-01T00:00:00.000Z'), end: new Date('2026-12-01T23:59:59.999Z') }, 'copilot')
+    const day2 = await parseAllSessions({ start: new Date('2026-12-02T00:00:00.000Z'), end: new Date('2026-12-02T23:59:59.999Z') }, 'copilot')
+
+    expect(totalInput(day1)).toBe(110_000)
+    expect(totalOutput(day1)).toBe(1_100)
+    expect(totalInput(day2)).toBe(0)
+    expect(totalOutput(day2)).toBe(0)
+  })
 })
 
 // ═══════════════════════════════════════════════════════════════════════════

@@ -4899,6 +4899,7 @@ export async function parseProviderSources(
       for (let legIdx = 0; legIdx < coalesced.length; legIdx++) {
         const leg = coalesced[legIdx]!
         const covered = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 }
+        const coveredAll = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 }
         // An in-session compaction RESETS the CLI's rollup counters, so a leg
         // containing one describes only its post-compaction requests. Starting
         // its interval at the previous leg would subtract the whole
@@ -4909,8 +4910,16 @@ export async function parseProviderSources(
         // Anchor at the compaction instead: pre-compaction rows still SERVE,
         // they just stop cancelling usage the rollup never claimed.
         const intervalStart = Math.max(prevLegTs, leg.compactedAtMs)
+        const hasCompactionInLeg = leg.compactedAtMs > prevLegTs
         while (rowIdx < rows.length && rows[rowIdx]!.ts <= leg.ts) {
           const row = rows[rowIdx]!
+          if (row.ts > prevLegTs) {
+            coveredAll.input += row.input
+            coveredAll.output += row.output
+            coveredAll.cacheRead += row.cacheRead
+            coveredAll.cacheWrite += row.cacheWrite
+            coveredAll.reasoning += row.reasoning
+          }
           // A labelled compaction row is the summarization request itself. It
           // commits just BEFORE the compaction stamp, so the anchor would push
           // it outside the interval while the post-reset rollup still counts
@@ -4928,6 +4937,20 @@ export async function parseProviderSources(
           rowIdx++
         }
         prevLegTs = leg.ts
+        // Some Copilot hosts emit cumulative session.shutdown totals covering
+        // the whole leg (including pre-compaction calls) rather than resetting
+        // at compaction. When all five token counters of every per-call row in
+        // (prevLegTs, leg.ts] match the shutdown leg exactly, the leg is already
+        // completely accounted for on its original call dates and must not emit
+        // a duplicate residual at shutdown.
+        if (
+          hasCompactionInLeg &&
+          coveredAll.input === leg.input &&
+          coveredAll.output === leg.output &&
+          coveredAll.cacheRead === leg.cacheRead &&
+          coveredAll.cacheWrite === leg.cacheWrite &&
+          coveredAll.reasoning === leg.reasoning
+        ) continue
         const input = Math.max(0, leg.input - covered.input)
         const output = Math.max(0, leg.output - covered.output)
         const cacheRead = Math.max(0, leg.cacheRead - covered.cacheRead)
