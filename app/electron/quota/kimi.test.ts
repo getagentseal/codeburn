@@ -157,4 +157,30 @@ describe('Kimi quota fetch', () => {
     expect(logged).not.toMatch(/eyJhbGciOiJFUzI1NiJ9|leak|\0/)
     expect(logged).toContain('[REDACTED]')
   })
+
+  it('resolves dynamic OAuth credential filenames from config.toml and falls back to kimi-code-env-*.json', async () => {
+    const fetchMock = vi.fn(async () => okJson(liveBody))
+    const readFile = vi.fn(async (filePath: string) =>
+      filePath.endsWith('kimi-code-env-win281.json') ? fresh : null,
+    )
+    const fromConfig = await fetchKimiQuota({
+      fetch: fetchMock,
+      readFile,
+      readConfigFile: vi.fn(async () => '[providers."managed:kimi-code".oauth]\nstorage = "file"\nkey = "oauth/kimi-code-env-win281"\n'),
+      listCredentialsDir: vi.fn(async () => []),
+      now,
+    })
+    expect(fromConfig.quota.connection).toBe('connected')
+
+    const fromScan = await fetchKimiQuota({
+      fetch: fetchMock,
+      readFile: vi.fn(async (filePath: string) =>
+        filePath.endsWith('kimi-code-env-fallback.json') ? fresh : null,
+      ),
+      readConfigFile: vi.fn(async () => null),
+      listCredentialsDir: vi.fn(async () => ['unrelated.json', 'kimi-code-env-fallback.json']),
+      now,
+    })
+    expect(fromScan.quota.connection).toBe('connected')
+  })
 })
