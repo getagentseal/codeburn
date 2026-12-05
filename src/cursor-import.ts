@@ -19,6 +19,8 @@ export const CURSOR_CSV_HEADER = [
 export const CURSOR_IMPORT_KEY_PREFIX = 'cursor-import:'
 const CURSOR_IMPORT_PROJECT = 'Cursor (imported)'
 const GROK_BOT_IMPORT_PROJECT = 'Grok Bot (imported)'
+const CURSOR_CLOUD_AGENT_PROJECT = 'Cursor cloud agents'
+const CURSOR_AUTOMATION_PROJECT = 'Cursor automations'
 
 // Local providers whose usage the export also carries: the Cursor IDE and the
 // Cursor Agent CLI bill the same account. Grok Bot runs on Cursor's servers
@@ -417,7 +419,7 @@ function importedCalls(store: CursorImportStore, provider: 'cursor' | 'grokbot')
       deduplicationKey: `${CURSOR_IMPORT_KEY_PREFIX}${e.hash}`,
       userMessage: '',
       sessionId: e.cloudAgentId || e.automationId || `${CURSOR_IMPORT_KEY_PREFIX}${bot ? 'grok-bot:' : ''}${e.date.slice(0, 10)}`,
-      project: bot ? GROK_BOT_IMPORT_PROJECT : CURSOR_IMPORT_PROJECT,
+      project: bot ? GROK_BOT_IMPORT_PROJECT : e.cloudAgentId ? CURSOR_CLOUD_AGENT_PROJECT : e.automationId ? CURSOR_AUTOMATION_PROJECT : CURSOR_IMPORT_PROJECT,
     })
   }
   return calls

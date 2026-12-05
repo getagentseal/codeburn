@@ -287,6 +287,17 @@ describe('Cursor import through the report pipeline', () => {
     expect(after['cursor']!.calls).toBe(4)
   })
 
+  it('groups cloud agent and automation rows into their own projects without moving totals', async () => {
+    const plain = { date: iso(0, 2), model: 'auto', input: 10 }
+    const text = csv([plain, { date: iso(0, 3), model: 'auto', input: 20 }, { date: iso(0, 4), model: 'auto', input: 30 }])
+      .split('\n').map((l, i) => i === 2 ? l.replace('"","",', '"bc-1","",') : i === 3 ? l.replace('"","",', '"","auto-1",') : l).join('\n')
+    await importCursorCsvText(text, base + 30 * DAY, { from: base - DAY, to: base + 30 * DAY, source: 'sync' })
+    clearSessionCache()
+    const projects = await parseAllSessions(whole, 'all')
+    expect(projects.map(p => p.project).sort()).toEqual(['Cursor (imported)', 'Cursor automations', 'Cursor cloud agents'])
+    expect(byProvider(projects)['cursor']).toEqual({ calls: 3, tokens: 60, cost: expect.any(Number) })
+  })
+
   it('marks plan rows estimated only where the export names no real model', async () => {
     await importCursorCsv(csvPath)
     clearSessionCache()

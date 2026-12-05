@@ -482,7 +482,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // the whole agent stream.
   // cap-resume-v1: agent-stream ids past the lookup cap were never billed on
   // an unchanged DB.
-  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1',
+  // cloud-project-v1: imported cloud agent and automation rows moved to their
+  // own projects; cached import parses hold the old project.
+  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1-cloud-project-v1',
   // full-turn-accounting: every assistant message counts as a turn
   // (previously only the first after each user message survived), tool_use
   // inputs join the output text, and input tokens use the full user text

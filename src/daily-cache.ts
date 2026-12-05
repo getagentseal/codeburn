@@ -391,7 +391,10 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v80: settled days pick up Kimi Code managed workspaces (wm_*). Discovery only
 // adds calls, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
 // v81: reprice settled Antigravity days for users who already configured rates or discounts.
-export const DAILY_CACHE_VERSION = 81
+// v82: imported Cursor cloud agent and automation rows leave "Cursor (imported)"
+// for their own projects. Only the per-project split moves; cost, tokens and
+// calls are unchanged, so the bump re-derives surviving days.
+export const DAILY_CACHE_VERSION = 82
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
