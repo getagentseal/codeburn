@@ -70,6 +70,29 @@ describe('FX fallback with no fresh rate', () => {
       expect(getCurrency()).toEqual({ code: 'USD', rate: 1, symbol: '$' })
     })
 
+    it('reads the fallback host when Frankfurter fails', async () => {
+      const fetch = vi.fn((url: string) => url.startsWith('https://api.frankfurter.app/')
+        ? Promise.resolve(new Response('unavailable', { status: 503 }))
+        : Promise.resolve(Response.json({ base: 'USD', rates: { EUR: 0.92 } })))
+      vi.stubGlobal('fetch', fetch)
+
+      await switchCurrency('EUR')
+
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(fetch.mock.calls[1]?.[0]).toBe('https://allratestoday.com/api/compat/frankfurter/latest?from=USD&to=EUR')
+      expect(getCurrency()).toMatchObject({ code: 'EUR', rate: 0.92 })
+    })
+
+    it('does not call the fallback host when Frankfurter answers', async () => {
+      const fetch = vi.fn().mockResolvedValue(Response.json({ base: 'USD', rates: { EUR: 0.9 } }))
+      vi.stubGlobal('fetch', fetch)
+
+      await switchCurrency('EUR')
+
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(getCurrency()).toMatchObject({ code: 'EUR', rate: 0.9 })
+    })
+
     it('uses the last cached rate whatever its age', async () => {
       await seedRate('JPY', 150, 400 * DAY_MS)
       await switchCurrency('JPY')

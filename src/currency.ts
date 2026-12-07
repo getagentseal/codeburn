@@ -13,6 +13,9 @@ type CurrencyState = {
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const FRANKFURTER_URL = 'https://api.frankfurter.app/latest?from=USD&to='
+// Same ECB reference rates in the same response shape, asked only when Frankfurter fails,
+// so a Frankfurter outage with no cached rate doesn't drop the display back to USD.
+const FALLBACK_FX_URL = 'https://allratestoday.com/api/compat/frankfurter/latest?from=USD&to='
 // Defensive bounds on any fetched FX rate. Outside this band the rate is either a parser bug
 // or a tampered Frankfurter response, and we refuse to multiply it into displayed costs.
 const MIN_VALID_FX_RATE = 0.0001
@@ -77,16 +80,24 @@ function getRateCachePath(): string {
   return join(getCodeburnCacheDir(), 'exchange-rate.json')
 }
 
-async function fetchRate(code: string): Promise<number> {
-  // Bounded so a stalled network can't hang the daily refresh for non-USD users
-  // (same wedge as the pricing fetch); callers fall back to USD / cached rate.
-  const url = code === 'RUB' ? 'https://api.frankfurter.dev/v2/rate/USD/RUB' : `${FRANKFURTER_URL}${code}`
+async function fetchRateFrom(url: string, code: string): Promise<number> {
   const response = await fetchWithTimeout(url)
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   const data = await response.json() as { rate?: unknown; rates?: Record<string, unknown> }
   const rate = code === 'RUB' ? data.rate : data.rates?.[code]
   if (!isValidRate(rate)) throw new Error(`Invalid rate returned for ${code}`)
   return rate
+}
+
+async function fetchRate(code: string): Promise<number> {
+  // Bounded so a stalled network can't hang the daily refresh for non-USD users
+  // (same wedge as the pricing fetch); callers fall back to USD / cached rate.
+  if (code === 'RUB') return fetchRateFrom('https://api.frankfurter.dev/v2/rate/USD/RUB', code)
+  try {
+    return await fetchRateFrom(`${FRANKFURTER_URL}${code}`, code)
+  } catch (err) {
+    return fetchRateFrom(`${FALLBACK_FX_URL}${code}`, code).catch(() => { throw err })
+  }
 }
 
 async function loadCachedRate(code: string, maxAgeMs = CACHE_TTL_MS): Promise<number | null> {
