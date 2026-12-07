@@ -1,14 +1,16 @@
 // Tests for durable-source monotonic cost behaviour (PR #477 / copilot-otel).
-// Five scenarios:
+// Six scenarios:
 //   (a) file-purge monotonic  — copilot JSONL file deleted → total unchanged
 //   (b) OTel-prune monotonic  — OTel DB rows pruned      → total unchanged
 //   (c) no double-count       — same source parsed twice  → counted once
 //   (d) non-durable evicts    — deleted source for non-durable provider IS removed
 //   (e) 90-day age-out        — only ORPHANS ≥ 91d are pruned (#992); a still-
 //                               discovered source stays, flagged or not
+//   (f) per-session version   — a write to a shared store invalidates only the
+//                               session whose own row version moved
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtemp, mkdir, readFile, writeFile, rm, unlink } from 'fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, rm, unlink, utimes } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { createRequire } from 'node:module'
@@ -3658,5 +3660,41 @@ describe.skipIf(!isSqliteAvailable())('(sc) month-sharded cache integration for 
       vi.useRealTimers()
       setParseReuseValidator(null)
     }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// (f) Per-session version: a write to a shared store invalidates only the
+//     session whose own row moved, not every session in the store.
+// ═══════════════════════════════════════════════════════════════════════════
+describe('(f) per-session source version', () => {
+  it('re-parses only the session whose version moved when the shared store is written', async () => {
+    const store = join(tmpHome, 'shared-store.db')
+    await writeFile(store, 'v1')
+
+    const sourceA: SessionSource = {
+      path: `${store}:sess-a`, project: 'test', provider: 'test-synthetic', sourceVersion: 1_700_000_000_000,
+    }
+    const sourceB: SessionSource = {
+      path: `${store}:sess-b`, project: 'test', provider: 'test-synthetic', sourceVersion: 1_700_000_100_000,
+    }
+    _synthDurable = false
+    _synthSources = [sourceA, sourceB]
+    _synthYields = []
+
+    await parseAllSessions(undefined, 'test-synthetic')
+    expect(_synthParseCalls).toBe(2)
+
+    clearSessionCache()
+    _synthParseCalls = 0
+
+    // A write lands in the shared store: the file's mtime moves, but only
+    // sess-b's row version does. sess-a must be served from cache.
+    const later = new Date(Date.now() + 60_000)
+    await utimes(store, later, later)
+    _synthSources = [sourceA, { ...sourceB, sourceVersion: 1_700_000_200_000 }]
+
+    await parseAllSessions(undefined, 'test-synthetic')
+    expect(_synthParseCalls).toBe(1)
   })
 })

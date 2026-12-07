@@ -43,6 +43,7 @@ import {
   DURABLE_PROVIDER_NAMES,
   evictCacheStub,
   fingerprintFile,
+  fingerprintFromSourceVersion,
   hasCachedEntries,
   hasDirtyDurableProvider,
   isCacheComplete,
@@ -3802,6 +3803,10 @@ export async function parseProviderSources(
   const sourceFingerprints = skipFingerprint
     ? []
     : await mapWithConcurrency(sources, FS_SCAN_CONCURRENCY, async (s) => {
+      // A source that carries its own row version must not consult the shared
+      // store's stat: any write to the store would stamp every session in it,
+      // and the sweep memo is keyed by path, so it would repeat that stamp.
+      if (s.sourceVersion !== undefined) return fingerprintFromSourceVersion(s.sourceVersion)
       const remembered = sweepFingerprint(gate, s.path)
       if (remembered) return remembered
       const fp = await fingerprintFile(s.path)

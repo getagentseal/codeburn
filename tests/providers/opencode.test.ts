@@ -67,12 +67,12 @@ function withTestDb(dbPath: string, fn: (db: TestDb) => void): void {
 function insertSession(
   db: TestDb,
   id: string,
-  opts: { directory?: string; title?: string; parentId?: string | null; archived?: number | null } = {},
+  opts: { directory?: string; title?: string; parentId?: string | null; archived?: number | null; timeCreated?: number; timeUpdated?: number | null } = {},
 ): void {
   db.prepare(`
-    INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_archived, parent_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, 'proj-1', 'slug-1', opts.directory ?? '/home/user/myproject', opts.title ?? 'My Project', '1.0', 1700000000000, opts.archived ?? null, opts.parentId ?? null)
+    INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated, time_archived, parent_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, 'proj-1', 'slug-1', opts.directory ?? '/home/user/myproject', opts.title ?? 'My Project', '1.0', opts.timeCreated ?? 1700000000000, opts.timeUpdated ?? null, opts.archived ?? null, opts.parentId ?? null)
 }
 
 type MessageFixture = {
@@ -182,6 +182,33 @@ skipUnlessSqlite('opencode provider - session discovery', () => {
     expect(sessions[0]!.provider).toBe('opencode')
     expect(sessions[0]!.project).toBe('home-user-myproject')
     expect(sessions[0]!.path).toBe(`${dbPath}:sess-1`)
+  })
+
+  it('carries time_updated as the per-session cache version', async () => {
+    const dbPath = createTestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      insertSession(db, 'sess-1', { timeCreated: 1700000000000, timeUpdated: 1700000500000 })
+    })
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const sessions = await provider.discoverSessions()
+
+    expect(sessions).toHaveLength(1)
+    // The path stays stable: the version is a field, not part of the cache key,
+    // so a session that moves from one version to the next keeps one entry.
+    expect(sessions[0]!.path).toBe(`${dbPath}:sess-1`)
+    expect(sessions[0]!.sourceVersion).toBe(1700000500000)
+  })
+
+  it('falls back to time_created when time_updated is null', async () => {
+    const dbPath = createTestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      insertSession(db, 'sess-legacy', { timeCreated: 1700000000000, timeUpdated: null })
+    })
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const [session] = await provider.discoverSessions()
+    expect(session!.sourceVersion).toBe(1700000000000)
   })
 
   it('discovers archived sessions (#1362: the archive is organizational, the rows stay)', async () => {
@@ -1241,7 +1268,7 @@ skipUnlessSqlite('opencode provider - v2 generation (session_v2 + session_messag
 
     const provider = createOpenCodeProvider(tmpDir)
     const sessions = await provider.discoverSessions()
-    expect(sessions).toEqual([{ path: `${dbPath}:ses_f2cbda7f0ffevXtdfk20qxO7K9`, project: 'home-user-proj', provider: 'opencode' }])
+    expect(sessions).toEqual([{ path: `${dbPath}:ses_f2cbda7f0ffevXtdfk20qxO7K9`, project: 'home-user-proj', provider: 'opencode', sourceVersion: 1700000000000 }])
 
     const calls = await collectCalls(provider, dbPath, 'ses_f2cbda7f0ffevXtdfk20qxO7K9')
     expect(calls.map((c) => c.tools)).toEqual([['Glob'], ['Read'], []])

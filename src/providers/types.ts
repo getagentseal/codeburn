@@ -29,6 +29,11 @@ export type SessionSource = {
   // estimates are superseded once metrics land). Orphan handling still
   // follows the provider.
   durable?: boolean
+  // Providers that pack many logical sessions into one physical file can pin
+  // each session's cache identity to a row-level version. The file's mtime
+  // then cannot invalidate every session when any one of them is written, and
+  // the date floor judges this session by its own clock instead of the file's.
+  sourceVersion?: number
 }
 
 // Thrown by a parser whose source is temporarily unreadable (a network fetch
