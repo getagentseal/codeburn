@@ -670,50 +670,50 @@ struct CLIUpdateBanner: View {
 
 private let starBannerGitHubURL = URL(string: "https://github.com/getagentseal/codeburn")!
 
-/// Shown at the very bottom on first launch. A small terracotta strip nudges users to star the
-/// repo; clicking opens GitHub, clicking the close icon hides it forever (persisted to
-/// UserDefaults so it never returns across launches).
+enum StarNudge {
+    static let opensKey = "codeburn.starNudgeOpens"
+    static let doneKey = "codeburn.starNudgeDone"
+
+    static func countOpen(in defaults: UserDefaults = .standard) {
+        defaults.set(defaults.integer(forKey: opensKey) + 1, forKey: opensKey)
+    }
+
+    static func shows(opens: Int, done: Bool) -> Bool {
+        !done && opens >= 3
+    }
+}
+
 struct StarBanner: View {
+    @AppStorage(StarNudge.opensKey) private var opens: Int = 0
+    @AppStorage(StarNudge.doneKey) private var done: Bool = false
     @AppStorage("codeburn.starBannerDismissed") private var dismissed: Bool = false
 
     var body: some View {
-        if !dismissed {
-            HStack(spacing: 8) {
-                Image(systemName: "star.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.brandAccent)
-
-                Button {
-                    NSWorkspace.shared.open(starBannerGitHubURL)
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(L("Enjoying CodeBurn?"))
-                            .foregroundStyle(.primary)
-                        Text(L("Star us on GitHub"))
-                            .foregroundStyle(Theme.brandAccent)
-                            .underline(true, pattern: .solid)
+        if StarNudge.shows(opens: opens, done: done || dismissed) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L("Enjoying CodeBurn?"))
+                    .font(.system(size: 12, weight: .semibold))
+                Text(L("If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open."))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Spacer()
+                    Button(L("Not now")) { done = true }
+                        .buttonStyle(.bordered)
+                    Button(L("Star on GitHub")) {
+                        NSWorkspace.shared.open(starBannerGitHubURL)
+                        done = true
                     }
-                    .font(.system(size: 10.5, weight: .medium))
-                    .contentShape(Rectangle())
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.brandAccent)
+                    .keyboardShortcut(.defaultAction)
                 }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                Button {
-                    dismissed = true
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(4)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(L("Hide this banner"))
+                .controlSize(.small)
+                .padding(.top, 2)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.vertical, 8)
             .background(Theme.brandAccent.opacity(0.08))
             .overlay(alignment: .top) {
                 Rectangle()
@@ -732,7 +732,7 @@ struct FooterBar: View {
             Menu {
                 ForEach(SupportedCurrency.allCases) { currency in
                     Button {
-                        applyCurrency(code: currency.rawValue)
+                        store.applyCurrency(code: currency.rawValue)
                     } label: {
                         if currency.rawValue == store.currency {
                             Label(currency.pickerLabel, systemImage: "checkmark")
@@ -845,28 +845,5 @@ struct FooterBar: View {
                 NSLog("CodeBurn: \(format.cliName.uppercased()) export failed: \(error)")
             }
         }
-    }
-
-    /// Instant-feeling currency switch. Updates the symbol and any cached FX rate on the main
-     /// thread right away so the UI redraws the next frame, then fetches a fresh rate in the
-     /// background. CLI config is persisted so other codeburn commands stay in sync.
-    private func applyCurrency(code: String) {
-        let symbol = CurrencyState.symbolForCode(code)
-
-        Task {
-            let cached = await FXRateCache.shared.cachedRate(for: code)
-            if let cached {
-                store.currency = code
-                CurrencyState.shared.apply(code: code, rate: cached, symbol: symbol)
-            }
-
-            let fresh = await FXRateCache.shared.rate(for: code)
-            if let rate = fresh ?? cached {
-                store.currency = code
-                CurrencyState.shared.apply(code: code, rate: rate, symbol: symbol)
-            }
-        }
-
-        CLICurrencyConfig.persist(code: code)
     }
 }

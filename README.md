@@ -29,7 +29,7 @@
 
 <p align="center"><code>npx codeburn</code></p>
 
-<p align="center"><sub>To keep it: <code>npm install -g codeburn</code> or <code>brew install codeburn</code>. Needs Node.js 22.13+.</sub></p>
+<p align="center"><sub>To keep it: <code>npm install -g codeburn</code> or <code>brew install codeburn</code>. Needs Node.js 22.15+.</sub></p>
 
 <p align="center">
   <a href="https://codeburn.app/download/mac-arm64"><img src="https://img.shields.io/badge/macOS-Apple_Silicon-F97316?logo=apple&logoColor=white" alt="Download CodeBurn for macOS (Apple Silicon)" /></a>
@@ -126,7 +126,7 @@ Tell CodeBurn which subscription you pay for and it stops showing only what you 
 
 `codeburn quota` reads the live limits out of the tools you are already signed in to. That is where the five-hour and weekly windows come from. Check it before a long run.
 
-Guard is opt-in and local. `codeburn guard install` adds Claude Code hooks that warn a session once it passes $5 and stop it at $15. Both numbers are yours to change, `codeburn guard status` shows where the hooks live, and `codeburn guard uninstall` takes them out again.
+Guard is opt-in and local. `codeburn guard install` adds Claude Code hooks that warn a session once it passes $5 and stop it at $15, and do the same for a tool call stuck in a loop or a failing command retried over and over. All the limits are yours to change, `codeburn guard status` shows where the hooks live, and `codeburn guard uninstall` takes them out again.
 
 ## Always in view
 
@@ -267,13 +267,25 @@ MIT licensed. Development happens in this repo.
   <img src="https://img.shields.io/badge/Salesforce-1f1f1f?style=flat" alt="Salesforce" />
 </p>
 
+<table align="center">
+  <tr>
+    <td align="center">
+      <br />
+      <strong>Sponsored by</strong>
+      <br /><br />
+      <a href="https://agentapigate.ai/?utm_source=github&utm_medium=readme_sponsor&utm_campaign=codeburn_trial"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/sponsors/agentapigate.png" alt="AgentAPIGate" width="340" /></a>
+      <br /><br />
+      <a href="https://agentapigate.ai/?utm_source=github&utm_medium=readme_sponsor&utm_campaign=codeburn_trial">AgentAPIGate</a>: 500+ real-time web, social, search &amp; B2B APIs<br />under one unified MCP &amp; REST key with hard daily spend caps.
+      <br /><br />
+    </td>
+  </tr>
+</table>
+
 <p align="center"><sub>Keeping 42 integrations working takes constant time. The tools underneath change often, and each change means a config path to follow or a stored format to relearn. Sponsorship pays for that work.</sub></p>
 
 <p align="center">
   <a href="https://github.com/sponsors/iamtoruk"><img src="https://img.shields.io/badge/Sponsor_CodeBurn-%E2%99%A5-F97316?style=for-the-badge&logo=github&labelColor=1a1a1a" alt="Sponsor CodeBurn" /></a>
 </p>
-
-<p align="center"><sub>Companies sponsor at <a href="https://github.com/sponsors/iamtoruk">Bronze, Silver or Gold</a>. Your logo goes in a sponsors block in this section, separate from the stargazer badges above. Silver and Gold also put it on <a href="https://codeburn.app">codeburn.app</a>. Gold puts it at the top of this README as well, and issues your team files get triaged first. The first company sponsor has the space to itself until the next one shows up.</sub></p>
 
 <a href="https://www.star-history.com/?repos=getagentseal%2Fcodeburn&type=date&legend=top-left">
  <picture>
@@ -281,6 +293,27 @@ MIT licensed. Development happens in this repo.
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=getagentseal/codeburn&type=date&legend=top-left" />
  </picture>
 </a>
+
+## Export
+
+`codeburn export` writes your usage to a CSV folder or one JSON file, for a spreadsheet or your own scripts.
+
+```bash
+codeburn export                                  # CSV folder: today, 7 days and 30 days
+codeburn export -f json                          # one JSON file
+codeburn export -f json --from 2026-04-01 --to 2026-04-30 -o april.json
+```
+
+| Section | What it holds |
+|---|---|
+| `summary`, `daily`, `activity`, `models` | Cost, calls and tokens per period, day, kind of work and model |
+| `projects`, `sessions` | Cost per project and per session, last 30 days |
+| `records` | One row per API call, last 30 days |
+| `tools`, `mcp`, `shellCommands` | Call counts per tool, MCP server and shell command, last 30 days |
+
+The export contains counts, costs, timestamps, model names, project names, session ids, and tool, MCP server and shell command names. It never contains prompts, replies, code or file contents.
+
+Every JSON file starts with a `schema` field (`codeburn.export.v3`). Read the [export reference](docs/export.md) for every field, the CSV files and the format versions.
 
 ## The manual
 
@@ -296,6 +329,7 @@ MIT licensed. Development happens in this repo.
 | [Web dashboard](docs/web.md) | The browser view, and combining usage across your devices |
 | [Yield](docs/yield.md) | Which spend actually shipped, correlated against git |
 | [MCP](docs/mcp.md) | The local MCP server and its two tools |
+| [Export](docs/export.md) | The CSV and JSON export: every field, period and file |
 | [Configuration](docs/configuration.md) | Currency, model aliases, price overrides, environment variables |
 | [Tools](docs/providers/README.md) | One page per tool: data location, format, known quirks |
 | [All docs](docs/README.md) | The full index |
@@ -427,12 +461,14 @@ From the tools the session used and the words in your own messages, with no mode
 
 The tokens are measured for most tools. Claude Code, Codex, Gemini, Zed, OpenCode and others write real per-call input, output and cache counts into their own session files, and CodeBurn reads those rather than guessing. The price applied to them is published API pricing, so the dollar figure is arithmetic on measured tokens, not a guess about your bill. A few tools record no counts at all, so Cursor, Kiro and some Copilot sessions are estimated from content length, and those are marked estimated in the tables. Claude Code also bills some calls it does not write to its transcripts: some advisor calls, and subagent replies that keep only part of their usage. For those, CodeBurn can show less than Claude Code's own cost counter. `codeburn audit` prints a row per provider and model saying where every number came from.
 
+The JSON outputs say it per call. `export -f json` gives every record a `costBasis` of `recorded` (the tool's own figure), `calculated` (measured tokens at published prices), `estimated` (guessed tokens), `included` (covered by a subscription, $0) or `unpriced` (no known price, $0), and sessions, days, `sessions --format json` and MCP `get_usage` carry the share of cost from each of the first three. Since `codeburn.export.v3` the JSON uses fixed camelCase keys (`cost`, `apiCalls`, `inputTokens`, ...) with the currency stated once in `currency.code`; CSV headers are unchanged. New keys like this can still appear under v3.
+
 </details>
 
 <details>
 <summary><strong>Where do the prices come from, and what if a vendor changes them?</strong></summary>
 
-From [LiteLLM](https://github.com/BerriAI/litellm), fetched and cached for 24 hours under `~/.cache/codeburn/`, so a change reaches you within a day of LiteLLM picking it up. The common Claude and GPT models also carry bundled fallback prices, so a lookup miss falls back to a known rate for those. Anything else shows as unpriced rather than guessed. If a model shows $0 its name matched no price row. `codeburn models --unpriced` lists those ids, `codeburn model-alias` points a proxy-rewritten name at the real model, and `codeburn price-override` sets exact rates yourself. A session is priced with today's rates when it is read, not with the rates of the day it ran. See [Configuration](docs/configuration.md).
+From [LiteLLM](https://github.com/BerriAI/litellm), fetched and cached for 24 hours under `~/.cache/codeburn/`, so a change reaches you within a day of LiteLLM picking it up. The common Claude and GPT models also carry bundled fallback prices, so a lookup miss falls back to a known rate for those. Anything else shows as unpriced rather than guessed. If a model shows $0 its name matched no price row. `codeburn models --unpriced` lists those ids, `codeburn model-alias` points a proxy-rewritten name at the real model, and `codeburn price-override` sets exact rates yourself. On an enterprise agreement, `codeburn price-discount set <provider|model|model:kind> <percent>` takes your contracted percentage off calculated costs, while recorded costs stay as the tool billed them. A session is priced with today's rates when it is read, not with the rates of the day it ran. See [Configuration](docs/configuration.md).
 
 </details>
 
@@ -480,12 +516,12 @@ CodeBurn is MIT licensed and all of it is in this repository: the CLI, the deskt
 
 The **CLI sends nothing.** No wrapper, no proxy, no phoning home.
 
-The **desktop app and the Windows tray** can send an anonymous usage report, and only after you
-decide on the first-launch consent screen. The toggle defaults to **off** in the EU, EEA, UK and
-Switzerland, and anywhere the region is unknown; **on** elsewhere. Either way it is your call, and
-you can change it any time in **Settings > Privacy & data > Anonymous telemetry**. Turning it off
-stops all sending, clears anything queued, and mints a fresh install id so past and future reports
-cannot be linked.
+The **desktop app, the macOS menu bar and the Windows tray** can send an anonymous usage report.
+Telemetry is **on** by default in every region. The Windows tray asks once, with Accept and Decline.
+The desktop app and the macOS menu bar start with it on, and Settings turns it off at any time (on
+desktop: **Settings > Privacy & data > Anonymous telemetry**). A choice you already made is kept.
+Turning it off stops all sending, clears anything queued, and mints a fresh install id so past and
+future reports cannot be linked. What is sent is listed below.
 
 The only identifier is a random id generated on your machine. Events carry the calendar day, never
 a clock time. Alongside each batch go the app version, platform, architecture and country.
@@ -529,8 +565,8 @@ The names of the models, tools, skills and MCP servers you use are collected, as
 sets out, and a whitelist sanitizer drops anything that is not a short string, a finite number or a
 boolean before it leaves the machine.
 
-**To turn it off:** decline on the consent screen, or open **Settings > Privacy & data** and switch
-**Anonymous telemetry** off.
+**To turn it off:** press Decline on the Windows tray's notice, or open **Settings > Privacy & data**
+and switch **Anonymous telemetry** off.
 
 </details>
 

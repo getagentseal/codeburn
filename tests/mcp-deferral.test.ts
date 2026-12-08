@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll } from 'vitest'
+import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
@@ -8,6 +8,7 @@ import {
   detectMcpAlwaysLoadHygiene,
   detectMcpDeferThreshold,
   findDeferralEnvSetting,
+  findingPricing,
   type ApiCallMeta,
   type ToolCall,
 } from '../src/optimize.js'
@@ -19,6 +20,7 @@ import type {
   TaskCategory,
   TokenUsage,
 } from '../src/types.js'
+import { setPriceOverrides } from '../src/models.js'
 
 // ---------------------------------------------------------------------------
 // Test fixtures (same conventions as tests/mcp-coverage.test.ts)
@@ -460,17 +462,15 @@ describe('detectMcpAlwaysLoadHygiene', () => {
   }
 
   it('returns null when no server sets alwaysLoad', () => {
-    const home = makeDir('codeburn-home-')
     const cwd = makeDir('codeburn-cwd-')
     writeJson(join(cwd, '.mcp.json'), { mcpServers: { pinned: { command: 'x' } } })
-    expect(detectMcpAlwaysLoadHygiene([project(fiveSessions(0))], new Set([cwd]), [], undefined, home)).toBeNull()
+    expect(detectMcpAlwaysLoadHygiene([project(fiveSessions(0))], new Set([cwd]), [])).toBeNull()
   })
 
   it('flags an alwaysLoad server with usage below one call per five sessions', () => {
-    const home = makeDir('codeburn-home-')
     const cwd = makeDir('codeburn-cwd-')
     writeJson(join(cwd, '.mcp.json'), { mcpServers: { pinned: { command: 'x', alwaysLoad: true } } })
-    const finding = detectMcpAlwaysLoadHygiene([project(fiveSessions(0))], new Set([cwd]), [], undefined, home)
+    const finding = detectMcpAlwaysLoadHygiene([project(fiveSessions(0))], new Set([cwd]), [])
     expect(finding).not.toBeNull()
     expect(finding!.id).toBe('mcp-alwaysload-hygiene')
     expect(finding!.explanation).toContain('pinned: 0 calls across 5 sessions')
@@ -481,15 +481,13 @@ describe('detectMcpAlwaysLoadHygiene', () => {
   })
 
   it('does not flag an alwaysLoad server at or above the call-rate threshold', () => {
-    const home = makeDir('codeburn-home-')
     const cwd = makeDir('codeburn-cwd-')
     writeJson(join(cwd, '.mcp.json'), { mcpServers: { pinned: { command: 'x', alwaysLoad: true } } })
     // 1 call / 5 sessions = 0.2 exactly; the threshold flags only strictly below.
-    expect(detectMcpAlwaysLoadHygiene([project(fiveSessions(1))], new Set([cwd]), [], undefined, home)).toBeNull()
+    expect(detectMcpAlwaysLoadHygiene([project(fiveSessions(1))], new Set([cwd]), [])).toBeNull()
   })
 
   it('prefers observed inventory tool counts and loaded sessions when available', () => {
-    const home = makeDir('codeburn-home-')
     const cwd = makeDir('codeburn-cwd-')
     writeJson(join(cwd, '.mcp.json'), { mcpServers: { pinned: { command: 'x', alwaysLoad: true } } })
     const inventory = Array.from({ length: 8 }, (_, i) => `mcp__pinned__t${i}`)
@@ -500,42 +498,38 @@ describe('detectMcpAlwaysLoadHygiene', () => {
       makeSession({ sessionId: 'd' }),
       makeSession({ sessionId: 'e' }),
     ]
-    const finding = detectMcpAlwaysLoadHygiene([project(sessions)], new Set([cwd]), [], undefined, home)
+    const finding = detectMcpAlwaysLoadHygiene([project(sessions)], new Set([cwd]), [])
     expect(finding).not.toBeNull()
     // 8 tools x 400 tokens x 2 loaded sessions
     expect(finding!.tokensSaved).toBe(6400)
   })
 
   it('does not flag an alwaysLoad server clearly over the call-rate threshold', () => {
-    const home = makeDir('codeburn-home-')
     const cwd = makeDir('codeburn-cwd-')
     writeJson(join(cwd, '.mcp.json'), { mcpServers: { pinned: { command: 'x', alwaysLoad: true } } })
     // 5 calls / 5 sessions = 1.0, well over the 0.2 threshold.
-    expect(detectMcpAlwaysLoadHygiene([project(fiveSessions(5))], new Set([cwd]), [], undefined, home)).toBeNull()
+    expect(detectMcpAlwaysLoadHygiene([project(fiveSessions(5))], new Set([cwd]), [])).toBeNull()
   })
 
   it('returns null when there are no sessions in the window', () => {
-    const home = makeDir('codeburn-home-')
     const cwd = makeDir('codeburn-cwd-')
     writeJson(join(cwd, '.mcp.json'), { mcpServers: { pinned: { command: 'x', alwaysLoad: true } } })
-    expect(detectMcpAlwaysLoadHygiene([], new Set([cwd]), [], undefined, home)).toBeNull()
+    expect(detectMcpAlwaysLoadHygiene([], new Set([cwd]), [])).toBeNull()
   })
 
   it('returns null when every observed version predates server-level alwaysLoad (v2.1.121)', () => {
-    const home = makeDir('codeburn-home-')
     const cwd = makeDir('codeburn-cwd-')
     writeJson(join(cwd, '.mcp.json'), { mcpServers: { pinned: { command: 'x', alwaysLoad: true } } })
     // On these versions the key is inert: tools defer normally, no cost.
     const apiCalls = [apiCall('2.1.100'), apiCall('2.1.120')]
-    expect(detectMcpAlwaysLoadHygiene([project(fiveSessions(0))], new Set([cwd]), apiCalls, undefined, home)).toBeNull()
+    expect(detectMcpAlwaysLoadHygiene([project(fiveSessions(0))], new Set([cwd]), apiCalls)).toBeNull()
   })
 
   it('still flags when any observed version supports alwaysLoad', () => {
-    const home = makeDir('codeburn-home-')
     const cwd = makeDir('codeburn-cwd-')
     writeJson(join(cwd, '.mcp.json'), { mcpServers: { pinned: { command: 'x', alwaysLoad: true } } })
     const apiCalls = [apiCall('2.1.100'), apiCall('2.1.121')]
-    expect(detectMcpAlwaysLoadHygiene([project(fiveSessions(0))], new Set([cwd]), apiCalls, undefined, home)).not.toBeNull()
+    expect(detectMcpAlwaysLoadHygiene([project(fiveSessions(0))], new Set([cwd]), apiCalls)).not.toBeNull()
   })
 })
 
@@ -703,11 +697,10 @@ describe('deferral finding apply payloads', () => {
   })
 
   it('alwaysload-hygiene payload names each flagged server and the exact files carrying the pin', () => {
-    const home = makeDir('codeburn-home-')
     const cwd = makeDir('codeburn-cwd-')
     writeJson(join(cwd, '.mcp.json'), { mcpServers: { pinned: { command: 'x', alwaysLoad: true } } })
     const sessions = Array.from({ length: 5 }, (_, i) => makeSession({ sessionId: `s${i}` }))
-    const finding = detectMcpAlwaysLoadHygiene([project(sessions)], new Set([cwd]), [], undefined, home)
+    const finding = detectMcpAlwaysLoadHygiene([project(sessions)], new Set([cwd]), [])
     expect(finding!.apply).toEqual({
       kind: 'defer-alwaysload',
       servers: [{ server: 'pinned', paths: [join(cwd, '.mcp.json')] }],
@@ -741,5 +734,48 @@ describe('deferral finding apply payloads', () => {
     writeJson(join(home, '.claude', 'settings.json'), { env: { ENABLE_TOOL_SEARCH: 'auto:50' } })
     const finding = detectMcpDeferThreshold([project([makeSession({ turns: claudeTurns() })])], new Set([cwd]), home)
     expect(finding!.apply).toMatchObject({ kind: 'defer-threshold', value: 'auto:50', removeOverride: true })
+  })
+})
+
+describe('deferral family measured dollars', () => {
+  // Input per token: 4e-6 for the priced model; the other model has no price.
+  const MODEL = 'measured-test-model'
+  const BLENDED = 1e-6
+  beforeAll(() => setPriceOverrides({ [MODEL]: { input: 4, output: 20 } }))
+  afterAll(() => setPriceOverrides({}))
+  const turnsOn = (model: string) => [makeTurn([{ ...makeCall({ tools: ['mcp__srv__t1'] }), model }])]
+  const sessions = () => [
+    makeSession({ sessionId: 'a', turns: turnsOn(MODEL), mcpBreakdown: { srv: { calls: 1 } } }),
+    makeSession({ sessionId: 'b', turns: turnsOn('unpriced-test-model'), mcpBreakdown: { srv: { calls: 1 } } }),
+  ]
+
+  it('prices mcp-deferral-off schema at each session model input rate', () => {
+    const projects = [project(sessions())]
+    const finding = detectMcpDeferralOff([], projects, new Set(), [], makeDir('codeburn-home-'), findingPricing(projects, BLENDED))!
+    // 2000 schema tokens in each of the two sessions.
+    expect(finding.tokensSaved).toBe(4000)
+    expect(finding.savingsUSD).toBeCloseTo(2000 * 4e-6 + 2000 * BLENDED, 12)
+  })
+
+  it('prices mcp-alwaysload-hygiene schema at each session model input rate', () => {
+    const cwd = makeDir('codeburn-cwd-')
+    writeJson(join(cwd, '.mcp.json'), { mcpServers: { pinned: { command: 'x', alwaysLoad: true } } })
+    const projects = [project(sessions().map(s => ({ ...s, mcpBreakdown: {} })))]
+    const finding = detectMcpAlwaysLoadHygiene(projects, new Set([cwd]), [], undefined, findingPricing(projects, BLENDED))!
+    expect(finding.tokensSaved).toBe(4000)
+    expect(finding.savingsUSD).toBeCloseTo(2000 * 4e-6 + 2000 * BLENDED, 12)
+  })
+
+  it('prices mcp-defer-threshold schema at each session model input rate', () => {
+    const home = makeDir('codeburn-home-')
+    const cwd = makeDir('codeburn-cwd-')
+    const mcpServers: Record<string, unknown> = { srv0: { command: 'x' }, srv1: { command: 'x' }, srv2: { command: 'x' } }
+    writeJson(join(cwd, '.mcp.json'), { mcpServers })
+    writeJson(join(home, '.claude', 'settings.json'), { env: { ENABLE_TOOL_SEARCH: 'auto' } })
+    const projects = [project(sessions().map(s => ({ ...s, mcpBreakdown: {} })))]
+    const finding = detectMcpDeferThreshold(projects, new Set([cwd]), home, findingPricing(projects, BLENDED))!
+    // 6000 defs in each of the two sessions.
+    expect(finding.tokensSaved).toBe(12_000)
+    expect(finding.savingsUSD).toBeCloseTo(6000 * 4e-6 + 6000 * BLENDED, 12)
   })
 })

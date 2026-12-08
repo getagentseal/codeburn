@@ -22,6 +22,10 @@ function usd(n: number | null): string {
   return n === null ? 'off' : `$${n}`
 }
 
+function times(n: number | null, unit: string): string {
+  return n === null ? 'off' : `${n} ${unit}`
+}
+
 async function refreshFlags(): Promise<number> {
   const { parseAllSessions } = await import('../parser.js')
   const { buildFlags, writeFlags } = await import('./flags.js')
@@ -59,7 +63,7 @@ async function doInstall(scope: Scope, statusline: boolean): Promise<void> {
   if (!existsSync(guardConfigPath())) {
     await writeGuardConfig({ ...DEFAULT_GUARD_CONFIG, updatedAt: new Date().toISOString() })
     const c = await readGuardConfig()
-    console.log(chalk.dim(`  Wrote guard.json (soft ${usd(c.softUSD)}, hard ${usd(c.hardUSD)}, checkpoint ${usd(c.checkpointUSD)}).`))
+    console.log(chalk.dim(`  Wrote guard.json (soft ${usd(c.softUSD)}, hard ${usd(c.hardUSD)}, checkpoint ${usd(c.checkpointUSD)}, loop ${c.loopWarnAfter ?? 'off'}/${c.loopStopAfter ?? 'off'}, retry ${c.retryWarnAfter ?? 'off'}/${c.retryStopAfter ?? 'off'}).`))
   }
 
   try {
@@ -95,6 +99,10 @@ async function doStatus(): Promise<void> {
   console.log(`    soft cap:   ${usd(config.softUSD)}`)
   console.log(`    hard cap:   ${usd(config.hardUSD)}`)
   console.log(`    checkpoint: ${usd(config.checkpointUSD)}`)
+  console.log(`    loop warn:  ${times(config.loopWarnAfter, 'identical calls')}`)
+  console.log(`    loop stop:  ${times(config.loopStopAfter, 'identical calls')}`)
+  console.log(`    retry warn: ${times(config.retryWarnAfter, 'failures')}`)
+  console.log(`    retry stop: ${times(config.retryStopAfter, 'failures')}`)
   console.log(`    openers:    ${config.openerEnabled ? 'on' : 'off'}`)
 
   const locations = [
@@ -123,6 +131,10 @@ async function doStatus(): Promise<void> {
   console.log()
 }
 
+// The statusline rewrites every open session's cache, so with two sessions
+// live the newest cache is not necessarily the blocked one.
+const ALLOW_AMBIGUOUS_MS = 5 * 60 * 1000
+
 async function doAllow(sessionId: string | undefined): Promise<void> {
   const { sessionsDir } = await import('./store.js')
   const { writeAllow } = await import('./usage.js')
@@ -130,18 +142,26 @@ async function doAllow(sessionId: string | undefined): Promise<void> {
   if (!id) {
     const dir = sessionsDir()
     const names = (await readdir(dir).catch(() => [])).filter(f => f.endsWith('.json'))
-    let newest = { at: -1, id: '' }
+    const found: { at: number; id: string; cwd: string; cost: string }[] = []
     for (const name of names) {
-      const st = await stat(join(dir, name)).catch(() => null)
-      if (!st) continue
-      if (st.mtimeMs > newest.at) {
-        try {
-          const cache = JSON.parse(await readFile(join(dir, name), 'utf-8')) as { sessionId?: string }
-          if (cache.sessionId) newest = { at: st.mtimeMs, id: cache.sessionId }
-        } catch { /* skip unreadable cache */ }
-      }
+      try {
+        const st = await stat(join(dir, name))
+        const cache = JSON.parse(await readFile(join(dir, name), 'utf-8')) as { sessionId?: string; cwd?: string | null; costUSD?: number }
+        if (cache.sessionId) found.push({ at: st.mtimeMs, id: cache.sessionId, cwd: cache.cwd ?? 'unknown dir', cost: `$${(cache.costUSD ?? 0).toFixed(2)}` })
+      } catch { /* skip unreadable cache */ }
     }
-    id = newest.id
+    found.sort((a, b) => b.at - a.at)
+    const recent = found.filter(f => Date.now() - f.at < ALLOW_AMBIGUOUS_MS)
+    if (recent.length > 1) {
+      console.error('  More than one guard session was active in the last few minutes. Pass the session id: codeburn guard allow <session-id>.')
+      for (const f of recent) console.error(`    ${f.id}  ${f.cwd}  ${f.cost}`)
+      process.exitCode = 1
+      return
+    }
+    if (found[0]) {
+      id = found[0].id
+      console.log(`  Session ${id}  ${found[0].cwd}  ${found[0].cost}`)
+    }
   }
   if (!id) {
     console.error('  No active guard session found. Pass the session id: codeburn guard allow <session-id>.')
@@ -149,7 +169,7 @@ async function doAllow(sessionId: string | undefined): Promise<void> {
     return
   }
   await writeAllow(id)
-  console.log(`  Lifted the guard hard cap for session ${id} (this session only).`)
+  console.log(`  Lifted the guard hard cap, loop stop and retry stop for session ${id} (this session only).`)
 }
 
 export function registerGuardCommands(program: Command): void {
@@ -206,7 +226,7 @@ export function registerGuardCommands(program: Command): void {
 
   guard
     .command('allow [sessionId]')
-    .description('Lift the hard budget cap for the current (or given) session')
+    .description('Lift the hard budget cap and loop/retry stops for the current (or given) session')
     .action(async (sessionId: string | undefined) => { await doAllow(sessionId) })
 
   guard

@@ -31,6 +31,9 @@ export type ModelCosts = {
   /// The Flex service tier's rates (LiteLLM `<rate>_flex`), priced instead of
   /// these when a call runs under Flex. Absent: Flex bills at standard.
   flex?: ModelCosts
+  /// Multiplier for the ultrafast service tier (LiteLLM `<rate>_ultrafast`).
+  /// Absent: ultrafast bills at standard.
+  ultrafastMultiplier?: number
 }
 
 /** Long-context pricing tier, e.g. OpenAI's above-272k or Anthropic's
@@ -57,7 +60,8 @@ export type LongContextTier = {
 /// top bills it twice.
 /// DSH TokenUsage includes reasoning in output too; see the pinned contract:
 /// https://github.com/deepseek-ai/deepseek-harness/blob/c291e7961a515f6d7af9304e7fd1d257929aef26/docs/subsystems/llm-streaming.md#tokenusage
-const REASONING_INCLUDED_IN_OUTPUT = new Set(['claude', 'codex', 'copilot', 'dsh'])
+/// Hermes stores completion/output tokens as the API reports them, reasoning inside.
+const REASONING_INCLUDED_IN_OUTPUT = new Set(['claude', 'codex', 'copilot', 'dsh', 'hermes'])
 
 /// Output tokens to bill and display for one call. Single source of truth so
 /// the pricing sites and the display sums can never disagree about whether a
@@ -81,14 +85,14 @@ type LiteLLMEntry = {
   provider_specific_entry?: { fast?: number }
 }
 
-// [input, output, cacheWrite, cacheRead, fastMultiplier, longContextTier?, flex?].
+// [input, output, cacheWrite, cacheRead, fastMultiplier, longContextTier?, flex?, ultrafastMultiplier?].
 // The trailing fast multiplier is carried straight from LiteLLM's
 // provider_specific_entry.fast so new models pick it up automatically — no
 // hand-maintained per-model table. The optional sixth slot carries the
 // vendor's long-context tier; older bundles without it parse unchanged. The
 // optional seventh is the Flex tier's own tuple, present only where published.
 type SnapshotTier = { threshold: number, input: number, output: number, cacheWrite: number | null, cacheRead: number | null, fast?: number }
-type SnapshotEntry = [number, number, number | null, number | null, (number | null)?, (SnapshotTier | null)?, (SnapshotEntry | null)?]
+type SnapshotEntry = [number, number, number | null, number | null, (number | null)?, (SnapshotTier | null)?, (SnapshotEntry | null)?, number?]
 
 const LITELLM_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
@@ -107,7 +111,8 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 // 7: ModelCosts carries the Flex tier's rates (`flex`), read from `<rate>_flex`.
 // 8: a bare id takes the maker's row over a reseller's, and a reseller's priced
 // row over a reseller's $0 one, so a cached map can still hold azure_ai's rate under `grok-4.6`.
-export const CACHE_SCHEMA_VERSION = 8
+// 9: ModelCosts carries ultrafastMultiplier, derived from `<rate>_ultrafast` keys.
+export const CACHE_SCHEMA_VERSION = 9
 const WEB_SEARCH_COST = 0.01
 const ONE_HOUR_CACHE_WRITE_MULTIPLIER_FROM_FIVE_MINUTE_RATE = 1.6
 
@@ -148,6 +153,7 @@ function buildCosts(
   fast: number | null | undefined,
   tier?: SnapshotTier | null,
   flex?: SnapshotEntry | null,
+  ultrafast?: number | null,
 ): ModelCosts {
   return {
     inputCostPerToken: input,
@@ -166,6 +172,7 @@ function buildCosts(
       ...(tier.fast !== undefined ? { fastMultiplier: tier.fast } : {}),
     } } : {}),
     ...(flex ? { flex: tupleToCosts(flex) } : {}),
+    ...(ultrafast ? { ultrafastMultiplier: ultrafast } : {}),
   }
 }
 // For grok-4.6, prompt tokens mean input tokens plus cached input tokens for a
@@ -223,8 +230,8 @@ export function tieredCostsFor(model: string, baseCosts: ModelCosts, promptToken
 
 
 function tupleToCosts(raw: SnapshotEntry): ModelCosts {
-  const [input, output, cacheWrite, cacheRead, fast, tier, flex] = raw
-  return buildCosts(input, output, cacheWrite, cacheRead, fast, tier, flex)
+  const [input, output, cacheWrite, cacheRead, fast, tier, flex, ultrafast] = raw
+  return buildCosts(input, output, cacheWrite, cacheRead, fast, tier, flex, ultrafast)
 }
 
 function applyBuiltinPriceOverrides(pricing: Map<string, ModelCosts>): Map<string, ModelCosts> {
@@ -242,9 +249,10 @@ function loadSnapshot(): Map<string, ModelCosts> {
   return map
 }
 
-// Gap-fill pricing from models.dev / OpenRouter, keyed lowercase. Consulted ONLY
-// as the last-resort fallback in getModelCosts (never for exact/canonical/prefix
-// matches), so a reseller variant name can't shadow a real canonical entry.
+// Gap-fill pricing from models.dev / OpenRouter, keyed lowercase. getModelCosts
+// consults it only after every exact, canonical, alias and priced prefix
+// lookup, so a reseller variant name can't shadow a real canonical entry; an
+// exact fallback key only beats a $0 prefix sibling.
 const fallbackCosts: Map<string, ModelCosts> = (() => {
   const map = new Map<string, ModelCosts>()
   for (const [name, raw] of Object.entries(fallbackData as unknown as Record<string, SnapshotEntry>)) {
@@ -334,19 +342,19 @@ const PRIORITY_KEY_SUFFIX = '_priority'
 // anything past this is a corrupted or hostile upstream row, not a price.
 const MAX_DERIVED_FAST_MULTIPLIER = 100
 
-function priorityMultiplierOf(entry: LiteLLMEntry): number | null {
+function priorityMultiplierOf(entry: LiteLLMEntry, suffix = PRIORITY_KEY_SUFFIX): number | null {
   const record = entry as Record<string, unknown>
   const ratios: number[] = []
   let inputRatio: number | undefined
   let outputRatio: number | undefined
   for (const [key, value] of Object.entries(record)) {
-    if (!key.endsWith(PRIORITY_KEY_SUFFIX)) continue
-    const base = record[key.slice(0, -PRIORITY_KEY_SUFFIX.length)]
+    if (!key.endsWith(suffix)) continue
+    const base = record[key.slice(0, -suffix.length)]
     if (typeof value !== 'number' || typeof base !== 'number') continue
     if (!Number.isFinite(value) || !Number.isFinite(base) || value <= 0 || base <= 0) continue
     const ratio = value / base
-    if (key === 'input_cost_per_token_priority') inputRatio = ratio
-    else if (key === 'output_cost_per_token_priority') outputRatio = ratio
+    if (key === `input_cost_per_token${suffix}`) inputRatio = ratio
+    else if (key === `output_cost_per_token${suffix}`) outputRatio = ratio
     ratios.push(ratio)
   }
   // No priority input AND output rate means there is no priority price to
@@ -438,6 +446,7 @@ export function parseLiteLLMEntry(entry: LiteLLMEntry): ModelCosts | null {
     explicitFast ?? priorityFast,
     tier,
     flexOf(entry, cacheWrite, cacheRead, tier),
+    priorityMultiplierOf(entry, '_ultrafast'),
   )
 }
 
@@ -702,6 +711,11 @@ const BUILTIN_ALIASES: Record<string, string> = {
   'mimo-v2.5-pro':                 'xiaomi/mimo-v2.5-pro',
   'mimo-v2.5':                     'xiaomi/mimo-v2.5',
   'kat-coder-pro-v1':              'kwaipilot/kat-coder-pro',
+  // LiteLLM prices DeepSeek-V4.1-Flash only under DeepSeek's API id
+  // `deepseek-flash`, a moving name that will follow the next Flash model, so
+  // re-check this when DeepSeek moves it. Reseller paths keep their own rows.
+  'deepseek-v4.1-flash':           'deepseek-flash',
+  'deepseek/deepseek-v4.1-flash':  'deepseek-flash',
   // Cursor emits dot-version tier-last names plus tier/reasoning suffixes
   // that LiteLLM does not index (`-high`, `-low`, `-medium`, `-thinking`,
   // `-high-thinking`, `-fast-mode`). Missing aliases here surface as $0 in
@@ -839,18 +853,58 @@ function getPriceOverrideExact(...keys: string[]): ModelCosts | null {
   return null
 }
 
-function getPriceOverridePrefix(canonical: string): ModelCosts | null {
-  for (const key of getSortedPriceOverrideKeys()) {
-    if (canonical.startsWith(key + '-') || canonical === key) {
-      return userPriceOverrides.get(key)!
+// Keys run longest first. A 1-2 digit segment after the longest dash prefix is
+// a minor version (claude-opus-4-9 is not claude-opus-4), the boundary
+// modelKeyMatches applies to display names; every shorter key crosses it too.
+function longestPricingPrefix(canonical: string, keys: string[]): string | null {
+  for (const key of keys) {
+    if (canonical === key) return key
+    if (canonical.startsWith(key + '-')) {
+      return /^\d{1,2}(?:$|[-.])/.test(canonical.slice(key.length + 1)) ? null : key
     }
   }
   return null
 }
 
+function getPriceOverridePrefix(canonical: string): ModelCosts | null {
+  const key = longestPricingPrefix(canonical, getSortedPriceOverrideKeys())
+  return key === null ? null : userPriceOverrides.get(key)!
+}
+
 function getPriceOverrideCaseInsensitive(canonical: string, withPrefix: string): ModelCosts | null {
   const lowerIndex = getLowercasePriceOverrideIndex()
   return lowerIndex.get(canonical.toLowerCase()) ?? lowerIndex.get(withPrefix.toLowerCase()) ?? null
+}
+
+export const DISCOUNT_KINDS = ['input', 'output', 'cacheWrite', 'cacheRead'] as const
+type DiscountKind = typeof DISCOUNT_KINDS[number]
+type DiscountFactors = Record<DiscountKind | 'other', number>
+export const NO_DISCOUNT: DiscountFactors = { input: 1, output: 1, cacheWrite: 1, cacheRead: 1, other: 1 }
+let userDiscounts: Record<string, number> = {}
+
+export function isValidDiscountPercent(percent: unknown): percent is number {
+  return typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100
+}
+
+export function setPriceDiscounts(discounts: Record<string, number>): void {
+  userDiscounts = Object.fromEntries(Object.entries(discounts).filter(([scope, percent]) => scope && isValidDiscountPercent(percent)))
+}
+
+export function hasPriceDiscounts(): boolean {
+  return Object.keys(userDiscounts).length > 0
+}
+
+export function discountFactors(model: string, provider: string | undefined): DiscountFactors {
+  const canonicalName = getCanonicalName(model)
+  const ids = [model, model.replace(/@.*$/, '').replace(/-\d{8}$/, ''), canonicalName, resolveAlias(canonicalName)]
+  const factor = (scopes: string[]) => {
+    const hit = scopes.find(scope => Object.hasOwn(userDiscounts, scope))
+    return hit === undefined ? 1 : 1 - userDiscounts[hit]! / 100
+  }
+  const base = [...ids, ...(provider ? [provider] : [])]
+  const out = { ...NO_DISCOUNT, other: factor(base) }
+  for (const kind of DISCOUNT_KINDS) out[kind] = factor([...ids.map(id => `${id}:${kind}`), ...base])
+  return out
 }
 
 // Local-model savings config. Kept separate from userAliases: a `modelAliases`
@@ -886,7 +940,7 @@ export function calculateLocalModelSavings(
   cacheCreationTokens: number,
   cacheReadTokens: number,
   webSearchRequests: number,
-  speed: 'standard' | 'fast' | 'flex' = 'standard',
+  speed: 'standard' | 'fast' | 'flex' | 'ultrafast' = 'standard',
   oneHourCacheCreationTokens = 0,
 ): { savingsUSD: number; baselineModel: string } | null {
   const baseline = getLocalSavingsBaseline(rawModel)
@@ -1040,7 +1094,7 @@ export function getPriceOverridesConfigHash(): string {
   // release invalidates cached daily costs the same way a user override does.
   const builtin = `builtin:${JSON.stringify(BUILTIN_PRICE_OVERRIDES)}`
   const keys = Object.keys(userPriceOverridesConfig).sort()
-  if (keys.length === 0) return builtin
+  const discounts = Object.keys(userDiscounts).sort().map(k => `discount:${k}\u0001${userDiscounts[k]}`)
   const parts = keys.map(k => {
     const rates = userPriceOverridesConfig[k]
     return [
@@ -1051,7 +1105,7 @@ export function getPriceOverridesConfigHash(): string {
       rates.cacheCreation ?? '',
     ].join('\u0001')
   })
-  return [builtin, ...parts].join('\u0002')
+  return [builtin, ...parts, ...discounts].join('\u0002')
 }
 
 // Absolute directory prefixes whose sessions are routed through a
@@ -1329,10 +1383,17 @@ export function getModelCosts(model: string): ModelCosts | null {
   // Iterate keys longest-first so a model id like `gpt-5-mini` matches the
   // `gpt-5-mini` entry rather than collapsing to the shorter `gpt-5` entry
   // due to dictionary insertion order.
-  for (const key of getSortedPricingKeys()) {
-    if (canonical.startsWith(key + '-') || canonical === key) {
-      return pricingCache.get(key)!
+  const prefixKey = longestPricingPrefix(canonical, getSortedPricingKeys())
+  if (prefixKey !== null) {
+    const hit = pricingCache.get(prefixKey)!
+    // A $0 sibling (`chat` from a free gateway row) must not price an id that
+    // has its own priced fallback row (`chat-bison`). A priced sibling still
+    // wins: fallback rows are resale or carried figures, often staler than it.
+    if (hit.inputCostPerToken === 0 && hit.outputCostPerToken === 0) {
+      const own = fallbackCosts.get(withPrefix.toLowerCase()) ?? fallbackCosts.get(canonical.toLowerCase())
+      if (own) return own
     }
+    return hit
   }
 
   const caseInsensitiveOverride = getPriceOverrideCaseInsensitive(canonical, withPrefix)
@@ -1520,9 +1581,12 @@ export function calculateCost(
   cacheCreationTokens: number,
   cacheReadTokens: number,
   webSearchRequests: number,
-  speed: 'standard' | 'fast' | 'flex' = 'standard',
+  speed: 'standard' | 'fast' | 'flex' | 'ultrafast' = 'standard',
   oneHourCacheCreationTokens = 0,
   provider?: string,
+  applyDiscount = false,
+  // A slice of a call (one token class) is priced at the whole call's tier.
+  tierPromptTokens?: number,
 ): number {
   const costs = getModelCosts(model)
   if (!costs) {
@@ -1544,23 +1608,28 @@ export function calculateCost(
   const safeOneHourCacheCreation = safe(oneHourCacheCreationTokens)
   const safeCacheCreation = Math.max(safe(cacheCreationTokens), safeOneHourCacheCreation)
   const safeFiveMinuteCacheCreation = Math.max(0, safeCacheCreation - safeOneHourCacheCreation)
-  const promptTokens = safe(inputTokens) + safe(cacheReadTokens) + safeCacheCreation
+  const promptTokens = tierPromptTokens ?? safe(inputTokens) + safe(cacheReadTokens) + safeCacheCreation
   const tieredCosts = tieredCostsFor(model, speed === 'flex' ? costs.flex ?? costs : costs, promptTokens, provider)
-  const multiplier = speed === 'fast' ? tieredCosts.fastMultiplier : 1
+  const multiplier = speed === 'fast' ? tieredCosts.fastMultiplier : speed === 'ultrafast' ? tieredCosts.ultrafastMultiplier ?? 1 : 1
 
   // Clamp negative inputs to 0. A corrupt JSONL that emits a negative token
   // count would otherwise produce a negative cost that silently subtracts
   // from real spend in aggregate totals. NaN is also handled here; the
   // arithmetic below short-circuits to 0 when any operand is non-finite.
   const cacheWriteRate = cacheWriteCostPerToken(model, tieredCosts)
+  const d = applyDiscount && hasPriceDiscounts() ? discountFactors(model, provider) : NO_DISCOUNT
   return multiplier * (
-    safe(inputTokens) * tieredCosts.inputCostPerToken +
-    safe(outputTokens) * tieredCosts.outputCostPerToken +
-    safeFiveMinuteCacheCreation * cacheWriteRate +
-    safeOneHourCacheCreation * cacheWriteRate * ONE_HOUR_CACHE_WRITE_MULTIPLIER_FROM_FIVE_MINUTE_RATE +
-    safe(cacheReadTokens) * tieredCosts.cacheReadCostPerToken +
-    safe(webSearchRequests) * tieredCosts.webSearchCostPerRequest
+    safe(inputTokens) * tieredCosts.inputCostPerToken * d.input +
+    safe(outputTokens) * tieredCosts.outputCostPerToken * d.output +
+    safeFiveMinuteCacheCreation * cacheWriteRate * d.cacheWrite +
+    safeOneHourCacheCreation * cacheWriteRate * ONE_HOUR_CACHE_WRITE_MULTIPLIER_FROM_FIVE_MINUTE_RATE * d.cacheWrite +
+    safe(cacheReadTokens) * tieredCosts.cacheReadCostPerToken * d.cacheRead +
+    safe(webSearchRequests) * tieredCosts.webSearchCostPerRequest * d.other
   )
+}
+
+export function ownValue<T>(map: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined
 }
 
 const autoModelNames: Record<string, string> = {
@@ -1582,6 +1651,9 @@ const autoModelNames: Record<string, string> = {
   'grok-bot-default': 'Grok Bot (default)',
   'grok-4.6-high': 'Grok 4.6 (high)',
   'grok-4.6-high-fast': 'Grok 4.6 (high, fast)',
+  'deepseek-v4.1-flash': 'deepseek-v4.1-flash',
+  'deepseek/deepseek-v4.1-flash': 'deepseek-v4.1-flash',
+  'DeepSeek-V4.1-Flash': 'DeepSeek-V4.1-Flash',
   'cline-auto': 'Cline (auto)',
   'openclaw-auto': 'OpenClaw (auto)',
   'qwen-auto': 'Qwen (auto)',
@@ -1956,7 +2028,8 @@ export function fallbackRawModelDisplayName(localLabel: string, rawModel: string
 }
 
 function shortModelName(model: string, seen: Set<string>): string {
-  if (autoModelNames[model]) return autoModelNames[model]
+  const auto = ownValue(autoModelNames, model)
+  if (auto) return auto
   if (seen.has(model)) {
     const leaf = model.includes('/') ? model.slice(model.lastIndexOf('/') + 1) : model
     return lookupShortName(leaf) ?? leaf
@@ -1972,7 +2045,8 @@ function shortModelName(model: string, seen: Set<string>): string {
   const stripped = getCanonicalName(model)
   // Before aliasing: `glm-5.3` prices via the `glm-5p2` sibling, so resolving
   // first would label a namespaced GLM-5.3 as "GLM-5.2".
-  if (autoModelNames[stripped]) return autoModelNames[stripped]
+  const autoStripped = ownValue(autoModelNames, stripped)
+  if (autoStripped) return autoStripped
   if (stripped !== model) {
     if (Object.hasOwn(userAliases, stripped)) {
       return shortModelName(userAliases[stripped]!, seen)
@@ -2009,6 +2083,7 @@ export type PricingSnapshot = {
   localModelSavings: Record<string, string>
   flatRateModels?: string[]
   flatRateModelsRemoved?: string[]
+  discounts?: Record<string, number>
 }
 
 export function snapshotPricingState(): PricingSnapshot {
@@ -2019,6 +2094,7 @@ export function snapshotPricingState(): PricingSnapshot {
     localModelSavings: userLocalModelSavings,
     flatRateModels: getFlatRateModels(),
     flatRateModelsRemoved: getFlatRateRemoved(),
+    discounts: userDiscounts,
   }
 }
 
@@ -2032,4 +2108,5 @@ export function restorePricingState(snapshot: PricingSnapshot): void {
   setLocalModelSavings(snapshot.localModelSavings)
   setFlatRateModels(snapshot.flatRateModels ?? [])
   setFlatRateRemoved(snapshot.flatRateModelsRemoved ?? [])
+  setPriceDiscounts(snapshot.discounts ?? {})
 }

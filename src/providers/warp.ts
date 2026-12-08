@@ -2,10 +2,11 @@ import { join } from 'path'
 import { homedir } from 'os'
 
 import { extractBashCommands } from '../bash-utils.js'
-import { calculateCost, getShortModelName } from '../models.js'
+import { calculateCost, getShortModelName, ownValue } from '../models.js'
 import { blobToText, getSqliteLoadError, isBlockedDatabaseError, isSqliteAvailable, isSqliteBusyError, openDatabase, type SqliteDatabase } from '../sqlite.js'
 import { estimateTokensFromChars } from '../token-estimate.js'
 import type { ProbeRoot, ParsedProviderCall, Provider, SessionParser, SessionSource } from './types.js'
+import type { CachedFile } from '../session-cache.js'
 import { isPermissionError, safeNumber } from '../parser.js'
 
 const WARP_GROUP_CONTAINER = '2BBY89MBSN.dev.warp'
@@ -96,10 +97,13 @@ type WarpConversationData = {
   }
 }
 
-type WarpCost = { usd: number; estimated: boolean }
+const RUNNING_EXCHANGE_TIMEOUT_MS = 24 * 60 * 60 * 1000
+
+type WarpCost = { usd: number; estimated: boolean; rung: 'a' | 'b' | 'c' | 'd' }
 
 type ParsedExchange = WarpQueryRow & {
   startMs: number
+  running: boolean
 }
 
 type ExchangeToolInfo = {
@@ -124,16 +128,27 @@ function warpDbPath(bundleId: string): string {
   )
 }
 
-function getDbCandidates(dbPathOverride?: string): string[] {
+// Linux and Windows locations from Warp's file-locations docs; Linux Preview
+// appends -preview to the warp-terminal directory.
+export function getDbCandidates(dbPathOverride?: string, platform: string = process.platform): string[] {
   if (dbPathOverride) return [dbPathOverride]
   if (process.env['WARP_DB_PATH']) return [process.env['WARP_DB_PATH']]
-  return [warpDbPath(WARP_STABLE_BUNDLE_ID), warpDbPath(WARP_PREVIEW_BUNDLE_ID)]
+  if (platform === 'win32') {
+    const localAppData = process.env['LOCALAPPDATA'] || join(homedir(), 'AppData', 'Local')
+    return [join(localAppData, 'warp', 'Warp', 'data', 'warp.sqlite')]
+  }
+  if (platform === 'linux') {
+    const stateHome = process.env['XDG_STATE_HOME'] || join(homedir(), '.local', 'state')
+    return [join(stateHome, 'warp-terminal', 'warp.sqlite'), join(stateHome, 'warp-terminal-preview', 'warp.sqlite')]
+  }
+  if (platform === 'darwin') return [warpDbPath(WARP_STABLE_BUNDLE_ID), warpDbPath(WARP_PREVIEW_BUNDLE_ID)]
+  return []
 }
 
 function normalizeModel(rawModel: string): string {
   const model = rawModel.trim()
   if (!model) return model
-  return modelAliases[model] ?? model
+  return ownValue(modelAliases, model) ?? model
 }
 
 function modelDisplayName(model: string): string {
@@ -234,7 +249,7 @@ function conversationCostUsd(rawConversationData: string): WarpCost | null {
   if (!meta) return null
 
   const providerCents = safeNumber(meta.total_provider_cost_in_cents)
-  if (providerCents > 0) return { usd: providerCents / 100, estimated: false }
+  if (providerCents > 0) return { usd: providerCents / 100, estimated: false, rung: 'a' }
 
   const charged = meta.total_charged_usage
   if (charged) {
@@ -245,14 +260,14 @@ function conversationCostUsd(rawConversationData: string): WarpCost | null {
       safeNumber(charged.input_cache_write_cost_in_cents) +
       safeNumber(charged.platform_cost_in_cents) +
       safeNumber(charged.web_search_cost_in_cents)
-    if (cents > 0) return { usd: cents / 100, estimated: false }
+    if (cents > 0) return { usd: cents / 100, estimated: false, rung: 'b' }
   }
 
   const billedCents = safeNumber(meta.total_billed_cost_in_cents)
-  if (billedCents > 0) return { usd: billedCents / 100, estimated: false }
+  if (billedCents > 0) return { usd: billedCents / 100, estimated: false, rung: 'c' }
 
   const credits = safeNumber(meta.credits_spent)
-  if (credits > 0) return { usd: credits * CREDIT_USD_RATE, estimated: true }
+  if (credits > 0) return { usd: credits * CREDIT_USD_RATE, estimated: true, rung: 'd' }
 
   return null
 }
@@ -266,6 +281,59 @@ function allocateCost(weights: number[], totalUsd: number): number[] {
   const totalWeight = normalized.reduce((sum, w) => sum + w, 0)
   if (totalWeight === 0) return normalized.map(() => totalUsd / normalized.length)
   return normalized.map(w => (totalUsd * w) / totalWeight)
+}
+
+// Warp records usage per conversation, not per exchange, so every parse
+// re-splits the running total over all finished exchanges, and a later
+// exchange's spend would move onto earlier days. Exchanges the previous parse
+// cached keep their share; only the growth since then is split, over the new
+// exchanges (or added to the latest one when there is none). A total that
+// shrank, a removed exchange, or a cost that changed rung falls back to the
+// fresh split. The total also grows while an exchange runs, so a running
+// exchange takes its share of the growth and that share is held back until it
+// finishes, instead of landing on the finished exchange before it. A running
+// exchange whose row is pruned was never cached, so its time is gone with it;
+// its held share stays in the conversation total and lands on the latest
+// remaining exchange, like any growth with no new exchange.
+export function keepCachedWarpShares(prior: CachedFile | undefined, parsed: ParsedProviderCall[]): ParsedProviderCall[] {
+  const calls = parsed.filter(c => !c.inProgress)
+  const running = parsed.filter(c => c.inProgress)
+  if (!prior) return calls
+  const cached = new Map(prior.turns.flatMap(t => t.calls).map(c => [c.deduplicationKey, c]))
+  const current = new Set(calls.map(c => c.deduplicationKey))
+  // An exchange the cache held is gone: the old shares no longer add up to
+  // anything Warp reports, so split the current total fresh.
+  if ([...cached.keys()].some(key => !current.has(key))) return calls
+  const kept = calls.filter(c => cached.has(c.deduplicationKey))
+  if (kept.length === 0) return calls
+  const billed = calls[0]!.costFromBilling === true
+  if (billed && kept.some(c => {
+    const prev = cached.get(c.deduplicationKey)!
+    // A cache written before the rung was stored has none: it re-splits once.
+    return prev.costUSD === undefined || prev.costRung !== c.costRung
+  })) return calls
+
+  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
+  const keptTokens = sum(kept.map(c => cached.get(c.deduplicationKey)!.usage.inputTokens))
+  const keptCost = billed ? sum(kept.map(c => cached.get(c.deduplicationKey)!.costUSD!)) : 0
+  const deltaTokens = sum(calls.map(c => c.inputTokens)) - keptTokens
+  const deltaCost = billed ? sum(calls.map(c => c.costUSD)) - keptCost : 0
+  if (deltaTokens < 0 || deltaCost < -1e-9) return calls
+
+  const fresh = calls.filter(c => !cached.has(c.deduplicationKey))
+  const targets = fresh.length + running.length > 0 ? [...fresh, ...running] : [calls[calls.length - 1]!]
+  const tokenShares = allocateTokens(targets.map(c => c.inputTokens), deltaTokens)
+  const costShares = allocateCost(targets.map(c => c.costUSD), Math.max(0, deltaCost))
+
+  return calls.map(call => {
+    const prev = cached.get(call.deduplicationKey)
+    const t = targets.indexOf(call)
+    const inputTokens = (prev?.usage.inputTokens ?? 0) + (t >= 0 ? tokenShares[t]! : 0)
+    const costUSD = billed
+      ? (prev?.costUSD ?? 0) + (t >= 0 ? costShares[t]! : 0)
+      : calculateCost(call.model, inputTokens, 0, 0, 0, 0)
+    return { ...call, inputTokens, costUSD }
+  })
 }
 
 function extractUserMessage(rawInput: string): string {
@@ -443,14 +511,24 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
           [conversationId],
         )
 
+        // Warp writes the conversation as a running exchange streams. A day
+        // with no write means the app quit or crashed mid-exchange and left its
+        // status unfinished for good, so the exchange is released as finished
+        // instead of holding its share back forever.
+        const modifiedMs = parseTimestamp(conversations[0]!.last_modified_at)
+        const abandoned = modifiedMs !== null && Date.now() - modifiedMs > RUNNING_EXCHANGE_TIMEOUT_MS
         const parsedExchanges: ParsedExchange[] = []
-        for (const exchange of exchanges) {
-          if (!isFinalStatus(exchange.output_status)) continue
+        for (const [index, exchange] of exchanges.entries()) {
+          const unfinished = !isFinalStatus(exchange.output_status)
+          // Only the newest exchange can still be running; an older unfinished
+          // one was abandoned and stays out, as before.
+          if (unfinished && index !== exchanges.length - 1) continue
+          const running = unfinished && !abandoned
           const startMs = parseTimestamp(exchange.start_ts)
           if (startMs === null) continue
-          parsedExchanges.push({ ...exchange, startMs })
+          parsedExchanges.push({ ...exchange, startMs, running })
         }
-        if (parsedExchanges.length === 0) return
+        if (!parsedExchanges.some(exchange => !exchange.running)) return
 
         const blocks = db.query<WarpBlockRow>(
           `SELECT block_id, start_ts, CAST(stylized_command AS BLOB) AS stylized_command
@@ -483,7 +561,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
           const projectPath = exchange.working_directory?.trim() || undefined
           const project = projectPath ? sanitizeProject(projectPath) : source.project
 
-          seenKeys.add(deduplicationKey)
+          if (!exchange.running) seenKeys.add(deduplicationKey)
           yield {
             provider: 'warp',
             model,
@@ -500,7 +578,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
             costIsEstimated: conversationCost ? conversationCost.estimated : true,
             // Rungs (a)-(d) are Warp's own billing record; keep them through
             // the cache. Rung (e) is the token floor, which stays re-priceable.
-            ...(conversationCost ? { costFromBilling: true } : {}),
+            ...(conversationCost ? { costFromBilling: true, costRung: conversationCost.rung } : {}),
+            ...(exchange.running ? { inProgress: true } : {}),
             tools: exchangeTools.tools,
             bashCommands: exchangeTools.bashCommands,
             timestamp,

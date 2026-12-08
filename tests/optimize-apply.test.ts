@@ -677,6 +677,48 @@ describe('runOptimizeApply end-to-end', () => {
     expect(existsSync(join(fx.home, '.zshrc'))).toBe(true)
   })
 
+  it('--yes applies two fixes that edit the same config file', async () => {
+    const fx = await makeFixture()
+    const mcpJson = join(fx.project, '.mcp.json')
+    await writeFile(mcpJson, JSON.stringify({ mcpServers: { a: { command: 'a' }, b: { command: 'b', alwaysLoad: true } } }, null, 2))
+    const findings = [
+      makeFinding('unused-mcp', CMD_FIX, { kind: 'mcp-remove', servers: ['a'] }),
+      makeFinding('mcp-alwaysload-hygiene', CMD_FIX, { kind: 'defer-alwaysload', servers: [{ server: 'b', paths: [mcpJson] }] }),
+    ]
+    const io = makeIo()
+    await runOptimizeApply([], undefined, applyOpts(fx, io, { findings, yes: true, ctx: { homeDir: fx.home, cwd: fx.project, claudeVersion: () => '2.1.200' } }))
+
+    expect(io.stderr()).toBe('')
+    expect(await readRecords(fx.actionsDir)).toHaveLength(2)
+    expect(JSON.parse(await readFile(mcpJson, 'utf-8')).mcpServers).toEqual({ b: { command: 'b' } })
+  })
+
+  it('rejects a fix whose file was edited outside this run after the plan was built', async () => {
+    const fx = await makeFixture()
+    const mcpJson = join(fx.project, '.mcp.json')
+    await writeFile(mcpJson, JSON.stringify({ mcpServers: { a: { command: 'a' } } }, null, 2))
+    const edited = JSON.stringify({ mcpServers: { a: { command: 'a' }, c: { command: 'c' } } }, null, 2)
+    const input = new PassThrough()
+    const io = makeIo()
+    const output = new Writable({
+      write(c, _e, cb) {
+        io.output.write(c)
+        if (String(c).includes('Apply all')) void writeFile(mcpJson, edited).then(() => input.end('a\n'))
+        cb()
+      },
+    })
+    const findings = [makeFinding('unused-mcp', CMD_FIX, { kind: 'mcp-remove', servers: ['a'] })]
+    const prevExit = process.exitCode
+    try {
+      await runOptimizeApply([], undefined, { ...applyOpts(fx, io, { findings }), input, output })
+
+      expect(io.stderr()).toContain('changed since the plan was built')
+      expect(await readFile(mcpJson, 'utf-8')).toBe(edited)
+    } finally {
+      process.exitCode = prevExit
+    }
+  })
+
   it('does not promise a re-measure when nothing was applied', async () => {
     const { fx, findings } = await threeFindingFixture()
     const io = makeIo('q\n')
@@ -957,12 +999,16 @@ describe('finding class', () => {
       'context-heavy-sessions': makeFinding('context-heavy-sessions', OPENER_FIX),
       'cost-outliers': makeFinding('cost-outliers', OPENER_FIX),
       'low-cache-hit-sessions': makeFinding('low-cache-hit-sessions', OPENER_FIX),
+      'one-hour-cache-unused': makeFinding('one-hour-cache-unused', PROMPT_FIX),
       'claude-md-too-long': makeFinding('claude-md-too-long', PROMPT_FIX),
       'bash-output-cap': makeFinding('bash-output-cap', SHELL_FIX),
       'unused-agents': makeFinding('unused-agents', CMD_FIX, { kind: 'archive', names: ['ghost'] }),
       'unused-skills': makeFinding('unused-skills', CMD_FIX, { kind: 'archive', names: ['ghost'] }),
       'unused-commands': makeFinding('unused-commands', CMD_FIX, { kind: 'archive', names: ['ghost'] }),
       'recurring-context': makeFinding('recurring-context', PROMPT_FIX),
+      'fast-mode-background': makeFinding('fast-mode-background', PROMPT_FIX),
+      'long-context-premium': makeFinding('long-context-premium', PROMPT_FIX),
+      'idle-compaction-blocked': makeFinding('idle-compaction-blocked', PROMPT_FIX),
     }
 
     const planCtx: PlanContext = { homeDir: fx.home, cwd: fx.project, shell: '/bin/zsh', claudeVersion: () => '2.1.130' }

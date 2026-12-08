@@ -6,8 +6,8 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 import { Hint } from './components/Hint'
 import { Panel } from './components/Panel'
 import { Sidebar, type Section } from './components/Sidebar'
-import { Splash } from './components/Splash'
 import { ToastHost } from './components/ToastHost'
+import { SplashThenNudge } from './components/StarNudge'
 import { UpdateBanner } from './components/UpdateBanner'
 import { rangeLabel, TopBar } from './components/TopBar'
 import { Window } from './components/Window'
@@ -381,6 +381,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const [claudeConfigSource, setClaudeConfigSource] = useState<string | null>(initialConfigSource)
   const [requestedScope, setScopeState] = useState<Scope>(initialScope)
   const [refreshToken, setRefreshToken] = useState(0)
+  // Bumped only by an explicit refresh (⌘R, the IDE command): the one refreshToken
+  // source that may count as asking for a keychain read.
+  const [userRefreshToken, setUserRefreshToken] = useState(0)
   const [projectFiltered, setProjectFiltered] = useState(initialProjectFiltered)
   // Combined reports unfiltered paired-device usage, so a project filter would
   // come back inside the aggregate. The filter wins, from the first poll.
@@ -528,8 +531,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   }, [overview.data, overview.error, overviewCold])
 
   // Telemetry onboarding page is hidden for now (component kept for later). On
-  // first launch, silently complete onboarding with the region-aware default
-  // (on outside EU/EEA/UK/CH, off inside); users change it in Settings. Bridge
+  // first launch, silently complete onboarding with the default (on); users
+  // change it in Settings. Bridge
   // calls stay typeof-guarded so an older preload degrades to no tracking.
   useEffect(() => {
     if (typeof codeburn.telemetryStatus !== 'function') return
@@ -674,7 +677,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       // the visible poll's own result is already under that exact memo key.) The
       // queue is deliberately serial. Results use the exact section memo keys,
       // then persist through usePolled so tomorrow's launch paints them before
-      // revalidation.
+      // revalidation. Compare and Optimize are left out: each runs up to a minute
+      // in the one FIFO serve child, so a click on any section queued behind it,
+      // and their small payloads persist, so a revisit paints from the snapshot.
       const reportTargets: Array<{ key: string; load: () => Promise<unknown> }> = [
         {
           key: reportMemoKey('sessions', targetPeriod, provider),
@@ -687,14 +692,6 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         {
           key: reportMemoKey('models', targetPeriod, provider, null, 'false'),
           load: () => codeburn.getModels(targetPeriod, provider, false, undefined, true),
-        },
-        {
-          key: reportMemoKey('comparemodels', targetPeriod, provider),
-          load: () => codeburn.getCompareModels(targetPeriod, provider, true),
-        },
-        {
-          key: reportMemoKey('optimize', targetPeriod, provider),
-          load: () => codeburn.getOptimizeReport(targetPeriod, provider, undefined, true),
         },
         {
           key: reportMemoKey('yield', targetPeriod, provider),
@@ -764,6 +761,18 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     refreshOverview()
     setRefreshToken(token => token + 1)
   }, [refreshOverview])
+  const userRefresh = useCallback(() => {
+    setUserRefreshToken(token => token + 1)
+    refreshVisible()
+  }, [refreshVisible])
+  // A refresh that arrives with a navigation runs after the new section has
+  // mounted, so a quota view it opens sees the bump and forces once.
+  const [refreshAfterNav, setRefreshAfterNav] = useState(false)
+  useEffect(() => {
+    if (!refreshAfterNav) return
+    setRefreshAfterNav(false)
+    userRefresh()
+  }, [refreshAfterNav, userRefresh])
 
   // A Settings action changed config that alters computed costs/currency
   // (currency/alias/plan/price-override). The electron read-cache is flushed CLI-
@@ -848,17 +857,17 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       else if (key === '9') navigate('periods')
       else if (key === '8') navigate('plans')
       else if (key === ',') navigate('settings')
-      else if (key === 'r') refreshVisible()
+      else if (key === 'r') userRefresh()
       else return
       event.preventDefault()
     }
 
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [refreshVisible, navigate, goBack, goForward])
+  }, [userRefresh, navigate, goBack, goForward])
 
   useEffect(() => codeburn.onIdeCommand?.(command => {
-    if (command.refresh) refreshVisible()
+    if (command.refresh) setRefreshAfterNav(true)
     const patch: Partial<NavState> = {}
     if (command.section && NAV_SECTIONS.has(command.section)) patch.section = command.section as Section
     if (command.period && isPeriod(command.period)) {
@@ -866,7 +875,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       Object.assign(patch, { period: command.period, range: null, visibleCount: INITIAL_VISIBLE })
     }
     if (Object.keys(patch).length > 0) commitNav(patch)
-  }), [commitNav, refreshVisible])
+  }), [commitNav])
 
   const onPeriodChange = (value: string) => {
     if (isPeriod(value)) {
@@ -986,7 +995,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     <Window>
       <Sidebar active={section} onNavigate={navigate} status={<StatusLine polled={overview} snapshot={headlineSnapshot} />} />
       <ToastHost />
-      <Splash hasData={overview.data != null || headlineSnapshot != null} hasError={overview.error != null && !overviewCold} />
+      <SplashThenNudge hasData={overview.data != null || headlineSnapshot != null} hasError={overview.error != null && !overviewCold} />
       <div className="ct" aria-busy={refreshing}>
         <div className={refreshing ? 'switch-line on' : 'switch-line'} aria-hidden="true" />
         <UpdateBanner />
@@ -994,9 +1003,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         <DailyBudgetBanner payload={overview.data ?? null} provider={provider} />
         <ErrorBoundary key={section}>
         {section === 'plans' ? (
-          <Plans period={period} refreshToken={refreshToken} onNavigate={navigate} ready={ready} />
+          <Plans period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} ready={ready} />
         ) : section === 'settings' ? (
-          <Settings period={period} refreshToken={refreshToken} onNavigate={navigate} initialPane={settingsPane} claudeConfigs={claudeConfigs} claudeConfigSource={claudeConfigSource} onConfigMutated={onConfigMutated} scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />
+          <Settings period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} initialPane={settingsPane} claudeConfigs={claudeConfigs} claudeConfigSource={claudeConfigSource} onConfigMutated={onConfigMutated} scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />
         ) : section === 'plugins' ? (
           <PluginsSection onNavigate={navigate} />
         ) : (

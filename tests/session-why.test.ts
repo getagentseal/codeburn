@@ -3,10 +3,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { getModelCosts, loadPricing } from '../src/models.js'
-import { buildSessionWhy, errorCause, findingText, redact, renderSessionWhyText, type SessionWhy, type WhyFinding } from '../src/session-why.js'
+import { calculateCost, getModelCosts, loadPricing } from '../src/models.js'
+import { buildSessionWhy, partsOf, errorCause, findingText, fitWhyJson, redact, renderSessionWhyText, type SessionWhy, type WhyFinding } from '../src/session-why.js'
 import { CLEARED, REDIRECTED } from './setup/env-isolation-vars.js'
 
 const SID = '0c4f6c1e-5a7b-4e43-9d0e-2b1f7a6c9e10'
@@ -222,6 +222,34 @@ describe('session cost diagnosis: independent recomputation', () => {
   })
 })
 
+describe('session cost diagnosis: long-context parts', () => {
+  it('a call above the long-context threshold splits into parts that add up to its cost', () => {
+    for (const model of ['claude-haiku-5-5', 'gpt-5.5']) {
+      expect(getModelCosts(model)!.longContextTier).toBeDefined()
+      const usage = { inputTokens: 2000, outputTokens: 1000, cacheCreationInputTokens: 3000, cacheReadInputTokens: 280_000, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 }
+      const costUSD = calculateCost(model, 2000, 1000, 3000, 280_000, 0, 'standard', 0, 'claude')
+      const p = partsOf({ model, provider: 'claude', speed: 'standard', usage, costUSD } as Parameters<typeof partsOf>[0])
+      expect(p.input + p.output + p.cacheRead + p.cacheWrite + p.webSearch).toBeCloseTo(costUSD, 12)
+    }
+  })
+
+  it('negative token counts do not move the parts to another tier than the call', () => {
+    const model = 'claude-haiku-5-5'
+    const usage = { inputTokens: -200_000, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 250_001, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 }
+    const costUSD = calculateCost(model, -200_000, 0, 0, 250_001, 0, 'standard', 0, 'claude')
+    const p = partsOf({ model, provider: 'claude', speed: 'standard', usage, costUSD } as Parameters<typeof partsOf>[0])
+    expect(p.input + p.output + p.cacheRead + p.cacheWrite + p.webSearch).toBeCloseTo(costUSD, 12)
+  })
+
+  it('one-hour cache writes count toward the tier the parts are priced at', () => {
+    const model = 'claude-haiku-5-5'
+    const usage = { inputTokens: 1, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 }
+    const costUSD = calculateCost(model, 1, 0, 0, 0, 0, 'standard', 250_001, 'claude')
+    const p = partsOf({ model, provider: 'claude', speed: 'standard', usage, cacheCreationOneHourTokens: 250_001, costUSD } as Parameters<typeof partsOf>[0])
+    expect(p.input + p.output + p.cacheRead + p.cacheWrite + p.webSearch).toBeCloseTo(costUSD, 12)
+  })
+})
+
 describe('session cost diagnosis: rules', () => {
   it('flags the costly prompt with its median multiple and a one-tier-down repricing', () => {
     const [f] = find('hotspot')
@@ -256,6 +284,7 @@ describe('session cost diagnosis: rules', () => {
     const c = getModelCosts(FABLE)!
     expect(f!.writeUsd).toBeCloseTo(15_000 * c.cacheWriteCostPerToken * 1.6, 12)
     expect(f!.readUsd).toBeCloseTo(15_000 * c.cacheReadCostPerToken, 12)
+    expect(why.turns.map(x => x.compactions.length)).toEqual([0, 0, 1])
   })
 
   it('estimates the starting context from the first call and the later calls that read at least that much', () => {
@@ -280,6 +309,54 @@ describe('session cost diagnosis: rules', () => {
     const text = renderSessionWhyText(why)
     expect(text).toContain('ValueError: bad token')
     expect(text).toContain('If Haiku 4.5 can do these tasks')
+  })
+})
+
+describe('session cost diagnosis: request fields', () => {
+  type ModelStep = Extract<SessionWhy['turns'][number]['steps'][number], { kind: 'model' }>
+  type ToolStep = Extract<SessionWhy['turns'][number]['steps'][number], { kind: 'tool' }>
+  const models = (i: number) => why.turns[i]!.steps.filter((s): s is ModelStep => s.kind === 'model')
+  const tools = (i: number) => why.turns[i]!.steps.filter((s): s is ToolStep => s.kind === 'tool')
+
+  it('points each tool step at the model step that asked for it', () => {
+    expect(tools(0).map(s => [s.name, s.parent])).toEqual([['Bash', 0], ['Edit', 2], ['Bash', 4]])
+    expect(tools(1).map(s => [s.name, s.parent, why.turns[1]!.steps[s.parent]!.kind])).toEqual([['Agent', 0, 'model'], ['Agent', 0, 'model'], ['Bash', 3, 'model']])
+  })
+
+  it('marks tool calls that one message asked for together', () => {
+    expect(tools(1).map(s => s.parallel ?? null)).toEqual([{ index: 1, of: 2 }, { index: 2, of: 2 }, null])
+    expect(tools(0).every(s => s.parallel === undefined)).toBe(true)
+    expect(tools(2)[0]!.resultChars).toBe(60_000)
+    expect(tools(0)[1]!.resultChars).toBe('updated'.length)
+  })
+
+  it('gives each model step its cached share and role, and a cost basis only when not calculated', () => {
+    const m = models(0)
+    expect(m.map(s => [s.toolCalls, s.answer])).toEqual([[1, undefined], [1, undefined], [1, undefined], [0, true]])
+    expect(m[0]!.cachedPct).toBe(40)
+    expect(m.every(s => !('basis' in s))).toBe(true)
+    expect(models(1).map(s => s.toolCalls)).toEqual([2, 1, 0])
+    expect(models(1).at(-1)!.answer).toBe(true)
+  })
+})
+
+describe('session cost diagnosis: payload budget', () => {
+  const size = (w: SessionWhy) => Buffer.byteLength(JSON.stringify(w))
+
+  it('leaves a payload under budget alone and keeps the released tool step shape', () => {
+    expect(fitWhyJson(structuredClone(why))).toEqual(why)
+    const tools = why.turns.flatMap(t => [...t.steps, ...t.helpers.flatMap(h => h.steps)]).filter(s => s.kind === 'tool')
+    expect(tools.every(s => typeof s.isError === 'boolean' && 'detail' in s)).toBe(true)
+  })
+
+  it('drops whole step lists, cheapest helper first, then prompts, keeping totals and findings', () => {
+    const cheapest = why.turns.flatMap(t => t.helpers).filter(h => h.steps.length).sort((a, b) => a.cost - b.cost)[0]!
+    const fit = fitWhyJson(structuredClone(why), size(why) - 1)
+    expect(fit.turns.flatMap(t => t.helpers).find(h => h.id === cheapest.id)).toMatchObject({ steps: [], truncatedSteps: cheapest.steps.length })
+    expect(fit.turns.map(t => t.steps.length)).toEqual(why.turns.map(t => t.steps.length))
+    const all = fitWhyJson(structuredClone(why), 0)
+    expect(all.turns.every(t => t.steps.length === 0 && t.truncatedSteps && t.helpers.every(h => h.steps.length === 0))).toBe(true)
+    expect([all.cost, all.helperCost, all.findings]).toEqual([why.cost, why.helperCost, why.findings])
   })
 })
 
@@ -366,4 +443,143 @@ describe('session cost diagnosis: prompt boundaries, helpers waiting, dates, rou
     const f = { id: 'x', kind: 'hotspot', turn: 1, usd: 1.006, share: 0.5, calls: 2, toolCalls: 0, models: ['Fable 5.1'], median: 0.4, parts: { input: 0, output: 1.006, cacheRead: 0, cacheWrite: 0, webSearch: 0 }, tokens: { input: 0, output: 1, cacheRead: 0, cacheWrite: 0 }, alt: { model: 'Opus 5.5', cost: 0.504 } } as WhyFinding
     expect(findingText(f, why2).lines.join(' ')).toContain('the same tokens cost $0.50 (−$0.51)')
   })
+})
+
+describe('session cost diagnosis: agents', () => {
+  const SID3 = '5e2b7c40-1111-4e43-9d0e-2b1f7a6c9e12'
+  const notice = (toolUseId: string, status: string, result: string) =>
+    `<task-notification>\n<task-id>t-${toolUseId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<output-file>/tmp/${toolUseId}.output</output-file>\n<status>${status}</status>\n<summary>Agent finished</summary>\n<result>${result}</result>\n<usage><subagent_tokens>1</subagent_tokens></usage>\n</task-notification>`
+  const launched = (agentId: string) => ({ tur: { isAsync: true, status: 'async_launched', agentId } })
+  let dir = ''
+  let why3: SessionWhy
+  type Agent = SessionWhy['turns'][number]['helpers'][number]
+  const agent = (w: SessionWhy, id: string) => w.turns[0]!.helpers.find(h => h.id === id) as Agent
+
+  beforeAll(async () => {
+    dir = join(home, '.claude', 'projects', '-work-agents')
+    await mkdir(join(dir, SID3, 'subagents'), { recursive: true })
+    const m = transcript('2026-09-10T10:00:00.000Z')
+    m.prompt('Scan and document the repo.')
+    m.wait(1000)
+    m.call(FABLE, { out: 200, cr: 40_000, cw: 2_000 }, [
+      { id: 'q1', name: 'Agent', input: { description: 'Scan repo', prompt: 'Scan the repo for dead code.\n' + 'x'.repeat(3_970), subagent_type: 'Explore', run_in_background: true } },
+      { id: 'q2', name: 'Agent', input: { description: 'Write docs', prompt: 'y'.repeat(800), subagent_type: 'general-purpose', run_in_background: true } },
+      { id: 'q4', name: 'Agent', input: { description: 'Lint', prompt: 'lint', subagent_type: 'general-purpose', run_in_background: true } },
+    ])
+    m.result('q1', 'Async agent launched successfully.', 5, launched('k1'))
+    m.result('q2', 'Async agent launched successfully.', 5, launched('k2'))
+    m.result('q4', 'Async agent launched successfully.', 5, launched('k4'))
+    m.call(FABLE, { out: 50, cr: 42_000, cw: 300 })
+    m.wait(20_000)
+    m.raw({ type: 'queue-operation', operation: 'enqueue', content: notice('q4', 'killed', '') })
+    m.wait(40_000)
+    m.raw({ type: 'queue-operation', operation: 'enqueue', content: notice('q1', 'completed', 'r'.repeat(2_000)) })
+    m.raw({ type: 'queue-operation', operation: 'dequeue' })
+    m.wait(3_000)
+    m.raw({ type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: notice('q1', 'completed', 'r'.repeat(2_000)) } })
+    m.call(FABLE, { out: 300, cr: 42_300, cw: 600 })
+    await writeFile(join(dir, `${SID3}.jsonl`), m.lines.join('\n') + '\n')
+
+    const helper = async (agentId: string, meta: Record<string, string>, start: string, write: (h: ReturnType<typeof transcript>) => void) => {
+      const h = transcript(start)
+      h.raw({ type: 'user', isSidechain: true, message: { role: 'user', content: 'task' } })
+      write(h)
+      await writeFile(join(dir, SID3, 'subagents', `agent-${agentId}.jsonl`), h.lines.join('\n') + '\n')
+      await writeFile(join(dir, SID3, 'subagents', `agent-${agentId}.meta.json`), JSON.stringify(meta))
+    }
+    await helper('k1', { agentType: 'Explore', description: 'Scan repo', toolUseId: 'q1' }, '2026-09-10T10:00:03.500Z', h => {
+      h.wait(1000); h.call(SONNET, { in: 3_000, out: 1_000, cr: 0, cw: 12_000 })
+      h.wait(1000); h.call(SONNET, { out: 400, cr: 15_000, cw: 1_000 }, [{ id: 'nn1', name: 'Agent', input: { description: 'Deep scan', prompt: 'z'.repeat(400), subagent_type: 'Explore', run_in_background: true } }])
+      h.result('nn1', 'Async agent launched successfully.', 5, launched('k3'))
+      h.wait(20_000)
+      h.raw({ type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: notice('nn1', 'completed', 'w'.repeat(1_200)) } })
+      h.wait(1000); h.call(SONNET, { out: 600, cr: 16_000, cw: 900 })
+    })
+    await helper('k3', { agentType: 'Explore', description: 'Deep scan', toolUseId: 'nn1' }, '2026-09-10T10:00:10.000Z', h => { h.wait(1000); h.call(SONNET, { out: 700, cr: 0, cw: 9_000 }) })
+    await helper('k2', { agentType: 'general-purpose', description: 'Write docs', toolUseId: 'q2' }, '2026-09-10T10:00:04.000Z', h => { h.wait(1000); h.call(SONNET, { out: 300, cr: 0, cw: 6_000 }) })
+    await helper('k4', { agentType: 'general-purpose', description: 'Lint', toolUseId: 'q4' }, '2026-09-10T10:00:04.000Z', h => { h.wait(1000); h.call(SONNET, { out: 100, cr: 0, cw: 5_000 }) })
+    why3 = await buildSessionWhy(join(dir, `${SID3}.jsonl`))
+  })
+
+  it('reads the hand-back from the queued notification and from the notification line, and ends the step there', () => {
+    const k1 = agent(why3, 'agent-k1')
+    expect(k1).toMatchObject({ parentId: null, agentType: 'Explore', background: true, state: 'done', task: 'Scan the repo for dead code.', taskTokensEst: 1_000, reportTokensEst: 500, handedBackIn: 3 })
+    expect([k1.delegatedAt, k1.handedBackAt]).toEqual(['2026-09-10T10:00:03.000Z', '2026-09-10T10:01:05.015Z'])
+    const k3 = agent(why3, 'agent-k3')
+    expect(k3).toMatchObject({ parentId: 'agent-k1', nested: true, state: 'done', reportTokensEst: 300, handedBackIn: 3, handedBackAt: '2026-09-10T10:00:29.505Z' })
+    const spawn = why3.turns[0]!.steps.find(s => s.kind === 'tool' && s.label === 'Scan repo')!
+    expect(spawn.end - spawn.start).toBe(62_015)
+    const nested = k1.steps.find(s => s.kind === 'tool')!
+    expect(nested.end - nested.start).toBe(20_005)
+    expect(k1.toolCalls).toBe(1)
+  })
+
+  it('marks helpers done, stopped by a kill or by the session ending, or still running', () => {
+    expect(['agent-k1', 'agent-k2', 'agent-k3', 'agent-k4'].map(id => agent(why3, id).state)).toEqual(['done', 'stopped', 'done', 'stopped'])
+    expect(agent(why3, 'agent-k4').handedBackAt).toBe('2026-09-10T10:00:25.015Z')
+    expect(agent(why3, 'agent-k2')).toMatchObject({ handedBackAt: null, handedBackIn: null, handBackCost: 0, reportTokensEst: 0 })
+  })
+
+  it('calls a helper with no hand-back running while it was active minutes ago', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-09-10T10:05:00.000Z'))
+    try {
+      const live = await buildSessionWhy(join(dir, `${SID3}.jsonl`))
+      expect(agent(live, 'agent-k2').state).toBe('running')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('gives each request its usage row in order, and splits the cost by kind', () => {
+    const k1 = agent(why3, 'agent-k1')
+    const rows = k1.steps.filter(s => s.kind === 'model')
+    expect(rows.map(s => s.tokens)).toEqual([
+      { input: 3_000, output: 1_000, cacheRead: 0, cacheWrite: 12_000 }, { input: 2, output: 400, cacheRead: 15_000, cacheWrite: 1_000 }, { input: 2, output: 600, cacheRead: 16_000, cacheWrite: 900 },
+    ])
+    expect(rows.reduce((s, r) => s + r.cost, 0)).toBeCloseTo(k1.cost, 12)
+    expect(k1.requests).toBe(3)
+    expect(k1.firstCallAt).toBe('2026-09-10T10:00:03.500Z')
+    const p = k1.parts
+    expect(p.input + p.output + p.cacheRead + p.cacheWrite + p.webSearch).toBeCloseTo(k1.cost, 12)
+    const c = getModelCosts(SONNET)!
+    expect(k1.cacheSaving).toBeCloseTo(31_000 * (c.inputCostPerToken - c.cacheReadCostPerToken), 12)
+    expect(k1.handBackCost).toBeCloseTo(500 * getModelCosts(FABLE)!.cacheWriteCostPerToken, 12)
+    const t = why3.turns[0]!
+    expect(t.helperCost).toBeCloseTo(t.helpers.reduce((s, h) => s + h.cost, 0), 12)
+  })
+})
+
+describe('session cost diagnosis: many helpers', () => {
+  // Holding every helper's tool output until the steps were built ran a
+  // 1,900-helper session out of heap in the desktop app.
+  // The heap figure is the same on every platform; Windows runners are only too slow
+  // to write 2,000 helper transcripts inside a test budget.
+  it.skipIf(process.platform === 'win32')('explains a session with 2,000 helpers under a small heap', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codeburn-why-many-'))
+    try {
+      const dir = join(root, '.claude', 'projects', '-work-demo')
+      await mkdir(join(dir, SID, 'subagents'), { recursive: true })
+      const n = 2000
+      const m = transcript('2026-09-10T10:00:00.000Z')
+      m.prompt('Fan out.')
+      m.call(FABLE, { out: 100, cr: 10_000, cw: 1_000 }, Array.from({ length: n }, (_, i) => ({ id: `a${i}`, name: 'Agent', input: { description: `Helper ${i}`, prompt: 'p' } })))
+      for (let i = 0; i < n; i++) m.result(`a${i}`, 'done', 10)
+      await writeFile(join(dir, `${SID}.jsonl`), m.lines.join('\n') + '\n')
+      // The check mark makes each output a two-byte string in memory, so half the
+      // bytes on disk show the same retention.
+      const output = (i: number) => Array.from({ length: 250 }, (_, l) => `✓ helper ${i} line ${l} ${'x'.repeat(80)}`).join('\n')
+      for (let i = 0; i < n; i++) {
+        const h = transcript('2026-09-10T10:00:05.000Z')
+        h.raw({ type: 'user', message: { role: 'user', content: 'go' } })
+        h.call(SONNET, { out: 50, cr: 1_000, cw: 100 }, [{ id: `b${i}`, name: 'Bash', input: { command: 'make' } }])
+        h.result(`b${i}`, output(i), 100)
+        h.call(SONNET, { out: 50, cr: 1_000, cw: 100 })
+        await writeFile(join(dir, SID, 'subagents', `agent-x${i}.jsonl`), h.lines.map(l => l.replace('"sessionId"', '"isSidechain":true,"sessionId"')).join('\n') + '\n')
+        await writeFile(join(dir, SID, 'subagents', `agent-x${i}.meta.json`), JSON.stringify({ agentType: 'general-purpose', description: `Helper ${i}`, toolUseId: `a${i}` }))
+      }
+      const env = { ...cliEnv(), CLAUDE_CONFIG_DIR: join(root, '.claude'), CODEBURN_CACHE_DIR: join(root, '.cache', 'codeburn') }
+      const run = spawnSync(process.execPath, ['--max-old-space-size=128', '--import', 'tsx', 'src/cli.ts', 'sessions', '--id', SID, '--why', '--format', 'json'], { cwd: process.cwd(), env, encoding: 'utf-8', timeout: 300_000, maxBuffer: 64 * 1024 * 1024 })
+      expect(run.status, run.stderr.slice(-2000)).toBe(0)
+      expect((JSON.parse(run.stdout) as SessionWhy).helperCount).toBe(n)
+    } finally { await rm(root, { recursive: true, force: true }) }
+  }, 360_000)
 })

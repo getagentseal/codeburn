@@ -30,6 +30,7 @@
 "South African Rand" = "Rand sud-africain";
 "Danish Krone" = "Couronne danoise";
 "Romanian Leu" = "Leu roumain";
+"Russian Ruble" = "Rouble russe";
 "All" = "Tout";
 "Plan" = "Forfait";
 "Trend" = "Tendance";
@@ -224,9 +225,10 @@
 "resets in %@" = "réinitialisation dans %@";
 "Change accent color" = "Changer la couleur d'accent";
 "Copy update command to clipboard" = "Copier la commande de mise à jour";
-"Enjoying CodeBurn?" = "Vous aimez CodeBurn ?";
-"Star us on GitHub" = "Mettez-nous une étoile sur GitHub";
-"Hide this banner" = "Masquer cette bannière";
+"Enjoying CodeBurn?" = "Vous appréciez CodeBurn ?";
+"If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open." = "S'il vous est utile, une étoile sur GitHub nous ferait très plaisir. Elle aide le projet à rester gratuit et ouvert.";
+"Not now" = "Plus tard";
+"Star on GitHub" = "Ajouter une étoile sur GitHub";
 "CSV (folder)" = "CSV (dossier)";
 "JSON" = "JSON";
 "Export" = "Exporter";
@@ -241,6 +243,7 @@
 "Saved %@ with local models" = "%@ économisés avec des modèles locaux";
 "%1$lld of %2$lld devices" = "%1$lld appareil(s) sur %2$lld";
 "%@ · local" = "%@ · local";
+"Unattributed" = "Non attribué";
 
 /* MARK: Period strip and date picker */
 "Clear" = "Effacer";
@@ -339,6 +342,7 @@
 "Cache hit" = "Cache touché";
 "Cost / session" = "Coût / session";
 "Cost/edit" = "Coût/modif";
+"%@/edit" = "%@/edit";
 "Save ~%1$@ / ~%2$@ tokens · 1 finding" = "Économie ~%1$@ / ~%2$@ tokens · 1 constat";
 "Save ~%1$@ / ~%2$@ tokens · %3$lld findings" = "Économie ~%1$@ / ~%2$@ tokens · %3$lld constats";
 "Favorite model" = "Modèle favori";
@@ -424,6 +428,7 @@
 "%@%% in deficit" = "%@%% de déficit";
 "%@%% in reserve" = "%@%% en réserve";
 "%1$@ · hits 100%% %2$@" = "%1$@ · atteint 100%% %2$@";
+"%@ · lasts until reset" = "%@ · tient jusqu'à la réinitialisation";
 "%1$@ · %2$@ at reset" = "%1$@ · %2$@ à la réinitialisation";
 "On pace: %1$@ at reset · hits 100%% %2$@" = "En rythme : %1$@ à la réinitialisation · atteint 100%% %2$@";
 "Based on last cycle: %@" = "D'après le dernier cycle : %@";
@@ -644,6 +649,7 @@
 "%@ today" = "%@ aujourd'hui";
 "%@ tok today" = "%@ tok aujourd'hui";
 "%lld%% left" = "%lld%% restant";
+"out %@" = "épuisé %@";
 
 /* MARK: Codex credit limit */
 "Monthly" = "Mensuel";
@@ -717,9 +723,12 @@
 "Input tokens reused from this provider's prompt cache today — not fresh input (arrow.down), not cache writes, and already priced at the cache-read rate inside the burned figure." = "Tokens d'entrée réutilisés aujourd'hui depuis le cache de prompts de ce fournisseur — pas une entrée fraîche (arrow.down), pas une écriture de cache, et déjà tarifés au taux de lecture cache dans le chiffre consommé.";
 
 /* MARK: Quota crossing notifications */
-"%1$@ · %2$@ at 80%%" = "%1$@ · %2$@ à 80%%";
+"%1$@ · %2$@ at %3$lld%%" = "%1$@ · %2$@ à %3$lld%%";
 "%1$@ · %2$@ limit reached" = "%1$@ · %2$@ limite atteinte";
+"%1$@ %2$@ runs out at %3$@" = "%1$@ %2$@ épuisé à %3$@";
+"At this pace. Resets %@." = "À ce rythme. Réinitialisation %@.";
 "Quota crossings (%1$lld%% and %2$lld%%)" = "Franchissements de quota (%1$lld%% et %2$lld%%)";
+"Warn at" = "Avertir à";
 
 /* MARK: Privacy */
 "Privacy" = "Confidentialité";

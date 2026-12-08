@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll, afterEach, beforeEach, vi } from 'vitest'
+import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest'
 import { Writable } from 'node:stream'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, utimesSync } from 'fs'
 import { tmpdir } from 'os'
@@ -19,7 +19,12 @@ const FAKE_HOME_FOR_MOCK = process.env['CODEBURN_TEST_FAKE_HOME']!
 import {
   detectBloatedClaudeMd,
   detectUnusedMcp,
+  detectMcpDeferralOff,
+  detectMcpAlwaysLoadHygiene,
+  mcpNamespace,
   detectBashBloat,
+  detectIdleCompactionBlocked,
+  commandNames,
   detectGhostCommands,
   detectDuplicateReads,
   detectJunkReads,
@@ -30,15 +35,18 @@ import {
   scanAndDetect,
   detectRecurringContext,
   renderOptimize,
+  findingPricing,
   type SessionOpener,
   type ToolCall,
 } from '../src/optimize.js'
+import { setPriceOverrides } from '../src/models.js'
 import {
   estimateContextBudget,
   discoverProjectCwd,
 } from '../src/context-budget.js'
 import type { ProjectSummary } from '../src/types.js'
 import { runOptimizeApply } from '../src/act/optimize-apply.js'
+import { planFor } from '../src/act/plans.js'
 
 // ============================================================================
 // Helpers for filesystem fixtures
@@ -167,7 +175,47 @@ describe('loadMcpConfigs', () => {
     }))
     const servers = loadMcpConfigs([projectDir])
     expect(servers.has('plugin_context7_context7')).toBe(true)
-    expect(servers.get('plugin_context7_context7')!.original).toBe('plugin:context7:context7')
+    expect(servers.get('plugin_context7_context7')!.originals).toEqual(['plugin:context7:context7'])
+  })
+
+  it('normalizes every character outside letters, digits, _ and - the way tool names do', () => {
+    const root = makeFixtureRoot()
+    const projectDir = join(root, 'myapp')
+    mkdirSync(projectDir, { recursive: true })
+    writeFile(join(projectDir, '.mcp.json'), JSON.stringify({ mcpServers: { 'docs.local': { command: 'x' } } }))
+    touchOld(join(projectDir, '.mcp.json'), 30)
+    expect([...loadMcpConfigs([projectDir]).keys()]).toEqual(['docs_local'])
+    const calls = [{ name: 'mcp__docs_local__search', input: {}, sessionId: 's1', project: 'p' }] as unknown as ToolCall[]
+    expect(detectUnusedMcp(calls, [], new Set([projectDir]), [])).toBeNull()
+  })
+
+  it('keeps every config name that maps to one namespace, so removal reaches each file', () => {
+    const root = makeFixtureRoot()
+    const projectDir = join(root, 'myapp')
+    mkdirSync(projectDir, { recursive: true })
+    writeFile(join(projectDir, '.mcp.json'), JSON.stringify({ mcpServers: { 'a.b': { command: 'x' } } }))
+    writeFile(join(projectDir, '.claude', 'settings.json'), JSON.stringify({ mcpServers: { 'a:b': { command: 'y' } } }))
+    touchOld(join(projectDir, '.mcp.json'), 30)
+    touchOld(join(projectDir, '.claude', 'settings.json'), 30)
+    expect(loadMcpConfigs([projectDir]).get('a_b')!.originals.sort()).toEqual(['a.b', 'a:b'])
+    const finding = detectUnusedMcp([], [], new Set([projectDir]), [])!
+    const plan = planFor(finding, { homeDir: root, cwd: projectDir })!
+    expect(plan.changes.map(c => c.path).sort()).toEqual([join(projectDir, '.claude', 'settings.json'), join(projectDir, '.mcp.json')])
+  })
+
+  it('credits a call to the longest configured server, "a__b" over "a"', () => {
+    const root = makeFixtureRoot()
+    const projectDir = join(root, 'myapp')
+    mkdirSync(projectDir, { recursive: true })
+    writeFile(join(projectDir, '.mcp.json'), JSON.stringify({ mcpServers: { a: { command: 'x' }, a__b: { command: 'y' } } }))
+    touchOld(join(projectDir, '.mcp.json'), 30)
+    const unusedAfter = (name: string) => {
+      const calls = [{ name, input: {}, sessionId: 's1', project: 'p' }] as unknown as ToolCall[]
+      const apply = detectUnusedMcp(calls, [], new Set([projectDir]), [])!.apply
+      return apply?.kind === 'mcp-remove' ? apply.servers : []
+    }
+    expect(unusedAfter('mcp__a__b__c')).toEqual(['a'])
+    expect(unusedAfter('mcp__a__c')).toEqual(['a__b'])
   })
 
   it('handles malformed JSON without crashing', () => {
@@ -194,6 +242,12 @@ describe('localMcpServerNames', () => {
     const names = localMcpServerNames([projectDir])
 
     expect([...names].sort()).toEqual(['claude_ai_homegrown', 'fromMcpJson', 'plugin_ctx_ctx', 'scoped'])
+  })
+
+  it('ignores mcpServers in ~/.claude/settings.json, which Claude Code does not read', () => {
+    const home = makeFixtureRoot()
+    writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({ mcpServers: { fromSettings: {} } }))
+    expect(localMcpServerNames([], home).size).toBe(0)
   })
 
   it('contributes no names when ~/.claude.json cannot be parsed', () => {
@@ -227,7 +281,7 @@ describe('detectUnusedMcp', () => {
     mkdirSync(projectDir, { recursive: true })
     writeFile(join(projectDir, '.mcp.json'), JSON.stringify({ mcpServers: { ghost: { command: 'x' } } }))
     touchOld(join(projectDir, '.mcp.json'), 30)
-    const slice = (primary: boolean) => ({ sessionId: 's1', mcpBreakdown: {}, projectSplit: { primaryProject: 'a', primaryProjectPath: '/a', primary } })
+    const slice = (primary: boolean) => ({ sessionId: 's1', mcpBreakdown: {}, turns: [{ assistantCalls: [{ provider: 'claude' }] }], projectSplit: { primaryProject: 'a', primaryProjectPath: '/a', primary } })
     const projects = [
       { project: 'a', projectPath: '/a', sessions: [slice(true)] },
       { project: 'b', projectPath: '/b', sessions: [slice(false)] },
@@ -235,6 +289,60 @@ describe('detectUnusedMcp', () => {
     const split = detectUnusedMcp([], projects, new Set([projectDir]), [])
     const single = detectUnusedMcp([], projects.slice(0, 1), new Set([projectDir]), [])
     expect(split!.tokensSaved).toBe(single!.tokensSaved)
+  })
+
+  it('charges only Claude sessions', () => {
+    const root = makeFixtureRoot()
+    const projectDir = join(root, 'myapp')
+    mkdirSync(projectDir, { recursive: true })
+    writeFile(join(projectDir, '.mcp.json'), JSON.stringify({ mcpServers: { ghost: { command: 'x' } } }))
+    touchOld(join(projectDir, '.mcp.json'), 30)
+    const session = (sessionId: string, provider: string) => ({ sessionId, mcpBreakdown: {}, turns: [{ assistantCalls: [{ provider }] }] })
+    const sessions = [session('c1', 'claude'), ...Array.from({ length: 9 }, (_, i) => session(`x${i}`, 'codex'))]
+    const projects = [{ project: 'a', projectPath: '/a', sessions }] as unknown as ProjectSummary[]
+    expect(detectUnusedMcp([], projects, new Set([projectDir]), [])!.tokensSaved).toBe(2000)
+  })
+
+  it('leaves a never-called server to unused-mcp alone, so its schema is charged once', () => {
+    for (const idle of [{ command: 'x' }, { command: 'x', alwaysLoad: true }]) {
+      const root = makeFixtureRoot()
+      const projectDir = join(root, 'myapp')
+      mkdirSync(projectDir, { recursive: true })
+      writeFile(join(projectDir, '.mcp.json'), JSON.stringify({ mcpServers: { idle, used: { command: 'y' } } }))
+      touchOld(join(projectDir, '.mcp.json'), 30)
+      const session = (sessionId: string) => ({ sessionId, mcpBreakdown: { used: { calls: 3 } }, turns: [{ assistantCalls: [{ provider: 'claude' }] }] })
+      const projects = [{ project: 'a', projectPath: '/a', sessions: ['s1', 's2', 's3'].map(session) }] as unknown as ProjectSummary[]
+      const cwds = new Set([projectDir])
+
+      const unused = detectUnusedMcp([], projects, cwds, [])!
+      const servers = new Set(unused.apply!.kind === 'mcp-remove' ? unused.apply!.servers.map(mcpNamespace) : [])
+      const findings = [
+        unused,
+        detectMcpDeferralOff([], projects, cwds, [], FAKE_HOME_FOR_MOCK, undefined, servers),
+        detectMcpAlwaysLoadHygiene(projects, cwds, [], [], undefined, servers),
+      ]
+      expect(findings.reduce((sum, f) => sum + (f?.tokensSaved ?? 0), 0)).toBe(2 * 2000 * 3)
+    }
+  })
+
+  describe('measured dollars', () => {
+    beforeAll(() => setPriceOverrides({ 'measured-test-model': { input: 4, output: 20 } }))
+    afterAll(() => setPriceOverrides({}))
+
+    it('prices the schema at each session model input rate, unpriced sessions at the blended rate', () => {
+      const root = makeFixtureRoot()
+      const projectDir = join(root, 'myapp')
+      mkdirSync(projectDir, { recursive: true })
+      writeFile(join(projectDir, '.mcp.json'), JSON.stringify({ mcpServers: { ghost: { command: 'x' } } }))
+      touchOld(join(projectDir, '.mcp.json'), 30)
+      const session = (sessionId: string, model: string) => ({ sessionId, mcpBreakdown: {}, turns: [{ assistantCalls: [{ model, provider: 'claude' }] }] })
+      const projects = [
+        { project: 'a', projectPath: '/a', sessions: [session('s1', 'measured-test-model'), session('s2', 'unpriced-test-model')] },
+      ] as unknown as ProjectSummary[]
+      const finding = detectUnusedMcp([], projects, new Set([projectDir]), [], findingPricing(projects, 1e-6))!
+      expect(finding.tokensSaved).toBe(4000)
+      expect(finding.savingsUSD).toBeCloseTo(2000 * 4e-6 + 2000 * 1e-6, 12)
+    })
   })
 
   it('does not flag servers configured within 24 hours', () => {
@@ -283,10 +391,79 @@ describe('detectBashBloat', () => {
     expect(detectBashBloat()).toBeNull()
   })
 
+  it('does not flag when the settings env block sets the cap', () => {
+    delete process.env['BASH_MAX_OUTPUT_LENGTH']
+    const cwd = makeFixtureRoot()
+    writeFile(join(cwd, '.claude', 'settings.json'), JSON.stringify({ env: { BASH_MAX_OUTPUT_LENGTH: '10000' } }))
+    expect(detectBashBloat([cwd])).toBeNull()
+  })
+
   it('flags when env var is above 15K', () => {
     process.env['BASH_MAX_OUTPUT_LENGTH'] = '50000'
     const finding = detectBashBloat()
     expect(finding).not.toBeNull()
+  })
+})
+
+// ============================================================================
+// detectIdleCompactionBlocked
+// ============================================================================
+
+describe('detectIdleCompactionBlocked', () => {
+  const calls = (version: string) => [{ cacheCreationTokens: 0, version }]
+  const withOneHourWrites = (tokens: number) => [
+    { sessions: [{ turns: [{ assistantCalls: [{ provider: 'claude', cacheCreationOneHourTokens: tokens }] }] }] },
+  ] as unknown as ProjectSummary[]
+  const oneHour = withOneHourWrites(5000)
+
+  function setup(user: Record<string, unknown>, project?: Record<string, unknown>): { home: string; cwds: Set<string> } {
+    const home = makeFixtureRoot()
+    const cwd = makeFixtureRoot()
+    writeFile(join(home, '.claude', 'settings.json'), JSON.stringify(user))
+    if (project) writeFile(join(cwd, '.claude', 'settings.json'), JSON.stringify(project))
+    return { home, cwds: new Set([cwd]) }
+  }
+
+  it('fires when the window equals the default threshold', () => {
+    const { home, cwds } = setup({ autoCompactWindow: 200000 })
+    const finding = detectIdleCompactionBlocked(oneHour, cwds, calls('2.1.290'), home)
+    expect(finding?.id).toBe('idle-compaction-blocked')
+    expect(finding!.tokensSaved).toBe(0)
+    expect(finding!.fix.type === 'paste' && finding!.fix.text).toBe('"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "100000"')
+  })
+
+  it('fires when the window is below the threshold', () => {
+    const { home, cwds } = setup({ autoCompactWindow: 150000 })
+    const finding = detectIdleCompactionBlocked(oneHour, cwds, calls('2.1.311'), home)
+    expect(finding!.explanation).toContain('"autoCompactWindow": 150000 in user settings')
+    expect(finding!.explanation).toContain('(its default)')
+  })
+
+  it('is silent when the window is above the threshold', () => {
+    const { home, cwds } = setup({ autoCompactWindow: 150000, env: { CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: '100000' } })
+    expect(detectIdleCompactionBlocked(oneHour, cwds, calls('2.1.311'), home)).toBeNull()
+  })
+
+  it('is silent before Claude Code v2.1.290', () => {
+    const { home, cwds } = setup({ autoCompactWindow: 150000 })
+    expect(detectIdleCompactionBlocked(oneHour, cwds, calls('2.1.289'), home)).toBeNull()
+  })
+
+  it('is silent when idle compaction is turned off', () => {
+    const { home, cwds } = setup({ autoCompactWindow: 150000, idleCompaction: false })
+    expect(detectIdleCompactionBlocked(oneHour, cwds, calls('2.1.311'), home)).toBeNull()
+  })
+
+  it('is silent when the window only wrote to the five-minute cache', () => {
+    const { home, cwds } = setup({ autoCompactWindow: 150000 })
+    expect(detectIdleCompactionBlocked(withOneHourWrites(0), cwds, calls('2.1.311'), home)).toBeNull()
+  })
+
+  it('takes project settings over user settings', () => {
+    const above = setup({ autoCompactWindow: 150000 }, { autoCompactWindow: 300000 })
+    expect(detectIdleCompactionBlocked(oneHour, above.cwds, calls('2.1.311'), above.home)).toBeNull()
+    const below = setup({ autoCompactWindow: 300000 }, { autoCompactWindow: 150000 })
+    expect(detectIdleCompactionBlocked(oneHour, below.cwds, calls('2.1.311'), below.home)!.explanation).toContain('in project settings')
   })
 })
 
@@ -305,12 +482,16 @@ describe('detectGhostCommands', () => {
       'look at /usr/local/bin',
       'rm -rf /var/cache',
     ]
-    expect(await detectGhostCommands(messages)).toBeNull()
+    expect(await detectGhostCommands(messages.flatMap(commandNames))).toBeNull()
   })
 
   it('matches <command-name> tags in user messages', async () => {
     const messages = ['<command-name>review</command-name>']
-    expect(await detectGhostCommands(messages)).toBeNull()
+    expect(await detectGhostCommands(messages.flatMap(commandNames))).toBeNull()
+  })
+
+  it('names a <command-name> tag without its leading slash', () => {
+    expect(commandNames('<command-name>/review</command-name>')).toEqual(['review'])
   })
 })
 
@@ -324,7 +505,7 @@ describe('scanJsonlFile', () => {
     expect(result.calls).toEqual([])
     expect(result.cwds).toEqual([])
     expect(result.apiCalls).toEqual([])
-    expect(result.userMessages).toEqual([])
+    expect(result.commandNames).toEqual([])
   })
 
   it('parses tool_use blocks from assistant entries', async () => {
@@ -378,7 +559,7 @@ describe('scanJsonlFile', () => {
       },
     })
     writeFile(filePath, [
-      JSON.stringify({ type: 'user', timestamp: now, cwd: '/x', message: { content: 'delegate this' } }),
+      JSON.stringify({ type: 'user', timestamp: now, cwd: '/x', message: { content: 'delegate this with /review' } }),
       assistant('Read'),
       assistant('Edit', true, 'x'.repeat(40_000)),
       assistant('Bash'),
@@ -393,7 +574,7 @@ describe('scanJsonlFile', () => {
     ])
     expect(result.apiCalls).toHaveLength(3)
     expect(result.cwds).toHaveLength(4)
-    expect(result.userMessages).toEqual(['delegate this'])
+    expect(result.commandNames).toEqual(['review'])
   })
 
   it('keeps sidechain calls out of duplicate reads but in junk reads and the read:edit ratio', () => {
@@ -441,7 +622,7 @@ describe('scanJsonlFile', () => {
     // complete line; what this test guards is that the file is streamed.
     expect(readSessionLinesSpy).toHaveBeenCalledWith(filePath, undefined, {
       largeLineAsBuffer: true,
-      byteOffsetTracker: { lastCompleteLineOffset: expect.any(Number) },
+      byteOffsetTracker: expect.objectContaining({ lastCompleteLineOffset: expect.any(Number) }),
     })
     expect(readSessionFileSpy).not.toHaveBeenCalled()
     readSessionLinesSpy.mockRestore()

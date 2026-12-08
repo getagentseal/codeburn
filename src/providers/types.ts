@@ -23,10 +23,24 @@ export type SessionSource = {
   //     #992 that exemption is redundant (only ORPHANS age out) — kept as the
   //     explicit statement of intent, not as the thing enforcing it.
   retainWhilePresent?: boolean
+  // Overrides the provider's durableSources for how a re-parse lands in the
+  // cache: true merges into the cached calls (Grok Bot's sliding mirror keeps
+  // requests that slid out), false replaces them (Quick Desktop's sessions.db
+  // estimates are superseded once metrics land). Orphan handling still
+  // follows the provider.
+  durable?: boolean
 }
+
+// Thrown by a parser whose source is temporarily unreadable (a network fetch
+// that failed transiently). The parse loop treats it like a busy SQLite
+// store: the source's cached rows keep serving and the next refresh retries.
+export class RetryableSourceError extends Error {}
 
 export type SessionParser = {
   parse(): AsyncGenerator<ParsedProviderCall>
+  // True after parse() when the source holds usage this parse left for a later
+  // one, so the source is read again even while its file is unchanged.
+  incomplete?: () => boolean
 }
 
 export type ParsedProviderCall = {
@@ -49,6 +63,12 @@ export type ParsedProviderCall = {
   // update still reaches it. Orthogonal to `costIsEstimated`: a credit rate is
   // an estimate of dollars, but it is still billing-derived.
   costFromBilling?: boolean
+  // Which record a billing-derived cost came from (Warp's cost ladder rung),
+  // so a cost that moved to another record is not read as growth.
+  costRung?: string
+  // Warp: an exchange still running. It takes its share of the conversation
+  // total but is never cached or reported until it finishes.
+  inProgress?: boolean
   // A cost the tool recorded for this call, used only while CodeBurn prices
   // the call's tokens at $0 (an id the catalog does not know). Kept on the
   // cached call so the fallback survives the cache, while a later catalog row
@@ -63,7 +83,7 @@ export type ParsedProviderCall = {
   // breakdown; optional since most providers don't expose it.
   skills?: string[]
   timestamp: string
-  speed: 'standard' | 'fast' | 'flex'
+  speed: 'standard' | 'fast' | 'flex' | 'ultrafast'
   deduplicationKey: string
   // Lines added/removed by this call's edits, counted from the provider's diff
   // records (Codex: `patch_apply_end.changes[*].unified_diff`). Numbers only;

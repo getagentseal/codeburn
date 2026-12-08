@@ -4,17 +4,13 @@ import { homedir } from 'os'
 import zlib from 'zlib'
 
 import { calculateCost } from '../models.js'
-import { getSqliteLoadError, isSqliteAvailable, openDatabase, type SqliteDatabase } from '../sqlite.js'
+import { getSqliteLoadError, isSqliteAvailable, isSqliteBusyError, openDatabase, type SqliteDatabase } from '../sqlite.js'
 import type { ParsedProviderCall, ProbeRoot, Provider, SessionParser, SessionSource } from './types.js'
 
 // Zed's built-in agent stores one row per thread in a single SQLite database;
 // the `data` blob is zstd-compressed JSON carrying `request_token_usage`
 // (per-request Anthropic-shaped token counts) and the thread's model.
 // Format documented in issue #480.
-
-// zstd landed in node:zlib in 22.15 / 23.8; the package floor is 22.13, so the
-// provider degrades with a notice instead of assuming the export exists.
-const zstdDecompress = (zlib as { zstdDecompressSync?: (buf: Buffer) => Buffer }).zstdDecompressSync
 
 function getZedThreadsDbPath(): string {
   if (process.platform === 'darwin') {
@@ -106,7 +102,9 @@ function parseThreads(db: SqliteDatabase, seenKeys: Set<string>): ParsedProvider
   let rows: ThreadRow[]
   try {
     rows = db.query<ThreadRow>(THREADS_QUERY)
-  } catch {
+  } catch (err) {
+    // The whole store is one source: a locked read must defer, not cache as empty.
+    if (isSqliteBusyError(err)) throw err
     return calls
   }
 
@@ -123,7 +121,7 @@ function parseThreads(db: SqliteDatabase, seenKeys: Set<string>): ParsedProvider
       const timestamp = parsedAt.toISOString()
 
       const jsonText = row.data_type === 'zstd'
-        ? zstdDecompress!(Buffer.from(row.data)).toString('utf-8')
+        ? zlib.zstdDecompressSync(Buffer.from(row.data)).toString('utf-8')
         : Buffer.from(row.data).toString('utf-8')
       const thread = JSON.parse(jsonText) as ThreadJson
       const model = thread.model?.model || 'unknown'
@@ -177,15 +175,12 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
         process.stderr.write(getSqliteLoadError() + '\n')
         return
       }
-      if (!zstdDecompress) {
-        process.stderr.write('codeburn: Zed threads need Node >= 22.15 (zstd support); skipping Zed usage.\n')
-        return
-      }
 
       let db: SqliteDatabase
       try {
         db = openDatabase(source.path)
       } catch (err) {
+        if (isSqliteBusyError(err)) throw err
         process.stderr.write(`codeburn: cannot open Zed database: ${err instanceof Error ? err.message : err}\n`)
         return
       }

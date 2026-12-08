@@ -240,7 +240,7 @@ describe('Plans', () => {
     expect(screen.getByText('€8.20 · 41%')).toBeInTheDocument()
   })
 
-  it('forces a quota refresh only when refreshToken changes, not on the steady poll', async () => {
+  it('forces a quota refresh only from Refresh or ⌘R, never from a refreshToken bump', async () => {
     getPlans.mockResolvedValue(statusWithPlans)
 
     const { rerender } = render(<Plans period="30days" refreshToken={0} />)
@@ -248,11 +248,24 @@ describe('Plans', () => {
     expect(getQuota).toHaveBeenCalledWith(false, []) // mount is a steady poll
     getQuota.mockClear()
 
-    rerender(<Plans period="30days" refreshToken={1} />) // manual refresh bumps the token
+    // Config mutations, project picks and ⌘R all arrive as a refreshToken bump.
+    rerender(<Plans period="30days" refreshToken={1} />)
+    await waitFor(() => expect(getQuota).toHaveBeenCalled())
+    rerender(<Plans period="30days" refreshToken={2} />)
+    await waitFor(() => expect(getQuota).toHaveBeenCalledTimes(2))
+    for (const call of getQuota.mock.calls) expect(call[0]).toBe(false)
+
+    getQuota.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'How to connect' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(getQuota).toHaveBeenCalledWith(true, []))
 
     getQuota.mockClear()
-    rerender(<Plans period="30days" refreshToken={1} />) // unchanged token must not re-force
+    rerender(<Plans period="30days" refreshToken={3} userRefreshToken={1} />) // ⌘R
+    await waitFor(() => expect(getQuota).toHaveBeenCalledWith(true, []))
+    getQuota.mockClear()
+    rerender(<Plans period="30days" refreshToken={4} userRefreshToken={1} />)
+    await waitFor(() => expect(getQuota).toHaveBeenCalled())
     for (const call of getQuota.mock.calls) expect(call[0]).toBe(false)
   })
 
@@ -309,7 +322,7 @@ describe('Plans', () => {
 
     render(<Plans period="30days" />)
 
-    expect(await screen.findByText('Anthropic rate limited the quota endpoint, retrying in a few minutes')).toBeInTheDocument()
+    expect(await screen.findByText('Anthropic rate limited the quota endpoint, retrying in a few minutes. Refresh to retry now')).toBeInTheDocument()
     expect(screen.getByText('OpenAI rate limited the quota endpoint, retrying in a few minutes')).toBeInTheDocument()
     // The rate-limited note replaces the generic waiting copy.
     expect(screen.queryByText('Waiting on the CLI…')).not.toBeInTheDocument()
@@ -383,6 +396,17 @@ describe('Plans', () => {
     rerender(<Plans period="30days" refreshToken={2} />) // second consecutive disconnect — real
     await waitFor(() => expect(getQuota).toHaveBeenCalledTimes(3))
     expect(await screen.findByText(/Not connected/)).toBeInTheDocument()
+  })
+
+  it('says which keychain refusal it was when the provider names it', async () => {
+    getPlans.mockResolvedValue(statusWithPlans)
+    getQuota.mockResolvedValue([
+      { provider: 'claude', connection: 'accessDenied', primary: null, details: [], planLabel: null, footerLines: ['The Keychain prompt for the Claude Code login was not answered.'] },
+    ])
+
+    render(<Plans period="30days" />)
+
+    expect(await screen.findByText('The Keychain prompt for the Claude Code login was not answered.')).toBeInTheDocument()
   })
 
   it('renders the keychain access-denied state with recovery copy and a locked indicator', async () => {

@@ -384,6 +384,9 @@ export type MenubarPayload = {
       attributedCost?: number
       unattributedCost?: number
     }
+    // Claude spend per account (src/claude-identity.ts). Present only when the
+    // period holds two or more identities.
+    identities?: Array<{ hash: string; label: string; cost: number; calls: number; sessions: number }>
   }
   optimize: OptimizeBlock
   history: {
@@ -716,12 +719,17 @@ export type SessionRow = {
   outputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
+  cacheHitPercent?: number | null
   startedAt: string
   endedAt: string
   durationMs: number
   // Subagent sessions folded into this parent row; their spend is already in
   // the row's totals. Absent when none (and from older CLIs).
   subagents?: SessionRow[]
+  retained?: { since: string }
+  // The Claude account active when the session started; only when the period
+  // holds two or more.
+  identity?: { hash: string; label: string }
 }
 
 // ————— src/session-contributions.ts (drill-through, `sessions --contributions`) —————
@@ -775,10 +783,22 @@ export type WhyTokens = { input: number; output: number; cacheRead: number; cach
 export type WhyAlt = { model: string; cost: number }
 export type WhyError = { exitCode: number | null; cause: string | null; location: string | null; secondary: string[] }
 export type WhyHelper = { id: string; description: string; agentType: string; models: string[]; calls: number; cost: number; nested: boolean; loose: boolean }
+export type WhyAgent = WhyHelper & {
+  parentId: string | null; model: string; background: boolean; state: 'running' | 'done' | 'stopped'; task: string
+  delegatedAt: string | null; firstCallAt: string | null; lastCallAt: string | null; handedBackAt: string | null; handedBackIn: number | null
+  taskTokensEst: number; reportTokensEst: number; handBackCost: number; cacheSaving: number
+  requests: number; toolCalls: number; parts: WhyParts; tokens: WhyTokens; steps: WhyStep[]; truncatedSteps?: number
+}
 export type WhyDetail = { command?: string; description?: string; output?: string; path?: string; diff?: string; lines?: number; input?: string; helper?: WhyHelper }
 export type WhyStep =
-  | { kind: 'model'; start: number; end: number; model: string; cost: number; parts: WhyParts; tokens: WhyTokens; startedBy: 'prompt' | 'tool' | 'message' }
-  | { kind: 'tool'; start: number; end: number; name: string; label: string; isError: boolean; error?: WhyError; helperCost?: number; detail: WhyDetail | null }
+  | {
+    kind: 'model'; start: number; end: number; model: string; cost: number; basis?: 'recorded' | 'calculated' | 'estimated' | 'included' | 'unpriced'; parts: WhyParts; tokens: WhyTokens; startedBy: 'prompt' | 'tool' | 'message'
+    cachedPct?: number | null; toolCalls?: number; answer?: boolean
+  }
+  | {
+    kind: 'tool'; start: number; end: number; name: string; label: string; isError: boolean; error?: WhyError; helperCost?: number; detail: WhyDetail | null
+    parent?: number; parallel?: { index: number; of: number }; resultChars?: number
+  }
 export type WhyTurn = {
   i: number
   ts: string
@@ -789,9 +809,11 @@ export type WhyTurn = {
   calls: number
   models: string[]
   helperCost: number
-  helpers: WhyHelper[]
+  helpers: WhyAgent[]
   wallMs: number
   steps: WhyStep[]
+  compactions?: string[]
+  truncatedSteps?: number
 }
 type WhyBase = { id: string; turn?: number; step?: number; usd: number | null; share: number | null }
 export type WhyFinding = WhyBase & (

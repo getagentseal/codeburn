@@ -25,28 +25,16 @@ function warn(msg: string): void {
   if (verbose()) process.stderr.write(`codeburn: ${msg}\n`)
 }
 
-// zstd landed in node:zlib in 22.15 / 23.8; the package floor is 22.13, so the
-// exports are optional and callers check zstdSupported before handing over a
-// `.zst` path.
-const zstd = zlib as unknown as {
-  createZstdDecompress?: typeof zlib.createZstdDecompress
-  zstdDecompressSync?: typeof zlib.zstdDecompressSync
-}
-export const zstdSupported = !!zstd.createZstdDecompress && !!zstd.zstdDecompressSync
+// zstd is built into node:zlib from the 22.15 floor.
 const MAX_ZSTD_HEAD_DECODED_BYTES = 64 * 1024 * 1024
-
-function requireZstd(filePath: string): void {
-  if (!zstdSupported) throw new Error(`${filePath} is zstd-compressed; reading it needs Node 22.15+`)
-}
 
 /** Reads a file's text, decompressing a `.zst` file on the fly. */
 export function createTextReadStream(filePath: string, options?: { start?: number; end?: number }): Readable {
   if (!filePath.endsWith('.zst')) return createReadStream(filePath, options)
-  requireZstd(filePath)
   const raw = createReadStream(filePath, options)
   // pipeline, not pipe: a read error has to fail the decoder too, or its
   // consumer waits forever.
-  return pipeline(raw, zstd.createZstdDecompress!(), () => {})
+  return pipeline(raw, zlib.createZstdDecompress(), () => {})
 }
 
 /** Up to `maxBytes` of a file's text from its start; for a `.zst` file only the compressed head is read. */
@@ -60,13 +48,12 @@ export function readTextHeadSync(filePath: string, maxBytes: number): Buffer {
     closeSync(fd)
   }
   if (!filePath.endsWith('.zst') || head.length === 0) return head
-  requireZstd(filePath)
   // ZSTD_e_continue decodes a cut-off frame as far as it goes instead of
   // rejecting it as truncated; a head that inflates past the cap is retried
   // with less input.
   for (;;) {
     try {
-      return zstd.zstdDecompressSync!(head, {
+      return zlib.zstdDecompressSync(head, {
         finishFlush: zlib.constants.ZSTD_e_continue,
         maxOutputLength: MAX_ZSTD_HEAD_DECODED_BYTES,
       }).subarray(0, maxBytes)
@@ -136,13 +123,16 @@ type ReadSessionLinesOptions = {
   largeLineAsBuffer?: boolean
   largeLineThresholdBytes?: number
   startByteOffset?: number
-  byteOffsetTracker?: { lastCompleteLineOffset: number }
+  // unterminatedLineEnd is set to the end of a last line that has no newline
+  // yet, just before it is yielded.
+  byteOffsetTracker?: { lastCompleteLineOffset: number; unterminatedLineEnd?: number }
   maxBytes?: number
 }
 
 export function readSessionLines(
   filePath: string,
   shouldSkipHead?: (head: string) => boolean,
+  options?: ReadSessionLinesOptions & { largeLineAsBuffer?: false },
 ): AsyncGenerator<string>
 export function readSessionLines(
   filePath: string,
@@ -260,6 +250,7 @@ export async function* readSessionLines(
     }
 
     if (!skipping && len > 0) {
+      if (tracker) tracker.unterminatedLineEnd = chunkBase
       const buf = parts.length === 1 ? parts[0]! : Buffer.concat(parts, len)
       const lineLen = len
       if (shouldSkipHead) {
@@ -281,6 +272,18 @@ export async function* readSessionLines(
   } finally {
     stream.destroy()
   }
+}
+
+/// Whether a line readSessionLines yielded may be folded, given what it parsed
+/// into. A last line still missing its newline is folded only when it parsed
+/// into an object or array, which no later bytes can extend into a different
+/// valid line, and the tracker's resume offset then moves past it. A bare
+/// scalar (`1` can still become `123`) is left to be re-read whole.
+export function foldParsedLine(tracker: { lastCompleteLineOffset: number; unterminatedLineEnd?: number }, parsed: unknown): boolean {
+  if (tracker.unterminatedLineEnd === undefined) return true
+  if (typeof parsed !== 'object' || parsed === null) return false
+  tracker.lastCompleteLineOffset = tracker.unterminatedLineEnd
+  return true
 }
 
 // Metadata syscalls (readdir/stat) issued one-at-a-time leave the OS idle

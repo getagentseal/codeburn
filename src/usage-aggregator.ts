@@ -3,10 +3,10 @@ import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCat
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { type PeriodData, type ProviderCost, type BreakdownArrays, type MenubarPayload, type ClaudeConfigSelector, type HydrationState, buildMenubarPayload } from './menubar-json.js'
 import { type SessionCountBasis } from './session-count-label.js'
-import { parseAllSessions, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
+import { parseAllSessions, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
 type ProjectFilter = (entry: ProjectFilterTarget) => boolean
 
-import { findUnpricedModels, getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getPriceOverridesConfigHash, getShortModelName, isExpectedFreeModel, billableOutputTokens, modelRowKey } from './models.js'
+import { findUnpricedModels, getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getShortModelName, isExpectedFreeModel, billableOutputTokens, modelRowKey, ownValue } from './models.js'
 import { getAllProviders, safeDiscoverSessions } from './providers/index.js'
 import { loadPlugins, pluginPayloadSections } from './plugins/loader.js'
 import { collectLiveSessions } from './live-sessions.js'
@@ -19,11 +19,12 @@ import { aggregateModelTaskTurns, sessionDurationMinutes } from './telemetry-sna
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage } from './workflow-insights.js'
 import { buildPrAttribution, aggregateByBranch, foldedSessionRows } from './sessions-report.js'
 import { scanAndDetect } from './optimize.js'
-import { callBillableOutputTokens, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider } from './session-output.js'
+import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider } from './session-output.js'
 import { getDateRange } from './cli-date.js'
 import { activityStreak } from './streak.js'
 import { getDaysInRange, ensureCacheHydrated, loadDailyCache, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory } from './granular-history.js'
+import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
 import { AGGREGATE_ONLY_PROVIDER, excludeAggregateOnlyProjects, excludesAggregateOnlyProviders } from './parser.js'
@@ -132,7 +133,7 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
     outputTokens: number
     cacheReadTokens: number
     cacheWriteTokens: number
-  }> = {}
+  }> = Object.create(null)
   let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0
 
   for (const sess of sessions) {
@@ -159,7 +160,7 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
       catTotals[cat].oneShotTurns += d.oneShotTurns
     }
     for (const [model, d] of Object.entries(sess.modelBreakdown)) {
-      if (!modelTotals[model]) modelTotals[model] = { calls: 0, cost: 0, savingsUSD: 0, estimatedCostUSD: 0, tokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+      if (!Object.hasOwn(modelTotals, model)) modelTotals[model] = { calls: 0, cost: 0, savingsUSD: 0, estimatedCostUSD: 0, tokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
       const acc = modelTotals[model]
       acc.calls += d.calls
       acc.cost += d.costUSD
@@ -167,7 +168,7 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
       acc.estimatedCostUSD += d.estimatedCostUSD ?? 0
       acc.tokens += d.tokens.inputTokens + d.tokens.outputTokens + d.tokens.cacheReadInputTokens + d.tokens.cacheCreationInputTokens
       acc.inputTokens += d.tokens.inputTokens
-      acc.outputTokens += sessionModelOut[model] ?? billableOutputTokens(inferSessionProvider(sess), d.tokens.outputTokens, d.tokens.reasoningTokens)
+      acc.outputTokens += ownValue(sessionModelOut, model) ?? billableOutputTokens(inferSessionProvider(sess), d.tokens.outputTokens, d.tokens.reasoningTokens)
       acc.cacheReadTokens += d.tokens.cacheReadInputTokens
       acc.cacheWriteTokens += d.tokens.cacheCreationInputTokens
     }
@@ -185,6 +186,7 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
     cost: projects.reduce((s, p) => s + p.totalCostUSD, 0),
     savingsUSD: projects.reduce((s, p) => s + p.totalSavingsUSD, 0),
     estimatedCostUSD: projects.reduce((s, p) => s + (p.totalEstimatedCostUSD ?? 0), 0),
+    costBasis: costBasisShares(sessions.flatMap(sess => sess.turns.flatMap(turn => turn.assistantCalls))),
     calls: projects.reduce((s, p) => s + p.totalApiCalls, 0),
     sessions: uniqueCanonicalSessionCountFromProjects(projects),
     sessionCountBasis: 'identity',
@@ -220,7 +222,7 @@ export function getDailyCacheConfigHash(): string {
   const savingsHash = getLocalModelSavingsConfigHash()
   const overridesHash = getPriceOverridesConfigHash()
   const flatRateHash = getFlatRateModelsConfigHash()
-  return `localModelSavings=${savingsHash}\u0002priceOverrides=${overridesHash}\u0002flatRateModels=${flatRateHash}`
+  return `localModelSavings=${savingsHash}\u0002priceOverrides=${overridesHash}\u0002flatRateModels=${flatRateHash}\u0002modelAliases=${getModelAliasesConfigHash()}`
 }
 
 async function hydrateCache(): Promise<DailyCache> {
@@ -297,6 +299,9 @@ export type AggregateOpts = {
   daysSelection?: { range: DateRange; label: string; days: Set<string> } | null
   optimize?: boolean
   claudeConfigSourceId?: string | null
+  /// Resolved Claude account hashes. Scopes every figure to those accounts'
+  /// surviving sessions, since the day cache carries no identity.
+  identity?: string[]
   /// Build the granular per-bucket timeline (`history.timeline`). Defaults to
   /// true. The desktop app never renders it, so it passes `--no-timeline` to
   /// skip the buildGranularHistory pass on every menubar poll.
@@ -712,10 +717,12 @@ function unionDaysForPeriod(
   // whichever explains MORE calls: a cached day whose transcripts have expired
   // still wins (nothing live can outbid it), and an under-read cached row stops
   // suppressing evidence that is sitting on disk. Only dates the cache already
-  // holds are reconciled — filling absent dates is a separate decision each
-  // caller makes for itself. The cache day's own `carried` flag is the only
-  // provenance there is: re-flagging here would mark every date the live parse
-  // agrees on (the common case) as preserved from expired logs.
+  // holds are reconciled, and a past date the cache has no row for at all is
+  // filled from the live day, as the provider-scoped overlay does: otherwise
+  // one provider could total more than all providers. The cache day's own
+  // `carried` flag is the only provenance there is: re-flagging here would mark
+  // every date the live parse agrees on (the common case) as preserved from
+  // expired logs.
   // Only days a live slice could actually win are handed to the merge. On a
   // healthy cache that is none, so the lifetime period skips cloning every day
   // it holds — and a date the cache already explains is passed through as the
@@ -724,8 +731,10 @@ function unionDaysForPeriod(
   const cachedByDate = new Map(historicalDays.map(d => [d.date, d]))
   const liveForCachedDates = liveHistoricalDays.filter(d => {
     if (daysSelection && !daysSelection.has(d.date)) return false
+    if (d.date < rangeStartStr || d.date > historicalRangeEndStr) return false
     const cached = cachedByDate.get(d.date)
-    return cached != null && Object.entries(d.providers).some(
+    if (cached == null) return true
+    return Object.entries(d.providers).some(
       ([provider, slice]) => slice.calls > (Object.hasOwn(cached.providers, provider) ? cached.providers[provider].calls : 0),
     )
   })
@@ -781,7 +790,10 @@ export function buildDurableOverviewFromNormalizedIndex(
   const historicalSlice = hasProjectFilter
     ? (day: DailyEntry): DailyEntry => sliceDayToProject(day, matchesFilter)
     : undefined
-  const cachedAllDays = unionDaysForPeriod(
+  // The union fills a historical date the durable cache has no row for from
+  // this same normalized index; existing rows stay authoritative so expired
+  // history is preserved.
+  const allDays = unionDaysForPeriod(
     cache,
     todayDays,
     periodInfo,
@@ -789,23 +801,8 @@ export function buildDurableOverviewFromNormalizedIndex(
     historicalSlice,
     normalizedDays.filter(day => day.date !== todayStr),
   )
-  const cachedDates = new Set(cache.days.map(day => day.date))
   const rangeStartStr = toDateString(periodInfo.range.start)
   const rangeEndStr = toDateString(periodInfo.range.end)
-  // A provider-scoped index deliberately does not rewrite the shared all-
-  // provider durable cache. When that cache has no row for a surviving
-  // historical source, fill the missing date from this same normalized index;
-  // existing durable rows stay authoritative so expired history is preserved.
-  const canFillMissingDates = cache.complete !== true || cache.days.length === 0
-  const normalizedHistoricalDays = canFillMissingDates
-    ? normalizedDays.filter(day =>
-        day.date !== todayStr
-        && day.date >= rangeStartStr
-        && day.date <= rangeEndStr
-        && !cachedDates.has(day.date)
-      )
-    : []
-  const allDays = [...cachedAllDays, ...normalizedHistoricalDays].sort((a, b) => a.date.localeCompare(b.date))
   // The shared cache can be complete yet predate this provider's sources, so a
   // provider-scoped index applies the same overlay as buildDurablePeriod: the
   // headline then matches report and the first paint after every refresh.
@@ -1022,6 +1019,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   // the live population, a subset of the carried headline.
   const scanData = buildPeriodData(periodInfo.label, liveProjects)
   data.estimatedCostUSD = scanData.estimatedCostUSD
+  data.costBasis = scanData.costBasis
   data.unpricedModels = scanData.unpricedModels
   data.workflow = scanData.workflow
   data.topReworkedFiles = scanData.topReworkedFiles
@@ -1089,7 +1087,10 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
         }]
       })) as PeriodTotals
     : undefined
-  return { data, days, sessionCountCacheDays, carriedCostUSD, unattributedCostUSD, excludedGateway: excludedGatewayTotals(days, pf), liveProjects, knownProjects, cache, todayAllDays, scanRange, periodTotals }
+  const durable = { data, days, sessionCountCacheDays, carriedCostUSD, unattributedCostUSD, excludedGateway: excludedGatewayTotals(days, pf), liveProjects, knownProjects, cache, todayAllDays, scanRange, periodTotals }
+  if (!opts.identity) return durable
+  const scoped = filterProjectsByIdentity(await applyClaudeIdentities(liveProjects, true), opts.identity)
+  return { ...durable, data: buildPeriodData(periodInfo.label, scoped), days: aggregateProjectsIntoDays(scoped), sessionCountCacheDays: [], carriedCostUSD: 0, unattributedCostUSD: 0, excludedGateway: { costUSD: 0, calls: 0, tokens: 0 }, liveProjects: scoped, periodTotals: undefined }
 }
 
 type PayloadProject = NonNullable<PeriodData['projects']>[number]
@@ -1939,6 +1940,8 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     const branchRows = aggregateByBranch(scanProjects)
     if (branchRows.length > 0) currentData.byBranch = branchRows.slice(0, TOP_BRANCHES)
   }
+  const identities = identitySplit(scanProjects)
+  if (identities) currentData.identities = identities
 
   // Routing waste: find cheapest reliable model (≥90% 1-shot, ≥5 edits),
   // then compute how much each pricier model overpaid.
@@ -1972,9 +1975,9 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   }
 
   const breakdowns: BreakdownArrays = (() => {
-    const toolMap: Record<string, number> = {}
-    const skillMap: Record<string, { turns: number; cost: number }> = {}
-    const subagentMap: Record<string, { calls: number; cost: number }> = {}
+    const toolMap: Record<string, number> = Object.create(null)
+    const skillMap: Record<string, { turns: number; cost: number }> = Object.create(null)
+    const subagentMap: Record<string, { calls: number; cost: number }> = Object.create(null)
     const ompSubagentMap = new Map<string, {
       agentName: string
       model: string
@@ -1986,7 +1989,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
       cacheReadTokens: number
       cacheWriteTokens: number
     }>()
-    const mcpMap: Record<string, number> = {}
+    const mcpMap: Record<string, number> = Object.create(null)
     // Local-model savings rollup: avoided spend (cost forced to $0, baseline
     // recorded) grouped by model and provider. Mirrors the per-call savingsUSD
     // that applyLocalModelSavings stamps in the parser.
@@ -1995,9 +1998,9 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     let totalSavings = 0
     let totalSavingsCalls = 0
     for (const p of scanProjects) for (const s of p.sessions) {
-      for (const [t, d] of Object.entries(s.toolBreakdown)) { if (!t.startsWith('lang:')) toolMap[t] = (toolMap[t] ?? 0) + d.calls }
-      for (const [sk, d] of Object.entries(s.skillBreakdown)) { const e = skillMap[sk] ?? { turns: 0, cost: 0 }; e.turns += d.turns; e.cost += d.costUSD; skillMap[sk] = e }
-      for (const [sa, d] of Object.entries(s.subagentBreakdown)) { const e = subagentMap[sa] ?? { calls: 0, cost: 0 }; e.calls += d.calls; e.cost += d.costUSD; subagentMap[sa] = e }
+      for (const [t, d] of Object.entries(s.toolBreakdown)) { if (!t.startsWith('lang:')) toolMap[t] = (ownValue(toolMap, t) ?? 0) + d.calls }
+      for (const [sk, d] of Object.entries(s.skillBreakdown)) { const e = ownValue(skillMap, sk) ?? { turns: 0, cost: 0 }; e.turns += d.turns; e.cost += d.costUSD; skillMap[sk] = e }
+      for (const [sa, d] of Object.entries(s.subagentBreakdown)) { const e = ownValue(subagentMap, sa) ?? { calls: 0, cost: 0 }; e.calls += d.calls; e.cost += d.costUSD; subagentMap[sa] = e }
       if (s.agentName && s.turns.some(turn => turn.assistantCalls.some(call => call.provider === 'omp'))) {
         const calls = s.turns.flatMap(turn => turn.assistantCalls)
         const models = Array.from(new Set(calls.map(call => call.model))).sort()
@@ -2023,7 +2026,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
         entry.cacheWriteTokens += s.totalCacheWriteTokens
         ompSubagentMap.set(key, entry)
       }
-      for (const [m, d] of Object.entries(s.mcpBreakdown)) { mcpMap[m] = (mcpMap[m] ?? 0) + d.calls }
+      for (const [m, d] of Object.entries(s.mcpBreakdown)) { mcpMap[m] = (ownValue(mcpMap, m) ?? 0) + d.calls }
       for (const turn of s.turns) for (const call of turn.assistantCalls) {
         if (!call.savingsUSD || call.savingsUSD <= 0) continue
         // Saved DOLLARS/tokens keep every call, but the `calls` figures are
