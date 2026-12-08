@@ -257,32 +257,61 @@ function resolveMessageModel(messageModel: string, resolvedModel: string): strin
 }
 
 // Forking or branching a session (Pi) or cloning one (OMP) writes a new file:
-// a header naming the parent file in `parentSession`, then the parent's
-// entries copied with the same ids and timestamps (#1986). The dedup key
-// carries the file path, so without this the copied history counted again in
-// every fork. The parent's entry ids mark what the fork inherited. Reading the
-// parent here keeps a fork's calls the same whatever order files are parsed
-// in. A parent that cannot be read yields no ids, so the fork keeps counting
-// its copied history rather than losing it.
-async function readParentEntryIds(parentSession: string | undefined, forkPath: string): Promise<Set<string>> {
-  const ids = new Set<string>()
-  const parentPath = typeof parentSession === 'string' ? parentSession.trim() : ''
-  if (!looksAbsolutePath(parentPath) || parentPath === forkPath) return ids
+// a header naming the parent in `parentSession`, then the parent's entries
+// copied with the same ids and timestamps (#1986). The dedup key carries the
+// file path, so without this the copied history counted again in every fork.
+// An entry the parent holds with the same id and timestamp is inherited; the
+// timestamp matters because ids are only unique within one session. Reading
+// the parent here keeps a fork's calls the same whatever order files are
+// parsed in. A parent that cannot be found or read yields nothing, so the fork
+// keeps counting its copied history rather than losing it.
+function copyKey(entry: PiEntry): string {
+  return `${entry.id}\n${entry.timestamp ?? ''}`
+}
+
+// Pi always names the parent by absolute path. OMP does so only for a branch
+// at an entry; `fork`, `forkFrom` (`--fork`, `/fork pane`, transfers, `/tan`
+// clones) and a move to a sibling file write the parent's session id. OMP
+// names session files `<time>_<id>.jsonl` inside a project folder of the
+// sessions root, and a `/tan` clone nests one level below its parent, so the
+// parent is the file of that name in any project folder.
+async function findSessionFileById(sessionsDir: string, id: string): Promise<string | null> {
+  const suffix = `_${id}.jsonl`
+  for (const dirName of await readdir(sessionsDir).catch(() => [] as string[])) {
+    const names = await readdir(join(sessionsDir, dirName)).catch(() => [] as string[])
+    const name = names.find(n => n.endsWith(suffix))
+    if (name) return join(sessionsDir, dirName, name)
+  }
+  return null
+}
+
+async function readParentEntryKeys(parentSession: string | undefined, forkPath: string,
+                                   sessionsDir: string): Promise<Set<string>> {
+  const keys = new Set<string>()
+  const parent = typeof parentSession === 'string' ? parentSession.trim() : ''
+  if (!parent) return keys
+  const byId = !looksAbsolutePath(parent)
+  const parentPath = byId ? await findSessionFileById(sessionsDir, parent) : parent
+  if (!parentPath || parentPath === forkPath) return keys
   const content = await readSessionFile(parentPath)
-  if (content === null) return ids
+  if (content === null) return keys
   for (const line of content.split('\n')) {
     if (!line.trim()) continue
     try {
       const entry = JSON.parse(line) as PiEntry
-      if (entry.type !== 'session' && typeof entry.id === 'string' && entry.id) ids.add(entry.id)
+      if (entry.type === 'session') {
+        if (byId && entry.id !== parent) return new Set()
+        continue
+      }
+      if (typeof entry.id === 'string' && entry.id) keys.add(copyKey(entry))
     } catch {
       continue
     }
   }
-  return ids
+  return keys
 }
 
-function createParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
+function createParser(source: SessionSource, seenKeys: Set<string>, sessionsDir: string): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
       const content = await readSessionFile(source.path)
@@ -303,8 +332,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
       let sessionCwd = typeof source.sourcePath === 'string' && looksAbsolutePath(source.sourcePath)
         ? source.sourcePath.trim()
         : ''
-      // Ids of the entries this file copied from its parent session, if any.
-      let inheritedIds = new Set<string>()
+      // Entries this file copied from its parent session, if any.
+      let inheritedKeys = new Set<string>()
 
       for (const [lineIdx, line] of lines.entries()) {
         let entry: PiEntry
@@ -321,10 +350,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
             const headerCwd = entry.cwd.trim()
             if (looksAbsolutePath(headerCwd)) sessionCwd = headerCwd
           }
-          inheritedIds = await readParentEntryIds(entry.parentSession, source.path)
+          inheritedKeys = await readParentEntryKeys(entry.parentSession, source.path, sessionsDir)
           continue
         }
-        if (typeof entry.id === 'string' && inheritedIds.has(entry.id)
+        if (typeof entry.id === 'string' && inheritedKeys.has(copyKey(entry))
             && (entry.type === 'model_usage' || (entry.type === 'message' && entry.message?.role === 'assistant'))) {
           continue
         }
@@ -482,7 +511,7 @@ export function createPiProvider(sessionsDir?: string): Provider {
     },
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
-      return createParser(source, seenKeys)
+      return createParser(source, seenKeys, dir)
     },
   }
 }
@@ -513,7 +542,7 @@ export function createOmpProvider(sessionsDir?: string): Provider {
     },
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
-      return createParser(source, seenKeys)
+      return createParser(source, seenKeys, dir)
     },
   }
 }
