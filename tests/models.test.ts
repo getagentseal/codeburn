@@ -125,6 +125,7 @@ describe('getModelCosts', () => {
       expect(getModelCosts(id)).not.toEqual(own)
     }
     expect(getShortModelName('deepseek-v4.1-flash')).toBe('deepseek-v4.1-flash')
+    expect(getShortModelName('deepseek-ai/DeepSeek-V4.1-Flash')).toBe('DeepSeek-V4.1-Flash')
   })
 
   it('prices gpt-5.6-codex and gpt-5.6-codex-max, sourced directly from the snapshot (#1077)', () => {

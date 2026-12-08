@@ -1653,6 +1653,7 @@ const autoModelNames: Record<string, string> = {
   'grok-4.6-high-fast': 'Grok 4.6 (high, fast)',
   'deepseek-v4.1-flash': 'deepseek-v4.1-flash',
   'deepseek/deepseek-v4.1-flash': 'deepseek-v4.1-flash',
+  'DeepSeek-V4.1-Flash': 'DeepSeek-V4.1-Flash',
   'cline-auto': 'Cline (auto)',
   'openclaw-auto': 'OpenClaw (auto)',
   'qwen-auto': 'Qwen (auto)',
