@@ -352,3 +352,34 @@ describe('re-derive after the November provider fixes (v79)', () => {
     expect(JSON.parse(await readFile(join(cacheRoot, `daily-cache.v${DAILY_CACHE_VERSION}.json`), 'utf-8')).days).toEqual(first.days)
   })
 })
+
+describe('pi and omp re-derive after forks stopped counting copied history (v83)', () => {
+  it('lets a settled pi or omp day shrink to the fresh call count, and guards the rest', async () => {
+    const settled = toDateString(new Date(Date.now() - 10 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    const slice = (calls: number) => ({ ...day(settled, calls).providers.grok!, calls })
+    const entry = (calls: number): DailyEntry => ({
+      ...day(settled, 3 * calls),
+      calls: 3 * calls,
+      providers: { pi: slice(calls), omp: slice(calls), claude: slice(calls) },
+      models: {},
+    })
+    await writeFile(join(cacheRoot, 'daily-cache.v82.json'), JSON.stringify({
+      version: 82,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [entry(5)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+
+    const hydrated = await ensureCacheHydrated(async () => [], () => [entry(3)], 'cfg', () => true)
+
+    const settledDay = hydrated.days.find(d => d.date === settled)!
+    expect(settledDay.providers.pi?.calls).toBe(3)
+    expect(settledDay.providers.omp?.calls).toBe(3)
+    expect(settledDay.providers.claude?.calls).toBe(5)
+    expect(hydrated.pendingRederive).toBeUndefined()
+  })
+})
