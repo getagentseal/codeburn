@@ -20,13 +20,14 @@ afterEach(async () => {
   await rm(tmpDir, { recursive: true, force: true })
 })
 
-function sessionMeta(opts: { id?: string; cwd?: string; timestamp?: string } = {}) {
+function sessionMeta(opts: { id?: string; cwd?: string; timestamp?: string; parentSession?: string } = {}) {
   return JSON.stringify({
     type: 'session',
     version: 3,
     id: opts.id ?? 'sess-001',
     timestamp: opts.timestamp ?? '2026-04-14T10:00:00.000Z',
     cwd: opts.cwd ?? '/Users/test/myproject',
+    ...(opts.parentSession !== undefined ? { parentSession: opts.parentSession } : {}),
   })
 }
 
@@ -485,5 +486,34 @@ describe('omp provider - model_usage side calls', () => {
     const second = await parseLines([sessionMeta(), modelUsage({ id: 'mu-4' })], seen)
     expect(first).toHaveLength(1)
     expect(second).toHaveLength(0)
+  })
+
+  it('counts a cloned session\'s inherited turns and side calls once (#1986)', async () => {
+    const projectDir = join(tmpDir, '--Users-test-myproject--')
+    const inherited = [
+      userMessage('find the parser'),
+      assistantMessage({ id: 'msg-asst-1', responseId: 'resp-1', input: 1000, cost: 0.5 }),
+      modelUsage({ id: 'mu-5', input: 6244 }),
+    ]
+    const parentPath = await writeSession(projectDir, 'parent.jsonl', [sessionMeta({ id: 'sess-parent' }), ...inherited])
+    const clonePath = await writeSession(projectDir, 'clone.jsonl', [
+      sessionMeta({ id: 'sess-clone', parentSession: parentPath }),
+      ...inherited,
+      assistantMessage({ id: 'msg-asst-2', responseId: 'resp-2', timestamp: '2026-04-14T11:00:00.000Z', input: 3000, cost: 0.25 }),
+      modelUsage({ id: 'mu-6', input: 100 }),
+    ])
+
+    const provider = createOmpProvider(tmpDir)
+    const seen = new Set<string>()
+    const parse = async (path: string) => {
+      const calls: ParsedProviderCall[] = []
+      for await (const call of provider.createSessionParser({ path, project: 'myproject', provider: 'omp' }, seen).parse()) calls.push(call)
+      return calls
+    }
+    const parentCalls = await parse(parentPath)
+    const cloneCalls = await parse(clonePath)
+
+    expect(parentCalls.map(c => c.inputTokens)).toEqual([1000, 6244])
+    expect(cloneCalls.map(c => c.inputTokens)).toEqual([3000, 100])
   })
 })

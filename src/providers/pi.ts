@@ -57,6 +57,8 @@ type PiEntry = {
   id?: string
   timestamp?: string
   cwd?: string
+  // Session header of a forked or branched session (Pi) or a clone (OMP).
+  parentSession?: string
   model?: string
   // `model_usage` entries (OMP side calls) carry these at the top level.
   provider?: string
@@ -254,6 +256,32 @@ function resolveMessageModel(messageModel: string, resolvedModel: string): strin
   return messageModel || resolvedModel || 'gpt-5'
 }
 
+// Forking or branching a session (Pi) or cloning one (OMP) writes a new file:
+// a header naming the parent file in `parentSession`, then the parent's
+// entries copied with the same ids and timestamps (#1986). The dedup key
+// carries the file path, so without this the copied history counted again in
+// every fork. The parent's entry ids mark what the fork inherited. Reading the
+// parent here keeps a fork's calls the same whatever order files are parsed
+// in. A parent that cannot be read yields no ids, so the fork keeps counting
+// its copied history rather than losing it.
+async function readParentEntryIds(parentSession: string | undefined, forkPath: string): Promise<Set<string>> {
+  const ids = new Set<string>()
+  const parentPath = typeof parentSession === 'string' ? parentSession.trim() : ''
+  if (!looksAbsolutePath(parentPath) || parentPath === forkPath) return ids
+  const content = await readSessionFile(parentPath)
+  if (content === null) return ids
+  for (const line of content.split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const entry = JSON.parse(line) as PiEntry
+      if (entry.type !== 'session' && typeof entry.id === 'string' && entry.id) ids.add(entry.id)
+    } catch {
+      continue
+    }
+  }
+  return ids
+}
+
 function createParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
@@ -275,6 +303,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
       let sessionCwd = typeof source.sourcePath === 'string' && looksAbsolutePath(source.sourcePath)
         ? source.sourcePath.trim()
         : ''
+      // Ids of the entries this file copied from its parent session, if any.
+      let inheritedIds = new Set<string>()
 
       for (const [lineIdx, line] of lines.entries()) {
         let entry: PiEntry
@@ -291,6 +321,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
             const headerCwd = entry.cwd.trim()
             if (looksAbsolutePath(headerCwd)) sessionCwd = headerCwd
           }
+          inheritedIds = await readParentEntryIds(entry.parentSession, source.path)
+          continue
+        }
+        if (typeof entry.id === 'string' && inheritedIds.has(entry.id)
+            && (entry.type === 'model_usage' || (entry.type === 'message' && entry.message?.role === 'assistant'))) {
           continue
         }
         if (entry.type === 'model_change') {

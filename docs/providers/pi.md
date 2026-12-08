@@ -22,6 +22,8 @@ None.
 
 Per `<provider>:<path>:<responseId>` when a response ID is present, falling back to the entry timestamp, and finally to a line index (`pi.ts:164`).
 
+Forked or branched sessions (and OMP clones) are a new file whose `session` header names the parent file in `parentSession`, followed by the parent's entries copied with the same ids. Because the key carries the path, the parser reads the parent file and skips assistant messages and `model_usage` entries whose `id` the parent also has, so copied history is counted once, in the parent (`readParentEntryIds`, issue #1986). If the parent file cannot be read, the fork counts everything it holds.
+
 ## Quirks
 
 - Undefined token fields in `message.usage` are coerced to `0` (`pi.ts:156-159`); never `undefined`.
