@@ -294,6 +294,45 @@ it('gives a bare id the maker\'s price over a reseller\'s, and a priced reseller
   }
 })
 
+it('bundles rows that publish only tiered_pricing (#1982)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codeburn-bundle-tiered-'))
+  try {
+    mkdirSync(join(dir, 'scripts'))
+    mkdirSync(join(dir, 'src/data'), { recursive: true })
+    copyFileSync(fileURLToPath(new URL('../scripts/bundle-litellm.mjs', import.meta.url)), join(dir, 'scripts/bundle-litellm.mjs'))
+    writeFileSync(join(dir, 'src/data/litellm-snapshot.json'), '{}')
+    writeFileSync(join(dir, 'src/data/pricing-fallback.json'), '{}')
+    const source = {
+      'dashscope/qwen3-coder-plus': {
+        tiered_pricing: [
+          { cache_read_input_token_cost: 1e-7, input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, range: [0, 32000.0] },
+          { cache_read_input_token_cost: 1.8e-7, input_cost_per_token: 1.8e-6, output_cost_per_token: 9e-6, range: [32000.0, 128000.0] },
+          { cache_read_input_token_cost: 6e-7, input_cost_per_token: 6e-6, output_cost_per_token: 6e-5, range: [256000.0, 1000000.0] },
+        ],
+      },
+    }
+    writeFileSync(join(dir, 'source.json'), JSON.stringify(source))
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { readFileSync } from 'node:fs';
+      const source = JSON.parse(readFileSync('source.json', 'utf8'));
+      globalThis.fetch = async (url) => ({ ok: true, json: async () =>
+        url.includes('raw.githubusercontent.com') ? source : url.includes('models.dev') ? {} : { data: [] }
+      });
+      await import('./scripts/bundle-litellm.mjs');
+    `], { cwd: dir, encoding: 'utf8', timeout: 10_000 })
+    expect(run.status, run.stderr).toBe(0)
+    const snapshot = JSON.parse(readFileSync(join(dir, 'src/data/litellm-snapshot.json'), 'utf8'))
+    const fallback = JSON.parse(readFileSync(join(dir, 'src/data/pricing-fallback.json'), 'utf8'))
+    const tier = { threshold: 256_000, input: 6e-6, output: 6e-5, cacheWrite: null, cacheRead: 6e-7 }
+    expect(snapshot['dashscope/qwen3-coder-plus']).toBeUndefined()
+    expect(snapshot['qwen3-coder-plus']).toBeUndefined()
+    expect(fallback['dashscope/qwen3-coder-plus']).toEqual([1e-6, 5e-6, null, 1e-7, null, tier])
+    expect(fallback['qwen3-coder-plus']).toEqual([1e-6, 5e-6, null, 1e-7, null, tier])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 type Row = (number | null | object)[]
 const next = (run: { snapshot: Record<string, Row>, fallback: Record<string, Row>, meta: object }): Previous => ({ primary: run.snapshot, fallback: run.fallback, meta: run.meta })
 const rate = (input: number, output: number, extra = {}) => ({ input_cost_per_token: input, output_cost_per_token: output, ...extra })
@@ -609,4 +648,28 @@ it('picks the median reseller quote by cache rate as a number, not as text', () 
   expect(snapshot['tie-x']).toEqual([0.4e-6, 3e-6, null, 4e-8, null, null])
   // Same cache read: cache write decides, an unpublished one last.
   expect(snapshot['write-x']).toEqual([1e-6, 2e-6, 1.875e-6, 1e-7, null, null])
+})
+
+it('fills only keys nothing else prices from tiered_pricing rows, and refreshes the ones it filled (#1982)', () => {
+  const tieredRow = (input: number, output: number) => ({ tiered_pricing: [
+    { input_cost_per_token: input, output_cost_per_token: output, range: [0, 32000] },
+    { input_cost_per_token: input * 2, output_cost_per_token: output * 2, range: [32000, 128000] },
+  ] })
+  const val = (input: number, output: number) => [input, output, null, null, null, { threshold: 32000, input: input * 2, output: output * 2, cacheWrite: null, cacheRead: null }]
+  const source = {
+    'dashscope/qwen-kept': tieredRow(9e-6, 9e-6),
+    'reseller/qwen-kept': rate(1e-6, 2e-6),
+    'dashscope/qwen-held': tieredRow(9e-6, 9e-6),
+    'dashscope/qwen-new': tieredRow(1e-6, 5e-6),
+  }
+  const first = bundle(source, { fallback: { 'qwen-held': [3e-7, 1.5e-6, null, null, null] } })
+  expect(first.snapshot['qwen-kept']).toEqual([1e-6, 2e-6, null, null, null, null])
+  expect(first.fallback['qwen-kept']).toBeUndefined()
+  expect(first.fallback['qwen-held']).toEqual([3e-7, 1.5e-6, null, null, null])
+  expect(first.fallback['qwen-new']).toEqual(val(1e-6, 5e-6))
+  expect(first.fallback['dashscope/qwen-new']).toEqual(val(1e-6, 5e-6))
+
+  const second = bundle({ ...source, 'dashscope/qwen-new': tieredRow(2e-6, 6e-6) }, next(first))
+  expect(second.fallback['qwen-new']).toEqual(val(2e-6, 6e-6))
+  expect(second.fallback['qwen-held']).toEqual([3e-7, 1.5e-6, null, null, null])
 })

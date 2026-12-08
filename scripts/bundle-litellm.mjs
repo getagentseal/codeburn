@@ -218,6 +218,32 @@ function flexOf(entry, cacheWrite, cacheRead, tier) {
   } : null]
 }
 
+// Rows that publish only a `tiered_pricing` array (Qwen on dashscope and its
+// mirrors, #1982) are rewritten into the flat shape: the tier starting at 0
+// gives the base rates, later tiers become `<rate>_above_<n>k_tokens` keys so
+// tierOf reads them like any other context tier. Flat keys the row already
+// publishes win. Mirrored in src/models.ts flattenTieredPricing. Such rows are
+// the last gap-fill source (see below), never primary rows.
+const TIERED_RATE_KEYS = ['input_cost_per_token', 'output_cost_per_token', 'cache_read_input_token_cost', 'cache_creation_input_token_cost']
+
+function flattenTieredPricing(entry) {
+  if (typeof entry.input_cost_per_token === 'number' && typeof entry.output_cost_per_token === 'number') return entry
+  if (!Array.isArray(entry.tiered_pricing)) return entry
+  const flat = new Map()
+  for (const t of entry.tiered_pricing) {
+    if (!t || typeof t !== 'object') continue
+    const start = Array.isArray(t.range) ? t.range[0] : undefined
+    if (typeof start !== 'number' || !Number.isFinite(start) || start < 0 || start % 1000 !== 0) continue
+    if (typeof t.input_cost_per_token !== 'number' || typeof t.output_cost_per_token !== 'number') continue
+    const suffix = start === 0 ? '' : `_above_${start / 1000}k_tokens`
+    for (const key of TIERED_RATE_KEYS) {
+      if (typeof t[key] === 'number') flat.set(key + suffix, t[key])
+    }
+  }
+  if (!flat.has('input_cost_per_token') || !flat.has('output_cost_per_token')) return entry
+  return { ...entry, ...Object.fromEntries([...flat].filter(([key]) => entry[key] === undefined)) }
+}
+
 function toVal(entry) {
   const inp = entry.input_cost_per_token
   const out = entry.output_cost_per_token
@@ -558,9 +584,27 @@ for (const [k, v] of Object.entries(previousFallback)) {
   fallback[k] = v
   carried += 1
 }
+// --- Pass 5: rows priced only through `tiered_pricing` (last resort) ---
+// They fill a full or bare key that no row above prices, the maker's row
+// first, and never re-price one. The keys they filled are listed in the meta
+// so the next refresh takes upstream's current rates for them instead of
+// carrying the old ones. Mirrored in src/models.ts fetchAndCachePricing.
+const tiered = (previousMeta.tiered ?? []).filter((k) => fallback[k] !== undefined && fallback[k] === previousFallback[k])
+const taken = new Set(Object.keys(fallback).filter((k) => !tiered.includes(k)).map((k) => k.toLowerCase()))
+for (const [name, entry] of [...entries.filter(([n]) => isMaker(n)), ...entries.filter(([n]) => !isMaker(n))]) {
+  if (toVal(entry)) continue
+  const val = toVal(flattenTieredPricing(entry))
+  if (!val || !validRates(val[0], val[1])) continue
+  for (const key of [name, name.replace(/^[^/]+\//, '')]) {
+    if (snapshot[key] !== undefined || taken.has(key.toLowerCase())) continue
+    fallback[key] = val
+    taken.add(key.toLowerCase())
+    if (!tiered.includes(key)) tiered.push(key)
+  }
+}
 if (carried > 0) console.log(`carried ${carried} previous fallback entries forward`)
 console.log(`primary: carried ${carriedIds.length} dropped rows, held ${Object.keys(held).length} reseller keys, kept ${Object.keys(keptTiers).length} tiers, ${Object.keys(outliers).length} off-market maker rows, ${Object.keys(zeroSlots).length} new $0 slots, ${expired.length} holds expired`)
 writeFileSync(snapshotPath, JSON.stringify(snapshot))
 writeFileSync(fallbackPath, JSON.stringify(fallback))
-writeFileSync(metaPath, JSON.stringify({ carried: carriedIds, droppedRouters, held, outliers, expired, keptTiers, zeroSlots }, null, 1) + '\n')
+writeFileSync(metaPath, JSON.stringify({ carried: carriedIds, droppedRouters, held, outliers, expired, keptTiers, zeroSlots, tiered }, null, 1) + '\n')
 console.log(`Bundled ${Object.keys(snapshot).length} primary + ${Object.keys(fallback).length} fallback models`)

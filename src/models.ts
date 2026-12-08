@@ -112,7 +112,8 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 // 8: a bare id takes the maker's row over a reseller's, and a reseller's priced
 // row over a reseller's $0 one, so a cached map can still hold azure_ai's rate under `grok-4.6`.
 // 9: ModelCosts carries ultrafastMultiplier, derived from `<rate>_ultrafast` keys.
-export const CACHE_SCHEMA_VERSION = 9
+// 10: the cache carries `tiered`, the gap-fill rows priced only through `tiered_pricing` (#1982).
+export const CACHE_SCHEMA_VERSION = 10
 const WEB_SEARCH_COST = 0.01
 const ONE_HOUR_CACHE_WRITE_MULTIPLIER_FROM_FIVE_MINUTE_RATE = 1.6
 
@@ -253,7 +254,7 @@ function loadSnapshot(): Map<string, ModelCosts> {
 // consults it only after every exact, canonical, alias and priced prefix
 // lookup, so a reseller variant name can't shadow a real canonical entry; an
 // exact fallback key only beats a $0 prefix sibling.
-const fallbackCosts: Map<string, ModelCosts> = (() => {
+const bundledFallbackCosts: Map<string, ModelCosts> = (() => {
   const map = new Map<string, ModelCosts>()
   for (const [name, raw] of Object.entries(fallbackData as unknown as Record<string, SnapshotEntry>)) {
     const lk = name.toLowerCase()
@@ -261,6 +262,7 @@ const fallbackCosts: Map<string, ModelCosts> = (() => {
   }
   return map
 })()
+let fallbackCosts = bundledFallbackCosts
 
 let pricingCache: Map<string, ModelCosts> = applyBuiltinPriceOverrides(loadSnapshot())
 let sortedPricingKeys: string[] | null = null
@@ -422,11 +424,47 @@ function flexOf(entry: LiteLLMEntry, cacheWrite: number | null, cacheRead: numbe
   } : null]
 }
 
-export function parseLiteLLMEntry(entry: LiteLLMEntry): ModelCosts | null {
+// Some rows (Qwen on dashscope and its mirrors) publish no flat rates, only a
+// `tiered_pricing` array of `{ range: [start, end], <rate keys> }` (#1982).
+// Rewrite it into the flat shape the rest of the parser reads: the tier that
+// starts at 0 becomes the base rates and every later tier becomes
+// `<rate>_above_<n>k_tokens` keys, so tierOfLiteLLMEntry picks the largest
+// threshold exactly as it does for natively flat rows. A row that already
+// carries flat input and output rates is returned unchanged, and a flat key the
+// row publishes is never overwritten. Mirrored in scripts/bundle-litellm.mjs.
+const TIERED_RATE_KEYS = ['input_cost_per_token', 'output_cost_per_token', 'cache_read_input_token_cost', 'cache_creation_input_token_cost'] as const
+
+export function flattenTieredPricing(entry: LiteLLMEntry): LiteLLMEntry {
+  const record = entry as Record<string, unknown>
+  if (typeof record.input_cost_per_token === 'number' && typeof record.output_cost_per_token === 'number') return entry
+  const tiers = record.tiered_pricing
+  if (!Array.isArray(tiers)) return entry
+  const flat = new Map<string, number>()
+  for (const tier of tiers as unknown[]) {
+    if (!tier || typeof tier !== 'object') continue
+    const t = tier as Record<string, unknown>
+    const start = Array.isArray(t.range) ? t.range[0] : undefined
+    // The threshold rides in the key as whole thousands, like LiteLLM's own
+    // `_above_<n>k_tokens` fields; a start that cannot be spelled that way is skipped.
+    if (typeof start !== 'number' || !Number.isFinite(start) || start < 0 || start % 1000 !== 0) continue
+    if (typeof t.input_cost_per_token !== 'number' || typeof t.output_cost_per_token !== 'number') continue
+    const suffix = start === 0 ? '' : `_above_${start / 1000}k_tokens`
+    for (const key of TIERED_RATE_KEYS) {
+      const value = t[key]
+      if (typeof value === 'number') flat.set(key + suffix, value)
+    }
+  }
+  if (!flat.has('input_cost_per_token') || !flat.has('output_cost_per_token')) return entry
+  const missing = [...flat].filter(([key]) => record[key] === undefined)
+  return { ...record, ...Object.fromEntries(missing) } as LiteLLMEntry
+}
+
+export function parseLiteLLMEntry(rawEntry: LiteLLMEntry): ModelCosts | null {
   // The live LiteLLM map is remote JSON; a null (or non-object) value for a
   // model would make the field reads below throw and abort the whole pricing
   // load. Treat it as unparseable, like any other bad entry.
-  if (!entry || typeof entry !== 'object') return null
+  if (!rawEntry || typeof rawEntry !== 'object') return null
+  const entry = flattenTieredPricing(rawEntry)
   const inputCost = safePerTokenRate(entry.input_cost_per_token)
   const outputCost = safePerTokenRate(entry.output_cost_per_token)
   if (inputCost === null || outputCost === null) return null
@@ -468,7 +506,7 @@ const MAKER_PREFIXES: ReadonlySet<string> = new Set([
 const isMakerRow = (name: string) => name.split('/').length === 2 && MAKER_PREFIXES.has(name.split('/')[0]!)
 const isFreeRow = (c: ModelCosts) => c.inputCostPerToken === 0 && c.outputCostPerToken === 0
 
-async function fetchAndCachePricing(): Promise<Map<string, ModelCosts>> {
+async function fetchAndCachePricing(): Promise<{ pricing: Map<string, ModelCosts>, tiered: Map<string, ModelCosts> }> {
   // Bounded: runs on every CLI invocation (the menubar shells out and blocks on
   // it). Without a timeout a half-open network after wake-from-sleep makes
   // fetch() hang forever, wedging the menubar's loading spinner. On timeout the
@@ -479,9 +517,20 @@ async function fetchAndCachePricing(): Promise<Map<string, ModelCosts>> {
   const pricing = new Map<string, ModelCosts>()
 
   const parsed: [string, ModelCosts][] = []
+  const tieredParsed: [string, ModelCosts][] = []
   for (const [name, entry] of Object.entries(data)) {
     const costs = parseLiteLLMEntry(entry)
-    if (costs) parsed.push([name, costs])
+    if (costs) (flattenTieredPricing(entry) === entry ? parsed : tieredParsed).push([name, costs])
+  }
+  // A row priced only through `tiered_pricing` is a last resort: it joins the
+  // gap-fill under its full and bare names, the maker's row first, so it prices
+  // only an id nothing else does. Mirrors scripts/bundle-litellm.mjs.
+  const tiered = new Map<string, ModelCosts>()
+  for (const [name, costs] of [...tieredParsed.filter(([n]) => isMakerRow(n)), ...tieredParsed.filter(([n]) => !isMakerRow(n))]) {
+    if (isFreeRow(costs)) continue
+    for (const key of [name, name.replace(/^[^/]+\//, '')]) {
+      if (!tiered.has(key)) tiered.set(key, costs)
+    }
   }
   // Also index by stripped name so lookups work without provider prefix:
   // 'anthropic/claude-opus-4-6' is also queryable as 'claude-opus-4-6'. A
@@ -509,20 +558,21 @@ async function fetchAndCachePricing(): Promise<Map<string, ModelCosts>> {
     version: CACHE_SCHEMA_VERSION,
     timestamp,
     data: Object.fromEntries(pricing),
+    tiered: Object.fromEntries(tiered),
   }))
   livePricingTimestamp = timestamp
 
-  return pricing
+  return { pricing, tiered }
 }
 
-async function loadCachedPricing(): Promise<Map<string, ModelCosts> | null> {
+async function loadCachedPricing(): Promise<{ pricing: Map<string, ModelCosts>, tiered: Map<string, ModelCosts> } | null> {
   try {
     const raw = await readFile(getCachePath(), 'utf-8')
-    const cached = JSON.parse(raw) as { version?: number; timestamp: number; data: Record<string, ModelCosts> }
+    const cached = JSON.parse(raw) as { version?: number; timestamp: number; data: Record<string, ModelCosts>; tiered?: Record<string, ModelCosts> }
     if (cached.version !== CACHE_SCHEMA_VERSION) return null
     if (Date.now() - cached.timestamp > CACHE_TTL_MS) return null
     livePricingTimestamp = cached.timestamp
-    return new Map(Object.entries(cached.data))
+    return { pricing: new Map(Object.entries(cached.data)), tiered: new Map(Object.entries(cached.tiered ?? {})) }
   } catch {
     return null
   }
@@ -535,8 +585,13 @@ function mergeSnapshotFallbacks(pricing: Map<string, ModelCosts>): Map<string, M
   return applyBuiltinPriceOverrides(pricing)
 }
 
-function setPricingCache(pricing: Map<string, ModelCosts>): void {
+// Live tiered-only rows fill only lowercase keys the bundled gap-fill lacks.
+function setPricingCache(pricing: Map<string, ModelCosts>, tiered: Map<string, ModelCosts>): void {
   pricingCache = pricing
+  fallbackCosts = new Map(bundledFallbackCosts)
+  for (const [name, costs] of tiered) {
+    if (!fallbackCosts.has(name.toLowerCase())) fallbackCosts.set(name.toLowerCase(), costs)
+  }
   sortedPricingKeys = null
   lowercasePricingIndex = null
   knownNamespaces = null
@@ -546,7 +601,7 @@ function setPricingCache(pricing: Map<string, ModelCosts>): void {
 export async function loadPricing(): Promise<void> {
   const cached = await loadCachedPricing()
   if (cached) {
-    setPricingCache(mergeSnapshotFallbacks(cached))
+    setPricingCache(mergeSnapshotFallbacks(cached.pricing), cached.tiered)
     return
   }
 
@@ -555,12 +610,13 @@ export async function loadPricing(): Promise<void> {
   // off the bundled snapshot, so an upstream reprice can't turn tests red.
   if (process.env['CODEBURN_PRICING_SNAPSHOT_ONLY']) {
     livePricingTimestamp = null
-    setPricingCache(mergeSnapshotFallbacks(new Map()))
+    setPricingCache(mergeSnapshotFallbacks(new Map()), new Map())
     return
   }
 
   try {
-    setPricingCache(mergeSnapshotFallbacks(await fetchAndCachePricing()))
+    const live = await fetchAndCachePricing()
+    setPricingCache(mergeSnapshotFallbacks(live.pricing), live.tiered)
   } catch {
     // snapshot already loaded at init; nothing more to do
     livePricingTimestamp = null
