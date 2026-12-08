@@ -113,7 +113,7 @@ describe('detectLongContextPremium', () => {
 
   it('ignores calls under the threshold and premiums under $1', () => {
     expect(detectLongContextPremium(projects(session('s1', Array.from({ length: 10 }, (_, i) =>
-      apiCall('gpt-5.5', 'standard', { input: 10_000, cacheRead: 190_000, output: 1_000 }, i)))))).toBeNull()
+      apiCall('gpt-5.5', 'standard', { input: 10_000, cacheRead: 262_000, output: 1_000 }, i)))))).toBeNull()
     expect(detectLongContextPremium(projects(session('s1', [over(0)])))).toBeNull()
   })
 
