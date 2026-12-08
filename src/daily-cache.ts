@@ -397,7 +397,10 @@ import type { DateRange, ProjectSummary } from './types.js'
 // re-derives days that still have calls. A day whose only Copilot usage was
 // that residual (0 calls, cost above 0) gets no fresh slice and keeps its old
 // cost; there is no rebuild command for it.
-export const DAILY_CACHE_VERSION = 82
+// v83: a Pi or OMP fork no longer counts the history it copied from its
+// parent (#1986). Calls leave the days that history ran on, so pi and omp
+// join PENDING_REDERIVE_PROVIDER_VERSIONS at 83.
+export const DAILY_CACHE_VERSION = 83
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -460,6 +463,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   goose: 79,
   // 79: a sessions.db estimate stops counting once the session's metrics land.
   quickdesk: 79,
+  // 83: a fork's copied history is counted once, in its parent.
+  pi: 83,
+  omp: 83,
 }
 
 function providersPendingRederiveFrom(fromVersion: number): string[] {

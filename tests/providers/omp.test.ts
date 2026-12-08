@@ -20,13 +20,14 @@ afterEach(async () => {
   await rm(tmpDir, { recursive: true, force: true })
 })
 
-function sessionMeta(opts: { id?: string; cwd?: string; timestamp?: string } = {}) {
+function sessionMeta(opts: { id?: string; cwd?: string; timestamp?: string; parentSession?: string } = {}) {
   return JSON.stringify({
     type: 'session',
     version: 3,
     id: opts.id ?? 'sess-001',
     timestamp: opts.timestamp ?? '2026-04-14T10:00:00.000Z',
     cwd: opts.cwd ?? '/Users/test/myproject',
+    ...(opts.parentSession !== undefined ? { parentSession: opts.parentSession } : {}),
   })
 }
 
@@ -485,5 +486,139 @@ describe('omp provider - model_usage side calls', () => {
     const second = await parseLines([sessionMeta(), modelUsage({ id: 'mu-4' })], seen)
     expect(first).toHaveLength(1)
     expect(second).toHaveLength(0)
+  })
+
+  it('counts a cloned session\'s inherited turns and side calls once (#1986)', async () => {
+    const projectDir = join(tmpDir, '--Users-test-myproject--')
+    const inherited = [
+      userMessage('find the parser'),
+      assistantMessage({ id: 'msg-asst-1', responseId: 'resp-1', input: 1000, cost: 0.5 }),
+      modelUsage({ id: 'mu-5', input: 6244 }),
+    ]
+    const parentPath = await writeSession(projectDir, 'parent.jsonl', [sessionMeta({ id: 'sess-parent' }), ...inherited])
+    const clonePath = await writeSession(projectDir, 'clone.jsonl', [
+      sessionMeta({ id: 'sess-clone', parentSession: parentPath }),
+      ...inherited,
+      assistantMessage({ id: 'msg-asst-2', responseId: 'resp-2', timestamp: '2026-04-14T11:00:00.000Z', input: 3000, cost: 0.25 }),
+      modelUsage({ id: 'mu-6', input: 100 }),
+    ])
+
+    const provider = createOmpProvider(tmpDir)
+    const seen = new Set<string>()
+    const parse = async (path: string) => {
+      const calls: ParsedProviderCall[] = []
+      for await (const call of provider.createSessionParser({ path, project: 'myproject', provider: 'omp' }, seen).parse()) calls.push(call)
+      return calls
+    }
+    const parentCalls = await parse(parentPath)
+    const cloneCalls = await parse(clonePath)
+
+    expect(parentCalls.map(c => c.inputTokens)).toEqual([1000, 6244])
+    expect(cloneCalls.map(c => c.inputTokens)).toEqual([3000, 100])
+  })
+})
+
+// OMP's `fork`, `forkFrom` (`--fork`, `/fork pane`, transfers, `/tan` clones)
+// and a move to a sibling file name the parent by session id, not by path, in
+// files named `<time>_<id>.jsonl` (#1986).
+describe('omp provider - forks that name the parent by session id', () => {
+  const PARENT_ID = '019b2c3d-0000-7000-8000-00000000aaaa'
+  const FORK_ID = '019b2c3d-0000-7000-8000-00000000bbbb'
+  const projectDir = () => join(tmpDir, '--Users-test-myproject--')
+  const inherited = [
+    userMessage('find the parser'),
+    assistantMessage({ id: 'a1b2c3d4', responseId: 'resp-1', input: 1000, cost: 0.5 }),
+    modelUsage({ id: 'e5f6a7b8', input: 6244 }),
+  ]
+  const ownTurn = assistantMessage({ id: 'c9d0e1f2', responseId: 'resp-2', timestamp: '2026-04-14T11:00:00.000Z', input: 3000, cost: 0.25 })
+
+  async function parseInOrder(paths: string[]): Promise<number[][]> {
+    const provider = createOmpProvider(tmpDir)
+    const seen = new Set<string>()
+    const results: number[][] = []
+    for (const path of paths) {
+      const tokens: number[] = []
+      for await (const call of provider.createSessionParser({ path, project: 'myproject', provider: 'omp' }, seen).parse()) tokens.push(call.inputTokens)
+      results.push(tokens)
+    }
+    return results
+  }
+
+  async function writeParent(): Promise<string> {
+    return writeSession(projectDir(), `2026-04-14T10-00-00-000Z_${PARENT_ID}.jsonl`, [sessionMeta({ id: PARENT_ID }), ...inherited])
+  }
+
+  async function writeFork(dir: string, filename: string): Promise<string> {
+    return writeSession(dir, filename, [sessionMeta({ id: FORK_ID, parentSession: PARENT_ID }), ...inherited, ownTurn])
+  }
+
+  it('counts a fork\'s copied history once in either parse order', async () => {
+    const parentPath = await writeParent()
+    const forkPath = await writeFork(projectDir(), `2026-04-14T11-00-00-000Z_${FORK_ID}.jsonl`)
+
+    expect(await parseInOrder([parentPath, forkPath])).toEqual([[1000, 6244], [3000]])
+    expect(await parseInOrder([forkPath, parentPath])).toEqual([[3000], [1000, 6244]])
+  })
+
+  it('finds the parent of a fork written into another project folder', async () => {
+    const parentPath = await writeParent()
+    const forkPath = await writeFork(join(tmpDir, '--Users-test-other--'), `2026-04-14T11-00-00-000Z_${FORK_ID}.jsonl`)
+
+    expect(await parseInOrder([forkPath, parentPath])).toEqual([[3000], [1000, 6244]])
+  })
+
+  it('counts a /tan clone nested below its parent once, though its copy has zeroed costs', async () => {
+    const parentPath = await writeParent()
+    const zeroed = inherited.map(line => {
+      const entry = JSON.parse(line)
+      const usage = entry.type === 'model_usage' ? entry.usage : entry.message.usage
+      if (usage) usage.cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+      return JSON.stringify(entry)
+    })
+    const clonePath = await writeSession(parentPath.slice(0, -'.jsonl'.length), 'TanWorker.jsonl', [
+      sessionMeta({ id: FORK_ID, parentSession: PARENT_ID }),
+      ...zeroed,
+      JSON.stringify({ type: 'custom', id: 'b0b0b0b0', customType: 'tan-fork-boundary', timestamp: '2026-04-14T10:59:00.000Z' }),
+      ownTurn,
+    ])
+
+    expect(await parseInOrder([clonePath, parentPath])).toEqual([[3000], [1000, 6244]])
+  })
+
+  it('counts everything when no session file carries the parent id', async () => {
+    const forkPath = await writeFork(projectDir(), `2026-04-14T11-00-00-000Z_${FORK_ID}.jsonl`)
+
+    expect(await parseInOrder([forkPath])).toEqual([[1000, 6244, 3000]])
+  })
+
+  it('counts an unrelated session\'s entry whose id the parent also has at another time', async () => {
+    const parentPath = await writeParent()
+    const childPath = await writeSession(parentPath.slice(0, -'.jsonl'.length), 'Explorer.jsonl', [
+      sessionMeta({ id: FORK_ID, parentSession: parentPath }),
+      assistantMessage({ id: 'a1b2c3d4', responseId: 'resp-9', timestamp: '2026-04-14T12:00:00.000Z', input: 4000 }),
+    ])
+
+    expect(await parseInOrder([parentPath, childPath])).toEqual([[1000, 6244], [4000]])
+  })
+
+  it('counts a fork of a fork once in every parse order', async () => {
+    const GRANDCHILD_ID = '019b2c3d-0000-7000-8000-00000000cccc'
+    const parentPath = await writeParent()
+    const forkPath = await writeFork(projectDir(), `2026-04-14T11-00-00-000Z_${FORK_ID}.jsonl`)
+    const grandchildTurn = assistantMessage({ id: 'd3e4f5a6', responseId: 'resp-3', timestamp: '2026-04-14T12:00:00.000Z', input: 5000 })
+    const grandchildPath = await writeSession(projectDir(), `2026-04-14T12-00-00-000Z_${GRANDCHILD_ID}.jsonl`, [
+      sessionMeta({ id: GRANDCHILD_ID, parentSession: FORK_ID }),
+      ...inherited,
+      ownTurn,
+      grandchildTurn,
+    ])
+    const expected = new Map([[parentPath, [1000, 6244]], [forkPath, [3000]], [grandchildPath, [5000]]])
+    const paths = [...expected.keys()]
+    const orders = paths.flatMap(a => paths.filter(b => b !== a).map(b => [a, b, paths.find(c => c !== a && c !== b)!]))
+
+    for (const order of orders) {
+      const results = await parseInOrder(order)
+      expect(results, order.join(' > ')).toEqual(order.map(path => expected.get(path)))
+    }
   })
 })
