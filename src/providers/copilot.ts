@@ -909,8 +909,8 @@ type SessionShutdownData = {
 
 // In-session compaction. The CLI emits compaction_start when it decides to
 // summarize and compaction_complete when the summarization call returns; only
-// the latter carries `success`, and only a successful one resets the
-// session.shutdown rollup counters. Every other field here is read
+// the latter carries `success`, and only a successful one can reset the
+// session.shutdown rollup counters (some CLIs keep counting, #1968). Every other field here is read
 // tolerantly - the payload also carries token counts, the summarization
 // call's own usage (compactionTokensUsed), messagesRemoved, model, requestId
 // and a manual/background `trigger`, none of which this parser needs.
@@ -1485,8 +1485,8 @@ function createJsonlParser(
       let lastEventTimestamp = ''
 
       // Stamp of the most recent SUCCESSFUL session.compaction_complete seen so
-      // far. Carried onto each shutdown leg because a compaction resets the
-      // rollup counters, so the leg only describes requests after this point.
+      // far. Carried onto each shutdown leg because a compaction can reset the
+      // rollup counters, so the leg may only describe requests after this point.
       let lastCompactionTs = ''
 
       // A resumed session appends one session.shutdown PER LEG, each carrying
@@ -1523,9 +1523,9 @@ function createJsonlParser(
           continue
         }
 
-        // In-session compaction RESETS the session.shutdown rollup counters,
-        // so a leg that contains one describes only its post-compaction
-        // requests. Carrying the compaction's stamp onto the leg lets the
+        // In-session compaction can RESET the session.shutdown rollup counters
+        // (not on every CLI, #1968), so a leg that contains one may describe
+        // only its post-compaction requests. Carrying the compaction's stamp onto the leg lets the
         // serve-time reconciliation start that leg's store-row interval here
         // instead of at the previous leg, which is the difference between
         // subtracting only the requests the rollup actually covers and
@@ -1654,7 +1654,7 @@ function createJsonlParser(
             // this leg's post-reset usage would be clamped away entirely.
             // inputTokens is the monotonic sentinel — it is cache-inclusive,
             // so any usage at all grows it. In-session COMPACTION is a
-            // confirmed reset trigger (CLI 1.0.78: a clean single-process
+            // confirmed reset trigger on some CLIs (CLI 1.0.78: a clean single-process
             // 107-request session's sole rollup covered exactly its five
             // post-compaction requests), so rollup-only accounting
             // undercounts any compacted session — usage between the last
@@ -2867,7 +2867,7 @@ const SESSION_STORE_USAGE_SELECT = `SELECT ${SESSION_STORE_USAGE_COLUMNS}${SESSI
 // `initiator` names what caused the request. The one value that changes
 // accounting is 'compaction': that row is the CLI summarizing its own context,
 // not a user turn, so it has no assistant.message to pair with and it belongs
-// to the compaction that resets the shutdown rollup. It is optional in the
+// to the compaction that can reset the shutdown rollup. It is optional in the
 // strongest sense — on a real 2,509-row store 1,504 rows carried NULL here
 // (the column exists, the CLI just did not always populate it), so every rule
 // below prefers the label when present and falls back to the timestamp

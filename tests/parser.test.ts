@@ -2594,6 +2594,75 @@ describe.skipIf(!isSqliteAvailable())('(c1) compaction-anchored residual interva
   })
 })
 
+// #1968: CLI 1.0.91 does not reset the rollup at compaction. Its sole rollup
+// equalled the session's 99 store rows exactly, pre-compaction rows included,
+// so the anchor served those rows again as a residual on the shutdown day.
+describe.skipIf(!isSqliteAvailable())('(c7) rollups that keep counting through a compaction', () => {
+  const day = (n: number, hh: number, mm: number): string => {
+    const base = new Date()
+    return new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate() - 6 + n, hh, mm)).toISOString()
+  }
+  const range = (n: number) => ({ start: new Date(day(n, 0, 0)), end: new Date(new Date(day(n + 1, 0, 0)).getTime() - 1) })
+
+  const setup = async (name: string, compactAt: string, shutdownAt: string, rollupInput: number, rows: Array<[number, string]>) => {
+    const sessionStateDir = join(tmpHome, `cum-state-${name}`)
+    const dbPath = join(tmpHome, `cum-store-${name}.db`)
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STATE_DIR', sessionStateDir)
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STORE_DB', dbPath)
+    vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '1')
+    vi.stubEnv('CODEBURN_COPILOT_WS_STORAGE_DIR', join(tmpHome, 'no-ws'))
+    vi.stubEnv('CODEBURN_COPILOT_GLOBAL_STORAGE_DIR', join(tmpHome, 'no-global'))
+    vi.stubEnv('CODEBURN_COPILOT_JETBRAINS_DIR', join(tmpHome, 'no-jb'))
+    const dir = join(sessionStateDir, 'sess-cum')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'workspace.yaml'), 'id: sess-cum\ncwd: /home/user/testproj\n')
+    await writeFile(join(dir, 'events.jsonl'), [
+      JSON.stringify({ type: 'session.start', timestamp: day(0, 9, 0), data: { selectedModel: 'claude-sonnet-4-5' } }),
+      JSON.stringify({ type: 'session.compaction_complete', timestamp: compactAt, data: { success: true } }),
+      JSON.stringify({ type: 'session.shutdown', timestamp: shutdownAt, data: {
+        shutdownType: 'routine',
+        modelMetrics: { 'claude-sonnet-4-5': { requests: { count: rows.length, cost: 1 },
+          usage: { inputTokens: rollupInput, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 } } },
+      } }),
+    ].join('\n') + '\n')
+    createStoreDb(dbPath)
+    for (const [input, at] of rows) insertStoreRow(dbPath, 'sess-cum', input, 0, 0, at)
+  }
+
+  const input = async (n?: number): Promise<number> =>
+    (await parseAllSessions(n === undefined ? undefined : range(n), 'copilot'))
+      .flatMap(p => p.sessions).flatMap(s => s.turns).flatMap(t => t.assistantCalls)
+      .reduce((sum, c) => sum + c.usage.inputTokens, 0)
+
+  it('counts each call once on its own day when the rollup equals the rows', async () => {
+    await setup('exact', day(0, 10, 1), day(1, 10, 0), 110_000, [[100_000, day(0, 10, 0)], [10_000, day(0, 10, 2)]])
+    expect(await input(0)).toBe(110_000)
+    expect(await input(1)).toBe(0)
+    expect(await input()).toBe(110_000)
+  })
+
+  it('keeps the anchor when the rollup is larger than the rows', async () => {
+    // A reset rollup missing post-compaction rows looks the same, so this over-serves rather than risk losing usage.
+    await setup('near', day(0, 10, 1), day(1, 10, 0), 125_000, [[100_000, day(0, 10, 0)], [10_000, day(0, 10, 2)]])
+    expect(await input(0)).toBe(110_000)
+    expect(await input(1)).toBe(115_000)
+    expect(await input()).toBe(225_000)
+  })
+
+  it('keeps a session that spans midnight on the days its calls ran', async () => {
+    await setup('midnight', day(0, 23, 55), day(1, 0, 20), 110_000, [[100_000, day(0, 23, 50)], [10_000, day(1, 0, 10)]])
+    expect(await input(0)).toBe(100_000)
+    expect(await input(1)).toBe(10_000)
+  })
+
+  it('still counts a rollup with no rows once', async () => {
+    await setup('rollup-only', day(0, 10, 1), day(1, 10, 0), 110_000, [])
+    expect(await input(0)).toBe(0)
+    expect(await input(1)).toBe(110_000)
+    expect(await input()).toBe(110_000)
+  })
+})
+
 describe.skipIf(!isSqliteAvailable())('(p) reconciliation never outruns the served store rows', () => {
   it('serves the rollup total at every stage while rows progressively land', async () => {
     const { dbPath, at, writeSession, sumUsage } = await setupCopilotStoreEnv()
