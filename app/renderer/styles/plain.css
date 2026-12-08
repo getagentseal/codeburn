@@ -1969,3 +1969,8 @@ button.pcmp-row-on { background: rgba(128, 128, 128, 0.18); }
 .ov-hero-delta { font-size: .85em; font-weight: 500; }
 .ov-hero-delta.tone-bad { color: var(--bad); }
 .ov-hero-delta.tone-good { color: var(--ok); }
+
+/* Local patch: Waste tab — quiet the sub-dime findings, surface abandoned spend. */
+.opt-finding-minor .opt-finding-title, .opt-finding-minor .opt-finding-savings, .opt-finding-minor .opt-finding-tokens { opacity: .55; }
+.opt-finding-minor .opt-impact { opacity: .6; }
+.opt-abandoned-hint { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2, 8px); color: var(--ink); }

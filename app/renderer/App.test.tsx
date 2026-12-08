@@ -504,7 +504,7 @@ describe('App shortcuts', () => {
     fireEvent.keyDown(document, { key: '4', metaKey: true })
     expect(await screen.findByText('Cost flow · model → project')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByText('Today'))
+    fireEvent.click(screen.getByRole('tab', { name: 'Today' }))
 
     await waitFor(() => {
       expect(mocks.getOverview).toHaveBeenCalledWith('today', 'all')
@@ -700,7 +700,7 @@ describe('App shortcuts', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'Claude' }))
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'claude'))
 
-    fireEvent.click(screen.getByText('Today'))
+    fireEvent.click(screen.getByRole('tab', { name: 'Today' }))
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('today', 'claude'))
 
     fireEvent.click(screen.getByLabelText('Providers'))

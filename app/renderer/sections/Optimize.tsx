@@ -113,7 +113,11 @@ export function OptimizeContent({
         right={<SegTabs options={options} value={tab} onChange={value => setTab(value as OptimizeTab)} />}
       >
         {tab === 'waste' ? (
-          <WasteRows report={optimizeReport} />
+          <WasteRows
+            report={optimizeReport}
+            abandonedUSD={yieldData?.summary.abandoned.costUSD ?? 0}
+            onShowAbandoned={() => setTab('abandoned')}
+          />
         ) : tab === 'reverts' ? (
           <YieldRows report={yieldReport} category="reverted" empty={t('spend.optimize.reverts.empty')} />
         ) : tab === 'abandoned' ? (
@@ -126,7 +130,10 @@ export function OptimizeContent({
   )
 }
 
-function WasteRows({ report }: { report: Polled<OptimizeJsonReport> }) {
+/** Below this a finding is still worth listing, but not worth the reader's eye. */
+const MINOR_FINDING_USD = 0.1
+
+function WasteRows({ report, abandonedUSD = 0, onShowAbandoned }: { report: Polled<OptimizeJsonReport>; abandonedUSD?: number; onShowAbandoned?: () => void }) {
   if (!report.data) {
     if (report.error) return <CliErrorPanel error={report.error} subject={t('common.subject.optimize')} />
     return <EmptyNote>{t('spend.optimize.waste.scanning')}</EmptyNote>
@@ -141,6 +148,19 @@ function WasteRows({ report }: { report: Polled<OptimizeJsonReport> }) {
           health: report.data.summary.healthScore,
         })}
       </div>
+      {/* Abandoned sessions are spend too, and often dwarf the tunable waste;
+          say so here so the smaller number is not read as the whole picture. */}
+      {abandonedUSD > Math.max(report.data.summary.potentialSavingsCostUSD, 1) * 2 && (
+        <div className="opt-summary opt-abandoned-hint">
+          {t('spend.optimize.waste.abandonedHint', {
+            amount: formatUsd(abandonedUSD),
+            ratio: Math.round(abandonedUSD / Math.max(report.data.summary.potentialSavingsCostUSD, 0.01)),
+          })}
+          {onShowAbandoned && (
+            <button className="ov-link" type="button" onClick={onShowAbandoned}>{t('spend.optimize.waste.abandonedLink')}<Icon name="arrow-right" /></button>
+          )}
+        </div>
+      )}
       <ActionableFindingRows findings={report.data.findings} byClass={report.data.summary.byClass} />
       <AppliedFixRows fixes={report.data.appliedFixes ?? []} />
     </div>
@@ -228,6 +248,13 @@ function ActionableFindingRows({ findings, byClass }: { findings: OptimizeFindin
 
   if (!findings.length) return <EmptyNote>{t('spend.optimize.waste.empty')}</EmptyNote>
 
+  // Keep the CLI's class order, but within a class lead with the money: a
+  // $0.00 finding should not sit above an $11 one because it was emitted first.
+  const classOrder = new Map<FindingClass, number>()
+  findings.forEach(finding => { if (!classOrder.has(finding.class)) classOrder.set(finding.class, classOrder.size) })
+  findings = [...findings].sort((a, b) =>
+    (classOrder.get(a.class)! - classOrder.get(b.class)!) || (b.estimatedSavingsUSD - a.estimatedSavingsUSD))
+
   const copyFix = async (finding: OptimizeFinding) => {
     await navigator.clipboard.writeText(actionText(finding.fix))
     // Taking a fix is the closest thing the app has to applying one. The id is a
@@ -246,6 +273,7 @@ function ActionableFindingRows({ findings, byClass }: { findings: OptimizeFindin
         // wherever the class changes.
         const showHeader = finding.class !== findings[i - 1]?.class
         const hasFigure = finding.tokensSaved > 0 || finding.estimatedSavingsUSD > 0
+        const minor = hasFigure && finding.estimatedSavingsUSD < MINOR_FINDING_USD
         return (
           <Fragment key={finding.id}>
             {showHeader && (
@@ -259,7 +287,7 @@ function ActionableFindingRows({ findings, byClass }: { findings: OptimizeFindin
               </div>
             )}
             <button
-              className="opt-finding opt-finding-toggle"
+              className={`opt-finding opt-finding-toggle${minor ? ' opt-finding-minor' : ''}`}
               type="button"
               aria-expanded={expanded}
               onClick={() => setExpandedId(current => current === finding.id ? null : finding.id)}
@@ -274,7 +302,7 @@ function ActionableFindingRows({ findings, byClass }: { findings: OptimizeFindin
                   <span className="opt-trend opt-trend-improving">{t('spend.optimize.trend.improving')}<Icon name="arrow-down" className="opt-impact-mark" /></span>
                 )}
               </span>
-              <span className="opt-finding-savings">{hasFigure && formatUsd(finding.estimatedSavingsUSD)}</span>
+              <span className="opt-finding-savings">{hasFigure && (finding.estimatedSavingsUSD > 0 && finding.estimatedSavingsUSD < 0.005 ? t('spend.optimize.finding.underCent') : formatUsd(finding.estimatedSavingsUSD))}</span>
               <span className="opt-finding-tokens">{hasFigure && t('spend.optimize.finding.tokensBasis', { tokens: formatCompact(finding.tokensSaved), basis: finding.basis })}</span>
               <span className="opt-finding-chevron" aria-hidden="true"><Icon name="chevron-right" /></span>
             </button>

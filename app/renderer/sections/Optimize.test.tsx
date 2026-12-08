@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { MenubarPayload, OptimizeBlock, OptimizeSnapshot, OptimizeJsonReport, YieldJsonReport } from '../lib/types'
@@ -283,6 +283,31 @@ describe('Optimize', () => {
     expect(row.parentElement?.querySelector('.opt-fix')).toHaveClass('opt-fix-paste')
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('Open /mcp and disable claude.ai Google Calendar.'))
+  })
+
+  it('leads each class with its biggest saving, quiets sub-dime findings, and points at larger abandoned spend', async () => {
+    const report = makeOptimizeReport()
+    const base = report.findings[0]!
+    report.findings = [
+      { ...base, id: 'bash-output', title: 'Shrink bash output limit', tokensSaved: 3_800, estimatedSavingsUSD: 0.001 },
+      { ...base, id: 'unused-mcp', title: 'Big MCP fix', tokensSaved: 90_000, estimatedSavingsUSD: 5 },
+    ]
+    report.summary.potentialSavingsCostUSD = 5
+    getOptimizeReport.mockResolvedValue(report)
+
+    render(<Optimize period="30days" provider="all" />)
+
+    const big = await screen.findByRole('button', { name: /Big MCP fix/ })
+    const small = screen.getByRole('button', { name: /Shrink bash output limit/ })
+    expect(big.compareDocumentPosition(small) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(small).toHaveClass('opt-finding-minor')
+    expect(big).not.toHaveClass('opt-finding-minor')
+    expect(within(small).getByText('<$0.01')).toBeInTheDocument()
+
+    // Abandoned ($65.40) is 13x the $5 list, so the tab says so and links there.
+    expect(screen.getByText(/Abandoned sessions cost \$65\.40, 13× this list\./)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /See abandoned/ }))
+    expect(screen.getByRole('tab', { name: 'Abandoned $65.40' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('switches to Reverts and Abandoned and shows only the matching yield details', async () => {

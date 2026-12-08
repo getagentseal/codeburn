@@ -46,6 +46,9 @@ export const spend: SectionCatalog = {
     'spend.optimize.waste.scanning': 'Scanning optimize findings…',
     'spend.optimize.waste.empty': 'No waste findings in this range yet.',
     'spend.optimize.waste.summary': '{count} · {savings} potential · health {health}/100',
+    'spend.optimize.waste.abandonedHint': 'Abandoned sessions cost {amount}, {ratio}× this list.',
+    'spend.optimize.waste.abandonedLink': 'See abandoned',
+    'spend.optimize.finding.underCent': '<$0.01',
 
     'spend.optimize.applied.header': 'Applied fixes',
     'spend.optimize.applied.estimate': 'est. {est} → {realized}',
@@ -127,6 +130,9 @@ export const spend: SectionCatalog = {
     'spend.optimize.waste.scanning': 'Analyse des résultats d’optimisation…',
     'spend.optimize.waste.empty': 'Aucun gaspillage détecté sur cette période.',
     'spend.optimize.waste.summary': '{count} · {savings} potentiel · santé {health}/100',
+    'spend.optimize.waste.abandonedHint': 'Les sessions abandonnées ont coûté {amount}, {ratio}× cette liste.',
+    'spend.optimize.waste.abandonedLink': 'Voir les abandons',
+    'spend.optimize.finding.underCent': '<0,01 $',
 
     'spend.optimize.applied.header': 'Correctifs appliqués',
     'spend.optimize.applied.estimate': 'est. {est} → {realized}',
@@ -208,6 +214,9 @@ export const spend: SectionCatalog = {
     'spend.optimize.waste.scanning': '最適化結果をスキャン中…',
     'spend.optimize.waste.empty': 'この期間の無駄はまだ見つかっていません。',
     'spend.optimize.waste.summary': '{count} ・ {savings} 見込み ・ 健全性 {health}/100',
+    'spend.optimize.waste.abandonedHint': '放棄されたセッションの費用は {amount}(このリストの {ratio} 倍)。',
+    'spend.optimize.waste.abandonedLink': '放棄を見る',
+    'spend.optimize.finding.underCent': '<$0.01',
 
     'spend.optimize.applied.header': '適用済みの修正',
     'spend.optimize.applied.estimate': '見積り {est} → 実測 {realized}',
@@ -289,6 +298,9 @@ export const spend: SectionCatalog = {
     'spend.optimize.waste.scanning': '최적화 결과 스캔 중…',
     'spend.optimize.waste.empty': '이 기간에 낭비 결과가 아직 없습니다.',
     'spend.optimize.waste.summary': '{count} · {savings} 잠재 절감 · 상태 {health}/100',
+    'spend.optimize.waste.abandonedHint': '중단된 세션 비용은 {amount}로 이 목록의 {ratio}배입니다.',
+    'spend.optimize.waste.abandonedLink': '중단 세션 보기',
+    'spend.optimize.finding.underCent': '<$0.01',
 
     'spend.optimize.applied.header': '적용된 수정',
     'spend.optimize.applied.estimate': '예상 {est} → 실제 {realized}',
@@ -370,6 +382,9 @@ export const spend: SectionCatalog = {
     'spend.optimize.waste.scanning': '正在扫描优化结果…',
     'spend.optimize.waste.empty': '此期间尚未发现浪费。',
     'spend.optimize.waste.summary': '{count} · 预计可省 {savings} · 健康度 {health}/100',
+    'spend.optimize.waste.abandonedHint': '放弃的会话花费 {amount},是此列表的 {ratio} 倍。',
+    'spend.optimize.waste.abandonedLink': '查看放弃的会话',
+    'spend.optimize.finding.underCent': '<$0.01',
 
     'spend.optimize.applied.header': '已应用的修复',
     'spend.optimize.applied.estimate': '预计 {est} → 实际 {realized}',
@@ -451,6 +466,9 @@ export const spend: SectionCatalog = {
     'spend.optimize.waste.scanning': '正在掃描最佳化結果…',
     'spend.optimize.waste.empty': '此期間尚未發現浪費。',
     'spend.optimize.waste.summary': '{count} · 預計可省 {savings} · 健康度 {health}/100',
+    'spend.optimize.waste.abandonedHint': '放棄的工作階段花費 {amount},是此清單的 {ratio} 倍。',
+    'spend.optimize.waste.abandonedLink': '查看放棄的工作階段',
+    'spend.optimize.finding.underCent': '<$0.01',
 
     'spend.optimize.applied.header': '已套用的修復',
     'spend.optimize.applied.estimate': '預計 {est} → 實際 {realized}',
