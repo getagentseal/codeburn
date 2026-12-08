@@ -498,7 +498,10 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v104: Claude calls the transcript leaves out (claude-background.ts) add cost
 // and tokens under their own category. Cost only rises; call counts are
 // unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 104
+// v105: settled days pick up Pi `usage` entries (cache warming, extension
+// spend) and sessions kept in a custom Pi session folder (#1987). Calls only
+// rise, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 105
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
