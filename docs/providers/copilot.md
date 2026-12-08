@@ -113,7 +113,8 @@ The Copilot CLI and the GitHub Copilot desktop app both write
 `assistant_usage_events` table records one row per API request as it happens —
 where the `session.shutdown` rollup in `events.jsonl` is written only on clean
 shutdown (a crash loses the leg's input/cache accounting), lumps each leg into
-one per-model total, and resets its counters at in-session compaction. Rows are
+one per-model total, and on some CLIs resets its counters at in-session
+compaction. Rows are
 therefore authoritative for input / cache-read / cache-write / reasoning
 tokens, with real per-request timestamps. Each row also carries its own
 `output_tokens`. Older CLIs write output on the `assistant.message` too, so a
@@ -149,6 +150,16 @@ see the #927 ruling in `src/session-cache.ts`).
   that much — invisible while the store is complete (the floor hides it),
   permanent once a partial snapshot is sealed into a day. Pre-compaction rows
   still serve; they just stop cancelling usage the rollup never claimed.
+  *Not every CLI resets (#1968).* On a real CLI 1.0.91 session with two
+  compactions, the sole rollup equalled all 99 store rows of the session to
+  the token, pre-compaction rows included. So the anchor applies only while
+  the leg's cache-inclusive input stays below the rows of its whole interval
+  (previous leg, shutdown]; a rollup that reaches them counted them too, and
+  the whole interval is subtracted instead. Equal totals leave no residual,
+  and a larger rollup serves only its excess. The cost of the rule: a reset
+  rollup whose store is missing more post-compaction usage than the whole
+  pre-compaction conversation reads as one that kept counting, and its
+  residual comes out short by the pre-compaction rows.
   Recognized events, from `@github/copilot` 1.0.80: `session.compaction_start`
   (nothing needed from it) and `session.compaction_complete`, whose `success`
   is read and every other field ignored. Only `success: true` anchors; a failed
