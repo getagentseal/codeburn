@@ -400,7 +400,10 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v83: a Pi or OMP fork no longer counts the history it copied from its
 // parent (#1986). Calls leave the days that history ran on, so pi and omp
 // join PENDING_REDERIVE_PROVIDER_VERSIONS at 83.
-export const DAILY_CACHE_VERSION = 83
+// v84: settled days pick up Pi `usage` entries (cache warming, extension
+// spend) and sessions kept in a custom Pi session folder (#1987). Calls only
+// rise, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 84
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

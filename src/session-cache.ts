@@ -347,6 +347,7 @@ export const PROVIDER_ENV_VARS: Record<string, string[]> = {
   'ibm-bob': ['XDG_CONFIG_HOME', 'APPDATA'],
   quickdesk: ['QUICKWORK_HOME'],
   kimicode: ['KIMI_CODE_HOME'],
+  pi: ['PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR'],
   zerostack: ['ZS_DATA_DIR', 'XDG_DATA_HOME'],
   // The gateway credential is a deliberate user override and MUST move the
   // fingerprint: a read-only refresh (the refresh-lock fallback) serves the
@@ -632,7 +633,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // costUSD: undefined, so they must re-parse once.
   // fork-dedup-v1 (#1986): a fork no longer counts the history it copied from
   // its parent, so cached forks hold calls that must leave.
-  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1',
+  // usage-entry-v1 (#1987): counts Pi `usage` entries (cache warming,
+  // extension spend), so cached sessions must re-parse to gain them.
+  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1-usage-entry-v1',
   // project-group-by-abs-v1: shared Pi/OMP serve grouping uses abs identity.
   // model-usage-v1: counts OMP side calls (`model_usage` entries: find, judge,
   // cache warming), so cached sessions must re-parse to gain them.

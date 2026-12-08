@@ -62,6 +62,8 @@ const FILE_PROVIDERS: Record<string, string[]> = {
   'quickdesk.ts': ['quickdesk'],
   'kimicode.ts': ['kimicode'],
   'zerostack.ts': ['zerostack'],
+  // Shared Pi/OMP parser; only createPiProvider reads the Pi folder variables.
+  'pi.ts': ['pi'],
   // Shared sqlite parser; its only importers in src/ are kilo-code.ts and
   // opencode.ts. Its single read (CODEBURN_VERBOSE) is allowlisted, so this
   // entry is informational — but required, because the file has reads.
