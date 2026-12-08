@@ -1687,6 +1687,45 @@ describe('live fetch bare-id claims', () => {
   })
 })
 
+describe('live fetch tiered_pricing rows (#1982)', () => {
+  it('prices an id only tiered_pricing rows carry, and never re-prices an id that already has a price', async () => {
+    const cacheRoot = await mkdtemp(join(tmpdir(), 'codeburn-pricing-tiered-'))
+    const prevDir = process.env['CODEBURN_CACHE_DIR']
+    const prevSnapshotOnly = process.env['CODEBURN_PRICING_SNAPSHOT_ONLY']
+    const tieredRow = (input: number, output: number) => ({ tiered_pricing: [{ input_cost_per_token: input, output_cost_per_token: output, range: [0, 32000] }] })
+    const gapFilled = getModelCosts('qwen3-coder-flash')!
+    const source = {
+      'dashscope/qwen-kept-live': tieredRow(9e-6, 9e-6),
+      'reseller/qwen-kept-live': { input_cost_per_token: 1e-6, output_cost_per_token: 2e-6 },
+      'dashscope/qwen3-coder-flash': tieredRow(9e-6, 9e-6),
+      'dashscope/qwen-new-live': tieredRow(1e-6, 5e-6),
+    }
+    try {
+      process.env['CODEBURN_CACHE_DIR'] = cacheRoot
+      delete process.env['CODEBURN_PRICING_SNAPSHOT_ONLY']
+      vi.stubGlobal('fetch', async () => new Response(JSON.stringify(source)))
+      for (let run = 0; run < 2; run++) {
+        await loadPricing()
+        const rates = (id: string) => {
+          const c = getModelCosts(id)!
+          return [c.inputCostPerToken, c.outputCostPerToken]
+        }
+        expect(rates('qwen-kept-live')).toEqual([1e-6, 2e-6])
+        expect(getModelCosts('qwen3-coder-flash')).toEqual(gapFilled)
+        expect(rates('qwen-new-live')).toEqual([1e-6, 5e-6])
+        expect(rates('dashscope/qwen-new-live')).toEqual([1e-6, 5e-6])
+      }
+    } finally {
+      vi.unstubAllGlobals()
+      if (prevDir === undefined) delete process.env['CODEBURN_CACHE_DIR']
+      else process.env['CODEBURN_CACHE_DIR'] = prevDir
+      if (prevSnapshotOnly !== undefined) process.env['CODEBURN_PRICING_SNAPSHOT_ONLY'] = prevSnapshotOnly
+      await rm(cacheRoot, { recursive: true, force: true })
+      await loadPricing()
+    }
+  })
+})
+
 describe('pricing cache schema version (#1075/#1078 follow-up)', () => {
   it('discards a cache written by a pre-#1078 binary instead of reading its missing cacheWriteCostIsExplicit as false', async () => {
     const cacheRoot = await mkdtemp(join(tmpdir(), 'codeburn-pricing-cache-'))

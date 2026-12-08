@@ -112,7 +112,8 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 // 8: a bare id takes the maker's row over a reseller's, and a reseller's priced
 // row over a reseller's $0 one, so a cached map can still hold azure_ai's rate under `grok-4.6`.
 // 9: ModelCosts carries ultrafastMultiplier, derived from `<rate>_ultrafast` keys.
-export const CACHE_SCHEMA_VERSION = 9
+// 10: the cache carries `tiered`, the gap-fill rows priced only through `tiered_pricing` (#1982).
+export const CACHE_SCHEMA_VERSION = 10
 const WEB_SEARCH_COST = 0.01
 const ONE_HOUR_CACHE_WRITE_MULTIPLIER_FROM_FIVE_MINUTE_RATE = 1.6
 
@@ -253,7 +254,7 @@ function loadSnapshot(): Map<string, ModelCosts> {
 // consults it only after every exact, canonical, alias and priced prefix
 // lookup, so a reseller variant name can't shadow a real canonical entry; an
 // exact fallback key only beats a $0 prefix sibling.
-const fallbackCosts: Map<string, ModelCosts> = (() => {
+const bundledFallbackCosts: Map<string, ModelCosts> = (() => {
   const map = new Map<string, ModelCosts>()
   for (const [name, raw] of Object.entries(fallbackData as unknown as Record<string, SnapshotEntry>)) {
     const lk = name.toLowerCase()
@@ -261,6 +262,7 @@ const fallbackCosts: Map<string, ModelCosts> = (() => {
   }
   return map
 })()
+let fallbackCosts = bundledFallbackCosts
 
 let pricingCache: Map<string, ModelCosts> = applyBuiltinPriceOverrides(loadSnapshot())
 let sortedPricingKeys: string[] | null = null
@@ -504,7 +506,7 @@ const MAKER_PREFIXES: ReadonlySet<string> = new Set([
 const isMakerRow = (name: string) => name.split('/').length === 2 && MAKER_PREFIXES.has(name.split('/')[0]!)
 const isFreeRow = (c: ModelCosts) => c.inputCostPerToken === 0 && c.outputCostPerToken === 0
 
-async function fetchAndCachePricing(): Promise<Map<string, ModelCosts>> {
+async function fetchAndCachePricing(): Promise<{ pricing: Map<string, ModelCosts>, tiered: Map<string, ModelCosts> }> {
   // Bounded: runs on every CLI invocation (the menubar shells out and blocks on
   // it). Without a timeout a half-open network after wake-from-sleep makes
   // fetch() hang forever, wedging the menubar's loading spinner. On timeout the
@@ -515,9 +517,20 @@ async function fetchAndCachePricing(): Promise<Map<string, ModelCosts>> {
   const pricing = new Map<string, ModelCosts>()
 
   const parsed: [string, ModelCosts][] = []
+  const tieredParsed: [string, ModelCosts][] = []
   for (const [name, entry] of Object.entries(data)) {
     const costs = parseLiteLLMEntry(entry)
-    if (costs) parsed.push([name, costs])
+    if (costs) (flattenTieredPricing(entry) === entry ? parsed : tieredParsed).push([name, costs])
+  }
+  // A row priced only through `tiered_pricing` is a last resort: it joins the
+  // gap-fill under its full and bare names, the maker's row first, so it prices
+  // only an id nothing else does. Mirrors scripts/bundle-litellm.mjs.
+  const tiered = new Map<string, ModelCosts>()
+  for (const [name, costs] of [...tieredParsed.filter(([n]) => isMakerRow(n)), ...tieredParsed.filter(([n]) => !isMakerRow(n))]) {
+    if (isFreeRow(costs)) continue
+    for (const key of [name, name.replace(/^[^/]+\//, '')]) {
+      if (!tiered.has(key)) tiered.set(key, costs)
+    }
   }
   // Also index by stripped name so lookups work without provider prefix:
   // 'anthropic/claude-opus-4-6' is also queryable as 'claude-opus-4-6'. A
@@ -545,20 +558,21 @@ async function fetchAndCachePricing(): Promise<Map<string, ModelCosts>> {
     version: CACHE_SCHEMA_VERSION,
     timestamp,
     data: Object.fromEntries(pricing),
+    tiered: Object.fromEntries(tiered),
   }))
   livePricingTimestamp = timestamp
 
-  return pricing
+  return { pricing, tiered }
 }
 
-async function loadCachedPricing(): Promise<Map<string, ModelCosts> | null> {
+async function loadCachedPricing(): Promise<{ pricing: Map<string, ModelCosts>, tiered: Map<string, ModelCosts> } | null> {
   try {
     const raw = await readFile(getCachePath(), 'utf-8')
-    const cached = JSON.parse(raw) as { version?: number; timestamp: number; data: Record<string, ModelCosts> }
+    const cached = JSON.parse(raw) as { version?: number; timestamp: number; data: Record<string, ModelCosts>; tiered?: Record<string, ModelCosts> }
     if (cached.version !== CACHE_SCHEMA_VERSION) return null
     if (Date.now() - cached.timestamp > CACHE_TTL_MS) return null
     livePricingTimestamp = cached.timestamp
-    return new Map(Object.entries(cached.data))
+    return { pricing: new Map(Object.entries(cached.data)), tiered: new Map(Object.entries(cached.tiered ?? {})) }
   } catch {
     return null
   }
@@ -571,8 +585,13 @@ function mergeSnapshotFallbacks(pricing: Map<string, ModelCosts>): Map<string, M
   return applyBuiltinPriceOverrides(pricing)
 }
 
-function setPricingCache(pricing: Map<string, ModelCosts>): void {
+// Live tiered-only rows fill only lowercase keys the bundled gap-fill lacks.
+function setPricingCache(pricing: Map<string, ModelCosts>, tiered: Map<string, ModelCosts>): void {
   pricingCache = pricing
+  fallbackCosts = new Map(bundledFallbackCosts)
+  for (const [name, costs] of tiered) {
+    if (!fallbackCosts.has(name.toLowerCase())) fallbackCosts.set(name.toLowerCase(), costs)
+  }
   sortedPricingKeys = null
   lowercasePricingIndex = null
   knownNamespaces = null
@@ -582,7 +601,7 @@ function setPricingCache(pricing: Map<string, ModelCosts>): void {
 export async function loadPricing(): Promise<void> {
   const cached = await loadCachedPricing()
   if (cached) {
-    setPricingCache(mergeSnapshotFallbacks(cached))
+    setPricingCache(mergeSnapshotFallbacks(cached.pricing), cached.tiered)
     return
   }
 
@@ -591,12 +610,13 @@ export async function loadPricing(): Promise<void> {
   // off the bundled snapshot, so an upstream reprice can't turn tests red.
   if (process.env['CODEBURN_PRICING_SNAPSHOT_ONLY']) {
     livePricingTimestamp = null
-    setPricingCache(mergeSnapshotFallbacks(new Map()))
+    setPricingCache(mergeSnapshotFallbacks(new Map()), new Map())
     return
   }
 
   try {
-    setPricingCache(mergeSnapshotFallbacks(await fetchAndCachePricing()))
+    const live = await fetchAndCachePricing()
+    setPricingCache(mergeSnapshotFallbacks(live.pricing), live.tiered)
   } catch {
     // snapshot already loaded at init; nothing more to do
     livePricingTimestamp = null
