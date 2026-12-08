@@ -1715,39 +1715,114 @@ export function parseAdvisorCalls(entry: JournalEntry): ParsedApiCall[] {
   return calls
 }
 
+type UsageRank = { hasCore: boolean; total: number }
+
+export type ClaudeMsgDedup = {
+  bestById: Map<string, { filePath: string; rank: UsageRank }>
+  filePath: string
+  superseded?: Array<{ filePath: string; msgId: string }>
+}
+
+function usageRankFromParts(
+  input: number,
+  output: number,
+  cacheCreationTotal: number,
+  cacheCreationOneHour: number,
+  cacheRead: number,
+): UsageRank {
+  const total = input + output + cacheCreationTotal + cacheRead
+  // Non-zero core tokens (input, output, cache_read, or non-1h cache_creation)
+  // outrank records where all four top-level counters are zero and only
+  // nested cache_creation.ephemeral_1h_input_tokens is set (auto-compact copies).
+  const core = input + output + cacheRead + Math.max(0, cacheCreationTotal - cacheCreationOneHour)
+  return { hasCore: core > 0, total }
+}
+
+function entryUsageRank(entry: JournalEntry): UsageRank {
+  if (entry.type !== 'assistant') return { hasCore: false, total: 0 }
+  const msg = entry.message as AssistantMessageContent | undefined
+  const usage = msg?.usage
+  if (!usage) return { hasCore: false, total: 0 }
+  const cc = extractClaudeCacheCreation(usage)
+  // Compare recorded output_tokens (never estimatedOutputChars) so a
+  // pre-2.1.307 placeholder row never outranks its final row for the same id.
+  return usageRankFromParts(
+    safeNumber(usage.input_tokens),
+    safeNumber(usage.output_tokens),
+    cc.totalTokens,
+    cc.oneHourTokens,
+    safeNumber(usage.cache_read_input_tokens),
+  )
+}
+
+function cachedUsageRank(usage: CachedUsage): UsageRank {
+  return usageRankFromParts(
+    usage.inputTokens,
+    usage.outputTokens,
+    usage.cacheCreationInputTokens,
+    usage.cacheCreationOneHourTokens,
+    usage.cacheReadInputTokens,
+  )
+}
+
+function compareUsageRank(a: UsageRank, b: UsageRank): number {
+  if (a.hasCore !== b.hasCore) return a.hasCore ? 1 : -1
+  return a.total - b.total
+}
+
+function isTopLevelClaudeCallKey(key: string): boolean {
+  return !key.startsWith('claude:') && !key.includes(':advisor:')
+}
+
+function isDroppedClaudeKey(key: string, dropMsgIds: ReadonlySet<string>): boolean {
+  if (dropMsgIds.has(key)) return true
+  const advisorAt = key.indexOf(':advisor:')
+  return advisorAt > 0 && dropMsgIds.has(key.slice(0, advisorAt))
+}
+
 export function dedupeStreamingMessageIds(entries: JournalEntry[]): JournalEntry[] {
   const firstIdxById = new Map<string, number>()
-  const lastIdxById = new Map<string, number>()
+  const keepIdxById = new Map<string, number>()
+  const keepRankById = new Map<string, UsageRank>()
   const idxsById = new Map<string, number[]>()
   for (let i = 0; i < entries.length; i++) {
     const id = getMessageId(entries[i]!)
     if (!id) continue
     if (!firstIdxById.has(id)) firstIdxById.set(id, i)
-    lastIdxById.set(id, i)
+    const rank = entryUsageRank(entries[i]!)
+    const prevRank = keepRankById.get(id)
+    // Keep whichever copy carries larger usage, breaking ties in favor of the
+    // later row so streaming updates stay last-wins.
+    if (!prevRank || compareUsageRank(rank, prevRank) >= 0) {
+      keepRankById.set(id, rank)
+      keepIdxById.set(id, i)
+    }
     const idxs = idxsById.get(id)
     if (idxs) idxs.push(i)
     else idxsById.set(id, [i])
   }
-  if (lastIdxById.size === 0) return entries
+  if (keepIdxById.size === 0) return entries
   const result: JournalEntry[] = []
   for (let i = 0; i < entries.length; i++) {
     const id = getMessageId(entries[i]!)
-    if (id && lastIdxById.get(id) !== i) continue
-    if (id && firstIdxById.get(id) !== i) {
-      const firstIdx = firstIdxById.get(id)!
-      const firstTs = entries[firstIdx]!.timestamp
+    if (id && keepIdxById.get(id) !== i) continue
+    if (id) {
       const idxs = idxsById.get(id)!
-      let message = withEarlierToolUses(entries, idxs)
-      // A placeholder message is spread one content block per row, so its
-      // output estimate is the sum over every row of the id.
-      const last = entries[i]!.message as AssistantMessageContent
-      if (last.estimatedOutputChars !== undefined) {
-        let chars = 0
-        for (const j of idxs) chars += (entries[j]!.message as AssistantMessageContent).estimatedOutputChars ?? 0
-        message = { ...(message ?? last), estimatedOutputChars: chars }
+      if (idxs.length > 1) {
+        const firstIdx = firstIdxById.get(id)!
+        const firstTs = entries[firstIdx]!.timestamp
+        let message = withOtherToolUses(entries, idxs, i)
+        // A placeholder message is spread one content block per row, so its
+        // output estimate is the sum over every row of the id.
+        const kept = entries[i]!.message as AssistantMessageContent
+        if (kept.estimatedOutputChars !== undefined) {
+          let chars = 0
+          for (const j of idxs) chars += (entries[j]!.message as AssistantMessageContent).estimatedOutputChars ?? 0
+          message = { ...(message ?? kept), estimatedOutputChars: chars }
+        }
+        result.push({ ...entries[i]!, timestamp: firstTs ?? entries[i]!.timestamp, ...(message ? { message } : {}) })
+        continue
       }
-      result.push({ ...entries[i]!, timestamp: firstTs ?? entries[i]!.timestamp, ...(message ? { message } : {}) })
-      continue
     }
     result.push(entries[i]!)
   }
@@ -1756,20 +1831,20 @@ export function dedupeStreamingMessageIds(entries: JournalEntry[]): JournalEntry
 
 // Claude Code writes one line per content block, so the parallel tool calls of
 // one message sit on separate lines and the last line holds only the last of
-// them. Keeping the last line alone keeps the authoritative usage but drops the
-// earlier tool_use blocks, and with them their tool, MCP and Bash counts. This
-// returns the last line's message with those earlier blocks put back in order,
-// matched by block id so a stream that restates every block in its final write
-// (#110) is not counted twice. Null when nothing was missing.
-function withEarlierToolUses(entries: JournalEntry[], idxs: number[]): AssistantMessageContent | null {
-  const last = entries[idxs[idxs.length - 1]!]!.message as AssistantMessageContent
-  const lastContent = Array.isArray(last.content) ? last.content : []
+// them. Keeping one line alone drops tool_use blocks on the other rows of that
+// message. This merges any missing tool_use blocks from the sibling rows into
+// the kept row, matched by block id so restated blocks (#110) are not counted
+// twice. Null when nothing was missing.
+function withOtherToolUses(entries: JournalEntry[], idxs: number[], keepIdx: number): AssistantMessageContent | null {
+  const kept = entries[keepIdx]!.message as AssistantMessageContent
+  const keptContent = Array.isArray(kept.content) ? kept.content : []
   const present = new Set<string>()
-  for (const block of lastContent) {
+  for (const block of keptContent) {
     if (block.type === 'tool_use' && typeof block.id === 'string') present.add(block.id)
   }
   const missing: ContentBlock[] = []
-  for (const j of idxs.slice(0, -1)) {
+  for (const j of idxs) {
+    if (j === keepIdx) continue
     const content = (entries[j]!.message as AssistantMessageContent).content
     if (!Array.isArray(content)) continue
     for (const block of content) {
@@ -1779,10 +1854,15 @@ function withEarlierToolUses(entries: JournalEntry[], idxs: number[]): Assistant
     }
   }
   if (missing.length === 0) return null
-  return { ...last, content: [...missing, ...lastContent] }
+  return { ...kept, content: [...missing, ...keptContent] }
 }
 
-export function groupIntoTurns(entries: JournalEntry[], seenMsgIds: Set<string>, toolResultMeta?: Map<string, ToolResultMeta>): ParsedTurn[] {
+export function groupIntoTurns(
+  entries: JournalEntry[],
+  seenMsgIds: Set<string>,
+  toolResultMeta?: Map<string, ToolResultMeta>,
+  dedup?: ClaudeMsgDedup,
+): ParsedTurn[] {
   const turns: ParsedTurn[] = []
   let currentUserMessage = ''
   let currentCalls: ParsedApiCall[] = []
@@ -1844,8 +1924,19 @@ export function groupIntoTurns(entries: JournalEntry[], seenMsgIds: Set<string>,
     } else if (entry.type === 'assistant') {
       if (entryBranch && !currentBranch) currentBranch = entryBranch
       const msgId = getMessageId(entry)
-      if (msgId && seenMsgIds.has(msgId)) continue
-      if (msgId) seenMsgIds.add(msgId)
+      const rank = msgId ? entryUsageRank(entry) : undefined
+      const msg = entry.message as AssistantMessageContent | undefined
+      if (msgId && seenMsgIds.has(msgId)) {
+        const prev = dedup?.bestById.get(msgId)
+        if (!prev || !msg?.model || !rank || compareUsageRank(rank, prev.rank) <= 0) continue
+        if (prev.filePath !== dedup!.filePath && dedup!.superseded) {
+          dedup!.superseded.push({ filePath: prev.filePath, msgId })
+        }
+      }
+      if (msgId) {
+        seenMsgIds.add(msgId)
+        if (dedup && rank) dedup.bestById.set(msgId, { filePath: dedup.filePath, rank })
+      }
       const cwd = typeof entry.cwd === 'string' && entry.cwd.trim() ? entry.cwd.trim() : undefined
       const call = parseApiCall(entry, toolResultMeta)
       if (call) {
@@ -2223,6 +2314,112 @@ export async function readAgentType(filePath: string): Promise<string | undefine
   return /[\\/]subagents[\\/]workflows[\\/]/.test(filePath) ? 'workflow-subagent' : undefined
 }
 
+function registerCachedFileBestIds(
+  filePath: string,
+  turns: readonly CachedTurn[],
+  bestById: Map<string, { filePath: string; rank: UsageRank }>,
+): void {
+  for (const turn of turns) {
+    for (const call of turn.calls) {
+      if (!isTopLevelClaudeCallKey(call.deduplicationKey)) continue
+      const rank = cachedUsageRank(call.usage)
+      const prev = bestById.get(call.deduplicationKey)
+      if (!prev || compareUsageRank(rank, prev.rank) > 0) {
+        bestById.set(call.deduplicationKey, { filePath, rank })
+      }
+    }
+  }
+}
+
+function stripSupersededCalls(cached: CachedFile, dropMsgIds: ReadonlySet<string>): void {
+  let changed = false
+  let carriedBranch: string | undefined
+  let lastEmittedBranch: string | undefined
+  let carriedCwd = cached.workingDirectory
+  let lastEmittedCwd = cached.workingDirectory
+  const nextTurns: CachedTurn[] = []
+
+  for (const turn of cached.turns) {
+    if (turn.gitBranch) carriedBranch = turn.gitBranch
+    const nextCalls: CachedCall[] = []
+    for (const call of turn.calls) {
+      if (call.cwd) carriedCwd = call.cwd
+      if (isDroppedClaudeKey(call.deduplicationKey, dropMsgIds)) {
+        changed = true
+        continue
+      }
+      if (carriedCwd !== lastEmittedCwd) {
+        lastEmittedCwd = carriedCwd
+        nextCalls.push(carriedCwd !== undefined ? { ...call, cwd: carriedCwd } : call)
+      } else if (call.cwd !== undefined) {
+        const { cwd: _drop, ...rest } = call
+        nextCalls.push(rest)
+      } else {
+        nextCalls.push(call)
+      }
+    }
+    if (nextCalls.length === 0) continue
+    const branchToEmit = carriedBranch && carriedBranch !== lastEmittedBranch ? carriedBranch : undefined
+    if (carriedBranch && carriedBranch !== lastEmittedBranch) lastEmittedBranch = carriedBranch
+    const { gitBranch: _oldBranch, ...turnRest } = turn
+    nextTurns.push({
+      ...turnRest,
+      calls: nextCalls,
+      ...(branchToEmit ? { gitBranch: branchToEmit } : {}),
+    })
+  }
+
+  if (changed) cached.turns = nextTurns
+}
+
+function applySupersededCalls(
+  superseded: ReadonlyArray<{ filePath: string; msgId: string }>,
+  section: ProviderSection,
+  diskCache: SessionCache,
+  readOnly: boolean,
+): void {
+  if (superseded.length === 0) return
+  const dropsByFile = new Map<string, Set<string>>()
+  for (const { filePath, msgId } of superseded) {
+    let set = dropsByFile.get(filePath)
+    if (!set) {
+      set = new Set<string>()
+      dropsByFile.set(filePath, set)
+    }
+    set.add(msgId)
+  }
+  for (const [filePath, dropIds] of dropsByFile) {
+    const prevCached = section.files[filePath]
+    if (!prevCached) continue
+    stripSupersededCalls(prevCached, dropIds)
+    if (!readOnly) markCacheDirty(diskCache, 'claude', filePath)
+  }
+}
+
+async function resolveCollidingStubRanks(
+  entries: readonly JournalEntry[],
+  diskCache: SessionCache,
+  section: ProviderSection,
+  stubPathByMsgId: Map<string, string>,
+  bestByMsgId: Map<string, { filePath: string; rank: UsageRank }>,
+  readOnly: boolean,
+): Promise<void> {
+  if (readOnly || stubPathByMsgId.size === 0) return
+  const paths = new Set<string>()
+  for (const entry of entries) {
+    const id = getMessageId(entry)
+    if (!id || bestByMsgId.has(id)) continue
+    const stubPath = stubPathByMsgId.get(id)
+    if (stubPath) paths.add(stubPath)
+  }
+  if (paths.size === 0) return
+  await loadCacheStubs(diskCache, 'claude', paths)
+  for (const stubPath of paths) {
+    const loaded = section.files[stubPath]
+    if (loaded) registerCachedFileBestIds(stubPath, loaded.turns, bestByMsgId)
+  }
+}
+
 async function scanProjectDirs(
   dirs: Array<{ path: string; name: string; source?: SessionSourceMetadata }>,
   seenMsgIds: Set<string>,
@@ -2280,7 +2477,7 @@ async function scanProjectDirs(
       return stub && fingerprints[i] && reconcileFile(fingerprints[i]!, stub).action !== 'unchanged' ? [filePath] : []
     }))
   }
-  const servedStubs: string[][][] = []
+  const servedStubs: Array<{ filePath: string; keys: string[][] }> = []
   const hiddenUnchanged: string[] = []
 
   for (const [i, { filePath, dirName, source }] of discovered.entries()) {
@@ -2301,7 +2498,7 @@ async function scanProjectDirs(
       continue
     } else if (stub && (readOnly || action.action === 'unchanged')) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
-      servedStubs.push(stub.keys)
+      servedStubs.push({ filePath, keys: stub.keys })
     } else if (cached && (readOnly || action.action === 'unchanged')) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
       unchangedFiles.push({ filePath, dirName, source, cached: section.files[filePath]! })
@@ -2335,7 +2532,7 @@ async function scanProjectDirs(
     if (allDiscoveredFiles.has(filePath)) continue
     if (isCacheStub(cached)) {
       // Never a WSL path (those always load in full).
-      if (readOnly || cached.hasPr) servedStubs.push(cached.keys)
+      if (readOnly || cached.hasPr) servedStubs.push({ filePath, keys: cached.keys })
       continue
     }
     const wslStatus = classifyWslCachePath(filePath, wslHomesForOrphans)
@@ -2355,15 +2552,33 @@ async function scanProjectDirs(
     unchangedFiles.push({ filePath, dirName, cached })
   }
 
-  // Pre-seed dedup set from cached (unchanged) files
-  for (const { cached } of unchangedFiles) {
+  // Pre-seed dedup set and usage winners from cached (unchanged) files.
+  // Never strip between already-cached entries on pre-seed (e.g. adopted
+  // legacy orphans sharing synthetic keys); only a newly parsed file whose
+  // message beats an earlier owner supersedes it below.
+  const bestByMsgId = new Map<string, { filePath: string; rank: UsageRank }>()
+  const stubPathByMsgId = new Map<string, string>()
+  for (const { filePath, cached } of unchangedFiles) {
     for (const turn of cached.turns) {
       for (const call of turn.calls) {
         seenMsgIds.add(call.deduplicationKey)
+        if (!isTopLevelClaudeCallKey(call.deduplicationKey)) continue
+        const rank = cachedUsageRank(call.usage)
+        const prev = bestByMsgId.get(call.deduplicationKey)
+        if (!prev || compareUsageRank(rank, prev.rank) > 0) {
+          bestByMsgId.set(call.deduplicationKey, { filePath, rank })
+        }
       }
     }
   }
-  for (const keys of servedStubs) for (const turn of keys) for (const key of turn) seenMsgIds.add(key)
+  for (const { filePath: stubPath, keys } of servedStubs) {
+    for (const turn of keys) {
+      for (const key of turn) {
+        seenMsgIds.add(key)
+        if (isTopLevelClaudeCallKey(key) && !stubPathByMsgId.has(key)) stubPathByMsgId.set(key, stubPath)
+      }
+    }
+  }
   // Only a whole-file parse can replay an older transcript's message ids (a
   // fork or resume); an append's new region never does, so it reads no keys.
   if (hiddenUnchanged.length > 0 && changedFiles.some(f => !f.append)) {
@@ -2460,7 +2675,11 @@ async function scanProjectDirs(
             workerDiscards++
             parsed = undefined
           } else {
-            for (const id of result.parsed.msgIds) seenMsgIds.add(id)
+            for (const id of result.parsed.msgIds) {
+              seenMsgIds.add(id)
+              if (!bestByMsgId.has(id)) bestByMsgId.set(id, { filePath, rank: { hasCore: false, total: 0 } })
+            }
+            registerCachedFileBestIds(filePath, result.parsed.turns, bestByMsgId)
             parsed = result.parsed
           }
         } else if (result?.ok) {
@@ -2495,8 +2714,17 @@ async function scanProjectDirs(
             return id !== null && cachedIds.has(id)
           })
           if (!straddles) {
+            const superseded: Array<{ filePath: string; msgId: string }> = []
+            if (newEntries) {
+              await resolveCollidingStubRanks(newEntries, diskCache, section, stubPathByMsgId, bestByMsgId, readOnly)
+            }
             const newTurns = newEntries
-              ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta))
+              ? parsedTurnsToCachedTurns(groupIntoTurns(
+                  dedupeStreamingMessageIds(newEntries),
+                  seenMsgIds,
+                  toolResultMeta,
+                  { bestById: bestByMsgId, filePath, superseded },
+                ))
               : []
 
             const mergedTurns: CachedTurn[] = cached.turns.map(t => ({ ...t, calls: [...t.calls] }))
@@ -2524,7 +2752,20 @@ async function scanProjectDirs(
             // The cached region's dedup keys were not added to seenMsgIds (only
             // unchanged files pre-seed it), so add them now — a full re-parse would
             // have, and later files dedup cross-file against them.
-            for (const t of cached.turns) for (const c of t.calls) seenMsgIds.add(c.deduplicationKey)
+            for (const t of cached.turns) {
+              for (const c of t.calls) {
+                seenMsgIds.add(c.deduplicationKey)
+                if (!isTopLevelClaudeCallKey(c.deduplicationKey)) continue
+                const rank = cachedUsageRank(c.usage)
+                const prev = bestByMsgId.get(c.deduplicationKey)
+                if (!prev) {
+                  bestByMsgId.set(c.deduplicationKey, { filePath, rank })
+                } else if (compareUsageRank(rank, prev.rank) > 0 && prev.filePath !== filePath) {
+                  superseded.push({ filePath: prev.filePath, msgId: c.deduplicationKey })
+                  bestByMsgId.set(c.deduplicationKey, { filePath, rank })
+                }
+              }
+            }
 
             // First-cwd wins, and the first cwd lives in the cached region whenever
             // one was resolved there; only re-derive if the cached region had none.
@@ -2581,6 +2822,7 @@ async function scanProjectDirs(
               ...(mergedLineage ? { lineage: mergedLineage } : {}),
             }
             markCacheDirty(diskCache, 'claude', filePath)
+            applySupersededCalls(superseded, section, diskCache, readOnly)
             filesDone++
             await parseProgress.tick(filesDone)
             if (filesDone % 50 === 0 || filesDone === progressTotal) {
@@ -2592,10 +2834,19 @@ async function scanProjectDirs(
           // Straddled: fall through to the full re-parse below.
         }
 
-        if (parsed === undefined) parsed = await parseClaudeFileFull(filePath, seenMsgIds)
+        const superseded: Array<{ filePath: string; msgId: string }> = []
+        if (parsed === undefined) {
+          parsed = await parseClaudeFileFull(
+            filePath,
+            seenMsgIds,
+            { bestById: bestByMsgId, filePath, superseded },
+            entries => resolveCollidingStubRanks(entries, diskCache, section, stubPathByMsgId, bestByMsgId, readOnly),
+          )
+        }
         if (!parsed) { filesDone++; await parseProgress.tick(filesDone); continue }
 
         await installClaudeFile(filePath, info, parsed)
+        applySupersededCalls(superseded, section, diskCache, readOnly)
       } catch (err) {
         // A single malformed Claude session file must not abort the whole run — that
         // would empty the daily-cache backfill and wipe the trend/history (issue #441,
@@ -3309,25 +3560,29 @@ function foldCopilotSupplementaryTurns(
 function mergeBoundaryCalls(cachedCalls: CachedCall[], newCalls: CachedCall[]): CachedCall[] {
   const combined = [...cachedCalls, ...newCalls]
   const firstIdx = new Map<string, number>()
-  const lastIdx = new Map<string, number>()
+  const keepIdx = new Map<string, number>()
+  const keepRank = new Map<string, UsageRank>()
   for (let i = 0; i < combined.length; i++) {
-    const key = combined[i]!.deduplicationKey
+    const call = combined[i]!
+    const key = call.deduplicationKey
     if (key.startsWith('claude:')) continue
     if (!firstIdx.has(key)) firstIdx.set(key, i)
-    lastIdx.set(key, i)
+    const rank = cachedUsageRank(call.usage)
+    const prev = keepRank.get(key)
+    if (!prev || compareUsageRank(rank, prev) >= 0) {
+      keepRank.set(key, rank)
+      keepIdx.set(key, i)
+    }
   }
-  if (lastIdx.size === 0) return combined
+  if (keepIdx.size === 0) return combined
   const result: CachedCall[] = []
   for (let i = 0; i < combined.length; i++) {
     const call = combined[i]!
     const key = call.deduplicationKey
     if (key.startsWith('claude:')) { result.push(call); continue }
-    if (lastIdx.get(key) !== i) continue
-    if (firstIdx.get(key) !== i) {
-      result.push({ ...call, timestamp: combined[firstIdx.get(key)!]!.timestamp })
-      continue
-    }
-    result.push(call)
+    if (keepIdx.get(key) !== i) continue
+    const firstTs = combined[firstIdx.get(key)!]!.timestamp
+    result.push(firstTs !== call.timestamp ? { ...call, timestamp: firstTs } : call)
   }
   return result
 }
@@ -3401,6 +3656,8 @@ function claudeLineageForParse(
 export async function parseClaudeFileFull(
   filePath: string,
   seenMsgIds: Set<string>,
+  dedup?: ClaudeMsgDedup,
+  onBeforeGroup?: (entries: JournalEntry[]) => Promise<void>,
 ): Promise<ClaudeFileParse | null> {
   const tracker = { lastCompleteLineOffset: 0 }
   const toolResultMeta = new Map<string, ToolResultMeta>()
@@ -3408,7 +3665,9 @@ export async function parseClaudeFileFull(
   const entries = await parseClaudeEntries(filePath, tracker, undefined, { toolResultMeta, sessionMeta })
   if (!entries) return null
 
-  const turns = groupIntoTurns(dedupeStreamingMessageIds(entries), seenMsgIds, toolResultMeta)
+  const dedupedEntries = dedupeStreamingMessageIds(entries)
+  if (onBeforeGroup) await onBeforeGroup(dedupedEntries)
+  const turns = groupIntoTurns(dedupedEntries, seenMsgIds, toolResultMeta, dedup)
   const cwd = extractCanonicalCwd(entries)
   return {
     lastCompleteLineOffset: tracker.lastCompleteLineOffset,
