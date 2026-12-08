@@ -1,4 +1,4 @@
-import { createReadStream } from 'fs'
+import { createReadStream, readdirSync } from 'fs'
 import { readdir, readFile, mkdir, stat, open, rename, unlink } from 'fs/promises'
 import { createInterface } from 'readline'
 import { execFile } from 'child_process'
@@ -21,11 +21,28 @@ type AntigravityConversationRoot = {
   extensions: readonly string[]
 }
 
+// Orca launches `agy acp` with its own --gemini-dir and --app-data-dir, so its
+// sessions sit outside ~/.gemini. Same layout as the default roots. Only the
+// macOS location is known; other platforms are not covered.
+function orcaConversationRoots(home: string): AntigravityConversationRoot[] {
+  if (process.platform !== 'darwin') return []
+  const orca = join(home, 'Library', 'Application Support', 'orca')
+  const dirs = [join(orca, 'antigravity-chat', 'antigravity-acp')]
+  try {
+    for (const hash of readdirSync(join(orca, 'agy-sessions'))) dirs.push(join(orca, 'agy-sessions', hash))
+  } catch {}
+  return dirs.flatMap(dir => [
+    { dir: join(dir, 'conversations'), project: 'antigravity-cli', extensions: ['.pb', '.db'] },
+    { dir: join(dir, 'implicit'), project: 'antigravity-cli', extensions: ['.pb'] },
+  ])
+}
+
 // Computed on each call rather than frozen at module load so discovery honors
 // the current home directory (env overrides in tests, and any runtime change).
 function conversationRoots(): readonly AntigravityConversationRoot[] {
   const home = homedir()
   return [
+    ...orcaConversationRoots(home),
     {
       dir: join(home, '.gemini', 'antigravity', 'conversations'),
       project: 'antigravity',

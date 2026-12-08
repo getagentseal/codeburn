@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- **Antigravity sessions started through Orca are counted on macOS.** Orca keeps them in `~/Library/Application Support/orca/antigravity-chat/antigravity-acp` and `~/Library/Application Support/orca/agy-sessions/<session-hash>`, outside `~/.gemini`, so their usage was missing from every report. A conversation present in more than one folder is still counted once.
+
 ### Fixed
 - **Bundled model prices refreshed from the upstream list**, so Fable 5.2, Mythos 5.2, GPT-6.2 Sol and Astra, Gemini 4 Carbon, Hydrogen and Neon, MAI Code 2 Flash and Qwen4 Max no longer cost $0 when the live price list cannot be fetched. The bundled list now follows upstream, which removed Opus 4.8 fast mode and the Sonnet 4.5 tier above 200k, so past calls that used them are repriced at the standard rate when the bundled list is in use, as the live list already did; GPT-5.6 Sol returned to its regular price on 1 Dec 2026 and Gemini 4 Argon is now $4 / $20 upstream; earlier usage of both is repriced the same way.
 - **DeepSeek V4.1 Flash is priced at DeepSeek's own rate online too.** `deepseek-v4.1-flash` and `deepseek/deepseek-v4.1-flash` now price through DeepSeek's `deepseek-flash` row ($0.30 input, $1.20 output, $0.006 cache hit) with the live list as well as offline; online they took a reseller's $0.01 input rate before. Cache writes for it are now free, as DeepSeek charges nothing for them. Reseller paths (`openrouter/...`) and the `-fast` variants keep their own rates, and reports keep the name the tool logged (`deepseek-v4.1-flash`, or `DeepSeek-V4.1-Flash` from resellers).

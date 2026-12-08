@@ -973,6 +973,34 @@ describe('antigravity provider helpers', () => {
     })
   })
 
+  it('counts a conversation once when it sits in two roots', async () => {
+    if (!isSqliteAvailable()) return
+
+    await withTempAntigravityHome('codeburn-antigravity-two-roots-', async (tempHome) => {
+      const fixture = JSON.parse(await readFile(
+        new URL('../fixtures/antigravity-cli-current/gen-metadata.json', import.meta.url),
+        'utf-8',
+      )) as CurrentCliFixture
+      const first = join(tempHome, '.gemini', 'antigravity-cli', 'conversations')
+      const second = join(tempHome, 'orca', 'agy-sessions', 'abc123', 'conversations')
+      await mkdir(first, { recursive: true })
+      await mkdir(second, { recursive: true })
+      const paths = [join(first, `${fixture.conversationId}.db`), join(second, `${fixture.conversationId}.db`)]
+      for (const path of paths) createCurrentAntigravityCliDb(path, fixture)
+
+      const seen = new Set<string>()
+      const calls: ParsedProviderCall[] = []
+      for (const path of paths) {
+        const parser = createAntigravityProvider().createSessionParser({ path, project: 'antigravity-cli', provider: 'antigravity' }, seen)
+        for await (const call of parser.parse()) calls.push(call)
+      }
+      const single = await collectAntigravityCalls({ path: paths[0]!, project: 'antigravity-cli', provider: 'antigravity' })
+
+      expect(single.length).toBeGreaterThan(0)
+      expect(calls).toHaveLength(single.length)
+    })
+  })
+
   it('stamps file mtime as fallback timestamp for SQLite-parsed calls', async () => {
     if (!isSqliteAvailable()) return
 
