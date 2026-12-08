@@ -56,8 +56,9 @@ const MANUAL_ENTRIES = {
   // Mythos 5 launch pricing; not yet in LiteLLM or the models.dev/OpenRouter gap-fill (Fable is).
   'claude-mythos-5':        [10e-6, 50e-6, 12.5e-6, 1e-6],
   // gpt-5.6-codex / gpt-5.6-codex-max (#1077, #1134): STILL not in LiteLLM as
-  // of the 2026-09-29 refresh (the 2026-08-24 repricing reached the gpt-5.6
-  // base row, $5/$30 -> $4/$20, but no codex SKU row exists upstream). Every
+  // of the 2026-12-08 refresh (LiteLLM af4d2c51). The gpt-5.6 base row went
+  // $5/$30 -> $4/$20 on 2026-08-24 and back to $5/$30 when that promotion
+  // ended on 2026-12-01 (LiteLLM #55425); no codex SKU row exists upstream. Every
   // prior Codex-suffixed id LiteLLM DOES carry bills identically to its
   // bare-model sibling of the same generation - gpt-5-codex == gpt-5,
   // gpt-5.1-codex == gpt-5.1-codex-max == gpt-5.1, gpt-5.2-codex == gpt-5.2,
@@ -68,8 +69,8 @@ const MANUAL_ENTRIES = {
   // tests/models.test.ts codex-equals-base assertion can hold. These are full-row mirrors, not
   // hand-picked rates: drop both entries entirely once LiteLLM ships the
   // codex SKUs, rather than editing them in place.
-  'gpt-5.6-codex':          [4e-6, 2e-5, 5e-6, 4e-7, 2, { threshold: 272000, input: 8e-6, output: 3e-5, cacheWrite: 1e-5, cacheRead: 8e-7 }, [2e-6, 1e-5, 2.5e-6, 2e-7, null, { threshold: 272000, input: 4e-6, output: 1.5e-5, cacheWrite: 5e-6, cacheRead: 4e-7 }]],
-  'gpt-5.6-codex-max':      [4e-6, 2e-5, 5e-6, 4e-7, 2, { threshold: 272000, input: 8e-6, output: 3e-5, cacheWrite: 1e-5, cacheRead: 8e-7 }, [2e-6, 1e-5, 2.5e-6, 2e-7, null, { threshold: 272000, input: 4e-6, output: 1.5e-5, cacheWrite: 5e-6, cacheRead: 4e-7 }]],
+  'gpt-5.6-codex':          [5e-6, 3e-5, 6.25e-6, 5e-7, 2, { threshold: 272000, input: 1e-5, output: 4.5e-5, cacheWrite: 1.25e-5, cacheRead: 1e-6 }, [2.5e-6, 1.5e-5, 3.125e-6, 2.5e-7, null, { threshold: 272000, input: 5e-6, output: 2.25e-5, cacheWrite: 6.25e-6, cacheRead: 5e-7 }]],
+  'gpt-5.6-codex-max':      [5e-6, 3e-5, 6.25e-6, 5e-7, 2, { threshold: 272000, input: 1e-5, output: 4.5e-5, cacheWrite: 1.25e-5, cacheRead: 1e-6 }, [2.5e-6, 1.5e-5, 3.125e-6, 2.5e-7, null, { threshold: 272000, input: 5e-6, output: 2.25e-5, cacheWrite: 6.25e-6, cacheRead: 5e-7 }]],
   // LiteLLM dropped `claude-opus-4` upstream (a refresh moves dropped ids to
   // the fallback tier), but the Cursor-style alias `claude-4-opus` resolves
   // against PRIMARY rows - without this pin the bare id falls to the
