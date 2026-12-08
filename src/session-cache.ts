@@ -137,6 +137,15 @@ export type FileFingerprint = {
   sizeBytes: number
 }
 
+// Tracks a fork's parent session file across cache hits so deleting, editing,
+// or newly creating the parent invalidates the fork's cached entry.
+export type CachedParentDependency = {
+  path?: string
+  fingerprint?: FileFingerprint
+  parentSession?: string
+  sessionsDir?: string
+}
+
 export type CachedFile = {
   fingerprint: FileFingerprint
   lastCompleteLineOffset?: number
@@ -174,6 +183,9 @@ export type CachedFile = {
   title?: string
   prLinks?: string[]
   isSidechain?: boolean
+  // Pi/OMP forks: parent session dependency tracked so warm cache invalidates
+  // when the parent file is created, modified, or deleted.
+  parentDependency?: CachedParentDependency
   // Subagent-attribution linkage (Claude only). On a SIDECHAIN file,
   // `parentSessionId` is the spawning session's id (the transcript's internal
   // `sessionId`). On a PARENT file, `agentSpawnLinks` maps each spawned subagent
@@ -1295,6 +1307,16 @@ function isOptionalStringRecord(v: unknown): boolean {
 // Validates the optional SessionLineage payload. Only `provider-recorded`
 // is accepted; a stray role/evidence value (e.g. an inferred-link stub the
 // brief forbids) must fail the shard validation rather than silently leak.
+function isOptionalParentDependency(v: unknown): boolean {
+  if (v === undefined) return true
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false
+  const o = v as Record<string, unknown>
+  return isOptionalString(o['path'])
+    && (o['fingerprint'] === undefined || validateFingerprint(o['fingerprint']))
+    && isOptionalString(o['parentSession'])
+    && isOptionalString(o['sessionsDir'])
+}
+
 function isOptionalLineage(v: unknown): boolean {
   if (v === undefined) return true
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false
@@ -1429,6 +1451,7 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalStringRecord(o['agentSpawnLinks'])
     && (o['ambiguousSpawnAgentIds'] === undefined || isStringArray(o['ambiguousSpawnAgentIds']))
     && isOptionalLineage(o['lineage'])
+    && isOptionalParentDependency(o['parentDependency'])
     && isOptionalString(o['retainedSince'])
     && isOptionalBool(o['durable'])
     && Array.isArray(o['turns'])
