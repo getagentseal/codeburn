@@ -600,4 +600,25 @@ describe('omp provider - forks that name the parent by session id', () => {
 
     expect(await parseInOrder([parentPath, childPath])).toEqual([[1000, 6244], [4000]])
   })
+
+  it('counts a fork of a fork once in every parse order', async () => {
+    const GRANDCHILD_ID = '019b2c3d-0000-7000-8000-00000000cccc'
+    const parentPath = await writeParent()
+    const forkPath = await writeFork(projectDir(), `2026-04-14T11-00-00-000Z_${FORK_ID}.jsonl`)
+    const grandchildTurn = assistantMessage({ id: 'd3e4f5a6', responseId: 'resp-3', timestamp: '2026-04-14T12:00:00.000Z', input: 5000 })
+    const grandchildPath = await writeSession(projectDir(), `2026-04-14T12-00-00-000Z_${GRANDCHILD_ID}.jsonl`, [
+      sessionMeta({ id: GRANDCHILD_ID, parentSession: FORK_ID }),
+      ...inherited,
+      ownTurn,
+      grandchildTurn,
+    ])
+    const expected = new Map([[parentPath, [1000, 6244]], [forkPath, [3000]], [grandchildPath, [5000]]])
+    const paths = [...expected.keys()]
+    const orders = paths.flatMap(a => paths.filter(b => b !== a).map(b => [a, b, paths.find(c => c !== a && c !== b)!]))
+
+    for (const order of orders) {
+      const results = await parseInOrder(order)
+      expect(results, order.join(' > ')).toEqual(order.map(path => expected.get(path)))
+    }
+  })
 })

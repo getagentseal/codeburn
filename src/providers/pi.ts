@@ -1,6 +1,6 @@
 import type { Dirent } from 'node:fs'
-import { readdir, stat } from 'fs/promises'
-import { basename, join } from 'path'
+import { lstat, readdir, realpath, stat } from 'fs/promises'
+import { basename, join, sep } from 'path'
 import { homedir } from 'os'
 
 import { readSessionFile, readSessionLines } from '../fs-utils.js'
@@ -275,40 +275,95 @@ function copyKey(entry: PiEntry): string {
 // names session files `<time>_<id>.jsonl` inside a project folder of the
 // sessions root, and a `/tan` clone nests one level below its parent, so the
 // parent is the file of that name in any project folder.
-async function findSessionFileById(sessionsDir: string, id: string): Promise<string | null> {
-  const suffix = `_${id}.jsonl`
+async function indexSessionIds(sessionsDir: string): Promise<Map<string, string>> {
+  const index = new Map<string, string>()
   for (const dirName of await readdir(sessionsDir).catch(() => [] as string[])) {
-    const names = await readdir(join(sessionsDir, dirName)).catch(() => [] as string[])
-    const name = names.find(n => n.endsWith(suffix))
-    if (name) return join(sessionsDir, dirName, name)
+    for (const name of await readdir(join(sessionsDir, dirName)).catch(() => [] as string[])) {
+      const at = name.lastIndexOf('_')
+      if (at < 0 || !name.endsWith('.jsonl')) continue
+      const id = name.slice(at + 1, -'.jsonl'.length)
+      if (!index.has(id)) index.set(id, join(sessionsDir, dirName, name))
+    }
   }
-  return null
+  return index
 }
 
-async function readParentEntryKeys(parentSession: string | undefined, forkPath: string,
-                                   sessionsDir: string): Promise<Set<string>> {
-  const keys = new Set<string>()
-  const parent = typeof parentSession === 'string' ? parentSession.trim() : ''
-  if (!parent) return keys
-  const byId = !looksAbsolutePath(parent)
-  const parentPath = byId ? await findSessionFileById(sessionsDir, parent) : parent
-  if (!parentPath || parentPath === forkPath) return keys
+// The parent path comes from inside a file, so it is read only when it is a
+// regular `.jsonl` file (not a symlink, FIFO or device) whose real path lies
+// inside this provider's sessions root. Neither Pi nor OMP writes a parent
+// under the other's root.
+async function validParentPath(candidate: string, sessionsDir: string): Promise<string | null> {
+  if (!candidate.endsWith('.jsonl')) return null
+  const st = await lstat(candidate).catch(() => null)
+  if (!st?.isFile()) return null
+  const [real, root] = await Promise.all([realpath(candidate).catch(() => null), realpath(sessionsDir).catch(() => null)])
+  return real && root && real.startsWith(root + sep) ? real : null
+}
+
+type ParentInfo = { headerId: string | undefined; keys: Set<string> }
+type RunState = { idIndexes: Map<string, Promise<Map<string, string>>>; parents: Map<string, Promise<ParentInfo | null>> }
+
+// Keyed on the run's dedup set: the parse loop hands every source of one run
+// the same set and makes a new one for each run, so the id index and parent
+// key sets are built once per run and never outlive it in a long-lived process.
+const runStates = new WeakMap<Set<string>, RunState>()
+
+function runState(seenKeys: Set<string>): RunState {
+  let state = runStates.get(seenKeys)
+  if (!state) {
+    state = { idIndexes: new Map(), parents: new Map() }
+    runStates.set(seenKeys, state)
+  }
+  return state
+}
+
+async function readParentInfo(parentPath: string): Promise<ParentInfo | null> {
   const content = await readSessionFile(parentPath)
-  if (content === null) return keys
+  if (content === null) return null
+  const info: ParentInfo = { headerId: undefined, keys: new Set() }
   for (const line of content.split('\n')) {
     if (!line.trim()) continue
     try {
       const entry = JSON.parse(line) as PiEntry
       if (entry.type === 'session') {
-        if (byId && entry.id !== parent) return new Set()
+        info.headerId ??= entry.id
         continue
       }
-      if (typeof entry.id === 'string' && entry.id) keys.add(copyKey(entry))
+      if (typeof entry.id === 'string' && entry.id) info.keys.add(copyKey(entry))
     } catch {
       continue
     }
   }
-  return keys
+  return info
+}
+
+async function readParentEntryKeys(parentSession: string | undefined, forkPath: string,
+                                   sessionsDir: string, seenKeys: Set<string>): Promise<Set<string>> {
+  const none = new Set<string>()
+  const parent = typeof parentSession === 'string' ? parentSession.trim() : ''
+  if (!parent) return none
+  const state = runState(seenKeys)
+  const byId = !looksAbsolutePath(parent)
+  let candidate: string | undefined = parent
+  if (byId) {
+    let index = state.idIndexes.get(sessionsDir)
+    if (!index) {
+      index = indexSessionIds(sessionsDir)
+      state.idIndexes.set(sessionsDir, index)
+    }
+    candidate = (await index).get(parent)
+  }
+  if (!candidate) return none
+  const parentPath = await validParentPath(candidate, sessionsDir)
+  if (!parentPath || parentPath === await realpath(forkPath).catch(() => forkPath)) return none
+  let info = state.parents.get(parentPath)
+  if (!info) {
+    info = readParentInfo(parentPath)
+    state.parents.set(parentPath, info)
+  }
+  const parentInfo = await info
+  if (!parentInfo || (byId && parentInfo.headerId !== parent)) return none
+  return parentInfo.keys
 }
 
 function createParser(source: SessionSource, seenKeys: Set<string>, sessionsDir: string): SessionParser {
@@ -350,7 +405,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, sessionsDir:
             const headerCwd = entry.cwd.trim()
             if (looksAbsolutePath(headerCwd)) sessionCwd = headerCwd
           }
-          inheritedKeys = await readParentEntryKeys(entry.parentSession, source.path, sessionsDir)
+          inheritedKeys = await readParentEntryKeys(entry.parentSession, source.path, sessionsDir, seenKeys)
           continue
         }
         if (typeof entry.id === 'string' && inheritedKeys.has(copyKey(entry))

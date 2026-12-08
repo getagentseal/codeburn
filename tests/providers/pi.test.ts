@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm, stat } from 'fs/promises'
+import { mkdtemp, mkdir, writeFile, rm, stat, symlink } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -709,6 +709,51 @@ describe('pi provider - forked sessions', () => {
     const [forkCalls] = await parseAll([forkPath])
 
     expect(forkCalls!.map(c => c.inputTokens)).toEqual([500, 600, 700])
+  })
+  // `parentSession` is read from inside a file, so the parent is followed only
+  // to a regular `.jsonl` file inside the provider's own sessions root.
+  describe('a parent the parser must not read', () => {
+    const root = () => join(tmpDir, 'root')
+    const projectDir = () => join(root(), '--Users-test-myproject--')
+    const parentLines = [sessionMeta({ id: 'sess-parent' }), ...parentTurns]
+
+    async function forkCallsNaming(parentPath: string): Promise<number[]> {
+      const forkPath = await writeSession(projectDir(), 'fork.jsonl', [
+        sessionMeta({ id: 'sess-fork', parentSession: parentPath }),
+        ...parentTurns,
+        forkTurn,
+      ])
+      const provider = createPiProvider(root())
+      const tokens: number[] = []
+      for await (const call of provider.createSessionParser({ path: forkPath, project: 'myproject', provider: 'pi' }, new Set()).parse()) {
+        tokens.push(call.inputTokens)
+      }
+      return tokens
+    }
+
+    it('counts everything when the parent is not a .jsonl file', async () => {
+      const parentPath = await writeSession(projectDir(), 'parent.txt', parentLines)
+      expect(await forkCallsNaming(parentPath)).toEqual([500, 600, 700])
+    })
+
+    it('counts everything when the parent lies outside the sessions root', async () => {
+      const parentPath = await writeSession(join(tmpDir, 'outside'), 'parent.jsonl', parentLines)
+      expect(await forkCallsNaming(parentPath)).toEqual([500, 600, 700])
+    })
+
+    it('counts everything when the parent is a symlink to a file outside the root', async () => {
+      const target = await writeSession(join(tmpDir, 'outside'), 'parent.jsonl', parentLines)
+      await mkdir(projectDir(), { recursive: true })
+      const link = join(projectDir(), 'parent.jsonl')
+      await symlink(target, link)
+      expect(await forkCallsNaming(link)).toEqual([500, 600, 700])
+    })
+
+    it('counts everything when the parent is a directory', async () => {
+      const dir = join(projectDir(), 'parent.jsonl')
+      await mkdir(dir, { recursive: true })
+      expect(await forkCallsNaming(dir)).toEqual([500, 600, 700])
+    })
   })
 })
 
