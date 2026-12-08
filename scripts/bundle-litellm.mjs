@@ -56,8 +56,9 @@ const MANUAL_ENTRIES = {
   // Mythos 5 launch pricing; not yet in LiteLLM or the models.dev/OpenRouter gap-fill (Fable is).
   'claude-mythos-5':        [10e-6, 50e-6, 12.5e-6, 1e-6],
   // gpt-5.6-codex / gpt-5.6-codex-max (#1077, #1134): STILL not in LiteLLM as
-  // of the 2026-09-29 refresh (the 2026-08-24 repricing reached the gpt-5.6
-  // base row, $5/$30 -> $4/$20, but no codex SKU row exists upstream). Every
+  // of the 2026-12-08 refresh (LiteLLM af4d2c51). The gpt-5.6 base row went
+  // $5/$30 -> $4/$20 on 2026-08-24 and back to $5/$30 when that promotion
+  // ended on 2026-12-01 (LiteLLM #55425); no codex SKU row exists upstream. Every
   // prior Codex-suffixed id LiteLLM DOES carry bills identically to its
   // bare-model sibling of the same generation - gpt-5-codex == gpt-5,
   // gpt-5.1-codex == gpt-5.1-codex-max == gpt-5.1, gpt-5.2-codex == gpt-5.2,
@@ -68,8 +69,8 @@ const MANUAL_ENTRIES = {
   // tests/models.test.ts codex-equals-base assertion can hold. These are full-row mirrors, not
   // hand-picked rates: drop both entries entirely once LiteLLM ships the
   // codex SKUs, rather than editing them in place.
-  'gpt-5.6-codex':          [4e-6, 2e-5, 5e-6, 4e-7, 2, { threshold: 272000, input: 8e-6, output: 3e-5, cacheWrite: 1e-5, cacheRead: 8e-7 }, [2e-6, 1e-5, 2.5e-6, 2e-7, null, { threshold: 272000, input: 4e-6, output: 1.5e-5, cacheWrite: 5e-6, cacheRead: 4e-7 }]],
-  'gpt-5.6-codex-max':      [4e-6, 2e-5, 5e-6, 4e-7, 2, { threshold: 272000, input: 8e-6, output: 3e-5, cacheWrite: 1e-5, cacheRead: 8e-7 }, [2e-6, 1e-5, 2.5e-6, 2e-7, null, { threshold: 272000, input: 4e-6, output: 1.5e-5, cacheWrite: 5e-6, cacheRead: 4e-7 }]],
+  'gpt-5.6-codex':          [5e-6, 3e-5, 6.25e-6, 5e-7, 2, { threshold: 272000, input: 1e-5, output: 4.5e-5, cacheWrite: 1.25e-5, cacheRead: 1e-6 }, [2.5e-6, 1.5e-5, 3.125e-6, 2.5e-7, null, { threshold: 272000, input: 5e-6, output: 2.25e-5, cacheWrite: 6.25e-6, cacheRead: 5e-7 }]],
+  'gpt-5.6-codex-max':      [5e-6, 3e-5, 6.25e-6, 5e-7, 2, { threshold: 272000, input: 1e-5, output: 4.5e-5, cacheWrite: 1.25e-5, cacheRead: 1e-6 }, [2.5e-6, 1.5e-5, 3.125e-6, 2.5e-7, null, { threshold: 272000, input: 5e-6, output: 2.25e-5, cacheWrite: 6.25e-6, cacheRead: 5e-7 }]],
   // LiteLLM dropped `claude-opus-4` upstream (a refresh moves dropped ids to
   // the fallback tier), but the Cursor-style alias `claude-4-opus` resolves
   // against PRIMARY rows - without this pin the bare id falls to the
@@ -289,13 +290,16 @@ for (const [name, entry] of [...entries.filter(([n]) => isMaker(n)), ...entries.
   if (isMaker(name)) makerClaimed.add(stripped)
 }
 // Among resellers quoting one key, JSON order is no reason to pick one: the
-// key takes the median quote (by input, then output; the lower middle when
-// even), priced quotes before $0 ones, so reordering upstream changes nothing.
+// key takes the median quote (by input, output, cache read, then cache write,
+// numerically, an unpublished cache rate last; the lower middle when even),
+// priced quotes before $0 ones, so reordering upstream changes nothing.
+const cacheRate = (v) => v ?? Infinity
 const lowerMedianQuote = (quotes) => {
   const vals = quotes.map((q) => JSON.parse(q))
   const priced = vals.filter((v) => !isFree(v))
   const pool = (priced.length ? priced : vals).sort((a, b) =>
-    a[0] - b[0] || a[1] - b[1] || completeness(b) - completeness(a) || (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))
+    a[0] - b[0] || a[1] - b[1] || cacheRate(a[3]) - cacheRate(b[3]) || cacheRate(a[2]) - cacheRate(b[2])
+    || (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))
   return pool[Math.floor((pool.length - 1) / 2)]
 }
 for (const [stripped, quotes] of claimants) {
@@ -484,19 +488,25 @@ if (md) {
     if (!md[id]) console.warn(`note: models.dev no longer lists first-party id '${id}' - allowlist may be stale`)
   }
   let added = 0
-  for (const pid of Object.keys(md).sort()) {
-    if (!MODELS_DEV_FIRST_PARTY.has(pid)) continue
-    const models = md[pid].models ?? {}
-    for (const mid of Object.keys(models).sort()) {
-      const c = models[mid].cost
-      if (!c || ROUTER_FAMILIES.has(models[mid].family)) continue
-      const inp = finite(c.input), out = finite(c.output)
-      if (!validRates(inp, out)) continue
-      // models.dev cost is per MILLION tokens; snapshot is per token.
-      const cw = nonNeg(c.cache_write != null ? finite(c.cache_write) : null)
-      const cr = nonNeg(c.cache_read != null ? finite(c.cache_read) : null)
-      if (addGap(bareKey(mid), [inp / 1e6, out / 1e6, cw != null ? cw / 1e6 : null, cr != null ? cr / 1e6 : null, null])) added++
-    }
+  // A first-party provider also resells other makers' models (alibaba-cn lists
+  // `MiniMax/MiniMax-M4`, canonical `minimax/MiniMax-M4`). Every maker's own
+  // listings go first, so a resale listing only fills a key no maker lists.
+  // `-cn` and `-vertex` are the maker's own regions.
+  const listings = Object.keys(md).sort().filter((pid) => MODELS_DEV_FIRST_PARTY.has(pid))
+    .flatMap((pid) => Object.keys(md[pid].models ?? {}).sort().map((mid) => [pid, mid, md[pid].models[mid]]))
+  const resold = ([pid, , m]) => {
+    const maker = m.canonical_model_id?.split('/')[0]
+    return !!maker && maker !== pid.replace(/-(cn|vertex)$/, '')
+  }
+  for (const [, mid, m] of [...listings.filter((l) => !resold(l)), ...listings.filter(resold)]) {
+    const c = m.cost
+    if (!c || ROUTER_FAMILIES.has(m.family)) continue
+    const inp = finite(c.input), out = finite(c.output)
+    if (!validRates(inp, out)) continue
+    // models.dev cost is per MILLION tokens; snapshot is per token.
+    const cw = nonNeg(c.cache_write != null ? finite(c.cache_write) : null)
+    const cr = nonNeg(c.cache_read != null ? finite(c.cache_read) : null)
+    if (addGap(bareKey(mid), [inp / 1e6, out / 1e6, cw != null ? cw / 1e6 : null, cr != null ? cr / 1e6 : null, null])) added++
   }
   console.log(`models.dev (first-party): +${added} models`)
 }

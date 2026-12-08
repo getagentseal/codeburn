@@ -224,19 +224,19 @@ describe('session cost diagnosis: independent recomputation', () => {
 
 describe('session cost diagnosis: long-context parts', () => {
   it('a call above the long-context threshold splits into parts that add up to its cost', () => {
-    for (const model of ['claude-haiku-5-5', 'claude-sonnet-4-5']) {
+    for (const model of ['claude-haiku-5-5', 'gpt-5.5']) {
       expect(getModelCosts(model)!.longContextTier).toBeDefined()
-      const usage = { inputTokens: 2000, outputTokens: 1000, cacheCreationInputTokens: 3000, cacheReadInputTokens: 250_000, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 }
-      const costUSD = calculateCost(model, 2000, 1000, 3000, 250_000, 0, 'standard', 0, 'claude')
+      const usage = { inputTokens: 2000, outputTokens: 1000, cacheCreationInputTokens: 3000, cacheReadInputTokens: 280_000, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 }
+      const costUSD = calculateCost(model, 2000, 1000, 3000, 280_000, 0, 'standard', 0, 'claude')
       const p = partsOf({ model, provider: 'claude', speed: 'standard', usage, costUSD } as Parameters<typeof partsOf>[0])
       expect(p.input + p.output + p.cacheRead + p.cacheWrite + p.webSearch).toBeCloseTo(costUSD, 12)
     }
   })
 
   it('negative token counts do not move the parts to another tier than the call', () => {
-    const model = 'claude-sonnet-4-5'
-    const usage = { inputTokens: -100_000, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 250_001, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 }
-    const costUSD = calculateCost(model, -100_000, 0, 0, 250_001, 0, 'standard', 0, 'claude')
+    const model = 'claude-haiku-5-5'
+    const usage = { inputTokens: -200_000, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 250_001, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 }
+    const costUSD = calculateCost(model, -200_000, 0, 0, 250_001, 0, 'standard', 0, 'claude')
     const p = partsOf({ model, provider: 'claude', speed: 'standard', usage, costUSD } as Parameters<typeof partsOf>[0])
     expect(p.input + p.output + p.cacheRead + p.cacheWrite + p.webSearch).toBeCloseTo(costUSD, 12)
   })

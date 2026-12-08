@@ -99,6 +99,26 @@ final class AppStore {
     }
     var showingAccentPicker: Bool = false
     var currency: String = "USD"
+    @ObservationIgnored private var currencyTask: Task<Void, Never>?
+
+    func applyCurrency(code: String, persist: Bool = true) {
+        currencyTask?.cancel()
+        currencyTask = Task {
+            let symbol = CurrencyState.symbolForCode(code)
+            let cached = await FXRateCache.shared.cachedRate(for: code)
+            guard !Task.isCancelled else { return }
+            if let cached {
+                CurrencyState.shared.apply(code: code, rate: cached, symbol: symbol)
+                currency = code
+                if persist { CLICurrencyConfig.persist(code: code) }
+            }
+
+            guard let rate = await FXRateCache.shared.rate(for: code), !Task.isCancelled, rate != cached else { return }
+            CurrencyState.shared.apply(code: code, rate: rate, symbol: symbol)
+            currency = code
+            if persist && cached == nil { CLICurrencyConfig.persist(code: code) }
+        }
+    }
     /// Which Settings tab to show; lets the menu's "About CodeBurn" item jump
     /// straight to the About tab even when the Settings window is reused.
     var settingsTab: String = "general"
@@ -2036,14 +2056,15 @@ final class AppStore {
 
     /// No credential dance at all: discovery is `ps` + loopback probes of the
     /// local language server, so the first refresh tick activates dormant
-    /// state, like Kimi/Gemini/Copilot.
-    func bootstrapAntigravity() async {
+    /// state, like Kimi/Gemini/Copilot. `userInitiated` marks a Reconnect /
+    /// Try Again click, which alone may fall back to spawning `agy -p /usage`.
+    func bootstrapAntigravity(userInitiated: Bool) async {
         // Capture the generation before the await so a disconnect that lands
         // mid-fetch cannot be resurrected into .loaded when the fetch returns.
         let gen = antigravityRefreshGen
         antigravityLoadState = .bootstrapping
         do {
-            let usage = try await AntigravitySubscriptionService.refresh()
+            let usage = try await AntigravitySubscriptionService.refresh(allowCLIFallback: userInitiated)
             guard gen == antigravityRefreshGen else { return }
             antigravityUsage = usage
             antigravityError = nil
@@ -2058,23 +2079,28 @@ final class AppStore {
         }
     }
 
+    /// The Refresh/Retry button path: a user click, so the `agy` CLI fallback
+    /// is allowed.
     func refreshAntigravity() async {
-        _ = await refreshAntigravityReportingSuccess()
+        _ = await refreshAntigravityReportingSuccess(userInitiated: true)
     }
 
     @discardableResult
-    func refreshAntigravityReportingSuccess() async -> Bool {
+    func refreshAntigravityReportingSuccess(userInitiated: Bool = false) async -> Bool {
         if case .dormant = antigravityLoadState {
-            await bootstrapAntigravity()
+            await bootstrapAntigravity(userInitiated: userInitiated)
             return antigravityLoadState == .loaded
         }
         // Only an explicit Disconnect stops the cadence probe; there is no
         // credential file to poll for, the probe IS the availability check.
         if case .notBootstrapped = antigravityLoadState { return false }
         let gen = antigravityRefreshGen
-        if antigravityUsage == nil { antigravityLoadState = .loading }
+        // A click shows progress even over a cached snapshot: its CLI
+        // fallback can take up to a minute. The cadence keeps the cached
+        // bars on screen while it refreshes quietly.
+        if antigravityUsage == nil || userInitiated { antigravityLoadState = .loading }
         do {
-            let usage = try await AntigravitySubscriptionService.refresh()
+            let usage = try await AntigravitySubscriptionService.refresh(allowCLIFallback: userInitiated)
             guard gen == antigravityRefreshGen else { return false }
             antigravityUsage = usage
             antigravityError = nil
@@ -2636,7 +2662,7 @@ final class AppStore {
         case .kimiCode: await bootstrapKimi()
         case .gemini: await bootstrapGemini()
         case .copilot: await connectCopilot()
-        case .antigravity: await bootstrapAntigravity()
+        case .antigravity: await bootstrapAntigravity(userInitiated: true)
         default: break
         }
     }
@@ -3103,7 +3129,7 @@ final class AppStore {
 }
 
 enum SupportedCurrency: String, CaseIterable, Identifiable {
-    case USD, GBP, EUR, AUD, CAD, NZD, JPY, CNY, CHF, INR, BRL, SEK, SGD, HKD, KRW, MXN, ZAR, DKK, RON
+    case USD, GBP, EUR, AUD, CAD, NZD, JPY, CNY, CHF, INR, BRL, SEK, SGD, HKD, KRW, MXN, ZAR, DKK, RON, RUB
     var id: String { rawValue }
     /// "USD · US Dollar" — the code is never translated, the name is.
     var pickerLabel: String { "\(rawValue) · \(displayName)" }
@@ -3128,6 +3154,7 @@ enum SupportedCurrency: String, CaseIterable, Identifiable {
         case .ZAR: L("South African Rand")
         case .DKK: L("Danish Krone")
         case .RON: L("Romanian Leu")
+        case .RUB: L("Russian Ruble")
         }
     }
 }
