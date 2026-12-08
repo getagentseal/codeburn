@@ -45,13 +45,13 @@ describe('price discounts', () => {
   })
 
   it('applies after the long-context tier and the fast multiplier', () => {
-    const tiered = cost('claude-sonnet-4-5', 300_000, 1_000, 0, 0)
-    const fast = cost('claude-opus-4-8', 1_000, 1_000, 0, 0, 'fast')
-    expect(tiered).toBeCloseTo(300_000 * 6e-6 + 1_000 * 22.5e-6, 12)
-    expect(fast).toBeCloseTo(2 * (1_000 * 5e-6 + 1_000 * 25e-6), 12)
-    setPriceDiscounts({ claude: 25, 'claude-opus-4-8:output': 40 })
-    expect(cost('claude-sonnet-4-5', 300_000, 1_000, 0, 0)).toBeCloseTo(tiered * 0.75, 12)
-    expect(cost('claude-opus-4-8', 1_000, 1_000, 0, 0, 'fast')).toBeCloseTo(2 * (1_000 * 5e-6 * 0.75 + 1_000 * 25e-6 * 0.6), 12)
+    const tiered = cost('claude-haiku-5-5', 300_000, 1_000, 0, 0)
+    const fast = cost('claude-opus-5-5', 1_000, 1_000, 0, 0, 'fast')
+    expect(tiered).toBeCloseTo(300_000 * 0.5e-6 + 1_000 * 2.5e-6, 12)
+    expect(fast).toBeCloseTo(2 * (1_000 * 4e-6 + 1_000 * 20e-6), 12)
+    setPriceDiscounts({ claude: 25, 'claude-opus-5-5:output': 40 })
+    expect(cost('claude-haiku-5-5', 300_000, 1_000, 0, 0)).toBeCloseTo(tiered * 0.75, 12)
+    expect(cost('claude-opus-5-5', 1_000, 1_000, 0, 0, 'fast')).toBeCloseTo(2 * (1_000 * 4e-6 * 0.75 + 1_000 * 20e-6 * 0.6), 12)
   })
 
   it('counts only the discounted output of an estimated placeholder call as estimated', () => {
@@ -63,9 +63,9 @@ describe('price discounts', () => {
 
   it('prices the estimated output of a long-context call at its tier', () => {
     const usage = { ...cachedCall().usage, inputTokens: 300_000, outputTokens: 1_000 }
-    const call = cachedCallToApiCall(cachedCall({ model: 'claude-sonnet-4-5', usage, isEstimated: true }))
-    expect(call.estimatedCostUSD).toBeCloseTo(1_000 * 22.5e-6, 12)
-    expect(call.costUSD - call.estimatedCostUSD!).toBeCloseTo(300_000 * 6e-6, 12)
+    const call = cachedCallToApiCall(cachedCall({ model: 'claude-haiku-5-5', usage, isEstimated: true }))
+    expect(call.estimatedCostUSD).toBeCloseTo(1_000 * 2.5e-6, 12)
+    expect(call.costUSD - call.estimatedCostUSD!).toBeCloseTo(300_000 * 0.5e-6, 12)
   })
 
   it('handles the 0 and 100 percent edges and ignores invalid entries', () => {

@@ -156,7 +156,8 @@ describe('getModelCosts', () => {
     it('bundles the source long-context tiers with their real thresholds', () => {
       // Straight from the regenerated snapshot: OpenAI's family tiers at 272k
       // (NOT 128k - #1075 verified 128k fabricates +64% spend), Anthropic's at
-      // 200k, with each tier's own cache rates where the source publishes them.
+      // its own threshold (Haiku 5.5: 100k), with each tier's own cache rates
+      // where the source publishes them.
       const gpt = getModelCosts('gpt-5.6')
       expect(gpt?.longContextTier).toEqual({
         thresholdTokens: 272_000,
@@ -165,9 +166,12 @@ describe('getModelCosts', () => {
         cacheWriteCostPerToken: 1.25e-5,
         cacheReadCostPerToken: 1e-6,
       })
-      const claude = getModelCosts('claude-sonnet-4-5')
-      expect(claude?.longContextTier?.thresholdTokens).toBe(200_000)
-      expect(claude?.longContextTier?.inputCostPerToken).toBe(6e-6)
+      const claude = getModelCosts('claude-haiku-5-5')
+      expect(claude?.longContextTier?.thresholdTokens).toBe(100_000)
+      expect(claude?.longContextTier?.inputCostPerToken).toBe(5e-7)
+      // LiteLLM #45647 capped claude-sonnet-4-5 at a 200k context, so it has no
+      // tier above 200k; the 7 Nov refresh held the old one for one refresh.
+      expect(getModelCosts('claude-sonnet-4-5')?.longContextTier).toBeUndefined()
       // The codex SKUs mirror the gpt-5.6 row verbatim (#1134), tier included.
       expect(getModelCosts('gpt-5.6-codex')?.longContextTier).toEqual({
         thresholdTokens: 272_000,
