@@ -58,7 +58,8 @@ const MANUAL_ENTRIES = {
   // on 2026-12-08: $0.30 cache miss, $0.006 cache hit, $1.20 output. Upstream
   // has only reseller rows for both spellings, and the middle-quote rule does
   // not look at the cache-read rate, so a reseller's $0.03 cache read won.
-  // Remove once the upstream list has a DeepSeek-owned row.
+  // Upstream prices this model only under its API id `deepseek-flash`; remove
+  // both rows once these spellings resolve to that row.
   'deepseek-v4.1-flash':          [0.3e-6, 1.2e-6, null, 0.006e-6],
   'deepseek/deepseek-v4.1-flash': [0.3e-6, 1.2e-6, null, 0.006e-6],
   // Mythos 5 launch pricing; not yet in LiteLLM or the models.dev/OpenRouter gap-fill (Fable is).
