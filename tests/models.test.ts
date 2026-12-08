@@ -280,6 +280,52 @@ describe('getModelCosts', () => {
     })
   })
 
+  // #1982: Qwen rows on dashscope (and qwencloud / qwen_ai_platform) carry no
+  // flat rates, only a `tiered_pricing` array, and were dropped as unparseable.
+  // Entry quoted from the live model_prices_and_context_window.json.
+  describe('tiered_pricing rows (#1982)', () => {
+    const qwen3CoderPlus = {
+      litellm_provider: 'dashscope',
+      tiered_pricing: [
+        { cache_read_input_token_cost: 1e-7, input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, range: [0, 32000.0] },
+        { cache_read_input_token_cost: 1.8e-7, input_cost_per_token: 1.8e-6, output_cost_per_token: 9e-6, range: [32000.0, 128000.0] },
+        { cache_read_input_token_cost: 3e-7, input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5, range: [128000.0, 256000.0] },
+        { cache_read_input_token_cost: 6e-7, input_cost_per_token: 6e-6, output_cost_per_token: 6e-5, range: [256000.0, 1000000.0] },
+      ],
+    }
+
+    it('reads the first tier as the base rate and the largest as the long-context tier', () => {
+      const costs = parseLiteLLMEntry(qwen3CoderPlus as never)!
+      expect(costs).not.toBeNull()
+      expect(costs.inputCostPerToken).toBe(1e-6)
+      expect(costs.outputCostPerToken).toBe(5e-6)
+      expect(costs.cacheReadCostPerToken).toBe(1e-7)
+      expect(costs.longContextTier).toEqual({
+        thresholdTokens: 256_000,
+        inputCostPerToken: 6e-6,
+        outputCostPerToken: 6e-5,
+        cacheReadCostPerToken: 6e-7,
+      })
+    })
+
+    it('leaves rows with flat rates alone', () => {
+      const costs = parseLiteLLMEntry({
+        input_cost_per_token: 2e-6,
+        output_cost_per_token: 8e-6,
+        tiered_pricing: qwen3CoderPlus.tiered_pricing,
+      } as never)!
+      expect(costs.inputCostPerToken).toBe(2e-6)
+      expect(costs.outputCostPerToken).toBe(8e-6)
+      expect(costs.longContextTier).toBeUndefined()
+    })
+
+    it('stays unparseable when no tier starts at 0 or the tiers lack rates', () => {
+      expect(parseLiteLLMEntry({ tiered_pricing: [{ input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, range: [32000, 64000] }] } as never)).toBeNull()
+      expect(parseLiteLLMEntry({ tiered_pricing: [{ input_cost_per_query: 0.01, max_results_range: [0, 10] }] } as never)).toBeNull()
+      expect(parseLiteLLMEntry({ tiered_pricing: 'nope' } as never)).toBeNull()
+    })
+  })
+
   // #1616: Codex's Fast speed setting bills through OpenAI's priority service
   // tier, which LiteLLM publishes as `<rate>_priority` keys beside the standard
   // ones (and `_above_<n>k_tokens_priority` for gpt-5.6's long-context tier)
@@ -1630,6 +1676,45 @@ describe('live fetch bare-id claims', () => {
       expect(rates('resold-live')).toEqual([1e-6, 3e-6])
       expect(rates('openai/sol-live')).toEqual([2e-6, 10e-6])
       expect(rates('direct-live')).toEqual([1e-6, 2e-6])
+    } finally {
+      vi.unstubAllGlobals()
+      if (prevDir === undefined) delete process.env['CODEBURN_CACHE_DIR']
+      else process.env['CODEBURN_CACHE_DIR'] = prevDir
+      if (prevSnapshotOnly !== undefined) process.env['CODEBURN_PRICING_SNAPSHOT_ONLY'] = prevSnapshotOnly
+      await rm(cacheRoot, { recursive: true, force: true })
+      await loadPricing()
+    }
+  })
+})
+
+describe('live fetch tiered_pricing rows (#1982)', () => {
+  it('prices an id only tiered_pricing rows carry, and never re-prices an id that already has a price', async () => {
+    const cacheRoot = await mkdtemp(join(tmpdir(), 'codeburn-pricing-tiered-'))
+    const prevDir = process.env['CODEBURN_CACHE_DIR']
+    const prevSnapshotOnly = process.env['CODEBURN_PRICING_SNAPSHOT_ONLY']
+    const tieredRow = (input: number, output: number) => ({ tiered_pricing: [{ input_cost_per_token: input, output_cost_per_token: output, range: [0, 32000] }] })
+    const gapFilled = getModelCosts('qwen3-coder-flash')!
+    const source = {
+      'dashscope/qwen-kept-live': tieredRow(9e-6, 9e-6),
+      'reseller/qwen-kept-live': { input_cost_per_token: 1e-6, output_cost_per_token: 2e-6 },
+      'dashscope/qwen3-coder-flash': tieredRow(9e-6, 9e-6),
+      'dashscope/qwen-new-live': tieredRow(1e-6, 5e-6),
+    }
+    try {
+      process.env['CODEBURN_CACHE_DIR'] = cacheRoot
+      delete process.env['CODEBURN_PRICING_SNAPSHOT_ONLY']
+      vi.stubGlobal('fetch', async () => new Response(JSON.stringify(source)))
+      for (let run = 0; run < 2; run++) {
+        await loadPricing()
+        const rates = (id: string) => {
+          const c = getModelCosts(id)!
+          return [c.inputCostPerToken, c.outputCostPerToken]
+        }
+        expect(rates('qwen-kept-live')).toEqual([1e-6, 2e-6])
+        expect(getModelCosts('qwen3-coder-flash')).toEqual(gapFilled)
+        expect(rates('qwen-new-live')).toEqual([1e-6, 5e-6])
+        expect(rates('dashscope/qwen-new-live')).toEqual([1e-6, 5e-6])
+      }
     } finally {
       vi.unstubAllGlobals()
       if (prevDir === undefined) delete process.env['CODEBURN_CACHE_DIR']
