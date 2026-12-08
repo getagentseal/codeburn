@@ -53,6 +53,14 @@ const MANUAL_ENTRIES = {
   // spellings (bare + `deepseek/`-prefixed, verified equal against
   // https://api-docs.deepseek.com/quick_start/pricing - off-peak is half of
   // peak), so the pins are gone and the snapshot speaks for itself.
+  // deepseek-v4.1-flash: DeepSeek's peak price for DeepSeek-V4.1-Flash
+  // (API id `deepseek-flash`) at https://api-docs.deepseek.com/quick_start/pricing
+  // on 2026-12-08: $0.30 cache miss, $0.006 cache hit, $1.20 output. Upstream
+  // has only reseller rows for both spellings, and the middle-quote rule does
+  // not look at the cache-read rate, so a reseller's $0.03 cache read won.
+  // Remove once the upstream list has a DeepSeek-owned row.
+  'deepseek-v4.1-flash':          [0.3e-6, 1.2e-6, null, 0.006e-6],
+  'deepseek/deepseek-v4.1-flash': [0.3e-6, 1.2e-6, null, 0.006e-6],
   // Mythos 5 launch pricing; not yet in LiteLLM or the models.dev/OpenRouter gap-fill (Fable is).
   'claude-mythos-5':        [10e-6, 50e-6, 12.5e-6, 1e-6],
   // gpt-5.6-codex / gpt-5.6-codex-max (#1077, #1134): STILL not in LiteLLM as

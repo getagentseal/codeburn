@@ -115,6 +115,13 @@ describe('getModelCosts', () => {
     expect(calculateCost('deepseek-v3.2', 1_000_000, 1_000_000, 0, 1_000_000, 0)).toBeCloseTo(0.28 + 0.42 + 0.028, 12)
   })
 
+  it('bundles deepseek-v4.1-flash at DeepSeek\'s published peak $0.30 / $1.20 / $0.006 hit', () => {
+    const snapshot = snapshotData as Record<string, unknown>
+    for (const id of ['deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash']) {
+      expect(snapshot[id]).toEqual([0.3e-6, 1.2e-6, null, 0.006e-6])
+    }
+  })
+
   it('prices gpt-5.6-codex and gpt-5.6-codex-max, sourced directly from the snapshot (#1077)', () => {
     // Directly checks the bundled snapshot data (not just the resolved lookup),
     // so this fails if the litellm-snapshot.json entries are ever reverted even
