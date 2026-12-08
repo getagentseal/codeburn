@@ -1899,27 +1899,27 @@ describe.skipIf(!isSqliteAvailable())('(c5) compaction-initiated store rows', ()
   it('subtracts a labelled compaction row from the leg it belongs to', async () => {
     const { sessionStateDir, dbPath, at } = await setup('labelled')
     await writeSession(sessionStateDir, at)
-    insertLabelled(dbPath, 'sess-ci', 1000, at(5), null)         // user request, pre-compaction
+    insertLabelled(dbPath, 'sess-ci', 100, at(5), null)          // user request, pre-compaction
     insertLabelled(dbPath, 'sess-ci', 50, at(9), 'compaction')   // the summarization call
 
     // The rollup resets at the compaction and then counts the summarization
     // call (250 = 50 + a 200 request whose row has not landed). Row A is
     // excluded by the anchor; the compaction row is subtracted by its label.
-    // Served: 1000 + 50 + residual 200 = 1250. Without the label the compaction
-    // row would fall outside the interval and serve twice (1300).
-    expect(totalInput(await parseAllSessions(undefined, 'copilot'))).toBe(1250)
+    // Served: 100 + 50 + residual 200 = 350. Without the label the compaction
+    // row would fall outside the interval and serve twice (400).
+    expect(totalInput(await parseAllSessions(undefined, 'copilot'))).toBe(350)
   })
 
   it('leaves an UNLABELLED store on its previous behaviour', async () => {
     const { sessionStateDir, dbPath, at } = await setup('unlabelled')
     await writeSession(sessionStateDir, at)
-    insertLabelled(dbPath, 'sess-ci', 1000, at(5), null)
+    insertLabelled(dbPath, 'sess-ci', 100, at(5), null)
     insertLabelled(dbPath, 'sess-ci', 50, at(9), null)  // same row, no label
 
     // Indistinguishable from a user request: the anchor excludes it, so its
     // 50 is served once as a row and again inside the residual. Over-serve,
     // never lose - the documented bound, one request per compaction.
-    expect(totalInput(await parseAllSessions(undefined, 'copilot'))).toBe(1300)
+    expect(totalInput(await parseAllSessions(undefined, 'copilot'))).toBe(400)
   })
 
   it('keeps a compaction row out of per-turn pairing', async () => {
@@ -2542,22 +2542,21 @@ describe.skipIf(!isSqliteAvailable())('(c1) compaction-anchored residual interva
 
   it("totals the maintainer's compaction repro at 300 with the post-compaction row missing", async () => {
     const { sessionStateDir, dbPath, at } = await setup('repro')
-    // Row A: 1000 tokens, BEFORE the compaction. Request B's row has not
-    // landed in this snapshot. The sole rollup carries 200 — request B only.
-    // A rollup at or above A would read as one that kept counting (c7).
-    insertStoreRow(dbPath, 'sess-cmp', 1000, 0, 0, at(5))
+    // Row A: 100 tokens, BEFORE the compaction. Request B's row has not landed
+    // in this snapshot. The sole rollup carries 200 — request B only.
+    insertStoreRow(dbPath, 'sess-cmp', 100, 0, 0, at(5))
     await writeCompactedSession(sessionStateDir, 'sess-cmp', at, {
       compaction: { atSec: 10, success: true }, rollupInput: 200,
     })
 
-    // A(1000) served as a row + a residual of the full 200 the rollup claims,
+    // A(100) served as a row + a residual of the full 200 the rollup claims,
     // because no row in (compaction, shutdown] can account for any of it.
-    // Anchoring at the previous leg instead subtracts A and reports 1000.
-    expect(totalInput(await parseAllSessions(undefined, 'copilot'))).toBe(1200)
+    // Anchoring at the previous leg instead subtracts A and reports 200.
+    expect(totalInput(await parseAllSessions(undefined, 'copilot'))).toBe(300)
 
     // Idempotent through the cache: compactedAt is persisted with the leg.
     clearSessionCache()
-    expect(totalInput(await parseAllSessions(undefined, 'copilot'))).toBe(1200)
+    expect(totalInput(await parseAllSessions(undefined, 'copilot'))).toBe(300)
   })
 
   it('does not double once the post-compaction row lands', async () => {
@@ -2642,11 +2641,12 @@ describe.skipIf(!isSqliteAvailable())('(c7) rollups that keep counting through a
     expect(await input()).toBe(110_000)
   })
 
-  it('serves only the calls without a row when the rollup is larger than the rows', async () => {
+  it('keeps the anchor when the rollup is larger than the rows', async () => {
+    // A reset rollup missing post-compaction rows looks the same, so this over-serves rather than risk losing usage.
     await setup('near', day(0, 10, 1), day(1, 10, 0), 125_000, [[100_000, day(0, 10, 0)], [10_000, day(0, 10, 2)]])
     expect(await input(0)).toBe(110_000)
-    expect(await input(1)).toBe(15_000)
-    expect(await input()).toBe(125_000)
+    expect(await input(1)).toBe(115_000)
+    expect(await input()).toBe(225_000)
   })
 
   it('keeps a session that spans midnight on the days its calls ran', async () => {

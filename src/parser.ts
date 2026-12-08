@@ -4930,12 +4930,12 @@ export async function parseProviderSources(
           rowIdx++
         }
         prevLegTs = leg.ts
-        // Not every CLI resets at compaction: 1.0.91 keeps counting through
-        // it (#1968). A reset rollup claims only post-compaction usage, so it
-        // stays below the rows of its whole interval; one that reaches them
-        // (cache-inclusive input, the monotonic sentinel) counted them too,
-        // and the anchor would serve the pre-compaction rows a second time.
-        const sub = leg.input + leg.cacheRead + leg.cacheWrite >= all.input + all.cacheRead + all.cacheWrite ? all : covered
+        // Not every CLI resets at compaction (#1968). A leg whose cache-
+        // inclusive input equals the rows of its whole interval counted the
+        // pre-compaction rows too, so the anchor would serve them twice. Only
+        // an exact match switches: a larger total could still be a reset
+        // rollup missing rows, and over-serving beats losing usage.
+        const sub = leg.input + leg.cacheRead + leg.cacheWrite === all.input + all.cacheRead + all.cacheWrite ? all : covered
         const input = Math.max(0, leg.input - sub.input)
         const output = Math.max(0, leg.output - sub.output)
         const cacheRead = Math.max(0, leg.cacheRead - sub.cacheRead)
