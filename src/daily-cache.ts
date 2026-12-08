@@ -495,7 +495,10 @@ import type { DateRange, ProjectSummary } from './types.js'
 // Astra) and a model whose rate moved are costed at the new list. Only cost
 // moves; call counts are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
 // entry is needed.
-export const DAILY_CACHE_VERSION = 103
+// v104: settled days pick up Pi `usage` entries (cache warming, extension
+// spend) and sessions kept in a custom Pi session folder (#1987). Calls only
+// rise, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 104
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
