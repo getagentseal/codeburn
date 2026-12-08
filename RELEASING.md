@@ -22,6 +22,8 @@ Review the diff of both files and `src/data/litellm-snapshot.meta.json` (added i
 
 Run `npm run bundle-litellm` once, starting from main's data files. A second run on top of a fresh refresh expires the first run's holds, so to redo it, restore the three data files from main first.
 
+The acceptance gate below fails when the last commit that touched `src/data/litellm-snapshot.json` is more than 14 days old.
+
 The authoritative acceptance process lives in [`docs/release-acceptance/README.md`](docs/release-acceptance/README.md). Start a new evidence directory and run the exact candidate through the automated gate:
 
 ```bash
