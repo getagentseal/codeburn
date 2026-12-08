@@ -391,9 +391,12 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v80: settled days pick up Kimi Code managed workspaces (wm_*). Discovery only
 // adds calls, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
 // v81: reprice settled Antigravity days for users who already configured rates or discounts.
-// v82: a Copilot rollup that kept counting through a compaction no longer
-// serves the pre-compaction rows again as a residual (#1968). Residuals carry
-// no call weight, so calls are unchanged and the bump alone re-derives.
+// v82: a Copilot rollup that kept counting through a compaction and equals its
+// rows exactly no longer serves the pre-compaction rows again as a residual
+// (#1968). Residuals carry no call weight, so calls are unchanged and the bump
+// re-derives days that still have calls. A day whose only Copilot usage was
+// that residual (0 calls, cost above 0) gets no fresh slice and keeps its old
+// cost; there is no rebuild command for it.
 export const DAILY_CACHE_VERSION = 82
 const MIN_SUPPORTED_VERSION = 28
 
