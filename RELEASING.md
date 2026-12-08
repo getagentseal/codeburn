@@ -20,6 +20,14 @@ node scripts/release-acceptance/run.mjs --mode package --output /absolute/path/t
 
 For a major release or material parser/cache/UI change, complete every blocking row in `docs/release-acceptance/cases.csv`, append the reviewed result to `docs/release-acceptance/ledger/history.jsonl`, and require installed-artifact click-through on every shipped surface. The automated runner does not replace Desktop, Menu Bar, or browser interaction.
 
+Refresh the bundled price list. With no live price list (offline, a failed fetch, `CODEBURN_PRICING_SNAPSHOT_ONLY`) every price comes from `src/data/litellm-snapshot.json` and `src/data/pricing-fallback.json`, and nothing else updates them, so a model released since the last refresh costs $0 there:
+
+```bash
+npm run bundle-litellm
+```
+
+Review the diff of both files and `src/data/litellm-snapshot.meta.json` (added ids, repriced ids, carried and held rows) and land it through its own PR before the release commit. The tests below price from this snapshot.
+
 Run the test suite to catch any regressions:
 
 ```bash
@@ -101,7 +109,7 @@ There is no GitHub Actions workflow for the CLI; the maintainer runs `npm publis
 npm publish
 ```
 
-The `prepublishOnly` script in `package.json` runs `npm run build` first, which bundles the litellm pricing snapshot and then runs `tsup` to emit `dist/cli.js`.
+The `prepublishOnly` script in `package.json` runs `npm run build` first, which runs `tsup` to emit `dist/cli.js` and builds the dashboard. It does not refresh the bundled price list; that is the separate `npm run bundle-litellm` step under "Before Every Release".
 
 If publishing for the first time on a new machine, run `npm login` first.
 
