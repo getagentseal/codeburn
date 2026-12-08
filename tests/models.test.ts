@@ -123,7 +123,7 @@ describe('getModelCosts', () => {
     // generation LiteLLM ships (gpt-5-codex, gpt-5.1-codex, gpt-5.1-codex-max,
     // gpt-5.2-codex, gpt-5.3-codex all carry their base model's exact rate).
     const snapshot = snapshotData as Record<string, unknown>
-    // The codex SKUs are still absent from LiteLLM (2026-09-29 refresh), so
+    // The codex SKUs are still absent from LiteLLM (2026-12-08 refresh), so
     // they ship as MANUAL_ENTRIES in bundle-litellm.mjs - full verbatim
     // mirrors of the gpt-5.6 row, tier block included, per the same-generation
     // pattern every codex id LiteLLM carries follows (gpt-5-codex == gpt-5,
@@ -139,12 +139,13 @@ describe('getModelCosts', () => {
     const codexMax = getModelCosts('gpt-5.6-codex-max')
     expect(codex).not.toBeNull()
     expect(codexMax).not.toBeNull()
-    // The 2026-08-24 repricing: gpt-5.6 base cut from $5/$30 to $4/$20 per
-    // million, 1.25x cache-write, 0.1x cache-read, >272k tier at 2x.
-    expect(codex!.inputCostPerToken).toBe(4e-6)
-    expect(codex!.outputCostPerToken).toBe(2e-5)
-    expect(codex!.cacheWriteCostPerToken).toBe(5e-6)
-    expect(codex!.cacheReadCostPerToken).toBe(4e-7)
+    // The $4/$20 promotion from 2026-08-24 ended on 2026-12-01 (LiteLLM
+    // #55425): gpt-5.6 is back at $5/$30 per million, 1.25x cache-write,
+    // 0.1x cache-read, >272k tier at $10/$45.
+    expect(codex!.inputCostPerToken).toBe(5e-6)
+    expect(codex!.outputCostPerToken).toBe(3e-5)
+    expect(codex!.cacheWriteCostPerToken).toBe(6.25e-6)
+    expect(codex!.cacheReadCostPerToken).toBe(5e-7)
     expect(codex!.cacheWriteCostIsExplicit).toBe(true)
     expect(codexMax).toEqual(codex)
 
@@ -175,10 +176,10 @@ describe('getModelCosts', () => {
       // The codex SKUs mirror the gpt-5.6 row verbatim (#1134), tier included.
       expect(getModelCosts('gpt-5.6-codex')?.longContextTier).toEqual({
         thresholdTokens: 272_000,
-        inputCostPerToken: 8e-6,
-        outputCostPerToken: 3e-5,
-        cacheWriteCostPerToken: 1e-5,
-        cacheReadCostPerToken: 8e-7,
+        inputCostPerToken: 1e-5,
+        outputCostPerToken: 4.5e-5,
+        cacheWriteCostPerToken: 1.25e-5,
+        cacheReadCostPerToken: 1e-6,
       })
       // A model without a published tier resolves to no tier at all.
       expect(getModelCosts('deepseek-v4-pro')?.longContextTier).toBeUndefined()
