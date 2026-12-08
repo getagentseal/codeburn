@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- **Bundled model prices refreshed from the upstream list**, so Fable 5.2, Mythos 5.2, GPT-6.2 Sol and Astra, Gemini 4 Carbon, Hydrogen and Neon, MAI Code 2 Flash and Qwen4 Max no longer cost $0 when the live price list cannot be fetched. GPT-5.6 Sol and Gemini 4 Argon move to their regular prices after their promotions ended, and Opus 4.8 fast mode bills at the standard rate since it was removed.
+
 ## 0.9.28 - 2026-11-07
 
 ### Added
