@@ -16,8 +16,9 @@ vi.mock('../../src/sharing/pairing.js', () => ({
   }
 }))
 
+const mockAdvertise = vi.hoisted(() => vi.fn(() => ({ stop: () => {} })))
 vi.mock('../../src/sharing/discovery.js', () => ({
-  advertise: () => ({ stop: () => {} }),
+  advertise: mockAdvertise,
 }))
 
 // Mock ShareServer to spy on listen() calls
@@ -31,11 +32,13 @@ vi.mock('../../src/sharing/share-server.js', () => ({
 }))
 
 import { ShareController } from '../../src/sharing/share-controller.js'
+import { assertShareHost, formatHostPort, isLoopbackHost } from '../../src/sharing/share-host.js'
 
 const getUsage = async () => ({})
 
 beforeEach(() => {
   mockListen.mockClear()
+  mockAdvertise.mockClear()
 })
 
 describe('ShareController --host option', () => {
@@ -88,5 +91,34 @@ describe('ShareController --host option', () => {
       expect(listenCall[1]).toBe('10.0.0.5')
       expect(listenCall[1]).not.toBe('0.0.0.0') // explicit mutation check
     })
+  })
+})
+
+describe('share host handling', () => {
+  it('rejects empty and whitespace-only hosts', () => {
+    expect(() => assertShareHost('')).toThrow(/--host/)
+    expect(() => assertShareHost('   ')).toThrow(/--host/)
+  })
+
+  it('keeps the default and trims others', () => {
+    expect(assertShareHost('0.0.0.0')).toBe('0.0.0.0')
+    expect(assertShareHost(' 10.0.0.5 ')).toBe('10.0.0.5')
+  })
+
+  it('prints IPv4 as is and brackets IPv6', () => {
+    expect(formatHostPort('192.168.1.5', 7777)).toBe('192.168.1.5:7777')
+    expect(formatHostPort('::1', 7777)).toBe('[::1]:7777')
+  })
+
+  it('detects loopback hosts only', () => {
+    for (const h of ['127.0.0.1', '127.1.2.3', '::1', 'localhost']) expect(isLoopbackHost(h)).toBe(true)
+    for (const h of ['192.168.1.5', '0.0.0.0', '::']) expect(isLoopbackHost(h)).toBe(false)
+  })
+
+  it('does not advertise on loopback but does otherwise', async () => {
+    await new ShareController(getUsage, 7777, '127.0.0.1').start(false)
+    expect(mockAdvertise).not.toHaveBeenCalled()
+    await new ShareController(getUsage, 7777, '192.168.1.5').start(false)
+    expect(mockAdvertise).toHaveBeenCalledTimes(1)
   })
 })

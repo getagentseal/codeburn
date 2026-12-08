@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto'
 import { loadOrCreateIdentity, type Identity } from './identity.js'
 import { PeerStore } from './pairing.js'
 import { ShareServer, type PairRequest, type UsageQuery } from './share-server.js'
+import { isLoopbackHost } from './share-host.js'
 import { advertise } from './discovery.js'
 import { getSharingDir, loadPeers, savePeers } from './store.js'
 
@@ -73,7 +74,7 @@ export class ShareController {
     await server.listen(this.port, this.host)
     this.always = always
     this.server = server
-    this.ad = advertise({ name: identity.name, port: this.port, fingerprint: identity.fingerprint })
+    this.ad = isLoopbackHost(this.host) ? null : advertise({ name: identity.name, port: this.port, fingerprint: identity.fingerprint })
     this.lastActivity = Date.now()
     server.server.on('request', () => {
       this.lastActivity = Date.now()

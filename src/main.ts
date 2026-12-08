@@ -31,6 +31,7 @@ import { renderDashboard } from './dashboard.js'
 import { renderOverview } from './overview.js'
 import { runWebDashboard } from './web-dashboard.js'
 import { homedir, hostname } from 'os'
+import { assertShareHost } from './sharing/share-host.js'
 import { runShareServer } from './sharing/share-run.js'
 import { addRemote, linkRemote, pullDevices, renderDevices, summarizeDeviceUsage } from './sharing/host.js'
 import { browse } from './sharing/discovery.js'
@@ -976,6 +977,12 @@ program
   .option('--format <format>', 'Output format: text, json', 'text')
   .action(async (action: string | undefined, opts) => {
     assertFormat(opts.format, ['text', 'json'], 'share')
+    try {
+      opts.host = assertShareHost(opts.host)
+    } catch (e) {
+      process.stderr.write(`codeburn share: ${(e as Error).message}\n`)
+      process.exit(1)
+    }
     if (action === 'status') {
       const share = new ShareController(async () => ({}), opts.port, opts.host)
       const status = await share.status()

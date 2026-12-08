@@ -3,6 +3,7 @@ import { networkInterfaces } from 'os'
 import { loadOrCreateIdentity } from './identity.js'
 import { PeerStore } from './pairing.js'
 import { ShareServer, type UsageQuery } from './share-server.js'
+import { DEFAULT_SHARE_HOST, formatHostPort, isLoopbackHost } from './share-host.js'
 import { advertise } from './discovery.js'
 import { promptYesNo } from './prompt.js'
 import { sanitizeForSharing } from './sanitize.js'
@@ -54,25 +55,28 @@ export async function runShareServer(opts: { port: number; host: string; pair: b
 
   const port = await server.listen(opts.port, opts.host)
   const ip = lanAddress() ?? '127.0.0.1'
-  const ad = advertise({ name: identity.name, port, fingerprint: identity.fingerprint })
+  const ad = isLoopbackHost(opts.host) ? null : advertise({ name: identity.name, port, fingerprint: identity.fingerprint })
 
   const shutdown = async (): Promise<void> => {
-    await ad.stop().catch(() => {})
+    await ad?.stop().catch(() => {})
     await server.close().catch(() => {})
     process.exit(0)
   }
   process.on('SIGINT', () => void shutdown())
 
-  const displayHost = opts.host === '0.0.0.0' ? 'all interfaces' : opts.host
-  process.stdout.write(`\n  Sharing "${identity.name}" on ${displayHost}:${port}\n`)
-  const addCmd = opts.host === '0.0.0.0'
-    ? 'codeburn devices add'
-    : `codeburn devices add ${opts.host}:${port}`
-  process.stdout.write(`  To pair a device, run:  ${addCmd}\n`)
+  const isDefault = opts.host === DEFAULT_SHARE_HOST
+  const bound = formatHostPort(opts.host, port)
+  if (isDefault) {
+    process.stdout.write(`\n  Sharing "${identity.name}" - discoverable on your network.\n`)
+    process.stdout.write(`  On your other Mac, run:  codeburn devices add\n`)
+  } else {
+    process.stdout.write(`\n  Sharing "${identity.name}" on ${bound}\n`)
+    process.stdout.write(`  To pair a device, run:  codeburn devices add ${bound}\n`)
+  }
   if (opts.pair) {
     const pin = server.openPairing(120_000)
     process.stdout.write(`\n  Manual fallback (if discovery is blocked):\n`)
-    process.stdout.write(`    codeburn devices add ${ip}:${port} --pin ${pin}\n`)
+    process.stdout.write(`    codeburn devices add ${isDefault ? `${ip}:${port}` : bound} --pin ${pin}\n`)
   }
   process.stdout.write(`\n  ${peers.list().length} paired device(s). Press Ctrl+C to stop.\n\n`)
 
