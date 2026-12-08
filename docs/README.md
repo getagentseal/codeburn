@@ -66,6 +66,7 @@ One line per file in this directory, recursively.
 - [providers/omp.md](providers/omp.md) — OMP CLI.
 - [providers/open-design.md](providers/open-design.md) — Open Design coding agent.
 - [providers/openclaude.md](providers/openclaude.md) — OpenClaude (npm `@gitlawb/openclaude`) is a Claude Code fork that runs the same agent loop against any LLM backend.
+- [providers/openhands.md](providers/openhands.md) — OpenHands conversations written by its agent SDK (the OpenHands CLI).
 - [providers/openclaw.md](providers/openclaw.md) — OpenClaw, plus the older Clawdbot / Moltbot / Moldbot lineage.
 - [providers/opencode.md](providers/opencode.md) — OpenCode (sst/opencode).
 - [providers/pi.md](providers/pi.md) — Pi agent CLI.
