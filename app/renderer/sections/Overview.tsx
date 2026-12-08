@@ -58,6 +58,16 @@ function mean(values: number[]): number {
   return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0
 }
 
+/** Linear-interpolated quantile of `values` (0..1); 0 for an empty list. */
+function quantile(values: number[], q: number): number {
+  if (!values.length) return 0
+  const sorted = [...values].sort((a, b) => a - b)
+  const pos = (sorted.length - 1) * q
+  const lo = Math.floor(pos)
+  const hi = Math.ceil(pos)
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo)
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
@@ -125,6 +135,9 @@ function RingGauge({ fraction, face, children }: { fraction: number; face: React
   )
 }
 
+/** Retry tax as a share of spend that the scorecard marks as a reference line. */
+const RETRY_REFERENCE_SHARE = 0.05
+
 function EfficiencyScorecard({ current, bare = false }: { current: MenubarPayload['current']; bare?: boolean }) {
   const oneShot = current.oneShotRate ?? 0.6
   const cacheFrac = clamp(current.cacheHitPercent / 100, 0, 1)
@@ -170,7 +183,11 @@ function EfficiencyScorecard({ current, bare = false }: { current: MenubarPayloa
           </div>
           <div className="ov-component-row">
             <div><span>{t('overview.efficiency.retryTaxLabel')}</span><strong>{formatUsd(current.retryTax.totalUSD)} · {t('overview.efficiency.percentOfSpend', { percent: (retrySpendFraction * 100).toFixed(1) })}</strong></div>
-            <div className="ov-component-track adverse"><span style={{ width: `${retryPenalty * 100}%` }} /></div>
+            <div className="ov-component-track adverse">
+              <span style={{ width: `${retryPenalty * 100}%` }} />
+              {/* The bar fills at 4x the spend share, so 5% of spend sits at 20%. */}
+              <i className="ov-track-ref" style={{ left: `${RETRY_REFERENCE_SHARE * 4 * 100}%` }} title={t('overview.efficiency.retryTarget')} aria-label={t('overview.efficiency.retryTarget')} />
+            </div>
           </div>
         </div>
       </div>
@@ -481,6 +498,12 @@ function deriveStats(data: MenubarPayload, now: Date, anchorKey = localDateKey(n
   const medianDaily = median(daily.slice(-7).map(day => day.cost))
   const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()
   const projected = mtd + medianDaily * Math.max(0, daysInMonth - now.getDate())
+  // A single median hides how swingy daily spend is; the interquartile range of
+  // the trailing two weeks gives the band the month will most likely land in.
+  const recentCosts = daily.slice(-14).map(day => day.cost)
+  const remaining = Math.max(0, daysInMonth - now.getDate())
+  const projectedLow = mtd + quantile(recentCosts, 0.25) * remaining
+  const projectedHigh = mtd + quantile(recentCosts, 0.75) * remaining
   const prevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1)
   const prevPrefix = localDateKey(prevMonth).slice(0, 7)
   const priorEntries = daily.filter(day => day.date.startsWith(prevPrefix))
@@ -517,6 +540,10 @@ function deriveStats(data: MenubarPayload, now: Date, anchorKey = localDateKey(n
     mtdSeries,
     projectedTail,
     priorDayCost,
+    anchorCost,
+    anchorEntry: daily.find(day => day.date === anchorKey),
+    projectedLow,
+    projectedHigh,
     sevenDayAvg,
     dayOverDayPct,
     prevMonthName: prevMonth.toLocaleString(localeTag(), { month: 'long' }),
@@ -1251,7 +1278,15 @@ export function OverviewContent({
             <div className="ov-hero-foot">
               <div><span>{anchorIsToday ? t('overview.day.yesterday') : t('overview.day.previousDay')}</span><strong>{stats.priorDayCost === null ? t('overview.common.na') : <Usd value={stats.priorDayCost} tokens={tokensOf(stats.priorDayEntry)} />}</strong></div>
               <div><span>{t('overview.hero.sevenDayAvg')}</span><strong>{stats.sevenDayAvg === null ? t('overview.common.na') : <Usd value={stats.sevenDayAvg} tokens={sumTokens(stats.sevenDayEntries, stats.sevenDayEntries.length)} />}</strong></div>
-              <div><span>{anchorIsToday ? t('overview.day.vsYesterday') : t('overview.day.vsPreviousDay')}</span><strong className={stats.dayOverDayPct === null ? undefined : `tone-${paceDirection(stats.dayOverDayPct)}`}>{stats.dayOverDayPct === null ? t('overview.common.na') : `${stats.dayOverDayPct >= 0 ? '+' : '-'}${Math.abs(Math.round(stats.dayOverDayPct))}%`}</strong></div>
+              <div title={anchorIsToday ? t('overview.day.vsYesterday') : t('overview.day.vsPreviousDay')}>
+                <span>{anchorIsToday ? t('overview.day.today') : t('overview.day.lastDay')}</span>
+                <strong>
+                  <Usd value={stats.anchorCost} tokens={tokensOf(stats.anchorEntry)} />
+                  {stats.dayOverDayPct !== null && (
+                    <small className={`ov-hero-delta tone-${paceDirection(stats.dayOverDayPct)}`}>{`${stats.dayOverDayPct >= 0 ? '+' : '-'}${Math.abs(Math.round(stats.dayOverDayPct))}%`}</small>
+                  )}
+                </strong>
+              </div>
             </div>
           </div>
           <ActivityHeatmap daily={data.history.daily} bare />
@@ -1293,6 +1328,9 @@ export function OverviewContent({
                 <span className="ov-stat-pill tone-neutral">
                   <b>{formatUsd(Math.max(0, stats.projected - stats.mtd))}</b> {t('overview.stats.toGo')}
                 </span>
+                {stats.projectedHigh - stats.projectedLow >= 1 && (
+                  <div className="d">{t('overview.stats.likelyRange', { low: formatUsd(stats.projectedLow), high: formatUsd(stats.projectedHigh) })}</div>
+                )}
               </div>
               <div className="ov-stat-foot">
                 <button className="ov-link" type="button" onClick={() => onNavigate?.('plans')}>{t('overview.stats.seePlans')}<Icon name="arrow-right" /></button>

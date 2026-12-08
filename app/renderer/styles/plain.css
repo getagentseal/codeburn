@@ -1961,3 +1961,11 @@ button.pcmp-row-on { background: rgba(128, 128, 128, 0.18); }
   .sv-fd { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--sp-2); }
   .sv-fd .sv-jump { grid-column: 2; }
 }
+
+/* Local patch: reference tick on the retry-tax bar and the inline day delta. */
+.ov-component-track { position: relative; }
+.ov-track-ref { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--fg, currentColor); opacity: .45; }
+.ov-hero-foot strong:has(.ov-hero-delta) { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--sp-1, 4px); white-space: normal; }
+.ov-hero-delta { font-size: .85em; font-weight: 500; }
+.ov-hero-delta.tone-bad { color: var(--bad); }
+.ov-hero-delta.tone-good { color: var(--ok); }

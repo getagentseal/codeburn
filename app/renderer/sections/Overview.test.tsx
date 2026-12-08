@@ -522,6 +522,9 @@ describe('Overview', () => {
     const projected = screen.getByText('Projected month').closest('.ov-card') as HTMLElement
     expect(within(projected).getByText('$80.00')).toBeInTheDocument()
     expect(within(projected).getByText('to go')).toBeInTheDocument()
+    // The band is the interquartile range of the trailing 14 days: every one of
+    // them is $5 except the $6.20 today, so the band is too narrow to show.
+    expect(within(projected).queryByText(/^likely /)).toBeNull()
     // Pace compares July's daily avg (6.613) to the PREVIOUS calendar month's
     // (June: 14×$5 + $32 = $102 / 15 = 6.8) → -3%, and the label names June.
     // The pill carries the arrow, so the figure itself is unsigned.
@@ -739,14 +742,19 @@ describe('Overview', () => {
     expect(within(foot()).getByText('Yesterday')).toBeInTheDocument()
     expect(within(foot()).getByText('$5.17')).toBeInTheDocument()
     expect(within(foot()).getByText('+24%')).toBeInTheDocument()
+    expect(within(foot()).getByText('Today')).toBeInTheDocument()
 
     // Range ending on the $28.00 runner-up day, whose previous day is $5.00.
     rerender(<OverviewContent period="30days" provider="all" range={{ from: dayKey(15), to: dayKey(9) }} overview={overview} />)
     expect(within(foot()).getByText('Previous day')).toBeInTheDocument()
     expect(within(foot()).getByText('$5.00')).toBeInTheDocument()
     expect(within(foot()).getByText('$8.29')).toBeInTheDocument()
-    expect(within(foot()).getByText('vs previous day')).toBeInTheDocument()
-    expect(within(foot()).getByText('+460%')).toBeInTheDocument()
+    // The third cell names the anchor day, shows its spend and carries the
+    // day-over-day delta inline; the comparison it makes lives in the tooltip.
+    expect(within(foot()).getByText('Last day')).toBeInTheDocument()
+    expect(within(foot()).getByText('$28.00')).toBeInTheDocument()
+    expect(within(foot()).getByText('+460%')).toHaveClass('tone-bad')
+    expect(within(foot()).getByText('Last day').parentElement).toHaveAttribute('title', 'vs previous day')
   })
 
   it('renders local-model savings in the hero only when present', async () => {

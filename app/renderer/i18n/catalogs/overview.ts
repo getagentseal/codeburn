@@ -10,6 +10,7 @@ export const overview: SectionCatalog = {
     'overview.efficiency.oneShotLabel': 'One-shot',
     'overview.efficiency.cacheHitLabel': 'Cache hit',
     'overview.efficiency.retryTaxLabel': 'Retry tax',
+    'overview.efficiency.retryTarget': 'Reference line: 5% of spend',
     'overview.efficiency.percentOfSpend': '{percent}% of spend',
 
     'overview.outcome.title': 'Cost per outcome',
@@ -88,6 +89,8 @@ export const overview: SectionCatalog = {
     'overview.day.previousWeek': 'Previous week',
     'overview.day.vsYesterday': 'vs yesterday',
     'overview.day.vsPreviousDay': 'vs previous day',
+    'overview.day.today': 'Today',
+    'overview.day.lastDay': 'Last day',
 
     'overview.common.na': 'n/a',
     'overview.common.sortedByCost': 'Sorted by cost',
@@ -125,6 +128,7 @@ export const overview: SectionCatalog = {
     'overview.stats.projectedMonth': 'Projected month',
     'overview.stats.est': 'est',
     'overview.stats.toGo': 'to go',
+    'overview.stats.likelyRange': 'likely {low}–{high}',
 
     'overview.chartWidget.dailySpend': 'Daily spend',
     'overview.chartWidget.noSpendYet': 'No spend yet.',
@@ -156,6 +160,7 @@ export const overview: SectionCatalog = {
     'overview.efficiency.oneShotLabel': 'Réussite immédiate',
     'overview.efficiency.cacheHitLabel': 'Taux de cache',
     'overview.efficiency.retryTaxLabel': 'Taxe de reprise',
+    'overview.efficiency.retryTarget': 'Repère : 5 % des dépenses',
     'overview.efficiency.percentOfSpend': '{percent} % des dépenses',
 
     'overview.outcome.title': 'Coût par résultat',
@@ -234,6 +239,8 @@ export const overview: SectionCatalog = {
     'overview.day.previousWeek': 'Semaine précédente',
     'overview.day.vsYesterday': 'vs hier',
     'overview.day.vsPreviousDay': 'vs jour précédent',
+    'overview.day.today': "Aujourd'hui",
+    'overview.day.lastDay': 'Dernier jour',
 
     'overview.common.na': 'n/a',
     'overview.common.sortedByCost': 'Triés par coût',
@@ -271,6 +278,7 @@ export const overview: SectionCatalog = {
     'overview.stats.projectedMonth': 'Mois projeté',
     'overview.stats.est': 'est.',
     'overview.stats.toGo': 'restant',
+    'overview.stats.likelyRange': 'probable {low}–{high}',
 
     'overview.chartWidget.dailySpend': 'Dépenses quotidiennes',
     'overview.chartWidget.noSpendYet': "Aucune dépense pour l'instant.",
@@ -302,6 +310,7 @@ export const overview: SectionCatalog = {
     'overview.efficiency.oneShotLabel': 'ワンショット',
     'overview.efficiency.cacheHitLabel': 'キャッシュヒット',
     'overview.efficiency.retryTaxLabel': 'リトライ税',
+    'overview.efficiency.retryTarget': '目安線:支出の5%',
     'overview.efficiency.percentOfSpend': '支出の{percent}%',
 
     'overview.outcome.title': '成果ごとのコスト',
@@ -380,6 +389,8 @@ export const overview: SectionCatalog = {
     'overview.day.previousWeek': '前週',
     'overview.day.vsYesterday': '昨日比',
     'overview.day.vsPreviousDay': '前日比',
+    'overview.day.today': '今日',
+    'overview.day.lastDay': '最終日',
 
     'overview.common.na': 'n/a',
     'overview.common.sortedByCost': 'コスト順',
@@ -417,6 +428,7 @@ export const overview: SectionCatalog = {
     'overview.stats.projectedMonth': '今月の予測',
     'overview.stats.est': '予測',
     'overview.stats.toGo': '残り',
+    'overview.stats.likelyRange': '想定 {low}〜{high}',
 
     'overview.chartWidget.dailySpend': '日次支出',
     'overview.chartWidget.noSpendYet': 'まだ支出はありません。',
@@ -448,6 +460,7 @@ export const overview: SectionCatalog = {
     'overview.efficiency.oneShotLabel': '원샷',
     'overview.efficiency.cacheHitLabel': '캐시 적중',
     'overview.efficiency.retryTaxLabel': '재시도 비용',
+    'overview.efficiency.retryTarget': '기준선: 지출의 5%',
     'overview.efficiency.percentOfSpend': '지출의 {percent}%',
 
     'overview.outcome.title': '결과별 비용',
@@ -526,6 +539,8 @@ export const overview: SectionCatalog = {
     'overview.day.previousWeek': '이전 주',
     'overview.day.vsYesterday': '어제 대비',
     'overview.day.vsPreviousDay': '이전 날 대비',
+    'overview.day.today': '오늘',
+    'overview.day.lastDay': '마지막 날',
 
     'overview.common.na': 'n/a',
     'overview.common.sortedByCost': '비용순',
@@ -563,6 +578,7 @@ export const overview: SectionCatalog = {
     'overview.stats.projectedMonth': '이번 달 예상치',
     'overview.stats.est': '예상',
     'overview.stats.toGo': '남음',
+    'overview.stats.likelyRange': '예상 범위 {low}–{high}',
 
     'overview.chartWidget.dailySpend': '일별 지출',
     'overview.chartWidget.noSpendYet': '아직 지출이 없습니다.',
@@ -594,6 +610,7 @@ export const overview: SectionCatalog = {
     'overview.efficiency.oneShotLabel': '一次成功',
     'overview.efficiency.cacheHitLabel': '缓存命中',
     'overview.efficiency.retryTaxLabel': '重试损耗',
+    'overview.efficiency.retryTarget': '参考线:支出的5%',
     'overview.efficiency.percentOfSpend': '支出的{percent}%',
 
     'overview.outcome.title': '每项结果的成本',
@@ -672,6 +689,8 @@ export const overview: SectionCatalog = {
     'overview.day.previousWeek': '上一周',
     'overview.day.vsYesterday': '较昨天',
     'overview.day.vsPreviousDay': '较前一天',
+    'overview.day.today': '今天',
+    'overview.day.lastDay': '最后一天',
 
     'overview.common.na': 'n/a',
     'overview.common.sortedByCost': '按成本排序',
@@ -709,6 +728,7 @@ export const overview: SectionCatalog = {
     'overview.stats.projectedMonth': '本月预测',
     'overview.stats.est': '预计',
     'overview.stats.toGo': '剩余',
+    'overview.stats.likelyRange': '可能 {low}–{high}',
 
     'overview.chartWidget.dailySpend': '每日支出',
     'overview.chartWidget.noSpendYet': '尚无支出。',
@@ -740,6 +760,7 @@ export const overview: SectionCatalog = {
     'overview.efficiency.oneShotLabel': '一次成功',
     'overview.efficiency.cacheHitLabel': '快取命中',
     'overview.efficiency.retryTaxLabel': '重試損耗',
+    'overview.efficiency.retryTarget': '參考線:支出的5%',
     'overview.efficiency.percentOfSpend': '支出的{percent}%',
 
     'overview.outcome.title': '每項結果的成本',
@@ -818,6 +839,8 @@ export const overview: SectionCatalog = {
     'overview.day.previousWeek': '上一週',
     'overview.day.vsYesterday': '較昨天',
     'overview.day.vsPreviousDay': '較前一天',
+    'overview.day.today': '今天',
+    'overview.day.lastDay': '最後一天',
 
     'overview.common.na': 'n/a',
     'overview.common.sortedByCost': '依成本排序',
@@ -855,6 +878,7 @@ export const overview: SectionCatalog = {
     'overview.stats.projectedMonth': '本月預測',
     'overview.stats.est': '預計',
     'overview.stats.toGo': '剩餘',
+    'overview.stats.likelyRange': '可能 {low}–{high}',
 
     'overview.chartWidget.dailySpend': '每日支出',
     'overview.chartWidget.noSpendYet': '尚無支出。',
