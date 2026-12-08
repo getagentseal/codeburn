@@ -160,10 +160,10 @@ describe('getModelCosts', () => {
       const gpt = getModelCosts('gpt-5.6')
       expect(gpt?.longContextTier).toEqual({
         thresholdTokens: 272_000,
-        inputCostPerToken: 8e-6,
-        outputCostPerToken: 3e-5,
-        cacheWriteCostPerToken: 1e-5,
-        cacheReadCostPerToken: 8e-7,
+        inputCostPerToken: 1e-5,
+        outputCostPerToken: 4.5e-5,
+        cacheWriteCostPerToken: 1.25e-5,
+        cacheReadCostPerToken: 1e-6,
       })
       const claude = getModelCosts('claude-sonnet-4-5')
       expect(claude?.longContextTier?.thresholdTokens).toBe(200_000)
@@ -185,24 +185,24 @@ describe('getModelCosts', () => {
       // the threshold the base rates apply, above it the tier's rates price
       // the WHOLE request.
       const below = calculateCost('gpt-5.6', 271_999, 0, 0, 0, 0, 'standard', 0, 'codex')
-      expect(below).toBeCloseTo(271_999 * 4e-6, 9)
+      expect(below).toBeCloseTo(271_999 * 5e-6, 9)
       const at = calculateCost('gpt-5.6', 272_000, 0, 0, 0, 0, 'standard', 0, 'codex')
-      expect(at).toBeCloseTo(272_000 * 4e-6, 9)
+      expect(at).toBeCloseTo(272_000 * 5e-6, 9)
       const over = calculateCost('gpt-5.6', 272_001, 0, 0, 0, 0, 'standard', 0, 'codex')
-      expect(over).toBeCloseTo(272_001 * 8e-6, 9)
+      expect(over).toBeCloseTo(272_001 * 1e-5, 9)
       const above = calculateCost('gpt-5.6', 271_001, 0, 0, 1_000, 0, 'standard', 0, 'codex')
-      expect(above).toBeCloseTo(271_001 * 8e-6 + 1_000 * 8e-7, 9)
+      expect(above).toBeCloseTo(271_001 * 1e-5 + 1_000 * 1e-6, 9)
       // Cache-write tokens are prompt tokens too: 72k input + 200k cache read
       // + 1 cache write crosses the threshold.
       const withWrite = calculateCost('gpt-5.6', 72_000, 0, 1, 200_000, 0, 'standard', 0, 'codex')
-      expect(withWrite).toBeCloseTo(72_000 * 8e-6 + 1 * 1e-5 + 200_000 * 8e-7, 9)
+      expect(withWrite).toBeCloseTo(72_000 * 1e-5 + 1 * 1.25e-5 + 200_000 * 1e-6, 9)
       // The tier applies only where billing evidence exists for it: the same
       // call through a provider not in TIERED_PRICING_PROVIDERS (or none, the
       // default for every legacy caller) keeps the base rate.
       const notEligible = calculateCost('gpt-5.6', 300_000, 0, 0, 0, 0)
-      expect(notEligible).toBeCloseTo(300_000 * 4e-6, 9)
+      expect(notEligible).toBeCloseTo(300_000 * 5e-6, 9)
       const copilot = calculateCost('gpt-5.6', 300_000, 0, 0, 0, 0, 'standard', 0, 'copilot')
-      expect(copilot).toBeCloseTo(300_000 * 4e-6, 9)
+      expect(copilot).toBeCloseTo(300_000 * 5e-6, 9)
     })
 
     it('keeps the base rate for slots the tier omits', () => {
@@ -221,7 +221,7 @@ describe('getModelCosts', () => {
       // Compat: the tier is inert below the threshold, so pre-extension
       // pricing on any sub-threshold call is byte-for-byte unchanged.
       expect(calculateCost('gpt-5.6', 100_000, 50_000, 1_000, 2_000, 0))
-        .toBeCloseTo(100_000 * 4e-6 + 50_000 * 2e-5 + 1_000 * 5e-6 + 2_000 * 4e-7, 9)
+        .toBeCloseTo(100_000 * 5e-6 + 50_000 * 3e-5 + 1_000 * 6.25e-6 + 2_000 * 5e-7, 9)
     })
 
     it('an exact price override still beats the tier', () => {
@@ -437,7 +437,7 @@ describe('getModelCosts', () => {
 
     it('prices bundled gpt-5.6-sol Fast past 272k at the published Fast tier', () => {
       expect(calculateCost('gpt-5.6-sol', 300_000, 1_000, 0, 0, 0, 'fast', 0, 'codex'))
-        .toBeCloseTo(300_000 * 16e-6 + 1_000 * 60e-6, 12)
+        .toBeCloseTo(300_000 * 20e-6 + 1_000 * 90e-6, 12)
     })
 
     it('keeps provider_specific_entry.fast (Anthropic) winning over a derived ratio', () => {
