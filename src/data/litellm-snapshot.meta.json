@@ -927,7 +927,10 @@
   "gpt-5.6-sol-2026-07-09": "2026-12-08",
   "gpt-5.6-terra-2026-07-09": "2026-12-08",
   "google/gemini-2.5-flash": "2026-12-08",
-  "deepseek/deepseek-v4-flash-0731": "2026-12-08"
+  "Qwen/Qwen3.8-27B": "2026-12-08",
+  "Qwen/Qwen3.8-2.4T-A95B": "2026-12-08",
+  "deepseek/deepseek-v4-flash-0731": "2026-12-08",
+  "step-5-preview": "2026-12-08"
  },
  "outliers": {},
  "expired": [
@@ -1061,6 +1064,7 @@
   "us-gov-west-1/amazon.nova-micro-v1:0": "2026-12-08",
   "bedrock/us-gov-west-1/amazon.nova-pro-v1:0": "2026-12-08",
   "us-gov-west-1/amazon.nova-pro-v1:0": "2026-12-08",
+  "deepseek-v4.1-flash": "2026-12-08",
   "z-ai/glm-5.3-flash": "2026-12-08"
  }
 }
