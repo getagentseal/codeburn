@@ -497,19 +497,25 @@ if (md) {
     if (!md[id]) console.warn(`note: models.dev no longer lists first-party id '${id}' - allowlist may be stale`)
   }
   let added = 0
-  for (const pid of Object.keys(md).sort()) {
-    if (!MODELS_DEV_FIRST_PARTY.has(pid)) continue
-    const models = md[pid].models ?? {}
-    for (const mid of Object.keys(models).sort()) {
-      const c = models[mid].cost
-      if (!c || ROUTER_FAMILIES.has(models[mid].family)) continue
-      const inp = finite(c.input), out = finite(c.output)
-      if (!validRates(inp, out)) continue
-      // models.dev cost is per MILLION tokens; snapshot is per token.
-      const cw = nonNeg(c.cache_write != null ? finite(c.cache_write) : null)
-      const cr = nonNeg(c.cache_read != null ? finite(c.cache_read) : null)
-      if (addGap(bareKey(mid), [inp / 1e6, out / 1e6, cw != null ? cw / 1e6 : null, cr != null ? cr / 1e6 : null, null])) added++
-    }
+  // A first-party provider also resells other makers' models (alibaba-cn lists
+  // `MiniMax/MiniMax-M4`, canonical `minimax/MiniMax-M4`). Every maker's own
+  // listings go first, so a resale listing only fills a key no maker lists.
+  // `-cn` and `-vertex` are the maker's own regions.
+  const listings = Object.keys(md).sort().filter((pid) => MODELS_DEV_FIRST_PARTY.has(pid))
+    .flatMap((pid) => Object.keys(md[pid].models ?? {}).sort().map((mid) => [pid, mid, md[pid].models[mid]]))
+  const resold = ([pid, , m]) => {
+    const maker = m.canonical_model_id?.split('/')[0]
+    return !!maker && maker !== pid.replace(/-(cn|vertex)$/, '')
+  }
+  for (const [, mid, m] of [...listings.filter((l) => !resold(l)), ...listings.filter(resold)]) {
+    const c = m.cost
+    if (!c || ROUTER_FAMILIES.has(m.family)) continue
+    const inp = finite(c.input), out = finite(c.output)
+    if (!validRates(inp, out)) continue
+    // models.dev cost is per MILLION tokens; snapshot is per token.
+    const cw = nonNeg(c.cache_write != null ? finite(c.cache_write) : null)
+    const cr = nonNeg(c.cache_read != null ? finite(c.cache_read) : null)
+    if (addGap(bareKey(mid), [inp / 1e6, out / 1e6, cw != null ? cw / 1e6 : null, cr != null ? cr / 1e6 : null, null])) added++
   }
   console.log(`models.dev (first-party): +${added} models`)
 }

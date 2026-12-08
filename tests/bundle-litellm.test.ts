@@ -576,6 +576,26 @@ it('prices a reseller-only key at the median quote, whatever the upstream order'
   expect(reversed['even-x']).toEqual(forward['even-x'])
 })
 
+it('gap-fills a key from its maker\'s models.dev listing before another provider\'s resale listing', () => {
+  const listing = (input: number, output: number, cacheRead: number, canonical: string) =>
+    ({ cost: { input, output, cache_read: cacheRead }, canonical_model_id: canonical })
+  const modelsDev = {
+    'alibaba-cn': { models: {
+      'MiniMax/MiniMax-M9': listing(0.748432, 2.99373, 0.044906, 'minimax/MiniMax-M9'),
+      'qwen9-max': listing(1.4, 4.2, 0.07, 'alibaba/qwen9-max'),
+    } },
+    minimax: { models: { 'MiniMax-M9': listing(0.8, 3.1, 0.05, 'minimax/MiniMax-M9') } },
+    morph: { models: { 'morph-glm9': listing(1.68, 5.28, 0.312, 'zhipuai/glm-9') } },
+  }
+  const openrouter = [{ id: 'morph/morph-glm9', architecture: { tokenizer: 'Other' }, pricing: { prompt: '0.00000119', completion: '0.000006' } }]
+  const { fallback } = bundle({}, {}, modelsDev, openrouter)
+  const perToken = (input: number, output: number, cacheRead: number) => [input / 1e6, output / 1e6, null, cacheRead / 1e6, null]
+  expect(fallback['MiniMax-M9']).toEqual(perToken(0.8, 3.1, 0.05))
+  expect(fallback['qwen9-max']).toEqual(perToken(1.4, 4.2, 0.07))
+  // No maker lists it: the resale listing still prices it, ahead of OpenRouter.
+  expect(fallback['morph-glm9']).toEqual(perToken(1.68, 5.28, 0.312))
+})
+
 it('picks the median reseller quote by cache rate as a number, not as text', () => {
   // As text "1.5e-7" < "3e-8" < "4e-8", which put 3e-8 in the middle.
   const { snapshot } = bundle({
