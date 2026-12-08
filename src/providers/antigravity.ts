@@ -11,6 +11,7 @@ import https from 'https'
 import { extractBashCommands } from '../bash-utils.js'
 import { getCodeburnCacheDir, readExistingTextFile } from '../cache-dir.js'
 import { calculateCost, ownValue } from '../models.js'
+import { daemonHub } from '../quota/antigravity.js'
 import { isSqliteAvailable, isSqliteBusyError, openDatabase } from '../sqlite.js'
 import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
 
@@ -53,6 +54,8 @@ function conversationRoots(): readonly AntigravityConversationRoot[] {
   ]
 }
 const CACHE_VERSION = 11
+export const STATUSLINE_KEY_PREFIX = 'antigravity-statusline:'
+
 export const ANTIGRAVITY_CACHE_VERSION = CACHE_VERSION
 export const ANTIGRAVITY_LEGACY_CACHE_FILE = 'antigravity-results.json'
 export function antigravityCacheFileName(version = CACHE_VERSION): string {
@@ -276,12 +279,16 @@ export function extractAntigravityAppDataDirFromLine(line: string): 'antigravity
   return normalizeAppDataDir(getFlagValue(line, APP_DATA_DIR_FLAGS))
 }
 
-function parseAntigravityServerCandidateFromLine(line: string): ServerCandidate | null {
+function parseAntigravityServerCandidateFromLine(line: string, daemonDir?: string): ServerCandidate | null {
   const lower = line.toLowerCase()
   if (!lower.includes('language_server') || !lower.includes('antigravity')) return null
 
-  const rawPort = getFlagValue(line, SERVER_PORT_FLAGS)
-  const csrfToken = getFlagValue(line, CSRF_TOKEN_FLAGS)
+  const appDataDir = extractAntigravityAppDataDirFromLine(line)
+  const flagToken = getFlagValue(line, CSRF_TOKEN_FLAGS)
+  const pid = line.match(/^\s*(\d+)\s/)?.[1]
+  const hub = !flagToken && pid && appDataDir === 'antigravity' ? daemonHub(pid, daemonDir) : undefined
+  const rawPort = hub ? String(hub.httpsPort) : getFlagValue(line, SERVER_PORT_FLAGS)
+  const csrfToken = flagToken ?? hub?.csrfToken
   if (!rawPort || !csrfToken) return null
   if (!isLikelyCsrfToken(csrfToken)) return null
 
@@ -291,12 +298,12 @@ function parseAntigravityServerCandidateFromLine(line: string): ServerCandidate 
   return {
     port,
     csrfToken,
-    appDataDir: extractAntigravityAppDataDirFromLine(line),
+    appDataDir,
   }
 }
 
-export function parseAntigravityServerInfoFromLine(line: string): ServerInfo | { port: 0; csrfToken: string } | null {
-  const candidate = parseAntigravityServerCandidateFromLine(line)
+export function parseAntigravityServerInfoFromLine(line: string, daemonDir?: string): ServerInfo | { port: 0; csrfToken: string } | null {
+  const candidate = parseAntigravityServerCandidateFromLine(line, daemonDir)
   return candidate ? { port: candidate.port, csrfToken: candidate.csrfToken } : null
 }
 
@@ -310,7 +317,7 @@ export function parseAntigravityServerInfo(lines: string[]): ServerInfo | null {
 
 function parseAntigravityServerCandidates(lines: string[]): ServerCandidate[] {
   return lines
-    .map(parseAntigravityServerCandidateFromLine)
+    .map(line => parseAntigravityServerCandidateFromLine(line))
     .filter((server): server is ServerCandidate => server !== null)
 }
 
@@ -490,13 +497,13 @@ async function readProcessCommandLines(): Promise<string[]> {
     const script = [
       "$ErrorActionPreference = 'SilentlyContinue'",
       '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-      "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine -like '*language_server*' -and $_.CommandLine -like '*antigravity*' } | ForEach-Object { $_.CommandLine }",
+      "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine -like '*language_server*' -and $_.CommandLine -like '*antigravity*' } | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }",
     ].join('; ')
     const output = await execFileText('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], 5000)
     return output.split(/\r?\n/)
   }
 
-  const output = await execFileText('ps', ['-ww', '-eo', 'args'])
+  const output = await execFileText('ps', ['-ww', '-eo', 'pid=,args='])
   return output.split('\n')
 }
 
@@ -1505,17 +1512,27 @@ function parseStatusLineEvent(input: unknown): StatusLineEvent | null {
   }
 }
 
-function hasRpcCacheForConversation(seenKeys: Set<string>, conversationId: string): boolean {
-  const prefix = `antigravity:${conversationId}:`
+// Conversation ids that the RPC cache already covers. Built once per parse:
+// a scan of seenKeys for each statusLine event is O(events x keys), and the
+// statusLine log grows by one line per status line refresh.
+function rpcCachedConversationIds(seenKeys: Set<string>): Set<string> {
+  const prefix = 'antigravity:'
+  const ids = new Set<string>()
   for (const key of seenKeys) {
-    if (key.startsWith(prefix)) return true
+    if (!key.startsWith(prefix)) continue
+    // Add every colon-delimited prefix so that the lookup matches
+    // key.startsWith(`antigravity:${conversationId}:`) for any id.
+    for (let end = key.indexOf(':', prefix.length); end !== -1; end = key.indexOf(':', end + 1)) {
+      ids.add(key.slice(prefix.length, end))
+    }
   }
-  return false
+  return ids
 }
 
 async function parseStatusLineCalls(source: SessionSource, seenKeys: Set<string>): Promise<ParsedProviderCall[]> {
   const raw = await readFile(source.path, 'utf-8').catch(() => '')
   const runsByConversation = new Map<string, Array<{ event: StatusLineEvent; signature: string; count: number }>>()
+  const rpcConversationIds = rpcCachedConversationIds(seenKeys)
 
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim()) continue
@@ -1528,7 +1545,7 @@ async function parseStatusLineCalls(source: SessionSource, seenKeys: Set<string>
 
     const event = parseStatusLineEvent(parsed)
     if (!event) continue
-    if (hasRpcCacheForConversation(seenKeys, event.conversationId)) continue
+    if (rpcConversationIds.has(event.conversationId)) continue
 
     const signature = usageSignature(event)
     const runs = runsByConversation.get(event.conversationId) ?? []
@@ -1560,7 +1577,7 @@ async function parseStatusLineCalls(source: SessionSource, seenKeys: Set<string>
       previousSnapshotUsage = event.usage
       if (!usageHasTokens(billableUsage)) continue
 
-      const dedupKey = `antigravity-statusline:${event.conversationId}:${turnIndex}:${signature}`
+      const dedupKey = `${STATUSLINE_KEY_PREFIX}${event.conversationId}:${turnIndex}:${signature}`
       turnIndex += 1
       if (seenKeys.has(dedupKey)) continue
 

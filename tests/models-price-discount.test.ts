@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { calculateCost, getPriceOverridesConfigHash, getPricingGenerationKey, setPriceDiscounts } from '../src/models.js'
+import { calculateCost, getPriceOverridesConfigHash, getPricingGenerationKey, setPriceDiscounts, setPriceOverrides } from '../src/models.js'
 import { cachedCallToApiCall } from '../src/parser.js'
 import { partsOf } from '../src/session-why.js'
 import { getDailyCacheConfigHash } from '../src/usage-aggregator.js'
@@ -45,13 +45,13 @@ describe('price discounts', () => {
   })
 
   it('applies after the long-context tier and the fast multiplier', () => {
-    const tiered = cost('claude-sonnet-4-5', 300_000, 1_000, 0, 0)
-    const fast = cost('claude-opus-4-8', 1_000, 1_000, 0, 0, 'fast')
-    expect(tiered).toBeCloseTo(300_000 * 6e-6 + 1_000 * 22.5e-6, 12)
-    expect(fast).toBeCloseTo(2 * (1_000 * 5e-6 + 1_000 * 25e-6), 12)
-    setPriceDiscounts({ claude: 25, 'claude-opus-4-8:output': 40 })
-    expect(cost('claude-sonnet-4-5', 300_000, 1_000, 0, 0)).toBeCloseTo(tiered * 0.75, 12)
-    expect(cost('claude-opus-4-8', 1_000, 1_000, 0, 0, 'fast')).toBeCloseTo(2 * (1_000 * 5e-6 * 0.75 + 1_000 * 25e-6 * 0.6), 12)
+    const tiered = cost('claude-haiku-5-5', 300_000, 1_000, 0, 0)
+    const fast = cost('claude-opus-5-5', 1_000, 1_000, 0, 0, 'fast')
+    expect(tiered).toBeCloseTo(300_000 * 0.5e-6 + 1_000 * 2.5e-6, 12)
+    expect(fast).toBeCloseTo(2 * (1_000 * 4e-6 + 1_000 * 20e-6), 12)
+    setPriceDiscounts({ claude: 25, 'claude-opus-5-5:output': 40 })
+    expect(cost('claude-haiku-5-5', 300_000, 1_000, 0, 0)).toBeCloseTo(tiered * 0.75, 12)
+    expect(cost('claude-opus-5-5', 1_000, 1_000, 0, 0, 'fast')).toBeCloseTo(2 * (1_000 * 4e-6 * 0.75 + 1_000 * 20e-6 * 0.6), 12)
   })
 
   it('counts only the discounted output of an estimated placeholder call as estimated', () => {
@@ -63,9 +63,9 @@ describe('price discounts', () => {
 
   it('prices the estimated output of a long-context call at its tier', () => {
     const usage = { ...cachedCall().usage, inputTokens: 300_000, outputTokens: 1_000 }
-    const call = cachedCallToApiCall(cachedCall({ model: 'claude-sonnet-4-5', usage, isEstimated: true }))
-    expect(call.estimatedCostUSD).toBeCloseTo(1_000 * 22.5e-6, 12)
-    expect(call.costUSD - call.estimatedCostUSD!).toBeCloseTo(300_000 * 6e-6, 12)
+    const call = cachedCallToApiCall(cachedCall({ model: 'claude-haiku-5-5', usage, isEstimated: true }))
+    expect(call.estimatedCostUSD).toBeCloseTo(1_000 * 2.5e-6, 12)
+    expect(call.costUSD - call.estimatedCostUSD!).toBeCloseTo(300_000 * 0.5e-6, 12)
   })
 
   it('handles the 0 and 100 percent edges and ignores invalid entries', () => {
@@ -96,6 +96,36 @@ describe('price discounts', () => {
     const included = cachedCallToApiCall(cachedCall({ costUSD: 0, billing: 'subscription' }))
     expect(included.costBasis).toBe('included')
     expect(included.listCostUSD).toBeUndefined()
+  })
+
+  it('reprices a cached Antigravity call with the current override and discount', ({ onTestFinished }) => {
+    onTestFinished(() => setPriceOverrides({}))
+    const call = cachedCall({
+      provider: 'antigravity',
+      model: 'gemini-pro-agent',
+      usage: { ...cachedCall().usage, reasoningTokens: 500 },
+      costUSD: 0.125,
+    })
+    setPriceOverrides({ 'gemini-3.1-pro': { input: 10, output: 20 } })
+    expect(cachedCallToApiCall(call).costUSD).toBeCloseTo(0.04, 12)
+
+    setPriceDiscounts({ antigravity: 50 })
+    const discounted = cachedCallToApiCall(call)
+    expect(discounted.costUSD).toBeCloseTo(0.02, 12)
+    expect(discounted.listCostUSD).toBeCloseTo(0.04, 12)
+    expect(discounted.model).toBe(call.model)
+    expect(discounted.costBasis).toBe('calculated')
+  })
+
+  it('keeps Antigravity statusline calls on base rates when repricing', () => {
+    const usage = { ...cachedCall().usage, inputTokens: 300_000, outputTokens: 2_000 }
+    const call = (deduplicationKey: string) => cachedCall({ provider: 'antigravity', model: 'gemini-3.1-pro', usage, deduplicationKey })
+    const statusline = call('antigravity-statusline:c:0:s')
+    const base = calculateCost('gemini-3.1-pro', 300_000, 2_000, 0, 0, 0)
+    expect(cachedCallToApiCall(statusline).costUSD).toBeCloseTo(base, 12)
+    expect(cachedCallToApiCall(call('other')).costUSD).toBeGreaterThan(base)
+    setPriceDiscounts({ antigravity: 50 })
+    expect(cachedCallToApiCall(statusline).costUSD).toBeCloseTo(base / 2, 12)
   })
 
   it('prices the why-it-cost parts with the discount so they sum to the call', () => {

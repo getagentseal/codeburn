@@ -267,13 +267,25 @@ MIT licensed. Development happens in this repo.
   <img src="https://img.shields.io/badge/Salesforce-1f1f1f?style=flat" alt="Salesforce" />
 </p>
 
+<table align="center">
+  <tr>
+    <td align="center">
+      <br />
+      <strong>Sponsored by</strong>
+      <br /><br />
+      <a href="https://agentapigate.ai/?utm_source=github&utm_medium=readme_sponsor&utm_campaign=codeburn_trial"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/sponsors/agentapigate.png" alt="AgentAPIGate" width="340" /></a>
+      <br /><br />
+      <a href="https://agentapigate.ai/?utm_source=github&utm_medium=readme_sponsor&utm_campaign=codeburn_trial">AgentAPIGate</a>: 500+ real-time web, social, search &amp; B2B APIs<br />under one unified MCP &amp; REST key with hard daily spend caps.
+      <br /><br />
+    </td>
+  </tr>
+</table>
+
 <p align="center"><sub>Keeping 42 integrations working takes constant time. The tools underneath change often, and each change means a config path to follow or a stored format to relearn. Sponsorship pays for that work.</sub></p>
 
 <p align="center">
   <a href="https://github.com/sponsors/iamtoruk"><img src="https://img.shields.io/badge/Sponsor_CodeBurn-%E2%99%A5-F97316?style=for-the-badge&logo=github&labelColor=1a1a1a" alt="Sponsor CodeBurn" /></a>
 </p>
-
-<p align="center"><sub>Companies sponsor at <a href="https://github.com/sponsors/iamtoruk">Bronze, Silver or Gold</a>. Your logo goes in a sponsors block in this section, separate from the stargazer badges above. Silver and Gold also put it on <a href="https://codeburn.app">codeburn.app</a>. Gold puts it at the top of this README as well, and issues your team files get triaged first. The first company sponsor has the space to itself until the next one shows up.</sub></p>
 
 <a href="https://www.star-history.com/?repos=getagentseal%2Fcodeburn&type=date&legend=top-left">
  <picture>
@@ -281,6 +293,27 @@ MIT licensed. Development happens in this repo.
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=getagentseal/codeburn&type=date&legend=top-left" />
  </picture>
 </a>
+
+## Export
+
+`codeburn export` writes your usage to a CSV folder or one JSON file, for a spreadsheet or your own scripts.
+
+```bash
+codeburn export                                  # CSV folder: today, 7 days and 30 days
+codeburn export -f json                          # one JSON file
+codeburn export -f json --from 2026-04-01 --to 2026-04-30 -o april.json
+```
+
+| Section | What it holds |
+|---|---|
+| `summary`, `daily`, `activity`, `models` | Cost, calls and tokens per period, day, kind of work and model |
+| `projects`, `sessions` | Cost per project and per session, last 30 days |
+| `records` | One row per API call, last 30 days |
+| `tools`, `mcp`, `shellCommands` | Call counts per tool, MCP server and shell command, last 30 days |
+
+The export contains counts, costs, timestamps, model names, project names, session ids, and tool, MCP server and shell command names. It never contains prompts, replies, code or file contents.
+
+Every JSON file starts with a `schema` field (`codeburn.export.v3`). Read the [export reference](docs/export.md) for every field, the CSV files and the format versions.
 
 ## The manual
 
@@ -296,6 +329,7 @@ MIT licensed. Development happens in this repo.
 | [Web dashboard](docs/web.md) | The browser view, and combining usage across your devices |
 | [Yield](docs/yield.md) | Which spend actually shipped, correlated against git |
 | [MCP](docs/mcp.md) | The local MCP server and its two tools |
+| [Export](docs/export.md) | The CSV and JSON export: every field, period and file |
 | [Configuration](docs/configuration.md) | Currency, model aliases, price overrides, environment variables |
 | [Tools](docs/providers/README.md) | One page per tool: data location, format, known quirks |
 | [All docs](docs/README.md) | The full index |
