@@ -6,20 +6,27 @@
 //     Response: usagePercent (0..100), nextResetTimestampUtc,
 //     hasNonZeroIncludedLimit, usesPooledEnterpriseAllowance, grokPlanLabel.
 //
-// Credential: the Cursor IDE's OWN access token, unencrypted in its VS Code
-// state database under `cursorAuth/accessToken`, opened read-only. Grok Bot
-// keeps its own copy of the same Cursor session in Electron safe storage, which
-// CodeBurn never decrypts, so this reading is Grok Bot's only while the Cursor
-// app is signed into the account Grok Bot uses.
+// Credential: the Cursor IDE's OWN access token, from its VS Code state
+// database under `cursorAuth/accessToken`, opened read-only. Newer Cursor
+// builds store it wrapped as `cursor-safe-storage:v1:<base64>`; on macOS that is
+// opened with the "Cursor Safe Storage" Keychain key, read only on a user
+// action; the derived key is kept in memory only, so a renewed session opens on
+// later background polls. Grok Bot keeps its own copy of the
+// same Cursor session, which CodeBurn never reads, so this reading is Grok Bot's
+// only while the Cursor app is signed into the account Grok Bot uses.
+import { createDecipheriv, pbkdf2Sync } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { quotaRequestSignal, sanitizeError } from './security'
+import { quotaRequestSignal, readKeychainPassword, sanitizeError, type KeychainOutcome } from './security'
 import type { QuotaProvider, QuotaWindow } from './types'
 
 const USAGE_ENDPOINT = 'https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus'
 const ACCESS_TOKEN_KEY = 'cursorAuth/accessToken'
+const SAFE_STORAGE_PREFIX = 'cursor-safe-storage:'
+const SAFE_STORAGE_SERVICE = 'Cursor Safe Storage'
+const SAFE_STORAGE_ACCOUNTS = ['Cursor Key', 'Cursor']
 const SOURCE_FOOTER = ['Source: Cursor dashboard (the account the Cursor app is signed into)']
 const SIGNED_OUT_FOOTER = ['Sign in to the Cursor app with the account Grok Bot uses, then Refresh.']
 const REJECTED_FOOTER = ['Cursor rejected the current app session. Sign in again, then Refresh.']
@@ -29,6 +36,9 @@ const UNAVAILABLE_FOOTER = ['Grok Bot quota is temporarily unavailable.']
 const PARSE_FOOTER = ['Cursor returned an unrecognized Grok Bot quota response.']
 const NO_ALLOWANCE_FOOTER = ['This account has no included Grok Bot allowance.']
 const POOLED_FOOTER = ['Grok Bot usage is drawn from a pooled enterprise allowance, which has no per-account reading.']
+const UNOPENABLE_FOOTER = ['Cursor encrypted its app session in a form CodeBurn cannot unlock yet.']
+
+let heldKey: Buffer | null = null
 
 /** Cursor is an Electron app, so its state database follows the VS Code layout
  *  of whichever platform it runs on. */
@@ -84,6 +94,8 @@ export type GrokbotDeps = {
   fetch: typeof fetch
   databasePath: string
   loadAccessToken: (databasePath: string) => Promise<string | null>
+  readKeychain: (service: string, accounts: (string | null)[]) => Promise<KeychainOutcome>
+  platform: string
 }
 
 function defaults(): GrokbotDeps {
@@ -91,6 +103,8 @@ function defaults(): GrokbotDeps {
     fetch: globalThis.fetch,
     databasePath: cursorDatabasePath(),
     loadAccessToken: cursorAccessTokenFromDatabase,
+    readKeychain: readKeychainPassword,
+    platform: process.platform,
   }
 }
 
@@ -136,8 +150,46 @@ export function decodeGrokbotUsage(body: unknown): QuotaProvider | 'noAllowance'
   }
 }
 
+function safeStorageCiphertext(stored: string): Buffer | null {
+  if (!stored.startsWith(`${SAFE_STORAGE_PREFIX}v1:`)) return null
+  const blob = Buffer.from(stored.slice(SAFE_STORAGE_PREFIX.length + 3), 'base64')
+  return blob.length > 3 && blob.subarray(0, 3).toString('utf8') === 'v10' ? blob.subarray(3) : null
+}
+
+function decryptSafeStorage(ciphertext: Buffer, key: Buffer): string | null {
+  try {
+    const decipher = createDecipheriv('aes-128-cbc', key, Buffer.alloc(16, 0x20))
+    const text = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8').trim()
+    // A wrong key passes the padding check about once in 256 tries.
+    return /^[\x21-\x7e]+$/.test(text) ? text : null
+  } catch {
+    return null
+  }
+}
+
+async function openCursorSession(stored: string, deps: GrokbotDeps, allowKeychain: boolean): Promise<string | QuotaProvider> {
+  if (deps.platform !== 'darwin') {
+    return empty('terminalFailure', [`Cursor encrypted its app session, which CodeBurn cannot unlock on ${deps.platform === 'win32' ? 'Windows' : 'Linux'} yet.`])
+  }
+  const ciphertext = safeStorageCiphertext(stored)
+  if (!ciphertext) return empty('terminalFailure', UNOPENABLE_FOOTER)
+  const held = heldKey && decryptSafeStorage(ciphertext, heldKey)
+  if (held) return held
+  heldKey = null
+  if (!allowKeychain) return empty('keychainUnchecked')
+  const outcome = await deps.readKeychain(SAFE_STORAGE_SERVICE, SAFE_STORAGE_ACCOUNTS)
+  if (outcome.status === 'accessDenied') return empty('accessDenied')
+  if (outcome.status === 'notFound') return empty('terminalFailure', UNOPENABLE_FOOTER)
+  // `security -w` appends a newline, which AES will not open with.
+  const key = pbkdf2Sync(Buffer.from(outcome.value.trim(), 'utf8'), 'saltysalt', 1003, 16, 'sha1')
+  const token = decryptSafeStorage(ciphertext, key)
+  if (!token) return empty('terminalFailure', UNOPENABLE_FOOTER)
+  heldKey = key
+  return token
+}
+
 export async function fetchGrokbotQuota(
-  options: Partial<GrokbotDeps> & { signal?: AbortSignal } = {},
+  options: Partial<GrokbotDeps> & { signal?: AbortSignal; allowKeychain?: boolean } = {},
 ): Promise<{ quota: QuotaProvider; retryAfterSeconds?: number }> {
   const deps = { ...defaults(), ...options }
   let token: string | null
@@ -149,7 +201,15 @@ export async function fetchGrokbotQuota(
     console.warn(`Grok Bot quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure', UNREADABLE_FOOTER) }
   }
-  if (!token) return { quota: empty('disconnected', SIGNED_OUT_FOOTER) }
+  if (!token) {
+    heldKey = null
+    return { quota: empty('disconnected', SIGNED_OUT_FOOTER) }
+  }
+  if (token.startsWith(SAFE_STORAGE_PREFIX)) {
+    const opened = await openCursorSession(token, deps, Boolean(options.allowKeychain))
+    if (typeof opened !== 'string') return { quota: opened }
+    token = opened
+  }
 
   try {
     const response = await deps.fetch(USAGE_ENDPOINT, {
