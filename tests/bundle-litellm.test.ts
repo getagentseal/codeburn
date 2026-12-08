@@ -575,3 +575,18 @@ it('prices a reseller-only key at the median quote, whatever the upstream order'
   expect(reversed['odd-x']).toEqual(forward['odd-x'])
   expect(reversed['even-x']).toEqual(forward['even-x'])
 })
+
+it('picks the median reseller quote by cache rate as a number, not as text', () => {
+  // As text "1.5e-7" < "3e-8" < "4e-8", which put 3e-8 in the middle.
+  const { snapshot } = bundle({
+    'aco/tie-x': rate(0.4e-6, 3e-6, { cache_read_input_token_cost: 1.5e-7 }),
+    'bco/tie-x': rate(0.4e-6, 3e-6, { cache_read_input_token_cost: 4e-8 }),
+    'cco/tie-x': rate(0.4e-6, 3e-6, { cache_read_input_token_cost: 3e-8 }),
+    'aco/write-x': rate(1e-6, 2e-6, { cache_read_input_token_cost: 1e-7 }),
+    'bco/write-x': rate(1e-6, 2e-6, { cache_read_input_token_cost: 1e-7, cache_creation_input_token_cost: 1.875e-6 }),
+    'cco/write-x': rate(1e-6, 2e-6, { cache_read_input_token_cost: 1e-7, cache_creation_input_token_cost: 8.3e-8 }),
+  })
+  expect(snapshot['tie-x']).toEqual([0.4e-6, 3e-6, null, 4e-8, null, null])
+  // Same cache read: cache write decides, an unpublished one last.
+  expect(snapshot['write-x']).toEqual([1e-6, 2e-6, 1.875e-6, 1e-7, null, null])
+})

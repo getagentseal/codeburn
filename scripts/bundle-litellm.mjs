@@ -299,13 +299,16 @@ for (const [name, entry] of [...entries.filter(([n]) => isMaker(n)), ...entries.
   if (isMaker(name)) makerClaimed.add(stripped)
 }
 // Among resellers quoting one key, JSON order is no reason to pick one: the
-// key takes the median quote (by input, then output; the lower middle when
-// even), priced quotes before $0 ones, so reordering upstream changes nothing.
+// key takes the median quote (by input, output, cache read, then cache write,
+// numerically, an unpublished cache rate last; the lower middle when even),
+// priced quotes before $0 ones, so reordering upstream changes nothing.
+const cacheRate = (v) => v ?? Infinity
 const lowerMedianQuote = (quotes) => {
   const vals = quotes.map((q) => JSON.parse(q))
   const priced = vals.filter((v) => !isFree(v))
   const pool = (priced.length ? priced : vals).sort((a, b) =>
-    a[0] - b[0] || a[1] - b[1] || completeness(b) - completeness(a) || (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))
+    a[0] - b[0] || a[1] - b[1] || cacheRate(a[3]) - cacheRate(b[3]) || cacheRate(a[2]) - cacheRate(b[2])
+    || (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))
   return pool[Math.floor((pool.length - 1) / 2)]
 }
 for (const [stripped, quotes] of claimants) {
