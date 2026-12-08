@@ -36,9 +36,12 @@
 //   is a top-level statusLine: { type: "command", command }.
 // ===========================================================================
 import { BASH_TOOLS } from '../classifier.js'
+import { isReadShapedBashCommand } from '../bash-utils.js'
 import { readGuardConfig } from './store.js'
 import {
   computeSessionUsage,
+  DENIED_PENDING_MAX,
+  GUARD_DENY_MARK,
   identicalRun,
   inputHash,
   isAllowed,
@@ -73,8 +76,80 @@ function markSignal(cache: GuardCache, signal: 'loop' | 'retry'): void {
   cache.signalWarnCostUSD ??= cache.costUSD
 }
 
-function deny(reason: string): string {
+// A double-quoted string, honouring backslash escapes inside it.
+const DQ = /"(?:[^"\\]|\\[\s\S])*"/.source
+// NAME=value where the value is one bare word or one quoted string with no
+// shell metacharacter that could run or redirect anything; a plain variable
+// ($NAME, ${NAME}) is fine, any other expansion is not.
+const VAR_REF = /\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\}/.source
+const WORD = `'[^'\\n]*'|"(?:[^"\\n$\`]|${VAR_REF})*"|(?:[^\\s;|&<>()\`$'"]|${VAR_REF})+`
+const ASSIGN = `[A-Za-z_]\\w*=(?:${WORD})?`
+const ASSIGN_AT = new RegExp(`^${ASSIGN}(?=\\s|$)`)
+// The shared read list leaves gh out (it has mutating subcommands); these only inspect.
+const GH_READ = new RegExp(`^(?:${ASSIGN}[^\\S\\n]+)*gh\\s+[\\w-]+\\s+(?:view|list|checks|status|diff|watch)\\b(?:'[^']*'|${DQ}|[^;&|\\n'"]|(?<=>)&|&(?=>))*$`)
+const ENV_PREFIX = new RegExp(`(^|[;&|][^\\S\\n]*)env(?:[^\\S\\n]+(?:-i|--ignore-environment|-u[^\\S\\n]*[A-Za-z_]\\w*|--unset=[A-Za-z_]\\w*|-C[^\\S\\n]*(?:${WORD})|--chdir=(?:${WORD})|-|${ASSIGN}))*[^\\S\\n]+`, 'g')
+// A bare echo after a sleep is a blind timer wait: no redirection, chaining or substitution.
+// Output may go to /dev/null or another stream (2>&1); any other target is a write.
+const WRITE_REDIRECT = /(?<![\d>&])(?:&|\d+)?>>?(?!>)(?![^\S\n]*(?:\/dev\/null|&(?:\d+|-))(?![^\s;&|]))/
+const QUOTED = new RegExp(`'[^']*'|${DQ}`, 'g')
+// Pieces of a command split on any of `seps`, never inside a quoted string.
+function splitOutsideQuotes(command: string, seps: string): string[] {
+  return command.match(new RegExp(`(?:'[^']*'|${DQ}|[^${seps}'"])+`, 'g')) ?? []
+}
+const BARE_ECHO = /^echo(?:[^\S\n]+(?:[^;&|<>`$\n]|\$(?!\())*)?$/
+
+// `sleep 30 && gh run view 1` waits on something; it is not a loop or a retry as long as
+// what runs after the sleep only reads. `sleep 0; npm test` still counts.
+// `sleep 0; git status` on repeat is exempt on purpose: the guard stops runaway
+// cost, and a repeated read-only check is cheap whatever the sleep length.
+function isWaitingCheck(command: string): boolean {
+  // The duration is a number or a plain variable, never a substitution.
+  const m = /^\s*sleep\s+(?:\d+(?:\.\d+)?[smhd]?|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\}|"\$[A-Za-z_]\w*"|"\$\{[A-Za-z_]\w*\}")\s*(?:(&&|;|\|\|)([\s\S]*))?$/.exec(command)
+  if (!m) return false
+  // The shared read list counts `env` as a read and does not split lines, so
+  // `sleep 5 && env CI=1 npm run build` or a second line would pass as a check.
+  // Blank and comment lines are dropped; any other later line is work. An env
+  // that only sets or clears variables or changes directory (-i, -u, -C) is
+  // dropped and what it runs is checked; any other env (other flags, or bare)
+  // is not a check.
+  const lines = splitOutsideQuotes(m[2] ?? '', '\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))
+  if (lines.length > 1) return false
+  const first = lines[0] ?? ''
+  // `sleep 5 &&` or a check ending in && or | is unfinished, not a check.
+  if ((m[1] && m[1] !== ';' && !first) || /^(?:&&|\|\|?|;)|(?:&&|\|\|?)$/.test(first)) return false
+  // Command and process substitution run work anywhere outside single quotes;
+  // a bare & backgrounds a command, and a write redirect writes a file.
+  const unquoted = first.replace(QUOTED, "''")
+  const expanding = first.replace(QUOTED, q => (q.startsWith("'") ? "''" : q))
+  if (/\$\(|`|[<>]\(/.test(expanding) || /(?<![&>])&(?![&>])/.test(unquoted) || WRITE_REDIRECT.test(unquoted)) return false
+  // Variables that change how the command is found or how the shell behaves
+  // make even a read-only command run something else.
+  if (/(?:^|[\s;&|])(?:PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w*|BASH_ENV|ENV|PROMPT_COMMAND|IFS|CDPATH|SHELL)=/.test(unquoted)) return false
+  const rest = first.replace(ENV_PREFIX, '$1')
+  if (/(?:^|[\s;&|])env(?=\s|$)/.test(rest) || hasLooseAssignment(rest)) return false
+  return !rest || isReadShapedBashCommand(rest) || GH_READ.test(rest) || BARE_ECHO.test(rest)
+}
+
+// The shared read list skips any NAME=... token before a command, so each
+// leading assignment of every segment must pass the strict shape.
+function hasLooseAssignment(command: string): boolean {
+  for (const segment of splitOutsideQuotes(command, ';&|')) {
+    let s = segment.trim()
+    while (/^[A-Za-z_]\w*=/.test(s)) {
+      const m = ASSIGN_AT.exec(s)
+      if (!m) return true
+      s = s.slice(m[0].length).trimStart()
+    }
+  }
+  return false
+}
+
+// The reason goes to the model; how to lift the stop goes only to the user, so
+// the agent is never told how to lift its own stop.
+// Hook contract (code.claude.com/docs/en/hooks): systemMessage is a warning shown to the user; on a PreToolUse deny, permissionDecisionReason is what Claude sees.
+function deny(reason: string, userNote: string): string {
   return JSON.stringify({
+    systemMessage: userNote,
     hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
   })
 }
@@ -87,20 +162,20 @@ async function handlePreToolUse(input: unknown, opts: HookOpts): Promise<string>
   const config = await readGuardConfig(opts.base)
   const prev = await readCache(sessionId, opts.base)
   const { cache } = await computeSessionUsage(prev, transcript)
+  cache.cwd = str(input, 'cwd') ?? cache.cwd
 
   const toolName = str(input, 'tool_name')
   const toolInput = (input as { tool_input?: unknown }).tool_input
   const call = toolName ? { id: str(input, 'tool_use_id') ?? '', name: toolName, hash: inputHash(toolInput ?? {}) } : null
-  const run = call ? identicalRun(cache, call) : 0
-  // Without a tool_use_id the transcript copy cannot be told apart from ours,
-  // so the call is left for the transcript to record.
-  if (call?.id) recordToolCall(cache, call)
-  cache.loopRun = Math.max(cache.loopRun, run)
   const command = toolName && BASH_TOOLS.has(toolName) ? str(toolInput, 'command') : undefined
-  const failures = command !== undefined ? cache.failedCommands[inputHash(command)] ?? 0 : 0
+  const waiting = command !== undefined && isWaitingCheck(command)
+  const run = call && !waiting ? identicalRun(cache, call) : 0
+  cache.loopRun = Math.max(cache.loopRun, run)
+  const failures = command !== undefined && !waiting ? cache.failedCommands[inputHash(command)] ?? 0 : 0
   const shown = command?.slice(0, 60) ?? ''
 
   let output = ''
+  let denied = false
   const notes: string[] = []
   const agentNotes: string[] = []
   const allowed = await isAllowed(sessionId, opts.base)
@@ -108,18 +183,24 @@ async function handlePreToolUse(input: unknown, opts: HookOpts): Promise<string>
     // A block is a stronger signal than the soft nag; once blocked, don't also
     // fire a soft warning on the next (e.g. post-`allow`) tool call.
     cache.softWarned = true
+    denied = true
     output = deny(
-      `Session cost passed ${usd(config.hardUSD)} (codeburn guard). Run 'codeburn guard allow' to lift the cap for this session, or raise hardUSD in guard.json.`,
+      `${GUARD_DENY_MARK} Session cost passed ${usd(config.hardUSD)}. Stop and ask the user how to continue.`,
+      `codeburn guard: session cost passed ${usd(config.hardUSD)}. Run 'codeburn guard allow' to lift the cap for this session, or raise hardUSD in guard.json.`,
     )
   } else if (reached(run, config.loopStopAfter) && !allowed) {
     markSignal(cache, 'loop')
+    denied = true
     output = deny(
-      `${toolName} was called ${run} times in a row with the same input; this session is ${usd(cache.costUSD)} (codeburn guard). Change approach or ask the user. Run 'codeburn guard allow' to lift this for the session, or raise loopStopAfter in guard.json.`,
+      `${GUARD_DENY_MARK} ${toolName} was called ${run} times in a row with the same input; this session is ${usd(cache.costUSD)}. Change approach or ask the user.`,
+      `codeburn guard: stopped ${toolName} after ${run} identical calls in a row. Run 'codeburn guard allow' to lift this for the session, or raise loopStopAfter in guard.json.`,
     )
   } else if (reached(failures, config.retryStopAfter) && !allowed) {
     markSignal(cache, 'retry')
+    denied = true
     output = deny(
-      `The command "${shown}" already failed ${failures} times; this session is ${usd(cache.costUSD)} (codeburn guard). Change approach or ask the user. Run 'codeburn guard allow' to lift this for the session, or raise retryStopAfter in guard.json.`,
+      `${GUARD_DENY_MARK} The command "${shown}" already failed ${failures} times; this session is ${usd(cache.costUSD)}. Change approach or ask the user.`,
+      `codeburn guard: stopped "${shown}" after ${failures} failures in a row. Run 'codeburn guard allow' to lift this for the session, or raise retryStopAfter in guard.json.`,
     )
   } else {
     if (config.softUSD !== null && cache.costUSD >= config.softUSD && !cache.softWarned) {
@@ -146,6 +227,10 @@ async function handlePreToolUse(input: unknown, opts: HookOpts): Promise<string>
     }
   }
 
+  // Without a tool_use_id the transcript copy cannot be told apart from ours,
+  // so the call is left for the transcript to record.
+  if (call?.id) recordToolCall(cache, { ...call, live: true })
+  if (denied && call?.id) cache.deniedPending = [...cache.deniedPending, call.id].slice(-DENIED_PENDING_MAX)
   await writeCache(cache, opts.base)
   return output
 }
@@ -191,7 +276,7 @@ async function handleStop(input: unknown, opts: HookOpts): Promise<string> {
     cache.signalStopNotified = true
     const what: string[] = []
     if (cache.loopWarned) what.push(`${cache.loopRun} identical tool calls in a row`)
-    if (cache.retryWarned) what.push(`${Math.max(0, ...Object.values(cache.failedCommands))} failed runs of one command`)
+    if (cache.retryWarned) what.push(`a longest streak of ${cache.retryRun} failed runs of one command`)
     lines.push(
       `codeburn guard: ${what.join(' and ')}; the calls after the first warning cost ${usd(Math.max(0, cache.costUSD - cache.signalWarnCostUSD))}.`,
     )
@@ -231,6 +316,7 @@ export async function runGuardStatusline(raw: string, opts: HookOpts = {}): Prom
     if (!sessionId || !transcript) return ''
     const prev = await readCache(sessionId, opts.base)
     const { cache } = await computeSessionUsage(prev, transcript)
+    cache.cwd = str((input as { workspace?: unknown }).workspace, 'current_dir') ?? str(input, 'cwd') ?? cache.cwd
     await writeCache(cache, opts.base)
     return `codeburn guard ${usd(cache.costUSD)} · ${freshness(cache.lastTurnAt)}`
   } catch {

@@ -7,7 +7,8 @@ import { StringDecoder } from 'string_decoder'
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { parseBillingMode, type BillingMode } from './models.js'
-import type { ToolCall } from './types.js'
+import { isGrokbotMirrorPath } from './providers/grokbot.js'
+import { SPEEDS, type Speed, type ToolCall } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -33,7 +34,9 @@ export type CachedCall = {
   /// True when `costUSD` (or the tokens it is priced from) is estimated rather
   /// than metered. Persisted so the estimated-cost marker survives the cache.
   isEstimated?: boolean
-  speed: 'standard' | 'fast' | 'flex' | 'ultrafast'
+  /// See ParsedProviderCall.costRung.
+  costRung?: string
+  speed: Speed
   timestamp: string
   tools: string[]
   bashCommands: string[]
@@ -139,9 +142,16 @@ export type CachedFile = {
   agentStartedAt?: string
   // Negative-result marker: this file threw while parsing at the recorded
   // fingerprint. Cached so we don't re-read + re-throw it on every refresh; it
-  // is re-parsed only when the file changes (fingerprint differs). Carries no
-  // turns, so it contributes no usage. (issue #441 follow-up)
+  // is re-parsed when the file changes (fingerprint differs) and, for provider
+  // sources, once a day after `failedAt`, so a repair that keeps size and
+  // mtime is still picked up. Carries no turns, except for a durable
+  // provider, whose earlier turns stay. (issue #441 follow-up)
   failed?: boolean
+  failedAt?: string
+  // Network sources: consecutive refreshes whose fetch failed retryably. At
+  // RETRYABLE_FAILURE_LIMIT the entry is marked failed, keeps its rows, and is
+  // not re-fetched again until the next day.
+  retryableFailures?: number
   // Rich-session-capture, Claude session-level.
   // `title` is the LAST `ai-title` entry's text; `prLinks` accumulates every
   // `pr-link` entry's URL. `isSidechain` is true when any entry is a sidechain:
@@ -170,6 +180,9 @@ export type CachedFile = {
   // Local date of the first write refresh that kept this entry after its
   // source file was gone. Absent while the source is still present.
   retainedSince?: string
+  // The source was durable on its own (SessionSource.durable) under a
+  // non-durable provider: a fingerprint change keeps it like a durable provider's.
+  durable?: boolean
 }
 
 export type ProviderSection = {
@@ -323,7 +336,7 @@ export const PROVIDER_ENV_VARS: Record<string, string[]> = {
   grok: ['GROK_HOME'],
   grokbot: ['CODEBURN_GROKBOT_DIR', 'APPDATA'],
   crush: ['XDG_DATA_HOME', 'CRUSH_GLOBAL_DATA', 'LOCALAPPDATA'],
-  warp: ['WARP_DB_PATH'],
+  warp: ['WARP_DB_PATH', 'XDG_STATE_HOME', 'LOCALAPPDATA'],
   antigravity: ['CODEBURN_CACHE_DIR'],
   'kilo-code': ['XDG_DATA_HOME'],
   kimi: ['KIMI_SHARE_DIR', 'KIMI_MODEL_NAME'],
@@ -388,16 +401,18 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // so cached calls regain their thinking share of the output.
   // sidechain-output-estimate-v1: subagent messages from Claude Code before
   // 2.1.307 that never got a final usage row have their output estimated.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1',
-  cline: 'worktree-project-grouping-v1',
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1',
+  // reported-cost-v1: a request's recorded `cost` is kept through the cache
+  // instead of being re-priced from tokens on every read.
+  cline: 'worktree-project-grouping-v1-reported-cost-v1',
   // reported-cost-v1: the CLI reports its own per-message cost, so entries
   // cached before cline-cli joined the reported-cost allowlist in parser.ts
   // hold costUSD: undefined and get re-priced from tokens on every read.
   // cache-inclusive-input-v1: cached calls hold inputTokens with cache reads
   // and writes still inside it, so they must re-parse.
-  'cline-cli': 'reported-cost-v1-est-reprice-v1-cache-inclusive-input-v1',
-  codewhale: 'aggregate-session-v1-est-cost',
-  'command-code': 'cache-inclusive-input-v1',
+  'cline-cli': 'reported-cost-v1-est-reprice-v1-cache-inclusive-input-v1-multiline-bash-v1',
+  codewhale: 'aggregate-session-v1-est-cost-multiline-bash-v1',
+  'command-code': 'cache-inclusive-input-v1-multiline-bash-v1',
   // Bump when the Codex parser changes attribution so unchanged, already-cached
   // session files re-parse (session-cache.json serves them without invoking the
   // provider parser otherwise). Covers native mcp_tool_call_end (#513) and
@@ -445,14 +460,29 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cached turns and append checkpoints.
   // mcp-cli-command-v1: mcp-cli counts only in command position, so cached
   // fake mcp__ tools from commit messages or echoes re-parse away.
+  // thread-id-key-v1: rollouts without payload.session_id key on payload.id,
+  // the UUID forks name, so cached double-counted fork replays re-parse.
+  // rate-limit-ping-v1: a null-info token_count before any output is not a
+  // call, and measured usage replaces a ping estimate of the same turn, so
+  // cached phantom estimates re-parse away.
+  // cumulative-restart-v1: a cumulative-only total below the previous one is a
+  // counter restart and an omitted field is unchanged, so cached negative or
+  // overcounted token deltas re-parse.
   // Compose every suffix so cached sessions receive all accounting fixes.
-  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1',
+  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1',
   // reported-cost-v1: cached Crush calls stored costUSD: undefined and must
   // re-parse to keep the recorded session cost.
   crush: 'reported-cost-v1',
   // import-guess-est-v1: synced Auto rows with no dollar amount are estimated.
   // full-lookback-v1: a cached parse could be cut at a narrow request's start.
-  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1',
+  // agentkv-first-seen-v1: streams of conversations older than the window were
+  // billed at the DB mtime, and agent-only sessions moved to each new write.
+  // own-bubble-prompt-v1: a reply could carry another turn's prompt.
+  // agentkv-json-valid-v1: one agentKv value that was not valid JSON emptied
+  // the whole agent stream.
+  // cap-resume-v1: agent-stream ids past the lookup cap were never billed on
+  // an unchanged DB.
+  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1',
   // full-turn-accounting: every assistant message counts as a turn
   // (previously only the first after each user message survived), tool_use
   // inputs join the output text, and input tokens use the full user text
@@ -513,19 +543,33 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // otel-cache-inclusive-input-v1: cached OTel calls hold inputTokens with
   // cache reads and writes still inside it, so they must re-parse. Calls whose
   // spans agent-traces.db already pruned keep the old input.
-  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1',
+  // legacy-estimated-reasoning-in-output-v1: estimated thinking tokens in
+  // legacy chat JSON now ride inside outputTokens, so the served price keeps
+  // them; cached calls must re-parse once.
+  // journal-auto-model-v1: chatSessions journal requests in Auto mode with no
+  // resolvedModel take the legacy path's inferred model and an estimated cost
+  // instead of model 'auto' at $0.
+  // jetbrains-guid-case-v1: JetBrains conversation GUIDs match in any case, so
+  // a store using uppercase or mixed-case ids re-attributes its turns.
+  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1',
   // authoritative-usage-v4: persist one Grok session call from top-level
   // authoritative totals, use modelUsage only for priced attribution, clamp
   // reasoning per record, and label mixed sessions estimated.
   // unified-log-v1: per-request usage from logs/unified.jsonl replaces the
   // session-dir rollup for every session the log holds.
-  grok: 'authoritative-usage-v4-unified-log-v1',
+  grok: 'authoritative-usage-v4-unified-log-v1-multiline-bash-v1',
   // Estimated from message text: Grok Bot's local mirror records no tokens.
   // import-guess-est-v1: synced Grok Bot rows with no dollar amount are estimated.
   grokbot: 'estimated-usage-v1-import-guess-est-v1',
+  // sqlite-utc-timestamp-v1: zoneless SQLite timestamps are UTC, so cached
+  // sessions stamped as local time re-parse.
+  goose: 'sqlite-utc-timestamp-v1-multiline-bash-v1',
   // v0-v4 generations, embedded attempt streams, retry accounting, and the
   // version-specific inherited-prefix rules all change cached DSH calls.
-  dsh: 'session-formats-v0-v4-attempts-v6',
+  dsh: 'session-formats-v0-v4-attempts-v6-multiline-bash-v1',
+  // model-minor-version-v1: undated ids keep their minor version
+  // (claude-opus-4-6 no longer stored and priced as claude-opus-4).
+  droid: 'model-minor-version-v1',
   // cost-provenance-v3: preserve Hermes included/estimated/actual status and
   // rebuild the provider section alongside the v3 lifetime ledger. The parse
   // bump is required with the ledger bump: seeding a new ledger from a section
@@ -536,7 +580,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // `billing` (`included` -> subscription, `actual` -> metered). Cached calls
   // hold none, so they must re-parse.
   // helper-usage-v1: auxiliary-model rows in session_model_usage now become calls.
-  hermes: 'reasoning-output-accounting-v1-est-cost-routed-ids-workspace-pr-v5-cost-provenance-v3-billing-route-v1-billing-mode-v1-helper-usage-v1',
+  // ledger-v4: sessions re-parse so v4 can rebuild the cursors whose calculated
+  // cost added reasoning on top of output.
+  hermes: 'reasoning-output-accounting-v1-est-cost-routed-ids-workspace-pr-v5-cost-provenance-v3-billing-route-v1-billing-mode-v1-helper-usage-v1-ledger-v4',
   // reported-cost-v1: OpenClaw's per-message `usage.cost.total` is now
   // preserved through the cache via `costFromBilling`. This is OpenClaw's
   // first parse version; adding it moves the provider's env fingerprint,
@@ -544,7 +590,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // sqlite-store-v1: id-less dedup keys now carry an occurrence index
   // (`h:<hash>:<n>`) instead of the bare payload hash; cached turns hold the
   // old keys, so without this bump they would suppress the re-parsed calls.
-  openclaw: 'reported-cost-v1-sqlite-store-v1',
+  openclaw: 'reported-cost-v1-sqlite-store-v1-multiline-bash-v1',
   // sessions-db-v1: usage now comes from sessions.db message_nodes, one
   // source per session keyed by request_id; transcripts are read only when the
   // database is unusable. The legacy metadata.metrics path no longer carves
@@ -554,7 +600,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // calls cached at $0 must re-parse to pick up its price.
   devin: 'sessions-db-v1-swe-pricing-v1',
   'lingtai-tui': 'token-ledger-registry-activity-v3',
-  'ibm-bob': 'worktree-project-grouping-v1',
+  'ibm-bob': 'worktree-project-grouping-v1-reported-cost-v1',
   // project-path-v1: the parser now records the session's full working
   // directory as projectPath (CLI meta.cwd, v2 workspacePaths[0], workspace
   // sessions' workspaceDirectory), which sync attribution needs to resolve
@@ -584,11 +630,11 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // re-priced from tokens on every read. (omp, the same parser, has carried
   // reported costs since reported-cost-v2 below.) Cached calls hold
   // costUSD: undefined, so they must re-parse once.
-  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1',
+  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1',
   // project-group-by-abs-v1: shared Pi/OMP serve grouping uses abs identity.
   // model-usage-v1: counts OMP side calls (`model_usage` entries: find, judge,
   // cache warming), so cached sessions must re-parse to gain them.
-  omp: 'nested-agent-v1-reported-cost-v2-cwd-project-path-v1-project-group-by-abs-v1-model-usage-v1',
+  omp: 'nested-agent-v1-reported-cost-v2-cwd-project-path-v1-project-group-by-abs-v1-model-usage-v1-multiline-bash-v1',
   // archived-subtree-v1 (#1362): the subtree walk no longer filters
   // `time_archived IS NULL`. An archived ROOT self-heals — it was evicted as an
   // undiscovered non-durable source and comes back new — but a root whose CHILD
@@ -608,8 +654,14 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cannot price rides on the cached call as `fallbackCostUSD`, the session-level
   // rollup uses the bare model id, and `google-vertex`/`google-vertex-anthropic`
   // ride as the `vertex` route. Cached calls hold none of these.
-  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1',
-  quickdesk: 'emf-sqlite-v2-est-cost',
+  // cached-prompt-v1: promptTokenCount includes the cached tokens, which
+  // were billed again as fresh input.
+  // output-thoughts-v1: thoughts already inside candidates are not added again.
+  qwen: 'cached-prompt-v1-output-thoughts-v1-multiline-bash-v1',
+  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1',
+  // snapshot-db-v1: sessions.db estimates are replaced on re-parse, so an
+  // estimate superseded by metrics no longer stays cached beside them.
+  quickdesk: 'emf-sqlite-v2-est-cost-snapshot-db-v1',
   // session-lineage-capture-v1: SessionLineage (CB-1, slice 1) is now carried
   // on the cached file for every kimicode wire. Child evidence is the
   // provider-recorded `state.json` `agents[<id>].parentAgentId === 'main'`
@@ -622,10 +674,13 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // on that folder instead of a path decoded from the wd_ directory name.
   // tool-sequence-v1: calls carry each tool call's path and shell command, so
   // optimize sees commits/PRs and retries per file. Costs are unchanged.
-  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1',
+  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-multiline-bash-v1',
+  // subagent-session-id-v1: subagent wire logs take `<session>/<subagent>` as
+  // their session id, so cached subagents merged across sessions re-parse.
+  kimi: 'subagent-session-id-v1-multiline-bash-v1',
   // archived-subtree-v1: KiloCode shares the SQLite parser and the same schema.
   // billing-routes-v2: its warm cache must move with both shared route fields.
-  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1',
+  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-reported-cost-v1-multiline-bash-v1',
   // billing-cost-v1: Warp's own billing record (total_provider_cost_in_cents,
   // total_charged_usage, credits_spent) now rides on each call as
   // `costFromBilling` and is preserved by providerCallToCachedCall. Entries
@@ -634,7 +689,10 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // to land.
   // billed-cost-v1: total_billed_cost_in_cents prices conversations that carry
   // no provider cost or charged usage.
-  warp: 'worktree-project-grouping-v1-est-cost-billing-cost-v1-billed-cost-v1',
+  // exchange-share-v1: cached exchanges keep their share of a conversation's
+  // cost and only new spend goes to new exchanges (parser.ts
+  // keepCachedWarpShares); unchanged databases re-parse once onto that rule.
+  warp: 'worktree-project-grouping-v1-est-cost-billing-cost-v1-billed-cost-v1-exchange-share-v1-multiline-bash-v1',
   // cache-read-v1-est-cost: gen_metadata and RPC usage now carry cache-read
   // tokens, fields 9/10 read as thinking/response (they were swapped), and
   // placeholder-only models are priced and flagged costIsEstimated.
@@ -646,7 +704,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cli-workspace-v1: Antigravity CLI (.db) conversations now attribute
   // projectPath and project from trajectory_metadata_blob instead of collapsing
   // into a generic antigravity-cli bucket.
-  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1',
+  // rpc-output-total-v1: RPC calls without a response/thinking split now keep
+  // outputTokens as their output instead of 0 (results cache v11 in lockstep).
+  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1',
   // pr-attribution-v1: the parser now reads the `message`/`part` tables for
   // per-turn user prompt text and the GitHub PR URLs it references. Cached
   // ZCode sessions hold empty userMessage turns and no session prLinks, so
@@ -654,6 +714,12 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // userMessage / per-turn prRefs / session prLinks. Cost totals are
   // unchanged.
   zcode: 'pr-attribution-v1',
+  codebuff: 'multiline-bash-v1',
+  forge: 'multiline-bash-v1',
+  gemini: 'multiline-bash-v1',
+  'mistral-vibe': 'multiline-bash-v1',
+  mux: 'multiline-bash-v1',
+  openclaude: 'multiline-bash-v1',
 }
 
 function getLegacyCachePath(): string {
@@ -705,6 +771,14 @@ type IndexRow = {
 // Needed by every range: a failure marker, a turn-less file, a spawn anchor.
 const ROW_ALWAYS = 1
 const ROW_PR = 2
+const ROW_DURABLE = 4
+
+// A cached source that is durable on its own (CachedFile.durable). A file or
+// index row written before that stamp existed falls back to the provider's
+// per-source rule, so the first stale run after an upgrade keeps it too.
+export function isDurableCachedSource(provider: string, path: string, stamped: boolean): boolean {
+  return stamped || (provider === 'grokbot' && isGrokbotMirrorPath(path))
+}
 
 type ProviderBase = {
   index: string | undefined
@@ -785,7 +859,7 @@ function rowFor(path: string, file: CachedFile): IndexRow {
     fingerprint: file.fingerprint,
     lo,
     hi,
-    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0),
+    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0),
     offset: 0,
     length: 0,
   }
@@ -1212,7 +1286,7 @@ function validateCall(c: unknown): c is CachedCall {
     && typeof o['model'] === 'string'
     && typeof o['deduplicationKey'] === 'string'
     && typeof o['timestamp'] === 'string'
-    && (o['speed'] === 'standard' || o['speed'] === 'fast' || o['speed'] === 'flex')
+    && (SPEEDS as readonly unknown[]).includes(o['speed'])
     && isOptionalNum(o['costUSD'])
     && isOptionalNum(o['fallbackCostUSD'])
     && isOptionalBool(o['isEstimated'])
@@ -1242,6 +1316,7 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalBool(o['supplementaryAccounting'])
     && isOptionalNum(o['requestCount'])
     && isOptionalString(o['route'])
+    && isOptionalString(o['costRung'])
     && (o['billing'] === undefined || parseBillingMode(o['billing'] as string) !== undefined)
     && validateUsage(o['usage'])
 }
@@ -1275,11 +1350,14 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalString(o['agentName'])
     && isOptionalString(o['agentStartedAt'])
     && isOptionalBool(o['failed'])
+    && isOptionalString(o['failedAt'])
+    && isOptionalNum(o['retryableFailures'])
     && isOptionalString(o['parentSessionId'])
     && isOptionalStringRecord(o['agentSpawnLinks'])
     && (o['ambiguousSpawnAgentIds'] === undefined || isStringArray(o['ambiguousSpawnAgentIds']))
     && isOptionalLineage(o['lineage'])
     && isOptionalString(o['retainedSince'])
+    && isOptionalBool(o['durable'])
     && Array.isArray(o['turns'])
     && (o['turns'] as unknown[]).every(validateTurn)
 }
@@ -1926,8 +2004,9 @@ async function loadProvider(state: CacheState, provider: string, section: Provid
   const asStubs = new Map<string, Array<[string, IndexRow]>>()
   for (const [path, row] of base.rows) {
     // The parser replaces a stale section on first use, keeping only entries
-    // whose source is gone (getOrCreateProviderSection), so present ones stay on disk.
-    if ((visible && !visible.has(row.month)) || (stale && existsSync(path))) hidden.set(path, row)
+    // whose source is gone or that are durable (getOrCreateProviderSection), so
+    // other present ones stay on disk.
+    if ((visible && !visible.has(row.month)) || (stale && !isDurableCachedSource(provider, path, (row.flags & ROW_DURABLE) !== 0) && existsSync(path))) hidden.set(path, row)
     else if (!ranged || fileNeeded(path, row, ranged.startMs, ranged.endMs)) pushTo(inFull, row.day, [path, row])
     else pushTo(asStubs, row.day, [path, row])
   }
@@ -2623,6 +2702,19 @@ export async function fingerprintFile(filePath: string): Promise<FileFingerprint
       // keep sizeBytes real because the parser also uses it for workload sizing.
       return { dev: s.dev, ino: parseInt(hash.digest('hex').slice(0, 12), 16), mtimeMs, sizeBytes }
     }
+    // Cline-family tasks key on ui_messages.json, but the model and workspace
+    // come from api_conversation_history.json, which can appear or change
+    // without ui_messages.json moving. A missing sibling hashes as undefined.
+    if (basename(filePath) === 'ui_messages.json') {
+      const sibling = await stat(join(dirname(filePath), 'api_conversation_history.json')).catch(() => null)
+      const hash = createHash('sha256').update(`${s.ino}:${s.mtimeMs}:${s.size}\0${sibling?.ino}:${sibling?.mtimeMs}:${sibling?.size}`)
+      return {
+        dev: s.dev,
+        ino: parseInt(hash.digest('hex').slice(0, 12), 16),
+        mtimeMs: Math.max(s.mtimeMs, sibling?.mtimeMs ?? 0),
+        sizeBytes: s.size + (sibling?.size ?? 0),
+      }
+    }
     // A source path that IS a SQLite database (copilot OTel's agent-traces.db)
     // needs the same WAL fold as the virtual-suffix forms below.
     if (SQLITE_DB_PATH.test(filePath)) return fingerprintSqliteFile(filePath)
@@ -2978,25 +3070,6 @@ export async function beginColdHydration(isCold: boolean): Promise<HydrationHand
 // failure just falls back to a full recompute, never to stale or corrupt
 // data.
 
-// Debounce: once the corpus fingerprint moves, keep serving the last SETTLED
-// snapshot until this record's first observed mismatch has aged past the
-// window, instead of recomputing on every single poll of a burst. A streaming
-// assistant turn
-// can touch its transcript many times a second; without this, a menubar
-// polling on a tight interval would pay the full parse+aggregation cost on
-// every one of those ticks. The deferred call deliberately does NOT persist
-// a new snapshot — the pre-churn baseline it's still serving stays on disk —
-// so the first poll after the mismatch clock ages past the window sees a real
-// fingerprint mismatch with no fresh grace period left,
-// recomputes for real, and persists the settled result. No update is ever
-// masked permanently: the window only ever delays picking one up. Mirrors
-// the existing `parseBurstWindowMs`/`CODEBURN_PARSE_BURST_MS` convention:
-// small, capped, env-overridable for tuning/tests.
-function statusSnapshotSettleMs(): number {
-  const raw = Number(process.env['CODEBURN_STATUS_SNAPSHOT_SETTLE_MS'] ?? '2000')
-  return Number.isFinite(raw) && raw >= 0 ? Math.min(raw, 60_000) : 2000
-}
-
 const STATUS_SNAPSHOT_FILE = 'status-snapshot'
 
 // Bump on any incompatible change to the *shape* of the payload this snapshot
@@ -3035,11 +3108,6 @@ type StatusSnapshotRecord = {
   // a (vanishingly unlikely) hash collision between two different queries.
   queryKey: string
   payload: unknown
-  // Wall-clock time (Date.now()) the FIRST mismatch against this record's
-  // corpusFingerprint was observed. Absent = not currently mismatched (a
-  // fresh save, or a record no load has mismatched against yet). This is
-  // what the settle-window decision anchors on — see `loadStatusSnapshot`.
-  mismatchFirstSeenAt?: number
 }
 
 // Each distinct queryKey gets its OWN file (`status-snapshot.<hash>.json`)
@@ -3149,22 +3217,10 @@ async function writeStatusSnapshotRecord(
   return false
 }
 
-/** Returns the previously-saved payload when the query still matches AND
- *  either the corpus fingerprint is an exact match (nothing changed) or this
- *  mismatch was first observed less than `statusSnapshotSettleMs()` of
- *  wall-clock time ago (likely still being written). Null otherwise, so the
- *  caller recomputes for real and should persist a fresh snapshot with the
- *  new fingerprint.
- *
- *  Deliberately does NOT use `newestMtimeMs` (the corpus-wide max mtime) to
- *  decide how long a mismatch has been "recent": that value is the max
- *  across every discovered source, so churn in a file the current query
- *  never reads (a different project, or a network-provider source that
- *  `computeCorpusFingerprint` deliberately re-stamps to "now" every call so
- *  it never drops out of the hash) can keep it perpetually fresh, deferring
- *  forever instead of "at most the window." Anchoring on the wall-clock time
- *  THIS record's fingerprint first stopped matching makes the settle window
- *  a true bound regardless of what else in the corpus is busy. */
+/** Returns the previously-saved payload only when the query and the corpus
+ *  fingerprint both still match. Any fingerprint change is a miss, so the
+ *  caller recomputes and persists a fresh snapshot: serving the old payload
+ *  would replay an answer from before the change, however old it is. */
 export async function loadStatusSnapshot(corpusFingerprint: string, queryKey: string, semanticKey: string): Promise<unknown | null> {
   const stored = await readStatusSnapshotRecord(queryKey)
   if (!stored) return null
@@ -3175,32 +3231,7 @@ export async function loadStatusSnapshot(corpusFingerprint: string, queryKey: st
   // is treated as a miss and recomputed rather than served.
   const candidate = stored.payload as { stale?: unknown; hydration?: unknown } | null | undefined
   if (candidate !== null && typeof candidate === 'object' && (candidate.stale === true || candidate.hydration !== undefined)) return null
-  if (stored.corpusFingerprint === corpusFingerprint) return stored.payload ?? null
-
-  const now = Date.now()
-  const firstSeenAt = stored.mismatchFirstSeenAt ?? now
-  if (now - firstSeenAt >= statusSnapshotSettleMs()) return null
-  if (stored.mismatchFirstSeenAt === undefined) {
-    // Bookkeeping-only write: only proceed if the on-disk record is exactly
-    // what we just read (same corpusFingerprint, still no
-    // mismatchFirstSeenAt). If a concurrent real recompute already replaced
-    // it, this stale payload must not be reintroduced under a
-    // freshly-stamped timestamp.
-    const basisFingerprint = stored.corpusFingerprint
-    const persisted = await writeStatusSnapshotRecord(
-      queryKey,
-      { ...stored, mismatchFirstSeenAt: firstSeenAt },
-      existing => existing !== null
-        && existing.semanticKey === semanticKey
-        && existing.corpusFingerprint === basisFingerprint
-        && existing.observedAtMs === stored.observedAtMs
-        && existing.mismatchFirstSeenAt === undefined,
-    )
-    // Serving stale is safe only when the first-observed timestamp is durable.
-    // Otherwise each short-lived CLI process starts a fresh grace window and a
-    // read-only or broken cache can serve the old payload forever.
-    if (!persisted) return null
-  }
+  if (stored.corpusFingerprint !== corpusFingerprint) return null
   return stored.payload ?? null
 }
 
@@ -3210,9 +3241,7 @@ export async function loadStatusSnapshot(corpusFingerprint: string, queryKey: st
  *  there before — UNLESS a concurrent recompute already published one based
  *  on a strictly fresher corpus observation (`observedAtMs`), in which case
  *  this (slower, now-stale) write is refused rather than clobbering it. Ties
- *  proceed: both reflect a correct recompute of the same corpus state. Always
- *  writes a fresh record with no `mismatchFirstSeenAt`, which is exactly what
- *  clears the settle-window clock once a real recompute lands. */
+ *  proceed: both reflect a correct recompute of the same corpus state. */
 export async function saveStatusSnapshot(
   corpusFingerprint: string,
   newestMtimeMs: number,

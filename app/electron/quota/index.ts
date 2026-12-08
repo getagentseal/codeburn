@@ -2,21 +2,21 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { fetchAntigravityQuota } from './antigravity'
-import { claudeConfigDir, fetchClaudeQuota } from './claude'
+import { claudeConfigDir, currentClaudeCredentialKey, fetchClaudeQuota } from './claude'
 import { fetchCodexQuota } from './codex'
 import { fetchCopilotQuota } from './copilot'
 import { fetchGeminiQuota } from './gemini'
 import { fetchGrokbotQuota, grokbotInstalled } from './grokbot'
 import { fetchKimiQuota } from './kimi'
-import { atomicWriteSecureFile, readSecureFile, sanitizeError } from './security'
+import { atomicWriteSecureFile, forgetKeychainRefusals, readSecureFile, sanitizeError } from './security'
 import type { ProviderName, QuotaProvider } from './types'
 import { fetchZcodeQuota } from './zcode'
 
 export type { QuotaProvider, QuotaWindow } from './types'
 export { sanitizeError } from './security'
 
-type Blocked = Partial<Record<ProviderName, string>>
-type FetchResult = { quota: QuotaProvider; retryAfterSeconds?: number }
+type Blocked = Partial<Record<ProviderName, string>> & { claudeCredential?: string }
+type FetchResult = { quota: QuotaProvider; retryAfterSeconds?: number; credentialKey?: string }
 type FetcherOptions = { signal: AbortSignal; allowKeychain: boolean }
 type QuotaDeps = {
   claude: (options: FetcherOptions) => Promise<FetchResult>
@@ -28,6 +28,7 @@ type QuotaDeps = {
   zcode: (options: FetcherOptions) => Promise<FetchResult>
   grokbot: (options: FetcherOptions) => Promise<FetchResult>
   grokbotInstalled: () => boolean
+  claudeCredentialKey: () => Promise<string | null>
   statePath: string
   readFile: typeof readSecureFile
   writeFile: typeof atomicWriteSecureFile
@@ -49,6 +50,7 @@ const defaultDeps: QuotaDeps = {
   zcode: fetchZcodeQuota,
   grokbot: options => fetchGrokbotQuota({ signal: options.signal }),
   grokbotInstalled,
+  claudeCredentialKey: () => currentClaudeCredentialKey(claudeConfigDir()),
   statePath: path.join(os.homedir(), '.codeburn', 'quota-backoff.json'),
   readFile: readSecureFile,
   writeFile: atomicWriteSecureFile,
@@ -77,11 +79,13 @@ function codexQuotaSupported(): boolean {
 
 export class QuotaService {
   private readonly deps: QuotaDeps
-  private cache: { at: number; value: QuotaProvider[] } | null = null
+  private cache: { at: number; value: QuotaProvider[]; disabledKey: string } | null = null
   private flight: Promise<QuotaProvider[]> | null = null
   /** Whether `flight` was allowed to read the keychain, so a later call can tell
    *  whether that run can answer it. */
   private flightAllowKeychain = false
+  /** The disabled-provider set `flight` was started for; a different set never joins it. */
+  private flightDisabledKey = ''
   private generations: Record<ProviderName, number> = Object.fromEntries(PROVIDERS.map(p => [p, 0])) as Record<ProviderName, number>
   private controllers: Partial<Record<ProviderName, AbortController>> = {}
 
@@ -99,7 +103,12 @@ export class QuotaService {
 
   async getQuota(options: { force?: boolean; allowKeychain?: boolean; disabled?: string[] } = {}): Promise<QuotaProvider[]> {
     const allowKeychain = Boolean(options.allowKeychain)
-    if (!options.force && this.cache && this.deps.now() - this.cache.at < this.deps.refreshMs) return this.cache.value
+    // IPC names are untrusted strings; only known providers may be skipped.
+    const disabled = new Set((options.disabled ?? []).filter((p): p is ProviderName => PROVIDERS.includes(p as ProviderName)))
+    // A provider switched back on is not in a cache built without it, and the
+    // switch is no keychain consent, so a changed set re-reads unforced.
+    const disabledKey = [...disabled].sort().join(',')
+    if (!options.force && this.cache && this.cache.disabledKey === disabledKey && this.deps.now() - this.cache.at < this.deps.refreshMs) return this.cache.value
     // Join an in-flight run only when it can already answer this call. A
     // keychain-allowed call may not join a keychain-less poll, and must not
     // invalidate its way past one either: invalidate() aborts that poll, every
@@ -108,19 +117,20 @@ export class QuotaService {
     // without the keychain it asked for ever being read. A second forced click
     // on top of a forced run does join it — same answer, and no second macOS
     // keychain prompt.
-    if (this.flight && (!allowKeychain || this.flightAllowKeychain)) return this.flight
+    if (this.flight && this.flightDisabledKey === disabledKey && (!allowKeychain || this.flightAllowKeychain)) return this.flight
     if (options.force) this.invalidate()
-    // IPC names are untrusted strings; only known providers may be skipped.
-    const disabled = new Set((options.disabled ?? []).filter((p): p is ProviderName => PROVIDERS.includes(p as ProviderName)))
+    // A keychain-allowed run is the user acting again, so an earlier refusal may ask once more.
+    if (allowKeychain) forgetKeychainRefusals()
     let flight: Promise<QuotaProvider[]>
     flight = this.fetchAll(allowKeychain, disabled)
       // Superseded: this run was aborted by the one that replaced it, so its
       // rows are abort artefacts rather than an answer. Hand the caller the
       // replacement instead of a card that falsely reads "not connected".
-      .then(value => (this.flight !== flight && this.flight) ? this.flight : value)
+      .then(value => (this.flight !== flight && this.flight && this.flightDisabledKey === disabledKey) ? this.flight : value)
       .finally(() => { if (this.flight === flight) this.flight = null })
     this.flight = flight
     this.flightAllowKeychain = allowKeychain
+    this.flightDisabledKey = disabledKey
     return flight
   }
 
@@ -143,6 +153,16 @@ export class QuotaService {
     const startingGenerations = { ...this.generations }
     const prior = this.cache?.value ?? []
     const blocked = await this.readBlocked()
+    // A keychain-allowed run is the user retrying, and a block taken under a
+    // since-replaced login is about a request that can no longer be reproduced.
+    if (blocked.claude) {
+      const current = allowKeychain ? null : await this.deps.claudeCredentialKey()
+      if (allowKeychain || (current !== null && current !== blocked.claudeCredential)) {
+        delete blocked.claude
+        delete blocked.claudeCredential
+        await this.writeBlocked(blocked)
+      }
+    }
     const run = async (provider: ProviderName): Promise<QuotaProvider> => {
       const retainOnFailure = (next: QuotaProvider): QuotaProvider => {
         const previous = prior.find(item => item.provider === provider)
@@ -171,6 +191,7 @@ export class QuotaService {
       if (generation !== this.generations[provider] || controller.signal.aborted) return unavailable(provider, 'disconnected')
       if (result.retryAfterSeconds !== undefined) {
         blocked[provider] = new Date(this.deps.now() + result.retryAfterSeconds * 1000).toISOString()
+        if (provider === 'claude') blocked.claudeCredential = result.credentialKey
         await this.writeBlocked(blocked)
         if (this.controllers[provider] === controller) this.controllers[provider] = undefined
         return retainOnFailure({ ...result.quota, rateLimited: true })
@@ -191,7 +212,7 @@ export class QuotaService {
         : run(provider),
     ))
     if (PROVIDERS.every(p => startingGenerations[p] === this.generations[p])) {
-      this.cache = { at: this.deps.now(), value }
+      this.cache = { at: this.deps.now(), value, disabledKey: [...disabled].sort().join(',') }
     }
     return value
   }

@@ -30,6 +30,7 @@
 "South African Rand" = "남아공 랜드";
 "Danish Krone" = "덴마크 크로네";
 "Romanian Leu" = "루마니아 레우";
+"Russian Ruble" = "러시아 루블";
 "All" = "전체";
 "Plan" = "요금제";
 "Trend" = "추세";
@@ -341,6 +342,7 @@
 "Cache hit" = "캐시 적중";
 "Cost / session" = "세션당 비용";
 "Cost/edit" = "편집당 비용";
+"%@/edit" = "%@/edit";
 "Save ~%1$@ / ~%2$@ tokens · 1 finding" = "약 %1$@ / 약 %2$@ 토큰 절약 가능 · 발견 사항 1건";
 "Save ~%1$@ / ~%2$@ tokens · %3$lld findings" = "약 %1$@ / 약 %2$@ 토큰 절약 가능 · 발견 사항 %3$lld건";
 "Favorite model" = "가장 많이 쓴 모델";

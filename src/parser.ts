@@ -12,8 +12,10 @@ import { applyClaudeIdentities, identityLogPath, observeClaudeIdentities } from 
 import { normalizeContentBlocks, flatSlice, flatString } from './content-utils.js'
 import { estimateTokensFromChars } from './token-estimate.js'
 import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider } from './providers/index.js'
+import { copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
-import { antigravityCascadeIdFromPath, flushAntigravityCache, preloadAntigravityCache, shouldReparseAntigravitySource } from './providers/antigravity.js'
+import { antigravityCascadeIdFromPath, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, shouldReparseAntigravitySource } from './providers/antigravity.js'
+import { keepCachedWarpShares } from './providers/warp.js'
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { kimicodeLineageForSource } from './providers/kimicode.js'
 import { isSqliteBusyError } from './sqlite.js'
@@ -28,6 +30,7 @@ import {
   type CachedCall,
   type CachedFile,
   type CachedTurn,
+  type CachedUsage,
   type FileFingerprint,
   type ProviderSection,
   type SessionCache,
@@ -46,6 +49,7 @@ import {
   isCacheCurrent,
   isCacheDirty,
   isCacheStub,
+  isDurableCachedSource,
   loadCache,
   loadCacheHiddenKeys,
   loadCacheStubs,
@@ -66,7 +70,7 @@ import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOr
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
 import { gatewayIncludedInTotals } from './config.js'
 import { coverageFor, cursorImportPath, dropImportCoveredCalls, loadCursorImport, replacedProviders } from './cursor-import.js'
-import type { ParsedProviderCall, Provider, SessionSource } from './providers/types.js'
+import { RetryableSourceError, type ParsedProviderCall, type Provider, type SessionSource } from './providers/types.js'
 import type {
   ApiUsageIteration,
   AssistantMessageContent,
@@ -2011,7 +2015,7 @@ function buildSessionSummary(
 
     for (const call of turn.assistantCalls) {
       const callSavings = call.savingsUSD ?? 0
-      const callEstimated = call.isEstimated ? call.costUSD : 0
+      const callEstimated = call.isEstimated ? call.estimatedCostUSD ?? call.costUSD : 0
       totalCost += call.costUSD
       totalSavings += callSavings
       totalEstimated += callEstimated
@@ -2897,7 +2901,6 @@ export function extractPrUrlsFromText(text: string): string[] {
 // re-priced from tokens forever.
 export const REPORTED_COST_PROVIDERS: ReadonlySet<string> = new Set([
   'mistral-vibe',
-  'antigravity',
   'devin',
   'vercel-gateway',
   'hermes',
@@ -2925,6 +2928,7 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     costUSD: (REPORTED_COST_PROVIDERS.has(call.provider) || call.costFromBilling === true) ? call.costUSD : undefined,
     ...(call.fallbackCostUSD ? { fallbackCostUSD: call.fallbackCostUSD } : {}),
     isEstimated: call.costIsEstimated || undefined,
+    ...(call.costRung ? { costRung: call.costRung } : {}),
     speed: call.speed,
     timestamp: call.timestamp,
     tools: call.tools,
@@ -3085,14 +3089,22 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   // through billableOutputTokens so a cached read and a cold parse can never
   // disagree about whether reasoning is already inside output (#1075).
   const outputForCost = billableOutputTokens(call.provider, u.outputTokens, u.reasoningTokens)
-  const priceAt = (applyDiscount: boolean) => calculateCost(
-    pricingModelAt(call.model, call.timestamp), u.inputTokens, outputForCost,
+  const isAntigravity = call.provider === 'antigravity'
+  const modelForCost = isAntigravity ? antigravityPricingModel(call.model) : call.model
+  // Older Antigravity session shards stored a token-derived price alongside the usage.
+  const storedCostUSD = isAntigravity ? undefined : call.costUSD
+  const priceAt = (applyDiscount: boolean, output = outputForCost) => calculateCost(
+    pricingModelAt(modelForCost, call.timestamp), u.inputTokens, output,
     u.cacheCreationInputTokens, u.cacheReadInputTokens,
     u.webSearchRequests, call.speed, u.cacheCreationOneHourTokens, call.provider, applyDiscount,
+    // A statusline call is a usage delta that can span several requests, so no per-request tier.
+    call.deduplicationKey.startsWith(STATUSLINE_KEY_PREFIX) ? 0 : undefined,
   )
   const listCostUSD = priceAt(false)
-  const fallbackCostUSD = call.costUSD === undefined ? recordedCostFallback(call.model, listCostUSD, call.fallbackCostUSD) : undefined
-  const costUSD = call.costUSD === undefined && fallbackCostUSD === undefined && hasPriceDiscounts() ? priceAt(true) : listCostUSD
+  const fallbackCostUSD = storedCostUSD === undefined ? recordedCostFallback(call.model, listCostUSD, call.fallbackCostUSD) : undefined
+  const tokenPriced = storedCostUSD === undefined && fallbackCostUSD === undefined
+  const discounted = tokenPriced && hasPriceDiscounts()
+  const costUSD = discounted ? priceAt(true) : listCostUSD
   const apiCall = applyLocalModelSavings({
     provider: call.provider,
     model: call.model,
@@ -3105,8 +3117,8 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
       reasoningTokens: u.reasoningTokens,
       webSearchRequests: u.webSearchRequests,
     },
-    costUSD: call.costUSD ?? fallbackCostUSD ?? costUSD,
-    isEstimated: call.isEstimated || (call.costUSD === undefined && isStandInPricedAt(call.model, call.timestamp)) || undefined,
+    costUSD: storedCostUSD ?? fallbackCostUSD ?? costUSD,
+    isEstimated: call.isEstimated || (storedCostUSD === undefined && isStandInPricedAt(call.model, call.timestamp)) || undefined,
     tools: call.tools,
     mcpTools: extractMcpTools(call.tools),
     skills: call.skills,
@@ -3130,11 +3142,17 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
       ? { supplementaryAccounting: true }
       : {}),
   })
-  apiCall.costBasis = call.billing === 'subscription' && call.costUSD === 0 ? 'included'
+  // Devin keeps its parse-time price because its cached model may differ from the pricing ID.
+  apiCall.costBasis = call.billing === 'subscription' && storedCostUSD === 0 ? 'included'
     : apiCall.isEstimated ? 'estimated'
-    : call.costUSD !== undefined || fallbackCostUSD !== undefined ? 'recorded'
-    : apiCall.costUSD === 0 && findUnpricedModels([{ model: call.model, calls: 1, cost: 0 }]).length > 0 ? 'unpriced'
+    : (storedCostUSD !== undefined && call.provider !== 'devin') || fallbackCostUSD !== undefined ? 'recorded'
+    : apiCall.costUSD === 0 && findUnpricedModels([{ model: modelForCost, calls: 1, cost: 0 }]).length > 0 ? 'unpriced'
     : 'calculated'
+  // A cached Claude call is flagged only for its estimated placeholder output;
+  // its input and cache tokens are recorded, so only the output share is estimated.
+  if (apiCall.costBasis === 'estimated' && call.provider === 'claude' && call.isEstimated && tokenPriced && !isStandInPricedAt(call.model, call.timestamp)) {
+    apiCall.estimatedCostUSD = Math.min(apiCall.costUSD, Math.max(0, costUSD - priceAt(discounted, 0)))
+  }
   if (costUSD < listCostUSD && !apiCall.isLocalSavings) apiCall.listCostUSD = listCostUSD
   return apiCall
 }
@@ -3439,14 +3457,17 @@ function getOrCreateProviderSection(cache: SessionCache, provider: string): Prov
   // re-read did NOT produce keep the old parser's fields, and those are
   // precisely the ones the source can no longer re-derive — where stale
   // accounting is the only alternative to nothing at all.
-  if (existing && DURABLE_PROVIDER_NAMES.has(provider)) {
-    if (existing.durable) section.durable = true
+  // A source marked durable on its own (CachedFile.durable) is carried the same way.
+  if (existing) {
+    const providerDurable = DURABLE_PROVIDER_NAMES.has(provider)
+    if (providerDurable && existing.durable) section.durable = true
     for (const [path, file] of Object.entries(existing.files)) {
+      if (!providerDurable && !isDurableCachedSource(provider, path, file.durable === true)) continue
       if (!existsSync(path)) {
         section.files[path] = file
         continue
       }
-      const { lastCompleteLineOffset: _resumeOffset, failed: _failed, ...rest } = file
+      const { lastCompleteLineOffset: _resumeOffset, failed: _failed, failedAt: _failedAt, ...rest } = file
       section.files[path] = { ...rest, fingerprint: { dev: 0, ino: 0, mtimeMs: 0, sizeBytes: -1 } }
     }
   }
@@ -3499,6 +3520,10 @@ async function resolveProviderLineage(
   const agentId = source.sourceId || basename(dirname(source.path))
   return kimicodeLineageForSource(source.path, agentId)
 }
+
+// Consecutive retryable fetch failures after which a network source stops
+// deferring the run and is held as failed (its cached rows kept) for the day.
+const RETRYABLE_FAILURE_LIMIT = 3
 
 const warnedProviderReadFailures = new Set<string>()
 
@@ -3721,6 +3746,9 @@ function classifiedTurnSlicedToDays(turn: ClassifiedTurn, days: Set<string>): Cl
   return { ...turn, assistantCalls: inRangeCalls, timestamp: inRangeCalls[0]!.timestamp }
 }
 
+// A failed source is re-read at most this often while its fingerprint holds.
+const FAILED_SOURCE_RETRY_MS = 24 * 60 * 60 * 1000
+
 export async function parseProviderSources(
   providerName: string,
   sources: SessionSource[],
@@ -3803,6 +3831,13 @@ export async function parseProviderSources(
     // fingerprint or incrementally cache, so re-fetch every run with a synthetic
     // fingerprint (mtime=now so the date-range filter below never excludes it).
     if (skipFingerprint) {
+      // Held as failed after repeated fetch failures: serve the kept rows and
+      // try the fetch again on the next day, not on every refresh.
+      const held = section.files[source.path]
+      if (held?.failed && dateKey(new Date(held.fingerprint.mtimeMs).toISOString()) === dateKey(new Date().toISOString())) {
+        unchangedSources.push({ source, cached: held })
+        continue
+      }
       changedSources.push({ source, fp: { dev: 0, ino: 0, mtimeMs: Date.now(), sizeBytes: 0 } })
       continue
     }
@@ -3844,7 +3879,9 @@ export async function parseProviderSources(
     } else if (stub && (readOnly || action.action === 'unchanged')) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
       stubServed.add(source.path)
-    } else if (cached && (readOnly || (action.action === 'unchanged' && (cached.failed || !cachedFileNeedsProviderReparse(providerName, source.path, cached))))) {
+    } else if (cached && (readOnly || (action.action === 'unchanged' && (cached.failed
+      ? Date.now() - Date.parse(cached.failedAt ?? '') < FAILED_SOURCE_RETRY_MS
+      : !cachedFileNeedsProviderReparse(providerName, source.path, cached))))) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
       unchangedSources.push({ source, cached })
     } else if (!readOnly) {
@@ -3968,7 +4005,8 @@ export async function parseProviderSources(
       // multiple sources mapping to the same file path can merge their turns.
       // Durable providers (e.g. copilot OTel) never clear existing entries so
       // that pruned-away data is preserved for monotonic monthly totals.
-      if (!provider.durableSources && !clearedPaths.has(source.path)) {
+      const priorEntry = section.files[source.path]
+      if (!(source.durable ?? provider.durableSources) && !clearedPaths.has(source.path)) {
         delete section.files[source.path]
         markCacheDirty(diskCache, providerName, source.path)
         clearedPaths.add(source.path)
@@ -4005,12 +4043,15 @@ export async function parseProviderSources(
       }
 
       try {
+        let incomplete = false
         if (!providerCalls) {
           const parser = provider.createSessionParser(source, parserDedup, dateRange)
           providerCalls = []
           for await (const call of parser.parse()) {
             providerCalls.push(call)
           }
+          incomplete = parser.incomplete?.() ?? false
+          if (providerName === 'warp') providerCalls = keepCachedWarpShares(priorEntry, providerCalls)
         }
         const canonicalCalls = await Promise.all(providerCalls.map(canonicalizeProviderCallProject))
         const turns = providerCallsToCachedTurns(canonicalCalls)
@@ -4041,13 +4082,47 @@ export async function parseProviderSources(
         // migrated cache with an anchor the virgin cache had - dropping the
         // post-compaction residual (#946 validation round 6, see (c6)).
         // Non-durable providers keep the original overwrite-or-append behaviour.
-        if (provider.durableSources) {
+        if (source.durable ?? provider.durableSources) {
           const existingEntry = section.files[source.path]
           if (existingEntry) {
             const freshByKey = new Map(turns.flatMap(t => t.calls).map(c => [c.deduplicationKey, c]))
+            // JetBrains Copilot keys are copilot:jb:<conversation>:<reply hash>:<n>,
+            // stamped with the store's mtime. A re-read that files a cached
+            // reply under another conversation (better GUID matching)
+            // supersedes the cached copy: same hash, index and stamp under
+            // another key. A same-text reply cached at another stamp or index
+            // (a pruned conversation's) stays. A reply whose store changed
+            // after it was first cached keeps both copies.
+            const jbTurn = (c: CachedCall): string | undefined =>
+              c.deduplicationKey.startsWith('copilot:jb:') ? `${c.deduplicationKey.split(':').slice(-2).join(':')}\0${c.timestamp}` : undefined
+            const freshJbTurns = new Set([...freshByKey.values()].map(jbTurn).filter(id => id !== undefined))
+            if (freshJbTurns.size > 0) {
+              existingEntry.turns = existingEntry.turns
+                .map(t => ({ ...t, calls: t.calls.filter(c => freshByKey.has(c.deduplicationKey) || !freshJbTurns.has(jbTurn(c) ?? '')) }))
+                .filter(t => t.calls.length > 0)
+            }
+            // A sliding mirror drops a request's oldest entries before the
+            // request itself. A call stamps its first entry, so a fresh call
+            // that starts later than the cached one lost its head to the
+            // window: the cached call stays, taking the larger count of each
+            // token class so a tail that grew adds its growth. One that starts
+            // at the same entry is a re-read of the whole request and replaces it.
+            const replace = (cached: CachedCall, fresh: CachedCall): CachedCall => {
+              if (!source.durable || Date.parse(fresh.timestamp) <= Date.parse(cached.timestamp)) return fresh
+              const usage = { ...cached.usage }
+              for (const k of Object.keys(usage) as Array<keyof CachedUsage>) usage[k] = Math.max(usage[k], fresh.usage[k])
+              return { ...cached, usage }
+            }
             if (freshByKey.size > 0) {
               existingEntry.turns = existingEntry.turns.map(t => {
-                const calls = t.calls.map(c => freshByKey.get(c.deduplicationKey) ?? c)
+                // A JetBrains reply has no time of its own, only its store's
+                // mtime. The first stamp is the closest one; taking the fresh
+                // stamp would move it to every later write of that store.
+                const calls = t.calls.map(c => {
+                  const fresh = freshByKey.get(c.deduplicationKey)
+                  if (!fresh) return c
+                  return c.deduplicationKey.startsWith('copilot:jb:') ? { ...fresh, timestamp: c.timestamp } : replace(c, fresh)
+                })
                 return calls.some((c, i) => c !== t.calls[i]) ? { ...t, calls } : t
               })
             }
@@ -4064,6 +4139,9 @@ export async function parseProviderSources(
               .filter(t => t.calls.length > 0)
             existingEntry.turns = [...existingEntry.turns, ...newTurns]
             existingEntry.fingerprint = fp
+            if (source.durable) existingEntry.durable = true
+            delete existingEntry.failed
+            delete existingEntry.failedAt
             if (prLinks.length) existingEntry.prLinks = [...new Set([...(existingEntry.prLinks ?? []), ...prLinks])]
             // Lineage is sticky on the merge: a recorded parent/child on
             // either side stays. A first parse that missed the `state.json`
@@ -4072,7 +4150,7 @@ export async function parseProviderSources(
             // role to `root` here, never silently drops the field.
             if (sourceLineage) existingEntry.lineage = sourceLineage
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(source.durable ? { durable: true } : {}) }
           }
         } else {
           // Non-durable: overwrite (clearedPaths already deleted stale entry above)
@@ -4088,15 +4166,40 @@ export async function parseProviderSources(
             section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}) }
           }
         }
+        if (incomplete) {
+          // A fingerprint no file can match re-reads it on the next refresh;
+          // until then the pass is partial, so no day is sealed without it.
+          // Hydration is one flag for every provider, so this holds sealing
+          // for all of them. It is bounded: Cursor, the only source that sets
+          // it, resolves 9,000 more ids per refresh, so a backlog of n ids
+          // clears in ceil(n / 9000) refreshes.
+          section.files[source.path]!.fingerprint = { ...fp, sizeBytes: -1 }
+          deferredRetryableSource = true
+        }
         didParse = true
         markCacheDirty(diskCache, providerName, source.path)
       } catch (err) {
-        if (isSqliteBusyError(err) || isHermesLedgerPublicationError(err)) {
+        if (isSqliteBusyError(err) || isHermesLedgerPublicationError(err) || err instanceof RetryableSourceError) {
           // Deferred, not failed: the cache keeps serving this source's
           // previous rows and the next refresh retries. But the data this
           // read would have added is MISSING from this parse, so the run is a
           // partial hydration — the daily backfill must not finalize history
           // built on it (the same fence a stale read-only serve raises).
+          if (priorEntry) section.files[source.path] = priorEntry
+          if (err instanceof RetryableSourceError && provider.network) {
+            const retryableFailures = (priorEntry?.retryableFailures ?? 0) + 1
+            const failed = retryableFailures >= RETRYABLE_FAILURE_LIMIT
+            section.files[source.path] = {
+              ...(priorEntry ?? { fingerprint: fp, mcpInventory: [], turns: [] }),
+              retryableFailures,
+              ...(failed ? { failed: true, fingerprint: fp } : {}),
+            }
+            markCacheDirty(diskCache, providerName, source.path)
+            if (failed) {
+              warnProviderParseFailure(providerName, source.path, err)
+              continue
+            }
+          }
           deferredRetryableSource = true
           warnProviderReadFailureOnce(providerName, err)
           continue
@@ -4107,7 +4210,13 @@ export async function parseProviderSources(
         // current fingerprint so we don't re-read + re-throw this unchanged file
         // on every refresh; it re-parses only if it changes. Empty turns => no
         // usage contributed.
-        section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns: [], failed: true }
+        // A durable provider's cached turns may be the only record left of
+        // rows its source has pruned, so they stay; the marker still stops
+        // retries until the file changes and shows the failure in doctor.
+        const failedAt = new Date().toISOString()
+        section.files[source.path] = (source.durable ?? provider.durableSources) && priorEntry
+          ? { ...priorEntry, fingerprint: fp, failed: true, failedAt }
+          : { fingerprint: fp, mcpInventory: [], turns: [], failed: true, failedAt }
         markCacheDirty(diskCache, providerName, source.path)
         warnProviderParseFailure(providerName, source.path, err)
       }
@@ -4283,6 +4392,7 @@ export async function parseProviderSources(
     nanRollupFallbackTs: Map<string, string>
     sessionEarliestValidTs: Map<string, string>
     agentHostUsageSessions: Set<string>
+    otelTwinKeys: Set<string>
   } | null = null
   if (providerName === 'copilot') {
     // DEPENDS on the durable full-load exemption in session-cache.ts
@@ -4314,6 +4424,54 @@ export async function parseProviderSources(
     // record of the same requests, so it is left out at serve time. A
     // session-state file with no usage yet keeps the journal.
     const agentHostUsageSessions = new Set<string>()
+    // A chat-session journal or VS Code transcript request that agent-traces.db
+    // also recorded holds the same usage under another key, so OTel wins for
+    // that request. Spans carry no VS Code request id, so the match is by time
+    // within the session: a journal request owns the spans from its timestamp
+    // up to the next request's, a transcript message the spans since the
+    // previous message. A request with no span in its window is kept, so
+    // requests the trace never recorded (before it was enabled, after it was
+    // deleted) still count. Spans name no VS Code storage either, so when the
+    // session id has copies in more than one storage nothing is dropped: a
+    // possible double count is preferred over dropping the wrong workspace.
+    // Collected in full before the pass below so file order cannot matter.
+    const otelTimes = new Map<string, number[]>()
+    type TwinCandidate = { key: string; ts: number; storage: string; transcript: boolean }
+    const twinCandidates = new Map<string, TwinCandidate[]>()
+    for (const [cachedPath, cachedFile] of Object.entries(section.files)) {
+      const transcript = basename(dirname(cachedPath)) === 'transcripts'
+      for (const turn of cachedFile.turns) {
+        for (const c of turn.calls) {
+          const ts = new Date(c.timestamp).getTime()
+          if (c.deduplicationKey.startsWith('copilot-otel:')) {
+            if (!Number.isNaN(ts)) otelTimes.set(turn.sessionId, [...(otelTimes.get(turn.sessionId) ?? []), ts])
+          } else if (transcript || c.deduplicationKey.startsWith('copilot-chatsession:')) {
+            const list = twinCandidates.get(turn.sessionId) ?? []
+            list.push({ key: c.deduplicationKey, ts, storage: copilotChatStorageKey(cachedPath), transcript })
+            twinCandidates.set(turn.sessionId, list)
+          }
+        }
+      }
+    }
+    const otelTwinKeys = new Set<string>()
+    for (const [sessionId, candidates] of twinCandidates) {
+      const spans = otelTimes.get(sessionId)
+      if (!spans || new Set(candidates.map(c => c.storage)).size !== 1) continue
+      for (const transcript of [false, true]) {
+        // Calls stamped alike share one window, bounded by the nearest
+        // distinct stamps. The latest journal request's window has no end, so
+        // a stray later span in the session still drops it.
+        const stamps = [...new Set(candidates.filter(c => c.transcript === transcript && !Number.isNaN(c.ts)).map(c => c.ts))].sort((a, b) => a - b)
+        for (const c of candidates) {
+          if (c.transcript !== transcript || Number.isNaN(c.ts)) continue
+          const i = stamps.indexOf(c.ts)
+          const inWindow = transcript
+            ? (t: number) => t > (stamps[i - 1] ?? -Infinity) && t <= c.ts
+            : (t: number) => t >= c.ts && t < (stamps[i + 1] ?? Infinity)
+          if (spans.some(inWindow)) otelTwinKeys.add(c.key)
+        }
+      }
+    }
     // Session-state per-turn calls carry no per-call project (the serve loop
     // takes it from source.project), so resolve it the same way here — every
     // call of the session must serve under the SAME label, whichever of the
@@ -4326,6 +4484,7 @@ export async function parseProviderSources(
         for (const c of turn.calls) {
           if (seenAggKeys.has(c.deduplicationKey)) continue
           seenAggKeys.add(c.deduplicationKey)
+          if (otelTwinKeys.has(c.deduplicationKey)) continue
           const ts = new Date(c.timestamp).getTime()
           const isStore = c.deduplicationKey.startsWith('copilot-store:')
           if ((isStore || basename(cachedPath) === 'events.jsonl') && (c.nanoAiu != null ||
@@ -4435,7 +4594,7 @@ export async function parseProviderSources(
         }
       }
     }
-    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions }
+    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
   }
   const copilotServeProject = (sessionId: string): string | undefined =>
     copilotRecon
@@ -4447,7 +4606,8 @@ export async function parseProviderSources(
     let changed = false
     const kept: CachedCall[] = []
     for (const c of turn.calls) {
-      if (c.deduplicationKey.startsWith('copilot-chatsession:') && copilotRecon.agentHostUsageSessions.has(turn.sessionId)) {
+      if (copilotRecon.otelTwinKeys.has(c.deduplicationKey) ||
+        (c.deduplicationKey.startsWith('copilot-chatsession:') && copilotRecon.agentHostUsageSessions.has(turn.sessionId))) {
         changed = true
         continue
       }
@@ -4512,7 +4672,21 @@ export async function parseProviderSources(
   const importCoverage = replacedProviders().includes(providerName)
     ? await loadCursorImport().then(store => store && coverageFor(store), () => null)
     : null
+  // A metered Quick Desktop call supersedes its session's sessions.db estimate
+  // here, whatever was parsed when: metrics can land without sessions.db
+  // changing, and the metered call outlives its metrics file in the cache.
+  // Not scoped to a day: the estimate is one call for the whole session, keyed
+  // by the sessions table id that metrics rows link to, and a session's metered
+  // calls can fall on later days. Not scoped to a store either: a migrated
+  // legacy store and its profile store hold one session under one id, which is
+  // why the parse-time suppression also matches by id alone across stores.
+  const quickdeskMetered = providerName === 'quickdesk'
+    ? new Set(Object.values(section.files).flatMap(f => f.turns
+      .filter(t => t.calls.some(c => c.deduplicationKey.startsWith('quickdesk:')))
+      .map(t => t.sessionId)))
+    : null
   const serveTurn = (rawTurn: CachedTurn): CachedTurn | null => {
+    if (quickdeskMetered?.has(rawTurn.sessionId) && rawTurn.calls.every(c => c.deduplicationKey.startsWith('quickdesk-est:'))) return null
     const turn = reconcileCopilotCalls(rawTurn)
     return turn && dropImportCoveredCalls(providerName, turn, importCoverage)
   }
@@ -5801,11 +5975,11 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
   }
 }
 
-export function filterProjectsByIdentity(projects: ProjectSummary[], hash: string): ProjectSummary[] {
+export function filterProjectsByIdentity(projects: ProjectSummary[], hashes: string[]): ProjectSummary[] {
   const filtered: ProjectSummary[] = []
   for (const project of projects) {
-    const sessions = project.sessions.filter(session => session.identity?.hash === hash)
-    const anchors = (project.subagentAnchors ?? []).filter(anchor => anchor.identity?.hash === hash)
+    const sessions = project.sessions.filter(session => hashes.includes(session.identity?.hash ?? ''))
+    const anchors = (project.subagentAnchors ?? []).filter(anchor => hashes.includes(anchor.identity?.hash ?? ''))
     if (sessions.length === 0 && anchors.length === 0) continue
     filtered.push(summarizeProject(project.project, project.projectPath, sessions, anchors))
   }

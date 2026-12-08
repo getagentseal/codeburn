@@ -76,6 +76,7 @@ const CURRENCIES = [
   { code: 'ZAR', symbol: 'R ' },
   { code: 'DKK', symbol: 'kr ' },
   { code: 'RON', symbol: 'lei ' },
+  { code: 'RUB', symbol: '₽' },
   { code: 'CNY', symbol: '¥' },
 ];
 
@@ -276,6 +277,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
     this._currency = this._loadCurrency();
     this._exactCosts = this._settings.get_boolean('show-exact-costs');
     this._fxRate = 1;
+    this._displayCurrency = CURRENCIES[0];
     this._fxCache = { USD: 1 };
     this._soupSession = new Soup.Session();
     this._payload = null;
@@ -291,10 +293,9 @@ class CodeBurnIndicator extends PanelMenu.Button {
     this._themeSettings = new Gio.Settings({ schema_id: 'org.gnome.desktop.interface' });
     this._themeSignal = this._themeSettings.connect('changed::color-scheme', () => this._applyThemeClass());
     this._applyThemeClass();
-    this._updateFxRate();
-
     this._buildPanelButton();
     this._buildPopup();
+    this._updateFxRate();
     this._connectSettings();
     this._startRefreshLoop();
     this._refresh();
@@ -608,14 +609,14 @@ class CodeBurnIndicator extends PanelMenu.Button {
       vscrollbar_policy: St.PolicyType.AUTOMATIC,
     });
     const pickerList = new St.BoxLayout({ vertical: true, style_class: 'codeburn-currency-list' });
+    this._currencyItems = new Map();
     for (const c of CURRENCIES) {
       const item = new St.Button({ label: `${c.symbol} ${c.code}`, style_class: 'codeburn-currency-item', can_focus: true });
-      if (c.code === this._currency.code) item.add_style_class_name('codeburn-currency-item-active');
+      this._currencyItems.set(c.code, item);
+      if (c.code === this._displayCurrency.code) item.add_style_class_name('codeburn-currency-item-active');
       item.connect('clicked', () => {
         this._setCurrency(c.code);
         this._currencyPicker.hide();
-        pickerList.get_children().forEach(ch => ch.remove_style_class_name('codeburn-currency-item-active'));
-        item.add_style_class_name('codeburn-currency-item-active');
       });
       pickerList.add_child(item);
     }
@@ -625,7 +626,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
     const footer = new St.BoxLayout({ style_class: 'codeburn-footer' });
 
     this._currencyBtn = new St.Button({
-      label: `${this._currency.code} ⌄`,
+      label: `${this._displayCurrency.code} ⌄`,
       style_class: 'codeburn-footer-btn codeburn-currency-btn',
       can_focus: true,
     });
@@ -1124,10 +1125,10 @@ class CodeBurnIndicator extends PanelMenu.Button {
       return;
     }
     const combined = this._scope === 'combined' ? this._payload?.combined?.combined : null;
-    const cost = Number(combined?.cost ?? this._payload.current.cost ?? 0) * this._fxRate;
+    const cost = Number(combined?.cost ?? this._payload.current.cost ?? 0);
     const thresholdConverted = threshold * this._fxRate;
-    if (cost >= thresholdConverted) {
-      this._budgetLabel.set_text(`Budget exceeded: ${this._fmt(cost)} / ${this._fmt(thresholdConverted)}`);
+    if (cost * this._fxRate >= thresholdConverted) {
+      this._budgetLabel.set_text(`Budget exceeded: ${this._fmt(cost)} / ${this._fmt(threshold)}`);
       this._budgetLabel.visible = true;
     } else {
       this._budgetLabel.visible = false;
@@ -1162,18 +1163,17 @@ class CodeBurnIndicator extends PanelMenu.Button {
     } catch (_) { /* CLI missing */ }
     const known = CURRENCIES.find(c => c.code === code);
     this._currency = known || { code, symbol: `${code} ` };
-    this._currencyBtn.set_label(`${this._currency.code} ⌄`);
     this._updateFxRate();
   }
 
   _updateFxRate() {
     const code = this._currency?.code || 'USD';
     if (this._fxCache[code] !== undefined) {
-      this._fxRate = this._fxCache[code];
-      if (this._payload) this._render(this._payload);
+      this._applyFxRate(this._fxCache[code]);
       return;
     }
-    const url = `https://api.frankfurter.app/latest?from=USD&to=${code}`;
+    const url = code === 'RUB' ? 'https://api.frankfurter.dev/v2/rate/USD/RUB'
+      : `https://api.frankfurter.app/latest?from=USD&to=${code}`;
     const msg = Soup.Message.new('GET', url);
     this._soupSession.send_and_read_async(msg, GLib.PRIORITY_DEFAULT, null, (session, result) => {
       if (this._destroyed) return;
@@ -1181,18 +1181,27 @@ class CodeBurnIndicator extends PanelMenu.Button {
         const bytes = session.send_and_read_finish(result);
         if (!bytes) return;
         const json = JSON.parse(new TextDecoder().decode(bytes.get_data()));
-        const rate = json?.rates?.[code];
-        if (typeof rate === 'number' && rate > 0) {
+        const rate = code === 'RUB' ? json?.rate : json?.rates?.[code];
+        if (msg.get_status() === 200 && Number.isFinite(rate) && rate >= 0.0001 && rate <= 1_000_000) {
           this._fxCache[code] = rate;
-          this._fxRate = rate;
-          if (this._payload) this._render(this._payload);
+          if (code !== this._currency.code) return;
+          this._applyFxRate(rate);
         }
       } catch (_) { /* FX fetch failed */ }
     });
   }
 
+  _applyFxRate(rate) {
+    this._fxRate = rate;
+    this._currencyItems.get(this._displayCurrency.code)?.remove_style_class_name('codeburn-currency-item-active');
+    this._displayCurrency = this._currency;
+    this._currencyItems.get(this._displayCurrency.code)?.add_style_class_name('codeburn-currency-item-active');
+    this._currencyBtn.set_label(`${this._displayCurrency.code} ⌄`);
+    if (this._payload) this._render(this._payload);
+  }
+
   _fmt(value) {
-    return formatCost(value, this._currency, this._fxRate, this._exactCosts);
+    return formatCost(value, this._displayCurrency, this._fxRate, this._exactCosts);
   }
 
   // -- UI helpers --

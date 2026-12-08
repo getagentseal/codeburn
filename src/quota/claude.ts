@@ -10,6 +10,10 @@ import type { QuotaProvider, QuotaWindow } from './types.js'
 const ENDPOINT = 'https://api.anthropic.com/api/oauth/usage'
 const KEYCHAIN_SERVICE = 'Claude Code-credentials'
 const EXPIRED_FOOTER = ['Claude Code login expired. Run Claude Code once, then refresh.']
+const REFUSED_FOOTER = {
+  denied: ['Keychain access to the Claude Code login was denied.'],
+  unanswered: ['The Keychain prompt for the Claude Code login was not answered.'],
+}
 
 type ClaudeCredential = { accessToken: string; expiresAt?: number; rateLimitTier?: string; subscriptionType?: string }
 /** Where the credential in hand came from, so a rejected token is re-read from that same place. */
@@ -40,6 +44,14 @@ export function claudeKeychainService(configDir: string): string {
 
 function empty(connection: QuotaProvider['connection'], footerLines: string[] = []): QuotaProvider {
   return { provider: 'claude', connection, primary: null, details: [], planLabel: null, footerLines }
+}
+
+function expiredLogin(): QuotaProvider {
+  return { ...empty('terminalFailure', EXPIRED_FOOTER), loginExpired: true }
+}
+
+function isExpired(credential: ClaudeCredential, deps: ClaudeDeps): boolean {
+  return credential.expiresAt !== undefined && credential.expiresAt <= deps.now()
 }
 
 function parseCredential(raw: string): ClaudeCredential | null {
@@ -205,7 +217,7 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
     const fileExpired = credential?.expiresAt !== undefined && credential.expiresAt <= deps.now()
     if ((!credential || fileExpired) && options.allowKeychain && process.platform === 'darwin') {
       const outcome = await deps.keychain()
-      if (outcome.status === 'accessDenied') return { quota: empty('accessDenied') }
+      if (outcome.status === 'accessDenied') return { quota: empty('accessDenied', outcome.reason ? REFUSED_FOOTER[outcome.reason] : []) }
       const fromKeychain = outcome.status === 'found' ? parseCredential(outcome.value) : null
       if (fromKeychain) {
         credential = fromKeychain
@@ -222,12 +234,14 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
         // already over, so it is reported as terminal rather than as the blip its
         // consumers are meant to retry and to keep their last numbers through. A
         // token that has not expired is a real blip and keeps that backoff.
-        const expired = credential.expiresAt !== undefined && credential.expiresAt <= deps.now()
-        return { quota: expired ? empty('terminalFailure', EXPIRED_FOOTER) : empty('transientFailure') }
+        return { quota: isExpired(credential, deps) ? expiredLogin() : empty('transientFailure') }
       }
       credential = reread
       response = await request(credential.accessToken, deps, options.signal)
     }
+    // A 429 or other refusal of an expired token says nothing about the account;
+    // the fix is a fresh login, not waiting.
+    if (!response.ok && isExpired(credential, deps)) return { quota: expiredLogin() }
     if (response.status === 429) {
       let hint: unknown
       try { hint = (await response.json() as Record<string, unknown>).retry_after } catch { hint = undefined }

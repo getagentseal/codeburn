@@ -626,21 +626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     /// fetched live in the background.
     private func restorePersistedCurrency() {
         guard let code = CLICurrencyConfig.loadCode(), code != "USD" else { return }
-        let symbol = CurrencyState.symbolForCode(code)
-        store.currency = code
-
-        Task {
-            let cached = await FXRateCache.shared.cachedRate(for: code)
-            await MainActor.run {
-                CurrencyState.shared.apply(code: code, rate: cached, symbol: symbol)
-            }
-            let fresh = await FXRateCache.shared.rate(for: code)
-            if let fresh, fresh != cached {
-                await MainActor.run {
-                    CurrencyState.shared.apply(code: code, rate: fresh, symbol: symbol)
-                }
-            }
-        }
+        store.applyCurrency(code: code, persist: false)
     }
 
     fileprivate var lastSubscriptionRefreshAt: Date?
@@ -1567,7 +1553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
                 let credits = formatTokensMenubar((p.codexCredits ?? 0).rounded())
                 valueText = compact ? "\(credits)cr\(suffix)" : " " + L("%@ credits", credits) + suffix
             } else {
-                let fallback = compact ? "$-" : "$—"
+                let fallback = CurrencyState.shared.symbol + (compact ? "-" : "—")
                 valueText = compact
                     ? (cost?.asCompactCurrencyWhole() ?? fallback) + suffix
                     : " " + (cost?.asCompactCurrency() ?? fallback) + suffix

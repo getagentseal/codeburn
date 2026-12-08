@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { claudeConfigDir, claudeKeychainService, decodeClaudeUsage, fetchClaudeQuota, planLabel } from './claude'
+import { claudeConfigDir, claudeCredentialKey, claudeKeychainService, decodeClaudeUsage, fetchClaudeQuota, planLabel } from './claude'
 import { readKeychainPassword } from './security'
 
 // Every Keychain lookup is answered here; no test reaches /usr/bin/security.
@@ -99,6 +99,8 @@ describe('Claude quota', () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ retry_after: '42' }), { status: 429 }))
     const result = await fetchClaudeQuota({ fetch: fetchMock, readFile: vi.fn(async () => credential) })
     expect(result).toMatchObject({ quota: { connection: 'transientFailure' }, retryAfterSeconds: 60 })
+    expect(result.credentialKey).toBe(claudeCredentialKey('sk-ant-test-secret'))
+    expect(result.credentialKey).not.toContain('sk-ant')
   })
 
   it('never calls an Anthropic refresh endpoint when the token is unchanged after 401', async () => {
@@ -137,6 +139,12 @@ describe('Claude keychain fallback', () => {
     const result = await fetchClaudeQuota({ fetch: fetchMock, readFile: vi.fn(async () => null), allowKeychain: true, keychain: vi.fn(async () => ({ status: 'accessDenied' as const })) })
     expect(result.quota.connection).toBe('accessDenied')
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('says whether the keychain prompt was denied or left unanswered', async () => {
+    const read = (reason: 'denied' | 'unanswered') => fetchClaudeQuota({ fetch: vi.fn(), readFile: vi.fn(async () => null), allowKeychain: true, keychain: vi.fn(async () => ({ status: 'accessDenied' as const, reason })) })
+    expect((await read('denied')).quota.footerLines).toEqual(['Keychain access to the Claude Code login was denied.'])
+    expect((await read('unanswered')).quota.footerLines).toEqual(['The Keychain prompt for the Claude Code login was not answered.'])
   })
 
   it('stays disconnected when the keychain has no matching item', async () => {

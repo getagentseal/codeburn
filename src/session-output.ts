@@ -1,4 +1,4 @@
-import { billableOutputTokens, modelRowKey } from './models.js'
+import { billableOutputTokens, modelRowKey, ownValue } from './models.js'
 import type { CostBasis, SessionSummary } from './types.js'
 
 type UsageLike = {
@@ -46,7 +46,7 @@ export function resolveModelBreakdownKey(
  */
 export function sessionBillableOutput(session: SessionSummary): { total: number, byModel: Record<string, number> } {
   const breakdown = session.modelBreakdown ?? {}
-  const byModel: Record<string, number> = {}
+  const byModel: Record<string, number> = Object.create(null)
   let total = 0
   let sawUsage = false
   for (const turn of session.turns ?? []) {
@@ -60,7 +60,7 @@ export function sessionBillableOutput(session: SessionSummary): { total: number,
       // no row to land in, exactly as before.
       const key = resolveModelBreakdownKey(call, breakdown)
       if (!key) continue
-      byModel[key] = (byModel[key] ?? 0) + billable
+      byModel[key] = (ownValue(byModel, key) ?? 0) + billable
     }
   }
   if (sawUsage) return { total, byModel }
@@ -132,12 +132,16 @@ export function countSessions(projects: ReadonlyArray<{ sessions: SessionSummary
 
 export type CostBasisShares = Partial<Record<CostBasis, number>>
 
-export function costBasisShares(calls: Iterable<{ costBasis?: CostBasis; costUSD: number }>): CostBasisShares | undefined {
+export function costBasisShares(calls: Iterable<{ costBasis?: CostBasis; costUSD: number; estimatedCostUSD?: number }>): CostBasisShares | undefined {
   const shares: CostBasisShares = {}
   let total = 0
-  for (const { costBasis, costUSD } of calls) {
+  const add = (basis: CostBasis, usd: number) => { if (usd > 0) shares[basis] = (shares[basis] ?? 0) + usd }
+  for (const { costBasis, costUSD, estimatedCostUSD } of calls) {
     if (!costBasis || costUSD <= 0) continue
-    shares[costBasis] = (shares[costBasis] ?? 0) + costUSD
+    if (costBasis === 'estimated' && estimatedCostUSD !== undefined) {
+      add('estimated', estimatedCostUSD)
+      add('calculated', costUSD - estimatedCostUSD)
+    } else add(costBasis, costUSD)
     total += costUSD
   }
   if (total <= 0) return undefined

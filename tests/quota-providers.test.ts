@@ -8,7 +8,7 @@ import { decodeClaudeUsage, fetchClaudeQuota, planLabel } from '../src/quota/cla
 import { decodeCodexUsage, fetchCodexQuota } from '../src/quota/codex.js'
 import { decodeCopilotUsage, fetchCopilotQuota } from '../src/quota/copilot.js'
 import { decodeGeminiUsage, fetchGeminiQuota } from '../src/quota/gemini.js'
-import { collectQuota, renderQuotaTable } from '../src/quota/index.js'
+import { collectQuota, renderQuotaTable, toCommandProvider } from '../src/quota/index.js'
 import { decodeKimiUsage, fetchKimiQuota } from '../src/quota/kimi.js'
 import { discoverClaudeConfigSources } from '../src/providers/claude.js'
 import type { QuotaProvider } from '../src/quota/types.js'
@@ -96,6 +96,28 @@ describe('Claude quota', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1)
     })
 
+    it('reports an expired login, not a rate limit, when an expired token gets a 429', async () => {
+      const keychain = vi.fn(async () => ({ status: 'found' as const, value: stored('unchanged', now() - HOUR) }))
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ retry_after: 2400 }), { status: 429 }))
+
+      const result = await fetchClaudeQuota({ fetch: fetchMock as unknown as typeof fetch, readFile: noFile, keychain, allowKeychain: true, now })
+      const row = toCommandProvider('claude', 'Claude', result.quota)
+
+      expect(row.status).toBe('loginExpired')
+      expect(row.available).toBe(false)
+      expect(row.error).toBe('Claude Code login expired. Run Claude Code once, then refresh.')
+    })
+
+    it('keeps the rate limit for a 429 on a login still within its life', async () => {
+      const keychain = vi.fn(async () => ({ status: 'found' as const, value: stored('unchanged', now() + HOUR) }))
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ retry_after: 2400 }), { status: 429 }))
+
+      const result = await fetchClaudeQuota({ fetch: fetchMock as unknown as typeof fetch, readFile: noFile, keychain, allowKeychain: true, now })
+
+      expect(result.retryAfterSeconds).toBe(2400)
+      expect(toCommandProvider('claude', 'Claude', result.quota).status).toBeUndefined()
+    })
+
     it('keeps a transient failure while the credential is still within its life', async () => {
       const keychain = vi.fn(async () => ({ status: 'found' as const, value: stored('unchanged', now() + HOUR) }))
       const fetchMock = vi.fn(async () => new Response('', { status: 401 }))
@@ -181,6 +203,36 @@ describe('Gemini quota', () => {
   it('reports disconnected without the CLI oauth credential', async () => {
     const result = await fetchGeminiQuota({ fetch: neverFetch as unknown as typeof fetch, readFile: noFile })
     expect(result.quota.connection).toBe('disconnected')
+  })
+
+  describe('after a rejected credential', () => {
+    const now = () => 1_760_000_000_000
+    const stored = (expiry_date?: number) => JSON.stringify({ access_token: 'unchanged', refresh_token: 'r', expiry_date })
+    const rejectedWith = async (expiry: number | undefined, client: string) => {
+      vi.stubEnv('GEMINI_OAUTH_CLIENT_ID', client)
+      vi.stubEnv('GEMINI_OAUTH_CLIENT_SECRET', client)
+      try {
+        const fetchMock = vi.fn(async () => new Response('{}', { status: 401 }))
+        return (await fetchGeminiQuota({ fetch: fetchMock as unknown as typeof fetch, readFile: (async () => stored(expiry)) as never, now })).quota
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    }
+    const EXPIRED = ['Gemini CLI login expired. Run Gemini CLI once, then refresh.']
+
+    it('reports a rejected login nothing can refresh as terminal, whatever the stored expiry says', async () => {
+      for (const expiry of [now() - 3_600_000, undefined, now() + 3_600_000]) {
+        const quota = await rejectedWith(expiry, '')
+        expect(quota.connection).toBe('terminalFailure')
+        expect(quota.footerLines).toEqual(EXPIRED)
+      }
+    })
+
+    it('keeps a transient failure when a refresher is configured', async () => {
+      const quota = await rejectedWith(now() + 3_600_000, 'client')
+      expect(quota.connection).toBe('transientFailure')
+      expect(quota.footerLines).toEqual([])
+    })
   })
 })
 

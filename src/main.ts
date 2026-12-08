@@ -3,7 +3,7 @@ import { Command, Option } from 'commander'
 import { installMenubarApp, uninstallMenubarApp } from './menubar-installer.js'
 import { COMPONENTS, defaultUpdateDeps, runUpdate, type Component } from './update.js'
 import { exportCsv, exportJson, type PeriodExport } from './export.js'
-import { findUnpricedModels, modelRowKey, loadPricing, sanitizeModelForDisplay, setModelAliases, setPriceOverrides, setPriceDiscounts, isValidDiscountPercent, DISCOUNT_KINDS, getModelCosts, setLocalModelSavings, setFlatRateModels, setFlatRateRemoved, setProxyPaths, normalizeProxyPath, unpricedModelHint, isBuiltInFlatRateModel, isSameFlatRateModel, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, getFlatRateModelsConfigHash, getPricingGenerationKey } from './models.js'
+import { findUnpricedModels, modelRowKey, loadPricing, ownValue, sanitizeModelForDisplay, setModelAliases, setPriceOverrides, setPriceDiscounts, isValidDiscountPercent, DISCOUNT_KINDS, getModelCosts, setLocalModelSavings, setFlatRateModels, setFlatRateRemoved, setProxyPaths, normalizeProxyPath, unpricedModelHint, isBuiltInFlatRateModel, isSameFlatRateModel, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, getFlatRateModelsConfigHash, getPricingGenerationKey } from './models.js'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { getVercelGatewayApiKey } from './providers/vercel-gateway.js'
@@ -306,7 +306,11 @@ function periodForBudgetTier(tier: BudgetTier): Extract<Period, 'today' | 'week'
 }
 
 function getBudgetPeriodInfo(tier: BudgetTier): BudgetPeriodInfo {
-  const { range } = getDateRange(periodForBudgetTier(tier))
+  const { range: periodRange } = getDateRange(periodForBudgetTier(tier))
+  // The 'week' period starts at today-7 (8 dates); a weekly budget covers 7.
+  const range = tier === 'weekly'
+    ? { start: new Date(periodRange.start.getFullYear(), periodRange.start.getMonth(), periodRange.start.getDate() + 1), end: periodRange.end }
+    : periodRange
   const progress = getOverviewBudgetProgress(tier, range)
   return { tier, range, ...progress }
 }
@@ -324,20 +328,20 @@ function totalProjectCostUSD(projects: ProjectSummary[]): number {
   return projects.reduce((sum, project) => sum + project.totalCostUSD, 0)
 }
 
-function buildOverviewBudget(projects: ProjectSummary[], budget: CodeburnConfig['budget'], tier: BudgetTier | undefined, range: DateRange): OverviewBudget | undefined {
+function buildOverviewBudget(projects: ProjectSummary[], budget: CodeburnConfig['budget'], tier: BudgetTier | undefined): OverviewBudget | undefined {
   if (!tier) return undefined
   const amount = budgetAmountForTier(budget, tier)
   if (amount === undefined) return undefined
-  const progress = getOverviewBudgetProgress(tier, range)
+  const period = getBudgetPeriodInfo(tier)
   return {
     tier,
     status: computeBudgetStatus({
-      spent: convertCost(totalProjectCostUSD(projects)),
+      spent: convertCost(totalProjectCostUSD(tier === 'weekly' ? filterProjectsByDateRange(projects, period.range) : projects)),
       budget: amount,
-      elapsedDays: progress.elapsedDays,
-      totalDays: progress.totalDays,
+      elapsedDays: period.elapsedDays,
+      totalDays: period.totalDays,
     }),
-    inProgress: progress.inProgress,
+    inProgress: period.inProgress,
   }
 }
 
@@ -509,10 +513,10 @@ function assertBilling(value: string | undefined, command: string): void {
   process.exit(1)
 }
 
-async function resolveIdentityFlag(value: string | undefined, command: string): Promise<string | undefined> {
+async function resolveIdentityFlag(value: string | undefined, command: string): Promise<string[] | undefined> {
   if (value === undefined) return undefined
-  const hash = await resolveIdentity(value)
-  if (hash) return hash
+  const hashes = await resolveIdentity(value)
+  if (hashes) return hashes
   process.stderr.write(`codeburn ${command}: unknown Claude identity "${value}". See \`codeburn identity list\`.\n`)
   process.exit(1)
 }
@@ -535,7 +539,7 @@ async function runIdentityList(): Promise<void> {
     [{ header: 'Identity' }, { header: 'Label' }, { header: 'Sessions', right: true }, { header: 'Cost', right: true }],
     split.map(row => [row.hash, row.hash === UNATTRIBUTED ? '' : row.label, String(row.sessions), formatCost(row.cost)]),
   )
-  console.log(`\n${observed}\n${attributed}\nSessions go to the identity last observed before they started; ${UNATTRIBUTED} ones started before the first observation.\n`)
+  console.log(`\n${observed}\n${attributed}\nEach call goes to the identity last observed before it; ${UNATTRIBUTED} ones came before the first observation.\n`)
 }
 
 // Wrapped in a factory because commander option state is sticky across
@@ -544,7 +548,7 @@ async function runIdentityList(): Promise<void> {
 // into the next one's defaults. The normal CLI path builds it exactly once.
 function buildProgram(): Command {
 
-async function runJsonReport(period: Period, provider: string, project: string[], exclude: string[], identity?: string): Promise<void> {
+async function runJsonReport(period: Period, provider: string, project: string[], exclude: string[], identity?: string[]): Promise<void> {
   await loadPricing()
   const { range, label } = getDateRange(period)
   const durable = await buildDurablePeriod({ range, label }, { provider, project, exclude, identity })
@@ -689,7 +693,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
     ...(p.checkouts ? { checkouts: p.checkouts.map(c => ({ path: c.id, cost: convertCost(c.cost), ...(c.matchedByFolderName ? { matchedByFolderName: true } : {}) })), checkoutCount: p.checkoutCount } : {}),
   }))
 
-  const modelMap: Record<string, { calls: number; cost: number; savings: number; estimatedCost: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; baselineModel: string }> = {}
+  const modelMap: Record<string, { calls: number; cost: number; savings: number; estimatedCost: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; baselineModel: string }> = Object.create(null)
   const modelEfficiency = aggregateModelEfficiency(projects)
   // Same durable day set as the headline and `daily`, so the rows sum to it:
   // days whose transcripts have expired keep their models, and the pre-v14 ones
@@ -700,7 +704,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
     // to the display name the same way buildTopModels does, so ids that
     // collapse to one model land in one row.
     const name = modelRowKey(m.name)
-    const acc = modelMap[name] ??= { calls: 0, cost: 0, savings: 0, estimatedCost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, baselineModel: '' }
+    const acc = ownValue(modelMap, name) ?? (modelMap[name] = { calls: 0, cost: 0, savings: 0, estimatedCost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, baselineModel: '' })
     acc.calls += m.calls
     acc.cost += m.cost
     acc.savings += m.savingsUSD ?? 0
@@ -776,33 +780,33 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
       oneShotRate: d.editTurns > 0 ? Math.round((d.oneShotTurns / d.editTurns) * 1000) / 10 : null,
     }))
 
-  const toolMap: Record<string, number> = {}
-  const mcpMap: Record<string, number> = {}
-  const bashMap: Record<string, number> = {}
-  const skillMap: Record<string, { turns: number; cost: number; savings: number }> = {}
-  const subagentMap: Record<string, { calls: number; cost: number; savings: number }> = {}
+  const toolMap: Record<string, number> = Object.create(null)
+  const mcpMap: Record<string, number> = Object.create(null)
+  const bashMap: Record<string, number> = Object.create(null)
+  const skillMap: Record<string, { turns: number; cost: number; savings: number }> = Object.create(null)
+  const subagentMap: Record<string, { calls: number; cost: number; savings: number }> = Object.create(null)
   // Claude Code only: real subagent-transcript spend grouped by agentType
   // (workflow-subagent / Explore / general-purpose / …). Distinct from
   // subagentMap, which is Task-tool-input based and never sees workflow agents.
   const agentTypeMap: Record<string, { calls: number; cost: number; savings: number }> = {}
   for (const sess of sessions) {
     for (const [tool, d] of Object.entries(sess.toolBreakdown)) {
-      toolMap[tool] = (toolMap[tool] ?? 0) + d.calls
+      toolMap[tool] = (ownValue(toolMap, tool) ?? 0) + d.calls
     }
     for (const [server, d] of Object.entries(sess.mcpBreakdown)) {
-      mcpMap[server] = (mcpMap[server] ?? 0) + d.calls
+      mcpMap[server] = (ownValue(mcpMap, server) ?? 0) + d.calls
     }
     for (const [cmd, d] of Object.entries(sess.bashBreakdown)) {
-      bashMap[cmd] = (bashMap[cmd] ?? 0) + d.calls
+      bashMap[cmd] = (ownValue(bashMap, cmd) ?? 0) + d.calls
     }
     for (const [skill, d] of Object.entries(sess.skillBreakdown)) {
-      if (!skillMap[skill]) skillMap[skill] = { turns: 0, cost: 0, savings: 0 }
+      if (!Object.hasOwn(skillMap, skill)) skillMap[skill] = { turns: 0, cost: 0, savings: 0 }
       skillMap[skill].turns += d.turns
       skillMap[skill].cost += d.costUSD
       skillMap[skill].savings += d.savingsUSD
     }
     for (const [sat, d] of Object.entries(sess.subagentBreakdown)) {
-      if (!subagentMap[sat]) subagentMap[sat] = { calls: 0, cost: 0, savings: 0 }
+      if (!Object.hasOwn(subagentMap, sat)) subagentMap[sat] = { calls: 0, cost: 0, savings: 0 }
       subagentMap[sat].calls += d.calls
       subagentMap[sat].cost += d.costUSD
       subagentMap[sat].savings += d.savingsUSD
@@ -1163,7 +1167,7 @@ program
     const config = await readConfig()
     const budget = isOverviewBudgetFilterActive(opts)
       ? undefined
-      : buildOverviewBudget(projects, config.budget, budgetTierForOverview(period, customRange), range)
+      : buildOverviewBudget(projects, config.budget, budgetTierForOverview(period, customRange))
     process.stdout.write(renderOverview(projects, {
       label,
       color: opts.color,
@@ -1327,10 +1331,8 @@ program
       // session-cache.ts's cacheMemo) ever survives between polls. A cheap
       // stat-only pass (no session-cache.json parse, no transcript content
       // read) over the discoverable corpus tells us whether anything changed
-      // since the last identical query; when it hasn't — or the only thing
-      // that changed is still within loadStatusSnapshot's settle window and
-      // may still be mid-write — skip the full parse + aggregation pipeline
-      // entirely and serve the persisted snapshot instead.
+      // since the last identical query; when it hasn't, skip the full parse +
+      // aggregation pipeline entirely and serve the persisted snapshot instead.
       // Single source of truth for the fields that define the query scope,
       // shared between the cache key below and the payload builder options
       // — a field added to only one of the two would otherwise silently
@@ -1412,13 +1414,8 @@ program
       // Inside the resident `serve` child (SERVE_HYDRATION_ENV is set for the
       // life of that process) the snapshot is pure downside: the process
       // already holds the incremental parse state and an output memo, so the
-      // snapshot buys no work back — it only adds `loadStatusSnapshot`'s
-      // settle window, which hands back the deliberately deferred PRE-change
-      // payload. serve then memoizes that answer, and with the roots quiet
-      // again the memo stays "clean", replaying the stale payload until the
-      // next filesystem event or the 5-minute memo cap. One-shot invocations
-      // (a terminal run, the menubar's spawn fallback) keep the snapshot and
-      // its debounce exactly as before.
+      // snapshot buys no work back. One-shot invocations (a terminal run, the
+      // menubar's spawn fallback) keep the snapshot.
       const useSnapshot = !queryScope.optimize && process.env[SERVE_HYDRATION_ENV] !== '1'
       const corpus = useSnapshot ? await computeCorpusFingerprint(pf) : null
       const snapshot = corpus ? await loadStatusSnapshot(corpus.hash, queryKey, STATUS_SNAPSHOT_SEMANTIC_KEY) : null

@@ -41,7 +41,8 @@ function fmtPct(n: number): string {
 /** Honest copy for a 429 backoff window (the upstream quota endpoint rate
  *  limited us), replacing the generic "waiting" note. */
 export function rateLimitedNote(provider: QuotaProvider['provider']): string {
-  return t('plans.quota.rateLimited', { owner: PROVIDER_OWNERS[provider] })
+  // Only Claude's block is lifted by a manual refresh.
+  return t(provider === 'claude' ? 'plans.quota.rateLimitedRetryNow' : 'plans.quota.rateLimited', { owner: PROVIDER_OWNERS[provider] })
 }
 
 function cycleEndDate(plan: JsonPlanSummary): Date | null {
@@ -163,20 +164,20 @@ function useStableQuota(raw: QuotaProvider[] | null): QuotaProvider[] | null {
   return raw === null ? null : stable.current
 }
 
-export function Plans({ period, refreshToken = 0, onNavigate, ready = true }: { period: Period; refreshToken?: number; onNavigate?: (section: Section, pane?: SettingsPane) => void; ready?: boolean }) {
+export function Plans({ period, refreshToken = 0, userRefreshToken = 0, onNavigate, ready = true }: { period: Period; refreshToken?: number; userRefreshToken?: number; onNavigate?: (section: Section, pane?: SettingsPane) => void; ready?: boolean }) {
   // Force a fresh fetch (bypassing QuotaService's 5-min cache, and its keychain
-  // guard) when the user hits ⌘R or clicks Refresh in the Connect affordance;
-  // the steady 30s poll keeps serving cached quota.
+  // guard) only on ⌘R or a card's Refresh / Check now. refreshToken also bumps
+  // after config changes and project picks, which are no keychain consent.
   const [reconnectNonce, setReconnectNonce] = useState(0)
-  const lastForced = useRef(`${refreshToken}:${reconnectNonce}`)
+  const lastForced = useRef(`${userRefreshToken}:${reconnectNonce}`)
   const disabledProviders = readDisabledProviders()
   const quotaMemoKey = `quota|${[...disabledProviders].sort().join(',')}`
   const quota = usePolled<QuotaProvider[]>(() => {
-    const key = `${refreshToken}:${reconnectNonce}`
+    const key = `${userRefreshToken}:${reconnectNonce}`
     const force = key !== lastForced.current
     lastForced.current = key
     return codeburn.getQuota(force, disabledProviders)
-  }, [refreshToken, reconnectNonce, quotaMemoKey], { memoKey: quotaMemoKey })
+  }, [refreshToken, userRefreshToken, reconnectNonce, quotaMemoKey], { memoKey: quotaMemoKey })
   const reconnect = () => setReconnectNonce(value => value + 1)
   const budgetReport = usePolled<StatusJson>(() => codeburn.getPlans(period), [period, refreshToken], {
     enabled: ready,
@@ -303,7 +304,7 @@ function QuotaContent({ quota, onReconnect }: { quota: QuotaProvider; onReconnec
     )
   }
   if (quota.connection === 'disconnected' || quota.connection === 'accessDenied') {
-    return <ConnectAffordance provider={quota.provider} connection={quota.connection} onRefresh={onReconnect} />
+    return <ConnectAffordance provider={quota.provider} connection={quota.connection} onRefresh={onReconnect} message={quota.connection === 'accessDenied' ? quota.footerLines[0] : undefined} />
   }
   if (quota.connection === 'loading') return <p className="quota-connection-note">{t('plans.quota.loading')}</p>
   if (quota.connection === 'stale' || quota.connection === 'transientFailure') {

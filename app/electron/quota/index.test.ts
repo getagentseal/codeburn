@@ -3,14 +3,15 @@ import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
 import { claudeKeychainService } from './claude'
-import { QuotaService } from './index'
-import { readKeychainPassword } from './security'
+import { getQuota, QuotaService, quotaService } from './index'
+import { forgetKeychainRefusals, readKeychainPassword } from './security'
 import type { ProviderName, QuotaProvider } from './types'
 
 // The real Claude fetcher runs in one test; its Keychain lookup is answered here.
 vi.mock('./security', async importOriginal => ({
   ...await importOriginal<typeof import('./security')>(),
   readKeychainPassword: vi.fn(),
+  forgetKeychainRefusals: vi.fn(),
 }))
 
 const quota = (provider: ProviderName): QuotaProvider => ({
@@ -43,6 +44,18 @@ describe('QuotaService', () => {
     for (const fetcher of Object.values(fetchers)) expect(fetcher).toHaveBeenCalledTimes(1)
     // Antigravity is local-only; it must not receive keychain permission.
     expect(fetchers.antigravity).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), allowKeychain: false })
+  })
+
+  it('lets a keychain-allowed refresh ask again after an earlier refusal, and a background poll not', async () => {
+    const service = new QuotaService({
+      ...noopFetchers(), grokbotInstalled: () => true, now: () => 1000,
+      readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined),
+    })
+    vi.mocked(forgetKeychainRefusals).mockClear()
+    await service.getQuota({ force: true })
+    expect(forgetKeychainRefusals).not.toHaveBeenCalled()
+    await service.getQuota({ force: true, allowKeychain: true })
+    expect(forgetKeychainRefusals).toHaveBeenCalledTimes(1)
   })
 
   // A forced refresh is the ONLY thing that reads the keychain, and Plans keeps
@@ -212,6 +225,7 @@ describe('QuotaService', () => {
     fetchers.gemini.mockImplementation(async () => ({ quota: quota('gemini'), retryAfterSeconds: 120 }))
     const service = new QuotaService({
       ...fetchers, grokbotInstalled: () => true, now: () => Date.parse('2026-07-12T00:00:00Z'),
+      claudeCredentialKey: async () => null,
       readFile: vi.fn(async () => writes.at(-1) ?? null),
       writeFile: vi.fn(async (_path, value) => { writes.push(value) }),
       statePath: '/mock/backoff.json',
@@ -224,6 +238,98 @@ describe('QuotaService', () => {
     expect(fetchers.claude).toHaveBeenCalledTimes(1)
     expect(fetchers.gemini).toHaveBeenCalledTimes(1)
     expect(fetchers.codex).toHaveBeenCalledTimes(2)
+  })
+
+  it('a keychain-allowed refresh clears only the Claude block and probes at once', async () => {
+    const until = '2026-07-12T00:40:00.000Z'
+    const writes: string[] = [JSON.stringify({ claude: until, claudeCredential: 'login-a', gemini: until })]
+    const fetchers = noopFetchers()
+    const service = new QuotaService({
+      ...fetchers, claudeCredentialKey: async () => 'login-a', grokbotInstalled: () => true, now: () => Date.parse('2026-07-12T00:00:00Z'),
+      readFile: vi.fn(async () => writes.at(-1) ?? null),
+      writeFile: vi.fn(async (_path, value) => { writes.push(value) }),
+      statePath: '/mock/backoff.json',
+    })
+    await service.getQuota({ force: true })
+    expect(fetchers.claude).not.toHaveBeenCalled()
+    await service.getQuota({ force: true, allowKeychain: true })
+    expect(fetchers.claude).toHaveBeenCalledTimes(1)
+    expect(fetchers.gemini).not.toHaveBeenCalled()
+    expect(JSON.parse(writes.at(-1)!)).toEqual({ gemini: until })
+  })
+
+  it('drops the Claude block once the login it was taken under changes', async () => {
+    const writes: string[] = []
+    const fetchers = noopFetchers()
+    let login = 'login-a'
+    fetchers.claude.mockImplementation(async () => ({ quota: quota('claude'), retryAfterSeconds: 2400, credentialKey: login }))
+    const service = new QuotaService({
+      ...fetchers, claudeCredentialKey: async () => login,
+      grokbotInstalled: () => true, now: () => Date.parse('2026-07-12T00:00:00Z'),
+      readFile: vi.fn(async () => writes.at(-1) ?? null),
+      writeFile: vi.fn(async (_path, value) => { writes.push(value) }),
+      statePath: '/mock/backoff.json',
+    })
+    await service.getQuota({ force: true })
+    expect(JSON.parse(writes.at(-1)!)).toMatchObject({ claude: '2026-07-12T00:40:00.000Z', claudeCredential: 'login-a' })
+    await service.getQuota({ force: true })
+    expect(fetchers.claude).toHaveBeenCalledTimes(1)
+    login = 'login-b'
+    await service.getQuota({ force: true })
+    expect(fetchers.claude).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(writes.at(-1)!)).toMatchObject({ claudeCredential: 'login-b' })
+  })
+
+  it('re-reads a changed provider set without the keychain, keeping the cache for the same set', async () => {
+    const fetchers = noopFetchers()
+    const service = new QuotaService({
+      ...fetchers, grokbotInstalled: () => true, now: () => 1000, refreshMs: 120_000,
+      readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined),
+    })
+    vi.mocked(forgetKeychainRefusals).mockClear()
+    await service.getQuota({ disabled: ['codex'] })
+    const enabled = await service.getQuota({ disabled: [] }) // switched back on
+    expect(enabled.map(row => row.provider)).toContain('codex')
+    expect(fetchers.codex).toHaveBeenCalledTimes(1)
+    expect(fetchers.claude).toHaveBeenCalledTimes(2)
+    await service.getQuota({ disabled: [] })
+    expect(fetchers.claude).toHaveBeenCalledTimes(2)
+    for (const call of fetchers.claude.mock.calls) expect(call[0].allowKeychain).toBe(false)
+    expect(forgetKeychainRefusals).not.toHaveBeenCalled()
+  })
+
+  it('grants the keychain and forgets earlier refusals only on a forced IPC call', async () => {
+    // Only the provider fan-out is stubbed, so the real IPC wrapper and service run.
+    const fetchAll = vi.spyOn(quotaService as unknown as { fetchAll: (allowKeychain: boolean, disabled: Set<ProviderName>) => Promise<QuotaProvider[]> }, 'fetchAll').mockResolvedValue([])
+    vi.mocked(forgetKeychainRefusals).mockClear()
+    try {
+      await getQuota({ disabled: ['codex'] })
+      await getQuota({ force: false, disabled: ['gemini'] })
+      expect(forgetKeychainRefusals).not.toHaveBeenCalled()
+      expect(fetchAll.mock.calls.map(call => call[0])).toEqual([false, false])
+      await getQuota({ force: true })
+      expect(forgetKeychainRefusals).toHaveBeenCalledTimes(1)
+      expect(fetchAll.mock.calls.at(-1)![0]).toBe(true)
+    } finally {
+      fetchAll.mockRestore()
+    }
+  })
+
+  it('does not hand a poll for one provider set the in-flight rows of another', async () => {
+    const fetchers = noopFetchers()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    fetchers.claude.mockImplementation(async () => { await gate; return { quota: quota('claude') } })
+    const service = new QuotaService({
+      ...fetchers, grokbotInstalled: () => true, now: () => 1000, refreshMs: 120_000,
+      readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined),
+    })
+    const withoutCodex = service.getQuota({ disabled: ['codex'] })
+    const withCodex = service.getQuota({ disabled: [] }) // switched back on mid-flight
+    release()
+    expect((await withoutCodex).map(row => row.provider)).not.toContain('codex')
+    expect((await withCodex).map(row => row.provider)).toContain('codex')
+    expect((await service.getQuota({ disabled: [] })).map(row => row.provider)).toContain('codex')
   })
 
   it('force re-fetches within the cache window by invalidating first', async () => {

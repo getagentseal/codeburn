@@ -115,6 +115,19 @@ describe('getModelCosts', () => {
     expect(calculateCost('deepseek-v3.2', 1_000_000, 1_000_000, 0, 1_000_000, 0)).toBeCloseTo(0.28 + 0.42 + 0.028, 12)
   })
 
+  it('prices deepseek-v4.1-flash at DeepSeek\'s own `deepseek-flash` row, not a reseller quote', () => {
+    const own = getModelCosts('deepseek-flash')!
+    expect([own.inputCostPerToken, own.outputCostPerToken, own.cacheWriteCostPerToken, own.cacheReadCostPerToken]).toEqual([0.3e-6, 1.2e-6, 0, 0.006e-6])
+    for (const id of ['deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash', 'cline-pass/deepseek-v4.1-flash']) {
+      expect(getModelCosts(id)).toEqual(own)
+    }
+    for (const id of ['openrouter/deepseek/deepseek-v4.1-flash', 'deepseek-v4.1-flash-fast']) {
+      expect(getModelCosts(id)).not.toEqual(own)
+    }
+    expect(getShortModelName('deepseek-v4.1-flash')).toBe('deepseek-v4.1-flash')
+    expect(getShortModelName('deepseek-ai/DeepSeek-V4.1-Flash')).toBe('DeepSeek-V4.1-Flash')
+  })
+
   it('prices gpt-5.6-codex and gpt-5.6-codex-max, sourced directly from the snapshot (#1077)', () => {
     // Directly checks the bundled snapshot data (not just the resolved lookup),
     // so this fails if the litellm-snapshot.json entries are ever reverted even
@@ -123,7 +136,7 @@ describe('getModelCosts', () => {
     // generation LiteLLM ships (gpt-5-codex, gpt-5.1-codex, gpt-5.1-codex-max,
     // gpt-5.2-codex, gpt-5.3-codex all carry their base model's exact rate).
     const snapshot = snapshotData as Record<string, unknown>
-    // The codex SKUs are still absent from LiteLLM (2026-09-29 refresh), so
+    // The codex SKUs are still absent from LiteLLM (2026-12-08 refresh), so
     // they ship as MANUAL_ENTRIES in bundle-litellm.mjs - full verbatim
     // mirrors of the gpt-5.6 row, tier block included, per the same-generation
     // pattern every codex id LiteLLM carries follows (gpt-5-codex == gpt-5,
@@ -139,12 +152,13 @@ describe('getModelCosts', () => {
     const codexMax = getModelCosts('gpt-5.6-codex-max')
     expect(codex).not.toBeNull()
     expect(codexMax).not.toBeNull()
-    // The 2026-08-24 repricing: gpt-5.6 base cut from $5/$30 to $4/$20 per
-    // million, 1.25x cache-write, 0.1x cache-read, >272k tier at 2x.
-    expect(codex!.inputCostPerToken).toBe(4e-6)
-    expect(codex!.outputCostPerToken).toBe(2e-5)
-    expect(codex!.cacheWriteCostPerToken).toBe(5e-6)
-    expect(codex!.cacheReadCostPerToken).toBe(4e-7)
+    // The $4/$20 promotion from 2026-08-24 ended on 2026-12-01 (LiteLLM
+    // #55425): gpt-5.6 is back at $5/$30 per million, 1.25x cache-write,
+    // 0.1x cache-read, >272k tier at $10/$45.
+    expect(codex!.inputCostPerToken).toBe(5e-6)
+    expect(codex!.outputCostPerToken).toBe(3e-5)
+    expect(codex!.cacheWriteCostPerToken).toBe(6.25e-6)
+    expect(codex!.cacheReadCostPerToken).toBe(5e-7)
     expect(codex!.cacheWriteCostIsExplicit).toBe(true)
     expect(codexMax).toEqual(codex)
 
@@ -156,25 +170,29 @@ describe('getModelCosts', () => {
     it('bundles the source long-context tiers with their real thresholds', () => {
       // Straight from the regenerated snapshot: OpenAI's family tiers at 272k
       // (NOT 128k - #1075 verified 128k fabricates +64% spend), Anthropic's at
-      // 200k, with each tier's own cache rates where the source publishes them.
+      // its own threshold (Haiku 5.5: 100k), with each tier's own cache rates
+      // where the source publishes them.
       const gpt = getModelCosts('gpt-5.6')
       expect(gpt?.longContextTier).toEqual({
         thresholdTokens: 272_000,
-        inputCostPerToken: 8e-6,
-        outputCostPerToken: 3e-5,
-        cacheWriteCostPerToken: 1e-5,
-        cacheReadCostPerToken: 8e-7,
+        inputCostPerToken: 1e-5,
+        outputCostPerToken: 4.5e-5,
+        cacheWriteCostPerToken: 1.25e-5,
+        cacheReadCostPerToken: 1e-6,
       })
-      const claude = getModelCosts('claude-sonnet-4-5')
-      expect(claude?.longContextTier?.thresholdTokens).toBe(200_000)
-      expect(claude?.longContextTier?.inputCostPerToken).toBe(6e-6)
+      const claude = getModelCosts('claude-haiku-5-5')
+      expect(claude?.longContextTier?.thresholdTokens).toBe(100_000)
+      expect(claude?.longContextTier?.inputCostPerToken).toBe(5e-7)
+      // LiteLLM #45647 capped claude-sonnet-4-5 at a 200k context, so it has no
+      // tier above 200k; the 7 Nov refresh held the old one for one refresh.
+      expect(getModelCosts('claude-sonnet-4-5')?.longContextTier).toBeUndefined()
       // The codex SKUs mirror the gpt-5.6 row verbatim (#1134), tier included.
       expect(getModelCosts('gpt-5.6-codex')?.longContextTier).toEqual({
         thresholdTokens: 272_000,
-        inputCostPerToken: 8e-6,
-        outputCostPerToken: 3e-5,
-        cacheWriteCostPerToken: 1e-5,
-        cacheReadCostPerToken: 8e-7,
+        inputCostPerToken: 1e-5,
+        outputCostPerToken: 4.5e-5,
+        cacheWriteCostPerToken: 1.25e-5,
+        cacheReadCostPerToken: 1e-6,
       })
       // A model without a published tier resolves to no tier at all.
       expect(getModelCosts('deepseek-v4-pro')?.longContextTier).toBeUndefined()
@@ -185,24 +203,24 @@ describe('getModelCosts', () => {
       // the threshold the base rates apply, above it the tier's rates price
       // the WHOLE request.
       const below = calculateCost('gpt-5.6', 271_999, 0, 0, 0, 0, 'standard', 0, 'codex')
-      expect(below).toBeCloseTo(271_999 * 4e-6, 9)
+      expect(below).toBeCloseTo(271_999 * 5e-6, 9)
       const at = calculateCost('gpt-5.6', 272_000, 0, 0, 0, 0, 'standard', 0, 'codex')
-      expect(at).toBeCloseTo(272_000 * 4e-6, 9)
+      expect(at).toBeCloseTo(272_000 * 5e-6, 9)
       const over = calculateCost('gpt-5.6', 272_001, 0, 0, 0, 0, 'standard', 0, 'codex')
-      expect(over).toBeCloseTo(272_001 * 8e-6, 9)
+      expect(over).toBeCloseTo(272_001 * 1e-5, 9)
       const above = calculateCost('gpt-5.6', 271_001, 0, 0, 1_000, 0, 'standard', 0, 'codex')
-      expect(above).toBeCloseTo(271_001 * 8e-6 + 1_000 * 8e-7, 9)
+      expect(above).toBeCloseTo(271_001 * 1e-5 + 1_000 * 1e-6, 9)
       // Cache-write tokens are prompt tokens too: 72k input + 200k cache read
       // + 1 cache write crosses the threshold.
       const withWrite = calculateCost('gpt-5.6', 72_000, 0, 1, 200_000, 0, 'standard', 0, 'codex')
-      expect(withWrite).toBeCloseTo(72_000 * 8e-6 + 1 * 1e-5 + 200_000 * 8e-7, 9)
+      expect(withWrite).toBeCloseTo(72_000 * 1e-5 + 1 * 1.25e-5 + 200_000 * 1e-6, 9)
       // The tier applies only where billing evidence exists for it: the same
       // call through a provider not in TIERED_PRICING_PROVIDERS (or none, the
       // default for every legacy caller) keeps the base rate.
       const notEligible = calculateCost('gpt-5.6', 300_000, 0, 0, 0, 0)
-      expect(notEligible).toBeCloseTo(300_000 * 4e-6, 9)
+      expect(notEligible).toBeCloseTo(300_000 * 5e-6, 9)
       const copilot = calculateCost('gpt-5.6', 300_000, 0, 0, 0, 0, 'standard', 0, 'copilot')
-      expect(copilot).toBeCloseTo(300_000 * 4e-6, 9)
+      expect(copilot).toBeCloseTo(300_000 * 5e-6, 9)
     })
 
     it('keeps the base rate for slots the tier omits', () => {
@@ -221,7 +239,7 @@ describe('getModelCosts', () => {
       // Compat: the tier is inert below the threshold, so pre-extension
       // pricing on any sub-threshold call is byte-for-byte unchanged.
       expect(calculateCost('gpt-5.6', 100_000, 50_000, 1_000, 2_000, 0))
-        .toBeCloseTo(100_000 * 4e-6 + 50_000 * 2e-5 + 1_000 * 5e-6 + 2_000 * 4e-7, 9)
+        .toBeCloseTo(100_000 * 5e-6 + 50_000 * 3e-5 + 1_000 * 6.25e-6 + 2_000 * 5e-7, 9)
     })
 
     it('an exact price override still beats the tier', () => {
@@ -437,7 +455,7 @@ describe('getModelCosts', () => {
 
     it('prices bundled gpt-5.6-sol Fast past 272k at the published Fast tier', () => {
       expect(calculateCost('gpt-5.6-sol', 300_000, 1_000, 0, 0, 0, 'fast', 0, 'codex'))
-        .toBeCloseTo(300_000 * 16e-6 + 1_000 * 60e-6, 12)
+        .toBeCloseTo(300_000 * 20e-6 + 1_000 * 90e-6, 12)
     })
 
     it('keeps provider_specific_entry.fast (Anthropic) winning over a derived ratio', () => {
@@ -1156,6 +1174,17 @@ describe('existing model names still resolve', () => {
     expect(v48!.inputCostPerToken).toBeCloseTo(0.000005, 12)
     expect(v48!.outputCostPerToken).toBeCloseTo(0.000025, 12)
     expect(v48!.inputCostPerToken).not.toEqual(getModelCosts('claude-opus-4')!.inputCostPerToken)
+  })
+
+  it('an unlisted minor version stays unpriced instead of taking the bare-major row', () => {
+    expect(getModelCosts('claude-opus-4-99')).toBeNull()
+    expect(getModelCosts('claude-opus-4-9')).toBeNull()
+    expect(getModelCosts('claude-sonnet-4-5-20250929')).not.toBeNull()
+    expect(getModelCosts('gpt-4o-2024-08-06')).not.toBeNull()
+    expect(getModelCosts('gpt-5-foo')).toBe(getModelCosts('gpt-5'))
+    setPriceOverrides({ 'zzz-probe-4': { input: 1, output: 2 } })
+    expect(getModelCosts('zzz-probe-4-1')).toBeNull()
+    expect(getModelCosts('zzz-probe-4-fast')!.inputCostPerToken).toBe(1e-6)
   })
 })
 

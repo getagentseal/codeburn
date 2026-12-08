@@ -732,7 +732,7 @@ struct FooterBar: View {
             Menu {
                 ForEach(SupportedCurrency.allCases) { currency in
                     Button {
-                        applyCurrency(code: currency.rawValue)
+                        store.applyCurrency(code: currency.rawValue)
                     } label: {
                         if currency.rawValue == store.currency {
                             Label(currency.pickerLabel, systemImage: "checkmark")
@@ -845,28 +845,5 @@ struct FooterBar: View {
                 NSLog("CodeBurn: \(format.cliName.uppercased()) export failed: \(error)")
             }
         }
-    }
-
-    /// Instant-feeling currency switch. Updates the symbol and any cached FX rate on the main
-     /// thread right away so the UI redraws the next frame, then fetches a fresh rate in the
-     /// background. CLI config is persisted so other codeburn commands stay in sync.
-    private func applyCurrency(code: String) {
-        let symbol = CurrencyState.symbolForCode(code)
-
-        Task {
-            let cached = await FXRateCache.shared.cachedRate(for: code)
-            if let cached {
-                store.currency = code
-                CurrencyState.shared.apply(code: code, rate: cached, symbol: symbol)
-            }
-
-            let fresh = await FXRateCache.shared.rate(for: code)
-            if let rate = fresh ?? cached {
-                store.currency = code
-                CurrencyState.shared.apply(code: code, rate: rate, symbol: symbol)
-            }
-        }
-
-        CLICurrencyConfig.persist(code: code)
     }
 }

@@ -55,27 +55,27 @@ function projects(...sessions: SessionSummary[]): ProjectSummary[] {
 
 describe('detectFastModeBackground', () => {
   it('reports the fast premium of subagent calls', () => {
-    // opus-4-8 fast is 2x: 100k output x $25/M = $2.50 extra.
-    const finding = detectFastModeBackground(projects(session('agent-1', [apiCall('claude-opus-4-8', 'fast', { output: 100_000 }, 0)], true)))
+    // opus-5-5 fast is 2x: 100k output x $20/M = $2.00 extra.
+    const finding = detectFastModeBackground(projects(session('agent-1', [apiCall('claude-opus-5-5', 'fast', { output: 100_000 }, 0)], true)))
     expect(finding).not.toBeNull()
     expect(finding!.id).toBe('fast-mode-background')
     expect(findingClass(finding!)).toBe('nudge')
-    expect(finding!.savingsUSD).toBeCloseTo(2.5, 10)
-    expect(finding!.tokensSaved).toBe(100_000)
+    expect(finding!.savingsUSD).toBeCloseTo(2, 10)
+    expect(finding!.tokensSaved).toBe(0)
     expect(finding!.impact).toBe('low')
-    expect(finding!.title).toContain('$2.50')
+    expect(finding!.title).toContain('$2.00')
     expect(finding!.explanation).toContain('1 fast-mode call ')
-    expect(finding!.explanation).toContain('Opus 4.8')
+    expect(finding!.explanation).toContain('Opus 5.5')
   })
 
   it('rates a premium above $20 high', () => {
-    const calls = Array.from({ length: 10 }, (_, i) => apiCall('claude-opus-4-8', 'fast', { output: 100_000 }, i))
+    const calls = Array.from({ length: 11 }, (_, i) => apiCall('claude-opus-5-5', 'fast', { output: 100_000 }, i))
     expect(detectFastModeBackground(projects(session('agent-1', calls, true)))!.impact).toBe('high')
   })
 
   it('ignores main-thread fast calls and premiums under $1', () => {
-    expect(detectFastModeBackground(projects(session('main', [apiCall('claude-opus-4-8', 'fast', { output: 100_000 }, 0)])))).toBeNull()
-    expect(detectFastModeBackground(projects(session('agent-1', [apiCall('claude-opus-4-8', 'fast', { output: 800 }, 0)], true)))).toBeNull()
+    expect(detectFastModeBackground(projects(session('main', [apiCall('claude-opus-5-5', 'fast', { output: 100_000 }, 0)])))).toBeNull()
+    expect(detectFastModeBackground(projects(session('agent-1', [apiCall('claude-opus-5-5', 'fast', { output: 800 }, 0)], true)))).toBeNull()
   })
 
   it('ignores a model without a fast multiplier', () => {
@@ -84,25 +84,25 @@ describe('detectFastModeBackground', () => {
 })
 
 describe('detectLongContextPremium', () => {
-  // sonnet-4-5 above 200k: 10k input + 290k cache read + 1k output costs
-  // $0.06 + $0.174 + $0.0225 = $0.2565 against $0.03 + $0.087 + $0.015 = $0.132.
-  const over = (i: number) => apiCall('claude-sonnet-4-5', 'standard', { input: 10_000, cacheRead: 290_000, output: 1_000 }, i)
+  // gpt-5.5 above 272k: 10k input + 290k cache read + 1k output costs
+  // $0.10 + $0.29 + $0.045 = $0.435 against $0.05 + $0.145 + $0.03 = $0.225.
+  const over = (i: number) => apiCall('gpt-5.5', 'standard', { input: 10_000, cacheRead: 290_000, output: 1_000 }, i)
 
   it('reports calls priced above the tier', () => {
     const finding = detectLongContextPremium(projects(
       session('s1', Array.from({ length: 10 }, (_, i) => over(i))),
-      session('s2', [apiCall('claude-sonnet-4-5', 'standard', { input: 150_000, output: 1_000 }, 20)]),
+      session('s2', [apiCall('gpt-5.5', 'standard', { input: 150_000, output: 1_000 }, 20)]),
     ))
     expect(finding).not.toBeNull()
     expect(finding!.id).toBe('long-context-premium')
     expect(findingClass(finding!)).toBe('keep')
     expect(finding!.apply).toBeUndefined()
-    expect(finding!.savingsUSD).toBeCloseTo(10 * 0.1245, 10)
-    expect(finding!.tokensSaved).toBe(10 * 100_000)
+    expect(finding!.savingsUSD).toBeCloseTo(10 * 0.21, 10)
+    expect(finding!.tokensSaved).toBe(10 * 28_000)
     expect(finding!.impact).toBe('low')
     expect(finding!.explanation).toContain('10 of 11 calls (90.9%) in 1 session ')
-    expect(finding!.explanation).toContain('Sonnet 4.5 above 200.0K: 10 calls')
-    expect(finding!.fix.type === 'paste' && finding!.fix.text).toContain('200.0K on Sonnet 4.5')
+    expect(finding!.explanation).toContain('GPT-5.5 above 272.0K: 10 calls')
+    expect(finding!.fix.type === 'paste' && finding!.fix.text).toContain('272.0K on GPT-5.5')
   })
 
   it('prices only the tier on a fast call, leaving the fast premium to its own finding', () => {
@@ -113,7 +113,7 @@ describe('detectLongContextPremium', () => {
 
   it('ignores calls under the threshold and premiums under $1', () => {
     expect(detectLongContextPremium(projects(session('s1', Array.from({ length: 10 }, (_, i) =>
-      apiCall('claude-sonnet-4-5', 'standard', { input: 10_000, cacheRead: 190_000, output: 1_000 }, i)))))).toBeNull()
+      apiCall('gpt-5.5', 'standard', { input: 10_000, cacheRead: 262_000, output: 1_000 }, i)))))).toBeNull()
     expect(detectLongContextPremium(projects(session('s1', [over(0)])))).toBeNull()
   })
 

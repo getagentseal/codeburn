@@ -30,6 +30,7 @@
 "South African Rand" = "Rand sud-africain";
 "Danish Krone" = "Couronne danoise";
 "Romanian Leu" = "Leu roumain";
+"Russian Ruble" = "Rouble russe";
 "All" = "Tout";
 "Plan" = "Forfait";
 "Trend" = "Tendance";
@@ -341,6 +342,7 @@
 "Cache hit" = "Cache touché";
 "Cost / session" = "Coût / session";
 "Cost/edit" = "Coût/modif";
+"%@/edit" = "%@/edit";
 "Save ~%1$@ / ~%2$@ tokens · 1 finding" = "Économie ~%1$@ / ~%2$@ tokens · 1 constat";
 "Save ~%1$@ / ~%2$@ tokens · %3$lld findings" = "Économie ~%1$@ / ~%2$@ tokens · %3$lld constats";
 "Favorite model" = "Modèle favori";
