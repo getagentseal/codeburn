@@ -9,6 +9,7 @@ describe('buildYieldJsonReport', () => {
       reverted: { cost: 2, sessions: 1 },
       abandoned: { cost: 10, sessions: 1 },
       ambiguous: { cost: 0, sessions: 0 },
+      untracked: { cost: 0, sessions: 0 },
       total: { cost: 20, sessions: 4 },
       details: [
         { sessionId: 's1', project: 'app', cost: 8, category: 'productive', commitCount: 2 },
@@ -53,6 +54,7 @@ describe('buildYieldJsonReport', () => {
       reverted: { cost: 0, sessions: 0 },
       abandoned: { cost: 0, sessions: 0 },
       ambiguous: { cost: 0, sessions: 0 },
+      untracked: { cost: 0, sessions: 0 },
       total: { cost: 1, sessions: 1 },
       details: [],
     }

@@ -221,4 +221,40 @@ describe('yield repo grouping by canonical repository identity (issue #713)', ()
       await rm(repo2, { recursive: true, force: true })
     }
   })
+
+  it('leaves sessions with no git repository behind them untracked, not abandoned', async () => {
+    const plainDir = await mkdtemp(join(tmpdir(), 'codeburn-yield-no-git-'))
+    const repoDir = await mkdtemp(join(tmpdir(), 'codeburn-yield-quiet-repo-'))
+    try {
+      // A tmp dir that sits inside some outer work tree cannot exercise this.
+      let insideRepo = true
+      try { git(plainDir, ['rev-parse', '--is-inside-work-tree']) } catch { insideRepo = false }
+      if (insideRepo) return
+
+      // A repo with no commits in range: its session is still abandoned.
+      initRepo(repoDir)
+      await writeFile(join(repoDir, 'file.txt'), 'old')
+      commitAt(repoDir, 'chore: before the range', '2025-12-01T10:00:00Z')
+
+      const docs = makeSession({ sessionId: 'docs-folder', project: 'docs', ...tightWindow, totalCostUSD: 7 })
+      const quiet = makeSession({ sessionId: 'quiet-repo', project: 'app', ...tightWindow, totalCostUSD: 2 })
+
+      parseAllSessionsMock.mockResolvedValue([
+        { project: 'docs', projectPath: plainDir, sessions: [docs] } as ProjectSummary,
+        { project: 'app', projectPath: repoDir, sessions: [quiet] } as ProjectSummary,
+      ])
+
+      // cwd is not a repo either, so the docs session has no fallback identity.
+      const summary = await computeYield(range, plainDir)
+
+      expect(summary.details.find(d => d.sessionId === 'docs-folder')).toMatchObject({ category: 'untracked', commitCount: 0 })
+      expect(summary.details.find(d => d.sessionId === 'quiet-repo')).toMatchObject({ category: 'abandoned' })
+      expect(summary.untracked).toEqual({ cost: 7, sessions: 1 })
+      expect(summary.abandoned).toEqual({ cost: 2, sessions: 1 })
+      expect(summary.total).toEqual({ cost: 9, sessions: 2 })
+    } finally {
+      await rm(plainDir, { recursive: true, force: true })
+      await rm(repoDir, { recursive: true, force: true })
+    }
+  })
 })

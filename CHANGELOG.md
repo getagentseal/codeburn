@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- **`yield` no longer calls sessions outside a git repository abandoned.** A session whose project path is not a work tree, with no repository at the cwd either, has no history to judge it by, and every such session counted as abandoned spend. They now go to a new `untracked` bucket (text output and `--format json`), reported but not judged. Sessions in a repository that made no commits stay abandoned.
+
 ## 0.9.28 - 2026-11-07
 
 ### Added

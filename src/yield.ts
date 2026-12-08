@@ -7,7 +7,13 @@ import { filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import type { DateRange, ProjectSummary, SessionSummary } from './types.js'
 
-export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous'
+/**
+ * `untracked` is spend in sessions with no git repository behind them (neither
+ * the project's own path nor the cwd fallback resolves to a work tree). There is
+ * no history to check, so the session is not judged: calling it abandoned would
+ * count every non-code folder as wasted work.
+ */
+export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
 export type SessionYield = {
   sessionId: string
@@ -22,6 +28,7 @@ export type YieldSummary = {
   reverted: { cost: number; sessions: number }
   abandoned: { cost: number; sessions: number }
   ambiguous: { cost: number; sessions: number }
+  untracked: { cost: number; sessions: number }
   total: { cost: number; sessions: number }
   details: SessionYield[]
 }
@@ -37,6 +44,7 @@ export type YieldJsonReport = {
     reverted: YieldBucketJson
     abandoned: YieldBucketJson
     ambiguous: YieldBucketJson
+    untracked: YieldBucketJson
     total: { costUSD: number; sessions: number }
     productiveToRevertedCostRatio: number | null
   }
@@ -587,6 +595,7 @@ export async function computeYield(range: DateRange, cwd: string, provider: stri
     reverted: { cost: 0, sessions: 0 },
     abandoned: { cost: 0, sessions: 0 },
     ambiguous: { cost: 0, sessions: 0 },
+    untracked: { cost: 0, sessions: 0 },
     total: { cost: 0, sessions: 0 },
     details: [],
   }
@@ -612,11 +621,13 @@ export async function computeYield(range: DateRange, cwd: string, provider: stri
 
     for (const [index, session] of group.sessions.entries()) {
       const attribution = attributions[index]
-      let { category, commitCount } = categorizeSession(
-        session,
-        attribution?.commits ?? [],
-        attribution?.lostCandidacy ?? false,
-      )
+      let { category, commitCount } = group.gitDir === null
+        ? { category: 'untracked' as const, commitCount: 0 }
+        : categorizeSession(
+          session,
+          attribution?.commits ?? [],
+          attribution?.lostCandidacy ?? false,
+        )
       // #1442: the timestamp-window heuristics call work abandoned that later
       // shipped — a squash merge lands the work under a SHA the window can
       // never see. When the session was observed on a branch whose tip tree is
@@ -648,7 +659,7 @@ export async function computeYield(range: DateRange, cwd: string, provider: stri
 }
 
 export function formatYieldSummary(summary: YieldSummary): string {
-  const { productive, reverted, abandoned, ambiguous, total } = summary
+  const { productive, reverted, abandoned, ambiguous, untracked, total } = summary
 
   const pct = (n: number) => total.cost > 0 ? Math.round((n / total.cost) * 100) : 0
   const fmt = (n: number) => `$${n.toFixed(2)}`
@@ -659,6 +670,9 @@ export function formatYieldSummary(summary: YieldSummary): string {
     `Reverted:    ${fmt(reverted.cost).padStart(8)} (${pct(reverted.cost)}%) - ${reverted.sessions} sessions were reverted`,
     `Abandoned:   ${fmt(abandoned.cost).padStart(8)} (${pct(abandoned.cost)}%) - ${abandoned.sessions} sessions never committed`,
     `Ambiguous:   ${fmt(ambiguous.cost).padStart(8)} (${pct(ambiguous.cost)}%) - ${ambiguous.sessions} sessions lost commits to concurrent sessions`,
+    ...(untracked.sessions > 0
+      ? [`Untracked:   ${fmt(untracked.cost).padStart(8)} (${pct(untracked.cost)}%) - ${untracked.sessions} sessions outside any git repository (not judged)`]
+      : []),
     '',
     'Attribution: timestamp-window + merged-branch evidence (heuristic)',
     '',
@@ -696,6 +710,7 @@ export function buildYieldJsonReport(
       reverted: bucket(summary.reverted),
       abandoned: bucket(summary.abandoned),
       ambiguous: bucket(summary.ambiguous),
+      untracked: bucket(summary.untracked),
       total: {
         costUSD: summary.total.cost,
         sessions: summary.total.sessions,
