@@ -115,11 +115,16 @@ describe('getModelCosts', () => {
     expect(calculateCost('deepseek-v3.2', 1_000_000, 1_000_000, 0, 1_000_000, 0)).toBeCloseTo(0.28 + 0.42 + 0.028, 12)
   })
 
-  it('bundles deepseek-v4.1-flash at DeepSeek\'s published peak $0.30 / $1.20 / $0.006 hit', () => {
-    const snapshot = snapshotData as Record<string, unknown>
-    for (const id of ['deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash']) {
-      expect(snapshot[id]).toEqual([0.3e-6, 1.2e-6, null, 0.006e-6])
+  it('prices deepseek-v4.1-flash at DeepSeek\'s own `deepseek-flash` row, not a reseller quote', () => {
+    const own = getModelCosts('deepseek-flash')!
+    expect([own.inputCostPerToken, own.outputCostPerToken, own.cacheWriteCostPerToken, own.cacheReadCostPerToken]).toEqual([0.3e-6, 1.2e-6, 0, 0.006e-6])
+    for (const id of ['deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash', 'cline-pass/deepseek-v4.1-flash']) {
+      expect(getModelCosts(id)).toEqual(own)
     }
+    for (const id of ['openrouter/deepseek/deepseek-v4.1-flash', 'deepseek-v4.1-flash-fast']) {
+      expect(getModelCosts(id)).not.toEqual(own)
+    }
+    expect(getShortModelName('deepseek-v4.1-flash')).toBe('deepseek-v4.1-flash')
   })
 
   it('prices gpt-5.6-codex and gpt-5.6-codex-max, sourced directly from the snapshot (#1077)', () => {
