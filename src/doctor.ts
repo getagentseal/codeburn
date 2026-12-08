@@ -550,7 +550,7 @@ export function renderDoctorTable(
     for (const issue of report.cacheHealth.sessionCacheIssues) {
       out.push(
         '  ' + c.dim(`${issue.provider}  `) + issue.path +
-        c.dim(issue.reason === 'failed' ? '  (cached parse failure)' : '  (cached with 0 turns)'),
+        c.dim(issue.reason === 'failed' ? '  (cached parse failure)' : '  (no turns of its own; any usage is counted under the parent session)'),
       )
     }
   }
