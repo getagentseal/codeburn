@@ -483,6 +483,42 @@ describe('antigravity provider helpers', () => {
     }
   })
 
+  it('matches RPC-covered conversation ids exactly, including ids with colons', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codeburn-antigravity-statusline-rpc-ids-'))
+    process.env['CODEBURN_CACHE_DIR'] = dir
+
+    try {
+      for (const conversationId of ['rpc:covered', 'rpc:covered-other']) {
+        expect(await recordAntigravityStatusLinePayload({
+          conversation_id: conversationId,
+          session_id: 'session-1',
+          model: 'Gemini 3.5 Flash (High)',
+          context_window: {
+            current_usage: {
+              input_tokens: 1000,
+              output_tokens: 100,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+            },
+          },
+        })).toBe(true)
+      }
+
+      const parser = createAntigravityProvider().createSessionParser({
+        path: getAntigravityStatusLineEventsPath(),
+        project: 'antigravity-cli',
+        provider: 'antigravity',
+      }, new Set(['antigravity:rpc:covered:response-1']))
+
+      const calls = []
+      for await (const call of parser.parse()) calls.push(call)
+
+      expect(calls.map(call => call.sessionId)).toEqual(['rpc:covered-other'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('skips singleton statusLine snapshots and deltas monotonic usage', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'codeburn-antigravity-statusline-runs-'))
     process.env['CODEBURN_CACHE_DIR'] = dir
@@ -934,6 +970,34 @@ describe('antigravity provider helpers', () => {
 
       const calls = await collectAntigravityCalls({ path: dbPath, project: 'antigravity-cli', provider: 'antigravity' })
       expect(calls.map(c => [c.outputTokens, c.reasoningTokens])).toEqual([[50, 100], [0, 0]])
+    })
+  })
+
+  it('counts a conversation once when it sits in two roots', async () => {
+    if (!isSqliteAvailable()) return
+
+    await withTempAntigravityHome('codeburn-antigravity-two-roots-', async (tempHome) => {
+      const fixture = JSON.parse(await readFile(
+        new URL('../fixtures/antigravity-cli-current/gen-metadata.json', import.meta.url),
+        'utf-8',
+      )) as CurrentCliFixture
+      const first = join(tempHome, '.gemini', 'antigravity-cli', 'conversations')
+      const second = join(tempHome, 'orca', 'agy-sessions', 'abc123', 'conversations')
+      await mkdir(first, { recursive: true })
+      await mkdir(second, { recursive: true })
+      const paths = [join(first, `${fixture.conversationId}.db`), join(second, `${fixture.conversationId}.db`)]
+      for (const path of paths) createCurrentAntigravityCliDb(path, fixture)
+
+      const seen = new Set<string>()
+      const calls: ParsedProviderCall[] = []
+      for (const path of paths) {
+        const parser = createAntigravityProvider().createSessionParser({ path, project: 'antigravity-cli', provider: 'antigravity' }, seen)
+        for await (const call of parser.parse()) calls.push(call)
+      }
+      const single = await collectAntigravityCalls({ path: paths[0]!, project: 'antigravity-cli', provider: 'antigravity' })
+
+      expect(single.length).toBeGreaterThan(0)
+      expect(calls).toHaveLength(single.length)
     })
   })
 

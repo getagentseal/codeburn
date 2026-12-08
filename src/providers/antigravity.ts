@@ -1,4 +1,4 @@
-import { createReadStream } from 'fs'
+import { createReadStream, readdirSync } from 'fs'
 import { readdir, readFile, mkdir, stat, open, rename, unlink } from 'fs/promises'
 import { createInterface } from 'readline'
 import { execFile } from 'child_process'
@@ -21,11 +21,28 @@ type AntigravityConversationRoot = {
   extensions: readonly string[]
 }
 
+// Orca launches `agy acp` with its own --gemini-dir and --app-data-dir, so its
+// sessions sit outside ~/.gemini. Same layout as the default roots. Only the
+// macOS location is known; other platforms are not covered.
+function orcaConversationRoots(home: string): AntigravityConversationRoot[] {
+  if (process.platform !== 'darwin') return []
+  const orca = join(home, 'Library', 'Application Support', 'orca')
+  const dirs = [join(orca, 'antigravity-chat', 'antigravity-acp')]
+  try {
+    for (const hash of readdirSync(join(orca, 'agy-sessions'))) dirs.push(join(orca, 'agy-sessions', hash))
+  } catch {}
+  return dirs.flatMap(dir => [
+    { dir: join(dir, 'conversations'), project: 'antigravity-cli', extensions: ['.pb', '.db'] },
+    { dir: join(dir, 'implicit'), project: 'antigravity-cli', extensions: ['.pb'] },
+  ])
+}
+
 // Computed on each call rather than frozen at module load so discovery honors
 // the current home directory (env overrides in tests, and any runtime change).
 function conversationRoots(): readonly AntigravityConversationRoot[] {
   const home = homedir()
   return [
+    ...orcaConversationRoots(home),
     {
       dir: join(home, '.gemini', 'antigravity', 'conversations'),
       project: 'antigravity',
@@ -1512,17 +1529,27 @@ function parseStatusLineEvent(input: unknown): StatusLineEvent | null {
   }
 }
 
-function hasRpcCacheForConversation(seenKeys: Set<string>, conversationId: string): boolean {
-  const prefix = `antigravity:${conversationId}:`
+// Conversation ids that the RPC cache already covers. Built once per parse:
+// a scan of seenKeys for each statusLine event is O(events x keys), and the
+// statusLine log grows by one line per status line refresh.
+function rpcCachedConversationIds(seenKeys: Set<string>): Set<string> {
+  const prefix = 'antigravity:'
+  const ids = new Set<string>()
   for (const key of seenKeys) {
-    if (key.startsWith(prefix)) return true
+    if (!key.startsWith(prefix)) continue
+    // Add every colon-delimited prefix so that the lookup matches
+    // key.startsWith(`antigravity:${conversationId}:`) for any id.
+    for (let end = key.indexOf(':', prefix.length); end !== -1; end = key.indexOf(':', end + 1)) {
+      ids.add(key.slice(prefix.length, end))
+    }
   }
-  return false
+  return ids
 }
 
 async function parseStatusLineCalls(source: SessionSource, seenKeys: Set<string>): Promise<ParsedProviderCall[]> {
   const raw = await readFile(source.path, 'utf-8').catch(() => '')
   const runsByConversation = new Map<string, Array<{ event: StatusLineEvent; signature: string; count: number }>>()
+  const rpcConversationIds = rpcCachedConversationIds(seenKeys)
 
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim()) continue
@@ -1535,7 +1562,7 @@ async function parseStatusLineCalls(source: SessionSource, seenKeys: Set<string>
 
     const event = parseStatusLineEvent(parsed)
     if (!event) continue
-    if (hasRpcCacheForConversation(seenKeys, event.conversationId)) continue
+    if (rpcConversationIds.has(event.conversationId)) continue
 
     const signature = usageSignature(event)
     const runs = runsByConversation.get(event.conversationId) ?? []

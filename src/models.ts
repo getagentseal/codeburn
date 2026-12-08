@@ -711,6 +711,11 @@ const BUILTIN_ALIASES: Record<string, string> = {
   'mimo-v2.5-pro':                 'xiaomi/mimo-v2.5-pro',
   'mimo-v2.5':                     'xiaomi/mimo-v2.5',
   'kat-coder-pro-v1':              'kwaipilot/kat-coder-pro',
+  // LiteLLM prices DeepSeek-V4.1-Flash only under DeepSeek's API id
+  // `deepseek-flash`, a moving name that will follow the next Flash model, so
+  // re-check this when DeepSeek moves it. Reseller paths keep their own rows.
+  'deepseek-v4.1-flash':           'deepseek-flash',
+  'deepseek/deepseek-v4.1-flash':  'deepseek-flash',
   // Cursor emits dot-version tier-last names plus tier/reasoning suffixes
   // that LiteLLM does not index (`-high`, `-low`, `-medium`, `-thinking`,
   // `-high-thinking`, `-fast-mode`). Missing aliases here surface as $0 in
@@ -1646,6 +1651,9 @@ const autoModelNames: Record<string, string> = {
   'grok-bot-default': 'Grok Bot (default)',
   'grok-4.6-high': 'Grok 4.6 (high)',
   'grok-4.6-high-fast': 'Grok 4.6 (high, fast)',
+  'deepseek-v4.1-flash': 'deepseek-v4.1-flash',
+  'deepseek/deepseek-v4.1-flash': 'deepseek-v4.1-flash',
+  'DeepSeek-V4.1-Flash': 'DeepSeek-V4.1-Flash',
   'cline-auto': 'Cline (auto)',
   'openclaw-auto': 'OpenClaw (auto)',
   'qwen-auto': 'Qwen (auto)',
