@@ -422,11 +422,47 @@ function flexOf(entry: LiteLLMEntry, cacheWrite: number | null, cacheRead: numbe
   } : null]
 }
 
-export function parseLiteLLMEntry(entry: LiteLLMEntry): ModelCosts | null {
+// Some rows (Qwen on dashscope and its mirrors) publish no flat rates, only a
+// `tiered_pricing` array of `{ range: [start, end], <rate keys> }` (#1982).
+// Rewrite it into the flat shape the rest of the parser reads: the tier that
+// starts at 0 becomes the base rates and every later tier becomes
+// `<rate>_above_<n>k_tokens` keys, so tierOfLiteLLMEntry picks the largest
+// threshold exactly as it does for natively flat rows. A row that already
+// carries flat input and output rates is returned unchanged, and a flat key the
+// row publishes is never overwritten. Mirrored in scripts/bundle-litellm.mjs.
+const TIERED_RATE_KEYS = ['input_cost_per_token', 'output_cost_per_token', 'cache_read_input_token_cost', 'cache_creation_input_token_cost'] as const
+
+export function flattenTieredPricing(entry: LiteLLMEntry): LiteLLMEntry {
+  const record = entry as Record<string, unknown>
+  if (typeof record.input_cost_per_token === 'number' && typeof record.output_cost_per_token === 'number') return entry
+  const tiers = record.tiered_pricing
+  if (!Array.isArray(tiers)) return entry
+  const flat = new Map<string, number>()
+  for (const tier of tiers as unknown[]) {
+    if (!tier || typeof tier !== 'object') continue
+    const t = tier as Record<string, unknown>
+    const start = Array.isArray(t.range) ? t.range[0] : undefined
+    // The threshold rides in the key as whole thousands, like LiteLLM's own
+    // `_above_<n>k_tokens` fields; a start that cannot be spelled that way is skipped.
+    if (typeof start !== 'number' || !Number.isFinite(start) || start < 0 || start % 1000 !== 0) continue
+    if (typeof t.input_cost_per_token !== 'number' || typeof t.output_cost_per_token !== 'number') continue
+    const suffix = start === 0 ? '' : `_above_${start / 1000}k_tokens`
+    for (const key of TIERED_RATE_KEYS) {
+      const value = t[key]
+      if (typeof value === 'number') flat.set(key + suffix, value)
+    }
+  }
+  if (!flat.has('input_cost_per_token') || !flat.has('output_cost_per_token')) return entry
+  const missing = [...flat].filter(([key]) => record[key] === undefined)
+  return { ...record, ...Object.fromEntries(missing) } as LiteLLMEntry
+}
+
+export function parseLiteLLMEntry(rawEntry: LiteLLMEntry): ModelCosts | null {
   // The live LiteLLM map is remote JSON; a null (or non-object) value for a
   // model would make the field reads below throw and abort the whole pricing
   // load. Treat it as unparseable, like any other bad entry.
-  if (!entry || typeof entry !== 'object') return null
+  if (!rawEntry || typeof rawEntry !== 'object') return null
+  const entry = flattenTieredPricing(rawEntry)
   const inputCost = safePerTokenRate(entry.input_cost_per_token)
   const outputCost = safePerTokenRate(entry.output_cost_per_token)
   if (inputCost === null || outputCost === null) return null

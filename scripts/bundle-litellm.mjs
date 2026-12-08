@@ -218,7 +218,33 @@ function flexOf(entry, cacheWrite, cacheRead, tier) {
   } : null]
 }
 
-function toVal(entry) {
+// Rows that publish only a `tiered_pricing` array (Qwen on dashscope and its
+// mirrors, #1982) are rewritten into the flat shape: the tier starting at 0
+// gives the base rates, later tiers become `<rate>_above_<n>k_tokens` keys so
+// tierOf reads them like any other context tier. Flat keys the row already
+// publishes win. Mirrored in src/models.ts flattenTieredPricing.
+const TIERED_RATE_KEYS = ['input_cost_per_token', 'output_cost_per_token', 'cache_read_input_token_cost', 'cache_creation_input_token_cost']
+
+function flattenTieredPricing(entry) {
+  if (typeof entry.input_cost_per_token === 'number' && typeof entry.output_cost_per_token === 'number') return entry
+  if (!Array.isArray(entry.tiered_pricing)) return entry
+  const flat = new Map()
+  for (const t of entry.tiered_pricing) {
+    if (!t || typeof t !== 'object') continue
+    const start = Array.isArray(t.range) ? t.range[0] : undefined
+    if (typeof start !== 'number' || !Number.isFinite(start) || start < 0 || start % 1000 !== 0) continue
+    if (typeof t.input_cost_per_token !== 'number' || typeof t.output_cost_per_token !== 'number') continue
+    const suffix = start === 0 ? '' : `_above_${start / 1000}k_tokens`
+    for (const key of TIERED_RATE_KEYS) {
+      if (typeof t[key] === 'number') flat.set(key + suffix, t[key])
+    }
+  }
+  if (!flat.has('input_cost_per_token') || !flat.has('output_cost_per_token')) return entry
+  return { ...entry, ...Object.fromEntries([...flat].filter(([key]) => entry[key] === undefined)) }
+}
+
+function toVal(rawEntry) {
+  const entry = flattenTieredPricing(rawEntry)
   const inp = entry.input_cost_per_token
   const out = entry.output_cost_per_token
   if (inp == null || out == null) return null

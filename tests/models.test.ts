@@ -280,6 +280,52 @@ describe('getModelCosts', () => {
     })
   })
 
+  // #1982: Qwen rows on dashscope (and qwencloud / qwen_ai_platform) carry no
+  // flat rates, only a `tiered_pricing` array, and were dropped as unparseable.
+  // Entry quoted from the live model_prices_and_context_window.json.
+  describe('tiered_pricing rows (#1982)', () => {
+    const qwen3CoderPlus = {
+      litellm_provider: 'dashscope',
+      tiered_pricing: [
+        { cache_read_input_token_cost: 1e-7, input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, range: [0, 32000.0] },
+        { cache_read_input_token_cost: 1.8e-7, input_cost_per_token: 1.8e-6, output_cost_per_token: 9e-6, range: [32000.0, 128000.0] },
+        { cache_read_input_token_cost: 3e-7, input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5, range: [128000.0, 256000.0] },
+        { cache_read_input_token_cost: 6e-7, input_cost_per_token: 6e-6, output_cost_per_token: 6e-5, range: [256000.0, 1000000.0] },
+      ],
+    }
+
+    it('reads the first tier as the base rate and the largest as the long-context tier', () => {
+      const costs = parseLiteLLMEntry(qwen3CoderPlus as never)!
+      expect(costs).not.toBeNull()
+      expect(costs.inputCostPerToken).toBe(1e-6)
+      expect(costs.outputCostPerToken).toBe(5e-6)
+      expect(costs.cacheReadCostPerToken).toBe(1e-7)
+      expect(costs.longContextTier).toEqual({
+        thresholdTokens: 256_000,
+        inputCostPerToken: 6e-6,
+        outputCostPerToken: 6e-5,
+        cacheReadCostPerToken: 6e-7,
+      })
+    })
+
+    it('leaves rows with flat rates alone', () => {
+      const costs = parseLiteLLMEntry({
+        input_cost_per_token: 2e-6,
+        output_cost_per_token: 8e-6,
+        tiered_pricing: qwen3CoderPlus.tiered_pricing,
+      } as never)!
+      expect(costs.inputCostPerToken).toBe(2e-6)
+      expect(costs.outputCostPerToken).toBe(8e-6)
+      expect(costs.longContextTier).toBeUndefined()
+    })
+
+    it('stays unparseable when no tier starts at 0 or the tiers lack rates', () => {
+      expect(parseLiteLLMEntry({ tiered_pricing: [{ input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, range: [32000, 64000] }] } as never)).toBeNull()
+      expect(parseLiteLLMEntry({ tiered_pricing: [{ input_cost_per_query: 0.01, max_results_range: [0, 10] }] } as never)).toBeNull()
+      expect(parseLiteLLMEntry({ tiered_pricing: 'nope' } as never)).toBeNull()
+    })
+  })
+
   // #1616: Codex's Fast speed setting bills through OpenAI's priority service
   // tier, which LiteLLM publishes as `<rate>_priority` keys beside the standard
   // ones (and `_above_<n>k_tokens_priority` for gpt-5.6's long-context tier)
