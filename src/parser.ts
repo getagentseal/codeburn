@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { existsSync } from 'fs'
+import { existsSync, readdirSync, statSync } from 'fs'
 import { lstat, readFile, readdir, stat } from 'fs/promises'
 import { createHash } from 'crypto'
 import { performance } from 'node:perf_hooks'
@@ -29,6 +29,7 @@ import {
 import {
   type CachedCall,
   type CachedFile,
+  type CachedParentDependency,
   type CachedTurn,
   type CachedUsage,
   type FileFingerprint,
@@ -3734,7 +3735,53 @@ function getOrCreateProviderSection(cache: SessionCache, provider: string): Prov
   return section
 }
 
+function piForkNeedsReparse(cached: CachedFile): boolean {
+  const dep = cached.parentDependency
+  if (!dep) return false
+  if (dep.path && dep.fingerprint) {
+    try {
+      const st = statSync(dep.path)
+      return st.dev !== dep.fingerprint.dev
+        || st.ino !== dep.fingerprint.ino
+        || st.mtimeMs !== dep.fingerprint.mtimeMs
+        || st.size !== dep.fingerprint.sizeBytes
+    } catch {
+      // Parent deleted or unreadable: reparse so the fork reclaims its copied history.
+      return true
+    }
+  }
+  const parent = dep.parentSession
+  if (!parent) return false
+  if (parent.startsWith('/') || parent.includes('\\') || /^[A-Za-z]:[/\\]/.test(parent)) {
+    try {
+      return statSync(parent).isFile()
+    } catch {
+      return false
+    }
+  }
+  if (!dep.sessionsDir) return false
+  try {
+    const suffix = `_${parent}.jsonl`
+    for (const dirName of readdirSync(dep.sessionsDir)) {
+      const dirPath = join(dep.sessionsDir, dirName)
+      let names: string[]
+      try {
+        names = readdirSync(dirPath)
+      } catch {
+        continue
+      }
+      if (names.some(name => name.endsWith(suffix))) return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
 function cachedFileNeedsProviderReparse(providerName: string, sourcePath: string, cached: CachedFile): boolean {
+  // Pi/OMP forks depend on their parent file: invalidate when the parent
+  // appears, changes, or is deleted.
+  if (providerName === 'pi' || providerName === 'omp') return piForkNeedsReparse(cached)
   // Antigravity data comes from the live server, not from the conversation file.
   // A 0-turn cache entry may just mean the server was unavailable last run.
   if (providerName === 'antigravity') return shouldReparseAntigravitySource(sourcePath, cached.turns.length)
@@ -4330,6 +4377,7 @@ export async function parseProviderSources(
 
       try {
         let incomplete = false
+        let parentDependency: CachedParentDependency | undefined
         if (!providerCalls) {
           const parser = provider.createSessionParser(source, parserDedup, dateRange)
           providerCalls = []
@@ -4337,6 +4385,7 @@ export async function parseProviderSources(
             providerCalls.push(call)
           }
           incomplete = parser.incomplete?.() ?? false
+          parentDependency = parser.parentDependency?.()
           if (providerName === 'warp') providerCalls = keepCachedWarpShares(priorEntry, providerCalls)
         }
         const canonicalCalls = await Promise.all(providerCalls.map(canonicalizeProviderCallProject))
@@ -4449,8 +4498,10 @@ export async function parseProviderSources(
             // role to `root` here, never silently drops the field.
             if (sourceLineage) existingEntry.lineage = sourceLineage
             if (sessionTitle) existingEntry.title = sessionTitle
+            if (parentDependency) existingEntry.parentDependency = parentDependency
+            else delete existingEntry.parentDependency
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(source.durable ? { durable: true } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(parentDependency ? { parentDependency } : {}), ...(source.durable ? { durable: true } : {}) }
           }
         } else {
           // Non-durable: overwrite (clearedPaths already deleted stale entry above)
@@ -4463,8 +4514,9 @@ export async function parseProviderSources(
             if (prLinks.length) existingCacheEntry.prLinks = [...new Set([...(existingCacheEntry.prLinks ?? []), ...prLinks])]
             if (sourceLineage) existingCacheEntry.lineage = sourceLineage
             if (sessionTitle) existingCacheEntry.title = sessionTitle
+            if (parentDependency) existingCacheEntry.parentDependency = parentDependency
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(parentDependency ? { parentDependency } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
           }
         }
         if (incomplete) {
