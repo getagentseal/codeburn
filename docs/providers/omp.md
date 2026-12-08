@@ -22,6 +22,8 @@ None.
 
 Identical to Pi: `<provider>:<path>:<responseId>` with timestamp / line-index fallbacks (`pi.ts:164`).
 
+Forks count the history they copied once, as for Pi (see [`pi.md`](pi.md)). OMP's `parentSession` is a file path only for a branch at an entry; `fork`, `forkFrom` (`--fork`, `/fork pane`, transfers, `/tan` clones) and a move to a sibling file write the parent's session id. The parser finds that parent as the file named `<time>_<id>.jsonl` in any project folder under the sessions directory, and uses it only if its header carries that id (`findSessionFileById`). A `/tan` clone nests one level below its parent and has its copied costs zeroed; it is matched the same way. OMP's own `inheritedThroughEntryId` and `tan-fork-boundary` markers are not used: plain forks do not set them, and trusting them without the parent would drop usage when the parent is gone.
+
 ## Quirks
 
 - OMP and Pi share the **same** `createParser` function. The provider object differs only in name, displayName, and the discovery directory.
