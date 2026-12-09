@@ -650,10 +650,10 @@ describe('yield R6: a session whose own folder has no history is judged where it
       ] },
     ])
 
-    expect(category('lost')).toBe('abandoned')
-    expect(summary.details.find(d => d.sessionId === 'lost')!.commitCount).toBe(1)
-    expect(category('reader')).toBe('abandoned')
-    expect(category('stray')).toBe('untracked')
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+    expect(row('lost')).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
+    expect(row('reader')).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
+    expect(row('stray')).toMatchObject({ category: 'untracked', reason: 'commit-not-found' })
   })
 
   it('(R6c) judges an unreachable commit productive when its patch was squash-merged to main under a new subject', async () => {

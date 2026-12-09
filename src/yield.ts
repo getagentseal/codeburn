@@ -14,7 +14,7 @@ export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous
 export const YIELD_RULES_VERSION = 4
 
 /** Why a session could not be judged, in the order the first match wins. */
-export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'not-committed', 'folder-gone', 'outside-git', 'no-code-change'] as const
+export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'commit-unreachable', 'not-committed', 'folder-gone', 'outside-git', 'no-code-change'] as const
 export type UntrackedReason = typeof UNTRACKED_REASONS[number]
 
 /** `own`: judged on commits attributed or credited to the session; `family`: on its family's commits. */
@@ -1434,8 +1434,18 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       for (const info of judgeCommits(gitDir, [...new Set(lines)].join('\n'), range.start, range.end, getMainRefs(gitDir), listings, chains.get(key))) lostInfo.set(`${key}\0${info.sha}`, info)
     } catch { /* not judged is not credited */ }
   }
+  // A commit nothing reaches that no rule shows on main is a lost link, not a
+  // verdict: it is left out, and a session with nothing else is untracked.
+  const stranded = new Set<JudgedSession>()
   for (const { owner, key, activity } of located) {
-    owner.redirect = { repoKey: key, credited: [...credits.credited.get(owner) ?? []].flatMap(sha => activity.info.get(sha) ?? lostInfo.get(`${key}\0${sha}`) ?? []) }
+    const credited: CommitInfo[] = []
+    for (const sha of credits.credited.get(owner) ?? []) {
+      const reachable = activity.info.get(sha)
+      const lost = reachable ? undefined : lostInfo.get(`${key}\0${sha}`)
+      if (reachable || lost?.inMain) credited.push((reachable ?? lost)!)
+      else if (lost) stranded.add(owner)
+    }
+    owner.redirect = { repoKey: key, credited }
   }
 
   // Families: a parent session plus its subagents. Belonging to one never
@@ -1491,6 +1501,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (!member.noHistory || !scan || unreadable.has(member)) return 'unreadable'
     if (!member.hasFolder && !scan.hasPath) return 'no-folder'
     if (scan.ranCommit && !found.has(member)) return 'commit-not-found'
+    if (stranded.has(member)) return 'commit-unreachable'
     if ([...scan.edits.keys()].some(key => hasHistoryAt(scan.votes.get(key)!.repo))) return 'not-committed'
     if (scan.editedGone) return 'folder-gone'
     return scan.edited ? 'outside-git' : 'no-code-change'
@@ -1575,6 +1586,7 @@ const REASON_WORDS: Record<UntrackedReason, string> = {
   'unreadable': 'git could not read the repository',
   'no-folder': 'the tool recorded no folder and no file paths',
   'commit-not-found': 'ran git commit, but no matching commit was found',
+  'commit-unreachable': 'its commit exists but no branch points at it any more, and it could not be shown to have reached main',
   'not-committed': 'edited files in a repository, never committed',
   'folder-gone': 'edited files in a folder that no longer exists',
   'outside-git': 'edited files, none in a repository with history',
