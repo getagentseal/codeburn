@@ -993,6 +993,20 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(summary.details.reduce((sum, d) => sum + d.commitCount, 0)).toBe(2)
   })
 
+  it('counts a commit made in the same second as the call as made after it, by recorded id and by commit call', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'r.txt', 'feat: recorded same second', '2026-01-01T10:50:07Z')
+    const r = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'c.txt', 'feat: called same second', '2026-01-01T11:50:07Z')
+    const { category } = await run([{ projectPath: start, sessions: [
+      makeSession({ sessionId: 'recorder', ...worked([['2026-01-01T10:50:07.400Z', [{ tool: 'Bash', command: `git -C ${target} commit -F msg.txt`, commits: [r] }]]]) }),
+      makeSession({ sessionId: 'caller', ...worked([['2026-01-01T11:50:07.400Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: called same second') }]]]) }),
+    ] }])
+
+    expect(category('recorder')).toBe('productive')
+    expect(category('caller')).toBe('productive')
+  })
+
   it('(Recorded) ignores ids that are not well-formed before anything reaches git', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'x.txt', 'feat: recorded', '2026-01-01T10:31:00Z')

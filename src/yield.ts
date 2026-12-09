@@ -1090,11 +1090,17 @@ function addVote(scan: WorkScan, repo: WorkRepo): void {
   scan.votes.set(repo.identity.key, entry)
 }
 
+/** Made within 10 minutes after the call; git keeps whole seconds, so the call's own second counts. */
+function madeAfter(committedAt: number, at: number): boolean {
+  const second = Math.floor(at)
+  return committedAt >= second && committedAt <= second + COMMIT_AFTER_CALL_S
+}
+
 /** The nearest commit with the call's subject made within 10 minutes after it. */
 function nearestCommit<C extends { subject: string; committedAt: number }>(list: Iterable<C>, call: { at: number; subject: string }): C | undefined {
   let made: C | undefined
   for (const c of list) {
-    if (c.subject === call.subject && c.committedAt >= call.at && c.committedAt <= call.at + COMMIT_AFTER_CALL_S && (!made || c.committedAt < made.committedAt)) made = c
+    if (c.subject === call.subject && madeAfter(c.committedAt, call.at) && (!made || c.committedAt < made.committedAt)) made = c
   }
   return made
 }
@@ -1459,7 +1465,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       for (const { member, at, ids } of recordedCalls) {
         for (const sha of ids.flatMap(id => shas.get(id) ?? [])) {
           const committedAt = listing.get(sha)?.committedAt ?? unreachableOf(key).find(c => c.sha === sha)?.committedAt
-          if (committedAt === undefined || committedAt < at || committedAt > at + COMMIT_AFTER_CALL_S) continue
+          if (committedAt === undefined || !madeAfter(committedAt, at)) continue
           found.add(member)
           claim(recorded, `${key}\0${sha}`, member, at)
         }
