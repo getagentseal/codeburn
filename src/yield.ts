@@ -309,7 +309,7 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
   // --reflog: a squash-merged branch is often deleted, leaving its commits
   // reachable only from reflogs; without it they could never be attributed.
   const log = listGit(
-    ['log', '--all', '--reflog', `--since=${sinceStr}`, `--until=${untilStr}`, '--format=%H|%aI|%ct|%T'],
+    ['log', '--all', '--reflog', `--since=${sinceStr}`, `--until=${untilStr}`, '--format=%H|%aI|%ct|%T|%at|%s'],
     cwd
   )
 
@@ -323,8 +323,8 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
     revertedShas.has(sha.toLowerCase().slice(0, 7))
 
   const rows = log.split('\n').filter(Boolean).map(line => {
-    const [sha = '', author = '', committed = '', tree = ''] = line.split('|')
-    return { sha, timestamp: new Date(author), committedAt: Number(committed), tree }
+    const [sha = '', author = '', committed = '', tree = '', authoredAt = '', ...subject] = line.split('|')
+    return { sha, timestamp: new Date(author), committedAt: Number(committed), tree, signature: `${authoredAt}\t${subject.join('|')}` }
   })
   const offMain = rows.filter(row => !mainCommits.has(row.sha))
   const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until) : new Map<string, string>()
@@ -349,9 +349,9 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
 const SHIP_LOOKBACK_MS = 24 * 60 * 60 * 1000
 const SHIP_LOOKAHEAD_MS = 30 * 24 * 60 * 60 * 1000
 
-/** `<sha> -> <patch-id>` for the commits a `git log -p` selection prints. */
-function patchIds(cwd: string, logArgs: string[], input = ''): Map<string, string> {
-  const diff = listGit(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', ...logArgs], cwd, input)
+/** `<sha> -> <patch-id>` for the given commits. */
+function patchIds(cwd: string, shas: string[]): Map<string, string> {
+  const diff = listGit(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, shas.join('\n') + '\n')
   const ids = new Map<string, string>()
   if (!diff) return ids
   for (const line of listGit(['patch-id', '--stable'], cwd, diff).split('\n')) {
@@ -373,7 +373,7 @@ function patchIds(cwd: string, logArgs: string[], input = ''): Map<string, strin
  */
 function findShippedOffMain(
   cwd: string,
-  offMain: ReadonlyArray<{ sha: string; committedAt: number; tree: string }>,
+  offMain: ReadonlyArray<{ sha: string; committedAt: number; tree: string; signature: string }>,
   mainRefs: readonly string[],
   since: Date,
   until: Date,
@@ -386,9 +386,13 @@ function findShippedOffMain(
   ]
 
   const latestByTree = new Map<string, { sha: string; committedAt: number }>()
-  for (const line of listGit(['log', ...mainRefs, ...window, '--format=%H %T %ct'], cwd).split('\n')) {
-    const [sha, tree, committed] = line.split(' ')
+  const mainBySignature = new Map<string, string[]>()
+  for (const line of listGit(['log', ...mainRefs, ...window, '--format=%H %T %ct %at|%s'], cwd).split('\n')) {
+    const [head = '', ...subject] = line.split('|')
+    const [sha, tree, committed, authoredAt] = head.split(' ')
     if (!sha || !tree || !committed) continue
+    const signature = `${authoredAt}\t${subject.join('|')}`
+    mainBySignature.set(signature, [...(mainBySignature.get(signature) ?? []), sha])
     const seen = latestByTree.get(tree)
     if (!seen || Number(committed) > seen.committedAt) latestByTree.set(tree, { sha, committedAt: Number(committed) })
   }
@@ -403,11 +407,15 @@ function findShippedOffMain(
     if (twin) shipped.set(commit.sha, twin)
   }
 
-  const mainByPatch = new Map<string, string>()
-  for (const [sha, patchId] of patchIds(cwd, [...mainRefs, ...window])) mainByPatch.set(patchId, sha)
-  const pending = offMain.filter(commit => !shipped.has(commit.sha))
+  // Patch-ids only where a rebase or cherry-pick could have made a copy: it
+  // keeps the author time and subject. Diffing every branch commit instead
+  // ran to gigabytes on a busy repository.
+  const pending = offMain.filter(commit => !shipped.has(commit.sha) && mainBySignature.has(commit.signature))
   if (pending.length > 0) {
-    for (const [sha, patchId] of patchIds(cwd, ['--no-walk=unsorted', '--stdin'], pending.map(c => c.sha).join('\n') + '\n')) {
+    const twins = pending.flatMap(commit => mainBySignature.get(commit.signature)!)
+    const mainByPatch = new Map<string, string>()
+    for (const [sha, patchId] of patchIds(cwd, twins)) mainByPatch.set(patchId, sha)
+    for (const [sha, patchId] of patchIds(cwd, pending.map(c => c.sha))) {
       const twin = mainByPatch.get(patchId)
       if (twin) shipped.set(sha, twin)
     }
