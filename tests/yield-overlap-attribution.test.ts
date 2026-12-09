@@ -351,6 +351,34 @@ describe('yield: subagent families', () => {
     expect(category('agent-o')).toBe('abandoned')
   })
 
+  it('(R5a) places a subagent with nowhere to be judged in the one repository of its family', async () => {
+    const shippedRepo = await repo()
+    const otherRepo = await oldRepo()
+    const { category } = await run([
+      { projectPath: shippedRepo, sessions: [makeSession({ sessionId: 'one-repo', ...win('10:00', '11:00') }), makeSession({ sessionId: 'two-repos', ...win('10:00', '11:00') })] },
+      { projectPath: otherRepo, sessions: [child('agent-elsewhere', 'two-repos', win('10:20', '10:40'))] },
+      { projectPath: undefined, sessions: [
+        child('agent-placed', 'one-repo', win('20:00', '20:30')),
+        child('agent-split', 'two-repos', win('20:00', '20:30')),
+      ] },
+    ])
+
+    expect(category('one-repo')).toBe('productive')
+    expect(category('agent-placed')).toBe('productive')
+    expect(category('agent-split')).toBe('untracked')
+  })
+
+  it('(R5a) leaves a placed subagent untracked when its family has no commits there', async () => {
+    const dir = await oldRepo()
+    const { category } = await run([
+      { projectPath: dir, sessions: [makeSession({ sessionId: 'quiet-root' })] },
+      { projectPath: undefined, sessions: [child('agent-quiet', 'quiet-root')] },
+    ])
+
+    expect(category('quiet-root')).toBe('abandoned')
+    expect(category('agent-quiet')).toBe('untracked')
+  })
+
   it('judges a member alone when the family has no commits to go by', async () => {
     const dir = await oldRepo()
     const { category } = await run([
