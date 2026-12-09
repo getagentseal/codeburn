@@ -298,8 +298,16 @@ describe('yield git listings', () => {
     }
   }, 60_000)
 
-  it('never fetches into a partial clone whose remote is gone, and still judges a commit on main', async () => {
+  /**
+   * A blobless clone whose remote is an ext:: script that leaves a marker:
+   * any fetch git attempts runs it. `promisor` replaces the clone's own
+   * partial-clone settings; `wrapper` puts a git first on PATH that drops
+   * GIT_NO_LAZY_FETCH (as older git ignores it) and, with `hideConfig`, hides
+   * every `git config` answer, so only the transport block stands in the way.
+   */
+  async function partialClone(opts: { promisor?: string; wrapper?: boolean; hideConfig?: boolean } = {}): Promise<{ category: string; transportRan: boolean }> {
     const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-partial-'))
+    const path = process.env.PATH
     try {
       const source = join(root, 'source')
       const clone = join(root, 'clone')
@@ -318,20 +326,46 @@ describe('yield git listings', () => {
       await writeFile(join(source, 'f.txt'), 'three\n')
       commitAt(source, 'chore: later', '2026-01-01T10:40:00Z')
       git(root, ['clone', '-q', '--filter=blob:none', `file://${source}`, clone])
-      // Any fetch now runs this transport, which leaves a marker and fails.
       const transport = join(root, 'transport.sh')
       await writeFile(transport, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 })
       git(clone, ['config', 'protocol.ext.allow', 'always'])
       git(clone, ['config', 'remote.origin.url', `ext::${transport}`])
+      if (opts.promisor) {
+        for (const key of ['extensions.partialclone', 'remote.origin.partialclonefilter']) {
+          if (git(clone, ['config', '--list']).includes(`${key}=`)) git(clone, ['config', '--unset', key])
+        }
+        git(clone, ['config', 'remote.origin.promisor', opts.promisor])
+      }
       await rm(source, { recursive: true, force: true })
+      if (opts.wrapper) {
+        const bin = join(root, 'bin')
+        await mkdir(bin)
+        const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim()
+        const hide = opts.hideConfig ? 'for a in "$@"; do [ "$a" = config ] && exit 1; done\n' : ''
+        await writeFile(join(bin, 'git'), `#!/bin/sh\nunset GIT_NO_LAZY_FETCH\n${hide}exec '${realGit}' "$@"\n`, { mode: 0o755 })
+        process.env.PATH = `${bin}:${path}`
+      }
 
       parseAllSessionsMock.mockResolvedValue([{ project: 'app', projectPath: clone, sessions: [makeSession({ sessionId: 'partial' })] } as ProjectSummary])
       const summary = await computeYield(range)
-      expect(summary.details[0]).toMatchObject({ sessionId: 'partial', category: 'productive' })
-      expect(existsSync(marker)).toBe(false)
+      return { category: summary.details[0]!.category, transportRan: existsSync(marker) }
     } finally {
+      process.env.PATH = path
       await rm(root, { recursive: true, force: true })
     }
+  }
+
+  it('never fetches into a partial clone whose remote is gone, and still judges a commit on main', async () => {
+    expect(await partialClone()).toEqual({ category: 'productive', transportRan: false })
+  })
+
+  it('knows a partial clone by any true promisor value, even where git ignores GIT_NO_LAZY_FETCH', async () => {
+    expect(await partialClone({ promisor: 'yes', wrapper: true })).toEqual({ category: 'productive', transportRan: false })
+    expect(await partialClone({ promisor: '1', wrapper: true })).toEqual({ category: 'productive', transportRan: false })
+  })
+
+  it('runs no transport even when a partial clone goes unrecognised and git ignores GIT_NO_LAZY_FETCH', async () => {
+    expect((await partialClone({ wrapper: true, hideConfig: true })).transportRan).toBe(false)
   })
 
   it('reports a session untracked, not productive or abandoned, when git cannot list the history', async () => {
@@ -686,6 +720,19 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(reasons.reduce((sum, r) => sum + r.cost, 0)).toBe(summary.untracked.cost)
     expect(reasons.reduce((sum, r) => sum + r.sessions, 0)).toBe(summary.untracked.sessions)
     expect(summary.untracked.reasons!['no-code-change']).toEqual({ cost: 96, sessions: 2 })
+  })
+
+  it('(R6c) makes no unreachable search in a repository that borrows objects from another', async () => {
+    const { start, target } = await setup()
+    const lender = (await setup()).target
+    await commitIn(target, 'amend.txt', 'feat: first wording', '2026-01-01T10:31:00Z')
+    git(target, ['commit', '-q', '--amend', '-m', 'feat: second wording'], { GIT_COMMITTER_DATE: '2026-01-01T10:33:00Z' })
+    git(target, ['reflog', 'expire', '--expire=now', '--all'])
+    await writeFile(join(target, '.git', 'objects', 'info', 'alternates'), `${join(lender, '.git', 'objects')}\n`)
+    const s = makeSession({ sessionId: 'borrowing', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: first wording') }]]]) })
+    const { category } = await run([{ projectPath: start, sessions: [s] }])
+
+    expect(category('borrowing')).toBe('untracked')
   })
 
   it('(E2) needs at least half of the commit files to be files it edited', async () => {

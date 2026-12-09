@@ -78,20 +78,24 @@ const SAFE_REF_PATTERN = /^[A-Za-z0-9._/\-]+$/
 const GIT_MAX_BUFFER = 512 * 1024 * 1024
 
 /**
- * Every git call reads only: no lazy fetch of a partial clone's missing
- * objects (that would run the remote's transport), no prompt, no optional
- * lock writes, no signature program, and no caller variable that points git
- * at another repository.
+ * Every git call reads only. No transport can run: GIT_ALLOW_PROTOCOL naming
+ * no protocol wins over any protocol setting in a repository's config, so a
+ * lazy fetch of a partial clone's missing objects fails instead of running
+ * the remote. Also: no lazy fetch where git knows the switch, no prompt, no
+ * optional lock writes, no signature program, and no caller variable that
+ * points git at another repository or object store. Config passed through
+ * the environment (GIT_CONFIG_*) is kept: it may carry settings such as
+ * safe.directory that git needs to read at all, and the switches here win.
  */
 function gitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[name]
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_ALLOW_PROTOCOL: 'none', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE']) delete env[name]
   return env
 }
 
-/** Throws when git fails or its output overflows: for lists a verdict depends on. */
-function listGit(args: string[], cwd: string, input?: string): string {
-  return execFileSync('git', ['-c', 'log.showSignature=false', ...args], { cwd, input, env: gitEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
+/** Throws when git fails, times out or its output overflows: for lists a verdict depends on. */
+function listGit(args: string[], cwd: string, input?: string, timeout?: number): string {
+  return execFileSync('git', ['-c', 'log.showSignature=false', '-c', 'protocol.allow=never', ...args], { cwd, input, timeout, env: gitEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
 }
 
 function runGit(args: string[], cwd: string): string | null {
@@ -102,14 +106,41 @@ function runGit(args: string[], cwd: string): string | null {
   }
 }
 
+/** Exit status 1 of `git config --get-regexp` means nothing matched; any other failure throws. */
+function configMatches(args: string[], cwd: string): string {
+  try {
+    return listGit(['config', ...args], cwd)
+  } catch (error) {
+    if ((error as { status?: number }).status === 1) return ''
+    throw error
+  }
+}
+
 /**
- * A partial clone fetches missing objects on demand, and the switch that
- * forbids it exists only in newer git, so reads that need trees or blobs
- * (patches, changed paths, every object) are never made there.
+ * A partial clone fetches missing objects on demand, so reads that need trees
+ * or blobs (patches, changed paths, every object) are never made there: any
+ * `extensions.partialClone`, any `remote.<name>.partialCloneFilter`, or a
+ * `remote.<name>.promisor` that git reads as true. `git config` reads the
+ * repository's includes and, in a linked worktree, its worktree config.
+ * Config git cannot read counts as a partial clone.
  */
-function isPartialClone(cwd: string): boolean {
-  const config = runGit(['config', '--get-regexp', '^(extensions\\.partialclone|remote\\..*\\.promisor)$'], cwd) ?? ''
-  return config.split('\n').some(line => line.startsWith('extensions.partialclone ') || /\.promisor true$/i.test(line))
+const partialClones = new WeakMap<Listings, Map<string, boolean>>()
+
+/** Per run: whether `cwd` is a partial clone, asked of git once. */
+function isPartialClone(cwd: string, listings: Listings): boolean {
+  let known = partialClones.get(listings)
+  if (!known) partialClones.set(listings, known = new Map())
+  if (!known.has(cwd)) known.set(cwd, detectPartialClone(cwd))
+  return known.get(cwd)!
+}
+
+function detectPartialClone(cwd: string): boolean {
+  try {
+    if (configMatches(['--get-regexp', '^(extensions\\.partialclone|remote\\..+\\.partialclonefilter)$'], cwd)) return true
+    return configMatches(['--type=bool', '--get-regexp', '^remote\\..+\\.promisor$'], cwd).split('\n').some(line => line.endsWith(' true'))
+  } catch {
+    return true
+  }
 }
 
 type RepoIdentity = {
@@ -348,17 +379,24 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
   return judgeCommits(cwd, log, since, until, mainRefs, listings)
 }
 
+/** The whole unreachable listing of one repository gets this long; past it there is no search. */
+const UNREACHABLE_LISTING_MS = 20_000
+
 /**
  * Commits no ref, reflog or worktree HEAD reaches any more (a removed worktree's
  * work, say), as `COMMIT_FORMAT` lines. Only reads: every object is listed and
- * the reachable ones are taken away. Nothing in a partial clone.
+ * the reachable ones are taken away. Nothing in a partial clone, nor in a
+ * repository that borrows objects from another (`objects/info/alternates`),
+ * whose commits would all look unreachable; throws past the time limit.
  */
-function unreachableCommits(cwd: string): string {
-  if (isPartialClone(cwd)) return ''
-  const reachable = new Set(listGit(['rev-list', '--all', '--reflog'], cwd).split('\n'))
-  const lost = listGit(['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)'], cwd).split('\n')
+function unreachableCommits(cwd: string, commonDir: string, listings: Listings): string {
+  if (isPartialClone(cwd, listings) || existsSync(join(commonDir, 'objects', 'info', 'alternates'))) return ''
+  const deadline = Date.now() + UNREACHABLE_LISTING_MS
+  const left = () => Math.max(1, deadline - Date.now())
+  const reachable = new Set(listGit(['rev-list', '--all', '--reflog'], cwd, undefined, left()).split('\n'))
+  const lost = listGit(['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)'], cwd, undefined, left()).split('\n')
     .filter(line => line.startsWith('commit ')).map(line => line.slice('commit '.length)).filter(sha => !reachable.has(sha))
-  return lost.length === 0 ? '' : listGit(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT], cwd, lost.join('\n') + '\n')
+  return lost.length === 0 ? '' : listGit(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT], cwd, lost.join('\n') + '\n', left())
 }
 
 /** Each `COMMIT_FORMAT` line judged: on main, shipped under another commit, reverted. */
@@ -414,7 +452,7 @@ function changedPaths(cwd: string, since: Date, until: Date, listings: Listings)
   let listing = listings.get(cwd)
   if (listing) return listing
   listing = new Map()
-  const log = listGit(['log', '--all', '--reflog', ...(isPartialClone(cwd) ? [] : ['--no-renames', '--name-only']),
+  const log = listGit(['log', '--all', '--reflog', ...(isPartialClone(cwd, listings) ? [] : ['--no-renames', '--name-only']),
     `--since=${new Date(since.getTime() - SHIP_LOOKBACK_MS).toISOString()}`,
     `--until=${new Date(until.getTime() + SHIP_LOOKAHEAD_MS).toISOString()}`,
     '--format=%x1e%H %ct %at %s'], cwd)
@@ -512,7 +550,7 @@ function findShippedOffMain(
       if (pathSet) mainByPaths.set(pathSet, [...(mainByPaths.get(pathSet) ?? []), sha])
     }
     // A commit the listing cannot reach (an unreachable one, say) has its paths read on its own.
-    const unlisted = isPartialClone(cwd) ? [] : unshipped.filter(commit => !listing.has(commit.sha)).map(commit => commit.sha)
+    const unlisted = isPartialClone(cwd, listings) ? [] : unshipped.filter(commit => !listing.has(commit.sha)).map(commit => commit.sha)
     const ownPaths = new Map<string, string[]>()
     if (unlisted.length > 0) {
       for (const record of listGit(['log', '--no-walk=unsorted', '--stdin', '--no-renames', '--name-only', '--format=%x1e%H'], cwd, unlisted.join('\n') + '\n').split('\x1e')) {
@@ -530,7 +568,7 @@ function findShippedOffMain(
     ...(mainBySubject.get(commit.subject) ?? []).slice(0, MAX_COPY_CANDIDATES),
     ...(mainByPaths.get(offMainPaths.get(commit.sha) ?? '') ?? []).slice(0, MAX_COPY_CANDIDATES),
   ])]
-  const pending = isPartialClone(cwd) ? [] : unshipped.filter(commit => candidates(commit).length > 0)
+  const pending = isPartialClone(cwd, listings) ? [] : unshipped.filter(commit => candidates(commit).length > 0)
   if (pending.length > 0) {
     const twins = [...new Set(pending.flatMap(candidates))]
     const mainByPatch = new Map<string, string[]>()
@@ -1272,8 +1310,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (!unreachables.has(key)) {
       let log = ''
       try {
-        log = unreachableCommits(runRepos.get(key)!)
-      } catch { /* nothing found is no verdict */ }
+        log = unreachableCommits(runRepos.get(key)!, key, listings)
+      } catch { /* a listing that failed or timed out means no search */ }
       unreachables.set(key, log.split('\n').filter(Boolean).map(line => {
         const [sha = '', , committed = '', , , ...subject] = line.split('|')
         return { sha, committedAt: Number(committed), subject: subject.join('|'), line }
