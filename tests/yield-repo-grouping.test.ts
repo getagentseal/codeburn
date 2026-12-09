@@ -1053,6 +1053,27 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(summary.details.find(d => d.sessionId === 'mixed')).toMatchObject({ category: 'productive', evidence: 'time-window' })
   })
 
+  it('(Recorded) needs the commit authored by the call too: a copy of older work is no credit, an amend of a commit just made is', async () => {
+    const { start, target } = await setup()
+    git(target, ['switch', '-q', '-c', 'feature'])
+    await commitIn(target, 'f.txt', 'feat: original', '2026-01-01T10:31:00Z')
+    const original = git(target, ['rev-parse', 'HEAD'])
+    git(target, ['switch', '-q', 'main'])
+    git(target, ['cherry-pick', original], { GIT_COMMITTER_DATE: '2026-01-01T12:31:00Z' })
+    const copy = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'a.txt', 'feat: amend me', '2026-01-01T14:40:02Z')
+    git(target, ['commit', '-q', '--amend', '-m', 'feat: amended'], { GIT_COMMITTER_DATE: '2026-01-01T14:40:05Z' })
+    const amended = git(target, ['rev-parse', 'HEAD'])
+    const recording = (id: string, at: string, sha: string) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [sha] }]]]) })
+    const { category } = await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: start, sessions: [recording('picker', '2026-01-01T12:30:30.000Z', copy), recording('amender', '2026-01-01T14:40:00.000Z', amended)] },
+    ])
+
+    expect(category('picker')).toBe('untracked')
+    expect(category('amender')).toBe('productive')
+  })
+
   it('(Recorded) ignores ids that are not well-formed before anything reaches git', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'x.txt', 'feat: recorded', '2026-01-01T10:31:00Z')

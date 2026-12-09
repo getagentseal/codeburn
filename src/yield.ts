@@ -1481,8 +1481,9 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       const key = [member.repoKey, places.get(member)?.key, ...resolved.keys()].find(k => k != null && resolved.get(k)?.has(id))
       if (!key) continue
       const line = resolved.get(key)!.get(id)!
-      const [sha = '', , committed = ''] = line.split('|')
-      if (!madeAfter(Number(committed), at)) continue
+      const [sha = '', , committed = '', , authored = ''] = line.split('|')
+      // Authored by the call too: a cherry-pick, rebase or amend of older work copies it, not makes it.
+      if (!madeAfter(Number(committed), at) || !madeAfter(Number(authored), at)) continue
       claim(recorded, sha, member, at)
       homes.set(member, (homes.get(member) ?? new Map()).set(sha, { key, line }))
     }
