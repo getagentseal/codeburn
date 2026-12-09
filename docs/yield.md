@@ -26,7 +26,7 @@ Every untracked session carries a `reason`, the first of these that applies; `su
 |--------|---------|
 | `unreadable` | git failed for its repository |
 | `no-folder` | the tool recorded no folder, and no tool call named a file path or a git directory |
-| `commit-not-found` | it ran `git commit` with a readable message, and no matching commit exists anywhere searched |
+| `commit-not-found` | it ran `git commit` with a readable message, no such call failed or was interrupted, and no matching commit exists in any repository this run reads, nor among the unreachable commits that may be searched for it |
 | `commit-unreachable` | its commit exists but no branch points at it any more, and it could not be shown to have reached main |
 | `not-committed` | it edited or wrote a file inside a repository with history, and has no credited commit and no family verdict |
 | `folder-gone` | it edited or wrote files, none inside a repository with history, and at least one in a folder that no longer exists (it may have been a worktree since removed) |

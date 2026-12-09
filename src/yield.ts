@@ -1063,7 +1063,7 @@ type WorkScan = {
   commitCalls: Array<{ key: string; at: number; subject: string }>
   /** `git commit` calls in a directory that resolves to no repository (a removed worktree, say). */
   unresolved: Array<{ at: number; subject: string }>
-  /** It ran a `git commit` with a readable message, failed or not. */
+  /** It ran a `git commit` with a readable message that did not fail. */
   ranCommit: boolean
   /** It edited or wrote a file, inside a repository or not. */
   edited: boolean
@@ -1125,11 +1125,11 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
         const voted = new Set<string>()
         for (const git of gitInvocations(tool.command)) {
           if (git.dir) scan.hasPath = true
-          if (git.isCommit && git.subject) scan.ranCommit = true
           const repo = git.dir ? repoOf(git.dir) : null
           const evidence = git.isCommit && git.subject && !(failed && git.last)
             ? { at: Date.parse(call.timestamp) / 1000, subject: git.subject }
             : null
+          if (evidence) scan.ranCommit = true
           if (!repo) {
             if (evidence) scan.unresolved.push(evidence)
             continue
@@ -1496,12 +1496,21 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (!histories.has(key)) histories.set(key, repoGroups.get(key)?.hasHistory || !!activities.get(key) || !!runGit(['rev-list', '-n', '1', '--all'], repo.identity.gitDir))
     return histories.get(key)!
   }
+  // Before a commit is called not found: every repository the run reads, and
+  // the unreachable commits of the repository a resolvable call names.
+  const reachableAnywhere = (call: { at: number; subject: string }) => [...runRepos].some(([key, gitDir]) => {
+    const activity = activityOf(key, gitDir)
+    return activity !== null && nearestCommit(activity.list, call) !== undefined
+  })
+  const foundAnywhere = (scan: WorkScan): boolean =>
+    scan.unresolved.some(reachableAnywhere) ||
+    scan.commitCalls.some(call => reachableAnywhere(call) || (runRepos.has(call.key) && nearestCommit(unreachableOf(call.key), call) !== undefined))
   // R7: why a session could not be judged; the first that applies.
   const untrackedReason = (member: JudgedSession): UntrackedReason => {
     const scan = scans.get(member)
     if (!member.noHistory || !scan || unreadable.has(member)) return 'unreadable'
     if (!member.hasFolder && !scan.hasPath) return 'no-folder'
-    if (scan.ranCommit && !found.has(member)) return 'commit-not-found'
+    if (scan.ranCommit && !found.has(member) && !foundAnywhere(scan)) return 'commit-not-found'
     if (stranded.has(member)) return 'commit-unreachable'
     if ([...scan.edits.keys()].some(key => hasHistoryAt(scan.votes.get(key)!.repo))) return 'not-committed'
     if (scan.editedGone) return 'folder-gone'

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -752,6 +752,41 @@ describe('yield R6: a session whose own folder has no history is judged where it
     const { category } = await run([{ projectPath: start, sessions: [s] }])
 
     expect(category('borrowing')).toBe('untracked')
+  })
+
+  it('(R7) says commit-not-found only after every repository was searched, and never for a failed commit call', async () => {
+    const { target } = await setup()
+    const second = (await setup()).target
+    const plain = await mkdtemp(join(tmpdir(), 'codeburn-yield-r7-search-'))
+    dirs.push(plain)
+    await commitIn(second, 'x.txt', 'feat: made in the other repository', '2026-01-01T10:31:00Z')
+    const elsewhere = makeSession({ sessionId: 'elsewhere', ...worked([['2026-01-01T10:30:30.000Z', [
+      { tool: 'Edit', file: join(target, 'base.txt') }, { tool: 'Edit', file: join(target, 'more.txt') },
+      { tool: 'Bash', command: commitCmd(second, 'feat: made in the other repository') },
+    ]]]) })
+    const failedOnly = makeSession({
+      sessionId: 'failed-only',
+      turns: [{
+        userMessage: 'work', timestamp: '2026-01-01T10:40:00.000Z', sessionId: 'failed-only', category: 'coding', retries: 0, hasEdits: false,
+        assistantCalls: [{ provider: 'claude', timestamp: '2026-01-01T10:40:00.000Z', toolErrors: 1, toolSequence: [[{ tool: 'Bash', command: commitCmd(target, 'feat: hook said no') }]] }],
+      }] as unknown as SessionSummary['turns'],
+    })
+    const { summary } = await run([
+      { projectPath: second, sessions: [makeSession({ sessionId: 'second-host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: plain, sessions: [elsewhere, failedOnly] },
+    ])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('elsewhere')).toMatchObject({ category: 'untracked', reason: 'not-committed' })
+    expect(row('failed-only')).toMatchObject({ category: 'untracked', reason: 'no-edits' })
+  })
+
+  it('(R7) does not call a session started in the home folder no-folder when its calls name paths', async () => {
+    const plain = await mkdtemp(join(tmpdir(), 'codeburn-yield-r7-home-'))
+    dirs.push(plain)
+    const { summary } = await run([{ projectPath: homedir(), sessions: [makeSession({ sessionId: 'from-home', ...worked([['2026-01-01T10:30:00.000Z', [{ tool: 'Write', file: join(plain, 'notes.md') }]]]) })] }])
+
+    expect(summary.details[0]).toMatchObject({ category: 'untracked', reason: 'outside-git' })
   })
 
   it('(E2) needs at least half of the commit files to be files it edited', async () => {
