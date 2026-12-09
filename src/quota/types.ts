@@ -23,7 +23,7 @@ export type QuotaProvider = {
    *  provider's windows in the table and carried in `--format json`. */
   notes?: string[]
   /** Why there is no reading, where the connection state alone cannot say it. */
-  reason?: 'appNotRunning' | 'unreadableAnswer'
+  reason?: 'appNotRunning' | 'unreadableAnswer' | 'requestRefused'
 }
 
 export type ProviderName = QuotaProvider['provider']

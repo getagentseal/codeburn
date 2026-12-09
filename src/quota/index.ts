@@ -40,7 +40,7 @@ export type QuotaCommandWindow = { label: string; usedPct: number; resetsAt?: st
 export type ClaudeAccountRef = { id: string; label: string; /** Set when the label is one the person chose. */ named?: true }
 
 /** Why a row has no live reading. Absent on a live row. */
-export type QuotaState = 'noLogin' | 'appNotRunning' | 'loginExpired' | 'unreadableAnswer' | 'accessDenied' | 'rejected' | 'unavailable'
+export type QuotaState = 'noLogin' | 'appNotRunning' | 'requestRefused' | 'loginExpired' | 'unreadableAnswer' | 'accessDenied' | 'rejected' | 'unavailable'
 
 export type QuotaCommandProvider = {
   id: ProviderName
@@ -223,6 +223,7 @@ function messageFor(state: QuotaState, id: ProviderName, name: string, quota: Qu
   switch (state) {
     case 'noLogin': return noLoginMessage(id, name, claudeDir)
     case 'appNotRunning': return `${name} is not running, or did not answer. Open ${name} and run this command again.`
+    case 'requestRefused': return `${name} is running, but it refused CodeBurn's request. Open the ${name} desktop app, whose server CodeBurn can read, and run this command again.`
     case 'loginExpired': return `The ${name} login has expired. Sign in to ${name} again, then run this again.`
     case 'unreadableAnswer': return `${name} answered, but CodeBurn could not understand the answer. Its format may have changed: update CodeBurn and run this again.`
     case 'accessDenied': return `${detail ?? `CodeBurn was not allowed to read the ${name} login.`} Run this again and allow access when your system asks.`

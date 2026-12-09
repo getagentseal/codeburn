@@ -65,6 +65,33 @@ describe('quota states', () => {
     expect(toCommandProvider('antigravity', 'Antigravity', quota).state).toBe('unreadableAnswer')
   })
 
+  const agyLine = '777 agy\n'
+  const twoPorts = 'agy 777 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:50001 (LISTEN)\nagy 777 user 13u IPv4 0x2 0t0 TCP 127.0.0.1:50002 (LISTEN)\n'
+  const listing = async (file: string) => ({ stdout: file === 'ps' ? agyLine : twoPorts })
+  const refusal = { status: 401, text: '{"code":"unauthenticated","message":"unauthenticated: missing CSRF token"}' }
+
+  it('refused: a running agy that answers 401 on every port is not called "not running"', async () => {
+    const quota = await fetchAntigravityQuota({ platform: 'darwin', execFile: listing, request: async () => refusal })
+    const row = toCommandProvider('antigravity', 'Antigravity', quota)
+    expect(row.state).toBe('requestRefused')
+    expect(row.message).toBe("Antigravity is running, but it refused CodeBurn's request. "
+      + 'Open the Antigravity desktop app, whose server CodeBurn can read, and run this command again.')
+    expect(row.available).toBe(false)
+  })
+
+  it('refused on one port, a good answer on another: the good answer wins', async () => {
+    const summary = { response: { groups: [{ displayName: 'Gemini Models', buckets: [{ displayName: 'Weekly', remainingFraction: 0.75 }] }] } }
+    const quota = await fetchAntigravityQuota({
+      platform: 'darwin',
+      execFile: listing,
+      request: async port => port === 50001 ? refusal : { status: 200, text: JSON.stringify(summary) },
+    })
+    const row = toCommandProvider('antigravity', 'Antigravity', quota)
+    expect(row.available).toBe(true)
+    expect(row.state).toBeUndefined()
+    expect(row.windows).toEqual([{ label: 'Gemini Models · Weekly', usedPct: 25 }])
+  })
+
   it('answer not understood: Claude sent something that is not JSON', async () => {
     const quota = await claude({
       readFile: async () => credential(),

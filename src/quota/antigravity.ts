@@ -10,7 +10,8 @@
 // - POST https://127.0.0.1:<port>/exa.language_server_pb.LanguageServerService/GetUserStatus
 //
 // Discovery lists processes to find candidates (app language servers need a
-// CSRF token, from `--csrf_token` or a daemon file; the `agy` CLI needs none), then lists each
+// CSRF token, from `--csrf_token` or a daemon file; `agy` 1.5 also asks for one and gives
+// CodeBurn no way to find it, so its 401 is reported as a refusal), then lists each
 // pid's listening TCP ports: `ps` and `lsof` on POSIX, Win32_Process and
 // `netstat` on Windows, which has neither. Local HTTPS uses a self-signed cert,
 // so TLS verification is relaxed ONLY for the 127.0.0.1 loopback probes.
@@ -85,7 +86,7 @@ function empty(connection: QuotaProvider['connection'], reason?: QuotaProvider['
 
 // Process kinds distinguish the app language server from standalone processes.
 // carries richer quota data than the IDE variant, so IDE matches are skipped;
-// a CLI (`agy`) match is accepted because its tokenless server exposes the
+// a CLI (`agy`) match is accepted because older tokenless versions expose the
 // same summary payload.
 const LANGUAGE_SERVER = /language[_-]server(_macos)?(_arm)?/
 const IDE_MARKER = /antigravity[-_]ide/i
@@ -129,7 +130,7 @@ export function classifyProcessLine(line: string, daemonDir?: string): Candidate
   const pid = line.trim().match(/^(\d+)/)?.[1]
   if (!pid) return null
   // A desktop language server with no token anywhere is skipped so a later,
-  // valid server can be found; the CLI exposes no CSRF flag and needs none. IDE
+  // valid server can be found; the CLI exposes no CSRF flag. IDE
   // language servers are excluded too - their payloads lack the weekly groups.
   if (!isCli && (!APP_MARKER.test(line) || IDE_MARKER.test(line))) return null
   const csrf = flagValue(line, '--csrf_token') ?? (isCli ? undefined : daemonHub(pid, daemonDir)?.csrfToken)
@@ -277,11 +278,14 @@ function planFromStatus(body: unknown): string | null {
   return plan ? plan.trim() : null
 }
 
-async function probePort(deps: AntigravityDeps, port: number, csrf: string | undefined, seen: { answered: boolean }): Promise<{ windows: QuotaWindow[]; planLabel: string | null } | null> {
+type Seen = { answered: boolean; refused: boolean }
+
+async function probePort(deps: AntigravityDeps, port: number, csrf: string | undefined, seen: Seen): Promise<{ windows: QuotaWindow[]; planLabel: string | null } | null> {
   const body = JSON.stringify({})
   for (const tls of [true, false]) {
     const summary = await deps.request(port, tls, SUMMARY_PATH, body, csrf)
     if (summary?.status === 200) seen.answered = true
+    if (summary?.status === 401 || summary?.status === 403) seen.refused = true
     const summaryWindows = summary?.status === 200 ? decodeAntigravitySummary(parseJson(summary.text)) : []
     // The summary payload carries no tier, so GetUserStatus is asked either way.
     const status = await deps.request(port, tls, STATUS_PATH, body, csrf)
@@ -301,7 +305,7 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
   try {
     const candidates = await discoverCandidates(resolved)
     if (candidates.length === 0) return empty('disconnected', 'appNotRunning')
-    const seen = { answered: false }
+    const seen: Seen = { answered: false, refused: false }
     for (const candidate of candidates) {
       const ports = await listeningPorts(resolved, candidate.pid)
       if (candidate.extPort !== undefined && !ports.includes(candidate.extPort)) ports.push(candidate.extPort)
@@ -319,7 +323,7 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
         }
       }
     }
-    return empty('disconnected', seen.answered ? 'unreadableAnswer' : 'appNotRunning')
+    return empty('disconnected', seen.answered ? 'unreadableAnswer' : seen.refused ? 'requestRefused' : 'appNotRunning')
   } catch (error) {
     console.warn(`Antigravity quota unavailable: ${sanitizeError(error)}`)
     return empty('transientFailure')
