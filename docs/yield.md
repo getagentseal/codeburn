@@ -22,7 +22,7 @@ Attribution is timestamp-window based (heuristic): each commit is credited to at
 
 "Main" is the local default branch together with its remote-tracking ref as it exists locally (`origin/main`, say), so pushed work counts even when your local main is behind. `yield` never fetches. A commit reached main when it is an ancestor of either, and also when it shipped under another commit:
 
-- a main commit with the same author time and subject has the same patch (cherry-pick or rebase keep both);
+- a main commit with the same author time or the same subject has the same patch (a cherry-pick or rebase keeps at least one; a subject repeated on main more than 20 times in the period is compared with its 20 newest occurrences only);
 - a main commit made after it has exactly its tree (a squash merge of one commit);
 - a local or remote-tracking branch containing it has a tip whose tree is on a main commit made after that tip (a squash merge of the whole branch).
 

@@ -343,6 +343,32 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     expect(await categorizeIn(repo)).toBe('productive')
   })
 
+  it('(a) counts a cherry-pick committed with a fresh author date', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-fresh'])
+    realCommit(repo, 'feat: picked fresh', 'f.txt', 'f\n', '2026-01-01T10:30:00Z')
+    const sha = git(repo, ['rev-parse', 'HEAD'])
+    git(repo, ['switch', 'main'])
+    realCommit(repo, 'chore: main moved', 'other.txt', 'other\n', '2026-01-02T09:00:00Z')
+    git(repo, ['cherry-pick', sha], at('2026-01-03T09:00:00Z'))
+    git(repo, ['commit', '--amend', '--no-edit', '--reset-author'], at('2026-01-03T09:00:00Z'))
+
+    expect(await categorizeIn(repo)).toBe('productive')
+  })
+
+  it('(a) counts a rebased commit whose subject was edited', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-renamed'])
+    realCommit(repo, 'feat: first wording', 'g.txt', 'g\n', '2026-01-01T10:30:00Z')
+    const sha = git(repo, ['rev-parse', 'HEAD'])
+    git(repo, ['switch', 'main'])
+    realCommit(repo, 'chore: main moved', 'other.txt', 'other\n', '2026-01-02T09:00:00Z')
+    git(repo, ['cherry-pick', sha], at('2026-01-03T09:00:00Z'))
+    git(repo, ['commit', '--amend', '-m', 'feat: second wording'], at('2026-01-03T09:00:00Z'))
+
+    expect(await categorizeIn(repo)).toBe('productive')
+  })
+
   it('(b) counts a commit squash-merged onto main after its branch was deleted', async () => {
     const repo = await newRepo()
     git(repo, ['switch', '-c', 'feature-b'])

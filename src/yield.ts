@@ -324,7 +324,7 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
 
   const rows = log.split('\n').filter(Boolean).map(line => {
     const [sha = '', author = '', committed = '', tree = '', authoredAt = '', ...subject] = line.split('|')
-    return { sha, timestamp: new Date(author), committedAt: Number(committed), tree, signature: `${authoredAt}\t${subject.join('|')}` }
+    return { sha, timestamp: new Date(author), committedAt: Number(committed), tree, authoredAt, subject: subject.join('|') }
   })
   const offMain = rows.filter(row => !mainCommits.has(row.sha))
   const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until) : new Map<string, string>()
@@ -348,6 +348,7 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
 /** Main commits that can prove off-main work shipped: the report window, one day earlier for clock skew, 30 days later for merges that land after it. */
 const SHIP_LOOKBACK_MS = 24 * 60 * 60 * 1000
 const SHIP_LOOKAHEAD_MS = 30 * 24 * 60 * 60 * 1000
+const MAX_COPY_CANDIDATES = 20
 
 /** `<sha> -> <patch-id>` for the given commits. */
 function patchIds(cwd: string, shas: string[]): Map<string, string> {
@@ -373,7 +374,7 @@ function patchIds(cwd: string, shas: string[]): Map<string, string> {
  */
 function findShippedOffMain(
   cwd: string,
-  offMain: ReadonlyArray<{ sha: string; committedAt: number; tree: string; signature: string }>,
+  offMain: ReadonlyArray<{ sha: string; committedAt: number; tree: string; authoredAt: string; subject: string }>,
   mainRefs: readonly string[],
   since: Date,
   until: Date,
@@ -386,13 +387,14 @@ function findShippedOffMain(
   ]
 
   const latestByTree = new Map<string, { sha: string; committedAt: number }>()
-  const mainBySignature = new Map<string, string[]>()
+  const mainByAuthorTime = new Map<string, string[]>()
+  const mainBySubject = new Map<string, string[]>()
   for (const line of listGit(['log', ...mainRefs, ...window, '--format=%H %T %ct %at|%s'], cwd).split('\n')) {
     const [head = '', ...subject] = line.split('|')
     const [sha, tree, committed, authoredAt] = head.split(' ')
     if (!sha || !tree || !committed) continue
-    const signature = `${authoredAt}\t${subject.join('|')}`
-    mainBySignature.set(signature, [...(mainBySignature.get(signature) ?? []), sha])
+    if (authoredAt) mainByAuthorTime.set(authoredAt, [...(mainByAuthorTime.get(authoredAt) ?? []), sha])
+    mainBySubject.set(subject.join('|'), [...(mainBySubject.get(subject.join('|')) ?? []), sha])
     const seen = latestByTree.get(tree)
     if (!seen || Number(committed) > seen.committedAt) latestByTree.set(tree, { sha, committedAt: Number(committed) })
   }
@@ -407,12 +409,17 @@ function findShippedOffMain(
     if (twin) shipped.set(commit.sha, twin)
   }
 
-  // Patch-ids only where a rebase or cherry-pick could have made a copy: it
-  // keeps the author time and subject. Diffing every branch commit instead
-  // ran to gigabytes on a busy repository.
-  const pending = offMain.filter(commit => !shipped.has(commit.sha) && mainBySignature.has(commit.signature))
+  // Patch-ids only where a rebase or cherry-pick could have made a copy: one
+  // keeps the author time or the subject. Diffing every branch commit instead
+  // ran to gigabytes on a busy repository. A subject repeated on main more
+  // than MAX_COPY_CANDIDATES times pairs with its newest occurrences only.
+  const candidates = (commit: { authoredAt: string; subject: string }) => [...new Set([
+    ...(mainByAuthorTime.get(commit.authoredAt) ?? []),
+    ...(mainBySubject.get(commit.subject) ?? []).slice(0, MAX_COPY_CANDIDATES),
+  ])]
+  const pending = offMain.filter(commit => !shipped.has(commit.sha) && candidates(commit).length > 0)
   if (pending.length > 0) {
-    const twins = pending.flatMap(commit => mainBySignature.get(commit.signature)!)
+    const twins = [...new Set(pending.flatMap(candidates))]
     const mainByPatch = new Map<string, string>()
     for (const [sha, patchId] of patchIds(cwd, twins)) mainByPatch.set(patchId, sha)
     for (const [sha, patchId] of patchIds(cwd, pending.map(c => c.sha))) {
