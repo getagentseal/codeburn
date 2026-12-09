@@ -81,6 +81,10 @@ const RANGE = {
   end: new Date('2026-01-02T00:00:00.000Z'),
 }
 
+// Windows clear of the 10:30 feature-x commit, which ships in the first test.
+const laterWindow = { firstTimestamp: '2026-01-01T13:00:00.000Z', lastTimestamp: '2026-01-01T14:00:00.000Z' }
+const quietWindow = { firstTimestamp: '2026-01-01T20:00:00.000Z', lastTimestamp: '2026-01-01T21:00:00.000Z' }
+
 async function categorize(repoDir: string, session: SessionSummary): Promise<string> {
   parseAllSessionsMock.mockResolvedValue(projectOf([session], repoDir))
   const summary = await computeYield(RANGE)
@@ -130,17 +134,18 @@ describe('yield merged-branch rescue (issue #1442)', () => {
 
   it('keeps an abandoned session abandoned when its branch never merged', async () => {
     git(repoDir, ['switch', '-c', 'feature-unmerged'])
-    realCommit(repoDir, 'feat: never ships', 'unmerged.txt', 'wip\n', '2026-01-01T10:40:00Z')
+    realCommit(repoDir, 'feat: never ships', 'unmerged.txt', 'wip\n', '2026-01-01T13:40:00Z')
     git(repoDir, ['switch', 'main'])
 
-    const category = await categorize(repoDir, makeSession({ sessionId: 'unmerged-session', branch: 'feature-unmerged' }))
+    // Its own window: the 10:30 feature-x commit shipped and would count.
+    const category = await categorize(repoDir, makeSession({ sessionId: 'unmerged-session', branch: 'feature-unmerged', ...laterWindow }))
     expect(category).toBe('abandoned')
   })
 
   it('never rescues through the main branch itself', async () => {
     // A branch-less session that shipped nothing stays abandoned; a session
     // recorded on main must not be rescued just because main is merged into main.
-    const category = await categorize(repoDir, makeSession({ sessionId: 'main-session', branch: 'main' }))
+    const category = await categorize(repoDir, makeSession({ sessionId: 'main-session', branch: 'main', ...quietWindow }))
     expect(category).toBe('abandoned')
   })
 
@@ -152,7 +157,7 @@ describe('yield merged-branch rescue (issue #1442)', () => {
     git(repoDir, ['switch', '-c', 'feature-parked', 'main'])
     git(repoDir, ['switch', 'main'])
 
-    const category = await categorize(repoDir, makeSession({ sessionId: 'parked-branch-session', branch: 'feature-parked' }))
+    const category = await categorize(repoDir, makeSession({ sessionId: 'parked-branch-session', branch: 'feature-parked', ...quietWindow }))
     expect(category).toBe('abandoned')
   })
 
@@ -293,5 +298,100 @@ describe('yield: main is the local default branch or its remote-tracking ref', (
 
     const session = makeSession({ sessionId: 'squash-upstream', branch: 'feature-y', firstTimestamp: '2026-01-01T15:00:00.000Z', lastTimestamp: '2026-01-01T16:00:00.000Z' })
     expect(await categorizeIn(session)).toBe('productive')
+  })
+})
+
+describe('yield: work that shipped to main without its commit being an ancestor', () => {
+  const dirs: string[] = []
+  const at = (iso: string) => ({ GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso })
+
+  async function newRepo(): Promise<string> {
+    const repo = await mkdtemp(join(tmpdir(), 'codeburn-yield-shipped-'))
+    dirs.push(repo)
+    git(repo, ['init', '-b', 'main'])
+    git(repo, ['config', 'user.email', 'test@example.com'])
+    git(repo, ['config', 'user.name', 'Test'])
+    realCommit(repo, 'chore: base', 'base.txt', 'base\n', '2025-12-01T09:00:00Z')
+    return repo
+  }
+
+  async function categorizeIn(repo: string, session: SessionSummary = makeSession({ sessionId: 'worker' })): Promise<string> {
+    parseAllSessionsMock.mockResolvedValue([{ project: 'app', projectPath: repo, sessions: [session] } as ProjectSummary])
+    const summary = await computeYield(RANGE)
+    return summary.details[0]!.category
+  }
+
+  function squashOntoMain(repo: string, branch: string, iso: string): void {
+    git(repo, ['switch', 'main'])
+    git(repo, ['merge', '--squash', branch], at(iso))
+    git(repo, ['commit', '-m', `squash ${branch}`], at(iso))
+  }
+
+  afterAll(async () => {
+    for (const dir of dirs) await rm(dir, { recursive: true, force: true })
+  })
+
+  it('(a) counts a commit whose patch was cherry-picked onto main', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-a'])
+    realCommit(repo, 'feat: picked', 'a.txt', 'a\n', '2026-01-01T10:30:00Z')
+    const sha = git(repo, ['rev-parse', 'HEAD'])
+    git(repo, ['switch', 'main'])
+    realCommit(repo, 'chore: main moved', 'other.txt', 'other\n', '2026-01-02T09:00:00Z')
+    git(repo, ['cherry-pick', sha], at('2026-01-03T09:00:00Z'))
+
+    expect(await categorizeIn(repo)).toBe('productive')
+  })
+
+  it('(b) counts a commit squash-merged onto main after its branch was deleted', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-b'])
+    realCommit(repo, 'feat: squashed', 'b.txt', 'b\n', '2026-01-01T10:30:00Z')
+    squashOntoMain(repo, 'feature-b', '2026-01-04T09:00:00Z')
+    git(repo, ['branch', '-D', 'feature-b'])
+
+    expect(await categorizeIn(repo)).toBe('productive')
+  })
+
+  it('(c) counts a commit whose branch tip was squash-merged later, with no branch name recorded', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-c'])
+    realCommit(repo, 'feat: first half', 'c1.txt', 'c1\n', '2026-01-01T10:30:00Z')
+    realCommit(repo, 'feat: second half', 'c2.txt', 'c2\n', '2026-01-01T18:00:00Z')
+    squashOntoMain(repo, 'feature-c', '2026-01-04T09:00:00Z')
+
+    expect(await categorizeIn(repo)).toBe('productive')
+  })
+
+  it('keeps a commit that only restores an older main state abandoned, with or without its branch name', async () => {
+    const repo = await newRepo()
+    realCommit(repo, 'feat: on main', 'm.txt', 'm\n', '2025-12-10T09:00:00Z')
+    git(repo, ['switch', '-c', 'restore-old'])
+    git(repo, ['rm', '-q', 'm.txt'])
+    git(repo, ['commit', '-m', 'revert to the base tree'], at('2026-01-01T10:30:00Z'))
+    git(repo, ['switch', 'main'])
+
+    expect(await categorizeIn(repo)).toBe('abandoned')
+    expect(await categorizeIn(repo, makeSession({ sessionId: 'named', branch: 'restore-old' }))).toBe('abandoned')
+  })
+
+  it('keeps squash-shipped work reverted when the squash commit was reverted on main', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-r'])
+    realCommit(repo, 'feat: undone later', 'r.txt', 'r\n', '2026-01-01T10:30:00Z')
+    squashOntoMain(repo, 'feature-r', '2026-01-04T09:00:00Z')
+    git(repo, ['revert', '--no-edit', 'HEAD'], at('2026-01-05T09:00:00Z'))
+
+    expect(await categorizeIn(repo)).toBe('reverted')
+  })
+
+  it('keeps a commit on a never-merged branch abandoned', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-dead'])
+    realCommit(repo, 'feat: never ships', 'dead.txt', 'dead\n', '2026-01-01T10:30:00Z')
+    git(repo, ['switch', 'main'])
+    realCommit(repo, 'chore: main moved', 'other.txt', 'other\n', '2026-01-02T09:00:00Z')
+
+    expect(await categorizeIn(repo)).toBe('abandoned')
   })
 })

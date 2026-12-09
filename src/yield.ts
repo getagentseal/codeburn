@@ -291,8 +291,10 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
   const sinceStr = since.toISOString()
   const untilStr = until.toISOString()
 
+  // --reflog: a squash-merged branch is often deleted, leaving its commits
+  // reachable only from reflogs; without it they could never be attributed.
   const log = runGit(
-    ['log', '--all', `--since=${sinceStr}`, `--until=${untilStr}`, '--format=%H|%aI|%s'],
+    ['log', '--all', '--reflog', `--since=${sinceStr}`, `--until=${untilStr}`, '--format=%H|%aI|%ct|%T'],
     cwd
   )
 
@@ -302,22 +304,123 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
     (runGit(['log', ...mainRefs, '--format=%H'], cwd) ?? '').split('\n').filter(Boolean)
   )
   const revertedShas = getRevertedShas(cwd)
+  const isReverted = (sha: string) => revertedShas.has(sha.toLowerCase()) ||
+    revertedShas.has(sha.toLowerCase().slice(0, 7))
 
-  return log.split('\n').filter(Boolean).map(line => {
-    const [sha] = line.split('|')
-    const timestamp = line.split('|')[1] ?? ''
+  const rows = log.split('\n').filter(Boolean).map(line => {
+    const [sha = '', author = '', committed = '', tree = ''] = line.split('|')
+    return { sha, timestamp: new Date(author), committedAt: Number(committed), tree }
+  })
+  const offMain = rows.filter(row => !mainCommits.has(row.sha))
+  const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until) : new Map<string, string>()
+
+  return rows.map(({ sha, timestamp }) => {
+    const twin = shippedVia.get(sha)
     return {
       sha,
-      timestamp: new Date(timestamp),
-      inMain: mainCommits.has(sha),
+      timestamp,
+      inMain: mainCommits.has(sha) || twin !== undefined,
       // wasReverted: matches when ANY later commit's body says
       // "This reverts commit <sha>". Compare against the full SHA AND its
       // 7-char short prefix to be safe; git revert sometimes records the
-      // short form.
-      wasReverted: revertedShas.has(sha.toLowerCase()) ||
-                   revertedShas.has(sha.toLowerCase().slice(0, 7)),
+      // short form. Work that shipped under another SHA is reverted when
+      // that main commit was.
+      wasReverted: isReverted(sha) || (twin !== undefined && isReverted(twin)),
     }
   })
+}
+
+/** Main commits that can prove off-main work shipped: the report window, one day earlier for clock skew, 30 days later for merges that land after it. */
+const SHIP_LOOKBACK_MS = 24 * 60 * 60 * 1000
+const SHIP_LOOKAHEAD_MS = 30 * 24 * 60 * 60 * 1000
+
+function runGitWithInput(args: string[], cwd: string, input: string): string {
+  try {
+    return execFileSync('git', args, { cwd, input, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 512 * 1024 * 1024 })
+  } catch {
+    return ''
+  }
+}
+
+/** `<sha> -> <patch-id>` for the commits a `git log -p` selection prints. */
+function patchIds(cwd: string, logArgs: string[], input = ''): Map<string, string> {
+  const diff = runGitWithInput(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', ...logArgs], cwd, input)
+  const ids = new Map<string, string>()
+  if (!diff) return ids
+  for (const line of runGitWithInput(['patch-id', '--stable'], cwd, diff).split('\n')) {
+    const [patchId, sha] = line.split(' ')
+    if (patchId && sha) ids.set(sha, patchId)
+  }
+  return ids
+}
+
+/**
+ * Off-main commits whose work reached main anyway, mapped to the main commit
+ * that proves it: (a) a main commit with the same patch-id (cherry-pick,
+ * rebase); (b) a main commit, created after the commit, whose tree equals the
+ * commit's own tree (single-commit squash); (c) a local or remote-tracking
+ * branch containing the commit whose tip tree equals the tree of a main commit
+ * created after that tip (squash of the whole branch). A tree match against an
+ * OLDER main commit never counts: restoring an earlier state is not shipping.
+ * Only main commits near the report window are read, which bounds the work.
+ */
+function findShippedOffMain(
+  cwd: string,
+  offMain: ReadonlyArray<{ sha: string; committedAt: number; tree: string }>,
+  mainRefs: readonly string[],
+  since: Date,
+  until: Date,
+): Map<string, string> {
+  const shipped = new Map<string, string>()
+  if (mainRefs.length === 0) return shipped
+  const window = [
+    `--since=${new Date(since.getTime() - SHIP_LOOKBACK_MS).toISOString()}`,
+    `--until=${new Date(until.getTime() + SHIP_LOOKAHEAD_MS).toISOString()}`,
+  ]
+
+  const latestByTree = new Map<string, { sha: string; committedAt: number }>()
+  for (const line of (runGit(['log', ...mainRefs, ...window, '--format=%H %T %ct'], cwd) ?? '').split('\n')) {
+    const [sha, tree, committed] = line.split(' ')
+    if (!sha || !tree || !committed) continue
+    const seen = latestByTree.get(tree)
+    if (!seen || Number(committed) > seen.committedAt) latestByTree.set(tree, { sha, committedAt: Number(committed) })
+  }
+  if (latestByTree.size === 0) return shipped
+  const mainAfter = (tree: string, committedAt: number): string | undefined => {
+    const main = latestByTree.get(tree)
+    return main && main.committedAt > committedAt ? main.sha : undefined
+  }
+
+  for (const commit of offMain) {
+    const twin = mainAfter(commit.tree, commit.committedAt)
+    if (twin) shipped.set(commit.sha, twin)
+  }
+
+  const mainByPatch = new Map<string, string>()
+  for (const [sha, patchId] of patchIds(cwd, [...mainRefs, ...window])) mainByPatch.set(patchId, sha)
+  const pending = offMain.filter(commit => !shipped.has(commit.sha))
+  if (pending.length > 0) {
+    for (const [sha, patchId] of patchIds(cwd, ['--no-walk=unsorted', '--stdin'], pending.map(c => c.sha).join('\n') + '\n')) {
+      const twin = mainByPatch.get(patchId)
+      if (twin) shipped.set(sha, twin)
+    }
+  }
+
+  const offMainShas = new Set(offMain.map(commit => commit.sha))
+  const sinceSeconds = (since.getTime() - SHIP_LOOKBACK_MS) / 1000
+  const refs = runGit(['for-each-ref', '--format=%(refname) %(tree) %(committerdate:unix)', 'refs/heads', 'refs/remotes'], cwd) ?? ''
+  for (const line of refs.split('\n')) {
+    const [ref, tree, committed] = line.split(' ')
+    if (!ref || !tree || !committed || mainRefs.includes(ref) || ref.endsWith('/HEAD')) continue
+    // A tip older than the window cannot contain a commit made inside it.
+    if (Number(committed) < sinceSeconds) continue
+    const twin = mainAfter(tree, Number(committed))
+    if (!twin) continue
+    for (const sha of (runGit(['rev-list', ref, '--not', ...mainRefs], cwd) ?? '').split('\n')) {
+      if (offMainShas.has(sha) && !shipped.has(sha)) shipped.set(sha, twin)
+    }
+  }
+  return shipped
 }
 
 function sessionWindow(session: SessionSummary): SessionWindow | null {
@@ -357,8 +460,10 @@ function refMatchesSessionBranch(ref: string, branch: string): boolean {
 /** What one ref can prove about work having shipped. */
 type BranchEvidence = {
   readonly ref: string
-  /** Tip tree hash: the squash signature is this tree existing on main. */
+  /** Tip tree hash: the squash signature is this tree on a main commit made after the tip. */
   readonly tree: string
+  /** Tip committer time, unix seconds. */
+  readonly committedAt: number
   /** Merge-base tree: the branch must carry changes beyond it. */
   readonly baseTree: string | null
   /** Author dates of the branch's own commits (`base..ref`), for the per-session cut. */
@@ -366,8 +471,8 @@ type BranchEvidence = {
 }
 
 type MergedBranchIndex = {
-  /** All tree hashes reachable on main, for squash-merge detection. */
-  readonly mainTrees: ReadonlySet<string>
+  /** Each tree hash reachable on main, with the newest main commit time that has it (unix seconds). */
+  readonly mainTrees: ReadonlyMap<string, number>
   /** Every matching ref per session-observed branch name — local AND remote-tracking. */
   readonly branches: ReadonlyMap<string, readonly BranchEvidence[]>
   /** The main branch's own short name, so it can never rescue a session. */
@@ -382,7 +487,8 @@ type MergedBranchIndex = {
  * The signature that survives is the TREE: the squashed commit's tree is
  * byte-identical to the branch tip's. The rule therefore requires the branch
  * to carry commits of its own (tip tree differs from its merge-base tree, and
- * `base..ref` is non-empty) and its tip tree to match a commit on main.
+ * `base..ref` is non-empty) and its tip tree to match a main commit made
+ * after the tip.
  *
  * Ancestry is deliberately NOT a rule: a branch that never advanced past an
  * old main commit is an ancestor of main by construction, and rescuing through
@@ -397,8 +503,12 @@ function buildMergedBranchIndex(
 ): MergedBranchIndex | null {
   if (wanted.size === 0 || mainRefs.length === 0) return null
 
-  const mainLog = runGit(['log', ...mainRefs, '--format=%T'], gitDir) ?? ''
-  const mainTrees = new Set(mainLog.split('\n').filter(Boolean))
+  const mainLog = runGit(['log', ...mainRefs, '--format=%T %ct'], gitDir) ?? ''
+  const mainTrees = new Map<string, number>()
+  for (const line of mainLog.split('\n')) {
+    const [tree, committed] = line.split(' ')
+    if (tree && committed) mainTrees.set(tree, Math.max(mainTrees.get(tree) ?? 0, Number(committed)))
+  }
 
   // Collect EVERY matching ref per branch name: a stale local copy that does
   // not qualify must not hide a remote-tracking ref that does (and vice
@@ -410,13 +520,13 @@ function buildMergedBranchIndex(
     const evidence: BranchEvidence[] = []
     for (const ref of allRefs) {
       if (!refMatchesSessionBranch(ref, branch)) continue
-      const tree = runGit(['rev-parse', `${ref}^{tree}`], gitDir)
-      if (!tree) continue
+      const [tree, committed] = (runGit(['log', '-1', '--format=%T %ct', ref], gitDir) ?? '').split(' ')
+      if (!tree || !committed) continue
       const base = runGit(['merge-base', ref, ...mainRefs], gitDir)
       const baseTree = base ? runGit(['rev-parse', `${base}^{tree}`], gitDir) : null
       const ownLog = base ? runGit(['log', '--format=%aI', `${base}..${ref}`], gitDir) ?? '' : ''
       const commitDates = ownLog.split('\n').filter(Boolean).map(d => new Date(d))
-      evidence.push({ ref, tree, baseTree, commitDates })
+      evidence.push({ ref, tree, committedAt: Number(committed), baseTree, commitDates })
     }
     if (evidence.length > 0) branches.set(branch, evidence)
   }
@@ -438,7 +548,8 @@ function sessionBranchShipped(session: SessionSummary, branches: ReadonlySet<str
     for (const evidence of index.branches.get(branch) ?? []) {
       if (evidence.commitDates.length === 0) continue
       if (evidence.tree === evidence.baseTree) continue
-      if (!index.mainTrees.has(evidence.tree)) continue
+      // Restoring an older main state is not shipping: the main commit must come after the tip.
+      if ((index.mainTrees.get(evidence.tree) ?? 0) <= evidence.committedAt) continue
       if (evidence.commitDates.some(date => date >= window.start && date <= window.end)) return true
     }
   }
