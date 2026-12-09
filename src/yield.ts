@@ -1,6 +1,6 @@
 import { execFileSync } from 'child_process'
-import { realpathSync } from 'fs'
-import { resolve } from 'path'
+import { existsSync, realpathSync } from 'fs'
+import { dirname, isAbsolute, join, relative, resolve } from 'path'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { filterProjectsByName, parseAllSessions } from './parser.js'
@@ -11,7 +11,7 @@ import type { DateRange, ProjectSummary, SessionSummary } from './types.js'
 export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
 /** Bumped when the rules that sort sessions change, so shares measured under different rules are never compared. */
-export const YIELD_RULES_VERSION = 2
+export const YIELD_RULES_VERSION = 3
 
 export type SessionYield = {
   sessionId: string
@@ -669,6 +669,8 @@ type RepoGroup = {
   gitDir: string | null
   /** False for a repository with no commit on any ref, or whose commits git could not list: nothing to judge against. */
   hasHistory: boolean
+  /** No repository, or a readable one with no commits: the sessions may be judged where they worked (R6). */
+  noHistory: boolean
 }
 
 type RepoIdentityMode = 'project-path' | 'trusted-session-cwd'
@@ -710,13 +712,15 @@ function buildRepoGroups(
             commits = null
           }
         }
+        const anyCommit = identity !== null && commits !== null && !!runGit(['rev-list', '-n', '1', '--all'], identity.gitDir)
         group = {
           commits: commits ?? [],
           sessions: [],
           projectNames: [],
           ownIdentity: [],
           gitDir: identity?.gitDir ?? null,
-          hasHistory: identity !== null && commits !== null && !!runGit(['rev-list', '-n', '1', '--all'], identity.gitDir),
+          hasHistory: anyCommit,
+          noHistory: identity === null || (commits !== null && !anyCommit),
         }
         repoGroups.set(groupKey, group)
       }
@@ -740,6 +744,148 @@ type JudgedSession = {
   /** Lazy: the branch-name squash rescue reads git, so it runs only when a verdict needs it. */
   /** Null when the check could not be completed (git failed). */
   rescued: () => boolean | null
+  /** R6: the repository the session worked in, and the commits it has evidence for there. */
+  redirect?: { repoKey: string; credited: CommitInfo[] }
+  /** Own folder has no history to check (R6 applies). */
+  noHistory: boolean
+}
+
+// --- R6: where a session worked, when its own folder has no history ---
+
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+/** E1: a commit made within this long after the `git commit` call. */
+const COMMIT_AFTER_CALL_S = 10 * 60
+
+type WorkRepo = { identity: RepoIdentity; top: string }
+
+/** The repository a path sits in, found from the folder that holds `.git`; null when the folder is gone. */
+function workRepoOf(dir: string, cache: Map<string, RepoIdentity | null>): WorkRepo | null {
+  if (!isTrustedAbsoluteWorkingDirectory(dir) || !existsSync(dir)) return null
+  for (let top = dir; ; top = dirname(top)) {
+    if (existsSync(join(top, '.git'))) {
+      const identity = resolveRepoIdentity(top, cache)
+      return identity ? { identity, top } : null
+    }
+    if (dirname(top) === top) return null
+  }
+}
+
+/** Git's subject: the first paragraph of the message on one line. */
+function messageSubject(message: string): string {
+  return (message.split(/\n\s*\n/)[0] ?? '').split('\n').map(line => line.trim()).join(' ').trim()
+}
+
+function unquote(word: string): string {
+  if (word.startsWith("'")) return word.slice(1, -1)
+  if (word.startsWith('"')) return word.slice(1, -1).replace(/\\(["\\$`])/g, '$1')
+  return word
+}
+
+/** The subject of the first `-m` message after a `git commit`: `-m "..."`, `-m '...'`, or `-m "$(cat <<'EOF' ... EOF)"`. */
+function commitSubject(rest: string): string | null {
+  const flag = /\s(?:-[a-zA-Z]*m|--message)(?:=|\s+)/.exec(rest)
+  if (!flag) return null
+  const value = rest.slice(flag.index + flag[0].length)
+  const heredoc = /^"\$\(cat\s+<<-?\s*['"]?(\w+)['"]?\s*\n([\s\S]*?)\n\s*\1\s*\n?\s*\)"/.exec(value)
+  if (heredoc) return messageSubject(heredoc[2]!) || null
+  const quoted = /^("(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|]+)/.exec(value)
+  return quoted ? messageSubject(unquote(quoted[1]!)) || null : null
+}
+
+/** Git invocations in a shell command: the directory each runs in (`git -C`, or a preceding `cd`), and a commit's subject. */
+function gitInvocations(command: string): Array<{ dir: string; subject: string | null; isCommit: boolean }> {
+  // Here-document bodies are message text, never commands.
+  const bodies: Array<[number, number]> = []
+  for (const m of command.matchAll(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n([\s\S]*?)\n\s*\1\b/g)) {
+    bodies.push([m.index!, m.index! + m[0].length])
+  }
+  const inBody = (at: number) => bodies.some(([from, to]) => at > from && at < to)
+  const found: Array<{ dir: string; subject: string | null; isCommit: boolean }> = []
+  let cwd: string | null = null
+  const word = `("[^"]*"|'[^']*'|[^\\s;&|()]+)`
+  for (const m of command.matchAll(new RegExp(`(?:^|[\\s;&|(])(?:cd\\s+${word}|git((?:\\s+-C\\s+${word})?)\\s+([a-z][a-z-]*))`, 'g'))) {
+    if (inBody(m.index!)) continue
+    if (m[1] !== undefined) {
+      const dir = unquote(m[1])
+      cwd = isAbsolute(dir) ? dir : cwd ? join(cwd, dir) : null
+      continue
+    }
+    const explicit = m[3] !== undefined ? unquote(m[3]) : null
+    const dir = explicit === null ? cwd : isAbsolute(explicit) ? explicit : cwd ? join(cwd, explicit) : null
+    if (!dir) continue
+    const isCommit = m[4] === 'commit'
+    found.push({ dir, isCommit, subject: isCommit ? commitSubject(command.slice(m.index! + m[0].length)) : null })
+  }
+  return found
+}
+
+type RepoActivity = { info: Map<string, CommitInfo>; list: Array<{ sha: string; committedAt: number; authoredAt: number; subject: string; files: Set<string> }> }
+
+/**
+ * R6. For a session whose own folder has no history: the repository most of its
+ * tool calls point at (files it edited or wrote, directories of git commands it
+ * ran), and the commits there it has evidence for: (E1) a commit whose subject
+ * equals that of a `git commit` it ran there, made within 10 minutes after the
+ * call; (E2) a commit inside its window that changes a file it edited there.
+ * Timing alone is never evidence.
+ */
+function locateWork(
+  session: SessionSummary,
+  identityCache: Map<string, RepoIdentity | null>,
+  activityOf: (repo: WorkRepo) => RepoActivity | null,
+): { repoKey: string; credited: CommitInfo[] } | null {
+  const votes = new Map<string, { repo: WorkRepo; count: number }>()
+  const edits = new Map<string, Set<string>>()
+  const commitCalls: Array<{ key: string; at: number; subject: string }> = []
+  const vote = (repo: WorkRepo) => {
+    const entry = votes.get(repo.identity.key) ?? { repo, count: 0 }
+    entry.count++
+    votes.set(repo.identity.key, entry)
+  }
+  for (const turn of session.turns) {
+    for (const call of turn.assistantCalls) {
+      for (const tool of (call.toolSequence ?? []).flat()) {
+        if (tool.file && EDIT_TOOLS.has(tool.tool)) {
+          const repo = workRepoOf(dirname(tool.file), identityCache)
+          if (!repo) continue
+          vote(repo)
+          const files = edits.get(repo.identity.key) ?? new Set<string>()
+          files.add(relative(repo.top, tool.file))
+          edits.set(repo.identity.key, files)
+        }
+        if (!tool.command) continue
+        const voted = new Set<string>()
+        for (const git of gitInvocations(tool.command)) {
+          const repo = workRepoOf(git.dir, identityCache)
+          if (!repo) continue
+          // One vote per tool call and repository, however many git commands it chains.
+          if (!voted.has(repo.identity.key)) vote(repo)
+          voted.add(repo.identity.key)
+          if (git.isCommit && git.subject) commitCalls.push({ key: repo.identity.key, at: Date.parse(call.timestamp) / 1000, subject: git.subject })
+        }
+      }
+    }
+  }
+  const winner = [...votes.values()].sort((a, b) => b.count - a.count || (a.repo.identity.key < b.repo.identity.key ? -1 : 1))[0]
+  if (!winner) return null
+  const activity = activityOf(winner.repo)
+  if (!activity) return null
+  const key = winner.repo.identity.key
+  const window = sessionWindow(session)
+  const credited = new Set<string>()
+  for (const call of commitCalls) {
+    if (call.key !== key) continue
+    const made = activity.list.find(c => c.subject === call.subject && c.committedAt >= call.at && c.committedAt <= call.at + COMMIT_AFTER_CALL_S)
+    if (made) credited.add(made.sha)
+  }
+  const edited = edits.get(key)
+  if (edited && window) {
+    for (const c of activity.list) {
+      const at = c.authoredAt * 1000
+      if (at >= window.start.getTime() && at <= window.end.getTime() && [...c.files].some(f => edited.has(f))) credited.add(c.sha)
+    }
+  }
+  return { repoKey: key, credited: [...credited].flatMap(sha => activity.info.get(sha) ?? []) }
 }
 
 /**
@@ -789,6 +935,35 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
 
   const repoGroups = buildRepoGroups(projects, range)
   const judged: JudgedSession[] = []
+  const identityCache = new Map<string, RepoIdentity | null>()
+  const activities = new Map<string, RepoActivity | null>()
+  const activityOf = (repo: WorkRepo): RepoActivity | null => {
+    const key = repo.identity.key
+    if (!activities.has(key)) {
+      let activity: RepoActivity | null = null
+      try {
+        const group = repoGroups.get(key)
+        const commits = group?.hasHistory
+          ? group.commits
+          : getCommitsInRange(repo.identity.gitDir, range.start, range.end, getMainRefs(repo.identity.gitDir))
+        const log = listGit(['log', '--all', '--reflog', `--since=${range.start.toISOString()}`, `--until=${range.end.toISOString()}`,
+          '--name-only', '--format=%x1e%H %ct %at %s'], repo.identity.gitDir)
+        const list = log.split('\x1e').filter(Boolean).map(record => {
+          const [head = '', ...files] = record.split('\n')
+          const [sha = '', committed = '', authored = '', ...subject] = head.split(' ')
+          return { sha, committedAt: Number(committed), authoredAt: Number(authored), subject: subject.join(' '), files: new Set(files.filter(Boolean)) }
+        })
+        // A repository with no history cannot be where the work is judged.
+        if (commits.length > 0 || runGit(['rev-list', '-n', '1', '--all'], repo.identity.gitDir)) {
+          activity = { info: new Map(commits.map(c => [c.sha, c])), list }
+        }
+      } catch {
+        activity = null
+      }
+      activities.set(key, activity)
+    }
+    return activities.get(key)!
+  }
 
   for (const [groupKey, group] of repoGroups) {
     const attributions = attributeCommits(group.sessions, group.commits)
@@ -821,6 +996,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         lostTo: attributions[index]?.lostTo ?? new Set(),
         hasHistory: group.hasHistory,
         rescued: () => rescueIfShipped(session, sessionBranches(session)),
+        noHistory: group.noHistory,
+        ...(group.noHistory ? { redirect: locateWork(session, identityCache, activityOf) ?? undefined } : {}),
       })
     }
   }
@@ -836,6 +1013,22 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (!family) familyCommits.set(keys[index]!, family = { all: [], byRepo: new Map() })
     family.all.push(...member.commits)
     family.byRepo.set(member.repoKey, [...(family.byRepo.get(member.repoKey) ?? []), ...member.commits])
+  }
+
+  // R6 pools: a redirected member without credited commits of its own takes the
+  // verdict of its family's commits in the repository it worked in, never
+  // anything else. Sessions R6 does not redirect keep the pools above.
+  // An un-located member whose folder has no history counts as having no
+  // repository and takes the verdict of all the family's commits.
+  const workedPools = new Map<string, CommitInfo[]>()
+  const workedAll = new Map<string, CommitInfo[]>()
+  for (const [index, member] of judged.entries()) {
+    const own = member.redirect ? member.redirect.credited : member.commits
+    const repoKey = member.redirect?.repoKey ?? member.repoKey
+    if (own.length === 0 || repoKey === null) continue
+    const poolKey = `${keys[index]!}\0${repoKey}`
+    workedPools.set(poolKey, [...(workedPools.get(poolKey) ?? []), ...own])
+    workedAll.set(keys[index]!, [...(workedAll.get(keys[index]!) ?? []), ...own])
   }
 
   // A lone session's verdict: its own commits, ambiguous only when it lost a
@@ -864,7 +1057,17 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   for (const [index, member] of judged.entries()) {
     const key = keys[index]!
     let category: YieldCategory
-    if (member.commits.length > 0) {
+    if (member.redirect) {
+      // R6: judged only on commits it has evidence for; absence of evidence is
+      // no verdict, so it never becomes abandoned on that alone.
+      const pool = member.redirect.credited.length > 0
+        ? member.redirect.credited
+        : workedPools.get(`${key}\0${member.redirect.repoKey}`)
+      category = pool?.length ? categorizeSession(true, pool, false).category : 'untracked'
+    } else if (member.noHistory) {
+      const pool = workedAll.get(key)
+      category = pool?.length ? categorizeSession(true, pool, false).category : judgeAlone(member, key)
+    } else if (member.commits.length > 0) {
       category = judgeAlone(member, key)
     } else {
       // No commits of its own: take the verdict of the family's commits in
@@ -885,7 +1088,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       cost,
       category,
       // The session's own attributed commits, never the family's.
-      commitCount: categorizeSession(!!member.session.firstTimestamp, member.commits, false).commitCount,
+      commitCount: categorizeSession(!!member.session.firstTimestamp, member.redirect?.credited ?? member.commits, false).commitCount,
     })
   }
 

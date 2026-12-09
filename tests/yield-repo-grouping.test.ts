@@ -312,3 +312,131 @@ describe('yield git listings', () => {
     }
   })
 })
+
+describe('yield R6: a session whose own folder has no history is judged where it worked', () => {
+  const dirs: string[] = []
+  type Tool = { tool: string; file?: string; command?: string }
+  const worked = (calls: Array<[string, Tool[]]>): Partial<SessionSummary> => ({
+    turns: [{
+      userMessage: 'work', timestamp: calls[0]![0], sessionId: 's', category: 'coding', retries: 0, hasEdits: true,
+      assistantCalls: calls.map(([timestamp, tools]) => ({ provider: 'claude', timestamp, toolSequence: tools.map(t => [t]) })),
+    }] as unknown as SessionSummary['turns'],
+  })
+  const commitCmd = (dir: string, subject: string) => `git -C ${dir} add -A && git -C ${dir} commit -m "${subject}"`
+  const heredocCmd = (dir: string, subject: string) => `cd ${dir} && git commit -m "$(cat <<'EOF'\n${subject}\n\nBody line.\nEOF\n)"`
+
+  async function setup(): Promise<{ start: string; target: string }> {
+    const start = await mkdtemp(join(tmpdir(), 'codeburn-yield-r6-start-'))
+    const target = await mkdtemp(join(tmpdir(), 'codeburn-yield-r6-target-'))
+    dirs.push(start, target)
+    initRepo(start)
+    initRepo(target)
+    await writeFile(join(target, 'base.txt'), 'base\n')
+    commitAt(target, 'chore: base', '2025-06-01T09:00:00Z')
+    return { start, target }
+  }
+  async function commitIn(dir: string, file: string, subject: string, iso: string): Promise<void> {
+    await writeFile(join(dir, file), `${subject}\n`)
+    commitAt(dir, subject, iso)
+  }
+  async function run(projects: Array<{ projectPath: string | undefined; sessions: SessionSummary[] }>) {
+    parseAllSessionsMock.mockResolvedValue(projects.map(p => ({ project: 'app', ...p })) as unknown as ProjectSummary[])
+    const summary = await computeYield(range)
+    return { summary, category: (id: string) => summary.details.find(d => d.sessionId === id)!.category }
+  }
+
+  afterAll(async () => {
+    for (const dir of dirs) await rm(dir, { recursive: true, force: true })
+  })
+
+  it('(E1) credits the commit whose subject matches a git commit it ran there, -m or here-document', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'a.txt', 'feat: plain message', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'b.txt', 'feat: heredoc message', '2026-01-01T10:41:00Z')
+    const plain = makeSession({ sessionId: 'plain', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: plain message') }]]]) })
+    const heredoc = makeSession({ sessionId: 'heredoc', ...worked([['2026-01-01T10:40:30.000Z', [{ tool: 'Bash', command: heredocCmd(target, 'feat: heredoc message') }]]]) })
+    const { summary, category } = await run([{ projectPath: start, sessions: [plain, heredoc] }])
+
+    expect(category('plain')).toBe('productive')
+    expect(category('heredoc')).toBe('productive')
+    expect(summary.details.find(d => d.sessionId === 'plain')!.commitCount).toBe(1)
+  })
+
+  it('(E2) credits a commit in its window that changes a file it edited there', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'edited.txt', 'feat: someone committed it', '2026-01-01T10:45:00Z')
+    const editor = makeSession({ sessionId: 'editor', ...worked([['2026-01-01T10:20:00.000Z', [{ tool: 'Edit', file: join(target, 'edited.txt') }]]]) })
+    const { category } = await run([{ projectPath: undefined, sessions: [editor] }])
+
+    expect(category('editor')).toBe('productive')
+  })
+
+  it('never credits on timing alone, and absence of evidence stays untracked, not abandoned', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'c.txt', 'feat: someone else', '2026-01-01T10:31:00Z')
+    const s = makeSession({ sessionId: 'nearby', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: a different subject') }]]]) })
+    const late = makeSession({ sessionId: 'too-late', ...worked([['2026-01-01T10:00:00.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: someone else') }]]]) })
+    const { category } = await run([{ projectPath: start, sessions: [s, late] }])
+
+    expect(category('nearby')).toBe('untracked')
+    expect(category('too-late')).toBe('untracked')
+  })
+
+  it('judges a credited commit that never reached main as abandoned', async () => {
+    const { start, target } = await setup()
+    git(target, ['switch', '-q', '-c', 'never-merged'])
+    await commitIn(target, 'd.txt', 'feat: parked', '2026-01-01T10:31:00Z')
+    git(target, ['switch', '-q', 'main'])
+    const s = makeSession({ sessionId: 'parked', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: parked') }]]]) })
+    const { category } = await run([{ projectPath: start, sessions: [s] }])
+
+    expect(category('parked')).toBe('abandoned')
+  })
+
+  it('gives a located member without evidence the family verdict in that repository only; an unlocated one takes all family commits', async () => {
+    const { start, target } = await setup()
+    const other = await mkdtemp(join(tmpdir(), 'codeburn-yield-r6-other-'))
+    dirs.push(other)
+    initRepo(other)
+    await commitIn(other, 'o.txt', 'chore: other repo', '2025-06-01T09:00:00Z')
+    await commitIn(target, 'e.txt', 'feat: parent shipped', '2026-01-01T10:31:00Z')
+    const child = (id: string, extra: Partial<SessionSummary>) => makeSession({
+      sessionId: id, isSidechain: true, parentSessionId: 'parent',
+      lineage: { parentSessionId: 'parent', role: 'child', evidence: 'provider-recorded' }, ...extra,
+    })
+    const parent = makeSession({ sessionId: 'parent', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: parent shipped') }]]]) })
+    const sameRepo = child('agent-same', worked([['2026-01-01T12:00:00.000Z', [{ tool: 'Bash', command: `git -C ${target} status` }]]]))
+    const otherRepo = child('agent-other', worked([['2026-01-01T12:00:00.000Z', [{ tool: 'Bash', command: `git -C ${other} status` }]]]))
+    const unlocated = child('agent-nowhere', worked([['2026-01-01T12:00:00.000Z', []]]))
+    const { category } = await run([{ projectPath: start, sessions: [parent, sameRepo, otherRepo, unlocated] }])
+
+    expect(category('parent')).toBe('productive')
+    expect(category('agent-same')).toBe('productive')
+    expect(category('agent-other')).toBe('untracked')
+    expect(category('agent-nowhere')).toBe('productive')
+  })
+
+  it('never redirects a session whose own folder has history, and leaves its attribution unchanged', async () => {
+    const { target } = await setup()
+    const own = await mkdtemp(join(tmpdir(), 'codeburn-yield-r6-own-'))
+    dirs.push(own)
+    initRepo(own)
+    await commitIn(own, 'x.txt', 'chore: own history', '2025-06-01T09:00:00Z')
+    await commitIn(target, 'f.txt', 'feat: shared', '2026-01-01T10:31:00Z')
+    const tools = worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: shared') }]]])
+    const inOwnRepo = makeSession({ sessionId: 'has-history', ...tools })
+    // Same window in the target repo: it keeps the commit whether or not a redirected session is also credited.
+    const local = makeSession({ sessionId: 'local', firstTimestamp: '2026-01-01T10:20:00.000Z', lastTimestamp: '2026-01-01T10:40:00.000Z' })
+    const { start } = await setup()
+    const redirected = makeSession({ sessionId: 'redirected', ...tools })
+    const { category } = await run([
+      { projectPath: own, sessions: [inOwnRepo] },
+      { projectPath: target, sessions: [local] },
+      { projectPath: start, sessions: [redirected] },
+    ])
+
+    expect(category('has-history')).toBe('abandoned')
+    expect(category('local')).toBe('productive')
+    expect(category('redirected')).toBe('productive')
+  })
+})

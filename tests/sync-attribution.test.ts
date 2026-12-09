@@ -353,6 +353,31 @@ describe('computeAttributionRecords', () => {
     }
   })
 
+  it('sends nothing for a session yield judges where it worked (R6 is yield only)', async () => {
+    const target = await mkdtemp(join(tmpdir(), 'codeburn-attr-r6-target-'))
+    const start = await mkdtemp(join(tmpdir(), 'codeburn-attr-r6-start-'))
+    try {
+      initRepo(target)
+      initRepo(start)
+      git(target, ['remote', 'add', 'origin', 'git@github.com:acme/worked-here.git'])
+      await writeFile(join(target, 'file.txt'), 'x\n')
+      commitAt(target, 'feat: made elsewhere', '2026-01-01T10:31:00Z')
+      const redirected = makeSession({
+        sessionId: 'redirected', workingDirectory: start,
+        firstTimestamp: '2026-01-01T10:00:00.000Z', lastTimestamp: '2026-01-01T11:00:00.000Z',
+        turns: [{
+          userMessage: 'work', timestamp: '2026-01-01T10:30:30.000Z', sessionId: 'redirected', category: 'coding', retries: 0, hasEdits: true,
+          assistantCalls: [{ provider: 'claude', timestamp: '2026-01-01T10:30:30.000Z', toolSequence: [[{ tool: 'Bash', command: `git -C ${target} commit -m "feat: made elsewhere"` }]] }],
+        }] as unknown as SessionSummary['turns'],
+      })
+      const records = computeAttributionRecords([{ project: 'start', projectPath: start, sessions: [redirected] }] as ProjectSummary[], range)
+      expect(records).toEqual([])
+    } finally {
+      await rm(target, { recursive: true, force: true })
+      await rm(start, { recursive: true, force: true })
+    }
+  })
+
   it('fallback sessions cannot steal a commit from a genuine session', async () => {
     const cwdRepo = await mkdtemp(join(tmpdir(), 'codeburn-attr-steal-'))
     try {
