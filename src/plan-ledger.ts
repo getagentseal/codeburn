@@ -148,7 +148,8 @@ export function buildLedger(input: LedgerInput): Ledger {
     }
     if (runs.length === 0) runs.push([...group].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)))
     runs.forEach((run, index) => {
-      const plan = run[0]!.plan ?? null
+      // A line merged from several spellings of one plan shows the latest.
+      const plan = run.at(-1)!.plan ?? null
       const next = runs[index + 1]
       const endsOn = ends.filter(e => samePlan(provider, e.plan, plan) && e.end >= day(run[0]!.at) && (!next || e.end < day(next[0]!.at))).map(e => e.end).sort().at(-1)
       const state = next || (endsOn && endsOn < today) ? 'ended' : 'current'
@@ -182,9 +183,11 @@ export function buildLedger(input: LedgerInput): Ledger {
   }
 
   for (const plan of input.typedPlans ?? []) {
+    const listed = plan.provider === 'claude' ? input.list.find(entry => samePlan('claude', entry.tier, plan.plan)) : undefined
     lines.push({
       provider: plan.provider, account: null, plan: plan.plan, planFrom: ['typed by you'],
       price: { monthly: plan.monthly, currency: plan.currency, source: 'typed by you', typedAt: plan.typedAt, from: plan.from },
+      ...(listed ? { listPrice: { monthly: listed.monthly, currency: listed.currency, since: listed.since } } : {}),
       state: plan.from > today ? 'upcoming' : plan.end && plan.end < today ? 'ended' : 'current',
       typed: { id: plan.id, label: plan.label, count: plan.count, from: plan.from, ...(plan.end ? { end: plan.end } : {}) },
     })
@@ -203,7 +206,8 @@ export function buildLedger(input: LedgerInput): Ledger {
   const total: Record<string, number> = {}
   let unpriced = 0
   for (const line of lines) {
-    if (line.withoutAccount || line.includedIn || line.state !== 'current') continue
+    // A line whose plan was never reported (R14) is neither priced nor unpriced.
+    if (line.withoutAccount || line.includedIn || line.state !== 'current' || line.plan === null) continue
     if (!line.price) unpriced++
     else if (line.price.source !== 'free plan') total[line.price.currency] = Math.round(((total[line.price.currency] ?? 0) + line.price.monthly * (line.typed?.count ?? 1)) * 100) / 100
   }
@@ -477,16 +481,16 @@ export function renderLedger(ledger: Ledger, opts: { color?: boolean } = {}): st
     line.provider,
     line.account ? cleanLabel(line.account.label) : line.typed ? `${cleanLabel(line.typed.label)} (${line.typed.id})` : line.withoutAccount ? 'none (whole tool)' : 'account unknown',
     line.account?.marker ?? '',
-    line.plan === null ? 'not recorded' : cleanText(line.plan),
+    line.plan === null ? 'not reported' : cleanText(line.plan),
     line.typed ? 'typed by you, never seen by this tool' : line.planFrom.join(', '),
     line.firstSeen && line.lastSeen ? `${day(line.firstSeen)} to ${day(line.lastSeen)}` : '',
     line.includedIn ? `included in ${lineName(line.includedIn)}`
-      : !line.price ? 'unknown'
+      : !line.price ? (line.plan === null ? '' : 'unknown')
       : line.price.source === 'free plan' ? '0 (free plan)'
       : line.typed && line.typed.count > 1 ? `${line.typed.count} × ${money(line.price.monthly, line.price.currency)}`
       : money(line.price.monthly, line.price.currency),
     line.includedIn || !line.price ? '' : priceSource(line),
-    line.state === 'upcoming' ? `starts ${line.typed?.from}`
+    line.state === 'upcoming' ? `starts on ${line.typed?.from}`
       : line.state === 'ended' ? `ended ${line.typed?.end ?? lineEnd(line)}`
       : line.endsOn ?? line.typed?.end ? `ends on ${line.endsOn ?? line.typed!.end}` : line.state,
   ])

@@ -133,6 +133,10 @@ describe('codeburn plans', () => {
     expect(cli(['plans', 'include', 'aaaa', 'bbbbbb2']).stderr).toContain('Other lines are included in claude Home box (aaaaaa100000), so it cannot be included in another line.')
     expect(cli(['plans', 'remove-include', 'cursor']).status).toBe(0)
     expect((await readConfigFile()).includedIn).toBeUndefined()
+    expect(cli(['plans', 'end', 'aaaa', '2026-08-01']).status).toBe(0)
+    const ended = cli(['plans', 'include', 'cursor', 'aaaa'])
+    expect(ended.status).toBe(1)
+    expect(ended.stderr).toContain('claude Home box (aaaaaa100000) has ended, so nothing can be included in it.')
   }, 60_000)
 
   it('L15: types an end, refuses one before the line began, and removes it', async () => {

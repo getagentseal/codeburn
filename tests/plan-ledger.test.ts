@@ -404,3 +404,50 @@ describe('L17 and rulings on edge cases', () => {
     expect(ledger([], { budgets }).budgets[0]!.owner).toBe('Client org (organisation never seen)')
   })
 })
+
+describe('rulings R14 to R21', () => {
+  const A = '100000000001'
+  const one = (plans: [string | undefined, string][], more: Partial<LedgerInput> = {}) => ledger(plans.map(([plan, at]) => seen(A, undefined, plan, at)), more)
+
+  it('R14: an account never seen with a plan name is "not reported", neither priced nor unpriced', () => {
+    const result = ledger([...FIVE, seen('600000000006', undefined, '', '2026-09-01T00:00:00Z', '/n')])
+    expect(result.lines.find(l => l.account?.marker === '600000000006')).toMatchObject({ plan: null, price: null, state: 'current' })
+    expect(result.unpriced).toBe(4)
+    expect(result.total).toEqual({ USD: 20 })
+    expect(renderLedger(result, { color: false })).toMatch(/600000000006\s+│\s+not reported/)
+  })
+
+  it('R15: only current lines are counted as having no price', () => {
+    const result = one([['Team', '2026-03-01T00:00:00Z'], ['Pro', '2026-05-01T00:00:00Z']])
+    expect(result.lines.map(l => [l.plan, l.state, l.price?.monthly ?? null])).toEqual([['Team', 'ended', null], ['Pro', 'current', 20]])
+    expect(result.unpriced).toBe(0)
+  })
+
+  it('R16: for A, B, A, B the first B is ignored and the last B accepted', () => {
+    const { lines } = one([['Pro', '2026-03-01T00:00:00Z'], ['Max 5x', '2026-03-02T00:00:00Z'], ['Pro', '2026-03-03T00:00:00Z'], ['Max 5x', '2026-03-04T00:00:00Z']])
+    expect(lines.map(l => [l.plan, l.firstSeen, l.lastSeen])).toEqual([
+      ['Pro', '2026-03-01T00:00:00Z', '2026-03-03T00:00:00Z'], ['Max 5x', '2026-03-04T00:00:00Z', '2026-03-04T00:00:00Z'],
+    ])
+  })
+
+  it('R17: a line merged from two spellings shows the latest one', () => {
+    expect(one([['Ultra', '2026-03-01T00:00:00Z'], ['Max 20x', '2026-04-01T00:00:00Z']]).lines[0]!.plan).toBe('Max 20x')
+  })
+
+  it('R19 and R20: a future typed plan line starts on its date and is not counted; a listed plan shows the list price beside', () => {
+    const typedPlans = [
+      { id: 't1', provider: 'claude', label: 'Spare', plan: 'Max 5x', monthly: 90, currency: 'EUR', count: 1, from: '2026-11-01', typedAt: '2026-12-01T00:00:00Z' },
+      { id: 't2', provider: 'claude', label: 'Later', plan: 'Pro', monthly: 20, currency: 'USD', count: 2, from: '2027-01-01', typedAt: '2026-12-01T00:00:00Z' },
+    ]
+    const result = ledger([], { typedPlans })
+    expect(result.lines[0]!.listPrice).toEqual({ monthly: 100, currency: 'USD', since: '2026-04-24' })
+    expect(result.total).toEqual({ EUR: 90 })
+    const table = renderLedger(result, { color: false })
+    expect(table).toContain("list price 100.00 USD, in CodeBurn's list since 2026-04-24")
+    expect(table).toContain('starts on 2027-01-01')
+  })
+
+  it('R21: matching never repairs a name', () => {
+    expect(one([['Max20x', '2026-03-01T00:00:00Z']]).lines[0]!.price).toBeNull()
+  })
+})
