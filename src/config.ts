@@ -18,6 +18,9 @@ export type Plan = {
   setAt: string
 }
 
+/** A monthly price typed for one account; `account` is the Claude account marker, absent for a provider with no accounts. */
+export type AccountPrice = { provider: string; account?: string; monthly: number; currency: string; from: string; typedAt: string }
+
 export type PlanConfig = Omit<Plan, 'provider' | 'setAt'> & Partial<Pick<Plan, 'provider' | 'setAt'>>
 export type PlanConfigMap = Partial<Record<PlanProvider, PlanConfig>>
 export type PlanMap = Partial<Record<PlanProvider, Plan>>
