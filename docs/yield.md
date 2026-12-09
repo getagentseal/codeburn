@@ -35,3 +35,5 @@ A session is checked against the git repository of its own project folder, never
 Known limit: a commit no ref or reflog can reach any more (worktree removed, branch force-deleted and its reflog expired) cannot be found, so its session stays abandoned.
 
 When git fails while listing a repository's commits or trees (a damaged repository, say), that repository's sessions are untracked rather than guessed abandoned or productive.
+
+Every git command `yield` runs only reads. Each runs with lazy fetching of missing objects switched off (`GIT_NO_LAZY_FETCH=1`, honoured by git 2.44 and later), with no prompt, no optional lock writes and no signature program, and with any `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` or `GIT_ALTERNATE_OBJECT_DIRECTORIES` from your environment removed. Because older git ignores that switch, a repository that is a partial clone (a promisor remote, or `extensions.partialClone` set) never gets the reads that need trees or blobs: there, matching a copied commit by its patch, crediting by edited files and searching unreachable commits are skipped, and every other rule still applies.

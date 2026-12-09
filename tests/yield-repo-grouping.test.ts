@@ -292,6 +292,42 @@ describe('yield git listings', () => {
     }
   }, 60_000)
 
+  it('never fetches into a partial clone whose remote is gone, and still judges a commit on main', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-partial-'))
+    try {
+      const source = join(root, 'source')
+      const clone = join(root, 'clone')
+      const marker = join(root, 'transport-ran')
+      await mkdir(source)
+      initRepo(source)
+      git(source, ['config', 'uploadpack.allowFilter', 'true'])
+      await writeFile(join(source, 'f.txt'), 'one\n')
+      commitAt(source, 'chore: base', '2025-06-01T10:00:00Z')
+      git(source, ['switch', '-q', '-c', 'topic'])
+      await writeFile(join(source, 'f.txt'), 'two on a branch\n')
+      commitAt(source, 'feat: same subject', '2026-01-01T10:20:00Z')
+      git(source, ['switch', '-q', 'main'])
+      await writeFile(join(source, 'f.txt'), 'two\n')
+      commitAt(source, 'feat: same subject', '2026-01-01T10:30:00Z')
+      await writeFile(join(source, 'f.txt'), 'three\n')
+      commitAt(source, 'chore: later', '2026-01-01T10:40:00Z')
+      git(root, ['clone', '-q', '--filter=blob:none', `file://${source}`, clone])
+      // Any fetch now runs this transport, which leaves a marker and fails.
+      const transport = join(root, 'transport.sh')
+      await writeFile(transport, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 })
+      git(clone, ['config', 'protocol.ext.allow', 'always'])
+      git(clone, ['config', 'remote.origin.url', `ext::${transport}`])
+      await rm(source, { recursive: true, force: true })
+
+      parseAllSessionsMock.mockResolvedValue([{ project: 'app', projectPath: clone, sessions: [makeSession({ sessionId: 'partial' })] } as ProjectSummary])
+      const summary = await computeYield(range)
+      expect(summary.details[0]).toMatchObject({ sessionId: 'partial', category: 'productive' })
+      expect(existsSync(marker)).toBe(false)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('reports a session untracked, not productive or abandoned, when git cannot list the history', async () => {
     const repoDir = await mkdtemp(join(tmpdir(), 'codeburn-yield-broken-'))
     try {

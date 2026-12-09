@@ -66,9 +66,21 @@ const SAFE_REF_PATTERN = /^[A-Za-z0-9._/\-]+$/
 // Node's 1 MB default would cut off a commit or tree list from a long history.
 const GIT_MAX_BUFFER = 512 * 1024 * 1024
 
+/**
+ * Every git call reads only: no lazy fetch of a partial clone's missing
+ * objects (that would run the remote's transport), no prompt, no optional
+ * lock writes, no signature program, and no caller variable that points git
+ * at another repository.
+ */
+function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[name]
+  return env
+}
+
 /** Throws when git fails or its output overflows: for lists a verdict depends on. */
 function listGit(args: string[], cwd: string, input?: string): string {
-  return execFileSync('git', args, { cwd, input, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
+  return execFileSync('git', ['-c', 'log.showSignature=false', ...args], { cwd, input, env: gitEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
 }
 
 function runGit(args: string[], cwd: string): string | null {
@@ -77,6 +89,16 @@ function runGit(args: string[], cwd: string): string | null {
   } catch {
     return null
   }
+}
+
+/**
+ * A partial clone fetches missing objects on demand, and the switch that
+ * forbids it exists only in newer git, so reads that need trees or blobs
+ * (patches, changed paths, every object) are never made there.
+ */
+function isPartialClone(cwd: string): boolean {
+  const config = runGit(['config', '--get-regexp', '^(extensions\\.partialclone|remote\\..*\\.promisor)$'], cwd) ?? ''
+  return config.split('\n').some(line => line.startsWith('extensions.partialclone ') || /\.promisor true$/i.test(line))
 }
 
 type RepoIdentity = {
@@ -364,7 +386,7 @@ function changedPaths(cwd: string, since: Date, until: Date, listings: Listings)
   let listing = listings.get(cwd)
   if (listing) return listing
   listing = new Map()
-  const log = listGit(['log', '--all', '--reflog', '--no-renames', '--name-only',
+  const log = listGit(['log', '--all', '--reflog', ...(isPartialClone(cwd) ? [] : ['--no-renames', '--name-only']),
     `--since=${new Date(since.getTime() - SHIP_LOOKBACK_MS).toISOString()}`,
     `--until=${new Date(until.getTime() + SHIP_LOOKAHEAD_MS).toISOString()}`,
     '--format=%x1e%H %ct %at %s'], cwd)
@@ -469,7 +491,7 @@ function findShippedOffMain(
     ...(mainBySubject.get(commit.subject) ?? []).slice(0, MAX_COPY_CANDIDATES),
     ...(mainByPaths.get(offMainPaths.get(commit.sha) ?? '') ?? []).slice(0, MAX_COPY_CANDIDATES),
   ])]
-  const pending = unshipped.filter(commit => candidates(commit).length > 0)
+  const pending = isPartialClone(cwd) ? [] : unshipped.filter(commit => candidates(commit).length > 0)
   if (pending.length > 0) {
     const twins = [...new Set(pending.flatMap(candidates))]
     const mainByPatch = new Map<string, string>()
