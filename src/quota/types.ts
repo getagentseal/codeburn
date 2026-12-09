@@ -24,6 +24,8 @@ export type QuotaProvider = {
   notes?: string[]
   /** Why there is no reading, where the connection state alone cannot say it. */
   reason?: 'appNotRunning' | 'unreadableAnswer' | 'requestRefused'
+  /** Which Antigravity source gave the reading. */
+  source?: 'cli' | 'local'
 }
 
 export type ProviderName = QuotaProvider['provider']

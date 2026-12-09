@@ -25,16 +25,16 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { loadLastReadings, saveLastReadings } from './last-reading.js'
+import { loadLastReadings, saveLastReadings, type CliOutcome, type LastReading } from './last-reading.js'
 import { fraction, sanitizeError } from './security.js'
-import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
+import type { QuotaProvider, QuotaWindow } from './types.js'
 
 const SUMMARY_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary'
 const STATUS_PATH = '/exa.language_server_pb.LanguageServerService/GetUserStatus'
 const LOCAL_TIMEOUT_MS = 3_000
 const AGY_TIMEOUT_MS = 10_000
 const AGY_MAX_OUTPUT = 1024 * 1024
-const CLI_SOURCE_FOOTER = ['Source: Antigravity CLI']
+const CLI_SOURCE = 'Source: Antigravity CLI'
 // Callers poll `quota` every two minutes; `agy usage` asks Google each time it runs.
 const CLI_MIN_INTERVAL_MS = 5 * 60_000
 const CLI_ATTEMPT_KEY = 'antigravity-cli-attempt'
@@ -57,8 +57,8 @@ export type AntigravityDeps = {
   findAgy: () => string | null
   /// Runs `agy usage --json`.
   runAgy: (file: string) => Promise<AgyRun>
-  /// When `agy usage` was last started, kept in the last-readings store.
-  cliAttempts: { last: () => Promise<number | null>; record: (at: Date) => Promise<void> }
+  /// The last `agy usage` attempt (its time, outcome and, when good, its windows), kept in the last-readings store.
+  cliAttempts: { last: () => Promise<LastReading | null>; record: (attempt: LastReading) => Promise<void> }
   now: () => Date
   /// Which process listing to ask for. Injected so both branches are testable from either OS.
   platform: string
@@ -118,14 +118,11 @@ function runAgyUsage(file: string): Promise<AgyRun> {
 }
 
 const storedCliAttempts: AntigravityDeps['cliAttempts'] = {
-  last: async () => {
-    const at = (await loadLastReadings()).readings[CLI_ATTEMPT_KEY]?.at
-    return at ? Date.parse(at) : null
-  },
-  record: async at => {
+  last: async () => (await loadLastReadings()).readings[CLI_ATTEMPT_KEY] ?? null,
+  record: async attempt => {
     const { readings, writable } = await loadLastReadings()
     if (!writable) return
-    readings[CLI_ATTEMPT_KEY] = { at: at.toISOString(), windows: [] }
+    readings[CLI_ATTEMPT_KEY] = attempt
     await saveLastReadings(readings)
   },
 }
@@ -385,14 +382,36 @@ function connected(windows: QuotaWindow[], planLabel: string | null, footerLines
   return { provider: 'antigravity', connection: 'connected', primary: sorted[0] ?? null, details: sorted, planLabel, footerLines }
 }
 
-async function readAgyUsage(deps: AntigravityDeps, file: string): Promise<QuotaProvider> {
-  const run = await deps.runAgy(file)
-  if (run.timedOut) return { ...empty('transientFailure'), footerLines: ['The Antigravity CLI did not answer within 10 seconds.'] }
+function cliFailure(outcome: Exclude<CliOutcome, 'ok'>): QuotaProvider {
+  switch (outcome) {
+    case 'timedOut': return { ...empty('transientFailure'), footerLines: ['The Antigravity CLI did not answer within 10 seconds.'] }
+    case 'signedOut': return empty('disconnected')
+    case 'failed': return { ...empty('transientFailure'), footerLines: ['The Antigravity CLI could not report usage.'] }
+    case 'unreadable': return empty('disconnected', 'unreadableAnswer')
+  }
+}
+
+async function readAgyUsage(deps: AntigravityDeps, file: string): Promise<{ outcome: CliOutcome; windows: QuotaWindow[] }> {
+  let run: AgyRun
+  try { run = await deps.runAgy(file) } catch (error) {
+    console.warn(`Antigravity CLI quota unavailable: ${sanitizeError(error)}`)
+    return { outcome: 'failed', windows: [] }
+  }
+  if (run.timedOut) return { outcome: 'timedOut', windows: [] }
   const body = parseJson(run.stdout) as Record<string, unknown> | null
-  if (body?.status !== 'SUCCESS' && SIGNED_OUT.test(`${run.stderr}\n${run.stdout}`)) return empty('disconnected')
-  if (run.code !== 0) return { ...empty('transientFailure'), footerLines: ['The Antigravity CLI could not report usage.'] }
+  if (body?.status !== 'SUCCESS' && SIGNED_OUT.test(`${run.stderr}\n${run.stdout}`)) return { outcome: 'signedOut', windows: [] }
+  if (run.code !== 0) return { outcome: 'failed', windows: [] }
   const windows = decodeAgyUsage(body)
-  return windows.length > 0 ? connected(windows, null, CLI_SOURCE_FOOTER) : empty('disconnected', 'unreadableAnswer')
+  return { outcome: windows.length > 0 ? 'ok' : 'unreadable', windows }
+}
+
+function cliConnected(windows: QuotaWindow[], footer: string): QuotaProvider {
+  return { ...connected(windows, null, [footer]), source: 'cli' }
+}
+
+function readAgo(at: number, now: number): string {
+  const minutes = Math.round((now - at) / 60_000)
+  return minutes < 1 ? 'just now' : `${minutes} min ago`
 }
 
 /// Most specific first: when both sources fail, the one that knows more is reported.
@@ -410,23 +429,24 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
   if (!agy) return local
   const now = resolved.now().getTime()
   const last = await resolved.cliAttempts.last().catch(() => null)
-  if (last !== null && last <= now && now - last < CLI_MIN_INTERVAL_MS) {
-    // Not live: the stored reading, if any, is attached where readings are remembered.
-    const next = new Date(last + CLI_MIN_INTERVAL_MS).toLocaleTimeString()
-    return {
-      ...empty('stale'),
-      footerLines: stepFooter([`CodeBurn asks the Antigravity CLI at most once every five minutes. Run this again after ${next} for a live reading.`]),
-      notes: CLI_SOURCE_FOOTER,
+  const lastAt = last ? Date.parse(last.at) : NaN
+  let outcome: CliOutcome
+  if (last?.outcome && lastAt <= now && now - lastAt < CLI_MIN_INTERVAL_MS) {
+    // A good answer under five minutes old is the reading; a failed attempt is not repeated yet.
+    if (last.outcome === 'ok') {
+      const windows = last.windows.map(w => ({ label: w.label, percent: w.usedPct / 100, resetsAt: w.resetsAt ?? null }))
+      return cliConnected(windows, `${CLI_SOURCE}, read ${readAgo(lastAt, now)}`)
     }
+    outcome = last.outcome
+  } else {
+    const result = await readAgyUsage(resolved, agy)
+    const stored = result.windows.map(w => ({ label: w.label, usedPct: Math.round(w.percent * 1000) / 10, ...(w.resetsAt ? { resetsAt: w.resetsAt } : {}) }))
+    await resolved.cliAttempts.record({ at: new Date(now).toISOString(), windows: stored, source: 'cli', outcome: result.outcome }).catch(() => {})
+    if (result.outcome === 'ok') return cliConnected(result.windows, CLI_SOURCE)
+    outcome = result.outcome
   }
-  await resolved.cliAttempts.record(new Date(now)).catch(() => {})
-  try {
-    const cli = await readAgyUsage(resolved, agy)
-    return cli.connection === 'connected' || failureRank(cli) < failureRank(local) ? cli : local
-  } catch (error) {
-    console.warn(`Antigravity CLI quota unavailable: ${sanitizeError(error)}`)
-    return local
-  }
+  const cli = cliFailure(outcome)
+  return failureRank(cli) < failureRank(local) ? cli : local
 }
 
 async function readLocalServer(resolved: AntigravityDeps): Promise<QuotaProvider> {
@@ -439,7 +459,7 @@ async function readLocalServer(resolved: AntigravityDeps): Promise<QuotaProvider
       if (candidate.extPort !== undefined && !ports.includes(candidate.extPort)) ports.push(candidate.extPort)
       for (const port of ports) {
         const found = await probePort(resolved, port, candidate.csrf, seen)
-        if (found) return connected(found.windows, found.planLabel, [])
+        if (found) return { ...connected(found.windows, found.planLabel, []), source: 'local' }
       }
     }
     return empty('disconnected', seen.answered ? 'unreadableAnswer' : seen.refused ? 'requestRefused' : 'appNotRunning')

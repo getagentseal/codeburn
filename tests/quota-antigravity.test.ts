@@ -331,37 +331,59 @@ describe('Antigravity CLI usage is started at most once every five minutes', () 
     now: () => at,
   })
 
-  it('two reads within five minutes start the command once; the second shows the kept reading', async () => {
-    expect((await readAt(minutes(0))).providers[0]!.available).toBe(true)
-    const report = await readAt(minutes(4))
+  it('a second read at four minutes is a connected row with the same windows, and the command started once', async () => {
+    const first = (await readAt(minutes(0))).providers[0]!
+    const second = (await readAt(minutes(4))).providers[0]!
     expect(runAgy).toHaveBeenCalledTimes(1)
-    const row = report.providers[0]!
-    expect(row).toMatchObject({ available: false, state: 'unavailable', notes: ['Source: Antigravity CLI'] })
-    expect(row.message).toMatch(/^CodeBurn asks the Antigravity CLI at most once every five minutes\. Run this again after .+ for a live reading\.$/)
-    expect(row.lastReading).toMatchObject({ at: minutes(0).toISOString(), windows: [{ label: 'Gemini Models · Weekly Limit Remaining', usedPct: 30 }] })
-    const table = renderQuotaTable(report, { color: false, now: minutes(4) })
-    expect(table).toContain('(4 min ago):')
-    expect(table).toContain('Source: Antigravity CLI')
+    expect(second).toMatchObject({ available: true, source: 'cli', windows: first.windows, notes: ['Source: Antigravity CLI, read 4 min ago'] })
+    expect(second.state).toBeUndefined()
+    expect(second.message).toBeUndefined()
+    expect(first.notes).toEqual(['Source: Antigravity CLI'])
   })
 
   it('a read after five minutes starts it again', async () => {
     await readAt(minutes(0))
     const report = await readAt(minutes(5))
     expect(runAgy).toHaveBeenCalledTimes(2)
-    expect(report.providers[0]!.available).toBe(true)
+    expect(report.providers[0]!.notes).toEqual(['Source: Antigravity CLI'])
   })
 
-  it('a failed call is not retried within five minutes and shows the failure with the older reading', async () => {
+  it('a failed attempt keeps its failure, with the older reading, for five minutes', async () => {
     await readAt(minutes(0))
     runAgy.mockImplementation(async () => ({ stdout: '', stderr: '', code: -1, timedOut: true }))
-    const failed = (await readAt(minutes(6))).providers[0]!
-    expect(failed).toMatchObject({ state: 'unavailable', lastReading: { at: minutes(0).toISOString() } })
-    expect(failed.message).toContain('did not answer within 10 seconds')
-    const later = (await readAt(minutes(10))).providers[0]!
+    for (const at of [6, 10]) {
+      const report = await readAt(minutes(at))
+      const row = report.providers[0]!
+      expect(row).toMatchObject({ available: false, state: 'unavailable', lastReading: { at: minutes(0).toISOString(), source: 'cli' } })
+      expect(row.message).toBe('The Antigravity CLI did not answer within 10 seconds. Wait a minute, then run this again.')
+      expect(renderQuotaTable(report, { color: false, now: minutes(at) })).toContain('Source: Antigravity CLI')
+    }
     expect(runAgy).toHaveBeenCalledTimes(2)
-    expect(later.message).toContain('at most once every five minutes')
-    expect(later.lastReading?.at).toBe(minutes(0).toISOString())
     await readAt(minutes(11))
     expect(runAgy).toHaveBeenCalledTimes(3)
+  })
+
+  it('a kept local-server reading is never labelled as the CLI', async () => {
+    const local = { id: 'antigravity' as const, name: 'Antigravity', read: () => cli.fetchAntigravityQuota({
+      platform: 'darwin', execFile, request: async () => ({ status: 200, text: JSON.stringify(summary) }), findAgy: () => null,
+    }) }
+    await collectQuota({ readers: [local], remember: true, now: () => minutes(0) })
+    runAgy.mockImplementation(async () => ({ stdout: '', stderr: '', code: 2, timedOut: false }))
+    const report = await readAt(minutes(1))
+    const row = report.providers[0]!
+    expect(row.lastReading?.source).toBe('local')
+    const table = renderQuotaTable(report, { color: false, now: minutes(1) })
+    expect(table).toContain('Source: Antigravity local server')
+    expect(table).not.toContain('Source: Antigravity CLI')
+  })
+
+  it('a kept reading without a source gets no source line', async () => {
+    writeFileSync(join(process.env.CODEBURN_CACHE_DIR!, 'quota-last-readings.json'), JSON.stringify({ version: 1, readings: {
+      antigravity: { at: minutes(0).toISOString(), windows: [{ label: 'Gemini Models · Weekly Limit Remaining', usedPct: 30 }] },
+    } }))
+    runAgy.mockImplementation(async () => ({ stdout: '', stderr: '', code: 2, timedOut: false }))
+    const report = await readAt(minutes(1))
+    expect(report.providers[0]!.lastReading?.source).toBeUndefined()
+    expect(renderQuotaTable(report, { color: false, now: minutes(1) })).not.toContain('Source:')
   })
 })

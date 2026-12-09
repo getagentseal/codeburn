@@ -61,6 +61,8 @@ export type QuotaCommandProvider = {
   lastReading?: LastReading
   /** Claude only, once more than one account or folder is known: which account this row is. */
   account?: ClaudeAccountRef
+  /** Antigravity only: which source gave the reading. */
+  source?: 'cli' | 'local'
 }
 
 /** One Claude config directory's entry in the quota payload. Without `--claude-profiles`
@@ -261,6 +263,7 @@ export function toCommandProvider(id: ProviderName, name: string, quota: QuotaPr
     ...(quota.loginExpired ? { status: 'loginExpired' as const } : {}),
     ...(state ? { state, message: messageFor(state, id, name, quota, claudeDir) } : {}),
     ...(notes.length ? { notes } : {}),
+    ...(quota.source ? { source: quota.source } : {}),
   }
 }
 
@@ -497,7 +500,7 @@ async function rememberReadings(
   for (const { row, key, folder } of rows) {
     if (row.windows === undefined) continue
     if (row.available && row.windows.length > 0) {
-      const reading = toLastReading({ plan: row.plan, windows: row.windows, folder }, now)
+      const reading = toLastReading({ plan: row.plan, windows: row.windows, folder, ...('source' in row && row.source ? { source: row.source } : {}) }, now)
       const stored = readings[key]
       const same = stored && JSON.stringify({ ...stored, at: '' }) === JSON.stringify({ ...reading, at: '' })
       if (!same || now.getTime() - Date.parse(stored.at) >= REWRITE_AFTER_MS) {
@@ -548,6 +551,8 @@ async function rememberReadings(
   }
   return remembered
 }
+
+const KEPT_SOURCE = { cli: 'Source: Antigravity CLI', local: 'Source: Antigravity local server' }
 
 function ageLabel(at: Date, now: Date): string {
   const minutes = Math.round((now.getTime() - at.getTime()) / 60_000)
@@ -612,7 +617,7 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
         const reset = window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now.getTime()
         rows.push(['', window.label, reset ? '' : `${window.usedPct}%`, reset ? 'Has reset since this reading' : resetLabel(window.resetsAt)])
       }
-      for (const note of provider.notes ?? []) rows.push(['', note, '', ''])
+      if (last.source) rows.push(['', KEPT_SOURCE[last.source], '', ''])
       continue
     }
     const title = provider.plan ? `${provider.name} (${provider.plan})` : provider.name
