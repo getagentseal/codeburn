@@ -156,6 +156,6 @@ describe('session cache round-trip for rich-capture fields', () => {
     }
 
     expect(await loads(ids.slice(0, 16))).toBe(true)
-    for (const bad of [['0f1e2d3 x'], ['0F1E2D3'], ['0f1e2d'], ['0f1e2d3a4b5c6'], [7 as unknown as string], ids]) expect(await loads(bad)).toBe(false)
+    for (const bad of [['0f1e2d3 x'], ['0F1E2D3'], ['1234567'], ['0f1e2d'], ['0f1e2d3a4b5c6'], [7 as unknown as string], ids]) expect(await loads(bad)).toBe(false)
   })
 })

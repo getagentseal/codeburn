@@ -88,7 +88,7 @@ import type {
   ToolCall,
   ToolUseBlock,
 } from './types.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID } from './types.js'
 import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
 import { extractBashCommands } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
@@ -1422,11 +1422,10 @@ export type ToolResultMeta = {
 
 const RUNS_GIT_COMMIT = /(?:^|[\s;&|(])git(?:\s+-C\s+\S+)?\s+commit\b/
 
-// Whole lowercase hex tokens of 7 to 12 characters with a letter: what a short commit id looks like.
+// Whole alphanumeric tokens that look like a short commit id.
 function printedIds(result: Record<string, unknown> | undefined): string[] {
   const stdout = typeof result?.['stdout'] === 'string' ? result['stdout'] : ''
-  const ids = [...stdout.matchAll(/(?<![0-9A-Za-z])[0-9a-f]{7,12}(?![0-9A-Za-z])/g)].map(m => m[0]).filter(id => /[a-f]/.test(id))
-  return [...new Set(ids)].slice(0, MAX_CALL_PRINTED)
+  return [...new Set(stdout.match(/[0-9A-Za-z]+/g)?.filter(token => PRINTED_ID.test(token)))].slice(0, MAX_CALL_PRINTED)
 }
 
 // The commit of the git note, then those of git's own `[<branch> <id>] <subject>`
