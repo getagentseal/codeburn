@@ -280,7 +280,16 @@ async function withConfigLock<T>(body: () => Promise<T>): Promise<T> {
   await mkdir(getConfigDir(), { recursive: true })
   const path = join(getConfigDir(), '.config.lock')
   if (process.platform === 'darwin') {
-    const handle = await open(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | O_EXLOCK_DARWIN, 0o600)
+    const started = Date.now()
+    let handle
+    // Non-blocking, so a holder that never lets go stops this after 10 seconds instead of forever.
+    while (!(handle = await open(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK | O_EXLOCK_DARWIN, 0o600).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'EAGAIN' && err.code !== 'EWOULDBLOCK') throw err
+      return undefined
+    }))) {
+      if (Date.now() - started >= 10_000) throw new Error(`Another CodeBurn program is holding the settings (${path}). Nothing was saved; try again when it is done.`)
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
     try {
       return await body()
     } finally {

@@ -315,6 +315,39 @@ describe('codeburn plans', () => {
     expect(out).toContain('100.00 USD. 3 current lines have no price.')
   }, 60_000)
 
+  it('R31: a price typed on a "not reported" line counts in the total', async () => {
+    await seed()
+    await writeFile(join(cache, 'quota-last-readings.json'), JSON.stringify({ version: 1, readings: { antigravity: { at: '2026-12-01T00:00:00Z', windows: [] }, zai: { at: '2026-12-01T00:00:00Z', windows: [] } } }))
+    const before = json()
+    expect([before.total, before.unpriced]).toEqual([{ USD: 100 }, 2])
+    ok(['plans', 'price', 'antigravity', '20', '--from', '2026-12-01'])
+    ok(['plans', 'list-price', 'zai', '3'])
+    const after = json()
+    expect([after.total, after.unpriced]).toEqual([{ USD: 123 }, 2])
+  }, 60_000)
+
+  it.runIf(process.platform === 'darwin')('R32: a typing command gives up after 10 seconds when another program holds the settings lock', async () => {
+    await seed()
+    const before = await readFile(join(config, 'config.json'), 'utf-8')
+    const holder = spawn(process.execPath, ['-e', `
+      const fs = require('fs'); const c = fs.constants
+      fs.openSync(process.argv[1], c.O_CREAT | c.O_RDWR | 0x20, 0o600)
+      process.stdout.write('locked'); setTimeout(() => {}, 40000)
+    `, join(config, '.config.lock')], { stdio: ['ignore', 'pipe', 'ignore'] })
+    try {
+      await new Promise<void>(done => holder.stdout!.once('data', () => done()))
+      const started = Date.now()
+      const result = cli(['plans', 'add', 'claude', 'Seats', '--plan', 'Team', '--price', '20'])
+      expect(Date.now() - started).toBeGreaterThanOrEqual(10_000)
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain('Another CodeBurn program is holding the settings')
+      expect(result.stderr).toContain('Nothing was saved')
+      expect(await readFile(join(config, 'config.json'), 'utf-8')).toBe(before)
+    } finally {
+      process.kill(holder.pid!)
+    }
+  }, 60_000)
+
   it('restores --verbose for plans', async () => {
     await seed()
     const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `

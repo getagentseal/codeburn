@@ -261,8 +261,8 @@ export function buildLedger(input: LedgerInput): Ledger {
   const totalCents: Record<string, number> = {}
   let unpriced = 0
   for (const line of lines) {
-    // A line whose plan was never reported is neither priced nor unpriced.
-    if (line.withoutAccount || line.includedIn || line.state !== 'current' || line.plan === null) continue
+    // A line whose plan was never reported is neither priced nor unpriced until a price is typed for it.
+    if (line.withoutAccount || line.includedIn || line.state !== 'current' || (line.plan === null && !line.price)) continue
     if (!line.price) unpriced++
     else if (line.price.source !== 'free plan') totalCents[line.price.currency] = (totalCents[line.price.currency] ?? 0) + cents(line.price.monthly) * (line.typed?.count ?? 1)
   }
