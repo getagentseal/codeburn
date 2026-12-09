@@ -13,21 +13,32 @@ export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous
 /** Bumped when the rules that sort sessions change, so shares measured under different rules are never compared. */
 export const YIELD_RULES_VERSION = 3
 
+/** Why a session could not be judged, in the order the first match wins. */
+export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'not-committed', 'outside-git', 'no-code-change'] as const
+export type UntrackedReason = typeof UNTRACKED_REASONS[number]
+
+/** `own`: judged on commits attributed or credited to the session; `family`: on its family's commits. */
+export type YieldBasis = 'own' | 'family'
+
 export type SessionYield = {
   sessionId: string
   project: string
   cost: number
   category: YieldCategory
   commitCount: number
+  basis?: YieldBasis
+  reason?: UntrackedReason
 }
 
+type YieldBucket = { cost: number; sessions: number }
+
 export type YieldSummary = {
-  productive: { cost: number; sessions: number }
-  reverted: { cost: number; sessions: number }
-  abandoned: { cost: number; sessions: number }
-  ambiguous: { cost: number; sessions: number }
-  untracked: { cost: number; sessions: number }
-  total: { cost: number; sessions: number }
+  productive: YieldBucket & { byFamily?: YieldBucket }
+  reverted: YieldBucket & { byFamily?: YieldBucket }
+  abandoned: YieldBucket & { byFamily?: YieldBucket }
+  ambiguous: YieldBucket
+  untracked: YieldBucket & { reasons?: Record<UntrackedReason, YieldBucket> }
+  total: YieldBucket
   details: SessionYield[]
 }
 
@@ -38,11 +49,11 @@ export type YieldJsonReport = {
     end: string
   }
   summary: {
-    productive: YieldBucketJson
-    reverted: YieldBucketJson
-    abandoned: YieldBucketJson
+    productive: YieldBucketJson & { byFamily?: YieldBucketJson }
+    reverted: YieldBucketJson & { byFamily?: YieldBucketJson }
+    abandoned: YieldBucketJson & { byFamily?: YieldBucketJson }
     ambiguous: YieldBucketJson
-    untracked: YieldBucketJson
+    untracked: YieldBucketJson & { reasons?: Record<UntrackedReason, YieldBucketJson> }
     total: { costUSD: number; sessions: number }
     productiveToRevertedCostRatio: number | null
   }
@@ -760,6 +771,8 @@ type RepoGroup = {
    * OWN project path. The attribution (sync) path must never egress a repo
    * the session did not record itself. */
   ownIdentity: boolean[]
+  /** Parallel to `sessions`: the provider recorded a folder for the session. */
+  folders: boolean[]
   /** A directory to run further git queries in (remote lookup); null when the group has no git identity. */
   gitDir: string | null
   /** False for a repository with no commit on any ref, or whose commits git could not list: nothing to judge against. */
@@ -814,6 +827,7 @@ function buildRepoGroups(
           sessions: [],
           projectNames: [],
           ownIdentity: [],
+          folders: [],
           gitDir: identity?.gitDir ?? null,
           hasHistory: anyCommit,
           noHistory: identity === null || (commits !== null && !anyCommit),
@@ -823,6 +837,7 @@ function buildRepoGroups(
       group.sessions.push(session)
       group.projectNames.push(project.project)
       group.ownIdentity.push(identity !== null)
+      group.folders.push(isTrustedAbsoluteWorkingDirectory(sourcePath))
     }
   }
 
@@ -844,6 +859,8 @@ type JudgedSession = {
   redirect?: { repoKey: string; credited: CommitInfo[] }
   /** Own folder has no history to check (R6 applies). */
   noHistory: boolean
+  /** The provider recorded a folder for the session. */
+  hasFolder: boolean
 }
 
 // --- R6: where a session worked, when its own folder has no history ---
@@ -937,6 +954,12 @@ type WorkScan = {
   commitCalls: Array<{ key: string; at: number; subject: string }>
   /** `git commit` calls in a directory that resolves to no repository (a removed worktree, say). */
   unresolved: Array<{ at: number; subject: string }>
+  /** It ran a `git commit` with a readable message, failed or not. */
+  ranCommit: boolean
+  /** It edited or wrote a file, inside a repository or not. */
+  edited: boolean
+  /** A tool call named an absolute file or a git directory. */
+  hasPath: boolean
 }
 
 function addVote(scan: WorkScan, repo: WorkRepo): void {
@@ -961,7 +984,7 @@ function nearestCommit<C extends { subject: string; committedAt: number }>(list:
  * calls it made there.
  */
 function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | null): WorkScan {
-  const scan: WorkScan = { votes: new Map(), edits: new Map(), commitCalls: [], unresolved: [] }
+  const scan: WorkScan = { votes: new Map(), edits: new Map(), commitCalls: [], unresolved: [], ranCommit: false, edited: false, hasPath: false }
   const vote = (repo: WorkRepo) => addVote(scan, repo)
   for (const turn of session.turns) {
     for (const call of turn.assistantCalls) {
@@ -970,7 +993,9 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
       // a commit only when it is the call's one tool and the command's last step.
       const failed = tools.length === 1 && ((call.toolErrors ?? 0) > 0 || call.interrupted === true)
       for (const tool of tools) {
+        if (tool.file && isAbsolute(tool.file)) scan.hasPath = true
         if (tool.file && EDIT_TOOLS.has(tool.tool)) {
+          scan.edited = true
           const repo = repoOf(dirname(tool.file))
           if (!repo) continue
           vote(repo)
@@ -985,6 +1010,8 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
         if (!tool.command) continue
         const voted = new Set<string>()
         for (const git of gitInvocations(tool.command)) {
+          if (git.dir) scan.hasPath = true
+          if (git.isCommit && git.subject) scan.ranCommit = true
           const repo = git.dir ? repoOf(git.dir) : null
           const evidence = git.isCommit && git.subject && !(failed && git.last)
             ? { at: Date.parse(call.timestamp) / 1000, subject: git.subject }
@@ -1031,13 +1058,16 @@ function claim<T>(claims: Map<string, Claim<T>>, key: string, owner: T, score: n
 function creditWork<T>(
   located: ReadonlyArray<{ owner: T; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }>,
   unreachableOf: (key: string) => ReadonlyArray<{ sha: string; committedAt: number; subject: string }>,
-): Map<T, Set<string>> {
+): { credited: Map<T, Set<string>>; found: Set<T> } {
   const byCall = new Map<string, Claim<T>>()
+  const found = new Set<T>()
   for (const { owner, key, scan, activity } of located) {
     for (const call of scan.commitCalls) {
       if (call.key !== key) continue
       const made = nearestCommit(activity.list, call) ?? nearestCommit(unreachableOf(key), call)
-      if (made) claim(byCall, `${key}\0${made.sha}`, owner, call.at)
+      if (!made) continue
+      found.add(owner)
+      claim(byCall, `${key}\0${made.sha}`, owner, call.at)
     }
   }
   const byFiles = new Map<string, Claim<T>>()
@@ -1060,7 +1090,7 @@ function creditWork<T>(
       credited.set(owner, (credited.get(owner) ?? new Set()).add(k.slice(k.indexOf('\0') + 1)))
     }
   }
-  return credited
+  return { credited, found }
 }
 
 /**
@@ -1114,11 +1144,11 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const projects = filterProjectsByName(parsed, projectFilter, excludeFilter)
 
   const summary: YieldSummary = {
-    productive: { cost: 0, sessions: 0 },
-    reverted: { cost: 0, sessions: 0 },
-    abandoned: { cost: 0, sessions: 0 },
+    productive: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 } },
+    reverted: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 } },
+    abandoned: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 } },
     ambiguous: { cost: 0, sessions: 0 },
-    untracked: { cost: 0, sessions: 0 },
+    untracked: { cost: 0, sessions: 0, reasons: Object.fromEntries(UNTRACKED_REASONS.map(reason => [reason, { cost: 0, sessions: 0 }])) as Record<UntrackedReason, YieldBucket> },
     total: { cost: 0, sessions: 0 },
     details: [],
   }
@@ -1128,6 +1158,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const judged: JudgedSession[] = []
   const identityCache = new Map<string, RepoIdentity | null>()
   const activities = new Map<string, RepoActivity | null>()
+  const failedRepos = new Set<string>()
   const activityOf = (key: string, repoDir: string): RepoActivity | null => {
     if (!activities.has(key)) {
       let activity: RepoActivity | null = null
@@ -1146,6 +1177,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         }
       } catch {
         activity = null
+        failedRepos.add(key)
       }
       activities.set(key, activity)
     }
@@ -1184,6 +1216,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         hasHistory: group.hasHistory,
         rescued: () => rescueIfShipped(session, sessionBranches(session)),
         noHistory: group.noHistory,
+        hasFolder: group.folders[index] ?? false,
       })
     }
   }
@@ -1239,6 +1272,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     }
   }
 
+  // Members that ran a commit call some searched repository has a match for.
+  const found = new Set<JudgedSession>()
   for (const [member, scan] of scans) {
     let tied = false
     for (const call of scan.unresolved) {
@@ -1247,6 +1282,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         return activity !== null && nearestCommit(activity.list, call) !== undefined
       })
       if (holders.length === 0) holders = [...runRepos].filter(([key]) => nearestCommit(unreachableOf(key), call) !== undefined)
+      if (holders.length > 0) found.add(member)
       if (holders.length !== 1) continue
       const [key, gitDir] = holders[0]!
       addVote(scan, { identity: { key, gitDir }, top: gitDir })
@@ -1259,8 +1295,10 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
 
   const located = [...places].map(([member, { key, activity }]) => ({ owner: member, key, scan: scans.get(member)!, window: sessionWindow(member.session), activity }))
   const credits = creditWork(located, unreachableOf)
+  for (const member of credits.found) found.add(member)
+  const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
   for (const { owner, key, activity } of located) {
-    owner.redirect = { repoKey: key, credited: [...credits.get(owner) ?? []].flatMap(sha => activity.info.get(sha) ?? unreachableInfo(key, sha) ?? []) }
+    owner.redirect = { repoKey: key, credited: [...credits.credited.get(owner) ?? []].flatMap(sha => activity.info.get(sha) ?? unreachableInfo(key, sha) ?? []) }
   }
 
   // Families: a parent session plus its subagents. Belonging to one never
@@ -1305,6 +1343,22 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     workedAll.set(keys[index]!, [...(workedAll.get(keys[index]!) ?? []), ...own])
   }
 
+  const histories = new Map<string, boolean>()
+  const hasHistoryAt = (repo: WorkRepo): boolean => {
+    const key = repo.identity.key
+    if (!histories.has(key)) histories.set(key, repoGroups.get(key)?.hasHistory || !!activities.get(key) || !!runGit(['rev-list', '-n', '1', '--all'], repo.identity.gitDir))
+    return histories.get(key)!
+  }
+  // R7: why a session could not be judged; the first that applies.
+  const untrackedReason = (member: JudgedSession): UntrackedReason => {
+    const scan = scans.get(member)
+    if (!member.noHistory || !scan || unreadable.has(member)) return 'unreadable'
+    if (!member.hasFolder && !scan.hasPath) return 'no-folder'
+    if (scan.ranCommit && !found.has(member)) return 'commit-not-found'
+    if ([...scan.edits.keys()].some(key => hasHistoryAt(scan.votes.get(key)!.repo))) return 'not-committed'
+    return scan.edited ? 'outside-git' : 'no-code-change'
+  }
+
   // A lone session's verdict: its own commits, ambiguous only when it lost a
   // commit to a session outside its family.
   const judgeAlone = (member: JudgedSession, key: string): YieldCategory => {
@@ -1331,17 +1385,19 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   for (const [index, member] of judged.entries()) {
     const key = keys[index]!
     let category: YieldCategory
+    let basis: YieldBasis = 'own'
     if (member.redirect) {
       // R6: judged only on commits it has evidence for; absence of evidence is
       // no verdict, so it never becomes abandoned on that alone.
-      const pool = member.redirect.credited.length > 0
-        ? member.redirect.credited
-        : workedPools.get(`${key}\0${member.redirect.repoKey}`)
+      const own = member.redirect.credited
+      const pool = own.length > 0 ? own : workedPools.get(`${key}\0${member.redirect.repoKey}`)
       category = pool?.length ? categorizeSession(true, pool, false).category : 'untracked'
+      if (own.length === 0) basis = 'family'
     } else if (member.noHistory) {
       // A subagent with nowhere to be judged has no evidence of what it worked on.
       const isRoot = !(member.session.lineage?.parentSessionId ?? member.session.parentSessionId)
       const pool = isRoot ? workedAll.get(key) : undefined
+      if (pool?.length) basis = 'family'
       category = pool?.length ? categorizeSession(true, pool, false).category : judgeAlone(member, key)
     } else if (member.commits.length > 0) {
       category = judgeAlone(member, key)
@@ -1350,13 +1406,19 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       // this member's repository, or in any repository when it has none.
       const family = familyCommits.get(key)
       const pool = member.repoKey === null ? family?.all : family?.byRepo.get(member.repoKey)
+      if (pool?.length) basis = 'family'
       category = pool?.length ? categorizeSession(true, pool, false).category : judgeAlone(member, key)
     }
     const cost = member.session.totalCostUSD
-    summary[category].cost += cost
-    summary[category].sessions += 1
-    summary.total.cost += cost
-    summary.total.sessions += 1
+    const add = (bucket: YieldBucket) => {
+      bucket.cost += cost
+      bucket.sessions += 1
+    }
+    add(summary[category])
+    add(summary.total)
+    const reason = category === 'untracked' ? untrackedReason(member) : undefined
+    if (reason) add(summary.untracked.reasons![reason])
+    if (basis === 'family' && (category === 'productive' || category === 'reverted' || category === 'abandoned')) add(summary[category].byFamily!)
 
     summary.details.push({
       sessionId: member.session.sessionId,
@@ -1365,10 +1427,20 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       category,
       // The session's own attributed commits, never the family's.
       commitCount: categorizeSession(!!member.session.firstTimestamp, member.redirect?.credited ?? member.commits, false).commitCount,
+      ...(reason ? { reason } : { basis }),
     })
   }
 
   return summary
+}
+
+const REASON_WORDS: Record<UntrackedReason, string> = {
+  'unreadable': 'git could not read the repository',
+  'no-folder': 'the tool recorded no folder and no file paths',
+  'commit-not-found': 'ran git commit, but no matching commit was found',
+  'not-committed': 'edited files in a repository, never committed',
+  'outside-git': 'edited files, none in a repository with history',
+  'no-code-change': 'edited no files',
 }
 
 export function formatYieldSummary(summary: YieldSummary): string {
@@ -1377,13 +1449,20 @@ export function formatYieldSummary(summary: YieldSummary): string {
   const pct = (n: number) => total.cost > 0 ? Math.round((n / total.cost) * 100) : 0
   const fmt = (n: number) => `$${n.toFixed(2)}`
 
+  const viaFamily = (bucket: { byFamily?: YieldBucket }) => bucket.byFamily?.sessions ? `, of which ${bucket.byFamily.sessions} sessions through their family` : ''
+  const reasons = UNTRACKED_REASONS.flatMap(reason => {
+    const bucket = untracked.reasons?.[reason]
+    return bucket?.sessions ? [`${' '.repeat(15)}${fmt(bucket.cost).padStart(8)} - ${bucket.sessions} sessions: ${REASON_WORDS[reason]}`] : []
+  })
+
   const lines = [
     '',
-    `Productive:  ${fmt(productive.cost).padStart(8)} (${pct(productive.cost)}%) - ${productive.sessions} sessions shipped to main`,
+    `Productive:  ${fmt(productive.cost).padStart(8)} (${pct(productive.cost)}%) - ${productive.sessions} sessions shipped to main${viaFamily(productive)}`,
     `Reverted:    ${fmt(reverted.cost).padStart(8)} (${pct(reverted.cost)}%) - ${reverted.sessions} sessions were reverted`,
-    `Abandoned:   ${fmt(abandoned.cost).padStart(8)} (${pct(abandoned.cost)}%) - ${abandoned.sessions} sessions never committed`,
+    `Abandoned:   ${fmt(abandoned.cost).padStart(8)} (${pct(abandoned.cost)}%) - ${abandoned.sessions} sessions never committed${viaFamily(abandoned)}`,
     `Ambiguous:   ${fmt(ambiguous.cost).padStart(8)} (${pct(ambiguous.cost)}%) - ${ambiguous.sessions} sessions lost commits to concurrent sessions`,
     `Untracked:   ${fmt(untracked.cost).padStart(8)} (${pct(untracked.cost)}%) - ${untracked.sessions} sessions with no git history to check`,
+    ...reasons,
     '',
     'Attribution: timestamp-window + merged-branch evidence (heuristic)',
     '',
@@ -1410,6 +1489,11 @@ export function buildYieldJsonReport(
       : 0,
   })
 
+  const withFamily = (value: YieldBucket & { byFamily?: YieldBucket }) => ({
+    ...bucket(value),
+    ...(value.byFamily ? { byFamily: bucket(value.byFamily) } : {}),
+  })
+
   return {
     period: {
       label: periodLabel,
@@ -1417,11 +1501,14 @@ export function buildYieldJsonReport(
       end: range.end.toISOString(),
     },
     summary: {
-      productive: bucket(summary.productive),
-      reverted: bucket(summary.reverted),
-      abandoned: bucket(summary.abandoned),
+      productive: withFamily(summary.productive),
+      reverted: withFamily(summary.reverted),
+      abandoned: withFamily(summary.abandoned),
       ambiguous: bucket(summary.ambiguous),
-      untracked: bucket(summary.untracked),
+      untracked: {
+        ...bucket(summary.untracked),
+        ...(summary.untracked.reasons ? { reasons: Object.fromEntries(UNTRACKED_REASONS.map(reason => [reason, bucket(summary.untracked.reasons![reason])])) as Record<UntrackedReason, YieldBucketJson> } : {}),
+      },
       total: {
         costUSD: summary.total.cost,
         sessions: summary.total.sessions,
@@ -1437,6 +1524,8 @@ export function buildYieldJsonReport(
       costUSD: detail.cost,
       category: detail.category,
       commitCount: detail.commitCount,
+      ...(detail.basis ? { basis: detail.basis } : {}),
+      ...(detail.reason ? { reason: detail.reason } : {}),
     })),
   }
 }

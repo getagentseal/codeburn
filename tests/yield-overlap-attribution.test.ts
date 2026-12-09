@@ -138,7 +138,7 @@ describe('yield attribution for overlapping sessions (issue #641)', () => {
 
     expect(summary.details).toHaveLength(1)
     expect(summary.details[0]).toMatchObject({ sessionId: 'solo', category: 'productive', commitCount: 1 })
-    expect(summary.productive).toEqual({ cost: 2, sessions: 1 })
+    expect(summary.productive).toMatchObject({ cost: 2, sessions: 1 })
     expect(summary.ambiguous).toEqual({ cost: 0, sessions: 0 })
   })
 
@@ -292,8 +292,8 @@ describe('yield: subagent families', () => {
     // Lost both commits to members: not ambiguous, takes the same-repo family verdict.
     expect(category('parent')).toBe('productive')
     expect(summary.total).toEqual({ cost: 10, sessions: 3 })
-    expect(summary.abandoned).toEqual({ cost: 3, sessions: 1 })
-    expect(summary.productive).toEqual({ cost: 7, sessions: 2 })
+    expect(summary.abandoned).toMatchObject({ cost: 3, sessions: 1 })
+    expect(summary.productive).toMatchObject({ cost: 7, sessions: 2 })
   })
 
   it('gives a member with no commits the verdict of family commits in its own repository', async () => {
@@ -349,6 +349,27 @@ describe('yield: subagent families', () => {
     expect(category('agent-w')).toBe('productive')
     expect(category('agent-i')).toBe('productive')
     expect(category('agent-o')).toBe('abandoned')
+  })
+
+  it('(R7) records whether a verdict came from the session\'s own commits or its family\'s, and splits the buckets by it', async () => {
+    const dir = await repo()
+    const parent = makeSession({ sessionId: 'p7', ...win('08:00', '20:00'), totalCostUSD: 5 })
+    const shipper = child('agent-ship7', 'p7', { ...win('10:20', '10:40'), totalCostUSD: 2 })
+    const idle = child('agent-idle7', 'p7', { ...win('20:30', '20:40'), totalCostUSD: 1 })
+    const loner = makeSession({ sessionId: 'loner', ...win('21:00', '21:10'), totalCostUSD: 4 })
+    const outsider = makeSession({ sessionId: 'outsider7', ...win('14:20', '14:40') })
+    const loser = child('agent-loser7', 'other-parent', win('14:00', '15:00'))
+    const { summary } = await run([{ projectPath: dir, sessions: [parent, shipper, idle, loner, outsider, loser] }])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('agent-ship7')).toMatchObject({ category: 'productive', basis: 'own' })
+    expect(row('p7')).toMatchObject({ category: 'productive', basis: 'family' })
+    expect(row('agent-idle7')).toMatchObject({ category: 'productive', basis: 'family' })
+    expect(row('loner')).toMatchObject({ category: 'abandoned', basis: 'own' })
+    expect(row('agent-loser7')).toMatchObject({ category: 'ambiguous', basis: 'own' })
+    expect(summary.details.every(d => !('reason' in d))).toBe(true)
+    expect(summary.productive.byFamily).toEqual({ cost: 6, sessions: 2 })
+    expect(summary.abandoned.byFamily).toEqual({ cost: 0, sessions: 0 })
   })
 
   it('(R5a) places a subagent with nowhere to be judged in the one repository of its family', async () => {

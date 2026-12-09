@@ -255,8 +255,8 @@ describe('yield sessions with no git repository to check', () => {
       expect(category('gone')).toBe('untracked')
       expect(category('empty-repo')).toBe('untracked')
       expect(category('old-repo')).toBe('abandoned')
-      expect(summary.untracked).toEqual({ cost: 9, sessions: 3 })
-      expect(summary.abandoned).toEqual({ cost: 5, sessions: 1 })
+      expect(summary.untracked).toMatchObject({ cost: 9, sessions: 3 })
+      expect(summary.abandoned).toMatchObject({ cost: 5, sessions: 1 })
 
       const buckets = [summary.productive, summary.reverted, summary.abandoned, summary.ambiguous, summary.untracked]
       expect(buckets.reduce((sum, b) => sum + b.cost, 0)).toBe(summary.total.cost)
@@ -622,6 +622,42 @@ describe('yield R6: a session whose own folder has no history is judged where it
     const { category } = await run([{ projectPath: start, sessions: [s] }])
 
     expect(category('amended')).toBe('productive')
+  })
+
+  it('(R7) says why each untracked session could not be judged, and the reasons sum to the untracked bucket', async () => {
+    const { start, target } = await setup()
+    const plain = await mkdtemp(join(tmpdir(), 'codeburn-yield-r7-plain-'))
+    const broken = (await setup()).target
+    dirs.push(plain)
+    for (const iso of ['2025-06-02T09:00:00Z', '2026-01-01T10:30:00Z']) await commitIn(broken, 'file.txt', iso, iso)
+    const root = git(broken, ['rev-list', '--max-parents=0', 'HEAD'])
+    await rm(join(broken, '.git', 'objects', root.slice(0, 2), root.slice(2)))
+    const at = '2026-01-01T10:20:00.000Z'
+    const session = (id: string, cost: number, tools: Tool[] = []) => makeSession({ sessionId: id, totalCostUSD: cost, ...(tools.length ? worked([[at, tools]]) : {}) })
+    const { summary } = await run([
+      { projectPath: broken, sessions: [session('unreadable', 1)] },
+      { projectPath: undefined, sessions: [session('no-folder', 2)] },
+      { projectPath: plain, sessions: [
+        session('commit-not-found', 4, [{ tool: 'Bash', command: commitCmd(target, 'feat: never made') }]),
+        session('not-committed', 8, [{ tool: 'Edit', file: join(target, 'base.txt') }]),
+        session('outside-git', 16, [{ tool: 'Write', file: join(plain, 'notes.md') }]),
+        session('no-code-change', 32, [{ tool: 'Read', file: join(plain, 'notes.md') }]),
+        session('idle', 64),
+      ] },
+      { projectPath: start, sessions: [session('empty-repo', 128, [{ tool: 'Edit', file: join(start, 'draft.txt') }])] },
+    ])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    for (const id of ['unreadable', 'no-folder', 'commit-not-found', 'not-committed', 'outside-git', 'no-code-change']) {
+      expect(row(id)).toMatchObject({ category: 'untracked', reason: id })
+      expect(row(id)).not.toHaveProperty('basis')
+    }
+    expect(row('idle').reason).toBe('no-code-change')
+    expect(row('empty-repo').reason).toBe('outside-git')
+    const reasons = Object.values(summary.untracked.reasons!)
+    expect(reasons.reduce((sum, r) => sum + r.cost, 0)).toBe(summary.untracked.cost)
+    expect(reasons.reduce((sum, r) => sum + r.sessions, 0)).toBe(summary.untracked.sessions)
+    expect(summary.untracked.reasons!['no-code-change']).toEqual({ cost: 96, sessions: 2 })
   })
 
   it('(E2) needs at least half of the commit files to be files it edited', async () => {

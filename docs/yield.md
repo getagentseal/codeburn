@@ -18,6 +18,19 @@ Did the spend actually ship? `codeburn yield` correlates AI sessions with git co
 | Ambiguous | Session ran parallel to another and its window's commits were attributed to the tighter one |
 | Untracked | No git history to check: the session has no repository of its own, or its repository has no commits at all. Not judged, and not counted as abandoned |
 
+Every judged session carries a `basis`: `own` when its verdict comes from commits attributed or credited to it (a session with none in its window, abandoned or ambiguous, is `own` too), `family` when it comes from its family's commits. The JSON adds `basis` to each judged row and `byFamily` (the part with basis `family`) to `summary.productive`, `summary.reverted` and `summary.abandoned`; the text report adds "of which N sessions through their family" to the productive and abandoned lines.
+
+Every untracked session carries a `reason`, the first of these that applies; `summary.untracked.reasons` gives cost and sessions for each, and they add up to the untracked bucket. The text report lists each reason with sessions under the Untracked line.
+
+| Reason | Meaning |
+|--------|---------|
+| `unreadable` | git failed for its repository |
+| `no-folder` | the tool recorded no folder, and no tool call named a file path or a git directory |
+| `commit-not-found` | it ran `git commit` with a readable message, and no matching commit exists anywhere searched |
+| `not-committed` | it edited or wrote a file inside a repository with history, and has no credited commit and no family verdict |
+| `outside-git` | it edited or wrote files, none inside a repository with history (a file in a folder that no longer exists counts here) |
+| `no-code-change` | it edited and wrote nothing |
+
 Attribution is timestamp-window based (heuristic): among the sessions whose own folder is in one repository, each commit is credited to at most one, the tightest window containing it. A session judged where it worked (see below) can be credited with a commit that one of those sessions also holds. Commits reachable only from reflogs count too, so a branch deleted after its merge is still seen. `codeburn sync push --attribution` sends only commits a branch or tag reaches, never reflog-only commits or any credit found where a session worked; its merged and reverted flags use the same checks as `yield`. The JSON report carries `methodology: "timestamp-window"`.
 
 "Main" is the local default branch together with its remote-tracking ref as it exists locally (`origin/main`, say), so pushed work counts even when your local main is behind. `yield` never runs `git fetch`, and it switches off git's on-demand fetching (see the last paragraph). A commit reached main when it is an ancestor of either, and also when it shipped under another commit:

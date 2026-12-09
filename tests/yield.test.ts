@@ -88,4 +88,36 @@ describe('buildYieldJsonReport', () => {
     expect(report.details[0]).toMatchObject({ sessionId: 'u1', category: 'untracked' })
     expect(formatYieldSummary(summary)).toMatch(/Untracked: +\$4\.00 \(50%\) - 2 sessions with no git history to check/)
   })
+
+  it('carries basis, reasons and the family share additively, and prints them in plain words', () => {
+    const none = { cost: 0, sessions: 0 }
+    const summary: YieldSummary = {
+      productive: { cost: 6, sessions: 3, byFamily: { cost: 2, sessions: 1 } },
+      reverted: { ...none, byFamily: none },
+      abandoned: { cost: 1, sessions: 1, byFamily: none },
+      ambiguous: none,
+      untracked: { cost: 3, sessions: 2, reasons: {
+        'unreadable': none, 'no-folder': none, 'commit-not-found': { cost: 1, sessions: 1 },
+        'not-committed': none, 'outside-git': none, 'no-code-change': { cost: 2, sessions: 1 },
+      } },
+      total: { cost: 10, sessions: 6 },
+      details: [
+        { sessionId: 'f', project: 'app', cost: 2, category: 'productive', commitCount: 0, basis: 'family' },
+        { sessionId: 'u', project: 'app', cost: 1, category: 'untracked', commitCount: 0, reason: 'commit-not-found' },
+      ],
+    }
+    const report = buildYieldJsonReport(summary, 'Today', { start: new Date('2026-06-14T00:00:00.000Z'), end: new Date('2026-06-14T23:59:59.999Z') })
+
+    expect(report.summary.productive).toEqual({ costUSD: 6, sessions: 3, costPercent: 60, sessionPercent: 50, byFamily: { costUSD: 2, sessions: 1, costPercent: 20, sessionPercent: 16.7 } })
+    expect(report.summary.untracked.reasons!['no-code-change']).toEqual({ costUSD: 2, sessions: 1, costPercent: 20, sessionPercent: 16.7 })
+    expect(Object.keys(report.summary.untracked.reasons!)).toHaveLength(6)
+    expect(report.details[0]).toMatchObject({ basis: 'family' })
+    expect(report.details[0]).not.toHaveProperty('reason')
+    expect(report.details[1]).toMatchObject({ reason: 'commit-not-found' })
+
+    const text = formatYieldSummary(summary)
+    expect(text).toMatch(/- 3 sessions shipped to main, of which 1 sessions through their family\n/)
+    expect(text).toMatch(/- 1 sessions never committed\n/)
+    expect(text).toMatch(/with no git history to check\n +\$1\.00 - 1 sessions: ran git commit, but no matching commit was found\n +\$2\.00 - 1 sessions: edited no files\n\n/)
+  })
 })
