@@ -1,0 +1,99 @@
+// Runs the real agy runner under plain node (bundled, no tsx in between) against a fake program
+// that ignores the stop signal and starts a sleeping grandchild holding the output pipe.
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+
+const FAKE = `#!/bin/sh
+trap '' TERM INT HUP
+here=$(dirname "$0")
+sleep 60 &
+echo $! > "$here/grandchild"
+echo $$ > "$here/child"
+wait
+`
+const PARENT = `import { runAgyUsage } from './runner.mjs'
+const [file, stopAfterMs, killAfterMs] = process.argv.slice(2)
+const run = await runAgyUsage(file, { PATH: '/usr/bin:/bin' }, { stopAfterMs: Number(stopAfterMs), killAfterMs: Number(killAfterMs) })
+process.stdout.write(JSON.stringify(run))
+`
+
+let root: string
+const started: number[] = []
+
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
+}
+
+async function waitFor(check: () => boolean, ms: number): Promise<boolean> {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
+    if (check()) return true
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  return check()
+}
+
+function readPid(file: string): number {
+  const pid = Number(readFileSync(file, 'utf8').trim())
+  started.push(pid)
+  return pid
+}
+
+function startParent(dir: string, stopAfterMs: number, killAfterMs: number): { parent: ChildProcess; exited: Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string }> } {
+  mkdirSync(dir)
+  copyFileSync(join(root, 'agy'), join(dir, 'agy'))
+  execFileSync('chmod', ['755', join(dir, 'agy')])
+  const parent = spawn(process.execPath, [join(root, 'parent.mjs'), join(dir, 'agy'), String(stopAfterMs), String(killAfterMs)], { stdio: ['ignore', 'pipe', 'inherit'] })
+  started.push(parent.pid!)
+  let stdout = ''
+  parent.stdout!.on('data', chunk => { stdout += chunk })
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string }>(resolve => {
+    parent.on('exit', (code, signal) => resolve({ code, signal, stdout }))
+  })
+  return { parent, exited }
+}
+
+describe.skipIf(process.platform === 'win32')('agy never outlives the run', () => {
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'codeburn-agy-runner-'))
+    execFileSync(join(process.cwd(), 'node_modules', '.bin', 'esbuild'), [
+      join(process.cwd(), 'src', 'quota', 'antigravity.ts'), '--bundle', '--platform=node', '--format=esm', '--log-level=warning', `--outfile=${join(root, 'runner.mjs')}`,
+    ])
+    writeFileSync(join(root, 'agy'), FAKE, { mode: 0o755 })
+    writeFileSync(join(root, 'parent.mjs'), PARENT)
+  })
+
+  afterEach(() => {
+    for (const pid of started.splice(0)) {
+      try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
+    }
+  })
+
+  afterAll(() => { rmSync(root, { recursive: true, force: true }) })
+
+  it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('%s to CodeBurn ends agy and its grandchild, and CodeBurn exits from the signal', async sig => {
+    const dir = join(root, sig)
+    const { parent, exited } = startParent(dir, 60_000, 300)
+    expect(await waitFor(() => existsSync(join(dir, 'child')) && existsSync(join(dir, 'grandchild')), 5_000)).toBe(true)
+    const child = readPid(join(dir, 'child'))
+    const grandchild = readPid(join(dir, 'grandchild'))
+    parent.kill(sig)
+    expect((await exited).signal).toBe(sig)
+    expect(await waitFor(() => !alive(child) && !alive(grandchild), 5_000)).toBe(true)
+  }, 15_000)
+
+  it('a timeout with a grandchild holding the pipe leaves nothing behind', async () => {
+    const dir = join(root, 'timeout')
+    const { exited } = startParent(dir, 500, 300)
+    expect(await waitFor(() => existsSync(join(dir, 'child')) && existsSync(join(dir, 'grandchild')), 5_000)).toBe(true)
+    const child = readPid(join(dir, 'child'))
+    const grandchild = readPid(join(dir, 'grandchild'))
+    const result = await exited
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout).timedOut).toBe(true)
+    expect(await waitFor(() => !alive(child) && !alive(grandchild), 5_000)).toBe(true)
+  }, 15_000)
+})

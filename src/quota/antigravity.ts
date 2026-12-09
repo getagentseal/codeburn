@@ -117,8 +117,12 @@ export function agyEnvironment(env: NodeJS.ProcessEnv, platform: string): NodeJS
   return Object.fromEntries(Object.entries(env).filter(([key]) => AGY_ENV.test(key) || (platform === 'win32' && AGY_ENV_WINDOWS.test(key))))
 }
 
+const PARENT_STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const
+
 /// Asks to stop at `stopAfterMs`, kills `killAfterMs` later, and answers within a second after that
-/// even if something still holds the pipes. A CodeBurn that exits first takes the child with it.
+/// even if something still holds the pipes. On POSIX agy leads its own process group and the whole
+/// group is stopped, so nothing it started outlives the run. While it runs, a CodeBurn told to stop
+/// ends the group first and then lets the signal have its usual effect.
 export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_LIMITS): Promise<AgyRun> {
   return new Promise(resolve => {
     const out: Buffer[] = []
@@ -127,28 +131,68 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     let timedOut = false
     let overflow = false
     let done = false
-    const child = spawn(file, ['usage', '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
-    const killOnExit = () => { child.kill('SIGKILL') }
-    process.once('exit', killOnExit)
-    const stop = setTimeout(() => { timedOut = true; child.kill('SIGTERM') }, limits.stopAfterMs)
-    const kill = setTimeout(() => child.kill('SIGKILL'), limits.stopAfterMs + limits.killAfterMs)
+    let stoppedBy: NodeJS.Signals | undefined
+    let killTimer: NodeJS.Timeout | undefined
+    const posix = process.platform !== 'win32'
+    const child = spawn(file, ['usage', '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
+    const signal = (sig: NodeJS.Signals) => {
+      // ponytail: Windows ends only the child, so a grandchild could survive; ending the process tree (taskkill /T) if that matters.
+      if (!posix) { child.kill(sig); return }
+      try { process.kill(-child.pid!, sig) } catch { /* the group is gone */ }
+    }
+    const stopThenKill = () => {
+      signal('SIGTERM')
+      killTimer ??= setTimeout(() => signal('SIGKILL'), limits.killAfterMs)
+    }
+    const killOnExit = () => { signal('SIGKILL') }
+    const release = () => {
+      for (const sig of PARENT_STOP_SIGNALS) process.off(sig, onStop)
+      process.off('exit', killOnExit)
+    }
+    let raised = false
+    const raise = (sig: NodeJS.Signals) => {
+      if (raised) return
+      raised = true
+      signal('SIGKILL')
+      process.kill(process.pid, sig)
+    }
+    function onStop(sig: NodeJS.Signals) {
+      release()
+      stoppedBy = sig
+      signal('SIGTERM')
+      setTimeout(() => raise(sig), limits.killAfterMs)
+    }
+    for (const sig of PARENT_STOP_SIGNALS) process.on(sig, onStop)
+    process.on('exit', killOnExit)
+    const stop = setTimeout(() => { timedOut = true; stopThenKill() }, limits.stopAfterMs)
     const giveUp = setTimeout(() => finish(-1), limits.stopAfterMs + limits.killAfterMs + 1_000)
     const finish = (code: number) => {
       if (done) return
       done = true
-      clearTimeout(stop); clearTimeout(kill); clearTimeout(giveUp)
+      clearTimeout(stop); clearTimeout(giveUp)
       child.stdout?.destroy(); child.stderr?.destroy()
       resolve({ stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), code: overflow ? -1 : code, timedOut })
     }
     const take = (into: Buffer[]) => (chunk: Buffer) => {
       size += chunk.length
-      if (size > AGY_MAX_OUTPUT) { overflow = true; child.kill('SIGKILL'); return }
+      if (size > AGY_MAX_OUTPUT) {
+        if (!overflow) stopThenKill()
+        overflow = true
+        return
+      }
       into.push(chunk)
     }
     child.stdout?.on('data', take(out))
     child.stderr?.on('data', take(err))
-    child.on('error', () => { process.off('exit', killOnExit); finish(-1) })
-    child.on('close', code => { process.off('exit', killOnExit); finish(code ?? -1) })
+    const ended = (code: number) => {
+      release()
+      clearTimeout(killTimer)
+      if (timedOut || overflow) signal('SIGKILL')
+      if (stoppedBy) raise(stoppedBy)
+      finish(code)
+    }
+    child.on('error', () => ended(-1))
+    child.on('close', code => ended(code ?? -1))
   })
 }
 
