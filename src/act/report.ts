@@ -123,7 +123,6 @@ export type ActReport = {
 export type ActReportOptions = {
   actionsDir?: string
   now?: Date
-  cwd?: string
   loadProjects?: (range: DateRange) => Promise<ProjectSummary[]>
   computeYield?: (range: DateRange) => Promise<YieldSummary>
 }
@@ -406,7 +405,7 @@ async function guardRow(
   if (abandonedThen === undefined || avgThen === undefined) {
     return { ...base, note: 'not measurable: no yield baseline captured at install time' }
   }
-  const yieldFn = opts.computeYield ?? ((range: DateRange) => computeYield(range, opts.cwd ?? process.cwd()))
+  const yieldFn = opts.computeYield ?? ((range: DateRange) => computeYield(range))
   let summary: YieldSummary
   try {
     summary = await yieldFn({ start: afterStart, end: now })
@@ -890,11 +889,11 @@ export async function captureBaselinesForPlans(
 }
 
 export async function captureGuardBaseline(
-  opts: { now?: Date; cwd?: string; computeYield?: (range: DateRange) => Promise<YieldSummary> } = {},
+  opts: { now?: Date; computeYield?: (range: DateRange) => Promise<YieldSummary> } = {},
 ): Promise<ActionBaseline | undefined> {
   const now = opts.now ?? new Date()
   const range = { start: new Date(now.getTime() - BASELINE_WINDOW_DAYS * DAY_MS), end: now }
-  const yieldFn = opts.computeYield ?? ((r: DateRange) => computeYield(r, opts.cwd ?? process.cwd()))
+  const yieldFn = opts.computeYield ?? ((r: DateRange) => computeYield(r))
   let summary: YieldSummary
   try {
     summary = await yieldFn(range)

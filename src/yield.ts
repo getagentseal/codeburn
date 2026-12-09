@@ -525,8 +525,8 @@ type RepoGroup = {
   sessions: SessionSummary[]
   projectNames: string[]
   /** Parallel to `sessions`: true when the session's identity came from its
-   * OWN project path; false when it inherited the cwd-fallback identity.
-   * The attribution (sync) path must never egress fallback-derived repos. */
+   * OWN project path. The attribution (sync) path must never egress a repo
+   * the session did not record itself. */
   ownIdentity: boolean[]
   /** A directory to run further git queries in (remote lookup); null when the group has no git identity. */
   gitDir: string | null
@@ -539,24 +539,18 @@ type RepoIdentityMode = 'project-path' | 'trusted-session-cwd'
 /**
  * Group sessions by canonical repository identity and load each group's
  * commits for the range. Shared by `computeYield` (categorization) and
- * `computeAttributionRecords` (sync). Grouping semantics are unchanged from
- * the original computeYield implementation: each commit is awarded at most
- * once across the whole repo; monorepo subdirectories and worktrees collapse
- * to one group; a project whose path is missing or not a git repo falls back
- * to the cwd repo (or an empty commit list when cwd is not a repo either).
+ * `computeAttributionRecords` (sync). Each commit is awarded at most once
+ * across the whole repo; monorepo subdirectories and worktrees collapse to one
+ * group. A session whose own path is missing or not a git repo joins the
+ * no-repository group (empty commit list); the directory the command runs
+ * from is never used, so results do not depend on it.
  */
 function buildRepoGroups(
   projects: ProjectSummary[],
   range: DateRange,
-  cwd: string,
   identityMode: RepoIdentityMode = 'project-path',
 ): Map<string, RepoGroup> {
   const repoIdentityCache = new Map<string, RepoIdentity | null>()
-
-  const cwdIdentity = resolveRepoIdentity(cwd, repoIdentityCache)
-  const cwdCommits = cwdIdentity
-    ? getCommitsInRange(cwd, range.start, range.end, getMainRefs(cwd))
-    : []
 
   const repoGroups = new Map<string, RepoGroup>()
   for (const project of projects) {
@@ -564,20 +558,15 @@ function buildRepoGroups(
       const sourcePath = identityMode === 'trusted-session-cwd'
         ? session.workingDirectory
         : project.projectPath
-      const ownIdentity = isTrustedAbsoluteWorkingDirectory(sourcePath)
+      const identity = isTrustedAbsoluteWorkingDirectory(sourcePath)
         ? resolveRepoIdentity(sourcePath, repoIdentityCache)
         : null
-      const identity = ownIdentity ?? cwdIdentity
-      const groupKey = identity ? identity.key : cwd
+      const groupKey = identity ? identity.key : ''
 
       let group = repoGroups.get(groupKey)
       if (!group) {
         group = {
-          commits: !identity
-            ? []
-            : cwdIdentity && identity.key === cwdIdentity.key
-              ? cwdCommits
-              : getCommitsInRange(identity.gitDir, range.start, range.end, getMainRefs(identity.gitDir)),
+          commits: identity ? getCommitsInRange(identity.gitDir, range.start, range.end, getMainRefs(identity.gitDir)) : [],
           sessions: [],
           projectNames: [],
           ownIdentity: [],
@@ -588,14 +577,14 @@ function buildRepoGroups(
       }
       group.sessions.push(session)
       group.projectNames.push(project.project)
-      group.ownIdentity.push(ownIdentity !== null)
+      group.ownIdentity.push(identity !== null)
     }
   }
 
   return repoGroups
 }
 
-export async function computeYield(range: DateRange, cwd: string, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[]): Promise<YieldSummary> {
+export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[]): Promise<YieldSummary> {
   const parsed = await parseAllSessions(range, provider)
   await reportUnmatchedProjectPatterns(parsed, projectFilter, excludeFilter, () => cachedProjectIdentitiesForRange(range))
   const projects = filterProjectsByName(parsed, projectFilter, excludeFilter)
@@ -610,7 +599,7 @@ export async function computeYield(range: DateRange, cwd: string, provider: stri
     details: [],
   }
 
-  const repoGroups = buildRepoGroups(projects, range, cwd)
+  const repoGroups = buildRepoGroups(projects, range)
 
   for (const group of repoGroups.values()) {
     const attributions = attributeCommits(group.sessions, group.commits)
@@ -810,7 +799,7 @@ export function sanitizePrLinks(links: string[]): string[] {
  *
  * Inclusion rules:
  * - Only sessions whose OWN project path resolved to a repo participate in
- *   commit attribution; cwd-fallback sessions never carry a repo or commits
+ *   commit attribution; other sessions never carry a repo or commits
  *   (privacy gate — see below) but still emit a record when they have PR links.
  * - Commits require a normalized remote; a SHA without a repo identity has
  *   no server-side meaning.
@@ -826,9 +815,8 @@ export function sanitizePrLinks(links: string[]): string[] {
 export function computeAttributionRecords(
   projects: ProjectSummary[],
   range: DateRange,
-  cwd: string,
 ): SessionAttributionRecord[] {
-  const repoGroups = buildRepoGroups(projects, range, cwd, 'trusted-session-cwd')
+  const repoGroups = buildRepoGroups(projects, range, 'trusted-session-cwd')
   const records: SessionAttributionRecord[] = []
 
   for (const group of repoGroups.values()) {
@@ -836,14 +824,12 @@ export function computeAttributionRecords(
 
     // Privacy gate: only sessions whose identity came from their own explicit
     // provider-recorded cwd participate in commit attribution. A session whose cwd no
-    // longer resolves (deleted/renamed dir, non-repo session) inherits the
-    // cwd-fallback identity in buildRepoGroups — attributing it here would
-    // egress whatever repo the user happens to be pushing from, with commits
-    // that session never touched. Fallback sessions get no repo and no
-    // commits; they still emit a record when they carry PR links (which are
-    // session-native and safe). Excluding them from the competition also
-    // prevents a fallback window from stealing a commit that belongs to a
-    // genuine session.
+    // longer resolves (deleted/renamed dir, non-repo session) must never be
+    // given whatever repo the user happens to be pushing from, with commits
+    // that session never touched. Such sessions get no repo and no commits;
+    // they still emit a record when they carry PR links (which are
+    // session-native and safe), and never compete for a genuine session's
+    // commit.
     const ownSessions = group.sessions.filter((_, i) => group.ownIdentity[i])
     const attributions = attributeCommits(ownSessions, group.commits)
     // Keyed by object reference: session objects are unique per group entry,

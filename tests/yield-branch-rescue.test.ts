@@ -67,10 +67,10 @@ function makeSession(overrides: Partial<SessionSummary> & { branch?: string }): 
   }
 }
 
-function projectOf(sessions: SessionSummary[]): ProjectSummary[] {
+function projectOf(sessions: SessionSummary[], projectPath: string): ProjectSummary[] {
   return [{
     project: 'app',
-    projectPath: '',
+    projectPath,
     sessions,
     totalCostUSD: sessions.reduce((sum, s) => sum + s.totalCostUSD, 0),
   } as unknown as ProjectSummary]
@@ -82,8 +82,8 @@ const RANGE = {
 }
 
 async function categorize(repoDir: string, session: SessionSummary): Promise<string> {
-  parseAllSessionsMock.mockResolvedValue(projectOf([session]))
-  const summary = await computeYield(RANGE, repoDir)
+  parseAllSessionsMock.mockResolvedValue(projectOf([session], repoDir))
+  const summary = await computeYield(RANGE)
   expect(summary.details).toHaveLength(1)
   return summary.details[0]!.category
 }
@@ -270,7 +270,7 @@ describe('yield: main is the local default branch or its remote-tracking ref', (
 
   async function categorizeIn(session: SessionSummary): Promise<string> {
     parseAllSessionsMock.mockResolvedValue([{ project: 'app', projectPath: repo, sessions: [session] } as ProjectSummary])
-    const summary = await computeYield(RANGE, repo)
+    const summary = await computeYield(RANGE)
     return summary.details[0]!.category
   }
 

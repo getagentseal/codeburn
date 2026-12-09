@@ -103,7 +103,7 @@ describe('yield repo grouping by canonical repository identity (issue #713)', ()
         { project: 'app', projectPath: caseAlteredRepoDir, sessions: [sessionAltered] } as ProjectSummary,
       ])
 
-      const summary = await computeYield(range, repoDir)
+      const summary = await computeYield(range)
 
       const productive = summary.details.filter(d => d.category === 'productive')
       expect(productive.map(d => d.sessionId)).toEqual(['case-original'])
@@ -141,7 +141,7 @@ describe('yield repo grouping by canonical repository identity (issue #713)', ()
         { project: 'pkg-b', projectPath: subB, sessions: [sessionB] } as ProjectSummary,
       ])
 
-      const summary = await computeYield(range, repoDir)
+      const summary = await computeYield(range)
 
       const productive = summary.details.filter(d => d.category === 'productive')
       expect(productive.map(d => d.sessionId)).toEqual(['sub-a'])
@@ -176,7 +176,7 @@ describe('yield repo grouping by canonical repository identity (issue #713)', ()
         { project: 'app', projectPath: wtDir, sessions: [sessionLinked] } as ProjectSummary,
       ])
 
-      const summary = await computeYield(range, repoDir)
+      const summary = await computeYield(range)
 
       const productive = summary.details.filter(d => d.category === 'productive')
       expect(productive.map(d => d.sessionId)).toEqual(['wt-main'])
@@ -210,7 +210,7 @@ describe('yield repo grouping by canonical repository identity (issue #713)', ()
         { project: 'r2', projectPath: repo2, sessions: [session2] } as ProjectSummary,
       ])
 
-      const summary = await computeYield(range, repo1)
+      const summary = await computeYield(range)
 
       const productive = summary.details.filter(d => d.category === 'productive')
       expect(productive.map(d => d.sessionId).sort()).toEqual(['repo1-session', 'repo2-session'])
@@ -242,7 +242,7 @@ describe('yield sessions with no git repository to check', () => {
         { project: 'old', projectPath: oldRepo, sessions: [makeSession({ sessionId: 'old-repo', totalCostUSD: 5 })] },
       ] as ProjectSummary[])
 
-      const summary = await computeYield(range, cwdDir)
+      const summary = await computeYield(range)
       const category = (id: string) => summary.details.find(d => d.sessionId === id)!.category
 
       expect(category('plain')).toBe('untracked')

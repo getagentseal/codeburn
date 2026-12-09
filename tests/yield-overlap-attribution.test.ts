@@ -104,7 +104,6 @@ describe('yield attribution for overlapping sessions (issue #641)', () => {
         start: new Date('2026-01-01T00:00:00.000Z'),
         end: new Date('2026-01-02T00:00:00.000Z'),
       },
-      repoDir,
     )
 
     const detailB = summary.details.find(d => d.sessionId === 'session-b')
@@ -135,7 +134,6 @@ describe('yield attribution for overlapping sessions (issue #641)', () => {
 
     const summary = await computeYield(
       { start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') },
-      repoDir,
     )
 
     expect(summary.details).toHaveLength(1)
@@ -158,7 +156,6 @@ describe('yield attribution for overlapping sessions (issue #641)', () => {
       ])
       const summary = await computeYield(
         { start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') },
-        repoDir,
       )
       const productive = summary.details.filter(d => d.category === 'productive')
       expect(productive.map(d => d.sessionId)).toEqual(['aaa-session'])
@@ -166,9 +163,9 @@ describe('yield attribution for overlapping sessions (issue #641)', () => {
     }
   })
 
-  it('holds the single-owner invariant across project entries sharing the cwd fallback', async () => {
-    // Two project entries with no usable projectPath both resolve to the same
-    // cwd and share one commit list; the commit must still be credited once.
+  it('holds the single-owner invariant across project entries sharing one repository path', async () => {
+    // Two project entries whose own path is the same repository share one
+    // commit list; the commit must still be credited once.
     const sessionX = makeSession({
       sessionId: 'proj1-session',
       project: 'proj1',
@@ -184,18 +181,45 @@ describe('yield attribution for overlapping sessions (issue #641)', () => {
       totalCostUSD: 1,
     })
     parseAllSessionsMock.mockResolvedValue([
-      { project: 'proj1', projectPath: undefined, sessions: [sessionX] } as unknown as ProjectSummary,
-      { project: 'proj2', projectPath: undefined, sessions: [sessionY] } as unknown as ProjectSummary,
+      { project: 'proj1', projectPath: repoDir, sessions: [sessionX] } as unknown as ProjectSummary,
+      { project: 'proj2', projectPath: repoDir, sessions: [sessionY] } as unknown as ProjectSummary,
     ])
 
     const summary = await computeYield(
       { start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') },
-      repoDir,
     )
 
     const productive = summary.details.filter(d => d.category === 'productive')
     expect(productive.map(d => d.sessionId)).toEqual(['proj1-session'])
     expect(productive[0]!.commitCount).toBe(1)
     expect(summary.details.find(d => d.sessionId === 'proj2-session')!.category).toBe('ambiguous')
+  })
+
+  it('never judges a session with no repository of its own against the folder yield runs from', async () => {
+    // The process runs inside a git checkout; sessions with no recorded path,
+    // or a path that is not a repository, must not borrow it.
+    const outside = await mkdtemp(join(tmpdir(), 'codeburn-yield-norepo-'))
+    try {
+      const noPath = makeSession({ sessionId: 'no-path', firstTimestamp: '2026-01-01T10:15:00.000Z', lastTimestamp: '2026-01-01T10:45:00.000Z' })
+      const emptyPath = makeSession({ sessionId: 'empty-path', firstTimestamp: '2026-01-01T10:15:00.000Z', lastTimestamp: '2026-01-01T10:45:00.000Z' })
+      const plain = makeSession({ sessionId: 'plain-dir', firstTimestamp: '2026-01-01T10:15:00.000Z', lastTimestamp: '2026-01-01T10:45:00.000Z' })
+      parseAllSessionsMock.mockResolvedValue([
+        { project: 'a', projectPath: undefined, sessions: [noPath] } as unknown as ProjectSummary,
+        { project: 'b', projectPath: '', sessions: [emptyPath] } as unknown as ProjectSummary,
+        { project: 'c', projectPath: outside, sessions: [plain] } as unknown as ProjectSummary,
+      ])
+
+      const summary = await computeYield(
+        { start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') },
+      )
+
+      expect(summary.details.map(d => [d.sessionId, d.category, d.commitCount])).toEqual([
+        ['no-path', 'untracked', 0],
+        ['empty-path', 'untracked', 0],
+        ['plain-dir', 'untracked', 0],
+      ])
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
   })
 })
