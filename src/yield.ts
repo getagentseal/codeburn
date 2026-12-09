@@ -1166,17 +1166,26 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
   return scan
 }
 
-/** Each id that names exactly one commit, to its full id; an id naming another object, none or several is left out. */
+const RESOLVE_MS = 20_000
+
+/** Each id that names exactly one commit, to its `COMMIT_FORMAT` line; an id naming another object, none or several is left out. */
 function resolveCommits(cwd: string, ids: readonly string[], listings: Listings): Map<string, string> {
-  const shas = new Map<string, string>()
+  const found = new Map<string, string>()
   // A missing object in a partial clone would be fetched on demand.
-  if (isPartialClone(cwd, listings)) return shas
-  const lines = listGit(['cat-file', '--batch-check=%(objecttype) %(objectname)'], cwd, ids.join('\n') + '\n').split('\n')
-  for (const [index, id] of ids.entries()) {
-    const [type, sha = ''] = (lines[index] ?? '').split(' ')
-    if (type === 'commit' && sha.startsWith(id)) shas.set(id, sha)
+  if (isPartialClone(cwd, listings)) return found
+  const types = listGit(['cat-file', '--batch-check=%(objecttype) %(objectname)'], cwd, ids.join('\n') + '\n', RESOLVE_MS).split('\n')
+  const shas = new Map(ids.flatMap((id, index) => {
+    const [type, sha = ''] = (types[index] ?? '').split(' ')
+    return type === 'commit' && sha.startsWith(id) ? [[id, sha] as const] : []
+  }))
+  if (shas.size === 0) return found
+  const lines = new Map(listGit(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT], cwd, [...new Set(shas.values())].join('\n') + '\n', RESOLVE_MS)
+    .split('\n').map(line => [line.slice(0, line.indexOf('|')), line] as const))
+  for (const [id, sha] of shas) {
+    const line = lines.get(sha)
+    if (line) found.set(id, line)
   }
-  return shas
+  return found
 }
 
 /** The repository most of the session's tool calls point at. */
@@ -1457,17 +1466,17 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     (call.toolSequence ?? []).flat().flatMap(tool => tool.commits?.length ? [{ member, at: Date.parse(call.timestamp) / 1000, ids: tool.commits.filter(id => COMMIT_ID.test(id)).slice(0, MAX_CALL_COMMITS) }] : []))))
   const recordedIds = [...new Set(recordedCalls.flatMap(call => call.ids))]
   const recorded = new Map<string, Claim<JudgedSession>>()
+  const recordedLines = new Map<string, string>()
   for (const [key, gitDir] of recordedIds.length > 0 ? runRepos : []) {
     try {
-      const shas = resolveCommits(gitDir, recordedIds, listings)
-      if (shas.size === 0) continue
-      const listing = changedPaths(gitDir, range.start, range.end, listings)
+      const lines = resolveCommits(gitDir, recordedIds, listings)
       for (const { member, at, ids } of recordedCalls) {
-        for (const sha of ids.flatMap(id => shas.get(id) ?? [])) {
-          const committedAt = listing.get(sha)?.committedAt ?? unreachableOf(key).find(c => c.sha === sha)?.committedAt
-          if (committedAt === undefined || !madeAfter(committedAt, at)) continue
+        for (const line of ids.flatMap(id => lines.get(id) ?? [])) {
+          const [sha = '', , committed = ''] = line.split('|')
+          if (!madeAfter(Number(committed), at)) continue
           found.add(member)
           claim(recorded, `${key}\0${sha}`, member, at)
+          recordedLines.set(`${key}\0${sha}`, line)
         }
       }
     } catch { /* not resolved is not credited */ }
@@ -1485,17 +1494,15 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const credits = creditWork(located, unreachableOf, held)
   for (const member of credits.found) found.add(member)
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
-  // Unreachable credits are judged like any commit, in one pass per repository.
+  // Recorded credits first: the first credited commit of a session names its strongest route.
+  const credited = [
+    ...[...held].map(k => ({ owner: recorded.get(k)!.owner, key: k.slice(0, k.indexOf('\0')), sha: k.slice(k.indexOf('\0') + 1), route: 'recorded' as const })),
+    ...located.flatMap(({ owner, key }) => [...credits.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, key, sha, route }))),
+  ]
+  // Credits outside the commits read for the range are judged like any commit, in one pass per repository.
   const lostLines = new Map<string, string[]>()
-  for (const { owner, key, activity } of located) {
-    for (const sha of credits.credited.get(owner)?.keys() ?? []) {
-      const line = activity.info.has(sha) ? undefined : unreachables.get(key)?.find(c => c.sha === sha)?.line
-      if (line) lostLines.set(key, [...(lostLines.get(key) ?? []), line])
-    }
-  }
-  for (const k of held) {
-    const [key = '', sha] = k.split('\0')
-    const line = activityOf(key, runRepos.get(key)!)?.info.has(sha!) ? undefined : unreachables.get(key)?.find(c => c.sha === sha)?.line
+  for (const { key, sha } of credited) {
+    const line = activityOf(key, runRepos.get(key)!)?.info.has(sha) ? undefined : recordedLines.get(`${key}\0${sha}`) ?? unreachables.get(key)?.find(c => c.sha === sha)?.line
     if (line) lostLines.set(key, [...(lostLines.get(key) ?? []), line])
   }
   const lostInfo = new Map<string, CommitInfo>()
@@ -1508,28 +1515,14 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   // A commit nothing reaches that no rule shows on main is a lost link, not a
   // verdict: it is left out, and a session with nothing else is untracked.
   const stranded = new Set<JudgedSession>()
-  for (const { owner, key, activity } of located) {
-    const credited: CommitInfo[] = []
-    // Routes come strongest first, so the first credited commit names the strongest.
-    for (const [sha, route] of credits.credited.get(owner) ?? []) {
-      const reachable = activity.info.get(sha)
-      const lost = reachable ? undefined : lostInfo.get(`${key}\0${sha}`)
-      if (reachable || lost?.inMain) {
-        credited.push((reachable ?? lost)!)
-        owner.evidence ??= route
-      } else if (lost) stranded.add(owner)
-    }
-    owner.redirect = { repoKey: key, credited }
-  }
-  for (const k of held) {
-    const owner = recorded.get(k)!.owner
-    const [key = '', sha] = k.split('\0')
-    const reachable = activityOf(key, runRepos.get(key)!)?.info.get(sha!)
-    const lost = reachable ? undefined : lostInfo.get(k)
+  for (const { owner, key } of located) owner.redirect = { repoKey: key, credited: [] }
+  for (const { owner, key, sha, route } of credited) {
+    const reachable = activityOf(key, runRepos.get(key)!)?.info.get(sha)
+    const lost = reachable ? undefined : lostInfo.get(`${key}\0${sha}`)
     if (owner.noHistory) owner.redirect ??= { repoKey: key, credited: [] }
     if (reachable || lost?.inMain) {
       (owner.redirect?.credited ?? owner.commits).push((reachable ?? lost)!)
-      owner.evidence = 'recorded'
+      owner.evidence ??= route
     } else if (lost) stranded.add(owner)
   }
 
