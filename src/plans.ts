@@ -95,12 +95,12 @@ export const PRESET_PLANS: Record<'claude-pro' | 'claude-max' | 'claude-max-5x' 
 }
 
 // Claude's published monthly list prices, matched to a plan name exactly ("Ultra" is Max 20x).
-// `checked` is the day the amount entered the presets above; nobody has checked it against Anthropic since.
-export const CLAUDE_LIST_PRICES: { tier: string; monthly: number; currency: 'USD'; checked: string }[] = [
-  { tier: 'Pro', monthly: PRESET_PLANS['claude-pro'].monthlyUsd, currency: 'USD', checked: '2026-04-17' },
-  { tier: 'Max 5x', monthly: PRESET_PLANS['claude-max-5x'].monthlyUsd, currency: 'USD', checked: '2026-04-24' },
-  { tier: 'Max 20x', monthly: PRESET_PLANS['claude-max'].monthlyUsd, currency: 'USD', checked: '2026-04-17' },
-  { tier: 'Ultra', monthly: PRESET_PLANS['claude-max'].monthlyUsd, currency: 'USD', checked: '2026-04-17' },
+// `since` is the day the amount entered CodeBurn's presets above.
+export const CLAUDE_LIST_PRICES: { tier: string; monthly: number; currency: 'USD'; since: string }[] = [
+  { tier: 'Pro', monthly: PRESET_PLANS['claude-pro'].monthlyUsd, currency: 'USD', since: '2026-04-17' },
+  { tier: 'Max 5x', monthly: PRESET_PLANS['claude-max-5x'].monthlyUsd, currency: 'USD', since: '2026-04-24' },
+  { tier: 'Max 20x', monthly: PRESET_PLANS['claude-max'].monthlyUsd, currency: 'USD', since: '2026-04-17' },
+  { tier: 'Ultra', monthly: PRESET_PLANS['claude-max'].monthlyUsd, currency: 'USD', since: '2026-04-17' },
 ]
 
 export function isPlanProvider(value: string): value is PlanProvider {

@@ -2,14 +2,14 @@ import { describe, expect, it } from 'vitest'
 
 import type { IdentityEntry } from '../src/claude-identity.js'
 import type { AccountPrice, PlanMap, UsageBudget } from '../src/config.js'
-import { buildLedger, type LedgerInput, type ListPrice } from '../src/plan-ledger.js'
+import { buildLedger, renderLedger, type LedgerInput, type ListPrice } from '../src/plan-ledger.js'
 import type { LastReadings } from '../src/quota/last-reading.js'
 
 const LIST: ListPrice[] = [
-  { tier: 'Pro', monthly: 20, currency: 'USD', checked: '2026-04-17' },
-  { tier: 'Max 5x', monthly: 100, currency: 'USD', checked: '2026-04-24' },
-  { tier: 'Max 20x', monthly: 200, currency: 'USD', checked: '2026-04-17' },
-  { tier: 'Ultra', monthly: 200, currency: 'USD', checked: '2026-04-17' },
+  { tier: 'Pro', monthly: 20, currency: 'USD', since: '2026-04-17' },
+  { tier: 'Max 5x', monthly: 100, currency: 'USD', since: '2026-04-24' },
+  { tier: 'Max 20x', monthly: 200, currency: 'USD', since: '2026-04-17' },
+  { tier: 'Ultra', monthly: 200, currency: 'USD', since: '2026-04-17' },
 ]
 const NOW = new Date('2026-12-08T12:00:00Z')
 const ORG_HOME = 'aaaaaa111111'
@@ -58,8 +58,8 @@ describe('plan ledger', () => {
     const plans = ['Pro', 'Max 5x', 'Max 20x', 'Ultra', 'Max', 'Team', 'Team Premium', 'Enterprise', 'Pro plus']
     const { lines } = ledger(plans.map((plan, i) => seen(`${i + 1}00000000000`.slice(0, 12), undefined, plan, '2026-09-01T00:00:00Z', `/tmp/h/${i}`)))
     const byPlan = Object.fromEntries(lines.map(l => [l.plan, l.price]))
-    expect(byPlan['Pro']).toEqual({ monthly: 20, currency: 'USD', source: 'list price', checked: '2026-04-17' })
-    expect(byPlan['Max 5x']).toEqual({ monthly: 100, currency: 'USD', source: 'list price', checked: '2026-04-24' })
+    expect(byPlan['Pro']).toEqual({ monthly: 20, currency: 'USD', source: 'list price', since: '2026-04-17' })
+    expect(byPlan['Max 5x']).toEqual({ monthly: 100, currency: 'USD', source: 'list price', since: '2026-04-24' })
     expect(byPlan['Max 20x']?.monthly).toBe(200)
     expect(byPlan['Ultra']?.monthly).toBe(200)
     for (const plan of ['Max', 'Team', 'Team Premium', 'Enterprise', 'Pro plus']) expect(byPlan[plan]).toBeNull()
@@ -68,7 +68,7 @@ describe('plan ledger', () => {
   it('L4: a typed price beats the list and survives a later list change', () => {
     const typed: AccountPrice[] = [{ provider: 'claude', account: 'aaaaaa100000', plan: 'Pro', monthly: 18, currency: 'EUR', from: '2026-07-01', typedAt: '2026-11-02T10:00:00Z' }]
     const before = ledger(FIVE, { typed }).lines[0]!
-    const after = ledger(FIVE, { typed, list: LIST.map(e => e.tier === 'Pro' ? { ...e, monthly: 25, checked: '2026-12-01' } : e) }).lines[0]!
+    const after = ledger(FIVE, { typed, list: LIST.map(e => e.tier === 'Pro' ? { ...e, monthly: 25, since: '2026-12-01' } : e) }).lines[0]!
     for (const line of [before, after]) {
       expect(line.price).toEqual({ monthly: 18, currency: 'EUR', source: 'typed by you', typedAt: '2026-11-02T10:00:00Z', from: '2026-07-01' })
     }
@@ -178,7 +178,7 @@ describe('published Claude list', () => {
     expect(CLAUDE_LIST_PRICES.map(e => [e.tier, e.monthly, e.currency])).toEqual([
       ['Pro', 20, 'USD'], ['Max 5x', 100, 'USD'], ['Max 20x', 200, 'USD'], ['Ultra', 200, 'USD'],
     ])
-    expect(CLAUDE_LIST_PRICES.every(e => /^\d{4}-\d{2}-\d{2}$/.test(e.checked))).toBe(true)
+    expect(CLAUDE_LIST_PRICES.every(e => /^\d{4}-\d{2}-\d{2}$/.test(e.since))).toBe(true)
   })
 })
 
@@ -199,7 +199,7 @@ describe('plan ledger, rules from real bills', () => {
   it('L13: a typed price shows the list price beside it, and only the typed one counts', () => {
     const result = ledger(MAX5, { typed: [price(90, '2026-06-01', 'EUR')] })
     expect(result.lines[0]!.price).toMatchObject({ monthly: 90, currency: 'EUR', source: 'typed by you' })
-    expect(result.lines[0]!.listPrice).toEqual({ monthly: 100, currency: 'USD', checked: '2026-04-24' })
+    expect(result.lines[0]!.listPrice).toEqual({ monthly: 100, currency: 'USD', since: '2026-04-24' })
     expect(result.total).toEqual({ EUR: 90 })
   })
 
@@ -321,8 +321,21 @@ describe('L17 and rulings on edge cases', () => {
   it('R2: a plan named Free, any case, any provider, is a known price of 0', () => {
     const readings: LastReadings = { cursor: { at: '2026-12-01T00:00:00Z', plan: 'FREE', windows: [] } }
     const result = ledger([seen(A, undefined, 'free', '2026-09-01T00:00:00Z')], { readings })
-    expect(result.lines.map(l => l.price)).toEqual([{ monthly: 0, currency: 'USD', source: 'free plan' }, { monthly: 0, currency: 'USD', source: 'free plan' }])
+    expect(result.lines.map(l => l.price)).toEqual([{ monthly: 0, source: 'free plan' }, { monthly: 0, source: 'free plan' }])
     expect(result.unpriced).toBe(0)
+    expect(result.total).toEqual({})
+    const table = renderLedger(result, { color: false })
+    expect(table).toContain('0 (free plan)')
+    expect(table).toContain('Nothing to pay: only free plans.')
+    expect(table).not.toContain('0.00 USD')
+  })
+
+  it('R10: a kept reading with no account is left out for a provider that has an observed account', () => {
+    const readings: LastReadings = { 'claude-config:abcdef': { at: '2026-12-02T00:00:00Z', plan: 'Pro', windows: [] } }
+    const withAccount = ledger([seen(A, undefined, 'Max 5x', '2026-09-01T00:00:00Z')], { readings })
+    expect(withAccount.lines.map(l => l.account?.marker ?? null)).toEqual([A])
+    expect(withAccount.total).toEqual({ USD: 100 })
+    expect(ledger([], { readings }).lines.map(l => [l.account, l.plan])).toEqual([[null, 'Pro']])
   })
 
   it('R5: a typed price belongs to one plan and is not inherited after a plan change', () => {

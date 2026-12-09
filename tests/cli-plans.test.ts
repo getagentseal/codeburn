@@ -87,13 +87,13 @@ describe('codeburn plans', () => {
     expect(table.stdout).toContain('Home box')
     expect(table.stdout + cli(['plans', '--format', 'json']).stdout).not.toContain('Made-up Org')
     expect(table.stdout).toContain('ended 2026-03-01')
-    expect(table.stdout).toContain('list price, list of 2026-04-24')
+    expect(table.stdout).toContain("list price, in CodeBurn's list since 2026-04-24")
     expect(table.stdout).toContain('Total a month, current lines with a known price: 100.00 USD. 3 current lines have no price.')
     const json = JSON.parse(cli(['plans', '--format', 'json']).stdout)
     expect(json.lines.find((l: { plan: string }) => l.plan === 'Pro')).toEqual({
       provider: 'claude', account: { marker: 'aaaaaa100000', label: 'Home box' }, plan: 'Pro', planFrom: ['sign-in log'],
       firstSeen: '2026-03-01T09:00:00Z', lastSeen: '2026-03-01T09:00:00Z',
-      price: { monthly: 20, currency: 'USD', source: 'list price', checked: '2026-04-17' }, state: 'ended',
+      price: { monthly: 20, currency: 'USD', source: 'list price', since: '2026-04-17' }, state: 'ended',
     })
     expect(json.total).toEqual({ USD: 100 })
     expect(json.unpriced).toBe(3)
@@ -111,7 +111,7 @@ describe('codeburn plans', () => {
       ['claude', 'aaaaaa100000', 95, 'EUR', '2099-01-01'],
     ])
     const table = cli(['plans', '--no-color']).stdout
-    expect(table).toMatch(/90\.00 EUR\s+│\s+typed by you \d{4}-\d{2}-\d{2}, from 2026-07-02; list price 100\.00 USD, list of 2026-04-24/)
+    expect(table).toMatch(/90\.00 EUR\s+│\s+typed by you \d{4}-\d{2}-\d{2}, from 2026-07-02; list price 100\.00 USD, in CodeBurn's list since 2026-04-24/)
     expect(table).toMatch(/0\.00 USD\s+│\s+typed by you/)
     expect(table).toContain('known price: 90.00 EUR, 0.00 USD. 2 current lines have no price.')
 

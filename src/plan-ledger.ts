@@ -8,14 +8,15 @@ import { CLAUDE_ACCOUNT_KEY, loadLastReadings, type LastReadings } from './quota
 import { cleanLabel, cleanText } from './quota/security.js'
 import { renderTable } from './text-table.js'
 
-export type ListPrice = { tier: string; monthly: number; currency: string; checked: string }
+export type ListPrice = { tier: string; monthly: number; currency: string; since: string }
 export type PlanSource = 'sign-in log' | 'limit reading' | 'plan setting' | 'typed by you'
 export type LinePrice =
-  | { monthly: number; currency: string; source: 'list price'; checked: string }
-  | { monthly: number; currency: string; source: 'free plan' }
+  | { monthly: number; currency: string; source: 'list price'; since: string }
+  /** No currency: a free plan adds nothing to any total. */
+  | { monthly: 0; source: 'free plan' }
   | { monthly: number; currency: string; source: 'typed by you'; typedAt: string; from: string }
   | { monthly: number; currency: string; source: 'typed without an account'; typedAt?: string }
-type ListedPrice = { monthly: number; currency: string; checked: string }
+type ListedPrice = { monthly: number; currency: string; since: string }
 type AccountRef = { marker: string; label: string }
 export type LedgerLine = {
   provider: string
@@ -111,9 +112,9 @@ function priceFor(input: LedgerInput, provider: string, marker: string | undefin
     .sort((a, b) => a.from.localeCompare(b.from) || a.typedAt.localeCompare(b.typedAt))
     .at(-1)
   const found = provider === 'claude' && plan !== null ? input.list.find(entry => samePlan(provider, entry.tier, plan)) : undefined
-  const listed = found ? { monthly: found.monthly, currency: found.currency, checked: found.checked } : undefined
+  const listed = found ? { monthly: found.monthly, currency: found.currency, since: found.since } : undefined
   if (typed) return { price: { monthly: typed.monthly, currency: typed.currency, source: 'typed by you', typedAt: typed.typedAt, from: typed.from }, ...(listed ? { listPrice: listed } : {}) }
-  if (plan !== null && samePlan(provider, plan, 'free')) return { price: { monthly: 0, currency: 'USD', source: 'free plan' } }
+  if (plan !== null && samePlan(provider, plan, 'free')) return { price: { monthly: 0, source: 'free plan' } }
   return { price: listed ? { ...listed, source: 'list price' } : null }
 }
 
@@ -126,6 +127,11 @@ export function buildLedger(input: LedgerInput): Ledger {
     groups.set(key, [...groups.get(key) ?? [], o])
   }
   const markers = [...groups.values()].map(g => g[0]!.marker).filter((m): m is string => !!m)
+  // A kept reading with no account is shown only for a provider with no observed account line, so it is never counted twice.
+  for (const [key, group] of groups) {
+    if (!group[0]!.marker && [...groups.values()].some(g => g[0]!.marker && g[0]!.provider === group[0]!.provider)) groups.delete(key)
+  }
+  // ponytail: a removed account keeps its current line; nothing records a removal yet. End the line once removals are recorded.
   const today = day(input.now)
   const lines: LedgerLine[] = []
   for (const group of groups.values()) {
@@ -199,7 +205,7 @@ export function buildLedger(input: LedgerInput): Ledger {
   for (const line of lines) {
     if (line.withoutAccount || line.includedIn || line.state !== 'current') continue
     if (!line.price) unpriced++
-    else total[line.price.currency] = Math.round(((total[line.price.currency] ?? 0) + line.price.monthly * (line.typed?.count ?? 1)) * 100) / 100
+    else if (line.price.source !== 'free plan') total[line.price.currency] = Math.round(((total[line.price.currency] ?? 0) + line.price.monthly * (line.typed?.count ?? 1)) * 100) / 100
   }
   const budgets = (input.budgets ?? []).map((budget): BudgetLine => ({
     ...budget,
@@ -346,10 +352,10 @@ function money(monthly: number, currency: string): string {
 
 function priceSource(line: LedgerLine): string {
   const price = line.price!
-  if (price.source === 'list price') return `list price, list of ${price.checked}`
-  if (price.source === 'free plan') return 'free plan'
+  if (price.source === 'list price') return `list price, in CodeBurn's list since ${price.since}`
+  if (price.source === 'free plan') return ''
   if (price.source === 'typed by you') {
-    const list = line.listPrice ? `; list price ${money(line.listPrice.monthly, line.listPrice.currency)}, list of ${line.listPrice.checked}` : ''
+    const list = line.listPrice ? `; list price ${money(line.listPrice.monthly, line.listPrice.currency)}, in CodeBurn's list since ${line.listPrice.since}` : ''
     return `typed by you ${day(price.typedAt)}, from ${price.from}${list}`
   }
   return price.typedAt ? `typed without an account ${day(price.typedAt)}` : 'typed without an account'
@@ -476,6 +482,7 @@ export function renderLedger(ledger: Ledger, opts: { color?: boolean } = {}): st
     line.firstSeen && line.lastSeen ? `${day(line.firstSeen)} to ${day(line.lastSeen)}` : '',
     line.includedIn ? `included in ${lineName(line.includedIn)}`
       : !line.price ? 'unknown'
+      : line.price.source === 'free plan' ? '0 (free plan)'
       : line.typed && line.typed.count > 1 ? `${line.typed.count} × ${money(line.price.monthly, line.price.currency)}`
       : money(line.price.monthly, line.price.currency),
     line.includedIn || !line.price ? '' : priceSource(line),
@@ -485,6 +492,8 @@ export function renderLedger(ledger: Ledger, opts: { color?: boolean } = {}): st
   ])
   const columns = ['Provider', 'Account', 'Marker', 'Plan', 'Plan from', 'Seen', 'Price a month', 'Price from', 'State'].map(header => ({ header, right: header === 'Price a month' }))
   const known = Object.entries(ledger.total).map(([currency, monthly]) => money(monthly, currency)).join(', ')
-  const total = `Total a month, current lines with a known price: ${known || 'none'}. ${ledger.unpriced === 1 ? '1 current line has' : `${ledger.unpriced} current lines have`} no price.`
+  const onlyFree = !known && ledger.unpriced === 0 && ledger.lines.some(l => l.state === 'current' && l.price?.source === 'free plan')
+  const total = onlyFree ? 'Nothing to pay: only free plans.'
+    : `Total a month, current lines with a known price: ${known || 'none'}. ${ledger.unpriced === 1 ? '1 current line has' : `${ledger.unpriced} current lines have`} no price.`
   return [renderTable(columns, rows, opts), total, ...ledgerNotes(ledger), ...renderBudgets(ledger, opts)].join('\n')
 }
