@@ -470,6 +470,8 @@ export type SessionYieldJson = {
   category: YieldCategory
   commitCount: number
   costUSD: number
+  // Abandoned rows only; absent from CLIs released before the split.
+  state?: 'unmerged' | 'no-commit'
 }
 
 export type YieldJsonReport = {
@@ -481,7 +483,8 @@ export type YieldJsonReport = {
   summary: {
     productive: YieldBucketJson
     reverted: YieldBucketJson
-    abandoned: YieldBucketJson
+    // The split is absent from CLIs released before it existed.
+    abandoned: YieldBucketJson & { unmerged?: YieldBucketJson; noCommit?: YieldBucketJson }
     // Absent from CLIs released before the category existed.
     untracked?: YieldBucketJson
     total: { costUSD: number; sessions: number }

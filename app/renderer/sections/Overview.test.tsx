@@ -406,7 +406,7 @@ describe('Overview', () => {
     expect(within(outcome as HTMLElement).getByText('$25.00')).toBeInTheDocument()
     expect(within(outcome as HTMLElement).getByText('$40.00')).toBeInTheDocument()
     // A CLI without the untracked bucket leaves the split as it was.
-    expect((outcome as HTMLElement).querySelector('.ov-outcome-split')).toHaveTextContent(/^productive 80% · reverted 13% · abandoned 7%$/)
+    expect((outcome as HTMLElement).querySelector('.ov-outcome-split')).toHaveTextContent(/^productive 80% · reverted 13% · not merged or not committed 7%$/)
     // The weekday-spike anomaly is absorbed into the Signals card as a risk.
     const signals = screen.getByLabelText('Coaching signals')
     const risks = within(signals).getByText('Risks').closest('.ov-signal-group') as HTMLElement
@@ -422,7 +422,23 @@ describe('Overview', () => {
     render(<Overview period="30days" provider="all" />)
 
     const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
-    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent('abandoned 7% · no git history to check 17%'))
+    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent('not merged or not committed 7% · no git history to check 17%'))
+  })
+
+  it('splits unshipped spend into not merged yet and no commit when the CLI reports the split', async () => {
+    getOverview.mockResolvedValue(makePayload(new Date()))
+    const report = makeYieldReport()
+    report.summary.abandoned = {
+      ...report.summary.abandoned,
+      unmerged: { costUSD: 7, sessions: 1, costPercent: 4.7, sessionPercent: 10 },
+      noCommit: { costUSD: 3, sessions: 1, costPercent: 2, sessionPercent: 10 },
+    }
+    getYield.mockResolvedValue(report)
+
+    render(<Overview period="30days" provider="all" />)
+
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent(/^productive 80% · reverted 13% · not merged yet 5% · no commit 2%$/))
   })
 
   it('hides the applied-fixes line when there are no realized savings', async () => {

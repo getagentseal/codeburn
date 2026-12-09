@@ -346,6 +346,7 @@ function YieldRows({
           <div className="lx">
             <b>{row.project}</b>
             <span>
+              {row.state ? `${t(row.state === 'unmerged' ? 'spend.optimize.yield.state.unmerged' : 'spend.optimize.yield.state.noCommit')} · ` : null}
               {row.commitCount === 1
                 ? t('spend.optimize.yield.commit.one', { count: row.commitCount.toLocaleString('en-US') })
                 : t('spend.optimize.yield.commit.other', { count: row.commitCount.toLocaleString('en-US') })} · {row.sessionId}

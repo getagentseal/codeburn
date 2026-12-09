@@ -191,6 +191,7 @@ function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
     const costPerCommit = commits > 0 ? report.summary.total.costUSD / commits : null
     const productive = report.summary.productive
     const untracked = report.summary.untracked
+    const { abandoned } = report.summary
     const costPerProductiveSession = productive.sessions > 0 ? productive.costUSD / productive.sessions : null
     body = (
       <>
@@ -199,7 +200,9 @@ function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
           <div><span>{t('overview.outcome.costPerProductiveSession')}</span><strong>{costPerProductiveSession === null ? '—' : formatUsd(costPerProductiveSession)}</strong></div>
         </div>
         <div className="ov-outcome-split">
-          {t('overview.outcome.productive')} {Math.round(productive.costPercent)}% · {t('overview.outcome.reverted')} {Math.round(report.summary.reverted.costPercent)}% · {t('overview.outcome.abandoned')} {Math.round(report.summary.abandoned.costPercent)}%
+          {t('overview.outcome.productive')} {Math.round(productive.costPercent)}% · {t('overview.outcome.reverted')} {Math.round(report.summary.reverted.costPercent)}% · {abandoned.unmerged && abandoned.noCommit
+            ? <>{t('overview.outcome.unmerged')} {Math.round(abandoned.unmerged.costPercent)}% · {t('overview.outcome.noCommit')} {Math.round(abandoned.noCommit.costPercent)}%</>
+            : <>{t('overview.outcome.abandoned')} {Math.round(abandoned.costPercent)}%</>}
           {untracked && untracked.sessions > 0 ? <> · {t('overview.outcome.untracked')} {Math.round(untracked.costPercent)}%</> : null}
         </div>
       </>

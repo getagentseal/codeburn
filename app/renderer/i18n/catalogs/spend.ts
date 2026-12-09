@@ -35,11 +35,11 @@ export const spend: SectionCatalog = {
 
     'spend.optimize.tabTitle.waste': 'Waste',
     'spend.optimize.tabTitle.reverts': 'Reverts',
-    'spend.optimize.tabTitle.abandoned': 'Abandoned',
+    'spend.optimize.tabTitle.abandoned': 'Not merged or not committed',
     'spend.optimize.tabTitle.fixes': 'Fixes',
     'spend.optimize.tabOption.waste': 'Waste {amount}',
     'spend.optimize.tabOption.reverts': 'Reverts {amount}',
-    'spend.optimize.tabOption.abandoned': 'Abandoned {amount}',
+    'spend.optimize.tabOption.abandoned': 'Not merged or not committed {amount}',
     'spend.optimize.tabOption.fixes': 'Fixes {count}',
 
     'spend.optimize.loading.scanning': 'Scanning optimize findings…',
@@ -75,12 +75,14 @@ export const spend: SectionCatalog = {
     'spend.optimize.findingDetailsAria': '{title} details',
 
     'spend.optimize.reverts.empty': 'No reverted sessions in this range yet.',
-    'spend.optimize.abandoned.empty': 'No abandoned sessions in this range yet.',
+    'spend.optimize.abandoned.empty': 'No unmerged or uncommitted sessions in this range yet.',
     'spend.optimize.fixes.empty': 'No fixes in this range yet.',
 
     'spend.optimize.yield.unavailable': 'Yield data is unavailable right now.',
     'spend.optimize.yield.commit.one': '{count} commit',
     'spend.optimize.yield.commit.other': '{count} commits',
+    'spend.optimize.yield.state.unmerged': 'Not merged yet',
+    'spend.optimize.yield.state.noCommit': 'No commit',
   },
   fr: {
     'spend.provider.allModels': 'Tous les modèles',
@@ -116,11 +118,11 @@ export const spend: SectionCatalog = {
 
     'spend.optimize.tabTitle.waste': 'Gaspillage',
     'spend.optimize.tabTitle.reverts': 'Annulations',
-    'spend.optimize.tabTitle.abandoned': 'Abandonnées',
+    'spend.optimize.tabTitle.abandoned': 'Non fusionnées ou sans commit',
     'spend.optimize.tabTitle.fixes': 'Correctifs',
     'spend.optimize.tabOption.waste': 'Gaspillage {amount}',
     'spend.optimize.tabOption.reverts': 'Annulations {amount}',
-    'spend.optimize.tabOption.abandoned': 'Abandonnées {amount}',
+    'spend.optimize.tabOption.abandoned': 'Non fusionnées ou sans commit {amount}',
     'spend.optimize.tabOption.fixes': 'Correctifs {count}',
 
     'spend.optimize.loading.scanning': 'Analyse des résultats d’optimisation…',
@@ -156,12 +158,14 @@ export const spend: SectionCatalog = {
     'spend.optimize.findingDetailsAria': 'Détails de {title}',
 
     'spend.optimize.reverts.empty': 'Aucune session annulée sur cette période.',
-    'spend.optimize.abandoned.empty': 'Aucune session abandonnée sur cette période.',
+    'spend.optimize.abandoned.empty': 'Aucune session non fusionnée ou sans commit sur cette période.',
     'spend.optimize.fixes.empty': 'Aucun correctif sur cette période.',
 
     'spend.optimize.yield.unavailable': 'Les données de rendement sont indisponibles pour le moment.',
     'spend.optimize.yield.commit.one': '{count} commit',
     'spend.optimize.yield.commit.other': '{count} commits',
+    'spend.optimize.yield.state.unmerged': 'Pas encore fusionnée',
+    'spend.optimize.yield.state.noCommit': 'Aucun commit',
   },
   ja: {
     'spend.provider.allModels': 'すべてのモデル',
@@ -197,11 +201,11 @@ export const spend: SectionCatalog = {
 
     'spend.optimize.tabTitle.waste': '無駄',
     'spend.optimize.tabTitle.reverts': '差し戻し',
-    'spend.optimize.tabTitle.abandoned': '放棄',
+    'spend.optimize.tabTitle.abandoned': '未マージ・未コミット',
     'spend.optimize.tabTitle.fixes': '修正',
     'spend.optimize.tabOption.waste': '無駄 {amount}',
     'spend.optimize.tabOption.reverts': '差し戻し {amount}',
-    'spend.optimize.tabOption.abandoned': '放棄 {amount}',
+    'spend.optimize.tabOption.abandoned': '未マージ・未コミット {amount}',
     'spend.optimize.tabOption.fixes': '修正 {count}',
 
     'spend.optimize.loading.scanning': '最適化結果をスキャン中…',
@@ -237,12 +241,14 @@ export const spend: SectionCatalog = {
     'spend.optimize.findingDetailsAria': '{title}の詳細',
 
     'spend.optimize.reverts.empty': 'この期間に差し戻されたセッションはありません。',
-    'spend.optimize.abandoned.empty': 'この期間に放棄されたセッションはありません。',
+    'spend.optimize.abandoned.empty': 'この期間に未マージまたは未コミットのセッションはありません。',
     'spend.optimize.fixes.empty': 'この期間の修正はまだありません。',
 
     'spend.optimize.yield.unavailable': '現在、成果データは利用できません。',
     'spend.optimize.yield.commit.one': '{count}件のコミット',
     'spend.optimize.yield.commit.other': '{count}件のコミット',
+    'spend.optimize.yield.state.unmerged': '未マージ',
+    'spend.optimize.yield.state.noCommit': 'コミットなし',
   },
   ko: {
     'spend.provider.allModels': '모든 모델',
@@ -278,11 +284,11 @@ export const spend: SectionCatalog = {
 
     'spend.optimize.tabTitle.waste': '낭비',
     'spend.optimize.tabTitle.reverts': '되돌림',
-    'spend.optimize.tabTitle.abandoned': '중단됨',
+    'spend.optimize.tabTitle.abandoned': '병합 안 됨·커밋 안 됨',
     'spend.optimize.tabTitle.fixes': '수정',
     'spend.optimize.tabOption.waste': '낭비 {amount}',
     'spend.optimize.tabOption.reverts': '되돌림 {amount}',
-    'spend.optimize.tabOption.abandoned': '중단됨 {amount}',
+    'spend.optimize.tabOption.abandoned': '병합 안 됨·커밋 안 됨 {amount}',
     'spend.optimize.tabOption.fixes': '수정 {count}',
 
     'spend.optimize.loading.scanning': '최적화 결과 스캔 중…',
@@ -318,12 +324,14 @@ export const spend: SectionCatalog = {
     'spend.optimize.findingDetailsAria': '{title} 세부 정보',
 
     'spend.optimize.reverts.empty': '이 기간에 되돌려진 세션이 없습니다.',
-    'spend.optimize.abandoned.empty': '이 기간에 중단된 세션이 없습니다.',
+    'spend.optimize.abandoned.empty': '이 기간에 병합 안 됨 또는 커밋 안 된 세션이 없습니다.',
     'spend.optimize.fixes.empty': '이 기간의 수정 사항이 아직 없습니다.',
 
     'spend.optimize.yield.unavailable': '현재 수익 데이터를 사용할 수 없습니다.',
     'spend.optimize.yield.commit.one': '커밋 {count}개',
     'spend.optimize.yield.commit.other': '커밋 {count}개',
+    'spend.optimize.yield.state.unmerged': '아직 병합 안 됨',
+    'spend.optimize.yield.state.noCommit': '커밋 없음',
   },
   zhCN: {
     'spend.provider.allModels': '所有模型',
@@ -359,11 +367,11 @@ export const spend: SectionCatalog = {
 
     'spend.optimize.tabTitle.waste': '浪费',
     'spend.optimize.tabTitle.reverts': '已回退',
-    'spend.optimize.tabTitle.abandoned': '已放弃',
+    'spend.optimize.tabTitle.abandoned': '未合并或未提交',
     'spend.optimize.tabTitle.fixes': '修复',
     'spend.optimize.tabOption.waste': '浪费 {amount}',
     'spend.optimize.tabOption.reverts': '已回退 {amount}',
-    'spend.optimize.tabOption.abandoned': '已放弃 {amount}',
+    'spend.optimize.tabOption.abandoned': '未合并或未提交 {amount}',
     'spend.optimize.tabOption.fixes': '修复 {count}',
 
     'spend.optimize.loading.scanning': '正在扫描优化结果…',
@@ -399,12 +407,14 @@ export const spend: SectionCatalog = {
     'spend.optimize.findingDetailsAria': '{title}详情',
 
     'spend.optimize.reverts.empty': '此期间没有回退的会话。',
-    'spend.optimize.abandoned.empty': '此期间没有放弃的会话。',
+    'spend.optimize.abandoned.empty': '此期间没有未合并或未提交的会话。',
     'spend.optimize.fixes.empty': '此期间尚无修复。',
 
     'spend.optimize.yield.unavailable': '产出数据目前不可用。',
     'spend.optimize.yield.commit.one': '{count} 次提交',
     'spend.optimize.yield.commit.other': '{count} 次提交',
+    'spend.optimize.yield.state.unmerged': '尚未合并',
+    'spend.optimize.yield.state.noCommit': '无提交',
   },
   zhTW: {
     'spend.provider.allModels': '所有模型',
@@ -440,11 +450,11 @@ export const spend: SectionCatalog = {
 
     'spend.optimize.tabTitle.waste': '浪費',
     'spend.optimize.tabTitle.reverts': '已回退',
-    'spend.optimize.tabTitle.abandoned': '已放棄',
+    'spend.optimize.tabTitle.abandoned': '未合併或未提交',
     'spend.optimize.tabTitle.fixes': '修復',
     'spend.optimize.tabOption.waste': '浪費 {amount}',
     'spend.optimize.tabOption.reverts': '已回退 {amount}',
-    'spend.optimize.tabOption.abandoned': '已放棄 {amount}',
+    'spend.optimize.tabOption.abandoned': '未合併或未提交 {amount}',
     'spend.optimize.tabOption.fixes': '修復 {count}',
 
     'spend.optimize.loading.scanning': '正在掃描最佳化結果…',
@@ -480,11 +490,13 @@ export const spend: SectionCatalog = {
     'spend.optimize.findingDetailsAria': '{title}詳情',
 
     'spend.optimize.reverts.empty': '此期間沒有回退的工作階段。',
-    'spend.optimize.abandoned.empty': '此期間沒有放棄的工作階段。',
+    'spend.optimize.abandoned.empty': '此期間沒有未合併或未提交的工作階段。',
     'spend.optimize.fixes.empty': '此期間尚無修復。',
 
     'spend.optimize.yield.unavailable': '目前無法取得產出資料。',
     'spend.optimize.yield.commit.one': '{count} 次提交',
     'spend.optimize.yield.commit.other': '{count} 次提交',
+    'spend.optimize.yield.state.unmerged': '尚未合併',
+    'spend.optimize.yield.state.noCommit': '無提交',
   },
 }

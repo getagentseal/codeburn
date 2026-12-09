@@ -215,7 +215,7 @@ describe('Optimize', () => {
     expect(screen.getByText('18.2K tokens · estimated')).toBeInTheDocument()
     expect(await screen.findByRole('tab', { name: 'Waste $94.40' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Reverts $107.00' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Abandoned $65.40' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Not merged or not committed $65.40' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Fixes 3' })).toBeInTheDocument()
 
     const row = screen.getByRole('button', { name: /Opus is doing your small talk/ })
@@ -294,7 +294,7 @@ describe('Optimize', () => {
     expect(screen.getByText('2 commits · rev-1')).toBeInTheDocument()
     expect(screen.queryByText('sandbox-spike')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Abandoned $65.40' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Not merged or not committed $65.40' }))
     expect(screen.getByText('sandbox-spike')).toBeInTheDocument()
     expect(screen.getByText('0 commits · abn-1')).toBeInTheDocument()
     expect(screen.getByText('$65.40')).toHaveClass('val')
@@ -302,12 +302,32 @@ describe('Optimize', () => {
     expect(screen.queryByText('desktop-app')).not.toBeInTheDocument()
   })
 
+  it('labels each unshipped row not merged yet or no commit when the CLI gives the split', async () => {
+    const report = makeYield()
+    report.summary.abandoned = {
+      ...report.summary.abandoned,
+      unmerged: { costUSD: 50, sessions: 2, costPercent: 8, sessionPercent: 8 },
+      noCommit: { costUSD: 15.4, sessions: 1, costPercent: 3, sessionPercent: 4 },
+    }
+    report.details = [
+      { sessionId: 'abn-1', project: 'sandbox-spike', category: 'abandoned', commitCount: 0, costUSD: 15.4, state: 'no-commit' },
+      { sessionId: 'abn-2', project: 'open-branch', category: 'abandoned', commitCount: 1, costUSD: 50, state: 'unmerged' },
+    ]
+    getYield.mockResolvedValue(report)
+    render(<Optimize period="30days" provider="all" />)
+    await screen.findByText('Opus is doing your small talk')
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Not merged or not committed $65.40' }))
+    expect(screen.getByText('No commit · 0 commits · abn-1')).toBeInTheDocument()
+    expect(screen.getByText('Not merged yet · 1 commit · abn-2')).toBeInTheDocument()
+  })
+
   it('renders honest placeholders for unavailable yield totals and tab bodies', async () => {
     getYield.mockReset().mockRejectedValue(new Error('yield failed'))
     render(<Optimize period="30days" provider="all" />)
 
     expect(await screen.findByRole('tab', { name: 'Reverts —' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Abandoned —' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Not merged or not committed —' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Reverts —' }))
     expect(screen.getByText('Yield data is unavailable right now.')).toBeInTheDocument()
   })
@@ -330,8 +350,8 @@ describe('Optimize', () => {
     expect(screen.getByText('No waste findings in this range yet.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Reverts $0.00' }))
     expect(screen.getByText('No reverted sessions in this range yet.')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: 'Abandoned $0.00' }))
-    expect(screen.getByText('No abandoned sessions in this range yet.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Not merged or not committed $0.00' }))
+    expect(screen.getByText('No unmerged or uncommitted sessions in this range yet.')).toBeInTheDocument()
   })
 
   it('labels the Fixes tab with the rendered list length, not the menubar-wide findingCount', async () => {
