@@ -1502,7 +1502,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
   // One claim per commit id, found first where the call ran, then where the session worked.
   const workedRepos = (member: JudgedSession) => [member.repoKey, places.get(member)?.key].filter((key): key is string => !!key)
-  const lookupOrder = (member: JudgedSession, ranIn: WorkRepo[] = []) => [...new Set([...ranIn.map(repo => repo.identity.key), ...workedRepos(member), ...resolved.keys()])]
+  const lookupOrder = (member: JudgedSession, ranIn: WorkRepo[]) => [...new Set([...ranIn.map(repo => repo.identity.key), ...workedRepos(member), ...resolved.keys()])]
   const recorded = new Map<string, Claim<JudgedSession>>()
   for (const { member, at, ids, ranIn } of recordedCalls) {
     for (const id of ids) {
@@ -1536,10 +1536,10 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const credited = [
     // Another clone's own main may hold work never pushed or pushed to a fork, and a folder a command
     // names or the votes infer proves nothing. A recorded commit's main counts in the session's own
-    // repository or the one repository that has it; elsewhere only a remote-tracking main of the origin
+    // repository or the one repository this run reads that holds it; elsewhere only a remote-tracking main of the origin
     // of its own repository or its place.
     ...[...held].map(([sha, owner]) => {
-      const all = lookupOrder(owner).filter(k => copies.get(sha)!.has(k))
+      const all = lookupOrder(owner, []).filter(k => copies.get(sha)!.has(k))
       const trusted = all.length === 1 ? all : all.filter(k => k === owner.repoKey)
       const origins = new Set(workedRepos(owner).flatMap(k => remoteOf(k) ?? []))
       const untrusted = all.filter(k => !trusted.includes(k))
