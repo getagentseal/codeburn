@@ -668,6 +668,7 @@ describe('yield R6: a session whose own folder has no history is judged where it
         session('commit-not-found', 4, [{ tool: 'Bash', command: commitCmd(target, 'feat: never made') }]),
         session('not-committed', 8, [{ tool: 'Edit', file: join(target, 'base.txt') }]),
         session('outside-git', 16, [{ tool: 'Write', file: join(plain, 'notes.md') }]),
+        session('folder-gone', 256, [{ tool: 'Write', file: join(plain, 'notes.md') }, { tool: 'Edit', file: join(plain, 'removed', 'a.ts') }]),
         session('no-code-change', 32, [{ tool: 'Read', file: join(plain, 'notes.md') }]),
         session('idle', 64),
       ] },
@@ -675,7 +676,7 @@ describe('yield R6: a session whose own folder has no history is judged where it
     ])
     const row = (id: string) => summary.details.find(d => d.sessionId === id)!
 
-    for (const id of ['unreadable', 'no-folder', 'commit-not-found', 'not-committed', 'outside-git', 'no-code-change']) {
+    for (const id of ['unreadable', 'no-folder', 'commit-not-found', 'not-committed', 'folder-gone', 'outside-git', 'no-code-change']) {
       expect(row(id)).toMatchObject({ category: 'untracked', reason: id })
       expect(row(id)).not.toHaveProperty('basis')
     }

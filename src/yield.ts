@@ -14,7 +14,7 @@ export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous
 export const YIELD_RULES_VERSION = 4
 
 /** Why a session could not be judged, in the order the first match wins. */
-export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'not-committed', 'outside-git', 'no-code-change'] as const
+export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'not-committed', 'folder-gone', 'outside-git', 'no-code-change'] as const
 export type UntrackedReason = typeof UNTRACKED_REASONS[number]
 
 /** `own`: judged on commits attributed or credited to the session; `family`: on its family's commits. */
@@ -967,6 +967,8 @@ type WorkScan = {
   ranCommit: boolean
   /** It edited or wrote a file, inside a repository or not. */
   edited: boolean
+  /** It edited or wrote a file in a folder that no longer exists. */
+  editedGone: boolean
   /** A tool call named an absolute file or a git directory. */
   hasPath: boolean
 }
@@ -992,8 +994,8 @@ function nearestCommit<C extends { subject: string; committedAt: number }>(list:
  * repository, however many git commands it chains), with the `git commit`
  * calls it made there.
  */
-function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | null): WorkScan {
-  const scan: WorkScan = { votes: new Map(), edits: new Map(), commitCalls: [], unresolved: [], ranCommit: false, edited: false, hasPath: false }
+function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | null, folderGone: (dir: string) => boolean): WorkScan {
+  const scan: WorkScan = { votes: new Map(), edits: new Map(), commitCalls: [], unresolved: [], ranCommit: false, edited: false, editedGone: false, hasPath: false }
   const vote = (repo: WorkRepo) => addVote(scan, repo)
   for (const turn of session.turns) {
     for (const call of turn.assistantCalls) {
@@ -1006,7 +1008,10 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
         if (tool.file && EDIT_TOOLS.has(tool.tool)) {
           scan.edited = true
           const repo = repoOf(dirname(tool.file))
-          if (!repo) continue
+          if (!repo) {
+            if (folderGone(dirname(tool.file))) scan.editedGone = true
+            continue
+          }
           vote(repo)
           const files = scan.edits.get(repo.identity.key) ?? new Set<string>()
           files.add(relative(repo.top, tool.file))
@@ -1235,6 +1240,11 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (!workRepos.has(dir)) workRepos.set(dir, workRepoOf(dir, identityCache))
     return workRepos.get(dir)!
   }
+  const gone = new Map<string, boolean>()
+  const folderGone = (dir: string): boolean => {
+    if (!gone.has(dir)) gone.set(dir, isTrustedAbsoluteWorkingDirectory(dir) && !existsSync(dir))
+    return gone.get(dir)!
+  }
   const locate = (scan: WorkScan) => {
     const repo = topRepo(scan)
     const activity = repo && activityOf(repo.identity.key, repo.identity.gitDir)
@@ -1244,7 +1254,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const places = new Map<JudgedSession, { key: string; gitDir: string; activity: RepoActivity }>()
   for (const member of judged) {
     if (!member.noHistory) continue
-    const scan = scanWork(member.session, repoOf)
+    const scan = scanWork(member.session, repoOf, folderGone)
     scans.set(member, scan)
     const place = locate(scan)
     if (place) places.set(member, place)
@@ -1380,6 +1390,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (!member.hasFolder && !scan.hasPath) return 'no-folder'
     if (scan.ranCommit && !found.has(member)) return 'commit-not-found'
     if ([...scan.edits.keys()].some(key => hasHistoryAt(scan.votes.get(key)!.repo))) return 'not-committed'
+    if (scan.editedGone) return 'folder-gone'
     return scan.edited ? 'outside-git' : 'no-code-change'
   }
 
@@ -1463,6 +1474,7 @@ const REASON_WORDS: Record<UntrackedReason, string> = {
   'no-folder': 'the tool recorded no folder and no file paths',
   'commit-not-found': 'ran git commit, but no matching commit was found',
   'not-committed': 'edited files in a repository, never committed',
+  'folder-gone': 'edited files in a folder that no longer exists',
   'outside-git': 'edited files, none in a repository with history',
   'no-code-change': 'edited no files',
 }

@@ -98,7 +98,7 @@ describe('buildYieldJsonReport', () => {
       ambiguous: none,
       untracked: { cost: 3, sessions: 2, reasons: {
         'unreadable': none, 'no-folder': none, 'commit-not-found': { cost: 1, sessions: 1 },
-        'not-committed': none, 'outside-git': none, 'no-code-change': { cost: 2, sessions: 1 },
+        'not-committed': none, 'folder-gone': none, 'outside-git': none, 'no-code-change': { cost: 2, sessions: 1 },
       } },
       total: { cost: 10, sessions: 6 },
       details: [
@@ -110,7 +110,7 @@ describe('buildYieldJsonReport', () => {
 
     expect(report.summary.productive).toEqual({ costUSD: 6, sessions: 3, costPercent: 60, sessionPercent: 50, byFamily: { costUSD: 2, sessions: 1, costPercent: 20, sessionPercent: 16.7 } })
     expect(report.summary.untracked.reasons!['no-code-change']).toEqual({ costUSD: 2, sessions: 1, costPercent: 20, sessionPercent: 16.7 })
-    expect(Object.keys(report.summary.untracked.reasons!)).toHaveLength(6)
+    expect(Object.keys(report.summary.untracked.reasons!)).toHaveLength(7)
     expect(report.details[0]).toMatchObject({ basis: 'family' })
     expect(report.details[0]).not.toHaveProperty('reason')
     expect(report.details[1]).toMatchObject({ reason: 'commit-not-found' })
