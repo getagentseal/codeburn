@@ -468,3 +468,21 @@ describe('Antigravity labels reach the terminal clean', () => {
     })) })).toHaveLength(12 * 8)
   })
 })
+
+describe('a live local-server row is unchanged', () => {
+  // main-local-row.json was printed by origin/main (75a1e572) code from these same inputs.
+  it('prints byte for byte what origin/main prints', async () => {
+    vi.stubEnv('HOME', mkdtempSync(join(tmpdir(), 'codeburn-agy-home-')))
+    vi.stubEnv('CODEBURN_CACHE_DIR', mkdtempSync(join(tmpdir(), 'codeburn-agy-cache-')))
+    const request: cli.LocalRequestFn = async (_port, _tls, pathName) => ({
+      status: 200, text: JSON.stringify(pathName.endsWith('/GetUserStatus') ? status : summary),
+    })
+    const report = await collectQuota({
+      readers: [{ id: 'antigravity', name: 'Antigravity', read: () => cli.fetchAntigravityQuota({ platform: 'darwin', findAgy: () => null, execFile, request }) }],
+      remember: true,
+    })
+    vi.unstubAllEnvs()
+    const expected = readFileSync(new URL('./fixtures/antigravity-quota-216/main-local-row.json', import.meta.url), 'utf8')
+    expect(JSON.stringify(report, null, 2) + '\n').toBe(expected)
+  })
+})

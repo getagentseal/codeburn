@@ -497,7 +497,7 @@ async function readLocalServer(resolved: AntigravityDeps): Promise<QuotaProvider
       if (candidate.extPort !== undefined && !ports.includes(candidate.extPort)) ports.push(candidate.extPort)
       for (const port of ports) {
         const found = await probePort(resolved, port, candidate.csrf, seen)
-        if (found) return { ...connected(found.windows, found.planLabel, []), source: 'local' }
+        if (found) return connected(found.windows, found.planLabel, [])
       }
     }
     return empty('disconnected', seen.answered ? 'unreadableAnswer' : seen.refused ? 'requestRefused' : 'appNotRunning')

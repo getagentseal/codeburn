@@ -24,7 +24,7 @@ export type QuotaProvider = {
   notes?: string[]
   /** Why there is no reading, where the connection state alone cannot say it. */
   reason?: 'appNotRunning' | 'unreadableAnswer' | 'requestRefused'
-  /** Which Antigravity source gave the reading. */
+  /** Set on an Antigravity reading from the CLI; a live local-server row has none. */
   source?: 'cli' | 'local'
 }
 

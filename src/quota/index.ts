@@ -500,7 +500,9 @@ async function rememberReadings(
   for (const { row, key, folder } of rows) {
     if (row.windows === undefined) continue
     if (row.available && row.windows.length > 0) {
-      const reading = toLastReading({ plan: row.plan, windows: row.windows, folder, ...('source' in row && row.source ? { source: row.source } : {}) }, now)
+      // A live Antigravity row without a source is the local server's: its JSON stays as it always was.
+      const source = 'source' in row && row.source ? row.source : row.id === 'antigravity' ? 'local' as const : undefined
+      const reading = toLastReading({ plan: row.plan, windows: row.windows, folder, ...(source ? { source } : {}) }, now)
       const stored = readings[key]
       const same = stored && JSON.stringify({ ...stored, at: '' }) === JSON.stringify({ ...reading, at: '' })
       if (!same || now.getTime() - Date.parse(stored.at) >= REWRITE_AFTER_MS) {
