@@ -324,18 +324,34 @@ function getRevertedShas(cwd: string): Set<string> {
   return set
 }
 
+const COMMIT_FORMAT = '--format=%H|%aI|%ct|%T|%at|%s'
+
 /** `reflog` false lists only commits a ref reaches, as sync has always sent. */
 function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings = new Map(), reflog = true): CommitInfo[] {
-  const sinceStr = since.toISOString()
-  const untilStr = until.toISOString()
-
   // --reflog: a squash-merged branch is often deleted, leaving its commits
   // reachable only from reflogs; without it they could never be attributed.
   const log = listGit(
-    ['log', '--all', ...(reflog ? ['--reflog'] : []), `--since=${sinceStr}`, `--until=${untilStr}`, '--format=%H|%aI|%ct|%T|%at|%s'],
+    ['log', '--all', ...(reflog ? ['--reflog'] : []), `--since=${since.toISOString()}`, `--until=${until.toISOString()}`, COMMIT_FORMAT],
     cwd
   )
+  return judgeCommits(cwd, log, since, until, mainRefs, listings)
+}
 
+/**
+ * Commits no ref, reflog or worktree HEAD reaches any more (a removed worktree's
+ * work, say), as `COMMIT_FORMAT` lines. Only reads: every object is listed and
+ * the reachable ones are taken away. Nothing in a partial clone.
+ */
+function unreachableCommits(cwd: string): string {
+  if (isPartialClone(cwd)) return ''
+  const reachable = new Set(listGit(['rev-list', '--all', '--reflog'], cwd).split('\n'))
+  const lost = listGit(['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)'], cwd).split('\n')
+    .filter(line => line.startsWith('commit ')).map(line => line.slice('commit '.length)).filter(sha => !reachable.has(sha))
+  return lost.length === 0 ? '' : listGit(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT], cwd, lost.join('\n') + '\n')
+}
+
+/** Each `COMMIT_FORMAT` line judged: on main, shipped under another commit, reverted. */
+function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings): CommitInfo[] {
   if (!log) return []
 
   const mainCommits = new Set(mainRefs.length === 0 ? [] :
@@ -1006,17 +1022,21 @@ function claim<T>(claims: Map<string, Claim<T>>, key: string, owner: T, score: n
  * R6 evidence, each commit to at most one session. (E1) For a `git commit` a
  * session ran in the repository it worked in: the nearest commit with that
  * subject made within 10 minutes after the call, given to the session whose
- * call is nearest before it. (E2) A commit inside a session's window at least
+ * call is nearest before it; when no reachable commit matches, its unreachable
+ * commits are searched the same way. (E2) A commit inside a session's window at least
  * half of whose files it edited there, unless E1 gave it to a session: given
  * to the session that edited the largest share of its files. A tie gives a
  * commit to no one. Timing alone is never evidence.
  */
-function creditWork<T>(located: ReadonlyArray<{ owner: T; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }>): Map<T, Set<string>> {
+function creditWork<T>(
+  located: ReadonlyArray<{ owner: T; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }>,
+  unreachableOf: (key: string) => ReadonlyArray<{ sha: string; committedAt: number; subject: string }>,
+): Map<T, Set<string>> {
   const byCall = new Map<string, Claim<T>>()
   for (const { owner, key, scan, activity } of located) {
     for (const call of scan.commitCalls) {
       if (call.key !== key) continue
-      const made = nearestCommit(activity.list, call)
+      const made = nearestCommit(activity.list, call) ?? nearestCommit(unreachableOf(key), call)
       if (made) claim(byCall, `${key}\0${made.sha}`, owner, call.at)
     }
   }
@@ -1193,13 +1213,40 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const runRepos = new Map<string, string>()
   for (const [key, group] of repoGroups) if (group.hasHistory && group.gitDir) runRepos.set(key, group.gitDir)
   for (const { key, gitDir } of places.values()) if (!runRepos.has(key)) runRepos.set(key, gitDir)
+  // R6c: commits nothing reaches any more, listed once per repository and
+  // only when a commit call found no reachable commit.
+  const unreachables = new Map<string, Array<{ sha: string; committedAt: number; subject: string; line: string }>>()
+  const unreachableOf = (key: string) => {
+    if (!unreachables.has(key)) {
+      let log = ''
+      try {
+        log = unreachableCommits(runRepos.get(key)!)
+      } catch { /* nothing found is no verdict */ }
+      unreachables.set(key, log.split('\n').filter(Boolean).map(line => {
+        const [sha = '', , committed = '', , , ...subject] = line.split('|')
+        return { sha, committedAt: Number(committed), subject: subject.join('|'), line }
+      }))
+    }
+    return unreachables.get(key)!
+  }
+  const unreachableInfo = (key: string, sha: string): CommitInfo | undefined => {
+    const gitDir = runRepos.get(key)!
+    const line = unreachables.get(key)?.find(c => c.sha === sha)?.line
+    try {
+      return line ? judgeCommits(gitDir, line, range.start, range.end, getMainRefs(gitDir), listings)[0] : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   for (const [member, scan] of scans) {
     let tied = false
     for (const call of scan.unresolved) {
-      const holders = [...runRepos].filter(([key, gitDir]) => {
+      let holders = [...runRepos].filter(([key, gitDir]) => {
         const activity = activityOf(key, gitDir)
         return activity !== null && nearestCommit(activity.list, call) !== undefined
       })
+      if (holders.length === 0) holders = [...runRepos].filter(([key]) => nearestCommit(unreachableOf(key), call) !== undefined)
       if (holders.length !== 1) continue
       const [key, gitDir] = holders[0]!
       addVote(scan, { identity: { key, gitDir }, top: gitDir })
@@ -1211,9 +1258,9 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
 
   const located = [...places].map(([member, { key, activity }]) => ({ owner: member, key, scan: scans.get(member)!, window: sessionWindow(member.session), activity }))
-  const credits = creditWork(located)
+  const credits = creditWork(located, unreachableOf)
   for (const { owner, key, activity } of located) {
-    owner.redirect = { repoKey: key, credited: [...credits.get(owner) ?? []].flatMap(sha => activity.info.get(sha) ?? []) }
+    owner.redirect = { repoKey: key, credited: [...credits.get(owner) ?? []].flatMap(sha => activity.info.get(sha) ?? unreachableInfo(key, sha) ?? []) }
   }
 
   // Families: a parent session plus its subagents. Belonging to one never

@@ -597,6 +597,33 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('not-read')).toBe('untracked')
   })
 
+  it('(R6c) finds a commit of a removed worktree whose branch was deleted, through the one repository this run reads', async () => {
+    const { start, target } = await setup()
+    const worktree = join(start, 'linked')
+    git(target, ['worktree', 'add', '-q', '-b', 'wt-branch', worktree])
+    await commitIn(worktree, 'lost.txt', 'feat: made in a removed worktree', '2026-01-01T10:31:00Z')
+    git(target, ['worktree', 'remove', '--force', worktree])
+    git(target, ['branch', '-q', '-D', 'wt-branch'])
+    const { summary, category } = await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: worktree, sessions: [makeSession({ sessionId: 'lost', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `cd ${worktree} && git commit -m "feat: made in a removed worktree"` }]]]) })] },
+    ])
+
+    expect(category('lost')).toBe('abandoned')
+    expect(summary.details.find(d => d.sessionId === 'lost')!.commitCount).toBe(1)
+  })
+
+  it('(R6c) finds an amended-away commit where a session worked, and judges it shipped when its patch reached main', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'amend.txt', 'feat: first wording', '2026-01-01T10:31:00Z')
+    git(target, ['commit', '-q', '--amend', '-m', 'feat: second wording'], { GIT_COMMITTER_DATE: '2026-01-01T10:33:00Z' })
+    git(target, ['reflog', 'expire', '--expire=now', '--all'])
+    const s = makeSession({ sessionId: 'amended', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: first wording') }]]]) })
+    const { category } = await run([{ projectPath: start, sessions: [s] }])
+
+    expect(category('amended')).toBe('productive')
+  })
+
   it('(E2) needs at least half of the commit files to be files it edited', async () => {
     const { target } = await setup()
     await writeFile(join(target, 'shared.txt'), 'shared\n')
