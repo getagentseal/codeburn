@@ -5,41 +5,64 @@ import { join } from 'node:path'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 
 export type StoredWindow = { label: string; usedPct: number; resetsAt?: string }
-/** Figures, window names, plan, reset times and the label only: never a token, email or account id. */
-export type LastReading = { at: string; label?: string; plan?: string; windows: StoredWindow[] }
+/** Figures, window names, plan and reset times only: never a token, email, name, label, path or account id. */
+export type LastReading = { at: string; plan?: string; windows: StoredWindow[] }
 export type LastReadings = Record<string, LastReading>
 
-/** Claude readings filed under the tool's account marker (a hash from the identity log), not the folder. */
+/** Claude readings filed under the account marker (a hash), not the folder. */
 export const CLAUDE_ACCOUNT_KEY = 'claude-account:'
 
-type Live = { label?: string; plan?: string; windows: StoredWindow[] }
+const VERSION = 1
 
 function storePath(): string {
   return join(getCodeburnCacheDir(), 'quota-last-readings.json')
 }
 
-export async function loadLastReadings(): Promise<LastReadings> {
-  try {
-    const parsed = JSON.parse(await readFile(storePath(), 'utf8'))
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
+function validWindow(value: unknown): value is StoredWindow {
+  const w = value as StoredWindow
+  return !!w && typeof w === 'object' && typeof w.label === 'string' && Number.isFinite(w.usedPct)
+    && (w.resetsAt === undefined || (typeof w.resetsAt === 'string' && !Number.isNaN(Date.parse(w.resetsAt))))
 }
 
-export function toLastReading(live: Live, at: Date): LastReading {
+function validReading(value: unknown): LastReading | undefined {
+  const r = value as LastReading
+  if (!r || typeof r !== 'object' || typeof r.at !== 'string' || Number.isNaN(Date.parse(r.at))) return undefined
+  if (r.plan !== undefined && typeof r.plan !== 'string') return undefined
+  if (!Array.isArray(r.windows) || !r.windows.every(validWindow)) return undefined
+  return toLastReading({ plan: r.plan, windows: r.windows }, new Date(r.at))
+}
+
+/** `writable` is false for a store written by a newer version: it is read as empty and left alone. */
+export async function loadLastReadings(): Promise<{ readings: LastReadings; writable: boolean }> {
+  let parsed: { version?: unknown; readings?: unknown }
+  try {
+    parsed = JSON.parse(await readFile(storePath(), 'utf8'))
+  } catch {
+    return { readings: {}, writable: true }
+  }
+  if (typeof parsed?.version === 'number' && parsed.version > VERSION) return { readings: {}, writable: false }
+  const readings: LastReadings = {}
+  if (parsed?.version === VERSION && parsed.readings && typeof parsed.readings === 'object') {
+    for (const [key, value] of Object.entries(parsed.readings)) {
+      const reading = validReading(value)
+      if (reading) readings[key] = reading
+    }
+  }
+  return { readings, writable: true }
+}
+
+export function toLastReading(live: { plan?: string; windows: StoredWindow[] }, at: Date): LastReading {
   return {
     at: at.toISOString(),
-    ...(live.label ? { label: live.label } : {}),
     ...(live.plan ? { plan: live.plan } : {}),
     windows: live.windows.map(({ label, usedPct, resetsAt }) => ({ label, usedPct, ...(resetsAt ? { resetsAt } : {}) })),
   }
 }
 
-export async function saveLastReadings(store: LastReadings): Promise<void> {
+export async function saveLastReadings(readings: LastReadings): Promise<void> {
   const file = storePath()
-  await mkdir(getCodeburnCacheDir(), { recursive: true })
+  await mkdir(getCodeburnCacheDir(), { recursive: true, mode: 0o700 })
   const tmp = `${file}.${randomBytes(8).toString('hex')}.tmp`
-  await writeFile(tmp, JSON.stringify(store, null, 2) + '\n', 'utf8')
+  await writeFile(tmp, JSON.stringify({ version: VERSION, readings }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
   await rename(tmp, file)
 }

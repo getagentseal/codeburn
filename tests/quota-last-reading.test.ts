@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { claudeConfigSourceId } from '../src/providers/claude.js'
 import { fetchClaudeQuota } from '../src/quota/claude.js'
 import { collectQuota, renderQuotaTable } from '../src/quota/index.js'
 import type { QuotaProvider } from '../src/quota/types.js'
@@ -40,7 +41,7 @@ describe('last quota reading', () => {
     })
     const table = renderQuotaTable(report, { color: false, now: T1 })
     expect(table).toContain('Codex (Plus)')
-    expect(table).toContain('Not live: Temporarily unavailable.')
+    expect(table).toContain('Not live: Codex could not be reached just now.')
     expect(table).toContain(`As of ${T0.toLocaleString()} (2 h ago):`)
     expect(table).toMatch(/Weekly\s+│\s+42%/)
   })
@@ -82,14 +83,14 @@ describe('last quota reading', () => {
     for (const forbidden of [token, 'person@example.com', '11111111-2222-3333-4444-555555555555', 'Bearer', 'accessToken']) {
       expect(text).not.toContain(forbidden)
     }
-    expect(JSON.parse(text)).toEqual({
-      claude: {
+    expect(JSON.parse(text)).toEqual({ version: 1, readings: {
+      [claudeConfigSourceId(configDir)]: {
         at: T0.toISOString(), plan: 'Max 5x',
         windows: [
           { label: '5-hour', usedPct: 12, resetsAt: '2026-12-08T15:00:00.000Z' },
           { label: 'Weekly', usedPct: 34, resetsAt: '2026-12-12T00:00:00.000Z' },
         ],
       },
-    })
+    } })
   })
 })

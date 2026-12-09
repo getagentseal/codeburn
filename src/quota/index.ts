@@ -12,8 +12,9 @@ import { renderTable } from '../text-table.js'
 import { filterProjectsByClaudeConfigSource, parseAllSessions } from '../parser.js'
 import { getClaudeConfigDirs, type ClaudeConfigSource } from '../providers/claude.js'
 import { buildPeriodData } from '../usage-aggregator.js'
-import { identityId, readIdentityLog, recordClaudePlan } from '../claude-identity.js'
-import { accountLabel, claudeAccounts, type RememberedAccount } from './accounts.js'
+import { currentClaudeMarker, recordClaudePlan } from '../claude-identity.js'
+import { readConfig } from '../config.js'
+import { accountLabel, claudeAccounts, cleanLabel } from './accounts.js'
 import { fetchAntigravityQuota } from './antigravity.js'
 import { fetchClaudeQuota } from './claude.js'
 import { fetchClinePassQuota } from './clinepass.js'
@@ -93,6 +94,10 @@ export type ClaudeProfileToday = {
   cacheReadTokens: number
   cacheWriteTokens: number
 }
+
+/** A Claude account seen live before that no read folder shows now. `state` says whether another
+ *  account is known to be signed in, or CodeBurn cannot tell which one is. */
+export type RememberedAccount = { id: string; label: string; state: 'otherAccountSignedIn' | 'signedInAccountUnknown'; lastReading: LastReading }
 
 export type QuotaReport = {
   providers: QuotaCommandProvider[]
@@ -192,11 +197,11 @@ function noLoginMessage(id: ProviderName, name: string, claudeDir: string | unde
   return NO_LOGIN[id] ?? `No ${name} login found on this machine. Sign in to ${name}, then run this again.`
 }
 
-function stateOf(quota: QuotaProvider, windows: QuotaCommandWindow[], notes: string[]): QuotaState | undefined {
+function stateOf(quota: QuotaProvider): QuotaState | undefined {
   if (quota.loginExpired) return 'loginExpired'
   if (quota.reason) return quota.reason
   switch (quota.connection) {
-    case 'connected': return windows.length === 0 && notes.length === 0 ? 'unreadableAnswer' : undefined
+    case 'connected': return undefined
     case 'disconnected': return 'noLogin'
     case 'accessDenied': return 'accessDenied'
     case 'terminalFailure': return 'rejected'
@@ -204,13 +209,17 @@ function stateOf(quota: QuotaProvider, windows: QuotaCommandWindow[], notes: str
   }
 }
 
-function messageFor(state: QuotaState, id: ProviderName, name: string, error: string | undefined, claudeDir: string | undefined): string {
+function messageFor(state: QuotaState, id: ProviderName, name: string, quota: QuotaProvider, claudeDir: string | undefined): string {
+  // The adapter's own line says what happened; its desktop wording ("click Retry") gives way to a terminal step.
+  const detail = quota.footerLines[0]?.replace(/,? then (click Retry|refresh)\.?$/i, '.')
   switch (state) {
     case 'noLogin': return noLoginMessage(id, name, claudeDir)
     case 'appNotRunning': return `${name} is not running, or did not answer. Open ${name} and run this command again.`
-    case 'loginExpired': return error ?? `The ${name} login has expired. Sign in again, then run this again.`
+    case 'loginExpired': return `The ${name} login has expired. Sign in to ${name} again, then run this again.`
     case 'unreadableAnswer': return `${name} answered, but CodeBurn could not understand the answer. Its format may have changed: update CodeBurn and run this again.`
-    default: return error ?? `${name} could not be read right now. Run this again in a moment.`
+    case 'accessDenied': return `${detail ?? `CodeBurn was not allowed to read the ${name} login.`} Run this again and choose Allow when macOS asks.`
+    case 'rejected': return `${detail ?? `${name} turned the request down.`} Sign in to ${name} again, then run this again.`
+    case 'unavailable': return `${detail ?? `${name} could not be reached just now.`} Wait a minute, then run this again.`
   }
 }
 
@@ -231,7 +240,7 @@ export function toCommandProvider(id: ProviderName, name: string, quota: QuotaPr
     ...(footerNote && !baseNotes.includes(footerNote) ? [footerNote] : []),
   ]
   const windows = toWindows(quota)
-  const state = stateOf(quota, windows, notes)
+  const state = stateOf(quota)
   return {
     id,
     name,
@@ -240,7 +249,7 @@ export function toCommandProvider(id: ProviderName, name: string, quota: QuotaPr
     windows,
     ...(error ? { error } : {}),
     ...(quota.loginExpired ? { status: 'loginExpired' as const } : {}),
-    ...(state ? { state, message: messageFor(state, id, name, error, claudeDir) } : {}),
+    ...(state ? { state, message: messageFor(state, id, name, quota, claudeDir) } : {}),
     ...(notes.length ? { notes } : {}),
   }
 }
@@ -428,55 +437,83 @@ export async function collectQuota(options: {
     }
   }
   const remembered = options.remember
-    ? await rememberReadings(providers, claudeProfiles ?? [], discovered[0]?.path, profileSources.length > 0, options.now?.() ?? new Date()).catch(() => [])
+    ? await rememberReadings(providers, claudeProfiles ?? [], discovered[0], profileSources.length > 0, options.now?.() ?? new Date()).catch(() => [])
     : []
   const report: QuotaReport = claudeProfiles === undefined ? { providers } : { providers, claudeProfiles }
   if (remembered.length > 0) report.claudeAccounts = remembered
   return report
 }
 
-/** Provider rows are kept under the provider id. A Claude row is kept under its account marker, which
- *  the plan recording already filed in the identity log this run; without one, under its folder's id. */
+/** What `codeburn quota` asks for. Each Claude folder's own login is read for the table only when a person
+ *  runs it in a terminal; any other table run reads what origin/main read: the first folder alone. */
+export function quotaCommandOptions(opts: { json: boolean; claudeProfiles?: boolean; tty: boolean }): Parameters<typeof collectQuota>[0] {
+  if (opts.json) return { claudeProfileDetail: opts.claudeProfiles ? 'full' : 'list', remember: true }
+  return opts.tty
+    ? { claudeProfileDetail: 'full', claudeToday: async () => new Map(), remember: true }
+    : { claudeProfileDetail: 'list', remember: true }
+}
+
+const REWRITE_AFTER_MS = 10 * 60_000
+
+/** Provider rows are kept under the provider id. A Claude row is kept under the account Claude's
+ *  settings file names for its folder now, or under the folder's source id when it names none, and
+ *  a stored reading is only ever shown under the key it was stored for. */
 async function rememberReadings(
   providers: QuotaCommandProvider[],
   profiles: ClaudeProfileReport[],
-  firstDir: string | undefined,
+  firstSource: ClaudeConfigSource | undefined,
   severalFolders: boolean,
   now: Date,
 ): Promise<RememberedAccount[]> {
-  const [store, log] = await Promise.all([loadLastReadings(), readIdentityLog().catch(() => null)])
-  const markerOf = (dir: string | undefined): string | undefined => {
-    const entry = dir === undefined ? undefined : log?.entries.filter(e => e.configDir === dir).at(-1)
-    return entry && identityId(entry)
-  }
-  const rows: { row: QuotaCommandProvider | ClaudeProfileReport; marker?: string }[] = [
-    ...providers.map(row => ({ row, marker: row.id === 'claude' ? markerOf(firstDir) : undefined })),
-    ...profiles.map(row => ({ row, marker: markerOf(row.path) })),
+  const [{ readings, writable }, config] = await Promise.all([loadLastReadings(), readConfig()])
+  const claude: { row: QuotaCommandProvider | ClaudeProfileReport; sourceId: string; path: string }[] = [
+    ...providers.filter(row => row.id === 'claude' && firstSource)
+      .map(row => ({ row, sourceId: firstSource!.id, path: firstSource!.path })),
+    ...profiles.map(row => ({ row, sourceId: row.id, path: row.path })),
   ]
-  const shown = new Set(rows.flatMap(({ marker }) => marker ? [marker] : []))
+  // A folder that was not read this run says nothing about who is signed in there.
+  const markers = new Map<string, string | undefined>()
+  for (const { row, path } of claude) {
+    if (row.windows !== undefined && !markers.has(path)) markers.set(path, await currentClaudeMarker(path).catch(() => undefined))
+  }
+  const rows = [
+    ...providers.filter(row => row.id !== 'claude').map(row => ({ row, key: row.id as string })),
+    ...claude.map(({ row, sourceId, path }) => {
+      const marker = markers.get(path)
+      return { row, marker, key: marker ? CLAUDE_ACCOUNT_KEY + marker : sourceId }
+    }),
+  ]
   let changed = false
-  for (const { row, marker } of rows) {
-    // A listed but unread account says nothing about its limits either way.
+  for (const { row, key } of rows) {
     if (row.windows === undefined) continue
-    const key = marker ? CLAUDE_ACCOUNT_KEY + marker : row.id
     if (row.available && row.windows.length > 0) {
-      store[key] = toLastReading({ label: marker ? undefined : 'label' in row ? row.label : undefined, plan: row.plan, windows: row.windows }, now)
-      changed = true
-    } else if (store[key]) {
-      row.lastReading = store[key]
+      const reading = toLastReading({ plan: row.plan, windows: row.windows }, now)
+      const stored = readings[key]
+      const same = stored && JSON.stringify({ ...stored, at: '' }) === JSON.stringify({ ...reading, at: '' })
+      if (!same || now.getTime() - Date.parse(stored.at) >= REWRITE_AFTER_MS) {
+        readings[key] = reading
+        changed = true
+      }
+    } else if (readings[key]) {
+      row.lastReading = readings[key]
     }
   }
-  if (changed) await saveLastReadings(store)
-  const remembered = Object.entries(store)
-    .filter(([key]) => key.startsWith(CLAUDE_ACCOUNT_KEY) && !shown.has(key.slice(CLAUDE_ACCOUNT_KEY.length)))
-    .map(([key, lastReading]) => {
-      const id = key.slice(CLAUDE_ACCOUNT_KEY.length)
-      return { id, label: accountLabel(log, id, lastReading.plan), lastReading }
-    })
+  if (changed && writable) await saveLastReadings(readings)
+  if (claude.length === 0) return []
+  const current = new Set([...markers.values()].filter((m): m is string => !!m))
+  const everyFolderKnown = claude.every(({ row, path }) => row.windows !== undefined && markers.get(path))
+  const stored = Object.keys(readings).filter(key => key.startsWith(CLAUDE_ACCOUNT_KEY)).map(key => key.slice(CLAUDE_ACCOUNT_KEY.length))
+  const known = new Set([...stored, ...current])
+  const remembered = stored.filter(id => !current.has(id)).map((id): RememberedAccount => ({
+    id,
+    label: accountLabel(config.claudeConfigLabels, id, known),
+    state: everyFolderKnown ? 'otherAccountSignedIn' : 'signedInAccountUnknown',
+    lastReading: readings[CLAUDE_ACCOUNT_KEY + id]!,
+  }))
   // One account and one folder keep today's output; past that, each read row says which account it is.
   if (remembered.length > 0 || severalFolders) {
-    for (const { row, marker } of rows) {
-      if (marker && row.windows !== undefined) row.account = { id: marker, label: accountLabel(log, marker, row.plan ?? row.lastReading?.plan) }
+    for (const { row, marker } of rows as { row: QuotaCommandProvider | ClaudeProfileReport; marker?: string }[]) {
+      if (marker && row.windows !== undefined) row.account = { id: marker, label: accountLabel(config.claudeConfigLabels, marker, known) }
     }
   }
   return remembered
@@ -521,14 +558,16 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
   // The same account signed in through two folders is shown once.
   const accounts = firstPerAccount(report.claudeProfiles?.filter(profile => profile.windows !== undefined) ?? [])
   const remembered = (report.claudeAccounts ?? []).map((account): QuotaBlock => ({
-    name: `Claude · ${account.label}`, windows: [], lastReading: account.lastReading,
-    message: 'Another account is signed in on this machine now.',
+    name: `Claude · ${cleanLabel(account.label)}`, windows: [], lastReading: account.lastReading,
+    message: account.state === 'otherAccountSignedIn'
+      ? 'Another account is signed in on this machine now.'
+      : 'CodeBurn cannot tell which account is signed in now. This is the last reading for this account.',
   }))
   const blocks = report.providers.flatMap((provider): QuotaBlock[] => {
     if (provider.id !== 'claude') return [provider]
     const live: QuotaBlock[] = accounts.length > 0
-      ? accounts.map(profile => ({ ...profile, name: `Claude · ${profile.label}`, windows: profile.windows! }))
-      : [provider.account ? { ...provider, name: `Claude · ${provider.account.label}` } : provider]
+      ? accounts.map(profile => ({ ...profile, name: `Claude · ${cleanLabel(profile.label)}`, windows: profile.windows! }))
+      : [provider.account ? { ...provider, name: `Claude · ${cleanLabel(provider.account.label)}` } : provider]
     return [...live, ...remembered]
   })
   for (const provider of blocks) {

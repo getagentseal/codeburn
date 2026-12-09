@@ -3480,16 +3480,14 @@ program
   .description('Live provider capacity: quota windows for each signed-in coding tool on this machine')
   .option('--format <format>', 'Output format: table, json', 'table')
   .option('--claude-profiles', 'Read each Claude config directory\'s own quota (windows-dock separate mode); without it the payload lists profiles without reading them')
+  .addHelpText('after', '\nIn a terminal, the table reads the login of every listed Claude folder and shows one block per account.')
   .option('--no-color', 'Disable ANSI colors')
   .action(async (opts) => {
-    const { collectQuota, renderQuotaTable } = await import('./quota/index.js')
+    const { collectQuota, quotaCommandOptions, renderQuotaTable } = await import('./quota/index.js')
     const { awaitCredentialWrites } = await import('./quota/security.js')
     try {
       const json = opts.format === 'json'
-      // The table shows every account's windows; it has no use for the per-account today totals.
-      const report = await collectQuota(json
-        ? { claudeProfileDetail: opts.claudeProfiles ? 'full' : 'list', remember: true }
-        : { claudeProfileDetail: 'full', claudeToday: async () => new Map(), remember: true })
+      const report = await collectQuota(quotaCommandOptions({ json, claudeProfiles: opts.claudeProfiles, tty: process.stdout.isTTY === true }))
       const out = json
         ? JSON.stringify(report, null, 2) + '\n'
         : renderQuotaTable(report, { color: opts.color }) + '\n'
@@ -3512,7 +3510,7 @@ program
   .command('claude-accounts [action] [folder] [label]')
   .description('Claude accounts `quota` shows: listed config folders and remembered accounts. claude-accounts list, add <folder> [label], remove <folder|account>, rename <folder|account> <label>')
   .action(async (action?: string, folder?: string, label?: string) => {
-    const { addClaudeAccount, claudeAccounts, rememberedClaudeAccounts, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
+    const { addClaudeAccount, claudeAccounts, cleanLabel, rememberedClaudeAccounts, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
     try {
       if (!action || action === 'list') {
         console.log('\n  Claude accounts:')
@@ -3525,7 +3523,7 @@ program
       } else if (action === 'remove' && folder) {
         console.log(`\n  Removed ${await removeClaudeAccount(folder)}`)
       } else if (action === 'rename' && folder && label) {
-        console.log(`\n  ${await renameClaudeAccount(folder, label)} is now "${label.trim()}"`)
+        console.log(`\n  ${await renameClaudeAccount(folder, label)} is now "${cleanLabel(label)}"`)
       } else {
         console.error('\n  Usage: codeburn claude-accounts list | add <folder> [label] | remove <folder|account> | rename <folder|account> <label>\n')
         process.exitCode = 1

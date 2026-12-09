@@ -90,9 +90,9 @@ describe('quota table with several Claude accounts', () => {
     expect((await claudeAccounts()).map(source => source.label)).toEqual(['Default Claude', 'Day job'])
     await removeClaudeAccount(work)
     expect((await claudeAccounts()).map(source => source.path)).toEqual([join(home, '.claude')])
-    await expect(removeClaudeAccount(work)).rejects.toThrow('Not in the account list')
+    await expect(removeClaudeAccount(work)).rejects.toThrow('No listed folder or remembered account matches')
     await expect(addClaudeAccount(join(home, 'missing'))).rejects.toThrow('No such folder')
-    await expect(renameClaudeAccount(join(home, 'missing'), 'x')).rejects.toThrow('Not a Claude account folder')
+    await expect(renameClaudeAccount(join(home, 'missing'), 'x')).rejects.toThrow('No listed folder or remembered account matches')
   })
 
   it('leaves the table and the JSON byte for byte as before with one folder', async () => {

@@ -14,8 +14,11 @@ let home: string
 let cache: string
 let mainDir: string
 
-const A = 'aaaa11112222'
-const B = 'bbbb33334444'
+const UUID_A = 'aaaaaaaa-1111-4111-8111-111111111111'
+const UUID_B = 'bbbbbbbb-2222-4222-8222-222222222222'
+const marker = (uuid: string) => createHash('sha256').update(uuid).digest('hex').slice(0, 12)
+const A = marker(UUID_A)
+const B = marker(UUID_B)
 const T0 = new Date('2026-12-08T10:00:00Z')
 const T1 = new Date('2026-12-08T12:00:00Z')
 
@@ -29,13 +32,9 @@ beforeEach(() => {
   mkdirSync(mainDir, { recursive: true })
 })
 
-/** Stands in for what the plan recording files in the identity log during a quota run. */
-function signedIn(entries: { hash: string; dir: string; at: Date }[]): void {
-  mkdirSync(join(home, '.config', 'codeburn'), { recursive: true })
-  writeFileSync(join(home, '.config', 'codeburn', 'identity-log.v1.json'), JSON.stringify({
-    version: 1, labels: {},
-    entries: entries.map(e => ({ accountHash: e.hash, label: '', observedAt: e.at.toISOString(), configDir: e.dir })),
-  }))
+/** Claude's own settings file naming the account signed in to a folder. */
+function signIn(dir: string, uuid: string): void {
+  writeFileSync(dir === mainDir ? join(home, '.claude.json') : join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: uuid } }))
 }
 
 function connected(plan: string, percent: number, resetsAt: string | null = null): QuotaProvider {
@@ -54,29 +53,29 @@ function run(read: ProviderReader, now: Date, extra: { id: ProviderName; name: s
 
 describe('remembered Claude accounts', () => {
   it('two accounts seen one after the other in one folder give one live block and one "as of" block', async () => {
-    signedIn([{ hash: A, dir: mainDir, at: T0 }])
+    signIn(mainDir, UUID_A)
     await run(async () => connected('Pro', 0.4), T0)
-    signedIn([{ hash: A, dir: mainDir, at: T0 }, { hash: B, dir: mainDir, at: T1 }])
+    signIn(mainDir, UUID_B)
     const report = await run(async () => connected('Max 5x', 0.8), T1)
 
-    expect(report.providers[0]!.account).toEqual({ id: B, label: 'Max 5x bbbb' })
+    expect(report.providers[0]!.account).toEqual({ id: B, label: `account ${B.slice(0, 4)}` })
     expect(report.claudeAccounts).toEqual([{
-      id: A, label: 'Pro aaaa',
+      id: A, label: `account ${A.slice(0, 4)}`, state: 'otherAccountSignedIn',
       lastReading: { at: T0.toISOString(), plan: 'Pro', windows: [{ label: '5-hour', usedPct: 20 }, { label: 'Weekly', usedPct: 40 }] },
     }])
     const table = renderQuotaTable(report, { color: false, now: T1 })
-    expect(table).toMatch(/Claude · Max 5x bbbb \(Max 5x\)\s+│\s+5-hour/)
+    expect(table).toMatch(new RegExp(`Claude · account ${B.slice(0, 4)} \\(Max 5x\\)\\s+│\\s+5-hour`))
     expect(table).toMatch(/Weekly\s+│\s+80%/)
-    expect(table).toContain('Claude · Pro aaaa (Pro)')
+    expect(table).toContain(`Claude · account ${A.slice(0, 4)} (Pro)`)
     expect(table).toContain('Not live: Another account is signed in on this machine now.')
     expect(table).toContain(`As of ${T0.toLocaleString()} (2 h ago):`)
     expect(table).toMatch(/Weekly\s+│\s+40%/)
   })
 
   it('says a remembered window has reset instead of showing its old percentage', async () => {
-    signedIn([{ hash: A, dir: mainDir, at: T0 }])
+    signIn(mainDir, UUID_A)
     await run(async () => connected('Pro', 0.4, '2026-12-08T11:00:00.000Z'), T0)
-    signedIn([{ hash: A, dir: mainDir, at: T0 }, { hash: B, dir: mainDir, at: T1 }])
+    signIn(mainDir, UUID_B)
     const table = renderQuotaTable(await run(async () => connected('Max 5x', 0.8), T1), { color: false, now: T1 })
     expect(table).toMatch(/Weekly\s+│\s+│\s+Has reset since this reading/)
     expect(table).not.toMatch(/Weekly\s+│\s+40%/)
@@ -102,15 +101,15 @@ describe('remembered Claude accounts', () => {
     await run(read, T0)
     const text = readFileSync(join(cache, 'quota-last-readings.json'), 'utf8')
     for (const forbidden of [uuid, 'person@example.com', 'Pat Person', 'Example Org', token]) expect(text).not.toContain(forbidden)
-    const marker = createHash('sha256').update(uuid).digest('hex').slice(0, 12)
-    expect(Object.keys(JSON.parse(text))).toEqual([`claude-account:${marker}`])
+    expect(Object.keys(JSON.parse(text).readings)).toEqual([`claude-account:${marker(uuid)}`])
   })
 
   it('shows one account seen through two folders once', async () => {
     const work = join(home, '.claude-work')
     mkdirSync(work)
     process.env.CLAUDE_CONFIG_DIRS = [mainDir, work].join(delimiter)
-    signedIn([{ hash: A, dir: mainDir, at: T0 }, { hash: A, dir: work, at: T0 }])
+    signIn(mainDir, UUID_A)
+    signIn(work, UUID_A)
     const report = await collectQuota({
       readers: [{ id: 'claude', name: 'Claude', read: async () => connected('Pro', 0.4) }],
       claudeProfileDetail: 'full', claudeToday: async () => new Map(), remember: true, now: () => T0,
@@ -123,7 +122,7 @@ describe('remembered Claude accounts', () => {
   })
 
   it('keeps the single-account output byte for byte', async () => {
-    signedIn([{ hash: A, dir: mainDir, at: T0 }])
+    signIn(mainDir, UUID_A)
     const codex = { id: 'codex' as const, name: 'Codex', read: async (): Promise<QuotaProvider> => ({ ...connected('Plus', 0.5), provider: 'codex' }) }
     await run(async () => connected('Pro', 0.4), T0, [codex])
     const report = await run(async () => connected('Pro', 0.4), T1, [codex])
@@ -146,21 +145,21 @@ describe('remembered Claude accounts', () => {
   })
 
   it('lists, renames and removes remembered accounts; a removed one returns when seen live', async () => {
-    signedIn([{ hash: A, dir: mainDir, at: T0 }])
+    signIn(mainDir, UUID_A)
     await run(async () => connected('Pro', 0.4), T0)
-    signedIn([{ hash: A, dir: mainDir, at: T0 }, { hash: B, dir: mainDir, at: T1 }])
+    signIn(mainDir, UUID_B)
     await run(async () => connected('Max 5x', 0.8), T1)
 
-    expect((await rememberedClaudeAccounts()).map(a => a.label).sort()).toEqual(['Max 5x bbbb', 'Pro aaaa'])
+    expect((await rememberedClaudeAccounts()).map(a => a.id).sort()).toEqual([A, B].sort())
     expect((await claudeAccounts()).map(s => s.path)).toEqual([mainDir])
-    await renameClaudeAccount('aaaa', 'Old job')
+    await renameClaudeAccount(A.slice(0, 6), 'Old job')
     expect(renderQuotaTable(await run(async () => connected('Max 5x', 0.8), T1), { color: false, now: T1 })).toContain('Claude · Old job (Pro)')
 
-    await removeClaudeAccount('aaaa')
+    await removeClaudeAccount(A.slice(0, 6))
     expect((await run(async () => connected('Max 5x', 0.8), T1)).claudeAccounts).toBeUndefined()
 
-    signedIn([{ hash: A, dir: mainDir, at: T0 }, { hash: B, dir: mainDir, at: T1 }, { hash: A, dir: mainDir, at: new Date('2026-12-08T13:00:00Z') }])
+    signIn(mainDir, UUID_A)
     await run(async () => connected('Pro', 0.3), T1)
-    expect((await rememberedClaudeAccounts()).map(a => a.id).sort()).toEqual([A, B])
+    expect((await rememberedClaudeAccounts()).map(a => a.id).sort()).toEqual([A, B].sort())
   })
 })
