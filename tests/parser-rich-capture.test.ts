@@ -186,6 +186,25 @@ describe('recorded commit ids', () => {
     expect(shellCall('./commit-all.sh', { stdout: many.map(id => `[main ${id}] x`).join('\n') }).commits).toEqual(many.slice(0, 12))
     expect(shellCall('git commit -m x', { gitOperation: { commit: { sha: 'not a sha' } } }).commits).toBeUndefined()
   })
+
+  it('keeps for a git commit call the printed whole-token hex ids of 7 to 12 characters with a letter, from stdout only', () => {
+    const call = shellCall('git add -A && git commit -q -m "feat: x" && git log -1 --oneline', {
+      stdout: [
+        'a1b2c3d feat: x, secret output text',
+        `full ${'a'.repeat(40)} long 0123456789abcd`,
+        'mode 1006440 ABCDEF1 x0f1e2d3 0f1e2d3x 9e8d7c6_tail a1b2c3d',
+        'path/5a4b3c2.txt 1234567',
+      ].join('\n'),
+      stderr: '7a6b5c4 not stdout',
+    })
+    expect(call.printed).toEqual(['a1b2c3d', '9e8d7c6', '5a4b3c2'])
+    expect(call.commits).toBeUndefined()
+    expect(JSON.stringify(call)).not.toContain('secret output text')
+
+    const many = Array.from({ length: 20 }, (_, i) => `abcdef${String(i).padStart(2, '0')}`)
+    expect(shellCall('git commit -m x', { stdout: many.join(' ') }).printed).toEqual(many.slice(0, 16))
+    expect(shellCall('git log --oneline', { stdout: 'a1b2c3d feat: x' }).printed).toBeUndefined()
+  })
 })
 
 // ── gitBranch representation (per-turn dedup) ──────────────────────────

@@ -88,7 +88,7 @@ import type {
   ToolCall,
   ToolUseBlock,
 } from './types.js'
-import { COMMIT_ID, MAX_CALL_COMMITS } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED } from './types.js'
 import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
 import { extractBashCommands } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
@@ -1416,6 +1416,17 @@ export type ToolResultMeta = {
   isError: boolean
   /** Ids only, of the commits git says the command made. */
   commits?: string[]
+  /** Ids only: short hex tokens in stdout, kept on the call only when it runs `git commit`. */
+  printed?: string[]
+}
+
+const RUNS_GIT_COMMIT = /(?:^|[\s;&|(])git(?:\s+-C\s+\S+)?\s+commit\b/
+
+// Whole lowercase hex tokens of 7 to 12 characters with a letter: what a short commit id looks like.
+function printedIds(result: Record<string, unknown> | undefined): string[] {
+  const stdout = typeof result?.['stdout'] === 'string' ? result['stdout'] : ''
+  const ids = [...stdout.matchAll(/(?<![0-9A-Za-z])[0-9a-f]{7,12}(?![0-9A-Za-z])/g)].map(m => m[0]).filter(id => /[a-f]/.test(id))
+  return [...new Set(ids)].slice(0, MAX_CALL_PRINTED)
 }
 
 // The commit of the git note, then those of git's own `[<branch> <id>] <subject>`
@@ -1490,6 +1501,7 @@ export function collectToolResultMeta(entry: JournalEntry, map: Map<string, Tool
   // Commit ids belong to one call: never spread over several results in one entry.
   const single = content.filter(b => (b as { type?: unknown } | null)?.type === 'tool_result').length === 1
   const commits = single ? resultCommitIds(turObj) : []
+  const printed = single ? printedIds(turObj) : []
   for (const b of content) {
     if (!b || typeof b !== 'object' || (b as { type?: unknown }).type !== 'tool_result') continue
     const id = (b as { tool_use_id?: unknown }).tool_use_id
@@ -1498,6 +1510,7 @@ export function collectToolResultMeta(entry: JournalEntry, map: Map<string, Tool
     map.set(id, {
       locAdded: loc.added, locRemoved: loc.removed, interrupted, userModified, isError,
       ...(commits.length > 0 ? { commits } : {}),
+      ...(printed.length > 0 ? { printed } : {}),
     })
   }
 }
@@ -1615,8 +1628,9 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
       if (typeof inp['file_path'] === 'string') call.file = inp['file_path'] as string
       if (typeof inp['command'] === 'string') {
         call.command = inp['command'] as string
-        const commits = toolResultMeta?.get(b.id)?.commits
+        const { commits, printed } = toolResultMeta?.get(b.id) ?? {}
         if (commits) call.commits = commits
+        if (printed && RUNS_GIT_COMMIT.test(call.command)) call.printed = printed
       }
       return [call]
     })
