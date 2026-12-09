@@ -1321,174 +1321,98 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect('evidence' in row('lost-rec')).toBe(false)
     expect(row('ship-rec')).toMatchObject({ category: 'productive', evidence: 'recorded' })
   })
-  it('(Confirmed) credits a printed id only for a commit with the call\'s message subject that the call made', async () => {
-    const { start, target } = await setup()
-    const twin = await mkdtemp(join(tmpdir(), 'codeburn-yield-conf-twin-'))
-    dirs.push(twin)
-    initRepo(twin)
-    await commitIn(twin, 't.txt', 'chore: twin history', '2025-06-01T09:00:00Z')
-    await commitIn(twin, 's.txt', 'feat: same subject', '2026-01-01T10:31:00Z')
-    await commitIn(target, 's.txt', 'feat: same subject', '2026-01-01T10:31:00Z')
-    const same = git(target, ['rev-parse', 'HEAD'])
-    await commitIn(target, 'o.txt', 'feat: other subject', '2026-01-01T12:31:00Z')
-    const other = git(target, ['rev-parse', 'HEAD'])
-    await commitIn(target, 'a.txt', 'feat: amend old', '2026-01-01T09:00:00Z')
-    git(target, ['commit', '-q', '--amend', '--no-edit'], { GIT_COMMITTER_DATE: '2026-01-01T14:31:00Z' })
-    const amended = git(target, ['rev-parse', 'HEAD'])
-    const printing = (id: string, at: string, command: string, printed: string[]) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command, printed }]]]) })
-    const idle = (id: string) => makeSession({ sessionId: id, firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })
-    const { summary } = await run([
-      { projectPath: target, sessions: [idle('host')] },
-      { projectPath: twin, sessions: [idle('twin-host')] },
-      { projectPath: start, sessions: [
-        printing('confirmer', '2026-01-01T10:30:30.000Z', `git commit -m "$(cat <<'EOF'\nfeat: same subject\n\nBody line.\nEOF\n)"`, ['abcdef0', same.slice(0, 7)]),
-        printing('mismatch', '2026-01-01T12:30:30.000Z', 'git commit -m "feat: not that"', [other.slice(0, 7)]),
-        printing('amender', '2026-01-01T14:30:30.000Z', 'git commit --amend -m "feat: amend old"', [amended.slice(0, 7)]),
-      ] },
-    ])
-    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
-
-    expect(row('confirmer')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 1 })
-    expect(row('mismatch').category).toBe('untracked')
-    expect(row('amender')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
-  })
-
-  it('(Confirmed) ranks below a recorded id and above every other route', async () => {
-    const { start, target } = await setup()
-    await commitIn(target, 'r.txt', 'feat: recorded', '2026-01-01T10:31:00Z')
-    const recorded = git(target, ['rev-parse', 'HEAD'])
-    await commitIn(target, 'c.txt', 'feat: confirmed', '2026-01-01T12:31:00Z')
-    const confirmed = git(target, ['rev-parse', 'HEAD'])
-    await commitIn(target, 'k.txt', 'feat: also called', '2026-01-01T15:31:00Z')
-    const { summary } = await run([
-      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
-      { projectPath: start, sessions: [
-        makeSession({ sessionId: 'recorder', ...worked([['2026-01-01T10:30:00.000Z', [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [recorded] }]]]) }),
-        makeSession({ sessionId: 'printer', ...worked([['2026-01-01T10:30:40.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: recorded'), printed: [recorded.slice(0, 7)] }]]]) }),
-        makeSession({ sessionId: 'confirmer', ...worked([
-          ['2026-01-01T12:30:00.000Z', [{ tool: 'Bash', command: 'git commit -m "feat: confirmed"', printed: [confirmed.slice(0, 8)] }]],
-          ['2026-01-01T15:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: also called') }]],
-        ]) }),
-      ] },
-    ])
-    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
-
-    expect(row('recorder')).toMatchObject({ category: 'productive', evidence: 'recorded', commitCount: 1 })
-    expect(row('printer').category).toBe('untracked')
-    expect(row('confirmer')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 2 })
-  })
-
-  // Every session's row with and without the printed ids of the calls.
-  // The shortest prefix of 7 to 12 characters git could print that the reader keeps: one with a letter.
+  // The shortest prefix git could print that the reader keeps: 7 to 12 characters with a letter.
   const shortId = (sha: string) => sha.slice(0, Math.max(7, sha.search(/[a-f]/) + 1))
-
-  const rowsWithAndWithout = async (projects: (printed: boolean) => Array<{ projectPath: string; sessions: SessionSummary[] }>) => {
-    const rows = async (printed: boolean) => new Map((await run(projects(printed))).summary.details.map(d => [d.sessionId, d]))
-    return { with: await rows(true), without: await rows(false) }
+  type Layout = (printed: (ids: string[]) => { printed?: string[] }) => Array<{ projectPath: string; sessions: SessionSummary[] }>
+  // Runs a layout without and with the calls' printed ids: only `confirmed` in place of `commit-call` may differ.
+  const withAndWithout = async (layout: Layout) => {
+    const without = (await run(layout(() => ({})))).summary
+    const printed = (await run(layout(ids => ({ printed: ids })))).summary
+    expect(without.details.some(d => d.evidence === 'confirmed')).toBe(false)
+    expect({ ...printed, details: printed.details.map(d => d.evidence === 'confirmed' ? { ...d, evidence: 'commit-call' } : d) }).toEqual(without)
+    return (id: string) => printed.details.find(d => d.sessionId === id)!
   }
 
-  it('(Confirmed) only adds credit: a printed id never takes a commit from another session', async () => {
+  it('(Confirmed) changes nothing but the label when the call printed the id of a commit other than the one its message matched', async () => {
     const { start, target } = await setup()
-    await commitIn(target, 'f.txt', 'fix', '2026-01-01T10:31:00Z')
-    const fix = git(target, ['rev-parse', 'HEAD'])
-    const rows = await rowsWithAndWithout(printed => [
-      { projectPath: target, sessions: [makeSession({ sessionId: 'author', firstTimestamp: '2026-01-01T10:20:00.000Z', lastTimestamp: '2026-01-01T10:40:00.000Z' })] },
-      { projectPath: start, sessions: [makeSession({ sessionId: 'logger', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `cd ${target} && git commit -m "fix"; git log --oneline -3`, ...(printed ? { printed: [fix.slice(0, 7)] } : {}) }]]]) })] },
-    ])
-
-    expect(rows.without.get('author')).toMatchObject({ category: 'productive', evidence: 'time-window' })
-    expect(rows.with.get('author')).toEqual(rows.without.get('author'))
-    expect(rows.without.get('logger')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
-    expect(rows.with.get('logger')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 1 })
-  })
-
-  it('(Confirmed) confirms a commit two sessions printed for neither', async () => {
-    const { start, target } = await setup()
-    await commitIn(target, 't.txt', 'feat: twice', '2026-01-01T12:31:00Z')
-    const twice = git(target, ['rev-parse', 'HEAD'])
-    const printing = (id: string, at: string, printed: boolean) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command: commitCmd(target, 'feat: twice'), ...(printed ? { printed: [twice.slice(0, 7)] } : {}) }]]]) })
-    const rows = await rowsWithAndWithout(printed => [
-      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
-      { projectPath: start, sessions: [printing('first', '2026-01-01T12:30:00.000Z', printed), printing('second', '2026-01-01T12:30:20.000Z', printed)] },
-    ])
-
-    expect(rows.without.get('second')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
-    expect(rows.with).toEqual(rows.without)
-  })
-
-  it('(Confirmed) confirms nothing through a message two printed commits or two commit commands share', async () => {
-    const { start, target } = await setup()
-    await commitIn(target, 'd1.txt', 'feat: dup', '2026-01-01T14:31:00Z')
-    const dup1 = git(target, ['rev-parse', 'HEAD'])
-    await commitIn(target, 'd2.txt', 'feat: dup', '2026-01-01T14:31:30Z')
-    const dup2 = git(target, ['rev-parse', 'HEAD'])
-    await commitIn(target, 'p.txt', 'feat: pair', '2026-01-01T16:31:00Z')
-    const pair = git(target, ['rev-parse', 'HEAD'])
-    const printing = (id: string, at: string, command: string, ids: string[], printed: boolean) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command, ...(printed ? { printed: ids } : {}) }]]]) })
-    const rows = await rowsWithAndWithout(printed => [
-      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
-      { projectPath: start, sessions: [
-        printing('two-commits', '2026-01-01T14:30:30.000Z', commitCmd(target, 'feat: dup'), [dup1.slice(0, 7), dup2.slice(0, 7)], printed),
-        printing('two-commands', '2026-01-01T16:30:30.000Z', `${commitCmd(target, 'feat: pair')} && git -C ${target} commit --allow-empty -m "feat: pair"`, [pair.slice(0, 7)], printed),
-      ] },
-    ])
-
-    expect(rows.without.get('two-commits')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
-    expect(rows.without.get('two-commands')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
-    expect(rows.with).toEqual(rows.without)
-  })
-
-  it('(Confirmed) judges a confirmed commit by the recorded rule: the repository a call names earns no local-main trust', async () => {
-    const { target } = await setup()
-    const clone = await mkdtemp(join(tmpdir(), 'codeburn-yield-conf-stale-'))
-    dirs.push(clone)
-    git(clone, ['clone', '-q', target, '.'])
-    git(target, ['switch', '-q', '-c', 'feature'])
-    await commitIn(target, 'x.txt', 'feat: on main in the other clone', '2026-01-01T10:31:00Z')
-    const x = git(target, ['rev-parse', 'HEAD'])
-    git(clone, ['fetch', '-q', 'origin'])
+    await commitIn(target, 'k.txt', 'fix', '2026-01-01T10:30:40Z')
+    git(target, ['switch', '-q', '-c', 'other'])
+    await commitIn(target, 'c.txt', 'fix', '2026-01-01T10:31:00Z')
+    const c = git(target, ['rev-parse', 'HEAD'])
     git(target, ['switch', '-q', 'main'])
-    git(target, ['merge', '-q', '--ff-only', 'feature'])
-    const row = (await run([
-      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
-      { projectPath: clone, sessions: [makeSession({ sessionId: 'conf', firstTimestamp: '2025-12-31T11:00:00.000Z', lastTimestamp: '2025-12-31T11:00:00.000Z', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -m "feat: on main in the other clone"`, printed: [x.slice(0, 7)] }]]]) })] },
-    ])).summary.details.find(d => d.sessionId === 'conf')
+    const row = await withAndWithout(printed => [{ projectPath: start, sessions: [
+      makeSession({ sessionId: 'b', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -m "fix" && git -C ${target} log --oneline -1 other`, ...printed([shortId(c)]) }]]]) }),
+    ] }])
 
-    expect(row).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'confirmed' })
+    expect(row('b')).toMatchObject({ category: 'productive', evidence: 'commit-call', commitCount: 1 })
   })
-  it('(Confirmed) gives a call with a confirmed commit no other commit by its commit command', async () => {
-    const { target } = await setup()
-    const plain = await mkdtemp(join(tmpdir(), 'codeburn-yield-conf-plain-'))
-    dirs.push(plain)
+
+  it('(Confirmed) changes nothing but the label for two sessions with one subject, or a failed call', async () => {
+    const { start, target } = await setup()
     await commitIn(target, 'c1.txt', 'feat: same words', '2026-01-01T10:20:30Z')
     const c1 = git(target, ['rev-parse', 'HEAD'])
     await commitIn(target, 'c2.txt', 'feat: same words', '2026-01-01T10:20:40Z')
     const c2 = git(target, ['rev-parse', 'HEAD'])
-    const printing = (id: string, at: string, sha: string) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command: `cd ${target} && git commit -m "feat: same words"`, printed: [shortId(sha)] }]]]) })
-    const { summary } = await run([{ projectPath: plain, sessions: [printing('s1', '2026-01-01T10:20:00.000Z', c1), printing('s2', '2026-01-01T10:20:10.000Z', c2)] }])
-    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+    await commitIn(target, 'f.txt', 'feat: failed', '2026-01-01T12:30:40Z')
+    const f = git(target, ['rev-parse', 'HEAD'])
+    const row = await withAndWithout(printed => [{ projectPath: start, sessions: [
+      makeSession({ sessionId: 's1', ...worked([['2026-01-01T10:20:00.000Z', [{ tool: 'Bash', command: `cd ${target} && git commit -m "feat: same words"`, ...printed([shortId(c1)]) }]]]) }),
+      makeSession({ sessionId: 's2', ...worked([['2026-01-01T10:20:10.000Z', [{ tool: 'Bash', command: `cd ${target} && git commit -m "feat: same words"`, ...printed([shortId(c2)]) }]]]) }),
+      makeSession({
+        sessionId: 'failed',
+        turns: [{
+          userMessage: 'work', timestamp: '2026-01-01T12:30:30.000Z', sessionId: 'failed', category: 'coding', retries: 0, hasEdits: true,
+          assistantCalls: [{ provider: 'claude', timestamp: '2026-01-01T12:30:30.000Z', toolErrors: 1, toolSequence: [[{ tool: 'Bash', command: commitCmd(target, 'feat: failed'), ...printed([shortId(f)]) }]] }],
+        }] as unknown as SessionSummary['turns'],
+      }),
+    ] }])
 
-    expect(row('s1')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 1 })
-    expect(row('s2')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 1 })
+    expect(row('s2')).toMatchObject({ category: 'productive', evidence: 'commit-call', commitCount: 1 })
+    expect(row('s1').category).toBe('untracked')
   })
 
-  it('(Confirmed) keeps the whole-second guard of the recorded route at both edges', async () => {
-    const plain = await mkdtemp(join(tmpdir(), 'codeburn-yield-conf-plain-'))
-    dirs.push(plain)
-    const cases = [['edge', '2026-01-01T10:30:00Z'], ['same-second', '2026-01-01T10:20:00Z'], ['second-before', '2026-01-01T10:19:59Z'], ['past-edge', '2026-01-01T10:30:01Z']] as const
-    const sessions: SessionSummary[] = []
-    for (const [id, iso] of cases) {
-      const { target } = await setup()
-      await commitIn(target, `${id}.txt`, `feat: ${id}`, iso)
-      const sha = git(target, ['rev-parse', 'HEAD'])
-      sessions.push(makeSession({ sessionId: id, ...worked([['2026-01-01T10:20:00.500Z', [{ tool: 'Bash', command: `cd ${target} && git commit -m "feat: ${id}"`, printed: [shortId(sha)] }]]]) }))
-    }
-    const { summary } = await run([{ projectPath: plain, sessions }])
-    const evidence = (id: string) => summary.details.find(d => d.sessionId === id)!.evidence
+  it('(Confirmed) changes nothing but the label on the place\'s unpushed local main while another clone holds the commit', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'x.txt', 'feat: placed', '2026-01-01T10:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    const copy = await mkdtemp(join(tmpdir(), 'codeburn-yield-conf-copy-'))
+    dirs.push(copy)
+    initRepo(copy)
+    await commitIn(copy, 'c.txt', 'chore: copy history', '2025-06-01T09:00:00Z')
+    git(copy, ['fetch', '-q', target, 'main'])
+    const row = await withAndWithout(printed => [
+      { projectPath: start, sessions: [makeSession({ sessionId: 'placed', ...worked([
+        ['2026-01-01T10:20:00.000Z', [{ tool: 'Edit', file: join(target, 'x.txt') }]],
+        ['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: placed'), ...printed([shortId(x)]) }]],
+      ]) })] },
+      { projectPath: copy, sessions: [makeSession({ sessionId: 'idle', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+    ])
 
-    expect(evidence('edge')).toBe('confirmed')
-    expect(evidence('same-second')).toBe('confirmed')
-    expect(evidence('second-before')).not.toBe('confirmed')
-    expect(evidence('past-edge')).not.toBe('confirmed')
+    expect(row('placed')).toMatchObject({ category: 'productive', evidence: 'confirmed' })
+  })
+
+  it('(Confirmed) labels a commit-call commit whose id the same call printed and freshly authored, ranked after recorded', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'p.txt', 'feat: printed', '2026-01-01T10:31:00Z')
+    const p = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'o.txt', 'feat: old work', '2026-01-01T09:00:00Z')
+    git(target, ['commit', '-q', '--amend', '--no-edit'], { GIT_COMMITTER_DATE: '2026-01-01T12:31:00Z' })
+    const old = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'r.txt', 'feat: recorded', '2026-01-01T14:31:00Z')
+    const r = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'b.txt', 'feat: beside it', '2026-01-01T14:41:00Z')
+    const b = git(target, ['rev-parse', 'HEAD'])
+    const row = await withAndWithout(printed => [{ projectPath: start, sessions: [
+      makeSession({ sessionId: 'labelled', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: printed'), ...printed([shortId(p)]) }]]]) }),
+      makeSession({ sessionId: 'old', ...worked([['2026-01-01T12:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit --amend -m "feat: old work"`, ...printed([shortId(old)]) }]]]) }),
+      makeSession({ sessionId: 'both', ...worked([
+        ['2026-01-01T14:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -F msg.txt`, commits: [r] }]],
+        ['2026-01-01T14:40:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: beside it'), ...printed([shortId(b)]) }]],
+      ]) }),
+    ] }])
+
+    expect(row('labelled')).toMatchObject({ category: 'productive', evidence: 'confirmed' })
+    expect(row('old')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(row('both')).toMatchObject({ category: 'productive', evidence: 'recorded', commitCount: 2 })
   })
 })

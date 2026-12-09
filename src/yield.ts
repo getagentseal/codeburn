@@ -6,7 +6,7 @@ import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, type DateRange, type ProjectSummary, type SessionSummary } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, PRINTED_ID, type DateRange, type ProjectSummary, type SessionSummary } from './types.js'
 
 export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
@@ -1085,9 +1085,9 @@ type WorkScan = {
   votes: Map<string, { repo: WorkRepo; count: number }>
   /** Files it edited or wrote, per repository key, relative to the repository's top. */
   edits: Map<string, Set<string>>
-  commitCalls: Array<{ key: string; at: number; subject: string }>
+  commitCalls: Array<{ key: string; at: number; subject: string; printed: string[] }>
   /** `git commit` calls in a directory that resolves to no repository (a removed worktree, say). */
-  unresolved: Array<{ at: number; subject: string }>
+  unresolved: Array<{ at: number; subject: string; printed: string[] }>
   /** It ran a `git commit` with a readable message that did not fail. */
   ranCommit: boolean
   /** It edited or wrote a file, inside a repository or not. */
@@ -1163,7 +1163,7 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
           const subject = git.subject ?? (git.isCommit && git.amend ? lastSubject.get(git.dir ?? '') : undefined)
           if (git.isCommit && subject) lastSubject.set(git.dir ?? '', subject)
           const evidence = git.isCommit && subject && !(failed && git.last)
-            ? { at: Date.parse(call.timestamp) / 1000, subject }
+            ? { at: Date.parse(call.timestamp) / 1000, subject, printed: (tool.printed ?? []).filter(id => PRINTED_ID.test(id)) }
             : null
           if (evidence) scan.ranCommit = true
           if (!repo) {
@@ -1229,13 +1229,12 @@ function claim<T>(claims: Map<string, Claim<T>>, key: string, owner: T, score: n
  */
 function creditWork<T>(
   located: ReadonlyArray<{ owner: T; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }>,
-  unreachableOf: (key: string) => ReadonlyArray<{ sha: string; committedAt: number; subject: string }>,
+  unreachableOf: (key: string) => ReadonlyArray<{ sha: string; committedAt: number; authoredAt: number; subject: string }>,
   held: ReadonlyMap<string, unknown>,
-  confirmedCall: (owner: T, call: { at: number; subject: string }) => boolean,
 ): { credited: Map<T, Map<string, YieldEvidence>>; found: Set<T> } {
   const byCall = new Map<string, Claim<T>>()
-  // A call whose own commit is confirmed still claims against other calls, but is credited nothing.
-  const silent = new Set<string>()
+  // Claims whose call also printed the commit's id and authored it: a label only.
+  const confirmed = new Set<string>()
   const found = new Set<T>()
   for (const { owner, key, scan, activity } of located) {
     for (const call of scan.commitCalls) {
@@ -1245,10 +1244,9 @@ function creditWork<T>(
       found.add(owner)
       const k = `${key}\0${made.sha}`
       claim(byCall, k, owner, call.at)
-      if (byCall.get(k)!.owner === owner && byCall.get(k)!.score === call.at) {
-        if (confirmedCall(owner, call)) silent.add(k)
-        else silent.delete(k)
-      }
+      if (byCall.get(k)!.owner !== owner || byCall.get(k)!.score !== call.at) continue
+      if (call.printed.some(id => made.sha.startsWith(id)) && madeAfter(made.authoredAt, call.at)) confirmed.add(k)
+      else confirmed.delete(k)
     }
   }
   const byFiles = new Map<string, Claim<T>>()
@@ -1267,8 +1265,8 @@ function creditWork<T>(
   const credited = new Map<T, Map<string, YieldEvidence>>()
   for (const [claims, route] of [[byCall, 'commit-call'], [byFiles, 'edited-files']] as const) {
     for (const [k, { owner, tie }] of claims) {
-      if (tie || held.has(k.slice(k.indexOf('\0') + 1)) || (claims === byCall && silent.has(k))) continue
-      credited.set(owner, (credited.get(owner) ?? new Map()).set(k.slice(k.indexOf('\0') + 1), route))
+      if (tie || held.has(k.slice(k.indexOf('\0') + 1))) continue
+      credited.set(owner, (credited.get(owner) ?? new Map()).set(k.slice(k.indexOf('\0') + 1), route === 'commit-call' && confirmed.has(k) ? 'confirmed' : route))
     }
   }
   return { credited, found }
@@ -1434,7 +1432,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   for (const { key, gitDir } of places.values()) if (!runRepos.has(key)) runRepos.set(key, gitDir)
   // R6c: commits nothing reaches any more, listed once per repository and
   // only when a commit call found no reachable commit.
-  const unreachables = new Map<string, Array<{ sha: string; committedAt: number; subject: string; line: string }>>()
+  const unreachables = new Map<string, Array<{ sha: string; committedAt: number; authoredAt: number; subject: string; line: string }>>()
   const chains = new Map<string, Map<string, string[]>>()
   const unreachableOf = (key: string) => {
     if (!unreachables.has(key)) {
@@ -1444,8 +1442,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       } catch { /* a listing that failed or timed out means no search */ }
       chains.set(key, chainEnds(listed.parents))
       unreachables.set(key, listed.log.split('\n').filter(Boolean).map(line => {
-        const [sha = '', , committed = '', , , ...subject] = line.split('|')
-        return { sha, committedAt: Number(committed), subject: subject.join('|'), line }
+        const [sha = '', , committed = '', , authored = '', ...subject] = line.split('|')
+        return { sha, committedAt: Number(committed), authoredAt: Number(authored), subject: subject.join('|'), line }
       }))
     }
     return unreachables.get(key)!
@@ -1484,25 +1482,17 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
 
   // Recorded: a commit id Claude Code recorded on a shell call counts when the
   // call created that commit, failed call or not. It outranks every other route.
-  // Confirmed: a short id a `git commit` call printed counts the same way when the
-  // commit's subject is that call's message; it ranks next, and only adds credit.
   const recordedCalls = judged.flatMap(member => member.session.turns.flatMap(turn => turn.assistantCalls.flatMap(call =>
-    (call.toolSequence ?? []).flat().flatMap(tool => {
-      if (!tool.commits?.length && !tool.printed?.length) return []
-      const commits = gitInvocations(tool.command ?? '').filter(git => git.isCommit)
-      return [{
-        member,
-        at: Date.parse(call.timestamp) / 1000,
-        ids: (tool.commits ?? []).filter(id => COMMIT_ID.test(id)).slice(0, MAX_CALL_COMMITS),
-        printed: (tool.printed ?? []).filter(id => PRINTED_ID.test(id)).slice(0, MAX_CALL_PRINTED),
-        subjects: commits.flatMap(git => git.subject ?? []),
-        ranIn: commits.flatMap(git => (git.dir && repoOf(git.dir)) || []),
-      }]
-    }))))
-  const recordedIds = [...new Set(recordedCalls.flatMap(call => [...call.ids, ...call.printed]))]
+    (call.toolSequence ?? []).flat().flatMap(tool => tool.commits?.length ? [{
+      member,
+      at: Date.parse(call.timestamp) / 1000,
+      ids: tool.commits.filter(id => COMMIT_ID.test(id)).slice(0, MAX_CALL_COMMITS),
+      ranIn: gitInvocations(tool.command ?? '').flatMap(git => (git.isCommit && git.dir && repoOf(git.dir)) || []),
+    }] : []))))
+  const recordedIds = [...new Set(recordedCalls.flatMap(call => call.ids))]
   // A clone used only through `git -C` is read by no session, yet holds the commit.
   const lookupRepos = new Map(runRepos)
-  for (const repo of recordedCalls.flatMap(call => call.ids.length > 0 ? call.ranIn : [])) if (!lookupRepos.has(repo.identity.key)) lookupRepos.set(repo.identity.key, repo.identity.gitDir)
+  for (const repo of recordedCalls.flatMap(call => call.ranIn)) if (!lookupRepos.has(repo.identity.key)) lookupRepos.set(repo.identity.key, repo.identity.gitDir)
   const resolved = new Map<string, Map<string, string>>()
   for (const [key, gitDir] of recordedIds.length > 0 ? lookupRepos : []) {
     try {
@@ -1520,40 +1510,28 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const workedRepos = (member: JudgedSession) => [member.repoKey, places.get(member)?.key].filter((key): key is string => !!key)
   const lookupOrder = (member: JudgedSession, ranIn: WorkRepo[]) => [...new Set([...ranIn.map(repo => repo.identity.key), ...workedRepos(member), ...resolved.keys()])]
   const recorded = new Map<string, Claim<JudgedSession>>()
-  const confirmedBy = new Map<string, Array<{ member: JudgedSession; call: string }>>()
-  for (const { member, at, ids, printed, subjects, ranIn } of recordedCalls) {
-    const made = (id: string) => {
+  for (const { member, at, ids, ranIn } of recordedCalls) {
+    for (const id of ids) {
       const key = lookupOrder(member, ranIn).find(k => resolved.get(k)?.has(id))
-      if (!key) return []
-      const [sha = '', , committed = '', , authored = '', ...subject] = resolved.get(key)!.get(id)!.split('|')
+      if (!key) continue
+      const [sha = '', , committed = '', , authored = ''] = resolved.get(key)!.get(id)!.split('|')
       // Created by the call: a cherry-pick, rebase or amend of older work keeps the old author time.
-      return madeAfter(Number(committed), at) && madeAfter(Number(authored), at) ? [[sha, subject.join('|')] as const] : []
-    }
-    for (const [sha] of ids.flatMap(made)) claim(recorded, sha, member, at)
-    const shown = new Map(printed.flatMap(made))
-    // One commit for one message: a subject two commit commands or two printed commits share confirms nothing.
-    for (const [sha, subject] of shown) {
-      if (subjects.filter(s => s === subject).length === 1 && [...shown.values()].filter(s => s === subject).length === 1) {
-        confirmedBy.set(sha, [...(confirmedBy.get(sha) ?? []), { member, call: `${at}\0${subject}` }])
-      }
+      if (!madeAfter(Number(committed), at) || !madeAfter(Number(authored), at)) continue
+      claim(recorded, sha, member, at)
     }
   }
   const held = new Map([...recorded].filter(([, { tie }]) => !tie).map(([sha, { owner }]) => [sha, owner]))
-  // Confirmed by one session only, and never a recorded commit; it takes no commit from another session.
-  const confirmed = new Map([...confirmedBy].flatMap(([sha, by]) => by.every(b => b.member === by[0]!.member) && !recorded.has(sha) ? [[sha, by[0]!.member] as const] : []))
-  const confirmedCalls = new Map<JudgedSession, Set<string>>()
-  for (const sha of confirmed.keys()) for (const { member, call } of confirmedBy.get(sha)!) confirmedCalls.set(member, (confirmedCalls.get(member) ?? new Set()).add(call))
-  for (const owner of [...held.values(), ...confirmed.values()]) found.add(owner)
+  for (const owner of held.values()) found.add(owner)
 
   // Time windows share out the commits no recorded id holds.
   for (const [groupKey, group] of repoGroups) {
     const members = judged.filter(member => member.repoKey === groupKey)
     const attributions = attributeCommits(members.map(member => member.session), group.commits.filter(c => !held.has(c.sha)))
-    for (const [index, member] of members.entries()) Object.assign(member, { commits: attributions[index]!.commits.filter(c => confirmed.get(c.sha) !== member), lostTo: attributions[index]!.lostTo })
+    for (const [index, member] of members.entries()) Object.assign(member, { commits: attributions[index]!.commits, lostTo: attributions[index]!.lostTo })
   }
 
   const located = [...places].map(([member, { key, activity }]) => ({ owner: member, key, scan: scans.get(member)!, window: sessionWindow(member.session), activity }))
-  const work = creditWork(located, unreachableOf, held, (owner, call) => confirmedCalls.get(owner)?.has(`${call.at}\0${call.subject}`) === true)
+  const work = creditWork(located, unreachableOf, held)
   for (const member of work.found) found.add(member)
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
   const remotes = new Map<string, string | null>()
@@ -1566,14 +1544,14 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     // names or the votes infer proves nothing. A recorded commit's main counts in the session's own
     // repository or the one repository this run reads that holds it; elsewhere only a remote-tracking main of the origin
     // of its own repository or its place.
-    ...[...held, ...confirmed].map(([sha, owner]) => {
+    ...[...held].map(([sha, owner]) => {
       const all = lookupOrder(owner, []).filter(k => copies.get(sha)!.has(k))
       const trusted = all.length === 1 ? all : all.filter(k => k === owner.repoKey)
       const origins = new Set(workedRepos(owner).flatMap(k => remoteOf(k) ?? []))
       const untrusted = all.filter(k => !trusted.includes(k))
-      return { owner, keys: all, untrusted, remoteOnly: untrusted.filter(k => origins.has(remoteOf(k) ?? '')), sha, route: held.has(sha) ? 'recorded' as const : 'confirmed' as const }
+      return { owner, keys: all, untrusted, remoteOnly: untrusted.filter(k => origins.has(remoteOf(k) ?? '')), sha, route: 'recorded' as const }
     }),
-    ...located.flatMap(({ owner, key }) => [...work.credited.get(owner) ?? []].filter(([sha]) => confirmed.get(sha) !== owner).map(([sha, route]) => ({ owner, keys: [key], untrusted: [] as string[], remoteOnly: [] as string[], sha, route }))),
+    ...located.flatMap(({ owner, key }) => [...work.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, keys: [key], untrusted: [] as string[], remoteOnly: [] as string[], sha, route }))),
   ]
   // Credits outside the commits read for the range are judged like any commit, in one pass per repository.
   const lostLines = new Map<string, string[]>()
