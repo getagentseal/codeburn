@@ -3488,8 +3488,8 @@ program
       const json = opts.format === 'json'
       // The table shows every account's windows; it has no use for the per-account today totals.
       const report = await collectQuota(json
-        ? { claudeProfileDetail: opts.claudeProfiles ? 'full' : 'list' }
-        : { claudeProfileDetail: 'full', claudeToday: async () => new Map() })
+        ? { claudeProfileDetail: opts.claudeProfiles ? 'full' : 'list', remember: true }
+        : { claudeProfileDetail: 'full', claudeToday: async () => new Map(), remember: true })
       const out = json
         ? JSON.stringify(report, null, 2) + '\n'
         : renderQuotaTable(report, { color: opts.color }) + '\n'

@@ -25,6 +25,7 @@ import { fetchGeminiQuota } from './gemini.js'
 import { fetchGrokQuota } from './grok.js'
 import { fetchGrokbotQuota, grokbotInstalled } from './grokbot.js'
 import { fetchKimiQuota } from './kimi.js'
+import { loadLastReadings, saveLastReadings, toLastReading, type LastReading } from './last-reading.js'
 import { KEYCHAIN_TIMEOUT_MS, readKeychainPassword, type KeychainOutcome } from './security.js'
 import type { ProviderName, QuotaProvider } from './types.js'
 import type { DateRange } from '../types.js'
@@ -45,6 +46,8 @@ export type QuotaCommandProvider = {
   /** Provider facts that are not a window, such as Codex's limit-reset credits.
    *  Printed under the provider's rows and carried in `--format json`. */
   notes?: string[]
+  /** The last live reading, kept from an earlier run, when this one could not be read live. */
+  lastReading?: LastReading
 }
 
 /** One Claude config directory's entry in the quota payload. Without `--claude-profiles`
@@ -61,6 +64,7 @@ export type ClaudeProfileReport = {
   error?: string
   status?: 'loginExpired'
   today?: ClaudeProfileToday
+  lastReading?: LastReading
 }
 
 /** A profile's today totals, scoped to that config directory's sessions only.
@@ -231,6 +235,9 @@ export async function collectQuota(options: {
   claudeProfileReader?: (source: ClaudeConfigSource, signal: AbortSignal) => Promise<QuotaProvider>
   /** Overridable so tests can answer today totals without a parse. */
   claudeToday?: (sources: ClaudeConfigSource[]) => Promise<Map<string, ClaudeProfileToday>>
+  /** Keep each live reading in the cache folder and show the kept one when a live read fails. */
+  remember?: boolean
+  now?: () => Date
 } = {}): Promise<QuotaReport> {
   const readers = options.readers ?? availableReaders()
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
@@ -337,7 +344,33 @@ export async function collectQuota(options: {
       zaiRow.notes = [...(zaiRow.notes ?? []), 'A ZCode app login is also connected; it reads the same z.ai plan endpoint and is hidden as a duplicate.']
     }
   }
+  if (options.remember) await rememberReadings([...providers, ...claudeProfiles ?? []], options.now?.() ?? new Date()).catch(() => {})
   return claudeProfiles === undefined ? { providers } : { providers, claudeProfiles }
+}
+
+/** Provider rows are kept under the provider id, account rows under their folder's source id. */
+async function rememberReadings(rows: (QuotaCommandProvider | ClaudeProfileReport)[], now: Date): Promise<void> {
+  const store = await loadLastReadings()
+  let changed = false
+  for (const row of rows) {
+    // A listed but unread account says nothing about its limits either way.
+    if (row.windows === undefined) continue
+    if (row.available && row.windows.length > 0) {
+      store[row.id] = toLastReading({ label: 'label' in row ? row.label : undefined, plan: row.plan, windows: row.windows }, now)
+      changed = true
+    } else if (store[row.id]) {
+      row.lastReading = store[row.id]
+    }
+  }
+  if (changed) await saveLastReadings(store)
+}
+
+function ageLabel(at: Date, now: Date): string {
+  const minutes = Math.round((now.getTime() - at.getTime()) / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.round(minutes / 60)
+  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`
 }
 
 function resetLabel(iso: string | undefined): string {
@@ -346,10 +379,11 @@ function resetLabel(iso: string | undefined): string {
   return Number.isNaN(at.getTime()) ? '' : at.toLocaleString()
 }
 
-type QuotaBlock = { name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; notes?: string[] }
+type QuotaBlock = { name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; notes?: string[]; lastReading?: LastReading }
 
-export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean } = {}): string {
+export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; now?: Date } = {}): string {
   const rows: string[][] = []
+  const now = opts.now ?? new Date()
   // Profiles carry windows only once each account was read; then they replace the single claude row.
   const accounts = report.claudeProfiles?.filter(profile => profile.windows !== undefined) ?? []
   const blocks = report.providers.flatMap((provider): QuotaBlock[] =>
@@ -357,6 +391,18 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean } 
       ? accounts.map(profile => ({ ...profile, name: `Claude · ${profile.label}`, windows: profile.windows! }))
       : [provider])
   for (const provider of blocks) {
+    const last = provider.windows.length === 0 ? provider.lastReading : undefined
+    if (last) {
+      const at = new Date(last.at)
+      const plan = provider.plan ?? last.plan
+      rows.push([plan ? `${provider.name} (${plan})` : provider.name, `Not live: ${provider.error ?? 'Not connected.'}`, '', ''])
+      rows.push(['', `As of ${at.toLocaleString()} (${ageLabel(at, now)}):`, '', ''])
+      for (const window of last.windows) {
+        const reset = window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now.getTime()
+        rows.push(['', window.label, reset ? '' : `${window.usedPct}%`, reset ? 'Has reset since this reading' : resetLabel(window.resetsAt)])
+      }
+      continue
+    }
     const title = provider.plan ? `${provider.name} (${provider.plan})` : provider.name
     if (provider.windows.length === 0) {
       rows.push([title, provider.error ?? 'Not connected', '', ''])
