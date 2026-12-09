@@ -372,6 +372,25 @@ describe('yield: subagent families', () => {
     expect(summary.abandoned.byFamily).toEqual({ cost: 0, sessions: 0 })
   })
 
+  it('says whether unshipped work rests on a commit not on main or on no commit, and the split sums to the bucket', async () => {
+    const dir = await repo()
+    const quiet = await oldRepo()
+    const { summary } = await run([
+      { projectPath: dir, sessions: [
+        makeSession({ sessionId: 'dead-owner', ...win('14:20', '14:40'), totalCostUSD: 3 }),
+        child('agent-dead-late', 'dead-owner', { ...win('20:00', '20:30'), totalCostUSD: 2 }),
+      ] },
+      { projectPath: quiet, sessions: [makeSession({ sessionId: 'idle', ...win('10:00', '11:00'), totalCostUSD: 4 })] },
+    ])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('dead-owner')).toMatchObject({ category: 'abandoned', basis: 'own', state: 'unmerged' })
+    expect(row('agent-dead-late')).toMatchObject({ category: 'abandoned', basis: 'family', state: 'unmerged' })
+    expect(row('idle')).toMatchObject({ category: 'abandoned', basis: 'own', state: 'no-commit' })
+    expect(summary.abandoned).toMatchObject({ cost: 9, sessions: 3, unmerged: { cost: 5, sessions: 2 }, noCommit: { cost: 4, sessions: 1 } })
+    expect(summary.details.filter(d => d.category !== 'abandoned').every(d => !('state' in d))).toBe(true)
+  })
+
   it('(R5a) places a subagent with nowhere to be judged in the one repository of its family', async () => {
     const shippedRepo = await repo()
     const otherRepo = await oldRepo()

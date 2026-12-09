@@ -117,7 +117,41 @@ describe('buildYieldJsonReport', () => {
 
     const text = formatYieldSummary(summary)
     expect(text).toMatch(/- 3 sessions shipped to main, of which 1 sessions through their family\n/)
-    expect(text).toMatch(/- 1 sessions never committed\n/)
     expect(text).toMatch(/with no git history to check\n +\$1\.00 - 1 sessions: ran git commit, but no matching commit was found\n +\$2\.00 - 1 sessions: used no edit or write tool \(shell commands are not inspected\)\n\n/)
+  })
+
+  it('splits unshipped work into not merged yet and no commit, in the JSON and the text report', () => {
+    const none = { cost: 0, sessions: 0 }
+    const summary: YieldSummary = {
+      productive: { cost: 4, sessions: 1, byFamily: none },
+      reverted: { ...none, byFamily: none },
+      abandoned: { cost: 5, sessions: 3, byFamily: { cost: 1, sessions: 1 }, unmerged: { cost: 3, sessions: 2 }, noCommit: { cost: 2, sessions: 1 } },
+      ambiguous: none,
+      untracked: { cost: 1, sessions: 1 },
+      total: { cost: 10, sessions: 5 },
+      details: [
+        { sessionId: 'a', project: 'app', cost: 2, category: 'abandoned', commitCount: 1, basis: 'own', state: 'unmerged' },
+        { sessionId: 'b', project: 'app', cost: 2, category: 'abandoned', commitCount: 0, basis: 'own', state: 'no-commit' },
+      ],
+    }
+    const report = buildYieldJsonReport(summary, 'Today', { start: new Date('2026-06-14T00:00:00.000Z'), end: new Date('2026-06-14T23:59:59.999Z') })
+
+    expect(report.summary.abandoned).toEqual({
+      costUSD: 5, sessions: 3, costPercent: 50, sessionPercent: 60,
+      byFamily: { costUSD: 1, sessions: 1, costPercent: 10, sessionPercent: 20 },
+      unmerged: { costUSD: 3, sessions: 2, costPercent: 30, sessionPercent: 40 },
+      noCommit: { costUSD: 2, sessions: 1, costPercent: 20, sessionPercent: 20 },
+    })
+    expect(report.summary.abandoned.unmerged!.costUSD + report.summary.abandoned.noCommit!.costUSD).toBe(report.summary.abandoned.costUSD)
+    expect(report.details.map(d => d.state)).toEqual(['unmerged', 'no-commit'])
+
+    const text = formatYieldSummary(summary)
+    expect(text).toMatch(/Not merged yet: +\$3\.00 \(30%\) - 2 sessions with commits not on main yet, of which 1 sessions through their family\n/)
+    expect(text).toMatch(/No commit: +\$2\.00 \(20%\) - 1 sessions with no commit in their time window\n/)
+    expect(text).not.toMatch(/abandon/i)
+
+    const quiet = formatYieldSummary({ ...summary, abandoned: { cost: 2, sessions: 1, unmerged: none, noCommit: { cost: 2, sessions: 1 } } })
+    expect(quiet).not.toMatch(/Not merged yet/)
+    expect(quiet).toMatch(/No commit:/)
   })
 })

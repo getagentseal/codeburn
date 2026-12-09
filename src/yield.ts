@@ -20,6 +20,9 @@ export type UntrackedReason = typeof UNTRACKED_REASONS[number]
 /** `own`: judged on commits attributed or credited to the session; `family`: on its family's commits. */
 export type YieldBasis = 'own' | 'family'
 
+/** An abandoned session's work: `unmerged` when its verdict rests on commits none of which reached main, `no-commit` when it rests on none. */
+export type AbandonedState = 'unmerged' | 'no-commit'
+
 export type SessionYield = {
   sessionId: string
   project: string
@@ -28,6 +31,7 @@ export type SessionYield = {
   commitCount: number
   basis?: YieldBasis
   reason?: UntrackedReason
+  state?: AbandonedState
 }
 
 type YieldBucket = { cost: number; sessions: number }
@@ -35,7 +39,7 @@ type YieldBucket = { cost: number; sessions: number }
 export type YieldSummary = {
   productive: YieldBucket & { byFamily?: YieldBucket }
   reverted: YieldBucket & { byFamily?: YieldBucket }
-  abandoned: YieldBucket & { byFamily?: YieldBucket }
+  abandoned: YieldBucket & { byFamily?: YieldBucket; unmerged?: YieldBucket; noCommit?: YieldBucket }
   ambiguous: YieldBucket
   untracked: YieldBucket & { reasons?: Record<UntrackedReason, YieldBucket> }
   total: YieldBucket
@@ -51,7 +55,7 @@ export type YieldJsonReport = {
   summary: {
     productive: YieldBucketJson & { byFamily?: YieldBucketJson }
     reverted: YieldBucketJson & { byFamily?: YieldBucketJson }
-    abandoned: YieldBucketJson & { byFamily?: YieldBucketJson }
+    abandoned: YieldBucketJson & { byFamily?: YieldBucketJson; unmerged?: YieldBucketJson; noCommit?: YieldBucketJson }
     ambiguous: YieldBucketJson
     untracked: YieldBucketJson & { reasons?: Record<UntrackedReason, YieldBucketJson> }
     total: { costUSD: number; sessions: number }
@@ -1266,7 +1270,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const summary: YieldSummary = {
     productive: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 } },
     reverted: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 } },
-    abandoned: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 } },
+    abandoned: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 }, unmerged: { cost: 0, sessions: 0 }, noCommit: { cost: 0, sessions: 0 } },
     ambiguous: { cost: 0, sessions: 0 },
     untracked: { cost: 0, sessions: 0, reasons: Object.fromEntries(UNTRACKED_REASONS.map(reason => [reason, { cost: 0, sessions: 0 }])) as Record<UntrackedReason, YieldBucket> },
     total: { cost: 0, sessions: 0 },
@@ -1550,11 +1554,14 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     const key = keys[index]!
     let category: YieldCategory
     let basis: YieldBasis = 'own'
+    // The commits the verdict rests on.
+    let verdict = member.commits
     if (member.redirect) {
       // R6: judged only on commits it has evidence for; absence of evidence is
       // no verdict, so it never becomes abandoned on that alone.
       const own = member.redirect.credited
       const pool = own.length > 0 ? own : workedPools.get(`${key}\0${member.redirect.repoKey}`)
+      if (pool?.length) verdict = pool
       category = pool?.length ? categorizeSession(true, pool, false).category : 'untracked'
       if (own.length === 0) basis = 'family'
     } else if (member.noHistory) {
@@ -1562,6 +1569,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       const isRoot = !(member.session.lineage?.parentSessionId ?? member.session.parentSessionId)
       const pool = isRoot ? workedAll.get(key) : undefined
       if (pool?.length) basis = 'family'
+      if (pool?.length) verdict = pool
       category = pool?.length ? categorizeSession(true, pool, false).category : judgeAlone(member, key)
     } else if (member.commits.length > 0) {
       category = judgeAlone(member, key)
@@ -1571,6 +1579,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       const family = familyCommits.get(key)
       const pool = member.repoKey === null ? family?.all : family?.byRepo.get(member.repoKey)
       if (pool?.length) basis = 'family'
+      if (pool?.length) verdict = pool
       category = pool?.length ? categorizeSession(true, pool, false).category : judgeAlone(member, key)
     }
     const cost = member.session.totalCostUSD
@@ -1583,6 +1592,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     const reason = category === 'untracked' ? untrackedReason(member) : undefined
     if (reason) add(summary.untracked.reasons![reason])
     if (basis === 'family' && (category === 'productive' || category === 'reverted' || category === 'abandoned')) add(summary[category].byFamily!)
+    const state: AbandonedState | undefined = category === 'abandoned' ? (verdict.length > 0 ? 'unmerged' : 'no-commit') : undefined
+    if (state) add(state === 'unmerged' ? summary.abandoned.unmerged! : summary.abandoned.noCommit!)
 
     summary.details.push({
       sessionId: member.session.sessionId,
@@ -1592,6 +1603,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       // The session's own attributed commits, never the family's.
       commitCount: categorizeSession(!!member.session.firstTimestamp, member.redirect?.credited ?? member.commits, false).commitCount,
       ...(reason ? { reason } : { basis }),
+      ...(state ? { state } : {}),
     })
   }
 
@@ -1618,21 +1630,26 @@ export function formatYieldSummary(summary: YieldSummary): string {
   const viaFamily = (bucket: { byFamily?: YieldBucket }) => bucket.byFamily?.sessions ? `, of which ${bucket.byFamily.sessions} sessions through their family` : ''
   const reasons = UNTRACKED_REASONS.flatMap(reason => {
     const bucket = untracked.reasons?.[reason]
-    return bucket?.sessions ? [`${' '.repeat(15)}${fmt(bucket.cost).padStart(8)} - ${bucket.sessions} sessions: ${REASON_WORDS[reason]}`] : []
+    return bucket?.sessions ? [`${' '.repeat(18)}${fmt(bucket.cost).padStart(8)} - ${bucket.sessions} sessions: ${REASON_WORDS[reason]}`] : []
   })
+  // Only an unmerged verdict can come through the family: a family verdict always rests on commits.
+  const unshipped = [
+    abandoned.unmerged?.sessions ? [`Not merged yet: ${fmt(abandoned.unmerged.cost).padStart(8)} (${pct(abandoned.unmerged.cost)}%) - ${abandoned.unmerged.sessions} sessions with commits not on main yet${viaFamily(abandoned)}`] : [],
+    abandoned.noCommit?.sessions ? [`No commit:      ${fmt(abandoned.noCommit.cost).padStart(8)} (${pct(abandoned.noCommit.cost)}%) - ${abandoned.noCommit.sessions} sessions with no commit in their time window`] : [],
+  ].flat()
 
   const lines = [
     '',
-    `Productive:  ${fmt(productive.cost).padStart(8)} (${pct(productive.cost)}%) - ${productive.sessions} sessions shipped to main${viaFamily(productive)}`,
-    `Reverted:    ${fmt(reverted.cost).padStart(8)} (${pct(reverted.cost)}%) - ${reverted.sessions} sessions were reverted`,
-    `Abandoned:   ${fmt(abandoned.cost).padStart(8)} (${pct(abandoned.cost)}%) - ${abandoned.sessions} sessions never committed${viaFamily(abandoned)}`,
-    `Ambiguous:   ${fmt(ambiguous.cost).padStart(8)} (${pct(ambiguous.cost)}%) - ${ambiguous.sessions} sessions lost commits to concurrent sessions`,
-    `Untracked:   ${fmt(untracked.cost).padStart(8)} (${pct(untracked.cost)}%) - ${untracked.sessions} sessions with no git history to check`,
+    `Productive:     ${fmt(productive.cost).padStart(8)} (${pct(productive.cost)}%) - ${productive.sessions} sessions shipped to main${viaFamily(productive)}`,
+    `Reverted:       ${fmt(reverted.cost).padStart(8)} (${pct(reverted.cost)}%) - ${reverted.sessions} sessions were reverted`,
+    ...unshipped,
+    `Ambiguous:      ${fmt(ambiguous.cost).padStart(8)} (${pct(ambiguous.cost)}%) - ${ambiguous.sessions} sessions lost commits to concurrent sessions`,
+    `Untracked:      ${fmt(untracked.cost).padStart(8)} (${pct(untracked.cost)}%) - ${untracked.sessions} sessions with no git history to check`,
     ...reasons,
     '',
     'Attribution: timestamp-window + merged-branch evidence (heuristic)',
     '',
-    `Total:       ${fmt(total.cost).padStart(8)}     - ${total.sessions} sessions`,
+    `Total:          ${fmt(total.cost).padStart(8)}     - ${total.sessions} sessions`,
     '',
   ]
 
@@ -1669,7 +1686,11 @@ export function buildYieldJsonReport(
     summary: {
       productive: withFamily(summary.productive),
       reverted: withFamily(summary.reverted),
-      abandoned: withFamily(summary.abandoned),
+      abandoned: {
+        ...withFamily(summary.abandoned),
+        ...(summary.abandoned.unmerged ? { unmerged: bucket(summary.abandoned.unmerged) } : {}),
+        ...(summary.abandoned.noCommit ? { noCommit: bucket(summary.abandoned.noCommit) } : {}),
+      },
       ambiguous: bucket(summary.ambiguous),
       untracked: {
         ...bucket(summary.untracked),
@@ -1692,6 +1713,7 @@ export function buildYieldJsonReport(
       commitCount: detail.commitCount,
       ...(detail.basis ? { basis: detail.basis } : {}),
       ...(detail.reason ? { reason: detail.reason } : {}),
+      ...(detail.state ? { state: detail.state } : {}),
     })),
   }
 }
