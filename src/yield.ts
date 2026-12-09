@@ -350,6 +350,11 @@ const SHIP_LOOKBACK_MS = 24 * 60 * 60 * 1000
 const SHIP_LOOKAHEAD_MS = 30 * 24 * 60 * 60 * 1000
 const MAX_COPY_CANDIDATES = 20
 
+/** A commit's changed paths as one comparable key; empty when it changed none. */
+function pathSetKey(paths: string[]): string {
+  return paths.filter(Boolean).sort().join('\n')
+}
+
 /** `<sha> -> <patch-id>` for the given commits. */
 function patchIds(cwd: string, shas: string[]): Map<string, string> {
   const diff = listGit(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, shas.join('\n') + '\n')
@@ -389,12 +394,16 @@ function findShippedOffMain(
   const latestByTree = new Map<string, { sha: string; committedAt: number }>()
   const mainByAuthorTime = new Map<string, string[]>()
   const mainBySubject = new Map<string, string[]>()
-  for (const line of listGit(['log', ...mainRefs, ...window, '--format=%H %T %ct %at|%s'], cwd).split('\n')) {
+  const mainByPaths = new Map<string, string[]>()
+  for (const record of listGit(['log', ...mainRefs, ...window, '--name-only', '--format=%x1e%H %T %ct %at|%s'], cwd).split('\x1e')) {
+    const [line = '', ...paths] = record.split('\n')
     const [head = '', ...subject] = line.split('|')
     const [sha, tree, committed, authoredAt] = head.split(' ')
     if (!sha || !tree || !committed) continue
     if (authoredAt) mainByAuthorTime.set(authoredAt, [...(mainByAuthorTime.get(authoredAt) ?? []), sha])
     mainBySubject.set(subject.join('|'), [...(mainBySubject.get(subject.join('|')) ?? []), sha])
+    const pathSet = pathSetKey(paths)
+    if (pathSet) mainByPaths.set(pathSet, [...(mainByPaths.get(pathSet) ?? []), sha])
     const seen = latestByTree.get(tree)
     if (!seen || Number(committed) > seen.committedAt) latestByTree.set(tree, { sha, committedAt: Number(committed) })
   }
@@ -409,15 +418,28 @@ function findShippedOffMain(
     if (twin) shipped.set(commit.sha, twin)
   }
 
-  // Patch-ids only where a rebase or cherry-pick could have made a copy: one
-  // keeps the author time or the subject. Diffing every branch commit instead
-  // ran to gigabytes on a busy repository. A subject repeated on main more
-  // than MAX_COPY_CANDIDATES times pairs with its newest occurrences only.
-  const candidates = (commit: { authoredAt: string; subject: string }) => [...new Set([
+  // Patch-ids only where a copy could have been made: a rebase or cherry-pick
+  // keeps the author time or the subject, and any copy, including a squash of
+  // a one-commit pull request, changes the same paths. Diffing every branch
+  // commit instead ran to gigabytes on a busy repository. A subject or path
+  // set repeated on main more than MAX_COPY_CANDIDATES times pairs with its
+  // newest occurrences only.
+  const unshipped = offMain.filter(commit => !shipped.has(commit.sha))
+  const offMainPaths = new Map<string, string>()
+  if (unshipped.length > 0) {
+    const names = listGit(['log', '--no-walk=unsorted', '--stdin', '--name-only', '--format=%x1e%H'], cwd, unshipped.map(c => c.sha).join('\n') + '\n')
+    for (const record of names.split('\x1e')) {
+      const [sha = '', ...paths] = record.split('\n')
+      const pathSet = pathSetKey(paths)
+      if (sha && pathSet) offMainPaths.set(sha, pathSet)
+    }
+  }
+  const candidates = (commit: { sha: string; authoredAt: string; subject: string }) => [...new Set([
     ...(mainByAuthorTime.get(commit.authoredAt) ?? []),
     ...(mainBySubject.get(commit.subject) ?? []).slice(0, MAX_COPY_CANDIDATES),
+    ...(mainByPaths.get(offMainPaths.get(commit.sha) ?? '') ?? []).slice(0, MAX_COPY_CANDIDATES),
   ])]
-  const pending = offMain.filter(commit => !shipped.has(commit.sha) && candidates(commit).length > 0)
+  const pending = unshipped.filter(commit => candidates(commit).length > 0)
   if (pending.length > 0) {
     const twins = [...new Set(pending.flatMap(candidates))]
     const mainByPatch = new Map<string, string>()

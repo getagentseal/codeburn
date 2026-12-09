@@ -369,6 +369,19 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     expect(await categorizeIn(repo)).toBe('productive')
   })
 
+  it('(a) counts a manual copy with a new subject and a new date that changes the same paths', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-copied'])
+    realCommit(repo, 'feat: original wording', 'h.txt', 'h\n', '2026-01-01T10:30:00Z')
+    const sha = git(repo, ['rev-parse', 'HEAD'])
+    git(repo, ['switch', 'main'])
+    realCommit(repo, 'chore: main moved', 'other.txt', 'other\n', '2026-01-02T09:00:00Z')
+    git(repo, ['cherry-pick', '-n', sha])
+    git(repo, ['commit', '-m', 'feat: squashed pull request (#4)'], at('2026-01-03T09:00:00Z'))
+
+    expect(await categorizeIn(repo)).toBe('productive')
+  })
+
   it('(b) counts a commit squash-merged onto main after its branch was deleted', async () => {
     const repo = await newRepo()
     git(repo, ['switch', '-c', 'feature-b'])
