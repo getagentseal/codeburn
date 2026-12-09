@@ -612,6 +612,7 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
         const reset = window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now.getTime()
         rows.push(['', window.label, reset ? '' : `${window.usedPct}%`, reset ? 'Has reset since this reading' : resetLabel(window.resetsAt)])
       }
+      for (const note of provider.notes ?? []) rows.push(['', note, '', ''])
       continue
     }
     const title = provider.plan ? `${provider.name} (${provider.plan})` : provider.name

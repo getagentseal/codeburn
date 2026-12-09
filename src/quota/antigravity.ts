@@ -25,8 +25,9 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 
+import { loadLastReadings, saveLastReadings } from './last-reading.js'
 import { fraction, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const SUMMARY_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary'
 const STATUS_PATH = '/exa.language_server_pb.LanguageServerService/GetUserStatus'
@@ -34,6 +35,9 @@ const LOCAL_TIMEOUT_MS = 3_000
 const AGY_TIMEOUT_MS = 10_000
 const AGY_MAX_OUTPUT = 1024 * 1024
 const CLI_SOURCE_FOOTER = ['Source: Antigravity CLI']
+// Callers poll `quota` every two minutes; `agy usage` asks Google each time it runs.
+const CLI_MIN_INTERVAL_MS = 5 * 60_000
+const CLI_ATTEMPT_KEY = 'antigravity-cli-attempt'
 
 export type ExecFileFn = (file: string, args: string[]) => Promise<{ stdout: string }>
 export type LocalRequestFn = (
@@ -53,6 +57,9 @@ export type AntigravityDeps = {
   findAgy: () => string | null
   /// Runs `agy usage --json`.
   runAgy: (file: string) => Promise<AgyRun>
+  /// When `agy usage` was last started, kept in the last-readings store.
+  cliAttempts: { last: () => Promise<number | null>; record: (at: Date) => Promise<void> }
+  now: () => Date
   /// Which process listing to ask for. Injected so both branches are testable from either OS.
   platform: string
 }
@@ -110,11 +117,26 @@ function runAgyUsage(file: string): Promise<AgyRun> {
   })
 }
 
+const storedCliAttempts: AntigravityDeps['cliAttempts'] = {
+  last: async () => {
+    const at = (await loadLastReadings()).readings[CLI_ATTEMPT_KEY]?.at
+    return at ? Date.parse(at) : null
+  },
+  record: async at => {
+    const { readings, writable } = await loadLastReadings()
+    if (!writable) return
+    readings[CLI_ATTEMPT_KEY] = { at: at.toISOString(), windows: [] }
+    await saveLastReadings(readings)
+  },
+}
+
 const defaults: AntigravityDeps = {
   execFile: execFileAsync,
   request: postLocal,
   findAgy: findAgyOnPath,
   runAgy: runAgyUsage,
+  cliAttempts: storedCliAttempts,
+  now: () => new Date(),
   platform: process.platform,
 }
 
@@ -386,6 +408,18 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
   if (local.connection === 'connected') return local
   const agy = resolved.findAgy()
   if (!agy) return local
+  const now = resolved.now().getTime()
+  const last = await resolved.cliAttempts.last().catch(() => null)
+  if (last !== null && last <= now && now - last < CLI_MIN_INTERVAL_MS) {
+    // Not live: the stored reading, if any, is attached where readings are remembered.
+    const next = new Date(last + CLI_MIN_INTERVAL_MS).toLocaleTimeString()
+    return {
+      ...empty('stale'),
+      footerLines: stepFooter([`CodeBurn asks the Antigravity CLI at most once every five minutes. Run this again after ${next} for a live reading.`]),
+      notes: CLI_SOURCE_FOOTER,
+    }
+  }
+  await resolved.cliAttempts.record(new Date(now)).catch(() => {})
   try {
     const cli = await readAgyUsage(resolved, agy)
     return cli.connection === 'connected' || failureRank(cli) < failureRank(local) ? cli : local

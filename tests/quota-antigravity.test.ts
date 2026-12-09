@@ -230,15 +230,17 @@ describe('Antigravity CLI usage as the second source', () => {
     ] },
   ]
   const run = (stdout: string, more: Partial<cli.AgyRun> = {}) => vi.fn(async () => ({ stdout, stderr: '', code: 0, timedOut: false, ...more }))
+  // Never asked before, so every read here may start the command.
+  const cliAttempts = { last: async () => null, record: async () => {} }
   const read = (runAgy: cli.AntigravityDeps['runAgy'], findAgy: () => string | null = () => '/opt/bin/agy') =>
-    cli.fetchAntigravityQuota({ platform: 'darwin', execFile: agyListing, request: refused, findAgy, runAgy })
+    cli.fetchAntigravityQuota({ platform: 'darwin', execFile: agyListing, request: refused, findAgy, runAgy, cliAttempts })
   // No process listed, so the local server alone would say "not running".
   const readAbsent = (runAgy: cli.AntigravityDeps['runAgy']) =>
-    cli.fetchAntigravityQuota({ platform: 'darwin', execFile: async () => ({ stdout: '' }), request: refused, findAgy: () => '/opt/bin/agy', runAgy })
+    cli.fetchAntigravityQuota({ platform: 'darwin', execFile: async () => ({ stdout: '' }), request: refused, findAgy: () => '/opt/bin/agy', runAgy, cliAttempts })
 
   it('does not run agy when the local server answers', async () => {
     const runAgy = run(usage(groups))
-    const quota = await cli.fetchAntigravityQuota({ platform: 'darwin', execFile, request: async () => ({ status: 200, text: JSON.stringify(summary) }), findAgy: () => '/opt/bin/agy', runAgy })
+    const quota = await cli.fetchAntigravityQuota({ platform: 'darwin', execFile, request: async () => ({ status: 200, text: JSON.stringify(summary) }), findAgy: () => '/opt/bin/agy', runAgy, cliAttempts })
     expect(quota.connection).toBe('connected')
     expect(quota.footerLines).toEqual([])
     expect(runAgy).not.toHaveBeenCalled()
@@ -302,5 +304,64 @@ describe('Antigravity CLI usage as the second source', () => {
   it('keeps the more specific failure when both sources fail', async () => {
     expect(toCommandProvider('antigravity', 'Antigravity', await read(run('', { code: 3, timedOut: true }))).state).toBe('requestRefused')
     expect(toCommandProvider('antigravity', 'Antigravity', await readAbsent(run('nope'))).state).toBe('unreadableAnswer')
+  })
+})
+
+describe('Antigravity CLI usage is started at most once every five minutes', () => {
+  const T0 = new Date('2026-12-08T12:00:00Z').getTime()
+  const minutes = (n: number) => new Date(T0 + n * 60_000)
+  const good = JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+    { name: 'Gemini Models', buckets: [{ id: 'gemini-weekly', name: 'Weekly Limit Remaining', remaining_fraction: 0.7 }] },
+  ] } } })
+  let runAgy: ReturnType<typeof vi.fn<cli.AntigravityDeps['runAgy']>>
+
+  beforeEach(() => {
+    vi.stubEnv('HOME', mkdtempSync(join(tmpdir(), 'codeburn-agy-home-')))
+    vi.stubEnv('CODEBURN_CACHE_DIR', mkdtempSync(join(tmpdir(), 'codeburn-agy-cache-')))
+    runAgy = vi.fn(async () => ({ stdout: good, stderr: '', code: 0, timedOut: false }))
+  })
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  const readAt = (at: Date) => collectQuota({
+    readers: [{ id: 'antigravity', name: 'Antigravity', read: () => cli.fetchAntigravityQuota({
+      platform: 'darwin', execFile: async () => ({ stdout: '' }), request: async () => null,
+      findAgy: () => '/opt/bin/agy', runAgy, now: () => at,
+    }) }],
+    remember: true,
+    now: () => at,
+  })
+
+  it('two reads within five minutes start the command once; the second shows the kept reading', async () => {
+    expect((await readAt(minutes(0))).providers[0]!.available).toBe(true)
+    const report = await readAt(minutes(4))
+    expect(runAgy).toHaveBeenCalledTimes(1)
+    const row = report.providers[0]!
+    expect(row).toMatchObject({ available: false, state: 'unavailable', notes: ['Source: Antigravity CLI'] })
+    expect(row.message).toMatch(/^CodeBurn asks the Antigravity CLI at most once every five minutes\. Run this again after .+ for a live reading\.$/)
+    expect(row.lastReading).toMatchObject({ at: minutes(0).toISOString(), windows: [{ label: 'Gemini Models · Weekly Limit Remaining', usedPct: 30 }] })
+    const table = renderQuotaTable(report, { color: false, now: minutes(4) })
+    expect(table).toContain('(4 min ago):')
+    expect(table).toContain('Source: Antigravity CLI')
+  })
+
+  it('a read after five minutes starts it again', async () => {
+    await readAt(minutes(0))
+    const report = await readAt(minutes(5))
+    expect(runAgy).toHaveBeenCalledTimes(2)
+    expect(report.providers[0]!.available).toBe(true)
+  })
+
+  it('a failed call is not retried within five minutes and shows the failure with the older reading', async () => {
+    await readAt(minutes(0))
+    runAgy.mockImplementation(async () => ({ stdout: '', stderr: '', code: -1, timedOut: true }))
+    const failed = (await readAt(minutes(6))).providers[0]!
+    expect(failed).toMatchObject({ state: 'unavailable', lastReading: { at: minutes(0).toISOString() } })
+    expect(failed.message).toContain('did not answer within 10 seconds')
+    const later = (await readAt(minutes(10))).providers[0]!
+    expect(runAgy).toHaveBeenCalledTimes(2)
+    expect(later.message).toContain('at most once every five minutes')
+    expect(later.lastReading?.at).toBe(minutes(0).toISOString())
+    await readAt(minutes(11))
+    expect(runAgy).toHaveBeenCalledTimes(3)
   })
 })
