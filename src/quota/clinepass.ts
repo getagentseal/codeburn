@@ -177,7 +177,7 @@ export async function fetchClinePassQuota(options: Partial<ClinePassDeps> & { si
     if (!response.ok) return { quota: empty('transientFailure', PARSE_FOOTER) }
     // Never log the body - it carries account data.
     const quota = decodeClinePassUsage(await response.json())
-    return { quota: quota ?? empty('transientFailure', PARSE_FOOTER) }
+    return { quota: quota ?? { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
   } catch (error) {
     console.warn(`ClinePass quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

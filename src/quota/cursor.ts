@@ -308,7 +308,7 @@ export async function fetchCursorQuota(options: Partial<CursorDeps> & { signal?:
     if (!response.ok) return { quota: empty('transientFailure', PARSE_FOOTER) }
     // Never log the body - it carries account data.
     const quota = decodeCursorUsage(await response.json())
-    return { quota: quota ?? empty('transientFailure', PARSE_FOOTER) }
+    return { quota: quota ?? { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
   } catch (error) {
     console.warn(`Cursor quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

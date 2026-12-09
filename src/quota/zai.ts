@@ -97,7 +97,7 @@ export async function fetchZaiQuota(options: Partial<ZaiDeps> & { signal?: Abort
     // Never log the body - it carries account data.
     const decoded = decodeZaiUsage(await response.json())
     if (decoded === 'rejected') return { quota: empty('terminalFailure', REJECTED_FOOTER) }
-    return { quota: decoded ?? empty('transientFailure', PARSE_FOOTER) }
+    return { quota: decoded ?? { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
   } catch (error) {
     console.warn(`Z.ai quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

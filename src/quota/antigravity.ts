@@ -79,8 +79,8 @@ const defaults: AntigravityDeps = {
   platform: process.platform,
 }
 
-function empty(connection: QuotaProvider['connection']): QuotaProvider {
-  return { provider: 'antigravity', connection, primary: null, details: [], planLabel: null, footerLines: [] }
+function empty(connection: QuotaProvider['connection'], reason?: QuotaProvider['reason']): QuotaProvider {
+  return { provider: 'antigravity', connection, primary: null, details: [], planLabel: null, footerLines: [], ...(reason ? { reason } : {}) }
 }
 
 // Process kinds distinguish the app language server from standalone processes.
@@ -277,10 +277,11 @@ function planFromStatus(body: unknown): string | null {
   return plan ? plan.trim() : null
 }
 
-async function probePort(deps: AntigravityDeps, port: number, csrf?: string): Promise<{ windows: QuotaWindow[]; planLabel: string | null } | null> {
+async function probePort(deps: AntigravityDeps, port: number, csrf: string | undefined, seen: { answered: boolean }): Promise<{ windows: QuotaWindow[]; planLabel: string | null } | null> {
   const body = JSON.stringify({})
   for (const tls of [true, false]) {
     const summary = await deps.request(port, tls, SUMMARY_PATH, body, csrf)
+    if (summary?.status === 200) seen.answered = true
     const summaryWindows = summary?.status === 200 ? decodeAntigravitySummary(parseJson(summary.text)) : []
     // The summary payload carries no tier, so GetUserStatus is asked either way.
     const status = await deps.request(port, tls, STATUS_PATH, body, csrf)
@@ -299,12 +300,13 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
   const resolved = { ...defaults, ...deps }
   try {
     const candidates = await discoverCandidates(resolved)
-    if (candidates.length === 0) return empty('disconnected')
+    if (candidates.length === 0) return empty('disconnected', 'appNotRunning')
+    const seen = { answered: false }
     for (const candidate of candidates) {
       const ports = await listeningPorts(resolved, candidate.pid)
       if (candidate.extPort !== undefined && !ports.includes(candidate.extPort)) ports.push(candidate.extPort)
       for (const port of ports) {
-        const found = await probePort(resolved, port, candidate.csrf)
+        const found = await probePort(resolved, port, candidate.csrf, seen)
         if (found) {
           const windows = [...found.windows].sort((a, b) => b.percent - a.percent)
           return {
@@ -317,7 +319,7 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
         }
       }
     }
-    return empty('disconnected')
+    return empty('disconnected', seen.answered ? 'unreadableAnswer' : 'appNotRunning')
   } catch (error) {
     console.warn(`Antigravity quota unavailable: ${sanitizeError(error)}`)
     return empty('transientFailure')

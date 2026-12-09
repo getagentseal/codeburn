@@ -197,7 +197,7 @@ export async function fetchZcodeQuota(options: Partial<ZcodeDeps> & { signal?: A
     // Never log the body - it carries account data.
     const decoded = decodeZcodeUsage(await response.json())
     if (decoded === 'rejected') return { quota: empty('terminalFailure', EXPIRED_FOOTER) }
-    return { quota: decoded ?? empty('transientFailure', PARSE_FOOTER) }
+    return { quota: decoded ?? { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
   } catch (error) {
     console.warn(`ZCode quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

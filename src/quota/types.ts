@@ -22,6 +22,8 @@ export type QuotaProvider = {
    *  a `footerLines` entry is a detail panel row, a note is printed under the
    *  provider's windows in the table and carried in `--format json`. */
   notes?: string[]
+  /** Why there is no reading, where the connection state alone cannot say it. */
+  reason?: 'appNotRunning' | 'unreadableAnswer'
 }
 
 export type ProviderName = QuotaProvider['provider']

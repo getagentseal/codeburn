@@ -253,6 +253,6 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
   } catch (error) {
     // Deliberately sanitize before the only diagnostic sink. Tokens are never returned.
     console.warn(`Claude quota unavailable: ${sanitizeError(error)}`)
-    return { quota: empty('transientFailure') }
+    return { quota: error instanceof SyntaxError ? { ...empty('transientFailure'), reason: 'unreadableAnswer' as const } : empty('transientFailure') }
   }
 }

@@ -1,0 +1,104 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import { fetchAntigravityQuota } from '../src/quota/antigravity.js'
+import { fetchClaudeQuota } from '../src/quota/claude.js'
+import { fetchCopilotQuota } from '../src/quota/copilot.js'
+import { collectQuota, renderQuotaTable, toCommandProvider } from '../src/quota/index.js'
+import type { QuotaProvider } from '../src/quota/types.js'
+
+let home: string
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'codeburn-states-home-'))
+  process.env.HOME = home
+  process.env.USERPROFILE = home
+  process.env.CODEBURN_CACHE_DIR = mkdtempSync(join(tmpdir(), 'codeburn-states-cache-'))
+})
+
+const noFetch = (async () => { throw new Error('the test must not reach a provider') }) as unknown as typeof fetch
+const credential = (expiresAt?: number) => JSON.stringify({ claudeAiOauth: { accessToken: 'fake', expiresAt, rateLimitTier: 'max_5x' } })
+
+function claude(options: Parameters<typeof fetchClaudeQuota>[0]): Promise<QuotaProvider> {
+  return fetchClaudeQuota({ configDir: join(home, '.claude'), allowKeychain: false, wslCredentialPaths: () => [], ...options }).then(result => result.quota)
+}
+
+describe('quota states', () => {
+  it('no login: Copilot says where it looked, and keeps the no-error contract', async () => {
+    const quota = (await fetchCopilotQuota({ fetch: noFetch, configDirs: [join(home, '.config', 'github-copilot')], readFile: async () => null })).quota
+    const row = toCommandProvider('copilot', 'GitHub Copilot', quota)
+    expect(row.state).toBe('noLogin')
+    expect(row.message).toContain('No GitHub Copilot login found')
+    expect(row.message).toContain('the Copilot plugin in your editor saves in ~/.config/github-copilot')
+    expect(row.error).toBeUndefined()
+    expect(row.available).toBe(false)
+  })
+
+  it('no login: Claude names the folder it looked in', async () => {
+    const row = toCommandProvider('claude', 'Claude', await claude({ fetch: noFetch, readFile: async () => null }), join(home, '.claude-work'))
+    expect(row.state).toBe('noLogin')
+    expect(row.message).toMatch(/^No Claude Code login found in ~\/\.claude-work/)
+  })
+
+  it('app not running: Antigravity asks to be opened', async () => {
+    const quota = await fetchAntigravityQuota({
+      platform: 'darwin',
+      execFile: async () => ({ stdout: '  501 /usr/bin/unrelated --flag\n' }),
+      request: async () => { throw new Error('the test must not probe a port') },
+    })
+    const row = toCommandProvider('antigravity', 'Antigravity', quota)
+    expect(row.state).toBe('appNotRunning')
+    expect(row.message).toContain('Open Antigravity and run this command again.')
+    expect(row.error).toBeUndefined()
+  })
+
+  it('answer not understood: Antigravity answered with no quota in it', async () => {
+    const line = '4321 /Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm'
+      + ' --app_data_dir antigravity --csrf_token abc --extension_server_port 51234'
+    const quota = await fetchAntigravityQuota({
+      platform: 'darwin',
+      execFile: async file => ({ stdout: file === 'ps' ? `${line}\n` : '' }),
+      request: async () => ({ status: 200, text: '{"unexpected":true}' }),
+    })
+    expect(toCommandProvider('antigravity', 'Antigravity', quota).state).toBe('unreadableAnswer')
+  })
+
+  it('answer not understood: Claude sent something that is not JSON', async () => {
+    const quota = await claude({
+      readFile: async () => credential(),
+      fetch: (async () => new Response('<html>maintenance</html>', { status: 200 })) as unknown as typeof fetch,
+    })
+    const row = toCommandProvider('claude', 'Claude', quota)
+    expect(row.state).toBe('unreadableAnswer')
+    expect(row.message).toContain('Claude answered, but CodeBurn could not understand the answer.')
+  })
+
+  it('login expired: Claude says to sign in again', async () => {
+    const now = () => 1_760_000_000_000
+    const quota = await claude({
+      readFile: async () => credential(now() - 3_600_000),
+      fetch: (async () => new Response('', { status: 401 })) as unknown as typeof fetch,
+      now,
+    })
+    const row = toCommandProvider('claude', 'Claude', quota)
+    expect(row).toMatchObject({ state: 'loginExpired', status: 'loginExpired' })
+    expect(row.message).toMatch(/expired/i)
+  })
+
+  it('the table prints the message instead of a bare "Not connected"', async () => {
+    const report = await collectQuota({
+      readers: [
+        { id: 'kimi', name: 'Kimi', read: async () => ({ provider: 'kimi', connection: 'disconnected', primary: null, details: [], planLabel: null, footerLines: [] }) },
+        { id: 'gemini', name: 'Gemini', read: () => new Promise<QuotaProvider>(() => {}) },
+      ],
+      timeoutMs: 5,
+    })
+    expect(report.providers.map(row => row.state)).toEqual(['noLogin', 'unavailable'])
+    const table = renderQuotaTable(report, { color: false })
+    expect(table).not.toContain('Not connected')
+    expect(table).toContain('No Kimi Code login found in ~/.kimi-code.')
+    expect(table).toContain('Gemini did not answer in time.')
+  })
+})

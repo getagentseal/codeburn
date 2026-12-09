@@ -6,6 +6,7 @@
 // two trees will be deduped in a follow-up once every surface reads the CLI.
 
 import { existsSync } from 'node:fs'
+import os from 'node:os'
 
 import { renderTable } from '../text-table.js'
 import { filterProjectsByClaudeConfigSource, parseAllSessions } from '../parser.js'
@@ -18,7 +19,7 @@ import { fetchClaudeQuota } from './claude.js'
 import { fetchClinePassQuota } from './clinepass.js'
 import { fetchCodexQuota } from './codex.js'
 import { fetchCommandCodeQuota } from './commandcode.js'
-import { fetchCopilotQuota } from './copilot.js'
+import { copilotConfigDirs, fetchCopilotQuota } from './copilot.js'
 import { fetchCursorQuota, type CursorKeychainReader } from './cursor.js'
 import { fetchDevinQuota } from './devin.js'
 import { fetchGeminiQuota } from './gemini.js'
@@ -34,6 +35,9 @@ import { fetchZcodeQuota } from './zcode.js'
 
 export type QuotaCommandWindow = { label: string; usedPct: number; resetsAt?: string }
 
+/** Why a row has no live reading. Absent on a live row. */
+export type QuotaState = 'noLogin' | 'appNotRunning' | 'loginExpired' | 'unreadableAnswer' | 'accessDenied' | 'rejected' | 'unavailable'
+
 export type QuotaCommandProvider = {
   id: ProviderName
   name: string
@@ -43,6 +47,9 @@ export type QuotaCommandProvider = {
   error?: string
   /** Set to 'loginExpired' when the stored login is past its expiry. */
   status?: 'loginExpired'
+  state?: QuotaState
+  /** What is wrong and what to do, in plain words. */
+  message?: string
   /** Provider facts that are not a window, such as Codex's limit-reset credits.
    *  Printed under the provider's rows and carried in `--format json`. */
   notes?: string[]
@@ -63,6 +70,8 @@ export type ClaudeProfileReport = {
   windows?: QuotaCommandWindow[]
   error?: string
   status?: 'loginExpired'
+  state?: QuotaState
+  message?: string
   today?: ClaudeProfileToday
   lastReading?: LastReading
 }
@@ -141,7 +150,64 @@ function toWindows(quota: QuotaProvider): QuotaCommandWindow[] {
   }))
 }
 
-export function toCommandProvider(id: ProviderName, name: string, quota: QuotaProvider): QuotaCommandProvider {
+function tilde(dir: string): string {
+  const home = os.homedir()
+  return dir === home || dir.startsWith(home + '/') || dir.startsWith(home + '\\') ? '~' + dir.slice(home.length) : dir
+}
+
+const NO_LOGIN: Partial<Record<ProviderName, string>> = {
+  codex: 'No Codex login found in ~/.codex or in the Codex app. Sign in with Codex, then run this again.',
+  gemini: 'No Gemini CLI login found in ~/.gemini. Sign in with the Gemini CLI, then run this again.',
+  kimi: 'No Kimi Code login found in ~/.kimi-code. Sign in with Kimi Code, then run this again.',
+  cursor: "No Cursor login found in the Cursor app's data on this machine. Sign in to the Cursor app, then run this again.",
+  zai: 'No Z.ai API key found in ZAI_API_KEY or in ~/.pi/agent/auth.json. Add one, then run this again.',
+  zcode: "No ZCode sign-in found in the ZCode app's data on this machine. Sign in to the ZCode app, then run this again.",
+  grok: 'No Grok login found in ~/.grok. Sign in with the Grok CLI, then run this again.',
+  grokbot: 'No Cursor login found for Grok Bot. Sign in to the Cursor app with the account Grok Bot uses, then run this again.',
+  clinepass: 'No Cline login found in ~/.cline. Sign in with Cline, then run this again.',
+  devin: 'No Devin sign-in found in ~/.cache/devin. Run the Devin CLI once to sign in, then run this again.',
+  commandcode: 'No Command Code login found in ~/.commandcode. Sign in with Command Code, then run this again.',
+}
+
+function noLoginMessage(id: ProviderName, name: string, claudeDir: string | undefined): string {
+  if (id === 'claude') {
+    const where = tilde(claudeDir ?? os.homedir() + '/.claude')
+    return `No Claude Code login found in ${where}${process.platform === 'darwin' ? ' or in the macOS Keychain' : ''}. Sign in with Claude Code, then run this again.`
+  }
+  if (id === 'copilot') {
+    return `No GitHub Copilot login found. CodeBurn looks for the login the Copilot plugin in your editor saves in ${copilotConfigDirs().map(tilde).join(' or ')}. `
+      + 'Sign in to Copilot in your editor, then run this again.'
+  }
+  return NO_LOGIN[id] ?? `No ${name} login found on this machine. Sign in to ${name}, then run this again.`
+}
+
+function stateOf(quota: QuotaProvider, windows: QuotaCommandWindow[], notes: string[]): QuotaState | undefined {
+  if (quota.loginExpired) return 'loginExpired'
+  if (quota.reason) return quota.reason
+  switch (quota.connection) {
+    case 'connected': return windows.length === 0 && notes.length === 0 ? 'unreadableAnswer' : undefined
+    case 'disconnected': return 'noLogin'
+    case 'accessDenied': return 'accessDenied'
+    case 'terminalFailure': return 'rejected'
+    default: return 'unavailable'
+  }
+}
+
+function messageFor(state: QuotaState, id: ProviderName, name: string, error: string | undefined, claudeDir: string | undefined): string {
+  switch (state) {
+    case 'noLogin': return noLoginMessage(id, name, claudeDir)
+    case 'appNotRunning': return `${name} is not running, or did not answer. Open ${name} and run this command again.`
+    case 'loginExpired': return error ?? `The ${name} login has expired. Sign in again, then run this again.`
+    case 'unreadableAnswer': return `${name} answered, but CodeBurn could not understand the answer. Its format may have changed: update CodeBurn and run this again.`
+    default: return error ?? `${name} could not be read right now. Run this again in a moment.`
+  }
+}
+
+function timedOutRow(id: ProviderName, name: string): QuotaCommandProvider {
+  return { id, name, available: false, windows: [], error: 'Timed out.', state: 'unavailable', message: `${name} did not answer in time. Run this again in a moment.` }
+}
+
+export function toCommandProvider(id: ProviderName, name: string, quota: QuotaProvider, claudeDir?: string): QuotaCommandProvider {
   const error = errorFor(quota)
   // errorFor() only surfaces footerLines on a non-connected state; a connected
   // read (e.g. Grok Bot's "this is the Cursor account's allowance" disclosure)
@@ -153,14 +219,17 @@ export function toCommandProvider(id: ProviderName, name: string, quota: QuotaPr
     ...baseNotes,
     ...(footerNote && !baseNotes.includes(footerNote) ? [footerNote] : []),
   ]
+  const windows = toWindows(quota)
+  const state = stateOf(quota, windows, notes)
   return {
     id,
     name,
     available: quota.connection === 'connected',
     ...(quota.planLabel ? { plan: quota.planLabel } : {}),
-    windows: toWindows(quota),
+    windows,
     ...(error ? { error } : {}),
     ...(quota.loginExpired ? { status: 'loginExpired' as const } : {}),
+    ...(state ? { state, message: messageFor(state, id, name, error, claudeDir) } : {}),
     ...(notes.length ? { notes } : {}),
   }
 }
@@ -210,8 +279,8 @@ export async function claudeTodayBySource(sources: ClaudeConfigSource[]): Promis
 
 function toProfileRow(source: ClaudeConfigSource, quota: QuotaProvider | 'timeout'): ClaudeProfileReport {
   const row: QuotaCommandProvider = quota === 'timeout'
-    ? { id: 'claude', name: source.label, available: false, windows: [], error: 'Timed out.' }
-    : toCommandProvider('claude', source.label, quota)
+    ? timedOutRow('claude', 'Claude')
+    : toCommandProvider('claude', 'Claude', quota, source.path)
   return {
     id: source.id,
     label: source.label,
@@ -221,6 +290,7 @@ function toProfileRow(source: ClaudeConfigSource, quota: QuotaProvider | 'timeou
     windows: row.windows,
     ...(row.error ? { error: row.error } : {}),
     ...(row.status ? { status: row.status } : {}),
+    ...(row.state ? { state: row.state, message: row.message } : {}),
   }
 }
 
@@ -261,9 +331,9 @@ export async function collectQuota(options: {
     try {
       const quota = await Promise.race([entry.read(controller.signal, readCursorKeychain), timedOut])
       if (quota === 'timeout') {
-        return { id: entry.id, name: entry.name, available: false, windows: [], error: 'Timed out.' }
+        return timedOutRow(entry.id, entry.name)
       }
-      return toCommandProvider(entry.id, entry.name, quota)
+      return toCommandProvider(entry.id, entry.name, quota, entry.id === 'claude' ? discovered[0]?.path : undefined)
     } finally {
       clearTimeout(timer)
     }
@@ -322,6 +392,8 @@ export async function collectQuota(options: {
       ...(claudeRow.plan ? { plan: claudeRow.plan } : {}),
       windows: claudeRow.windows,
       ...(claudeRow.error ? { error: claudeRow.error } : {}),
+      ...(claudeRow.status ? { status: claudeRow.status } : {}),
+      ...(claudeRow.state ? { state: claudeRow.state, message: claudeRow.message } : {}),
       ...(profiles.today.get(claudeRowSource.id) ? { today: profiles.today.get(claudeRowSource.id) } : {}),
     }
     claudeProfiles = profileSources.map(source =>
@@ -379,7 +451,18 @@ function resetLabel(iso: string | undefined): string {
   return Number.isNaN(at.getTime()) ? '' : at.toLocaleString()
 }
 
-type QuotaBlock = { name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; notes?: string[]; lastReading?: LastReading }
+/** Message lines short enough that one long message does not widen the whole column. */
+function wrap(text: string, width = 60): string[] {
+  const lines: string[] = []
+  for (const word of text.split(' ')) {
+    const last = lines.length - 1
+    if (last >= 0 && lines[last]!.length + 1 + word.length <= width) lines[last] += ` ${word}`
+    else lines.push(word)
+  }
+  return lines
+}
+
+type QuotaBlock = { name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; message?: string; notes?: string[]; lastReading?: LastReading }
 
 export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; now?: Date } = {}): string {
   const rows: string[][] = []
@@ -395,7 +478,8 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
     if (last) {
       const at = new Date(last.at)
       const plan = provider.plan ?? last.plan
-      rows.push([plan ? `${provider.name} (${plan})` : provider.name, `Not live: ${provider.error ?? 'Not connected.'}`, '', ''])
+      wrap(`Not live: ${provider.message ?? provider.error ?? 'Not connected.'}`)
+        .forEach((line, index) => rows.push([index === 0 ? (plan ? `${provider.name} (${plan})` : provider.name) : '', line, '', '']))
       rows.push(['', `As of ${at.toLocaleString()} (${ageLabel(at, now)}):`, '', ''])
       for (const window of last.windows) {
         const reset = window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now.getTime()
@@ -405,7 +489,7 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
     }
     const title = provider.plan ? `${provider.name} (${provider.plan})` : provider.name
     if (provider.windows.length === 0) {
-      rows.push([title, provider.error ?? 'Not connected', '', ''])
+      wrap(provider.message ?? provider.error ?? 'Not connected').forEach((line, index) => rows.push([index === 0 ? title : '', line, '', '']))
       // A provider with no readable window can still hold a fact worth saying.
       for (const note of provider.notes ?? []) rows.push(['', note, '', ''])
       continue

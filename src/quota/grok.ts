@@ -206,7 +206,7 @@ export async function fetchGrokQuota(options: Partial<GrokDeps> & { signal?: Abo
 
     // Never log the body - it carries account data.
     const billing = decodeGrokBilling(await response.json(), now)
-    if (billing === null) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (billing === null) return { quota: { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
 
     const plan = await fetchPlan(credential.accessToken, deps, options.signal)
     return {

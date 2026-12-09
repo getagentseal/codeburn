@@ -156,7 +156,7 @@ export async function fetchCommandCodeQuota(options: Partial<CommandCodeDeps> & 
       ? await subscription.json().then(body => (body as { data?: CommandCodeSubscription })?.data, () => undefined)
       : undefined
     const quota = decodeCommandCodeCredits(await credits.json(), plan && typeof plan === 'object' ? plan : {})
-    return { quota: quota ?? empty('transientFailure', PARSE_FOOTER) }
+    return { quota: quota ?? { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
   } catch (error) {
     console.warn(`Command Code quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

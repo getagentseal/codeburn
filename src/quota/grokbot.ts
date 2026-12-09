@@ -169,7 +169,7 @@ export async function fetchGrokbotQuota(
     // rather than a "sign in to Cursor" affordance.
     if (decoded === 'pooled') return { quota: empty('terminalFailure', POOLED_FOOTER) }
     if (decoded === 'noAllowance') return { quota: empty('terminalFailure', NO_ALLOWANCE_FOOTER) }
-    if (decoded === null) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (decoded === null) return { quota: { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
     return { quota: decoded }
   } catch (error) {
     console.warn(`Grok Bot quota unavailable: ${sanitizeError(error)}`)

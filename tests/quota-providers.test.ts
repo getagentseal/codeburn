@@ -362,7 +362,7 @@ describe('quota command envelope', () => {
             { label: 'Weekly', usedPct: 50, resetsAt: '2026-07-19T12:00:00.000Z' },
           ],
         },
-        { id: 'kimi', name: 'Kimi', available: false, windows: [] },
+        { id: 'kimi', name: 'Kimi', available: false, windows: [], state: 'noLogin', message: expect.stringContaining('No Kimi Code login found') },
       ],
     })
     expect(renderQuotaTable(report, { color: false })).toContain('Claude (Max 20x)')
@@ -413,7 +413,10 @@ describe('quota command envelope', () => {
       timeoutMs: 5,
       readers: [{ id: 'gemini', name: 'Gemini', read: () => new Promise<QuotaProvider>(() => {}) }],
     })
-    expect(report.providers).toEqual([{ id: 'gemini', name: 'Gemini', available: false, windows: [], error: 'Timed out.' }])
+    expect(report.providers).toEqual([{
+      id: 'gemini', name: 'Gemini', available: false, windows: [], error: 'Timed out.',
+      state: 'unavailable', message: 'Gemini did not answer in time. Run this again in a moment.',
+    }])
   })
 })
 
@@ -466,7 +469,7 @@ describe('collectQuota claudeProfiles (#1523)', () => {
         },
         {
           id: sources[1].id, label: sources[1].label, path: sources[1].path,
-          available: false, windows: [],
+          available: false, windows: [], state: 'noLogin', message: expect.stringContaining('No Claude Code login found'),
         },
       ])
     })
