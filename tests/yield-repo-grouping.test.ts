@@ -1113,6 +1113,27 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(await row()).toMatchObject({ category: 'productive', evidence: 'recorded' })
   })
 
+  it('(Recorded) trusts the main of the repository where the session was judged to work', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'x.txt', 'feat: placed', '2026-01-01T10:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    const copy = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-copy-'))
+    dirs.push(copy)
+    initRepo(copy)
+    await commitIn(copy, 'c.txt', 'chore: copy history', '2025-06-01T09:00:00Z')
+    git(copy, ['fetch', '-q', target, 'main'])
+    const placed = makeSession({ sessionId: 'placed', ...worked([
+      ['2026-01-01T10:20:00.000Z', [{ tool: 'Edit', file: join(target, 'x.txt') }]],
+      ['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: 'git commit -m "feat: placed"', commits: [x] }]],
+    ]) })
+    const { summary } = await run([
+      { projectPath: start, sessions: [placed] },
+      { projectPath: copy, sessions: [makeSession({ sessionId: 'idle', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+    ])
+
+    expect(summary.details.find(d => d.sessionId === 'placed')).toMatchObject({ category: 'productive', evidence: 'recorded' })
+  })
+
   /** x on a feature branch of the target; a clone fetched it onto its own unpushed main. */
   async function unpushedElsewhere(): Promise<{ target: string; other: string; x: string }> {
     const { target } = await setup()
@@ -1128,6 +1149,19 @@ describe('yield R6: a session whose own folder has no history is judged where it
     return { target, other, x }
   }
   const recIn = async (target: string, calls: Array<[string, Tool[]]>) => (await run([{ projectPath: target, sessions: [makeSession({ sessionId: 'rec', firstTimestamp: '2025-12-31T11:00:00.000Z', lastTimestamp: '2025-12-31T11:00:00.000Z', ...worked(calls) })] }])).summary.details.find(d => d.sessionId === 'rec')
+
+  it('(Recorded) trusts only the repository of the call that made the commit', async () => {
+    const { target, other, x } = await unpushedElsewhere()
+    git(other, ['switch', '-q', '-c', 'side'])
+    await commitIn(other, 'y.txt', 'feat: y', '2026-01-01T10:41:00Z')
+    const y = git(other, ['rev-parse', 'HEAD'])
+    git(other, ['switch', '-q', 'main'])
+    const xCall: [string, Tool[]] = ['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -m "feat: x"`, commits: [x] }]]
+    const yCall: [string, Tool[]] = ['2026-01-01T10:40:30.000Z', [{ tool: 'Bash', command: `git -C ${other} commit -m "feat: y"`, commits: [y] }]]
+
+    expect(await recIn(target, [xCall])).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
+    expect(await recIn(target, [xCall, yCall])).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
+  })
 
   it('never takes a folder named inside a commit message as where the call ran', async () => {
     const { target, other, x } = await unpushedElsewhere()
