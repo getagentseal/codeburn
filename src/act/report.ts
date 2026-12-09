@@ -691,7 +691,7 @@ function realizedCell(r: ActReportRow): string {
   if (r.status === 'reverted') return 'reverted'
   if (r.status === 'pending') return 'not yet in effect'
   if (r.status === 'not-measurable') return 'not measurable'
-  if (r.correlation) return `abandoned ${r.correlation.abandonedPctThen}% -> ${r.correlation.abandonedPctNow}% (corr.)`
+  if (r.correlation) return `not merged or not committed ${r.correlation.abandonedPctThen}% -> ${r.correlation.abandonedPctNow}% (corr.)`
   if (r.kind === 'model-default') return 'correlation'
   return formatTokens(r.realizedTokens)
 }
