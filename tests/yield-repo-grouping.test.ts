@@ -391,7 +391,7 @@ describe('yield git listings', () => {
 
 describe('yield R6: a session whose own folder has no history is judged where it worked', () => {
   const dirs: string[] = []
-  type Tool = { tool: string; file?: string; command?: string; commits?: string[] }
+  type Tool = { tool: string; file?: string; command?: string; commits?: string[]; printed?: string[] }
   const worked = (calls: Array<[string, Tool[]]>): Partial<SessionSummary> => ({
     turns: [{
       userMessage: 'work', timestamp: calls[0]![0], sessionId: 's', category: 'coding', retries: 0, hasEdits: true,
@@ -1320,5 +1320,84 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('lost-rec')).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
     expect('evidence' in row('lost-rec')).toBe(false)
     expect(row('ship-rec')).toMatchObject({ category: 'productive', evidence: 'recorded' })
+  })
+  it('(Confirmed) credits a printed id only for a commit with the call\'s message subject that the call made', async () => {
+    const { start, target } = await setup()
+    const twin = await mkdtemp(join(tmpdir(), 'codeburn-yield-conf-twin-'))
+    dirs.push(twin)
+    initRepo(twin)
+    await commitIn(twin, 't.txt', 'chore: twin history', '2025-06-01T09:00:00Z')
+    await commitIn(twin, 's.txt', 'feat: same subject', '2026-01-01T10:31:00Z')
+    await commitIn(target, 's.txt', 'feat: same subject', '2026-01-01T10:31:00Z')
+    const same = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'o.txt', 'feat: other subject', '2026-01-01T12:31:00Z')
+    const other = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'a.txt', 'feat: amend old', '2026-01-01T09:00:00Z')
+    git(target, ['commit', '-q', '--amend', '--no-edit'], { GIT_COMMITTER_DATE: '2026-01-01T14:31:00Z' })
+    const amended = git(target, ['rev-parse', 'HEAD'])
+    const printing = (id: string, at: string, command: string, printed: string[]) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command, printed }]]]) })
+    const idle = (id: string) => makeSession({ sessionId: id, firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })
+    const { summary } = await run([
+      { projectPath: target, sessions: [idle('host')] },
+      { projectPath: twin, sessions: [idle('twin-host')] },
+      { projectPath: start, sessions: [
+        printing('confirmer', '2026-01-01T10:30:30.000Z', `git commit -m "$(cat <<'EOF'\nfeat: same subject\n\nBody line.\nEOF\n)"`, ['abcdef0', same.slice(0, 7)]),
+        printing('mismatch', '2026-01-01T12:30:30.000Z', 'git commit -m "feat: not that"', [other.slice(0, 7)]),
+        printing('amender', '2026-01-01T14:30:30.000Z', 'git commit --amend -m "feat: amend old"', [amended.slice(0, 7)]),
+      ] },
+    ])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('confirmer')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 1 })
+    expect(row('mismatch').category).toBe('untracked')
+    expect(row('amender')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+  })
+
+  it('(Confirmed) ranks below a recorded id and above every other route, one holder per commit', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'r.txt', 'feat: recorded', '2026-01-01T10:31:00Z')
+    const recorded = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'c.txt', 'feat: confirmed', '2026-01-01T12:31:00Z')
+    const confirmed = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'k.txt', 'feat: also called', '2026-01-01T15:31:00Z')
+    const { summary } = await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'window', firstTimestamp: '2026-01-01T12:20:00.000Z', lastTimestamp: '2026-01-01T12:40:00.000Z' })] },
+      { projectPath: start, sessions: [
+        makeSession({ sessionId: 'recorder', ...worked([['2026-01-01T10:30:00.000Z', [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [recorded] }]]]) }),
+        makeSession({ sessionId: 'printer', ...worked([['2026-01-01T10:30:40.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: recorded'), printed: [recorded.slice(0, 7)] }]]]) }),
+        makeSession({ sessionId: 'confirmer', ...worked([
+          ['2026-01-01T12:30:00.000Z', [{ tool: 'Bash', command: 'git commit -m "feat: confirmed"', printed: [confirmed.slice(0, 8)] }]],
+          ['2026-01-01T15:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: also called') }]],
+        ]) }),
+        makeSession({ sessionId: 'caller', ...worked([['2026-01-01T12:30:50.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: confirmed') }]]]) }),
+      ] },
+    ])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('recorder')).toMatchObject({ category: 'productive', evidence: 'recorded', commitCount: 1 })
+    expect(row('printer').category).toBe('untracked')
+    expect(row('confirmer')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 2 })
+    expect(row('caller').category).toBe('untracked')
+    expect(row('window')).toMatchObject({ category: 'abandoned', state: 'no-commit' })
+    expect(summary.details.reduce((sum, d) => sum + d.commitCount, 0)).toBe(3)
+  })
+
+  it('(Confirmed) judges a confirmed commit by the recorded rule: the repository a call names earns no local-main trust', async () => {
+    const { target } = await setup()
+    const clone = await mkdtemp(join(tmpdir(), 'codeburn-yield-conf-stale-'))
+    dirs.push(clone)
+    git(clone, ['clone', '-q', target, '.'])
+    git(target, ['switch', '-q', '-c', 'feature'])
+    await commitIn(target, 'x.txt', 'feat: on main in the other clone', '2026-01-01T10:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    git(clone, ['fetch', '-q', 'origin'])
+    git(target, ['switch', '-q', 'main'])
+    git(target, ['merge', '-q', '--ff-only', 'feature'])
+    const row = (await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: clone, sessions: [makeSession({ sessionId: 'conf', firstTimestamp: '2025-12-31T11:00:00.000Z', lastTimestamp: '2025-12-31T11:00:00.000Z', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -m "feat: on main in the other clone"`, printed: [x.slice(0, 7)] }]]]) })] },
+    ])).summary.details.find(d => d.sessionId === 'conf')
+
+    expect(row).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'confirmed' })
   })
 })

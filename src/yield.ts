@@ -6,12 +6,12 @@ import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, type DateRange, type ProjectSummary, type SessionSummary } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, type DateRange, type ProjectSummary, type SessionSummary } from './types.js'
 
 export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
 /** Bumped when the rules that sort sessions change, so shares measured under different rules are never compared. */
-export const YIELD_RULES_VERSION = 6
+export const YIELD_RULES_VERSION = 7
 
 /** Why a session could not be judged, in the order the first match wins. */
 export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'commit-unreachable', 'not-committed', 'folder-gone', 'outside-git', 'no-edits'] as const
@@ -24,7 +24,7 @@ export type YieldBasis = 'own' | 'family'
 export type AbandonedState = 'unmerged' | 'no-commit'
 
 /** The route that credited a judged session's commits, strongest first; a session credited by several shows the strongest. */
-export const YIELD_EVIDENCE = ['recorded', 'commit-call', 'edited-files', 'time-window', 'family'] as const
+export const YIELD_EVIDENCE = ['recorded', 'confirmed', 'commit-call', 'edited-files', 'time-window', 'family'] as const
 export type YieldEvidence = typeof YIELD_EVIDENCE[number]
 
 export type SessionYield = {
@@ -1476,14 +1476,22 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
 
   // Recorded: a commit id Claude Code recorded on a shell call counts when the
   // call created that commit, failed call or not. It outranks every other route.
+  // Confirmed: a short id a `git commit` call printed counts the same way when the
+  // commit's subject is that call's message; it ranks next.
   const recordedCalls = judged.flatMap(member => member.session.turns.flatMap(turn => turn.assistantCalls.flatMap(call =>
-    (call.toolSequence ?? []).flat().flatMap(tool => tool.commits?.length ? [{
-      member,
-      at: Date.parse(call.timestamp) / 1000,
-      ids: tool.commits.filter(id => COMMIT_ID.test(id)).slice(0, MAX_CALL_COMMITS),
-      ranIn: gitInvocations(tool.command ?? '').flatMap(git => (git.isCommit && git.dir && repoOf(git.dir)) || []),
-    }] : []))))
-  const recordedIds = [...new Set(recordedCalls.flatMap(call => call.ids))]
+    (call.toolSequence ?? []).flat().flatMap(tool => {
+      if (!tool.commits?.length && !tool.printed?.length) return []
+      const commits = gitInvocations(tool.command ?? '').filter(git => git.isCommit)
+      return [{
+        member,
+        at: Date.parse(call.timestamp) / 1000,
+        ids: (tool.commits ?? []).filter(id => COMMIT_ID.test(id)).slice(0, MAX_CALL_COMMITS),
+        printed: (tool.printed ?? []).filter(id => PRINTED_ID.test(id)).slice(0, MAX_CALL_PRINTED),
+        subjects: new Set(commits.flatMap(git => git.subject ?? [])),
+        ranIn: commits.flatMap(git => (git.dir && repoOf(git.dir)) || []),
+      }]
+    }))))
+  const recordedIds = [...new Set(recordedCalls.flatMap(call => [...call.ids, ...call.printed]))]
   // A clone used only through `git -C` is read by no session, yet holds the commit.
   const lookupRepos = new Map(runRepos)
   for (const repo of recordedCalls.flatMap(call => call.ranIn)) if (!lookupRepos.has(repo.identity.key)) lookupRepos.set(repo.identity.key, repo.identity.gitDir)
@@ -1504,17 +1512,20 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const workedRepos = (member: JudgedSession) => [member.repoKey, places.get(member)?.key].filter((key): key is string => !!key)
   const lookupOrder = (member: JudgedSession, ranIn: WorkRepo[]) => [...new Set([...ranIn.map(repo => repo.identity.key), ...workedRepos(member), ...resolved.keys()])]
   const recorded = new Map<string, Claim<JudgedSession>>()
-  for (const { member, at, ids, ranIn } of recordedCalls) {
-    for (const id of ids) {
+  const confirmed = new Map<string, Claim<JudgedSession>>()
+  for (const { member, at, ids, printed, subjects, ranIn } of recordedCalls) {
+    for (const [id, claims] of [...ids.map(id => [id, recorded] as const), ...printed.map(id => [id, confirmed] as const)]) {
       const key = lookupOrder(member, ranIn).find(k => resolved.get(k)?.has(id))
       if (!key) continue
-      const [sha = '', , committed = '', , authored = ''] = resolved.get(key)!.get(id)!.split('|')
+      const [sha = '', , committed = '', , authored = '', ...subject] = resolved.get(key)!.get(id)!.split('|')
       // Created by the call: a cherry-pick, rebase or amend of older work keeps the old author time.
       if (!madeAfter(Number(committed), at) || !madeAfter(Number(authored), at)) continue
-      claim(recorded, sha, member, at)
+      if (claims === confirmed && !subjects.has(subject.join('|'))) continue
+      claim(claims, sha, member, at)
     }
   }
   const held = new Map([...recorded].filter(([, { tie }]) => !tie).map(([sha, { owner }]) => [sha, owner]))
+  for (const [sha, { owner, tie }] of confirmed) if (!tie && !recorded.has(sha)) held.set(sha, owner)
   for (const owner of held.values()) found.add(owner)
 
   // Time windows share out the commits no recorded id holds.
@@ -1543,7 +1554,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       const trusted = all.length === 1 ? all : all.filter(k => k === owner.repoKey)
       const origins = new Set(workedRepos(owner).flatMap(k => remoteOf(k) ?? []))
       const untrusted = all.filter(k => !trusted.includes(k))
-      return { owner, keys: all, untrusted, remoteOnly: untrusted.filter(k => origins.has(remoteOf(k) ?? '')), sha, route: 'recorded' as const }
+      return { owner, keys: all, untrusted, remoteOnly: untrusted.filter(k => origins.has(remoteOf(k) ?? '')), sha, route: recorded.has(sha) ? 'recorded' as const : 'confirmed' as const }
     }),
     ...located.flatMap(({ owner, key }) => [...work.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, keys: [key], untrusted: [] as string[], remoteOnly: [] as string[], sha, route }))),
   ]
