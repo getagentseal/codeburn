@@ -18,7 +18,7 @@ Did the spend actually ship? `codeburn yield` correlates AI sessions with git co
 | Ambiguous | Session ran parallel to another and its window's commits were attributed to the tighter one |
 | Untracked | No git history to check: the session has no repository of its own, or its repository has no commits at all. Not judged, and not counted as abandoned |
 
-Attribution is timestamp-window based (heuristic): each commit is credited to at most one session, the tightest window containing it. Commits reachable only from reflogs count too, so a branch deleted after its merge is still seen. The JSON report carries `methodology: "timestamp-window"`.
+Attribution is timestamp-window based (heuristic): each commit is credited to at most one session, the tightest window containing it. Commits reachable only from reflogs count too, so a branch deleted after its merge is still seen. `codeburn sync push --attribution` sends only commits a branch or tag reaches, never reflog-only commits or any credit found where a session worked; its merged and reverted flags use the same checks as `yield`. The JSON report carries `methodology: "timestamp-window"`.
 
 "Main" is the local default branch together with its remote-tracking ref as it exists locally (`origin/main`, say), so pushed work counts even when your local main is behind. `yield` never fetches. A commit reached main when it is an ancestor of either, and also when it shipped under another commit:
 

@@ -270,6 +270,33 @@ describe('computeAttributionRecords', () => {
     }
   })
 
+  it('sends only commits a ref reaches: a reflog-only commit yields no record and no retraction', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'codeburn-attr-reflog-'))
+    try {
+      initRepo(repoDir)
+      git(repoDir, ['remote', 'add', 'origin', 'git@github.com:acme/widget.git'])
+      await writeFile(join(repoDir, 'base.txt'), 'base\n')
+      commitAt(repoDir, 'chore: base', '2025-06-01T10:00:00Z')
+      git(repoDir, ['switch', '-q', '-c', 'scratch'])
+      await writeFile(join(repoDir, 'file.txt'), 'hello\n')
+      commitAt(repoDir, 'feat: thrown away', '2026-01-01T10:30:00Z')
+      git(repoDir, ['switch', '-q', 'main'])
+      git(repoDir, ['branch', '-q', '-D', 'scratch'])
+
+      const tight = makeSession({
+        sessionId: 'sess-tight',
+        workingDirectory: repoDir,
+        firstTimestamp: '2026-01-01T10:15:00.000Z',
+        lastTimestamp: '2026-01-01T10:45:00.000Z',
+      })
+      const broad = makeSession({ sessionId: 'sess-broad', workingDirectory: repoDir })
+      const records = computeAttributionRecords([{ project: 'app', projectPath: repoDir, sessions: [tight, broad] } as ProjectSummary], range)
+      expect(records).toEqual([])
+    } finally {
+      await rm(repoDir, { recursive: true, force: true })
+    }
+  })
+
   it('drops commits when the repo has no remote, but keeps PR-linked sessions', async () => {
     const repoDir = await mkdtemp(join(tmpdir(), 'codeburn-attr-noremote-'))
     try {

@@ -324,14 +324,15 @@ function getRevertedShas(cwd: string): Set<string> {
   return set
 }
 
-function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings = new Map()): CommitInfo[] {
+/** `reflog` false lists only commits a ref reaches, as sync has always sent. */
+function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings = new Map(), reflog = true): CommitInfo[] {
   const sinceStr = since.toISOString()
   const untilStr = until.toISOString()
 
   // --reflog: a squash-merged branch is often deleted, leaving its commits
   // reachable only from reflogs; without it they could never be attributed.
   const log = listGit(
-    ['log', '--all', '--reflog', `--since=${sinceStr}`, `--until=${untilStr}`, '--format=%H|%aI|%ct|%T|%at|%s'],
+    ['log', '--all', ...(reflog ? ['--reflog'] : []), `--since=${sinceStr}`, `--until=${untilStr}`, '--format=%H|%aI|%ct|%T|%at|%s'],
     cwd
   )
 
@@ -786,7 +787,7 @@ function buildRepoGroups(
         let commits: CommitInfo[] | null = []
         if (identity) {
           try {
-            commits = getCommitsInRange(identity.gitDir, range.start, range.end, getMainRefs(identity.gitDir), listings)
+            commits = getCommitsInRange(identity.gitDir, range.start, range.end, getMainRefs(identity.gitDir), listings, identityMode === 'project-path')
           } catch {
             commits = null
           }
