@@ -430,3 +430,41 @@ describe('how agy is started', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 })
+
+describe('Antigravity labels reach the terminal clean', () => {
+  const nasty = '\x1b]0;owned\x07Gemini\x1b[31m Models\n\x07'
+  const many = <T>(n: number, make: (i: number) => T) => Array.from({ length: n }, (_, i) => make(i))
+
+  it('the command source cleans, caps and drops what does not fit', () => {
+    const body = { status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+      { name: nasty, buckets: [
+        { id: 'w', name: 'Weekly\x07', remaining_fraction: 0.5, reset_time: 1_700_000_000 },
+        { id: { x: 1 }, name: 'Object id', remaining_fraction: 0.5 },
+        { id: 'n', name: { x: 1 }, remaining_fraction: 0.5 },
+        { id: 'r', name: 'Bad reset', remaining_fraction: 0.5, reset_time: 'soon' },
+      ] },
+      { name: 5, buckets: [{ id: 'g', name: 'Numbered group', remaining_fraction: 0.5 }] },
+    ] } } }
+    expect(cli.decodeAgyUsage(body).map(w => [w.label, w.resetsAt])).toEqual([
+      ['Gemini Models · Weekly', null],
+      ['Gemini Models · Bad reset', null],
+    ])
+    const capped = { status: 'SUCCESS', command: { name: 'usage', data: { groups: many(15, g => ({
+      name: `G${g}`, buckets: many(10, b => ({ id: `b${b}`, name: `B${b}`, remaining_fraction: 0.5 })),
+    })) } } }
+    expect(cli.decodeAgyUsage(capped)).toHaveLength(12 * 8)
+  })
+
+  it('the local server decoder cleans, caps and never prints an object', () => {
+    const windows = cli.decodeAntigravitySummary({ groups: [
+      { displayName: nasty, buckets: [
+        { displayName: 'Weekly\x1b[0m', remainingFraction: 0.5 },
+        { bucketId: { x: 1 }, remainingFraction: 0.5 },
+      ] },
+    ] })
+    expect(windows.map(w => w.label)).toEqual(['Gemini Models · Weekly'])
+    expect(cli.decodeAntigravitySummary({ groups: many(15, g => ({
+      displayName: `G${g}`, buckets: many(10, b => ({ bucketId: `b${b}`, remainingFraction: 0.5 })),
+    })) })).toHaveLength(12 * 8)
+  })
+})

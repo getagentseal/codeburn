@@ -6,24 +6,9 @@ import { identityId, readIdentityLog, type IdentityLog } from '../claude-identit
 import { readConfig, saveConfig } from '../config.js'
 import { discoverClaudeConfigSources, type ClaudeConfigSource } from '../providers/claude.js'
 import { CLAUDE_ACCOUNT_KEY, loadLastReadings, saveLastReadings, type LastReading } from './last-reading.js'
+import { cleanLabel, cleanText } from './security.js'
 
-const MAX_LABEL = 40
-
-/** Text as it may reach a terminal: no escape sequences, control or table-drawing characters. */
-export function cleanText(value: string): string {
-  return value
-    // eslint-disable-next-line no-control-regex
-    .replace(/\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)?|[@-Z\\-_])/g, '')
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u2500-\u257f]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-/** A label as it may reach a terminal, at most 40 characters. */
-export function cleanLabel(value: string): string {
-  return cleanText(value).slice(0, MAX_LABEL).trim()
-}
+export { cleanLabel, cleanText }
 
 /** The shortest start of `marker`, at least four characters, that no other known marker shares. */
 export function markerPrefix(marker: string, known: Iterable<string>): string {

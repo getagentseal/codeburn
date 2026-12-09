@@ -26,7 +26,7 @@ import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { loadLastReadings, saveLastReadings, type CliOutcome, type LastReading } from './last-reading.js'
-import { fraction, sanitizeError } from './security.js'
+import { cleanLabel, fraction, sanitizeError } from './security.js'
 import type { QuotaProvider, QuotaWindow } from './types.js'
 
 const SUMMARY_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary'
@@ -37,6 +37,9 @@ const AGY_MAX_OUTPUT = 1024 * 1024
 const CLI_SOURCE = 'Source: Antigravity CLI'
 // Callers poll `quota` every two minutes; `agy usage` asks Google each time it runs.
 const CLI_MIN_INTERVAL_MS = 5 * 60_000
+// Shown in full in a terminal table, so a server cannot fill the screen.
+const MAX_GROUPS = 12
+const MAX_BUCKETS = 8
 const CLI_ATTEMPT_KEY = 'antigravity-cli-attempt'
 
 export type ExecFileFn = (file: string, args: string[]) => Promise<{ stdout: string }>
@@ -326,12 +329,12 @@ export function decodeAntigravitySummary(body: unknown): QuotaWindow[] {
   // 2.16+ wraps the groups in `response`; older local servers return them directly.
   const groups = Array.isArray(data.response?.groups) ? data.response.groups : data.groups
   const windows: QuotaWindow[] = []
-  for (const group of Array.isArray(groups) ? groups : []) {
-    const groupName = typeof group?.displayName === 'string' ? group.displayName : ''
-    for (const bucket of Array.isArray(group?.buckets) ? group.buckets : []) {
-      const name = [groupName, typeof bucket?.displayName === 'string' ? bucket.displayName : bucket?.bucketId]
-        .filter(Boolean).join(' · ')
-      if (!name) continue
+  for (const group of (Array.isArray(groups) ? groups : []).slice(0, MAX_GROUPS)) {
+    const groupName = typeof group?.displayName === 'string' ? cleanLabel(group.displayName) : ''
+    for (const bucket of (Array.isArray(group?.buckets) ? group.buckets : []).slice(0, MAX_BUCKETS)) {
+      const own = cleanLabel(typeof bucket?.displayName === 'string' ? bucket.displayName : typeof bucket?.bucketId === 'string' ? bucket.bucketId : '')
+      if (!own) continue
+      const name = [groupName, own].filter(Boolean).join(' · ')
       const window = windowOf(
         name,
         bucket?.remainingFraction ?? bucket?.remaining?.remainingFraction,
@@ -395,14 +398,16 @@ export function decodeAgyUsage(body: unknown): QuotaWindow[] {
   if (data.status !== 'SUCCESS' || data.command?.name !== 'usage') return []
   const groups = data.command.data?.groups
   return decodeAntigravitySummary({
-    groups: (Array.isArray(groups) ? groups : []).map((group: any) => ({
-      displayName: group?.name,
-      buckets: (Array.isArray(group?.buckets) ? group.buckets : []).map((bucket: any) => ({
-        displayName: bucket?.name,
-        bucketId: bucket?.id,
-        remainingFraction: bucket?.remaining_fraction,
-        resetTime: bucket?.reset_time,
-      })),
+    groups: (Array.isArray(groups) ? groups : []).filter((group: any) => typeof group?.name === 'string').map((group: any) => ({
+      displayName: group.name,
+      buckets: (Array.isArray(group.buckets) ? group.buckets : [])
+        .filter((bucket: any) => typeof bucket?.name === 'string' && typeof bucket?.id === 'string')
+        .map((bucket: any) => ({
+          displayName: bucket.name,
+          remainingFraction: bucket.remaining_fraction,
+          // Only a date string: a number here once showed as 1970.
+          resetTime: typeof bucket.reset_time === 'string' && !Number.isNaN(Date.parse(bucket.reset_time)) ? bucket.reset_time : undefined,
+        })),
     })),
   })
 }
