@@ -436,6 +436,21 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('shared-editor')).toBe('untracked')
   })
 
+  it('(E2) counts a rename as its old and its new path', async () => {
+    const { target } = await setup()
+    await writeFile(join(target, 'kept.txt'), 'kept\n')
+    await writeFile(join(target, 'old-name.txt'), 'same content\n')
+    commitAt(target, 'chore: files to change', '2025-12-01T09:00:00Z')
+    await writeFile(join(target, 'kept.txt'), 'kept, edited\n')
+    git(target, ['mv', 'old-name.txt', 'new-name.txt'])
+    commitAt(target, 'feat: edit and rename', '2026-01-01T10:45:00Z')
+    const editor = makeSession({ sessionId: 'rename-editor', ...worked([['2026-01-01T10:20:00.000Z', [{ tool: 'Edit', file: join(target, 'kept.txt') }]]]) })
+    const { category } = await run([{ projectPath: undefined, sessions: [editor] }])
+
+    // kept.txt, old-name.txt and new-name.txt: one of three is not half.
+    expect(category('rename-editor')).toBe('untracked')
+  })
+
   it('never credits on timing alone, and absence of evidence stays untracked, not abandoned', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'c.txt', 'feat: someone else', '2026-01-01T10:31:00Z')

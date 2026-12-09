@@ -302,7 +302,7 @@ function getRevertedShas(cwd: string): Set<string> {
   return set
 }
 
-function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: readonly string[]): CommitInfo[] {
+function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings = new Map()): CommitInfo[] {
   const sinceStr = since.toISOString()
   const untilStr = until.toISOString()
 
@@ -327,7 +327,7 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
     return { sha, timestamp: new Date(author), committedAt: Number(committed), tree, authoredAt, subject: subject.join('|') }
   })
   const offMain = rows.filter(row => !mainCommits.has(row.sha))
-  const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until) : new Map<string, string>()
+  const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until, listings) : new Map<string, string>()
 
   return rows.map(({ sha, timestamp }) => {
     const twin = shippedVia.get(sha)
@@ -349,6 +349,33 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
 const SHIP_LOOKBACK_MS = 24 * 60 * 60 * 1000
 const SHIP_LOOKAHEAD_MS = 30 * 24 * 60 * 60 * 1000
 const MAX_COPY_CANDIDATES = 20
+
+type ChangedPaths = Map<string, { committedAt: number; authoredAt: number; subject: string; files: string[] }>
+/** Per run: one name-only listing per repository directory. */
+type Listings = Map<string, ChangedPaths>
+
+/**
+ * Every path each commit touches, for the report window with the same margin
+ * as the main lists: read once per repository per run and shared by the
+ * path-set pairing and R6's file evidence. `--no-renames` lists a rename as
+ * its old and its new path, so every path a commit touches counts.
+ */
+function changedPaths(cwd: string, since: Date, until: Date, listings: Listings): ChangedPaths {
+  let listing = listings.get(cwd)
+  if (listing) return listing
+  listing = new Map()
+  const log = listGit(['log', '--all', '--reflog', '--no-renames', '--name-only',
+    `--since=${new Date(since.getTime() - SHIP_LOOKBACK_MS).toISOString()}`,
+    `--until=${new Date(until.getTime() + SHIP_LOOKAHEAD_MS).toISOString()}`,
+    '--format=%x1e%H %ct %at %s'], cwd)
+  for (const record of log.split('\x1e')) {
+    const [head = '', ...files] = record.split('\n')
+    const [sha = '', committed = '', authored = '', ...subject] = head.split(' ')
+    if (sha) listing.set(sha, { committedAt: Number(committed), authoredAt: Number(authored), subject: subject.join(' '), files: files.filter(Boolean) })
+  }
+  listings.set(cwd, listing)
+  return listing
+}
 
 /** A commit's changed paths as one comparable key; empty when it changed none. */
 function pathSetKey(paths: string[]): string {
@@ -383,6 +410,7 @@ function findShippedOffMain(
   mainRefs: readonly string[],
   since: Date,
   until: Date,
+  listings: Listings,
 ): Map<string, string> {
   const shipped = new Map<string, string>()
   if (mainRefs.length === 0) return shipped
@@ -394,16 +422,14 @@ function findShippedOffMain(
   const latestByTree = new Map<string, { sha: string; committedAt: number }>()
   const mainByAuthorTime = new Map<string, string[]>()
   const mainBySubject = new Map<string, string[]>()
-  const mainByPaths = new Map<string, string[]>()
-  for (const record of listGit(['log', ...mainRefs, ...window, '--name-only', '--format=%x1e%H %T %ct %at|%s'], cwd).split('\x1e')) {
-    const [line = '', ...paths] = record.split('\n')
+  const mainShas: string[] = []
+  for (const line of listGit(['log', ...mainRefs, ...window, '--format=%H %T %ct %at|%s'], cwd).split('\n')) {
     const [head = '', ...subject] = line.split('|')
     const [sha, tree, committed, authoredAt] = head.split(' ')
     if (!sha || !tree || !committed) continue
+    mainShas.push(sha)
     if (authoredAt) mainByAuthorTime.set(authoredAt, [...(mainByAuthorTime.get(authoredAt) ?? []), sha])
     mainBySubject.set(subject.join('|'), [...(mainBySubject.get(subject.join('|')) ?? []), sha])
-    const pathSet = pathSetKey(paths)
-    if (pathSet) mainByPaths.set(pathSet, [...(mainByPaths.get(pathSet) ?? []), sha])
     const seen = latestByTree.get(tree)
     if (!seen || Number(committed) > seen.committedAt) latestByTree.set(tree, { sha, committedAt: Number(committed) })
   }
@@ -425,13 +451,17 @@ function findShippedOffMain(
   // set repeated on main more than MAX_COPY_CANDIDATES times pairs with its
   // newest occurrences only.
   const unshipped = offMain.filter(commit => !shipped.has(commit.sha))
+  const mainByPaths = new Map<string, string[]>()
   const offMainPaths = new Map<string, string>()
   if (unshipped.length > 0) {
-    const names = listGit(['log', '--no-walk=unsorted', '--stdin', '--name-only', '--format=%x1e%H'], cwd, unshipped.map(c => c.sha).join('\n') + '\n')
-    for (const record of names.split('\x1e')) {
-      const [sha = '', ...paths] = record.split('\n')
-      const pathSet = pathSetKey(paths)
-      if (sha && pathSet) offMainPaths.set(sha, pathSet)
+    const listing = changedPaths(cwd, since, until, listings)
+    for (const sha of mainShas) {
+      const pathSet = pathSetKey(listing.get(sha)?.files ?? [])
+      if (pathSet) mainByPaths.set(pathSet, [...(mainByPaths.get(pathSet) ?? []), sha])
+    }
+    for (const commit of unshipped) {
+      const pathSet = pathSetKey(listing.get(commit.sha)?.files ?? [])
+      if (pathSet) offMainPaths.set(commit.sha, pathSet)
     }
   }
   const candidates = (commit: { sha: string; authoredAt: string; subject: string }) => [...new Set([
@@ -710,6 +740,7 @@ function buildRepoGroups(
   projects: ProjectSummary[],
   range: DateRange,
   identityMode: RepoIdentityMode = 'project-path',
+  listings: Listings = new Map(),
 ): Map<string, RepoGroup> {
   const repoIdentityCache = new Map<string, RepoIdentity | null>()
 
@@ -729,7 +760,7 @@ function buildRepoGroups(
         let commits: CommitInfo[] | null = []
         if (identity) {
           try {
-            commits = getCommitsInRange(identity.gitDir, range.start, range.end, getMainRefs(identity.gitDir))
+            commits = getCommitsInRange(identity.gitDir, range.start, range.end, getMainRefs(identity.gitDir), listings)
           } catch {
             commits = null
           }
@@ -974,7 +1005,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     details: [],
   }
 
-  const repoGroups = buildRepoGroups(projects, range)
+  const listings: Listings = new Map()
+  const repoGroups = buildRepoGroups(projects, range, 'project-path', listings)
   const judged: JudgedSession[] = []
   const identityCache = new Map<string, RepoIdentity | null>()
   const activities = new Map<string, RepoActivity | null>()
@@ -984,18 +1016,15 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       let activity: RepoActivity | null = null
       try {
         const group = repoGroups.get(key)
+        // The group's own directory, so the listing its commit read made is reused.
+        const gitDir = group?.gitDir ?? repo.identity.gitDir
         const commits = group?.hasHistory
           ? group.commits
-          : getCommitsInRange(repo.identity.gitDir, range.start, range.end, getMainRefs(repo.identity.gitDir))
-        const log = listGit(['log', '--all', '--reflog', `--since=${range.start.toISOString()}`, `--until=${range.end.toISOString()}`,
-          '--name-only', '--format=%x1e%H %ct %at %s'], repo.identity.gitDir)
-        const list = log.split('\x1e').filter(Boolean).map(record => {
-          const [head = '', ...files] = record.split('\n')
-          const [sha = '', committed = '', authored = '', ...subject] = head.split(' ')
-          return { sha, committedAt: Number(committed), authoredAt: Number(authored), subject: subject.join(' '), files: new Set(files.filter(Boolean)) }
-        })
+          : getCommitsInRange(gitDir, range.start, range.end, getMainRefs(gitDir), listings)
+        const list = [...changedPaths(gitDir, range.start, range.end, listings)]
+          .map(([sha, c]) => ({ sha, committedAt: c.committedAt, authoredAt: c.authoredAt, subject: c.subject, files: new Set(c.files) }))
         // A repository with no history cannot be where the work is judged.
-        if (commits.length > 0 || runGit(['rev-list', '-n', '1', '--all'], repo.identity.gitDir)) {
+        if (commits.length > 0 || runGit(['rev-list', '-n', '1', '--all'], gitDir)) {
           activity = { info: new Map(commits.map(c => [c.sha, c])), list }
         }
       } catch {
