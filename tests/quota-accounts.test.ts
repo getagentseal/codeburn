@@ -107,6 +107,21 @@ describe('quota table with several Claude accounts', () => {
     expect(JSON.parse(readFileSync(path, 'utf-8')).claudeConfigDirs).toEqual(['~/.claude-x'])
   })
 
+  it.runIf(process.platform === 'win32')('takes a folder typed in other letter case as the same folder on Windows', async () => {
+    folder('.claude')
+    const work = folder('claude-work')
+    const path = join(home, '.config', 'codeburn', 'config.json')
+    await addClaudeAccount(work, 'Work')
+    await addClaudeAccount(work.toUpperCase())
+    expect(JSON.parse(readFileSync(path, 'utf-8')).claudeConfigDirs).toEqual([join(home, '.claude'), work])
+    await renameClaudeAccount(work.toUpperCase(), 'Day job')
+    expect(JSON.parse(readFileSync(path, 'utf-8')).claudeConfigLabels).toEqual({ [work]: 'Day job' })
+    await removeClaudeAccount(work.toUpperCase())
+    const saved = JSON.parse(readFileSync(path, 'utf-8'))
+    expect(saved.claudeConfigDirs).toEqual([join(home, '.claude')])
+    expect(saved.claudeConfigLabels).toBeUndefined()
+  })
+
   it('leaves the table and the JSON byte for byte as before with one folder', async () => {
     folder('.claude')
     const readers = [

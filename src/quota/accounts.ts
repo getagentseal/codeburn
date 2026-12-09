@@ -76,17 +76,23 @@ async function target(value: string): Promise<{ marker: string } | { dir: string
   return { dir: resolve(value) }
 }
 
+function sameFolder(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
 async function noMatch(value: string): Promise<Error> {
   return new Error(`No listed folder or remembered account matches "${cleanText(value)}". The choices are:\n${await choices()}`)
 }
 
 export async function addClaudeAccount(folder: string, label?: string): Promise<string> {
-  const dir = resolve(folder)
+  let dir = resolve(folder)
   if (!existsSync(dir)) throw new Error(`No such folder: ${cleanText(dir)}`)
   await updateConfig(config => {
     // An empty list means "~/.claude only"; adding a second account must not drop that one.
     const dirs = config.claudeConfigDirs?.length ? config.claudeConfigDirs : [join(homedir(), '.claude')]
-    if (!dirs.some(d => resolve(expandHome(d)) === dir)) dirs.push(dir)
+    const listed = dirs.map(d => resolve(expandHome(d))).find(d => sameFolder(d, dir))
+    if (listed) dir = listed
+    else dirs.push(dir)
     config.claudeConfigDirs = dirs
     const clean = cleanLabel(label ?? '')
     if (clean) config.claudeConfigLabels = { ...config.claudeConfigLabels, [dir]: clean }
@@ -108,21 +114,21 @@ export async function removeClaudeAccount(value: string): Promise<string> {
   let listed: string[] = []
   const saved = await updateConfig(config => {
     const dirs = config.claudeConfigDirs ?? []
-    if (!dirs.some(d => resolve(expandHome(d)) === found.dir)) {
+    if (!dirs.some(d => sameFolder(resolve(expandHome(d)), found.dir))) {
       listed = dirs
       throw notListed
     }
-    const rest = dirs.filter(d => resolve(expandHome(d)) !== found.dir)
+    const rest = dirs.filter(d => !sameFolder(resolve(expandHome(d)), found.dir))
     config.claudeConfigDirs = rest.length ? rest : undefined
     const labels = { ...config.claudeConfigLabels }
-    delete labels[found.dir]
+    for (const key of Object.keys(labels)) if (sameFolder(key, found.dir)) delete labels[key]
     config.claudeConfigLabels = Object.keys(labels).length ? labels : undefined
   }).then(() => true, err => {
     if (err !== notListed) throw err
     return false
   })
   if (!saved) {
-    if (listed.length === 0 && (await claudeAccounts()).some(source => source.path === found.dir)) {
+    if (listed.length === 0 && (await claudeAccounts()).some(source => sameFolder(source.path, found.dir))) {
       throw new Error(`No folders are listed, so CodeBurn reads ${cleanText(found.dir)} on its own. There is nothing to remove.`)
     }
     throw await noMatch(value)
@@ -134,8 +140,9 @@ export async function renameClaudeAccount(value: string, label: string): Promise
   const clean = cleanLabel(label)
   if (!clean) throw new Error('The label cannot be empty.')
   const found = await target(value)
-  const key = 'marker' in found ? found.marker : found.dir
-  if ('dir' in found && !(await claudeAccounts()).some(source => source.path === found.dir)) throw await noMatch(value)
+  const source = 'dir' in found ? (await claudeAccounts()).find(source => sameFolder(source.path, found.dir)) : undefined
+  if ('dir' in found && !source) throw await noMatch(value)
+  const key = 'marker' in found ? found.marker : source!.path
   await updateConfig(config => {
     config.claudeConfigLabels = { ...config.claudeConfigLabels, [key]: clean }
   })
