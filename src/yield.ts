@@ -1473,23 +1473,29 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       resolved.set(key, resolveCommits(gitDir, recordedIds, listings))
     } catch { /* not resolved is not credited */ }
   }
+  // Every repository that has a recorded commit, with its line there.
+  const copies = new Map<string, Map<string, string>>()
+  for (const [key, lines] of resolved) {
+    for (const line of lines.values()) {
+      const sha = line.slice(0, line.indexOf('|'))
+      copies.set(sha, (copies.get(sha) ?? new Map()).set(key, line))
+    }
+  }
   // One claim per commit id, found first where the session worked.
+  const lookupOrder = (member: JudgedSession) => [...new Set([member.repoKey, places.get(member)?.key, ...resolved.keys()])]
   const recorded = new Map<string, Claim<JudgedSession>>()
-  const homes = new Map<JudgedSession, Map<string, { key: string; line: string }>>()
   for (const { member, at, ids } of recordedCalls) {
     for (const id of ids) {
-      const key = [member.repoKey, places.get(member)?.key, ...resolved.keys()].find(k => k != null && resolved.get(k)?.has(id))
+      const key = lookupOrder(member).find(k => k != null && resolved.get(k)?.has(id))
       if (!key) continue
-      const line = resolved.get(key)!.get(id)!
-      const [sha = '', , committed = '', , authored = ''] = line.split('|')
+      const [sha = '', , committed = '', , authored = ''] = resolved.get(key)!.get(id)!.split('|')
       // Authored by the call too: a cherry-pick, rebase or amend of older work copies it, not makes it.
       if (!madeAfter(Number(committed), at) || !madeAfter(Number(authored), at)) continue
       claim(recorded, sha, member, at)
-      homes.set(member, (homes.get(member) ?? new Map()).set(sha, { key, line }))
     }
   }
-  const held = new Map([...recorded].filter(([, { tie }]) => !tie).map(([sha, { owner }]) => [sha, { owner, ...homes.get(owner)!.get(sha)! }]))
-  for (const { owner } of held.values()) found.add(owner)
+  const held = new Map([...recorded].filter(([, { tie }]) => !tie).map(([sha, { owner }]) => [sha, owner]))
+  for (const owner of held.values()) found.add(owner)
 
   // Time windows share out the commits no recorded id holds.
   for (const [groupKey, group] of repoGroups) {
@@ -1503,14 +1509,17 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   for (const member of credits.found) found.add(member)
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
   const credited = [
-    ...[...held].map(([sha, { owner, key }]) => ({ owner, key, sha, route: 'recorded' as const })),
-    ...located.flatMap(({ owner, key }) => [...credits.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, key, sha, route }))),
+    // A recorded commit is judged in every repository that has it, where the session worked first.
+    ...[...held].map(([sha, owner]) => ({ owner, keys: lookupOrder(owner).filter(k => k != null && copies.get(sha)!.has(k)) as string[], sha, route: 'recorded' as const })),
+    ...located.flatMap(({ owner, key }) => [...credits.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, keys: [key], sha, route }))),
   ]
   // Credits outside the commits read for the range are judged like any commit, in one pass per repository.
   const lostLines = new Map<string, string[]>()
-  for (const { key, sha } of credited) {
-    const line = activityOf(key, runRepos.get(key)!)?.info.has(sha) ? undefined : held.get(sha)?.line ?? unreachables.get(key)?.find(c => c.sha === sha)?.line
-    if (line) lostLines.set(key, [...(lostLines.get(key) ?? []), line])
+  for (const { keys, sha } of credited) {
+    for (const key of keys) {
+      const line = activityOf(key, runRepos.get(key)!)?.info.has(sha) ? undefined : copies.get(sha)?.get(key) ?? unreachables.get(key)?.find(c => c.sha === sha)?.line
+      if (line) lostLines.set(key, [...(lostLines.get(key) ?? []), line])
+    }
   }
   const lostInfo = new Map<string, CommitInfo>()
   for (const [key, lines] of lostLines) {
@@ -1523,14 +1532,17 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   // verdict: it is left out, and a session with nothing else is untracked.
   const stranded = new Set<JudgedSession>()
   for (const { owner, key } of located) owner.redirect = { repoKey: key, credited: [] }
-  for (const { owner, key, sha, route } of credited) {
-    const reachable = activityOf(key, runRepos.get(key)!)?.info.get(sha)
-    const lost = reachable ? undefined : lostInfo.get(`${key}\0${sha}`)
-    if (reachable || lost?.inMain) {
-      if (owner.noHistory) owner.redirect ??= { repoKey: key, credited: [] }
-      ;(owner.redirect?.credited ?? owner.commits).push((reachable ?? lost)!)
+  for (const { owner, keys, sha, route } of credited) {
+    const homes = keys.map(key => {
+      const reachable = activityOf(key, runRepos.get(key)!)?.info.get(sha)
+      return { key, reachable, info: reachable ?? lostInfo.get(`${key}\0${sha}`) }
+    })
+    const home = homes.find(h => h.info?.inMain) ?? homes.find(h => h.reachable)
+    if (home) {
+      if (owner.noHistory) owner.redirect ??= { repoKey: home.key, credited: [] }
+      ;(owner.redirect?.credited ?? owner.commits).push(home.info!)
       owner.routes.set(sha, route)
-    } else if (lost) stranded.add(owner)
+    } else if (homes.some(h => h.info)) stranded.add(owner)
   }
 
   // Families: a parent session plus its subagents. Belonging to one never

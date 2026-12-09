@@ -1074,6 +1074,25 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('amender')).toBe('productive')
   })
 
+  it('(Recorded) takes a held commit as on main when any repository that has it shows it there', async () => {
+    const { target } = await setup()
+    const clone = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-stale-'))
+    dirs.push(clone)
+    git(clone, ['clone', '-q', target, '.'])
+    git(target, ['switch', '-q', '-c', 'feature'])
+    await commitIn(target, 'x.txt', 'feat: on main in the other clone', '2026-01-01T10:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    git(clone, ['fetch', '-q', 'origin'])
+    git(target, ['switch', '-q', 'main'])
+    git(target, ['merge', '-q', '--ff-only', 'feature'])
+    const { category } = await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: clone, sessions: [makeSession({ sessionId: 'rec', firstTimestamp: '2025-12-31T11:00:00.000Z', lastTimestamp: '2025-12-31T11:00:00.000Z', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -F msg.txt`, commits: [x] }]]]) })] },
+    ])
+
+    expect(category('rec')).toBe('productive')
+  })
+
   it('(Recorded) ignores ids that are not well-formed before anything reaches git', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'x.txt', 'feat: recorded', '2026-01-01T10:31:00Z')
