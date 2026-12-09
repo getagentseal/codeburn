@@ -1520,16 +1520,23 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const work = creditWork(located, unreachableOf, held)
   for (const member of work.found) found.add(member)
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
+  const remotes = new Map<string, string | null>()
+  const remoteOf = (key: string): string | null => {
+    if (!remotes.has(key)) remotes.set(key, lookupRepos.has(key) ? getRepoRemote(lookupRepos.get(key)!) : null)
+    return remotes.get(key)!
+  }
   const credited = [
-    // Another clone's own main may hold work never pushed. A recorded commit's main counts where the call
-    // that made it ran, in the session's own folder and where it worked, or in the one repository that
-    // has it; elsewhere only a remote-tracking main counts.
+    // Another clone's own main may hold work never pushed or pushed to a fork. A recorded commit's main
+    // counts where the call that made it ran, in the session's own folder and where it worked, or in the
+    // one repository that has it; elsewhere only a remote-tracking main of the same origin counts.
     ...[...held].map(([sha, { owner, ranIn }]) => {
       const all = lookupOrder(owner, ranIn).filter(k => copies.get(sha)!.has(k))
       const trusted = all.length === 1 ? all : trustedRepos(owner, ranIn)
-      return { owner, keys: all, untrusted: all.filter(k => !trusted.includes(k)), sha, route: 'recorded' as const }
+      const origins = new Set(trusted.flatMap(k => remoteOf(k) ?? []))
+      const untrusted = all.filter(k => !trusted.includes(k))
+      return { owner, keys: all, untrusted, remoteOnly: untrusted.filter(k => origins.has(remoteOf(k) ?? '')), sha, route: 'recorded' as const }
     }),
-    ...located.flatMap(({ owner, key }) => [...work.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, keys: [key], untrusted: [] as string[], sha, route }))),
+    ...located.flatMap(({ owner, key }) => [...work.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, keys: [key], untrusted: [] as string[], remoteOnly: [] as string[], sha, route }))),
   ]
   // Credits outside the commits read for the range are judged like any commit, in one pass per repository.
   const lostLines = new Map<string, string[]>()
@@ -1550,11 +1557,18 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     return judgedInfo
   }
   const lostInfo = judgeLines(lostLines, getMainRefs)
-  const untrustedLines = new Map<string, string[]>()
-  for (const { untrusted, sha } of credited) {
-    for (const key of untrusted) untrustedLines.set(key, [...(untrustedLines.get(key) ?? []), copies.get(sha)!.get(key)!])
+  const remoteOnlyLines = new Map<string, string[]>()
+  const unprovenLines = new Map<string, string[]>()
+  for (const { untrusted, remoteOnly, sha } of credited) {
+    for (const key of untrusted) {
+      const lines = remoteOnly.includes(key) ? remoteOnlyLines : unprovenLines
+      lines.set(key, [...(lines.get(key) ?? []), copies.get(sha)!.get(key)!])
+    }
   }
-  const untrustedInfo = judgeLines(untrustedLines, gitDir => getMainRefs(gitDir).filter(ref => ref.startsWith('refs/remotes/')))
+  const untrustedInfo = new Map([
+    ...judgeLines(remoteOnlyLines, gitDir => getMainRefs(gitDir).filter(ref => ref.startsWith('refs/remotes/'))),
+    ...judgeLines(unprovenLines, () => []),
+  ])
   // A commit nothing reaches that no rule shows on main is a lost link, not a
   // verdict: it is left out, and a session with nothing else is untracked.
   const stranded = new Set<JudgedSession>()

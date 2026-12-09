@@ -1018,7 +1018,10 @@ describe('yield R6: a session whose own folder has no history is judged where it
     const { summary } = await run([
       { projectPath: target, sessions: [host('host-a')] },
       { projectPath: clone, sessions: [host('host-b')] },
-      { projectPath: start, sessions: [makeSession({ sessionId: 'recorder', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [x.slice(0, 7)] }]]]) })] },
+      { projectPath: start, sessions: [makeSession({ sessionId: 'recorder', ...worked([
+        ['2026-01-01T10:20:00.000Z', [{ tool: 'Edit', file: join(target, 'x.txt') }]],
+        ['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [x.slice(0, 7)] }]],
+      ]) })] },
     ])
 
     expect(summary.details.find(d => d.sessionId === 'recorder')).toMatchObject({ category: 'productive', commitCount: 1 })
@@ -1096,21 +1099,29 @@ describe('yield R6: a session whose own folder has no history is judged where it
   it('(Recorded) takes another clone as proof of main only through its remote-tracking main, unless it is the only one with the commit', async () => {
     const { target } = await setup()
     const clone = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-local-'))
-    dirs.push(clone)
+    const fork = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-fork-'))
+    dirs.push(clone, fork)
     git(clone, ['clone', '-q', target, '.'])
+    git(fork, ['clone', '-q', target, '.'])
     git(target, ['switch', '-q', '-c', 'feature'])
     await commitIn(target, 'x.txt', 'feat: on a feature branch', '2026-01-01T10:31:00Z')
     const x = git(target, ['rev-parse', 'HEAD'])
     git(target, ['switch', '-q', 'main'])
     git(clone, ['fetch', '-q', 'origin'])
     git(clone, ['merge', '-q', '--ff-only', 'origin/feature'])
+    git(fork, ['fetch', '-q', 'origin'])
+    git(fork, ['update-ref', 'refs/remotes/origin/main', x])
+    git(target, ['remote', 'add', 'origin', 'https://github.com/up/r.git'])
+    git(clone, ['remote', 'set-url', 'origin', 'https://github.com/up/r.git'])
+    git(fork, ['remote', 'set-url', 'origin', 'https://github.com/fork/r.git'])
     const rec = makeSession({ sessionId: 'rec', firstTimestamp: '2025-12-31T11:00:00.000Z', lastTimestamp: '2025-12-31T11:00:00.000Z', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -m "feat: on a feature branch"`, commits: [x] }]]]) })
-    const idle = makeSession({ sessionId: 'idle', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })
-    const row = async () => (await run([{ projectPath: target, sessions: [rec] }, { projectPath: clone, sessions: [idle] }])).summary.details.find(d => d.sessionId === 'rec')
+    const idle = (id: string) => makeSession({ sessionId: id, firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })
+    const row = async (other: string) => (await run([{ projectPath: target, sessions: [rec] }, { projectPath: other, sessions: [idle(`idle-${other}`)] }])).summary.details.find(d => d.sessionId === 'rec')
 
-    expect(await row()).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
+    expect(await row(clone)).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
+    expect(await row(fork)).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
     git(clone, ['update-ref', 'refs/remotes/origin/main', x])
-    expect(await row()).toMatchObject({ category: 'productive', evidence: 'recorded' })
+    expect(await row(clone)).toMatchObject({ category: 'productive', evidence: 'recorded' })
   })
 
   it('(Recorded) trusts the main of the repository where the session was judged to work', async () => {
