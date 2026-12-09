@@ -98,7 +98,7 @@ describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity 2.
     const request = vi.fn<cli.LocalRequestFn>(async () => ({ status: 200, text: JSON.stringify(summary) }))
     const report = await collectQuota({ readers: [{
       id: 'antigravity', name: 'Antigravity',
-      read: () => reader.fetchAntigravityQuota({ execFile, request, platform: 'darwin' }),
+      read: () => reader.fetchAntigravityQuota({ execFile, request, platform: 'darwin', findAgy: () => null }),
     }] })
     const provider = report.providers[0]!
     expect(provider.available).toBe(true)
@@ -126,7 +126,7 @@ describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity 2.
         ? { userStatus: { userTier, planStatus: { planInfo: { planName: 'Pro' } } } }
         : summary),
     }))
-    const quota = await reader.fetchAntigravityQuota({ execFile, request, platform: 'darwin' })
+    const quota = await reader.fetchAntigravityQuota({ execFile, request, platform: 'darwin', findAgy: () => null })
     expect(quota.details).toHaveLength(4)
     expect(quota.planLabel).toBe(label)
   })
@@ -135,7 +135,7 @@ describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity 2.
     const request = vi.fn<cli.LocalRequestFn>(async (_port, _tls, pathName) => ({
       status: 200, text: JSON.stringify(pathName.endsWith('/GetUserStatus') ? status : {}),
     }))
-    const quota = await reader.fetchAntigravityQuota({ execFile, request, platform: 'darwin' })
+    const quota = await reader.fetchAntigravityQuota({ execFile, request, platform: 'darwin', findAgy: () => null })
     expect(quota.connection).toBe('connected')
     expect(quota.details).toEqual(reader.decodeAntigravityStatus(status))
     expect(request).toHaveBeenCalledTimes(2)
@@ -205,6 +205,7 @@ describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity da
       execFile: async file => ({ stdout: file === 'ps' ? hubLine : 'server 4321 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:54322 (LISTEN)\n' }),
       request,
       platform: 'darwin',
+      findAgy: () => null,
     })
     expect(quota.connection).toBe('connected')
     expect(request.mock.calls[0]).toEqual([54322, true, '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary', '{}', hubToken])
@@ -249,7 +250,7 @@ describe('Antigravity CLI usage as the second source', () => {
   it('shows the CLI windows, named like the local ones, when the local server refuses', async () => {
     const runAgy = run(usage(groups))
     const quota = await read(runAgy)
-    expect(runAgy).toHaveBeenCalledWith('/opt/bin/agy')
+    expect(runAgy).toHaveBeenCalledWith('/opt/bin/agy', expect.any(Object))
     expect(quota.connection).toBe('connected')
     expect(quota.footerLines).toEqual(['Source: Antigravity CLI'])
     expect(quota.details.map(w => [w.label, Math.round(w.percent * 100), w.resetsAt])).toEqual([
@@ -385,5 +386,47 @@ describe('Antigravity CLI usage is started at most once every five minutes', () 
     const report = await readAt(minutes(1))
     expect(report.providers[0]!.lastReading?.source).toBeUndefined()
     expect(renderQuotaTable(report, { color: false, now: minutes(1) })).not.toContain('Source:')
+  })
+})
+
+describe('how agy is started', () => {
+  const refusedLocal: cli.LocalRequestFn = async () => ({ status: 401, text: '' })
+  const ok = JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ name: 'G', buckets: [{ id: 'w', name: 'Weekly', remaining_fraction: 0.5 }] }] } } })
+  const never = { last: async () => null, record: async () => {} }
+
+  it.each(['darwin', 'win32'])('passes only the allowed environment on %s', async platform => {
+    vi.stubEnv('ZAI_API_KEY', 'secret')
+    vi.stubEnv('CODEBURN_DOCK_KEY', 'secret')
+    vi.stubEnv('HTTPS_PROXY', 'http://proxy:1')
+    vi.stubEnv('no_proxy', 'localhost')
+    vi.stubEnv('LC_ALL', 'C')
+    vi.stubEnv('XDG_CONFIG_HOME', '/x')
+    vi.stubEnv('APPDATA', 'C:\\a')
+    const given: NodeJS.ProcessEnv[] = []
+    await cli.fetchAntigravityQuota({
+      platform, execFile: async () => ({ stdout: '' }), request: refusedLocal, findAgy: () => '/opt/bin/agy', cliAttempts: never,
+      runAgy: async (_file, env) => { given.push(env); return { stdout: ok, stderr: '', code: 0, timedOut: false } },
+    })
+    vi.unstubAllEnvs()
+    const keys = Object.keys(given[0]!)
+    expect(keys).toEqual(expect.arrayContaining(['PATH', 'HTTPS_PROXY', 'no_proxy', 'LC_ALL', 'XDG_CONFIG_HOME']))
+    expect(keys).not.toContain('ZAI_API_KEY')
+    expect(keys).not.toContain('CODEBURN_DOCK_KEY')
+    expect(keys.includes('APPDATA')).toBe(platform === 'win32')
+  })
+
+  it.skipIf(process.platform === 'win32')('stops a program that ignores the first signal and reports a timeout', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codeburn-agy-stubborn-'))
+    const script = join(dir, 'agy')
+    writeFileSync(script, `#!/bin/sh\ntrap '' TERM\necho $$ > "${dir}/pid"\nexec sleep 40\n`, { mode: 0o755 })
+    const exitListeners = process.listenerCount('exit')
+    const started = Date.now()
+    const run = await cli.runAgyUsage(script, { PATH: '/usr/bin:/bin' }, { stopAfterMs: 1_000, killAfterMs: 300 })
+    expect(run.timedOut).toBe(true)
+    expect(Date.now() - started).toBeLessThan(3_000)
+    const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'))
+    expect(() => process.kill(pid, 0)).toThrow()
+    expect(process.listenerCount('exit')).toBe(exitListeners)
+    rmSync(dir, { recursive: true, force: true })
   })
 })

@@ -300,6 +300,7 @@ describe('Antigravity quota', () => {
       + ' --app_data_dir=antigravity --csrf_token=abc --extension_server_port=51234'
     const quota = await fetchAntigravityQuota({
       platform: 'win32',
+      findAgy: () => null,
       execFile: async file => {
         if (/powershell\.exe$/i.test(file)) return { stdout: `${line}\r\n` }
         // netstat, which is how a pid's listening ports are found there.

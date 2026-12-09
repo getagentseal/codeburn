@@ -85,6 +85,7 @@ describe('quota states', () => {
     const summary = { response: { groups: [{ displayName: 'Gemini Models', buckets: [{ displayName: 'Weekly', remainingFraction: 0.75 }] }] } }
     const quota = await fetchAntigravityQuota({
       platform: 'darwin',
+      findAgy: () => null,
       execFile: listing,
       request: async port => port === 50001 ? refusal : { status: 200, text: JSON.stringify(summary) },
     })

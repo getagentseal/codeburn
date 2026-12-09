@@ -17,7 +17,7 @@
 // so TLS verification is relaxed ONLY for the 127.0.0.1 loopback probes.
 //
 // When no local server gives windows, `agy usage --json` on the PATH is the second source.
-import { execFile, type ExecFileException } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -32,7 +32,7 @@ import type { QuotaProvider, QuotaWindow } from './types.js'
 const SUMMARY_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary'
 const STATUS_PATH = '/exa.language_server_pb.LanguageServerService/GetUserStatus'
 const LOCAL_TIMEOUT_MS = 3_000
-const AGY_TIMEOUT_MS = 10_000
+const AGY_LIMITS = { stopAfterMs: 10_000, killAfterMs: 2_000 }
 const AGY_MAX_OUTPUT = 1024 * 1024
 const CLI_SOURCE = 'Source: Antigravity CLI'
 // Callers poll `quota` every two minutes; `agy usage` asks Google each time it runs.
@@ -55,8 +55,8 @@ export type AntigravityDeps = {
   request: LocalRequestFn
   /// The `agy` binary on the PATH, or null.
   findAgy: () => string | null
-  /// Runs `agy usage --json`.
-  runAgy: (file: string) => Promise<AgyRun>
+  /// Runs `agy usage --json` with only the given environment.
+  runAgy: (file: string, env: NodeJS.ProcessEnv) => Promise<AgyRun>
   /// The last `agy usage` attempt (its time, outcome and, when good, its windows), kept in the last-readings store.
   cliAttempts: { last: () => Promise<LastReading | null>; record: (attempt: LastReading) => Promise<void> }
   now: () => Date
@@ -106,14 +106,46 @@ function findAgyOnPath(): string | null {
   return null
 }
 
-function runAgyUsage(file: string): Promise<AgyRun> {
+// What agy needs to find its login, reach Google and speak the person's language; keys CodeBurn holds stay here.
+const AGY_ENV = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_\w+|TMPDIR|TERM|XDG_\w+|(HTTPS?|ALL|NO)_PROXY)$/i
+const AGY_ENV_WINDOWS = /^(SystemRoot|USERPROFILE|APPDATA|LOCALAPPDATA|PATHEXT|TEMP|TMP|HOMEDRIVE|HOMEPATH)$/i
+
+export function agyEnvironment(env: NodeJS.ProcessEnv, platform: string): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => AGY_ENV.test(key) || (platform === 'win32' && AGY_ENV_WINDOWS.test(key))))
+}
+
+/// Asks to stop at `stopAfterMs`, kills `killAfterMs` later, and answers within a second after that
+/// even if something still holds the pipes. A CodeBurn that exits first takes the child with it.
+export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_LIMITS): Promise<AgyRun> {
   return new Promise(resolve => {
-    const child = execFile(file, ['usage', '--json'], { timeout: AGY_TIMEOUT_MS, maxBuffer: AGY_MAX_OUTPUT, windowsHide: true }, (error: ExecFileException | null, stdout, stderr) => {
-      const timedOut = Boolean(error?.killed) && error?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-      const code = !error ? 0 : typeof error.code === 'number' ? error.code : -1
-      resolve({ stdout: String(stdout), stderr: String(stderr), code, timedOut })
-    })
-    child.stdin?.end()
+    const out: Buffer[] = []
+    const err: Buffer[] = []
+    let size = 0
+    let timedOut = false
+    let overflow = false
+    let done = false
+    const child = spawn(file, ['usage', '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    const killOnExit = () => { child.kill('SIGKILL') }
+    process.once('exit', killOnExit)
+    const stop = setTimeout(() => { timedOut = true; child.kill('SIGTERM') }, limits.stopAfterMs)
+    const kill = setTimeout(() => child.kill('SIGKILL'), limits.stopAfterMs + limits.killAfterMs)
+    const giveUp = setTimeout(() => finish(-1), limits.stopAfterMs + limits.killAfterMs + 1_000)
+    const finish = (code: number) => {
+      if (done) return
+      done = true
+      clearTimeout(stop); clearTimeout(kill); clearTimeout(giveUp)
+      child.stdout?.destroy(); child.stderr?.destroy()
+      resolve({ stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), code: overflow ? -1 : code, timedOut })
+    }
+    const take = (into: Buffer[]) => (chunk: Buffer) => {
+      size += chunk.length
+      if (size > AGY_MAX_OUTPUT) { overflow = true; child.kill('SIGKILL'); return }
+      into.push(chunk)
+    }
+    child.stdout?.on('data', take(out))
+    child.stderr?.on('data', take(err))
+    child.on('error', () => { process.off('exit', killOnExit); finish(-1) })
+    child.on('close', code => { process.off('exit', killOnExit); finish(code ?? -1) })
   })
 }
 
@@ -391,9 +423,9 @@ function cliFailure(outcome: Exclude<CliOutcome, 'ok'>): QuotaProvider {
   }
 }
 
-async function readAgyUsage(deps: AntigravityDeps, file: string): Promise<{ outcome: CliOutcome; windows: QuotaWindow[] }> {
+async function readAgyUsage(deps: AntigravityDeps, file: string, env: NodeJS.ProcessEnv): Promise<{ outcome: CliOutcome; windows: QuotaWindow[] }> {
   let run: AgyRun
-  try { run = await deps.runAgy(file) } catch (error) {
+  try { run = await deps.runAgy(file, env) } catch (error) {
     console.warn(`Antigravity CLI quota unavailable: ${sanitizeError(error)}`)
     return { outcome: 'failed', windows: [] }
   }
@@ -439,7 +471,8 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
     }
     outcome = last.outcome
   } else {
-    const result = await readAgyUsage(resolved, agy)
+    // ponytail: two callers at the same instant can both start agy (one extra start at most); a lock file if that matters.
+    const result = await readAgyUsage(resolved, agy, agyEnvironment(process.env, resolved.platform))
     const stored = result.windows.map(w => ({ label: w.label, usedPct: Math.round(w.percent * 1000) / 10, ...(w.resetsAt ? { resetsAt: w.resetsAt } : {}) }))
     await resolved.cliAttempts.record({ at: new Date(now).toISOString(), windows: stored, source: 'cli', outcome: result.outcome }).catch(() => {})
     if (result.outcome === 'ok') return cliConnected(result.windows, CLI_SOURCE)
