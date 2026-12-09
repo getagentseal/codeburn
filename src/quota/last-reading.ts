@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { getCodeburnCacheDir } from '../cache-dir.js'
@@ -21,6 +21,7 @@ export type LastReadings = Record<string, LastReading>
 export const CLAUDE_ACCOUNT_KEY = 'claude-account:'
 
 const VERSION = 1
+const RENAME_RETRIES = 5
 
 function storePath(): string {
   return join(getCodeburnCacheDir(), 'quota-last-readings.json')
@@ -80,5 +81,18 @@ export async function saveLastReadings(readings: LastReadings): Promise<void> {
   await mkdir(getCodeburnCacheDir(), { recursive: true, mode: 0o700 })
   const tmp = `${file}.${randomBytes(8).toString('hex')}.tmp`
   await writeFile(tmp, JSON.stringify({ version: VERSION, readings }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
-  await rename(tmp, file)
+  // Windows refuses a rename over a file another run has open at that instant, so it is tried again there.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(tmp, file)
+      return
+    } catch (error) {
+      const refused = process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')
+      if (!refused || attempt >= RENAME_RETRIES) {
+        await rm(tmp, { force: true }).catch(() => {})
+        throw error
+      }
+      await new Promise(resolve => setTimeout(resolve, 10 * 2 ** attempt))
+    }
+  }
 }
