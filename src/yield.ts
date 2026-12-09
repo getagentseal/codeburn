@@ -445,11 +445,13 @@ function findShippedOffMain(
   const mainByAuthorTime = new Map<string, string[]>()
   const mainBySubject = new Map<string, string[]>()
   const mainShas: string[] = []
+  const mainCommittedAt = new Map<string, number>()
   for (const line of listGit(['log', ...mainRefs, ...window, '--format=%H %T %ct %at|%s'], cwd).split('\n')) {
     const [head = '', ...subject] = line.split('|')
     const [sha, tree, committed, authoredAt] = head.split(' ')
     if (!sha || !tree || !committed) continue
     mainShas.push(sha)
+    mainCommittedAt.set(sha, Number(committed))
     if (authoredAt) mainByAuthorTime.set(authoredAt, [...(mainByAuthorTime.get(authoredAt) ?? []), sha])
     mainBySubject.set(subject.join('|'), [...(mainBySubject.get(subject.join('|')) ?? []), sha])
     const seen = latestByTree.get(tree)
@@ -494,10 +496,12 @@ function findShippedOffMain(
   const pending = isPartialClone(cwd) ? [] : unshipped.filter(commit => candidates(commit).length > 0)
   if (pending.length > 0) {
     const twins = [...new Set(pending.flatMap(candidates))]
-    const mainByPatch = new Map<string, string>()
-    for (const [sha, patchId] of patchIds(cwd, twins)) mainByPatch.set(patchId, sha)
+    const mainByPatch = new Map<string, string[]>()
+    for (const [sha, patchId] of patchIds(cwd, twins)) mainByPatch.set(patchId, [...(mainByPatch.get(patchId) ?? []), sha])
+    const committedAt = new Map(pending.map(c => [c.sha, c.committedAt]))
     for (const [sha, patchId] of patchIds(cwd, pending.map(c => c.sha))) {
-      const twin = mainByPatch.get(patchId)
+      // Like the tree rules: re-applying a patch already on main is not shipping.
+      const twin = mainByPatch.get(patchId)?.find(main => mainCommittedAt.get(main)! >= committedAt.get(sha)!)
       if (twin) shipped.set(sha, twin)
     }
   }
