@@ -21,6 +21,16 @@ export type Plan = {
 /** A monthly price typed for one account; `account` is the Claude account marker, absent for a provider with no accounts. */
 export type AccountPrice = { provider: string; account?: string; monthly: number; currency: string; from: string; typedAt: string }
 
+/** The current line of one account is paid for by the purchase of another line. */
+export type AccountLink = { provider: string; account?: string; inProvider: string; inAccount?: string }
+
+/** A typed last day for one account's plan. */
+export type PlanEnd = { provider: string; account?: string; plan: string; end: string }
+
+/** A usage budget (API or provider credits), never a seat. Neither `account` nor `org` means the person as a whole.
+ *  `worth` is set for a named credit, absent when `unit` is a currency. */
+export type UsageBudget = { id: string; provider: string; account?: string; org?: string; amount: number; unit: string; worth?: { amount: number; currency: string }; renews: 'monthly' | 'once'; from: string; end?: string; typedAt: string }
+
 export type PlanConfig = Omit<Plan, 'provider' | 'setAt'> & Partial<Pick<Plan, 'provider' | 'setAt'>>
 export type PlanConfigMap = Partial<Record<PlanProvider, PlanConfig>>
 export type PlanMap = Partial<Record<PlanProvider, Plan>>
@@ -32,6 +42,14 @@ export type CodeburnConfig = {
   }
   plan?: Plan
   plans?: PlanConfigMap
+  // Typed with `codeburn plans price`; never overwritten by a list price.
+  accountPrices?: AccountPrice[]
+  // Set with `codeburn plans include`.
+  includedIn?: AccountLink[]
+  // Set with `codeburn plans end`.
+  planEnds?: PlanEnd[]
+  // Set with `codeburn plans budget`; never added to what the person pays.
+  usageBudgets?: UsageBudget[]
   modelAliases?: Record<string, string>
   // Rates are stored as USD per 1,000,000 tokens; models.ts converts them to per-token ModelCosts.
   priceOverrides?: Record<string, { input: number; output: number; cacheRead?: number; cacheCreation?: number }>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { IdentityEntry } from '../src/claude-identity.js'
-import type { AccountPrice, PlanMap } from '../src/config.js'
+import type { AccountPrice, PlanMap, UsageBudget } from '../src/config.js'
 import { buildLedger, type LedgerInput, type ListPrice } from '../src/plan-ledger.js'
 import type { LastReadings } from '../src/quota/last-reading.js'
 
@@ -178,5 +178,114 @@ describe('published Claude list', () => {
       ['Pro', 20, 'USD'], ['Max 5x', 100, 'USD'], ['Max 20x', 200, 'USD'], ['Ultra', 200, 'USD'],
     ])
     expect(CLAUDE_LIST_PRICES.every(e => /^\d{4}-\d{2}-\d{2}$/.test(e.checked))).toBe(true)
+  })
+})
+
+describe('plan ledger, rules from real bills', () => {
+  const MAX5 = [seen('100000000001', undefined, 'Max 5x', '2026-06-01T08:00:00Z')]
+  const price = (monthly: number, from: string, currency = 'USD'): AccountPrice => ({ provider: 'claude', account: '100000000001', monthly, currency, from, typedAt: '2026-06-02T00:00:00Z' })
+
+  it('L12: a typed 0 is a known price that adds 0, and a typed price can start in the future', () => {
+    const typed = [price(0, '2026-06-01'), price(100, '2027-06-01')]
+    const result = ledger(MAX5, { typed })
+    expect(result.lines[0]!.price).toMatchObject({ monthly: 0, source: 'typed by you', from: '2026-06-01' })
+    expect(result.total).toEqual({ USD: 0 })
+    expect(result.unpriced).toBe(0)
+    const nextYear = ledger(MAX5, { typed, now: new Date('2027-06-02T12:00:00Z') })
+    expect(nextYear.lines[0]!.price).toMatchObject({ monthly: 100, from: '2027-06-01' })
+  })
+
+  it('L13: a typed price shows the list price beside it, and only the typed one counts', () => {
+    const result = ledger(MAX5, { typed: [price(90, '2026-06-01', 'EUR')] })
+    expect(result.lines[0]!.price).toMatchObject({ monthly: 90, currency: 'EUR', source: 'typed by you' })
+    expect(result.lines[0]!.listPrice).toEqual({ monthly: 100, currency: 'USD', checked: '2026-04-24' })
+    expect(result.total).toEqual({ EUR: 90 })
+  })
+
+  describe('L14: included in another line', () => {
+    const readings: LastReadings = { cursor: { at: '2026-12-01T00:00:00Z', plan: 'Pro', windows: [] } }
+    const link = { provider: 'cursor', inProvider: 'claude', inAccount: '100000000001' }
+
+    it('shows the host, is not unknown and adds nothing to the total', () => {
+      const result = ledger(MAX5, { readings, links: [link] })
+      const cursor = result.lines.find(l => l.provider === 'cursor')!
+      expect(cursor.includedIn).toEqual({ provider: 'claude', account: { marker: '100000000001', label: 'account 1000' } })
+      expect(result.total).toEqual({ USD: 100 })
+      expect(result.unpriced).toBe(0)
+    })
+
+    it('ignores a self-link and a chain', () => {
+      const self = ledger(MAX5, { readings, links: [{ provider: 'cursor', inProvider: 'cursor' }] })
+      expect(self.lines.find(l => l.provider === 'cursor')!.includedIn).toBeUndefined()
+      const chain = ledger(MAX5, { readings, links: [link, { provider: 'claude', account: '100000000001', inProvider: 'cursor' }] })
+      expect(chain.lines.every(l => !l.includedIn)).toBe(true)
+    })
+
+    it('removing the link puts the line back as it was', () => {
+      expect(ledger(MAX5, { readings, links: [] })).toEqual(ledger(MAX5, { readings }))
+      expect(ledger(MAX5, { readings, links: [link] })).not.toEqual(ledger(MAX5, { readings }))
+    })
+  })
+
+  describe('L15: a typed end', () => {
+    const end = (date: string, plan = 'Max 5x') => ({ provider: 'claude', account: '100000000001', plan, end: date })
+
+    it('shows the end while it is ahead, and is ended from the day after', () => {
+      const ahead = ledger(MAX5, { ends: [end('2026-12-31')] })
+      expect(ahead.lines[0]).toMatchObject({ state: 'current', endsOn: '2026-12-31' })
+      expect(ahead.total).toEqual({ USD: 100 })
+      const onTheDay = ledger(MAX5, { ends: [end('2026-12-31')], now: new Date('2026-12-31T20:00:00Z') })
+      expect(onTheDay.lines[0]!.state).toBe('current')
+      const after = ledger(MAX5, { ends: [end('2026-12-31')], now: new Date('2027-01-01T08:00:00Z') })
+      expect(after.lines[0]).toMatchObject({ state: 'ended', endsOn: '2026-12-31' })
+      expect(after.total).toEqual({})
+      expect(after.unpriced).toBe(0)
+    })
+
+    it('the same plan seen after the end starts a new line and the end stays on the old one', () => {
+      const entries = [...MAX5, seen('100000000001', undefined, 'Max 5x', '2026-11-20T08:00:00Z')]
+      const { lines } = ledger(entries, { ends: [end('2026-10-31')] })
+      expect(lines.map(l => [l.firstSeen, l.lastSeen, l.state, l.endsOn])).toEqual([
+        ['2026-06-01T08:00:00Z', '2026-06-01T08:00:00Z', 'ended', '2026-10-31'],
+        ['2026-11-20T08:00:00Z', '2026-11-20T08:00:00Z', 'current', undefined],
+      ])
+    })
+  })
+})
+
+describe('L16: usage budgets', () => {
+  const budget = (id: string, more: Partial<UsageBudget>): UsageBudget =>
+    ({ id, provider: 'claude', amount: 100, unit: 'USD', renews: 'monthly', from: '2026-07-01', typedAt: '2026-12-01T00:00:00Z', ...more })
+  const budgets = [
+    budget('a1', { account: 'aaaaaa100000' }),
+    budget('o1', { org: ORG_WORK, amount: 500 }),
+    budget('p1', { provider: 'openai', amount: 50, renews: 'once' }),
+    budget('c1', { provider: 'copilot', amount: 20000, unit: 'credits', worth: { amount: 0.01, currency: 'USD' } }),
+    budget('e1', { amount: 30, from: '2026-01-01', end: '2026-06-30' }),
+  ]
+
+  it('shows each budget once with whom it belongs to, and its state', () => {
+    const result = ledger(FIVE, { budgets })
+    expect(result.budgets.map(b => [b.id, b.owner, b.state])).toEqual([
+      ['e1', 'you', 'ended'], ['a1', 'account aaaa', 'current'], ['o1', 'organisation bbbb', 'current'], ['c1', 'you', 'current'], ['p1', 'you', 'current'],
+    ])
+  })
+
+  it('keeps budget totals per provider, unit and renewal, apart from what the person pays', () => {
+    const without = ledger(FIVE)
+    const result = ledger(FIVE, { budgets })
+    expect(result.total).toEqual(without.total)
+    expect(result.unpriced).toBe(without.unpriced)
+    expect(result.lines).toEqual(without.lines)
+    expect(result.budgetTotals).toEqual([
+      { provider: 'claude', unit: 'USD', renews: 'monthly', amount: 600 },
+      { provider: 'copilot', unit: 'credits', worth: { amount: 0.01, currency: 'USD' }, renews: 'monthly', amount: 20000 },
+      { provider: 'openai', unit: 'USD', renews: 'once', amount: 50 },
+    ])
+  })
+
+  it('a plan line never invents a budget', () => {
+    expect(ledger(FIVE).budgets).toEqual([])
+    expect(ledger(FIVE).budgetTotals).toEqual([])
   })
 })
