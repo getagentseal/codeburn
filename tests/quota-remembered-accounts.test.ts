@@ -164,3 +164,15 @@ describe('remembered Claude accounts', () => {
     expect((await rememberedClaudeAccounts()).map(a => a.id).sort()).toEqual([A, B].sort())
   })
 })
+
+describe('the hidden-accounts note', () => {
+  it('is wrapped like other long messages instead of widening the table', () => {
+    const note = 'CodeBurn cannot tell which Claude account this is, so 2 remembered accounts last read here are not listed separately.'
+    const table = renderQuotaTable({ providers: [
+      { id: 'claude', name: 'Claude', available: true, windows: [{ label: '5-hour', usedPct: 10 }], notes: [note] },
+    ] }, { color: false })
+    expect(table).not.toContain(note)
+    expect(table).toContain('CodeBurn cannot tell which Claude account this is, so 2')
+    expect(Math.max(...table.split('\n').map(line => line.length))).toBeLessThan(100)
+  })
+})

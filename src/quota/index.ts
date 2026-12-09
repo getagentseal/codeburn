@@ -634,13 +634,13 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
     if (provider.windows.length === 0) {
       wrap(provider.message ?? provider.error ?? 'Not connected').forEach((line, index) => rows.push([index === 0 ? title : '', line, '', '']))
       // A provider with no readable window can still hold a fact worth saying.
-      for (const note of provider.notes ?? []) rows.push(['', note, '', ''])
+      for (const note of provider.notes ?? []) wrap(note).forEach(line => rows.push(['', line, '', '']))
       continue
     }
     provider.windows.forEach((window, index) => {
       rows.push([index === 0 ? title : '', window.label, `${window.usedPct}%`, resetLabel(window.resetsAt)])
     })
-    for (const note of provider.notes ?? []) rows.push(['', note, '', ''])
+    for (const note of provider.notes ?? []) wrap(note).forEach(line => rows.push(['', line, '', '']))
   }
   const columns = [{ header: 'Provider' }, { header: 'Window' }, { header: 'Used', right: true }, { header: 'Resets' }]
   return renderTable(columns, rows, { color: opts.color })
