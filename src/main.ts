@@ -3510,13 +3510,16 @@ program
 
 program
   .command('claude-accounts [action] [folder] [label]')
-  .description('Claude config folders that `quota` shows one block each for: claude-accounts list, add <folder> [label], remove <folder>, rename <folder> <label>')
+  .description('Claude accounts `quota` shows: listed config folders and remembered accounts. claude-accounts list, add <folder> [label], remove <folder|account>, rename <folder|account> <label>')
   .action(async (action?: string, folder?: string, label?: string) => {
-    const { addClaudeAccount, claudeAccounts, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
+    const { addClaudeAccount, claudeAccounts, rememberedClaudeAccounts, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
     try {
       if (!action || action === 'list') {
         console.log('\n  Claude accounts:')
         for (const source of await claudeAccounts()) console.log(`    ${source.label}  ${source.path}`)
+        for (const account of await rememberedClaudeAccounts()) {
+          console.log(`    ${account.label}  remembered account ${account.id}, last read ${new Date(account.lastReading.at).toLocaleString()}`)
+        }
       } else if (action === 'add' && folder) {
         console.log(`\n  Added ${await addClaudeAccount(folder, label)}`)
       } else if (action === 'remove' && folder) {
@@ -3524,7 +3527,7 @@ program
       } else if (action === 'rename' && folder && label) {
         console.log(`\n  ${await renameClaudeAccount(folder, label)} is now "${label.trim()}"`)
       } else {
-        console.error('\n  Usage: codeburn claude-accounts list | add <folder> [label] | remove <folder> | rename <folder> <label>\n')
+        console.error('\n  Usage: codeburn claude-accounts list | add <folder> [label] | remove <folder|account> | rename <folder|account> <label>\n')
         process.exitCode = 1
         return
       }

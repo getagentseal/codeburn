@@ -1,0 +1,166 @@
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import { recordClaudePlan } from '../src/claude-identity.js'
+import { claudeAccounts, rememberedClaudeAccounts, removeClaudeAccount, renameClaudeAccount } from '../src/quota/accounts.js'
+import { fetchClaudeQuota } from '../src/quota/claude.js'
+import { collectQuota, renderQuotaTable, type ProviderReader } from '../src/quota/index.js'
+import type { ProviderName, QuotaProvider } from '../src/quota/types.js'
+
+let home: string
+let cache: string
+let mainDir: string
+
+const A = 'aaaa11112222'
+const B = 'bbbb33334444'
+const T0 = new Date('2026-12-08T10:00:00Z')
+const T1 = new Date('2026-12-08T12:00:00Z')
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'codeburn-remembered-home-'))
+  process.env.HOME = home
+  process.env.USERPROFILE = home
+  cache = mkdtempSync(join(tmpdir(), 'codeburn-remembered-cache-'))
+  process.env.CODEBURN_CACHE_DIR = cache
+  mainDir = join(home, '.claude')
+  mkdirSync(mainDir, { recursive: true })
+})
+
+/** Stands in for what the plan recording files in the identity log during a quota run. */
+function signedIn(entries: { hash: string; dir: string; at: Date }[]): void {
+  mkdirSync(join(home, '.config', 'codeburn'), { recursive: true })
+  writeFileSync(join(home, '.config', 'codeburn', 'identity-log.v1.json'), JSON.stringify({
+    version: 1, labels: {},
+    entries: entries.map(e => ({ accountHash: e.hash, label: '', observedAt: e.at.toISOString(), configDir: e.dir })),
+  }))
+}
+
+function connected(plan: string, percent: number, resetsAt: string | null = null): QuotaProvider {
+  return {
+    provider: 'claude', connection: 'connected', planLabel: plan, footerLines: [], primary: null,
+    details: [{ label: '5-hour', percent: percent / 2, resetsAt: null }, { label: 'Weekly', percent, resetsAt }],
+  }
+}
+
+function run(read: ProviderReader, now: Date, extra: { id: ProviderName; name: string; read: ProviderReader }[] = []) {
+  return collectQuota({
+    readers: [{ id: 'claude', name: 'Claude', read }, ...extra],
+    claudeProfileDetail: 'full', claudeToday: async () => new Map(), remember: true, now: () => now,
+  })
+}
+
+describe('remembered Claude accounts', () => {
+  it('two accounts seen one after the other in one folder give one live block and one "as of" block', async () => {
+    signedIn([{ hash: A, dir: mainDir, at: T0 }])
+    await run(async () => connected('Pro', 0.4), T0)
+    signedIn([{ hash: A, dir: mainDir, at: T0 }, { hash: B, dir: mainDir, at: T1 }])
+    const report = await run(async () => connected('Max 5x', 0.8), T1)
+
+    expect(report.providers[0]!.account).toEqual({ id: B, label: 'Max 5x bbbb' })
+    expect(report.claudeAccounts).toEqual([{
+      id: A, label: 'Pro aaaa',
+      lastReading: { at: T0.toISOString(), plan: 'Pro', windows: [{ label: '5-hour', usedPct: 20 }, { label: 'Weekly', usedPct: 40 }] },
+    }])
+    const table = renderQuotaTable(report, { color: false, now: T1 })
+    expect(table).toMatch(/Claude · Max 5x bbbb \(Max 5x\)\s+│\s+5-hour/)
+    expect(table).toMatch(/Weekly\s+│\s+80%/)
+    expect(table).toContain('Claude · Pro aaaa (Pro)')
+    expect(table).toContain('Not live: Another account is signed in on this machine now.')
+    expect(table).toContain(`As of ${T0.toLocaleString()} (2 h ago):`)
+    expect(table).toMatch(/Weekly\s+│\s+40%/)
+  })
+
+  it('says a remembered window has reset instead of showing its old percentage', async () => {
+    signedIn([{ hash: A, dir: mainDir, at: T0 }])
+    await run(async () => connected('Pro', 0.4, '2026-12-08T11:00:00.000Z'), T0)
+    signedIn([{ hash: A, dir: mainDir, at: T0 }, { hash: B, dir: mainDir, at: T1 }])
+    const table = renderQuotaTable(await run(async () => connected('Max 5x', 0.8), T1), { color: false, now: T1 })
+    expect(table).toMatch(/Weekly\s+│\s+│\s+Has reset since this reading/)
+    expect(table).not.toMatch(/Weekly\s+│\s+40%/)
+  })
+
+  it('files the reading under the account marker and keeps no identifier in the clear', async () => {
+    const uuid = '11111111-2222-3333-4444-555555555555'
+    const token = 'sk-ant-oat01-NOT-A-REAL-TOKEN'
+    writeFileSync(join(home, '.claude.json'), JSON.stringify({
+      oauthAccount: { accountUuid: uuid, emailAddress: 'person@example.com', displayName: 'Pat Person', organizationName: 'Example Org' },
+    }))
+    writeFileSync(join(mainDir, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: token, subscriptionType: 'pro' } }), { mode: 0o600 })
+    const usage = { seven_day: { utilization: 34, resets_at: '2026-12-12T00:00:00Z' } }
+    // The production reader, minus the Keychain: fetch the usage, then record the plan.
+    const read: ProviderReader = async () => {
+      const quota = (await fetchClaudeQuota({
+        configDir: mainDir, allowKeychain: false, wslCredentialPaths: () => [],
+        fetch: (async () => new Response(JSON.stringify(usage), { status: 200 })) as unknown as typeof fetch,
+      })).quota
+      await recordClaudePlan(mainDir, quota.planLabel!)
+      return quota
+    }
+    await run(read, T0)
+    const text = readFileSync(join(cache, 'quota-last-readings.json'), 'utf8')
+    for (const forbidden of [uuid, 'person@example.com', 'Pat Person', 'Example Org', token]) expect(text).not.toContain(forbidden)
+    const marker = createHash('sha256').update(uuid).digest('hex').slice(0, 12)
+    expect(Object.keys(JSON.parse(text))).toEqual([`claude-account:${marker}`])
+  })
+
+  it('shows one account seen through two folders once', async () => {
+    const work = join(home, '.claude-work')
+    mkdirSync(work)
+    process.env.CLAUDE_CONFIG_DIRS = [mainDir, work].join(delimiter)
+    signedIn([{ hash: A, dir: mainDir, at: T0 }, { hash: A, dir: work, at: T0 }])
+    const report = await collectQuota({
+      readers: [{ id: 'claude', name: 'Claude', read: async () => connected('Pro', 0.4) }],
+      claudeProfileDetail: 'full', claudeToday: async () => new Map(), remember: true, now: () => T0,
+      claudeProfileReader: async () => connected('Pro', 0.4),
+    })
+    expect(report.claudeAccounts).toBeUndefined()
+    const table = renderQuotaTable(report, { color: false, now: T0 })
+    expect(table.match(/Claude ·/g)).toHaveLength(1)
+    expect(table.match(/Weekly/g)).toHaveLength(1)
+  })
+
+  it('keeps the single-account output byte for byte', async () => {
+    signedIn([{ hash: A, dir: mainDir, at: T0 }])
+    const codex = { id: 'codex' as const, name: 'Codex', read: async (): Promise<QuotaProvider> => ({ ...connected('Plus', 0.5), provider: 'codex' }) }
+    await run(async () => connected('Pro', 0.4), T0, [codex])
+    const report = await run(async () => connected('Pro', 0.4), T1, [codex])
+    expect(JSON.stringify(report)).toBe(JSON.stringify({
+      providers: [
+        { id: 'claude', name: 'Claude', available: true, plan: 'Pro', windows: [{ label: '5-hour', usedPct: 20 }, { label: 'Weekly', usedPct: 40 }] },
+        { id: 'codex', name: 'Codex', available: true, plan: 'Plus', windows: [{ label: '5-hour', usedPct: 25 }, { label: 'Weekly', usedPct: 50 }] },
+      ],
+    }))
+    expect(renderQuotaTable(report, { color: false })).toBe([
+      '┌────────────────┬──────────┬────────┬──────────┐',
+      '│  Provider      │  Window  │  Used  │  Resets  │',
+      '├────────────────┼──────────┼────────┼──────────┤',
+      '│  Claude (Pro)  │  5-hour  │   20%  │          │',
+      '│                │  Weekly  │   40%  │          │',
+      '│  Codex (Plus)  │  5-hour  │   25%  │          │',
+      '│                │  Weekly  │   50%  │          │',
+      '└────────────────┴──────────┴────────┴──────────┘',
+    ].join('\n'))
+  })
+
+  it('lists, renames and removes remembered accounts; a removed one returns when seen live', async () => {
+    signedIn([{ hash: A, dir: mainDir, at: T0 }])
+    await run(async () => connected('Pro', 0.4), T0)
+    signedIn([{ hash: A, dir: mainDir, at: T0 }, { hash: B, dir: mainDir, at: T1 }])
+    await run(async () => connected('Max 5x', 0.8), T1)
+
+    expect((await rememberedClaudeAccounts()).map(a => a.label).sort()).toEqual(['Max 5x bbbb', 'Pro aaaa'])
+    expect((await claudeAccounts()).map(s => s.path)).toEqual([mainDir])
+    await renameClaudeAccount('aaaa', 'Old job')
+    expect(renderQuotaTable(await run(async () => connected('Max 5x', 0.8), T1), { color: false, now: T1 })).toContain('Claude · Old job (Pro)')
+
+    await removeClaudeAccount('aaaa')
+    expect((await run(async () => connected('Max 5x', 0.8), T1)).claudeAccounts).toBeUndefined()
+
+    signedIn([{ hash: A, dir: mainDir, at: T0 }, { hash: B, dir: mainDir, at: T1 }, { hash: A, dir: mainDir, at: new Date('2026-12-08T13:00:00Z') }])
+    await run(async () => connected('Pro', 0.3), T1)
+    expect((await rememberedClaudeAccounts()).map(a => a.id).sort()).toEqual([A, B])
+  })
+})

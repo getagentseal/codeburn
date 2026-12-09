@@ -9,6 +9,9 @@ export type StoredWindow = { label: string; usedPct: number; resetsAt?: string }
 export type LastReading = { at: string; label?: string; plan?: string; windows: StoredWindow[] }
 export type LastReadings = Record<string, LastReading>
 
+/** Claude readings filed under the tool's account marker (a hash from the identity log), not the folder. */
+export const CLAUDE_ACCOUNT_KEY = 'claude-account:'
+
 type Live = { label?: string; plan?: string; windows: StoredWindow[] }
 
 function storePath(): string {
