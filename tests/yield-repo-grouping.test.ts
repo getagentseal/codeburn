@@ -571,6 +571,32 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('lone-reader')).toBe('untracked')
   })
 
+  it('(R6b) ties a commit made in a folder that no longer exists to the one repository this run reads that holds it', async () => {
+    const { start, target } = await setup()
+    const second = (await setup()).target
+    const unread = (await setup()).target
+    const gone = join(start, 'removed-worktree')
+    await commitIn(target, 'w1.txt', 'feat: from a removed worktree', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'w2.txt', 'feat: in two repositories', '2026-01-01T10:41:00Z')
+    await commitIn(second, 'w3.txt', 'feat: in two repositories', '2026-01-01T10:41:00Z')
+    await commitIn(unread, 'w4.txt', 'feat: only where nobody worked', '2026-01-01T10:51:00Z')
+    const inGone = (id: string, at: string, subject: string) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command: `cd ${gone} && git commit -m "${subject}"` }]]]) })
+    const { summary, category } = await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: second, sessions: [makeSession({ sessionId: 'host-2', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: gone, sessions: [
+        inGone('tied', '2026-01-01T10:30:30.000Z', 'feat: from a removed worktree'),
+        inGone('two-repos', '2026-01-01T10:40:30.000Z', 'feat: in two repositories'),
+        inGone('not-read', '2026-01-01T10:50:30.000Z', 'feat: only where nobody worked'),
+      ] },
+    ])
+
+    expect(category('tied')).toBe('productive')
+    expect(summary.details.find(d => d.sessionId === 'tied')!.commitCount).toBe(1)
+    expect(category('two-repos')).toBe('untracked')
+    expect(category('not-read')).toBe('untracked')
+  })
+
   it('(E2) needs at least half of the commit files to be files it edited', async () => {
     const { target } = await setup()
     await writeFile(join(target, 'shared.txt'), 'shared\n')

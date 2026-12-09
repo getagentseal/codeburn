@@ -880,7 +880,7 @@ function commitMessage(rest: string): { subject: string | null; last: boolean } 
   return { subject, last: !/[;&|\n]/.test(tail.trim()) }
 }
 
-type GitInvocation = { dir: string; subject: string | null; isCommit: boolean; last: boolean }
+type GitInvocation = { dir: string | null; subject: string | null; isCommit: boolean; last: boolean }
 
 /** Git invocations in a shell command: the directory each runs in (`git -C`, or a preceding `cd`), and a commit's subject. */
 function gitInvocations(command: string): GitInvocation[] {
@@ -902,8 +902,9 @@ function gitInvocations(command: string): GitInvocation[] {
     }
     const explicit = m[3] !== undefined ? unquote(m[3]) : null
     const dir = explicit === null ? cwd : isAbsolute(explicit) ? explicit : cwd ? join(cwd, explicit) : null
-    if (!dir) continue
     const isCommit = m[4] === 'commit'
+    // A commit with no directory named ran in the session's own folder, which has no history.
+    if (!dir && !isCommit) continue
     const message = isCommit ? commitMessage(command.slice(m.index! + m[0].length)) : { subject: null, last: false }
     found.push({ dir, isCommit, ...message })
   }
@@ -918,6 +919,23 @@ type WorkScan = {
   /** Files it edited or wrote, per repository key, relative to the repository's top. */
   edits: Map<string, Set<string>>
   commitCalls: Array<{ key: string; at: number; subject: string }>
+  /** `git commit` calls in a directory that resolves to no repository (a removed worktree, say). */
+  unresolved: Array<{ at: number; subject: string }>
+}
+
+function addVote(scan: WorkScan, repo: WorkRepo): void {
+  const entry = scan.votes.get(repo.identity.key) ?? { repo, count: 0 }
+  entry.count++
+  scan.votes.set(repo.identity.key, entry)
+}
+
+/** The nearest commit with the call's subject made within 10 minutes after it. */
+function nearestCommit<C extends { subject: string; committedAt: number }>(list: Iterable<C>, call: { at: number; subject: string }): C | undefined {
+  let made: C | undefined
+  for (const c of list) {
+    if (c.subject === call.subject && c.committedAt >= call.at && c.committedAt <= call.at + COMMIT_AFTER_CALL_S && (!made || c.committedAt < made.committedAt)) made = c
+  }
+  return made
 }
 
 /**
@@ -927,12 +945,8 @@ type WorkScan = {
  * calls it made there.
  */
 function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | null): WorkScan {
-  const scan: WorkScan = { votes: new Map(), edits: new Map(), commitCalls: [] }
-  const vote = (repo: WorkRepo) => {
-    const entry = scan.votes.get(repo.identity.key) ?? { repo, count: 0 }
-    entry.count++
-    scan.votes.set(repo.identity.key, entry)
-  }
+  const scan: WorkScan = { votes: new Map(), edits: new Map(), commitCalls: [], unresolved: [] }
+  const vote = (repo: WorkRepo) => addVote(scan, repo)
   for (const turn of session.turns) {
     for (const call of turn.assistantCalls) {
       const tools = (call.toolSequence ?? []).flat()
@@ -955,13 +969,17 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
         if (!tool.command) continue
         const voted = new Set<string>()
         for (const git of gitInvocations(tool.command)) {
-          const repo = repoOf(git.dir)
-          if (!repo) continue
+          const repo = git.dir ? repoOf(git.dir) : null
+          const evidence = git.isCommit && git.subject && !(failed && git.last)
+            ? { at: Date.parse(call.timestamp) / 1000, subject: git.subject }
+            : null
+          if (!repo) {
+            if (evidence) scan.unresolved.push(evidence)
+            continue
+          }
           if (!voted.has(repo.identity.key)) vote(repo)
           voted.add(repo.identity.key)
-          if (git.isCommit && git.subject && !(failed && git.last)) {
-            scan.commitCalls.push({ key: repo.identity.key, at: Date.parse(call.timestamp) / 1000, subject: git.subject })
-          }
+          if (evidence) scan.commitCalls.push({ key: repo.identity.key, ...evidence })
         }
       }
     }
@@ -998,10 +1016,7 @@ function creditWork<T>(located: ReadonlyArray<{ owner: T; key: string; scan: Wor
   for (const { owner, key, scan, activity } of located) {
     for (const call of scan.commitCalls) {
       if (call.key !== key) continue
-      let made: RepoActivity['list'][number] | undefined
-      for (const c of activity.list) {
-        if (c.subject === call.subject && c.committedAt >= call.at && c.committedAt <= call.at + COMMIT_AFTER_CALL_S && (!made || c.committedAt < made.committedAt)) made = c
-      }
+      const made = nearestCommit(activity.list, call)
       if (made) claim(byCall, `${key}\0${made.sha}`, owner, call.at)
     }
   }
@@ -1093,14 +1108,13 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const judged: JudgedSession[] = []
   const identityCache = new Map<string, RepoIdentity | null>()
   const activities = new Map<string, RepoActivity | null>()
-  const activityOf = (repo: WorkRepo): RepoActivity | null => {
-    const key = repo.identity.key
+  const activityOf = (key: string, repoDir: string): RepoActivity | null => {
     if (!activities.has(key)) {
       let activity: RepoActivity | null = null
       try {
         const group = repoGroups.get(key)
         // The group's own directory, so the listing its commit read made is reused.
-        const gitDir = group?.gitDir ?? repo.identity.gitDir
+        const gitDir = group?.gitDir ?? repoDir
         const commits = group?.hasHistory
           ? group.commits
           : getCommitsInRange(gitDir, range.start, range.end, getMainRefs(gitDir), listings)
@@ -1159,14 +1173,44 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (!workRepos.has(dir)) workRepos.set(dir, workRepoOf(dir, identityCache))
     return workRepos.get(dir)!
   }
-  const located: Array<{ owner: JudgedSession; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }> = []
+  const locate = (scan: WorkScan) => {
+    const repo = topRepo(scan)
+    const activity = repo && activityOf(repo.identity.key, repo.identity.gitDir)
+    return repo && activity ? { key: repo.identity.key, gitDir: repo.identity.gitDir, activity } : null
+  }
+  const scans = new Map<JudgedSession, WorkScan>()
+  const places = new Map<JudgedSession, { key: string; gitDir: string; activity: RepoActivity }>()
   for (const member of judged) {
     if (!member.noHistory) continue
     const scan = scanWork(member.session, repoOf)
-    const repo = topRepo(scan)
-    const activity = repo && activityOf(repo)
-    if (repo && activity) located.push({ owner: member, key: repo.identity.key, scan, window: sessionWindow(member.session), activity })
+    scans.set(member, scan)
+    const place = locate(scan)
+    if (place) places.set(member, place)
   }
+
+  // R6b: a commit call in a folder that resolves to no repository is tied to
+  // the one repository this run reads that holds the commit, never to two.
+  const runRepos = new Map<string, string>()
+  for (const [key, group] of repoGroups) if (group.hasHistory && group.gitDir) runRepos.set(key, group.gitDir)
+  for (const { key, gitDir } of places.values()) if (!runRepos.has(key)) runRepos.set(key, gitDir)
+  for (const [member, scan] of scans) {
+    let tied = false
+    for (const call of scan.unresolved) {
+      const holders = [...runRepos].filter(([key, gitDir]) => {
+        const activity = activityOf(key, gitDir)
+        return activity !== null && nearestCommit(activity.list, call) !== undefined
+      })
+      if (holders.length !== 1) continue
+      const [key, gitDir] = holders[0]!
+      addVote(scan, { identity: { key, gitDir }, top: gitDir })
+      scan.commitCalls.push({ key, ...call })
+      tied = true
+    }
+    const place = tied ? locate(scan) : null
+    if (place) places.set(member, place)
+  }
+
+  const located = [...places].map(([member, { key, activity }]) => ({ owner: member, key, scan: scans.get(member)!, window: sessionWindow(member.session), activity }))
   const credits = creditWork(located)
   for (const { owner, key, activity } of located) {
     owner.redirect = { repoKey: key, credited: [...credits.get(owner) ?? []].flatMap(sha => activity.info.get(sha) ?? []) }
