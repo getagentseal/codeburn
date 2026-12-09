@@ -393,7 +393,7 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('parked')).toBe('abandoned')
   })
 
-  it('gives a located member without evidence the family verdict in that repository only; an unlocated one takes all family commits', async () => {
+  it('gives a located member without evidence the family verdict in that repository only; an unlocated subagent stays untracked', async () => {
     const { start, target } = await setup()
     const other = await mkdtemp(join(tmpdir(), 'codeburn-yield-r6-other-'))
     dirs.push(other)
@@ -413,7 +413,22 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('parent')).toBe('productive')
     expect(category('agent-same')).toBe('productive')
     expect(category('agent-other')).toBe('untracked')
-    expect(category('agent-nowhere')).toBe('productive')
+    expect(category('agent-nowhere')).toBe('untracked')
+  })
+
+  it('gives an unlocated root the verdict of commits credited to its subagents', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'g.txt', 'feat: subagent shipped', '2026-01-01T10:31:00Z')
+    const root = makeSession({ sessionId: 'root', ...worked([['2026-01-01T10:00:00.000Z', []]]) })
+    const sub = makeSession({
+      sessionId: 'agent-sub', isSidechain: true, parentSessionId: 'root',
+      lineage: { parentSessionId: 'root', role: 'child', evidence: 'provider-recorded' },
+      ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: subagent shipped') }]]]),
+    })
+    const { category } = await run([{ projectPath: start, sessions: [root, sub] }])
+
+    expect(category('agent-sub')).toBe('productive')
+    expect(category('root')).toBe('productive')
   })
 
   it('never redirects a session whose own folder has history, and leaves its attribution unchanged', async () => {

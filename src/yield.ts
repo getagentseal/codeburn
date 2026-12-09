@@ -1040,8 +1040,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   // R6 pools: a redirected member without credited commits of its own takes the
   // verdict of its family's commits in the repository it worked in, never
   // anything else. Sessions R6 does not redirect keep the pools above.
-  // An un-located member whose folder has no history counts as having no
-  // repository and takes the verdict of all the family's commits.
+  // Only the family's root, which orchestrated the work, takes the verdict of
+  // all the family's commits when it has nowhere of its own to be judged.
   const workedPools = new Map<string, CommitInfo[]>()
   const workedAll = new Map<string, CommitInfo[]>()
   for (const [index, member] of judged.entries()) {
@@ -1087,7 +1087,9 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         : workedPools.get(`${key}\0${member.redirect.repoKey}`)
       category = pool?.length ? categorizeSession(true, pool, false).category : 'untracked'
     } else if (member.noHistory) {
-      const pool = workedAll.get(key)
+      // A subagent with nowhere to be judged has no evidence of what it worked on.
+      const isRoot = !(member.session.lineage?.parentSessionId ?? member.session.parentSessionId)
+      const pool = isRoot ? workedAll.get(key) : undefined
       category = pool?.length ? categorizeSession(true, pool, false).category : judgeAlone(member, key)
     } else if (member.commits.length > 0) {
       category = judgeAlone(member, key)

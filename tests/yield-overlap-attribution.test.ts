@@ -308,7 +308,7 @@ describe('yield: subagent families', () => {
     expect(category('agent-late')).toBe('productive')
   })
 
-  it('uses only same-repository commits for a member with a repository, all of them for one without', async () => {
+  it('uses only same-repository commits for a member with a repository; a subagent with none stays untracked', async () => {
     const shippedRepo = await repo()
     const otherRepo = await oldRepo()
     const parent = makeSession({ sessionId: 'p2', ...win('10:00', '11:00') })
@@ -323,7 +323,20 @@ describe('yield: subagent families', () => {
 
     expect(category('agent-s')).toBe('productive')
     expect(category('agent-other')).toBe('abandoned')
-    expect(category('agent-norepo')).toBe('productive')
+    expect(category('agent-norepo')).toBe('untracked')
+  })
+
+  it('gives a root session with no repository the verdict of all commits of its family', async () => {
+    const shippedRepo = await repo()
+    const root = makeSession({ sessionId: 'p6', ...win('10:00', '11:00') })
+    const shipper = child('agent-r', 'p6', win('10:20', '10:40'))
+    const { category } = await run([
+      { projectPath: undefined, sessions: [root] },
+      { projectPath: shippedRepo, sessions: [shipper] },
+    ])
+
+    expect(category('agent-r')).toBe('productive')
+    expect(category('p6')).toBe('productive')
   })
 
   it('joins siblings into one family when their parent has no row in the period', async () => {
