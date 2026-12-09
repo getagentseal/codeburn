@@ -703,23 +703,23 @@ describe('yield R6: a session whose own folder has no history is judged where it
         session('not-committed', 8, [{ tool: 'Edit', file: join(target, 'base.txt') }]),
         session('outside-git', 16, [{ tool: 'Write', file: join(plain, 'notes.md') }]),
         session('folder-gone', 256, [{ tool: 'Write', file: join(plain, 'notes.md') }, { tool: 'Edit', file: join(plain, 'removed', 'a.ts') }]),
-        session('no-code-change', 32, [{ tool: 'Read', file: join(plain, 'notes.md') }]),
+        session('no-edits', 32, [{ tool: 'Read', file: join(plain, 'notes.md') }]),
         session('idle', 64),
       ] },
       { projectPath: start, sessions: [session('empty-repo', 128, [{ tool: 'Edit', file: join(start, 'draft.txt') }])] },
     ])
     const row = (id: string) => summary.details.find(d => d.sessionId === id)!
 
-    for (const id of ['unreadable', 'no-folder', 'commit-not-found', 'not-committed', 'folder-gone', 'outside-git', 'no-code-change']) {
+    for (const id of ['unreadable', 'no-folder', 'commit-not-found', 'not-committed', 'folder-gone', 'outside-git', 'no-edits']) {
       expect(row(id)).toMatchObject({ category: 'untracked', reason: id })
       expect(row(id)).not.toHaveProperty('basis')
     }
-    expect(row('idle').reason).toBe('no-code-change')
+    expect(row('idle').reason).toBe('no-edits')
     expect(row('empty-repo').reason).toBe('outside-git')
     const reasons = Object.values(summary.untracked.reasons!)
     expect(reasons.reduce((sum, r) => sum + r.cost, 0)).toBe(summary.untracked.cost)
     expect(reasons.reduce((sum, r) => sum + r.sessions, 0)).toBe(summary.untracked.sessions)
-    expect(summary.untracked.reasons!['no-code-change']).toEqual({ cost: 96, sessions: 2 })
+    expect(summary.untracked.reasons!['no-edits']).toEqual({ cost: 96, sessions: 2 })
   })
 
   it('(R4d) judges a commit of a removed multi-commit worktree branch productive when the branch was squash-merged', async () => {

@@ -14,7 +14,7 @@ export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous
 export const YIELD_RULES_VERSION = 4
 
 /** Why a session could not be judged, in the order the first match wins. */
-export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'commit-unreachable', 'not-committed', 'folder-gone', 'outside-git', 'no-code-change'] as const
+export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'commit-unreachable', 'not-committed', 'folder-gone', 'outside-git', 'no-edits'] as const
 export type UntrackedReason = typeof UNTRACKED_REASONS[number]
 
 /** `own`: judged on commits attributed or credited to the session; `family`: on its family's commits. */
@@ -1505,7 +1505,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (stranded.has(member)) return 'commit-unreachable'
     if ([...scan.edits.keys()].some(key => hasHistoryAt(scan.votes.get(key)!.repo))) return 'not-committed'
     if (scan.editedGone) return 'folder-gone'
-    return scan.edited ? 'outside-git' : 'no-code-change'
+    return scan.edited ? 'outside-git' : 'no-edits'
   }
 
   // A lone session's verdict: its own commits, ambiguous only when it lost a
@@ -1591,7 +1591,7 @@ const REASON_WORDS: Record<UntrackedReason, string> = {
   'not-committed': 'edited files in a repository, never committed',
   'folder-gone': 'edited files in a folder that no longer exists',
   'outside-git': 'edited files, none in a repository with history',
-  'no-code-change': 'edited no files',
+  'no-edits': 'used no edit or write tool (shell commands are not inspected)',
 }
 
 export function formatYieldSummary(summary: YieldSummary): string {

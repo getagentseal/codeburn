@@ -31,7 +31,7 @@ Every untracked session carries a `reason`, the first of these that applies; `su
 | `not-committed` | it edited or wrote a file inside a repository with history, and has no credited commit and no family verdict |
 | `folder-gone` | it edited or wrote files, none inside a repository with history, and at least one in a folder that no longer exists (it may have been a worktree since removed) |
 | `outside-git` | it edited or wrote files, each in a folder that exists and is not inside a repository with history |
-| `no-code-change` | it edited and wrote nothing |
+| `no-edits` | used no edit or write tool (shell commands are not inspected) |
 
 Attribution is timestamp-window based (heuristic): among the sessions whose own folder is in one repository, each commit is credited to at most one, the tightest window containing it. A session judged where it worked (see below) can be credited with a commit that one of those sessions also holds. Commits reachable only from reflogs count too, so a branch deleted after its merge is still seen. `codeburn sync push --attribution` sends only commits a branch or tag reaches, never reflog-only commits or any credit found where a session worked; its merged and reverted flags use the same checks as `yield`. The JSON report carries `methodology: "timestamp-window"`.
 
