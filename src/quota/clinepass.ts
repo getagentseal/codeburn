@@ -13,7 +13,7 @@ import path from 'node:path'
 
 import { compactAge } from './codex.js'
 import { quotaRequestSignal, readSecureFile, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const USAGE_ENDPOINT = 'https://api.cline.bot/api/v1/users/me/plan/usage-limits'
 const API_KEY_VARS = ['CLINEPASS_API_KEY', 'CLINE_API_KEY'] as const
@@ -38,7 +38,7 @@ function defaultDeps(): ClinePassDeps {
 
 function clineExpiredFooter(expiresAt: number | null, now: number): string[] {
   const age = expiresAt !== null && expiresAt <= now ? ` ${compactAge(expiresAt, now)}` : ''
-  return [`Cline login expired${age}. Send a message in Cline or run \`cline auth cline\`; CodeBurn picks up the new login on its next refresh.`]
+  return stepFooter([`Cline login expired${age}. Send a message in Cline or run \`cline auth cline\`; CodeBurn picks up the new login on its next refresh.`])
 }
 
 function empty(connection: QuotaProvider['connection'], footerLines: string[] = []): QuotaProvider {

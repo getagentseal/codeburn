@@ -14,10 +14,10 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { fraction, quotaRequestSignal, readSecureFile, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const API_BASE = 'https://api.commandcode.ai/alpha/billing'
-const EXPIRED_FOOTER = ['Command Code session expired. Sign in with the Command Code CLI again.']
+const EXPIRED_FOOTER = stepFooter(['Command Code session expired. Sign in with the Command Code CLI again.'])
 const RATE_LIMITED_FOOTER = ['Command Code rate-limited the quota request.']
 const UNAVAILABLE_FOOTER = ['Command Code is temporarily unavailable.']
 const PARSE_FOOTER = ['Command Code quota response was malformed.']

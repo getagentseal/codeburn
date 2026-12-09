@@ -15,10 +15,10 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { fraction, quotaRequestSignal, readSecureFile, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const USAGE_ENDPOINT = 'https://api.kimi.com/coding/v1/usages'
-const EXPIRED_FOOTER = ['Login expired. Run the Kimi CLI once, then refresh.']
+const EXPIRED_FOOTER = stepFooter(['Login expired. Run the Kimi CLI once, then refresh.'])
 
 const kimiHome = process.env['KIMI_CODE_HOME'] ?? path.join(os.homedir(), '.kimi-code')
 

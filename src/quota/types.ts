@@ -28,3 +28,16 @@ export type QuotaProvider = {
 
 export type ProviderName = QuotaProvider['provider']
 
+// Footers whose line already tells the person what to do; `codeburn quota` prints those as they are.
+// Tagged where the reader writes the line, and kept off the array itself so equality checks are unchanged.
+const stepFooters = new WeakSet<string[]>()
+
+export function stepFooter(lines: string[]): string[] {
+  stepFooters.add(lines)
+  return lines
+}
+
+export function footerHasStep(lines: string[]): boolean {
+  return stepFooters.has(lines)
+}
+

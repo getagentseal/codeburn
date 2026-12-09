@@ -13,11 +13,11 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { compactAge } from './codex.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
-const NO_CACHE_FOOTER = ['Run the Devin CLI once to sign in.']
+const NO_CACHE_FOOTER = stepFooter(['Run the Devin CLI once to sign in.'])
 const MALFORMED_FOOTER = ["Devin's cached plan status was not in the expected format."]
-const OUT_OF_DATE_FOOTER = ["Devin's cached quota is from before the last reset; run the Devin CLI to refresh it."]
+const OUT_OF_DATE_FOOTER = stepFooter(["Devin's cached quota is from before the last reset; run the Devin CLI to refresh it."])
 const MAX_CACHE_BYTES = 16 * 1024 * 1024
 const MAX_RESET_AHEAD_SECS = 400 * 86_400
 const MAX_CLOCK_SKEW_SECS = 300

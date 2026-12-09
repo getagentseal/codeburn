@@ -29,7 +29,7 @@ import { fetchGrokbotQuota, grokbotInstalled } from './grokbot.js'
 import { fetchKimiQuota } from './kimi.js'
 import { CLAUDE_ACCOUNT_KEY, loadLastReadings, saveLastReadings, toLastReading, type LastReading } from './last-reading.js'
 import { KEYCHAIN_TIMEOUT_MS, readKeychainPassword, type KeychainOutcome } from './security.js'
-import type { ProviderName, QuotaProvider } from './types.js'
+import { footerHasStep, type ProviderName, type QuotaProvider } from './types.js'
 import type { DateRange } from '../types.js'
 import { fetchZaiQuota } from './zai.js'
 import { fetchZcodeQuota } from './zcode.js'
@@ -214,8 +214,12 @@ function stateOf(quota: QuotaProvider): QuotaState | undefined {
 const KEY_BASED: ReadonlySet<ProviderName> = new Set(['zai', 'commandcode', 'clinepass'])
 
 function messageFor(state: QuotaState, id: ProviderName, name: string, quota: QuotaProvider, claudeDir: string | undefined): string {
-  // The adapter's own line says what happened; its desktop wording ("click Retry") gives way to a terminal step.
-  const detail = quota.footerLines[0]?.replace(/,? then (click Retry|refresh)\.?$/i, '.')
+  // The adapter's own line says what happened; its desktop wording ("click Retry") gives way to the terminal's.
+  const line = quota.footerLines[0]
+  const detail = line?.replace(/,? then (click Retry|refresh)\.?$/i, ', then run this again.')
+  // A line that already says what to do is printed as it is. Readers tag theirs; an untagged line
+  // counts only when it ends in the desktop "then click Retry" or "then refresh" step.
+  if (detail && state !== 'noLogin' && (footerHasStep(quota.footerLines) || detail !== line)) return detail
   switch (state) {
     case 'noLogin': return noLoginMessage(id, name, claudeDir)
     case 'appNotRunning': return `${name} is not running, or did not answer. Open ${name} and run this command again.`

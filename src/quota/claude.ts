@@ -5,11 +5,11 @@ import path from 'node:path'
 import { wslHomes } from '../wsl.js'
 import { fraction, quotaRequestSignal, readKeychainPassword, readSecureFile, sanitizeError } from './security.js'
 import type { KeychainOutcome } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const ENDPOINT = 'https://api.anthropic.com/api/oauth/usage'
 const KEYCHAIN_SERVICE = 'Claude Code-credentials'
-const EXPIRED_FOOTER = ['Claude Code login expired. Run Claude Code once, then refresh.']
+const EXPIRED_FOOTER = stepFooter(['Claude Code login expired. Run Claude Code once, then refresh.'])
 const REFUSED_FOOTER = {
   denied: ['Keychain access to the Claude Code login was denied.'],
   unanswered: ['The Keychain prompt for the Claude Code login was not answered.'],

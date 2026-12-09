@@ -21,20 +21,20 @@ import path from 'node:path'
 import {
   cursorAccessTokenFromDatabase,
   cursorDatabasePath,
-  cursorLockedMessage,
+  cursorLockedFooter,
   isCursorSafeStorageToken,
   unwrapCursorStoredToken,
   type CursorKeychainReader,
 } from './cursor.js'
 import { quotaRequestSignal, readKeychainPassword, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const USAGE_ENDPOINT = 'https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus'
 const WINDOW_LABEL = 'Weekly usage'
 const SOURCE_FOOTER = ['Source: Cursor dashboard (the account the Cursor app is signed into)']
-const SIGNED_OUT_FOOTER = ['Sign in to the Cursor app with the account Grok Bot uses, then click Retry.']
-const REJECTED_FOOTER = ['Cursor rejected the current app session. Sign in again, then click Retry.']
-const UNREADABLE_FOOTER = ["Could not read the Cursor app's local session data. Quit and reopen Cursor, then click Retry."]
+const SIGNED_OUT_FOOTER = stepFooter(['Sign in to the Cursor app with the account Grok Bot uses, then click Retry.'])
+const REJECTED_FOOTER = stepFooter(['Cursor rejected the current app session. Sign in again, then click Retry.'])
+const UNREADABLE_FOOTER = stepFooter(["Could not read the Cursor app's local session data. Quit and reopen Cursor, then click Retry."])
 const RATE_LIMITED_FOOTER = ['Cursor rate-limited the quota request.']
 const UNAVAILABLE_FOOTER = ['Grok Bot quota is temporarily unavailable.']
 const PARSE_FOOTER = ['Cursor returned an unrecognized Grok Bot quota response.']
@@ -132,9 +132,9 @@ export async function fetchGrokbotQuota(
   if (!token) return { quota: empty('disconnected', SIGNED_OUT_FOOTER) }
 
   // Same consent rule as the Cursor reader: only a caller that says so may raise the prompt.
-  if (isCursorSafeStorageToken(token) && !options.allowKeychain) return { quota: empty('terminalFailure', [cursorLockedMessage()]) }
+  if (isCursorSafeStorageToken(token) && !options.allowKeychain) return { quota: empty('terminalFailure', cursorLockedFooter()) }
   const unwrapped = await unwrapCursorStoredToken(token, deps.readKeychain)
-  if ('locked' in unwrapped) return { quota: empty('terminalFailure', [cursorLockedMessage()]) }
+  if ('locked' in unwrapped) return { quota: empty('terminalFailure', cursorLockedFooter()) }
   token = unwrapped.token
 
   try {

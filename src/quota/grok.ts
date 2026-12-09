@@ -13,14 +13,14 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { quotaRequestSignal, readSecureFile, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const BILLING_ENDPOINT = 'https://cli-chat-proxy.grok.com/v1/billing?format=credits'
 const SETTINGS_ENDPOINT = 'https://cli-chat-proxy.grok.com/v1/settings'
 const SOURCE_FOOTER = ['Source: Grok Build']
-const EXPIRED_FOOTER = ['The Grok Build login has expired. Run `grok login`, then click Retry.']
-const UNREADABLE_FOOTER = ["Could not read Grok Build's local login. Run `grok login` again, then click Retry."]
-const REJECTED_FOOTER = ['Grok rejected the current Grok Build login. Run `grok login`, then click Retry.']
+const EXPIRED_FOOTER = stepFooter(['The Grok Build login has expired. Run `grok login`, then click Retry.'])
+const UNREADABLE_FOOTER = stepFooter(["Could not read Grok Build's local login. Run `grok login` again, then click Retry."])
+const REJECTED_FOOTER = stepFooter(['Grok rejected the current Grok Build login. Run `grok login`, then click Retry.'])
 const RATE_LIMITED_FOOTER = ['Grok rate-limited the quota request.']
 const UNAVAILABLE_FOOTER = ['Grok quota is temporarily unavailable.']
 const PARSE_FOOTER = ['Grok returned an unrecognized quota response.']
