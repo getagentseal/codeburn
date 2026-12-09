@@ -590,7 +590,7 @@ const program = new Command()
   .option('--timezone <zone>', 'IANA timezone for date grouping (e.g. Asia/Tokyo, America/New_York)')
   .option('--exact-project', 'A --project/--exclude path matches that folder only, not every checkout of its repository')
 
-program.hook('preAction', async (thisCommand) => {
+program.hook('preAction', async (thisCommand, actionCommand) => {
   setExactProjectPaths(thisCommand.opts<{ exactProject?: boolean }>().exactProject === true)
   const tz = thisCommand.opts<{ timezone?: string }>().timezone ?? process.env['CODEBURN_TZ']
   if (tz) {
@@ -602,6 +602,8 @@ program.hook('preAction', async (thisCommand) => {
     }
     process.env.TZ = tz
   }
+  // `plans` reads only its own stores; the currency load below can fetch exchange rates.
+  if (actionCommand.name() === 'plans') return
   const config = await readConfig()
   setModelAliases(config.modelAliases ?? {})
   setPriceOverrides(config.priceOverrides ?? {})
@@ -2550,6 +2552,52 @@ program
     console.log(`  Provider: ${preset.provider}`)
     console.log(`  Reset day: ${resetDay}`)
     console.log(`  Config saved to ${getConfigFilePath()}\n`)
+  })
+
+program
+  .command('plans [action] [account] [value]')
+  .description('What you have bought: one line per subscription and account, from what CodeBurn already keeps. plans list, price <account> <amount>, remove-price <account>, include <account> <other account>, remove-include <account>, end <account> <YYYY-MM-DD>, remove-end <account>, budget <provider> <amount>, remove-budget <id>')
+  .option('--format <format>', 'Output format: table, json', 'table')
+  .option('--currency <code>', 'Currency of a typed price (default USD)')
+  .option('--from <date>', 'Day a typed price or budget applies from, YYYY-MM-DD (default today)')
+  .option('--unit <unit>', 'Budget unit: a currency code (default USD) or a credit name with --worth')
+  .option('--worth <n>', 'Value of one named credit, in --currency')
+  .option('--account <account>', 'The account a budget belongs to')
+  .option('--org <org>', 'The organisation a budget belongs to')
+  .option('--once', 'The budget was bought once and does not renew')
+  .option('--end <date>', 'Last day of a budget, YYYY-MM-DD')
+  .option('--no-color', 'Disable ANSI colors')
+  .action(async (action: string | undefined, account: string | undefined, value: string | undefined, opts: { format: string; currency?: string; from?: string; unit?: string; worth?: string; account?: string; org?: string; once?: boolean; end?: string; color?: boolean }) => {
+    assertFormat(opts.format, ['table', 'json'], 'plans')
+    const { addBudget, includeLine, ledgerNotes, removeBudget, readLedger, removeEnd, removeInclude, removePrices, renderLedger, typeEnd, typePrice } = await import('./plan-ledger.js')
+    try {
+      if (!action || action === 'list') {
+        const ledger = await readLedger()
+        console.log(opts.format === 'json' ? JSON.stringify({ ...ledger, notes: ledgerNotes(ledger) }, null, 2) : `\n${renderLedger(ledger, { color: opts.color })}\n`)
+      } else if (action === 'price' && account && value !== undefined) {
+        console.log(`\n  ${await typePrice(account, Number(value), opts)}\n`)
+      } else if (action === 'remove-price' && account) {
+        console.log(`\n  ${await removePrices(account)}\n`)
+      } else if (action === 'include' && account && value) {
+        console.log(`\n  ${await includeLine(account, value)}\n`)
+      } else if (action === 'remove-include' && account) {
+        console.log(`\n  ${await removeInclude(account)}\n`)
+      } else if (action === 'end' && account && value) {
+        console.log(`\n  ${await typeEnd(account, value)}\n`)
+      } else if (action === 'remove-end' && account) {
+        console.log(`\n  ${await removeEnd(account)}\n`)
+      } else if (action === 'budget' && account && value !== undefined) {
+        console.log(`\n  ${await addBudget(account, Number(value), opts)}\n`)
+      } else if (action === 'remove-budget' && account) {
+        console.log(`\n  ${await removeBudget(account)}\n`)
+      } else {
+        console.error('\n  Usage: codeburn plans list | price <account> <amount> [--currency EUR] [--from YYYY-MM-DD] | remove-price <account> | include <account> <other account> | remove-include <account> | end <account> <YYYY-MM-DD> | remove-end <account> | budget <provider> <amount> [--unit USD|<credit> --worth <n>] [--account a | --org o] [--once] [--from d] [--end d] | remove-budget <id>\n')
+        process.exitCode = 1
+      }
+    } catch (err) {
+      console.error(`\n  ${(err as Error).message}\n`)
+      process.exitCode = 1
+    }
   })
 
 program
