@@ -173,6 +173,7 @@ function tilde(dir: string): string {
 }
 
 const NO_LOGIN: Partial<Record<ProviderName, string>> = {
+  antigravity: 'The Antigravity CLI says you are not signed in. Run agy and sign in, then run this again.',
   codex: 'No Codex login found in ~/.codex or in the Codex app. Sign in with Codex, then run this again.',
   gemini: 'No Gemini CLI login found in ~/.gemini. Sign in with the Gemini CLI, then run this again.',
   kimi: 'No Kimi Code login found in ~/.kimi-code. Sign in with Kimi Code, then run this again.',

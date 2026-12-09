@@ -45,6 +45,7 @@ describe('quota states', () => {
   it('app not running: Antigravity asks to be opened', async () => {
     const quota = await fetchAntigravityQuota({
       platform: 'darwin',
+      findAgy: () => null,
       execFile: async () => ({ stdout: '  501 /usr/bin/unrelated --flag\n' }),
       request: async () => { throw new Error('the test must not probe a port') },
     })
@@ -59,6 +60,7 @@ describe('quota states', () => {
       + ' --app_data_dir antigravity --csrf_token abc --extension_server_port 51234'
     const quota = await fetchAntigravityQuota({
       platform: 'darwin',
+      findAgy: () => null,
       execFile: async file => ({ stdout: file === 'ps' ? `${line}\n` : '' }),
       request: async () => ({ status: 200, text: '{"unexpected":true}' }),
     })
@@ -71,7 +73,7 @@ describe('quota states', () => {
   const refusal = { status: 401, text: '{"code":"unauthenticated","message":"unauthenticated: missing CSRF token"}' }
 
   it('refused: a running agy that answers 401 on every port is not called "not running"', async () => {
-    const quota = await fetchAntigravityQuota({ platform: 'darwin', execFile: listing, request: async () => refusal })
+    const quota = await fetchAntigravityQuota({ platform: 'darwin', findAgy: () => null, execFile: listing, request: async () => refusal })
     const row = toCommandProvider('antigravity', 'Antigravity', quota)
     expect(row.state).toBe('requestRefused')
     expect(row.message).toBe("Antigravity is running, but it refused CodeBurn's request. "

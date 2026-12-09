@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as cli from '../src/quota/antigravity.js'
 import * as desktop from '../app/electron/quota/antigravity.js'
-import { collectQuota } from '../src/quota/index.js'
+import { collectQuota, renderQuotaTable, toCommandProvider } from '../src/quota/index.js'
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/antigravity-quota-216/${name}.json`, import.meta.url), 'utf8'))
 const summary = fixture('summary')
@@ -208,5 +208,99 @@ describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity da
     })
     expect(quota.connection).toBe('connected')
     expect(request.mock.calls[0]).toEqual([54322, true, '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary', '{}', hubToken])
+  })
+})
+
+describe('Antigravity CLI usage as the second source', () => {
+  const agyLine = '777 agy\n'
+  const ports = 'agy 777 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:50001 (LISTEN)\n'
+  const agyListing: cli.ExecFileFn = async file => ({ stdout: file === 'ps' ? agyLine : ports })
+  const refused: cli.LocalRequestFn = async () => ({ status: 401, text: '{"code":"unauthenticated","message":"unauthenticated: missing CSRF token"}' })
+  const usage = (groups: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({
+    conversation_id: '', status: 'SUCCESS', response: 'Gemini Models\tWeekly\t10%', duration_seconds: 0, num_turns: 0, usage: {},
+    command: { name: 'usage', data: { description: 'x', groups } }, ...extra,
+  })
+  const groups = [
+    { name: 'Gemini Models', description: 'Models within this group: x', buckets: [
+      { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.6, reset_time: '2026-12-15T13:14:47Z' },
+      { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.9, reset_time: '2026-12-09T11:57:58Z' },
+    ] },
+    { name: 'Claude and GPT models', buckets: [
+      { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 1 },
+    ] },
+  ]
+  const run = (stdout: string, more: Partial<cli.AgyRun> = {}) => vi.fn(async () => ({ stdout, stderr: '', code: 0, timedOut: false, ...more }))
+  const read = (runAgy: cli.AntigravityDeps['runAgy'], findAgy: () => string | null = () => '/opt/bin/agy') =>
+    cli.fetchAntigravityQuota({ platform: 'darwin', execFile: agyListing, request: refused, findAgy, runAgy })
+  // No process listed, so the local server alone would say "not running".
+  const readAbsent = (runAgy: cli.AntigravityDeps['runAgy']) =>
+    cli.fetchAntigravityQuota({ platform: 'darwin', execFile: async () => ({ stdout: '' }), request: refused, findAgy: () => '/opt/bin/agy', runAgy })
+
+  it('does not run agy when the local server answers', async () => {
+    const runAgy = run(usage(groups))
+    const quota = await cli.fetchAntigravityQuota({ platform: 'darwin', execFile, request: async () => ({ status: 200, text: JSON.stringify(summary) }), findAgy: () => '/opt/bin/agy', runAgy })
+    expect(quota.connection).toBe('connected')
+    expect(quota.footerLines).toEqual([])
+    expect(runAgy).not.toHaveBeenCalled()
+  })
+
+  it('shows the CLI windows, named like the local ones, when the local server refuses', async () => {
+    const runAgy = run(usage(groups))
+    const quota = await read(runAgy)
+    expect(runAgy).toHaveBeenCalledWith('/opt/bin/agy')
+    expect(quota.connection).toBe('connected')
+    expect(quota.footerLines).toEqual(['Source: Antigravity CLI'])
+    expect(quota.details.map(w => [w.label, Math.round(w.percent * 100), w.resetsAt])).toEqual([
+      ['Gemini Models · Weekly Limit Remaining', 40, '2026-12-15T13:14:47.000Z'],
+      ['Gemini Models · Five Hour Limit Remaining', 10, '2026-12-09T11:57:58.000Z'],
+      ['Claude and GPT models · Weekly Limit Remaining', 0, null],
+    ])
+    const table = renderQuotaTable(await collectQuota({ readers: [{ id: 'antigravity', name: 'Antigravity', read: () => read(run(usage(groups))) }] }), { color: false })
+    expect(table).toContain('Source: Antigravity CLI')
+  })
+
+  it.each([
+    ['not JSON', 'Error: something'],
+    ['a wrong status', usage(groups, { status: 'ERROR' })],
+    ['a wrong command', usage(groups, { command: { name: 'credits', data: { groups } } })],
+    ['no buckets', usage([{ name: 'Gemini Models' }])],
+    ['no groups', usage(undefined)],
+  ])('says the answer was not understood for %s', async (_case, stdout) => {
+    const row = toCommandProvider('antigravity', 'Antigravity', await read(run(stdout)))
+    expect(row.state).toBe('unreadableAnswer')
+  })
+
+  it('clamps fractions outside 0 to 1 and drops ones that are not numbers', async () => {
+    const quota = await read(run(usage([{ name: 'G', buckets: [
+      { id: 'a', name: 'Over', remaining_fraction: 1.5 },
+      { id: 'b', name: 'Under', remaining_fraction: -0.5 },
+      { id: 'c', name: 'Text', remaining_fraction: '0.5' },
+    ] }])))
+    expect(quota.details.map(w => [w.label, w.percent])).toEqual([['G · Under', 1], ['G · Over', 0]])
+  })
+
+  it('a timeout is unavailable when no local server was found', async () => {
+    const row = toCommandProvider('antigravity', 'Antigravity', await readAbsent(run('', { code: -1, timedOut: true })))
+    expect(row.state).toBe('unavailable')
+    expect(row.message).toBe('The Antigravity CLI did not answer within 10 seconds. Wait a minute, then run this again.')
+  })
+
+  it('a non-zero exit is unavailable; a signed-out answer asks to sign in', async () => {
+    expect(toCommandProvider('antigravity', 'Antigravity', await readAbsent(run('', { code: 2 }))).state).toBe('unavailable')
+    const row = toCommandProvider('antigravity', 'Antigravity', await read(run('', { code: 1, stderr: 'Error: not signed in' })))
+    expect(row.state).toBe('noLogin')
+    expect(row.message).toBe('The Antigravity CLI says you are not signed in. Run agy and sign in, then run this again.')
+  })
+
+  it('with no agy on the PATH the local refusal stands', async () => {
+    const runAgy = run(usage(groups))
+    const row = toCommandProvider('antigravity', 'Antigravity', await read(runAgy, () => null))
+    expect(row.state).toBe('requestRefused')
+    expect(runAgy).not.toHaveBeenCalled()
+  })
+
+  it('keeps the more specific failure when both sources fail', async () => {
+    expect(toCommandProvider('antigravity', 'Antigravity', await read(run('', { code: 3, timedOut: true }))).state).toBe('requestRefused')
+    expect(toCommandProvider('antigravity', 'Antigravity', await readAbsent(run('nope'))).state).toBe('unreadableAnswer')
   })
 })

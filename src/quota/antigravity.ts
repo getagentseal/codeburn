@@ -15,12 +15,14 @@
 // pid's listening TCP ports: `ps` and `lsof` on POSIX, Win32_Process and
 // `netstat` on Windows, which has neither. Local HTTPS uses a self-signed cert,
 // so TLS verification is relaxed ONLY for the 127.0.0.1 loopback probes.
-import { execFile } from 'node:child_process'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+//
+// When no local server gives windows, `agy usage --json` on the PATH is the second source.
+import { execFile, type ExecFileException } from 'node:child_process'
+import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { fraction, sanitizeError } from './security.js'
@@ -29,6 +31,9 @@ import type { QuotaProvider, QuotaWindow } from './types.js'
 const SUMMARY_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary'
 const STATUS_PATH = '/exa.language_server_pb.LanguageServerService/GetUserStatus'
 const LOCAL_TIMEOUT_MS = 3_000
+const AGY_TIMEOUT_MS = 10_000
+const AGY_MAX_OUTPUT = 1024 * 1024
+const CLI_SOURCE_FOOTER = ['Source: Antigravity CLI']
 
 export type ExecFileFn = (file: string, args: string[]) => Promise<{ stdout: string }>
 export type LocalRequestFn = (
@@ -39,9 +44,15 @@ export type LocalRequestFn = (
   csrf?: string,
 ) => Promise<{ status: number; text: string } | null>
 
+export type AgyRun = { stdout: string; stderr: string; code: number; timedOut: boolean }
+
 export type AntigravityDeps = {
   execFile: ExecFileFn
   request: LocalRequestFn
+  /// The `agy` binary on the PATH, or null.
+  findAgy: () => string | null
+  /// Runs `agy usage --json`.
+  runAgy: (file: string) => Promise<AgyRun>
   /// Which process listing to ask for. Injected so both branches are testable from either OS.
   platform: string
 }
@@ -74,9 +85,36 @@ function postLocal(port: number, tls: boolean, pathName: string, body: string, c
   })
 }
 
+/// Relative PATH entries are skipped so a binary in the current folder cannot answer for `agy`.
+function findAgyOnPath(): string | null {
+  const name = process.platform === 'win32' ? 'agy.exe' : 'agy'
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    if (!dir || !isAbsolute(dir)) continue
+    const file = join(dir, name)
+    try {
+      accessSync(file, constants.X_OK)
+      if (statSync(file).isFile()) return file
+    } catch { /* not here */ }
+  }
+  return null
+}
+
+function runAgyUsage(file: string): Promise<AgyRun> {
+  return new Promise(resolve => {
+    const child = execFile(file, ['usage', '--json'], { timeout: AGY_TIMEOUT_MS, maxBuffer: AGY_MAX_OUTPUT, windowsHide: true }, (error: ExecFileException | null, stdout, stderr) => {
+      const timedOut = Boolean(error?.killed) && error?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+      const code = !error ? 0 : typeof error.code === 'number' ? error.code : -1
+      resolve({ stdout: String(stdout), stderr: String(stderr), code, timedOut })
+    })
+    child.stdin?.end()
+  })
+}
+
 const defaults: AntigravityDeps = {
   execFile: execFileAsync,
   request: postLocal,
+  findAgy: findAgyOnPath,
+  runAgy: runAgyUsage,
   platform: process.platform,
 }
 
@@ -300,8 +338,64 @@ function parseJson(text: string): unknown {
   try { return JSON.parse(text) } catch { return null }
 }
 
+/** `agy usage --json`: windows from `command.data.groups[].buckets[]`, named as the local summary names them. */
+export function decodeAgyUsage(body: unknown): QuotaWindow[] {
+  const data = body && typeof body === 'object' ? body as Record<string, any> : {}
+  if (data.status !== 'SUCCESS' || data.command?.name !== 'usage') return []
+  const groups = data.command.data?.groups
+  return decodeAntigravitySummary({
+    groups: (Array.isArray(groups) ? groups : []).map((group: any) => ({
+      displayName: group?.name,
+      buckets: (Array.isArray(group?.buckets) ? group.buckets : []).map((bucket: any) => ({
+        displayName: bucket?.name,
+        bucketId: bucket?.id,
+        remainingFraction: bucket?.remaining_fraction,
+        resetTime: bucket?.reset_time,
+      })),
+    })),
+  })
+}
+
+const SIGNED_OUT = /not (signed|logged) in|sign in|log in|login required|unauthenticated/i
+
+function connected(windows: QuotaWindow[], planLabel: string | null, footerLines: string[]): QuotaProvider {
+  const sorted = [...windows].sort((a, b) => b.percent - a.percent)
+  return { provider: 'antigravity', connection: 'connected', primary: sorted[0] ?? null, details: sorted, planLabel, footerLines }
+}
+
+async function readAgyUsage(deps: AntigravityDeps, file: string): Promise<QuotaProvider> {
+  const run = await deps.runAgy(file)
+  if (run.timedOut) return { ...empty('transientFailure'), footerLines: ['The Antigravity CLI did not answer within 10 seconds.'] }
+  const body = parseJson(run.stdout) as Record<string, unknown> | null
+  if (body?.status !== 'SUCCESS' && SIGNED_OUT.test(`${run.stderr}\n${run.stdout}`)) return empty('disconnected')
+  if (run.code !== 0) return { ...empty('transientFailure'), footerLines: ['The Antigravity CLI could not report usage.'] }
+  const windows = decodeAgyUsage(body)
+  return windows.length > 0 ? connected(windows, null, CLI_SOURCE_FOOTER) : empty('disconnected', 'unreadableAnswer')
+}
+
+/// Most specific first: when both sources fail, the one that knows more is reported.
+const FAILURE_ORDER = ['noLogin', 'unreadableAnswer', 'requestRefused', 'unavailable', 'appNotRunning']
+
+function failureRank(quota: QuotaProvider): number {
+  return FAILURE_ORDER.indexOf(quota.reason ?? (quota.connection === 'disconnected' ? 'noLogin' : 'unavailable'))
+}
+
 export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {}): Promise<QuotaProvider> {
   const resolved = { ...defaults, ...deps }
+  const local = await readLocalServer(resolved)
+  if (local.connection === 'connected') return local
+  const agy = resolved.findAgy()
+  if (!agy) return local
+  try {
+    const cli = await readAgyUsage(resolved, agy)
+    return cli.connection === 'connected' || failureRank(cli) < failureRank(local) ? cli : local
+  } catch (error) {
+    console.warn(`Antigravity CLI quota unavailable: ${sanitizeError(error)}`)
+    return local
+  }
+}
+
+async function readLocalServer(resolved: AntigravityDeps): Promise<QuotaProvider> {
   try {
     const candidates = await discoverCandidates(resolved)
     if (candidates.length === 0) return empty('disconnected', 'appNotRunning')
@@ -311,16 +405,7 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
       if (candidate.extPort !== undefined && !ports.includes(candidate.extPort)) ports.push(candidate.extPort)
       for (const port of ports) {
         const found = await probePort(resolved, port, candidate.csrf, seen)
-        if (found) {
-          const windows = [...found.windows].sort((a, b) => b.percent - a.percent)
-          return {
-            provider: 'antigravity', connection: 'connected',
-            primary: windows[0] ?? null,
-            details: windows,
-            planLabel: found.planLabel,
-            footerLines: [],
-          }
-        }
+        if (found) return connected(found.windows, found.planLabel, [])
       }
     }
     return empty('disconnected', seen.answered ? 'unreadableAnswer' : seen.refused ? 'requestRefused' : 'appNotRunning')

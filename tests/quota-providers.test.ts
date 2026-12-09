@@ -269,6 +269,7 @@ describe('Antigravity quota', () => {
       execFile: async () => ({ stdout: '  501 /usr/bin/unrelated --flag\n' }),
       request: async () => { throw new Error('the test must not probe a port') },
       platform: 'darwin',
+      findAgy: () => null,
     })
     expect(quota.connection).toBe('disconnected')
   })
@@ -287,6 +288,7 @@ describe('Antigravity quota', () => {
         return { stdout: '' }
       },
       request: async () => { throw new Error('the test must not probe a port') },
+      findAgy: () => null,
     })
 
     expect(quota.connection).toBe('disconnected')
