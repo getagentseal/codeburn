@@ -198,6 +198,10 @@ export type ParsedApiCall = {
   billing?: BillingMode
 }
 
+/// A commit id as git prints it, and how many one shell call may carry.
+export const COMMIT_ID = /^[0-9a-f]{7,40}$/
+export const MAX_CALL_COMMITS = 12
+
 export type ToolCall = {
   tool: string
   file?: string

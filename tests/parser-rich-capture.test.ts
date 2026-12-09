@@ -160,22 +160,30 @@ describe('recorded commit ids', () => {
     return parseApiCall(entry, map)!.toolSequence![0]![0]!
   }
 
-  it('takes the recorded sha first, then ids a git commit printed to stdout, never stderr', () => {
-    const call = shellCall('git add -A && git commit -m "feat: x"', {
+  it('takes the git note first, then only the ids of git\'s own commit summary lines in stdout', () => {
+    const call = shellCall('git add -A && git commit -m "feat: x" && git push', {
       gitOperation: { commit: { sha } },
-      stdout: `[main 0f1e2d3] feat: x\n 1 file changed, secret output text\n${sha}\n1234567 12345678 cafe_1234567 ABCDEF1`,
-      stderr: 'hint: 9e8d7c6b5a',
+      stdout: [
+        '[main 0f1e2d3] feat: revert 1a2b3c4d, secret output text',
+        ' 1 file changed',
+        'hook token 0123456789abcdef0123456789abcdef',
+        'To github.com:o/r.git',
+        '   5a4b3c2..0f1e2d3  main -> main',
+        '[main (root-commit) 9e8d7c6] init',
+        '[detached HEAD 8f7e6d5] wip',
+        '[main 0f1e2d3] again',
+      ].join('\n'),
+      stderr: '[main 7a6b5c4] not stdout',
     })
-    expect(call.commits).toEqual([sha, '0f1e2d3'])
+    expect(call.commits).toEqual([sha, '0f1e2d3', '9e8d7c6', '8f7e6d5'])
     expect(JSON.stringify(call)).not.toContain('secret output text')
   })
 
-  it('reads stdout ids only for a git commit, keeps a recorded sha for any shell call, and stores at most 12', () => {
+  it('reads the summary line for any shell call, keeps only well-formed ids, and stores at most 12', () => {
     expect(shellCall('git log --oneline', { stdout: '0f1e2d3 feat: x' }).commits).toBeUndefined()
-    expect(shellCall('gc', { gitOperation: { commit: { sha } }, stdout: '0f1e2d3' }).commits).toEqual([sha])
-    expect(shellCall('git cherry-pick 0f1e2d3', { gitOperation: { commit: { sha } }, stdout: '[main 9e8d7c6] x' }).commits).toEqual([sha])
+    expect(shellCall('git cherry-pick 0f1e2d3', { gitOperation: { commit: { sha } }, stdout: '[main 9e8d7c6] x' }).commits).toEqual([sha, '9e8d7c6'])
     const many = Array.from({ length: 20 }, (_, i) => `abcdef${String(i).padStart(2, '0')}`)
-    expect(shellCall('git -C /r commit -m x', { stdout: many.join(' ') }).commits).toEqual(many.slice(0, 12))
+    expect(shellCall('./commit-all.sh', { stdout: many.map(id => `[main ${id}] x`).join('\n') }).commits).toEqual(many.slice(0, 12))
     expect(shellCall('git commit -m x', { gitOperation: { commit: { sha: 'not a sha' } } }).commits).toBeUndefined()
   })
 })
