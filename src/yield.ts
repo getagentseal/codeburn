@@ -257,9 +257,12 @@ type SessionWindow = {
 }
 
 type SessionAttribution = {
+  readonly session: SessionSummary
   readonly window: SessionWindow | null
   readonly commits: CommitInfo[]
   lostCandidacy: boolean
+  /** The sessions that won commits this session's window also contained. */
+  readonly lostTo: Set<SessionSummary>
 }
 
 /**
@@ -562,9 +565,11 @@ function attributeCommits(
   commits: CommitInfo[],
 ): SessionAttribution[] {
   const attributions: SessionAttribution[] = sessions.map(session => ({
+    session,
     window: sessionWindow(session),
     commits: [],
     lostCandidacy: false,
+    lostTo: new Set<SessionSummary>(),
   }))
 
   for (const commit of commits) {
@@ -588,7 +593,9 @@ function attributeCommits(
     }, null)
 
     for (const candidate of candidates) {
-      if (candidate !== owner) candidate.lostCandidacy = true
+      if (candidate === owner || !owner) continue
+      candidate.lostCandidacy = true
+      candidate.lostTo.add(owner.session)
     }
     owner?.commits.push(commit)
   }
@@ -699,8 +706,10 @@ function buildRepoGroups(
 type JudgedSession = {
   session: SessionSummary
   project: string
+  /** The repository group key; null when the session has no repository of its own. */
+  repoKey: string | null
   commits: CommitInfo[]
-  lostCandidacy: boolean
+  lostTo: ReadonlySet<SessionSummary>
   hasHistory: boolean
   /** Lazy: the branch-name squash rescue reads git, so it runs only when a verdict needs it. */
   rescued: () => boolean
@@ -754,7 +763,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const repoGroups = buildRepoGroups(projects, range)
   const judged: JudgedSession[] = []
 
-  for (const group of repoGroups.values()) {
+  for (const [groupKey, group] of repoGroups) {
     const attributions = attributeCommits(group.sessions, group.commits)
     // All branch names observed across this group's sessions, so one index
     // covers every session; built lazily below only if a rescue is attempted.
@@ -775,47 +784,58 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       judged.push({
         session,
         project: group.projectNames[index] ?? session.project,
+        repoKey: group.gitDir ? groupKey : null,
         commits: attributions[index]?.commits ?? [],
-        lostCandidacy: attributions[index]?.lostCandidacy ?? false,
+        lostTo: attributions[index]?.lostTo ?? new Set(),
         hasHistory: group.hasHistory,
         rescued: () => rescueIfShipped(session, sessionBranches(session)),
       })
     }
   }
 
-  // A subagent shares the verdict of its family (parent plus subagents),
-  // judged on the union of the commits attributed to any member.
+  // Families: a parent session plus its subagents. Belonging to one never
+  // upgrades a member whose own commits did not ship.
   const keys = familyKeys(judged.map(member => member.session))
-  const families = new Map<string, JudgedSession[]>()
+  const familyOf = new Map(judged.map((member, index) => [member.session, keys[index]!]))
+  const familyCommits = new Map<string, { all: CommitInfo[]; byRepo: Map<string, CommitInfo[]> }>()
   for (const [index, member] of judged.entries()) {
-    const family = families.get(keys[index]!)
-    if (family) family.push(member)
-    else families.set(keys[index]!, [member])
+    if (member.commits.length === 0 || member.repoKey === null) continue
+    let family = familyCommits.get(keys[index]!)
+    if (!family) familyCommits.set(keys[index]!, family = { all: [], byRepo: new Map() })
+    family.all.push(...member.commits)
+    family.byRepo.set(member.repoKey, [...(family.byRepo.get(member.repoKey) ?? []), ...member.commits])
   }
-  const verdicts = new Map<string, YieldCategory>()
-  for (const [key, members] of families) {
-    let { category } = categorizeSession(
-      members.some(member => !!member.session.firstTimestamp),
-      members.flatMap(member => member.commits),
-      members.some(member => member.lostCandidacy),
-    )
+
+  // A lone session's verdict: its own commits, ambiguous only when it lost a
+  // commit to a session outside its family.
+  const judgeAlone = (member: JudgedSession, key: string): YieldCategory => {
+    const lostOutside = [...member.lostTo].some(owner => familyOf.get(owner) !== key)
+    let { category } = categorizeSession(!!member.session.firstTimestamp, member.commits, lostOutside)
     // #1442: the timestamp-window heuristics call work abandoned that later
     // shipped — a squash merge lands the work under a SHA the window can
     // never see. When the session was observed on a branch whose tip tree is
     // on main AND whose own commits overlap this session's window, the
     // session's work demonstrably shipped and it is productive. Reverted
     // stays reverted: that verdict already describes shipped-then-undone.
-    if ((category === 'abandoned' || category === 'ambiguous') && members.some(member => member.rescued())) {
-      category = 'productive'
-    }
+    if ((category === 'abandoned' || category === 'ambiguous') && member.rescued()) category = 'productive'
     // No repository resolved (not a repo, folder gone, git missing or failing),
     // or a repository with no commit on any ref: no history to judge against.
-    if (!members.some(member => member.hasHistory)) category = 'untracked'
-    verdicts.set(key, category)
+    if (!member.hasHistory) category = 'untracked'
+    return category
   }
 
   for (const [index, member] of judged.entries()) {
-    const category = verdicts.get(keys[index]!)!
+    const key = keys[index]!
+    let category: YieldCategory
+    if (member.commits.length > 0) {
+      category = judgeAlone(member, key)
+    } else {
+      // No commits of its own: take the verdict of the family's commits in
+      // this member's repository, or in any repository when it has none.
+      const family = familyCommits.get(key)
+      const pool = member.repoKey === null ? family?.all : family?.byRepo.get(member.repoKey)
+      category = pool?.length ? categorizeSession(true, pool, false).category : judgeAlone(member, key)
+    }
     const cost = member.session.totalCostUSD
     summary[category].cost += cost
     summary[category].sessions += 1
@@ -828,7 +848,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       cost,
       category,
       // The session's own attributed commits, never the family's.
-      commitCount: categorizeSession(!!member.session.firstTimestamp, member.commits, member.lostCandidacy).commitCount,
+      commitCount: categorizeSession(!!member.session.firstTimestamp, member.commits, false).commitCount,
     })
   }
 
