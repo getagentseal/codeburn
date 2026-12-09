@@ -223,3 +223,84 @@ describe('yield attribution for overlapping sessions (issue #641)', () => {
     }
   })
 })
+
+describe('yield: a subagent takes the verdict of its family', () => {
+  const range = { start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') }
+  const dirs: string[] = []
+  const child = (sessionId: string, parent: string, overrides: Partial<SessionSummary> = {}) => makeSession({
+    sessionId,
+    isSidechain: true,
+    parentSessionId: parent,
+    lineage: { parentSessionId: parent, role: 'child', evidence: 'provider-recorded' },
+    ...overrides,
+  })
+
+  async function repoWithCommitAt(iso: string): Promise<string> {
+    const repo = await mkdtemp(join(tmpdir(), 'codeburn-yield-family-'))
+    dirs.push(repo)
+    git(repo, ['init', '-b', 'main'])
+    git(repo, ['config', 'user.email', 'test@example.com'])
+    git(repo, ['config', 'user.name', 'Test'])
+    await writeFile(join(repo, 'file.txt'), 'work\n')
+    git(repo, ['add', '.'])
+    git(repo, ['commit', '-m', 'feat: family work'], { GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso })
+    return repo
+  }
+
+  async function run(projects: Array<{ projectPath: string | undefined; sessions: SessionSummary[] }>) {
+    parseAllSessionsMock.mockResolvedValue(projects.map(p => ({ project: 'app', ...p }) as unknown as ProjectSummary))
+    const summary = await computeYield(range)
+    return { summary, category: (id: string) => summary.details.find(d => d.sessionId === id)!.category }
+  }
+
+  afterAll(async () => {
+    for (const dir of dirs) await rm(dir, { recursive: true, force: true })
+  })
+
+  it('gives every member the productive verdict when one member committed, costs stay per session', async () => {
+    const repo = await repoWithCommitAt('2026-01-01T10:30:00Z')
+    const parent = makeSession({ sessionId: 'parent', totalCostUSD: 5, lineage: { role: 'root', evidence: 'provider-recorded' } })
+    // Tighter window than the parent: wins the commit; its sibling loses it.
+    const winner = child('agent-a', 'parent', { firstTimestamp: '2026-01-01T10:20:00.000Z', lastTimestamp: '2026-01-01T10:40:00.000Z', totalCostUSD: 2 })
+    const sibling = child('agent-b', 'parent', { firstTimestamp: '2026-01-01T10:25:00.000Z', lastTimestamp: '2026-01-01T10:50:00.000Z', totalCostUSD: 1 })
+    // Outside any commit's window: alone it would be abandoned.
+    const late = child('agent-c', 'parent', { firstTimestamp: '2026-01-01T20:00:00.000Z', lastTimestamp: '2026-01-01T20:30:00.000Z', totalCostUSD: 3 })
+    const { summary, category } = await run([{ projectPath: repo, sessions: [parent, winner, sibling, late] }])
+
+    for (const id of ['parent', 'agent-a', 'agent-b', 'agent-c']) expect(category(id)).toBe('productive')
+    expect(summary.productive).toEqual({ cost: 11, sessions: 4 })
+    expect(summary.total).toEqual({ cost: 11, sessions: 4 })
+    expect(summary.details.find(d => d.sessionId === 'agent-a')!.commitCount).toBe(1)
+    expect(summary.details.find(d => d.sessionId === 'agent-c')!.commitCount).toBe(0)
+  })
+
+  it('joins siblings into one family when their parent has no row in the period', async () => {
+    const repo = await repoWithCommitAt('2026-01-01T10:30:00Z')
+    const worker = child('agent-w', 'absent-parent', { firstTimestamp: '2026-01-01T10:20:00.000Z', lastTimestamp: '2026-01-01T10:40:00.000Z' })
+    const idle = child('agent-i', 'absent-parent', { firstTimestamp: '2026-01-01T20:00:00.000Z', lastTimestamp: '2026-01-01T20:30:00.000Z' })
+    const orphan = child('agent-o', 'other-absent-parent', { firstTimestamp: '2026-01-01T20:00:00.000Z', lastTimestamp: '2026-01-01T20:30:00.000Z' })
+    const { category } = await run([{ projectPath: repo, sessions: [worker, idle, orphan] }])
+
+    expect(category('agent-w')).toBe('productive')
+    expect(category('agent-i')).toBe('productive')
+    // No parent and no sibling anywhere in the data: judged alone.
+    expect(category('agent-o')).toBe('abandoned')
+  })
+
+  it('is untracked only when no member has a repository with history', async () => {
+    const repo = await repoWithCommitAt('2025-06-01T10:30:00Z')
+    const parentInRepo = makeSession({ sessionId: 'p1' })
+    const childNoRepo = child('agent-x', 'p1')
+    const parentNoRepo = makeSession({ sessionId: 'p2' })
+    const childNoRepoToo = child('agent-y', 'p2')
+    const { category } = await run([
+      { projectPath: repo, sessions: [parentInRepo] },
+      { projectPath: undefined, sessions: [childNoRepo, parentNoRepo, childNoRepoToo] },
+    ])
+
+    expect(category('p1')).toBe('abandoned')
+    expect(category('agent-x')).toBe('abandoned')
+    expect(category('p2')).toBe('untracked')
+    expect(category('agent-y')).toBe('untracked')
+  })
+})

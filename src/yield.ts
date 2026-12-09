@@ -5,6 +5,7 @@ import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
+import { inferSessionProvider } from './session-output.js'
 import type { DateRange, ProjectSummary, SessionSummary } from './types.js'
 
 export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
@@ -596,11 +597,11 @@ function attributeCommits(
 }
 
 function categorizeSession(
-  session: SessionSummary,
+  hasWindow: boolean,
   commits: CommitInfo[],
   lostCandidacy: boolean,
 ): { category: YieldCategory; commitCount: number } {
-  if (!session.firstTimestamp) {
+  if (!hasWindow) {
     return { category: 'abandoned', commitCount: 0 }
   }
 
@@ -695,6 +696,46 @@ function buildRepoGroups(
   return repoGroups
 }
 
+type JudgedSession = {
+  session: SessionSummary
+  project: string
+  commits: CommitInfo[]
+  lostCandidacy: boolean
+  hasHistory: boolean
+  /** Lazy: the branch-name squash rescue reads git, so it runs only when a verdict needs it. */
+  rescued: () => boolean
+}
+
+/**
+ * One key per session naming its family: the topmost ancestor reachable through
+ * provider-recorded parent links, or the parent id itself when that parent has
+ * no row in the period, so its subagents still form one family. A session with
+ * no parent link keys on itself.
+ */
+function familyKeys(sessions: SessionSummary[]): string[] {
+  const key = (provider: string, id: string) => `${provider}\0${id}`
+  const providers = sessions.map(inferSessionProvider)
+  const byKey = new Map<string, SessionSummary>()
+  for (const [index, session] of sessions.entries()) {
+    const k = key(providers[index]!, session.sessionId)
+    if (!byKey.has(k)) byKey.set(k, session)
+  }
+  return sessions.map((session, index) => {
+    const provider = providers[index]!
+    let id = session.sessionId
+    let current: SessionSummary | undefined = session
+    const seen = new Set<string>()
+    while (current && !seen.has(id)) {
+      seen.add(id)
+      const parent: string | undefined = current.lineage?.parentSessionId ?? current.parentSessionId
+      if (!parent) break
+      id = parent
+      current = byKey.get(key(provider, id))
+    }
+    return key(provider, id)
+  })
+}
+
 export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[]): Promise<YieldSummary> {
   const parsed = await parseAllSessions(range, provider)
   await reportUnmatchedProjectPatterns(parsed, projectFilter, excludeFilter, () => cachedProjectIdentitiesForRange(range))
@@ -711,6 +752,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
 
   const repoGroups = buildRepoGroups(projects, range)
+  const judged: JudgedSession[] = []
 
   for (const group of repoGroups.values()) {
     const attributions = attributeCommits(group.sessions, group.commits)
@@ -730,40 +772,64 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     }
 
     for (const [index, session] of group.sessions.entries()) {
-      const attribution = attributions[index]
-      let { category, commitCount } = categorizeSession(
+      judged.push({
         session,
-        attribution?.commits ?? [],
-        attribution?.lostCandidacy ?? false,
-      )
-      // #1442: the timestamp-window heuristics call work abandoned that later
-      // shipped — a squash merge lands the work under a SHA the window can
-      // never see. When the session was observed on a branch whose tip tree is
-      // on main AND whose own commits overlap this session's window, the
-      // session's work demonstrably shipped and it is productive. Reverted
-      // stays reverted: that verdict already describes shipped-then-undone.
-      if (category === 'abandoned' || category === 'ambiguous') {
-        if (rescueIfShipped(session, sessionBranches(session))) {
-          category = 'productive'
-        }
-      }
-      // No repository resolved (not a repo, folder gone, git missing or failing),
-      // or a repository with no commit on any ref: no history to judge against.
-      if (!group.hasHistory) category = 'untracked'
-
-      summary[category].cost += session.totalCostUSD
-      summary[category].sessions += 1
-      summary.total.cost += session.totalCostUSD
-      summary.total.sessions += 1
-
-      summary.details.push({
-        sessionId: session.sessionId,
         project: group.projectNames[index] ?? session.project,
-        cost: session.totalCostUSD,
-        category,
-        commitCount,
+        commits: attributions[index]?.commits ?? [],
+        lostCandidacy: attributions[index]?.lostCandidacy ?? false,
+        hasHistory: group.hasHistory,
+        rescued: () => rescueIfShipped(session, sessionBranches(session)),
       })
     }
+  }
+
+  // A subagent shares the verdict of its family (parent plus subagents),
+  // judged on the union of the commits attributed to any member.
+  const keys = familyKeys(judged.map(member => member.session))
+  const families = new Map<string, JudgedSession[]>()
+  for (const [index, member] of judged.entries()) {
+    const family = families.get(keys[index]!)
+    if (family) family.push(member)
+    else families.set(keys[index]!, [member])
+  }
+  const verdicts = new Map<string, YieldCategory>()
+  for (const [key, members] of families) {
+    let { category } = categorizeSession(
+      members.some(member => !!member.session.firstTimestamp),
+      members.flatMap(member => member.commits),
+      members.some(member => member.lostCandidacy),
+    )
+    // #1442: the timestamp-window heuristics call work abandoned that later
+    // shipped — a squash merge lands the work under a SHA the window can
+    // never see. When the session was observed on a branch whose tip tree is
+    // on main AND whose own commits overlap this session's window, the
+    // session's work demonstrably shipped and it is productive. Reverted
+    // stays reverted: that verdict already describes shipped-then-undone.
+    if ((category === 'abandoned' || category === 'ambiguous') && members.some(member => member.rescued())) {
+      category = 'productive'
+    }
+    // No repository resolved (not a repo, folder gone, git missing or failing),
+    // or a repository with no commit on any ref: no history to judge against.
+    if (!members.some(member => member.hasHistory)) category = 'untracked'
+    verdicts.set(key, category)
+  }
+
+  for (const [index, member] of judged.entries()) {
+    const category = verdicts.get(keys[index]!)!
+    const cost = member.session.totalCostUSD
+    summary[category].cost += cost
+    summary[category].sessions += 1
+    summary.total.cost += cost
+    summary.total.sessions += 1
+
+    summary.details.push({
+      sessionId: member.session.sessionId,
+      project: member.project,
+      cost,
+      category,
+      // The session's own attributed commits, never the family's.
+      commitCount: categorizeSession(!!member.session.firstTimestamp, member.commits, member.lostCandidacy).commitCount,
+    })
   }
 
   return summary
