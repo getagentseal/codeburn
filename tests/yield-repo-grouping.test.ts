@@ -1093,6 +1093,28 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('rec')).toBe('productive')
   })
 
+  it('(Recorded) puts a held commit in the family pool of the repository it lives in', async () => {
+    const { target } = await setup()
+    const own = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-pool-'))
+    dirs.push(own)
+    initRepo(own)
+    await commitIn(own, 'o.txt', 'chore: own history', '2025-06-01T09:00:00Z')
+    await commitIn(target, 'x.txt', 'feat: elsewhere', '2026-01-01T10:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    const kid = makeSession({
+      sessionId: 'kid', isSidechain: true, parentSessionId: 'holder', firstTimestamp: '2026-01-01T20:00:00.000Z', lastTimestamp: '2026-01-01T20:10:00.000Z',
+      lineage: { parentSessionId: 'holder', role: 'child', evidence: 'provider-recorded' },
+    })
+    const kidRow = async (commits?: string[]) => (await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: own, sessions: [makeSession({ sessionId: 'holder', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -F msg.txt`, commits }]]]) }), kid] },
+    ])).summary.details.find(d => d.sessionId === 'kid')
+
+    const without = await kidRow()
+    expect(without).toMatchObject({ category: 'abandoned', state: 'no-commit' })
+    expect(await kidRow([x])).toEqual(without)
+  })
+
   it('(Recorded) ignores ids that are not well-formed before anything reaches git', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'x.txt', 'feat: recorded', '2026-01-01T10:31:00Z')

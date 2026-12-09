@@ -975,8 +975,8 @@ type JudgedSession = {
   rescued: () => boolean | null
   /** R6: the repository the session worked in, and the commits it has evidence for there. */
   redirect?: { repoKey: string; credited: CommitInfo[] }
-  /** The route that credited each of its own commits, by commit id, when not its time window. */
-  routes: Map<string, YieldEvidence>
+  /** By commit id: the route that credited each of its own commits when not its time window, and the repository it lives in. */
+  credits: Map<string, { route: YieldEvidence; key: string }>
   /** Own folder has no history to check (R6 applies). */
   noHistory: boolean
   /** The provider recorded a folder for the session. */
@@ -1372,7 +1372,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         repoKey: group.gitDir ? groupKey : null,
         commits: [],
         lostTo: new Set(),
-        routes: new Map(),
+        credits: new Map(),
         hasHistory: group.hasHistory,
         rescued: () => rescueIfShipped(session, sessionBranches(session)),
         noHistory: group.noHistory,
@@ -1541,7 +1541,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (home) {
       if (owner.noHistory) owner.redirect ??= { repoKey: home.key, credited: [] }
       ;(owner.redirect?.credited ?? owner.commits).push(home.info!)
-      owner.routes.set(sha, route)
+      owner.credits.set(sha, { route, key: home.key })
     } else if (homes.some(h => h.info)) stranded.add(owner)
   }
 
@@ -1568,7 +1568,10 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     let family = familyCommits.get(keys[index]!)
     if (!family) familyCommits.set(keys[index]!, family = { all: [], byRepo: new Map() })
     family.all.push(...member.commits)
-    family.byRepo.set(member.repoKey, [...(family.byRepo.get(member.repoKey) ?? []), ...member.commits])
+    for (const c of member.commits) {
+      const repoKey = member.credits.get(c.sha)?.key ?? member.repoKey
+      family.byRepo.set(repoKey, [...(family.byRepo.get(repoKey) ?? []), c])
+    }
   }
 
   // R6 pools: a redirected member without credited commits of its own takes the
@@ -1582,8 +1585,10 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     const own = member.redirect ? member.redirect.credited : member.commits
     const repoKey = member.redirect?.repoKey ?? member.repoKey
     if (own.length === 0 || repoKey === null) continue
-    const poolKey = `${keys[index]!}\0${repoKey}`
-    workedPools.set(poolKey, [...(workedPools.get(poolKey) ?? []), ...own])
+    for (const c of own) {
+      const poolKey = `${keys[index]!}\0${member.credits.get(c.sha)?.key ?? repoKey}`
+      workedPools.set(poolKey, [...(workedPools.get(poolKey) ?? []), c])
+    }
     workedAll.set(keys[index]!, [...(workedAll.get(keys[index]!) ?? []), ...own])
   }
 
@@ -1684,7 +1689,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     const deciding = verdict.filter(c => category === 'productive' ? c.inMain : category === 'reverted' ? c.inMain && c.wasReverted : true)
     const evidence: YieldEvidence | undefined = category === 'untracked' || verdict.length === 0 ? undefined
       : basis === 'family' ? 'family'
-      : YIELD_EVIDENCE.find(route => (deciding.length > 0 ? deciding : verdict).some(c => (member.routes.get(c.sha) ?? 'time-window') === route))
+      : YIELD_EVIDENCE.find(route => (deciding.length > 0 ? deciding : verdict).some(c => (member.credits.get(c.sha)?.route ?? 'time-window') === route))
     if (state) add(state === 'unmerged' ? summary.abandoned.unmerged! : summary.abandoned.noCommit!)
 
     summary.details.push({
