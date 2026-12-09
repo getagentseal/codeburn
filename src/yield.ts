@@ -11,7 +11,7 @@ import type { DateRange, ProjectSummary, SessionSummary } from './types.js'
 export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
 /** Bumped when the rules that sort sessions change, so shares measured under different rules are never compared. */
-export const YIELD_RULES_VERSION = 3
+export const YIELD_RULES_VERSION = 4
 
 /** Why a session could not be judged, in the order the first match wins. */
 export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'not-committed', 'outside-git', 'no-code-change'] as const
