@@ -422,6 +422,25 @@ describe('recorded commit ids across the append boundary', () => {
     }
   })
 
+  it('reads incrementally when a later call of the same turn prints hex after a quiet git commit', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-printed-turn-'))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit and test') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [{ type: 'tool_use', id: 'toolu_q1', name: 'Bash', input: { command: 'git commit -q -m "feat: x"' } }]) + '\n' +
+        resultLine('2026-05-01T10:00:03.000Z', 'toolu_q1', { stdout: '' }) + '\n' +
+        asstLine('msg-b', '2026-05-01T10:00:04.000Z', { input_tokens: 100, output_tokens: 20 }, [{ type: 'tool_use', id: 'toolu_t1', name: 'Bash', input: { command: 'npm test' } }]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:05.000Z', 'toolu_t1', { stdout: 'built main.1f3e2d1c.js' }) + '\n')
+      readLineCalls.length = 0
+      const warm = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).every(o => o !== undefined && o > 0)).toBe(true)
+      expect(warm).toEqual(await coldFullReparse())
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
   it('re-reads for a cached git commit whose appended result only prints ids, and reads a later printing call incrementally', async () => {
     const cacheDir = await mkdtemp(join(tmpdir(), 'incr-printed-'))
     const printedOf = (ps: ProjectSummary[]) => ps[0]!.sessions[0]!.turns.flatMap(t => t.assistantCalls.flatMap(c => (c.toolSequence ?? []).flat().map(tool => tool.printed)))
