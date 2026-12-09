@@ -119,3 +119,56 @@ describe.skipIf(process.platform === 'win32')('agy never outlives the run', () =
     expect(await waitFor(() => !alive(child) && !alive(grandchild), 5_000)).toBe(true)
   }, 15_000)
 })
+
+// On Windows the fake is node itself: `node usage --json` runs usage.js from the folder the parent starts in.
+// The grandchild is detached because node otherwise ends its own children when it is ended.
+const WINDOWS_FAKE = `const { spawn } = require('node:child_process')
+const { writeFileSync } = require('node:fs')
+const { join } = require('node:path')
+const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit', detached: true, windowsHide: true })
+writeFileSync(join(__dirname, 'grandchild'), String(grandchild.pid))
+writeFileSync(join(__dirname, 'child'), String(process.pid))
+setTimeout(() => {}, 60000)
+`
+const WINDOWS_PARENT = `import { pathToFileURL } from 'node:url'
+const [runner, stopAfterMs, killAfterMs] = process.argv.slice(2)
+const { runAgyUsage } = await import(pathToFileURL(runner).href)
+const run = await runAgyUsage(process.execPath, { SystemRoot: process.env.SystemRoot }, { stopAfterMs: Number(stopAfterMs), killAfterMs: Number(killAfterMs) })
+process.stdout.write(JSON.stringify(run))
+`
+
+describe.runIf(process.platform === 'win32')('agy never outlives the run on Windows', () => {
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'codeburn-agy-runner-'))
+    execFileSync(process.execPath, [
+      join(process.cwd(), 'node_modules', 'esbuild', 'bin', 'esbuild'),
+      join(process.cwd(), 'src', 'quota', 'antigravity.ts'), '--bundle', '--platform=node', '--format=esm', '--log-level=warning', `--outfile=${join(root, 'runner.mjs')}`,
+    ])
+    writeFileSync(join(root, 'parent.mjs'), WINDOWS_PARENT)
+  })
+
+  afterEach(() => {
+    for (const pid of started.splice(0)) {
+      try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
+    }
+  })
+
+  afterAll(() => { rmSync(root, { recursive: true, force: true }) })
+
+  it('a timeout with a grandchild holding the pipe leaves nothing behind', async () => {
+    const dir = join(root, 'timeout')
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'usage.js'), WINDOWS_FAKE)
+    const parent = spawn(process.execPath, [join(root, 'parent.mjs'), join(root, 'runner.mjs'), '500', '300'], { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'] })
+    started.push(parent.pid!)
+    let stdout = ''
+    parent.stdout!.on('data', chunk => { stdout += chunk })
+    const exited = new Promise<number | null>(resolve => { parent.on('exit', code => resolve(code)) })
+    expect(await waitFor(() => existsSync(join(dir, 'child')) && existsSync(join(dir, 'grandchild')), 10_000)).toBe(true)
+    const child = readPid(join(dir, 'child'))
+    const grandchild = readPid(join(dir, 'grandchild'))
+    expect(await exited).toBe(0)
+    expect(JSON.parse(stdout).timedOut).toBe(true)
+    expect(await waitFor(() => !alive(child) && !alive(grandchild), 5_000)).toBe(true)
+  }, 30_000)
+})

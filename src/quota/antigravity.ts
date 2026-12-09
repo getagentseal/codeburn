@@ -17,7 +17,7 @@
 // so TLS verification is relaxed ONLY for the 127.0.0.1 loopback probes.
 //
 // When no local server gives windows, `agy usage --json` on the PATH is the second source.
-import { execFile, spawn } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -140,9 +140,16 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     let exitTimer: NodeJS.Timeout | undefined
     const posix = process.platform !== 'win32'
     const child = spawn(file, ['usage', '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
+    let treeEnded = false
     const signal = (sig: NodeJS.Signals) => {
-      // ponytail: Windows ends only the child, so a grandchild could survive; ending the process tree (taskkill /T) if that matters.
-      if (!posix) { child.kill(sig); return }
+      if (!posix) {
+        // Windows has no group to signal and no gentle stop: taskkill ends agy and everything it started, once.
+        if (treeEnded || !child.pid) return
+        treeEnded = true
+        const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
+        if (spawnSync(taskkill, ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: 5_000 }).status !== 0) child.kill(sig)
+        return
+      }
       try { process.kill(-child.pid!, sig) } catch { /* the group is gone */ }
     }
     const stopThenKill = () => {
