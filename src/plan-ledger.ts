@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 
 import { identityId, identityLogPath, readIdentityLog, type IdentityLog } from './claude-identity.js'
-import { readConfig, readPlans, saveConfig, type AccountLink, type AccountPrice, type PlanEnd, type PlanMap, type UsageBudget } from './config.js'
+import { readConfig, readPlans, saveConfig, type AccountLink, type AccountPrice, type PlanEnd, type PlanMap, type TypedPlan, type UsageBudget } from './config.js'
 import { CLAUDE_LIST_PRICES, planDisplayName } from './plans.js'
 import { accountLabel } from './quota/accounts.js'
 import { CLAUDE_ACCOUNT_KEY, loadLastReadings, type LastReadings } from './quota/last-reading.js'
@@ -9,16 +9,18 @@ import { cleanLabel, cleanText } from './quota/security.js'
 import { renderTable } from './text-table.js'
 
 export type ListPrice = { tier: string; monthly: number; currency: string; checked: string }
-export type PlanSource = 'sign-in log' | 'limit reading' | 'plan setting'
+export type PlanSource = 'sign-in log' | 'limit reading' | 'plan setting' | 'typed by you'
 export type LinePrice =
   | { monthly: number; currency: string; source: 'list price'; checked: string }
+  | { monthly: number; currency: string; source: 'free plan' }
   | { monthly: number; currency: string; source: 'typed by you'; typedAt: string; from: string }
   | { monthly: number; currency: string; source: 'typed without an account'; typedAt?: string }
 type ListedPrice = { monthly: number; currency: string; checked: string }
+type AccountRef = { marker: string; label: string }
 export type LedgerLine = {
   provider: string
-  /** The account label and marker; null for a provider the tool keeps one reading for, and for the account-less setting. */
-  account: { marker: string; label: string } | null
+  /** The account label and marker; null when the kept reading names no account ("account unknown"), for a typed plan line and for the account-less setting. */
+  account: AccountRef | null
   /** Exactly as recorded; null when no plan was ever recorded for the account. */
   plan: string | null
   planFrom: PlanSource[]
@@ -28,11 +30,15 @@ export type LedgerLine = {
   /** The list price beside a typed one; only the typed one counts. */
   listPrice?: ListedPrice
   /** Paid for by the purchase of another line; adds nothing to the total. */
-  includedIn?: { provider: string; account: { marker: string; label: string } | null }
-  state: 'current' | 'ended'
+  includedIn?: { provider: string; account: AccountRef | null }
+  /** The line it was included in has ended, so this line shows its own price again. */
+  inclusionEnded?: { provider: string; account: AccountRef | null; on: string }
+  state: 'current' | 'ended' | 'upcoming'
   /** A typed end: the line ends on this day and is ended from the day after. */
   endsOn?: string
   withoutAccount?: true
+  /** A typed plan line for seats the tool has never seen. */
+  typed?: { id: string; label: string; count: number; from: string; end?: string }
 }
 export type BudgetLine = UsageBudget & { owner: string; state: 'current' | 'ended' | 'upcoming' }
 export type BudgetTotal = Pick<UsageBudget, 'provider' | 'unit' | 'worth' | 'renews' | 'amount'>
@@ -46,6 +52,7 @@ export type LedgerInput = {
   links?: AccountLink[]
   ends?: PlanEnd[]
   budgets?: UsageBudget[]
+  typedPlans?: TypedPlan[]
   legacy: PlanMap
   list: ListPrice[]
   now: Date
@@ -59,28 +66,58 @@ export function day(at: string | Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+/** Two spellings of one plan compare equal: case and spacing are ignored, and Claude's "Ultra" is "Max 20x". */
+export function samePlan(provider: string, a: string | null | undefined, b: string | null | undefined): boolean {
+  const norm = (plan: string | null | undefined) => {
+    const name = cleanText(plan ?? '').toLowerCase()
+    return provider === 'claude' && name === 'ultra' ? 'max 20x' : name
+  }
+  return norm(a) === norm(b)
+}
+
 function observations(log: IdentityLog, readings: LastReadings): Observation[] {
   const out: Observation[] = log.entries.map(e => ({ provider: 'claude', marker: identityId(e), plan: e.plan, at: e.observedAt, source: 'sign-in log' }))
+  const logged = new Set(out.filter(o => cleanText(o.plan ?? '')).map(o => o.marker))
   for (const [key, reading] of Object.entries(readings)) {
-    // A `claude-config:` reading names a folder, not an account; an `outcome` entry is a CLI attempt, not a reading.
-    if (key.startsWith('claude-config:') || reading.outcome) continue
-    out.push(key.startsWith(CLAUDE_ACCOUNT_KEY)
-      ? { provider: 'claude', marker: key.slice(CLAUDE_ACCOUNT_KEY.length), plan: reading.plan, at: reading.at, source: 'limit reading' }
-      : { provider: key, plan: reading.plan, at: reading.at, source: 'limit reading' })
+    // An `outcome` entry is a CLI attempt, not a reading.
+    if (reading.outcome) continue
+    const base = { plan: reading.plan, at: reading.at, source: 'limit reading' as const }
+    if (key.startsWith(CLAUDE_ACCOUNT_KEY)) {
+      const marker = key.slice(CLAUDE_ACCOUNT_KEY.length)
+      // The sign-in log wins: a kept reading's plan is used only for an account the log has no plan for.
+      out.push({ provider: 'claude', marker, ...base, ...(logged.has(marker) ? { plan: undefined } : {}) })
+    } else {
+      out.push({ provider: key.startsWith('claude-config:') ? 'claude' : key, ...base })
+    }
   }
   return out
 }
 
+/** Time order; at one instant the first recorded stands; a single different reading between two of the same plan is ignored. */
+function planSequence(provider: string, group: Observation[]): Observation[] {
+  const seq = group.filter(o => cleanText(o.plan ?? '')).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    .filter((o, i, all) => i === 0 || Date.parse(all[i - 1]!.at) !== Date.parse(o.at))
+  const kept: Observation[] = []
+  seq.forEach((o, i) => {
+    const last = kept.at(-1)
+    if (!last || samePlan(provider, last.plan, o.plan) || i === seq.length - 1 || samePlan(provider, seq[i + 1]!.plan, o.plan)) kept.push(o)
+  })
+  return kept
+}
+
 function priceFor(input: LedgerInput, provider: string, marker: string | undefined, plan: string | null, end: string): Pick<LedgerLine, 'price' | 'listPrice'> {
   const typed = input.typed
-    .filter(t => t.provider === provider && t.account === marker && t.from <= end)
+    .filter(t => t.provider === provider && t.account === marker && samePlan(provider, t.plan, plan) && t.from <= end)
     .sort((a, b) => a.from.localeCompare(b.from) || a.typedAt.localeCompare(b.typedAt))
     .at(-1)
-  const found = provider === 'claude' && plan !== null ? input.list.find(entry => entry.tier === plan) : undefined
+  const found = provider === 'claude' && plan !== null ? input.list.find(entry => samePlan(provider, entry.tier, plan)) : undefined
   const listed = found ? { monthly: found.monthly, currency: found.currency, checked: found.checked } : undefined
   if (typed) return { price: { monthly: typed.monthly, currency: typed.currency, source: 'typed by you', typedAt: typed.typedAt, from: typed.from }, ...(listed ? { listPrice: listed } : {}) }
+  if (plan !== null && samePlan(provider, plan, 'free')) return { price: { monthly: 0, currency: 'USD', source: 'free plan' } }
   return { price: listed ? { ...listed, source: 'list price' } : null }
 }
+
+const lineEnd = (line: LedgerLine) => line.endsOn ?? day(line.lastSeen!)
 
 export function buildLedger(input: LedgerInput): Ledger {
   const groups = new Map<string, Observation[]>()
@@ -94,21 +131,20 @@ export function buildLedger(input: LedgerInput): Ledger {
   for (const group of groups.values()) {
     const { provider, marker } = group[0]!
     const account = marker ? { marker, label: accountLabel(input.labels, input.log, marker, markers) } : null
-    const sorted = [...group].sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.source.localeCompare(b.source) || (a.plan ?? '').localeCompare(b.plan ?? ''))
     const ends = (input.ends ?? []).filter(e => e.provider === provider && e.account === marker)
     const runs: Observation[][] = []
-    for (const o of sorted.filter(o => o.plan)) {
+    for (const o of planSequence(provider, group)) {
       const run = runs.at(-1)
       // The same plan seen after its typed end starts a new line.
-      const cut = run && ends.some(e => e.plan === o.plan && day(run.at(-1)!.at) <= e.end && e.end < day(o.at))
-      if (run && run[0]!.plan === o.plan && !cut) run.push(o)
+      const cut = run && ends.some(e => samePlan(provider, e.plan, o.plan) && day(run.at(-1)!.at) <= e.end && e.end < day(o.at))
+      if (run && samePlan(provider, run[0]!.plan, o.plan) && !cut) run.push(o)
       else runs.push([o])
     }
-    if (runs.length === 0) runs.push(sorted)
+    if (runs.length === 0) runs.push([...group].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)))
     runs.forEach((run, index) => {
       const plan = run[0]!.plan ?? null
       const next = runs[index + 1]
-      const endsOn = ends.filter(e => e.plan === plan && e.end >= day(run[0]!.at) && (!next || e.end < day(next[0]!.at))).map(e => e.end).sort().at(-1)
+      const endsOn = ends.filter(e => samePlan(provider, e.plan, plan) && e.end >= day(run[0]!.at) && (!next || e.end < day(next[0]!.at))).map(e => e.end).sort().at(-1)
       const state = next || (endsOn && endsOn < today) ? 'ended' : 'current'
       const lastSeen = run.at(-1)!.at
       lines.push({
@@ -123,14 +159,29 @@ export function buildLedger(input: LedgerInput): Ledger {
   }
   lines.sort((a, b) => a.provider.localeCompare(b.provider) || (a.account?.label ?? '').localeCompare(b.account?.label ?? '') || (a.firstSeen ?? '').localeCompare(b.firstSeen ?? ''))
 
-  const current = (provider: string, account?: string) => lines.find(l => l.state === 'current' && l.provider === provider && l.account?.marker === account)
-  const links = (input.links ?? []).filter(link => current(link.inProvider, link.inAccount))
+  const ofTarget = (provider: string, account?: string) => lines.filter(l => l.provider === provider && l.account?.marker === account)
+  const links = input.links ?? []
   for (const link of links) {
-    const line = current(link.provider, link.account)
-    const host = current(link.inProvider, link.inAccount)!
+    const line = ofTarget(link.provider, link.account).find(l => l.state === 'current')
+    if (!line) continue
+    const hostLines = ofTarget(link.inProvider, link.inAccount).filter(l => samePlan(l.provider, l.plan, link.inPlan ?? l.plan))
+    const host = hostLines.find(l => l.state === 'current')
     // No self-links and no chains: a host that is itself included is ignored.
-    if (!line || line === host || links.some(l => l.provider === link.inProvider && l.account === link.inAccount)) continue
-    line.includedIn = { provider: host.provider, account: host.account }
+    if (host && host !== line && !links.some(l => l.provider === link.inProvider && l.account === link.inAccount)) {
+      line.includedIn = { provider: host.provider, account: host.account }
+    } else if (!host && hostLines.length > 0) {
+      const ended = hostLines.at(-1)!
+      line.inclusionEnded = { provider: ended.provider, account: ended.account, on: lineEnd(ended) }
+    }
+  }
+
+  for (const plan of input.typedPlans ?? []) {
+    lines.push({
+      provider: plan.provider, account: null, plan: plan.plan, planFrom: ['typed by you'],
+      price: { monthly: plan.monthly, currency: plan.currency, source: 'typed by you', typedAt: plan.typedAt, from: plan.from },
+      state: plan.from > today ? 'upcoming' : plan.end && plan.end < today ? 'ended' : 'current',
+      typed: { id: plan.id, label: plan.label, count: plan.count, from: plan.from, ...(plan.end ? { end: plan.end } : {}) },
+    })
   }
 
   for (const plan of Object.values(input.legacy)) {
@@ -148,12 +199,13 @@ export function buildLedger(input: LedgerInput): Ledger {
   for (const line of lines) {
     if (line.withoutAccount || line.includedIn || line.state !== 'current') continue
     if (!line.price) unpriced++
-    else total[line.price.currency] = Math.round(((total[line.price.currency] ?? 0) + line.price.monthly) * 100) / 100
+    else total[line.price.currency] = Math.round(((total[line.price.currency] ?? 0) + line.price.monthly * (line.typed?.count ?? 1)) * 100) / 100
   }
   const budgets = (input.budgets ?? []).map((budget): BudgetLine => ({
     ...budget,
     owner: budget.account ? accountLabel(input.labels, input.log, budget.account, markers)
       : budget.org ? cleanLabel(input.log.labels[budget.org] ?? '') || `organisation ${budget.org.slice(0, 4)}`
+      : budget.ownerLabel ? `${cleanLabel(budget.ownerLabel)} (${budget.ownerKind ?? 'account'} never seen)`
       : 'you',
     state: budget.from > today ? 'upcoming' : budget.end && budget.end < today ? 'ended' : 'current',
   })).sort((a, b) => a.provider.localeCompare(b.provider) || a.from.localeCompare(b.from))
@@ -172,7 +224,7 @@ export async function readLedger(now = new Date()): Promise<Ledger> {
   const [config, legacy, log, store] = await Promise.all([readConfig(), readPlans(), readIdentityLog(), loadLastReadings()])
   if (!log) throw new Error(`Cannot read ${identityLogPath()}.`)
   if (!store.writable) throw new Error('The kept readings were written by a newer CodeBurn. Update CodeBurn to list plans.')
-  return buildLedger({ log, readings: store.readings, labels: config.claudeConfigLabels, typed: config.accountPrices ?? [], links: config.includedIn ?? [], ends: config.planEnds ?? [], budgets: config.usageBudgets ?? [], legacy, list: CLAUDE_LIST_PRICES, now })
+  return buildLedger({ log, readings: store.readings, labels: config.claudeConfigLabels, typed: config.accountPrices ?? [], links: config.includedIn ?? [], ends: config.planEnds ?? [], budgets: config.usageBudgets ?? [], typedPlans: config.typedPlans ?? [], legacy, list: CLAUDE_LIST_PRICES, now })
 }
 
 type Target = { provider: string; account?: string; name: string }
@@ -186,14 +238,14 @@ function target(ledger: Ledger, value: string): Target {
   const wanted = value.trim().toLowerCase()
   const hits = new Map<string, Target>()
   for (const line of ledger.lines) {
-    if (line.withoutAccount) continue
+    if (line.withoutAccount || line.typed) continue
     const fits = line.account
       ? (wanted.length >= 4 && line.account.marker.startsWith(wanted)) || cleanLabel(line.account.label).toLowerCase() === wanted
       : line.provider === wanted
     if (fits) hits.set(`${line.provider}\0${line.account?.marker ?? ''}`, { provider: line.provider, ...(line.account ? { account: line.account.marker } : {}), name: lineName(line) })
   }
   if (hits.size === 1) return [...hits.values()][0]!
-  const choices = ledger.lines.filter(line => !line.withoutAccount && line.state === 'current').map(line => `    ${lineName(line)}`).join('\n')
+  const choices = ledger.lines.filter(line => !line.withoutAccount && !line.typed && line.state === 'current').map(line => `    ${lineName(line)}`).join('\n')
   throw new Error(`${hits.size === 0 ? 'No line matches' : 'More than one line matches'} "${cleanText(value)}". The choices are:\n${choices}`)
 }
 
@@ -205,12 +257,20 @@ export async function typePrice(value: string, amount: number, opts: { currency?
   if (!/^[A-Z]{3}$/.test(currency)) throw new Error(`The currency must be a three-letter code such as USD or EUR; got "${cleanText(opts.currency ?? '')}".`)
   const from = opts.from ?? day(now)
   if (!isDate(from)) throw new Error(`--from must be a date written YYYY-MM-DD; got "${cleanText(from)}".`)
-  const found = target(await readLedger(now), value)
+  const ledger = await readLedger(now)
+  const wanted = value.trim().toLowerCase()
+  if (/^[0-9a-f]{4,}$/.test(wanted) && !ledger.lines.some(line => line.account?.marker.startsWith(wanted))) {
+    throw new Error(`This tool has never seen an account with the marker ${wanted}; for seats it has never seen, type a whole plan line with \`codeburn plans add <provider> <label> --plan <name> --price <amount>\`.`)
+  }
+  const { name, ...key } = target(ledger, value)
+  const plan = lastLine(ledger, key).plan
   const config = await readConfig()
-  const { name, ...key } = found
-  config.accountPrices = [...(config.accountPrices ?? []).filter(p => !(same(p, key) && p.from === from)), { ...key, monthly: amount, currency, from, typedAt: now.toISOString() }]
+  config.accountPrices = [
+    ...(config.accountPrices ?? []).filter(p => !(same(p, key) && samePlan(key.provider, p.plan, plan) && p.from === from)),
+    { ...key, ...(plan !== null ? { plan } : {}), monthly: amount, currency, from, typedAt: now.toISOString() },
+  ]
   await saveConfig(config)
-  return `${name}: ${money(amount, currency)} a month from ${from}, typed by you.`
+  return `${name}: ${money(amount, currency)} a month for ${plan === null ? 'its plan' : cleanText(plan)} from ${from}, typed by you.`
 }
 
 export async function removePrices(value: string): Promise<string> {
@@ -232,13 +292,16 @@ export async function includeLine(value: string, inValue: string): Promise<strin
   if (same(line, host)) throw new Error('A line cannot be included in itself.')
   if (links.some(l => same(l, host))) throw new Error(`${hostName} is itself included in another line, so nothing can be included in it.`)
   if (links.some(l => same({ provider: l.inProvider, account: l.inAccount }, line))) throw new Error(`Other lines are included in ${name}, so it cannot be included in another line.`)
-  config.includedIn = [...links, { ...line, inProvider: host.provider, ...(host.account ? { inAccount: host.account } : {}) }]
+  const hostLine = lastLine(ledger, host)
+  if (hostLine.state !== 'current') throw new Error(`${hostName} has ended, so nothing can be included in it.`)
+  config.includedIn = [...links, { ...line, inProvider: host.provider, ...(host.account ? { inAccount: host.account } : {}), ...(hostLine.plan !== null ? { inPlan: hostLine.plan } : {}) }]
   await saveConfig(config)
   return `${name} is now included in ${hostName}.`
 }
 
+/** An end or a price always goes on the account's last line: a line a plan change has ended cannot take one. */
 function lastLine(ledger: Ledger, key: { provider: string; account?: string }): LedgerLine {
-  return ledger.lines.filter(line => !line.withoutAccount && same({ provider: line.provider, account: line.account?.marker }, key)).at(-1)!
+  return ledger.lines.filter(line => !line.withoutAccount && !line.typed && same({ provider: line.provider, account: line.account?.marker }, key)).at(-1)!
 }
 
 export async function typeEnd(value: string, end: string): Promise<string> {
@@ -284,6 +347,7 @@ function money(monthly: number, currency: string): string {
 function priceSource(line: LedgerLine): string {
   const price = line.price!
   if (price.source === 'list price') return `list price, list of ${price.checked}`
+  if (price.source === 'free plan') return 'free plan'
   if (price.source === 'typed by you') {
     const list = line.listPrice ? `; list price ${money(line.listPrice.monthly, line.listPrice.currency)}, list of ${line.listPrice.checked}` : ''
     return `typed by you ${day(price.typedAt)}, from ${price.from}${list}`
@@ -292,8 +356,12 @@ function priceSource(line: LedgerLine): string {
 }
 
 export function ledgerNotes(ledger: Ledger): string[] {
-  return ledger.lines.filter(line => line.withoutAccount).map(line =>
-    `The ${line.provider} line typed without an account comes from \`codeburn plan\` and is not in the total: remove it with \`codeburn plan reset --provider ${line.provider}\`, or give its price to one account with \`codeburn plans price <marker> <amount>\`.`)
+  return [
+    ...ledger.lines.filter(line => line.inclusionEnded).map(line =>
+      `${lineName(line)} was included in ${lineName(line.inclusionEnded!)}, which ended on ${line.inclusionEnded!.on}, so it shows its own price again.`),
+    ...ledger.lines.filter(line => line.withoutAccount).map(line =>
+      `The ${line.provider} line typed without an account comes from \`codeburn plan\` and is not in the total: remove it with \`codeburn plan reset --provider ${line.provider}\`, or give its price to one account with \`codeburn plans price <marker> <amount>\`.`),
+  ]
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -319,19 +387,23 @@ export async function addBudget(providerName: string, amount: number, opts: { un
   const from = opts.from ?? day(now)
   if (!isDate(from)) throw new Error(`--from must be a date written YYYY-MM-DD; got "${cleanText(from)}".`)
   if (opts.end !== undefined && (!isDate(opts.end) || opts.end < from)) throw new Error(`--end must be a date written YYYY-MM-DD, on or after ${from}; got "${cleanText(opts.end)}".`)
-  let owner: { account?: string; org?: string } = {}
+  // An account or organisation the tool has never seen is kept under the typed label.
+  let owner: Pick<UsageBudget, 'account' | 'org' | 'ownerLabel' | 'ownerKind'> = {}
   if (opts.account) {
-    const found = target(await readLedger(now), opts.account)
-    if (!found.account) throw new Error(`${found.name} is not an account; leave out --account for a budget that is yours as a whole.`)
-    owner = { account: found.account }
+    const ledger = await readLedger(now)
+    const wanted = opts.account.trim().toLowerCase()
+    const hits = [...new Set(ledger.lines.filter(l => l.account && ((wanted.length >= 4 && l.account.marker.startsWith(wanted)) || cleanLabel(l.account.label).toLowerCase() === wanted)).map(l => l.account!.marker))]
+    if (hits.length > 1) throw new Error(`More than one account matches "${cleanText(opts.account)}". Type more of its marker.`)
+    owner = hits.length ? { account: hits[0]! } : { ownerLabel: cleanLabel(opts.account), ownerKind: 'account' }
   } else if (opts.org) {
     const log = await readIdentityLog()
     const wanted = opts.org.trim().toLowerCase()
     const orgs = [...new Set((log?.entries ?? []).map(e => e.orgHash).filter((o): o is string => !!o))]
     const hits = orgs.filter(o => (wanted.length >= 4 && o.startsWith(wanted)) || cleanLabel(log?.labels[o] ?? '').toLowerCase() === wanted)
-    if (hits.length !== 1) throw new Error(`${hits.length ? 'More than one organisation matches' : 'No organisation matches'} "${cleanText(opts.org)}". The organisations are: ${orgs.join(', ') || 'none'}.`)
-    owner = { org: hits[0]! }
+    if (hits.length > 1) throw new Error(`More than one organisation matches "${cleanText(opts.org)}". Type more of its marker.`)
+    owner = hits.length ? { org: hits[0]! } : { ownerLabel: cleanLabel(opts.org), ownerKind: 'organisation' }
   }
+  if (owner.ownerLabel === '') throw new Error('The account or organisation needs a name.')
   const budget: UsageBudget = { id: randomBytes(3).toString('hex'), provider, ...owner, amount, unit, ...(worth ? { worth } : {}), renews: opts.once ? 'once' : 'monthly', from, ...(opts.end ? { end: opts.end } : {}), typedAt: now.toISOString() }
   const config = await readConfig()
   config.usageBudgets = [...(config.usageBudgets ?? []), budget]
@@ -346,6 +418,37 @@ export async function removeBudget(id: string): Promise<string> {
   config.usageBudgets = rest.length ? rest : undefined
   await saveConfig(config)
   return `Budget ${cleanText(id)} removed.`
+}
+
+export async function addPlan(providerName: string, label: string, opts: { plan?: string; price?: string; currency?: string; count?: string; from?: string; end?: string }, now = new Date()): Promise<string> {
+  const provider = cleanText(providerName).toLowerCase()
+  if (!/^[a-z0-9][a-z0-9._-]{0,39}$/.test(provider)) throw new Error(`The provider must be one word such as claude or cursor; got "${cleanText(providerName)}".`)
+  const name = cleanLabel(label)
+  const plan = cleanLabel(opts.plan ?? '')
+  if (!name || !plan) throw new Error('A typed plan line needs a label and --plan <name>.')
+  const monthly = Number(opts.price)
+  if (opts.price === undefined || !Number.isFinite(monthly) || monthly < 0) throw new Error('A typed plan line needs --price <amount a month for one seat>, 0 or more.')
+  const currency = (opts.currency ?? 'USD').trim().toUpperCase()
+  if (!/^[A-Z]{3}$/.test(currency)) throw new Error(`The currency must be a three-letter code such as USD or EUR; got "${cleanText(opts.currency ?? '')}".`)
+  const count = Number(opts.count ?? 1)
+  if (!Number.isInteger(count) || count < 1) throw new Error('--count must be a whole number of 1 or more.')
+  const from = opts.from ?? day(now)
+  if (!isDate(from)) throw new Error(`--from must be a date written YYYY-MM-DD; got "${cleanText(from)}".`)
+  if (opts.end !== undefined && (!isDate(opts.end) || opts.end < from)) throw new Error(`--end must be a date written YYYY-MM-DD, on or after ${from}; got "${cleanText(opts.end)}".`)
+  const typed: TypedPlan = { id: randomBytes(3).toString('hex'), provider, label: name, plan, monthly, currency, count, from, ...(opts.end ? { end: opts.end } : {}), typedAt: now.toISOString() }
+  const config = await readConfig()
+  config.typedPlans = [...(config.typedPlans ?? []), typed]
+  await saveConfig(config)
+  return `Plan line ${typed.id} added: ${provider} ${name}, ${count} × ${plan} at ${money(monthly, currency)} a month from ${from}.`
+}
+
+export async function removePlan(id: string): Promise<string> {
+  const config = await readConfig()
+  const rest = (config.typedPlans ?? []).filter(p => p.id !== id.trim().toLowerCase())
+  if (rest.length === (config.typedPlans ?? []).length) throw new Error(`No typed plan line has the id "${cleanText(id)}". The ids are in the Account column of \`codeburn plans\`.`)
+  config.typedPlans = rest.length ? rest : undefined
+  await saveConfig(config)
+  return `Plan line ${cleanText(id)} removed.`
 }
 
 function budgetAmount(b: Pick<UsageBudget, 'amount' | 'unit' | 'worth'>): string {
@@ -366,14 +469,19 @@ function renderBudgets(ledger: Ledger, opts: { color?: boolean }): string[] {
 export function renderLedger(ledger: Ledger, opts: { color?: boolean } = {}): string {
   const rows = ledger.lines.map(line => [
     line.provider,
-    line.account ? cleanLabel(line.account.label) : line.withoutAccount ? 'none (whole tool)' : '',
+    line.account ? cleanLabel(line.account.label) : line.typed ? `${cleanLabel(line.typed.label)} (${line.typed.id})` : line.withoutAccount ? 'none (whole tool)' : 'account unknown',
     line.account?.marker ?? '',
     line.plan === null ? 'not recorded' : cleanText(line.plan),
-    line.planFrom.join(', '),
+    line.typed ? 'typed by you, never seen by this tool' : line.planFrom.join(', '),
     line.firstSeen && line.lastSeen ? `${day(line.firstSeen)} to ${day(line.lastSeen)}` : '',
-    line.includedIn ? `included in ${lineName(line.includedIn)}` : line.price ? money(line.price.monthly, line.price.currency) : 'unknown',
+    line.includedIn ? `included in ${lineName(line.includedIn)}`
+      : !line.price ? 'unknown'
+      : line.typed && line.typed.count > 1 ? `${line.typed.count} × ${money(line.price.monthly, line.price.currency)}`
+      : money(line.price.monthly, line.price.currency),
     line.includedIn || !line.price ? '' : priceSource(line),
-    line.state === 'ended' ? `ended ${line.endsOn ?? day(line.lastSeen!)}` : line.endsOn ? `ends on ${line.endsOn}` : line.state,
+    line.state === 'upcoming' ? `starts ${line.typed?.from}`
+      : line.state === 'ended' ? `ended ${line.typed?.end ?? lineEnd(line)}`
+      : line.endsOn ?? line.typed?.end ? `ends on ${line.endsOn ?? line.typed!.end}` : line.state,
   ])
   const columns = ['Provider', 'Account', 'Marker', 'Plan', 'Plan from', 'Seen', 'Price a month', 'Price from', 'State'].map(header => ({ header, right: header === 'Price a month' }))
   const known = Object.entries(ledger.total).map(([currency, monthly]) => money(monthly, currency)).join(', ')

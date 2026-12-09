@@ -165,6 +165,27 @@ describe('codeburn plans', () => {
     expect((await readConfigFile()).usageBudgets.map((b: { id: string }) => b.id)).toEqual(ids.slice(1))
   }, 60_000)
 
+  it('L17: types a plan line for unseen seats, counts it, refuses a price for an unseen marker, and removes it', async () => {
+    await seed()
+    const added = cli(['plans', 'add', 'claude', 'Team seats', '--plan', 'Team', '--price', '20', '--count', '4', '--from', '2026-10-01'])
+    expect(added.status, added.stderr).toBe(0)
+    const out = cli(['plans', '--no-color']).stdout
+    expect(out).toMatch(/Team seats \([0-9a-f]{6}\).*Team.*typed by you, never seen by this tool.*4 × 20\.00 USD/)
+    expect(out).toContain('Total a month, current lines with a known price: 180.00 USD. 3 current lines have no price.')
+    const unseen = cli(['plans', 'price', '7777', '20'])
+    expect(unseen.status).toBe(1)
+    expect(unseen.stderr).toContain('This tool has never seen an account with the marker 7777; for seats it has never seen, type a whole plan line with `codeburn plans add')
+    const id = (await readConfigFile()).typedPlans[0].id
+    expect(cli(['plans', 'remove-plan', id]).status).toBe(0)
+    expect((await readConfigFile()).typedPlans).toBeUndefined()
+  }, 60_000)
+
+  it('R13: a budget can name an organisation the tool has never seen', async () => {
+    await seed()
+    expect(cli(['plans', 'budget', 'claude', '500', '--org', 'Client org']).status).toBe(0)
+    expect(cli(['plans', '--no-color']).stdout).toContain('Client org (organisation never seen)')
+  }, 60_000)
+
   it('L8: the account-less plan setting shows as its own line with how to remove or attach it', async () => {
     await seed({ plans: { claude: { id: 'claude-max', monthlyUsd: 200, setAt: '2026-07-10T10:00:00Z' } } })
     const out = cli(['plans', '--no-color']).stdout

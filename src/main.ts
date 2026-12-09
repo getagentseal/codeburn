@@ -2556,7 +2556,7 @@ program
 
 program
   .command('plans [action] [account] [value]')
-  .description('What you have bought: one line per subscription and account, from what CodeBurn already keeps. plans list, price <account> <amount>, remove-price <account>, include <account> <other account>, remove-include <account>, end <account> <YYYY-MM-DD>, remove-end <account>, budget <provider> <amount>, remove-budget <id>')
+  .description('What you have bought: one line per subscription and account, from what CodeBurn already keeps. plans list, price <account> <amount>, remove-price <account>, include <account> <other account>, remove-include <account>, end <account> <YYYY-MM-DD>, remove-end <account>, budget <provider> <amount>, remove-budget <id>, add <provider> <label> --plan <name> --price <amount>, remove-plan <id>')
   .option('--format <format>', 'Output format: table, json', 'table')
   .option('--currency <code>', 'Currency of a typed price (default USD)')
   .option('--from <date>', 'Day a typed price or budget applies from, YYYY-MM-DD (default today)')
@@ -2565,11 +2565,14 @@ program
   .option('--account <account>', 'The account a budget belongs to')
   .option('--org <org>', 'The organisation a budget belongs to')
   .option('--once', 'The budget was bought once and does not renew')
-  .option('--end <date>', 'Last day of a budget, YYYY-MM-DD')
+  .option('--end <date>', 'Last day of a budget or typed plan line, YYYY-MM-DD')
+  .option('--plan <name>', 'Plan name of a typed plan line')
+  .option('--price <amount>', 'Monthly price of one seat on a typed plan line')
+  .option('--count <n>', 'How many seats a typed plan line has (default 1)')
   .option('--no-color', 'Disable ANSI colors')
-  .action(async (action: string | undefined, account: string | undefined, value: string | undefined, opts: { format: string; currency?: string; from?: string; unit?: string; worth?: string; account?: string; org?: string; once?: boolean; end?: string; color?: boolean }) => {
+  .action(async (action: string | undefined, account: string | undefined, value: string | undefined, opts: { format: string; currency?: string; from?: string; unit?: string; worth?: string; account?: string; org?: string; once?: boolean; end?: string; plan?: string; price?: string; count?: string; color?: boolean }) => {
     assertFormat(opts.format, ['table', 'json'], 'plans')
-    const { addBudget, includeLine, ledgerNotes, removeBudget, readLedger, removeEnd, removeInclude, removePrices, renderLedger, typeEnd, typePrice } = await import('./plan-ledger.js')
+    const { addBudget, addPlan, includeLine, ledgerNotes, removeBudget, removePlan, readLedger, removeEnd, removeInclude, removePrices, renderLedger, typeEnd, typePrice } = await import('./plan-ledger.js')
     try {
       if (!action || action === 'list') {
         const ledger = await readLedger()
@@ -2590,8 +2593,12 @@ program
         console.log(`\n  ${await addBudget(account, Number(value), opts)}\n`)
       } else if (action === 'remove-budget' && account) {
         console.log(`\n  ${await removeBudget(account)}\n`)
+      } else if (action === 'add' && account && value) {
+        console.log(`\n  ${await addPlan(account, value, opts)}\n`)
+      } else if (action === 'remove-plan' && account) {
+        console.log(`\n  ${await removePlan(account)}\n`)
       } else {
-        console.error('\n  Usage: codeburn plans list | price <account> <amount> [--currency EUR] [--from YYYY-MM-DD] | remove-price <account> | include <account> <other account> | remove-include <account> | end <account> <YYYY-MM-DD> | remove-end <account> | budget <provider> <amount> [--unit USD|<credit> --worth <n>] [--account a | --org o] [--once] [--from d] [--end d] | remove-budget <id>\n')
+        console.error('\n  Usage: codeburn plans list | price <account> <amount> [--currency EUR] [--from YYYY-MM-DD] | remove-price <account> | include <account> <other account> | remove-include <account> | end <account> <YYYY-MM-DD> | remove-end <account> | budget <provider> <amount> [--unit USD|<credit> --worth <n>] [--account a | --org o] [--once] [--from d] [--end d] | remove-budget <id> | add <provider> <label> --plan <name> --price <amount> [--count n] [--currency EUR] [--from d] [--end d] | remove-plan <id>\n')
         process.exitCode = 1
       }
     } catch (err) {
