@@ -1,4 +1,5 @@
-import { readFile, writeFile, mkdir, rename } from 'fs/promises'
+import { readFile, writeFile, mkdir, open, rename, rm, stat } from 'fs/promises'
+import { constants } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { randomBytes } from 'crypto'
@@ -18,21 +19,28 @@ export type Plan = {
   setAt: string
 }
 
-/** A monthly price typed for one account and plan; `account` is the Claude account marker, absent for a provider with no accounts. */
-export type AccountPrice = { provider: string; account?: string; plan?: string; monthly: number; currency: string; from: string; typedAt: string }
+/** Names one plan line: an account's plan (`account` is the account marker, absent for a provider with no accounts),
+ *  or a typed plan line by its id. Amounts are whole minor units (cents). */
+export type LineKey = { provider: string; account?: string; plan?: string; typedPlan?: string }
 
-/** The current line of one account is paid for by the purchase of another line. */
-export type AccountLink = { provider: string; account?: string; inProvider: string; inAccount?: string; inPlan?: string }
+/** A monthly price typed for one line. */
+export type AccountPrice = LineKey & { cents: number; currency: string; from: string; typedAt: string }
+
+/** A list price typed for one line; shown beside what is paid, never counted. */
+export type TypedListPrice = LineKey & { cents: number; currency: string; typedAt: string }
+
+/** One line is paid for by the purchase of another line. */
+export type AccountLink = { line: LineKey; in: LineKey }
 
 /** A typed last day for one account's plan. */
-export type PlanEnd = { provider: string; account?: string; plan: string; end: string }
+export type PlanEnd = LineKey & { plan: string; end: string }
 
 /** A usage budget (API or provider credits), never a seat. Neither `account`, `org` nor `ownerLabel` means the person as a whole;
  *  `ownerLabel` names an account or organisation the tool has never seen. `worth` is set for a named credit, absent when `unit` is a currency. */
-export type UsageBudget = { id: string; provider: string; account?: string; org?: string; ownerLabel?: string; ownerKind?: 'account' | 'organisation'; amount: number; unit: string; worth?: { amount: number; currency: string }; renews: 'monthly' | 'once'; from: string; end?: string; typedAt: string }
+export type UsageBudget = { id: string; provider: string; account?: string; org?: string; ownerLabel?: string; ownerKind?: 'account' | 'organisation'; amountCents: number; unit: string; worth?: { micros: number; currency: string }; renews: 'monthly' | 'once'; from: string; end?: string; typedAt: string }
 
 /** A plan line for seats the tool has never seen. */
-export type TypedPlan = { id: string; provider: string; label: string; plan: string; monthly: number; currency: string; count: number; from: string; end?: string; typedAt: string }
+export type TypedPlan = { id: string; provider: string; label: string; plan: string; cents: number; currency: string; count: number; from: string; end?: string; typedAt: string }
 
 export type PlanConfig = Omit<Plan, 'provider' | 'setAt'> & Partial<Pick<Plan, 'provider' | 'setAt'>>
 export type PlanConfigMap = Partial<Record<PlanProvider, PlanConfig>>
@@ -47,6 +55,8 @@ export type CodeburnConfig = {
   plans?: PlanConfigMap
   // Typed with `codeburn plans price`; never overwritten by a list price.
   accountPrices?: AccountPrice[]
+  // Set with `codeburn plans list-price`; never counted.
+  listPrices?: TypedListPrice[]
   // Set with `codeburn plans include`.
   includedIn?: AccountLink[]
   // Set with `codeburn plans end`.
@@ -261,6 +271,54 @@ export async function clearPlan(provider?: PlanProvider): Promise<void> {
   delete config.plan
   delete config.plans
   await saveConfig(config)
+}
+
+// On macOS, O_EXLOCK takes the same flock(LOCK_EX) on `.config.lock` that the desktop app takes; Node names no constant for it.
+const O_EXLOCK_DARWIN = 0x20
+
+async function withConfigLock<T>(body: () => Promise<T>): Promise<T> {
+  await mkdir(getConfigDir(), { recursive: true })
+  const path = join(getConfigDir(), '.config.lock')
+  if (process.platform === 'darwin') {
+    const handle = await open(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | O_EXLOCK_DARWIN, 0o600)
+    try {
+      return await body()
+    } finally {
+      await handle.close()
+    }
+  }
+  if (process.platform === 'win32') {
+    // The Windows app's convention: a create-new lock file, removed on release, abandoned after 30 s.
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const handle = await open(path, 'wx').catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'EEXIST') throw err
+        return undefined
+      })
+      if (handle) {
+        try {
+          return await body()
+        } finally {
+          await handle.close()
+          await rm(path, { force: true })
+        }
+      }
+      const age = await stat(path).then(s => Date.now() - s.mtimeMs, () => 0)
+      if (age > 30_000) await rm(path, { force: true }).catch(() => {})
+      else await new Promise(resolve => setTimeout(resolve, 40))
+    }
+    throw new Error(`${path} is held by another process; nothing was saved.`)
+  }
+  // ponytail: Node's standard library has no flock on Linux, so these writes are unlocked there; take the lock when a flock binding is allowed.
+  return body()
+}
+
+/** Reads, changes and writes config.json under the config lock the desktop apps take; the file is replaced in one rename. */
+export async function updateConfig(change: (config: CodeburnConfig) => void): Promise<void> {
+  await withConfigLock(async () => {
+    const config = await readConfig()
+    change(config)
+    await saveConfig(config)
+  })
 }
 
 export function getConfigFilePath(): string {

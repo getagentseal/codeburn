@@ -602,6 +602,9 @@ program.hook('preAction', async (thisCommand, actionCommand) => {
     }
     process.env.TZ = tz
   }
+  if (thisCommand.opts<{ verbose?: boolean }>().verbose) {
+    process.env['CODEBURN_VERBOSE'] = '1'
+  }
   // `plans` reads only its own stores; the currency load below can fetch exchange rates.
   if (actionCommand.name() === 'plans') return
   const config = await readConfig()
@@ -614,9 +617,6 @@ program.hook('preAction', async (thisCommand, actionCommand) => {
   setProxyPaths(config.proxyPaths ?? [])
   setProjectLinks(config.projectLinks)
   setIncludeGatewayInTotals(config.includeGatewayInTotals === true)
-  if (thisCommand.opts<{ verbose?: boolean }>().verbose) {
-    process.env['CODEBURN_VERBOSE'] = '1'
-  }
   await loadCurrency()
 })
 
@@ -2555,11 +2555,23 @@ program
   })
 
 program
-  .command('plans [action] [account] [value]')
-  .description('What you have bought: one line per subscription and account, from what CodeBurn already keeps. plans list, price <account> <amount>, remove-price <account>, include <account> <other account>, remove-include <account>, end <account> <YYYY-MM-DD>, remove-end <account>, budget <provider> <amount>, remove-budget <id>, add <provider> <label> --plan <name> --price <amount>, remove-plan <id>')
+  .command('plans [action] [line] [value]')
+  .description('What you have bought: one line per subscription and account, from what CodeBurn already keeps')
+  .addHelpText('after', `
+Actions (a line is its id from the first column, or an account marker or label for that account's current line):
+  plans [list] [--format json] [--wide]
+  plans price <line> <amount> [--currency EUR] [--from YYYY-MM-DD]     plans remove-price <line>
+  plans list-price <line> <amount> [--currency EUR]                     plans remove-list-price <line>
+  plans include <line> <other line>                                      plans remove-include <line>
+  plans end <line> <YYYY-MM-DD>                                          plans remove-end <line>
+  plans add <provider> <label> --plan <name> --price <amount> [--count n] [--currency EUR] [--from d] [--end d]
+  plans remove-plan <id>
+  plans budget <provider> <amount> [--unit USD | --unit <credit> --worth <n>] [--account a | --org o] [--once] [--from d] [--end d]
+  plans remove-budget <id>`)
   .option('--format <format>', 'Output format: table, json', 'table')
-  .option('--currency <code>', 'Currency of a typed price (default USD)')
-  .option('--from <date>', 'Day a typed price or budget applies from, YYYY-MM-DD (default today)')
+  .option('--wide', 'One row per line with every column, wider than 120 characters')
+  .option('--currency <code>', 'Currency of a typed price, list price or credit worth (default USD)')
+  .option('--from <date>', 'Day a typed price, plan line or budget applies from, YYYY-MM-DD (default today)')
   .option('--unit <unit>', 'Budget unit: a currency code (default USD) or a credit name with --worth')
   .option('--worth <n>', 'Value of one named credit, in --currency')
   .option('--account <account>', 'The account a budget belongs to')
@@ -2570,35 +2582,31 @@ program
   .option('--price <amount>', 'Monthly price of one seat on a typed plan line')
   .option('--count <n>', 'How many seats a typed plan line has (default 1)')
   .option('--no-color', 'Disable ANSI colors')
-  .action(async (action: string | undefined, account: string | undefined, value: string | undefined, opts: { format: string; currency?: string; from?: string; unit?: string; worth?: string; account?: string; org?: string; once?: boolean; end?: string; plan?: string; price?: string; count?: string; color?: boolean }) => {
+  .action(async (action: string | undefined, line: string | undefined, value: string | undefined, opts: { format: string; wide?: boolean; currency?: string; from?: string; unit?: string; worth?: string; account?: string; org?: string; once?: boolean; end?: string; plan?: string; price?: string; count?: string; color?: boolean }) => {
     assertFormat(opts.format, ['table', 'json'], 'plans')
-    const { addBudget, addPlan, includeLine, ledgerNotes, removeBudget, removePlan, readLedger, removeEnd, removeInclude, removePrices, renderLedger, typeEnd, typePrice } = await import('./plan-ledger.js')
+    const ledger = await import('./plan-ledger.js')
+    const run: Record<string, (() => Promise<string>) | undefined> = {
+      price: line && value !== undefined ? () => ledger.typePrice(line, value, opts) : undefined,
+      'remove-price': line ? () => ledger.removePrices(line) : undefined,
+      'list-price': line && value !== undefined ? () => ledger.typeListPrice(line, value, opts) : undefined,
+      'remove-list-price': line ? () => ledger.removeListPrice(line) : undefined,
+      include: line && value ? () => ledger.includeLine(line, value) : undefined,
+      'remove-include': line ? () => ledger.removeInclude(line) : undefined,
+      end: line && value ? () => ledger.typeEnd(line, value) : undefined,
+      'remove-end': line ? () => ledger.removeEnd(line) : undefined,
+      budget: line && value !== undefined ? () => ledger.addBudget(line, value, opts) : undefined,
+      'remove-budget': line ? () => ledger.removeBudget(line) : undefined,
+      add: line && value ? () => ledger.addPlan(line, value, opts) : undefined,
+      'remove-plan': line ? () => ledger.removePlan(line) : undefined,
+    }
     try {
       if (!action || action === 'list') {
-        const ledger = await readLedger()
-        console.log(opts.format === 'json' ? JSON.stringify({ ...ledger, notes: ledgerNotes(ledger) }, null, 2) : `\n${renderLedger(ledger, { color: opts.color })}\n`)
-      } else if (action === 'price' && account && value !== undefined) {
-        console.log(`\n  ${await typePrice(account, Number(value), opts)}\n`)
-      } else if (action === 'remove-price' && account) {
-        console.log(`\n  ${await removePrices(account)}\n`)
-      } else if (action === 'include' && account && value) {
-        console.log(`\n  ${await includeLine(account, value)}\n`)
-      } else if (action === 'remove-include' && account) {
-        console.log(`\n  ${await removeInclude(account)}\n`)
-      } else if (action === 'end' && account && value) {
-        console.log(`\n  ${await typeEnd(account, value)}\n`)
-      } else if (action === 'remove-end' && account) {
-        console.log(`\n  ${await removeEnd(account)}\n`)
-      } else if (action === 'budget' && account && value !== undefined) {
-        console.log(`\n  ${await addBudget(account, Number(value), opts)}\n`)
-      } else if (action === 'remove-budget' && account) {
-        console.log(`\n  ${await removeBudget(account)}\n`)
-      } else if (action === 'add' && account && value) {
-        console.log(`\n  ${await addPlan(account, value, opts)}\n`)
-      } else if (action === 'remove-plan' && account) {
-        console.log(`\n  ${await removePlan(account)}\n`)
+        const read = await ledger.readLedger()
+        console.log(opts.format === 'json' ? ledger.ledgerJson(read) : `\n${ledger.renderLedger(read, { color: opts.color, wide: opts.wide })}\n`)
+      } else if (run[action]) {
+        console.log(`\n  ${await run[action]!()}\n`)
       } else {
-        console.error('\n  Usage: codeburn plans list | price <account> <amount> [--currency EUR] [--from YYYY-MM-DD] | remove-price <account> | include <account> <other account> | remove-include <account> | end <account> <YYYY-MM-DD> | remove-end <account> | budget <provider> <amount> [--unit USD|<credit> --worth <n>] [--account a | --org o] [--once] [--from d] [--end d] | remove-budget <id> | add <provider> <label> --plan <name> --price <amount> [--count n] [--currency EUR] [--from d] [--end d] | remove-plan <id>\n')
+        console.error('\n  Usage: see `codeburn plans --help`.\n')
         process.exitCode = 1
       }
     } catch (err) {
