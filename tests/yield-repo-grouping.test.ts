@@ -261,3 +261,54 @@ describe('yield sessions with no git repository to check', () => {
     }
   })
 })
+
+describe('yield git listings', () => {
+  it('reads a main branch whose commit list is larger than 1 MB', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'codeburn-yield-long-'))
+    try {
+      initRepo(repoDir)
+      // 30,000 commits: `git log --format=%H` alone prints about 1.2 MB.
+      const start = Date.parse('2024-01-01T00:00:00Z') / 1000
+      const stream = Array.from({ length: 30_000 }, (_, i) =>
+        `commit refs/heads/main\ncommitter T <t@example.com> ${start + i * 60} +0000\ndata 1\nx\n`).join('')
+      execFileSync('git', ['fast-import', '--quiet'], { cwd: repoDir, input: stream })
+      git(repoDir, ['reset', '-q', '--hard', 'main'])
+      git(repoDir, ['switch', '-q', '-c', 'feature'])
+      await writeFile(join(repoDir, 'feature.txt'), 'feature\n')
+      commitAt(repoDir, 'feat: before the window', '2025-12-20T10:00:00Z')
+      git(repoDir, ['switch', '-q', 'main'])
+      // The session's only commit is a merge: no patch of its own, so only
+      // the ancestor list can show it is on main.
+      git(repoDir, ['merge', '--no-ff', '-q', '-m', 'merge feature', 'feature'], {
+        GIT_AUTHOR_DATE: '2026-01-01T10:30:00Z',
+        GIT_COMMITTER_DATE: '2026-01-01T10:30:00Z',
+      })
+
+      parseAllSessionsMock.mockResolvedValue([{ project: 'app', projectPath: repoDir, sessions: [makeSession({ sessionId: 'merger' })] } as ProjectSummary])
+      const summary = await computeYield(range)
+      expect(summary.details[0]).toMatchObject({ sessionId: 'merger', category: 'productive', commitCount: 1 })
+    } finally {
+      await rm(repoDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('reports a session untracked, not productive or abandoned, when git cannot list the history', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'codeburn-yield-broken-'))
+    try {
+      initRepo(repoDir)
+      for (const iso of ['2025-06-01T09:00:00Z', '2025-06-02T09:00:00Z', '2026-01-01T10:30:00Z']) {
+        await writeFile(join(repoDir, 'file.txt'), `${iso}\n`)
+        commitAt(repoDir, iso, iso)
+      }
+      // A missing old object: the tip still resolves, a full history walk fails.
+      const root = git(repoDir, ['rev-list', '--max-parents=0', 'HEAD'])
+      await rm(join(repoDir, '.git', 'objects', root.slice(0, 2), root.slice(2)))
+
+      parseAllSessionsMock.mockResolvedValue([{ project: 'app', projectPath: repoDir, sessions: [makeSession({ sessionId: 'unreadable' })] } as ProjectSummary])
+      const summary = await computeYield(range)
+      expect(summary.details[0]).toMatchObject({ sessionId: 'unreadable', category: 'untracked' })
+    } finally {
+      await rm(repoDir, { recursive: true, force: true })
+    }
+  })
+})

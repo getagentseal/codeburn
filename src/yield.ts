@@ -60,9 +60,17 @@ type SessionYieldJson = Omit<SessionYield, 'cost'> & {
 
 const SAFE_REF_PATTERN = /^[A-Za-z0-9._/\-]+$/
 
+// Node's 1 MB default would cut off a commit or tree list from a long history.
+const GIT_MAX_BUFFER = 512 * 1024 * 1024
+
+/** Throws when git fails or its output overflows: for lists a verdict depends on. */
+function listGit(args: string[], cwd: string, input?: string): string {
+  return execFileSync('git', args, { cwd, input, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
+}
+
 function runGit(args: string[], cwd: string): string | null {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
+    return listGit(args, cwd)
   } catch {
     return null
   }
@@ -278,10 +286,10 @@ type SessionAttribution = {
  *    looked productive even after its work was thrown away.
  */
 function getRevertedShas(cwd: string): Set<string> {
-  const bodies = runGit(
+  const bodies = listGit(
     ['log', '--all', '--grep=^This reverts commit', '--format=%B%x1e'],
     cwd,
-  ) ?? ''
+  )
   const set = new Set<string>()
   const re = /This reverts commit ([0-9a-f]{7,40})/g
   let m: RegExpExecArray | null
@@ -297,7 +305,7 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
 
   // --reflog: a squash-merged branch is often deleted, leaving its commits
   // reachable only from reflogs; without it they could never be attributed.
-  const log = runGit(
+  const log = listGit(
     ['log', '--all', '--reflog', `--since=${sinceStr}`, `--until=${untilStr}`, '--format=%H|%aI|%ct|%T'],
     cwd
   )
@@ -305,7 +313,7 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
   if (!log) return []
 
   const mainCommits = new Set(mainRefs.length === 0 ? [] :
-    (runGit(['log', ...mainRefs, '--format=%H'], cwd) ?? '').split('\n').filter(Boolean)
+    listGit(['log', ...mainRefs, '--format=%H'], cwd).split('\n').filter(Boolean)
   )
   const revertedShas = getRevertedShas(cwd)
   const isReverted = (sha: string) => revertedShas.has(sha.toLowerCase()) ||
@@ -338,20 +346,12 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: read
 const SHIP_LOOKBACK_MS = 24 * 60 * 60 * 1000
 const SHIP_LOOKAHEAD_MS = 30 * 24 * 60 * 60 * 1000
 
-function runGitWithInput(args: string[], cwd: string, input: string): string {
-  try {
-    return execFileSync('git', args, { cwd, input, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 512 * 1024 * 1024 })
-  } catch {
-    return ''
-  }
-}
-
 /** `<sha> -> <patch-id>` for the commits a `git log -p` selection prints. */
 function patchIds(cwd: string, logArgs: string[], input = ''): Map<string, string> {
-  const diff = runGitWithInput(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', ...logArgs], cwd, input)
+  const diff = listGit(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', ...logArgs], cwd, input)
   const ids = new Map<string, string>()
   if (!diff) return ids
-  for (const line of runGitWithInput(['patch-id', '--stable'], cwd, diff).split('\n')) {
+  for (const line of listGit(['patch-id', '--stable'], cwd, diff).split('\n')) {
     const [patchId, sha] = line.split(' ')
     if (patchId && sha) ids.set(sha, patchId)
   }
@@ -383,7 +383,7 @@ function findShippedOffMain(
   ]
 
   const latestByTree = new Map<string, { sha: string; committedAt: number }>()
-  for (const line of (runGit(['log', ...mainRefs, ...window, '--format=%H %T %ct'], cwd) ?? '').split('\n')) {
+  for (const line of listGit(['log', ...mainRefs, ...window, '--format=%H %T %ct'], cwd).split('\n')) {
     const [sha, tree, committed] = line.split(' ')
     if (!sha || !tree || !committed) continue
     const seen = latestByTree.get(tree)
@@ -412,7 +412,7 @@ function findShippedOffMain(
 
   const offMainShas = new Set(offMain.map(commit => commit.sha))
   const sinceSeconds = (since.getTime() - SHIP_LOOKBACK_MS) / 1000
-  const refs = runGit(['for-each-ref', '--format=%(refname) %(tree) %(committerdate:unix)', 'refs/heads', 'refs/remotes'], cwd) ?? ''
+  const refs = listGit(['for-each-ref', '--format=%(refname) %(tree) %(committerdate:unix)', 'refs/heads', 'refs/remotes'], cwd)
   for (const line of refs.split('\n')) {
     const [ref, tree, committed] = line.split(' ')
     if (!ref || !tree || !committed || mainRefs.includes(ref) || ref.endsWith('/HEAD')) continue
@@ -420,7 +420,7 @@ function findShippedOffMain(
     if (Number(committed) < sinceSeconds) continue
     const twin = mainAfter(tree, Number(committed))
     if (!twin) continue
-    for (const sha of (runGit(['rev-list', ref, '--not', ...mainRefs], cwd) ?? '').split('\n')) {
+    for (const sha of listGit(['rev-list', ref, '--not', ...mainRefs], cwd).split('\n')) {
       if (offMainShas.has(sha) && !shipped.has(sha)) shipped.set(sha, twin)
     }
   }
@@ -507,7 +507,7 @@ function buildMergedBranchIndex(
 ): MergedBranchIndex | null {
   if (wanted.size === 0 || mainRefs.length === 0) return null
 
-  const mainLog = runGit(['log', ...mainRefs, '--format=%T %ct'], gitDir) ?? ''
+  const mainLog = listGit(['log', ...mainRefs, '--format=%T %ct'], gitDir)
   const mainTrees = new Map<string, number>()
   for (const line of mainLog.split('\n')) {
     const [tree, committed] = line.split(' ')
@@ -517,7 +517,7 @@ function buildMergedBranchIndex(
   // Collect EVERY matching ref per branch name: a stale local copy that does
   // not qualify must not hide a remote-tracking ref that does (and vice
   // versa), so all candidates become evidence rather than first-wins.
-  const allRefs = (runGit(['for-each-ref', 'refs/heads', 'refs/remotes', '--format=%(refname:short)'], gitDir) ?? '')
+  const allRefs = listGit(['for-each-ref', 'refs/heads', 'refs/remotes', '--format=%(refname:short)'], gitDir)
     .split('\n').map(l => l.trim()).filter(Boolean)
   const branches = new Map<string, BranchEvidence[]>()
   for (const branch of wanted) {
@@ -649,7 +649,7 @@ type RepoGroup = {
   ownIdentity: boolean[]
   /** A directory to run further git queries in (remote lookup); null when the group has no git identity. */
   gitDir: string | null
-  /** False for a repository with no commit on any ref: nothing to judge against. */
+  /** False for a repository with no commit on any ref, or whose commits git could not list: nothing to judge against. */
   hasHistory: boolean
 }
 
@@ -684,13 +684,21 @@ function buildRepoGroups(
 
       let group = repoGroups.get(groupKey)
       if (!group) {
+        let commits: CommitInfo[] | null = []
+        if (identity) {
+          try {
+            commits = getCommitsInRange(identity.gitDir, range.start, range.end, getMainRefs(identity.gitDir))
+          } catch {
+            commits = null
+          }
+        }
         group = {
-          commits: identity ? getCommitsInRange(identity.gitDir, range.start, range.end, getMainRefs(identity.gitDir)) : [],
+          commits: commits ?? [],
           sessions: [],
           projectNames: [],
           ownIdentity: [],
           gitDir: identity?.gitDir ?? null,
-          hasHistory: identity !== null && !!runGit(['rev-list', '-n', '1', '--all'], identity.gitDir),
+          hasHistory: identity !== null && commits !== null && !!runGit(['rev-list', '-n', '1', '--all'], identity.gitDir),
         }
         repoGroups.set(groupKey, group)
       }
@@ -712,7 +720,8 @@ type JudgedSession = {
   lostTo: ReadonlySet<SessionSummary>
   hasHistory: boolean
   /** Lazy: the branch-name squash rescue reads git, so it runs only when a verdict needs it. */
-  rescued: () => boolean
+  /** Null when the check could not be completed (git failed). */
+  rescued: () => boolean | null
 }
 
 /**
@@ -771,12 +780,17 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     for (const session of group.sessions) {
       for (const branch of sessionBranches(session)) groupBranches.add(branch)
     }
-    let mergedBranchIndex: MergedBranchIndex | null | undefined
-    const rescueIfShipped = (session: SessionSummary, branches: ReadonlySet<string>): boolean => {
+    let mergedBranchIndex: MergedBranchIndex | null | 'failed' | undefined
+    const rescueIfShipped = (session: SessionSummary, branches: ReadonlySet<string>): boolean | null => {
       if (groupBranches.size === 0 || !group.gitDir) return false
       if (mergedBranchIndex === undefined) {
-        mergedBranchIndex = buildMergedBranchIndex(group.gitDir, getMainBranch(group.gitDir), getMainRefs(group.gitDir), groupBranches)
+        try {
+          mergedBranchIndex = buildMergedBranchIndex(group.gitDir, getMainBranch(group.gitDir), getMainRefs(group.gitDir), groupBranches)
+        } catch {
+          mergedBranchIndex = 'failed'
+        }
       }
+      if (mergedBranchIndex === 'failed') return null
       return mergedBranchIndex !== null && sessionBranchShipped(session, branches, mergedBranchIndex)
     }
 
@@ -817,7 +831,12 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     // on main AND whose own commits overlap this session's window, the
     // session's work demonstrably shipped and it is productive. Reverted
     // stays reverted: that verdict already describes shipped-then-undone.
-    if ((category === 'abandoned' || category === 'ambiguous') && member.rescued()) category = 'productive'
+    if (category === 'abandoned' || category === 'ambiguous') {
+      const rescued = member.rescued()
+      // A check git could not complete is no verdict either way.
+      if (rescued === null) category = 'untracked'
+      else if (rescued) category = 'productive'
+    }
     // No repository resolved (not a repo, folder gone, git missing or failing),
     // or a repository with no commit on any ref: no history to judge against.
     if (!member.hasHistory) category = 'untracked'
