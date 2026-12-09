@@ -1077,7 +1077,7 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('amender')).toBe('productive')
   })
 
-  it('(Recorded) takes a held commit as on main when any repository that has it shows it there', async () => {
+  it('(Recorded) gives the repository a call names no trust: its unpushed local main is no proof', async () => {
     const { target } = await setup()
     const clone = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-stale-'))
     dirs.push(clone)
@@ -1088,12 +1088,12 @@ describe('yield R6: a session whose own folder has no history is judged where it
     git(clone, ['fetch', '-q', 'origin'])
     git(target, ['switch', '-q', 'main'])
     git(target, ['merge', '-q', '--ff-only', 'feature'])
-    const { category } = await run([
+    const row = (await run([
       { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
       { projectPath: clone, sessions: [makeSession({ sessionId: 'rec', firstTimestamp: '2025-12-31T11:00:00.000Z', lastTimestamp: '2025-12-31T11:00:00.000Z', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -F msg.txt`, commits: [x] }]]]) })] },
-    ])
+    ])).summary.details.find(d => d.sessionId === 'rec')
 
-    expect(category('rec')).toBe('productive')
+    expect(row).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
   })
 
   it('(Recorded) takes another clone as proof of main only through its remote-tracking main, unless it is the only one with the commit', async () => {
@@ -1226,7 +1226,6 @@ describe('yield R6: a session whose own folder has no history is judged where it
     git(target, ['switch', '-q', '-c', 'feature'])
     await commitIn(target, 'x.txt', 'feat: on main where the call ran', '2026-01-01T10:31:00Z')
     const x = git(target, ['rev-parse', 'HEAD'])
-    git(clone, ['fetch', '-q', 'origin'])
     git(target, ['switch', '-q', 'main'])
     git(target, ['merge', '-q', '--ff-only', 'feature'])
     const { summary } = await run([

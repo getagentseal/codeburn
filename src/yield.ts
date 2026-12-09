@@ -1501,10 +1501,9 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     }
   }
   // One claim per commit id, found first where the call ran, then where the session worked.
-  const trustedRepos = (member: JudgedSession, ranIn: WorkRepo[]) =>
-    [...ranIn.map(repo => repo.identity.key), member.repoKey, places.get(member)?.key].filter((key): key is string => !!key)
-  const lookupOrder = (member: JudgedSession, ranIn: WorkRepo[]) => [...new Set([...trustedRepos(member, ranIn), ...resolved.keys()])]
-  const recorded = new Map<string, Claim<JudgedSession> & { ranIn?: WorkRepo[] }>()
+  const trustedRepos = (member: JudgedSession) => [member.repoKey, places.get(member)?.key].filter((key): key is string => !!key)
+  const lookupOrder = (member: JudgedSession, ranIn: WorkRepo[] = []) => [...new Set([...ranIn.map(repo => repo.identity.key), ...trustedRepos(member), ...resolved.keys()])]
+  const recorded = new Map<string, Claim<JudgedSession>>()
   for (const { member, at, ids, ranIn } of recordedCalls) {
     for (const id of ids) {
       const key = lookupOrder(member, ranIn).find(k => resolved.get(k)?.has(id))
@@ -1513,12 +1512,10 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       // Created by the call: a cherry-pick, rebase or amend of older work keeps the old author time.
       if (!madeAfter(Number(committed), at) || !madeAfter(Number(authored), at)) continue
       claim(recorded, sha, member, at)
-      const holder = recorded.get(sha)!
-      if (holder.owner === member && holder.score === at) holder.ranIn = ranIn
     }
   }
-  const held = new Map([...recorded].filter(([, { tie }]) => !tie).map(([sha, { owner, ranIn = [] }]) => [sha, { owner, ranIn }]))
-  for (const { owner } of held.values()) found.add(owner)
+  const held = new Map([...recorded].filter(([, { tie }]) => !tie).map(([sha, { owner }]) => [sha, owner]))
+  for (const owner of held.values()) found.add(owner)
 
   // Time windows share out the commits no recorded id holds.
   for (const [groupKey, group] of repoGroups) {
@@ -1537,12 +1534,12 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     return remotes.get(key)!
   }
   const credited = [
-    // Another clone's own main may hold work never pushed or pushed to a fork. A recorded commit's main
-    // counts where the call that made it ran, in the session's own folder and where it worked, or in the
-    // one repository that has it; elsewhere only a remote-tracking main of the same origin counts.
-    ...[...held].map(([sha, { owner, ranIn }]) => {
-      const all = lookupOrder(owner, ranIn).filter(k => copies.get(sha)!.has(k))
-      const trusted = all.length === 1 ? all : trustedRepos(owner, ranIn)
+    // Another clone's own main may hold work never pushed or pushed to a fork, and a folder named in a
+    // command proves nothing. A recorded commit's main counts in the session's own repository and where
+    // it worked, or in the one repository that has it; elsewhere only a remote-tracking main of the same origin.
+    ...[...held].map(([sha, owner]) => {
+      const all = lookupOrder(owner).filter(k => copies.get(sha)!.has(k))
+      const trusted = all.length === 1 ? all : trustedRepos(owner)
       const origins = new Set(trusted.flatMap(k => remoteOf(k) ?? []))
       const untrusted = all.filter(k => !trusted.includes(k))
       return { owner, keys: all, untrusted, remoteOnly: untrusted.filter(k => origins.has(remoteOf(k) ?? '')), sha, route: 'recorded' as const }
@@ -1569,25 +1566,21 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
   const lostInfo = judgeLines(lostLines, getMainRefs)
   const remoteOnlyLines = new Map<string, string[]>()
-  const unprovenLines = new Map<string, string[]>()
-  for (const { untrusted, remoteOnly, sha } of credited) {
-    for (const key of untrusted) {
-      const lines = remoteOnly.includes(key) ? remoteOnlyLines : unprovenLines
-      lines.set(key, [...(lines.get(key) ?? []), copies.get(sha)!.get(key)!])
-    }
+  for (const { remoteOnly, sha } of credited) {
+    for (const key of remoteOnly) remoteOnlyLines.set(key, [...(remoteOnlyLines.get(key) ?? []), copies.get(sha)!.get(key)!])
   }
-  const untrustedInfo = new Map([
-    ...judgeLines(remoteOnlyLines, gitDir => getMainRefs(gitDir).filter(ref => ref.startsWith('refs/remotes/'))),
-    ...judgeLines(unprovenLines, () => []),
-  ])
+  const remoteOnlyInfo = judgeLines(remoteOnlyLines, gitDir => getMainRefs(gitDir).filter(ref => ref.startsWith('refs/remotes/')))
   // A commit nothing reaches that no rule shows on main is a lost link, not a
   // verdict: it is left out, and a session with nothing else is untracked.
   const stranded = new Set<JudgedSession>()
   for (const { owner, key } of located) owner.redirect = { repoKey: key, credited: [] }
-  for (const { owner, keys, untrusted, sha, route } of credited) {
+  for (const { owner, keys, untrusted, remoteOnly, sha, route } of credited) {
     const homes = keys.map(key => {
       const reachable = activityOf(key, lookupRepos.get(key)!)?.info.get(sha)
-      return { key, reachable, info: untrusted.includes(key) ? untrustedInfo.get(`${key}\0${sha}`) : reachable ?? lostInfo.get(`${key}\0${sha}`) }
+      const info: CommitInfo | undefined = !untrusted.includes(key) ? reachable ?? lostInfo.get(`${key}\0${sha}`)
+        : remoteOnly.includes(key) ? remoteOnlyInfo.get(`${key}\0${sha}`)
+        : { sha, timestamp: new Date(copies.get(sha)!.get(key)!.split('|')[1]!), inMain: false, wasReverted: false }
+      return { key, reachable, info }
     })
     const home = homes.find(h => h.info?.inMain) ?? homes.find(h => h.reachable && h.info)
     if (home) {
