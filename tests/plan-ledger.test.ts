@@ -170,3 +170,13 @@ describe('plan ledger', () => {
     ])
   })
 })
+
+describe('published Claude list', () => {
+  it('L3: holds Pro, Max 5x, Max 20x and Ultra at the preset amounts, in USD, each with a date', async () => {
+    const { CLAUDE_LIST_PRICES } = await import('../src/plans.js')
+    expect(CLAUDE_LIST_PRICES.map(e => [e.tier, e.monthly, e.currency])).toEqual([
+      ['Pro', 20, 'USD'], ['Max 5x', 100, 'USD'], ['Max 20x', 200, 'USD'], ['Ultra', 200, 'USD'],
+    ])
+    expect(CLAUDE_LIST_PRICES.every(e => /^\d{4}-\d{2}-\d{2}$/.test(e.checked))).toBe(true)
+  })
+})
