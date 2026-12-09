@@ -1009,20 +1009,21 @@ function unquote(word: string): string {
  * The subject of the first `-m` message after a `git commit` (`-m "..."`, `-m '...'`, or
  * `-m "$(cat <<'EOF' ... EOF)"`), and whether nothing but redirections follows it.
  */
-function commitMessage(rest: string): { subject: string | null; last: boolean } {
+function commitMessage(rest: string): { subject: string | null; last: boolean; amend: boolean } {
+  const amend = /^[^;&|\n]*\s--amend\b/.test(rest)
   const flag = /\s(?:-[a-zA-Z]*m|--message)(?:=|\s+)/.exec(rest)
-  if (!flag) return { subject: null, last: false }
+  if (!flag) return { subject: null, last: !/[;&|\n]/.test(rest.replace(/\d*>&\d+|\d*>>?\s*\S+/g, '').trim()), amend }
   const value = rest.slice(flag.index + flag[0].length)
   const heredoc = /^"\$\(cat\s+<<-?\s*['"]?(\w+)['"]?\s*\n([\s\S]*?)\n\s*\1\s*\n?\s*\)"/.exec(value)
   const quoted = heredoc ? null : /^("(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|]+)/.exec(value)
   const match = heredoc ?? quoted
-  if (!match) return { subject: null, last: false }
+  if (!match) return { subject: null, last: false, amend }
   const subject = messageSubject(heredoc ? heredoc[2]! : unquote(quoted![1]!)) || null
   const tail = value.slice(match[0].length).replace(/\d*>&\d+|\d*>>?\s*\S+/g, '')
-  return { subject, last: !/[;&|\n]/.test(tail.trim()) }
+  return { subject, last: !/[;&|\n]/.test(tail.trim()), amend }
 }
 
-type GitInvocation = { dir: string | null; subject: string | null; isCommit: boolean; last: boolean }
+type GitInvocation = { dir: string | null; subject: string | null; isCommit: boolean; last: boolean; amend: boolean }
 
 /** Git invocations in a shell command: the directory each runs in (`git -C`, or a preceding `cd`), and a commit's subject. */
 function gitInvocations(command: string): GitInvocation[] {
@@ -1047,7 +1048,7 @@ function gitInvocations(command: string): GitInvocation[] {
     const isCommit = m[4] === 'commit'
     // A commit with no directory named ran in the session's own folder, which has no history.
     if (!dir && !isCommit) continue
-    const message = isCommit ? commitMessage(command.slice(m.index! + m[0].length)) : { subject: null, last: false }
+    const message = isCommit ? commitMessage(command.slice(m.index! + m[0].length)) : { subject: null, last: false, amend: false }
     found.push({ dir, isCommit, ...message })
   }
   return found
@@ -1097,6 +1098,9 @@ function nearestCommit<C extends { subject: string; committedAt: number }>(list:
 function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | null, folderGone: (dir: string) => boolean): WorkScan {
   const scan: WorkScan = { votes: new Map(), edits: new Map(), commitCalls: [], unresolved: [], ranCommit: false, edited: false, editedGone: false, hasPath: false }
   const vote = (repo: WorkRepo) => addVote(scan, repo)
+  // `git commit --amend` with no message of its own keeps the subject of the
+  // session's previous commit call in that directory.
+  const lastSubject = new Map<string, string>()
   for (const turn of session.turns) {
     for (const call of turn.assistantCalls) {
       const tools = (call.toolSequence ?? []).flat()
@@ -1126,8 +1130,10 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
         for (const git of gitInvocations(tool.command)) {
           if (git.dir) scan.hasPath = true
           const repo = git.dir ? repoOf(git.dir) : null
-          const evidence = git.isCommit && git.subject && !(failed && git.last)
-            ? { at: Date.parse(call.timestamp) / 1000, subject: git.subject }
+          const subject = git.subject ?? (git.isCommit && git.amend ? lastSubject.get(git.dir ?? '') : undefined)
+          if (git.isCommit && subject) lastSubject.set(git.dir ?? '', subject)
+          const evidence = git.isCommit && subject && !(failed && git.last)
+            ? { at: Date.parse(call.timestamp) / 1000, subject }
             : null
           if (evidence) scan.ranCommit = true
           if (!repo) {

@@ -789,6 +789,22 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(summary.details[0]).toMatchObject({ category: 'untracked', reason: 'outside-git' })
   })
 
+  it('(E1) matches `git commit --amend` with no message by the subject of the previous commit call there', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'draft.txt', 'feat: draft then amend', '2026-01-01T10:31:00Z')
+    await writeFile(join(target, 'draft.txt'), 'amended\n')
+    git(target, ['add', '.'])
+    git(target, ['commit', '-q', '--amend', '--no-edit'], { GIT_COMMITTER_DATE: '2026-01-01T10:36:00Z' })
+    const s = makeSession({ sessionId: 'amender', ...worked([
+      ['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: draft then amend') }]],
+      ['2026-01-01T10:35:30.000Z', [{ tool: 'Bash', command: `git -C ${target} add -A && git -C ${target} commit --amend --no-edit` }]],
+    ]) })
+    const { summary, category } = await run([{ projectPath: start, sessions: [s] }])
+
+    expect(category('amender')).toBe('productive')
+    expect(summary.details[0]!.commitCount).toBe(1)
+  })
+
   it('(E2) needs at least half of the commit files to be files it edited', async () => {
     const { target } = await setup()
     await writeFile(join(target, 'shared.txt'), 'shared\n')
