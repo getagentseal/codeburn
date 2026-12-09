@@ -371,6 +371,18 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('editor')).toBe('productive')
   })
 
+  it('(E2) needs at least half of the commit files to be files it edited', async () => {
+    const { target } = await setup()
+    await writeFile(join(target, 'shared.txt'), 'shared\n')
+    await writeFile(join(target, 'theirs-1.txt'), 'theirs\n')
+    await writeFile(join(target, 'theirs-2.txt'), 'theirs\n')
+    commitAt(target, 'feat: another session, touching a shared file', '2026-01-01T10:45:00Z')
+    const editor = makeSession({ sessionId: 'shared-editor', ...worked([['2026-01-01T10:20:00.000Z', [{ tool: 'Edit', file: join(target, 'shared.txt') }]]]) })
+    const { category } = await run([{ projectPath: undefined, sessions: [editor] }])
+
+    expect(category('shared-editor')).toBe('untracked')
+  })
+
   it('never credits on timing alone, and absence of evidence stays untracked, not abandoned', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'c.txt', 'feat: someone else', '2026-01-01T10:31:00Z')

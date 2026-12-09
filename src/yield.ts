@@ -848,7 +848,8 @@ type RepoActivity = { info: Map<string, CommitInfo>; list: Array<{ sha: string; 
  * tool calls point at (files it edited or wrote, directories of git commands it
  * ran), and the commits there it has evidence for: (E1) a commit whose subject
  * equals that of a `git commit` it ran there, made within 10 minutes after the
- * call; (E2) a commit inside its window that changes a file it edited there.
+ * call; (E2) a commit inside its window at least half of whose files it edited
+ * there.
  * Timing alone is never evidence.
  */
 function locateWork(
@@ -904,7 +905,10 @@ function locateWork(
   if (edited && window) {
     for (const c of activity.list) {
       const at = c.authoredAt * 1000
-      if (at >= window.start.getTime() && at <= window.end.getTime() && [...c.files].some(f => edited.has(f))) credited.add(c.sha)
+      // At least half of the commit's files: one shared file many sessions
+      // edit (a changelog, say) must not hand over another session's commit.
+      const ours = [...c.files].filter(f => edited.has(f)).length
+      if (at >= window.start.getTime() && at <= window.end.getTime() && ours > 0 && ours * 2 >= c.files.size) credited.add(c.sha)
     }
   }
   return { repoKey: key, credited: [...credited].flatMap(sha => activity.info.get(sha) ?? []) }
