@@ -526,7 +526,7 @@ function extractLargeToolBlocks(source: JsonSource, contentBounds: JsonValueBoun
           if (skill !== undefined) input['skill'] = skill
           if (skillName !== undefined) input['name'] = skillName
         } else if (name === 'Read' || name === 'FileReadTool' || EDIT_TOOLS.has(name)) {
-          const filePath = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'file_path'), BASH_COMMAND_CAP)
+          const filePath = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'file_path'), FILE_PATH_CAP)
           if (filePath !== undefined) input['file_path'] = filePath
         } else if (name === 'Agent' || name === 'Task') {
           const subagentType = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'subagent_type'), 200)
@@ -1105,7 +1105,8 @@ export function shouldSkipLine(line: string, threshold: string): boolean {
 }
 
 const USER_TEXT_CAP = 2000
-const BASH_COMMAND_CAP = 2000
+const BASH_COMMAND_CAP = 16_000
+const FILE_PATH_CAP = 2000
 const MAX_TOOL_BLOCKS = 500
 const MAX_ADDED_NAMES = 1000
 const QUEUED_SLASH_COMMAND = /^\/[a-z][\w:.-]*(?:\s|$)/
@@ -1201,7 +1202,7 @@ export function compactEntry(raw: JournalEntry): JournalEntry {
       if (typeof ri['name'] === 'string') input['name'] = (ri['name'] as string).slice(0, 200)
     } else if (tb.name === 'Read' || tb.name === 'FileReadTool' || EDIT_TOOLS.has(tb.name)) {
       const ri = (tb.input ?? {}) as Record<string, unknown>
-      if (typeof ri['file_path'] === 'string') input['file_path'] = (ri['file_path'] as string).slice(0, BASH_COMMAND_CAP)
+      if (typeof ri['file_path'] === 'string') input['file_path'] = (ri['file_path'] as string).slice(0, FILE_PATH_CAP)
     } else if (tb.name === 'Agent' || tb.name === 'Task') {
       const ri = (tb.input ?? {}) as Record<string, unknown>
       if (typeof ri['subagent_type'] === 'string') input['subagent_type'] = (ri['subagent_type'] as string).slice(0, 200)

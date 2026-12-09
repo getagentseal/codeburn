@@ -284,8 +284,8 @@ describe('compactEntry', () => {
     expect((msg.content[1]!.input['skill'] as string).length).toBe(200)
   })
 
-  it('keeps Bash input.command capped at 2000 for bash command extraction', () => {
-    const longCmd = 'npm run build && '.repeat(200)
+  it('keeps Bash input.command capped at 16000 for bash command extraction', () => {
+    const longCmd = 'npm run build && '.repeat(1200)
     const raw = entry({
       type: 'assistant',
       message: {
@@ -301,7 +301,7 @@ describe('compactEntry', () => {
     const c = compactEntry(raw)
     const msg = c.message as { content: Array<{ input: Record<string, unknown> }> }
     const cmd = msg.content[0]!.input['command'] as string
-    expect(cmd.length).toBe(2000)
+    expect(cmd.length).toBe(16_000)
     expect(msg.content[0]!.input['description']).toBeUndefined()
   })
 

@@ -104,4 +104,36 @@ describe('large JSONL compact scanner', () => {
       addedNames: ['Bash', 'mcp__svc__tool'],
     })
   })
+  it('stores a shell command up to 16,000 characters, the same in the normal and the large-line path', () => {
+    const commit = 'cd /repo && git commit -m "feat: late in a long command"'
+    const command = 'echo ' + 'y'.repeat(5_200) + ' && ' + commit + ' && echo ' + 'z'.repeat(3_800)
+    const huge = 'echo ' + 'w'.repeat(40_000)
+    const line = (padding: string) => JSON.stringify({
+      type: 'assistant', sessionId: 's1', timestamp: '2026-05-01T00:00:01Z', cwd: '/repo',
+      message: {
+        id: 'm1', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5',
+        content: [
+          { type: 'text', text: padding },
+          { type: 'tool_use', id: 'b1', name: 'Bash', input: { command } },
+          { type: 'tool_use', id: 'b2', name: 'Bash', input: { command: huge } },
+          { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: '/tmp/' + 'p'.repeat(3_000) } },
+        ],
+        usage: { input_tokens: 100, output_tokens: 20 },
+      },
+    })
+    const inputs = (raw: string | Buffer) => {
+      const msg = parseJsonlLine(raw)?.message
+      return msg?.role === 'assistant' ? (msg.content as Array<{ input: Record<string, string> }>).flatMap(b => b.input ? [b.input] : []) : []
+    }
+    const normal = inputs(line('short'))
+    const large = inputs(Buffer.from(line('x'.repeat(40_000))))
+
+    expect(command.length).toBeGreaterThan(9_000)
+    expect(command.indexOf(commit)).toBeGreaterThan(5_000)
+    for (const found of [normal, large]) {
+      expect(found[0]!['command']).toBe(command)
+      expect(found[1]!['command']).toBe(huge.slice(0, 16_000))
+      expect(found[2]!['file_path']).toHaveLength(2_000)
+    }
+  })
 })
