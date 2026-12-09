@@ -1037,6 +1037,22 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(await row([x])).toEqual(without)
   })
 
+  it('(Recorded) names the route of the commits that decide the verdict', async () => {
+    const { target } = await setup()
+    await commitIn(target, 'm.txt', 'feat: on main', '2026-01-01T14:30:00Z')
+    git(target, ['switch', '-q', '-c', 'parked'])
+    await commitIn(target, 'p.txt', 'feat: parked', '2026-01-01T14:35:00Z')
+    const parked = git(target, ['rev-parse', 'HEAD'])
+    git(target, ['switch', '-q', 'main'])
+    const mixed = makeSession({
+      sessionId: 'mixed', firstTimestamp: '2026-01-01T14:20:00.000Z', lastTimestamp: '2026-01-01T14:40:00.000Z',
+      ...worked([['2026-01-01T14:34:50.000Z', [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [parked] }]]]),
+    })
+    const { summary } = await run([{ projectPath: target, sessions: [mixed] }])
+
+    expect(summary.details.find(d => d.sessionId === 'mixed')).toMatchObject({ category: 'productive', evidence: 'time-window' })
+  })
+
   it('(Recorded) ignores ids that are not well-formed before anything reaches git', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'x.txt', 'feat: recorded', '2026-01-01T10:31:00Z')

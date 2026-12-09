@@ -24,7 +24,8 @@ export type YieldBasis = 'own' | 'family'
 export type AbandonedState = 'unmerged' | 'no-commit'
 
 /** The route that credited a judged session's commits, strongest first; a session credited by several shows the strongest. */
-export type YieldEvidence = 'recorded' | 'commit-call' | 'edited-files' | 'time-window' | 'family'
+export const YIELD_EVIDENCE = ['recorded', 'commit-call', 'edited-files', 'time-window', 'family'] as const
+export type YieldEvidence = typeof YIELD_EVIDENCE[number]
 
 export type SessionYield = {
   sessionId: string
@@ -974,8 +975,8 @@ type JudgedSession = {
   rescued: () => boolean | null
   /** R6: the repository the session worked in, and the commits it has evidence for there. */
   redirect?: { repoKey: string; credited: CommitInfo[] }
-  /** The strongest route that credited one of its own commits, when not its time window. */
-  evidence?: YieldEvidence
+  /** The route that credited each of its own commits, by commit id, when not its time window. */
+  routes: Map<string, YieldEvidence>
   /** Own folder has no history to check (R6 applies). */
   noHistory: boolean
   /** The provider recorded a folder for the session. */
@@ -1371,6 +1372,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         repoKey: group.gitDir ? groupKey : null,
         commits: [],
         lostTo: new Set(),
+        routes: new Map(),
         hasHistory: group.hasHistory,
         rescued: () => rescueIfShipped(session, sessionBranches(session)),
         noHistory: group.noHistory,
@@ -1499,7 +1501,6 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const credits = creditWork(located, unreachableOf, held)
   for (const member of credits.found) found.add(member)
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
-  // Recorded credits first: the first credited commit of a session names its strongest route.
   const credited = [
     ...[...held].map(([sha, { owner, key }]) => ({ owner, key, sha, route: 'recorded' as const })),
     ...located.flatMap(({ owner, key }) => [...credits.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, key, sha, route }))),
@@ -1527,7 +1528,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (reachable || lost?.inMain) {
       if (owner.noHistory) owner.redirect ??= { repoKey: key, credited: [] }
       ;(owner.redirect?.credited ?? owner.commits).push((reachable ?? lost)!)
-      owner.evidence ??= route
+      owner.routes.set(sha, route)
     } else if (lost) stranded.add(owner)
   }
 
@@ -1666,8 +1667,11 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (reason) add(summary.untracked.reasons![reason])
     if (basis === 'family' && (category === 'productive' || category === 'reverted' || category === 'abandoned')) add(summary[category].byFamily!)
     const state: AbandonedState | undefined = category === 'abandoned' ? (verdict.length > 0 ? 'unmerged' : 'no-commit') : undefined
+    // The strongest route among the commits the verdict rests on: the ones on main for productive, the reverted ones for reverted.
+    const deciding = verdict.filter(c => category === 'productive' ? c.inMain : category === 'reverted' ? c.inMain && c.wasReverted : true)
     const evidence: YieldEvidence | undefined = category === 'untracked' || verdict.length === 0 ? undefined
-      : basis === 'family' ? 'family' : member.evidence ?? 'time-window'
+      : basis === 'family' ? 'family'
+      : YIELD_EVIDENCE.find(route => (deciding.length > 0 ? deciding : verdict).some(c => (member.routes.get(c.sha) ?? 'time-window') === route))
     if (state) add(state === 'unmerged' ? summary.abandoned.unmerged! : summary.abandoned.noCommit!)
 
     summary.details.push({
