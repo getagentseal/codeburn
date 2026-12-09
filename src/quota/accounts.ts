@@ -2,14 +2,15 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
+import { identityId, readIdentityLog, type IdentityLog } from '../claude-identity.js'
 import { readConfig, saveConfig } from '../config.js'
 import { discoverClaudeConfigSources, type ClaudeConfigSource } from '../providers/claude.js'
 import { CLAUDE_ACCOUNT_KEY, loadLastReadings, saveLastReadings, type LastReading } from './last-reading.js'
 
 const MAX_LABEL = 40
 
-/** A label as it may reach a terminal: no escape sequences, control or table-drawing characters, at most 40 characters. */
-export function cleanLabel(value: string): string {
+/** Text as it may reach a terminal: no escape sequences, control or table-drawing characters. */
+export function cleanText(value: string): string {
   return value
     // eslint-disable-next-line no-control-regex
     .replace(/\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)?|[@-Z\\-_])/g, '')
@@ -17,8 +18,11 @@ export function cleanLabel(value: string): string {
     .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u2500-\u257f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, MAX_LABEL)
-    .trim()
+}
+
+/** A label as it may reach a terminal, at most 40 characters. */
+export function cleanLabel(value: string): string {
+  return cleanText(value).slice(0, MAX_LABEL).trim()
 }
 
 /** The shortest start of `marker`, at least four characters, that no other known marker shares. */
@@ -31,17 +35,23 @@ export function markerPrefix(marker: string, known: Iterable<string>): string {
   return marker
 }
 
-/** The person's own name for an account, else "account <prefix>". */
-export function accountLabel(labels: Record<string, string> | undefined, marker: string, known: Iterable<string>): string {
-  return cleanLabel(labels?.[marker] ?? '') || `account ${markerPrefix(marker, known)}`
+/** The person's own name for an account: one typed through claude-accounts, else the identity label
+ *  (`codeburn identity-label`) for the account or its organization. */
+export function accountName(labels: Record<string, string> | undefined, log: IdentityLog | null, marker: string): string | undefined {
+  const org = log?.entries.find(entry => identityId(entry) === marker)?.orgHash
+  return cleanLabel(labels?.[marker] ?? '') || cleanLabel(log?.labels[marker] ?? '') || cleanLabel((org && log?.labels[org]) || '') || undefined
+}
+
+export function accountLabel(labels: Record<string, string> | undefined, log: IdentityLog | null, marker: string, known: Iterable<string>): string {
+  return accountName(labels, log, marker) ?? `account ${markerPrefix(marker, known)}`
 }
 
 export type RememberedAccount = { id: string; label: string; lastReading: LastReading }
 
 export async function rememberedClaudeAccounts(): Promise<RememberedAccount[]> {
-  const [{ readings }, config] = await Promise.all([loadLastReadings(), readConfig()])
+  const [{ readings }, config, log] = await Promise.all([loadLastReadings(), readConfig(), readIdentityLog().catch(() => null)])
   const ids = Object.keys(readings).filter(key => key.startsWith(CLAUDE_ACCOUNT_KEY)).map(key => key.slice(CLAUDE_ACCOUNT_KEY.length))
-  return ids.map(id => ({ id, label: accountLabel(config.claudeConfigLabels, id, ids), lastReading: readings[CLAUDE_ACCOUNT_KEY + id]! }))
+  return ids.map(id => ({ id, label: accountLabel(config.claudeConfigLabels, log, id, ids), lastReading: readings[CLAUDE_ACCOUNT_KEY + id]! }))
 }
 
 /** Every Claude config folder the tool reads, with the person's own label where one is set. */
@@ -54,8 +64,17 @@ export async function claudeAccounts(): Promise<ClaudeConfigSource[]> {
 async function choices(): Promise<string> {
   const [folders, accounts] = await Promise.all([claudeAccounts(), rememberedClaudeAccounts()])
   return [
-    ...folders.map(source => `    ${source.label}  ${source.path}`),
+    ...folders.map(source => `    ${source.label}  ${cleanText(source.path)}`),
     ...accounts.map(account => `    ${account.label}  account ${account.id}`),
+  ].join('\n')
+}
+
+/** What `claude-accounts list` prints under its heading. */
+export async function claudeAccountsListing(): Promise<string> {
+  const [folders, accounts] = await Promise.all([claudeAccounts(), rememberedClaudeAccounts()])
+  return [
+    ...folders.map(source => `    ${source.label}  ${cleanText(source.path)}`),
+    ...accounts.map(account => `    ${account.label}  remembered account ${account.id}, last read ${new Date(account.lastReading.at).toLocaleString()}`),
   ].join('\n')
 }
 
@@ -66,19 +85,19 @@ async function target(value: string): Promise<{ marker: string } | { dir: string
     const hits = accounts.filter(account => account.id.startsWith(value.toLowerCase()))
     if (hits.length === 1) return { marker: hits[0]!.id }
     if (hits.length > 1) {
-      throw new Error(`"${value}" fits more than one remembered account. Type more of it:\n${hits.map(a => `    ${a.label}  account ${a.id}`).join('\n')}`)
+      throw new Error(`"${cleanText(value)}" fits more than one remembered account. Type more of it:\n${hits.map(a => `    ${a.label}  account ${a.id}`).join('\n')}`)
     }
   }
   return { dir: resolve(value) }
 }
 
 async function noMatch(value: string): Promise<Error> {
-  return new Error(`No listed folder or remembered account matches "${cleanLabel(value)}". The choices are:\n${await choices()}`)
+  return new Error(`No listed folder or remembered account matches "${cleanText(value)}". The choices are:\n${await choices()}`)
 }
 
 export async function addClaudeAccount(folder: string, label?: string): Promise<string> {
   const dir = resolve(folder)
-  if (!existsSync(dir)) throw new Error(`No such folder: ${dir}`)
+  if (!existsSync(dir)) throw new Error(`No such folder: ${cleanText(dir)}`)
   const config = await readConfig()
   // An empty list means "~/.claude only"; adding a second account must not drop that one.
   const dirs = config.claudeConfigDirs?.length ? config.claudeConfigDirs.map(d => resolve(d)) : [join(homedir(), '.claude')]
@@ -104,7 +123,7 @@ export async function removeClaudeAccount(value: string): Promise<string> {
   const dirs = (config.claudeConfigDirs ?? []).map(d => resolve(d))
   if (!dirs.includes(found.dir)) {
     if (dirs.length === 0 && (await claudeAccounts()).some(source => source.path === found.dir)) {
-      throw new Error(`No folders are listed, so CodeBurn reads ${found.dir} on its own. There is nothing to remove.`)
+      throw new Error(`No folders are listed, so CodeBurn reads ${cleanText(found.dir)} on its own. There is nothing to remove.`)
     }
     throw await noMatch(value)
   }

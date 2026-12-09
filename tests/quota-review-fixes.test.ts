@@ -175,7 +175,7 @@ describe('8. every message has a plain sentence and a step', () => {
 
   it('unavailable, access denied and rejected', () => {
     expect(row('transientFailure').message).toBe('Kimi could not be reached just now. Wait a minute, then run this again.')
-    expect(row('accessDenied').message).toBe('CodeBurn was not allowed to read the Kimi login. Run this again and choose Allow when macOS asks.')
+    expect(row('accessDenied').message).toBe('CodeBurn was not allowed to read the Kimi login. Run this again and allow access when your system asks.')
     expect(row('terminalFailure').message).toBe('Kimi turned the request down. Sign in to Kimi again, then run this again.')
     expect(row('terminalFailure', ['Kimi rejected the session. Sign in again, then click Retry.']).message)
       .toBe('Kimi rejected the session. Sign in again. Sign in to Kimi again, then run this again.')

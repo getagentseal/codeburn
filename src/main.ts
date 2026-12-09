@@ -3510,20 +3510,16 @@ program
   .command('claude-accounts [action] [folder] [label]')
   .description('Claude accounts `quota` shows: listed config folders and remembered accounts. claude-accounts list, add <folder> [label], remove <folder|account>, rename <folder|account> <label>')
   .action(async (action?: string, folder?: string, label?: string) => {
-    const { addClaudeAccount, claudeAccounts, cleanLabel, rememberedClaudeAccounts, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
+    const { addClaudeAccount, claudeAccountsListing, cleanLabel, cleanText, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
     try {
       if (!action || action === 'list') {
-        console.log('\n  Claude accounts:')
-        for (const source of await claudeAccounts()) console.log(`    ${source.label}  ${source.path}`)
-        for (const account of await rememberedClaudeAccounts()) {
-          console.log(`    ${account.label}  remembered account ${account.id}, last read ${new Date(account.lastReading.at).toLocaleString()}`)
-        }
+        console.log(`\n  Claude accounts:\n${await claudeAccountsListing()}`)
       } else if (action === 'add' && folder) {
-        console.log(`\n  Added ${await addClaudeAccount(folder, label)}`)
+        console.log(`\n  Added ${cleanText(await addClaudeAccount(folder, label))}`)
       } else if (action === 'remove' && folder) {
-        console.log(`\n  Removed ${await removeClaudeAccount(folder)}`)
+        console.log(`\n  Removed ${cleanText(await removeClaudeAccount(folder))}`)
       } else if (action === 'rename' && folder && label) {
-        console.log(`\n  ${await renameClaudeAccount(folder, label)} is now "${cleanLabel(label)}"`)
+        console.log(`\n  ${cleanText(await renameClaudeAccount(folder, label))} is now "${cleanLabel(label)}"`)
       } else {
         console.error('\n  Usage: codeburn claude-accounts list | add <folder> [label] | remove <folder|account> | rename <folder|account> <label>\n')
         process.exitCode = 1

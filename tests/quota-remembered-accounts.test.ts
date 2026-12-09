@@ -5,6 +5,7 @@ import { delimiter, join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { recordClaudePlan } from '../src/claude-identity.js'
+import { claudeConfigSourceId } from '../src/providers/claude.js'
 import { claudeAccounts, rememberedClaudeAccounts, removeClaudeAccount, renameClaudeAccount } from '../src/quota/accounts.js'
 import { fetchClaudeQuota } from '../src/quota/claude.js'
 import { collectQuota, renderQuotaTable, type ProviderReader } from '../src/quota/index.js'
@@ -61,7 +62,7 @@ describe('remembered Claude accounts', () => {
     expect(report.providers[0]!.account).toEqual({ id: B, label: `account ${B.slice(0, 4)}` })
     expect(report.claudeAccounts).toEqual([{
       id: A, label: `account ${A.slice(0, 4)}`, state: 'otherAccountSignedIn',
-      lastReading: { at: T0.toISOString(), plan: 'Pro', windows: [{ label: '5-hour', usedPct: 20 }, { label: 'Weekly', usedPct: 40 }] },
+      lastReading: { at: T0.toISOString(), plan: 'Pro', windows: [{ label: '5-hour', usedPct: 20 }, { label: 'Weekly', usedPct: 40 }], folder: claudeConfigSourceId(mainDir) },
     }])
     const table = renderQuotaTable(report, { color: false, now: T1 })
     expect(table).toMatch(new RegExp(`Claude · account ${B.slice(0, 4)} \\(Max 5x\\)\\s+│\\s+5-hour`))
