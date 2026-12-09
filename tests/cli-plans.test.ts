@@ -223,6 +223,27 @@ describe('codeburn plans', () => {
     expect(saved.accountPrices).toEqual({ not: 'a list' })
   }, 120_000)
 
+  it.skipIf(process.platform === 'linux')('R27: claude-accounts add and plans price started together both take effect', async () => {
+    await seed()
+    const start = (args: string[]) => new Promise<number>(done => {
+      const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], {
+        cwd: process.cwd(), env: { ...process.env, HOME: home, USERPROFILE: home, CODEBURN_CACHE_DIR: cache, TZ: 'UTC' }, stdio: 'ignore',
+      })
+      child.on('exit', code => done(code ?? 1))
+    })
+    const names = Array.from({ length: 5 }, (_, i) => `acct${i}`)
+    for (const name of names) await mkdir(join(home, name), { recursive: true })
+    const runs = await Promise.all([
+      ...names.map(name => start(['claude-accounts', 'add', join(home, name), name])),
+      ...names.map((_, i) => start(['plans', 'price', 'aaaa', '5', '--from', `2026-0${i + 1}-01`])),
+    ])
+    expect(runs).toEqual(Array(10).fill(0))
+    const saved = await readConfigFile()
+    expect(saved.claudeConfigDirs).toEqual(expect.arrayContaining(names.map(name => join(home, name))))
+    expect(Object.keys(saved.claudeConfigLabels)).toEqual(expect.arrayContaining(names.map(name => join(home, name))))
+    expect(saved.accountPrices).toHaveLength(5)
+  }, 120_000)
+
   it('L14, R11, R21: includes a line in another, refuses self-links, chains and ended targets, and removes the link', async () => {
     await seed()
     const home = await lineId(l => l.plan === 'Max 5x')
