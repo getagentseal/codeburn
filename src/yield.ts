@@ -6,7 +6,7 @@ import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
-import type { DateRange, ProjectSummary, SessionSummary } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, type DateRange, type ProjectSummary, type SessionSummary } from './types.js'
 
 export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
@@ -1448,7 +1448,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   // every repository this run reads, counts when it names a commit made within
   // 10 minutes after the call, failed call or not. It outranks every other route.
   const recordedCalls = judged.flatMap(member => member.session.turns.flatMap(turn => turn.assistantCalls.flatMap(call =>
-    (call.toolSequence ?? []).flat().flatMap(tool => tool.commits?.length ? [{ member, at: Date.parse(call.timestamp) / 1000, ids: tool.commits }] : []))))
+    (call.toolSequence ?? []).flat().flatMap(tool => tool.commits?.length ? [{ member, at: Date.parse(call.timestamp) / 1000, ids: tool.commits.filter(id => COMMIT_ID.test(id)).slice(0, MAX_CALL_COMMITS) }] : []))))
   const recordedIds = [...new Set(recordedCalls.flatMap(call => call.ids))]
   const recorded = new Map<string, Claim<JudgedSession>>()
   for (const [key, gitDir] of recordedIds.length > 0 ? runRepos : []) {

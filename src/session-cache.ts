@@ -8,7 +8,7 @@ import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
-import { SPEEDS, type Speed, type ToolCall } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, SPEEDS, type Speed, type ToolCall } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -1263,7 +1263,7 @@ function isToolCall(v: unknown): boolean {
   return typeof o['tool'] === 'string'
     && isOptionalString(o['file'])
     && isOptionalString(o['command'])
-    && (o['commits'] === undefined || isStringArray(o['commits']))
+    && (o['commits'] === undefined || (isStringArray(o['commits']) && o['commits'].length <= MAX_CALL_COMMITS && o['commits'].every(id => COMMIT_ID.test(id))))
 }
 
 function isToolCallArray(v: unknown): boolean {
