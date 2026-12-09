@@ -2528,9 +2528,9 @@ async function scanProjectDirs(
           const cachedIds = new Set(cached.turns.flatMap(t => t.calls.map(c => c.deduplicationKey)))
           // A result carrying commit ids whose call sits in the cached prefix can
           // reach that call only through the same full re-parse: stated ids
-          // always, printed ids only while the last cached call has a
+          // always, printed ids only while a call of the last cached turn has a
           // `git commit` still without them.
-          const tailAwaitsPrinted = (cached.turns.at(-1)?.calls.at(-1)?.toolSequence ?? []).flat()
+          const tailAwaitsPrinted = (cached.turns.at(-1)?.calls ?? []).flatMap(c => c.toolSequence ?? []).flat()
             .some(tool => tool.command !== undefined && RUNS_GIT_COMMIT.test(tool.command) && !tool.printed)
           const appendedCalls = new Set(newEntries?.flatMap(e => e.type === 'assistant'
             ? normalizeContentBlocks((e.message as AssistantMessageContent | undefined)?.content).flatMap(b => b.type === 'tool_use' ? [(b as ToolUseBlock).id] : [])

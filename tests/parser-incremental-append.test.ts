@@ -403,6 +403,25 @@ describe('recorded commit ids across the append boundary', () => {
     }
   })
 
+  it('re-reads for a cached git commit that is not the last call of the cached turn, as after an advisor iteration', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-printed-advisor-'))
+    const printedOf = (ps: ProjectSummary[]) => ps[0]!.sessions[0]!.turns.flatMap(t => t.assistantCalls.flatMap(c => (c.toolSequence ?? []).flat().map(tool => tool.printed)))
+    const usage = { input_tokens: 100, output_tokens: 20, iterations: [{ type: 'advisor_message', model: 'claude-opus-4-1', input_tokens: 50, output_tokens: 5 }] } as unknown as Record<string, number>
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', usage, [commitBlock('toolu_a1')]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:03.000Z', 'toolu_a1', { stdout: '5a4b3c2 printed output' }) + '\n')
+      readLineCalls.length = 0
+      const warm = await parseWith(cacheDir)
+      expect(warm).toEqual(await coldFullReparse())
+      expect(printedOf(warm)).toContainEqual(['5a4b3c2'])
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
   it('re-reads for a cached git commit whose appended result only prints ids, and reads a later printing call incrementally', async () => {
     const cacheDir = await mkdtemp(join(tmpdir(), 'incr-printed-'))
     const printedOf = (ps: ProjectSummary[]) => ps[0]!.sessions[0]!.turns.flatMap(t => t.assistantCalls.flatMap(c => (c.toolSequence ?? []).flat().map(tool => tool.printed)))
