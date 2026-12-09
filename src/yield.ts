@@ -1092,9 +1092,9 @@ function addVote(scan: WorkScan, repo: WorkRepo): void {
 }
 
 /** Made within 10 minutes after the call; git keeps whole seconds, so the call's own second counts. */
-function madeAfter(committedAt: number, at: number): boolean {
+function madeAfter(time: number, at: number): boolean {
   const second = Math.floor(at)
-  return committedAt >= second && committedAt <= second + COMMIT_AFTER_CALL_S
+  return time >= second && time <= second + COMMIT_AFTER_CALL_S
 }
 
 /** The nearest commit with the call's subject made within 10 minutes after it. */
@@ -1461,9 +1461,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (place) places.set(member, place)
   }
 
-  // Recorded: a commit id Claude Code recorded on a shell call, looked up in
-  // every repository this run reads, counts when it names a commit made within
-  // 10 minutes after the call, failed call or not. It outranks every other route.
+  // Recorded: a commit id Claude Code recorded on a shell call counts when the
+  // call created that commit, failed call or not. It outranks every other route.
   const recordedCalls = judged.flatMap(member => member.session.turns.flatMap(turn => turn.assistantCalls.flatMap(call =>
     (call.toolSequence ?? []).flat().flatMap(tool => tool.commits?.length ? [{
       member,
@@ -1472,7 +1471,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       ranIn: gitInvocations(tool.command ?? '').flatMap(git => (git.isCommit && git.dir && repoOf(git.dir)) || []),
     }] : []))))
   const recordedIds = [...new Set(recordedCalls.flatMap(call => call.ids))]
-  // Also where each such commit call ran, when no other session worked there.
+  // A clone used only through `git -C` is read by no session, yet holds the commit.
   const lookupRepos = new Map(runRepos)
   for (const repo of recordedCalls.flatMap(call => call.ranIn)) if (!lookupRepos.has(repo.identity.key)) lookupRepos.set(repo.identity.key, repo.identity.gitDir)
   const resolved = new Map<string, Map<string, string>>()
@@ -1481,7 +1480,6 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       resolved.set(key, resolveCommits(gitDir, recordedIds, listings))
     } catch { /* not resolved is not credited */ }
   }
-  // Every repository that has a recorded commit, with its line there.
   const copies = new Map<string, Map<string, string>>()
   for (const [key, lines] of resolved) {
     for (const line of lines.values()) {
@@ -1489,7 +1487,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       copies.set(sha, (copies.get(sha) ?? new Map()).set(key, line))
     }
   }
-  // One claim per commit id, found first where the session worked.
+  // One claim per commit id, found first where the call ran, then where the session worked.
   const lookupOrder = (member: JudgedSession, ranIn: WorkRepo[] = []) =>
     [...new Set([...ranIn.map(repo => repo.identity.key), member.repoKey, places.get(member)?.key, ...resolved.keys()])].filter((key): key is string => !!key)
   const recorded = new Map<string, Claim<JudgedSession>>()
@@ -1498,7 +1496,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       const key = lookupOrder(member, ranIn).find(k => resolved.get(k)?.has(id))
       if (!key) continue
       const [sha = '', , committed = '', , authored = ''] = resolved.get(key)!.get(id)!.split('|')
-      // Authored by the call too: a cherry-pick, rebase or amend of older work copies it, not makes it.
+      // Created by the call: a cherry-pick, rebase or amend of older work keeps the old author time.
       if (!madeAfter(Number(committed), at) || !madeAfter(Number(authored), at)) continue
       claim(recorded, sha, member, at)
     }
@@ -1514,8 +1512,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
 
   const located = [...places].map(([member, { key, activity }]) => ({ owner: member, key, scan: scans.get(member)!, window: sessionWindow(member.session), activity }))
-  const credits = creditWork(located, unreachableOf, held)
-  for (const member of credits.found) found.add(member)
+  const work = creditWork(located, unreachableOf, held)
+  for (const member of work.found) found.add(member)
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
   const credited = [
     // A recorded commit is judged in every repository that has it, where the session worked first.
@@ -1526,7 +1524,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       const others = keys.length === 1 ? [] : keys.filter(k => k !== owner.repoKey && !recordedCalls.some(call => call.member === owner && call.ranIn.some(repo => repo.identity.key === k)))
       return { owner, keys, others, sha, route: 'recorded' as const }
     }),
-    ...located.flatMap(({ owner, key }) => [...credits.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, keys: [key], others: [] as string[], sha, route }))),
+    ...located.flatMap(({ owner, key }) => [...work.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, keys: [key], others: [] as string[], sha, route }))),
   ]
   // Credits outside the commits read for the range are judged like any commit, in one pass per repository.
   const lostLines = new Map<string, string[]>()
@@ -1586,6 +1584,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     // Only a subagent whose calls name no path at all: calls that point elsewhere are evidence against it.
     if (isSubagent && member.noHistory && !member.redirect && !scans.get(member)?.hasPath && repos?.size === 1) member.redirect = { repoKey: [...repos][0]!, credited: [] }
   }
+  // A credited commit counts in the repository it lives in, any other in the member's own.
+  const repoOfCommit = (member: JudgedSession, c: CommitInfo, own: string) => member.credits.get(c.sha)?.key ?? own
   const familyCommits = new Map<string, { all: CommitInfo[]; byRepo: Map<string, CommitInfo[]> }>()
   for (const [index, member] of judged.entries()) {
     if (member.commits.length === 0 || member.repoKey === null) continue
@@ -1593,7 +1593,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (!family) familyCommits.set(keys[index]!, family = { all: [], byRepo: new Map() })
     family.all.push(...member.commits)
     for (const c of member.commits) {
-      const repoKey = member.credits.get(c.sha)?.key ?? member.repoKey
+      const repoKey = repoOfCommit(member, c, member.repoKey)
       family.byRepo.set(repoKey, [...(family.byRepo.get(repoKey) ?? []), c])
     }
   }
@@ -1610,7 +1610,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     const repoKey = member.redirect?.repoKey ?? member.repoKey
     if (own.length === 0 || repoKey === null) continue
     for (const c of own) {
-      const poolKey = `${keys[index]!}\0${member.credits.get(c.sha)?.key ?? repoKey}`
+      const poolKey = `${keys[index]!}\0${repoOfCommit(member, c, repoKey)}`
       workedPools.set(poolKey, [...(workedPools.get(poolKey) ?? []), c])
     }
     workedAll.set(keys[index]!, [...(workedAll.get(keys[index]!) ?? []), ...own])
