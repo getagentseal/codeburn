@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 
 import { identityId, readIdentityLog, type IdentityLog } from '../claude-identity.js'
 import { readConfig, updateConfig } from '../config.js'
-import { discoverClaudeConfigSources, type ClaudeConfigSource } from '../providers/claude.js'
+import { discoverClaudeConfigSources, expandHome, type ClaudeConfigSource } from '../providers/claude.js'
 import { CLAUDE_ACCOUNT_KEY, loadLastReadings, saveLastReadings, type LastReading } from './last-reading.js'
 import { cleanLabel, cleanText } from './security.js'
 
@@ -85,8 +85,8 @@ export async function addClaudeAccount(folder: string, label?: string): Promise<
   if (!existsSync(dir)) throw new Error(`No such folder: ${cleanText(dir)}`)
   await updateConfig(config => {
     // An empty list means "~/.claude only"; adding a second account must not drop that one.
-    const dirs = config.claudeConfigDirs?.length ? config.claudeConfigDirs.map(d => resolve(d)) : [join(homedir(), '.claude')]
-    if (!dirs.includes(dir)) dirs.push(dir)
+    const dirs = config.claudeConfigDirs?.length ? config.claudeConfigDirs : [join(homedir(), '.claude')]
+    if (!dirs.some(d => resolve(expandHome(d)) === dir)) dirs.push(dir)
     config.claudeConfigDirs = dirs
     const clean = cleanLabel(label ?? '')
     if (clean) config.claudeConfigLabels = { ...config.claudeConfigLabels, [dir]: clean }
@@ -107,12 +107,12 @@ export async function removeClaudeAccount(value: string): Promise<string> {
   const notListed = new Error('not listed')
   let listed: string[] = []
   const saved = await updateConfig(config => {
-    const dirs = (config.claudeConfigDirs ?? []).map(d => resolve(d))
-    if (!dirs.includes(found.dir)) {
+    const dirs = config.claudeConfigDirs ?? []
+    if (!dirs.some(d => resolve(expandHome(d)) === found.dir)) {
       listed = dirs
       throw notListed
     }
-    const rest = dirs.filter(d => d !== found.dir)
+    const rest = dirs.filter(d => resolve(expandHome(d)) !== found.dir)
     config.claudeConfigDirs = rest.length ? rest : undefined
     const labels = { ...config.claudeConfigLabels }
     delete labels[found.dir]

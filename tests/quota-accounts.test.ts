@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -93,6 +93,18 @@ describe('quota table with several Claude accounts', () => {
     await expect(removeClaudeAccount(work)).rejects.toThrow('No listed folder or remembered account matches')
     await expect(addClaudeAccount(join(home, 'missing'))).rejects.toThrow('No such folder')
     await expect(renameClaudeAccount(join(home, 'missing'), 'x')).rejects.toThrow('No listed folder or remembered account matches')
+  })
+
+  it('keeps a hand-written ~ entry byte for byte through an add and a remove of another folder', async () => {
+    folder('.claude-x')
+    const other = folder('other')
+    const path = join(home, '.config', 'codeburn', 'config.json')
+    mkdirSync(join(home, '.config', 'codeburn'), { recursive: true })
+    writeFileSync(path, JSON.stringify({ claudeConfigDirs: ['~/.claude-x'] }))
+    await addClaudeAccount(other)
+    expect(JSON.parse(readFileSync(path, 'utf-8')).claudeConfigDirs).toEqual(['~/.claude-x', other])
+    await removeClaudeAccount(other)
+    expect(JSON.parse(readFileSync(path, 'utf-8')).claudeConfigDirs).toEqual(['~/.claude-x'])
   })
 
   it('leaves the table and the JSON byte for byte as before with one folder', async () => {
