@@ -23,6 +23,9 @@ export type YieldBasis = 'own' | 'family'
 /** An abandoned session's work: `unmerged` when its verdict rests on commits none of which reached main, `no-commit` when it rests on none. */
 export type AbandonedState = 'unmerged' | 'no-commit'
 
+/** The route that credited a judged session's commits, strongest first; a session credited by several shows the strongest. */
+export type YieldEvidence = 'commit-call' | 'edited-files' | 'time-window' | 'family'
+
 export type SessionYield = {
   sessionId: string
   project: string
@@ -32,6 +35,7 @@ export type SessionYield = {
   basis?: YieldBasis
   reason?: UntrackedReason
   state?: AbandonedState
+  evidence?: YieldEvidence
 }
 
 type YieldBucket = { cost: number; sessions: number }
@@ -970,6 +974,8 @@ type JudgedSession = {
   rescued: () => boolean | null
   /** R6: the repository the session worked in, and the commits it has evidence for there. */
   redirect?: { repoKey: string; credited: CommitInfo[] }
+  /** The strongest route that credited one of its own commits, when not its time window. */
+  evidence?: YieldEvidence
   /** Own folder has no history to check (R6 applies). */
   noHistory: boolean
   /** The provider recorded a folder for the session. */
@@ -1182,7 +1188,7 @@ function claim<T>(claims: Map<string, Claim<T>>, key: string, owner: T, score: n
 function creditWork<T>(
   located: ReadonlyArray<{ owner: T; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }>,
   unreachableOf: (key: string) => ReadonlyArray<{ sha: string; committedAt: number; subject: string }>,
-): { credited: Map<T, Set<string>>; found: Set<T> } {
+): { credited: Map<T, Map<string, YieldEvidence>>; found: Set<T> } {
   const byCall = new Map<string, Claim<T>>()
   const found = new Set<T>()
   for (const { owner, key, scan, activity } of located) {
@@ -1207,11 +1213,11 @@ function creditWork<T>(
       if (ours > 0 && ours * 2 >= c.files.size) claim(byFiles, `${key}\0${c.sha}`, owner, ours / c.files.size)
     }
   }
-  const credited = new Map<T, Set<string>>()
-  for (const claims of [byCall, byFiles]) {
+  const credited = new Map<T, Map<string, YieldEvidence>>()
+  for (const [claims, route] of [[byCall, 'commit-call'], [byFiles, 'edited-files']] as const) {
     for (const [k, { owner, tie }] of claims) {
       if (tie) continue
-      credited.set(owner, (credited.get(owner) ?? new Set()).add(k.slice(k.indexOf('\0') + 1)))
+      credited.set(owner, (credited.get(owner) ?? new Map()).set(k.slice(k.indexOf('\0') + 1), route))
     }
   }
   return { credited, found }
@@ -1432,7 +1438,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   // Unreachable credits are judged like any commit, in one pass per repository.
   const lostLines = new Map<string, string[]>()
   for (const { owner, key, activity } of located) {
-    for (const sha of credits.credited.get(owner) ?? []) {
+    for (const sha of credits.credited.get(owner)?.keys() ?? []) {
       const line = activity.info.has(sha) ? undefined : unreachables.get(key)?.find(c => c.sha === sha)?.line
       if (line) lostLines.set(key, [...(lostLines.get(key) ?? []), line])
     }
@@ -1449,11 +1455,14 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const stranded = new Set<JudgedSession>()
   for (const { owner, key, activity } of located) {
     const credited: CommitInfo[] = []
-    for (const sha of credits.credited.get(owner) ?? []) {
+    // Routes come strongest first, so the first credited commit names the strongest.
+    for (const [sha, route] of credits.credited.get(owner) ?? []) {
       const reachable = activity.info.get(sha)
       const lost = reachable ? undefined : lostInfo.get(`${key}\0${sha}`)
-      if (reachable || lost?.inMain) credited.push((reachable ?? lost)!)
-      else if (lost) stranded.add(owner)
+      if (reachable || lost?.inMain) {
+        credited.push((reachable ?? lost)!)
+        owner.evidence ??= route
+      } else if (lost) stranded.add(owner)
     }
     owner.redirect = { repoKey: key, credited }
   }
@@ -1593,6 +1602,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (reason) add(summary.untracked.reasons![reason])
     if (basis === 'family' && (category === 'productive' || category === 'reverted' || category === 'abandoned')) add(summary[category].byFamily!)
     const state: AbandonedState | undefined = category === 'abandoned' ? (verdict.length > 0 ? 'unmerged' : 'no-commit') : undefined
+    const evidence: YieldEvidence | undefined = category === 'untracked' || verdict.length === 0 ? undefined
+      : basis === 'family' ? 'family' : member.evidence ?? 'time-window'
     if (state) add(state === 'unmerged' ? summary.abandoned.unmerged! : summary.abandoned.noCommit!)
 
     summary.details.push({
@@ -1604,6 +1615,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       commitCount: categorizeSession(!!member.session.firstTimestamp, member.redirect?.credited ?? member.commits, false).commitCount,
       ...(reason ? { reason } : { basis }),
       ...(state ? { state } : {}),
+      ...(evidence ? { evidence } : {}),
     })
   }
 
@@ -1714,6 +1726,7 @@ export function buildYieldJsonReport(
       ...(detail.basis ? { basis: detail.basis } : {}),
       ...(detail.reason ? { reason: detail.reason } : {}),
       ...(detail.state ? { state: detail.state } : {}),
+      ...(detail.evidence ? { evidence: detail.evidence } : {}),
     })),
   }
 }

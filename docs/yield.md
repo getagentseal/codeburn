@@ -23,6 +23,8 @@ In the JSON, not merged yet and no commit are one category whose key stays `aban
 
 Every judged session carries a `basis`: `own` when its verdict comes from commits attributed or credited to it (a session with none in its window, no commit or ambiguous, is `own` too), `family` when it comes from its family's commits. The JSON adds `basis` to each judged row and `byFamily` (the part with basis `family`) to `summary.productive`, `summary.reverted` and `summary.abandoned`; the text report adds "of which N sessions through their family" to the productive and not merged yet lines (a family verdict always rests on commits, so it is never no commit).
 
+Every row with a credited commit carries `evidence`, the route that credited it: `commit-call` or `edited-files` (judged where it worked, see below), `time-window`, or `family` (basis `family`); a session credited by several routes shows the strongest, in that order. Untracked rows and rows with no commit have none.
+
 Every untracked session carries a `reason`, the first of these that applies; `summary.untracked.reasons` gives cost and sessions for each, and they add up to the untracked bucket. The text report lists each reason with sessions under the Untracked line.
 
 | Reason | Meaning |

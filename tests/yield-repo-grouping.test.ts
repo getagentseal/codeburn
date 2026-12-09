@@ -915,4 +915,41 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('local')).toBe('productive')
     expect(category('redirected')).toBe('productive')
   })
+
+  it('names the route that credited each session, the strongest when several did, and none without a credited commit', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'call.txt', 'feat: by call', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'edit.txt', 'feat: by edit', '2026-01-01T10:45:00Z')
+    await commitIn(target, 'other.txt', 'feat: other', '2026-01-01T10:50:00Z')
+    await commitIn(target, 'both.txt', 'feat: both', '2026-01-01T12:31:00Z')
+    await commitIn(target, 'owner.txt', 'feat: owner', '2026-01-01T14:30:00Z')
+    const kid = makeSession({
+      sessionId: 'kid', isSidechain: true, parentSessionId: 'owner', firstTimestamp: '2026-01-01T20:00:00.000Z', lastTimestamp: '2026-01-01T20:10:00.000Z',
+      lineage: { parentSessionId: 'owner', role: 'child', evidence: 'provider-recorded' },
+    })
+    const { summary } = await run([
+      { projectPath: start, sessions: [
+        makeSession({ sessionId: 'caller', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: by call') }]]]) }),
+        makeSession({ sessionId: 'editor', ...worked([['2026-01-01T10:20:00.000Z', [{ tool: 'Edit', file: join(target, 'edit.txt') }]]]) }),
+        makeSession({ sessionId: 'both', ...worked([
+          ['2026-01-01T10:20:00.000Z', [{ tool: 'Edit', file: join(target, 'other.txt') }]],
+          ['2026-01-01T12:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: both') }]],
+        ]) }),
+        makeSession({ sessionId: 'nothing' }),
+      ] },
+      { projectPath: target, sessions: [
+        makeSession({ sessionId: 'owner', firstTimestamp: '2026-01-01T14:20:00.000Z', lastTimestamp: '2026-01-01T14:40:00.000Z' }),
+        kid,
+      ] },
+    ])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('caller')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(row('editor')).toMatchObject({ category: 'productive', evidence: 'edited-files' })
+    expect(row('both')).toMatchObject({ category: 'productive', evidence: 'commit-call', commitCount: 2 })
+    expect(row('owner')).toMatchObject({ category: 'productive', evidence: 'time-window' })
+    expect(row('kid')).toMatchObject({ category: 'productive', basis: 'family', evidence: 'family' })
+    expect(row('nothing').category).toBe('untracked')
+    expect('evidence' in row('nothing')).toBe(false)
+  })
 })
