@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import * as fs from 'fs'
 
 import type { ProjectSummary, SessionSummary } from '../src/types.js'
 import { computeYield } from '../src/yield.js'
@@ -12,6 +13,11 @@ import { computeYield } from '../src/yield.js'
 const { parseAllSessionsMock } = vi.hoisted(() => ({
   parseAllSessionsMock: vi.fn(),
 }))
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>()
+  return { ...actual, existsSync: vi.fn(actual.existsSync) }
+})
 
 vi.mock('../src/parser.js', () => ({
   parseAllSessions: parseAllSessionsMock,
@@ -525,6 +531,17 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('committer')).toBe('productive')
     expect(category('e-editor')).toBe('untracked')
     expect(summary.details.reduce((sum, d) => sum + d.commitCount, 0)).toBe(2)
+  })
+
+  it('looks up the repository of a folder once per run', async () => {
+    const { target } = await setup()
+    await mkdir(join(target, 'deep', 'er'), { recursive: true })
+    const reads = Array.from({ length: 200 }, (_, i) => ({ tool: 'Edit', file: join(target, 'deep', 'er', `f${i % 3}.txt`) }))
+    const counted = vi.mocked(fs.existsSync)
+    counted.mockClear()
+    await run([{ projectPath: undefined, sessions: [makeSession({ sessionId: 'many', ...worked([['2026-01-01T10:20:00.000Z', reads]]) })] }])
+
+    expect(counted.mock.calls.length).toBeLessThan(20)
   })
 
   it('(E2) needs at least half of the commit files to be files it edited', async () => {

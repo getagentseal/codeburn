@@ -1148,10 +1148,15 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     }
   }
 
+  const workRepos = new Map<string, WorkRepo | null>()
+  const repoOf = (dir: string): WorkRepo | null => {
+    if (!workRepos.has(dir)) workRepos.set(dir, workRepoOf(dir, identityCache))
+    return workRepos.get(dir)!
+  }
   const located: Array<{ owner: JudgedSession; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }> = []
   for (const member of judged) {
     if (!member.noHistory) continue
-    const scan = scanWork(member.session, dir => workRepoOf(dir, identityCache))
+    const scan = scanWork(member.session, repoOf)
     const repo = topRepo(scan)
     const activity = repo && activityOf(repo)
     if (repo && activity) located.push({ owner: member, key: repo.identity.key, scan, window: sessionWindow(member.session), activity })
