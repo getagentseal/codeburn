@@ -389,18 +389,47 @@ const UNREACHABLE_LISTING_MS = 20_000
  * repository that borrows objects from another (`objects/info/alternates`),
  * whose commits would all look unreachable; throws past the time limit.
  */
-function unreachableCommits(cwd: string, commonDir: string, listings: Listings): string {
-  if (isPartialClone(cwd, listings) || existsSync(join(commonDir, 'objects', 'info', 'alternates'))) return ''
+function unreachableCommits(cwd: string, commonDir: string, listings: Listings): { log: string; parents: string } {
+  const none = { log: '', parents: '' }
+  if (isPartialClone(cwd, listings) || existsSync(join(commonDir, 'objects', 'info', 'alternates'))) return none
   const deadline = Date.now() + UNREACHABLE_LISTING_MS
   const left = () => Math.max(1, deadline - Date.now())
   const reachable = new Set(listGit(['rev-list', '--all', '--reflog'], cwd, undefined, left()).split('\n'))
   const lost = listGit(['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)'], cwd, undefined, left()).split('\n')
     .filter(line => line.startsWith('commit ')).map(line => line.slice('commit '.length)).filter(sha => !reachable.has(sha))
-  return lost.length === 0 ? '' : listGit(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT], cwd, lost.join('\n') + '\n', left())
+  if (lost.length === 0) return none
+  const input = lost.join('\n') + '\n'
+  return {
+    log: listGit(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT], cwd, input, left()),
+    parents: listGit(['log', '--no-walk=unsorted', '--stdin', '--format=%H %P'], cwd, input, left()),
+  }
+}
+
+/** For each unreachable commit, the last commits of the unreachable chains that contain it. */
+function chainEnds(parents: string): Map<string, string[]> {
+  const children = new Map<string, string[]>()
+  const lost = new Set<string>()
+  for (const line of parents.split('\n')) {
+    const [sha, ...ofIt] = line.split(' ')
+    if (!sha) continue
+    lost.add(sha)
+    for (const parent of ofIt) children.set(parent, [...(children.get(parent) ?? []), sha])
+  }
+  const ends = new Map<string, string[]>()
+  const endsOf = (sha: string): string[] => {
+    if (!ends.has(sha)) {
+      ends.set(sha, [])
+      const next = (children.get(sha) ?? []).filter(child => lost.has(child))
+      ends.set(sha, next.length === 0 ? [sha] : [...new Set(next.flatMap(endsOf))])
+    }
+    return ends.get(sha)!
+  }
+  for (const sha of lost) endsOf(sha)
+  return ends
 }
 
 /** Each `COMMIT_FORMAT` line judged: on main, shipped under another commit, reverted. */
-function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings): CommitInfo[] {
+function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings, chainTips?: ReadonlyMap<string, readonly string[]>): CommitInfo[] {
   if (!log) return []
 
   const mainCommits = new Set(mainRefs.length === 0 ? [] :
@@ -415,7 +444,7 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
     return { sha, timestamp: new Date(author), committedAt: Number(committed), tree, authoredAt, subject: subject.join('|') }
   })
   const offMain = rows.filter(row => !mainCommits.has(row.sha))
-  const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until, listings) : new Map<string, string>()
+  const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until, listings, chainTips) : new Map<string, string>()
 
   return rows.map(({ sha, timestamp }) => {
     const twin = shippedVia.get(sha)
@@ -499,6 +528,7 @@ function findShippedOffMain(
   since: Date,
   until: Date,
   listings: Listings,
+  chainTips: ReadonlyMap<string, readonly string[]> = new Map(),
 ): Map<string, string> {
   const shipped = new Map<string, string>()
   if (mainRefs.length === 0) return shipped
@@ -594,6 +624,38 @@ function findShippedOffMain(
     for (const sha of listGit(['rev-list', ref, '--not', ...mainRefs], cwd).split('\n')) {
       if (offMainShas.has(sha) && !shipped.has(sha)) shipped.set(sha, twin)
     }
+  }
+
+  // (d) A squash merge of several commits: the combined change from the merge
+  // base with main to a tip (a branch containing the commit, or the last
+  // commit of a chain of unreachable commits) has the patch of one main
+  // commit made at or after the tip that changes the same paths.
+  if (isPartialClone(cwd, listings) || offMain.every(commit => shipped.has(commit.sha))) return shipped
+  const squashTwin = (tip: string): string | undefined => {
+    const base = runGit(['merge-base', tip, ...mainRefs], cwd)
+    const tipAt = Number(runGit(['log', '-1', '--format=%ct', tip], cwd))
+    if (!base || !tipAt) return undefined
+    const paths = pathSetKey(listGit(['diff', '--no-renames', '--name-only', base, tip], cwd).split('\n'))
+    const twins = (mainByPaths.get(paths) ?? []).filter(sha => mainCommittedAt.get(sha)! >= tipAt).slice(0, MAX_COPY_CANDIDATES)
+    if (twins.length === 0) return undefined
+    const combined = listGit(['patch-id', '--stable'], cwd, listGit(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd)).split(' ')[0]
+    return combined ? [...patchIds(cwd, twins)].find(([, patchId]) => patchId === combined)?.[0] : undefined
+  }
+  const tips = new Map<string, string[]>()
+  for (const line of refs.split('\n')) {
+    const [ref, , committed] = line.split(' ')
+    if (!ref || !committed || mainRefs.includes(ref) || ref.endsWith('/HEAD') || Number(committed) < sinceSeconds) continue
+    const members = listGit(['rev-list', ref, '--not', ...mainRefs], cwd).split('\n').filter(sha => offMainShas.has(sha) && !shipped.has(sha))
+    if (members.length > 0) tips.set(ref, members)
+  }
+  for (const [sha, chainEnds] of chainTips) {
+    if (!offMainShas.has(sha) || shipped.has(sha)) continue
+    for (const tip of chainEnds) tips.set(tip, [...(tips.get(tip) ?? []), sha])
+  }
+  for (const [tip, members] of tips) {
+    if (members.every(sha => shipped.has(sha))) continue
+    const twin = squashTwin(tip)
+    if (twin) for (const sha of members) if (!shipped.has(sha)) shipped.set(sha, twin)
   }
   return shipped
 }
@@ -1306,13 +1368,15 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   // R6c: commits nothing reaches any more, listed once per repository and
   // only when a commit call found no reachable commit.
   const unreachables = new Map<string, Array<{ sha: string; committedAt: number; subject: string; line: string }>>()
+  const chains = new Map<string, Map<string, string[]>>()
   const unreachableOf = (key: string) => {
     if (!unreachables.has(key)) {
-      let log = ''
+      let listed = { log: '', parents: '' }
       try {
-        log = unreachableCommits(runRepos.get(key)!, key, listings)
+        listed = unreachableCommits(runRepos.get(key)!, key, listings)
       } catch { /* a listing that failed or timed out means no search */ }
-      unreachables.set(key, log.split('\n').filter(Boolean).map(line => {
+      chains.set(key, chainEnds(listed.parents))
+      unreachables.set(key, listed.log.split('\n').filter(Boolean).map(line => {
         const [sha = '', , committed = '', , , ...subject] = line.split('|')
         return { sha, committedAt: Number(committed), subject: subject.join('|'), line }
       }))
@@ -1367,7 +1431,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   for (const [key, lines] of lostLines) {
     const gitDir = runRepos.get(key)!
     try {
-      for (const info of judgeCommits(gitDir, [...new Set(lines)].join('\n'), range.start, range.end, getMainRefs(gitDir), listings)) lostInfo.set(`${key}\0${info.sha}`, info)
+      for (const info of judgeCommits(gitDir, [...new Set(lines)].join('\n'), range.start, range.end, getMainRefs(gitDir), listings, chains.get(key))) lostInfo.set(`${key}\0${info.sha}`, info)
     } catch { /* not judged is not credited */ }
   }
   for (const { owner, key, activity } of located) {

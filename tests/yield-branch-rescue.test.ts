@@ -355,6 +355,19 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     expect(await categorizeIn(repo)).toBe('abandoned')
   })
 
+  it('(d) counts a commit of a several-commit branch squash-merged after main moved', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-steps'])
+    realCommit(repo, 'feat: step one', 's1.txt', 's1\n', '2026-01-01T10:30:00Z')
+    realCommit(repo, 'feat: step two', 's2.txt', 's2\n', '2026-01-01T15:00:00Z')
+    git(repo, ['switch', 'main'])
+    realCommit(repo, 'chore: main moved', 'other.txt', 'other\n', '2026-01-02T09:00:00Z')
+    git(repo, ['merge', '--squash', 'feature-steps'], at('2026-01-03T09:00:00Z'))
+    git(repo, ['commit', '-m', 'Steps (#7)'], at('2026-01-03T09:00:00Z'))
+
+    expect(await categorizeIn(repo)).toBe('productive')
+  })
+
   it('(a) counts a cherry-pick committed with a fresh author date', async () => {
     const repo = await newRepo()
     git(repo, ['switch', '-c', 'feature-fresh'])

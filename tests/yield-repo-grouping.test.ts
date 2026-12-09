@@ -722,6 +722,25 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(summary.untracked.reasons!['no-code-change']).toEqual({ cost: 96, sessions: 2 })
   })
 
+  it('(R4d) judges a commit of a removed multi-commit worktree branch productive when the branch was squash-merged', async () => {
+    const { start, target } = await setup()
+    const worktree = join(start, 'multi')
+    git(target, ['worktree', 'add', '-q', '-b', 'wt-multi', worktree])
+    await commitIn(worktree, 'one.txt', 'feat: first step', '2026-01-01T10:31:00Z')
+    await commitIn(worktree, 'two.txt', 'feat: second step', '2026-01-01T10:35:00Z')
+    await commitIn(target, 'main-moved.txt', 'chore: main moved on', '2026-01-01T10:40:00Z')
+    git(target, ['merge', '-q', '--squash', 'wt-multi'])
+    git(target, ['commit', '-q', '-m', 'Ship both steps (#6)'], { GIT_AUTHOR_DATE: '2026-01-01T11:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T11:00:00Z' })
+    git(target, ['worktree', 'remove', '--force', worktree])
+    git(target, ['branch', '-q', '-D', 'wt-multi'])
+    const { category } = await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: worktree, sessions: [makeSession({ sessionId: 'first-step', isSidechain: true, parentSessionId: 'host', lineage: { parentSessionId: 'host', role: 'child', evidence: 'provider-recorded' }, ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `cd ${worktree} && git commit -m "feat: first step"` }]]]) })] },
+    ])
+
+    expect(category('first-step')).toBe('productive')
+  })
+
   it('(R6c) makes no unreachable search in a repository that borrows objects from another', async () => {
     const { start, target } = await setup()
     const lender = (await setup()).target
