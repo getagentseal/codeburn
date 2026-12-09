@@ -1174,6 +1174,34 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(await recIn(target, [xCall, yCall])).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
   })
 
+  it('reads no folder from quoted text, except a quoted path given straight to cd or -C', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'e.txt', 'feat: echoed', '2026-01-01T10:31:00Z')
+    const parent = await mkdtemp(join(tmpdir(), 'codeburn-yield-r6-spaced-'))
+    dirs.push(parent)
+    const spaced = join(parent, 'with space')
+    await mkdir(spaced)
+    initRepo(spaced)
+    await commitIn(spaced, 'base.txt', 'chore: base', '2025-06-01T09:00:00Z')
+    await commitIn(spaced, 'c.txt', 'feat: cd quoted', '2026-01-01T11:31:00Z')
+    await commitIn(spaced, 'g.txt', 'feat: dash C quoted', '2026-01-01T12:31:00Z')
+    const session = (id: string, at: string, command: string) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command }]]]) })
+    const { summary } = await run([{ projectPath: start, sessions: [
+      session('echoed', '2026-01-01T10:30:30.000Z', `echo "see: cd ${target}" && git commit -m "feat: echoed"`),
+      session('unclosed', '2026-01-01T10:30:30.000Z', `git commit -m "feat: echoed && cd ${target} && git commit -m x`),
+      session('plain', '2026-01-01T10:30:30.000Z', 'git commit -m "feat: echoed"'),
+      session('cd-quoted', '2026-01-01T11:30:30.000Z', `cd "${spaced}" && git commit -m "feat: cd quoted"`),
+      session('c-quoted', '2026-01-01T12:30:30.000Z', `git -C "${spaced}" commit -m "feat: dash C quoted"`),
+    ] }])
+    const row = (id: string) => { const { sessionId: _, ...rest } = summary.details.find(d => d.sessionId === id)!; return rest }
+
+    expect(row('echoed')).toEqual(row('plain'))
+    expect(row('unclosed')).toEqual(row('plain'))
+    expect(row('plain').category).toBe('untracked')
+    expect(row('cd-quoted').category).toBe('productive')
+    expect(row('c-quoted').category).toBe('productive')
+  })
+
   it('never takes a folder named inside any -m value of a commit command', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'w.txt', 'wip: note', '2026-01-01T10:31:00Z')

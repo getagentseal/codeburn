@@ -1020,7 +1020,7 @@ function unquote(word: string): string {
  * The subject of the first `-m` message after a `git commit` (`-m "..."`, `-m '...'`, or
  * `-m "$(cat <<'EOF' ... EOF)"`), and whether nothing but redirections follows it.
  */
-function commitMessage(rest: string): { subject: string | null; last: boolean; amend: boolean; span?: [number, number] } {
+function commitMessage(rest: string): { subject: string | null; last: boolean; amend: boolean } {
   const amend = /^[^;&|\n]*\s--amend\b/.test(rest)
   const flag = /\s(?:-[a-zA-Z]*m|--message)(?:=|\s+)/.exec(rest)
   if (!flag) return { subject: null, last: !/[;&|\n]/.test(rest.replace(/\d*>&\d+|\d*>>?\s*\S+/g, '').trim()), amend }
@@ -1031,18 +1031,30 @@ function commitMessage(rest: string): { subject: string | null; last: boolean; a
   if (!match) return { subject: null, last: false, amend }
   const subject = messageSubject(heredoc ? heredoc[2]! : unquote(quoted![1]!)) || null
   const tail = value.slice(match[0].length).replace(/\d*>&\d+|\d*>>?\s*\S+/g, '')
-  const from = flag.index + flag[0].length
-  return { subject, last: !/[;&|\n]/.test(tail.trim()), amend, span: [from, from + match[0].length] }
+  return { subject, last: !/[;&|\n]/.test(tail.trim()), amend }
 }
 
 type GitInvocation = { dir: string | null; subject: string | null; isCommit: boolean; last: boolean; amend: boolean }
 
 /** Git invocations in a shell command: the directory each runs in (`git -C`, or a preceding `cd`), and a commit's subject. */
 function gitInvocations(command: string): GitInvocation[] {
-  // Here-document bodies and `-m` values are message text, never commands.
+  // Here-document bodies and quoted text (to the end when a quote is never closed) are never commands;
+  // a quoted path given straight to `cd` or `-C` is read as that argument.
   const bodies: Array<[number, number]> = []
   for (const m of command.matchAll(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n([\s\S]*?)\n\s*\1\b/g)) {
     bodies.push([m.index!, m.index! + m[0].length])
+  }
+  const heredocs = [...bodies]
+  for (let i = 0; i < command.length; i++) {
+    const body = heredocs.find(([from, to]) => i > from && i < to)
+    if (body) i = body[1]
+    else if (command[i] === '\\') i++
+    else if (command[i] === '"' || command[i] === "'") {
+      let end = i + 1
+      while (end < command.length && command[end] !== command[i]) end += command[i] === '"' && command[end] === '\\' ? 2 : 1
+      bodies.push([i, end])
+      i = end
+    }
   }
   const inBody = (at: number) => bodies.some(([from, to]) => at > from && at < to)
   const found: GitInvocation[] = []
@@ -1060,14 +1072,7 @@ function gitInvocations(command: string): GitInvocation[] {
     const isCommit = m[4] === 'commit'
     // A commit with no directory named ran in the session's own folder, which has no history.
     if (!dir && !isCommit) continue
-    const { span, ...message } = isCommit ? commitMessage(command.slice(m.index! + m[0].length)) : { subject: null, last: false, amend: false }
-    // Every `-m` value of this commit, up to the next command, is message text.
-    for (let from = m.index! + m[0].length, value = span; value;) {
-      bodies.push([from + value[0], from + value[1]])
-      from += value[1]
-      const next = commitMessage(command.slice(from)).span
-      value = next && !/[;&|\n]/.test(command.slice(from, from + next[0])) ? next : undefined
-    }
+    const message = isCommit ? commitMessage(command.slice(m.index! + m[0].length)) : { subject: null, last: false, amend: false }
     found.push({ dir, isCommit, ...message })
   }
   return found
