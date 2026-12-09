@@ -1014,6 +1014,8 @@ describe('yield R6: a session whose own folder has no history is judged where it
     const clone = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-clone-'))
     dirs.push(clone)
     git(clone, ['clone', '-q', target, '.'])
+    git(target, ['remote', 'add', 'origin', 'https://github.com/o/r.git'])
+    git(clone, ['remote', 'set-url', 'origin', 'https://github.com/o/r.git'])
     const host = (id: string) => makeSession({ sessionId: id, firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })
     const { summary } = await run([
       { projectPath: target, sessions: [host('host-a')] },
@@ -1124,7 +1126,7 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(await row(clone)).toMatchObject({ category: 'productive', evidence: 'recorded' })
   })
 
-  it('(Recorded) trusts the main of the repository where the session was judged to work', async () => {
+  it('(Recorded) from outside any repository, an unpushed commit on main ships only while no other clone holds it', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'x.txt', 'feat: placed', '2026-01-01T10:31:00Z')
     const x = git(target, ['rev-parse', 'HEAD'])
@@ -1132,17 +1134,39 @@ describe('yield R6: a session whose own folder has no history is judged where it
     dirs.push(copy)
     initRepo(copy)
     await commitIn(copy, 'c.txt', 'chore: copy history', '2025-06-01T09:00:00Z')
-    git(copy, ['fetch', '-q', target, 'main'])
     const placed = makeSession({ sessionId: 'placed', ...worked([
       ['2026-01-01T10:20:00.000Z', [{ tool: 'Edit', file: join(target, 'x.txt') }]],
       ['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: 'git commit -m "feat: placed"', commits: [x] }]],
     ]) })
-    const { summary } = await run([
+    const row = async () => (await run([
       { projectPath: start, sessions: [placed] },
       { projectPath: copy, sessions: [makeSession({ sessionId: 'idle', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
-    ])
+    ])).summary.details.find(d => d.sessionId === 'placed')
 
-    expect(summary.details.find(d => d.sessionId === 'placed')).toMatchObject({ category: 'productive', evidence: 'recorded' })
+    expect(await row()).toMatchObject({ category: 'productive', evidence: 'recorded' })
+    git(copy, ['fetch', '-q', target, 'main'])
+    expect(await row()).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
+  })
+
+  it('(Recorded) never lets the place, found by votes, lend its own local main', async () => {
+    const { start, target } = await setup()
+    const placeRepo = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-place-'))
+    dirs.push(placeRepo)
+    git(placeRepo, ['clone', '-q', target, '.'])
+    git(target, ['switch', '-q', '-c', 'feature'])
+    await commitIn(target, 'x.txt', 'feat: x', '2026-01-01T10:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    git(target, ['switch', '-q', 'main'])
+    git(placeRepo, ['fetch', '-q', 'origin'])
+    git(placeRepo, ['merge', '-q', '--ff-only', 'origin/feature'])
+    const reader = makeSession({ sessionId: 'reader', ...worked([
+      ['2026-01-01T10:20:00.000Z', [{ tool: 'Read', file: join(placeRepo, 'base.txt') }]],
+      ['2026-01-01T10:25:00.000Z', [{ tool: 'Read', file: join(placeRepo, 'x.txt') }]],
+      ['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -m "feat: x"`, commits: [x] }]],
+    ]) })
+    const { summary } = await run([{ projectPath: start, sessions: [reader] }])
+
+    expect(summary.details.find(d => d.sessionId === 'reader')).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
   })
 
   /** x on a feature branch of the target; a clone fetched it onto its own unpushed main. */
