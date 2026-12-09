@@ -213,6 +213,11 @@ function stateOf(quota: QuotaProvider): QuotaState | undefined {
   }
 }
 
+function sentence(text: string): string {
+  const trimmed = text.trim()
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`
+}
+
 /** Tools CodeBurn reaches with an API key rather than a sign-in. */
 const KEY_BASED: ReadonlySet<ProviderName> = new Set(['zai', 'commandcode', 'clinepass'])
 
@@ -229,9 +234,12 @@ function messageFor(state: QuotaState, id: ProviderName, name: string, quota: Qu
     case 'requestRefused': return `${name} is running, but it refused CodeBurn's request. Open the ${name} desktop app, whose server CodeBurn can read, and run this command again.`
     case 'loginExpired': return `The ${name} login has expired. Sign in to ${name} again, then run this again.`
     case 'unreadableAnswer': return `${name} answered, but CodeBurn could not understand the answer. Its format may have changed: update CodeBurn and run this again.`
-    case 'accessDenied': return `${detail ?? `CodeBurn was not allowed to read the ${name} login.`} Run this again and allow access when your system asks.`
-    case 'rejected': return `${detail ?? `${name} turned the request down.`} ${KEY_BASED.has(id) ? `Check the ${name} API key CodeBurn reads` : `Sign in to ${name} again`}, then run this again.`
-    case 'unavailable': return `${detail ?? `${name} could not be reached just now.`} Wait a minute, then run this again.`
+    case 'accessDenied': return `${sentence(detail ?? `CodeBurn was not allowed to read the ${name} login.`)} Run this again and allow access when your system asks.`
+    // A sign-in step only when the reader gave no reason of its own: a 4xx with no line is the login.
+    case 'rejected':
+      if (detail && !KEY_BASED.has(id)) return sentence(detail)
+      return `${sentence(detail ?? `${name} turned the request down.`)} ${KEY_BASED.has(id) ? `Check the ${name} API key CodeBurn reads` : `Sign in to ${name} again`}, then run this again.`
+    case 'unavailable': return `${sentence(detail ?? `${name} could not be reached just now.`)} Wait a minute, then run this again.`
   }
 }
 
