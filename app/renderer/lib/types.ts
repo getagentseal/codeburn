@@ -455,7 +455,7 @@ export type ModelReportRow = {
 
 // ————— src/yield.ts —————
 
-export type YieldCategory = 'productive' | 'reverted' | 'abandoned'
+export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'untracked'
 
 export type YieldBucketJson = {
   costUSD: number
@@ -482,6 +482,8 @@ export type YieldJsonReport = {
     productive: YieldBucketJson
     reverted: YieldBucketJson
     abandoned: YieldBucketJson
+    // Absent from CLIs released before the category existed.
+    untracked?: YieldBucketJson
     total: { costUSD: number; sessions: number }
     productiveToRevertedCostRatio: number | null
   }

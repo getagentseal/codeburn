@@ -190,6 +190,7 @@ function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
     const commits = report.details.reduce((sum, detail) => sum + detail.commitCount, 0)
     const costPerCommit = commits > 0 ? report.summary.total.costUSD / commits : null
     const productive = report.summary.productive
+    const untracked = report.summary.untracked
     const costPerProductiveSession = productive.sessions > 0 ? productive.costUSD / productive.sessions : null
     body = (
       <>
@@ -199,6 +200,7 @@ function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
         </div>
         <div className="ov-outcome-split">
           {t('overview.outcome.productive')} {Math.round(productive.costPercent)}% · {t('overview.outcome.reverted')} {Math.round(report.summary.reverted.costPercent)}% · {t('overview.outcome.abandoned')} {Math.round(report.summary.abandoned.costPercent)}%
+          {untracked && untracked.sessions > 0 ? <> · {t('overview.outcome.untracked')} {Math.round(untracked.costPercent)}%</> : null}
         </div>
       </>
     )

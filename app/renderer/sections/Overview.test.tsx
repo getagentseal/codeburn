@@ -405,10 +405,24 @@ describe('Overview', () => {
     expect(outcome).not.toBeNull()
     expect(within(outcome as HTMLElement).getByText('$25.00')).toBeInTheDocument()
     expect(within(outcome as HTMLElement).getByText('$40.00')).toBeInTheDocument()
+    // A CLI without the untracked bucket leaves the split as it was.
+    expect((outcome as HTMLElement).querySelector('.ov-outcome-split')).toHaveTextContent(/^productive 80% · reverted 13% · abandoned 7%$/)
     // The weekday-spike anomaly is absorbed into the Signals card as a risk.
     const signals = screen.getByLabelText('Coaching signals')
     const risks = within(signals).getByText('Risks').closest('.ov-signal-group') as HTMLElement
     expect(within(risks).getByText(/Today's spend is 10× your typical/)).toBeInTheDocument()
+  })
+
+  it('adds the no-repo share to the outcome split when the CLI reports one', async () => {
+    getOverview.mockResolvedValue(makePayload(new Date()))
+    const report = makeYieldReport()
+    report.summary.untracked = { costUSD: 30, sessions: 2, costPercent: 17, sessionPercent: 29 }
+    getYield.mockResolvedValue(report)
+
+    render(<Overview period="30days" provider="all" />)
+
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent('abandoned 7% · no git repo found 17%'))
   })
 
   it('hides the applied-fixes line when there are no realized savings', async () => {
