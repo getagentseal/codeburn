@@ -45,6 +45,11 @@ function empty(connection: QuotaProvider['connection'], footerLines: string[] = 
   return { provider: 'clinepass', connection, primary: null, details: [], planLabel: null, footerLines }
 }
 
+/** An answer CodeBurn could not understand: updating CodeBurn is the step, not waiting. */
+function unreadable(): QuotaProvider {
+  return { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' }
+}
+
 export function clinePassApiKey(env: NodeJS.ProcessEnv): string | null {
   for (const name of API_KEY_VARS) {
     const value = env[name]?.trim()
@@ -174,12 +179,12 @@ export async function fetchClinePassQuota(options: Partial<ClinePassDeps> & { si
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (!response.ok) return { quota: unreadable() }
     // Never log the body - it carries account data.
     const quota = decodeClinePassUsage(await response.json())
-    return { quota: quota ?? { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
+    return { quota: quota ?? unreadable() }
   } catch (error) {
     console.warn(`ClinePass quota unavailable: ${sanitizeError(error)}`)
-    return { quota: empty('transientFailure') }
+    return { quota: error instanceof SyntaxError ? unreadable() : empty('transientFailure') }
   }
 }

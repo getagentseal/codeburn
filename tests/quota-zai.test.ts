@@ -6,6 +6,7 @@ import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { toCommandProvider } from '../src/quota/index.js'
 import { decodeZaiUsage, fetchZaiQuota } from '../src/quota/zai.js'
 
 const neverFetch = (() => { throw new Error('the test must not reach the network') }) as unknown as typeof fetch
@@ -138,5 +139,22 @@ describe('Z.ai HTTP failures', () => {
     })
     expect(result.quota.connection).toBe('terminalFailure')
     expect(result.quota.footerLines).toEqual(['Z.ai rejected this API key.'])
+  })
+})
+
+describe('an answer that is not understood', () => {
+  it.each([
+    ['a body that is not JSON', () => new Response('<html>oops</html>', { status: 200 })],
+    ['an unexpected client error', () => jsonResponse({}, 418)],
+  ])('%s says to update CodeBurn, not to wait', async (_case, answer) => {
+    const quota = (await fetchZaiQuota({
+      env: { ZAI_API_KEY: SYNTHETIC_KEY },
+      credentialPath: path.join(root, 'missing.json'),
+      fetch: (async () => answer()) as unknown as typeof fetch,
+    })).quota
+    const row = toCommandProvider('zai', 'Z.ai', quota)
+    expect(row.state).toBe('unreadableAnswer')
+    expect(row.message).toContain('update CodeBurn and run this again')
+    expect(row.message).not.toMatch(/wait a minute/i)
   })
 })

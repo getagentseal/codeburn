@@ -42,6 +42,11 @@ function empty(connection: QuotaProvider['connection'], footerLines: string[] = 
   return { provider: 'commandcode', connection, primary: null, details: [], planLabel: null, footerLines }
 }
 
+/** An answer CodeBurn could not understand: updating CodeBurn is the step, not waiting. */
+function unreadable(): QuotaProvider {
+  return { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' }
+}
+
 function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
@@ -150,15 +155,15 @@ export async function fetchCommandCodeQuota(options: Partial<CommandCodeDeps> & 
       }
     }
     if (credits.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!credits.ok) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (!credits.ok) return { quota: unreadable() }
     // Never log either body - they carry account data.
     const plan = subscription?.ok
       ? await subscription.json().then(body => (body as { data?: CommandCodeSubscription })?.data, () => undefined)
       : undefined
     const quota = decodeCommandCodeCredits(await credits.json(), plan && typeof plan === 'object' ? plan : {})
-    return { quota: quota ?? { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
+    return { quota: quota ?? unreadable() }
   } catch (error) {
     console.warn(`Command Code quota unavailable: ${sanitizeError(error)}`)
-    return { quota: empty('transientFailure') }
+    return { quota: error instanceof SyntaxError ? unreadable() : empty('transientFailure') }
   }
 }

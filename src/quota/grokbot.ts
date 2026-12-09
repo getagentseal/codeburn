@@ -77,6 +77,11 @@ function empty(connection: QuotaProvider['connection'], footerLines: string[] = 
   return { provider: 'grokbot', connection, primary: null, details: [], planLabel: null, footerLines }
 }
 
+/** An answer CodeBurn could not understand: updating CodeBurn is the step, not waiting. */
+function unreadable(): QuotaProvider {
+  return { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' }
+}
+
 function resetsAt(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null
   const parsed = Date.parse(value)
@@ -160,7 +165,7 @@ export async function fetchGrokbotQuota(
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (!response.ok) return { quota: unreadable() }
 
     // Never log the body - it carries account data.
     const decoded = decodeGrokbotUsage(await response.json())
@@ -169,10 +174,10 @@ export async function fetchGrokbotQuota(
     // rather than a "sign in to Cursor" affordance.
     if (decoded === 'pooled') return { quota: empty('terminalFailure', POOLED_FOOTER) }
     if (decoded === 'noAllowance') return { quota: empty('terminalFailure', NO_ALLOWANCE_FOOTER) }
-    if (decoded === null) return { quota: { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
+    if (decoded === null) return { quota: unreadable() }
     return { quota: decoded }
   } catch (error) {
     console.warn(`Grok Bot quota unavailable: ${sanitizeError(error)}`)
-    return { quota: empty('transientFailure') }
+    return { quota: error instanceof SyntaxError ? unreadable() : empty('transientFailure') }
   }
 }

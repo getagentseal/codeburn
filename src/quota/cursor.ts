@@ -154,6 +154,11 @@ function empty(connection: QuotaProvider['connection'], footerLines: string[] = 
   return { provider: 'cursor', connection, primary: null, details: [], planLabel: null, footerLines }
 }
 
+/** An answer CodeBurn could not understand: updating CodeBurn is the step, not waiting. */
+function unreadable(): QuotaProvider {
+  return { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' }
+}
+
 function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
@@ -311,12 +316,12 @@ export async function fetchCursorQuota(options: Partial<CursorDeps> & { signal?:
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (!response.ok) return { quota: unreadable() }
     // Never log the body - it carries account data.
     const quota = decodeCursorUsage(await response.json())
-    return { quota: quota ?? { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
+    return { quota: quota ?? unreadable() }
   } catch (error) {
     console.warn(`Cursor quota unavailable: ${sanitizeError(error)}`)
-    return { quota: empty('transientFailure') }
+    return { quota: error instanceof SyntaxError ? unreadable() : empty('transientFailure') }
   }
 }

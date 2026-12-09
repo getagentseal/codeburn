@@ -48,6 +48,11 @@ function empty(connection: QuotaProvider['connection'], footerLines: string[] = 
   return { provider: 'grok', connection, primary: null, details: [], planLabel: null, footerLines }
 }
 
+/** An answer CodeBurn could not understand: updating CodeBurn is the step, not waiting. */
+function unreadable(): QuotaProvider {
+  return { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' }
+}
+
 function nonEmpty(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -202,11 +207,11 @@ export async function fetchGrokQuota(options: Partial<GrokDeps> & { signal?: Abo
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (!response.ok) return { quota: unreadable() }
 
     // Never log the body - it carries account data.
     const billing = decodeGrokBilling(await response.json(), now)
-    if (billing === null) return { quota: { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' as const } }
+    if (billing === null) return { quota: unreadable() }
 
     const plan = await fetchPlan(credential.accessToken, deps, options.signal)
     return {
@@ -220,6 +225,6 @@ export async function fetchGrokQuota(options: Partial<GrokDeps> & { signal?: Abo
     }
   } catch (error) {
     console.warn(`Grok quota unavailable: ${sanitizeError(error)}`)
-    return { quota: empty('transientFailure') }
+    return { quota: error instanceof SyntaxError ? unreadable() : empty('transientFailure') }
   }
 }
