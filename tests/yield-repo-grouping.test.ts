@@ -1093,6 +1093,24 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('rec')).toBe('productive')
   })
 
+  it('(Recorded) also looks the id up in the repository the commit call ran in, when no other session worked there', async () => {
+    const { target } = await setup()
+    const clone = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-stale-'))
+    dirs.push(clone)
+    git(clone, ['clone', '-q', target, '.'])
+    git(target, ['switch', '-q', '-c', 'feature'])
+    await commitIn(target, 'x.txt', 'feat: on main where the call ran', '2026-01-01T10:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    git(clone, ['fetch', '-q', 'origin'])
+    git(target, ['switch', '-q', 'main'])
+    git(target, ['merge', '-q', '--ff-only', 'feature'])
+    const { summary } = await run([
+      { projectPath: clone, sessions: [makeSession({ sessionId: 'rec', firstTimestamp: '2025-12-31T11:00:00.000Z', lastTimestamp: '2025-12-31T11:00:00.000Z', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -m "feat: on main where the call ran"`, commits: [x] }]]]) })] },
+    ])
+
+    expect(summary.details.find(d => d.sessionId === 'rec')).toMatchObject({ category: 'productive', evidence: 'recorded' })
+  })
+
   it('(Recorded) puts a held commit in the family pool of the repository it lives in', async () => {
     const { target } = await setup()
     const own = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-pool-'))
