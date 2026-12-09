@@ -1007,6 +1007,36 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('caller')).toBe('productive')
   })
 
+  it('(Recorded) credits an id once, in the first repository that has it, even when two clones hold the commit', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'x.txt', 'feat: recorded', '2026-01-01T10:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    const clone = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-clone-'))
+    dirs.push(clone)
+    git(clone, ['clone', '-q', target, '.'])
+    const host = (id: string) => makeSession({ sessionId: id, firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })
+    const { summary } = await run([
+      { projectPath: target, sessions: [host('host-a')] },
+      { projectPath: clone, sessions: [host('host-b')] },
+      { projectPath: start, sessions: [makeSession({ sessionId: 'recorder', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [x.slice(0, 7)] }]]]) })] },
+    ])
+
+    expect(summary.details.find(d => d.sessionId === 'recorder')).toMatchObject({ category: 'productive', commitCount: 1 })
+  })
+
+  it('(Recorded) leaves a session whose id is held by another exactly as a run without the id', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'x.txt', 'feat: recorded', '2026-01-01T10:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    const loser = (commits?: string[]) => makeSession({ sessionId: 'loser', ...worked([['2026-01-01T10:30:00.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: nowhere'), commits }]]]) })
+    const recorder = makeSession({ sessionId: 'recorder', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [x] }]]]) })
+    const row = async (commits?: string[]) => (await run([{ projectPath: start, sessions: [loser(commits), recorder] }])).summary.details.find(d => d.sessionId === 'loser')
+
+    const without = await row()
+    expect(without).toMatchObject({ category: 'untracked', reason: 'commit-not-found' })
+    expect(await row([x])).toEqual(without)
+  })
+
   it('(Recorded) ignores ids that are not well-formed before anything reaches git', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'x.txt', 'feat: recorded', '2026-01-01T10:31:00Z')

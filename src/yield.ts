@@ -1216,7 +1216,7 @@ function claim<T>(claims: Map<string, Claim<T>>, key: string, owner: T, score: n
 function creditWork<T>(
   located: ReadonlyArray<{ owner: T; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }>,
   unreachableOf: (key: string) => ReadonlyArray<{ sha: string; committedAt: number; subject: string }>,
-  held: ReadonlySet<string>,
+  held: ReadonlyMap<string, unknown>,
 ): { credited: Map<T, Map<string, YieldEvidence>>; found: Set<T> } {
   const byCall = new Map<string, Claim<T>>()
   const found = new Set<T>()
@@ -1245,7 +1245,7 @@ function creditWork<T>(
   const credited = new Map<T, Map<string, YieldEvidence>>()
   for (const [claims, route] of [[byCall, 'commit-call'], [byFiles, 'edited-files']] as const) {
     for (const [k, { owner, tie }] of claims) {
-      if (tie || held.has(k)) continue
+      if (tie || held.has(k.slice(k.indexOf('\0') + 1))) continue
       credited.set(owner, (credited.get(owner) ?? new Map()).set(k.slice(k.indexOf('\0') + 1), route))
     }
   }
@@ -1465,28 +1465,33 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const recordedCalls = judged.flatMap(member => member.session.turns.flatMap(turn => turn.assistantCalls.flatMap(call =>
     (call.toolSequence ?? []).flat().flatMap(tool => tool.commits?.length ? [{ member, at: Date.parse(call.timestamp) / 1000, ids: tool.commits.filter(id => COMMIT_ID.test(id)).slice(0, MAX_CALL_COMMITS) }] : []))))
   const recordedIds = [...new Set(recordedCalls.flatMap(call => call.ids))]
-  const recorded = new Map<string, Claim<JudgedSession>>()
-  const recordedLines = new Map<string, string>()
+  const resolved = new Map<string, Map<string, string>>()
   for (const [key, gitDir] of recordedIds.length > 0 ? runRepos : []) {
     try {
-      const lines = resolveCommits(gitDir, recordedIds, listings)
-      for (const { member, at, ids } of recordedCalls) {
-        for (const line of ids.flatMap(id => lines.get(id) ?? [])) {
-          const [sha = '', , committed = ''] = line.split('|')
-          if (!madeAfter(Number(committed), at)) continue
-          found.add(member)
-          claim(recorded, `${key}\0${sha}`, member, at)
-          recordedLines.set(`${key}\0${sha}`, line)
-        }
-      }
+      resolved.set(key, resolveCommits(gitDir, recordedIds, listings))
     } catch { /* not resolved is not credited */ }
   }
-  const held = new Set([...recorded].filter(([, { tie }]) => !tie).map(([k]) => k))
+  // One claim per commit id, found first where the session worked.
+  const recorded = new Map<string, Claim<JudgedSession>>()
+  const homes = new Map<JudgedSession, Map<string, { key: string; line: string }>>()
+  for (const { member, at, ids } of recordedCalls) {
+    for (const id of ids) {
+      const key = [member.repoKey, places.get(member)?.key, ...resolved.keys()].find(k => k != null && resolved.get(k)?.has(id))
+      if (!key) continue
+      const line = resolved.get(key)!.get(id)!
+      const [sha = '', , committed = ''] = line.split('|')
+      if (!madeAfter(Number(committed), at)) continue
+      claim(recorded, sha, member, at)
+      homes.set(member, (homes.get(member) ?? new Map()).set(sha, { key, line }))
+    }
+  }
+  const held = new Map([...recorded].filter(([, { tie }]) => !tie).map(([sha, { owner }]) => [sha, { owner, ...homes.get(owner)!.get(sha)! }]))
+  for (const { owner } of held.values()) found.add(owner)
 
   // Time windows share out the commits no recorded id holds.
   for (const [groupKey, group] of repoGroups) {
     const members = judged.filter(member => member.repoKey === groupKey)
-    const attributions = attributeCommits(members.map(member => member.session), group.commits.filter(c => !held.has(`${groupKey}\0${c.sha}`)))
+    const attributions = attributeCommits(members.map(member => member.session), group.commits.filter(c => !held.has(c.sha)))
     for (const [index, member] of members.entries()) Object.assign(member, { commits: attributions[index]!.commits, lostTo: attributions[index]!.lostTo })
   }
 
@@ -1496,13 +1501,13 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
   // Recorded credits first: the first credited commit of a session names its strongest route.
   const credited = [
-    ...[...held].map(k => ({ owner: recorded.get(k)!.owner, key: k.slice(0, k.indexOf('\0')), sha: k.slice(k.indexOf('\0') + 1), route: 'recorded' as const })),
+    ...[...held].map(([sha, { owner, key }]) => ({ owner, key, sha, route: 'recorded' as const })),
     ...located.flatMap(({ owner, key }) => [...credits.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, key, sha, route }))),
   ]
   // Credits outside the commits read for the range are judged like any commit, in one pass per repository.
   const lostLines = new Map<string, string[]>()
   for (const { key, sha } of credited) {
-    const line = activityOf(key, runRepos.get(key)!)?.info.has(sha) ? undefined : recordedLines.get(`${key}\0${sha}`) ?? unreachables.get(key)?.find(c => c.sha === sha)?.line
+    const line = activityOf(key, runRepos.get(key)!)?.info.has(sha) ? undefined : held.get(sha)?.line ?? unreachables.get(key)?.find(c => c.sha === sha)?.line
     if (line) lostLines.set(key, [...(lostLines.get(key) ?? []), line])
   }
   const lostInfo = new Map<string, CommitInfo>()
@@ -1519,9 +1524,9 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   for (const { owner, key, sha, route } of credited) {
     const reachable = activityOf(key, runRepos.get(key)!)?.info.get(sha)
     const lost = reachable ? undefined : lostInfo.get(`${key}\0${sha}`)
-    if (owner.noHistory) owner.redirect ??= { repoKey: key, credited: [] }
     if (reachable || lost?.inMain) {
-      (owner.redirect?.credited ?? owner.commits).push((reachable ?? lost)!)
+      if (owner.noHistory) owner.redirect ??= { repoKey: key, credited: [] }
+      ;(owner.redirect?.credited ?? owner.commits).push((reachable ?? lost)!)
       owner.evidence ??= route
     } else if (lost) stranded.add(owner)
   }
