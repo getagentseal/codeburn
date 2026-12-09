@@ -371,6 +371,59 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('editor')).toBe('productive')
   })
 
+  it('gives a root in a plain folder the verdict of commits credited to a subagent redirected from another group', async () => {
+    const { start, target } = await setup()
+    const plain = await mkdtemp(join(tmpdir(), 'codeburn-yield-r6-plain-'))
+    dirs.push(plain)
+    await commitIn(target, 'k.txt', 'feat: credited elsewhere', '2026-01-01T10:31:00Z')
+    const sub = (id: string, extra: Partial<SessionSummary>) => makeSession({
+      sessionId: id, isSidechain: true, parentSessionId: 'plain-root',
+      lineage: { parentSessionId: 'plain-root', role: 'child', evidence: 'provider-recorded' }, ...extra,
+    })
+    const root = makeSession({ sessionId: 'plain-root' })
+    const worker = sub('agent-k', worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: credited elsewhere') }]]]))
+    const { category } = await run([
+      { projectPath: plain, sessions: [root] },
+      { projectPath: start, sessions: [worker] },
+    ])
+
+    expect(category('agent-k')).toBe('productive')
+    expect(category('plain-root')).toBe('productive')
+  })
+
+  it('gives a root in a plain folder the family verdict across repositories, abandoned when nothing merged, untracked with no commits', async () => {
+    const { start, target } = await setup()
+    const second = (await setup()).target
+    const plain = await mkdtemp(join(tmpdir(), 'codeburn-yield-r6-plain-'))
+    dirs.push(plain)
+    await commitIn(target, 'm1.txt', 'feat: shipped in the first', '2026-01-01T10:31:00Z')
+    await commitIn(second, 'm2.txt', 'feat: shipped in the second', '2026-01-01T10:41:00Z')
+    git(second, ['switch', '-q', '-c', 'never-merged'])
+    await commitIn(second, 'm3.txt', 'feat: parked here', '2026-01-01T10:51:00Z')
+    git(second, ['switch', '-q', 'main'])
+    const sub = (id: string, parent: string, tools: Array<[string, Array<{ tool: string; command?: string }>]>) => makeSession({
+      sessionId: id, isSidechain: true, parentSessionId: parent,
+      lineage: { parentSessionId: parent, role: 'child', evidence: 'provider-recorded' }, ...worked(tools),
+    })
+    const { category } = await run([
+      { projectPath: plain, sessions: [makeSession({ sessionId: 'two-repos' }), makeSession({ sessionId: 'parked-root' }), makeSession({ sessionId: 'empty-root' })] },
+      { projectPath: start, sessions: [
+        sub('agent-first', 'two-repos', [['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: shipped in the first') }]]]),
+        sub('agent-second', 'two-repos', [['2026-01-01T10:40:30.000Z', [{ tool: 'Bash', command: commitCmd(second, 'feat: shipped in the second') }]]]),
+        sub('agent-parked', 'parked-root', [['2026-01-01T10:50:30.000Z', [{ tool: 'Bash', command: commitCmd(second, 'feat: parked here') }]]]),
+        sub('agent-idle', 'empty-root', [['2026-01-01T12:00:00.000Z', [{ tool: 'Bash', command: `git -C ${target} status` }]]]),
+      ] },
+    ])
+
+    expect(category('agent-first')).toBe('productive')
+    expect(category('agent-second')).toBe('productive')
+    expect(category('two-repos')).toBe('productive')
+    expect(category('agent-parked')).toBe('abandoned')
+    expect(category('parked-root')).toBe('abandoned')
+    expect(category('agent-idle')).toBe('untracked')
+    expect(category('empty-root')).toBe('untracked')
+  })
+
   it('(E2) needs at least half of the commit files to be files it edited', async () => {
     const { target } = await setup()
     await writeFile(join(target, 'shared.txt'), 'shared\n')

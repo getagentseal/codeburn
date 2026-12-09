@@ -923,13 +923,27 @@ function locateWork(
 function familyKeys(sessions: SessionSummary[]): string[] {
   const key = (provider: string, id: string) => `${provider}\0${id}`
   const providers = sessions.map(inferSessionProvider)
+  const providerOf = new Map<SessionSummary, string>()
   const byKey = new Map<string, SessionSummary>()
+  const providersById = new Map<string, Set<string>>()
   for (const [index, session] of sessions.entries()) {
-    const k = key(providers[index]!, session.sessionId)
+    const provider = providers[index]!
+    providerOf.set(session, provider)
+    const k = key(provider, session.sessionId)
     if (!byKey.has(k)) byKey.set(k, session)
+    providersById.set(session.sessionId, (providersById.get(session.sessionId) ?? new Set()).add(provider))
+  }
+  // A session with no calls in the period has no inferable provider
+  // ('unknown'); it still links by id, so a root without calls keeps its family.
+  const find = (provider: string, id: string): SessionSummary | undefined => {
+    const same = byKey.get(key(provider, id))
+    if (same) return same
+    const others = [...(providersById.get(id) ?? [])]
+    if (provider === 'unknown') return others.length === 1 ? byKey.get(key(others[0]!, id)) : undefined
+    return byKey.get(key('unknown', id))
   }
   return sessions.map((session, index) => {
-    const provider = providers[index]!
+    let provider = providers[index]!
     let id = session.sessionId
     let current: SessionSummary | undefined = session
     const seen = new Set<string>()
@@ -938,7 +952,8 @@ function familyKeys(sessions: SessionSummary[]): string[] {
       const parent: string | undefined = current.lineage?.parentSessionId ?? current.parentSessionId
       if (!parent) break
       id = parent
-      current = byKey.get(key(provider, id))
+      current = find(provider, id)
+      if (current) provider = providerOf.get(current)!
     }
     return key(provider, id)
   })
