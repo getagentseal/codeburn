@@ -2529,14 +2529,18 @@ async function scanProjectDirs(
           // re-parses from byte 0 (rare: ~0.3% of real files).
           const cachedIds = new Set(cached.turns.flatMap(t => t.calls.map(c => c.deduplicationKey)))
           // A result carrying commit ids whose call sits in the cached prefix can
-          // reach that call only through the same full re-parse.
+          // reach that call only through the same full re-parse: a git note
+          // always, printed ids only while the last cached call has a
+          // `git commit` still without ids.
+          const tailAwaitsIds = (cached.turns.at(-1)?.calls.at(-1)?.toolSequence ?? []).flat()
+            .some(tool => tool.command !== undefined && RUNS_GIT_COMMIT.test(tool.command) && !tool.commits)
           const appendedCalls = new Set(newEntries?.flatMap(e => e.type === 'assistant'
             ? normalizeContentBlocks((e.message as AssistantMessageContent | undefined)?.content).flatMap(b => b.type === 'tool_use' ? [(b as ToolUseBlock).id] : [])
             : []))
           const straddles = newEntries !== null && (newEntries.some(e => {
             const id = getMessageId(e)
             return id !== null && cachedIds.has(id)
-          }) || [...toolResultMeta].some(([id, m]) => (m.recordedSha || m.printedIds) && !appendedCalls.has(id)))
+          }) || [...toolResultMeta].some(([id, m]) => (m.recordedSha || (m.printedIds && tailAwaitsIds)) && !appendedCalls.has(id)))
           if (!straddles) {
             const newTurns = newEntries
               ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta))

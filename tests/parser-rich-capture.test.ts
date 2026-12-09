@@ -173,6 +173,7 @@ describe('recorded commit ids', () => {
   it('reads stdout ids only for a git commit, keeps a recorded sha for any shell call, and stores at most 12', () => {
     expect(shellCall('git log --oneline', { stdout: '0f1e2d3 feat: x' }).commits).toBeUndefined()
     expect(shellCall('gc', { gitOperation: { commit: { sha } }, stdout: '0f1e2d3' }).commits).toEqual([sha])
+    expect(shellCall('git cherry-pick 0f1e2d3', { gitOperation: { commit: { sha } }, stdout: '[main 9e8d7c6] x' }).commits).toEqual([sha])
     const many = Array.from({ length: 20 }, (_, i) => `abcdef${String(i).padStart(2, '0')}`)
     expect(shellCall('git -C /r commit -m x', { stdout: many.join(' ') }).commits).toEqual(many.slice(0, 12))
     expect(shellCall('git commit -m x', { gitOperation: { commit: { sha: 'not a sha' } } }).commits).toBeUndefined()
