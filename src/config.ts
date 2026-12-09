@@ -193,7 +193,20 @@ export async function saveConfig(config: CodeburnConfig): Promise<void> {
   // process reading partial bytes the other was mid-writing.
   const tmpPath = `${configPath}.${randomBytes(8).toString('hex')}.tmp`
   await writeFile(tmpPath, JSON.stringify(config, null, 2) + '\n', 'utf-8')
-  await rename(tmpPath, configPath)
+  // Windows refuses a rename over a file another run has open at that instant, so it is tried again there.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(tmpPath, configPath)
+      return
+    } catch (error) {
+      const refused = process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')
+      if (!refused || attempt >= 5) {
+        await rm(tmpPath, { force: true }).catch(() => {})
+        throw error
+      }
+      await new Promise(resolve => setTimeout(resolve, 10 * 2 ** attempt))
+    }
+  }
 }
 
 export async function readPlan(): Promise<Plan | undefined> {
