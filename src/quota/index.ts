@@ -549,7 +549,7 @@ async function rememberReadings(
   }))
   for (const [folder, count] of hidden) {
     const row = liveUnknown.get(folder)!
-    row.notes = [...row.notes ?? [], `CodeBurn cannot tell which Claude account this is, so ${count === 1 ? 'one remembered account' : `${count} remembered accounts`} last read here ${count === 1 ? 'is' : 'are'} not listed separately.`]
+    row.notes = [...row.notes ?? [], hiddenAccountsNote(count)]
   }
   // One account and one folder keep today's output; past that, each read row says which account it is.
   if (remembered.length > 0 || severalFolders) {
@@ -563,6 +563,19 @@ async function rememberReadings(
 }
 
 const KEPT_SOURCE = { cli: 'Source: Antigravity CLI', local: 'Source: Antigravity local server' }
+
+// Notes this branch adds are wrapped; every other note prints on one line, as origin/main prints it.
+const WRAPPED_NOTES = new Set<string>()
+
+export function hiddenAccountsNote(count: number): string {
+  const note = `CodeBurn cannot tell which Claude account this is, so ${count === 1 ? 'one remembered account' : `${count} remembered accounts`} last read here ${count === 1 ? 'is' : 'are'} not listed separately.`
+  WRAPPED_NOTES.add(note)
+  return note
+}
+
+function noteLines(note: string): string[] {
+  return WRAPPED_NOTES.has(note) ? wrap(note) : [note]
+}
 
 function ageLabel(at: Date, now: Date): string {
   const minutes = Math.round((now.getTime() - at.getTime()) / 60_000)
@@ -634,13 +647,13 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
     if (provider.windows.length === 0) {
       wrap(provider.message ?? provider.error ?? 'Not connected').forEach((line, index) => rows.push([index === 0 ? title : '', line, '', '']))
       // A provider with no readable window can still hold a fact worth saying.
-      for (const note of provider.notes ?? []) wrap(note).forEach(line => rows.push(['', line, '', '']))
+      for (const note of provider.notes ?? []) noteLines(note).forEach(line => rows.push(['', line, '', '']))
       continue
     }
     provider.windows.forEach((window, index) => {
       rows.push([index === 0 ? title : '', window.label, `${window.usedPct}%`, resetLabel(window.resetsAt)])
     })
-    for (const note of provider.notes ?? []) wrap(note).forEach(line => rows.push(['', line, '', '']))
+    for (const note of provider.notes ?? []) noteLines(note).forEach(line => rows.push(['', line, '', '']))
   }
   const columns = [{ header: 'Provider' }, { header: 'Window' }, { header: 'Used', right: true }, { header: 'Resets' }]
   return renderTable(columns, rows, { color: opts.color })

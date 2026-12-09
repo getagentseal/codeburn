@@ -8,7 +8,7 @@ import { recordClaudePlan } from '../src/claude-identity.js'
 import { claudeConfigSourceId } from '../src/providers/claude.js'
 import { claudeAccounts, rememberedClaudeAccounts, removeClaudeAccount, renameClaudeAccount } from '../src/quota/accounts.js'
 import { fetchClaudeQuota } from '../src/quota/claude.js'
-import { collectQuota, renderQuotaTable, type ProviderReader } from '../src/quota/index.js'
+import { collectQuota, hiddenAccountsNote, renderQuotaTable, type ProviderReader } from '../src/quota/index.js'
 import type { ProviderName, QuotaProvider } from '../src/quota/types.js'
 
 let home: string
@@ -167,12 +167,24 @@ describe('remembered Claude accounts', () => {
 
 describe('the hidden-accounts note', () => {
   it('is wrapped like other long messages instead of widening the table', () => {
-    const note = 'CodeBurn cannot tell which Claude account this is, so 2 remembered accounts last read here are not listed separately.'
+    const note = hiddenAccountsNote(2)
     const table = renderQuotaTable({ providers: [
       { id: 'claude', name: 'Claude', available: true, windows: [{ label: '5-hour', usedPct: 10 }], notes: [note] },
     ] }, { color: false })
     expect(table).not.toContain(note)
     expect(table).toContain('CodeBurn cannot tell which Claude account this is, so 2')
     expect(Math.max(...table.split('\n').map(line => line.length))).toBeLessThan(100)
+  })
+
+  it('leaves notes that origin/main prints on one line as they are', async () => {
+    const live = (provider: QuotaProvider['provider'], label: string, extra: Partial<QuotaProvider>): QuotaProvider => ({
+      provider, connection: 'connected', primary: { label, percent: 0.42, resetsAt: null }, details: [{ label, percent: 0.42, resetsAt: null }], planLabel: null, footerLines: [], ...extra,
+    })
+    // Same readers as the script that printed quota-main-live-notes.txt from origin/main (75a1e572) code.
+    const report = await collectQuota({ readers: [
+      { id: 'grokbot', name: 'Grok Bot', read: async () => live('grokbot', 'Weekly', { footerLines: ['Source: Cursor dashboard (the account the Cursor app is signed into)'] }) },
+      { id: 'codex', name: 'Codex', read: async () => live('codex', '5-hour', { notes: ['Limit resets · 3 available · 2 usable now · latest banked reset granted 2d ago · next expires in 5d'] }) },
+    ] })
+    expect(renderQuotaTable(report, { color: false }) + '\n').toBe(readFileSync(new URL('./fixtures/quota-main-live-notes.txt', import.meta.url), 'utf8'))
   })
 })
