@@ -22,7 +22,7 @@ export const overview: SectionCatalog = {
     'overview.outcome.productive': 'productive',
     'overview.outcome.reverted': 'reverted',
     'overview.outcome.abandoned': 'abandoned',
-    'overview.outcome.untracked': 'no git repo found',
+    'overview.outcome.untracked': 'no git history to check',
     'overview.outcome.caption': "Git-correlated. Reverted/abandoned = spend that didn't ship.",
 
     'overview.workflow.title': 'Workflow',
@@ -169,7 +169,7 @@ export const overview: SectionCatalog = {
     'overview.outcome.productive': 'productif',
     'overview.outcome.reverted': 'annulé',
     'overview.outcome.abandoned': 'abandonné',
-    'overview.outcome.untracked': 'aucun dépôt git trouvé',
+    'overview.outcome.untracked': 'aucun historique git à vérifier',
     'overview.outcome.caption': "Corrélé à git. Annulé/abandonné = dépenses n'ayant rien produit.",
 
     'overview.workflow.title': 'Flux de travail',
@@ -316,7 +316,7 @@ export const overview: SectionCatalog = {
     'overview.outcome.productive': '生産的',
     'overview.outcome.reverted': '差し戻し',
     'overview.outcome.abandoned': '放棄',
-    'overview.outcome.untracked': 'gitリポジトリ未検出',
+    'overview.outcome.untracked': '確認できるgit履歴なし',
     'overview.outcome.caption': 'Git連携データ。差し戻し/放棄 = 成果に結びつかなかった支出。',
 
     'overview.workflow.title': 'ワークフロー',
@@ -463,7 +463,7 @@ export const overview: SectionCatalog = {
     'overview.outcome.productive': '생산적',
     'overview.outcome.reverted': '되돌림',
     'overview.outcome.abandoned': '중단됨',
-    'overview.outcome.untracked': 'git 저장소를 찾지 못함',
+    'overview.outcome.untracked': '확인할 git 기록 없음',
     'overview.outcome.caption': 'Git 연동 데이터입니다. 되돌림/중단 = 결과물로 이어지지 않은 지출입니다.',
 
     'overview.workflow.title': '워크플로',
@@ -610,7 +610,7 @@ export const overview: SectionCatalog = {
     'overview.outcome.productive': '有效',
     'overview.outcome.reverted': '已回退',
     'overview.outcome.abandoned': '已放弃',
-    'overview.outcome.untracked': '未找到 git 仓库',
+    'overview.outcome.untracked': '没有可检查的 git 历史',
     'overview.outcome.caption': '基于 Git 关联数据。已回退/已放弃 = 未产出成果的支出。',
 
     'overview.workflow.title': '工作流',
@@ -757,7 +757,7 @@ export const overview: SectionCatalog = {
     'overview.outcome.productive': '有效',
     'overview.outcome.reverted': '已回退',
     'overview.outcome.abandoned': '已放棄',
-    'overview.outcome.untracked': '未找到 git 儲存庫',
+    'overview.outcome.untracked': '沒有可檢查的 git 歷史',
     'overview.outcome.caption': '基於 Git 關聯資料。已回退/已放棄 = 未產出成果的支出。',
 
     'overview.workflow.title': '工作流程',

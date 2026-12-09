@@ -86,6 +86,6 @@ describe('buildYieldJsonReport', () => {
 
     expect(report.summary.untracked).toEqual({ costUSD: 4, sessions: 2, costPercent: 50, sessionPercent: 50 })
     expect(report.details[0]).toMatchObject({ sessionId: 'u1', category: 'untracked' })
-    expect(formatYieldSummary(summary)).toMatch(/Untracked: +\$4\.00 \(50%\) - 2 sessions with no git repository found/)
+    expect(formatYieldSummary(summary)).toMatch(/Untracked: +\$4\.00 \(50%\) - 2 sessions with no git history to check/)
   })
 })

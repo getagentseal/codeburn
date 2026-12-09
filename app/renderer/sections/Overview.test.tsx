@@ -413,7 +413,7 @@ describe('Overview', () => {
     expect(within(risks).getByText(/Today's spend is 10× your typical/)).toBeInTheDocument()
   })
 
-  it('adds the no-repo share to the outcome split when the CLI reports one', async () => {
+  it('adds the no-history share to the outcome split when the CLI reports one', async () => {
     getOverview.mockResolvedValue(makePayload(new Date()))
     const report = makeYieldReport()
     report.summary.untracked = { costUSD: 30, sessions: 2, costPercent: 17, sessionPercent: 29 }
@@ -422,7 +422,7 @@ describe('Overview', () => {
     render(<Overview period="30days" provider="all" />)
 
     const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
-    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent('abandoned 7% · no git repo found 17%'))
+    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent('abandoned 7% · no git history to check 17%'))
   })
 
   it('hides the applied-fixes line when there are no realized savings', async () => {

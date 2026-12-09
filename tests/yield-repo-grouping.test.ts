@@ -224,17 +224,22 @@ describe('yield repo grouping by canonical repository identity (issue #713)', ()
 })
 
 describe('yield sessions with no git repository to check', () => {
-  it('reports them as untracked, keeps a repository with no commits abandoned, and sums to the total', async () => {
+  it('reports no repository and a repository with no commits as untracked, keeps old history abandoned, and sums to the total', async () => {
     const plainDir = await mkdtemp(join(tmpdir(), 'codeburn-yield-plain-'))
     const cwdDir = await mkdtemp(join(tmpdir(), 'codeburn-yield-cwd-'))
     const emptyRepo = await mkdtemp(join(tmpdir(), 'codeburn-yield-empty-'))
+    const oldRepo = await mkdtemp(join(tmpdir(), 'codeburn-yield-old-'))
     try {
       initRepo(emptyRepo)
+      initRepo(oldRepo)
+      await writeFile(join(oldRepo, 'file.txt'), 'old\n')
+      commitAt(oldRepo, 'chore: long before the session', '2025-06-01T10:00:00Z')
 
       parseAllSessionsMock.mockResolvedValue([
         { project: 'notes', projectPath: plainDir, sessions: [makeSession({ sessionId: 'plain', totalCostUSD: 4 })] },
         { project: 'gone', projectPath: join(plainDir, 'deleted'), sessions: [makeSession({ sessionId: 'gone', totalCostUSD: 2 })] },
         { project: 'app', projectPath: emptyRepo, sessions: [makeSession({ sessionId: 'empty-repo', totalCostUSD: 3 })] },
+        { project: 'old', projectPath: oldRepo, sessions: [makeSession({ sessionId: 'old-repo', totalCostUSD: 5 })] },
       ] as ProjectSummary[])
 
       const summary = await computeYield(range, cwdDir)
@@ -242,16 +247,17 @@ describe('yield sessions with no git repository to check', () => {
 
       expect(category('plain')).toBe('untracked')
       expect(category('gone')).toBe('untracked')
-      expect(category('empty-repo')).toBe('abandoned')
-      expect(summary.untracked).toEqual({ cost: 6, sessions: 2 })
-      expect(summary.abandoned).toEqual({ cost: 3, sessions: 1 })
+      expect(category('empty-repo')).toBe('untracked')
+      expect(category('old-repo')).toBe('abandoned')
+      expect(summary.untracked).toEqual({ cost: 9, sessions: 3 })
+      expect(summary.abandoned).toEqual({ cost: 5, sessions: 1 })
 
       const buckets = [summary.productive, summary.reverted, summary.abandoned, summary.ambiguous, summary.untracked]
       expect(buckets.reduce((sum, b) => sum + b.cost, 0)).toBe(summary.total.cost)
       expect(buckets.reduce((sum, b) => sum + b.sessions, 0)).toBe(summary.total.sessions)
-      expect(summary.total).toEqual({ cost: 9, sessions: 3 })
+      expect(summary.total).toEqual({ cost: 14, sessions: 4 })
     } finally {
-      for (const dir of [plainDir, cwdDir, emptyRepo]) await rm(dir, { recursive: true, force: true })
+      for (const dir of [plainDir, cwdDir, emptyRepo, oldRepo]) await rm(dir, { recursive: true, force: true })
     }
   })
 })

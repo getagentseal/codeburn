@@ -517,6 +517,8 @@ type RepoGroup = {
   ownIdentity: boolean[]
   /** A directory to run further git queries in (remote lookup); null when the group has no git identity. */
   gitDir: string | null
+  /** False for a repository with no commit on any ref: nothing to judge against. */
+  hasHistory: boolean
 }
 
 type RepoIdentityMode = 'project-path' | 'trusted-session-cwd'
@@ -567,6 +569,7 @@ function buildRepoGroups(
           projectNames: [],
           ownIdentity: [],
           gitDir: identity?.gitDir ?? null,
+          hasHistory: identity !== null && !!runGit(['rev-list', '-n', '1', '--all'], identity.gitDir),
         }
         repoGroups.set(groupKey, group)
       }
@@ -631,9 +634,9 @@ export async function computeYield(range: DateRange, cwd: string, provider: stri
           category = 'productive'
         }
       }
-      // No repository resolved (not a repo, folder gone, git missing or failing):
-      // there is no history to judge the session against.
-      if (!group.gitDir) category = 'untracked'
+      // No repository resolved (not a repo, folder gone, git missing or failing),
+      // or a repository with no commit on any ref: no history to judge against.
+      if (!group.hasHistory) category = 'untracked'
 
       summary[category].cost += session.totalCostUSD
       summary[category].sessions += 1
@@ -665,7 +668,7 @@ export function formatYieldSummary(summary: YieldSummary): string {
     `Reverted:    ${fmt(reverted.cost).padStart(8)} (${pct(reverted.cost)}%) - ${reverted.sessions} sessions were reverted`,
     `Abandoned:   ${fmt(abandoned.cost).padStart(8)} (${pct(abandoned.cost)}%) - ${abandoned.sessions} sessions never committed`,
     `Ambiguous:   ${fmt(ambiguous.cost).padStart(8)} (${pct(ambiguous.cost)}%) - ${ambiguous.sessions} sessions lost commits to concurrent sessions`,
-    `Untracked:   ${fmt(untracked.cost).padStart(8)} (${pct(untracked.cost)}%) - ${untracked.sessions} sessions with no git repository found`,
+    `Untracked:   ${fmt(untracked.cost).padStart(8)} (${pct(untracked.cost)}%) - ${untracked.sessions} sessions with no git history to check`,
     '',
     'Attribution: timestamp-window + merged-branch evidence (heuristic)',
     '',
