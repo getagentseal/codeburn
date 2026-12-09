@@ -1271,16 +1271,6 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     }
     return unreachables.get(key)!
   }
-  const unreachableInfo = (key: string, sha: string): CommitInfo | undefined => {
-    const gitDir = runRepos.get(key)!
-    const line = unreachables.get(key)?.find(c => c.sha === sha)?.line
-    try {
-      return line ? judgeCommits(gitDir, line, range.start, range.end, getMainRefs(gitDir), listings)[0] : undefined
-    } catch {
-      return undefined
-    }
-  }
-
   // Members that ran a commit call some searched repository has a match for.
   const found = new Set<JudgedSession>()
   for (const [member, scan] of scans) {
@@ -1306,8 +1296,23 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const credits = creditWork(located, unreachableOf)
   for (const member of credits.found) found.add(member)
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
+  // Unreachable credits are judged like any commit, in one pass per repository.
+  const lostLines = new Map<string, string[]>()
   for (const { owner, key, activity } of located) {
-    owner.redirect = { repoKey: key, credited: [...credits.credited.get(owner) ?? []].flatMap(sha => activity.info.get(sha) ?? unreachableInfo(key, sha) ?? []) }
+    for (const sha of credits.credited.get(owner) ?? []) {
+      const line = activity.info.has(sha) ? undefined : unreachables.get(key)?.find(c => c.sha === sha)?.line
+      if (line) lostLines.set(key, [...(lostLines.get(key) ?? []), line])
+    }
+  }
+  const lostInfo = new Map<string, CommitInfo>()
+  for (const [key, lines] of lostLines) {
+    const gitDir = runRepos.get(key)!
+    try {
+      for (const info of judgeCommits(gitDir, [...new Set(lines)].join('\n'), range.start, range.end, getMainRefs(gitDir), listings)) lostInfo.set(`${key}\0${info.sha}`, info)
+    } catch { /* not judged is not credited */ }
+  }
+  for (const { owner, key, activity } of located) {
+    owner.redirect = { repoKey: key, credited: [...credits.credited.get(owner) ?? []].flatMap(sha => activity.info.get(sha) ?? lostInfo.get(`${key}\0${sha}`) ?? []) }
   }
 
   // Families: a parent session plus its subagents. Belonging to one never
