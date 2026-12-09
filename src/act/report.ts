@@ -406,7 +406,7 @@ async function guardRow(
     return { ...base, note: 'not measurable: no yield baseline captured at install time' }
   }
   if (baseline.metrics['yieldRules'] !== YIELD_RULES_VERSION) {
-    return { ...base, note: 'not measurable: the baseline was measured under older yield rules' }
+    return { ...base, note: `not measurable: the baseline was measured under older yield rules; to start a new one, run codeburn act undo ${shortId(base.id)}, then codeburn guard install again` }
   }
   const yieldFn = opts.computeYield ?? ((range: DateRange) => computeYield(range))
   let summary: YieldSummary

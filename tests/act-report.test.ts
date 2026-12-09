@@ -1195,7 +1195,7 @@ describe('guard install yield baseline', () => {
     const actionsDir = await writeJournal([guardRecord({ abandonedPct: 98, avgSessionCostUSD: 4 })])
     const report = await computeActReport({ actionsDir, now: NOW, loadProjects: load([projectOf(sessionsAt(20, daysAgo(5)))]), computeYield: yieldNow })
     expect(report.rows[0]!.status).toBe('not-measurable')
-    expect(report.rows[0]!.note).toBe('not measurable: the baseline was measured under older yield rules')
+    expect(report.rows[0]!.note).toBe('not measurable: the baseline was measured under older yield rules; to start a new one, run codeburn act undo g1, then codeburn guard install again')
     expect(report.rows[0]!.correlation).toBeUndefined()
   })
 
