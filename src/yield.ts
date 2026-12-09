@@ -833,6 +833,8 @@ type JudgedSession = {
 // --- R6: where a session worked, when its own folder has no history ---
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+/** Reading a file is a location vote only, never evidence for a commit. */
+const READ_TOOLS = new Set(['Read', 'FileReadTool'])
 /** E1: a commit made within this long after the `git commit` call. */
 const COMMIT_AFTER_CALL_S = 10 * 60
 
@@ -919,7 +921,7 @@ type WorkScan = {
 }
 
 /**
- * R6. The repository each tool call points at: files it edited or wrote, and
+ * R6. The repository each tool call points at: files it read, edited or wrote, and
  * the directories of git commands it ran (one vote per tool call and
  * repository, however many git commands it chains), with the `git commit`
  * calls it made there.
@@ -945,6 +947,10 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
           const files = scan.edits.get(repo.identity.key) ?? new Set<string>()
           files.add(relative(repo.top, tool.file))
           scan.edits.set(repo.identity.key, files)
+        }
+        if (tool.file && READ_TOOLS.has(tool.tool)) {
+          const repo = repoOf(dirname(tool.file))
+          if (repo) vote(repo)
         }
         if (!tool.command) continue
         const voted = new Set<string>()
