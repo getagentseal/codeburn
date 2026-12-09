@@ -7,7 +7,7 @@ import { filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import type { DateRange, ProjectSummary, SessionSummary } from './types.js'
 
-export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous'
+export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
 export type SessionYield = {
   sessionId: string
@@ -22,6 +22,7 @@ export type YieldSummary = {
   reverted: { cost: number; sessions: number }
   abandoned: { cost: number; sessions: number }
   ambiguous: { cost: number; sessions: number }
+  untracked: { cost: number; sessions: number }
   total: { cost: number; sessions: number }
   details: SessionYield[]
 }
@@ -37,6 +38,7 @@ export type YieldJsonReport = {
     reverted: YieldBucketJson
     abandoned: YieldBucketJson
     ambiguous: YieldBucketJson
+    untracked: YieldBucketJson
     total: { costUSD: number; sessions: number }
     productiveToRevertedCostRatio: number | null
   }
@@ -587,6 +589,7 @@ export async function computeYield(range: DateRange, cwd: string, provider: stri
     reverted: { cost: 0, sessions: 0 },
     abandoned: { cost: 0, sessions: 0 },
     ambiguous: { cost: 0, sessions: 0 },
+    untracked: { cost: 0, sessions: 0 },
     total: { cost: 0, sessions: 0 },
     details: [],
   }
@@ -628,6 +631,9 @@ export async function computeYield(range: DateRange, cwd: string, provider: stri
           category = 'productive'
         }
       }
+      // No repository resolved (not a repo, folder gone, git missing or failing):
+      // there is no history to judge the session against.
+      if (!group.gitDir) category = 'untracked'
 
       summary[category].cost += session.totalCostUSD
       summary[category].sessions += 1
@@ -648,7 +654,7 @@ export async function computeYield(range: DateRange, cwd: string, provider: stri
 }
 
 export function formatYieldSummary(summary: YieldSummary): string {
-  const { productive, reverted, abandoned, ambiguous, total } = summary
+  const { productive, reverted, abandoned, ambiguous, untracked, total } = summary
 
   const pct = (n: number) => total.cost > 0 ? Math.round((n / total.cost) * 100) : 0
   const fmt = (n: number) => `$${n.toFixed(2)}`
@@ -659,6 +665,7 @@ export function formatYieldSummary(summary: YieldSummary): string {
     `Reverted:    ${fmt(reverted.cost).padStart(8)} (${pct(reverted.cost)}%) - ${reverted.sessions} sessions were reverted`,
     `Abandoned:   ${fmt(abandoned.cost).padStart(8)} (${pct(abandoned.cost)}%) - ${abandoned.sessions} sessions never committed`,
     `Ambiguous:   ${fmt(ambiguous.cost).padStart(8)} (${pct(ambiguous.cost)}%) - ${ambiguous.sessions} sessions lost commits to concurrent sessions`,
+    `Untracked:   ${fmt(untracked.cost).padStart(8)} (${pct(untracked.cost)}%) - ${untracked.sessions} sessions with no git repository found`,
     '',
     'Attribution: timestamp-window + merged-branch evidence (heuristic)',
     '',
@@ -696,6 +703,7 @@ export function buildYieldJsonReport(
       reverted: bucket(summary.reverted),
       abandoned: bucket(summary.abandoned),
       ambiguous: bucket(summary.ambiguous),
+      untracked: bucket(summary.untracked),
       total: {
         costUSD: summary.total.cost,
         sessions: summary.total.sessions,

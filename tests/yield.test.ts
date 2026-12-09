@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildYieldJsonReport, type YieldSummary } from '../src/yield.js'
+import { buildYieldJsonReport, formatYieldSummary, type YieldSummary } from '../src/yield.js'
 
 describe('buildYieldJsonReport', () => {
   it('serializes yield buckets, ratios, and session details', () => {
@@ -9,6 +9,7 @@ describe('buildYieldJsonReport', () => {
       reverted: { cost: 2, sessions: 1 },
       abandoned: { cost: 10, sessions: 1 },
       ambiguous: { cost: 0, sessions: 0 },
+      untracked: { cost: 0, sessions: 0 },
       total: { cost: 20, sessions: 4 },
       details: [
         { sessionId: 's1', project: 'app', cost: 8, category: 'productive', commitCount: 2 },
@@ -53,6 +54,7 @@ describe('buildYieldJsonReport', () => {
       reverted: { cost: 0, sessions: 0 },
       abandoned: { cost: 0, sessions: 0 },
       ambiguous: { cost: 0, sessions: 0 },
+      untracked: { cost: 0, sessions: 0 },
       total: { cost: 1, sessions: 1 },
       details: [],
     }
@@ -63,5 +65,27 @@ describe('buildYieldJsonReport', () => {
     })
 
     expect(report.summary.productiveToRevertedCostRatio).toBeNull()
+  })
+
+  it('carries sessions with no repository in their own untracked bucket', () => {
+    const none = { cost: 0, sessions: 0 }
+    const summary: YieldSummary = {
+      productive: { cost: 3, sessions: 1 },
+      reverted: none,
+      abandoned: { cost: 1, sessions: 1 },
+      ambiguous: none,
+      untracked: { cost: 4, sessions: 2 },
+      total: { cost: 8, sessions: 4 },
+      details: [{ sessionId: 'u1', project: 'notes', cost: 4, category: 'untracked', commitCount: 0 }],
+    }
+
+    const report = buildYieldJsonReport(summary, 'Today', {
+      start: new Date('2026-06-14T00:00:00.000Z'),
+      end: new Date('2026-06-14T23:59:59.999Z'),
+    })
+
+    expect(report.summary.untracked).toEqual({ costUSD: 4, sessions: 2, costPercent: 50, sessionPercent: 50 })
+    expect(report.details[0]).toMatchObject({ sessionId: 'u1', category: 'untracked' })
+    expect(formatYieldSummary(summary)).toMatch(/Untracked: +\$4\.00 \(50%\) - 2 sessions with no git repository found/)
   })
 })

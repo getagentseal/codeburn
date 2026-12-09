@@ -413,7 +413,8 @@ async function guardRow(
   } catch {
     return { ...base, note: 'not measurable: yield could not be computed for the post-apply window' }
   }
-  const abandonedNow = summary.total.cost > 0 ? Math.round((summary.abandoned.cost / summary.total.cost) * 100) : 0
+  // Untracked stays in the share: baselines captured before that category existed counted it as abandoned.
+  const abandonedNow = summary.total.cost > 0 ? Math.round(((summary.abandoned.cost + summary.untracked.cost) / summary.total.cost) * 100) : 0
   const avgNow = summary.total.sessions > 0 ? summary.total.cost / summary.total.sessions : 0
   return {
     ...base,
@@ -906,7 +907,7 @@ export async function captureGuardBaseline(
     estimatedTokens: 0,
     sessions: summary.total.sessions,
     metrics: {
-      abandonedPct: summary.total.cost > 0 ? Math.round((summary.abandoned.cost / summary.total.cost) * 100) : 0,
+      abandonedPct: summary.total.cost > 0 ? Math.round(((summary.abandoned.cost + summary.untracked.cost) / summary.total.cost) * 100) : 0,
       avgSessionCostUSD: summary.total.sessions > 0 ? summary.total.cost / summary.total.sessions : 0,
     },
   }

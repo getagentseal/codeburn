@@ -222,3 +222,36 @@ describe('yield repo grouping by canonical repository identity (issue #713)', ()
     }
   })
 })
+
+describe('yield sessions with no git repository to check', () => {
+  it('reports them as untracked, keeps a repository with no commits abandoned, and sums to the total', async () => {
+    const plainDir = await mkdtemp(join(tmpdir(), 'codeburn-yield-plain-'))
+    const cwdDir = await mkdtemp(join(tmpdir(), 'codeburn-yield-cwd-'))
+    const emptyRepo = await mkdtemp(join(tmpdir(), 'codeburn-yield-empty-'))
+    try {
+      initRepo(emptyRepo)
+
+      parseAllSessionsMock.mockResolvedValue([
+        { project: 'notes', projectPath: plainDir, sessions: [makeSession({ sessionId: 'plain', totalCostUSD: 4 })] },
+        { project: 'gone', projectPath: join(plainDir, 'deleted'), sessions: [makeSession({ sessionId: 'gone', totalCostUSD: 2 })] },
+        { project: 'app', projectPath: emptyRepo, sessions: [makeSession({ sessionId: 'empty-repo', totalCostUSD: 3 })] },
+      ] as ProjectSummary[])
+
+      const summary = await computeYield(range, cwdDir)
+      const category = (id: string) => summary.details.find(d => d.sessionId === id)!.category
+
+      expect(category('plain')).toBe('untracked')
+      expect(category('gone')).toBe('untracked')
+      expect(category('empty-repo')).toBe('abandoned')
+      expect(summary.untracked).toEqual({ cost: 6, sessions: 2 })
+      expect(summary.abandoned).toEqual({ cost: 3, sessions: 1 })
+
+      const buckets = [summary.productive, summary.reverted, summary.abandoned, summary.ambiguous, summary.untracked]
+      expect(buckets.reduce((sum, b) => sum + b.cost, 0)).toBe(summary.total.cost)
+      expect(buckets.reduce((sum, b) => sum + b.sessions, 0)).toBe(summary.total.sessions)
+      expect(summary.total).toEqual({ cost: 9, sessions: 3 })
+    } finally {
+      for (const dir of [plainDir, cwdDir, emptyRepo]) await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
