@@ -1379,6 +1379,9 @@ describe('yield R6: a session whose own folder has no history is judged where it
   })
 
   // Every session's row with and without the printed ids of the calls.
+  // The shortest prefix of 7 to 12 characters git could print that the reader keeps: one with a letter.
+  const shortId = (sha: string) => sha.slice(0, Math.max(7, sha.search(/[a-f]/) + 1))
+
   const rowsWithAndWithout = async (projects: (printed: boolean) => Array<{ projectPath: string; sessions: SessionSummary[] }>) => {
     const rows = async (printed: boolean) => new Map((await run(projects(printed))).summary.details.map(d => [d.sessionId, d]))
     return { with: await rows(true), without: await rows(false) }
@@ -1452,5 +1455,20 @@ describe('yield R6: a session whose own folder has no history is judged where it
     ])).summary.details.find(d => d.sessionId === 'conf')
 
     expect(row).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'confirmed' })
+  })
+  it('(Confirmed) gives a call with a confirmed commit no other commit by its commit command', async () => {
+    const { target } = await setup()
+    const plain = await mkdtemp(join(tmpdir(), 'codeburn-yield-conf-plain-'))
+    dirs.push(plain)
+    await commitIn(target, 'c1.txt', 'feat: same words', '2026-01-01T10:20:30Z')
+    const c1 = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'c2.txt', 'feat: same words', '2026-01-01T10:20:40Z')
+    const c2 = git(target, ['rev-parse', 'HEAD'])
+    const printing = (id: string, at: string, sha: string) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command: `cd ${target} && git commit -m "feat: same words"`, printed: [shortId(sha)] }]]]) })
+    const { summary } = await run([{ projectPath: plain, sessions: [printing('s1', '2026-01-01T10:20:00.000Z', c1), printing('s2', '2026-01-01T10:20:10.000Z', c2)] }])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('s1')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 1 })
+    expect(row('s2')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 1 })
   })
 })

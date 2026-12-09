@@ -1231,8 +1231,11 @@ function creditWork<T>(
   located: ReadonlyArray<{ owner: T; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }>,
   unreachableOf: (key: string) => ReadonlyArray<{ sha: string; committedAt: number; subject: string }>,
   held: ReadonlyMap<string, unknown>,
+  confirmedCall: (owner: T, call: { at: number; subject: string }) => boolean,
 ): { credited: Map<T, Map<string, YieldEvidence>>; found: Set<T> } {
   const byCall = new Map<string, Claim<T>>()
+  // A call whose own commit is confirmed still claims against other calls, but is credited nothing.
+  const silent = new Set<string>()
   const found = new Set<T>()
   for (const { owner, key, scan, activity } of located) {
     for (const call of scan.commitCalls) {
@@ -1240,7 +1243,12 @@ function creditWork<T>(
       const made = nearestCommit(activity.list, call) ?? nearestCommit(unreachableOf(key), call)
       if (!made) continue
       found.add(owner)
-      claim(byCall, `${key}\0${made.sha}`, owner, call.at)
+      const k = `${key}\0${made.sha}`
+      claim(byCall, k, owner, call.at)
+      if (byCall.get(k)!.owner === owner && byCall.get(k)!.score === call.at) {
+        if (confirmedCall(owner, call)) silent.add(k)
+        else silent.delete(k)
+      }
     }
   }
   const byFiles = new Map<string, Claim<T>>()
@@ -1259,7 +1267,7 @@ function creditWork<T>(
   const credited = new Map<T, Map<string, YieldEvidence>>()
   for (const [claims, route] of [[byCall, 'commit-call'], [byFiles, 'edited-files']] as const) {
     for (const [k, { owner, tie }] of claims) {
-      if (tie || held.has(k.slice(k.indexOf('\0') + 1))) continue
+      if (tie || held.has(k.slice(k.indexOf('\0') + 1)) || (claims === byCall && silent.has(k))) continue
       credited.set(owner, (credited.get(owner) ?? new Map()).set(k.slice(k.indexOf('\0') + 1), route))
     }
   }
@@ -1512,7 +1520,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const workedRepos = (member: JudgedSession) => [member.repoKey, places.get(member)?.key].filter((key): key is string => !!key)
   const lookupOrder = (member: JudgedSession, ranIn: WorkRepo[]) => [...new Set([...ranIn.map(repo => repo.identity.key), ...workedRepos(member), ...resolved.keys()])]
   const recorded = new Map<string, Claim<JudgedSession>>()
-  const confirmedBy = new Map<string, Set<JudgedSession>>()
+  const confirmedBy = new Map<string, Array<{ member: JudgedSession; call: string }>>()
   for (const { member, at, ids, printed, subjects, ranIn } of recordedCalls) {
     const made = (id: string) => {
       const key = lookupOrder(member, ranIn).find(k => resolved.get(k)?.has(id))
@@ -1526,13 +1534,15 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     // One commit for one message: a subject two commit commands or two printed commits share confirms nothing.
     for (const [sha, subject] of shown) {
       if (subjects.filter(s => s === subject).length === 1 && [...shown.values()].filter(s => s === subject).length === 1) {
-        confirmedBy.set(sha, (confirmedBy.get(sha) ?? new Set()).add(member))
+        confirmedBy.set(sha, [...(confirmedBy.get(sha) ?? []), { member, call: `${at}\0${subject}` }])
       }
     }
   }
   const held = new Map([...recorded].filter(([, { tie }]) => !tie).map(([sha, { owner }]) => [sha, owner]))
   // Confirmed by one session only, and never a recorded commit; it takes no commit from another session.
-  const confirmed = new Map([...confirmedBy].flatMap(([sha, owners]) => owners.size === 1 && !recorded.has(sha) ? [[sha, [...owners][0]!] as const] : []))
+  const confirmed = new Map([...confirmedBy].flatMap(([sha, by]) => by.every(b => b.member === by[0]!.member) && !recorded.has(sha) ? [[sha, by[0]!.member] as const] : []))
+  const confirmedCalls = new Map<JudgedSession, Set<string>>()
+  for (const sha of confirmed.keys()) for (const { member, call } of confirmedBy.get(sha)!) confirmedCalls.set(member, (confirmedCalls.get(member) ?? new Set()).add(call))
   for (const owner of [...held.values(), ...confirmed.values()]) found.add(owner)
 
   // Time windows share out the commits no recorded id holds.
@@ -1543,7 +1553,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
 
   const located = [...places].map(([member, { key, activity }]) => ({ owner: member, key, scan: scans.get(member)!, window: sessionWindow(member.session), activity }))
-  const work = creditWork(located, unreachableOf, held)
+  const work = creditWork(located, unreachableOf, held, (owner, call) => confirmedCalls.get(owner)?.has(`${call.at}\0${call.subject}`) === true)
   for (const member of work.found) found.add(member)
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
   const remotes = new Map<string, string | null>()
