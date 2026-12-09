@@ -240,37 +240,36 @@ export async function readPlans(): Promise<PlanMap> {
 }
 
 export async function savePlan(plan: Plan): Promise<void> {
-  const config = await readConfig()
-  const plans = normalizePlans(config)
-  if (plan.provider === 'all') {
-    config.plans = { all: plan }
-  } else {
-    delete plans.all
-    plans[plan.provider] = plan
-    config.plans = plans
-  }
-  delete config.plan
-  await saveConfig(config)
+  await updateConfig(config => {
+    const plans = normalizePlans(config)
+    if (plan.provider === 'all') {
+      config.plans = { all: plan }
+    } else {
+      delete plans.all
+      plans[plan.provider] = plan
+      config.plans = plans
+    }
+    delete config.plan
+  })
 }
 
 export async function clearPlan(provider?: PlanProvider): Promise<void> {
-  const config = await readConfig()
-  if (provider) {
-    const plans = normalizePlans(config)
-    delete plans[provider]
-    if (Object.keys(plans).length > 0) {
-      config.plans = plans
-    } else {
-      delete config.plans
+  await updateConfig(config => {
+    if (provider) {
+      const plans = normalizePlans(config)
+      delete plans[provider]
+      if (Object.keys(plans).length > 0) {
+        config.plans = plans
+      } else {
+        delete config.plans
+      }
+      delete config.plan
+      return
     }
-    delete config.plan
-    await saveConfig(config)
-    return
-  }
 
-  delete config.plan
-  delete config.plans
-  await saveConfig(config)
+    delete config.plan
+    delete config.plans
+  })
 }
 
 // On macOS, O_EXLOCK takes the same flock(LOCK_EX) on `.config.lock` that the desktop app takes; Node names no constant for it.

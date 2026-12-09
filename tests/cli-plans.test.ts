@@ -244,6 +244,26 @@ describe('codeburn plans', () => {
     expect(saved.accountPrices).toHaveLength(5)
   }, 120_000)
 
+  it.skipIf(process.platform === 'linux')('R28: plan set and plans price started together both take effect', async () => {
+    const start = (args: string[]) => new Promise<number>(done => {
+      const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], {
+        cwd: process.cwd(), env: { ...process.env, HOME: home, USERPROFILE: home, CODEBURN_CACHE_DIR: cache, TZ: 'UTC' }, stdio: 'ignore',
+      })
+      child.on('exit', code => done(code ?? 1))
+    })
+    await seed()
+    for (let round = 0; round < 4; round++) {
+      const runs = await Promise.all([
+        ...Array.from({ length: 3 }, () => start(['plan', 'set', 'claude-pro'])),
+        ...Array.from({ length: 3 }, (_, i) => start(['plans', 'price', 'aaaa', '5', '--from', `2026-0${i + 1}-0${round + 1}`])),
+      ])
+      expect(runs).toEqual(Array(6).fill(0))
+      const saved = await readConfigFile()
+      expect(saved.plans.claude.id).toBe('claude-pro')
+      expect(saved.accountPrices).toHaveLength(3 * (round + 1))
+    }
+  }, 120_000)
+
   it('L14, R11, R21: includes a line in another, refuses self-links, chains and ended targets, and removes the link', async () => {
     await seed()
     const home = await lineId(l => l.plan === 'Max 5x')
