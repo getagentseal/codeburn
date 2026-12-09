@@ -1174,6 +1174,15 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(await recIn(target, [xCall, yCall])).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
   })
 
+  it('never takes a folder named inside any -m value of a commit command', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'w.txt', 'wip: note', '2026-01-01T10:31:00Z')
+    const command = `git commit -m "wip: note" -m "see: cd ${target} && git -C ${target} status"`
+    const { category } = await run([{ projectPath: start, sessions: [makeSession({ sessionId: 'two-m', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command }]]]) })] }])
+
+    expect(category('two-m')).toBe('untracked')
+  })
+
   it('never takes a folder named inside a commit message as where the call ran', async () => {
     const { target, other, x } = await unpushedElsewhere()
     const command = `git -C ${target} commit -m "feat: x\n\nTo redo: cd ${other} && git commit --amend"`

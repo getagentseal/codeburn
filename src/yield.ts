@@ -1061,7 +1061,13 @@ function gitInvocations(command: string): GitInvocation[] {
     // A commit with no directory named ran in the session's own folder, which has no history.
     if (!dir && !isCommit) continue
     const { span, ...message } = isCommit ? commitMessage(command.slice(m.index! + m[0].length)) : { subject: null, last: false, amend: false }
-    if (span) bodies.push([m.index! + m[0].length + span[0], m.index! + m[0].length + span[1]])
+    // Every `-m` value of this commit, up to the next command, is message text.
+    for (let from = m.index! + m[0].length, value = span; value;) {
+      bodies.push([from + value[0], from + value[1]])
+      from += value[1]
+      const next = commitMessage(command.slice(from)).span
+      value = next && !/[;&|\n]/.test(command.slice(from, from + next[0])) ? next : undefined
+    }
     found.push({ dir, isCommit, ...message })
   }
   return found
