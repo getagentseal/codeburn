@@ -1465,16 +1465,16 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   // every repository this run reads, counts when it names a commit made within
   // 10 minutes after the call, failed call or not. It outranks every other route.
   const recordedCalls = judged.flatMap(member => member.session.turns.flatMap(turn => turn.assistantCalls.flatMap(call =>
-    (call.toolSequence ?? []).flat().flatMap(tool => tool.commits?.length ? [{ member, at: Date.parse(call.timestamp) / 1000, ids: tool.commits.filter(id => COMMIT_ID.test(id)).slice(0, MAX_CALL_COMMITS), command: tool.command ?? '' }] : []))))
+    (call.toolSequence ?? []).flat().flatMap(tool => tool.commits?.length ? [{
+      member,
+      at: Date.parse(call.timestamp) / 1000,
+      ids: tool.commits.filter(id => COMMIT_ID.test(id)).slice(0, MAX_CALL_COMMITS),
+      ranIn: gitInvocations(tool.command ?? '').flatMap(git => (git.isCommit && git.dir && repoOf(git.dir)) || []),
+    }] : []))))
   const recordedIds = [...new Set(recordedCalls.flatMap(call => call.ids))]
   // Also where each such commit call ran, when no other session worked there.
   const lookupRepos = new Map(runRepos)
-  for (const { command } of recordedCalls) {
-    for (const git of gitInvocations(command)) {
-      const repo = git.isCommit && git.dir ? repoOf(git.dir) : null
-      if (repo && !lookupRepos.has(repo.identity.key)) lookupRepos.set(repo.identity.key, repo.identity.gitDir)
-    }
-  }
+  for (const repo of recordedCalls.flatMap(call => call.ranIn)) if (!lookupRepos.has(repo.identity.key)) lookupRepos.set(repo.identity.key, repo.identity.gitDir)
   const resolved = new Map<string, Map<string, string>>()
   for (const [key, gitDir] of recordedIds.length > 0 ? lookupRepos : []) {
     try {
@@ -1490,11 +1490,12 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     }
   }
   // One claim per commit id, found first where the session worked.
-  const lookupOrder = (member: JudgedSession) => [...new Set([member.repoKey, places.get(member)?.key, ...resolved.keys()])]
+  const lookupOrder = (member: JudgedSession, ranIn: WorkRepo[] = []) =>
+    [...new Set([...ranIn.map(repo => repo.identity.key), member.repoKey, places.get(member)?.key, ...resolved.keys()])].filter((key): key is string => !!key)
   const recorded = new Map<string, Claim<JudgedSession>>()
-  for (const { member, at, ids } of recordedCalls) {
+  for (const { member, at, ids, ranIn } of recordedCalls) {
     for (const id of ids) {
-      const key = lookupOrder(member).find(k => k != null && resolved.get(k)?.has(id))
+      const key = lookupOrder(member, ranIn).find(k => resolved.get(k)?.has(id))
       if (!key) continue
       const [sha = '', , committed = '', , authored = ''] = resolved.get(key)!.get(id)!.split('|')
       // Authored by the call too: a cherry-pick, rebase or amend of older work copies it, not makes it.
@@ -1518,8 +1519,14 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
   const credited = [
     // A recorded commit is judged in every repository that has it, where the session worked first.
-    ...[...held].map(([sha, owner]) => ({ owner, keys: lookupOrder(owner).filter(k => k != null && copies.get(sha)!.has(k)) as string[], sha, route: 'recorded' as const })),
-    ...located.flatMap(({ owner, key }) => [...credits.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, keys: [key], sha, route }))),
+    // Another clone's own main may hold work never pushed: there only its remote-tracking main counts,
+    // unless it alone has the commit. Where the session's folder is or its commit call ran, its main counts.
+    ...[...held].map(([sha, owner]) => {
+      const keys = lookupOrder(owner).filter(k => copies.get(sha)!.has(k))
+      const others = keys.length === 1 ? [] : keys.filter(k => k !== owner.repoKey && !recordedCalls.some(call => call.member === owner && call.ranIn.some(repo => repo.identity.key === k)))
+      return { owner, keys, others, sha, route: 'recorded' as const }
+    }),
+    ...located.flatMap(({ owner, key }) => [...credits.credited.get(owner) ?? []].map(([sha, route]) => ({ owner, keys: [key], others: [] as string[], sha, route }))),
   ]
   // Credits outside the commits read for the range are judged like any commit, in one pass per repository.
   const lostLines = new Map<string, string[]>()
@@ -1529,23 +1536,32 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       if (line) lostLines.set(key, [...(lostLines.get(key) ?? []), line])
     }
   }
-  const lostInfo = new Map<string, CommitInfo>()
-  for (const [key, lines] of lostLines) {
-    const gitDir = lookupRepos.get(key)!
-    try {
-      for (const info of judgeCommits(gitDir, [...new Set(lines)].join('\n'), range.start, range.end, getMainRefs(gitDir), listings, chains.get(key))) lostInfo.set(`${key}\0${info.sha}`, info)
-    } catch { /* not judged is not credited */ }
+  const judgeLines = (byRepo: Map<string, string[]>, mainRefsOf: (gitDir: string) => string[]) => {
+    const judgedInfo = new Map<string, CommitInfo>()
+    for (const [key, lines] of byRepo) {
+      const gitDir = lookupRepos.get(key)!
+      try {
+        for (const info of judgeCommits(gitDir, [...new Set(lines)].join('\n'), range.start, range.end, mainRefsOf(gitDir), listings, chains.get(key))) judgedInfo.set(`${key}\0${info.sha}`, info)
+      } catch { /* not judged is not credited */ }
+    }
+    return judgedInfo
   }
+  const lostInfo = judgeLines(lostLines, getMainRefs)
+  const otherLines = new Map<string, string[]>()
+  for (const { others, sha } of credited) {
+    for (const key of others) otherLines.set(key, [...(otherLines.get(key) ?? []), copies.get(sha)!.get(key)!])
+  }
+  const otherInfo = judgeLines(otherLines, gitDir => getMainRefs(gitDir).filter(ref => ref.startsWith('refs/remotes/')))
   // A commit nothing reaches that no rule shows on main is a lost link, not a
   // verdict: it is left out, and a session with nothing else is untracked.
   const stranded = new Set<JudgedSession>()
   for (const { owner, key } of located) owner.redirect = { repoKey: key, credited: [] }
-  for (const { owner, keys, sha, route } of credited) {
+  for (const { owner, keys, others, sha, route } of credited) {
     const homes = keys.map(key => {
       const reachable = activityOf(key, lookupRepos.get(key)!)?.info.get(sha)
-      return { key, reachable, info: reachable ?? lostInfo.get(`${key}\0${sha}`) }
+      return { key, reachable, info: others.includes(key) ? otherInfo.get(`${key}\0${sha}`) : reachable ?? lostInfo.get(`${key}\0${sha}`) }
     })
-    const home = homes.find(h => h.info?.inMain) ?? homes.find(h => h.reachable)
+    const home = homes.find(h => h.info?.inMain) ?? homes.find(h => h.reachable && h.info)
     if (home) {
       if (owner.noHistory) owner.redirect ??= { repoKey: home.key, credited: [] }
       ;(owner.redirect?.credited ?? owner.commits).push(home.info!)
