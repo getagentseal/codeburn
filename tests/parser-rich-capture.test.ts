@@ -144,6 +144,41 @@ describe('collectToolResultMeta + parseApiCall attribution', () => {
   })
 })
 
+// ── recorded commit ids on shell calls ─────────────────────────────────
+
+describe('recorded commit ids', () => {
+  const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+  const shellCall = (command: string, toolUseResult: Record<string, unknown>) => {
+    const map = new Map<string, ToolResultMeta>()
+    collectToolResultMeta({
+      type: 'user', timestamp: '2026-07-01T10:00:01Z', sessionId: 's1',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'x' } as never] },
+      toolUseResult,
+    } as JournalEntry, map)
+    const entry = assistantEntry('m1', [])
+    ;(entry.message as { content: unknown[] }).content = [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command } }]
+    return parseApiCall(entry, map)!.toolSequence![0]![0]!
+  }
+
+  it('takes the recorded sha first, then ids a git commit printed to stdout, never stderr', () => {
+    const call = shellCall('git add -A && git commit -m "feat: x"', {
+      gitOperation: { commit: { sha } },
+      stdout: `[main 0f1e2d3] feat: x\n 1 file changed, secret output text\n${sha}\n1234567 12345678 cafe_1234567 ABCDEF1`,
+      stderr: 'hint: 9e8d7c6b5a',
+    })
+    expect(call.commits).toEqual([sha, '0f1e2d3'])
+    expect(JSON.stringify(call)).not.toContain('secret output text')
+  })
+
+  it('reads stdout ids only for a git commit, keeps a recorded sha for any shell call, and stores at most 12', () => {
+    expect(shellCall('git log --oneline', { stdout: '0f1e2d3 feat: x' }).commits).toBeUndefined()
+    expect(shellCall('gc', { gitOperation: { commit: { sha } }, stdout: '0f1e2d3' }).commits).toEqual([sha])
+    const many = Array.from({ length: 20 }, (_, i) => `abcdef${String(i).padStart(2, '0')}`)
+    expect(shellCall('git -C /r commit -m x', { stdout: many.join(' ') }).commits).toEqual(many.slice(0, 12))
+    expect(shellCall('git commit -m x', { gitOperation: { commit: { sha: 'not a sha' } } }).commits).toBeUndefined()
+  })
+})
+
 // ── gitBranch representation (per-turn dedup) ──────────────────────────
 
 function userText(text: string, branch: string, sessionId = 's1'): JournalEntry {

@@ -401,7 +401,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // so cached calls regain their thinking share of the output.
   // sidechain-output-estimate-v1: subagent messages from Claude Code before
   // 2.1.307 that never got a final usage row have their output estimated.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1',
+  // recorded-commits-v1: shell calls carry the commit ids their result recorded.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -1262,6 +1263,7 @@ function isToolCall(v: unknown): boolean {
   return typeof o['tool'] === 'string'
     && isOptionalString(o['file'])
     && isOptionalString(o['command'])
+    && (o['commits'] === undefined || isStringArray(o['commits']))
 }
 
 function isToolCallArray(v: unknown): boolean {

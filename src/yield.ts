@@ -11,7 +11,7 @@ import type { DateRange, ProjectSummary, SessionSummary } from './types.js'
 export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
 /** Bumped when the rules that sort sessions change, so shares measured under different rules are never compared. */
-export const YIELD_RULES_VERSION = 5
+export const YIELD_RULES_VERSION = 6
 
 /** Why a session could not be judged, in the order the first match wins. */
 export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'commit-unreachable', 'not-committed', 'folder-gone', 'outside-git', 'no-edits'] as const
@@ -24,7 +24,7 @@ export type YieldBasis = 'own' | 'family'
 export type AbandonedState = 'unmerged' | 'no-commit'
 
 /** The route that credited a judged session's commits, strongest first; a session credited by several shows the strongest. */
-export type YieldEvidence = 'commit-call' | 'edited-files' | 'time-window' | 'family'
+export type YieldEvidence = 'recorded' | 'commit-call' | 'edited-files' | 'time-window' | 'family'
 
 export type SessionYield = {
   sessionId: string
@@ -1160,6 +1160,19 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
   return scan
 }
 
+/** Each id that names exactly one commit, to its full id; an id naming another object, none or several is left out. */
+function resolveCommits(cwd: string, ids: readonly string[], listings: Listings): Map<string, string> {
+  const shas = new Map<string, string>()
+  // A missing object in a partial clone would be fetched on demand.
+  if (isPartialClone(cwd, listings)) return shas
+  const lines = listGit(['cat-file', '--batch-check=%(objecttype) %(objectname)'], cwd, ids.join('\n') + '\n').split('\n')
+  for (const [index, id] of ids.entries()) {
+    const [type, sha = ''] = (lines[index] ?? '').split(' ')
+    if (type === 'commit' && sha.startsWith(id)) shas.set(id, sha)
+  }
+  return shas
+}
+
 /** The repository most of the session's tool calls point at. */
 function topRepo(scan: WorkScan): WorkRepo | null {
   const winner = [...scan.votes.values()].sort((a, b) => b.count - a.count || (a.repo.identity.key < b.repo.identity.key ? -1 : 1))[0]
@@ -1188,6 +1201,7 @@ function claim<T>(claims: Map<string, Claim<T>>, key: string, owner: T, score: n
 function creditWork<T>(
   located: ReadonlyArray<{ owner: T; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }>,
   unreachableOf: (key: string) => ReadonlyArray<{ sha: string; committedAt: number; subject: string }>,
+  held: ReadonlySet<string>,
 ): { credited: Map<T, Map<string, YieldEvidence>>; found: Set<T> } {
   const byCall = new Map<string, Claim<T>>()
   const found = new Set<T>()
@@ -1216,7 +1230,7 @@ function creditWork<T>(
   const credited = new Map<T, Map<string, YieldEvidence>>()
   for (const [claims, route] of [[byCall, 'commit-call'], [byFiles, 'edited-files']] as const) {
     for (const [k, { owner, tie }] of claims) {
-      if (tie) continue
+      if (tie || held.has(k)) continue
       credited.set(owner, (credited.get(owner) ?? new Map()).set(k.slice(k.indexOf('\0') + 1), route))
     }
   }
@@ -1315,7 +1329,6 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
 
   for (const [groupKey, group] of repoGroups) {
-    const attributions = attributeCommits(group.sessions, group.commits)
     // All branch names observed across this group's sessions, so one index
     // covers every session; built lazily below only if a rescue is attempted.
     const groupBranches = new Set<string>()
@@ -1341,8 +1354,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         session,
         project: group.projectNames[index] ?? session.project,
         repoKey: group.gitDir ? groupKey : null,
-        commits: attributions[index]?.commits ?? [],
-        lostTo: attributions[index]?.lostTo ?? new Set(),
+        commits: [],
+        lostTo: new Set(),
         hasHistory: group.hasHistory,
         rescued: () => rescueIfShipped(session, sessionBranches(session)),
         noHistory: group.noHistory,
@@ -1431,8 +1444,39 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (place) places.set(member, place)
   }
 
+  // Recorded: a commit id Claude Code recorded on a shell call, looked up in
+  // every repository this run reads, counts when it names a commit made within
+  // 10 minutes after the call, failed call or not. It outranks every other route.
+  const recordedCalls = judged.flatMap(member => member.session.turns.flatMap(turn => turn.assistantCalls.flatMap(call =>
+    (call.toolSequence ?? []).flat().flatMap(tool => tool.commits?.length ? [{ member, at: Date.parse(call.timestamp) / 1000, ids: tool.commits }] : []))))
+  const recordedIds = [...new Set(recordedCalls.flatMap(call => call.ids))]
+  const recorded = new Map<string, Claim<JudgedSession>>()
+  for (const [key, gitDir] of recordedIds.length > 0 ? runRepos : []) {
+    try {
+      const shas = resolveCommits(gitDir, recordedIds, listings)
+      if (shas.size === 0) continue
+      const listing = changedPaths(gitDir, range.start, range.end, listings)
+      for (const { member, at, ids } of recordedCalls) {
+        for (const sha of ids.flatMap(id => shas.get(id) ?? [])) {
+          const committedAt = listing.get(sha)?.committedAt ?? unreachableOf(key).find(c => c.sha === sha)?.committedAt
+          if (committedAt === undefined || committedAt < at || committedAt > at + COMMIT_AFTER_CALL_S) continue
+          found.add(member)
+          claim(recorded, `${key}\0${sha}`, member, at)
+        }
+      }
+    } catch { /* not resolved is not credited */ }
+  }
+  const held = new Set([...recorded].filter(([, { tie }]) => !tie).map(([k]) => k))
+
+  // Time windows share out the commits no recorded id holds.
+  for (const [groupKey, group] of repoGroups) {
+    const members = judged.filter(member => member.repoKey === groupKey)
+    const attributions = attributeCommits(members.map(member => member.session), group.commits.filter(c => !held.has(`${groupKey}\0${c.sha}`)))
+    for (const [index, member] of members.entries()) Object.assign(member, { commits: attributions[index]!.commits, lostTo: attributions[index]!.lostTo })
+  }
+
   const located = [...places].map(([member, { key, activity }]) => ({ owner: member, key, scan: scans.get(member)!, window: sessionWindow(member.session), activity }))
-  const credits = creditWork(located, unreachableOf)
+  const credits = creditWork(located, unreachableOf, held)
   for (const member of credits.found) found.add(member)
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
   // Unreachable credits are judged like any commit, in one pass per repository.
@@ -1442,6 +1486,11 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       const line = activity.info.has(sha) ? undefined : unreachables.get(key)?.find(c => c.sha === sha)?.line
       if (line) lostLines.set(key, [...(lostLines.get(key) ?? []), line])
     }
+  }
+  for (const k of held) {
+    const [key = '', sha] = k.split('\0')
+    const line = activityOf(key, runRepos.get(key)!)?.info.has(sha!) ? undefined : unreachables.get(key)?.find(c => c.sha === sha)?.line
+    if (line) lostLines.set(key, [...(lostLines.get(key) ?? []), line])
   }
   const lostInfo = new Map<string, CommitInfo>()
   for (const [key, lines] of lostLines) {
@@ -1465,6 +1514,17 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       } else if (lost) stranded.add(owner)
     }
     owner.redirect = { repoKey: key, credited }
+  }
+  for (const k of held) {
+    const owner = recorded.get(k)!.owner
+    const [key = '', sha] = k.split('\0')
+    const reachable = activityOf(key, runRepos.get(key)!)?.info.get(sha!)
+    const lost = reachable ? undefined : lostInfo.get(k)
+    if (owner.noHistory) owner.redirect ??= { repoKey: key, credited: [] }
+    if (reachable || lost?.inMain) {
+      (owner.redirect?.credited ?? owner.commits).push((reachable ?? lost)!)
+      owner.evidence = 'recorded'
+    } else if (lost) stranded.add(owner)
   }
 
   // Families: a parent session plus its subagents. Belonging to one never

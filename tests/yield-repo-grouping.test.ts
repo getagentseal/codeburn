@@ -391,7 +391,7 @@ describe('yield git listings', () => {
 
 describe('yield R6: a session whose own folder has no history is judged where it worked', () => {
   const dirs: string[] = []
-  type Tool = { tool: string; file?: string; command?: string }
+  type Tool = { tool: string; file?: string; command?: string; commits?: string[] }
   const worked = (calls: Array<[string, Tool[]]>): Partial<SessionSummary> => ({
     turns: [{
       userMessage: 'work', timestamp: calls[0]![0], sessionId: 's', category: 'coding', retries: 0, hasEdits: true,
@@ -951,5 +951,74 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('kid')).toMatchObject({ category: 'productive', basis: 'family', evidence: 'family' })
     expect(row('nothing').category).toBe('untracked')
     expect('evidence' in row('nothing')).toBe(false)
+  })
+
+  it('(Recorded) credits a commit id recorded on the call, in any repository read, over every other route, failed call or not', async () => {
+    const { start, target } = await setup()
+    const own = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-own-'))
+    dirs.push(own)
+    initRepo(own)
+    await commitIn(own, 'o.txt', 'chore: own history', '2025-06-01T09:00:00Z')
+    await commitIn(target, 'x.txt', 'feat: recorded', '2026-01-01T10:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    const blob = git(target, ['rev-parse', 'HEAD:x.txt'])
+    await commitIn(target, 'y.txt', 'feat: from elsewhere', '2026-01-01T12:31:00Z')
+    const y = git(target, ['rev-parse', 'HEAD'])
+    const recording = (id: string, at: string, commits: string[], extra: Partial<SessionSummary> = {}) => makeSession({
+      sessionId: id,
+      turns: [{
+        userMessage: 'work', timestamp: at, sessionId: id, category: 'coding', retries: 0, hasEdits: false,
+        assistantCalls: [{ provider: 'claude', timestamp: at, toolErrors: 1, toolSequence: [[{ tool: 'Bash', command: 'git commit -F msg.txt', commits }]] }],
+      }] as unknown as SessionSummary['turns'],
+      ...extra,
+    })
+    const { summary } = await run([
+      { projectPath: start, sessions: [
+        recording('twin-early', '2026-01-01T10:30:00.000Z', [x.slice(0, 7)]),
+        recording('recorder', '2026-01-01T10:30:30.000Z', [x.slice(0, 7), 'deadbeefcafe', blob]),
+        makeSession({ sessionId: 'caller', ...worked([['2026-01-01T10:30:40.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: recorded') }]]]) }),
+        recording('too-late', '2026-01-01T10:40:00.000Z', [x]),
+      ] },
+      { projectPath: target, sessions: [makeSession({ sessionId: 'window', firstTimestamp: '2026-01-01T10:20:00.000Z', lastTimestamp: '2026-01-01T10:40:00.000Z' })] },
+      { projectPath: own, sessions: [recording('history-rec', '2026-01-01T12:30:30.000Z', [y], { firstTimestamp: '2026-01-01T12:00:00.000Z', lastTimestamp: '2026-01-01T12:40:00.000Z' })] },
+    ])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('recorder')).toMatchObject({ category: 'productive', evidence: 'recorded', commitCount: 1 })
+    expect(row('history-rec')).toMatchObject({ category: 'productive', evidence: 'recorded', commitCount: 1 })
+    expect(row('window')).toMatchObject({ category: 'abandoned', state: 'no-commit' })
+    expect(row('caller').category).toBe('untracked')
+    expect(row('twin-early').category).toBe('untracked')
+    expect(row('too-late').category).toBe('untracked')
+    expect(summary.details.reduce((sum, d) => sum + d.commitCount, 0)).toBe(2)
+  })
+
+  it('(Recorded) judges a recorded commit nothing reaches: productive when its patch reached main, otherwise untracked commit-unreachable', async () => {
+    const { start, target } = await setup()
+    const lostTree = join(start, 'lost')
+    const shipTree = join(start, 'ship')
+    git(target, ['worktree', 'add', '-q', '-b', 'wt-lost', lostTree])
+    await commitIn(lostTree, 'lost.txt', 'feat: never shipped', '2026-01-01T10:31:00Z')
+    const lost = git(lostTree, ['rev-parse', 'HEAD'])
+    git(target, ['worktree', 'add', '-q', '-b', 'wt-ship', shipTree])
+    await commitIn(shipTree, 'ship.txt', 'feat: shipped by squash', '2026-01-01T10:41:00Z')
+    const shipped = git(shipTree, ['rev-parse', 'HEAD'])
+    git(target, ['merge', '-q', '--squash', 'wt-ship'])
+    git(target, ['commit', '-q', '-m', 'Ship it (#6)'], { GIT_AUTHOR_DATE: '2026-01-01T11:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T11:00:00Z' })
+    for (const [tree, branch] of [[lostTree, 'wt-lost'], [shipTree, 'wt-ship']] as const) {
+      git(target, ['worktree', 'remove', '--force', tree])
+      git(target, ['branch', '-q', '-D', branch])
+    }
+    const recording = (id: string, at: string, sha: string) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [sha] }]]]) })
+    const { summary } = await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: lostTree, sessions: [recording('lost-rec', '2026-01-01T10:30:30.000Z', lost.slice(0, 9))] },
+      { projectPath: shipTree, sessions: [recording('ship-rec', '2026-01-01T10:40:30.000Z', shipped)] },
+    ])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('lost-rec')).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
+    expect('evidence' in row('lost-rec')).toBe(false)
+    expect(row('ship-rec')).toMatchObject({ category: 'productive', evidence: 'recorded' })
   })
 })

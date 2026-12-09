@@ -202,6 +202,8 @@ export type ToolCall = {
   tool: string
   file?: string
   command?: string
+  /// Claude shell calls: commit ids the result recorded (at most 12, ids only).
+  commits?: string[]
 }
 
 export type TaskCategory =

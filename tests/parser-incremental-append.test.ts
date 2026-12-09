@@ -336,6 +336,46 @@ describe('incremental append parsing', () => {
   })
 })
 
+describe('recorded commit ids across the append boundary', () => {
+  const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+  const commitBlock = (id: string) => ({ type: 'tool_use', id, name: 'Bash', input: { command: 'git commit -m "feat: x"' } })
+  const resultLine = (ts: string, toolUseId: string, toolUseResult: Record<string, unknown>) => JSON.stringify({
+    type: 'user', sessionId: 'sess-1', timestamp: ts, cwd: CWD,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'done' }] },
+    toolUseResult,
+  })
+  const commitsOf = (ps: ProjectSummary[]) => ps[0]!.sessions[0]!.turns.flatMap(t => t.assistantCalls.flatMap(c => (c.toolSequence ?? []).flat().map(tool => tool.commits)))
+
+  it('re-reads the whole file when a result with commit ids lands after its cached call, and reads the rest incrementally', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-commits-'))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_c1')]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:03.000Z', 'toolu_c1', { gitOperation: { commit: { sha } }, stdout: '[main 0f1e2d3] feat: x' }) + '\n')
+
+      readLineCalls.length = 0
+      const warm = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).some(o => o === undefined || o === 0)).toBe(true)
+      expect(warm).toEqual(await coldFullReparse())
+      expect(commitsOf(warm)).toEqual([[sha, '0f1e2d3']])
+
+      await appendFile(sessionPath,
+        userLine('2026-05-01T10:05:00.000Z', 'again') + '\n' +
+        asstLine('msg-b', '2026-05-01T10:05:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_c2')]) + '\n' +
+        resultLine('2026-05-01T10:05:03.000Z', 'toolu_c2', { stdout: '[main 9e8d7c6] feat: x' }) + '\n')
+      readLineCalls.length = 0
+      const next = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).every(o => o !== undefined && o > 0)).toBe(true)
+      expect(commitsOf(next)).toEqual([[sha, '0f1e2d3'], ['9e8d7c6']])
+      expect(JSON.stringify(await readCacheOnDisk())).not.toContain('[main')
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('straddle guard (streamed id restated across the append boundary)', () => {
   // A streamed assistant id whose first emission sits in the committed prefix
   // (and NOT in the last cached turn) can be restated in the appended region.

@@ -41,6 +41,7 @@ function richCall(): CachedCall {
     userModified: true,
     toolErrors: 2,
     editFailed: 1,
+    toolSequence: [[{ tool: 'Bash', command: 'git commit -m x', commits: ['0f1e2d3'] }]],
   }
 }
 
@@ -89,6 +90,7 @@ describe('session cache round-trip for rich-capture fields', () => {
     expect(call.userModified).toBe(true)
     expect(call.toolErrors).toBe(2)
     expect(call.editFailed).toBe(1)
+    expect(call.toolSequence![0]![0]!.commits).toEqual(['0f1e2d3'])
   })
 
   it('still loads an old cache written without any rich-capture fields', async () => {

@@ -1413,6 +1413,31 @@ export type ToolResultMeta = {
   interrupted: boolean
   userModified: boolean
   isError: boolean
+  /** Ids only: `toolUseResult.gitOperation.commit.sha`, and hex tokens the result printed to stdout. */
+  recordedSha?: string
+  printedIds?: string[]
+}
+
+const MAX_CALL_COMMITS = 12
+const RUNS_GIT_COMMIT = /(?:^|[\s;&|(])git(?:\s+-C\s+\S+)?\s+commit\b/
+
+// Whole lowercase hex tokens of 7 to 40 characters with a letter: what a short or full commit id looks like.
+function printedCommitIds(stdout: unknown): string[] {
+  if (typeof stdout !== 'string') return []
+  const ids = new Set<string>()
+  for (const [id] of stdout.matchAll(/(?<!\w)[0-9a-f]{7,40}(?!\w)/g)) {
+    if (!/[a-f]/.test(id)) continue
+    ids.add(id)
+    if (ids.size === MAX_CALL_COMMITS) break
+  }
+  return [...ids]
+}
+
+// The commit ids of a shell call: the recorded sha, then, when the command runs
+// `git commit`, the ids it printed.
+function callCommitIds(meta: ToolResultMeta | undefined, command: string): string[] {
+  const ids = new Set([...(meta?.recordedSha ? [meta.recordedSha] : []), ...(meta?.printedIds && RUNS_GIT_COMMIT.test(command) ? meta.printedIds : [])])
+  return [...ids].slice(0, MAX_CALL_COMMITS)
 }
 
 // Session-level accumulator: last `ai-title` wins, `pr-link` URLs accumulate,
@@ -1475,12 +1500,21 @@ export function collectToolResultMeta(entry: JournalEntry, map: Map<string, Tool
   const loc = countStructuredPatchLoc(turObj?.['structuredPatch'])
   const interrupted = turObj?.['interrupted'] === true
   const userModified = turObj?.['userModified'] === true
+  // Commit ids belong to one call: never spread over several results in one entry.
+  const single = content.filter(b => (b as { type?: unknown } | null)?.type === 'tool_result').length === 1
+  const sha = (turObj?.['gitOperation'] as { commit?: { sha?: unknown } } | undefined)?.commit?.sha
+  const recordedSha = single && typeof sha === 'string' && /^[0-9a-f]{7,40}$/.test(sha) ? sha : undefined
+  const printedIds = single ? printedCommitIds(turObj?.['stdout']) : []
   for (const b of content) {
     if (!b || typeof b !== 'object' || (b as { type?: unknown }).type !== 'tool_result') continue
     const id = (b as { tool_use_id?: unknown }).tool_use_id
     if (typeof id !== 'string' || !id) continue
     const isError = (b as { is_error?: unknown }).is_error === true
-    map.set(id, { locAdded: loc.added, locRemoved: loc.removed, interrupted, userModified, isError })
+    map.set(id, {
+      locAdded: loc.added, locRemoved: loc.removed, interrupted, userModified, isError,
+      ...(recordedSha ? { recordedSha } : {}),
+      ...(printedIds.length > 0 ? { printedIds } : {}),
+    })
   }
 }
 
@@ -1595,7 +1629,11 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
       const call: ToolCall = { tool: b.name }
       const inp = (b.input ?? {}) as Record<string, unknown>
       if (typeof inp['file_path'] === 'string') call.file = inp['file_path'] as string
-      if (typeof inp['command'] === 'string') call.command = inp['command'] as string
+      if (typeof inp['command'] === 'string') {
+        call.command = inp['command'] as string
+        const commits = callCommitIds(toolResultMeta?.get(b.id), call.command)
+        if (commits.length > 0) call.commits = commits
+      }
       return [call]
     })
 
@@ -2490,10 +2528,15 @@ async function scanProjectDirs(
           // re-parse, so on any id overlap the shortcut is abandoned and the file
           // re-parses from byte 0 (rare: ~0.3% of real files).
           const cachedIds = new Set(cached.turns.flatMap(t => t.calls.map(c => c.deduplicationKey)))
-          const straddles = newEntries !== null && newEntries.some(e => {
+          // A result carrying commit ids whose call sits in the cached prefix can
+          // reach that call only through the same full re-parse.
+          const appendedCalls = new Set(newEntries?.flatMap(e => e.type === 'assistant'
+            ? normalizeContentBlocks((e.message as AssistantMessageContent | undefined)?.content).flatMap(b => b.type === 'tool_use' ? [(b as ToolUseBlock).id] : [])
+            : []))
+          const straddles = newEntries !== null && (newEntries.some(e => {
             const id = getMessageId(e)
             return id !== null && cachedIds.has(id)
-          })
+          }) || [...toolResultMeta].some(([id, m]) => (m.recordedSha || m.printedIds) && !appendedCalls.has(id)))
           if (!straddles) {
             const newTurns = newEntries
               ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta))
