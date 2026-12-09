@@ -1452,8 +1452,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   // upgrades a member whose own commits did not ship.
   const familyOf = new Map(judged.map((member, index) => [member.session, keys[index]!]))
 
-  // R5a: a subagent with nowhere to be judged and no place of work belongs to
-  // the one repository where all members of its family that have one are.
+  // R5a: a subagent with nowhere to be judged, no place of work and no path in
+  // its calls belongs to the one repository where all members of its family that have one are.
   const familyRepos = new Map<string, Set<string>>()
   for (const [index, member] of judged.entries()) {
     const repoKey = member.redirect?.repoKey ?? (member.hasHistory ? member.repoKey : null)
@@ -1462,7 +1462,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   for (const [index, member] of judged.entries()) {
     const isSubagent = !!(member.session.lineage?.parentSessionId ?? member.session.parentSessionId)
     const repos = familyRepos.get(keys[index]!)
-    if (isSubagent && member.noHistory && !member.redirect && repos?.size === 1) member.redirect = { repoKey: [...repos][0]!, credited: [] }
+    // Only a subagent whose calls name no path at all: calls that point elsewhere are evidence against it.
+    if (isSubagent && member.noHistory && !member.redirect && !scans.get(member)?.hasPath && repos?.size === 1) member.redirect = { repoKey: [...repos][0]!, credited: [] }
   }
   const familyCommits = new Map<string, { all: CommitInfo[]; byRepo: Map<string, CommitInfo[]> }>()
   for (const [index, member] of judged.entries()) {

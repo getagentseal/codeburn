@@ -389,6 +389,26 @@ describe('yield: subagent families', () => {
     expect(category('agent-split')).toBe('untracked')
   })
 
+  it('(R5a) never places a subagent whose own calls point somewhere else', async () => {
+    const shippedRepo = await repo()
+    const elsewhere = await mkdtemp(join(tmpdir(), 'codeburn-yield-elsewhere-'))
+    dirs.push(elsewhere)
+    await writeFile(join(elsewhere, 'notes.md'), 'n\n')
+    const looked = child('agent-looked', 'rooted', {
+      ...win('20:00', '20:30'),
+      turns: [{
+        userMessage: 'work', timestamp: '2026-01-01T20:00:00.000Z', sessionId: 'agent-looked', category: 'coding', retries: 0, hasEdits: false,
+        assistantCalls: [{ provider: 'claude', timestamp: '2026-01-01T20:00:00.000Z', toolSequence: [[{ tool: 'Read', file: join(elsewhere, 'notes.md') }], [{ tool: 'Bash', command: `cd ${elsewhere} && ls` }]] }],
+      }] as unknown as SessionSummary['turns'],
+    })
+    const { summary } = await run([
+      { projectPath: shippedRepo, sessions: [makeSession({ sessionId: 'rooted', ...win('10:00', '11:00') })] },
+      { projectPath: undefined, sessions: [looked] },
+    ])
+
+    expect(summary.details.find(d => d.sessionId === 'agent-looked')).toMatchObject({ category: 'untracked' })
+  })
+
   it('(R5a) leaves a placed subagent untracked when its family has no commits there', async () => {
     const dir = await oldRepo()
     const { category } = await run([
