@@ -511,8 +511,17 @@ function findShippedOffMain(
       const pathSet = pathSetKey(listing.get(sha)?.files ?? [])
       if (pathSet) mainByPaths.set(pathSet, [...(mainByPaths.get(pathSet) ?? []), sha])
     }
+    // A commit the listing cannot reach (an unreachable one, say) has its paths read on its own.
+    const unlisted = isPartialClone(cwd) ? [] : unshipped.filter(commit => !listing.has(commit.sha)).map(commit => commit.sha)
+    const ownPaths = new Map<string, string[]>()
+    if (unlisted.length > 0) {
+      for (const record of listGit(['log', '--no-walk=unsorted', '--stdin', '--no-renames', '--name-only', '--format=%x1e%H'], cwd, unlisted.join('\n') + '\n').split('\x1e')) {
+        const [sha = '', ...files] = record.split('\n')
+        if (sha) ownPaths.set(sha, files.filter(Boolean))
+      }
+    }
     for (const commit of unshipped) {
-      const pathSet = pathSetKey(listing.get(commit.sha)?.files ?? [])
+      const pathSet = pathSetKey(listing.get(commit.sha)?.files ?? ownPaths.get(commit.sha) ?? [])
       if (pathSet) offMainPaths.set(commit.sha, pathSet)
     }
   }

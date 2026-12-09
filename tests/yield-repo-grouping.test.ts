@@ -613,6 +613,24 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(summary.details.find(d => d.sessionId === 'lost')!.commitCount).toBe(1)
   })
 
+  it('(R6c) judges an unreachable commit productive when its patch was squash-merged to main under a new subject', async () => {
+    const { start, target } = await setup()
+    const worktree = join(start, 'squashed')
+    git(target, ['worktree', 'add', '-q', '-b', 'wt-squash', worktree])
+    await commitIn(worktree, 'feature.txt', 'feat: work in a worktree', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'main-moved.txt', 'chore: main moved on', '2026-01-01T10:40:00Z')
+    git(target, ['merge', '-q', '--squash', 'wt-squash'])
+    git(target, ['commit', '-q', '-m', 'Ship the feature (#5)'], { GIT_AUTHOR_DATE: '2026-01-01T11:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T11:00:00Z' })
+    git(target, ['worktree', 'remove', '--force', worktree])
+    git(target, ['branch', '-q', '-D', 'wt-squash'])
+    const { category } = await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: worktree, sessions: [makeSession({ sessionId: 'squashed', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `cd ${worktree} && git commit -m "feat: work in a worktree"` }]]]) })] },
+    ])
+
+    expect(category('squashed')).toBe('productive')
+  })
+
   it('(R6c) finds an amended-away commit where a session worked, and judges it shipped when its patch reached main', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'amend.txt', 'feat: first wording', '2026-01-01T10:31:00Z')
