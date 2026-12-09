@@ -1020,7 +1020,7 @@ function unquote(word: string): string {
  * The subject of the first `-m` message after a `git commit` (`-m "..."`, `-m '...'`, or
  * `-m "$(cat <<'EOF' ... EOF)"`), and whether nothing but redirections follows it.
  */
-function commitMessage(rest: string): { subject: string | null; last: boolean; amend: boolean } {
+function commitMessage(rest: string): { subject: string | null; last: boolean; amend: boolean; span?: [number, number] } {
   const amend = /^[^;&|\n]*\s--amend\b/.test(rest)
   const flag = /\s(?:-[a-zA-Z]*m|--message)(?:=|\s+)/.exec(rest)
   if (!flag) return { subject: null, last: !/[;&|\n]/.test(rest.replace(/\d*>&\d+|\d*>>?\s*\S+/g, '').trim()), amend }
@@ -1031,14 +1031,15 @@ function commitMessage(rest: string): { subject: string | null; last: boolean; a
   if (!match) return { subject: null, last: false, amend }
   const subject = messageSubject(heredoc ? heredoc[2]! : unquote(quoted![1]!)) || null
   const tail = value.slice(match[0].length).replace(/\d*>&\d+|\d*>>?\s*\S+/g, '')
-  return { subject, last: !/[;&|\n]/.test(tail.trim()), amend }
+  const from = flag.index + flag[0].length
+  return { subject, last: !/[;&|\n]/.test(tail.trim()), amend, span: [from, from + match[0].length] }
 }
 
 type GitInvocation = { dir: string | null; subject: string | null; isCommit: boolean; last: boolean; amend: boolean }
 
 /** Git invocations in a shell command: the directory each runs in (`git -C`, or a preceding `cd`), and a commit's subject. */
 function gitInvocations(command: string): GitInvocation[] {
-  // Here-document bodies are message text, never commands.
+  // Here-document bodies and `-m` values are message text, never commands.
   const bodies: Array<[number, number]> = []
   for (const m of command.matchAll(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n([\s\S]*?)\n\s*\1\b/g)) {
     bodies.push([m.index!, m.index! + m[0].length])
@@ -1059,7 +1060,8 @@ function gitInvocations(command: string): GitInvocation[] {
     const isCommit = m[4] === 'commit'
     // A commit with no directory named ran in the session's own folder, which has no history.
     if (!dir && !isCommit) continue
-    const message = isCommit ? commitMessage(command.slice(m.index! + m[0].length)) : { subject: null, last: false, amend: false }
+    const { span, ...message } = isCommit ? commitMessage(command.slice(m.index! + m[0].length)) : { subject: null, last: false, amend: false }
+    if (span) bodies.push([m.index! + m[0].length + span[0], m.index! + m[0].length + span[1]])
     found.push({ dir, isCommit, ...message })
   }
   return found

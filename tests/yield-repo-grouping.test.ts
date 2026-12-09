@@ -1113,6 +1113,29 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(await row()).toMatchObject({ category: 'productive', evidence: 'recorded' })
   })
 
+  /** x on a feature branch of the target; a clone fetched it onto its own unpushed main. */
+  async function unpushedElsewhere(): Promise<{ target: string; other: string; x: string }> {
+    const { target } = await setup()
+    const other = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-other-'))
+    dirs.push(other)
+    git(other, ['clone', '-q', target, '.'])
+    git(target, ['switch', '-q', '-c', 'feature'])
+    await commitIn(target, 'x.txt', 'feat: x', '2026-01-01T10:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    git(target, ['switch', '-q', 'main'])
+    git(other, ['fetch', '-q', 'origin'])
+    git(other, ['merge', '-q', '--ff-only', 'origin/feature'])
+    return { target, other, x }
+  }
+  const recIn = async (target: string, calls: Array<[string, Tool[]]>) => (await run([{ projectPath: target, sessions: [makeSession({ sessionId: 'rec', firstTimestamp: '2025-12-31T11:00:00.000Z', lastTimestamp: '2025-12-31T11:00:00.000Z', ...worked(calls) })] }])).summary.details.find(d => d.sessionId === 'rec')
+
+  it('never takes a folder named inside a commit message as where the call ran', async () => {
+    const { target, other, x } = await unpushedElsewhere()
+    const command = `git -C ${target} commit -m "feat: x\n\nTo redo: cd ${other} && git commit --amend"`
+
+    expect(await recIn(target, [['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command, commits: [x] }]]])).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
+  })
+
   it('(Recorded) also looks the id up in the repository the commit call ran in, when no other session worked there', async () => {
     const { target } = await setup()
     const clone = await mkdtemp(join(tmpdir(), 'codeburn-yield-rec-stale-'))
