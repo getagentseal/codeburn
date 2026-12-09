@@ -1353,7 +1353,7 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('amender')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
   })
 
-  it('(Confirmed) ranks below a recorded id and above every other route, one holder per commit', async () => {
+  it('(Confirmed) ranks below a recorded id and above every other route', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'r.txt', 'feat: recorded', '2026-01-01T10:31:00Z')
     const recorded = git(target, ['rev-parse', 'HEAD'])
@@ -1361,7 +1361,7 @@ describe('yield R6: a session whose own folder has no history is judged where it
     const confirmed = git(target, ['rev-parse', 'HEAD'])
     await commitIn(target, 'k.txt', 'feat: also called', '2026-01-01T15:31:00Z')
     const { summary } = await run([
-      { projectPath: target, sessions: [makeSession({ sessionId: 'window', firstTimestamp: '2026-01-01T12:20:00.000Z', lastTimestamp: '2026-01-01T12:40:00.000Z' })] },
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
       { projectPath: start, sessions: [
         makeSession({ sessionId: 'recorder', ...worked([['2026-01-01T10:30:00.000Z', [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [recorded] }]]]) }),
         makeSession({ sessionId: 'printer', ...worked([['2026-01-01T10:30:40.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: recorded'), printed: [recorded.slice(0, 7)] }]]]) }),
@@ -1369,7 +1369,6 @@ describe('yield R6: a session whose own folder has no history is judged where it
           ['2026-01-01T12:30:00.000Z', [{ tool: 'Bash', command: 'git commit -m "feat: confirmed"', printed: [confirmed.slice(0, 8)] }]],
           ['2026-01-01T15:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: also called') }]],
         ]) }),
-        makeSession({ sessionId: 'caller', ...worked([['2026-01-01T12:30:50.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: confirmed') }]]]) }),
       ] },
     ])
     const row = (id: string) => summary.details.find(d => d.sessionId === id)!
@@ -1377,9 +1376,63 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('recorder')).toMatchObject({ category: 'productive', evidence: 'recorded', commitCount: 1 })
     expect(row('printer').category).toBe('untracked')
     expect(row('confirmer')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 2 })
-    expect(row('caller').category).toBe('untracked')
-    expect(row('window')).toMatchObject({ category: 'abandoned', state: 'no-commit' })
-    expect(summary.details.reduce((sum, d) => sum + d.commitCount, 0)).toBe(3)
+  })
+
+  // Every session's row with and without the printed ids of the calls.
+  const rowsWithAndWithout = async (projects: (printed: boolean) => Array<{ projectPath: string; sessions: SessionSummary[] }>) => {
+    const rows = async (printed: boolean) => new Map((await run(projects(printed))).summary.details.map(d => [d.sessionId, d]))
+    return { with: await rows(true), without: await rows(false) }
+  }
+
+  it('(Confirmed) only adds credit: a printed id never takes a commit from another session', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'f.txt', 'fix', '2026-01-01T10:31:00Z')
+    const fix = git(target, ['rev-parse', 'HEAD'])
+    const rows = await rowsWithAndWithout(printed => [
+      { projectPath: target, sessions: [makeSession({ sessionId: 'author', firstTimestamp: '2026-01-01T10:20:00.000Z', lastTimestamp: '2026-01-01T10:40:00.000Z' })] },
+      { projectPath: start, sessions: [makeSession({ sessionId: 'logger', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `cd ${target} && git commit -m "fix"; git log --oneline -3`, ...(printed ? { printed: [fix.slice(0, 7)] } : {}) }]]]) })] },
+    ])
+
+    expect(rows.without.get('author')).toMatchObject({ category: 'productive', evidence: 'time-window' })
+    expect(rows.with.get('author')).toEqual(rows.without.get('author'))
+    expect(rows.without.get('logger')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(rows.with.get('logger')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 1 })
+  })
+
+  it('(Confirmed) confirms a commit two sessions printed for neither', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 't.txt', 'feat: twice', '2026-01-01T12:31:00Z')
+    const twice = git(target, ['rev-parse', 'HEAD'])
+    const printing = (id: string, at: string, printed: boolean) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command: commitCmd(target, 'feat: twice'), ...(printed ? { printed: [twice.slice(0, 7)] } : {}) }]]]) })
+    const rows = await rowsWithAndWithout(printed => [
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: start, sessions: [printing('first', '2026-01-01T12:30:00.000Z', printed), printing('second', '2026-01-01T12:30:20.000Z', printed)] },
+    ])
+
+    expect(rows.without.get('second')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(rows.with).toEqual(rows.without)
+  })
+
+  it('(Confirmed) confirms nothing through a message two printed commits or two commit commands share', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'd1.txt', 'feat: dup', '2026-01-01T14:31:00Z')
+    const dup1 = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'd2.txt', 'feat: dup', '2026-01-01T14:31:30Z')
+    const dup2 = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'p.txt', 'feat: pair', '2026-01-01T16:31:00Z')
+    const pair = git(target, ['rev-parse', 'HEAD'])
+    const printing = (id: string, at: string, command: string, ids: string[], printed: boolean) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command, ...(printed ? { printed: ids } : {}) }]]]) })
+    const rows = await rowsWithAndWithout(printed => [
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: start, sessions: [
+        printing('two-commits', '2026-01-01T14:30:30.000Z', commitCmd(target, 'feat: dup'), [dup1.slice(0, 7), dup2.slice(0, 7)], printed),
+        printing('two-commands', '2026-01-01T16:30:30.000Z', `${commitCmd(target, 'feat: pair')} && git -C ${target} commit --allow-empty -m "feat: pair"`, [pair.slice(0, 7)], printed),
+      ] },
+    ])
+
+    expect(rows.without.get('two-commits')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(rows.without.get('two-commands')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(rows.with).toEqual(rows.without)
   })
 
   it('(Confirmed) judges a confirmed commit by the recorded rule: the repository a call names earns no local-main trust', async () => {
