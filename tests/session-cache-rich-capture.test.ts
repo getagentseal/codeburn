@@ -141,4 +141,21 @@ describe('session cache round-trip for rich-capture fields', () => {
     expect(await loads(ids.slice(0, 12))).toBe(true)
     for (const bad of [[''], ['0f1e2d3\n9e8d7c6'], ['0F1E2D3'], ids]) expect(await loads(bad)).toBe(false)
   })
+
+  it('loads a call only when its printed ids are at most 16 lowercase hex ids of 7 to 12 characters', async () => {
+    const withPrinted = (printed: string[]): CachedFile => {
+      const file = richFile()
+      file.turns[0]!.calls[0]!.toolSequence = [[{ tool: 'Bash', command: 'git commit -m x', printed }]]
+      return file
+    }
+    const ids = Array.from({ length: 17 }, (_, i) => `abcdef${String(i).padStart(2, '0')}`)
+    if (!existsSync(TMP_DIR)) await mkdir(TMP_DIR, { recursive: true })
+    const loads = async (printed: string[]) => {
+      await writeCacheOnDisk({ version: CACHE_VERSION, complete: true, providers: { claude: { envFingerprint: 'fp', files: { '/x/s.jsonl': withPrinted(printed) } } } })
+      return '/x/s.jsonl' in ((await loadCache()).providers['claude']?.files ?? {})
+    }
+
+    expect(await loads(ids.slice(0, 16))).toBe(true)
+    for (const bad of [['0f1e2d3 x'], ['0F1E2D3'], ['0f1e2d'], ['0f1e2d3a4b5c6'], [7 as unknown as string], ids]) expect(await loads(bad)).toBe(false)
+  })
 })

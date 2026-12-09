@@ -402,6 +402,35 @@ describe('recorded commit ids across the append boundary', () => {
       await rm(cacheDir, { recursive: true, force: true })
     }
   })
+
+  it('re-reads for a cached git commit whose appended result only prints ids, and reads a later printing call incrementally', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-printed-'))
+    const printedOf = (ps: ProjectSummary[]) => ps[0]!.sessions[0]!.turns.flatMap(t => t.assistantCalls.flatMap(c => (c.toolSequence ?? []).flat().map(tool => tool.printed)))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_p1')]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:03.000Z', 'toolu_p1', { stdout: '5a4b3c2 printed output' }) + '\n')
+      readLineCalls.length = 0
+      const warm = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).some(o => o === undefined || o === 0)).toBe(true)
+      expect(warm).toEqual(await coldFullReparse())
+      expect(printedOf(warm)).toEqual([['5a4b3c2']])
+
+      await appendFile(sessionPath,
+        userLine('2026-05-01T10:05:00.000Z', 'again') + '\n' +
+        asstLine('msg-b', '2026-05-01T10:05:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_p2')]) + '\n' +
+        resultLine('2026-05-01T10:05:03.000Z', 'toolu_p2', { stdout: '9e8d7c6 printed output' }) + '\n')
+      readLineCalls.length = 0
+      const next = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).every(o => o !== undefined && o > 0)).toBe(true)
+      expect(printedOf(next)).toEqual([['5a4b3c2'], ['9e8d7c6']])
+      expect(JSON.stringify(await readCacheOnDisk())).not.toContain('printed output')
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('straddle guard (streamed id restated across the append boundary)', () => {

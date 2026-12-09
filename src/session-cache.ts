@@ -8,7 +8,7 @@ import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, SPEEDS, type Speed, type ToolCall } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, type ToolCall } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -402,7 +402,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // sidechain-output-estimate-v1: subagent messages from Claude Code before
   // 2.1.307 that never got a final usage row have their output estimated.
   // recorded-commits-v1: shell calls carry the commit ids their result recorded.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1',
+  // printed-commits-v1: `git commit` calls carry the short hex ids their stdout printed.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -1264,6 +1265,7 @@ function isToolCall(v: unknown): boolean {
     && isOptionalString(o['file'])
     && isOptionalString(o['command'])
     && (o['commits'] === undefined || (isStringArray(o['commits']) && o['commits'].length <= MAX_CALL_COMMITS && o['commits'].every(id => COMMIT_ID.test(id))))
+    && (o['printed'] === undefined || (isStringArray(o['printed']) && o['printed'].length <= MAX_CALL_PRINTED && o['printed'].every(id => PRINTED_ID.test(id))))
 }
 
 function isToolCallArray(v: unknown): boolean {
