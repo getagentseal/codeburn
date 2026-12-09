@@ -2566,7 +2566,8 @@ Actions (a line is its id from the first column, or an account marker or label f
   plans end <line> <YYYY-MM-DD>                                          plans remove-end <line>
   plans add <provider> <label> --plan <name> --price <amount> [--count n] [--currency EUR] [--from d] [--end d]
   plans remove-plan <id>
-  plans budget <provider> <amount> [--unit USD | --unit <credit> --worth <n>] [--account a | --org o] [--once] [--from d] [--end d]
+  plans budget <provider> <amount> [--unit USD | --unit <credit> --worth <n>] [--account a | --org o]
+               [--once] [--from d] [--end d]
   plans remove-budget <id>`)
   .option('--format <format>', 'Output format: table, json', 'table')
   .option('--wide', 'One row per line with every column, wider than 120 characters')
