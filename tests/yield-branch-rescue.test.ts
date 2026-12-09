@@ -252,3 +252,46 @@ describe('yield merged-branch rescue (issue #1442)', () => {
     expect(category).toBe('abandoned')
   })
 })
+
+describe('yield: main is the local default branch or its remote-tracking ref', () => {
+  let repo: string
+
+  beforeAll(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'codeburn-yield-stale-main-'))
+    git(repo, ['init', '-b', 'main'])
+    git(repo, ['config', 'user.email', 'test@example.com'])
+    git(repo, ['config', 'user.name', 'Test'])
+    realCommit(repo, 'chore: base', 'base.txt', 'base\n', '2025-12-01T09:00:00Z')
+  })
+
+  afterAll(async () => {
+    await rm(repo, { recursive: true, force: true })
+  })
+
+  async function categorizeIn(session: SessionSummary): Promise<string> {
+    parseAllSessionsMock.mockResolvedValue([{ project: 'app', projectPath: repo, sessions: [session] } as ProjectSummary])
+    const summary = await computeYield(RANGE, repo)
+    return summary.details[0]!.category
+  }
+
+  it('counts a commit reachable only from origin/main as shipped while local main is behind', async () => {
+    realCommit(repo, 'feat: pushed work', 'pushed.txt', 'pushed\n', '2026-01-01T10:30:00Z')
+    git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD'])
+    git(repo, ['reset', '--hard', 'HEAD~1'])
+
+    expect(await categorizeIn(makeSession({ sessionId: 'pushed-session' }))).toBe('productive')
+  })
+
+  it('reads the squash-merge tree list from origin/main too', async () => {
+    git(repo, ['switch', '-c', 'feature-y', 'refs/remotes/origin/main'])
+    realCommit(repo, 'feat: squashed upstream', 'y.txt', 'y\n', '2026-01-01T15:30:00Z')
+    git(repo, ['switch', '--detach', 'refs/remotes/origin/main'])
+    git(repo, ['merge', '--squash', 'feature-y'], { GIT_AUTHOR_DATE: '2026-01-05T09:00:00Z', GIT_COMMITTER_DATE: '2026-01-05T09:00:00Z' })
+    git(repo, ['commit', '-m', 'feat: squashed upstream (#3)'], { GIT_AUTHOR_DATE: '2026-01-05T09:00:00Z', GIT_COMMITTER_DATE: '2026-01-05T09:00:00Z' })
+    git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD'])
+    git(repo, ['switch', 'main'])
+
+    const session = makeSession({ sessionId: 'squash-upstream', branch: 'feature-y', firstTimestamp: '2026-01-01T15:00:00.000Z', lastTimestamp: '2026-01-01T16:00:00.000Z' })
+    expect(await categorizeIn(session)).toBe('productive')
+  })
+})

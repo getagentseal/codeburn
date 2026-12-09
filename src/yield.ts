@@ -139,6 +139,18 @@ function getMainBranch(cwd: string): string {
 }
 
 /**
+ * The refs that count as "main": the local default branch and its
+ * remote-tracking ref as it exists locally (never fetched), whichever exist.
+ * A local main that is behind origin/main must not hide pushed work.
+ */
+function getMainRefs(cwd: string): string[] {
+  const branch = getMainBranch(cwd)
+  const wanted = [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]
+  const out = runGit(['for-each-ref', '--format=%(refname)', ...wanted], cwd) ?? ''
+  return out.split('\n').filter(ref => wanted.includes(ref))
+}
+
+/**
  * Normalize a git remote URL to a host-scoped repo identity (`host/org/repo`)
  * usable as a server-side join key. Handles the three common transports:
  *
@@ -275,7 +287,7 @@ function getRevertedShas(cwd: string): Set<string> {
   return set
 }
 
-function getCommitsInRange(cwd: string, since: Date, until: Date, mainBranch: string): CommitInfo[] {
+function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: readonly string[]): CommitInfo[] {
   const sinceStr = since.toISOString()
   const untilStr = until.toISOString()
 
@@ -286,8 +298,8 @@ function getCommitsInRange(cwd: string, since: Date, until: Date, mainBranch: st
 
   if (!log) return []
 
-  const mainCommits = new Set(
-    (runGit(['log', mainBranch, '--format=%H'], cwd) ?? '').split('\n').filter(Boolean)
+  const mainCommits = new Set(mainRefs.length === 0 ? [] :
+    (runGit(['log', ...mainRefs, '--format=%H'], cwd) ?? '').split('\n').filter(Boolean)
   )
   const revertedShas = getRevertedShas(cwd)
 
@@ -380,11 +392,12 @@ type MergedBranchIndex = {
 function buildMergedBranchIndex(
   gitDir: string,
   mainBranch: string,
+  mainRefs: readonly string[],
   wanted: ReadonlySet<string>,
 ): MergedBranchIndex | null {
-  if (wanted.size === 0) return null
+  if (wanted.size === 0 || mainRefs.length === 0) return null
 
-  const mainLog = runGit(['log', mainBranch, '--format=%T'], gitDir) ?? ''
+  const mainLog = runGit(['log', ...mainRefs, '--format=%T'], gitDir) ?? ''
   const mainTrees = new Set(mainLog.split('\n').filter(Boolean))
 
   // Collect EVERY matching ref per branch name: a stale local copy that does
@@ -399,7 +412,7 @@ function buildMergedBranchIndex(
       if (!refMatchesSessionBranch(ref, branch)) continue
       const tree = runGit(['rev-parse', `${ref}^{tree}`], gitDir)
       if (!tree) continue
-      const base = runGit(['merge-base', ref, mainBranch], gitDir)
+      const base = runGit(['merge-base', ref, ...mainRefs], gitDir)
       const baseTree = base ? runGit(['rev-parse', `${base}^{tree}`], gitDir) : null
       const ownLog = base ? runGit(['log', '--format=%aI', `${base}..${ref}`], gitDir) ?? '' : ''
       const commitDates = ownLog.split('\n').filter(Boolean).map(d => new Date(d))
@@ -542,7 +555,7 @@ function buildRepoGroups(
 
   const cwdIdentity = resolveRepoIdentity(cwd, repoIdentityCache)
   const cwdCommits = cwdIdentity
-    ? getCommitsInRange(cwd, range.start, range.end, getMainBranch(cwd))
+    ? getCommitsInRange(cwd, range.start, range.end, getMainRefs(cwd))
     : []
 
   const repoGroups = new Map<string, RepoGroup>()
@@ -564,7 +577,7 @@ function buildRepoGroups(
             ? []
             : cwdIdentity && identity.key === cwdIdentity.key
               ? cwdCommits
-              : getCommitsInRange(identity.gitDir, range.start, range.end, getMainBranch(identity.gitDir)),
+              : getCommitsInRange(identity.gitDir, range.start, range.end, getMainRefs(identity.gitDir)),
           sessions: [],
           projectNames: [],
           ownIdentity: [],
@@ -611,7 +624,7 @@ export async function computeYield(range: DateRange, cwd: string, provider: stri
     const rescueIfShipped = (session: SessionSummary, branches: ReadonlySet<string>): boolean => {
       if (groupBranches.size === 0 || !group.gitDir) return false
       if (mergedBranchIndex === undefined) {
-        mergedBranchIndex = buildMergedBranchIndex(group.gitDir, getMainBranch(group.gitDir), groupBranches)
+        mergedBranchIndex = buildMergedBranchIndex(group.gitDir, getMainBranch(group.gitDir), getMainRefs(group.gitDir), groupBranches)
       }
       return mergedBranchIndex !== null && sessionBranchShipped(session, branches, mergedBranchIndex)
     }
