@@ -1471,4 +1471,24 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('s1')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 1 })
     expect(row('s2')).toMatchObject({ category: 'productive', evidence: 'confirmed', commitCount: 1 })
   })
+
+  it('(Confirmed) keeps the whole-second guard of the recorded route at both edges', async () => {
+    const plain = await mkdtemp(join(tmpdir(), 'codeburn-yield-conf-plain-'))
+    dirs.push(plain)
+    const cases = [['edge', '2026-01-01T10:30:00Z'], ['same-second', '2026-01-01T10:20:00Z'], ['second-before', '2026-01-01T10:19:59Z'], ['past-edge', '2026-01-01T10:30:01Z']] as const
+    const sessions: SessionSummary[] = []
+    for (const [id, iso] of cases) {
+      const { target } = await setup()
+      await commitIn(target, `${id}.txt`, `feat: ${id}`, iso)
+      const sha = git(target, ['rev-parse', 'HEAD'])
+      sessions.push(makeSession({ sessionId: id, ...worked([['2026-01-01T10:20:00.500Z', [{ tool: 'Bash', command: `cd ${target} && git commit -m "feat: ${id}"`, printed: [shortId(sha)] }]]]) }))
+    }
+    const { summary } = await run([{ projectPath: plain, sessions }])
+    const evidence = (id: string) => summary.details.find(d => d.sessionId === id)!.evidence
+
+    expect(evidence('edge')).toBe('confirmed')
+    expect(evidence('same-second')).toBe('confirmed')
+    expect(evidence('second-before')).not.toBe('confirmed')
+    expect(evidence('past-edge')).not.toBe('confirmed')
+  })
 })
