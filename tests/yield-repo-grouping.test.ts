@@ -597,20 +597,29 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('not-read')).toBe('untracked')
   })
 
-  it('(R6c) finds a commit of a removed worktree whose branch was deleted, through the one repository this run reads', async () => {
+  it('(R6c) finds a commit of a removed worktree whose branch was deleted, only where the session or its family worked', async () => {
     const { start, target } = await setup()
     const worktree = join(start, 'linked')
     git(target, ['worktree', 'add', '-q', '-b', 'wt-branch', worktree])
     await commitIn(worktree, 'lost.txt', 'feat: made in a removed worktree', '2026-01-01T10:31:00Z')
+    await commitIn(worktree, 'read.txt', 'feat: by a session that read there', '2026-01-01T10:41:00Z')
+    await commitIn(worktree, 'stray.txt', 'feat: by a session with no tie there', '2026-01-01T10:51:00Z')
     git(target, ['worktree', 'remove', '--force', worktree])
     git(target, ['branch', '-q', '-D', 'wt-branch'])
+    const inGone = (at: string, subject: string, extra: Tool[] = []) => worked([[at, [...extra, { tool: 'Bash', command: `cd ${worktree} && git commit -m "${subject}"` }]]])
     const { summary, category } = await run([
       { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
-      { projectPath: worktree, sessions: [makeSession({ sessionId: 'lost', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `cd ${worktree} && git commit -m "feat: made in a removed worktree"` }]]]) })] },
+      { projectPath: worktree, sessions: [
+        makeSession({ sessionId: 'lost', isSidechain: true, parentSessionId: 'host', lineage: { parentSessionId: 'host', role: 'child', evidence: 'provider-recorded' }, ...inGone('2026-01-01T10:30:30.000Z', 'feat: made in a removed worktree') }),
+        makeSession({ sessionId: 'reader', ...inGone('2026-01-01T10:40:30.000Z', 'feat: by a session that read there', [{ tool: 'Read', file: join(target, 'base.txt') }]) }),
+        makeSession({ sessionId: 'stray', ...inGone('2026-01-01T10:50:30.000Z', 'feat: by a session with no tie there') }),
+      ] },
     ])
 
     expect(category('lost')).toBe('abandoned')
     expect(summary.details.find(d => d.sessionId === 'lost')!.commitCount).toBe(1)
+    expect(category('reader')).toBe('abandoned')
+    expect(category('stray')).toBe('untracked')
   })
 
   it('(R6c) judges an unreachable commit productive when its patch was squash-merged to main under a new subject', async () => {
@@ -625,7 +634,7 @@ describe('yield R6: a session whose own folder has no history is judged where it
     git(target, ['branch', '-q', '-D', 'wt-squash'])
     const { category } = await run([
       { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
-      { projectPath: worktree, sessions: [makeSession({ sessionId: 'squashed', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `cd ${worktree} && git commit -m "feat: work in a worktree"` }]]]) })] },
+      { projectPath: worktree, sessions: [makeSession({ sessionId: 'squashed', isSidechain: true, parentSessionId: 'host', lineage: { parentSessionId: 'host', role: 'child', evidence: 'provider-recorded' }, ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `cd ${worktree} && git commit -m "feat: work in a worktree"` }]]]) })] },
     ])
 
     expect(category('squashed')).toBe('productive')

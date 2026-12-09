@@ -1271,16 +1271,27 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     }
     return unreachables.get(key)!
   }
+  // R6c for R6b: unreachable commits are searched only where the session has
+  // a vote of its own, or a member of its family is placed or has history.
+  const keys = familyKeys(judged.map(member => member.session))
+  const familyRepoKeys = new Map<string, Set<string>>()
+  for (const [index, member] of judged.entries()) {
+    const repoKey = places.get(member)?.key ?? (member.hasHistory ? member.repoKey : null)
+    if (repoKey !== null) familyRepoKeys.set(keys[index]!, (familyRepoKeys.get(keys[index]!) ?? new Set()).add(repoKey))
+  }
+  const familyKeyOf = new Map(judged.map((member, index) => [member, keys[index]!]))
+
   // Members that ran a commit call some searched repository has a match for.
   const found = new Set<JudgedSession>()
   for (const [member, scan] of scans) {
+    const near = new Set([...scan.votes.keys(), ...familyRepoKeys.get(familyKeyOf.get(member)!) ?? []])
     let tied = false
     for (const call of scan.unresolved) {
       let holders = [...runRepos].filter(([key, gitDir]) => {
         const activity = activityOf(key, gitDir)
         return activity !== null && nearestCommit(activity.list, call) !== undefined
       })
-      if (holders.length === 0) holders = [...runRepos].filter(([key]) => nearestCommit(unreachableOf(key), call) !== undefined)
+      if (holders.length === 0) holders = [...runRepos].filter(([key]) => near.has(key) && nearestCommit(unreachableOf(key), call) !== undefined)
       if (holders.length > 0) found.add(member)
       if (holders.length !== 1) continue
       const [key, gitDir] = holders[0]!
@@ -1317,7 +1328,6 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
 
   // Families: a parent session plus its subagents. Belonging to one never
   // upgrades a member whose own commits did not ship.
-  const keys = familyKeys(judged.map(member => member.session))
   const familyOf = new Map(judged.map((member, index) => [member.session, keys[index]!]))
 
   // R5a: a subagent with nowhere to be judged and no place of work belongs to
