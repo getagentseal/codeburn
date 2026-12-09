@@ -9,9 +9,10 @@ import { existsSync } from 'node:fs'
 
 import { renderTable } from '../text-table.js'
 import { filterProjectsByClaudeConfigSource, parseAllSessions } from '../parser.js'
-import { discoverClaudeConfigSources, getClaudeConfigDirs, type ClaudeConfigSource } from '../providers/claude.js'
+import { getClaudeConfigDirs, type ClaudeConfigSource } from '../providers/claude.js'
 import { buildPeriodData } from '../usage-aggregator.js'
 import { recordClaudePlan } from '../claude-identity.js'
+import { claudeAccounts } from './accounts.js'
 import { fetchAntigravityQuota } from './antigravity.js'
 import { fetchClaudeQuota } from './claude.js'
 import { fetchClinePassQuota } from './clinepass.js'
@@ -236,7 +237,7 @@ export async function collectQuota(options: {
   const detail = options.claudeProfileDetail ?? 'list'
   // Profiles exist only when two or more config directories are really on disk; a missing
   // directory in CLAUDE_CONFIG_DIRS is not a profile.
-  const discovered = await discoverClaudeConfigSources().catch(() => [])
+  const discovered = await claudeAccounts().catch(() => [])
   const sources = discovered.filter(source => existsSync(source.path))
   const profileSources = sources.length > 1 ? sources : []
   // The claude row reads the first configured directory, so that directory's profile is
@@ -345,9 +346,17 @@ function resetLabel(iso: string | undefined): string {
   return Number.isNaN(at.getTime()) ? '' : at.toLocaleString()
 }
 
+type QuotaBlock = { name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; notes?: string[] }
+
 export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean } = {}): string {
   const rows: string[][] = []
-  for (const provider of report.providers) {
+  // Profiles carry windows only once each account was read; then they replace the single claude row.
+  const accounts = report.claudeProfiles?.filter(profile => profile.windows !== undefined) ?? []
+  const blocks = report.providers.flatMap((provider): QuotaBlock[] =>
+    provider.id === 'claude' && accounts.length > 0
+      ? accounts.map(profile => ({ ...profile, name: `Claude · ${profile.label}`, windows: profile.windows! }))
+      : [provider])
+  for (const provider of blocks) {
     const title = provider.plan ? `${provider.name} (${provider.plan})` : provider.name
     if (provider.windows.length === 0) {
       rows.push([title, provider.error ?? 'Not connected', '', ''])

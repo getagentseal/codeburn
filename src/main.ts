@@ -3485,8 +3485,12 @@ program
     const { collectQuota, renderQuotaTable } = await import('./quota/index.js')
     const { awaitCredentialWrites } = await import('./quota/security.js')
     try {
-      const report = await collectQuota({ claudeProfileDetail: opts.claudeProfiles && opts.format === 'json' ? 'full' : 'list' })
-      const out = opts.format === 'json'
+      const json = opts.format === 'json'
+      // The table shows every account's windows; it has no use for the per-account today totals.
+      const report = await collectQuota(json
+        ? { claudeProfileDetail: opts.claudeProfiles ? 'full' : 'list' }
+        : { claudeProfileDetail: 'full', claudeToday: async () => new Map() })
+      const out = json
         ? JSON.stringify(report, null, 2) + '\n'
         : renderQuotaTable(report, { color: opts.color }) + '\n'
       await new Promise<void>(resolve => { process.stdout.write(out, () => resolve()) })
@@ -3502,6 +3506,36 @@ program
     // timeout keeps its child alive long past the output, so leave on purpose
     // once the output has flushed and nothing is mid-rotation.
     process.exit(0)
+  })
+
+program
+  .command('claude-accounts [action] [folder] [label]')
+  .description('Claude config folders that `quota` shows one block each for: claude-accounts list, add <folder> [label], remove <folder>, rename <folder> <label>')
+  .action(async (action?: string, folder?: string, label?: string) => {
+    const { addClaudeAccount, claudeAccounts, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
+    try {
+      if (!action || action === 'list') {
+        console.log('\n  Claude accounts:')
+        for (const source of await claudeAccounts()) console.log(`    ${source.label}  ${source.path}`)
+      } else if (action === 'add' && folder) {
+        console.log(`\n  Added ${await addClaudeAccount(folder, label)}`)
+      } else if (action === 'remove' && folder) {
+        console.log(`\n  Removed ${await removeClaudeAccount(folder)}`)
+      } else if (action === 'rename' && folder && label) {
+        console.log(`\n  ${await renameClaudeAccount(folder, label)} is now "${label.trim()}"`)
+      } else {
+        console.error('\n  Usage: codeburn claude-accounts list | add <folder> [label] | remove <folder> | rename <folder> <label>\n')
+        process.exitCode = 1
+        return
+      }
+    } catch (err) {
+      console.error(`\n  ${(err as Error).message}\n`)
+      process.exitCode = 1
+      return
+    }
+    const env = ['CLAUDE_CONFIG_DIRS', 'CLAUDE_CONFIG_DIR'].find(name => process.env[name])
+    if (env) console.log(`  ${env} is set in this shell and takes the place of this list.`)
+    console.log(`  Config: ${getConfigFilePath()}\n`)
   })
 
 registerActCommands(program)
