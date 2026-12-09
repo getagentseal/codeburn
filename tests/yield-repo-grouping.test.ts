@@ -460,6 +460,73 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('empty-root')).toBe('untracked')
   })
 
+  it('(E1) takes the nearest commit after the call, and gives a commit only to the session whose call is nearest before it', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'n1.txt', 'feat: same subject', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'once.txt', 'feat: once', '2026-01-01T10:32:00Z')
+    git(target, ['switch', '-q', '-c', 'never-merged'])
+    await commitIn(target, 'n2.txt', 'feat: same subject', '2026-01-01T10:35:00Z')
+    git(target, ['switch', '-q', 'main'])
+    const caller = (id: string, at: string, subject: string) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command: commitCmd(target, subject) }]]]) })
+    const { summary, category } = await run([{ projectPath: start, sessions: [
+      caller('first', '2026-01-01T10:30:00.000Z', 'feat: same subject'),
+      caller('second', '2026-01-01T10:34:00.000Z', 'feat: same subject'),
+      caller('early', '2026-01-01T10:30:40.000Z', 'feat: once'),
+      caller('nearest', '2026-01-01T10:31:30.000Z', 'feat: once'),
+    ] }])
+
+    expect(category('first')).toBe('productive')
+    expect(category('second')).toBe('abandoned')
+    expect(category('nearest')).toBe('productive')
+    expect(category('early')).toBe('untracked')
+    // Three commits, each credited to exactly one session.
+    expect(summary.details.reduce((sum, d) => sum + d.commitCount, 0)).toBe(3)
+  })
+
+  it('(E1) is not evidence when the commit call itself failed, and is when something after it failed', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'h1.txt', 'feat: hook rejected', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'h2.txt', 'feat: tests failed after', '2026-01-01T10:41:00Z')
+    const flagged = (id: string, at: string, command: string): SessionSummary => makeSession({
+      sessionId: id,
+      turns: [{
+        userMessage: 'work', timestamp: at, sessionId: id, category: 'coding', retries: 0, hasEdits: false,
+        assistantCalls: [{ provider: 'claude', timestamp: at, toolErrors: 1, toolSequence: [[{ tool: 'Bash', command }]] }],
+      }] as unknown as SessionSummary['turns'],
+    })
+    const { category } = await run([{ projectPath: start, sessions: [
+      flagged('rejected', '2026-01-01T10:30:30.000Z', commitCmd(target, 'feat: hook rejected')),
+      flagged('tested', '2026-01-01T10:40:30.000Z', `${commitCmd(target, 'feat: tests failed after')} && npm test`),
+    ] }])
+
+    expect(category('rejected')).toBe('untracked')
+    expect(category('tested')).toBe('productive')
+  })
+
+  it('(E2) gives a commit to the session that edited the largest share of its files, to no one on a tie, never one held through E1', async () => {
+    const { target } = await setup()
+    for (const f of ['a.txt', 'b.txt']) await writeFile(join(target, f), 'x\n')
+    commitAt(target, 'feat: a and b', '2026-01-01T10:45:00Z')
+    for (const f of ['c.txt', 'd.txt']) await writeFile(join(target, f), 'x\n')
+    commitAt(target, 'feat: c and d', '2026-01-01T10:46:00Z')
+    await commitIn(target, 'e.txt', 'feat: e', '2026-01-01T10:50:00Z')
+    const editor = (id: string, files: string[]) => makeSession({ sessionId: id, ...worked([['2026-01-01T10:20:00.000Z', files.map(f => ({ tool: 'Edit', file: join(target, f) }))]]) })
+    const committer = makeSession({ sessionId: 'committer', ...worked([['2026-01-01T10:49:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: e') }]]]) })
+    const { summary, category } = await run([{ projectPath: undefined, sessions: [
+      editor('wide', ['a.txt', 'b.txt']), editor('narrow', ['a.txt']),
+      editor('tie-1', ['c.txt', 'd.txt']), editor('tie-2', ['c.txt', 'd.txt']),
+      committer, editor('e-editor', ['e.txt']),
+    ] }])
+
+    expect(category('wide')).toBe('productive')
+    expect(category('narrow')).toBe('untracked')
+    expect(category('tie-1')).toBe('untracked')
+    expect(category('tie-2')).toBe('untracked')
+    expect(category('committer')).toBe('productive')
+    expect(category('e-editor')).toBe('untracked')
+    expect(summary.details.reduce((sum, d) => sum + d.commitCount, 0)).toBe(2)
+  })
+
   it('(E2) needs at least half of the commit files to be files it edited', async () => {
     const { target } = await setup()
     await writeFile(join(target, 'shared.txt'), 'shared\n')

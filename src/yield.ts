@@ -856,26 +856,34 @@ function unquote(word: string): string {
   return word
 }
 
-/** The subject of the first `-m` message after a `git commit`: `-m "..."`, `-m '...'`, or `-m "$(cat <<'EOF' ... EOF)"`. */
-function commitSubject(rest: string): string | null {
+/**
+ * The subject of the first `-m` message after a `git commit` (`-m "..."`, `-m '...'`, or
+ * `-m "$(cat <<'EOF' ... EOF)"`), and whether nothing but redirections follows it.
+ */
+function commitMessage(rest: string): { subject: string | null; last: boolean } {
   const flag = /\s(?:-[a-zA-Z]*m|--message)(?:=|\s+)/.exec(rest)
-  if (!flag) return null
+  if (!flag) return { subject: null, last: false }
   const value = rest.slice(flag.index + flag[0].length)
   const heredoc = /^"\$\(cat\s+<<-?\s*['"]?(\w+)['"]?\s*\n([\s\S]*?)\n\s*\1\s*\n?\s*\)"/.exec(value)
-  if (heredoc) return messageSubject(heredoc[2]!) || null
-  const quoted = /^("(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|]+)/.exec(value)
-  return quoted ? messageSubject(unquote(quoted[1]!)) || null : null
+  const quoted = heredoc ? null : /^("(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|]+)/.exec(value)
+  const match = heredoc ?? quoted
+  if (!match) return { subject: null, last: false }
+  const subject = messageSubject(heredoc ? heredoc[2]! : unquote(quoted![1]!)) || null
+  const tail = value.slice(match[0].length).replace(/\d*>&\d+|\d*>>?\s*\S+/g, '')
+  return { subject, last: !/[;&|\n]/.test(tail.trim()) }
 }
 
+type GitInvocation = { dir: string; subject: string | null; isCommit: boolean; last: boolean }
+
 /** Git invocations in a shell command: the directory each runs in (`git -C`, or a preceding `cd`), and a commit's subject. */
-function gitInvocations(command: string): Array<{ dir: string; subject: string | null; isCommit: boolean }> {
+function gitInvocations(command: string): GitInvocation[] {
   // Here-document bodies are message text, never commands.
   const bodies: Array<[number, number]> = []
   for (const m of command.matchAll(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n([\s\S]*?)\n\s*\1\b/g)) {
     bodies.push([m.index!, m.index! + m[0].length])
   }
   const inBody = (at: number) => bodies.some(([from, to]) => at > from && at < to)
-  const found: Array<{ dir: string; subject: string | null; isCommit: boolean }> = []
+  const found: GitInvocation[] = []
   let cwd: string | null = null
   const word = `("[^"]*"|'[^']*'|[^\\s;&|()]+)`
   for (const m of command.matchAll(new RegExp(`(?:^|[\\s;&|(])(?:cd\\s+${word}|git((?:\\s+-C\\s+${word})?)\\s+([a-z][a-z-]*))`, 'g'))) {
@@ -889,82 +897,124 @@ function gitInvocations(command: string): Array<{ dir: string; subject: string |
     const dir = explicit === null ? cwd : isAbsolute(explicit) ? explicit : cwd ? join(cwd, explicit) : null
     if (!dir) continue
     const isCommit = m[4] === 'commit'
-    found.push({ dir, isCommit, subject: isCommit ? commitSubject(command.slice(m.index! + m[0].length)) : null })
+    const message = isCommit ? commitMessage(command.slice(m.index! + m[0].length)) : { subject: null, last: false }
+    found.push({ dir, isCommit, ...message })
   }
   return found
 }
 
 type RepoActivity = { info: Map<string, CommitInfo>; list: Array<{ sha: string; committedAt: number; authoredAt: number; subject: string; files: Set<string> }> }
 
+/** What a session's own tool calls show about where it worked. */
+type WorkScan = {
+  votes: Map<string, { repo: WorkRepo; count: number }>
+  /** Files it edited or wrote, per repository key, relative to the repository's top. */
+  edits: Map<string, Set<string>>
+  commitCalls: Array<{ key: string; at: number; subject: string }>
+}
+
 /**
- * R6. For a session whose own folder has no history: the repository most of its
- * tool calls point at (files it edited or wrote, directories of git commands it
- * ran), and the commits there it has evidence for: (E1) a commit whose subject
- * equals that of a `git commit` it ran there, made within 10 minutes after the
- * call; (E2) a commit inside its window at least half of whose files it edited
- * there.
- * Timing alone is never evidence.
+ * R6. The repository each tool call points at: files it edited or wrote, and
+ * the directories of git commands it ran (one vote per tool call and
+ * repository, however many git commands it chains), with the `git commit`
+ * calls it made there.
  */
-function locateWork(
-  session: SessionSummary,
-  identityCache: Map<string, RepoIdentity | null>,
-  activityOf: (repo: WorkRepo) => RepoActivity | null,
-): { repoKey: string; credited: CommitInfo[] } | null {
-  const votes = new Map<string, { repo: WorkRepo; count: number }>()
-  const edits = new Map<string, Set<string>>()
-  const commitCalls: Array<{ key: string; at: number; subject: string }> = []
+function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | null): WorkScan {
+  const scan: WorkScan = { votes: new Map(), edits: new Map(), commitCalls: [] }
   const vote = (repo: WorkRepo) => {
-    const entry = votes.get(repo.identity.key) ?? { repo, count: 0 }
+    const entry = scan.votes.get(repo.identity.key) ?? { repo, count: 0 }
     entry.count++
-    votes.set(repo.identity.key, entry)
+    scan.votes.set(repo.identity.key, entry)
   }
   for (const turn of session.turns) {
     for (const call of turn.assistantCalls) {
-      for (const tool of (call.toolSequence ?? []).flat()) {
+      const tools = (call.toolSequence ?? []).flat()
+      // The error and interruption flags are per assistant call: they speak for
+      // a commit only when it is the call's one tool and the command's last step.
+      const failed = tools.length === 1 && ((call.toolErrors ?? 0) > 0 || call.interrupted === true)
+      for (const tool of tools) {
         if (tool.file && EDIT_TOOLS.has(tool.tool)) {
-          const repo = workRepoOf(dirname(tool.file), identityCache)
+          const repo = repoOf(dirname(tool.file))
           if (!repo) continue
           vote(repo)
-          const files = edits.get(repo.identity.key) ?? new Set<string>()
+          const files = scan.edits.get(repo.identity.key) ?? new Set<string>()
           files.add(relative(repo.top, tool.file))
-          edits.set(repo.identity.key, files)
+          scan.edits.set(repo.identity.key, files)
         }
         if (!tool.command) continue
         const voted = new Set<string>()
         for (const git of gitInvocations(tool.command)) {
-          const repo = workRepoOf(git.dir, identityCache)
+          const repo = repoOf(git.dir)
           if (!repo) continue
-          // One vote per tool call and repository, however many git commands it chains.
           if (!voted.has(repo.identity.key)) vote(repo)
           voted.add(repo.identity.key)
-          if (git.isCommit && git.subject) commitCalls.push({ key: repo.identity.key, at: Date.parse(call.timestamp) / 1000, subject: git.subject })
+          if (git.isCommit && git.subject && !(failed && git.last)) {
+            scan.commitCalls.push({ key: repo.identity.key, at: Date.parse(call.timestamp) / 1000, subject: git.subject })
+          }
         }
       }
     }
   }
-  const winner = [...votes.values()].sort((a, b) => b.count - a.count || (a.repo.identity.key < b.repo.identity.key ? -1 : 1))[0]
-  if (!winner) return null
-  const activity = activityOf(winner.repo)
-  if (!activity) return null
-  const key = winner.repo.identity.key
-  const window = sessionWindow(session)
-  const credited = new Set<string>()
-  for (const call of commitCalls) {
-    if (call.key !== key) continue
-    const made = activity.list.find(c => c.subject === call.subject && c.committedAt >= call.at && c.committedAt <= call.at + COMMIT_AFTER_CALL_S)
-    if (made) credited.add(made.sha)
-  }
-  const edited = edits.get(key)
-  if (edited && window) {
-    for (const c of activity.list) {
-      const at = c.authoredAt * 1000
-      // At least half of the commit's files: one shared file many sessions
-      // edit (a changelog, say) must not hand over another session's commit.
-      const ours = [...c.files].filter(f => edited.has(f)).length
-      if (at >= window.start.getTime() && at <= window.end.getTime() && ours > 0 && ours * 2 >= c.files.size) credited.add(c.sha)
+  return scan
+}
+
+/** The repository most of the session's tool calls point at. */
+function topRepo(scan: WorkScan): WorkRepo | null {
+  const winner = [...scan.votes.values()].sort((a, b) => b.count - a.count || (a.repo.identity.key < b.repo.identity.key ? -1 : 1))[0]
+  return winner?.repo ?? null
+}
+
+type Claim<T> = { owner: T; score: number; tie: boolean }
+
+/** Keep the claim with the highest score; an equal score from another owner leaves it to no one. */
+function claim<T>(claims: Map<string, Claim<T>>, key: string, owner: T, score: number): void {
+  const held = claims.get(key)
+  if (!held || score > held.score) claims.set(key, { owner, score, tie: false })
+  else if (score === held.score && held.owner !== owner) held.tie = true
+}
+
+/**
+ * R6 evidence, each commit to at most one session. (E1) For a `git commit` a
+ * session ran in the repository it worked in: the nearest commit with that
+ * subject made within 10 minutes after the call, given to the session whose
+ * call is nearest before it. (E2) A commit inside a session's window at least
+ * half of whose files it edited there, unless E1 gave it to a session: given
+ * to the session that edited the largest share of its files. A tie gives a
+ * commit to no one. Timing alone is never evidence.
+ */
+function creditWork<T>(located: ReadonlyArray<{ owner: T; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }>): Map<T, Set<string>> {
+  const byCall = new Map<string, Claim<T>>()
+  for (const { owner, key, scan, activity } of located) {
+    for (const call of scan.commitCalls) {
+      if (call.key !== key) continue
+      let made: RepoActivity['list'][number] | undefined
+      for (const c of activity.list) {
+        if (c.subject === call.subject && c.committedAt >= call.at && c.committedAt <= call.at + COMMIT_AFTER_CALL_S && (!made || c.committedAt < made.committedAt)) made = c
+      }
+      if (made) claim(byCall, `${key}\0${made.sha}`, owner, call.at)
     }
   }
-  return { repoKey: key, credited: [...credited].flatMap(sha => activity.info.get(sha) ?? []) }
+  const byFiles = new Map<string, Claim<T>>()
+  for (const { owner, key, scan, window, activity } of located) {
+    const edited = scan.edits.get(key)
+    if (!edited || !window) continue
+    for (const c of activity.list) {
+      const at = c.authoredAt * 1000
+      if (at < window.start.getTime() || at > window.end.getTime()) continue
+      const held = byCall.get(`${key}\0${c.sha}`)
+      if (held && !held.tie) continue
+      const ours = [...c.files].filter(f => edited.has(f)).length
+      if (ours > 0 && ours * 2 >= c.files.size) claim(byFiles, `${key}\0${c.sha}`, owner, ours / c.files.size)
+    }
+  }
+  const credited = new Map<T, Set<string>>()
+  for (const claims of [byCall, byFiles]) {
+    for (const [k, { owner, tie }] of claims) {
+      if (tie) continue
+      credited.set(owner, (credited.get(owner) ?? new Set()).add(k.slice(k.indexOf('\0') + 1)))
+    }
+  }
+  return credited
 }
 
 /**
@@ -1089,9 +1139,21 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         hasHistory: group.hasHistory,
         rescued: () => rescueIfShipped(session, sessionBranches(session)),
         noHistory: group.noHistory,
-        ...(group.noHistory ? { redirect: locateWork(session, identityCache, activityOf) ?? undefined } : {}),
       })
     }
+  }
+
+  const located: Array<{ owner: JudgedSession; key: string; scan: WorkScan; window: SessionWindow | null; activity: RepoActivity }> = []
+  for (const member of judged) {
+    if (!member.noHistory) continue
+    const scan = scanWork(member.session, dir => workRepoOf(dir, identityCache))
+    const repo = topRepo(scan)
+    const activity = repo && activityOf(repo)
+    if (repo && activity) located.push({ owner: member, key: repo.identity.key, scan, window: sessionWindow(member.session), activity })
+  }
+  const credits = creditWork(located)
+  for (const { owner, key, activity } of located) {
+    owner.redirect = { repoKey: key, credited: [...credits.get(owner) ?? []].flatMap(sha => activity.info.get(sha) ?? []) }
   }
 
   // Families: a parent session plus its subagents. Belonging to one never
