@@ -10,6 +10,9 @@ import type { DateRange, ProjectSummary, SessionSummary } from './types.js'
 
 export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
+/** Bumped when the rules that sort sessions change, so shares measured under different rules are never compared. */
+export const YIELD_RULES_VERSION = 2
+
 export type SessionYield = {
   sessionId: string
   project: string

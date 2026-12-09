@@ -29,7 +29,7 @@ import {
   type WasteFinding,
 } from '../optimize.js'
 import { parseAllSessions } from '../parser.js'
-import { computeYield, type YieldSummary } from '../yield.js'
+import { computeYield, YIELD_RULES_VERSION, type YieldSummary } from '../yield.js'
 import { defaultActionsDir, readRecords, shortId } from './journal.js'
 import { undoAction } from './undo.js'
 import { renderTable } from '../text-table.js'
@@ -404,6 +404,9 @@ async function guardRow(
   const avgThen = baseline.metrics['avgSessionCostUSD']
   if (abandonedThen === undefined || avgThen === undefined) {
     return { ...base, note: 'not measurable: no yield baseline captured at install time' }
+  }
+  if (baseline.metrics['yieldRules'] !== YIELD_RULES_VERSION) {
+    return { ...base, note: 'not measurable: the baseline was measured under older yield rules' }
   }
   const yieldFn = opts.computeYield ?? ((range: DateRange) => computeYield(range))
   let summary: YieldSummary
@@ -908,6 +911,7 @@ export async function captureGuardBaseline(
     metrics: {
       abandonedPct: summary.total.cost > 0 ? Math.round(((summary.abandoned.cost + summary.untracked.cost) / summary.total.cost) * 100) : 0,
       avgSessionCostUSD: summary.total.sessions > 0 ? summary.total.cost / summary.total.sessions : 0,
+      yieldRules: YIELD_RULES_VERSION,
     },
   }
 }
