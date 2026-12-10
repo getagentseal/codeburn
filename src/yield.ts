@@ -1317,7 +1317,11 @@ function gitInvocations(command: string): GitInvocation[] {
     else if (command[i] === '\\') i++
     else if (command[i] === '"' || command[i] === "'") {
       let end = i + 1
-      while (end < command.length && command[end] !== command[i]) end += command[i] === '"' && command[end] === '\\' ? 2 : 1
+      while (end < command.length && command[end] !== command[i]) {
+        // A here-document inside "$(...)" runs to its terminator, whatever quotes it holds.
+        const inner = command[i] === '"' ? heredocs.find(([from, to]) => end > from && end < to) : undefined
+        end = inner ? inner[1] : end + (command[i] === '"' && command[end] === '\\' ? 2 : 1)
+      }
       bodies.push([i, end])
       i = end
     }

@@ -1652,6 +1652,23 @@ describe('yield R6: a session whose own folder has no history is judged where it
 
     for (const id of ['helper-of-caller', 'helper-of-recorder', 'idle-parent']) expect(row(id)).toMatchObject({ category: 'productive', basis: 'family' })
   })
+
+  it('(E1) reads a here-document body as message text whatever quotes it holds, and the commands after it as commands', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'q.txt', 'Fix "foo" bug', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'q2.txt', 'feat: second', '2026-01-01T10:32:00Z')
+    await commitIn(target, 'p.txt', 'Fix foo bug', '2026-01-01T12:31:00Z')
+    await commitIn(target, 'p2.txt', 'feat: second again', '2026-01-01T12:32:00Z')
+    const command = (subject: string, second: string) => `cd ${target} && git commit -m "$(cat <<'EOF'\n${subject}\n\nBody with \`ticks\` and $(date).\nEOF\n)" && git -C ${target} commit -m "${second}"`
+    const { summary } = await run([{ projectPath: start, sessions: [
+      makeSession({ sessionId: 'quoted', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: command('Fix "foo" bug', 'feat: second') }]]]) }),
+      makeSession({ sessionId: 'plain', ...worked([['2026-01-01T12:30:30.000Z', [{ tool: 'Bash', command: command('Fix foo bug', 'feat: second again') }]]]) }),
+    ] }])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('plain')).toMatchObject({ category: 'productive', commitCount: 2 })
+    expect(row('quoted')).toMatchObject({ category: 'productive', commitCount: 2 })
+  })
 })
 
 describe('yield default branch', () => {
