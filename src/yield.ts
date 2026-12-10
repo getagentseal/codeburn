@@ -2142,7 +2142,8 @@ export function formatYieldSummary(summary: YieldSummary): string {
   const { productive, reverted, abandoned, ambiguous, untracked, total } = summary
 
   const pct = (n: number) => total.cost > 0 ? Math.round((n / total.cost) * 100) : 0
-  const fmt = (n: number) => `$${n.toFixed(2)}`
+  // A sum that cancels to a hair below zero prints 0.00, never -0.00.
+  const fmt = (n: number) => `$${n.toFixed(2).replace(/^-(?=0\.00$)/, '')}`
 
   const viaFamily = (bucket: { byFamily?: YieldBucket }) => bucket.byFamily?.sessions ? `, of which ${bucket.byFamily.sessions} sessions through their family` : ''
   const reasons = UNTRACKED_REASONS.flatMap(reason => {

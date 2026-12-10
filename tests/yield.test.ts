@@ -184,4 +184,15 @@ describe('buildYieldJsonReport', () => {
     expect(formatYieldSummary({ ...summary, productive: { cost: 10, sessions: 5 } })).not.toMatch(/proven/)
     expect(text).toMatch(/\nEvidence, strongest first: commits git reported, commit calls and edits matched to commits, then family and timing\n/)
   })
+
+  it('never prints a negative zero for the inferred part of shipped spend', () => {
+    const none = { cost: 0, sessions: 0 }
+    const cent = { cost: 0.01, sessions: 1 }
+    const byEvidence = { recorded: cent, confirmed: none, 'commit-call': cent, 'edited-files': cent, 'time-window': none, family: none, none }
+    const productive = { cost: 0.01 + 0.01 + 0.01, sessions: 3, byEvidence }
+    const text = formatYieldSummary({ productive, reverted: none, abandoned: none, ambiguous: none, untracked: none, total: { cost: productive.cost, sessions: 3 }, details: [] })
+
+    expect(text).toMatch(/\$0\.01 proven, \$0\.02 matched, \$0\.00 inferred\n/)
+    expect(text).not.toMatch(/-0\.00/)
+  })
 })
