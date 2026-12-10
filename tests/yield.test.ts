@@ -86,7 +86,7 @@ describe('buildYieldJsonReport', () => {
 
     expect(report.summary.untracked).toEqual({ costUSD: 4, sessions: 2, costPercent: 50, sessionPercent: 50 })
     expect(report.details[0]).toMatchObject({ sessionId: 'u1', category: 'untracked' })
-    expect(formatYieldSummary(summary)).toMatch(/Untracked: +\$4\.00 \(50%\) - 2 sessions with no git history to check/)
+    expect(formatYieldSummary(summary)).toMatch(/Untracked: +\$4\.00 \(50%\) - 2 sessions that could not be judged/)
   })
 
   it('carries basis, reasons and the family share additively, and prints them in plain words', () => {
@@ -117,7 +117,7 @@ describe('buildYieldJsonReport', () => {
 
     const text = formatYieldSummary(summary)
     expect(text).toMatch(/- 3 sessions shipped to main, of which 1 sessions through their family\n/)
-    expect(text).toMatch(/with no git history to check\n +\$1\.00 - 1 sessions: ran git commit, but no matching commit was found\n +\$2\.00 - 1 sessions: used no edit or write tool \(shell commands are not inspected\)\n\n/)
+    expect(text).toMatch(/that could not be judged\n +\$1\.00 - 1 sessions: ran git commit, but no matching commit was found\n +\$2\.00 - 1 sessions: used no edit or write tool \(shell commands are not inspected\)\n\n/)
   })
 
   it('splits unshipped work into not merged yet and no commit, in the JSON and the text report', () => {
@@ -182,5 +182,6 @@ describe('buildYieldJsonReport', () => {
     const text = formatYieldSummary(summary)
     expect(text).toMatch(/shipped to main, of which 1 sessions through their family\n +\$4\.00 proven, \$3\.00 matched, \$3\.00 inferred\n/)
     expect(formatYieldSummary({ ...summary, productive: { cost: 10, sessions: 5 } })).not.toMatch(/proven/)
+    expect(text).toMatch(/\nEvidence, strongest first: commits git reported, commit calls and edits matched to commits, then family and timing\n/)
   })
 })
