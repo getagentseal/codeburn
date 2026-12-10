@@ -827,6 +827,23 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(summary.details[0]!.commitCount).toBe(1)
   })
 
+  it('(E1) gives an amend with no message the subject of the last commit call that did not fail', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'draft.txt', 'feat: kept subject', '2026-01-01T10:31:00Z')
+    await writeFile(join(target, 'more.txt'), 'more\n')
+    git(target, ['add', '.'])
+    git(target, ['commit', '-q', '--amend', '--no-edit'], { GIT_COMMITTER_DATE: '2026-01-01T10:36:00Z' })
+    const s = makeSession({ sessionId: 'amender', ...worked([
+      ['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: kept subject') }]],
+      ['2026-01-01T10:33:00.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: hook said no') }]],
+      ['2026-01-01T10:35:30.000Z', [{ tool: 'Bash', command: `git -C ${target} add -A && git -C ${target} commit --amend --no-edit` }]],
+    ]) })
+    s.turns[0]!.assistantCalls[1]!.toolErrors = 1
+    const { category } = await run([{ projectPath: start, sessions: [s] }])
+
+    expect(category('amender')).toBe('productive')
+  })
+
   it('(E2) needs at least half of the commit files to be files it edited', async () => {
     const { target } = await setup()
     await writeFile(join(target, 'shared.txt'), 'shared\n')

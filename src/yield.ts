@@ -1139,7 +1139,7 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
   const scan: WorkScan = { votes: new Map(), edits: new Map(), commitCalls: [], unresolved: [], ranCommit: false, edited: false, editedGone: false, hasPath: false }
   const vote = (repo: WorkRepo) => addVote(scan, repo)
   // `git commit --amend` with no message of its own keeps the subject of the
-  // session's previous commit call in that directory.
+  // session's last commit call in that directory that did not fail.
   const lastSubject = new Map<string, string>()
   for (const turn of session.turns) {
     for (const call of turn.assistantCalls) {
@@ -1171,10 +1171,10 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
           if (git.dir) scan.hasPath = true
           const repo = git.dir ? repoOf(git.dir) : own
           const subject = git.subject ?? (git.isCommit && git.amend ? lastSubject.get(git.dir ?? '') : undefined)
-          if (git.isCommit && subject) lastSubject.set(git.dir ?? '', subject)
           const evidence = git.isCommit && subject && !(failed && git.last)
             ? { at: Date.parse(call.timestamp) / 1000, subject, printed: (tool.printed ?? []).filter(id => PRINTED_ID.test(id)) }
             : null
+          if (evidence) lastSubject.set(git.dir ?? '', evidence.subject)
           if (evidence) scan.ranCommit = true
           if (!repo) {
             if (evidence) scan.unresolved.push(evidence)
