@@ -118,6 +118,32 @@ function runGit(args: string[], cwd: string): string | null {
   }
 }
 
+const runReads = new WeakMap<Listings, Map<string, string>>()
+
+function readsOf(listings: Listings): Map<string, string> {
+  let reads = runReads.get(listings)
+  if (!reads) runReads.set(listings, reads = new Map())
+  return reads
+}
+
+/** Per run: a read made again with the same key is answered from the first; a failure is not kept, so it fails again where it did. */
+function once(listings: Listings | undefined, key: string, read: () => string): string {
+  if (!listings) return read()
+  const reads = readsOf(listings)
+  if (!reads.has(key)) reads.set(key, read())
+  return reads.get(key)!
+}
+
+function listGitOnce(args: string[], cwd: string, listings: Listings | undefined, input?: string): string {
+  return once(listings, [cwd, input ?? '', ...args].join('\0'), () => listGit(args, cwd, input))
+}
+
+/** Like `runGit`, and a failure is kept too: it is an answer (no such ref, say), not a lost read. */
+function runGitOnce(args: string[], cwd: string, listings: Listings | undefined): string | null {
+  const out = once(listings, ['run', cwd, ...args].join('\0'), () => runGit(args, cwd) ?? '\0')
+  return out === '\0' ? null : out
+}
+
 /** Exit status 1 of `git config --get-regexp` means nothing matched; any other failure throws. */
 function configMatches(args: string[], cwd: string): string {
   try {
@@ -213,14 +239,14 @@ function resolveRepoIdentity(
   return identity
 }
 
-function getMainBranch(cwd: string): string {
-  const result = runGit(['symbolic-ref', 'refs/remotes/origin/HEAD'], cwd)
+function getMainBranch(cwd: string, listings?: Listings): string {
+  const result = runGitOnce(['symbolic-ref', 'refs/remotes/origin/HEAD'], cwd, listings)
   if (result) {
     const branch = result.replace('refs/remotes/origin/', '')
     if (SAFE_REF_PATTERN.test(branch)) return branch
   }
 
-  const branches = runGit(['branch', '-a'], cwd) ?? ''
+  const branches = runGitOnce(['branch', '-a'], cwd, listings) ?? ''
   if (branches.includes('main')) return 'main'
   if (branches.includes('master')) return 'master'
   return 'main'
@@ -231,10 +257,10 @@ function getMainBranch(cwd: string): string {
  * remote-tracking ref as it exists locally (never fetched), whichever exist.
  * A local main that is behind origin/main must not hide pushed work.
  */
-function getMainRefs(cwd: string): string[] {
-  const branch = getMainBranch(cwd)
+function getMainRefs(cwd: string, listings?: Listings): string[] {
+  const branch = getMainBranch(cwd, listings)
   const wanted = [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]
-  const out = runGit(['for-each-ref', '--format=%(refname)', ...wanted], cwd) ?? ''
+  const out = runGitOnce(['for-each-ref', '--format=%(refname)', ...wanted], cwd, listings) ?? ''
   return out.split('\n').filter(ref => wanted.includes(ref))
 }
 
@@ -364,10 +390,11 @@ type SessionAttribution = {
  *    session whose work was being reverted — so the original session always
  *    looked productive even after its work was thrown away.
  */
-function getRevertedShas(cwd: string): Set<string> {
-  const bodies = listGit(
+function getRevertedShas(cwd: string, listings?: Listings): Set<string> {
+  const bodies = listGitOnce(
     ['log', '--all', '--grep=^This reverts commit', '--format=%B%x1e'],
     cwd,
+    listings,
   )
   const set = new Set<string>()
   const re = /This reverts commit ([0-9a-f]{7,40})/g
@@ -447,7 +474,7 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
   const mainCommits = new Set(mainRefs.length === 0 ? [] :
     listGit(['log', ...mainRefs, '--format=%H'], cwd).split('\n').filter(Boolean)
   )
-  const revertedShas = getRevertedShas(cwd)
+  const revertedShas = getRevertedShas(cwd, listings)
   const isReverted = (sha: string) => revertedShas.has(sha.toLowerCase()) ||
     revertedShas.has(sha.toLowerCase().slice(0, 7))
 
@@ -511,16 +538,23 @@ function pathSetKey(paths: string[]): string {
   return paths.filter(Boolean).sort().join('\n')
 }
 
-/** `<sha> -> <patch-id>` for the given commits. */
-function patchIds(cwd: string, shas: string[]): Map<string, string> {
-  const diff = listGit(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, shas.join('\n') + '\n')
-  const ids = new Map<string, string>()
-  if (!diff) return ids
-  for (const line of listGit(['patch-id', '--stable'], cwd, diff).split('\n')) {
-    const [patchId, sha] = line.split(' ')
-    if (patchId && sha) ids.set(sha, patchId)
+/** `<sha> -> <patch-id>` for the given commits, in their order; each commit's is read once per run. */
+function patchIds(cwd: string, shas: string[], listings: Listings): Map<string, string> {
+  const known = readsOf(listings)
+  const key = (sha: string) => `patch-id\0${cwd}\0${sha}`
+  const missing = [...new Set(shas.filter(sha => !known.has(key(sha))))]
+  if (missing.length > 0) {
+    const diff = listGit(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, missing.join('\n') + '\n')
+    const ids = new Map<string, string>()
+    if (diff) {
+      for (const line of listGit(['patch-id', '--stable'], cwd, diff).split('\n')) {
+        const [patchId, sha] = line.split(' ')
+        if (patchId && sha) ids.set(sha, patchId)
+      }
+    }
+    for (const sha of missing) known.set(key(sha), ids.get(sha) ?? '')
   }
-  return ids
+  return new Map(shas.flatMap(sha => known.get(key(sha)) ? [[sha, known.get(key(sha))!] as const] : []))
 }
 
 /**
@@ -554,7 +588,7 @@ function findShippedOffMain(
   const mainBySubject = new Map<string, string[]>()
   const mainShas: string[] = []
   const mainCommittedAt = new Map<string, number>()
-  for (const line of listGit(['log', ...mainRefs, ...window, '--format=%H %T %ct %at|%s'], cwd).split('\n')) {
+  for (const line of listGitOnce(['log', ...mainRefs, ...window, '--format=%H %T %ct %at|%s'], cwd, listings).split('\n')) {
     const [head = '', ...subject] = line.split('|')
     const [sha, tree, committed, authoredAt] = head.split(' ')
     if (!sha || !tree || !committed) continue
@@ -614,9 +648,9 @@ function findShippedOffMain(
   if (pending.length > 0) {
     const twins = [...new Set(pending.flatMap(candidates))]
     const mainByPatch = new Map<string, string[]>()
-    for (const [sha, patchId] of patchIds(cwd, twins)) mainByPatch.set(patchId, [...(mainByPatch.get(patchId) ?? []), sha])
+    for (const [sha, patchId] of patchIds(cwd, twins, listings)) mainByPatch.set(patchId, [...(mainByPatch.get(patchId) ?? []), sha])
     const committedAt = new Map(pending.map(c => [c.sha, c.committedAt]))
-    for (const [sha, patchId] of patchIds(cwd, pending.map(c => c.sha))) {
+    for (const [sha, patchId] of patchIds(cwd, pending.map(c => c.sha), listings)) {
       // Like the tree rules: re-applying a patch already on main is not shipping.
       const twin = mainByPatch.get(patchId)?.find(main => mainCommittedAt.get(main)! >= committedAt.get(sha)!)
       if (twin) shipped.set(sha, twin)
@@ -625,7 +659,7 @@ function findShippedOffMain(
 
   const offMainShas = new Set(offMain.map(commit => commit.sha))
   const sinceSeconds = (since.getTime() - SHIP_LOOKBACK_MS) / 1000
-  const refs = listGit(['for-each-ref', '--format=%(refname) %(tree) %(committerdate:unix) %(objectname)', 'refs/heads', 'refs/remotes'], cwd)
+  const refs = listGitOnce(['for-each-ref', '--format=%(refname) %(tree) %(committerdate:unix) %(objectname)', 'refs/heads', 'refs/remotes'], cwd, listings)
   // Only commits have a committer date, and every ref read below has one.
   const tipOf = new Map(refs.split('\n').map(line => [line.split(' ')[0]!, line.split(' ')[3]!]))
   // What `rev-list <ref> --not <main>` lists for each ref, from one listing of
@@ -634,7 +668,7 @@ function findShippedOffMain(
   const offMainOf = (batch: string[]): Map<string, string[]> => {
     const parents = new Map<string, string[]>()
     const tips = [...new Set(batch.map(ref => tipOf.get(ref)!))]
-    for (const line of listGit(['rev-list', '--parents', '--stdin'], cwd, [...tips, ...mainRefs.map(ref => `^${ref}`)].join('\n') + '\n').split('\n')) {
+    for (const line of listGitOnce(['rev-list', '--parents', '--stdin'], cwd, listings, [...tips, ...mainRefs.map(ref => `^${ref}`)].join('\n') + '\n').split('\n')) {
       const [sha, ...ofIt] = line.split(' ')
       if (sha) parents.set(sha, ofIt)
     }
@@ -680,15 +714,16 @@ function findShippedOffMain(
     for (const sha of shas) for (const path of paths.split('\n')) lastChanged.set(path, Math.max(lastChanged.get(path) ?? 0, mainCommittedAt.get(sha)!))
   }
   const squashTwin = (tip: string, members: string[]): { twin: string; paths: string } | undefined => {
-    const tipAt = refTime.get(tip) ?? Number(runGit(['log', '-1', '--format=%ct', tip], cwd))
+    const tipAt = refTime.get(tip) ?? Number(runGitOnce(['log', '-1', '--format=%ct', tip], cwd, listings))
     if (!members.some(sha => offMainPaths.get(sha)?.split('\n').some(path => (lastChanged.get(path) ?? -1) >= tipAt))) return undefined
-    const base = runGit(['merge-base', tip, ...mainRefs], cwd)
+    const base = runGitOnce(['merge-base', tip, ...mainRefs], cwd, listings)
     if (!base || !tipAt) return undefined
-    const paths = pathSetKey(listGit(['diff', '--no-renames', '--name-only', base, tip], cwd).split('\n'))
+    const paths = pathSetKey(listGitOnce(['diff', '--no-renames', '--name-only', base, tip], cwd, listings).split('\n'))
     const twins = (mainByPaths.get(paths) ?? []).filter(sha => mainCommittedAt.get(sha)! >= tipAt).slice(0, MAX_COPY_CANDIDATES)
     if (twins.length === 0) return undefined
-    const combined = listGit(['patch-id', '--stable'], cwd, listGit(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd)).split(' ')[0]
-    const twin = combined ? [...patchIds(cwd, twins)].find(([, patchId]) => patchId === combined)?.[0] : undefined
+    const combined = once(listings, `combined\0${cwd}\0${base}\0${tip}`, () =>
+      listGit(['patch-id', '--stable'], cwd, listGit(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd)).split(' ')[0]!)
+    const twin = combined ? [...patchIds(cwd, twins, listings)].find(([, patchId]) => patchId === combined)?.[0] : undefined
     return twin ? { twin, paths } : undefined
   }
   const tips = new Map<string, string[]>()
@@ -961,8 +996,8 @@ function buildRepoGroups(
   range: DateRange,
   identityMode: RepoIdentityMode = 'project-path',
   listings: Listings = new Map(),
+  repoIdentityCache = new Map<string, RepoIdentity | null>(),
 ): Map<string, RepoGroup> {
-  const repoIdentityCache = new Map<string, RepoIdentity | null>()
 
   const repoGroups = new Map<string, RepoGroup>()
   for (const project of projects) {
@@ -980,7 +1015,7 @@ function buildRepoGroups(
         let commits: CommitInfo[] | null = []
         if (identity) {
           try {
-            commits = getCommitsInRange(identity.gitDir, range.start, range.end, getMainRefs(identity.gitDir), listings, identityMode === 'project-path')
+            commits = getCommitsInRange(identity.gitDir, range.start, range.end, getMainRefs(identity.gitDir, listings), listings, identityMode === 'project-path')
           } catch {
             commits = null
           }
@@ -1380,9 +1415,9 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
 
   const listings: Listings = new Map()
-  const repoGroups = buildRepoGroups(projects, range, 'project-path', listings)
-  const judged: JudgedSession[] = []
   const identityCache = new Map<string, RepoIdentity | null>()
+  const repoGroups = buildRepoGroups(projects, range, 'project-path', listings, identityCache)
+  const judged: JudgedSession[] = []
   const activities = new Map<string, RepoActivity | null>()
   const failedRepos = new Set<string>()
   const activityOf = (key: string, repoDir: string): RepoActivity | null => {
@@ -1394,7 +1429,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         const gitDir = group?.gitDir ?? repoDir
         const commits = group?.hasHistory
           ? group.commits
-          : getCommitsInRange(gitDir, range.start, range.end, getMainRefs(gitDir), listings)
+          : getCommitsInRange(gitDir, range.start, range.end, getMainRefs(gitDir, listings), listings)
         const list = [...changedPaths(gitDir, range.start, range.end, listings)]
           .map(([sha, c]) => ({ sha, committedAt: c.committedAt, authoredAt: c.authoredAt, subject: c.subject, files: new Set(c.files) }))
         // A repository with no history cannot be where the work is judged.
@@ -1422,7 +1457,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       if (groupBranches.size === 0 || !group.gitDir) return false
       if (mergedBranchIndex === undefined) {
         try {
-          mergedBranchIndex = buildMergedBranchIndex(group.gitDir, getMainBranch(group.gitDir), getMainRefs(group.gitDir), groupBranches)
+          mergedBranchIndex = buildMergedBranchIndex(group.gitDir, getMainBranch(group.gitDir, listings), getMainRefs(group.gitDir, listings), groupBranches)
         } catch {
           mergedBranchIndex = 'failed'
         }
@@ -1649,12 +1684,12 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     }
     return judgedInfo
   }
-  const lostInfo = judgeLines(lostLines, getMainRefs)
+  const lostInfo = judgeLines(lostLines, gitDir => getMainRefs(gitDir, listings))
   const remoteOnlyLines = new Map<string, string[]>()
   for (const { remoteOnly, sha } of credited) {
     for (const key of remoteOnly) remoteOnlyLines.set(key, [...(remoteOnlyLines.get(key) ?? []), copies.get(sha)!.get(key)!])
   }
-  const remoteOnlyInfo = judgeLines(remoteOnlyLines, gitDir => getMainRefs(gitDir).filter(ref => ref.startsWith('refs/remotes/')))
+  const remoteOnlyInfo = judgeLines(remoteOnlyLines, gitDir => getMainRefs(gitDir, listings).filter(ref => ref.startsWith('refs/remotes/')))
   // A commit nothing reaches that no rule shows on main is a lost link, not a
   // verdict: it is left out, and a session with nothing else is untracked.
   const stranded = new Set<JudgedSession>()
