@@ -582,6 +582,17 @@ enum ProviderVisibility {
         guard let quota else { return false }
         return quota.connection != .disconnected
     }
+
+    /// Providers whose tab carries a Plan view, sourced from a live quota
+    /// endpoint rather than local sessions: Claude (Anthropic), Codex
+    /// (ChatGPT), Kimi Code, Gemini (Google Code Assist), Copilot (GitHub) and
+    /// Antigravity (local language server on 127.0.0.1).
+    static func hasPlanView(_ filter: ProviderFilter) -> Bool {
+        switch filter {
+        case .claude, .codex, .kimiCode, .gemini, .copilot, .antigravity: return true
+        default: return false
+        }
+    }
 }
 
 struct LocalModelSavingsByModel: Codable, Sendable {

@@ -76,4 +76,13 @@ struct AgentTabProviderVisibilityTests {
         #expect(!ProviderVisibility.showsQuotaTab(summary(.disconnected)))
         #expect(!ProviderVisibility.showsQuotaTab(nil))
     }
+
+    @Test("quota-backed providers keep a Plan view; others do not")
+    func planViewProviders() {
+        for filter in [ProviderFilter.claude, .codex, .kimiCode, .gemini, .copilot, .antigravity] {
+            #expect(ProviderVisibility.hasPlanView(filter), "\(filter)")
+        }
+        #expect(!ProviderVisibility.hasPlanView(.all))
+        #expect(!ProviderVisibility.hasPlanView(.cursor))
+    }
 }
