@@ -767,7 +767,7 @@ describe('codeburn status --format menubar-json', () => {
       // The merged breakdowns ride in combined.breakdown; the root stays this
       // device's own snapshot. With no peers the two agree.
       expect(raw.combined.breakdown).toBeDefined()
-      expect(raw.combined.breakdown!.current.cost).toBe(raw.current.cost)
+      expect(raw.combined.breakdown!.current).toEqual(raw.current)
       expect(raw.combined.breakdown!.history).toEqual(raw.history)
 
       const localResult = runCli([

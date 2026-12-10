@@ -423,6 +423,32 @@ describe('mergeDevicePayloads', () => {
     ])
   })
 
+  it('keeps one device\'s estimated spend when another reports none', () => {
+    const estimated = devicePayload({ providerDetails: [{ id: 'codex', label: 'Codex', cost: 1, calls: 1, hasUsage: true, estimatedCostUSD: 0.4 }] })
+    const priced = devicePayload({ providerDetails: [{ id: 'codex', label: 'Codex', cost: 2, calls: 1, hasUsage: true }] })
+    const pair = (x: MenubarPayload, y: MenubarPayload) => mergeDevicePayloads(x, [
+      { id: 'local', name: 'Mac', local: true, payload: x },
+      { id: 'fp', name: 'netcup-1', local: false, payload: y },
+    ]).current.providerDetails[0]!
+    expect(pair(priced, estimated).estimatedCostUSD).toBeCloseTo(0.4)
+    expect(pair(priced, priced).estimatedCostUSD).toBeUndefined()
+  })
+
+  it('sums provider session counts when every device sent them', () => {
+    const row = (sessions: number | undefined, basis?: 'identity' | 'partial') => devicePayload({
+      providerDetails: [{ id: 'codex', label: 'Codex', cost: 1, calls: 1, hasUsage: true, ...(sessions === undefined ? {} : { sessions }), ...(basis ? { sessionCountBasis: basis } : {}) }],
+    })
+    const pair = (x: MenubarPayload, y: MenubarPayload) => mergeDevicePayloads(x, [
+      { id: 'local', name: 'Mac', local: true, payload: x },
+      { id: 'fp', name: 'netcup-1', local: false, payload: y },
+    ]).current.providerDetails[0]!
+    expect(pair(row(2, 'identity'), row(3, 'identity'))).toMatchObject({ sessions: 5, sessionCountBasis: 'identity' })
+    expect(pair(row(2, 'identity'), row(3, 'partial'))).toMatchObject({ sessions: 5, sessionCountBasis: 'partial' })
+    const unknown = pair(row(2, 'identity'), row(undefined))
+    expect(unknown.sessions).toBeUndefined()
+    expect(unknown.sessionCountBasis).toBeUndefined()
+  })
+
   it('leaves a local-only result unchanged', () => {
     const { current, history } = mergeDevicePayloads(local, [results[0]!])
     expect(current).toEqual(local.current)

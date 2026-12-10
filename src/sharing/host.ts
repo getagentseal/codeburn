@@ -154,6 +154,15 @@ function providerDetailsOf(c: Partial<Current>): ProviderDetailRow[] {
     })
 }
 
+// Producers omit a provider row's `estimatedCostUSD` when nothing was
+// estimated, and peers predating the field cannot be told apart from that, so
+// an absent value reads as 0: one fully priced device must not erase another
+// device's `~` marker.
+function sumEstimated(rows: ProviderDetailRow[]): number | undefined {
+  const total = rows.reduce((s, r) => s + num(r.estimatedCostUSD), 0)
+  return total > 0 ? total : undefined
+}
+
 // Group rows by key, keeping the cost-descending order every producer emits.
 function mergeRows<T, K>(rows: T[], key: (row: T) => K, merge: (group: T[]) => T, cost: (row: T) => number): T[] {
   const groups = new Map<K, T[]>()
@@ -240,11 +249,15 @@ export function mergeDevicePayloads(local: MenubarPayload, results: DeviceUsage[
     providerDetails: mergeRows(currents.flatMap(providerDetailsOf), (p) => p.id, (g) => {
       // Per-provider token/session splits are only kept when every device sent them.
       const { inputTokens: _i, outputTokens: _o, sessions: _s, sessionCountBasis: _b, cacheReadTokens: _r, estimatedCostUSD: _e, ...first } = g[0]!
+      const sessions = sumOptional(g, (p) => p.sessions)
+      // A lone row keeps its own basis; a sum is exact only if every part is.
+      const basis = g.length === 1 ? g[0]!.sessionCountBasis : combinedSessionCountBasis(g)
       const optional = {
-        estimatedCostUSD: sumOptional(g, (p) => p.estimatedCostUSD),
+        estimatedCostUSD: sumEstimated(g),
         inputTokens: sumOptional(g, (p) => p.inputTokens),
         outputTokens: sumOptional(g, (p) => p.outputTokens),
         cacheReadTokens: sumOptional(g, (p) => p.cacheReadTokens),
+        sessions,
       }
       return {
         ...first,
@@ -252,6 +265,7 @@ export function mergeDevicePayloads(local: MenubarPayload, results: DeviceUsage[
         calls: g.reduce((s, p) => s + num(p.calls), 0),
         hasUsage: g.some((p) => p.hasUsage),
         ...Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== undefined)),
+        ...(sessions !== undefined && basis !== undefined ? { sessionCountBasis: basis } : {}),
       }
     }, (p) => p.cost),
     tools: mergeRows(all('tools'), (t) => t.name, (g) => ({ name: g[0]!.name, calls: g.reduce((s, t) => s + num(t.calls), 0) }), (t) => t.calls),
