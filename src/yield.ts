@@ -1,5 +1,6 @@
 import { execFileSync } from 'child_process'
-import { existsSync, realpathSync } from 'fs'
+import { closeSync, existsSync, mkdtempSync, openSync, readSync, realpathSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
 import { dirname, isAbsolute, join, relative, resolve } from 'path'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { fingerprint, fitsAnswer, readRepoFile, sweepRepoFiles, writeRepoFile, type Answers, type Fingerprint } from './yield-git-cache.js'
@@ -108,7 +109,34 @@ function gitEnv(): NodeJS.ProcessEnv {
 
 /** Throws when git fails, times out or its output overflows: for lists a verdict depends on. */
 function listGit(args: string[], cwd: string, input?: string, timeout?: number): string {
-  return execFileSync('git', ['-c', 'log.showSignature=false', '-c', 'protocol.allow=never', ...args], { cwd, input, timeout, env: gitEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
+  return execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout, env: gitEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
+}
+
+const GIT_OPTIONS = ['-c', 'log.showSignature=false', '-c', 'protocol.allow=never']
+const LINES_CHUNK = 64 * 1024
+
+/** Like `listGit`, for a listing too large to hold: git writes to a private temporary file, read back a chunk at a time. */
+function eachGitLine(args: string[], cwd: string, timeout: number, onLine: (line: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), 'codeburn-git-'))
+  try {
+    const fd = openSync(join(dir, 'out'), 'wx+', 0o600)
+    try {
+      execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, timeout, env: gitEnv(), stdio: ['pipe', fd, 'pipe'], maxBuffer: GIT_MAX_BUFFER })
+      const chunk = Buffer.alloc(LINES_CHUNK)
+      let rest = Buffer.alloc(0)
+      for (let position = 0, read; (read = readSync(fd, chunk, 0, LINES_CHUNK, position)) > 0; position += read) {
+        const data = rest.length ? Buffer.concat([rest, chunk.subarray(0, read)]) : chunk.subarray(0, read)
+        let start = 0
+        for (let end; (end = data.indexOf(10, start)) !== -1; start = end + 1) onLine(data.toString('latin1', start, end))
+        rest = Buffer.from(data.subarray(start))
+      }
+      if (rest.length) onLine(rest.toString('latin1'))
+    } finally {
+      closeSync(fd)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 function runGit(args: string[], cwd: string): string | null {
@@ -527,9 +555,15 @@ function unreachableCommits(cwd: string, commonDir: string, listings: Listings):
   const left = () => Math.max(1, deadline - Date.now())
   // Saved as the result, not the two listings, which hold every object of the repository.
   const lost = once(listings, cwd, 'unreachable', () => {
-    const reachable = new Set(listGit(['rev-list', '--all', '--reflog'], cwd, undefined, left()).split('\n'))
-    return listGit(['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)'], cwd, undefined, left()).split('\n')
-      .filter(line => line.startsWith('commit ')).map(line => line.slice('commit '.length)).filter(sha => isObjectId(sha) && !reachable.has(sha)).join('\n')
+    const reachable = new Set<string>()
+    eachGitLine(['rev-list', '--all', '--reflog'], cwd, left(), sha => reachable.add(sha))
+    const lost: string[] = []
+    eachGitLine(['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)'], cwd, left(), line => {
+      if (!line.startsWith('commit ')) return
+      const sha = line.slice('commit '.length)
+      if (isObjectId(sha) && !reachable.has(sha)) lost.push(sha)
+    })
+    return lost.join('\n')
   }, 'full', value => !value || value.split('\n').every(isObjectId))
   if (!lost) return none
   const input = lost + '\n'

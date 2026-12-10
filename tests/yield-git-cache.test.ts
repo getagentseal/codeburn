@@ -15,18 +15,21 @@ import { readRepoFile, writeRepoFile } from '../src/yield-git-cache.js'
 // Each test runs yield several times over real git repositories; slow runners need more than the default.
 vi.setConfig({ testTimeout: 180_000 })
 
-const { parseAllSessionsMock, gitCalls } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), gitCalls: { counting: false, count: 0, subcommands: [] as string[] } }))
+const { parseAllSessionsMock, gitCalls } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), gitCalls: { counting: false, count: 0, subcommands: [] as string[], largestListing: 0, timeOutListing: false } }))
 
 vi.mock('child_process', async () => {
   const actual = await vi.importActual<typeof import('child_process')>('child_process')
   return {
     ...actual,
     execFileSync: (file: string, args: string[], options: object) => {
+      const subcommand = args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '-c') ?? ''
       if (gitCalls.counting && file === 'git') {
         gitCalls.count++
-        gitCalls.subcommands.push(args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '-c') ?? '')
+        gitCalls.subcommands.push(subcommand)
       }
-      return actual.execFileSync(file, args, options)
+      const out = actual.execFileSync(file, args, gitCalls.timeOutListing && args.includes('--batch-all-objects') ? { ...options, timeout: 1 } : options)
+      if (file === 'git' && (args.includes('--batch-all-objects') || (subcommand === 'rev-list' && args.includes('--reflog')))) gitCalls.largestListing = Math.max(gitCalls.largestListing, out?.length ?? 0)
+      return out
     },
   }
 })
@@ -452,4 +455,67 @@ it('saves the search for commits nothing reaches, and searches again when the ob
   expect(await sameAsEmpty()).toMatchObject({ u: 'untracked commit-unreachable' })
   git(repo, ['gc', '-q', '--prune=now'])
   expect(await sameAsEmpty()).toMatchObject({ w: 'untracked commit-not-found', u: 'untracked commit-not-found' })
+})
+
+it('finds commits nothing reaches among many objects without holding the object listing, and leaves no temporary file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-many-'))
+  dirs.push(root)
+  const [repo, plain, tmp] = [join(root, 'repo'), join(root, 'plain'), join(root, 'tmp')]
+  mkdirSync(repo)
+  mkdirSync(tmp)
+  git(repo, ['init', '-q', '-b', 'main'])
+  git(repo, ['config', 'user.email', 't@example.com'])
+  git(repo, ['config', 'user.name', 'T'])
+  commit(repo, 'base.md', 'chore: base', '2025-12-01T09:00:00Z')
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: repo, input: Array.from({ length: 20_000 }, (_, i) => `blob\ndata ${`blob-${i}\n`.length}\nblob-${i}\n`).join('') })
+  commit(repo, 'undone.txt', 'feat: undone work', '2026-01-01T15:31:00Z')
+  commit(repo, 'later.txt', 'feat: later work', '2026-01-01T16:31:00Z')
+  // Packed while still reachable and kept loose too: stored twice.
+  git(repo, ['repack', '-a', '-q'])
+  git(repo, ['reset', '-q', '--hard', 'HEAD~2'])
+  git(repo, ['reflog', 'expire', '--expire=now', '--all'])
+  mkdirSync(plain)
+  git(plain, ['init', '-q', '-b', 'main'])
+  parseAllSessionsMock.mockResolvedValue([
+    { project: 'repo', projectPath: repo, sessions: [session('a', { firstTimestamp: '2026-01-01T08:00:00.000Z', lastTimestamp: '2026-01-01T08:30:00.000Z' })] },
+    { project: 'plain', projectPath: plain, sessions: [
+      session('u', { firstTimestamp: '2026-01-01T15:00:00.000Z', lastTimestamp: '2026-01-01T15:40:00.000Z', ...calls([['2026-01-01T15:30:30.000Z', [{ tool: 'Bash', command: `git -C ${repo} commit -m "feat: undone work"` }]]]) }),
+    ] },
+  ] as unknown as ProjectSummary[])
+
+  const reachable = new Set(git(repo, ['rev-list', '--all', '--reflog']).split('\n'))
+  const listing = git(repo, ['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)']).split('\n')
+  expect(listing.length).toBeGreaterThan(20_000)
+  const expected = listing.filter(line => line.startsWith('commit ')).map(line => line.slice('commit '.length)).filter(sha => !reachable.has(sha)).join('\n')
+  expect(expected.split('\n')).toHaveLength(2)
+
+  const savedSearch = (cacheDir: string) => (existsSync(join(cacheDir, STORE)) ? readdirSync(join(cacheDir, STORE)) : []).flatMap(name => Object.values(readStore(join(cacheDir, STORE, name)).cwds))
+    .map(section => section.byFull['unreachable']).filter(value => value !== undefined)
+  const judge = async (cacheDir: string) => {
+    process.env['CODEBURN_CACHE_DIR'] = cacheDir
+    const before = process.env['TMPDIR']
+    process.env['TMPDIR'] = tmp
+    try {
+      return (JSON.parse(JSON.stringify(await computeYield(DAY))) as { details: Array<{ sessionId: string; category: string; reason?: string }> }).details.find(d => d.sessionId === 'u')
+    } finally {
+      if (before === undefined) delete process.env['TMPDIR']
+      else process.env['TMPDIR'] = before
+    }
+  }
+
+  gitCalls.largestListing = 0
+  expect(await judge(join(root, 'cache'))).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
+  expect(savedSearch(join(root, 'cache'))).toEqual([expected])
+  expect(gitCalls.largestListing).toBe(0)
+  expect(readdirSync(tmp)).toEqual([])
+
+  gitCalls.timeOutListing = true
+  try {
+    expect(await judge(join(root, 'timed-out'))).not.toMatchObject({ reason: 'commit-unreachable' })
+  } finally {
+    gitCalls.timeOutListing = false
+  }
+  expect(readdirSync(tmp)).toEqual([])
+  expect(savedSearch(join(root, 'timed-out'))).toEqual([])
+  expect(await judge(join(root, 'timed-out'))).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
 })
