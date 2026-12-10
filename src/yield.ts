@@ -1281,22 +1281,25 @@ function unquote(word: string): string {
   return word
 }
 
+const REDIRECTIONS = /\d*>&\d+|\d*>>?\s*\S+/g
+
 /**
- * The subject of the first `-m` message after a `git commit` (`-m "..."`, `-m '...'`, or
- * `-m "$(cat <<'EOF' ... EOF)"`), and whether nothing but redirections follows it.
+ * The subject of the first `-m` message of one `git commit` invocation, `own` (`-m "..."`, `-m '...'`, or
+ * `-m "$(cat <<'EOF' ... EOF)"`), whether it amends with no message of its own, and whether nothing but
+ * redirections follows it (`after`, the rest of the command).
  */
-function commitMessage(rest: string): { subject: string | null; last: boolean; amend: boolean } {
-  const amend = /^[^;&|\n]*\s--amend\b/.test(rest)
-  const flag = /\s(?:-[a-zA-Z]*m|--message)(?:=|\s+)/.exec(rest)
-  if (!flag) return { subject: null, last: !/[;&|\n]/.test(rest.replace(/\d*>&\d+|\d*>>?\s*\S+/g, '').trim()), amend }
-  const value = rest.slice(flag.index + flag[0].length)
+function commitMessage(own: string, after: string): { subject: string | null; last: boolean; amend: boolean } {
+  const amend = /\s--amend\b/.test(own) && !/\s(?:-[a-zA-Z]*F|--file)(?:=|\s)/.test(own)
+  const last = !after.replace(REDIRECTIONS, '').trim()
+  const flag = /\s(?:-[a-zA-Z]*m|--message)(?:=|\s+)/.exec(own)
+  if (!flag) return { subject: null, last, amend }
+  const value = own.slice(flag.index + flag[0].length)
   const heredoc = /^"\$\(cat\s+<<-?\s*['"]?(\w+)['"]?\s*\n([\s\S]*?)\n\s*\1\s*\n?\s*\)"/.exec(value)
   const quoted = heredoc ? null : /^("(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|]+)/.exec(value)
   const match = heredoc ?? quoted
   if (!match) return { subject: null, last: false, amend }
   const subject = messageSubject(heredoc ? heredoc[2]! : unquote(quoted![1]!)) || null
-  const tail = value.slice(match[0].length).replace(/\d*>&\d+|\d*>>?\s*\S+/g, '')
-  return { subject, last: !/[;&|\n]/.test(tail.trim()), amend }
+  return { subject, last, amend }
 }
 
 /** `folderUnknown`: `--git-dir` or `--work-tree` named a folder this does not read. */
@@ -1327,6 +1330,18 @@ function gitInvocations(command: string): GitInvocation[] {
     }
   }
   const inBody = (at: number) => bodies.some(([from, to]) => at > from && at < to)
+  // Where a command ends: its first separator outside quotes and here-documents.
+  let masked: string | undefined
+  const commandEnd = (from: number): number => {
+    if (masked === undefined) {
+      const chars = command.split('')
+      for (const [start, to] of bodies) chars.fill(' ', start + 1, to)
+      masked = chars.join('')
+    }
+    const separator = /[;|\n]|(?<!>)&(?!>)/g
+    separator.lastIndex = from
+    return separator.exec(masked)?.index ?? command.length
+  }
   const found: GitInvocation[] = []
   let cwd: string | null = null
   const word = `("[^"]*"|'[^']*'|[^\\s;&|()]+)`
@@ -1346,7 +1361,8 @@ function gitInvocations(command: string): GitInvocation[] {
     const isCommit = git.name === 'commit'
     // A commit with no directory named ran in the session's own folder, which has no history.
     if ((!dir || git.folderUnknown) && !isCommit) continue
-    const message = isCommit ? commitMessage(command.slice(step.lastIndex)) : { subject: null, last: false, amend: false }
+    const end = isCommit ? commandEnd(step.lastIndex) : 0
+    const message = isCommit ? commitMessage(command.slice(step.lastIndex, end), command.slice(end)) : { subject: null, last: false, amend: false }
     found.push({ dir: git.folderUnknown ? null : dir, folderUnknown: git.folderUnknown, isCommit, ...message })
   }
   return found

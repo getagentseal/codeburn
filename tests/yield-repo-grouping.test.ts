@@ -1669,6 +1669,26 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('plain')).toMatchObject({ category: 'productive', commitCount: 2 })
     expect(row('quoted')).toMatchObject({ category: 'productive', commitCount: 2 })
   })
+
+  it('(E1) reads only the commit invocation\'s own message, never one of a command after it', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'draft.txt', 'feat: draft then tag', '2026-01-01T10:31:00Z')
+    await writeFile(join(target, 'draft.txt'), 'amended\n')
+    git(target, ['add', '.'])
+    git(target, ['commit', '-q', '--amend', '--no-edit'], { GIT_COMMITTER_DATE: '2026-01-01T10:36:00Z' })
+    await commitIn(target, 'release.txt', 'Release v2', '2026-01-01T12:31:00Z')
+    const { summary } = await run([{ projectPath: start, sessions: [
+      makeSession({ sessionId: 'amend-then-tag', ...worked([
+        ['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: draft then tag') }]],
+        ['2026-01-01T10:35:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit --amend --no-edit && git -C ${target} tag -a v1 -m "Release v1"` }]],
+      ]) }),
+      makeSession({ sessionId: 'file-then-tag', ...worked([['2026-01-01T12:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} commit -F msg.txt && git -C ${target} tag -a v2 -m "Release v2"` }]]]) }),
+    ] }])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('amend-then-tag')).toMatchObject({ category: 'productive', commitCount: 1 })
+    expect(row('file-then-tag').category).toBe('untracked')
+  })
 })
 
 describe('yield default branch', () => {
