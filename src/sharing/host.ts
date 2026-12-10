@@ -138,6 +138,7 @@ function sumOptional<T>(rows: T[], get: (row: T) => number | undefined): number 
 }
 
 type ProviderDetailRow = Current['providerDetails'][number]
+type ActivityRow = Current['topActivities'][number]
 
 // Peers from before `providerDetails` (v0.9.14, v0.9.15) only send the legacy
 // `providers` map, keyed by lowercased display name. Rebuild rows from it so
@@ -161,6 +162,20 @@ function providerDetailsOf(c: Partial<Current>): ProviderDetailRow[] {
 function sumEstimated(rows: ProviderDetailRow[]): number | undefined {
   const total = rows.reduce((s, r) => s + num(r.estimatedCostUSD), 0)
   return total > 0 ? total : undefined
+}
+
+// One-shot rate is one-shot edit turns over edit turns. It merges exactly only
+// when every contributor sends those counts; a lone contributor keeps its own
+// rate, and otherwise the merged rate is unknown.
+function mergeOneShot<T extends { oneShotRate: number | null; editTurns?: number; oneShotTurns?: number }>(
+  rows: T[],
+): { oneShotRate: number | null; editTurns?: number; oneShotTurns?: number } {
+  const editTurns = sumOptional(rows, (r) => r.editTurns)
+  const oneShotTurns = sumOptional(rows, (r) => r.oneShotTurns)
+  if (editTurns !== undefined && oneShotTurns !== undefined) {
+    return { oneShotRate: editTurns > 0 ? oneShotTurns / editTurns : null, editTurns, oneShotTurns }
+  }
+  return { oneShotRate: rows.length === 1 ? rows[0]!.oneShotRate : null }
 }
 
 // Group rows by key, keeping the cost-descending order every producer emits.
@@ -202,8 +217,11 @@ export function mergeDevicePayloads(local: MenubarPayload, results: DeviceUsage[
   const cacheReadTokens = sum('cacheReadTokens')
   const cacheWriteTokens = sum('cacheWriteTokens')
   const estimatedCostUSD = sumOptional(currents, (c) => c.estimatedCostUSD)
+  // With peers, this device's own one-shot counts must not pass for the
+  // combined ones; mergeOneShot sets them only when every device sent them.
+  const { editTurns: _editTurns, oneShotTurns: _oneShotTurns, ...localOnly } = local.current
   const current: Current = {
-    ...local.current,
+    ...(payloads.length > 1 ? localOnly : local.current),
     cost: sum('cost'),
     calls: sum('calls'),
     sessions: sum('sessions'),
@@ -215,16 +233,17 @@ export function mergeDevicePayloads(local: MenubarPayload, results: DeviceUsage[
     cacheWriteTokens,
     cacheHitPercent: sessionCacheHitPercent(inputTokens, cacheReadTokens, cacheWriteTokens) ?? 0,
     ...(estimatedCostUSD !== undefined ? { estimatedCostUSD } : {}),
+    ...(payloads.length > 1
+      ? mergeOneShot(currents.map((c) => ({ oneShotRate: c.oneShotRate ?? null, editTurns: c.editTurns, oneShotTurns: c.oneShotTurns })))
+      : {}),
     topActivities: mergeRows(all('topActivities'), (a) => a.name, (g) => {
-      // One-shot rate weighted by turns, ignoring devices that report none.
-      const rated = g.filter((a) => a.oneShotRate !== null)
-      const weight = rated.reduce((s, a) => s + Math.max(num(a.turns), 1), 0)
+      const { editTurns: _e, oneShotTurns: _o, ...first } = g[0]!
       return {
-        ...g[0]!,
+        ...first,
         cost: g.reduce((s, a) => s + num(a.cost), 0),
         savingsUSD: g.reduce((s, a) => s + num(a.savingsUSD), 0),
         turns: g.reduce((s, a) => s + num(a.turns), 0),
-        oneShotRate: weight > 0 ? rated.reduce((s, a) => s + num(a.oneShotRate ?? 0) * Math.max(num(a.turns), 1), 0) / weight : null,
+        ...mergeOneShot<ActivityRow>(g),
       }
     }, (a) => a.cost),
     topModels: mergeRows(all('topModels'), (m) => m.name, (g) => {

@@ -352,8 +352,11 @@ describe('mergeDevicePayloads', () => {
     expect(current.topModels.map((m) => [m.name, m.calls])).toEqual([['GPT-6.2 Sol', 250], ['GPT-6.1 Terra', 88]])
     expect(current.topActivities.map((a) => a.name)).toEqual(['Coding', 'Debugging'])
     expect(current.topActivities[0]!.turns).toBe(16)
-    expect(current.topActivities[0]!.oneShotRate).toBeCloseTo((1 * 4 + 0.5 * 12) / 16)
+    // Neither device sent the edit counts behind its rate, so the merged rate
+    // is unknown; a row from one device keeps that device's own rate.
+    expect(current.topActivities[0]!.oneShotRate).toBeNull()
     expect(current.topActivities[1]!.oneShotRate).toBeNull()
+    expect(current.oneShotRate).toBeNull()
     expect(Object.keys(current.providers)).toEqual(['codex'])
     expect(current.providers.codex).toBeCloseTo(63.84)
     expect(current.providerDetails).toHaveLength(1)
@@ -407,6 +410,39 @@ describe('mergeDevicePayloads', () => {
     expect(summarizeDeviceUsage([{ id: 'local', name: 'Mac', local: true, payload: exactLocal }, { id: 'off', name: 'offline', local: false, error: 'timeout' }]).combined.sessionCountBasis).toBe('identity')
     // No reachable device: an empty sum is never exact.
     expect(summarizeDeviceUsage([{ id: 'off', name: 'offline', local: false, error: 'timeout' }]).combined.sessionCountBasis).toBe('partial')
+  })
+
+  it('merges one-shot rates from edit counts, not from all turns', () => {
+    // One one-shot edit among 100 local turns, ten failed edits remotely: 1/11.
+    const a = devicePayload({
+      oneShotRate: 1, editTurns: 1, oneShotTurns: 1,
+      topActivities: [{ name: 'Coding', cost: 1, savingsUSD: 0, turns: 100, oneShotRate: 1, editTurns: 1, oneShotTurns: 1 }],
+    })
+    const b = devicePayload({
+      oneShotRate: 0, editTurns: 10, oneShotTurns: 0,
+      topActivities: [{ name: 'Coding', cost: 1, savingsUSD: 0, turns: 10, oneShotRate: 0, editTurns: 10, oneShotTurns: 0 }],
+    })
+    const { current } = mergeDevicePayloads(a, [
+      { id: 'local', name: 'Mac', local: true, payload: a },
+      { id: 'fp', name: 'netcup-1', local: false, payload: b },
+    ])
+    expect(current.topActivities[0]).toMatchObject({ turns: 110, editTurns: 11, oneShotTurns: 1 })
+    expect(current.topActivities[0]!.oneShotRate).toBeCloseTo(1 / 11)
+    expect(current).toMatchObject({ editTurns: 11, oneShotTurns: 1 })
+    expect(current.oneShotRate).toBeCloseTo(1 / 11)
+
+    // A peer without the counts leaves the merged rate unknown.
+    const legacy = devicePayload({ oneShotRate: 0, topActivities: [{ name: 'Coding', cost: 1, savingsUSD: 0, turns: 10, oneShotRate: 0 }] })
+    const mixed = mergeDevicePayloads(a, [
+      { id: 'local', name: 'Mac', local: true, payload: a },
+      { id: 'fp', name: 'old', local: false, payload: legacy },
+    ]).current
+    expect(mixed.oneShotRate).toBeNull()
+    // This Mac's own counts must not pass for combined ones.
+    expect(mixed.editTurns).toBeUndefined()
+    expect(mixed.oneShotTurns).toBeUndefined()
+    expect(mixed.topActivities[0]!.oneShotRate).toBeNull()
+    expect(mixed.topActivities[0]!.editTurns).toBeUndefined()
   })
 
   it('rebuilds provider rows for peers that only send the legacy providers map', () => {

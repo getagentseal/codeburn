@@ -441,8 +441,13 @@ describe('buildMenubarPayload: telemetrySnapshot', () => {
     })
 
     expect(payload.telemetrySnapshot!.sessions.medianMinutesBucket).toBe('15-60')
-    // The cross reached the snapshot, and the raw counts stayed out of the payload.
+    // The cross reached the snapshot, and its raw per-(model, category) counts
+    // stayed out of the payload. Category totals (editTurns/oneShotTurns on
+    // each activity row) are payload fields of their own and are not the cross.
     expect(payload.telemetrySnapshot!.categories[0]!.topModels).toEqual(['Sonnet 4.5'])
-    expect(JSON.stringify(payload.current)).not.toContain('oneShotTurns')
+    const current = JSON.stringify(payload.current)
+    expect(current).not.toContain('modelTasks')
+    expect(current).not.toContain('"oneShotTurns":210')
+    expect(current).not.toContain('"turns":600')
   })
 })

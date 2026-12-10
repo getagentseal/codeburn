@@ -329,6 +329,10 @@ export type MenubarPayload = {
     /// How `sessions` was derived. Omitted on older producers.
     sessionCountBasis?: SessionCountBasis
     oneShotRate: number | null
+    /// Add-only: the edit and one-shot turn totals behind `oneShotRate`, so
+    /// paired devices can be merged exactly. Absent on older producers.
+    editTurns?: number
+    oneShotTurns?: number
     inputTokens: number
     outputTokens: number
     /// Period-scoped cache token totals. Kept separate from `history.daily`
@@ -351,6 +355,10 @@ export type MenubarPayload = {
       savingsUSD: number
       turns: number
       oneShotRate: number | null
+      /// Add-only: the counts behind `oneShotRate`, so paired devices can be
+      /// merged exactly. Absent from payloads produced before the fields existed.
+      editTurns?: number
+      oneShotTurns?: number
       /// Raw TaskCategory key (additive, optional) for drill-through chips:
       /// `name` is the display label, this round-trips as the filter value.
       rawCategory?: string
@@ -575,15 +583,14 @@ function oneShotRateFor(editTurns: number, oneShotTurns: number): number | null 
   return oneShotTurns / editTurns
 }
 
-function aggregateOneShotRate(categories: PeriodData['categories']): number | null {
-  let edits = 0
-  let oneShots = 0
+function oneShotCounts(categories: PeriodData['categories']): { editTurns: number; oneShotTurns: number } {
+  let editTurns = 0
+  let oneShotTurns = 0
   for (const cat of categories) {
-    edits += cat.editTurns
-    oneShots += cat.oneShotTurns
+    editTurns += cat.editTurns
+    oneShotTurns += cat.oneShotTurns
   }
-  if (edits === 0) return null
-  return oneShots / edits
+  return { editTurns, oneShotTurns }
 }
 
 function buildTopActivities(categories: PeriodData['categories']): MenubarPayload['current']['topActivities'] {
@@ -593,6 +600,8 @@ function buildTopActivities(categories: PeriodData['categories']): MenubarPayloa
     savingsUSD: cat.savingsUSD,
     turns: cat.turns,
     oneShotRate: oneShotRateFor(cat.editTurns, cat.oneShotTurns),
+    editTurns: cat.editTurns,
+    oneShotTurns: cat.oneShotTurns,
     ...(cat.rawCategory ? { rawCategory: cat.rawCategory } : {}),
   }))
 }
@@ -832,6 +841,7 @@ export function buildMenubarPayload(
   stale?: boolean,
   hydration?: HydrationState,
 ): MenubarPayload {
+  const oneShot = oneShotCounts(current.categories)
   const payload: MenubarPayload = {
     generated: new Date().toISOString(),
     current: {
@@ -840,7 +850,8 @@ export function buildMenubarPayload(
       calls: current.calls,
       sessions: current.sessions,
       ...(current.sessionCountBasis ? { sessionCountBasis: current.sessionCountBasis } : {}),
-      oneShotRate: aggregateOneShotRate(current.categories),
+      oneShotRate: oneShotRateFor(oneShot.editTurns, oneShot.oneShotTurns),
+      ...oneShot,
       inputTokens: current.inputTokens,
       outputTokens: current.outputTokens,
       cacheReadTokens: current.cacheReadTokens,
