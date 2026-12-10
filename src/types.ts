@@ -204,6 +204,9 @@ export const MAX_CALL_COMMITS = 12
 /// A short hex id a `git commit` call printed (with a letter), and how many one call may carry.
 export const PRINTED_ID = /^(?=[0-9]*[a-f])[0-9a-f]{7,12}$/
 export const MAX_CALL_PRINTED = 16
+/// How much of a shell command and of a file path one tool call keeps.
+export const BASH_COMMAND_CAP = 16_000
+export const FILE_PATH_CAP = 2000
 
 export type ToolCall = {
   tool: string

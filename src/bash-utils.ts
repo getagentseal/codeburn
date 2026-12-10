@@ -1,6 +1,8 @@
 import { basename } from 'path'
 import stripAnsi from 'strip-ansi'
 
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID } from './types.js'
+
 const WHITESPACE = /\s/
 
 function stripQuotedStrings(command: string): string {
@@ -213,4 +215,26 @@ export function gitSubcommand(rest: string): { name: string; dirs: string[]; fol
   }
   const name = /^\s+([a-z][a-z-]*)/.exec(rest.slice(at))
   return name ? { name: name[1]!, dirs, folderUnknown, end: at + name[0].length } : null
+}
+
+export function runsGitCommit(command: string): boolean {
+  for (const m of command.matchAll(/(?:^|[\s;&|(])git(?=\s)/g)) {
+    if (gitSubcommand(command.slice(m.index! + m[0].length))?.name === 'commit') return true
+  }
+  return false
+}
+
+// Whole alphanumeric tokens that look like a short commit id.
+export function printedIds(result: Record<string, unknown> | undefined): string[] {
+  const stdout = typeof result?.['stdout'] === 'string' ? result['stdout'] : ''
+  return [...new Set(stdout.match(/[0-9A-Za-z]+/g)?.filter(token => PRINTED_ID.test(token)))].slice(0, MAX_CALL_PRINTED)
+}
+
+// The commit of the git note, then those of git's own `[<branch> <id>] <subject>`
+// summary lines in stdout; any other hex in the output may name anything.
+export function resultCommitIds(result: Record<string, unknown> | undefined): string[] {
+  const sha = (result?.['gitOperation'] as { commit?: { sha?: unknown } } | undefined)?.commit?.sha
+  const stdout = typeof result?.['stdout'] === 'string' ? result['stdout'] : ''
+  const ids = [...(typeof sha === 'string' ? [sha] : []), ...[...stdout.matchAll(/^\[[^\]\n]* ([0-9a-f]{7,40})\]/gm)].map(m => m[1]!)]
+  return [...new Set(ids.filter(id => COMMIT_ID.test(id)))].slice(0, MAX_CALL_COMMITS)
 }

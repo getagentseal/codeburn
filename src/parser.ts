@@ -88,9 +88,9 @@ import type {
   ToolCall,
   ToolUseBlock,
 } from './types.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID } from './types.js'
+import { BASH_COMMAND_CAP, FILE_PATH_CAP } from './types.js'
 import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
-import { extractBashCommands, gitSubcommand } from './bash-utils.js'
+import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
@@ -1165,8 +1165,6 @@ export function shouldSkipLine(line: string, threshold: string): boolean {
 }
 
 const USER_TEXT_CAP = 2000
-const BASH_COMMAND_CAP = 16_000
-const FILE_PATH_CAP = 2000
 // A notebook edit names its file `notebook_path`.
 const FILE_PATH_KEYS = ['file_path', 'notebook_path'] as const
 const MAX_TOOL_BLOCKS = 500
@@ -1482,28 +1480,6 @@ export type ToolResultMeta = {
   commits?: string[]
   /** Ids only: short hex tokens in stdout, kept on the call only when it runs `git commit`. */
   printed?: string[]
-}
-
-function runsGitCommit(command: string): boolean {
-  for (const m of command.matchAll(/(?:^|[\s;&|(])git(?=\s)/g)) {
-    if (gitSubcommand(command.slice(m.index! + m[0].length))?.name === 'commit') return true
-  }
-  return false
-}
-
-// Whole alphanumeric tokens that look like a short commit id.
-function printedIds(result: Record<string, unknown> | undefined): string[] {
-  const stdout = typeof result?.['stdout'] === 'string' ? result['stdout'] : ''
-  return [...new Set(stdout.match(/[0-9A-Za-z]+/g)?.filter(token => PRINTED_ID.test(token)))].slice(0, MAX_CALL_PRINTED)
-}
-
-// The commit of the git note, then those of git's own `[<branch> <id>] <subject>`
-// summary lines in stdout; any other hex in the output may name anything.
-function resultCommitIds(result: Record<string, unknown> | undefined): string[] {
-  const sha = (result?.['gitOperation'] as { commit?: { sha?: unknown } } | undefined)?.commit?.sha
-  const stdout = typeof result?.['stdout'] === 'string' ? result['stdout'] : ''
-  const ids = [...(typeof sha === 'string' ? [sha] : []), ...[...stdout.matchAll(/^\[[^\]\n]* ([0-9a-f]{7,40})\]/gm)].map(m => m[1]!)]
-  return [...new Set(ids.filter(id => COMMIT_ID.test(id)))].slice(0, MAX_CALL_COMMITS)
 }
 
 // Session-level accumulator: last `ai-title` wins, `pr-link` URLs accumulate,
