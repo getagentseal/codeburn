@@ -746,6 +746,23 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('first-step')).toBe('productive')
   })
 
+  it('(R6c) leaves a helper whose only commit is stranded untracked even when its family shipped', async () => {
+    const { start, target } = await setup()
+    const worktree = join(start, 'stranded')
+    git(target, ['worktree', 'add', '-q', '-b', 'wt-stranded', worktree])
+    await commitIn(worktree, 'stranded.txt', 'feat: never merged', '2026-01-01T10:31:00Z')
+    git(target, ['worktree', 'remove', '--force', worktree])
+    git(target, ['branch', '-q', '-D', 'wt-stranded'])
+    await commitIn(target, 'parent.txt', 'feat: parent shipped', '2026-01-01T09:10:00Z')
+    const { summary, category } = await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2026-01-01T09:00:00.000Z', lastTimestamp: '2026-01-01T09:00:00.000Z' })] },
+      { projectPath: worktree, sessions: [makeSession({ sessionId: 'helper', isSidechain: true, parentSessionId: 'host', lineage: { parentSessionId: 'host', role: 'child', evidence: 'provider-recorded' }, ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `cd ${worktree} && git commit -m "feat: never merged"` }]]]) })] },
+    ])
+
+    expect(category('host')).toBe('productive')
+    expect(summary.details.find(d => d.sessionId === 'helper')).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
+  })
+
   it('(R6c) makes no unreachable search in a repository that borrows objects from another', async () => {
     const { start, target } = await setup()
     const lender = (await setup()).target

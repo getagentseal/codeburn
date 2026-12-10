@@ -1748,7 +1748,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       // R6: judged only on commits it has evidence for; absence of evidence is
       // no verdict, so it never becomes abandoned on that alone.
       const own = member.redirect.credited
-      const pool = own.length > 0 ? own : workedPools.get(`${key}\0${member.redirect.repoKey}`)
+      const pool = own.length > 0 ? own : stranded.has(member) ? undefined : workedPools.get(`${key}\0${member.redirect.repoKey}`)
       if (pool?.length) verdict = pool
       category = pool?.length ? categorizeSession(true, pool, false).category : 'untracked'
       if (own.length === 0) basis = 'family'
