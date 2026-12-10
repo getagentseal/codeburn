@@ -50,6 +50,22 @@ struct MenubarPayloadCombinedTests {
         #expect(try label(current: "identity", combined: "partial") == "At least 3 sessions")
     }
 
+    @Test("combined breakdown replaces the device-local current and history")
+    func combinedBreakdownReplacesLocalBlocks() throws {
+        let payload = try JSONDecoder().decode(MenubarPayload.self, from: combinedPayloadJSON(breakdownCost: 4.5))
+
+        // The root stays this device's own; the breakdown folds in every device.
+        #expect(payload.current.cost == 1.25)
+        #expect(payload.combined?.breakdown?.current.cost == 4.5)
+        #expect(payload.withCombinedBreakdown.current.cost == 4.5)
+        #expect(payload.withCombinedBreakdown.combined?.combined.cost == 4.5)
+
+        // An older CLI sends no breakdown: the payload stays as it was.
+        let legacy = try JSONDecoder().decode(MenubarPayload.self, from: combinedPayloadJSON())
+        #expect(legacy.combined?.breakdown == nil)
+        #expect(legacy.withCombinedBreakdown.current.cost == 1.25)
+    }
+
     @Test("combined block is nil when absent")
     func combinedBlockIsNilWhenAbsent() throws {
         let json = Data("""
@@ -82,11 +98,21 @@ struct MenubarPayloadCombinedTests {
 
 private func combinedPayloadJSON(
     currentSessionCountBasis: String? = nil,
-    combinedSessionCountBasis: String? = nil
+    combinedSessionCountBasis: String? = nil,
+    breakdownCost: Double? = nil
 ) -> Data {
     func basis(_ value: String?) -> String {
         value.map { "\"sessionCountBasis\": \"\($0)\"," } ?? ""
     }
+    let breakdown = breakdownCost.map { cost in
+        """
+        ,
+        "breakdown": {
+          "current": { "label": "Today", "cost": \(cost), "calls": 7, "sessions": 3, "inputTokens": 1000, "outputTokens": 500 },
+          "history": { "daily": [] }
+        }
+        """
+    } ?? ""
     return Data("""
     {
       "generated": "2026-06-24T00:00:00Z",
@@ -151,6 +177,7 @@ private func combinedPayloadJSON(
           "deviceCount": 2,
           "reachableCount": 1
         }
+        \(breakdown)
       }
     }
     """.utf8)

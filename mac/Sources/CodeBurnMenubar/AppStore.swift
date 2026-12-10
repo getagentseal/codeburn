@@ -403,14 +403,15 @@ final class AppStore {
             let combinedPayload = cache[currentKey]?.payload
             if let localPayload = consistentCachedPayload(for: localCurrentKey) {
                 if let combinedPayload, let combined = combinedPayload.combined {
-                    // The combined response's current/history already fold in
-                    // every paired device, filtered to the selected provider.
-                    // Findings stay this Mac's own.
+                    // The breakdown folds in every paired device, filtered to
+                    // the selected provider. An older CLI sends none, so the
+                    // breakdowns stay this Mac's own under the combined
+                    // headline. Findings stay this Mac's own either way.
                     return MenubarPayload(
                         generated: combinedPayload.generated,
-                        current: combinedPayload.current,
+                        current: combined.breakdown?.current ?? localPayload.current,
                         optimize: localPayload.optimize,
-                        history: combinedPayload.history,
+                        history: combined.breakdown?.history ?? localPayload.history,
                         combined: combined,
                         claudeConfigs: localPayload.claudeConfigs
                     )
@@ -418,7 +419,7 @@ final class AppStore {
                 return localPayload
             }
             if let combinedPayload {
-                return combinedPayload
+                return combinedPayload.withCombinedBreakdown
             }
         }
         // No fallback to the PREVIOUS selection's payload. It belonged to a
@@ -502,12 +503,13 @@ final class AppStore {
 
     /// All-provider payload behind the tab strip. Under combined scope its
     /// per-provider figures fold in paired devices; until that slice arrives
-    /// (or when no peer answered) the strip shows this Mac's own figures.
+    /// (or from an older CLI without a breakdown) the strip shows this Mac's
+    /// own figures.
     var tabStripPayload: MenubarPayload? {
         if effectiveSelectedScope == .combined,
            let combined = cache[combinedAllKey(for: currentKey)]?.payload,
-           combined.combined != nil {
-            return combined
+           combined.combined?.breakdown != nil {
+            return combined.withCombinedBreakdown
         }
         return periodAllPayload
     }
@@ -611,7 +613,12 @@ final class AppStore {
     /// key's payload is briefly empty (e.g. immediately after a `switchTo` and
     /// before the new fetch lands).
     var hasAnyProvidersInCache: Bool {
-        cache.values.contains { !$0.payload.current.providers.isEmpty }
+        // A combined response keeps paired devices' providers in its breakdown,
+        // so a Mac with no usage of its own still shows their tabs.
+        cache.values.contains {
+            !$0.payload.current.providers.isEmpty
+                || !($0.payload.combined?.breakdown?.current.providers.isEmpty ?? true)
+        }
     }
 
 #if DEBUG

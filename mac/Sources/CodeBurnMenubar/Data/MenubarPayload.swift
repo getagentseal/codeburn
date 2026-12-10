@@ -186,6 +186,35 @@ struct ClaudeConfigOption: Codable, Identifiable, Hashable, Sendable {
 struct CombinedUsage: Codable, Sendable {
     let perDevice: [CombinedDeviceUsage]
     let combined: CombinedUsageTotals
+    /// The breakdowns behind the combined headline with every reachable device
+    /// folded in. The payload's root current/history stay this device's own.
+    /// Older CLIs omit it.
+    var breakdown: CombinedBreakdown? = nil
+}
+
+struct CombinedBreakdown: Codable, Sendable {
+    let current: CurrentBlock
+    let history: HistoryBlock
+}
+
+extension MenubarPayload {
+    /// This payload with its combined breakdown, when present, in place of the
+    /// root current/history (which a combined response keeps device-local).
+    var withCombinedBreakdown: MenubarPayload {
+        guard let breakdown = combined?.breakdown else { return self }
+        return MenubarPayload(
+            generated: generated,
+            current: breakdown.current,
+            optimize: optimize,
+            history: breakdown.history,
+            combined: combined,
+            claudeConfigs: claudeConfigs,
+            stale: stale,
+            liveSessions: liveSessions,
+            telemetrySnapshot: telemetrySnapshot,
+            cursorSync: cursorSync
+        )
+    }
 }
 
 struct CombinedDeviceUsage: Codable, Sendable {
