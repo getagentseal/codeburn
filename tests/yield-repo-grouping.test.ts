@@ -48,6 +48,11 @@ function commitAt(dir: string, message: string, iso: string): void {
   })
 }
 
+function withoutEvidenceTotals<T extends { productive: object; reverted: object; abandoned: object }>(summary: T): T {
+  const strip = <B extends object>(bucket: B) => { const { byEvidence: _, ...rest } = bucket as B & { byEvidence?: unknown }; return rest }
+  return { ...summary, productive: strip(summary.productive), reverted: strip(summary.reverted), abandoned: strip(summary.abandoned) }
+}
+
 function makeSession(overrides: Partial<SessionSummary>): SessionSummary {
   return {
     sessionId: 'session',
@@ -1329,7 +1334,7 @@ describe('yield R6: a session whose own folder has no history is judged where it
     const without = (await run(layout(() => ({})))).summary
     const printed = (await run(layout(ids => ({ printed: ids })))).summary
     expect(without.details.some(d => d.evidence === 'confirmed')).toBe(false)
-    expect({ ...printed, details: printed.details.map(d => d.evidence === 'confirmed' ? { ...d, evidence: 'commit-call' } : d) }).toEqual(without)
+    expect(withoutEvidenceTotals({ ...printed, details: printed.details.map(d => d.evidence === 'confirmed' ? { ...d, evidence: 'commit-call' } : d) })).toEqual(withoutEvidenceTotals(without))
     return (id: string) => printed.details.find(d => d.sessionId === id)!
   }
 
@@ -1422,7 +1427,7 @@ describe('yield R6: a session whose own folder has no history is judged where it
     const without = (await run(layout(() => ({})))).summary
     const labelled = (await run(layout(worked))).summary
     const raised = ['confirmed', 'commit-call', 'edited-files']
-    expect({ ...labelled, details: labelled.details.map(d => raised.includes(d.evidence ?? '') && without.details.find(w => w.sessionId === d.sessionId)?.evidence === 'time-window' ? { ...d, evidence: 'time-window' } : d) }).toEqual(without)
+    expect(withoutEvidenceTotals({ ...labelled, details: labelled.details.map(d => raised.includes(d.evidence ?? '') && without.details.find(w => w.sessionId === d.sessionId)?.evidence === 'time-window' ? { ...d, evidence: 'time-window' } : d) })).toEqual(withoutEvidenceTotals(without))
     return (id: string) => labelled.details.find(d => d.sessionId === id)!
   }
 
