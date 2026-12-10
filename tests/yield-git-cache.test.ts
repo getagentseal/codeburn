@@ -15,7 +15,7 @@ import { readRepoFile, writeRepoFile } from '../src/yield-git-cache.js'
 // Each test runs yield several times over real git repositories; slow runners need more than the default.
 vi.setConfig({ testTimeout: 180_000 })
 
-const { parseAllSessionsMock, gitCalls } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), gitCalls: { counting: false, count: 0, subcommands: [] as string[], largestListing: 0, timeOutListing: false } }))
+const { parseAllSessionsMock, gitCalls } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), gitCalls: { counting: false, count: 0, subcommands: [] as string[], largestListing: 0, timeOutListing: false, largestString: 0, timeOutPatch: false } }))
 
 vi.mock('child_process', async () => {
   const actual = await vi.importActual<typeof import('child_process')>('child_process')
@@ -27,7 +27,9 @@ vi.mock('child_process', async () => {
         gitCalls.count++
         gitCalls.subcommands.push(subcommand)
       }
-      const out = actual.execFileSync(file, args, gitCalls.timeOutListing && args.includes('--batch-all-objects') ? { ...options, timeout: 1 } : options)
+      const patch = (subcommand === 'log' && args.includes('-p')) || (subcommand === 'diff' && !args.includes('--name-only'))
+      const out = actual.execFileSync(file, args, (gitCalls.timeOutListing && args.includes('--batch-all-objects')) || (gitCalls.timeOutPatch && patch) ? { ...options, timeout: 1 } : options)
+      if (file === 'git') gitCalls.largestString = Math.max(gitCalls.largestString, out?.length ?? 0, (options as { input?: string }).input?.length ?? 0)
       if (file === 'git' && (args.includes('--batch-all-objects') || (subcommand === 'rev-list' && args.includes('--reflog')))) gitCalls.largestListing = Math.max(gitCalls.largestListing, out?.length ?? 0)
       return out
     },
@@ -518,4 +520,60 @@ it('finds commits nothing reaches among many objects without holding the object 
   expect(readdirSync(tmp)).toEqual([])
   expect(savedSearch(join(root, 'timed-out'))).toEqual([])
   expect(await judge(join(root, 'timed-out'))).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
+})
+
+it('pairs large patches without holding their text, and leaves no temporary file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-patches-'))
+  dirs.push(root)
+  const [repo, tmp] = [join(root, 'repo'), join(root, 'tmp')]
+  mkdirSync(repo)
+  mkdirSync(tmp)
+  git(repo, ['init', '-q', '-b', 'main'])
+  git(repo, ['config', 'user.email', 't@example.com'])
+  git(repo, ['config', 'user.name', 'T'])
+  commit(repo, 'base.md', 'chore: base', '2025-12-01T09:00:00Z')
+  const big = (tag: string) => Array.from({ length: 40_000 }, (_, i) => `${tag} ${i} ${'x'.repeat(30)}\n`).join('')
+  const add = (files: Record<string, string>, subject: string, iso: string) => {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(repo, name), text)
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '-q', '-m', subject], at(iso))
+  }
+  // A cherry-pick of a 1.7 MB patch, and a squash of two such commits, each after main moved.
+  git(repo, ['switch', '-q', '-c', 'picked'])
+  add({ 'picked.lock': big('picked') }, 'feat: picked', '2026-01-01T10:30:00Z')
+  git(repo, ['switch', '-q', '-c', 'squashed', 'main'])
+  add({ 'one.lock': big('one') }, 'wip one', '2026-01-01T14:30:00Z')
+  add({ 'two.lock': big('two') }, 'wip two', '2026-01-01T14:35:00Z')
+  git(repo, ['switch', '-q', 'main'])
+  commit(repo, 'other.md', 'chore: main moved', '2026-01-01T15:00:00Z')
+  add({ 'picked.lock': big('picked') }, 'feat: picked', '2026-01-01T15:10:00Z')
+  add({ 'one.lock': big('one'), 'two.lock': big('two') }, 'Squash work', '2026-01-01T15:20:00Z')
+  parseAllSessionsMock.mockResolvedValue([{ project: 'repo', projectPath: repo, sessions: [
+    session('pick', { firstTimestamp: '2026-01-01T10:00:00.000Z', lastTimestamp: '2026-01-01T11:00:00.000Z' }),
+    session('squash', { firstTimestamp: '2026-01-01T14:00:00.000Z', lastTimestamp: '2026-01-01T14:50:00.000Z' }),
+  ] }] as unknown as ProjectSummary[])
+  const judge = async (cacheDir: string) => {
+    process.env['CODEBURN_CACHE_DIR'] = cacheDir
+    const before = process.env['TMPDIR']
+    process.env['TMPDIR'] = tmp
+    try {
+      return (await computeYield(DAY)).details.map(d => [d.sessionId, d.category])
+    } finally {
+      if (before === undefined) delete process.env['TMPDIR']
+      else process.env['TMPDIR'] = before
+    }
+  }
+
+  gitCalls.largestString = 0
+  expect(await judge(join(root, 'cache'))).toEqual([['pick', 'productive'], ['squash', 'productive']])
+  expect(gitCalls.largestString).toBeLessThan(big('picked').length / 4)
+  expect(readdirSync(tmp)).toEqual([])
+
+  gitCalls.timeOutPatch = true
+  try {
+    expect(await judge(join(root, 'timed-out'))).toEqual([['pick', 'untracked'], ['squash', 'untracked']])
+  } finally {
+    gitCalls.timeOutPatch = false
+  }
+  expect(readdirSync(tmp)).toEqual([])
 })

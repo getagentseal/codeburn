@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process'
-import { closeSync, existsSync, mkdtempSync, openSync, readSync, realpathSync, rmSync } from 'fs'
+import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
@@ -137,6 +137,36 @@ function eachGitLine(args: string[], cwd: string, timeout: number, onLine: (line
       if (rest.length) onLine(rest.toString('latin1'))
     } finally {
       closeSync(fd)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * `git patch-id --stable` over what `args` prints, which goes through a private
+ * temporary file and never into memory: patches of generated or lock files run
+ * to hundreds of megabytes. Empty when `args` prints nothing. Throws like `listGit`.
+ */
+function patchIdsOfOutput(args: string[], cwd: string, input?: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'codeburn-git-'))
+  try {
+    const path = join(dir, 'out')
+    const fd = openSync(path, 'wx+', 0o600)
+    try {
+      execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout: GIT_TIMEOUT_MS, env: gitEnv(), stdio: ['pipe', fd, 'pipe'], maxBuffer: GIT_MAX_BUFFER })
+      const size = fstatSync(fd).size
+      // A patch over the buffer limit failed when it was held in memory; it still does.
+      if (size > GIT_MAX_BUFFER) throw new Error('git output over the buffer limit')
+      if (size === 0) return ''
+    } finally {
+      closeSync(fd)
+    }
+    const stdin = openSync(path, 'r')
+    try {
+      return execFileSync('git', [...GIT_OPTIONS, 'patch-id', '--stable'], { cwd, timeout: GIT_TIMEOUT_MS, env: gitEnv(), encoding: 'utf-8', stdio: [stdin, 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
+    } finally {
+      closeSync(stdin)
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -690,12 +720,9 @@ function patchIds(cwd: string, shas: string[], listings: Listings): Map<string, 
   const missing = [...new Set(shas.filter(sha => !readsOf(listings).has(`${cwd}\0${key(sha)}`)))]
   const ids = new Map<string, string>()
   if (missing.length > 0) {
-    const diff = listGit(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, missing.filter(isObjectId).join('\n') + '\n')
-    if (diff) {
-      for (const line of listGit(['patch-id', '--stable'], cwd, diff).split('\n')) {
-        const [patchId, sha] = line.split(' ')
-        if (patchId && sha) ids.set(sha, patchId)
-      }
+    for (const line of patchIdsOfOutput(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, missing.filter(isObjectId).join('\n') + '\n').split('\n')) {
+      const [patchId, sha] = line.split(' ')
+      if (patchId && sha) ids.set(sha, patchId)
     }
   }
   const known = new Map(shas.map(sha => [sha, once(listings, cwd, key(sha), () => ids.get(sha) ?? '')]))
@@ -869,7 +896,7 @@ function findShippedOffMain(
     const twins = (mainByPaths.get(paths) ?? []).filter(sha => mainCommittedAt.get(sha)! >= tipAt).slice(0, MAX_COPY_CANDIDATES)
     if (twins.length === 0) return undefined
     const combined = once(listings, cwd, `combined\0${base}\0${tip}`, () =>
-      listGit(['patch-id', '--stable'], cwd, listGit(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd)).split(' ')[0]!)
+      patchIdsOfOutput(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd).split(' ')[0]!)
     const twin = combined ? [...patchIds(cwd, twins, listings)].find(([, patchId]) => patchId === combined)?.[0] : undefined
     return twin ? { twin, paths } : undefined
   }
