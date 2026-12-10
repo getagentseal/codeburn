@@ -121,8 +121,8 @@ function runGit(args: string[], cwd: string): string | null {
 
 /**
  * What a saved answer depends on: `stable` for config alone, `full` for refs,
- * HEADs, reflogs and objects too. A read of anything else (commits nothing
- * reaches, anything computed from a patch) is not saved.
+ * HEADs, reflogs and objects too. A read of anything else (anything computed
+ * from a patch) is not saved.
  */
 type GitScope = 'stable' | 'full'
 type FolderAnswers = { repo: string; fingerprint: Fingerprint; saved: Record<GitScope, Answers>; used: Record<GitScope, Answers>; fresh: boolean }
@@ -525,14 +525,18 @@ function unreachableCommits(cwd: string, commonDir: string, listings: Listings):
   if (isPartialClone(cwd, listings) || existsSync(join(commonDir, 'objects', 'info', 'alternates'))) return none
   const deadline = Date.now() + UNREACHABLE_LISTING_MS
   const left = () => Math.max(1, deadline - Date.now())
-  const reachable = new Set(listGit(['rev-list', '--all', '--reflog'], cwd, undefined, left()).split('\n'))
-  const lost = listGit(['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)'], cwd, undefined, left()).split('\n')
-    .filter(line => line.startsWith('commit ')).map(line => line.slice('commit '.length)).filter(sha => isObjectId(sha) && !reachable.has(sha))
-  if (lost.length === 0) return none
-  const input = lost.join('\n') + '\n'
+  // Saved as the result, not the two listings, which hold every object of the repository.
+  const lost = once(listings, cwd, 'unreachable', () => {
+    const reachable = new Set(listGit(['rev-list', '--all', '--reflog'], cwd, undefined, left()).split('\n'))
+    return listGit(['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)'], cwd, undefined, left()).split('\n')
+      .filter(line => line.startsWith('commit ')).map(line => line.slice('commit '.length)).filter(sha => isObjectId(sha) && !reachable.has(sha)).join('\n')
+  }, 'full', value => !value || value.split('\n').every(isObjectId))
+  if (!lost) return none
+  const input = lost + '\n'
+  const read = (args: string[]) => once(listings, cwd, [input, ...args].join('\0'), () => listGit(args, cwd, input, left()), 'full')
   return {
-    log: listGit(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT], cwd, input, left()),
-    parents: listGit(['log', '--no-walk=unsorted', '--stdin', '--format=%H %P'], cwd, input, left()),
+    log: read(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT]),
+    parents: read(['log', '--no-walk=unsorted', '--stdin', '--format=%H %P']),
   }
 }
 
@@ -724,7 +728,7 @@ function findShippedOffMain(
     const unlisted = isPartialClone(cwd, listings) ? [] : unshipped.filter(commit => !listing.has(commit.sha)).map(commit => commit.sha)
     const ownPaths = new Map<string, string[]>()
     if (unlisted.length > 0) {
-      for (const record of listGit(['log', '--no-walk=unsorted', '--stdin', '--no-renames', '--name-only', '--format=%x1e%H'], cwd, unlisted.filter(isObjectId).join('\n') + '\n').split('\x1e')) {
+      for (const record of listGitOnce(['log', '--no-walk=unsorted', '--stdin', '--no-renames', '--name-only', '--format=%x1e%H'], cwd, listings, unlisted.filter(isObjectId).join('\n') + '\n').split('\x1e')) {
         const [sha = '', ...files] = record.split('\n')
         if (sha) ownPaths.set(sha, files.filter(Boolean))
       }
@@ -810,14 +814,12 @@ function findShippedOffMain(
     for (const sha of shas) for (const path of paths.split('\n')) lastChanged.set(path, Math.max(lastChanged.get(path) ?? 0, mainCommittedAt.get(sha)!))
   }
   const squashTwin = (tip: string, members: string[]): { twin: string; paths: string } | undefined => {
-    // The last commit of a chain nothing reaches is not saved: it lives in the object store only.
-    const scope = refTime.has(tip) ? 'full' : null
     if (!isRev(tip)) return undefined
-    const tipAt = refTime.get(tip) ?? Number(runGitOnce(['log', '-1', '--format=%ct', tip], cwd, listings, scope))
+    const tipAt = refTime.get(tip) ?? Number(runGitOnce(['log', '-1', '--format=%ct', tip], cwd, listings))
     if (!members.some(sha => offMainPaths.get(sha)?.split('\n').some(path => (lastChanged.get(path) ?? -1) >= tipAt))) return undefined
-    const base = runGitOnce(['merge-base', tip, ...mainRefs], cwd, listings, scope, isObjectId)
+    const base = runGitOnce(['merge-base', tip, ...mainRefs], cwd, listings, 'full', isObjectId)
     if (!base || !isObjectId(base) || !tipAt) return undefined
-    const paths = pathSetKey(listGitOnce(['diff', '--no-renames', '--name-only', base, tip], cwd, listings, undefined, scope).split('\n'))
+    const paths = pathSetKey(listGitOnce(['diff', '--no-renames', '--name-only', base, tip], cwd, listings).split('\n'))
     const twins = (mainByPaths.get(paths) ?? []).filter(sha => mainCommittedAt.get(sha)! >= tipAt).slice(0, MAX_COPY_CANDIDATES)
     if (twins.length === 0) return undefined
     const combined = once(listings, cwd, `combined\0${base}\0${tip}`, () =>

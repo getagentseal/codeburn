@@ -177,9 +177,8 @@ it('gives the same verdicts from saved git answers as from an empty cache, as th
   gitCalls.counting = true
   await judge(warm)
   gitCalls.counting = false
-  // Per repository its identity and fingerprint, once the git version, a failed
-  // origin/HEAD lookup in the repository without one, and the search for
-  // commits nothing reaches (four listings and two chain tips), never saved.
+  // Per repository its identity and fingerprint, once the git version, and a
+  // failed origin/HEAD lookup in the repository without one.
   expect(gitCalls.count).toBeLessThanOrEqual(13)
 
   const files = readdirSync(join(warm, STORE))
@@ -398,4 +397,56 @@ it('drops the largest answers until the saved file is small enough to be read ba
   const saved = readRepoFile('/repo')['/repo']
   expect(saved?.byFull['small']).toBe('kept')
   expect(Object.keys(saved!.byFull)).toHaveLength(3)
+})
+
+it('saves the search for commits nothing reaches, and searches again when the object store or a reflog changes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-unreachable-'))
+  dirs.push(root)
+  const [repo, plain] = [join(root, 'repo'), join(root, 'plain')]
+  mkdirSync(repo)
+  git(repo, ['init', '-q', '-b', 'main'])
+  git(repo, ['config', 'user.email', 't@example.com'])
+  git(repo, ['config', 'user.name', 'T'])
+  commit(repo, 'base.md', 'chore: base', '2025-12-01T09:00:00Z')
+  commit(repo, 'undone.txt', 'feat: undone work', '2026-01-01T15:31:00Z')
+  git(repo, ['reset', '-q', '--hard', 'HEAD~1'])
+  const wt = join(root, 'wt')
+  git(repo, ['worktree', 'add', '-q', '-b', 'wt-branch', wt])
+  commit(wt, 'wt.txt', 'feat: worktree work', '2026-01-01T12:31:00Z')
+  git(repo, ['worktree', 'remove', '--force', wt])
+  git(repo, ['branch', '-q', '-D', 'wt-branch'])
+  mkdirSync(plain)
+  git(plain, ['init', '-q', '-b', 'main'])
+  parseAllSessionsMock.mockResolvedValue([
+    { project: 'repo', projectPath: repo, sessions: [session('a', { firstTimestamp: '2026-01-01T08:00:00.000Z', lastTimestamp: '2026-01-01T08:30:00.000Z' })] },
+    { project: 'plain', projectPath: plain, sessions: [
+      session('w', { isSidechain: true, parentSessionId: 'a', lineage: { parentSessionId: 'a', role: 'child', evidence: 'provider-recorded' }, firstTimestamp: '2026-01-01T12:00:00.000Z', lastTimestamp: '2026-01-01T12:40:00.000Z', ...calls([['2026-01-01T12:30:30.000Z', [{ tool: 'Bash', command: `cd ${wt} && git commit -m "feat: worktree work"` }]]]) }),
+      session('u', { firstTimestamp: '2026-01-01T15:00:00.000Z', lastTimestamp: '2026-01-01T15:40:00.000Z', ...calls([['2026-01-01T15:30:30.000Z', [{ tool: 'Bash', command: `git -C ${repo} commit -m "feat: undone work"` }]]]) }),
+    ] },
+  ] as unknown as ProjectSummary[])
+  const judge = async (cacheDir: string) => {
+    process.env['CODEBURN_CACHE_DIR'] = cacheDir
+    return JSON.stringify(await computeYield(DAY))
+  }
+  const verdicts = (json: string) => Object.fromEntries((JSON.parse(json) as { details: Array<{ sessionId: string; category: string; state?: string; reason?: string }> }).details
+    .map(d => [d.sessionId, [d.category, d.state ?? d.reason].join(' ')]))
+  const warm = join(root, 'warm')
+  let fresh = 0
+  const sameAsEmpty = async () => {
+    const saved = await judge(warm)
+    expect(saved).toBe(await judge(join(root, `empty-${fresh++}`)))
+    return verdicts(saved)
+  }
+
+  expect(await sameAsEmpty()).toMatchObject({ w: 'untracked commit-unreachable' })
+  gitCalls.counting = true
+  gitCalls.subcommands = []
+  expect(verdicts(await judge(warm))).toMatchObject({ w: 'untracked commit-unreachable' })
+  gitCalls.counting = false
+  expect(gitCalls.subcommands.filter(name => name === 'rev-list' || name === 'cat-file')).toEqual([])
+
+  git(repo, ['reflog', 'expire', '--expire=now', '--all'])
+  expect(await sameAsEmpty()).toMatchObject({ u: 'untracked commit-unreachable' })
+  git(repo, ['gc', '-q', '--prune=now'])
+  expect(await sameAsEmpty()).toMatchObject({ w: 'untracked commit-not-found', u: 'untracked commit-not-found' })
 })
