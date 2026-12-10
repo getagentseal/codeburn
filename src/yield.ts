@@ -625,15 +625,42 @@ function findShippedOffMain(
 
   const offMainShas = new Set(offMain.map(commit => commit.sha))
   const sinceSeconds = (since.getTime() - SHIP_LOOKBACK_MS) / 1000
-  const refs = listGit(['for-each-ref', '--format=%(refname) %(tree) %(committerdate:unix)', 'refs/heads', 'refs/remotes'], cwd)
+  const refs = listGit(['for-each-ref', '--format=%(refname) %(tree) %(committerdate:unix) %(objectname)', 'refs/heads', 'refs/remotes'], cwd)
+  // Only commits have a committer date, and every ref read below has one.
+  const tipOf = new Map(refs.split('\n').map(line => [line.split(' ')[0]!, line.split(' ')[3]!]))
+  // What `rev-list <ref> --not <main>` lists for each ref, from one listing of
+  // the off-main history of them all: a commit reachable from a ref and not
+  // from main is reached from the tip through off-main commits only.
+  const offMainOf = (batch: string[]): Map<string, string[]> => {
+    const parents = new Map<string, string[]>()
+    const tips = [...new Set(batch.map(ref => tipOf.get(ref)!))]
+    for (const line of listGit(['rev-list', '--parents', '--stdin'], cwd, [...tips, ...mainRefs.map(ref => `^${ref}`)].join('\n') + '\n').split('\n')) {
+      const [sha, ...ofIt] = line.split(' ')
+      if (sha) parents.set(sha, ofIt)
+    }
+    return new Map(batch.map(ref => {
+      const reached = new Set<string>()
+      for (const stack = [tipOf.get(ref)!]; stack.length > 0;) {
+        const sha = stack.pop()!
+        if (reached.has(sha) || !parents.has(sha)) continue
+        reached.add(sha)
+        stack.push(...parents.get(sha)!)
+      }
+      return [ref, [...reached]]
+    }))
+  }
+  const twinRefs: Array<[string, string]> = []
   for (const line of refs.split('\n')) {
     const [ref, tree, committed] = line.split(' ')
     if (!ref || !tree || !committed || mainRefs.includes(ref) || ref.endsWith('/HEAD')) continue
     // A tip older than the window cannot contain a commit made inside it.
     if (Number(committed) < sinceSeconds) continue
     const twin = mainAfter(tree, Number(committed))
-    if (!twin) continue
-    for (const sha of listGit(['rev-list', ref, '--not', ...mainRefs], cwd).split('\n')) {
+    if (twin) twinRefs.push([ref, twin])
+  }
+  const twinRefCommits = twinRefs.length > 0 ? offMainOf(twinRefs.map(([ref]) => ref)) : new Map<string, string[]>()
+  for (const [ref, twin] of twinRefs) {
+    for (const sha of twinRefCommits.get(ref)!) {
       if (offMainShas.has(sha) && !shipped.has(sha)) shipped.set(sha, twin)
     }
   }
@@ -657,10 +684,11 @@ function findShippedOffMain(
     return twin ? { twin, paths } : undefined
   }
   const tips = new Map<string, string[]>()
-  for (const line of refs.split('\n')) {
-    const [ref, , committed] = line.split(' ')
-    if (!ref || !committed || mainRefs.includes(ref) || ref.endsWith('/HEAD') || Number(committed) < sinceSeconds) continue
-    const members = listGit(['rev-list', ref, '--not', ...mainRefs], cwd).split('\n').filter(sha => offMainShas.has(sha) && !shipped.has(sha))
+  const windowRefs = refs.split('\n').map(line => line.split(' ')).flatMap(([ref, , committed]) =>
+    !ref || !committed || mainRefs.includes(ref) || ref.endsWith('/HEAD') || Number(committed) < sinceSeconds ? [] : [ref])
+  const windowRefCommits = windowRefs.length > 0 ? offMainOf(windowRefs) : new Map<string, string[]>()
+  for (const ref of windowRefs) {
+    const members = windowRefCommits.get(ref)!.filter(sha => offMainShas.has(sha) && !shipped.has(sha))
     if (members.length > 0) tips.set(ref, members)
   }
   for (const [sha, chainEnds] of chainTips) {
