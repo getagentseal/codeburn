@@ -1726,6 +1726,41 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('commented')).toMatchObject({ category: 'productive', commitCount: 1 })
     expect(row('hash')).toMatchObject({ category: 'productive', commitCount: 1 })
   })
+
+  it('(R6c) leaves a helper whose only commit nothing reaches untracked however its parent was placed', async () => {
+    const { start, target } = await setup()
+    const worktree = join(start, 'helpers')
+    git(target, ['worktree', 'add', '-q', '-b', 'wt-helpers', worktree])
+    await commitIn(worktree, 'a.txt', 'feat: helper A lost', '2026-01-01T10:31:00Z')
+    await commitIn(worktree, 'b.txt', 'feat: helper B lost', '2026-01-01T10:41:00Z')
+    git(target, ['worktree', 'remove', '--force', worktree])
+    git(target, ['branch', '-q', '-D', 'wt-helpers'])
+    await commitIn(target, 'pa.txt', 'feat: parent A shipped', '2026-01-01T10:01:00Z')
+    await commitIn(target, 'pb.txt', 'feat: parent B shipped', '2026-01-01T10:11:00Z')
+    const gone = join(start, 'removed')
+    const helper = (id: string, parent: string, at: string, subject: string) => makeSession({
+      sessionId: id, isSidechain: true, parentSessionId: parent,
+      lineage: { parentSessionId: parent, role: 'child', evidence: 'provider-recorded' },
+      ...worked([[at, [{ tool: 'Bash', command: `git commit -m "${subject}"` }]]]),
+    })
+    const { summary } = await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: start, sessions: [
+        makeSession({ sessionId: 'parent-a', ...worked([['2026-01-01T10:00:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: parent A shipped') }]]]) }),
+        makeSession({ sessionId: 'parent-b', ...worked([['2026-01-01T10:10:30.000Z', [{ tool: 'Bash', command: `cd ${gone} && git commit -m "feat: parent B shipped"` }]]]) }),
+      ] },
+      { projectPath: worktree, sessions: [
+        helper('helper-a', 'parent-a', '2026-01-01T10:30:30.000Z', 'feat: helper A lost'),
+        helper('helper-b', 'parent-b', '2026-01-01T10:40:30.000Z', 'feat: helper B lost'),
+      ] },
+    ])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('parent-a')).toMatchObject({ category: 'productive' })
+    expect(row('parent-b')).toMatchObject({ category: 'productive' })
+    expect(row('helper-a')).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
+    expect(row('helper-b')).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
+  })
 })
 
 describe('yield default branch', () => {
