@@ -385,11 +385,11 @@ function YieldRows({
                 <span>{row.reason ? `${reasonText(row.reason)} · ` : null}{row.sessionId}</span>
               ) : (
                 <span>
-                  {evidence ? <><span title={evidence.meaning}>{evidence.group}</span> · </> : null}
                   {row.state ? `${t(row.state === 'unmerged' ? 'spend.optimize.yield.state.unmerged' : 'spend.optimize.yield.state.noCommit')} · ` : null}
                   {row.commitCount === 1
                     ? t('spend.optimize.yield.commit.one', { count: row.commitCount.toLocaleString('en-US') })
-                    : t('spend.optimize.yield.commit.other', { count: row.commitCount.toLocaleString('en-US') })} · {row.sessionId}
+                    : t('spend.optimize.yield.commit.other', { count: row.commitCount.toLocaleString('en-US') })}
+                  {evidence ? <>{t('spend.optimize.yield.groupSeparator')}<span title={evidence.meaning}>{evidence.group}</span></> : null} · {row.sessionId}
                 </span>
               )}
             </div>

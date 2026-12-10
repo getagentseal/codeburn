@@ -337,12 +337,12 @@ describe('Optimize', () => {
     await screen.findByText('Opus is doing your small talk')
 
     fireEvent.click(await screen.findByRole('tab', { name: 'Reverts $107.00' }))
-    expect(screen.getByText('Proven')).toHaveAttribute('title', 'The tool recorded this commit when the session made it')
-    expect(screen.getByText('Proven').parentElement).toHaveTextContent(/^Proven · 2 commits · rev-1$/)
-    expect(screen.getByText('Matched')).toHaveAttribute('title', 'It edited at least half of the files this commit changed')
+    expect(screen.getByText('proven')).toHaveAttribute('title', 'The tool recorded this commit when the session made it')
+    expect(screen.getByText('proven').parentElement).toHaveTextContent(/^2 commits, proven · rev-1$/)
+    expect(screen.getByText('matched')).toHaveAttribute('title', 'It edited at least half of the files this commit changed')
 
     fireEvent.click(screen.getByRole('tab', { name: 'Not merged or not committed $65.40' }))
-    expect(screen.getByText('Inferred').parentElement).toHaveTextContent(/^Inferred · Not merged yet · 1 commit · abn-2$/)
+    expect(screen.getByText('inferred').parentElement).toHaveTextContent(/^Not merged yet · 1 commit, inferred · abn-2$/)
 
     fireEvent.click(screen.getByRole('tab', { name: 'Could not judge $12.00' }))
     expect(screen.getByText('Edited files in a repository, never committed · unt-1')).toBeInTheDocument()
@@ -355,7 +355,7 @@ describe('Optimize', () => {
     await screen.findByText('Opus is doing your small talk')
     fireEvent.click(await screen.findByRole('tab', { name: 'Reverts $107.00' }))
     expect(screen.getByText('2 commits · rev-1')).toBeInTheDocument()
-    expect(screen.queryByText(/Proven|Matched|Inferred/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/proven|matched|inferred/)).not.toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: /Could not judge/ })).not.toBeInTheDocument()
   })
 
