@@ -24,6 +24,22 @@ type ModelConfig = {
   reasoning?: boolean
 }
 
+// One row per model call since Goose 1.42.0 (schema 15). `input_tokens` is
+// the inclusive prompt count: cache reads and writes are subsets of it, so
+// the plain input bucket is what remains after folding them out.
+type LedgerRow = {
+  id: number
+  created_timestamp: number
+  model: string | null
+  input_tokens: number | null
+  output_tokens: number | null
+  cache_read_tokens: number | null
+  cache_write_tokens: number | null
+  cost: number | null
+  cost_source: string | null
+  is_compaction: number | null
+}
+
 type MessageRow = {
   message_id: string
   role: string
@@ -150,6 +166,26 @@ function getFirstUserMessage(db: SqliteDatabase, sessionId: string): string {
   }
 }
 
+function tokenCount(value: number | null): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+}
+
+// A recorded cost counts as metered only when present and non-negative; 0 is
+// a legitimate metered value (a free or fully cached call), so this is a
+// presence check, not a truthiness check.
+function isRecordedCost(value: number | null): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+function hasLedgerTable(db: SqliteDatabase): boolean {
+  try {
+    db.query<{ cnt: number }>("SELECT COUNT(*) as cnt FROM usage_ledger LIMIT 1")
+    return true
+  } catch {
+    return false
+  }
+}
+
 function createParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
@@ -180,6 +216,69 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
         if (rows.length === 0) return
 
         const session = rows[0]!
+        const config = parseModelConfig(blobToText(session.model_config_json))
+        const sessionModel = config.model_name ?? 'unknown'
+        const { tools, bashCommands, toolSequence } = extractToolsFromMessages(db, sessionId)
+        const userMessage = getFirstUserMessage(db, sessionId)
+        const projectFields = session.working_dir
+          ? { projectPath: session.working_dir, workingDirectory: session.working_dir }
+          : {}
+
+        // Schema 15+ databases carry one ledger row per model call. Yielding
+        // per row dates each call on its own day (the session lump landed
+        // whole on updated_at), counts cache tokens, and keeps the cost
+        // Goose recorded. The carried_forward row holds pre-ledger totals
+        // with no model; it takes the session's current model, the nearest
+        // available. Tool attribution rides the first call only: ledger
+        // rows carry no tool data, and repeating the session inventory on
+        // every call would multiply tool counts.
+        if (hasLedgerTable(db)) {
+          const ledger = db.query<LedgerRow>(
+            'SELECT id, created_timestamp, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost, cost_source, is_compaction FROM usage_ledger WHERE session_id = ? ORDER BY created_timestamp ASC, id ASC',
+            [sessionId],
+          )
+          let first = true
+          for (const row of ledger) {
+            const dedupKey = `goose:${sessionId}:ledger:${row.id}`
+            if (seenKeys.has(dedupKey)) continue
+            seenKeys.add(dedupKey)
+            const cacheRead = tokenCount(row.cache_read_tokens)
+            const cacheWrite = tokenCount(row.cache_write_tokens)
+            const input = Math.max(0, tokenCount(row.input_tokens) - cacheRead - cacheWrite)
+            const output = tokenCount(row.output_tokens)
+            const model = row.model?.trim() ? row.model : sessionModel
+            const recorded = isRecordedCost(row.cost)
+            const ts = new Date(row.created_timestamp * 1000)
+            yield {
+              provider: 'goose',
+              model,
+              inputTokens: input,
+              outputTokens: output,
+              cacheCreationInputTokens: cacheWrite,
+              cacheReadInputTokens: cacheRead,
+              cachedInputTokens: cacheRead,
+              reasoningTokens: 0,
+              webSearchRequests: 0,
+              costUSD: recorded ? row.cost! : calculateCost(model, input, output, cacheWrite, cacheRead, 0),
+              ...(recorded ? { costFromBilling: true } : {}),
+              ...(row.cost_source === 'estimated' ? { costIsEstimated: true } : {}),
+              tools: first ? tools : [],
+              bashCommands: first ? bashCommands : [],
+              toolSequence: first && toolSequence.length > 1 ? toolSequence : undefined,
+              timestamp: isNaN(ts.getTime()) ? new Date().toISOString() : ts.toISOString(),
+              speed: 'standard',
+              deduplicationKey: dedupKey,
+              turnId: `${sessionId}:ledger:${row.id}`,
+              userMessage: first ? userMessage : '',
+              sessionId,
+              ...projectFields,
+            }
+            first = false
+          }
+          if (!first) return
+          // An empty ledger falls through to the session-total path below.
+        }
+
         const inputTokens = session.accumulated_input_tokens ?? 0
         const outputTokens = session.accumulated_output_tokens ?? 0
         if (inputTokens === 0 && outputTokens === 0) return
@@ -188,12 +287,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
         if (seenKeys.has(dedupKey)) return
         seenKeys.add(dedupKey)
 
-        const config = parseModelConfig(blobToText(session.model_config_json))
-        const model = config.model_name ?? 'unknown'
-        const costUSD = calculateCost(model, inputTokens, outputTokens, 0, 0, 0)
-
-        const { tools, bashCommands, toolSequence } = extractToolsFromMessages(db, sessionId)
-        const userMessage = getFirstUserMessage(db, sessionId)
+        const costUSD = calculateCost(sessionModel, inputTokens, outputTokens, 0, 0, 0)
 
         const raw = session.updated_at || session.created_at || ''
         // Goose writes these with SQLite CURRENT_TIMESTAMP / datetime('now')
@@ -204,7 +298,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
 
         yield {
           provider: 'goose',
-          model,
+          model: sessionModel,
           inputTokens,
           outputTokens,
           cacheCreationInputTokens: 0,
@@ -221,12 +315,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
           deduplicationKey: dedupKey,
           userMessage,
           sessionId,
-          ...(session.working_dir
-            ? {
-                projectPath: session.working_dir,
-                workingDirectory: session.working_dir,
-              }
-            : {}),
+          ...projectFields,
         }
       } finally {
         db.close()

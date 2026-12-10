@@ -400,7 +400,12 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v83: a Pi or OMP fork no longer counts the history it copied from its
 // parent (#1986). Calls leave the days that history ran on, so pi and omp
 // join PENDING_REDERIVE_PROVIDER_VERSIONS at 83.
-export const DAILY_CACHE_VERSION = 83
+// v84: Goose schema-15+ sessions yield one call per usage_ledger row at the
+// row's own timestamp instead of one lump on the session's last day, with
+// cache tokens counted and the recorded cost kept (#1988). Calls move
+// between days and multiply, so goose joins PENDING_REDERIVE_PROVIDER_VERSIONS
+// at 84.
+export const DAILY_CACHE_VERSION = 84
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -460,7 +465,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   // streams move from the database mtime to their newest bubble.
   cursor: 79,
   // 79: zoneless timestamps read as UTC, not local time.
-  goose: 79,
+  // 84: one call per usage_ledger row at its own timestamp, cache tokens
+  // counted, recorded cost kept (#1988).
+  goose: 84,
   // 79: a sessions.db estimate stops counting once the session's metrics land.
   quickdesk: 79,
   // 83: a fork's copied history is counted once, in its parent.
