@@ -40,7 +40,8 @@ function isAnswers(value: unknown): value is Record<string, string> {
 /** The saved answers of one repository; anything unreadable, foreign or of another version reads as none. */
 export function readRepoFile(repo: string): Record<string, Section> {
   try {
-    if (!lstatSync(fileOf(repo)).isFile()) return {}
+    const stats = lstatSync(fileOf(repo))
+    if (!stats.isFile() || stats.size > MAX_FILE_BYTES + 64 * 1024) return {}
     const parsed = JSON.parse(readFileSync(fileOf(repo), 'utf-8')) as Partial<RepoFile>
     if (parsed.version !== VERSION || parsed.repo !== repo || !parsed.cwds || typeof parsed.cwds !== 'object') return {}
     const cwds: Record<string, Section> = {}
