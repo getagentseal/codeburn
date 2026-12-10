@@ -1711,6 +1711,21 @@ describe('yield R6: a session whose own folder has no history is judged where it
 
     for (const [hour] of variants) expect(summary.details.find(d => d.sessionId === hour)).toMatchObject({ category: 'productive', commitCount: 1 })
   })
+
+  it('reads no command from a comment line, and a # inside a message is message text', async () => {
+    const { start, target } = await setup()
+    const other = (await setup()).target
+    await commitIn(target, 'c.txt', 'feat: commented', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'h.txt', 'feat: closes #12', '2026-01-01T12:31:00Z')
+    const { summary } = await run([{ projectPath: start, sessions: [
+      makeSession({ sessionId: 'commented', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `cd ${target}\n  # don't cd ${other}\ngit commit -m "feat: commented"` }]]]) }),
+      makeSession({ sessionId: 'hash', ...worked([['2026-01-01T12:30:30.000Z', [{ tool: 'Bash', command: `cd ${target} && git commit -m "feat: closes #12"` }]]]) }),
+    ] }])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('commented')).toMatchObject({ category: 'productive', commitCount: 1 })
+    expect(row('hash')).toMatchObject({ category: 'productive', commitCount: 1 })
+  })
 })
 
 describe('yield default branch', () => {
