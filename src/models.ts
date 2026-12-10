@@ -922,6 +922,11 @@ function longestPricingPrefix(canonical: string, keys: string[]): string | null 
   return null
 }
 
+function isFastSuffixOf(canonical: string, key: string): boolean {
+  if (canonical === key || key.split('-').includes('fast')) return false
+  return canonical.slice(key.length + 1).split('-').includes('fast')
+}
+
 function getPriceOverridePrefix(canonical: string): ModelCosts | null {
   const key = longestPricingPrefix(canonical, getSortedPriceOverrideKeys())
   return key === null ? null : userPriceOverrides.get(key)!
@@ -1440,7 +1445,11 @@ export function getModelCosts(model: string): ModelCosts | null {
   // `gpt-5-mini` entry rather than collapsing to the shorter `gpt-5` entry
   // due to dictionary insertion order.
   const prefixKey = longestPricingPrefix(canonical, getSortedPricingKeys())
-  if (prefixKey !== null) {
+  // A speed-tier suffix (`grok-4.7-high-fast`, `composer-2.5-fast`) bills above
+  // the base row the prefix lands on, so borrowing that row silently under-
+  // reports spend (#1983). Leave such an id unpriced unless the matched row is
+  // itself a fast one; curated aliases and overrides resolved above.
+  if (prefixKey !== null && !isFastSuffixOf(canonical, prefixKey)) {
     const hit = pricingCache.get(prefixKey)!
     // A $0 sibling (`chat` from a free gateway row) must not price an id that
     // has its own priced fallback row (`chat-bison`). A priced sibling still
