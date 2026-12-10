@@ -1374,7 +1374,7 @@ function gitInvocations(command: string): GitInvocation[] {
   return found
 }
 
-type RepoActivity = { info: Map<string, CommitInfo>; list: Array<{ sha: string; committedAt: number; authoredAt: number; subject: string; files: string[] }> }
+type RepoActivity = { info: Map<string, CommitInfo>; list: Array<{ sha: string; committedAt: number; authoredAt: number; subject: string; files: string[] }>; reachable: Set<string> }
 
 /** What a session's own tool calls show about where it worked. */
 type WorkScan = {
@@ -1654,7 +1654,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
           .map(([sha, c]) => ({ sha, committedAt: c.committedAt, authoredAt: c.authoredAt, subject: c.subject, files: c.files }))
         // A repository with no history cannot be where the work is judged.
         if (commits.length > 0 || runGitOnce(['rev-list', '-n', '1', '--all'], gitDir, listings)) {
-          activity = { info: new Map(commits.map(c => [c.sha, c])), list }
+          activity = { info: new Map(commits.map(c => [c.sha, c])), list, reachable: new Set(list.map(c => c.sha)) }
         }
       } catch {
         activity = null
@@ -1902,11 +1902,22 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   ]
   // Credits outside the commits read for the range are judged like any commit, in one pass per repository.
   const lostLines = new Map<string, string[]>()
+  const lateShas = new Map<string, string[]>()
   for (const { keys, untrusted, sha } of credited) {
     for (const key of keys.filter(k => !untrusted.includes(k))) {
-      const line = activityOf(key, lookupRepos.get(key)!)?.info.has(sha) ? undefined : copies.get(sha)?.get(key) ?? unreachables.get(key)?.find(c => c.sha === sha)?.line
+      const activity = activityOf(key, lookupRepos.get(key)!)
+      if (activity?.info.has(sha)) continue
+      const line = copies.get(sha)?.get(key) ?? unreachables.get(key)?.find(c => c.sha === sha)?.line
       if (line) lostLines.set(key, [...(lostLines.get(key) ?? []), line])
+      // Made just after the period ended, say: reachable, but not among the commits read for the range.
+      else if (activity?.reachable.has(sha)) lateShas.set(key, [...(lateShas.get(key) ?? []), sha])
     }
+  }
+  for (const [key, shas] of lateShas) {
+    try {
+      const lines = listGitOnce(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT], lookupRepos.get(key)!, listings, shas.filter(isObjectId).join('\n') + '\n')
+      lostLines.set(key, [...(lostLines.get(key) ?? []), ...lines.split('\n').filter(Boolean)])
+    } catch { /* not read is not credited */ }
   }
   const judgeLines = (byRepo: Map<string, string[]>, mainRefsOf: (gitDir: string) => string[]) => {
     const judgedInfo = new Map<string, CommitInfo>()
@@ -1930,7 +1941,8 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   for (const { owner, key } of located) owner.redirect = { repoKey: key, credited: [] }
   for (const { owner, keys, untrusted, remoteOnly, sha, route } of credited) {
     const homes = keys.map(key => {
-      const reachable = activityOf(key, lookupRepos.get(key)!)?.info.get(sha)
+      const activity = activityOf(key, lookupRepos.get(key)!)
+      const reachable = activity?.info.get(sha) ?? (activity?.reachable.has(sha) ? lostInfo.get(`${key}\0${sha}`) : undefined)
       const info: CommitInfo | undefined = !untrusted.includes(key) ? reachable ?? lostInfo.get(`${key}\0${sha}`)
         : remoteOnly.includes(key) ? remoteOnlyInfo.get(`${key}\0${sha}`)
         : { sha, timestamp: new Date(copies.get(sha)!.get(key)!.split('|')[1]!), inMain: false, wasReverted: false }

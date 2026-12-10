@@ -1761,6 +1761,27 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('helper-a')).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
     expect(row('helper-b')).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
   })
+
+  it('judges a commit that lands just after the period ended like one inside it', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'm.txt', 'feat: late on main', '2026-01-02T00:02:00Z')
+    git(target, ['switch', '-q', '-c', 'open'])
+    await commitIn(target, 'b.txt', 'feat: late on a branch', '2026-01-02T00:03:00Z')
+    await commitIn(target, 'r.txt', 'feat: late and recorded', '2026-01-02T00:04:00Z')
+    const r = git(target, ['rev-parse', 'HEAD'])
+    git(target, ['switch', '-q', 'main'])
+    const caller = (id: string, at: string, command: string, commits?: string[]) => makeSession({ sessionId: id, ...worked([[at, [{ tool: 'Bash', command, commits }]]]) })
+    const { summary } = await run([{ projectPath: start, sessions: [
+      caller('on-main', '2026-01-01T23:55:30.000Z', commitCmd(target, 'feat: late on main')),
+      caller('branch-call', '2026-01-01T23:56:30.000Z', commitCmd(target, 'feat: late on a branch')),
+      caller('branch-recorded', '2026-01-01T23:57:30.000Z', `git -C ${target} commit -F msg.txt`, [r]),
+    ] }])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('on-main')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(row('branch-call')).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'commit-call' })
+    expect(row('branch-recorded')).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
+  })
 })
 
 describe('yield default branch', () => {
