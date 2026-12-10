@@ -12,6 +12,9 @@ import type { ProjectSummary, SessionSummary } from '../src/types.js'
 import { computeYield } from '../src/yield.js'
 import { readRepoFile, writeRepoFile } from '../src/yield-git-cache.js'
 
+// Each test runs yield several times over real git repositories; slow runners need more than the default.
+vi.setConfig({ testTimeout: 180_000 })
+
 const { parseAllSessionsMock, gitCalls } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), gitCalls: { counting: false, count: 0, subcommands: [] as string[] } }))
 
 vi.mock('child_process', async () => {
