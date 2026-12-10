@@ -660,10 +660,16 @@ function changedPaths(cwd: string, since: Date, until: Date, listings: Listings)
     `--since=${new Date(since.getTime() - SHIP_LOOKBACK_MS).toISOString()}`,
     `--until=${new Date(until.getTime() + SHIP_LOOKAHEAD_MS).toISOString()}`,
     '--format=%x1e%H %ct %at %s'], cwd, listings)
+  // One string per path, shared by every commit that touches it.
+  const names = new Map<string, string>()
+  const intern = (path: string) => {
+    if (!names.has(path)) names.set(path, path)
+    return names.get(path)!
+  }
   for (const record of log.split('\x1e')) {
     const [head = '', ...files] = record.split('\n')
     const [sha = '', committed = '', authored = '', ...subject] = head.split(' ')
-    if (sha) listing.set(sha, { committedAt: Number(committed), authoredAt: Number(authored), subject: subject.join(' '), files: files.filter(Boolean) })
+    if (sha) listing.set(sha, { committedAt: Number(committed), authoredAt: Number(authored), subject: subject.join(' '), files: files.filter(Boolean).map(intern) })
   }
   listings.set(cwd, listing)
   return listing
