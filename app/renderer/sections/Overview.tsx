@@ -226,7 +226,7 @@ function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
         </div>
         {byEvidence && productive.sessions > 0 ? (
           <div className="ov-outcome-split">
-            {t('overview.outcome.shippedSplit', { proven: formatUsd(proven), matched: formatUsd(matched), inferred: formatUsd(productive.costUSD - proven - matched) })}
+            {t('overview.outcome.shippedSplit', { proven: formatUsd(proven), matched: formatUsd(matched), inferred: formatUsd(Math.max(0, productive.costUSD - proven - matched)) })}
           </div>
         ) : null}
       </>
