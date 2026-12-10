@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { getClaudeConfigDirs } from '../providers/claude.js'
@@ -53,13 +53,10 @@ export async function resolveClaudeRetentionTarget(
   const skippedPaths: string[] = []
   for (const dir of writable) {
     const settingsPath = join(dir, 'settings.json')
-    let exists = true
-    try {
-      await readFile(settingsPath, 'utf-8')
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') exists = false
-      else throw err
-    }
+    // Existence only (metadata): an unreadable file still counts as the
+    // target, and the plan builder then refuses it with a clear error
+    // instead of silently writing a different config dir.
+    const exists = await stat(settingsPath).then(s => s.isFile(), () => false)
     if (!exists) continue
     if (target === null) target = settingsPath
     else skippedPaths.push(settingsPath)
