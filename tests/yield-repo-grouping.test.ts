@@ -1762,6 +1762,33 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('helper-b')).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
   })
 
+  it('(R6c) leaves a helper whose only commit nothing reaches untracked when its parent is credited only by a recorded id', async () => {
+    const { start, target } = await setup()
+    const worktree = join(start, 'helper-wt')
+    git(target, ['worktree', 'add', '-q', '-b', 'wt-helper', worktree])
+    await commitIn(worktree, 's.txt', 'feat: s', '2026-01-01T10:41:00Z')
+    git(target, ['worktree', 'remove', '--force', worktree])
+    git(target, ['branch', '-q', '-D', 'wt-helper'])
+    await commitIn(target, 'p.txt', 'feat: p', '2026-01-01T10:31:00Z')
+    const p = git(target, ['rev-parse', 'HEAD'])
+    const plainP = await mkdtemp(join(tmpdir(), 'codeburn-yield-r6-plain-p-'))
+    const plainS = await mkdtemp(join(tmpdir(), 'codeburn-yield-r6-plain-s-'))
+    dirs.push(plainP, plainS)
+    const { summary } = await run([
+      { projectPath: target, sessions: [makeSession({ sessionId: 'host', firstTimestamp: '2025-12-31T10:00:00.000Z', lastTimestamp: '2025-12-31T10:00:00.000Z' })] },
+      { projectPath: plainP, sessions: [makeSession({ sessionId: 'parent', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [p] }]]]) })] },
+      { projectPath: plainS, sessions: [makeSession({
+        sessionId: 'helper', isSidechain: true, parentSessionId: 'parent',
+        lineage: { parentSessionId: 'parent', role: 'child', evidence: 'provider-recorded' },
+        ...worked([['2026-01-01T10:40:30.000Z', [{ tool: 'Bash', command: 'git commit -m "feat: s"' }]]]),
+      })] },
+    ])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('parent')).toMatchObject({ category: 'productive', basis: 'own', evidence: 'recorded', commitCount: 1 })
+    expect(row('helper')).toMatchObject({ category: 'untracked', reason: 'commit-unreachable', commitCount: 0 })
+  })
+
   it('judges a commit that lands just after the period ended like one inside it', async () => {
     const { start, target } = await setup()
     await commitIn(target, 'm.txt', 'feat: late on main', '2026-01-02T00:02:00Z')

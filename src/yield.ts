@@ -1797,20 +1797,6 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     }
   }
   placeTied()
-  // R6c for R6b: unreachable commits are searched only where the session has
-  // a vote of its own, or a member of its family is placed, by a reachable
-  // commit above included, or has history.
-  const familyRepoKeys = new Map<string, Set<string>>()
-  for (const [index, member] of judged.entries()) {
-    const repoKey = places.get(member)?.key ?? (member.hasHistory ? member.repoKey : null)
-    if (repoKey !== null) familyRepoKeys.set(keys[index]!, (familyRepoKeys.get(keys[index]!) ?? new Set()).add(repoKey))
-  }
-  for (const [member, scan, call] of unmatched) {
-    const near = new Set([...scan.votes.keys(), ...familyRepoKeys.get(familyKeyOf.get(member)!) ?? []])
-    tie(member, scan, call, [...runRepos].filter(([key]) => near.has(key) && nearestCommit(unreachableOf(key), call) !== undefined))
-  }
-  placeTied()
-
   // Recorded: a commit id Claude Code recorded on a shell call counts when the
   // call created that commit, failed call or not. It outranks every other route.
   const recordedCalls = judged.flatMap(member => member.session.turns.flatMap(turn => turn.assistantCalls.flatMap(call =>
@@ -1837,6 +1823,29 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       copies.set(sha, (copies.get(sha) ?? new Map()).set(key, line))
     }
   }
+  // R6c for R6b: unreachable commits are searched only where the session has
+  // a vote of its own, or a member of its family is placed, by a reachable
+  // commit above included, has history, or made a commit its call recorded.
+  const familyRepoKeys = new Map<string, Set<string>>()
+  const addFamilyRepo = (member: JudgedSession, repoKey: string) => familyRepoKeys.set(familyKeyOf.get(member)!, (familyRepoKeys.get(familyKeyOf.get(member)!) ?? new Set()).add(repoKey))
+  for (const member of judged) {
+    const repoKey = places.get(member)?.key ?? (member.hasHistory ? member.repoKey : null)
+    if (repoKey !== null) addFamilyRepo(member, repoKey)
+  }
+  for (const { member, at, ids } of recordedCalls) {
+    for (const [key, lines] of resolved) {
+      for (const id of ids) {
+        const [, , committed = '', , authored = ''] = (lines.get(id) ?? '').split('|')
+        if (lines.has(id) && madeAfter(Number(committed), at) && madeAfter(Number(authored), at)) addFamilyRepo(member, key)
+      }
+    }
+  }
+  for (const [member, scan, call] of unmatched) {
+    const near = new Set([...scan.votes.keys(), ...familyRepoKeys.get(familyKeyOf.get(member)!) ?? []])
+    tie(member, scan, call, [...runRepos].filter(([key]) => near.has(key) && nearestCommit(unreachableOf(key), call) !== undefined))
+  }
+  placeTied()
+
   // One claim per commit id, found first where the call ran, then where the session worked.
   const workedRepos = (member: JudgedSession) => [member.repoKey, places.get(member)?.key].filter((key): key is string => !!key)
   const lookupOrder = (member: JudgedSession, ranIn: WorkRepo[]) => [...new Set([...ranIn.map(repo => repo.identity.key), ...workedRepos(member), ...resolved.keys()])]
