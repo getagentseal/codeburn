@@ -4,6 +4,7 @@ import { tmpdir } from 'os'
 import { dirname, isAbsolute, join, relative, resolve } from 'path'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { fingerprint, fitsAnswer, readRepoFile, sweepRepoFiles, writeRepoFile, type Answers, type Fingerprint } from './yield-git-cache.js'
+import { gitSubcommand } from './bash-utils.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
@@ -1252,7 +1253,8 @@ function commitMessage(rest: string): { subject: string | null; last: boolean; a
   return { subject, last: !/[;&|\n]/.test(tail.trim()), amend }
 }
 
-type GitInvocation = { dir: string | null; subject: string | null; isCommit: boolean; last: boolean; amend: boolean }
+/** `folderUnknown`: `--git-dir` or `--work-tree` named a folder this does not read. */
+type GitInvocation = { dir: string | null; folderUnknown: boolean; subject: string | null; isCommit: boolean; last: boolean; amend: boolean }
 
 /** Git invocations in a shell command: the directory each runs in (`git -C`, or a preceding `cd`), and a commit's subject. */
 function gitInvocations(command: string): GitInvocation[] {
@@ -1278,20 +1280,24 @@ function gitInvocations(command: string): GitInvocation[] {
   const found: GitInvocation[] = []
   let cwd: string | null = null
   const word = `("[^"]*"|'[^']*'|[^\\s;&|()]+)`
-  for (const m of command.matchAll(new RegExp(`(?:^|[\\s;&|(])(?:cd\\s+${word}|git((?:\\s+-C\\s+${word})?)\\s+([a-z][a-z-]*))`, 'g'))) {
-    if (inBody(m.index!)) continue
+  const step = new RegExp(`(?:^|[\\s;&|(])(?:cd\\s+${word}|git(?=\\s))`, 'g')
+  for (let m; (m = step.exec(command));) {
+    if (inBody(m.index)) continue
     if (m[1] !== undefined) {
       const dir = unquote(m[1])
       cwd = isAbsolute(dir) ? dir : cwd ? join(cwd, dir) : null
       continue
     }
-    const explicit = m[3] !== undefined ? unquote(m[3]) : null
-    const dir = explicit === null ? cwd : isAbsolute(explicit) ? explicit : cwd ? join(cwd, explicit) : null
-    const isCommit = m[4] === 'commit'
+    const git = gitSubcommand(command.slice(step.lastIndex))
+    if (!git) continue
+    step.lastIndex += git.end
+    let dir = cwd
+    for (const named of git.dirs.map(unquote)) dir = isAbsolute(named) ? named : dir ? join(dir, named) : null
+    const isCommit = git.name === 'commit'
     // A commit with no directory named ran in the session's own folder, which has no history.
-    if (!dir && !isCommit) continue
-    const message = isCommit ? commitMessage(command.slice(m.index! + m[0].length)) : { subject: null, last: false, amend: false }
-    found.push({ dir, isCommit, ...message })
+    if ((!dir || git.folderUnknown) && !isCommit) continue
+    const message = isCommit ? commitMessage(command.slice(step.lastIndex)) : { subject: null, last: false, amend: false }
+    found.push({ dir: git.folderUnknown ? null : dir, folderUnknown: git.folderUnknown, isCommit, ...message })
   }
   return found
 }
@@ -1376,13 +1382,14 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
         if (!tool.command) continue
         const voted = new Set<string>()
         for (const git of gitInvocations(tool.command)) {
-          if (git.dir) scan.hasPath = true
-          const repo = git.dir ? repoOf(git.dir) : own
-          const subject = git.subject ?? (git.isCommit && git.amend ? lastSubject.get(git.dir ?? '') : undefined)
+          if (git.dir || git.folderUnknown) scan.hasPath = true
+          const repo = git.folderUnknown ? null : git.dir ? repoOf(git.dir) : own
+          const place = git.folderUnknown ? '\0' : git.dir ?? ''
+          const subject = git.subject ?? (git.isCommit && git.amend ? lastSubject.get(place) : undefined)
           const evidence = git.isCommit && subject && !(failed && git.last)
             ? { at: Date.parse(call.timestamp) / 1000, subject, printed: (tool.printed ?? []).filter(id => PRINTED_ID.test(id)) }
             : null
-          if (evidence) lastSubject.set(git.dir ?? '', evidence.subject)
+          if (evidence) lastSubject.set(place, evidence.subject)
           if (evidence) scan.ranCommit = true
           if (!repo) {
             if (evidence) scan.unresolved.push(evidence)

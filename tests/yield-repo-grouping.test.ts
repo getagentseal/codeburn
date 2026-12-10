@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as fs from 'fs'
@@ -441,6 +441,22 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(category('plain')).toBe('productive')
     expect(category('heredoc')).toBe('productive')
     expect(summary.details.find(d => d.sessionId === 'plain')!.commitCount).toBe(1)
+  })
+
+  it('(E1) reads a git commit past git\'s own options, -C ones relative to earlier ones, and a --git-dir commit as one in no known folder', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'a.txt', 'feat: with config', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'b.txt', 'feat: chained dirs', '2026-01-01T10:41:00Z')
+    const configured = makeSession({ sessionId: 'configured', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `git -C ${target} -c commit.gpgsign=false commit -m "feat: with config"` }]]]) })
+    const chained = makeSession({ sessionId: 'chained', ...worked([['2026-01-01T10:40:30.000Z', [{ tool: 'Bash', command: `git --no-pager -C ${dirname(target)} -C ${basename(target)} commit -m "feat: chained dirs"` }]]]) })
+    const { summary, category } = await run([{ projectPath: start, sessions: [configured, chained] }])
+    expect(category('configured')).toBe('productive')
+    expect(category('chained')).toBe('productive')
+
+    const gitDir = makeSession({ sessionId: 'git-dir', ...worked([['2026-01-01T12:00:00.000Z', [{ tool: 'Bash', command: `git --git-dir=${target}/.git commit -m "feat: never made"` }]]]) })
+    const alone = await run([{ projectPath: start, sessions: [gitDir] }])
+    expect(alone.summary.details[0]).toMatchObject({ category: 'untracked', reason: 'commit-not-found' })
+    expect(summary.details.find(d => d.sessionId === 'chained')!.commitCount).toBe(1)
   })
 
   it('(E2) credits a commit in its window that changes a file it edited there', async () => {

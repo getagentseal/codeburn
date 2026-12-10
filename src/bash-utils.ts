@@ -194,3 +194,23 @@ export function isReadShapedBashCommand(rawCommand: string): boolean {
   }
   return sawCommand
 }
+
+const GIT_WORD = `("[^"]*"|'[^']*'|[^\\s;&|()]+)`
+const GIT_OWN_OPTION = new RegExp(`^\\s+(?:-C\\s+${GIT_WORD}|(--git-dir|--work-tree)(?:=|\\s+)${GIT_WORD}|(?:-c\\s+|--exec-path=|--namespace(?:=|\\s+))${GIT_WORD}|--no-pager|-p|--paginate|--no-replace-objects|--literal-pathspecs|--no-optional-locks)(?![^\\s;&|()])`)
+
+/**
+ * The subcommand of a `git` call, read from the text after `git` past git's own
+ * options: each `-C` directory as written, in order; `folderUnknown` when
+ * `--git-dir` or `--work-tree` points git elsewhere; `end`, where the name ends.
+ */
+export function gitSubcommand(rest: string): { name: string; dirs: string[]; folderUnknown: boolean; end: number } | null {
+  const dirs: string[] = []
+  let folderUnknown = false
+  let at = 0
+  for (let m; (m = GIT_OWN_OPTION.exec(rest.slice(at))); at += m[0].length) {
+    if (m[1] !== undefined) dirs.push(m[1])
+    if (m[2] !== undefined) folderUnknown = true
+  }
+  const name = /^\s+([a-z][a-z-]*)/.exec(rest.slice(at))
+  return name ? { name: name[1]!, dirs, folderUnknown, end: at + name[0].length } : null
+}

@@ -90,7 +90,7 @@ import type {
 } from './types.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID } from './types.js'
 import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
-import { extractBashCommands } from './bash-utils.js'
+import { extractBashCommands, gitSubcommand } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
@@ -1421,7 +1421,12 @@ export type ToolResultMeta = {
   printed?: string[]
 }
 
-const RUNS_GIT_COMMIT = /(?:^|[\s;&|(])git(?:\s+-C\s+\S+)?\s+commit\b/
+function runsGitCommit(command: string): boolean {
+  for (const m of command.matchAll(/(?:^|[\s;&|(])git(?=\s)/g)) {
+    if (gitSubcommand(command.slice(m.index! + m[0].length))?.name === 'commit') return true
+  }
+  return false
+}
 
 // Whole alphanumeric tokens that look like a short commit id.
 function printedIds(result: Record<string, unknown> | undefined): string[] {
@@ -1630,7 +1635,7 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
         call.command = inp['command'] as string
         const { commits, printed } = toolResultMeta?.get(b.id) ?? {}
         if (commits) call.commits = commits
-        if (printed && RUNS_GIT_COMMIT.test(call.command)) call.printed = printed
+        if (printed && runsGitCommit(call.command)) call.printed = printed
       }
       return [call]
     })
@@ -2533,7 +2538,7 @@ async function scanProjectDirs(
           const lastCalls = cached.turns.at(-1)?.calls ?? []
           const lastMessage = lastCalls.at(-1)?.deduplicationKey.replace(/:advisor:\d+$/, '')
           const tailAwaitsPrinted = lastCalls.filter(c => c.deduplicationKey.replace(/:advisor:\d+$/, '') === lastMessage).flatMap(c => c.toolSequence ?? []).flat()
-            .some(tool => tool.command !== undefined && RUNS_GIT_COMMIT.test(tool.command) && !tool.printed)
+            .some(tool => tool.command !== undefined && runsGitCommit(tool.command) && !tool.printed)
           const appendedCalls = new Set(newEntries?.flatMap(e => e.type === 'assistant'
             ? normalizeContentBlocks((e.message as AssistantMessageContent | undefined)?.content).flatMap(b => b.type === 'tool_use' ? [(b as ToolUseBlock).id] : [])
             : []))

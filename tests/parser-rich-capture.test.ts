@@ -205,6 +205,20 @@ describe('recorded commit ids', () => {
     expect(shellCall('git commit -m x', { stdout: many.join(' ') }).printed).toEqual(many.slice(0, 16))
     expect(shellCall('git log --oneline', { stdout: 'a1b2c3d feat: x' }).printed).toBeUndefined()
   })
+
+  it('reads a git commit past git\'s own options before the subcommand', () => {
+    const printed = (command: string) => shellCall(command, { stdout: '[main a1b2c3d] feat: x' }).printed
+    for (const command of [
+      'git -C /r -c commit.gpgsign=false commit -m "feat: x"',
+      'git --no-pager -c "user.name=A B" -C /r -C sub commit -m x',
+      'git -p --paginate --no-replace-objects --literal-pathspecs --no-optional-locks --exec-path=/x --namespace=n commit -m x',
+      'git --git-dir=/r/.git commit -m x',
+      'git --work-tree /r commit -m x',
+    ]) expect(printed(command), command).toEqual(['a1b2c3d'])
+    for (const command of ['git -c commit.gpgsign=false log', 'git --no-pager commit-tree x', 'git --bare commit -m x']) {
+      expect(printed(command), command).toBeUndefined()
+    }
+  })
 })
 
 // ── gitBranch representation (per-turn dedup) ──────────────────────────
