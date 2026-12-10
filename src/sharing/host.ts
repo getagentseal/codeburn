@@ -7,6 +7,7 @@ import type { UsageQuery } from './share-server.js'
 import { getSharingDir, loadRemotes, saveRemotes, type RemoteDevice } from './store.js'
 import type { CombinedUsage, DeviceSummary, MenubarPayload } from '../menubar-json.js'
 import { formatCost } from '../currency.js'
+import { allProviderNames, providerDisplayName } from '../providers/index.js'
 import { sessionCacheHitPercent } from '../sessions-report.js'
 import type { SessionCountBasis } from '../session-count-label.js'
 import { renderTable } from '../text-table.js'
@@ -136,6 +137,23 @@ function sumOptional<T>(rows: T[], get: (row: T) => number | undefined): number 
   return total
 }
 
+type ProviderDetailRow = Current['providerDetails'][number]
+
+// Peers from before `providerDetails` (v0.9.14, v0.9.15) only send the legacy
+// `providers` map, keyed by lowercased display name. Rebuild rows from it so
+// their spend still surfaces a provider tab next to devices that send details.
+// Calls, tokens and sessions are unknown there, so the rows carry none.
+function providerDetailsOf(c: Partial<Current>): ProviderDetailRow[] {
+  if (c.providerDetails !== undefined) return c.providerDetails
+  const byDisplayName = new Map(allProviderNames().map((name) => [providerDisplayName(name).toLowerCase(), name]))
+  return Object.entries(c.providers ?? {})
+    .filter(([, cost]) => num(cost) > 0)
+    .map(([key, cost]) => {
+      const id = byDisplayName.get(key) ?? key
+      return { id, label: providerDisplayName(id), cost: num(cost), calls: 0, hasUsage: true }
+    })
+}
+
 // Group rows by key, keeping the cost-descending order every producer emits.
 function mergeRows<T, K>(rows: T[], key: (row: T) => K, merge: (group: T[]) => T, cost: (row: T) => number): T[] {
   const groups = new Map<K, T[]>()
@@ -219,7 +237,7 @@ export function mergeDevicePayloads(local: MenubarPayload, results: DeviceUsage[
       }
     }, (m) => m.cost),
     providers,
-    providerDetails: mergeRows(all('providerDetails'), (p) => p.id, (g) => {
+    providerDetails: mergeRows(currents.flatMap(providerDetailsOf), (p) => p.id, (g) => {
       // Per-provider token/session splits are only kept when every device sent them.
       const { inputTokens: _i, outputTokens: _o, sessions: _s, sessionCountBasis: _b, cacheReadTokens: _r, estimatedCostUSD: _e, ...first } = g[0]!
       const optional = {

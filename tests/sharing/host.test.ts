@@ -409,6 +409,20 @@ describe('mergeDevicePayloads', () => {
     expect(summarizeDeviceUsage([{ id: 'off', name: 'offline', local: false, error: 'timeout' }]).combined.sessionCountBasis).toBe('partial')
   })
 
+  it('rebuilds provider rows for peers that only send the legacy providers map', () => {
+    const legacy = devicePayload({ cost: 7, providers: { claude: 5, 'cursor agent': 2, idle: 0 } })
+    delete (legacy.current as Partial<MenubarPayload['current']>).providerDetails
+    const { current } = mergeDevicePayloads(local, [
+      { id: 'local', name: 'Mac', local: true, payload: local },
+      { id: 'fp', name: 'v0.9.14', local: false, payload: legacy },
+    ])
+    expect(current.providerDetails.map((p) => [p.id, p.label, p.cost, p.hasUsage])).toEqual([
+      ['claude', 'Claude', 5, true],
+      ['cursor-agent', 'Cursor Agent', 2, true],
+      ['codex', 'Codex', 0.36, true],
+    ])
+  })
+
   it('leaves a local-only result unchanged', () => {
     const { current, history } = mergeDevicePayloads(local, [results[0]!])
     expect(current).toEqual(local.current)
