@@ -53,7 +53,7 @@ function session(id: string, overrides: Partial<SessionSummary>): SessionSummary
     ...overrides,
   }
 }
-const calls = (list: Array<[string, Array<{ tool: string; file?: string; command?: string }>]>): Partial<SessionSummary> => ({
+const calls = (list: Array<[string, Array<{ tool: string; file?: string; command?: string; commits?: string[] }>]>): Partial<SessionSummary> => ({
   turns: [{
     userMessage: 'work', timestamp: list[0]![0], sessionId: 's', category: 'coding', retries: 0, hasEdits: true,
     assistantCalls: list.map(([timestamp, tools]) => ({ provider: 'claude', timestamp, toolSequence: tools.map(t => [t]) })),
@@ -284,10 +284,13 @@ it('saves an answer over 512 KB, so an unchanged repository is not read again', 
   const files = Array.from({ length: 12_000 }, (_, i) => `M 100644 inline generated/a-rather-long-folder-name-for-paths/file-number-${i}.txt\ndata 2\n${i % 10}\n`).join('')
   const stamp = Date.parse('2026-01-01T10:30:00Z') / 1000
   execFileSync('git', ['fast-import', '--quiet'], { cwd: repo, input: `commit refs/heads/big\ncommitter T <t@example.com> ${stamp} +0000\ndata 13\nfeat: big one\nfrom refs/heads/main\n${files}\n` })
-  parseAllSessionsMock.mockResolvedValue([{ project: 'R', projectPath: repo, sessions: [session('s', {})] }] as unknown as ProjectSummary[])
+  const big = git(repo, ['rev-parse', '--short', 'big'])
+  parseAllSessionsMock.mockResolvedValue([{ project: 'R', projectPath: repo, sessions: [
+    session('s', calls([['2026-01-01T10:29:59.000Z', [{ tool: 'Bash', command: 'git commit -m "feat: big one"', commits: [big] }]]])),
+  ] }] as unknown as ProjectSummary[])
   process.env['CODEBURN_CACHE_DIR'] = join(root, 'cache')
   const first = JSON.stringify(await computeYield(DAY))
-  expect(JSON.parse(first).details[0]).toMatchObject({ category: 'abandoned', state: 'unmerged' })
+  expect(JSON.parse(first).details[0]).toMatchObject({ category: 'abandoned', state: 'unmerged', evidence: 'recorded' })
 
   gitCalls.counting = true
   gitCalls.subcommands = []

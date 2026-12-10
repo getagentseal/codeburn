@@ -122,8 +122,7 @@ function runGit(args: string[], cwd: string): string | null {
 /**
  * What a saved answer depends on: `stable` for config alone, `full` for refs,
  * HEADs, reflogs and objects too. A read of anything else (commits nothing
- * reaches, objects named by a recorded id, anything computed from a patch) is
- * not saved.
+ * reaches, anything computed from a patch) is not saved.
  */
 type GitScope = 'stable' | 'full'
 type FolderAnswers = { repo: string; fingerprint: Fingerprint; saved: Record<GitScope, Answers>; used: Record<GitScope, Answers>; fresh: boolean }
@@ -1370,13 +1369,15 @@ function resolveCommits(cwd: string, ids: readonly string[], listings: Listings)
   const found = new Map<string, string>()
   // A missing object in a partial clone would be fetched on demand.
   if (isPartialClone(cwd, listings)) return found
-  const types = listGit(['cat-file', '--batch-check=%(objecttype) %(objectname)'], cwd, ids.join('\n') + '\n', RESOLVE_MS).split('\n')
+  // Which objects an id names depends on the object store alone, which the full fingerprint covers.
+  const read = (args: string[], input: string) => once(listings, cwd, [input, ...args].join('\0'), () => listGit(args, cwd, input, RESOLVE_MS), 'full')
+  const types = read(['cat-file', '--batch-check=%(objecttype) %(objectname)'], ids.join('\n') + '\n').split('\n')
   const shas = new Map(ids.flatMap((id, index) => {
     const [type, sha = ''] = (types[index] ?? '').split(' ')
     return type === 'commit' && isObjectId(sha) && sha.startsWith(id) ? [[id, sha] as const] : []
   }))
   if (shas.size === 0) return found
-  const lines = new Map(listGit(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT], cwd, [...new Set(shas.values())].join('\n') + '\n', RESOLVE_MS)
+  const lines = new Map(read(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT], [...new Set(shas.values())].join('\n') + '\n')
     .split('\n').map(line => [line.slice(0, line.indexOf('|')), line] as const))
   for (const [id, sha] of shas) {
     const line = lines.get(sha)
