@@ -9,7 +9,7 @@ import { afterAll, expect, it, vi } from 'vitest'
 import type { ProjectSummary, SessionSummary } from '../src/types.js'
 import { computeYield } from '../src/yield.js'
 
-const { parseAllSessionsMock, gitCalls } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), gitCalls: { counting: false, bySubcommand: new Map<string, number>() } }))
+const { parseAllSessionsMock, gitCalls } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), gitCalls: { counting: false, bySubcommand: new Map<string, number>(), timeouts: [] as Array<number | undefined> } }))
 
 vi.mock('child_process', async () => {
   const actual = await vi.importActual<typeof import('child_process')>('child_process')
@@ -19,6 +19,7 @@ vi.mock('child_process', async () => {
       if (gitCalls.counting && file === 'git') {
         const subcommand = args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '-c')!
         gitCalls.bySubcommand.set(subcommand, (gitCalls.bySubcommand.get(subcommand) ?? 0) + 1)
+        gitCalls.timeouts.push((options as { timeout?: number }).timeout)
       }
       return actual.execFileSync(file, args, options)
     },
@@ -142,3 +143,20 @@ it('judges a repository with 40 branches in a bounded number of git processes', 
   expect(total, JSON.stringify(Object.fromEntries(gitCalls.bySubcommand))).toBeLessThanOrEqual(110)
   expect(gitCalls.bySubcommand.get('rev-list')).toBeLessThanOrEqual(6)
 }, 120_000)
+
+it('gives every git call a time limit of at most two minutes', async () => {
+  const repo = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-limit-'))
+  dirs.push(repo)
+  git(repo, ['init', '-q', '-b', 'main'])
+  git(repo, ['config', 'user.email', 't@example.com'])
+  git(repo, ['config', 'user.name', 'T'])
+  commit(repo, 'a.txt', 'feat: a', '2026-01-01T10:30:00Z')
+  parseAllSessionsMock.mockResolvedValue([{ project: 'R', projectPath: repo, sessions: [session('r1', {})] }] as unknown as ProjectSummary[])
+  gitCalls.timeouts.length = 0
+  gitCalls.counting = true
+  await computeYield({ start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') })
+  gitCalls.counting = false
+
+  expect(gitCalls.timeouts.length).toBeGreaterThan(0)
+  expect(gitCalls.timeouts.filter(timeout => timeout === undefined || timeout > 120_000)).toEqual([])
+})

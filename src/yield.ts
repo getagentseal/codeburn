@@ -108,8 +108,11 @@ function gitEnv(): NodeJS.ProcessEnv {
   return env
 }
 
+/** A git that hangs (a network-mounted repository, say) must not hang the report. */
+const GIT_TIMEOUT_MS = 120_000
+
 /** Throws when git fails, times out or its output overflows: for lists a verdict depends on. */
-function listGit(args: string[], cwd: string, input?: string, timeout?: number): string {
+function listGit(args: string[], cwd: string, input?: string, timeout = GIT_TIMEOUT_MS): string {
   return execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout, env: gitEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
 }
 
