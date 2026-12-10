@@ -607,8 +607,8 @@ function extractLargeToolResults(source: JsonSource, contentBounds: JsonValueBou
   return blocks
 }
 
-function extractLargeToolUseResult(source: JsonSource, bounds: JsonValueBounds | null): Record<string, unknown> | undefined {
-  if (!bounds || bounds.kind !== 'object') return undefined
+function extractLargeToolUseResult(source: JsonSource, bounds: JsonValueBounds | null): Record<string, unknown> {
+  if (!bounds || bounds.kind !== 'object') return {}
   const fields = extractObjectFields(source, bounds.start, bounds.end, ['stdout', 'interrupted', 'gitOperation'])
   const result: Record<string, unknown> = {}
   const stdout = readJsonString(source, fields['stdout'], RESULT_STDOUT_CAP)
@@ -620,6 +620,21 @@ function extractLargeToolUseResult(source: JsonSource, bounds: JsonValueBounds |
   const sha = commit?.kind === 'object' ? readJsonString(source, findObjectFieldValue(source, commit.start, commit.end, 'sha'), 100) : undefined
   if (sha !== undefined) result['gitOperation'] = { commit: { sha } }
   return result
+}
+
+// A large user line as collectToolResultMeta needs it: its tool_result blocks
+// and the few result fields it reads, decoded from the raw line.
+export function largeToolResultEntry(line: string | Buffer, entry: JournalEntry): JournalEntry {
+  if (entry.type !== 'user' || line.length <= LARGE_JSONL_LINE_BYTES) return entry
+  const source = createJsonSource(line)
+  const rootStart = skipJsonWhitespace(source, 0)
+  const rootEnd = findJsonContainerEnd(source, rootStart, 0x7b, 0x7d)
+  if (rootEnd === -1) return entry
+  const root = extractObjectFields(source, rootStart, rootEnd + 1, ['message', 'toolUseResult'])
+  const message = root['message']
+  const results = message?.kind === 'object' ? extractLargeToolResults(source, findObjectFieldValue(source, message.start, message.end, 'content')) : []
+  if (results.length === 0) return entry
+  return { ...entry, message: { role: 'user', content: results }, toolUseResult: extractLargeToolUseResult(source, root['toolUseResult']) } as JournalEntry
 }
 
 function extractLargeAddedNames(source: JsonSource, attachmentBounds: JsonValueBounds | null): string[] {
@@ -724,7 +739,7 @@ function extractObjectFields(
   return captured
 }
 
-const LARGE_ROOT_FIELDS = ['type', 'timestamp', 'sessionId', 'cwd', 'gitBranch', 'attachment', 'message', 'isSidechain', 'promptSource', 'version', 'toolUseResult'] as const
+const LARGE_ROOT_FIELDS = ['type', 'timestamp', 'sessionId', 'cwd', 'gitBranch', 'attachment', 'message', 'isSidechain', 'promptSource', 'version'] as const
 const LARGE_ASSISTANT_MESSAGE_FIELDS = ['model', 'usage', 'id', 'content', 'stop_reason'] as const
 
 // Claude Code before 2.1.307 never wrote the final usage of a subagent message:
@@ -805,12 +820,7 @@ function parseLargeJsonl(line: string | Buffer): JournalEntry | null {
     if (message?.kind === 'object') {
       const content = findObjectFieldValue(source, message.start, message.end, 'content')
       const text = extractLargeUserText(source, content)
-      const results = extractLargeToolResults(source, content)
-      if (results.length > 0) {
-        entry.message = { role: 'user', content: [...(text !== undefined ? [{ type: 'text' as const, text }] : []), ...results] }
-        const toolUseResult = extractLargeToolUseResult(source, root['toolUseResult'])
-        if (toolUseResult) (entry as Record<string, unknown>)['toolUseResult'] = toolUseResult
-      } else if (text !== undefined) entry.message = { role: 'user', content: text }
+      if (text !== undefined) entry.message = { role: 'user', content: text }
     }
     return entry
   }
@@ -3462,7 +3472,7 @@ async function parseClaudeEntries(
     hasLines = true
     const entry = parseJsonlLine(line)
     if (!entry) continue
-    if (collectors?.toolResultMeta) collectToolResultMeta(entry, collectors.toolResultMeta)
+    if (collectors?.toolResultMeta) collectToolResultMeta(largeToolResultEntry(line, entry), collectors.toolResultMeta)
     if (collectors?.sessionMeta) collectSessionMeta(entry, collectors.sessionMeta)
     entries.push(compactEntry(entry))
   }

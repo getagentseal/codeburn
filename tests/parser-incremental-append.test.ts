@@ -565,4 +565,18 @@ describe('failed and interrupted calls through the real reader', () => {
       await rm(cacheDir, { recursive: true, force: true })
     }
   })
+
+  it('keeps the commit ids of a result line longer than 32 KB', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-large-result-'))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_l1')]) + '\n' +
+        resultLine('2026-05-01T10:00:03.000Z', 'toolu_l1', false, { stdout: 'x'.repeat(40_000) + '\n[main 0f1e2d3] feat: x' }) + '\n')
+      const parsed = await parseWith(cacheDir)
+      expect(parsed[0]!.sessions[0]!.turns[0]!.assistantCalls[0]!.toolSequence![0]![0]!.commits).toEqual(['0f1e2d3'])
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
 })

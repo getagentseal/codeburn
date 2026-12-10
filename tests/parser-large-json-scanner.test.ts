@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { collectToolResultMeta, compactEntry, parseApiCall, parseJsonlLine, type ToolResultMeta } from '../src/parser.js'
+import { collectToolResultMeta, compactEntry, largeToolResultEntry, parseApiCall, parseJsonlLine, type ToolResultMeta } from '../src/parser.js'
 
 function largeUserLine(): string {
   return JSON.stringify({
@@ -146,14 +146,14 @@ describe('large JSONL compact scanner', () => {
     })
     const meta = (raw: string | Buffer) => {
       const map = new Map<string, ToolResultMeta>()
-      collectToolResultMeta(parseJsonlLine(raw)!, map)
+      collectToolResultMeta(largeToolResultEntry(raw, parseJsonlLine(raw)!), map)
       return map.get('b1')
     }
     const normal = meta(line('short'))
     expect(normal).toMatchObject({ commits: [sha, '0f1e2d3'], isError: true, interrupted: true })
     expect(meta(line('x'.repeat(40_000)))).toEqual(normal)
     expect(meta(Buffer.from(line('x'.repeat(40_000))))).toEqual(normal)
-    expect(JSON.stringify(compactEntry(parseJsonlLine(Buffer.from(line('x'.repeat(40_000))))!))).not.toContain('secret output text')
+    expect(parseJsonlLine(Buffer.from(line('x'.repeat(40_000))))).toEqual({ type: 'user', sessionId: 's1', timestamp: '2026-05-01T00:00:02Z', cwd: '/repo' })
   })
 
   it('keeps the capped file path of a MultiEdit and a notebook edit, the same in the normal and the large-line path', () => {
