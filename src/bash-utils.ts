@@ -197,7 +197,8 @@ export function isReadShapedBashCommand(rawCommand: string): boolean {
   return sawCommand
 }
 
-const GIT_WORD = `("[^"]*"|'[^']*'|[^\\s;&|()]+)`
+// One shell word: unquoted runs and quoted parts, so a quote may begin mid-word.
+const GIT_WORD = `((?:"[^"]*"|'[^']*'|[^\\s;&|()"'])+)`
 const GIT_OWN_OPTION = new RegExp(`^\\s+(?:-C\\s+${GIT_WORD}|(--git-dir|--work-tree)(?:=|\\s+)${GIT_WORD}|(?:-c\\s+|--exec-path=|--namespace(?:=|\\s+))${GIT_WORD}|--no-pager|-p|--paginate|--no-replace-objects|--literal-pathspecs|--no-optional-locks)(?![^\\s;&|()])`)
 
 /**
