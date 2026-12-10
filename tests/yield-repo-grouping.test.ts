@@ -1415,4 +1415,69 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('old')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
     expect(row('both')).toMatchObject({ category: 'productive', evidence: 'recorded', commitCount: 2 })
   })
+
+  const span = (id: string, from: string, to: string) => ({ sessionId: id, firstTimestamp: `2026-01-01T${from}:00.000Z`, lastTimestamp: `2026-01-01T${to}:00.000Z` })
+  // Runs a layout without and with the own-repository sessions' calls: only their label may rise from `time-window`.
+  const ownLabelOnly = async (layout: (own: typeof worked) => Array<{ projectPath: string; sessions: SessionSummary[] }>) => {
+    const without = (await run(layout(() => ({})))).summary
+    const labelled = (await run(layout(worked))).summary
+    const raised = ['confirmed', 'commit-call', 'edited-files']
+    expect({ ...labelled, details: labelled.details.map(d => raised.includes(d.evidence ?? '') && without.details.find(w => w.sessionId === d.sessionId)?.evidence === 'time-window' ? { ...d, evidence: 'time-window' } : d) }).toEqual(without)
+    return (id: string) => labelled.details.find(d => d.sessionId === id)!
+  }
+
+  it('(Own) labels a commit a session in its own repository holds by its call, its printed id or its edits', async () => {
+    const { target } = await setup()
+    await commitIn(target, 'c.txt', 'feat: own call', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'k.txt', 'feat: own confirmed', '2026-01-01T12:31:00Z')
+    const k = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'e.txt', 'feat: own edit', '2026-01-01T14:45:00Z')
+    const row = await ownLabelOnly(own => [{ projectPath: target, sessions: [
+      makeSession({ ...span('caller', '10:20', '10:40'), ...own([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: 'git add -A && git commit -m "feat: own call"' }]]]) }),
+      makeSession({ ...span('confirmer', '12:20', '12:40'), ...own([['2026-01-01T12:30:30.000Z', [{ tool: 'Bash', command: `cd ${target} && git commit -m "feat: own confirmed"`, printed: [shortId(k)] }]]]) }),
+      makeSession({ ...span('editor', '14:20', '14:40'), ...own([['2026-01-01T14:30:00.000Z', [{ tool: 'Edit', file: join(target, 'e.txt') }]]]) }),
+    ] }])
+
+    expect(row('caller')).toMatchObject({ category: 'productive', basis: 'own', evidence: 'commit-call', commitCount: 1 })
+    expect(row('confirmer')).toMatchObject({ category: 'productive', basis: 'own', evidence: 'confirmed', commitCount: 1 })
+    expect(row('editor')).toMatchObject({ category: 'productive', basis: 'own', evidence: 'edited-files', commitCount: 1 })
+  })
+
+  it('(Own) keeps time-window on a commit another session is credited with', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'f.txt', 'feat: free', '2026-01-01T10:31:00Z')
+    await commitIn(target, 't.txt', 'feat: taken', '2026-01-01T12:31:00Z')
+    const row = await ownLabelOnly(own => [
+      { projectPath: target, sessions: [
+        makeSession({ ...span('free', '10:20', '10:40'), ...own([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: 'git commit -m "feat: free"' }]]]) }),
+        makeSession({ ...span('blocked', '12:20', '12:40'), ...own([
+          ['2026-01-01T12:25:00.000Z', [{ tool: 'Edit', file: join(target, 't.txt') }]],
+          ['2026-01-01T12:30:50.000Z', [{ tool: 'Bash', command: 'git commit -m "feat: taken"' }]],
+        ]) }),
+      ] },
+      { projectPath: start, sessions: [makeSession({ sessionId: 'outside', ...worked([['2026-01-01T12:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: taken') }]]]) })] },
+    ])
+
+    expect(row('free')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(row('blocked')).toMatchObject({ category: 'productive', evidence: 'time-window' })
+    expect(row('outside')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+  })
+
+  it('(Own) gives the label to the nearest call among sessions in their own repository, and to no one on a tie', async () => {
+    const { target } = await setup()
+    await commitIn(target, 'n.txt', 'feat: nearest', '2026-01-01T10:31:00Z')
+    await commitIn(target, 't.txt', 'feat: tied', '2026-01-01T14:31:00Z')
+    const call = (at: string, subject: string): [string, Array<{ tool: string; command: string }>] => [`2026-01-01T${at}.000Z`, [{ tool: 'Bash', command: `git commit -m "${subject}"` }]]
+    const row = await ownLabelOnly(own => [{ projectPath: target, sessions: [
+      makeSession({ ...span('close', '10:25', '10:35'), ...own([call('10:30:50', 'feat: nearest')]) }),
+      makeSession({ ...span('distant', '10:00', '10:50'), ...own([call('10:30:10', 'feat: nearest')]) }),
+      makeSession({ ...span('holder', '14:25', '14:35'), ...own([call('14:30:30', 'feat: tied')]) }),
+      makeSession({ ...span('rival', '14:00', '14:50'), ...own([call('14:30:30', 'feat: tied')]) }),
+    ] }])
+
+    expect(row('close')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(row('distant')).toMatchObject({ category: 'ambiguous', commitCount: 0 })
+    expect(row('holder')).toMatchObject({ category: 'productive', evidence: 'time-window' })
+    expect(row('rival')).toMatchObject({ category: 'ambiguous', commitCount: 0 })
+  })
 })

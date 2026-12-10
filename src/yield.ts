@@ -1458,16 +1458,17 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
   const familyKeyOf = new Map(judged.map((member, index) => [member, keys[index]!]))
 
+  const holdersOf = (call: { at: number; subject: string }) => [...runRepos].filter(([key, gitDir]) => {
+    const activity = activityOf(key, gitDir)
+    return activity !== null && nearestCommit(activity.list, call) !== undefined
+  })
   // Members that ran a commit call some searched repository has a match for.
   const found = new Set<JudgedSession>()
   for (const [member, scan] of scans) {
     const near = new Set([...scan.votes.keys(), ...familyRepoKeys.get(familyKeyOf.get(member)!) ?? []])
     let tied = false
     for (const call of scan.unresolved) {
-      let holders = [...runRepos].filter(([key, gitDir]) => {
-        const activity = activityOf(key, gitDir)
-        return activity !== null && nearestCommit(activity.list, call) !== undefined
-      })
+      let holders = holdersOf(call)
       if (holders.length === 0) holders = [...runRepos].filter(([key]) => near.has(key) && nearestCommit(unreachableOf(key), call) !== undefined)
       if (holders.length > 0) found.add(member)
       if (holders.length !== 1) continue
@@ -1533,6 +1534,30 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const located = [...places].map(([member, { key, activity }]) => ({ owner: member, key, scan: scans.get(member)!, window: sessionWindow(member.session), activity }))
   const work = creditWork(located, unreachableOf, held)
   for (const member of work.found) found.add(member)
+  // A session judged in its own repository: the same routes only relabel commits its time window gave it,
+  // never one another session holds, and never search unreachable commits.
+  const taken = new Map<string, unknown>(held)
+  for (const shas of work.credited.values()) for (const sha of shas.keys()) taken.set(sha, true)
+  // Every session of a repository where one holds a commit, so the nearest call among them decides.
+  const holding = new Set(judged.flatMap(member => member.commits.length > 0 ? [member.repoKey] : []))
+  const inOwn = judged.flatMap(member => {
+    const gitDir = member.repoKey !== null && holding.has(member.repoKey) ? runRepos.get(member.repoKey) : undefined
+    const activity = gitDir && activityOf(member.repoKey!, gitDir)
+    if (!activity) return []
+    const scan = scanWork(member.session, repoOf, folderGone)
+    for (const call of scan.unresolved) {
+      const holders = holdersOf(call)
+      if (holders.length === 1 && holders[0]![0] === member.repoKey) scan.commitCalls.push({ key: member.repoKey!, ...call })
+    }
+    return [{ owner: member, key: member.repoKey!, scan, window: sessionWindow(member.session), activity }]
+  })
+  const labels = creditWork(inOwn, () => [], taken).credited
+  for (const { owner, key } of inOwn) {
+    for (const c of owner.commits) {
+      const route = labels.get(owner)?.get(c.sha)
+      if (route) owner.credits.set(c.sha, { route, key })
+    }
+  }
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
   const remotes = new Map<string, string | null>()
   const remoteOf = (key: string): string | null => {
