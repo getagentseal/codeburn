@@ -212,7 +212,7 @@ function once(listings: Listings | undefined, cwd: string, key: string, read: ()
     if (folder && value !== FAILED && fitsAnswer(value)) folder.fresh = true
   }
   if (folder && value !== FAILED && fitsAnswer(value)) folder.used[scope!].set(key, value)
-  if (fitsAnswer(value)) reads.set(memoKey, value)
+  reads.set(memoKey, value)
   return value
 }
 
