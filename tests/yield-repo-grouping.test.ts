@@ -1226,6 +1226,8 @@ describe('yield R6: a session whose own folder has no history is judged where it
 
   it('(Recorded) trusts only the repository of the call that made the commit', async () => {
     const { target, other, x } = await unpushedElsewhere()
+    git(other, ['config', 'user.email', 'test@example.com'])
+    git(other, ['config', 'user.name', 'Test'])
     git(other, ['switch', '-q', '-c', 'side'])
     await commitIn(other, 'y.txt', 'feat: y', '2026-01-01T10:41:00Z')
     const y = git(other, ['rev-parse', 'HEAD'])
