@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,7 @@ import { afterAll, expect, it, vi } from 'vitest'
 
 import type { ProjectSummary, SessionSummary } from '../src/types.js'
 import { computeYield } from '../src/yield.js'
+import { readRepoFile, writeRepoFile } from '../src/yield-git-cache.js'
 
 const { parseAllSessionsMock, gitCalls } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), gitCalls: { counting: false, count: 0, subcommands: [] as string[] } }))
 
@@ -384,4 +386,16 @@ it('gives the same verdict after an object arrives in a store borrowed through a
   const fresh = await judge(join(root, 'empty'))
   expect(JSON.parse(fresh).details[0]).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
   expect(await judge(warm)).toBe(fresh)
+})
+
+it('drops the largest answers until the saved file is small enough to be read back', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-compressed-'))
+  dirs.push(root)
+  process.env['CODEBURN_CACHE_DIR'] = join(root, 'cache')
+  // Under the 48 MB uncompressed cap, yet about 18 MB compressed.
+  const byFull = new Map([['small', 'kept'], ...[0, 1, 2].map(i => [`big-${i}`, randomBytes(6 * 1024 * 1024).toString('base64')] as [string, string])])
+  writeRepoFile('/repo', new Map([['/repo', { fingerprint: { stable: 's', full: 'f' }, byStable: new Map(), byFull }]]), false)
+  const saved = readRepoFile('/repo')['/repo']
+  expect(saved?.byFull['small']).toBe('kept')
+  expect(Object.keys(saved!.byFull)).toHaveLength(3)
 })

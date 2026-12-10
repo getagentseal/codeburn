@@ -61,7 +61,8 @@ export function readRepoFile(repo: string): Record<string, Section> {
 
 /**
  * Saves each folder's answers, this run's over what the file held, dropping
- * the largest while the whole is over the file cap; gzip-compressed and
+ * the largest while the whole is over the file cap or, compressed, over the
+ * read limit; gzip-compressed and
  * atomic, so of two runs the last writer wins. With nothing new, only marks
  * the file used. Never throws.
  */
@@ -83,16 +84,25 @@ export function writeRepoFile(repo: string, sections: Map<string, { fingerprint:
     }
     const answers = Object.values(next).flatMap(section => [section.byStable, section.byFull].flatMap(answers =>
       Object.entries(answers).map(([key, value]) => ({ answers, key, size: Buffer.byteLength(JSON.stringify(key)) + Buffer.byteLength(JSON.stringify(value)) + 2 }))))
+    answers.sort((a, b) => b.size - a.size)
     let total = answers.reduce((sum, answer) => sum + answer.size, 0)
-    for (const answer of answers.sort((a, b) => b.size - a.size)) {
-      if (total <= MAX_FILE_BYTES) break
-      delete answer.answers[answer.key]
-      total -= answer.size
+    let budget = MAX_FILE_BYTES
+    let dropped = 0
+    let body: Buffer
+    for (;;) {
+      for (; dropped < answers.length && total > budget; dropped++) {
+        delete answers[dropped]!.answers[answers[dropped]!.key]
+        total -= answers[dropped]!.size
+      }
+      body = gzipSync(JSON.stringify({ version: VERSION, repo, cwds: next } satisfies RepoFile))
+      if (body.length <= MAX_COMPRESSED_BYTES || dropped === answers.length) break
+      // Each pass drops at least one answer, scaled so one more compression usually fits.
+      budget = total * MAX_COMPRESSED_BYTES / body.length
     }
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
     const tmp = `${target}.${randomBytes(6).toString('hex')}.tmp`
     try {
-      writeFileSync(tmp, gzipSync(JSON.stringify({ version: VERSION, repo, cwds: next } satisfies RepoFile)), { mode: 0o600 })
+      writeFileSync(tmp, body, { mode: 0o600 })
       renameSync(tmp, target)
     } catch {
       rmSync(tmp, { force: true })
