@@ -97,6 +97,22 @@ call. Large image results and search result arrays stay out of the compact
 decoded entry; the decoder scans direct id/type/kind fields and copies only
 bounded field windows.
 
+## Recorded effort
+
+`turn_context` records the reasoning effort selected for the turn
+(`payload.effort`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+`max`, `ultra`). The parser binds it to the calls that turn produced —
+by `turn_id` on the `token_usage_record` path, by the active context on
+the legacy `token_count` path — and only when the context's model matches
+the call's model. A context with no usable level clears the active
+setting instead of carrying an older one forward, fork-replayed contexts
+establish nothing for the fork's own calls, and unmatched compaction
+requests stay unrecorded. The level is display metadata on the call
+(`effort`, shown by `codeburn sessions`); it never changes tokens, calls,
+or cost, and it is never inferred from current config or thinking-token
+counts. The active context and a bounded turn map ride the append-resume
+state so a resumed decode binds the same levels as a full one.
+
 ## Quirks
 
 - Newer Codex builds emit one `token_usage_record` per model response with a `response_id`. Those records are the preferred usage source from the first usable record onward; earlier `token_count` events in a mixed rollout still count, and malformed records leave the legacy fallback active.

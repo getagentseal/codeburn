@@ -89,6 +89,12 @@ export type JournalEntry = {
   promptId?: string
   message?: AssistantMessageContent | { role: 'user'; content: string | ContentBlock[] }
   isSidechain?: boolean
+  /// Claude Code: reasoning effort recorded on this assistant entry (root
+  /// level, not inside `message`). `perTurnEffort` is the turn override: a
+  /// non-null value wins, null/absent falls back to `effort`. Raw values are
+  /// carried through compaction and validated at call construction.
+  effort?: unknown
+  perTurnEffort?: unknown
   [key: string]: unknown
 }
 
@@ -196,6 +202,10 @@ export type ParsedApiCall = {
   /// effective route's default; absent here means the provider stated no
   /// fact, never that the call is unbilled.
   billing?: BillingMode
+  /// Reasoning effort the provider recorded for this call (see
+  /// ParsedProviderCall.effort). Display metadata only; absent means the
+  /// log recorded no usable level for this call.
+  effort?: string
 }
 
 /// A commit id as git prints it, and how many one shell call may carry.

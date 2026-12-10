@@ -739,7 +739,7 @@ function extractObjectFields(
   return captured
 }
 
-const LARGE_ROOT_FIELDS = ['type', 'timestamp', 'sessionId', 'cwd', 'gitBranch', 'attachment', 'message', 'isSidechain', 'promptSource', 'version'] as const
+const LARGE_ROOT_FIELDS = ['type', 'timestamp', 'sessionId', 'cwd', 'gitBranch', 'attachment', 'message', 'isSidechain', 'promptSource', 'version', 'effort', 'perTurnEffort'] as const
 const LARGE_ASSISTANT_MESSAGE_FIELDS = ['model', 'usage', 'id', 'content', 'stop_reason'] as const
 
 // Claude Code before 2.1.307 never wrote the final usage of a subagent message:
@@ -810,6 +810,19 @@ function parseLargeJsonl(line: string | Buffer): JournalEntry | null {
   if (cwd !== undefined) entry.cwd = cwd
   if (gitBranch !== undefined) entry.gitBranch = gitBranch
   if (promptSource !== undefined) entry.promptSource = promptSource
+  // Recorded effort rides at root level; carry the raw scalar (or null) so
+  // parseApiCall applies the override/fallback rule. Non-scalar values are
+  // malformed evidence and stay absent, which reads as unrecorded.
+  for (const field of ['effort', 'perTurnEffort'] as const) {
+    const bounds = root[field]
+    if (!bounds) continue
+    if (bounds.kind === 'scalar' && source.slice(bounds.start, bounds.end) === 'null') entry[field] = null
+    else if (bounds.kind === 'string') {
+      const value = readJsonString(source, bounds)
+      if (value !== undefined) entry[field] = value
+    }
+    // Object/array/number/bool values are malformed evidence: stay absent.
+  }
   const addedNames = extractLargeAddedNames(source, root['attachment'])
   if (addedNames.length > 0) {
     ;(entry as Record<string, unknown>)['attachment'] = { type: 'deferred_tools_delta', addedNames }
@@ -1203,6 +1216,10 @@ export function compactEntry(raw: JournalEntry): JournalEntry {
   if (raw.cwd !== undefined) entry.cwd = raw.cwd
   // Preserved so groupIntoTurns can stamp each turn's git branch (rich capture).
   if (typeof raw.gitBranch === 'string' && raw.gitBranch) entry.gitBranch = raw.gitBranch
+  // Recorded effort (root level): carried raw so parseApiCall applies the
+  // override/fallback rule; only scalars survive compaction.
+  if (typeof raw.effort === 'string' || raw.effort === null) entry.effort = raw.effort
+  if (typeof raw.perTurnEffort === 'string' || raw.perTurnEffort === null) entry.perTurnEffort = raw.perTurnEffort
   // Preserved so groupIntoTurns can attribute each PR reference to its turn.
   // Only `pr-link` entries carry `prUrl`; every other field of theirs is dropped.
   if (raw.type === 'pr-link') {
@@ -1640,6 +1657,23 @@ export function collectSessionMeta(entry: JournalEntry, meta: SessionMeta): void
   }
 }
 
+const CLAUDE_EFFORT_LEVELS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
+
+// The effort recorded on an assistant entry: a non-null per-turn override
+// wins, null/absent falls back to the base field, and a malformed non-null
+// override is evidence of no usable setting. Inline sidechain entries never
+// supply the parent session's effort; a standalone child transcript reads
+// its own fields (its entries are not marked sidechain in its own file).
+function claudeRecordedEffort(entry: JournalEntry): string | undefined {
+  if (entry.isSidechain === true) return undefined
+  const override = entry.perTurnEffort
+  if (override !== undefined && override !== null) {
+    return typeof override === 'string' && CLAUDE_EFFORT_LEVELS.has(override) ? override : undefined
+  }
+  const base = entry.effort
+  return typeof base === 'string' && CLAUDE_EFFORT_LEVELS.has(base) ? base : undefined
+}
+
 export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, ToolResultMeta>): ParsedApiCall | null {
   if (entry.type !== 'assistant') return null
   const msg = entry.message as AssistantMessageContent | undefined
@@ -1725,6 +1759,7 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
     }
   }
 
+  const recordedEffort = claudeRecordedEffort(entry)
   return applyLocalModelSavings({
     provider: 'claude',
     model: msg.model,
@@ -1749,6 +1784,7 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
     ...(userModified ? { userModified: true } : {}),
     ...(toolErrors ? { toolErrors } : {}),
     ...(outputIsEstimated ? { isEstimated: true } : {}),
+    ...(recordedEffort ? { effort: recordedEffort } : {}),
   })
 }
 
@@ -3066,6 +3102,7 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.requestCount != null ? { requestCount: call.requestCount } : {}),
     ...(call.route ? { route: call.route } : {}),
     ...(call.billing ? { billing: call.billing } : {}),
+    ...(call.effort ? { effort: call.effort } : {}),
     ...(call.requestMultiplier != null ? { requestMultiplier: call.requestMultiplier } : {}),
     ...(call.compactedAt ? { compactedAt: call.compactedAt } : {}),
     ...(call.initiator ? { initiator: call.initiator } : {}),
@@ -3114,6 +3151,7 @@ function apiCallToCachedCall(call: ParsedApiCall): CachedCall {
     ...(call.nanoAiu != null ? { nanoAiu: call.nanoAiu } : {}),
     ...(call.route ? { route: call.route } : {}),
     ...(call.billing ? { billing: call.billing } : {}),
+    ...(call.effort ? { effort: call.effort } : {}),
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
     toolWaitMs: call.toolWaitMs,
@@ -3260,6 +3298,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     ...(call.requestCount != null ? { requestCount: call.requestCount } : {}),
     ...(call.route ? { route: call.route } : {}),
     ...(call.billing ? { billing: call.billing } : {}),
+    ...(call.effort ? { effort: call.effort } : {}),
     ...(call.supplementaryAccounting || isHermesObservationKey(call.deduplicationKey)
       ? { supplementaryAccounting: true }
       : {}),

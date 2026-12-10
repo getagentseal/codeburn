@@ -143,6 +143,11 @@ export type ParsedProviderCall = {
   // Exact provider-recorded cwd, kept separately because projectPath may later
   // canonicalize a linked worktree to its main repository.
   workingDirectory?: string
+  // Reasoning effort the provider recorded for this call, validated against
+  // the provider's own level vocabulary at parse time. Display metadata
+  // only: never inferred from current config or token counts, and absent
+  // means "not recorded", never a default. Omitted when unrecorded.
+  effort?: string
   activeDurationMs?: number
   activeGeneratedTokens?: number
   toolWaitMs?: number

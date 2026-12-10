@@ -69,6 +69,16 @@ prompt the user typed. Turns represent API usage, so a queued prompt with no fol
 assistant API call is omitted, just like an ordinary user message with no
 assistant call.
 
+Assistant entries also record the reasoning effort selected for the
+request at the entry's root level: `effort`, with `perTurnEffort` as the
+turn override (a non-null override wins, null falls back to `effort`).
+The parser validates the level (`low`, `medium`, `high`, `xhigh`, `max`)
+and carries it on the call as display metadata shown by
+`codeburn sessions`; it never changes tokens, calls, or cost. Inline
+sidechain entries never supply the parent session's effort, while a
+standalone subagent transcript reads its own fields. Older logs without
+these fields simply read as unrecorded.
+
 ## Pricing
 
 Claude Code reports total cache-write tokens in `usage.cache_creation_input_tokens`.

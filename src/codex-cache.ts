@@ -80,7 +80,9 @@ import { isWslUncPath } from './wsl.js'
 // a cumulative field the record omits counts as unchanged, not as zero, a
 // restart zeroes every counter and starts a new key epoch, and measured usage
 // replaces a ping estimate of the same turn.
-export const CODEX_CACHE_VERSION = 25
+// v26: the effort recorded on each turn_context rides on its calls as display
+// metadata; v25 entries hold no effort, so they must reparse to gain it.
+export const CODEX_CACHE_VERSION = 26
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`

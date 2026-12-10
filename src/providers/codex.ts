@@ -150,6 +150,9 @@ type CodexEntry = {
     /// Raw shape of the `thread_settings_applied` payload; only the service
     /// tier is read off it.
     thread_settings?: { service_tier?: string }
+    /// turn_context: the reasoning effort recorded for the turn. Validated
+    /// against the known level vocabulary where it is bound to a call.
+    effort?: string
     item?: Record<string, unknown>
     invocation?: { server?: string; tool?: string }
     content?: Array<{ type?: string; text?: string }>
@@ -471,6 +474,17 @@ function speedForServiceTier(tier: string): 'standard' | 'fast' | 'flex' | 'ultr
   return tier === 'priority' || tier === 'fast' ? 'fast' : 'standard'
 }
 
+const CODEX_EFFORT_LEVELS: ReadonlySet<string> = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+
+// The effort recorded on a turn_context payload, validated against the known
+// vocabulary. Anything else (missing, null, unknown, non-string) records no
+// level: the turn's calls stay unrecorded rather than inheriting an older
+// setting or a guessed default.
+function codexRecordedEffort(payload: CodexEntry['payload']): string | undefined {
+  const effort = payload?.effort
+  return typeof effort === 'string' && CODEX_EFFORT_LEVELS.has(effort) ? effort : undefined
+}
+
 function parseCodexLine(line: string | Buffer): CodexEntry | null {
   if (typeof line === 'string') {
     const trimmed = line.trim()
@@ -590,6 +604,11 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       // a tier.
       serviceTier: type === 'event_msg' && payloadType === 'thread_settings_applied'
         ? getRawJsonStringField(getRawPayloadFieldWindow(line, 'thread_settings') ?? '', 'service_tier')
+        : undefined,
+      // turn_context effort sits at payload depth 1; the type guard keeps a
+      // same-name key inside another event's bulk from reading as a level.
+      effort: type === 'turn_context'
+        ? getRawJsonStringField(pHead, 'effort')
         : undefined,
       // On mcp_tool_call_end a coincidental `duration_ms` inside the large
       // invocation.arguments object can shadow the payload-level duration, so the
@@ -751,6 +770,15 @@ type CodexResumeState = {
   /// (priority) turns as Fast. Optional so a resume state written before the
   /// field existed still decodes; absent reads as the default (standard) tier.
   serviceTier?: string
+  /// Recorded effort of the most recent turn_context, as [turn_id, model,
+  /// level] with level null when that context recorded none. Rides the
+  /// resume so an appended tail binds effort exactly as a full decode
+  /// would. Optional so older resume states still decode (absent reads as
+  /// no context, i.e. unrecorded).
+  effortContext?: [string | null, string | null, string | null]
+  /// Bounded turn_id -> [model, level] map for contexts whose usage records
+  /// arrive after later contexts. Optional like effortContext.
+  effortContexts?: Record<string, [string | null, string | null]>
   prevInput: number
   prevCached: number
   prevCacheWrite: number
@@ -822,6 +850,20 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && (v['prevInfoIdentity'] === undefined || v['prevInfoIdentity'] === null || typeof v['prevInfoIdentity'] === 'string')
     && (v['hasTokenUsageRecord'] === undefined || typeof v['hasTokenUsageRecord'] === 'boolean')
     && (v['serviceTier'] === undefined || typeof v['serviceTier'] === 'string')
+    && (v['effortContext'] === undefined || (
+      Array.isArray(v['effortContext'])
+      && v['effortContext'].length === 3
+      && v['effortContext'].every(part => part === null || typeof part === 'string')
+    ))
+    && (v['effortContexts'] === undefined || (
+      typeof v['effortContexts'] === 'object'
+      && v['effortContexts'] !== null
+      && !Array.isArray(v['effortContexts'])
+      && Object.values(v['effortContexts'] as Record<string, unknown>).every(pair =>
+        Array.isArray(pair)
+        && pair.length === 2
+        && pair.every(part => part === null || typeof part === 'string'))
+    ))
     && typeof v['prevInput'] === 'number'
     && typeof v['prevCached'] === 'number'
     && typeof v['prevCacheWrite'] === 'number'
@@ -923,6 +965,25 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // one can change mid-file, so a resume that starts after the change must
       // not fall back to standard.
       let serviceTier: string = resume?.state.serviceTier ?? 'default'
+      // Recorded effort contexts from turn_context lines: the latest context
+      // plus a bounded turn_id map for usage records that arrive after later
+      // contexts. Both ride CodexResumeState so an append resume binds the
+      // same levels a full decode would.
+      let effortContext: [string | null, string | null, string | null] | undefined = resume?.state.effortContext
+        ? [...resume.state.effortContext] as [string | null, string | null, string | null]
+        : undefined
+      const effortContexts = new Map<string, [string | null, string | null]>(
+        resume?.state.effortContexts
+          ? Object.entries(resume.state.effortContexts).map(([k, pair]) => [k, [...pair] as [string | null, string | null]])
+          : [],
+      )
+      const effortForTurn = (turnId: string | undefined, model: string): string | undefined => {
+        if (turnId) {
+          const hit = effortContexts.get(turnId)
+          return hit && hit[0] === model ? hit[1] ?? undefined : undefined
+        }
+        return effortContext && effortContext[1] === model ? effortContext[2] ?? undefined : undefined
+      }
       let prevInput = resume?.state.prevInput ?? 0
       let prevCached = resume?.state.prevCached ?? 0
       let prevCacheWrite = resume?.state.prevCacheWrite ?? 0
@@ -1079,6 +1140,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const cacheWriteInputTokens = Math.max(0, Math.min(cacheWriteTokens, uncachedInputTokens))
 
         const model = resolveModel(entry.payload, sessionModel)
+        const recordedEffort = effortForTurn(entry.payload?.turn_id, model)
         const timestamp = entry.timestamp ?? ''
         const pricingModel = pricingModelAt(model, timestamp)
         // Only move tokens into the cache-write bucket when the pricing
@@ -1135,6 +1197,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           ...(pendingLocRemoved ? { locRemoved: pendingLocRemoved } : {}),
           ...(pendingEditFailed ? { editFailed: pendingEditFailed } : {}),
           ...(model.toLowerCase() === 'gpt-reserve' ? { costIsEstimated: true } : {}),
+          ...(recordedEffort ? { effort: recordedEffort } : {}),
         })
         taskGeneratedTokens += billableOutputTokens('codex', outputTokens, reasoningTokens)
 
@@ -1230,6 +1293,22 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
         if (entry.type === 'turn_context' && typeof entry.payload?.model === 'string') {
           sessionModel = entry.payload.model
+          // Record the turn's effort evidence. A replayed parent context
+          // establishes nothing for the fork's own calls, and a context with
+          // no usable level clears the active setting rather than carrying
+          // an older one forward.
+          const ctxTurnId = typeof entry.payload.turn_id === 'string' && entry.payload.turn_id && entry.payload.turn_id.length <= 512 ? entry.payload.turn_id : null
+          const ctxLevel = isForkReplay ? null : (codexRecordedEffort(entry.payload) ?? null)
+          effortContext = [ctxTurnId, entry.payload.model, ctxLevel]
+          if (ctxTurnId) {
+            effortContexts.delete(ctxTurnId)
+            effortContexts.set(ctxTurnId, [entry.payload.model, ctxLevel])
+            while (effortContexts.size > 32) {
+              const oldest = effortContexts.keys().next().value
+              if (oldest === undefined) break
+              effortContexts.delete(oldest)
+            }
+          }
           continue
         }
 
@@ -1317,6 +1396,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             prevInfoIdentity,
             hasTokenUsageRecord,
             serviceTier,
+            ...(effortContext ? { effortContext: [...effortContext] as [string | null, string | null, string | null] } : {}),
+            ...(effortContexts.size > 0 ? { effortContexts: Object.fromEntries([...effortContexts].map(([k, pair]) => [k, [...pair]])) } : {}),
             prevInput,
             prevCached,
             prevCacheWrite,
@@ -1591,6 +1672,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               ...(pendingLocAdded ? { locAdded: pendingLocAdded } : {}),
               ...(pendingLocRemoved ? { locRemoved: pendingLocRemoved } : {}),
               ...(pendingEditFailed ? { editFailed: pendingEditFailed } : {}),
+              ...((() => { const effort = effortForTurn(entry.payload?.turn_id, model); return effort ? { effort } : {} })()),
             })
             pingEstimates.push(pendingTaskCalls.at(-1)!)
             taskGeneratedTokens += estOutput
