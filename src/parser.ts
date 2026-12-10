@@ -525,9 +525,11 @@ function extractLargeToolBlocks(source: JsonSource, contentBounds: JsonValueBoun
           const skillName = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'name'), 200)
           if (skill !== undefined) input['skill'] = skill
           if (skillName !== undefined) input['name'] = skillName
-        } else if (name === 'Read' || name === 'FileReadTool' || EDIT_TOOLS.has(name)) {
-          const filePath = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'file_path'), FILE_PATH_CAP)
-          if (filePath !== undefined) input['file_path'] = filePath
+        } else if (name === 'Read' || name === 'FileReadTool' || name === 'MultiEdit' || EDIT_TOOLS.has(name)) {
+          for (const key of FILE_PATH_KEYS) {
+            const filePath = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, key), FILE_PATH_CAP)
+            if (filePath !== undefined) input[key] = filePath
+          }
         } else if (name === 'Agent' || name === 'Task') {
           const subagentType = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'subagent_type'), 200)
           if (subagentType !== undefined) input['subagent_type'] = subagentType
@@ -1155,6 +1157,8 @@ export function shouldSkipLine(line: string, threshold: string): boolean {
 const USER_TEXT_CAP = 2000
 const BASH_COMMAND_CAP = 16_000
 const FILE_PATH_CAP = 2000
+// A notebook edit names its file `notebook_path`.
+const FILE_PATH_KEYS = ['file_path', 'notebook_path'] as const
 const MAX_TOOL_BLOCKS = 500
 const MAX_ADDED_NAMES = 1000
 // Far above what Claude Code keeps of a command's output; bounds one decoded string.
@@ -1250,9 +1254,9 @@ export function compactEntry(raw: JournalEntry): JournalEntry {
       const ri = (tb.input ?? {}) as Record<string, unknown>
       if (typeof ri['skill'] === 'string') input['skill'] = (ri['skill'] as string).slice(0, 200)
       if (typeof ri['name'] === 'string') input['name'] = (ri['name'] as string).slice(0, 200)
-    } else if (tb.name === 'Read' || tb.name === 'FileReadTool' || EDIT_TOOLS.has(tb.name)) {
+    } else if (tb.name === 'Read' || tb.name === 'FileReadTool' || tb.name === 'MultiEdit' || EDIT_TOOLS.has(tb.name)) {
       const ri = (tb.input ?? {}) as Record<string, unknown>
-      if (typeof ri['file_path'] === 'string') input['file_path'] = (ri['file_path'] as string).slice(0, FILE_PATH_CAP)
+      for (const key of FILE_PATH_KEYS) if (typeof ri[key] === 'string') input[key] = (ri[key] as string).slice(0, FILE_PATH_CAP)
     } else if (tb.name === 'Agent' || tb.name === 'Task') {
       const ri = (tb.input ?? {}) as Record<string, unknown>
       if (typeof ri['subagent_type'] === 'string') input['subagent_type'] = (ri['subagent_type'] as string).slice(0, 200)
@@ -1679,7 +1683,8 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
     .map(b => {
       const call: ToolCall = { tool: b.name }
       const inp = (b.input ?? {}) as Record<string, unknown>
-      if (typeof inp['file_path'] === 'string') call.file = inp['file_path'] as string
+      const file = inp['file_path'] ?? inp['notebook_path']
+      if (typeof file === 'string') call.file = file
       if (typeof inp['command'] === 'string') {
         call.command = inp['command'] as string
         const { commits, printed } = toolResultMeta?.get(b.id) ?? {}

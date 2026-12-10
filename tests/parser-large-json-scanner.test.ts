@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { collectToolResultMeta, compactEntry, parseJsonlLine, type ToolResultMeta } from '../src/parser.js'
+import { collectToolResultMeta, compactEntry, parseApiCall, parseJsonlLine, type ToolResultMeta } from '../src/parser.js'
 
 function largeUserLine(): string {
   return JSON.stringify({
@@ -154,5 +154,27 @@ describe('large JSONL compact scanner', () => {
     expect(meta(line('x'.repeat(40_000)))).toEqual(normal)
     expect(meta(Buffer.from(line('x'.repeat(40_000))))).toEqual(normal)
     expect(JSON.stringify(compactEntry(parseJsonlLine(Buffer.from(line('x'.repeat(40_000))))!))).not.toContain('secret output text')
+  })
+
+  it('keeps the capped file path of a MultiEdit and a notebook edit, the same in the normal and the large-line path', () => {
+    const long = '/tmp/' + 'p'.repeat(3_000)
+    const line = (padding: string) => JSON.stringify({
+      type: 'assistant', sessionId: 's1', timestamp: '2026-05-01T00:00:01Z', cwd: '/repo',
+      message: {
+        id: 'm1', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5',
+        content: [
+          { type: 'text', text: padding },
+          { type: 'tool_use', id: 'e1', name: 'MultiEdit', input: { file_path: '/repo/a.ts', edits: [{ old_string: 'drop me', new_string: 'x' }] } },
+          { type: 'tool_use', id: 'n1', name: 'NotebookEdit', input: { notebook_path: '/repo/b.ipynb', new_source: 'drop me' } },
+          { type: 'tool_use', id: 'e2', name: 'MultiEdit', input: { file_path: long, edits: [] } },
+        ],
+        usage: { input_tokens: 100, output_tokens: 20 },
+      },
+    })
+    const files = (raw: string | Buffer) => parseApiCall(compactEntry(parseJsonlLine(raw)!))!.toolSequence!.flat().map(t => t.file)
+    const expected = ['/repo/a.ts', '/repo/b.ipynb', long.slice(0, 2_000)]
+    expect(files(line('short'))).toEqual(expected)
+    expect(files(Buffer.from(line('x'.repeat(40_000))))).toEqual(expected)
+    expect(JSON.stringify(compactEntry(parseJsonlLine(line('short'))!))).not.toContain('drop me')
   })
 })
