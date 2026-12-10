@@ -89,6 +89,11 @@ async function categorize(repoDir: string, session: SessionSummary): Promise<str
   parseAllSessionsMock.mockResolvedValue(projectOf([session], repoDir))
   const summary = await computeYield(RANGE)
   expect(summary.details).toHaveLength(1)
+  for (const category of ['productive', 'reverted', 'abandoned'] as const) {
+    const parts = Object.values(summary[category].byEvidence!)
+    expect({ cost: parts.reduce((sum, part) => sum + part.cost, 0), sessions: parts.reduce((sum, part) => sum + part.sessions, 0) })
+      .toEqual({ cost: summary[category].cost, sessions: summary[category].sessions })
+  }
   return summary.details[0]!.category
 }
 

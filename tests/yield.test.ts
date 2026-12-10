@@ -154,4 +154,33 @@ describe('buildYieldJsonReport', () => {
     expect(quiet).not.toMatch(/Not merged yet/)
     expect(quiet).toMatch(/No commit:/)
   })
+
+  it('totals shipped, reverted and unshipped spend by evidence, and prints shipped as proven, matched and inferred', () => {
+    const none = { cost: 0, sessions: 0 }
+    const byEvidence = (parts: Partial<Record<string, { cost: number; sessions: number }>>) => ({
+      recorded: none, confirmed: none, 'commit-call': none, 'edited-files': none, 'time-window': none, family: none, none, ...parts,
+    })
+    const summary: YieldSummary = {
+      productive: { cost: 10, sessions: 5, byFamily: { cost: 1, sessions: 1 }, byEvidence: byEvidence({ recorded: { cost: 4, sessions: 2 }, confirmed: { cost: 2, sessions: 1 }, 'edited-files': { cost: 1, sessions: 1 }, family: { cost: 1, sessions: 1 }, none: { cost: 2, sessions: 0 } }) },
+      reverted: { ...none, byFamily: none, byEvidence: byEvidence({}) },
+      abandoned: { cost: 3, sessions: 2, byFamily: none, byEvidence: byEvidence({ 'time-window': { cost: 1, sessions: 1 }, none: { cost: 2, sessions: 1 } }), unmerged: { cost: 1, sessions: 1 }, noCommit: { cost: 2, sessions: 1 } },
+      ambiguous: none,
+      untracked: none,
+      total: { cost: 13, sessions: 7 },
+      details: [],
+    }
+    const report = buildYieldJsonReport(summary, 'Today', { start: new Date('2026-06-14T00:00:00.000Z'), end: new Date('2026-06-14T23:59:59.999Z') })
+
+    for (const category of ['productive', 'reverted', 'abandoned'] as const) {
+      const bucket = report.summary[category]
+      const parts = Object.values(bucket.byEvidence!)
+      expect(Object.keys(bucket.byEvidence!)).toEqual(['recorded', 'confirmed', 'commit-call', 'edited-files', 'time-window', 'family', 'none'])
+      expect(parts.reduce((sum, part) => sum + part.costUSD, 0)).toBe(bucket.costUSD)
+    }
+    expect(report.summary.productive.byEvidence!.recorded).toEqual({ costUSD: 4, sessions: 2, costPercent: 30.8, sessionPercent: 28.6 })
+
+    const text = formatYieldSummary(summary)
+    expect(text).toMatch(/shipped to main, of which 1 sessions through their family\n +\$4\.00 proven, \$3\.00 matched, \$3\.00 inferred\n/)
+    expect(formatYieldSummary({ ...summary, productive: { cost: 10, sessions: 5 } })).not.toMatch(/proven/)
+  })
 })

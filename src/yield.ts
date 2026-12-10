@@ -41,10 +41,13 @@ export type SessionYield = {
 
 type YieldBucket = { cost: number; sessions: number }
 
+/** `none`: a verdict that rests on no credited commit (no commit, or rescued by a merged branch). */
+type ByEvidence<T> = Record<YieldEvidence | 'none', T>
+
 export type YieldSummary = {
-  productive: YieldBucket & { byFamily?: YieldBucket }
-  reverted: YieldBucket & { byFamily?: YieldBucket }
-  abandoned: YieldBucket & { byFamily?: YieldBucket; unmerged?: YieldBucket; noCommit?: YieldBucket }
+  productive: YieldBucket & { byFamily?: YieldBucket; byEvidence?: ByEvidence<YieldBucket> }
+  reverted: YieldBucket & { byFamily?: YieldBucket; byEvidence?: ByEvidence<YieldBucket> }
+  abandoned: YieldBucket & { byFamily?: YieldBucket; byEvidence?: ByEvidence<YieldBucket>; unmerged?: YieldBucket; noCommit?: YieldBucket }
   ambiguous: YieldBucket
   untracked: YieldBucket & { reasons?: Record<UntrackedReason, YieldBucket> }
   total: YieldBucket
@@ -58,9 +61,9 @@ export type YieldJsonReport = {
     end: string
   }
   summary: {
-    productive: YieldBucketJson & { byFamily?: YieldBucketJson }
-    reverted: YieldBucketJson & { byFamily?: YieldBucketJson }
-    abandoned: YieldBucketJson & { byFamily?: YieldBucketJson; unmerged?: YieldBucketJson; noCommit?: YieldBucketJson }
+    productive: YieldBucketJson & { byFamily?: YieldBucketJson; byEvidence?: ByEvidence<YieldBucketJson> }
+    reverted: YieldBucketJson & { byFamily?: YieldBucketJson; byEvidence?: ByEvidence<YieldBucketJson> }
+    abandoned: YieldBucketJson & { byFamily?: YieldBucketJson; byEvidence?: ByEvidence<YieldBucketJson>; unmerged?: YieldBucketJson; noCommit?: YieldBucketJson }
     ambiguous: YieldBucketJson
     untracked: YieldBucketJson & { reasons?: Record<UntrackedReason, YieldBucketJson> }
     total: { costUSD: number; sessions: number }
@@ -1322,10 +1325,11 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   await reportUnmatchedProjectPatterns(parsed, projectFilter, excludeFilter, () => cachedProjectIdentitiesForRange(range))
   const projects = filterProjectsByName(parsed, projectFilter, excludeFilter)
 
+  const byEvidence = () => Object.fromEntries([...YIELD_EVIDENCE, 'none'].map(route => [route, { cost: 0, sessions: 0 }])) as ByEvidence<YieldBucket>
   const summary: YieldSummary = {
-    productive: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 } },
-    reverted: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 } },
-    abandoned: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 }, unmerged: { cost: 0, sessions: 0 }, noCommit: { cost: 0, sessions: 0 } },
+    productive: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 }, byEvidence: byEvidence() },
+    reverted: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 }, byEvidence: byEvidence() },
+    abandoned: { cost: 0, sessions: 0, byFamily: { cost: 0, sessions: 0 }, byEvidence: byEvidence(), unmerged: { cost: 0, sessions: 0 }, noCommit: { cost: 0, sessions: 0 } },
     ambiguous: { cost: 0, sessions: 0 },
     untracked: { cost: 0, sessions: 0, reasons: Object.fromEntries(UNTRACKED_REASONS.map(reason => [reason, { cost: 0, sessions: 0 }])) as Record<UntrackedReason, YieldBucket> },
     total: { cost: 0, sessions: 0 },
@@ -1776,6 +1780,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       : basis === 'family' ? 'family'
       : YIELD_EVIDENCE.find(route => (deciding.length > 0 ? deciding : verdict).some(c => (member.credits.get(c.sha)?.route ?? 'time-window') === route))
     if (state) add(state === 'unmerged' ? summary.abandoned.unmerged! : summary.abandoned.noCommit!)
+    if (category !== 'ambiguous' && category !== 'untracked') add(summary[category].byEvidence![evidence ?? 'none'])
 
     summary.details.push({
       sessionId: member.session.sessionId,
@@ -1804,6 +1809,8 @@ const REASON_WORDS: Record<UntrackedReason, string> = {
   'no-edits': 'used no edit or write tool (shell commands are not inspected)',
 }
 
+const MATCHED: ReadonlyArray<YieldEvidence> = ['confirmed', 'commit-call', 'edited-files']
+
 export function formatYieldSummary(summary: YieldSummary): string {
   const { productive, reverted, abandoned, ambiguous, untracked, total } = summary
 
@@ -1815,6 +1822,11 @@ export function formatYieldSummary(summary: YieldSummary): string {
     const bucket = untracked.reasons?.[reason]
     return bucket?.sessions ? [`${' '.repeat(18)}${fmt(bucket.cost).padStart(8)} - ${bucket.sessions} sessions: ${REASON_WORDS[reason]}`] : []
   })
+  // Proven: the tool recorded the commit; matched: its message or files; inferred: everything else, so the three add up to productive.
+  const shipped = productive.byEvidence
+  const proven = shipped?.recorded.cost ?? 0
+  const matched = MATCHED.reduce((sum, route) => sum + (shipped?.[route].cost ?? 0), 0)
+  const shippedSplit = shipped && productive.sessions ? [`${' '.repeat(18)}${fmt(proven)} proven, ${fmt(matched)} matched, ${fmt(productive.cost - proven - matched)} inferred`] : []
   // Only an unmerged verdict can come through the family: a family verdict always rests on commits.
   const unshipped = [
     abandoned.unmerged?.sessions ? [`Not merged yet: ${fmt(abandoned.unmerged.cost).padStart(8)} (${pct(abandoned.unmerged.cost)}%) - ${abandoned.unmerged.sessions} sessions with commits not on main yet${viaFamily(abandoned)}`] : [],
@@ -1824,6 +1836,7 @@ export function formatYieldSummary(summary: YieldSummary): string {
   const lines = [
     '',
     `Productive:     ${fmt(productive.cost).padStart(8)} (${pct(productive.cost)}%) - ${productive.sessions} sessions shipped to main${viaFamily(productive)}`,
+    ...shippedSplit,
     `Reverted:       ${fmt(reverted.cost).padStart(8)} (${pct(reverted.cost)}%) - ${reverted.sessions} sessions were reverted`,
     ...unshipped,
     `Ambiguous:      ${fmt(ambiguous.cost).padStart(8)} (${pct(ambiguous.cost)}%) - ${ambiguous.sessions} sessions lost commits to concurrent sessions`,
@@ -1855,9 +1868,10 @@ export function buildYieldJsonReport(
       : 0,
   })
 
-  const withFamily = (value: YieldBucket & { byFamily?: YieldBucket }) => ({
+  const withFamily = (value: YieldBucket & { byFamily?: YieldBucket; byEvidence?: ByEvidence<YieldBucket> }) => ({
     ...bucket(value),
     ...(value.byFamily ? { byFamily: bucket(value.byFamily) } : {}),
+    ...(value.byEvidence ? { byEvidence: Object.fromEntries(Object.entries(value.byEvidence).map(([route, totals]) => [route, bucket(totals)])) as ByEvidence<YieldBucketJson> } : {}),
   })
 
   return {
