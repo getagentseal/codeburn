@@ -1125,7 +1125,7 @@ function nearestCommit<C extends { subject: string; committedAt: number }>(list:
  * repository, however many git commands it chains), with the `git commit`
  * calls it made there.
  */
-function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | null, folderGone: (dir: string) => boolean): WorkScan {
+function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | null, folderGone: (dir: string) => boolean, own: WorkRepo | null = null): WorkScan {
   const scan: WorkScan = { votes: new Map(), edits: new Map(), commitCalls: [], unresolved: [], ranCommit: false, edited: false, editedGone: false, hasPath: false }
   const vote = (repo: WorkRepo) => addVote(scan, repo)
   // `git commit --amend` with no message of its own keeps the subject of the
@@ -1159,7 +1159,7 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
         const voted = new Set<string>()
         for (const git of gitInvocations(tool.command)) {
           if (git.dir) scan.hasPath = true
-          const repo = git.dir ? repoOf(git.dir) : null
+          const repo = git.dir ? repoOf(git.dir) : own
           const subject = git.subject ?? (git.isCommit && git.amend ? lastSubject.get(git.dir ?? '') : undefined)
           if (git.isCommit && subject) lastSubject.set(git.dir ?? '', subject)
           const evidence = git.isCommit && subject && !(failed && git.last)
@@ -1458,17 +1458,16 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
   const familyKeyOf = new Map(judged.map((member, index) => [member, keys[index]!]))
 
-  const holdersOf = (call: { at: number; subject: string }) => [...runRepos].filter(([key, gitDir]) => {
-    const activity = activityOf(key, gitDir)
-    return activity !== null && nearestCommit(activity.list, call) !== undefined
-  })
   // Members that ran a commit call some searched repository has a match for.
   const found = new Set<JudgedSession>()
   for (const [member, scan] of scans) {
     const near = new Set([...scan.votes.keys(), ...familyRepoKeys.get(familyKeyOf.get(member)!) ?? []])
     let tied = false
     for (const call of scan.unresolved) {
-      let holders = holdersOf(call)
+      let holders = [...runRepos].filter(([key, gitDir]) => {
+        const activity = activityOf(key, gitDir)
+        return activity !== null && nearestCommit(activity.list, call) !== undefined
+      })
       if (holders.length === 0) holders = [...runRepos].filter(([key]) => near.has(key) && nearestCommit(unreachableOf(key), call) !== undefined)
       if (holders.length > 0) found.add(member)
       if (holders.length !== 1) continue
@@ -1544,19 +1543,21 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     const gitDir = member.repoKey !== null && holding.has(member.repoKey) ? runRepos.get(member.repoKey) : undefined
     const activity = gitDir && activityOf(member.repoKey!, gitDir)
     if (!activity) return []
-    const scan = scanWork(member.session, repoOf, folderGone)
-    for (const call of scan.unresolved) {
-      const holders = holdersOf(call)
-      if (holders.length === 1 && holders[0]![0] === member.repoKey) scan.commitCalls.push({ key: member.repoKey!, ...call })
-    }
+    const scan = scanWork(member.session, repoOf, folderGone, { identity: { key: member.repoKey!, gitDir }, top: gitDir })
     return [{ owner: member, key: member.repoKey!, scan, window: sessionWindow(member.session), activity }]
   })
   const labels = creditWork(inOwn, () => [], taken).credited
+  // Clones share commit ids: a label held in several keeps only a single commit call's.
+  const labelled = new Map<string, Array<{ owner: JudgedSession; key: string; route: YieldEvidence }>>()
   for (const { owner, key } of inOwn) {
     for (const c of owner.commits) {
       const route = labels.get(owner)?.get(c.sha)
-      if (route) owner.credits.set(c.sha, { route, key })
+      if (route) labelled.set(c.sha, [...(labelled.get(c.sha) ?? []), { owner, key, route }])
     }
+  }
+  for (const [sha, all] of labelled) {
+    const calls = all.filter(l => l.route !== 'edited-files')
+    for (const { owner, key, route } of all.length === 1 ? all : calls.length === 1 ? calls : []) owner.credits.set(sha, { route, key })
   }
   const unreadable = new Set([...scans].filter(([member, scan]) => !places.has(member) && failedRepos.has(topRepo(scan)?.identity.key ?? '')).map(([member]) => member))
   const remotes = new Map<string, string | null>()

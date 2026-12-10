@@ -1480,4 +1480,48 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('holder')).toMatchObject({ category: 'productive', evidence: 'time-window' })
     expect(row('rival')).toMatchObject({ category: 'ambiguous', commitCount: 0 })
   })
+
+  async function twoClones(): Promise<{ a: string; b: string }> {
+    const { target: a } = await setup()
+    await commitIn(a, 'x.txt', 'feat: in both clones', '2026-01-01T10:31:00Z')
+    const b = await mkdtemp(join(tmpdir(), 'codeburn-yield-own-clone-'))
+    dirs.push(b)
+    git(b, ['clone', '-q', a, '.'])
+    return { a, b }
+  }
+  const plainCommit: [string, Array<{ tool: string; command: string }>] = ['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: 'git commit -m "feat: in both clones"' }]]
+
+  it('(Own) counts a plain git commit as run in its own repository, even when a clone holds the commit too', async () => {
+    const { a, b } = await twoClones()
+    const row = await ownLabelOnly(own => [
+      { projectPath: a, sessions: [makeSession({ ...span('maker', '10:20', '10:40'), ...own([plainCommit]) })] },
+      { projectPath: b, sessions: [makeSession({ ...span('reader', '10:20', '10:40') })] },
+    ])
+
+    expect(row('maker')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(row('reader')).toMatchObject({ category: 'productive', evidence: 'time-window' })
+  })
+
+  it('(Own) gives one commit id a strong label in one clone only: the single commit call keeps it', async () => {
+    const { a, b } = await twoClones()
+    const row = await ownLabelOnly(own => [
+      { projectPath: a, sessions: [makeSession({ ...span('caller', '10:20', '10:40'), ...own([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: `cd ${a} && git commit -m "feat: in both clones"` }]]]) })] },
+      { projectPath: b, sessions: [makeSession({ ...span('editor', '10:20', '10:40'), ...own([['2026-01-01T10:25:00.000Z', [{ tool: 'Edit', file: join(b, 'x.txt') }]]]) })] },
+    ])
+
+    expect(row('caller')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(row('editor')).toMatchObject({ category: 'productive', evidence: 'time-window' })
+  })
+
+  it('(Own) labels no one when sessions in two clones only edited the same commit', async () => {
+    const { a, b } = await twoClones()
+    const editor = (id: string, dir: string, own: typeof worked) => makeSession({ ...span(id, '10:20', '10:40'), ...own([['2026-01-01T10:25:00.000Z', [{ tool: 'Edit', file: join(dir, 'x.txt') }]]]) })
+    const row = await ownLabelOnly(own => [
+      { projectPath: a, sessions: [editor('edit-a', a, own)] },
+      { projectPath: b, sessions: [editor('edit-b', b, own)] },
+    ])
+
+    expect(row('edit-a')).toMatchObject({ category: 'productive', evidence: 'time-window' })
+    expect(row('edit-b')).toMatchObject({ category: 'productive', evidence: 'time-window' })
+  })
 })
