@@ -1923,23 +1923,11 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
   // A credited commit counts in the repository it lives in, any other in the member's own.
   const repoOfCommit = (member: JudgedSession, c: CommitInfo, own: string) => member.credits.get(c.sha)?.key ?? own
-  const familyCommits = new Map<string, { all: CommitInfo[]; byRepo: Map<string, CommitInfo[]> }>()
-  for (const [index, member] of judged.entries()) {
-    if (member.commits.length === 0 || member.repoKey === null) continue
-    let family = familyCommits.get(keys[index]!)
-    if (!family) familyCommits.set(keys[index]!, family = { all: [], byRepo: new Map() })
-    family.all.push(...member.commits)
-    for (const c of member.commits) {
-      const repoKey = repoOfCommit(member, c, member.repoKey)
-      family.byRepo.set(repoKey, [...(family.byRepo.get(repoKey) ?? []), c])
-    }
-  }
 
-  // R6 pools: a redirected member without credited commits of its own takes the
-  // verdict of its family's commits in the repository it worked in, never
-  // anything else. Sessions R6 does not redirect keep the pools above.
-  // Only the family's root, which orchestrated the work, takes the verdict of
-  // all the family's commits when it has nowhere of its own to be judged.
+  // Family pools: a member without commits of its own takes the verdict of its
+  // family's commits in the repository it lives or worked in, never anything
+  // else. Only the family's root, which orchestrated the work, takes the verdict
+  // of all the family's commits when it has nowhere of its own to be judged.
   const workedPools = new Map<string, CommitInfo[]>()
   const workedAll = new Map<string, CommitInfo[]>()
   for (const [index, member] of judged.entries()) {
@@ -2029,8 +2017,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     } else {
       // No commits of its own: take the verdict of the family's commits in
       // this member's repository, or in any repository when it has none.
-      const family = familyCommits.get(key)
-      const pool = member.repoKey === null ? family?.all : family?.byRepo.get(member.repoKey)
+      const pool = member.repoKey === null ? workedAll.get(key) : workedPools.get(`${key}\0${member.repoKey}`)
       if (pool?.length) basis = 'family'
       if (pool?.length) verdict = pool
       category = pool?.length ? categorizeSession(true, pool, false).category : judgeAlone(member, key)

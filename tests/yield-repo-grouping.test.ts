@@ -1624,6 +1624,34 @@ describe('yield R6: a session whose own folder has no history is judged where it
 
     expect(summary.details[0]).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
   }, 60_000)
+
+  it('gives a member started in a repository with no commit of its own the verdict of a family member that worked there from outside any repository', async () => {
+    const { start, target } = await setup()
+    await commitIn(target, 'p.txt', 'feat: by the parent', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'r.txt', 'feat: recorded by the parent', '2026-01-01T11:31:00Z')
+    const x = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 'h.txt', 'feat: by the helper', '2026-01-01T12:31:00Z')
+    const quiet = { firstTimestamp: '2026-01-01T20:00:00.000Z', lastTimestamp: '2026-01-01T20:10:00.000Z' }
+    const childOf = (id: string, parent: string, extra: Partial<SessionSummary>) => makeSession({
+      sessionId: id, isSidechain: true, parentSessionId: parent,
+      lineage: { parentSessionId: parent, role: 'child', evidence: 'provider-recorded' }, ...extra,
+    })
+    const { summary } = await run([
+      { projectPath: start, sessions: [
+        makeSession({ sessionId: 'calling-parent', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: by the parent') }]]]) }),
+        makeSession({ sessionId: 'recording-parent', ...worked([['2026-01-01T11:30:30.000Z', [{ tool: 'Bash', command: 'git commit -F msg.txt', commits: [x] }]]]) }),
+        childOf('outside-helper', 'idle-parent', worked([['2026-01-01T12:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: by the helper') }]]])),
+      ] },
+      { projectPath: target, sessions: [
+        childOf('helper-of-caller', 'calling-parent', quiet),
+        childOf('helper-of-recorder', 'recording-parent', quiet),
+        makeSession({ sessionId: 'idle-parent', ...quiet }),
+      ] },
+    ])
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    for (const id of ['helper-of-caller', 'helper-of-recorder', 'idle-parent']) expect(row(id)).toMatchObject({ category: 'productive', basis: 'family' })
+  })
 })
 
 describe('yield default branch', () => {
