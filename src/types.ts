@@ -199,7 +199,7 @@ export type ParsedApiCall = {
 }
 
 /// A commit id as git prints it, and how many one shell call may carry.
-export const COMMIT_ID = /^[0-9a-f]{7,40}$/
+export const COMMIT_ID = /^[0-9a-f]{7,64}$/
 export const MAX_CALL_COMMITS = 12
 /// A short hex id a `git commit` call printed (with a letter), and how many one call may carry.
 export const PRINTED_ID = /^(?=[0-9]*[a-f])[0-9a-f]{7,12}$/

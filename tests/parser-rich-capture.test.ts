@@ -187,6 +187,12 @@ describe('recorded commit ids', () => {
     expect(shellCall('git commit -m x', { gitOperation: { commit: { sha: 'not a sha' } } }).commits).toBeUndefined()
   })
 
+  it('keeps a 64-character SHA-256 commit id from the git note', () => {
+    const sha256 = 'a1b2c3d4'.repeat(8)
+    expect(shellCall('git commit -m x', { gitOperation: { commit: { sha: sha256 } } }).commits).toEqual([sha256])
+    expect(shellCall('git commit -m x', { gitOperation: { commit: { sha: `${sha256}a` } } }).commits).toBeUndefined()
+  })
+
   it('keeps for a git commit call the printed whole-token hex ids of 7 to 12 characters with a letter, from stdout only', () => {
     const call = shellCall('git add -A && git commit -q -m "feat: x" && git log -1 --oneline', {
       stdout: [

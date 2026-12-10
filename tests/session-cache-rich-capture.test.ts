@@ -125,7 +125,7 @@ describe('session cache round-trip for rich-capture fields', () => {
     expect(loaded.providers['claude']!.files['/x/old.jsonl']!.title).toBeUndefined()
   })
 
-  it('loads a call only when its commit ids are at most 12 lowercase hex ids of 7 to 40 characters', async () => {
+  it('loads a call only when its commit ids are at most 12 lowercase hex ids of 7 to 64 characters', async () => {
     const withCommits = (commits: string[]): CachedFile => {
       const file = richFile()
       file.turns[0]!.calls[0]!.toolSequence = [[{ tool: 'Bash', command: 'git commit -m x', commits }]]
@@ -139,7 +139,8 @@ describe('session cache round-trip for rich-capture fields', () => {
     }
 
     expect(await loads(ids.slice(0, 12))).toBe(true)
-    for (const bad of [[''], ['0f1e2d3\n9e8d7c6'], ['0F1E2D3'], ids]) expect(await loads(bad)).toBe(false)
+    expect(await loads(['a1b2c3d4'.repeat(8)])).toBe(true)
+    for (const bad of [[''], ['0f1e2d3\n9e8d7c6'], ['0F1E2D3'], ['a1b2c3d4'.repeat(8) + 'a'], ids]) expect(await loads(bad)).toBe(false)
   })
 
   it('loads a call only when its printed ids are at most 16 lowercase hex ids of 7 to 12 characters', async () => {
