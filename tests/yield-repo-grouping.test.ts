@@ -1606,6 +1606,24 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('printer')).toMatchObject({ category: 'productive', evidence: 'confirmed' })
     expect(row('twice')).toMatchObject({ category: 'productive', evidence: 'time-window' })
   })
+
+  it('(R6c) searches a chain of 20,000 unreachable commits left by a deleted branch', async () => {
+    const { start, target } = await setup()
+    const base = Date.parse('2025-06-02T00:00:00Z') / 1000
+    const last = Date.parse('2026-01-01T10:31:00Z') / 1000
+    const stream = Array.from({ length: 20_000 }, (_, i) => {
+      const subject = i === 19_999 ? 'feat: tip of a long branch' : `step ${i}`
+      const when = i === 19_999 ? last : base + i
+      return `commit refs/heads/long\ncommitter T <t@example.com> ${when} +0000\ndata ${subject.length}\n${subject}\n`
+    }).join('')
+    execFileSync('git', ['fast-import', '--quiet'], { cwd: target, input: stream })
+    git(target, ['branch', '-q', '-D', 'long'])
+    git(target, ['reflog', 'expire', '--expire=now', '--all'])
+    const s = makeSession({ sessionId: 'long', ...worked([['2026-01-01T10:30:30.000Z', [{ tool: 'Bash', command: commitCmd(target, 'feat: tip of a long branch') }]]]) })
+    const { summary } = await run([{ projectPath: start, sessions: [s] }])
+
+    expect(summary.details[0]).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
+  }, 60_000)
 })
 
 describe('yield default branch', () => {

@@ -621,15 +621,23 @@ function chainEnds(parents: string): Map<string, string[]> {
     for (const parent of ofIt) children.set(parent, [...(children.get(parent) ?? []), sha])
   }
   const ends = new Map<string, string[]>()
-  const endsOf = (sha: string): string[] => {
-    if (!ends.has(sha)) {
-      ends.set(sha, [])
+  for (const root of lost) {
+    for (const stack = [root]; stack.length > 0;) {
+      const sha = stack[stack.length - 1]!
+      if (ends.has(sha)) {
+        stack.pop()
+        continue
+      }
       const next = (children.get(sha) ?? []).filter(child => lost.has(child))
-      ends.set(sha, next.length === 0 ? [sha] : [...new Set(next.flatMap(endsOf))])
+      const pending = next.filter(child => !ends.has(child))
+      if (pending.length > 0) {
+        stack.push(...pending)
+        continue
+      }
+      stack.pop()
+      ends.set(sha, next.length === 0 ? [sha] : [...new Set(next.flatMap(child => ends.get(child)!))])
     }
-    return ends.get(sha)!
   }
-  for (const sha of lost) endsOf(sha)
   return ends
 }
 
