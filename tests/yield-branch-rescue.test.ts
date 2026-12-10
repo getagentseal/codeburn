@@ -485,6 +485,23 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     expect(await categorizeIn(repo)).toBe('reverted')
   })
 
+  it('reads reverted both the session holding a squashed commit and the one rescued through the branch when the squash was reverted on main', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-rv'])
+    realCommit(repo, 'feat: undone later', 'rv.txt', 'rv\n', '2026-01-01T10:30:00Z')
+    squashOntoMain(repo, 'feature-rv', '2026-01-04T09:00:00Z')
+    git(repo, ['revert', '--no-edit', 'HEAD'], at('2026-01-05T09:00:00Z'))
+    parseAllSessionsMock.mockResolvedValue([{ project: 'app', projectPath: repo, sessions: [
+      makeSession({ sessionId: 'holder', firstTimestamp: '2026-01-01T10:15:00.000Z', lastTimestamp: '2026-01-01T10:45:00.000Z' }),
+      makeSession({ sessionId: 'rider', branch: 'feature-rv' }),
+    ] } as ProjectSummary])
+    const summary = await computeYield(RANGE)
+    const row = (id: string) => summary.details.find(d => d.sessionId === id)!
+
+    expect(row('holder').category).toBe('reverted')
+    expect(row('rider').category).toBe('reverted')
+  })
+
   it('counts a revert only once the revert commit is on main', async () => {
     const repo = await newRepo()
     realCommit(repo, 'feat: kept', 'k.txt', 'k\n', '2026-01-01T10:30:00Z')

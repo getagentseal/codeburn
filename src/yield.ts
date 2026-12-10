@@ -562,6 +562,10 @@ function getRevertedShas(cwd: string, mainRefs: readonly string[], listings?: Li
   return set
 }
 
+function isRevertedIn(reverted: ReadonlySet<string>, sha: string): boolean {
+  return reverted.has(sha.toLowerCase()) || reverted.has(sha.toLowerCase().slice(0, 7))
+}
+
 const COMMIT_FORMAT = '--format=%H|%aI|%ct|%T|%at|%s'
 
 /** `reflog` false lists only commits a ref reaches, as sync has always sent. */
@@ -651,8 +655,7 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
     listGitOnce(['log', ...mainRefs, '--format=%H'], cwd, listings).split('\n').filter(Boolean)
   )
   const revertedShas = getRevertedShas(cwd, mainRefs, listings)
-  const isReverted = (sha: string) => revertedShas.has(sha.toLowerCase()) ||
-    revertedShas.has(sha.toLowerCase().slice(0, 7))
+  const isReverted = (sha: string) => isRevertedIn(revertedShas, sha)
 
   const rows = log.split('\n').filter(Boolean).map(line => {
     const [sha = '', author = '', committed = '', tree = '', authoredAt = '', ...subject] = line.split('|')
@@ -984,6 +987,8 @@ type BranchEvidence = {
 type MergedBranchIndex = {
   /** Each tree hash reachable on main, with the newest main commit time that has it (unix seconds). */
   readonly mainTrees: ReadonlyMap<string, number>
+  /** Trees whose newest main commit was later reverted on main. */
+  readonly revertedTrees: ReadonlySet<string>
   /** Every matching ref per session-observed branch name — local AND remote-tracking. */
   readonly branches: ReadonlyMap<string, readonly BranchEvidence[]>
   /** The main branch's own short name, so it can never rescue a session. */
@@ -1015,12 +1020,17 @@ function buildMergedBranchIndex(
 ): MergedBranchIndex | null {
   if (wanted.size === 0 || mainRefs.length === 0) return null
 
-  const mainLog = listGitOnce(['log', ...mainRefs, '--format=%T %ct'], gitDir, listings)
+  const mainLog = listGitOnce(['log', ...mainRefs, '--format=%T %ct %H'], gitDir, listings)
   const mainTrees = new Map<string, number>()
+  const newest = new Map<string, string>()
   for (const line of mainLog.split('\n')) {
-    const [tree, committed] = line.split(' ')
-    if (tree && committed) mainTrees.set(tree, Math.max(mainTrees.get(tree) ?? 0, Number(committed)))
+    const [tree, committed, sha] = line.split(' ')
+    if (!tree || !committed || !sha) continue
+    if (Number(committed) >= (mainTrees.get(tree) ?? 0)) newest.set(tree, sha)
+    mainTrees.set(tree, Math.max(mainTrees.get(tree) ?? 0, Number(committed)))
   }
+  const reverted = getRevertedShas(gitDir, mainRefs, listings)
+  const revertedTrees = new Set([...newest].flatMap(([tree, sha]) => isRevertedIn(reverted, sha) ? [tree] : []))
 
   // Collect EVERY matching ref per branch name: a stale local copy that does
   // not qualify must not hide a remote-tracking ref that does (and vice
@@ -1044,7 +1054,7 @@ function buildMergedBranchIndex(
     if (evidence.length > 0) branches.set(branch, evidence)
   }
 
-  return { mainTrees, branches, mainBranch }
+  return { mainTrees, revertedTrees, branches, mainBranch }
 }
 
 /**
@@ -1052,10 +1062,12 @@ function buildMergedBranchIndex(
  * was observed on carries commits, its tip tree is on main, and at least one of
  * its own commits was made inside the session's window — the session
  * contributed, rather than merely having run on a branch that later shipped.
+ * `reverted` when the main commit that carried it was later reverted on main.
  */
-function sessionBranchShipped(session: SessionSummary, branches: ReadonlySet<string>, index: MergedBranchIndex): boolean {
+function sessionBranchShipped(session: SessionSummary, branches: ReadonlySet<string>, index: MergedBranchIndex): 'productive' | 'reverted' | false {
   const window = sessionWindow(session)
   if (!window) return false
+  let shipped: 'reverted' | false = false
   for (const branch of branches) {
     if (branch === index.mainBranch) continue
     for (const evidence of index.branches.get(branch) ?? []) {
@@ -1063,10 +1075,12 @@ function sessionBranchShipped(session: SessionSummary, branches: ReadonlySet<str
       if (evidence.tree === evidence.baseTree) continue
       // Restoring an older main state is not shipping: the main commit must come after the tip.
       if ((index.mainTrees.get(evidence.tree) ?? 0) <= evidence.committedAt) continue
-      if (evidence.commitDates.some(date => date >= window.start && date <= window.end)) return true
+      if (!evidence.commitDates.some(date => date >= window.start && date <= window.end)) continue
+      if (!index.revertedTrees.has(evidence.tree)) return 'productive'
+      shipped = 'reverted'
     }
   }
-  return false
+  return shipped
 }
 
 function attributeCommits(
@@ -1239,7 +1253,7 @@ type JudgedSession = {
   hasHistory: boolean
   /** Lazy: the branch-name squash rescue reads git, so it runs only when a verdict needs it. */
   /** Null when the check could not be completed (git failed). */
-  rescued: () => boolean | null
+  rescued: () => 'productive' | 'reverted' | false | null
   /** R6: the repository the session worked in, and the commits it has evidence for there. */
   redirect?: { repoKey: string; credited: CommitInfo[] }
   /** By commit id: the route that credited each of its own commits when not its time window, and the repository it lives in. */
@@ -1673,7 +1687,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       for (const branch of sessionBranches(session)) groupBranches.add(branch)
     }
     let mergedBranchIndex: MergedBranchIndex | null | 'failed' | undefined
-    const rescueIfShipped = (session: SessionSummary, branches: ReadonlySet<string>): boolean | null => {
+    const rescueIfShipped = (session: SessionSummary, branches: ReadonlySet<string>): 'productive' | 'reverted' | false | null => {
       if (groupBranches.size === 0 || !group.gitDir) return false
       if (mergedBranchIndex === undefined) {
         try {
@@ -2029,13 +2043,14 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     // shipped — a squash merge lands the work under a SHA the window can
     // never see. When the session was observed on a branch whose tip tree is
     // on main AND whose own commits overlap this session's window, the
-    // session's work demonstrably shipped and it is productive. Reverted
-    // stays reverted: that verdict already describes shipped-then-undone.
+    // session's work demonstrably shipped and it is productive, or reverted
+    // when main later reverted the commit that carried it. Reverted stays
+    // reverted: that verdict already describes shipped-then-undone.
     if (category === 'abandoned' || category === 'ambiguous') {
       const rescued = member.rescued()
       // A check git could not complete is no verdict either way.
       if (rescued === null) category = 'untracked'
-      else if (rescued) category = 'productive'
+      else if (rescued) category = rescued
     }
     // No repository resolved (not a repo, folder gone, git missing or failing),
     // or a repository with no commit on any ref: no history to judge against.
