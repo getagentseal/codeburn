@@ -359,6 +359,8 @@ function resolveRepoIdentity(
   return identity
 }
 
+const DEFAULT_BRANCH_REFS = ['refs/heads/main', 'refs/remotes/origin/main', 'refs/heads/master', 'refs/remotes/origin/master']
+
 function getMainBranch(cwd: string, listings?: Listings): string {
   const result = runGitOnce(['symbolic-ref', 'refs/remotes/origin/HEAD'], cwd, listings)
   if (result) {
@@ -366,9 +368,9 @@ function getMainBranch(cwd: string, listings?: Listings): string {
     if (SAFE_REF_PATTERN.test(branch)) return branch
   }
 
-  const branches = runGitOnce(['branch', '-a'], cwd, listings) ?? ''
-  if (branches.includes('main')) return 'main'
-  if (branches.includes('master')) return 'master'
+  const refs = (runGitOnce(['for-each-ref', '--format=%(refname)', ...DEFAULT_BRANCH_REFS], cwd, listings) ?? '').split('\n')
+  if (refs.includes('refs/heads/main') || refs.includes('refs/remotes/origin/main')) return 'main'
+  if (refs.includes('refs/heads/master') || refs.includes('refs/remotes/origin/master')) return 'master'
   return 'main'
 }
 

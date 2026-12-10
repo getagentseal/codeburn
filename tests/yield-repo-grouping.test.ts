@@ -1607,3 +1607,24 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('twice')).toMatchObject({ category: 'productive', evidence: 'time-window' })
   })
 })
+
+describe('yield default branch', () => {
+  it('judges against master when no main exists, whatever other branch names contain', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'codeburn-yield-master-'))
+    try {
+      git(repoDir, ['init', '-q', '-b', 'master'])
+      git(repoDir, ['config', 'user.email', 'test@example.com'])
+      git(repoDir, ['config', 'user.name', 'Test'])
+      await writeFile(join(repoDir, 'file.txt'), 'hello\n')
+      commitAt(repoDir, 'feat: shipped on master', '2026-01-01T10:30:00Z')
+      for (const branch of ['maintenance', 'domain', 'feature/main-page']) git(repoDir, ['branch', branch])
+      parseAllSessionsMock.mockResolvedValue([{ project: 'app', projectPath: repoDir, sessions: [makeSession({ sessionId: 'on-master' })] } as ProjectSummary])
+
+      const summary = await computeYield(range)
+
+      expect(summary.details[0]).toMatchObject({ sessionId: 'on-master', category: 'productive', commitCount: 1 })
+    } finally {
+      await rm(repoDir, { recursive: true, force: true })
+    }
+  })
+})
