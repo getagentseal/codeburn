@@ -3,20 +3,24 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
 
 import { afterAll, expect, it, vi } from 'vitest'
 
 import type { ProjectSummary, SessionSummary } from '../src/types.js'
 import { computeYield } from '../src/yield.js'
 
-const { parseAllSessionsMock, gitCalls } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), gitCalls: { counting: false, count: 0 } }))
+const { parseAllSessionsMock, gitCalls } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), gitCalls: { counting: false, count: 0, subcommands: [] as string[] } }))
 
 vi.mock('child_process', async () => {
   const actual = await vi.importActual<typeof import('child_process')>('child_process')
   return {
     ...actual,
     execFileSync: (file: string, args: string[], options: object) => {
-      if (gitCalls.counting && file === 'git') gitCalls.count++
+      if (gitCalls.counting && file === 'git') {
+        gitCalls.count++
+        gitCalls.subcommands.push(args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '-c') ?? '')
+      }
       return actual.execFileSync(file, args, options)
     },
   }
@@ -61,10 +65,10 @@ afterAll(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true })
 })
 
-const STORE = 'yield-git.v1'
+const STORE = 'yield-git.v2'
 type Store = { cwds: Record<string, { byFull: Record<string, string> }> }
-const readStore = (path: string): Store => JSON.parse(readFileSync(path, 'utf-8')) as Store
-const writeStore = (path: string, store: Store) => writeFileSync(path, JSON.stringify(store))
+const readStore = (path: string): Store => JSON.parse(gunzipSync(readFileSync(path)).toString('utf-8')) as Store
+const writeStore = (path: string, store: Store) => writeFileSync(path, gzipSync(JSON.stringify(store)))
 
 const DAY = { start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') }
 const TWO_DAYS = { start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-03T00:00:00.000Z') }
@@ -265,4 +269,41 @@ it('never passes a saved answer to git as an option', async () => {
   expect(forged).toBeGreaterThan(0)
   expect(await judge(warm)).toBe(await judge(join(root, 'empty')))
   expect(existsSync(pwned)).toBe(false)
+})
+
+it('saves an answer over 512 KB, so an unchanged repository is not read again', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-large-'))
+  dirs.push(root)
+  const repo = join(root, 'repo')
+  mkdirSync(repo)
+  git(repo, ['init', '-q', '-b', 'main'])
+  git(repo, ['config', 'user.email', 't@example.com'])
+  git(repo, ['config', 'user.name', 'T'])
+  commit(repo, 'base.md', 'chore: base', '2025-12-01T09:00:00Z')
+  // One commit of 12,000 files makes the window's changed-path listing about 900 KB.
+  const files = Array.from({ length: 12_000 }, (_, i) => `M 100644 inline generated/a-rather-long-folder-name-for-paths/file-number-${i}.txt\ndata 2\n${i % 10}\n`).join('')
+  const stamp = Date.parse('2026-01-01T10:30:00Z') / 1000
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: repo, input: `commit refs/heads/big\ncommitter T <t@example.com> ${stamp} +0000\ndata 13\nfeat: big one\nfrom refs/heads/main\n${files}\n` })
+  parseAllSessionsMock.mockResolvedValue([{ project: 'R', projectPath: repo, sessions: [session('s', {})] }] as unknown as ProjectSummary[])
+  process.env['CODEBURN_CACHE_DIR'] = join(root, 'cache')
+  const first = JSON.stringify(await computeYield(DAY))
+  expect(JSON.parse(first).details[0]).toMatchObject({ category: 'abandoned', state: 'unmerged' })
+
+  gitCalls.counting = true
+  gitCalls.subcommands = []
+  const second = JSON.stringify(await computeYield(DAY))
+  gitCalls.counting = false
+  expect(second).toBe(first)
+  expect(gitCalls.subcommands.filter(name => ['log', 'rev-list', 'cat-file', 'diff', 'merge-base', 'patch-id'].includes(name))).toEqual([])
+
+  for (const name of readdirSync(join(root, 'cache', STORE))) {
+    const store = readStore(join(root, 'cache', STORE, name))
+    // Emptied answers would change the verdict if the oversized file were read at all.
+    for (const section of Object.values(store.cwds)) {
+      for (const key of Object.keys(section.byFull)) section.byFull[key] = ''
+      section.byFull['padding'] = 'a'.repeat(50 * 1024 * 1024)
+    }
+    writeStore(join(root, 'cache', STORE, name), store)
+  }
+  expect(JSON.stringify(await computeYield(DAY))).toBe(first)
 })

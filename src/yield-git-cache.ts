@@ -1,6 +1,7 @@
 import { createHash, randomBytes, type Hash } from 'crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, type BigIntStats } from 'fs'
 import { dirname, join, resolve } from 'path'
+import { gunzipSync, gzipSync } from 'zlib'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
 
@@ -9,9 +10,13 @@ import { getCodeburnCacheDir } from './cache-dir.js'
 // and config and the folders, for answers read from config alone; `full` adds
 // every ref, HEAD and reflog, what rewrites history (grafts, replace refs,
 // shallow) and the object store's listing.
-const VERSION = 1
-const MAX_ANSWER_BYTES = 512 * 1024
-const MAX_FILE_BYTES = 4 * 1024 * 1024
+const VERSION = 2
+/** Uncompressed. A file over its cap drops its largest answers first. */
+const MAX_ANSWER_BYTES = 16 * 1024 * 1024
+const MAX_FILE_BYTES = 48 * 1024 * 1024
+/** A saved file is refused above this compressed size, and inflating it stops past the file cap. */
+const MAX_COMPRESSED_BYTES = 16 * 1024 * 1024
+const MAX_INFLATED_BYTES = MAX_FILE_BYTES + 1024 * 1024
 const UNUSED_FOR_MS = 30 * 24 * 60 * 60 * 1000
 /** A file this small is hashed whole; a larger one, or any reflog, by its stats. */
 const SMALL_FILE_BYTES = 64 * 1024
@@ -26,23 +31,23 @@ export function gitCacheDir(): string {
 }
 
 function fileOf(repo: string): string {
-  return join(gitCacheDir(), `${createHash('sha1').update(repo).digest('hex')}.json`)
+  return join(gitCacheDir(), `${createHash('sha1').update(repo).digest('hex')}.json.gz`)
 }
 
 export function fitsAnswer(value: string): boolean {
-  return value.length <= MAX_ANSWER_BYTES
+  return Buffer.byteLength(value) <= MAX_ANSWER_BYTES
 }
 
 function isAnswers(value: unknown): value is Record<string, string> {
   return !!value && typeof value === 'object' && Object.values(value).every(v => typeof v === 'string')
 }
 
-/** The saved answers of one repository; anything unreadable, foreign or of another version reads as none. */
+/** The saved answers of one repository; anything unreadable, foreign, oversized or of another version reads as none. */
 export function readRepoFile(repo: string): Record<string, Section> {
   try {
     const stats = lstatSync(fileOf(repo))
-    if (!stats.isFile() || stats.size > MAX_FILE_BYTES + 64 * 1024) return {}
-    const parsed = JSON.parse(readFileSync(fileOf(repo), 'utf-8')) as Partial<RepoFile>
+    if (!stats.isFile() || stats.size > MAX_COMPRESSED_BYTES) return {}
+    const parsed = JSON.parse(gunzipSync(readFileSync(fileOf(repo)), { maxOutputLength: MAX_INFLATED_BYTES }).toString('utf-8')) as Partial<RepoFile>
     if (parsed.version !== VERSION || parsed.repo !== repo || !parsed.cwds || typeof parsed.cwds !== 'object') return {}
     const cwds: Record<string, Section> = {}
     for (const [cwd, section] of Object.entries(parsed.cwds)) {
@@ -55,9 +60,10 @@ export function readRepoFile(repo: string): Record<string, Section> {
 }
 
 /**
- * Saves each folder's answers that fit, this run's first, over what the
- * file held; atomic, so of two runs the last writer wins. With nothing new,
- * only marks the file used. Never throws.
+ * Saves each folder's answers, this run's over what the file held, dropping
+ * the largest while the whole is over the file cap; gzip-compressed and
+ * atomic, so of two runs the last writer wins. With nothing new, only marks
+ * the file used. Never throws.
  */
 export function writeRepoFile(repo: string, sections: Map<string, { fingerprint: Fingerprint; byStable: Answers; byFull: Answers }>, touchOnly: boolean): void {
   try {
@@ -66,36 +72,27 @@ export function writeRepoFile(repo: string, sections: Map<string, { fingerprint:
       if (existsSync(target)) utimesSync(target, new Date(), new Date())
       return
     }
-    const cwds = readRepoFile(repo)
-    let budget = MAX_FILE_BYTES
-    const fill = (answers: Iterable<[string, string]>): Record<string, string> => {
-      const kept: Record<string, string> = {}
-      for (const [key, value] of answers) {
-        const size = JSON.stringify(key).length + JSON.stringify(value).length + 2
-        if (Object.hasOwn(kept, key) || size > budget) continue
-        budget -= size
-        kept[key] = value
-      }
-      return kept
-    }
-    const next: Record<string, Section> = {}
+    const next = readRepoFile(repo)
     for (const [cwd, { fingerprint, byStable, byFull }] of sections) {
-      const old = cwds[cwd]
+      const old = next[cwd]
       next[cwd] = {
         ...fingerprint,
-        byStable: fill([...byStable, ...old?.stable === fingerprint.stable ? Object.entries(old.byStable) : []]),
-        byFull: fill([...byFull, ...old?.full === fingerprint.full ? Object.entries(old.byFull) : []]),
+        byStable: { ...old?.stable === fingerprint.stable ? old.byStable : {}, ...Object.fromEntries(byStable) },
+        byFull: { ...old?.full === fingerprint.full ? old.byFull : {}, ...Object.fromEntries(byFull) },
       }
     }
-    for (const [cwd, section] of Object.entries(cwds)) {
-      if (next[cwd]) continue
-      const byStable = fill(Object.entries(section.byStable))
-      next[cwd] = { stable: section.stable, full: section.full, byStable, byFull: fill(Object.entries(section.byFull)) }
+    const answers = Object.values(next).flatMap(section => [section.byStable, section.byFull].flatMap(answers =>
+      Object.entries(answers).map(([key, value]) => ({ answers, key, size: Buffer.byteLength(JSON.stringify(key)) + Buffer.byteLength(JSON.stringify(value)) + 2 }))))
+    let total = answers.reduce((sum, answer) => sum + answer.size, 0)
+    for (const answer of answers.sort((a, b) => b.size - a.size)) {
+      if (total <= MAX_FILE_BYTES) break
+      delete answer.answers[answer.key]
+      total -= answer.size
     }
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
     const tmp = `${target}.${randomBytes(6).toString('hex')}.tmp`
     try {
-      writeFileSync(tmp, JSON.stringify({ version: VERSION, repo, cwds: next } satisfies RepoFile), { mode: 0o600 })
+      writeFileSync(tmp, gzipSync(JSON.stringify({ version: VERSION, repo, cwds: next } satisfies RepoFile)), { mode: 0o600 })
       renameSync(tmp, target)
     } catch {
       rmSync(tmp, { force: true })
@@ -109,7 +106,7 @@ export function sweepRepoFiles(now = Date.now()): void {
   try {
     const dir = gitCacheDir()
     for (const name of readdirSync(dir)) {
-      if (!/^[0-9a-f]{40}\.json(\.[0-9a-f]{12}\.tmp)?$/.test(name)) continue
+      if (!/^[0-9a-f]{40}\.json\.gz(\.[0-9a-f]{12}\.tmp)?$/.test(name)) continue
       const path = join(dir, name)
       const stats = lstatSync(path)
       if (stats.isFile() && now - stats.mtimeMs > (name.endsWith('.tmp') ? 24 * 60 * 60 * 1000 : UNUSED_FOR_MS)) rmSync(path, { force: true })
