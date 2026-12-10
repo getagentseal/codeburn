@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseJsonlLine } from '../src/parser.js'
+import { collectToolResultMeta, compactEntry, parseJsonlLine, type ToolResultMeta } from '../src/parser.js'
 
 function largeUserLine(): string {
   return JSON.stringify({
@@ -135,5 +135,24 @@ describe('large JSONL compact scanner', () => {
       expect(found[1]!['command']).toBe(huge.slice(0, 16_000))
       expect(found[2]!['file_path']).toHaveLength(2_000)
     }
+  })
+
+  it('keeps the commit ids, error and interrupt of a tool result, the same in the normal and the large-line path', () => {
+    const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+    const line = (padding: string) => JSON.stringify({
+      type: 'user', sessionId: 's1', timestamp: '2026-05-01T00:00:02Z', cwd: '/repo',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b1', content: padding, is_error: true }] },
+      toolUseResult: { stdout: padding + '\n[main 0f1e2d3] feat: x\nsecret output text', stderr: '', interrupted: true, gitOperation: { commit: { sha } } },
+    })
+    const meta = (raw: string | Buffer) => {
+      const map = new Map<string, ToolResultMeta>()
+      collectToolResultMeta(parseJsonlLine(raw)!, map)
+      return map.get('b1')
+    }
+    const normal = meta(line('short'))
+    expect(normal).toMatchObject({ commits: [sha, '0f1e2d3'], isError: true, interrupted: true })
+    expect(meta(line('x'.repeat(40_000)))).toEqual(normal)
+    expect(meta(Buffer.from(line('x'.repeat(40_000))))).toEqual(normal)
+    expect(JSON.stringify(compactEntry(parseJsonlLine(Buffer.from(line('x'.repeat(40_000))))!))).not.toContain('secret output text')
   })
 })

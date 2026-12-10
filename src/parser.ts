@@ -577,6 +577,49 @@ function extractLargeUserText(source: JsonSource, contentBounds: JsonValueBounds
   return text || undefined
 }
 
+// Only what collectToolResultMeta reads for errors and commit ids; the rest of
+// a large result (its output above all) is never decoded.
+function extractLargeToolResults(source: JsonSource, contentBounds: JsonValueBounds | null): ContentBlock[] {
+  if (!contentBounds || contentBounds.kind !== 'array') return []
+  const blocks: ContentBlock[] = []
+  let i = contentBounds.start + 1
+  while (i < contentBounds.end - 1 && blocks.length < MAX_TOOL_BLOCKS) {
+    i = skipJsonWhitespace(source, i, contentBounds.end)
+    if (jsonCharCodeAt(source, i) !== 0x7b) {
+      i++
+      continue
+    }
+    const objectEnd = findJsonContainerEnd(source, i, 0x7b, 0x7d, contentBounds.end)
+    if (objectEnd === -1) break
+    const fields = extractObjectFields(source, i, objectEnd + 1, ['type', 'tool_use_id', 'is_error'])
+    if (readJsonString(source, fields['type']) === 'tool_result') {
+      const isError = fields['is_error']
+      blocks.push({
+        type: 'tool_result',
+        tool_use_id: readJsonString(source, fields['tool_use_id'], 200) ?? '',
+        ...(isError?.kind === 'scalar' && source.slice(isError.start, isError.end) === 'true' ? { is_error: true } : {}),
+      })
+    }
+    i = objectEnd + 1
+  }
+  return blocks
+}
+
+function extractLargeToolUseResult(source: JsonSource, bounds: JsonValueBounds | null): Record<string, unknown> | undefined {
+  if (!bounds || bounds.kind !== 'object') return undefined
+  const fields = extractObjectFields(source, bounds.start, bounds.end, ['stdout', 'interrupted', 'gitOperation'])
+  const result: Record<string, unknown> = {}
+  const stdout = readJsonString(source, fields['stdout'], RESULT_STDOUT_CAP)
+  if (stdout !== undefined) result['stdout'] = stdout
+  const interrupted = fields['interrupted']
+  if (interrupted?.kind === 'scalar' && source.slice(interrupted.start, interrupted.end) === 'true') result['interrupted'] = true
+  const git = fields['gitOperation']
+  const commit = git?.kind === 'object' ? findObjectFieldValue(source, git.start, git.end, 'commit') : null
+  const sha = commit?.kind === 'object' ? readJsonString(source, findObjectFieldValue(source, commit.start, commit.end, 'sha'), 100) : undefined
+  if (sha !== undefined) result['gitOperation'] = { commit: { sha } }
+  return result
+}
+
 function extractLargeAddedNames(source: JsonSource, attachmentBounds: JsonValueBounds | null): string[] {
   if (!attachmentBounds || attachmentBounds.kind !== 'object') return []
   const attachmentType = readJsonString(source, findObjectFieldValue(source, attachmentBounds.start, attachmentBounds.end, 'type'))
@@ -679,7 +722,7 @@ function extractObjectFields(
   return captured
 }
 
-const LARGE_ROOT_FIELDS = ['type', 'timestamp', 'sessionId', 'cwd', 'gitBranch', 'attachment', 'message', 'isSidechain', 'promptSource', 'version'] as const
+const LARGE_ROOT_FIELDS = ['type', 'timestamp', 'sessionId', 'cwd', 'gitBranch', 'attachment', 'message', 'isSidechain', 'promptSource', 'version', 'toolUseResult'] as const
 const LARGE_ASSISTANT_MESSAGE_FIELDS = ['model', 'usage', 'id', 'content', 'stop_reason'] as const
 
 // Claude Code before 2.1.307 never wrote the final usage of a subagent message:
@@ -760,7 +803,12 @@ function parseLargeJsonl(line: string | Buffer): JournalEntry | null {
     if (message?.kind === 'object') {
       const content = findObjectFieldValue(source, message.start, message.end, 'content')
       const text = extractLargeUserText(source, content)
-      if (text !== undefined) entry.message = { role: 'user', content: text }
+      const results = extractLargeToolResults(source, content)
+      if (results.length > 0) {
+        entry.message = { role: 'user', content: [...(text !== undefined ? [{ type: 'text' as const, text }] : []), ...results] }
+        const toolUseResult = extractLargeToolUseResult(source, root['toolUseResult'])
+        if (toolUseResult) (entry as Record<string, unknown>)['toolUseResult'] = toolUseResult
+      } else if (text !== undefined) entry.message = { role: 'user', content: text }
     }
     return entry
   }
@@ -1109,6 +1157,8 @@ const BASH_COMMAND_CAP = 16_000
 const FILE_PATH_CAP = 2000
 const MAX_TOOL_BLOCKS = 500
 const MAX_ADDED_NAMES = 1000
+// Far above what Claude Code keeps of a command's output; bounds one decoded string.
+const RESULT_STDOUT_CAP = 1_000_000
 const QUEUED_SLASH_COMMAND = /^\/[a-z][\w:.-]*(?:\s|$)/
 
 // Peer and agent-message queued commands (`isMeta: true`, `origin.kind: "peer"`)
