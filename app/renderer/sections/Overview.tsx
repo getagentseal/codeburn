@@ -213,8 +213,8 @@ function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
     if (untracked && untracked.sessions > 0) split.push([t('overview.outcome.untracked'), untracked.costPercent])
     const shares = wholeShares(split.map(([, percent]) => percent))
     const byEvidence = productive.byEvidence
-    const proven = byEvidence?.recorded.costUSD ?? 0
-    const matched = (byEvidence?.confirmed.costUSD ?? 0) + (byEvidence?.['commit-call'].costUSD ?? 0) + (byEvidence?.['edited-files'].costUSD ?? 0)
+    const proven = byEvidence?.recorded?.costUSD ?? 0
+    const matched = (byEvidence?.confirmed?.costUSD ?? 0) + (byEvidence?.['commit-call']?.costUSD ?? 0) + (byEvidence?.['edited-files']?.costUSD ?? 0)
     body = (
       <>
         <div className="ov-outcome-metrics">

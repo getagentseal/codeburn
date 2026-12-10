@@ -440,6 +440,20 @@ describe('Overview', () => {
     expect(shipped).toHaveTextContent(/^productive: \$60\.00 proven · \$30\.00 matched · \$30\.00 inferred$/)
   })
 
+  it('counts an evidence route the CLI does not send as zero', async () => {
+    getOverview.mockResolvedValue(makePayload(new Date()))
+    const report = makeYieldReport()
+    const part = (costUSD: number) => ({ costUSD, sessions: 1, costPercent: 0, sessionPercent: 0 })
+    report.summary.productive.byEvidence = { recorded: part(60), 'commit-call': part(20), 'time-window': part(40) } as unknown as NonNullable<typeof report.summary.productive.byEvidence>
+    getYield.mockResolvedValue(report)
+
+    render(<Overview period="30days" provider="all" />)
+
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    await waitFor(() => expect(outcome.querySelectorAll('.ov-outcome-split')).toHaveLength(2))
+    expect(outcome.querySelectorAll('.ov-outcome-split')[1]).toHaveTextContent(/^productive: \$60\.00 proven · \$20\.00 matched · \$40\.00 inferred$/)
+  })
+
   it('leaves out the evidence line for a CLI that sends no evidence totals', async () => {
     getOverview.mockResolvedValue(makePayload(new Date()))
     const report = makeYieldReport()
