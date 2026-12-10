@@ -198,10 +198,21 @@ export type ParsedApiCall = {
   billing?: BillingMode
 }
 
+/// A commit id as git prints it, and how many one shell call may carry.
+export const COMMIT_ID = /^[0-9a-f]{7,64}$/
+export const MAX_CALL_COMMITS = 12
+/// A short hex id a `git commit` call printed (with a letter), and how many one call may carry.
+export const PRINTED_ID = /^(?=[0-9]*[a-f])[0-9a-f]{7,12}$/
+export const MAX_CALL_PRINTED = 16
+
 export type ToolCall = {
   tool: string
   file?: string
   command?: string
+  /// Claude shell calls: commit ids the result recorded (at most 12, ids only).
+  commits?: string[]
+  /// Claude `git commit` calls: short hex ids printed to stdout (at most 16, ids only).
+  printed?: string[]
 }
 
 export type TaskCategory =

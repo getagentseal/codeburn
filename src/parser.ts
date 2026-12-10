@@ -88,8 +88,9 @@ import type {
   ToolCall,
   ToolUseBlock,
 } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID } from './types.js'
 import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
-import { extractBashCommands } from './bash-utils.js'
+import { extractBashCommands, gitSubcommand } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
@@ -524,9 +525,11 @@ function extractLargeToolBlocks(source: JsonSource, contentBounds: JsonValueBoun
           const skillName = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'name'), 200)
           if (skill !== undefined) input['skill'] = skill
           if (skillName !== undefined) input['name'] = skillName
-        } else if (name === 'Read' || name === 'FileReadTool' || EDIT_TOOLS.has(name)) {
-          const filePath = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'file_path'), BASH_COMMAND_CAP)
-          if (filePath !== undefined) input['file_path'] = filePath
+        } else if (name === 'Read' || name === 'FileReadTool' || name === 'MultiEdit' || EDIT_TOOLS.has(name)) {
+          for (const key of FILE_PATH_KEYS) {
+            const filePath = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, key), FILE_PATH_CAP)
+            if (filePath !== undefined) input[key] = filePath
+          }
         } else if (name === 'Agent' || name === 'Task') {
           const subagentType = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'subagent_type'), 200)
           if (subagentType !== undefined) input['subagent_type'] = subagentType
@@ -574,6 +577,64 @@ function extractLargeUserText(source: JsonSource, contentBounds: JsonValueBounds
     i = objectEnd + 1
   }
   return text || undefined
+}
+
+// Only what collectToolResultMeta reads for errors and commit ids; the rest of
+// a large result (its output above all) is never decoded.
+function extractLargeToolResults(source: JsonSource, contentBounds: JsonValueBounds | null): ContentBlock[] {
+  if (!contentBounds || contentBounds.kind !== 'array') return []
+  const blocks: ContentBlock[] = []
+  let i = contentBounds.start + 1
+  while (i < contentBounds.end - 1 && blocks.length < MAX_TOOL_BLOCKS) {
+    i = skipJsonWhitespace(source, i, contentBounds.end)
+    if (jsonCharCodeAt(source, i) !== 0x7b) {
+      i++
+      continue
+    }
+    const objectEnd = findJsonContainerEnd(source, i, 0x7b, 0x7d, contentBounds.end)
+    if (objectEnd === -1) break
+    const fields = extractObjectFields(source, i, objectEnd + 1, ['type', 'tool_use_id', 'is_error'])
+    if (readJsonString(source, fields['type']) === 'tool_result') {
+      const isError = fields['is_error']
+      blocks.push({
+        type: 'tool_result',
+        tool_use_id: readJsonString(source, fields['tool_use_id'], 200) ?? '',
+        ...(isError?.kind === 'scalar' && source.slice(isError.start, isError.end) === 'true' ? { is_error: true } : {}),
+      })
+    }
+    i = objectEnd + 1
+  }
+  return blocks
+}
+
+function extractLargeToolUseResult(source: JsonSource, bounds: JsonValueBounds | null): Record<string, unknown> {
+  if (!bounds || bounds.kind !== 'object') return {}
+  const fields = extractObjectFields(source, bounds.start, bounds.end, ['stdout', 'interrupted', 'gitOperation'])
+  const result: Record<string, unknown> = {}
+  const stdout = readJsonString(source, fields['stdout'], RESULT_STDOUT_CAP)
+  if (stdout !== undefined) result['stdout'] = stdout
+  const interrupted = fields['interrupted']
+  if (interrupted?.kind === 'scalar' && source.slice(interrupted.start, interrupted.end) === 'true') result['interrupted'] = true
+  const git = fields['gitOperation']
+  const commit = git?.kind === 'object' ? findObjectFieldValue(source, git.start, git.end, 'commit') : null
+  const sha = commit?.kind === 'object' ? readJsonString(source, findObjectFieldValue(source, commit.start, commit.end, 'sha'), 100) : undefined
+  if (sha !== undefined) result['gitOperation'] = { commit: { sha } }
+  return result
+}
+
+// A large user line as collectToolResultMeta needs it: its tool_result blocks
+// and the few result fields it reads, decoded from the raw line.
+export function largeToolResultEntry(line: string | Buffer, entry: JournalEntry): JournalEntry {
+  if (entry.type !== 'user' || line.length <= LARGE_JSONL_LINE_BYTES) return entry
+  const source = createJsonSource(line)
+  const rootStart = skipJsonWhitespace(source, 0)
+  const rootEnd = findJsonContainerEnd(source, rootStart, 0x7b, 0x7d)
+  if (rootEnd === -1) return entry
+  const root = extractObjectFields(source, rootStart, rootEnd + 1, ['message', 'toolUseResult'])
+  const message = root['message']
+  const results = message?.kind === 'object' ? extractLargeToolResults(source, findObjectFieldValue(source, message.start, message.end, 'content')) : []
+  if (results.length === 0) return entry
+  return { ...entry, message: { role: 'user', content: results }, toolUseResult: extractLargeToolUseResult(source, root['toolUseResult']) } as JournalEntry
 }
 
 function extractLargeAddedNames(source: JsonSource, attachmentBounds: JsonValueBounds | null): string[] {
@@ -1104,9 +1165,14 @@ export function shouldSkipLine(line: string, threshold: string): boolean {
 }
 
 const USER_TEXT_CAP = 2000
-const BASH_COMMAND_CAP = 2000
+const BASH_COMMAND_CAP = 16_000
+const FILE_PATH_CAP = 2000
+// A notebook edit names its file `notebook_path`.
+const FILE_PATH_KEYS = ['file_path', 'notebook_path'] as const
 const MAX_TOOL_BLOCKS = 500
 const MAX_ADDED_NAMES = 1000
+// Far above what Claude Code keeps of a command's output; bounds one decoded string.
+const RESULT_STDOUT_CAP = 1_000_000
 const QUEUED_SLASH_COMMAND = /^\/[a-z][\w:.-]*(?:\s|$)/
 
 // Peer and agent-message queued commands (`isMeta: true`, `origin.kind: "peer"`)
@@ -1198,9 +1264,9 @@ export function compactEntry(raw: JournalEntry): JournalEntry {
       const ri = (tb.input ?? {}) as Record<string, unknown>
       if (typeof ri['skill'] === 'string') input['skill'] = (ri['skill'] as string).slice(0, 200)
       if (typeof ri['name'] === 'string') input['name'] = (ri['name'] as string).slice(0, 200)
-    } else if (tb.name === 'Read' || tb.name === 'FileReadTool' || EDIT_TOOLS.has(tb.name)) {
+    } else if (tb.name === 'Read' || tb.name === 'FileReadTool' || tb.name === 'MultiEdit' || EDIT_TOOLS.has(tb.name)) {
       const ri = (tb.input ?? {}) as Record<string, unknown>
-      if (typeof ri['file_path'] === 'string') input['file_path'] = (ri['file_path'] as string).slice(0, BASH_COMMAND_CAP)
+      for (const key of FILE_PATH_KEYS) if (typeof ri[key] === 'string') input[key] = (ri[key] as string).slice(0, FILE_PATH_CAP)
     } else if (tb.name === 'Agent' || tb.name === 'Task') {
       const ri = (tb.input ?? {}) as Record<string, unknown>
       if (typeof ri['subagent_type'] === 'string') input['subagent_type'] = (ri['subagent_type'] as string).slice(0, 200)
@@ -1400,9 +1466,8 @@ function applyLocalModelSavings(call: ParsedApiCall): ParsedApiCall {
 // ── Rich Session Capture (Claude) ──────────────────────────────────────
 //
 // Parse-time extraction of edit sizes, interruptions, error counts, git branch,
-// and session titles/PR links from the raw JSONL. Capture-only: no report or
-// payload consumes these yet. Everything is optional and omitted at zero/false
-// to keep the cache cost minimal.
+// and session titles/PR links from the raw JSONL. Everything is optional and
+// omitted at zero/false to keep the cache cost minimal.
 
 // Per-call metadata keyed by tool_use_id, built from a session's user
 // (tool-result) entries before compaction discards `toolUseResult` and the
@@ -1413,6 +1478,32 @@ export type ToolResultMeta = {
   interrupted: boolean
   userModified: boolean
   isError: boolean
+  /** Ids only, of the commits git says the command made. */
+  commits?: string[]
+  /** Ids only: short hex tokens in stdout, kept on the call only when it runs `git commit`. */
+  printed?: string[]
+}
+
+function runsGitCommit(command: string): boolean {
+  for (const m of command.matchAll(/(?:^|[\s;&|(])git(?=\s)/g)) {
+    if (gitSubcommand(command.slice(m.index! + m[0].length))?.name === 'commit') return true
+  }
+  return false
+}
+
+// Whole alphanumeric tokens that look like a short commit id.
+function printedIds(result: Record<string, unknown> | undefined): string[] {
+  const stdout = typeof result?.['stdout'] === 'string' ? result['stdout'] : ''
+  return [...new Set(stdout.match(/[0-9A-Za-z]+/g)?.filter(token => PRINTED_ID.test(token)))].slice(0, MAX_CALL_PRINTED)
+}
+
+// The commit of the git note, then those of git's own `[<branch> <id>] <subject>`
+// summary lines in stdout; any other hex in the output may name anything.
+function resultCommitIds(result: Record<string, unknown> | undefined): string[] {
+  const sha = (result?.['gitOperation'] as { commit?: { sha?: unknown } } | undefined)?.commit?.sha
+  const stdout = typeof result?.['stdout'] === 'string' ? result['stdout'] : ''
+  const ids = [...(typeof sha === 'string' ? [sha] : []), ...[...stdout.matchAll(/^\[[^\]\n]* ([0-9a-f]{7,40})\]/gm)].map(m => m[1]!)]
+  return [...new Set(ids.filter(id => COMMIT_ID.test(id)))].slice(0, MAX_CALL_COMMITS)
 }
 
 // Session-level accumulator: last `ai-title` wins, `pr-link` URLs accumulate,
@@ -1475,12 +1566,20 @@ export function collectToolResultMeta(entry: JournalEntry, map: Map<string, Tool
   const loc = countStructuredPatchLoc(turObj?.['structuredPatch'])
   const interrupted = turObj?.['interrupted'] === true
   const userModified = turObj?.['userModified'] === true
+  // Commit ids belong to one call: never spread over several results in one entry.
+  const single = content.filter(b => (b as { type?: unknown } | null)?.type === 'tool_result').length === 1
+  const commits = single ? resultCommitIds(turObj) : []
+  const printed = single ? printedIds(turObj) : []
   for (const b of content) {
     if (!b || typeof b !== 'object' || (b as { type?: unknown }).type !== 'tool_result') continue
     const id = (b as { tool_use_id?: unknown }).tool_use_id
     if (typeof id !== 'string' || !id) continue
     const isError = (b as { is_error?: unknown }).is_error === true
-    map.set(id, { locAdded: loc.added, locRemoved: loc.removed, interrupted, userModified, isError })
+    map.set(id, {
+      locAdded: loc.added, locRemoved: loc.removed, interrupted, userModified, isError,
+      ...(commits.length > 0 ? { commits } : {}),
+      ...(printed.length > 0 ? { printed } : {}),
+    })
   }
 }
 
@@ -1594,8 +1693,14 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
     .map(b => {
       const call: ToolCall = { tool: b.name }
       const inp = (b.input ?? {}) as Record<string, unknown>
-      if (typeof inp['file_path'] === 'string') call.file = inp['file_path'] as string
-      if (typeof inp['command'] === 'string') call.command = inp['command'] as string
+      const file = inp['file_path'] ?? inp['notebook_path']
+      if (typeof file === 'string') call.file = file
+      if (typeof inp['command'] === 'string') {
+        call.command = inp['command'] as string
+        const { commits, printed } = toolResultMeta?.get(b.id) ?? {}
+        if (commits) call.commits = commits
+        if (printed && runsGitCommit(call.command)) call.printed = printed
+      }
       return [call]
     })
 
@@ -2490,10 +2595,22 @@ async function scanProjectDirs(
           // re-parse, so on any id overlap the shortcut is abandoned and the file
           // re-parses from byte 0 (rare: ~0.3% of real files).
           const cachedIds = new Set(cached.turns.flatMap(t => t.calls.map(c => c.deduplicationKey)))
-          const straddles = newEntries !== null && newEntries.some(e => {
+          // A result carrying commit ids, an error or an interrupt whose call sits
+          // in the cached prefix can reach that call only through the same full
+          // re-parse: stated ids, errors and interrupts always, printed ids only
+          // while the last cached message (its advisor calls included) has a
+          // `git commit` still without them.
+          const lastCalls = cached.turns.at(-1)?.calls ?? []
+          const lastMessage = lastCalls.at(-1)?.deduplicationKey.replace(/:advisor:\d+$/, '')
+          const tailAwaitsPrinted = lastCalls.filter(c => c.deduplicationKey.replace(/:advisor:\d+$/, '') === lastMessage).flatMap(c => c.toolSequence ?? []).flat()
+            .some(tool => tool.command !== undefined && runsGitCommit(tool.command) && !tool.printed)
+          const appendedCalls = new Set(newEntries?.flatMap(e => e.type === 'assistant'
+            ? normalizeContentBlocks((e.message as AssistantMessageContent | undefined)?.content).flatMap(b => b.type === 'tool_use' ? [(b as ToolUseBlock).id] : [])
+            : []))
+          const straddles = newEntries !== null && (newEntries.some(e => {
             const id = getMessageId(e)
             return id !== null && cachedIds.has(id)
-          })
+          }) || [...toolResultMeta].some(([id, m]) => (m.commits || m.isError || m.interrupted || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
           if (!straddles) {
             const newTurns = newEntries
               ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta))
@@ -3134,6 +3251,11 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
     toolWaitMs: call.toolWaitMs,
+    ...(call.locAdded ? { locAdded: call.locAdded } : {}),
+    ...(call.locRemoved ? { locRemoved: call.locRemoved } : {}),
+    ...(call.interrupted ? { interrupted: true } : {}),
+    ...(call.userModified ? { userModified: true } : {}),
+    ...(call.toolErrors ? { toolErrors: call.toolErrors } : {}),
     ...(call.nanoAiu != null ? { nanoAiu: call.nanoAiu } : {}),
     ...(call.requestCount != null ? { requestCount: call.requestCount } : {}),
     ...(call.route ? { route: call.route } : {}),
@@ -3350,7 +3472,7 @@ async function parseClaudeEntries(
     hasLines = true
     const entry = parseJsonlLine(line)
     if (!entry) continue
-    if (collectors?.toolResultMeta) collectToolResultMeta(entry, collectors.toolResultMeta)
+    if (collectors?.toolResultMeta) collectToolResultMeta(largeToolResultEntry(line, entry), collectors.toolResultMeta)
     if (collectors?.sessionMeta) collectSessionMeta(entry, collectors.sessionMeta)
     entries.push(compactEntry(entry))
   }

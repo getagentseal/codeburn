@@ -9,6 +9,7 @@ import {
   groupIntoTurns,
   parsedTurnsToCachedTurns,
   buildSpawnPrSets,
+  cachedCallToApiCall,
   type ToolResultMeta,
 } from '../src/parser.js'
 import type { JournalEntry } from '../src/types.js'
@@ -118,6 +119,18 @@ describe('collectToolResultMeta + parseApiCall attribution', () => {
     expect(call!.userModified).toBe(true)
   })
 
+  it('keeps every rich field of a call read back from the cache', () => {
+    const map = new Map<string, ToolResultMeta>()
+    collectToolResultMeta(toolResultEntry({ toolUseId: 'tu1', structuredPatch: [{ lines: ['+a', '-b'] }], userModified: true }), map)
+    collectToolResultMeta(toolResultEntry({ toolUseId: 'tu2', isError: true, interrupted: true }), map)
+    const fresh = groupIntoTurns([assistantEntry('m1', ['tu1', 'tu2'])], new Set(), map)[0]!.assistantCalls[0]!
+    const cached = cachedCallToApiCall(parsedTurnsToCachedTurns(groupIntoTurns([assistantEntry('m1', ['tu1', 'tu2'])], new Set(), map))[0]!.calls[0]!)
+    const flags = (c: typeof fresh) => ({ locAdded: c.locAdded, locRemoved: c.locRemoved, toolErrors: c.toolErrors, interrupted: c.interrupted, userModified: c.userModified })
+    expect(flags(cached)).toEqual({ locAdded: 1, locRemoved: 1, toolErrors: 1, interrupted: true, userModified: true })
+    expect(flags(cached)).toEqual(flags(fresh))
+    expect(cached.costUSD).toBe(fresh.costUSD)
+  })
+
   it('omits all rich fields when no meta map is supplied', () => {
     const call = parseApiCall(assistantEntry('m1', ['tu1']))
     expect(call!.locAdded).toBeUndefined()
@@ -141,6 +154,89 @@ describe('collectToolResultMeta + parseApiCall attribution', () => {
     collectToolResultMeta(toolResultEntry({ toolUseId: 'tu1', isError: false }), map)
     const call = parseApiCall(assistantEntry('m1', ['tu1']), map)
     expect(call!.toolErrors).toBeUndefined()
+  })
+})
+
+// ── recorded commit ids on shell calls ─────────────────────────────────
+
+describe('recorded commit ids', () => {
+  const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+  const shellCall = (command: string, toolUseResult: Record<string, unknown>) => {
+    const map = new Map<string, ToolResultMeta>()
+    collectToolResultMeta({
+      type: 'user', timestamp: '2026-07-01T10:00:01Z', sessionId: 's1',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'x' } as never] },
+      toolUseResult,
+    } as JournalEntry, map)
+    const entry = assistantEntry('m1', [])
+    ;(entry.message as { content: unknown[] }).content = [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command } }]
+    return parseApiCall(entry, map)!.toolSequence![0]![0]!
+  }
+
+  it('takes the git note first, then only the ids of git\'s own commit summary lines in stdout', () => {
+    const call = shellCall('git add -A && git commit -m "feat: x" && git push', {
+      gitOperation: { commit: { sha } },
+      stdout: [
+        '[main 0f1e2d3] feat: revert 1a2b3c4d, secret output text',
+        ' 1 file changed',
+        'hook token 0123456789abcdef0123456789abcdef',
+        'To github.com:o/r.git',
+        '   5a4b3c2..0f1e2d3  main -> main',
+        '[main (root-commit) 9e8d7c6] init',
+        '[detached HEAD 8f7e6d5] wip',
+        '[main 0f1e2d3] again',
+      ].join('\n'),
+      stderr: '[main 7a6b5c4] not stdout',
+    })
+    expect(call.commits).toEqual([sha, '0f1e2d3', '9e8d7c6', '8f7e6d5'])
+    expect(JSON.stringify(call)).not.toContain('secret output text')
+  })
+
+  it('reads the summary line for any shell call, keeps only well-formed ids, and stores at most 12', () => {
+    expect(shellCall('git log --oneline', { stdout: '0f1e2d3 feat: x' }).commits).toBeUndefined()
+    expect(shellCall('git cherry-pick 0f1e2d3', { gitOperation: { commit: { sha } }, stdout: '[main 9e8d7c6] x' }).commits).toEqual([sha, '9e8d7c6'])
+    const many = Array.from({ length: 20 }, (_, i) => `abcdef${String(i).padStart(2, '0')}`)
+    expect(shellCall('./commit-all.sh', { stdout: many.map(id => `[main ${id}] x`).join('\n') }).commits).toEqual(many.slice(0, 12))
+    expect(shellCall('git commit -m x', { gitOperation: { commit: { sha: 'not a sha' } } }).commits).toBeUndefined()
+  })
+
+  it('keeps a 64-character SHA-256 commit id from the git note', () => {
+    const sha256 = 'a1b2c3d4'.repeat(8)
+    expect(shellCall('git commit -m x', { gitOperation: { commit: { sha: sha256 } } }).commits).toEqual([sha256])
+    expect(shellCall('git commit -m x', { gitOperation: { commit: { sha: `${sha256}a` } } }).commits).toBeUndefined()
+  })
+
+  it('keeps for a git commit call the printed whole-token hex ids of 7 to 12 characters with a letter, from stdout only', () => {
+    const call = shellCall('git add -A && git commit -q -m "feat: x" && git log -1 --oneline', {
+      stdout: [
+        'a1b2c3d feat: x, secret output text',
+        `full ${'a'.repeat(40)} long 0123456789abcd`,
+        'mode 1006440 ABCDEF1 x0f1e2d3 0f1e2d3x 9e8d7c6_tail a1b2c3d',
+        'path/5a4b3c2.txt 1234567',
+      ].join('\n'),
+      stderr: '7a6b5c4 not stdout',
+    })
+    expect(call.printed).toEqual(['a1b2c3d', '9e8d7c6', '5a4b3c2'])
+    expect(call.commits).toBeUndefined()
+    expect(JSON.stringify(call)).not.toContain('secret output text')
+
+    const many = Array.from({ length: 20 }, (_, i) => `abcdef${String(i).padStart(2, '0')}`)
+    expect(shellCall('git commit -m x', { stdout: many.join(' ') }).printed).toEqual(many.slice(0, 16))
+    expect(shellCall('git log --oneline', { stdout: 'a1b2c3d feat: x' }).printed).toBeUndefined()
+  })
+
+  it('reads a git commit past git\'s own options before the subcommand', () => {
+    const printed = (command: string) => shellCall(command, { stdout: '[main a1b2c3d] feat: x' }).printed
+    for (const command of [
+      'git -C /r -c commit.gpgsign=false commit -m "feat: x"',
+      'git --no-pager -c "user.name=A B" -C /r -C sub commit -m x',
+      'git -p --paginate --no-replace-objects --literal-pathspecs --no-optional-locks --exec-path=/x --namespace=n commit -m x',
+      'git --git-dir=/r/.git commit -m x',
+      'git --work-tree /r commit -m x',
+    ]) expect(printed(command), command).toEqual(['a1b2c3d'])
+    for (const command of ['git -c commit.gpgsign=false log', 'git --no-pager commit-tree x', 'git --bare commit -m x']) {
+      expect(printed(command), command).toBeUndefined()
+    }
   })
 })
 
