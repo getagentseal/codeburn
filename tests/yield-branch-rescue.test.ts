@@ -502,6 +502,24 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     expect(row('rider').category).toBe('reverted')
   })
 
+  it('rescues through a branch whose commit was rebased after the period, and names no route for a verdict no credited commit on main carries', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'parked'])
+    realCommit(repo, 'feat: parked', 'p.txt', 'p\n', '2026-01-01T10:20:00Z')
+    git(repo, ['switch', '-c', 'feature-z', 'main'])
+    writeFileSync(join(repo, 'z.txt'), 'z\n')
+    git(repo, ['add', '.'])
+    git(repo, ['commit', '-q', '-m', 'feat: rebased later'], { GIT_AUTHOR_DATE: '2026-01-01T10:40:00Z', GIT_COMMITTER_DATE: '2026-01-02T10:00:00Z' })
+    squashOntoMain(repo, 'feature-z', '2026-01-04T09:00:00Z')
+    parseAllSessionsMock.mockResolvedValue([{ project: 'app', projectPath: repo, sessions: [makeSession({ sessionId: 'worker', branch: 'feature-z', totalCostUSD: 3 })] } as ProjectSummary])
+    const summary = await computeYield(RANGE)
+
+    expect(summary.details[0]).toMatchObject({ category: 'productive', basis: 'own', commitCount: 1 })
+    expect(summary.details[0]).not.toHaveProperty('evidence')
+    expect(summary.productive.byEvidence!.none).toEqual({ cost: 3, sessions: 1 })
+    expect(summary.productive.byEvidence!['time-window']).toEqual({ cost: 0, sessions: 0 })
+  })
+
   it('counts a revert only once the revert commit is on main', async () => {
     const repo = await newRepo()
     realCommit(repo, 'feat: kept', 'k.txt', 'k\n', '2026-01-01T10:30:00Z')

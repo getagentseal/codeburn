@@ -2104,7 +2104,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     const deciding = verdict.filter(c => category === 'productive' ? c.inMain : category === 'reverted' ? c.inMain && c.wasReverted : true)
     const evidence: YieldEvidence | undefined = category === 'untracked' || verdict.length === 0 ? undefined
       : basis === 'family' ? 'family'
-      : YIELD_EVIDENCE.find(route => (deciding.length > 0 ? deciding : verdict).some(c => (member.credits.get(c.sha)?.route ?? 'time-window') === route))
+      : YIELD_EVIDENCE.find(route => deciding.some(c => (member.credits.get(c.sha)?.route ?? 'time-window') === route))
     if (state) add(state === 'unmerged' ? summary.abandoned.unmerged! : summary.abandoned.noCommit!)
     if (category !== 'ambiguous' && category !== 'untracked') add(summary[category].byEvidence![evidence ?? 'none'])
 
