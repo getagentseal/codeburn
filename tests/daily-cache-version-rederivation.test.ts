@@ -383,3 +383,33 @@ describe('pi and omp re-derive after forks stopped counting copied history (v83)
     expect(hydrated.pendingRederive).toBeUndefined()
   })
 })
+
+describe('goose re-derives after per-row ledger calls (v84)', () => {
+  it('lets a settled goose day take the fresh per-row call count, and guards the rest', async () => {
+    const settled = toDateString(new Date(Date.now() - 10 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    const slice = (calls: number) => ({ ...day(settled, calls).providers.grok!, calls })
+    const entry = (gooseCalls: number, claudeCalls: number): DailyEntry => ({
+      ...day(settled, 3 * (gooseCalls + claudeCalls)),
+      calls: gooseCalls + claudeCalls,
+      providers: { goose: slice(gooseCalls), claude: slice(claudeCalls) },
+      models: {},
+    })
+    await writeFile(join(cacheRoot, 'daily-cache.v83.json'), JSON.stringify({
+      version: 83,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [entry(1, 5)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+
+    const hydrated = await ensureCacheHydrated(async () => [], () => [entry(4, 3)], 'cfg', () => true)
+
+    const settledDay = hydrated.days.find(d => d.date === settled)!
+    expect(settledDay.providers.goose?.calls).toBe(4)
+    expect(settledDay.providers.claude?.calls).toBe(5)
+    expect(hydrated.pendingRederive).toBeUndefined()
+  })
+})

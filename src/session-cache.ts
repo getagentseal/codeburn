@@ -570,7 +570,10 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   grokbot: 'estimated-usage-v1-import-guess-est-v1',
   // sqlite-utc-timestamp-v1: zoneless SQLite timestamps are UTC, so cached
   // sessions stamped as local time re-parse.
-  goose: 'sqlite-utc-timestamp-v1-multiline-bash-v1',
+  // usage-ledger-v1: schema-15+ databases yield one call per usage_ledger
+  // row (per-call dates, cache tokens, recorded cost) instead of one lump
+  // from the session accumulators, so cached lumps must re-parse.
+  goose: 'sqlite-utc-timestamp-v1-multiline-bash-v1-usage-ledger-v1',
   // v0-v4 generations, embedded attempt streams, retry accounting, and the
   // version-specific inherited-prefix rules all change cached DSH calls.
   dsh: 'session-formats-v0-v4-attempts-v6-multiline-bash-v1',
