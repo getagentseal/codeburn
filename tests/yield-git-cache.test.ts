@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -60,6 +60,11 @@ const dirs: string[] = []
 afterAll(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true })
 })
+
+const STORE = 'yield-git.v1'
+type Store = { cwds: Record<string, { byFull: Record<string, string> }> }
+const readStore = (path: string): Store => JSON.parse(readFileSync(path, 'utf-8')) as Store
+const writeStore = (path: string, store: Store) => writeFileSync(path, JSON.stringify(store))
 
 const DAY = { start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') }
 const TWO_DAYS = { start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-03T00:00:00.000Z') }
@@ -171,11 +176,11 @@ it('gives the same verdicts from saved git answers as from an empty cache, as th
   // commits nothing reaches (four listings and two chain tips), never saved.
   expect(gitCalls.count).toBeLessThanOrEqual(13)
 
-  const files = readdirSync(join(warm, 'yield-git.v1'))
+  const files = readdirSync(join(warm, STORE))
   expect(files.length).toBeGreaterThan(0)
-  for (const file of files) writeFileSync(join(warm, 'yield-git.v1', file), file.length % 2 ? '{"version":1,"repo":' : 'junk')
+  for (const file of files) writeFileSync(join(warm, STORE, file), file.length % 2 ? '{"version":1,"repo":' : 'junk')
   await sameAsEmpty()
-  for (const file of readdirSync(join(warm, 'yield-git.v1'))) expect(() => JSON.parse(readFileSync(join(warm, 'yield-git.v1', file), 'utf-8'))).not.toThrow()
+  for (const file of readdirSync(join(warm, STORE))) expect(() => readStore(join(warm, STORE, file))).not.toThrow()
 })
 
 it('gives the same verdict after git attributes change how a patch reads', async () => {
@@ -217,4 +222,47 @@ it('gives the same verdict after git attributes change how a patch reads', async
     expect(JSON.parse(fresh).details[0], `attributes file ${index}`).toMatchObject({ category: 'abandoned', state: 'unmerged' })
     expect(await judge(warm), `attributes file ${index}`).toBe(fresh)
   }
+})
+
+it('never passes a saved answer to git as an option', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-forged-'))
+  dirs.push(root)
+  const repo = join(root, 'repo')
+  mkdirSync(repo)
+  git(repo, ['init', '-q', '-b', 'main'])
+  git(repo, ['config', 'user.email', 't@example.com'])
+  git(repo, ['config', 'user.name', 'T'])
+  commit(repo, 'base.md', 'chore: base', '2025-12-01T09:00:00Z')
+  git(repo, ['switch', '-q', '-c', 'steps'])
+  commit(repo, 's1.txt', 'feat: step one', '2026-01-01T10:30:00Z')
+  commit(repo, 's2.txt', 'feat: step two', '2026-01-01T15:00:00Z')
+  git(repo, ['switch', '-q', 'main'])
+  commit(repo, 'other.md', 'chore: main moved', '2026-01-01T16:00:00Z')
+  git(repo, ['merge', '-q', '--squash', 'steps'])
+  git(repo, ['commit', '-q', '-m', 'Steps (#7)'], at('2026-01-01T17:00:00Z'))
+  parseAllSessionsMock.mockResolvedValue([{ project: 'R', projectPath: repo, sessions: [session('s', {})] }] as unknown as ProjectSummary[])
+  const judge = async (cacheDir: string) => {
+    process.env['CODEBURN_CACHE_DIR'] = cacheDir
+    return JSON.stringify(await computeYield(DAY))
+  }
+  const warm = join(root, 'warm')
+  expect(JSON.parse(await judge(warm)).details[0].category).toBe('productive')
+
+  const pwned = join(root, 'pwned')
+  let forged = 0
+  for (const name of readdirSync(join(warm, STORE))) {
+    const file = readStore(join(warm, STORE, name))
+    for (const section of Object.values(file.cwds)) {
+      for (const key of Object.keys(section.byFull)) {
+        if (key.includes('merge-base')) {
+          section.byFull[key] = `--output=${pwned}`
+          forged++
+        }
+      }
+    }
+    writeStore(join(warm, STORE, name), file)
+  }
+  expect(forged).toBeGreaterThan(0)
+  expect(await judge(warm)).toBe(await judge(join(root, 'empty')))
+  expect(existsSync(pwned)).toBe(false)
 })

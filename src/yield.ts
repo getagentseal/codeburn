@@ -198,7 +198,7 @@ function saveAnswers(listings: Listings): void {
  * failure is not kept, so it fails again where it did. With a scope, an answer
  * saved by an earlier run is used, and a new one saved; never a failure.
  */
-function once(listings: Listings | undefined, cwd: string, key: string, read: () => string, scope: GitScope | null = null): string {
+function once(listings: Listings | undefined, cwd: string, key: string, read: () => string, scope: GitScope | null = null, valid?: (value: string) => boolean): string {
   if (!listings) return read()
   const reads = readsOf(listings)
   const memoKey = `${cwd}\0${key}`
@@ -206,6 +206,7 @@ function once(listings: Listings | undefined, cwd: string, key: string, read: ()
   if (value !== undefined) return value
   const folder = scope ? folderAnswers(listings, cwd) : null
   value = folder?.saved[scope!].get(key)
+  if (value !== undefined && valid && !valid(value)) value = undefined
   if (value === undefined) {
     value = read()
     if (folder && value !== FAILED && fitsAnswer(value)) folder.fresh = true
@@ -219,10 +220,18 @@ function listGitOnce(args: string[], cwd: string, listings: Listings | undefined
   return once(listings, cwd, [input ?? '', ...args].join('\0'), () => listGit(args, cwd, input), scope)
 }
 
-/** Like `runGit`, and a failure is kept too: it is an answer (no such ref, say), not a lost read. */
-function runGitOnce(args: string[], cwd: string, listings: Listings | undefined, scope: GitScope | null = 'full'): string | null {
-  const out = once(listings, cwd, ['run', ...args].join('\0'), () => runGit(args, cwd) ?? FAILED, scope)
+/** Like `runGit`; a failure is kept for the run, as an answer (no such ref, say), and never saved. */
+function runGitOnce(args: string[], cwd: string, listings: Listings | undefined, scope: GitScope | null = 'full', valid?: (value: string) => boolean): string | null {
+  const out = once(listings, cwd, ['run', ...args].join('\0'), () => runGit(args, cwd) ?? FAILED, scope, valid)
   return out === FAILED ? null : out
+}
+
+const OBJECT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/
+const isObjectId = (value: string) => OBJECT_ID.test(value)
+
+/** What git printed, or a saved answer, may go back to git only as a full object id or a full ref name, never as an option. */
+function isRev(value: string): boolean {
+  return isObjectId(value) || (value.startsWith('refs/') && !/[\s\0]/.test(value))
 }
 
 /** Exit status 1 of `git config --get-regexp` means nothing matched; any other failure throws. */
@@ -519,7 +528,7 @@ function unreachableCommits(cwd: string, commonDir: string, listings: Listings):
   const left = () => Math.max(1, deadline - Date.now())
   const reachable = new Set(listGit(['rev-list', '--all', '--reflog'], cwd, undefined, left()).split('\n'))
   const lost = listGit(['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)'], cwd, undefined, left()).split('\n')
-    .filter(line => line.startsWith('commit ')).map(line => line.slice('commit '.length)).filter(sha => !reachable.has(sha))
+    .filter(line => line.startsWith('commit ')).map(line => line.slice('commit '.length)).filter(sha => isObjectId(sha) && !reachable.has(sha))
   if (lost.length === 0) return none
   const input = lost.join('\n') + '\n'
   return {
@@ -632,7 +641,7 @@ function patchIds(cwd: string, shas: string[], listings: Listings): Map<string, 
   const missing = [...new Set(shas.filter(sha => !readsOf(listings).has(`${cwd}\0${key(sha)}`)))]
   const ids = new Map<string, string>()
   if (missing.length > 0) {
-    const diff = listGit(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, missing.join('\n') + '\n')
+    const diff = listGit(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, missing.filter(isObjectId).join('\n') + '\n')
     if (diff) {
       for (const line of listGit(['patch-id', '--stable'], cwd, diff).split('\n')) {
         const [patchId, sha] = line.split(' ')
@@ -716,7 +725,7 @@ function findShippedOffMain(
     const unlisted = isPartialClone(cwd, listings) ? [] : unshipped.filter(commit => !listing.has(commit.sha)).map(commit => commit.sha)
     const ownPaths = new Map<string, string[]>()
     if (unlisted.length > 0) {
-      for (const record of listGit(['log', '--no-walk=unsorted', '--stdin', '--no-renames', '--name-only', '--format=%x1e%H'], cwd, unlisted.join('\n') + '\n').split('\x1e')) {
+      for (const record of listGit(['log', '--no-walk=unsorted', '--stdin', '--no-renames', '--name-only', '--format=%x1e%H'], cwd, unlisted.filter(isObjectId).join('\n') + '\n').split('\x1e')) {
         const [sha = '', ...files] = record.split('\n')
         if (sha) ownPaths.set(sha, files.filter(Boolean))
       }
@@ -747,6 +756,7 @@ function findShippedOffMain(
   const offMainShas = new Set(offMain.map(commit => commit.sha))
   const sinceSeconds = (since.getTime() - SHIP_LOOKBACK_MS) / 1000
   const refs = listGitOnce(['for-each-ref', '--format=%(refname) %(tree) %(committerdate:unix) %(objectname)', 'refs/heads', 'refs/remotes'], cwd, listings)
+    .split('\n').filter(line => isRev(line.split(' ')[0] ?? '') && isObjectId(line.split(' ')[3] ?? '')).join('\n')
   // Only commits have a committer date, and every ref read below has one.
   const tipOf = new Map(refs.split('\n').map(line => [line.split(' ')[0]!, line.split(' ')[3]!]))
   // What `rev-list <ref> --not <main>` lists for each ref, from one listing of
@@ -803,10 +813,11 @@ function findShippedOffMain(
   const squashTwin = (tip: string, members: string[]): { twin: string; paths: string } | undefined => {
     // The last commit of a chain nothing reaches is not saved: it lives in the object store only.
     const scope = refTime.has(tip) ? 'full' : null
+    if (!isRev(tip)) return undefined
     const tipAt = refTime.get(tip) ?? Number(runGitOnce(['log', '-1', '--format=%ct', tip], cwd, listings, scope))
     if (!members.some(sha => offMainPaths.get(sha)?.split('\n').some(path => (lastChanged.get(path) ?? -1) >= tipAt))) return undefined
-    const base = runGitOnce(['merge-base', tip, ...mainRefs], cwd, listings, scope)
-    if (!base || !tipAt) return undefined
+    const base = runGitOnce(['merge-base', tip, ...mainRefs], cwd, listings, scope, isObjectId)
+    if (!base || !isObjectId(base) || !tipAt) return undefined
     const paths = pathSetKey(listGitOnce(['diff', '--no-renames', '--name-only', base, tip], cwd, listings, undefined, scope).split('\n'))
     const twins = (mainByPaths.get(paths) ?? []).filter(sha => mainCommittedAt.get(sha)! >= tipAt).slice(0, MAX_COPY_CANDIDATES)
     if (twins.length === 0) return undefined
@@ -930,18 +941,19 @@ function buildMergedBranchIndex(
   // Collect EVERY matching ref per branch name: a stale local copy that does
   // not qualify must not hide a remote-tracking ref that does (and vice
   // versa), so all candidates become evidence rather than first-wins.
-  const allRefs = listGitOnce(['for-each-ref', 'refs/heads', 'refs/remotes', '--format=%(refname:short)'], gitDir, listings)
-    .split('\n').map(l => l.trim()).filter(Boolean)
+  const allRefs = listGitOnce(['for-each-ref', 'refs/heads', 'refs/remotes', '--format=%(refname:short) %(refname)'], gitDir, listings)
+    .split('\n').map(line => line.trim().split(' ')).filter(([ref, full]) => ref && full && isRev(full)) as Array<[string, string]>
   const branches = new Map<string, BranchEvidence[]>()
   for (const branch of wanted) {
     const evidence: BranchEvidence[] = []
-    for (const ref of allRefs) {
+    for (const [ref, full] of allRefs) {
       if (!refMatchesSessionBranch(ref, branch)) continue
-      const [tree, committed] = (runGitOnce(['log', '-1', '--format=%T %ct', ref], gitDir, listings) ?? '').split(' ')
+      const [tree, committed] = (runGitOnce(['log', '-1', '--format=%T %ct', full], gitDir, listings) ?? '').split(' ')
       if (!tree || !committed) continue
-      const base = runGitOnce(['merge-base', ref, ...mainRefs], gitDir, listings)
+      const found = runGitOnce(['merge-base', full, ...mainRefs], gitDir, listings, 'full', isObjectId)
+      const base = found && isObjectId(found) ? found : null
       const baseTree = base ? runGitOnce(['rev-parse', `${base}^{tree}`], gitDir, listings) : null
-      const ownLog = base ? runGitOnce(['log', '--format=%aI', `${base}..${ref}`], gitDir, listings) ?? '' : ''
+      const ownLog = base ? runGitOnce(['log', '--format=%aI', `${base}..${full}`], gitDir, listings) ?? '' : ''
       const commitDates = ownLog.split('\n').filter(Boolean).map(d => new Date(d))
       evidence.push({ ref, tree, committedAt: Number(committed), baseTree, commitDates })
     }
@@ -1361,7 +1373,7 @@ function resolveCommits(cwd: string, ids: readonly string[], listings: Listings)
   const types = listGit(['cat-file', '--batch-check=%(objecttype) %(objectname)'], cwd, ids.join('\n') + '\n', RESOLVE_MS).split('\n')
   const shas = new Map(ids.flatMap((id, index) => {
     const [type, sha = ''] = (types[index] ?? '').split(' ')
-    return type === 'commit' && sha.startsWith(id) ? [[id, sha] as const] : []
+    return type === 'commit' && isObjectId(sha) && sha.startsWith(id) ? [[id, sha] as const] : []
   }))
   if (shas.size === 0) return found
   const lines = new Map(listGit(['log', '--no-walk=unsorted', '--stdin', COMMIT_FORMAT], cwd, [...new Set(shas.values())].join('\n') + '\n', RESOLVE_MS)
