@@ -215,7 +215,7 @@ describe('Optimize', () => {
     expect(screen.getByText('18.2K tokens · estimated')).toBeInTheDocument()
     expect(await screen.findByRole('tab', { name: 'Waste $94.40' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Reverts $107.00' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Not merged or not committed $65.40' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Not shipped $65.40' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Fixes 3' })).toBeInTheDocument()
 
     const row = screen.getByRole('button', { name: /Opus is doing your small talk/ })
@@ -294,7 +294,7 @@ describe('Optimize', () => {
     expect(screen.getByText('2 commits · rev-1')).toBeInTheDocument()
     expect(screen.queryByText('sandbox-spike')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Not merged or not committed $65.40' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $65.40' }))
     expect(screen.getByText('sandbox-spike')).toBeInTheDocument()
     expect(screen.getByText('0 commits · abn-1')).toBeInTheDocument()
     expect(screen.getByText('$65.40')).toHaveClass('val')
@@ -317,7 +317,7 @@ describe('Optimize', () => {
     render(<Optimize period="30days" provider="all" />)
     await screen.findByText('Opus is doing your small talk')
 
-    fireEvent.click(await screen.findByRole('tab', { name: 'Not merged or not committed $65.40' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Not shipped $65.40' }))
     expect(screen.getByText('No commit · 0 commits · abn-1')).toBeInTheDocument()
     expect(screen.getByText('Not merged yet · 1 commit · abn-2')).toBeInTheDocument()
   })
@@ -341,7 +341,7 @@ describe('Optimize', () => {
     expect(screen.getByText('proven').parentElement).toHaveTextContent(/^2 commits, proven · rev-1$/)
     expect(screen.getByText('matched')).toHaveAttribute('title', 'It edited at least half of the files this commit changed')
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Not merged or not committed $65.40' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $65.40' }))
     expect(screen.getByText('inferred').parentElement).toHaveTextContent(/^Not merged yet · 1 commit, inferred · abn-2$/)
 
     fireEvent.click(screen.getByRole('tab', { name: 'Could not judge $12.00' }))
@@ -374,7 +374,7 @@ describe('Optimize', () => {
     render(<Optimize period="30days" provider="all" />)
 
     expect(await screen.findByRole('tab', { name: 'Reverts —' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Not merged or not committed —' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Not shipped —' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Reverts —' }))
     expect(screen.getByText('Yield data is unavailable right now.')).toBeInTheDocument()
   })
@@ -397,7 +397,7 @@ describe('Optimize', () => {
     expect(screen.getByText('No waste findings in this range yet.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Reverts $0.00' }))
     expect(screen.getByText('No reverted sessions in this range yet.')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: 'Not merged or not committed $0.00' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $0.00' }))
     expect(screen.getByText('No unmerged or uncommitted sessions in this range yet.')).toBeInTheDocument()
   })
 

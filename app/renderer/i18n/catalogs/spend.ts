@@ -39,7 +39,7 @@ export const spend: SectionCatalog = {
     'spend.optimize.tabTitle.fixes': 'Fixes',
     'spend.optimize.tabOption.waste': 'Waste {amount}',
     'spend.optimize.tabOption.reverts': 'Reverts {amount}',
-    'spend.optimize.tabOption.abandoned': 'Not merged or not committed {amount}',
+    'spend.optimize.tabOption.abandoned': 'Not shipped {amount}',
     'spend.optimize.tabOption.fixes': 'Fixes {count}',
 
     'spend.optimize.loading.scanning': 'Scanning optimize findings…',
@@ -143,7 +143,7 @@ export const spend: SectionCatalog = {
     'spend.optimize.tabTitle.fixes': 'Correctifs',
     'spend.optimize.tabOption.waste': 'Gaspillage {amount}',
     'spend.optimize.tabOption.reverts': 'Annulations {amount}',
-    'spend.optimize.tabOption.abandoned': 'Non fusionnées ou sans commit {amount}',
+    'spend.optimize.tabOption.abandoned': 'Non livrées {amount}',
     'spend.optimize.tabOption.fixes': 'Correctifs {count}',
 
     'spend.optimize.loading.scanning': 'Analyse des résultats d’optimisation…',
@@ -247,7 +247,7 @@ export const spend: SectionCatalog = {
     'spend.optimize.tabTitle.fixes': '修正',
     'spend.optimize.tabOption.waste': '無駄 {amount}',
     'spend.optimize.tabOption.reverts': '差し戻し {amount}',
-    'spend.optimize.tabOption.abandoned': '未マージ・未コミット {amount}',
+    'spend.optimize.tabOption.abandoned': '未反映 {amount}',
     'spend.optimize.tabOption.fixes': '修正 {count}',
 
     'spend.optimize.loading.scanning': '最適化結果をスキャン中…',
@@ -351,7 +351,7 @@ export const spend: SectionCatalog = {
     'spend.optimize.tabTitle.fixes': '수정',
     'spend.optimize.tabOption.waste': '낭비 {amount}',
     'spend.optimize.tabOption.reverts': '되돌림 {amount}',
-    'spend.optimize.tabOption.abandoned': '병합 안 됨·커밋 안 됨 {amount}',
+    'spend.optimize.tabOption.abandoned': '미배포 {amount}',
     'spend.optimize.tabOption.fixes': '수정 {count}',
 
     'spend.optimize.loading.scanning': '최적화 결과 스캔 중…',
@@ -455,7 +455,7 @@ export const spend: SectionCatalog = {
     'spend.optimize.tabTitle.fixes': '修复',
     'spend.optimize.tabOption.waste': '浪费 {amount}',
     'spend.optimize.tabOption.reverts': '已回退 {amount}',
-    'spend.optimize.tabOption.abandoned': '未合并或未提交 {amount}',
+    'spend.optimize.tabOption.abandoned': '未交付 {amount}',
     'spend.optimize.tabOption.fixes': '修复 {count}',
 
     'spend.optimize.loading.scanning': '正在扫描优化结果…',
@@ -559,7 +559,7 @@ export const spend: SectionCatalog = {
     'spend.optimize.tabTitle.fixes': '修復',
     'spend.optimize.tabOption.waste': '浪費 {amount}',
     'spend.optimize.tabOption.reverts': '已回退 {amount}',
-    'spend.optimize.tabOption.abandoned': '未合併或未提交 {amount}',
+    'spend.optimize.tabOption.abandoned': '未交付 {amount}',
     'spend.optimize.tabOption.fixes': '修復 {count}',
 
     'spend.optimize.loading.scanning': '正在掃描最佳化結果…',
