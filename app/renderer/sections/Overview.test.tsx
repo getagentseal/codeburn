@@ -413,6 +413,48 @@ describe('Overview', () => {
     expect(within(risks).getByText(/Today's spend is 10× your typical/)).toBeInTheDocument()
   })
 
+  it('shows ambiguous and could-not-judge shares that add up to 100, and splits productive by evidence', async () => {
+    getOverview.mockResolvedValue(makePayload(new Date()))
+    const report = makeYieldReport()
+    const part = (costUSD: number) => ({ costUSD, sessions: costUSD > 0 ? 1 : 0, costPercent: 0, sessionPercent: 0 })
+    report.summary.productive = { ...report.summary.productive, costPercent: 70.3, byEvidence: {
+      recorded: part(60), confirmed: part(10), 'commit-call': part(20), 'edited-files': part(0), 'time-window': part(25), family: part(5), none: part(0),
+    } }
+    report.summary.reverted.costPercent = 13.3
+    report.summary.abandoned = {
+      ...report.summary.abandoned,
+      unmerged: { costUSD: 7, sessions: 1, costPercent: 4.7, sessionPercent: 10 },
+      noCommit: { costUSD: 3, sessions: 1, costPercent: 2, sessionPercent: 10 },
+    }
+    report.summary.ambiguous = { costUSD: 5, sessions: 1, costPercent: 3.4, sessionPercent: 10 }
+    report.summary.untracked = { costUSD: 9, sessions: 1, costPercent: 6.3, sessionPercent: 10 }
+    getYield.mockResolvedValue(report)
+
+    render(<Overview period="30days" provider="all" />)
+
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    await waitFor(() => expect(outcome.querySelectorAll('.ov-outcome-split')).toHaveLength(2))
+    const [split, shipped] = outcome.querySelectorAll('.ov-outcome-split')
+    expect(split).toHaveTextContent(/^productive 70% · reverted 13% · not merged yet 5% · no commit 2% · ambiguous 4% · no git history to check 6%$/)
+    expect([...split!.textContent!.matchAll(/(\d+)%/g)].reduce((sum, m) => sum + Number(m[1]), 0)).toBe(100)
+    expect(shipped).toHaveTextContent(/^productive: \$60\.00 proven · \$30\.00 matched · \$30\.00 inferred$/)
+  })
+
+  it('leaves out the evidence line for a CLI that sends no evidence totals', async () => {
+    getOverview.mockResolvedValue(makePayload(new Date()))
+    const report = makeYieldReport()
+    report.summary.ambiguous = { costUSD: 0, sessions: 0, costPercent: 0, sessionPercent: 0 }
+    report.summary.productive.byFamily = { costUSD: 0, sessions: 0, costPercent: 0, sessionPercent: 0 }
+    getYield.mockResolvedValue(report)
+
+    render(<Overview period="30days" provider="all" />)
+
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent(/^productive 80% · reverted 13% · not merged or not committed 7%$/))
+    expect(outcome.querySelectorAll('.ov-outcome-split')).toHaveLength(1)
+    expect(outcome).not.toHaveTextContent('proven')
+  })
+
   it('adds the no-history share to the outcome split when the CLI reports one', async () => {
     getOverview.mockResolvedValue(makePayload(new Date()))
     const report = makeYieldReport()

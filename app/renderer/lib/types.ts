@@ -455,7 +455,7 @@ export type ModelReportRow = {
 
 // ————— src/yield.ts —————
 
-export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'untracked'
+export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
 export type YieldBucketJson = {
   costUSD: number
@@ -464,14 +464,24 @@ export type YieldBucketJson = {
   sessionPercent: number
 }
 
+export type UntrackedReason = 'unreadable' | 'no-folder' | 'commit-not-found' | 'commit-unreachable' | 'not-committed' | 'folder-gone' | 'outside-git' | 'no-edits'
+
+export type YieldEvidence = 'recorded' | 'confirmed' | 'commit-call' | 'edited-files' | 'time-window' | 'family'
+
+// `none`: the verdict rests on no credited commit.
+export type YieldByEvidence = Record<YieldEvidence | 'none', YieldBucketJson>
+
+// The optional fields are absent from CLIs released before each existed.
 export type SessionYieldJson = {
   sessionId: string
   project: string
   category: YieldCategory
   commitCount: number
   costUSD: number
-  // Abandoned rows only; absent from CLIs released before the split.
+  basis?: 'own' | 'family'
+  reason?: UntrackedReason
   state?: 'unmerged' | 'no-commit'
+  evidence?: YieldEvidence
 }
 
 export type YieldJsonReport = {
@@ -481,12 +491,13 @@ export type YieldJsonReport = {
     end: string
   }
   summary: {
-    productive: YieldBucketJson
-    reverted: YieldBucketJson
+    productive: YieldBucketJson & { byFamily?: YieldBucketJson; byEvidence?: YieldByEvidence }
+    reverted: YieldBucketJson & { byFamily?: YieldBucketJson; byEvidence?: YieldByEvidence }
     // The split is absent from CLIs released before it existed.
-    abandoned: YieldBucketJson & { unmerged?: YieldBucketJson; noCommit?: YieldBucketJson }
+    abandoned: YieldBucketJson & { byFamily?: YieldBucketJson; byEvidence?: YieldByEvidence; unmerged?: YieldBucketJson; noCommit?: YieldBucketJson }
     // Absent from CLIs released before the category existed.
-    untracked?: YieldBucketJson
+    ambiguous?: YieldBucketJson
+    untracked?: YieldBucketJson & { reasons?: Record<UntrackedReason, YieldBucketJson> }
     total: { costUSD: number; sessions: number }
     productiveToRevertedCostRatio: number | null
   }

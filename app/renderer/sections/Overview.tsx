@@ -178,6 +178,18 @@ function EfficiencyScorecard({ current, bare = false }: { current: MenubarPayloa
   )
 }
 
+/** Rounds each share to a whole percent so the shown shares keep the sum the CLI's one-decimal shares round to. */
+function wholeShares(percents: number[]): number[] {
+  const whole = percents.map(Math.floor)
+  let left = Math.round(percents.reduce((sum, p) => sum + p, 0)) - whole.reduce((sum, p) => sum + p, 0)
+  for (const i of percents.map((_, i) => i).sort((a, b) => (percents[b]! - whole[b]!) - (percents[a]! - whole[a]!))) {
+    if (left <= 0) break
+    whole[i] = whole[i]! + 1
+    left -= 1
+  }
+  return whole
+}
+
 function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
   const report = outcome.data
   let body: React.ReactNode
@@ -192,7 +204,17 @@ function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
     const productive = report.summary.productive
     const untracked = report.summary.untracked
     const { abandoned } = report.summary
+    const ambiguous = report.summary.ambiguous
     const costPerProductiveSession = productive.sessions > 0 ? productive.costUSD / productive.sessions : null
+    const split: Array<[string, number]> = [[t('overview.outcome.productive'), productive.costPercent], [t('overview.outcome.reverted'), report.summary.reverted.costPercent]]
+    if (abandoned.unmerged && abandoned.noCommit) split.push([t('overview.outcome.unmerged'), abandoned.unmerged.costPercent], [t('overview.outcome.noCommit'), abandoned.noCommit.costPercent])
+    else split.push([t('overview.outcome.abandoned'), abandoned.costPercent])
+    if (ambiguous && ambiguous.sessions > 0) split.push([t('overview.outcome.ambiguous'), ambiguous.costPercent])
+    if (untracked && untracked.sessions > 0) split.push([t('overview.outcome.untracked'), untracked.costPercent])
+    const shares = wholeShares(split.map(([, percent]) => percent))
+    const byEvidence = productive.byEvidence
+    const proven = byEvidence?.recorded.costUSD ?? 0
+    const matched = (byEvidence?.confirmed.costUSD ?? 0) + (byEvidence?.['commit-call'].costUSD ?? 0) + (byEvidence?.['edited-files'].costUSD ?? 0)
     body = (
       <>
         <div className="ov-outcome-metrics">
@@ -200,11 +222,13 @@ function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
           <div><span>{t('overview.outcome.costPerProductiveSession')}</span><strong>{costPerProductiveSession === null ? '—' : formatUsd(costPerProductiveSession)}</strong></div>
         </div>
         <div className="ov-outcome-split">
-          {t('overview.outcome.productive')} {Math.round(productive.costPercent)}% · {t('overview.outcome.reverted')} {Math.round(report.summary.reverted.costPercent)}% · {abandoned.unmerged && abandoned.noCommit
-            ? <>{t('overview.outcome.unmerged')} {Math.round(abandoned.unmerged.costPercent)}% · {t('overview.outcome.noCommit')} {Math.round(abandoned.noCommit.costPercent)}%</>
-            : <>{t('overview.outcome.abandoned')} {Math.round(abandoned.costPercent)}%</>}
-          {untracked && untracked.sessions > 0 ? <> · {t('overview.outcome.untracked')} {Math.round(untracked.costPercent)}%</> : null}
+          {split.map(([label], i) => `${label} ${shares[i]}%`).join(' · ')}
         </div>
+        {byEvidence && productive.sessions > 0 ? (
+          <div className="ov-outcome-split">
+            {t('overview.outcome.shippedSplit', { proven: formatUsd(proven), matched: formatUsd(matched), inferred: formatUsd(productive.costUSD - proven - matched) })}
+          </div>
+        ) : null}
       </>
     )
   }
