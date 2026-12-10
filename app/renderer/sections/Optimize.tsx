@@ -13,11 +13,11 @@ import { codeburn } from '../lib/ipc'
 import { YIELD_SLOW_MS } from '../lib/refreshCadence'
 import { reportMemoKey } from '../lib/reportMemoKey'
 import { trackEvent } from '../lib/track'
-import type { CliError, DateRange, FindingClass, MenubarPayload, OptimizeBlock, OptimizeJsonReport, Period, SessionYieldJson, WasteAction, YieldJsonReport } from '../lib/types'
+import type { CliError, DateRange, FindingClass, MenubarPayload, OptimizeBlock, OptimizeJsonReport, Period, SessionYieldJson, UntrackedReason, WasteAction, YieldEvidence, YieldJsonReport } from '../lib/types'
 import { Icon, type IconName } from '../components/icons'
 import { t } from '../i18n'
 
-type OptimizeTab = 'waste' | 'reverts' | 'abandoned' | 'fixes'
+type OptimizeTab = 'waste' | 'reverts' | 'abandoned' | 'untracked' | 'fixes'
 
 /** The header title, with the age of the figures below it when they are not
  *  live (the daily scan, the 5-minute yield tier). */
@@ -32,6 +32,7 @@ function tabTitle(tab: OptimizeTab): string {
     waste: t('spend.optimize.tabTitle.waste'),
     reverts: t('spend.optimize.tabTitle.reverts'),
     abandoned: t('spend.optimize.tabTitle.abandoned'),
+    untracked: t('spend.optimize.tabTitle.untracked'),
     fixes: t('spend.optimize.tabTitle.fixes'),
   }[tab]
 }
@@ -101,6 +102,7 @@ export function OptimizeContent({
     { value: 'waste', label: t('spend.optimize.tabOption.waste', { amount: optimizeBlock ? formatUsd(optimizeBlock.savingsUSD) : '—' }) },
     { value: 'reverts', label: t('spend.optimize.tabOption.reverts', { amount: revertedTotal }) },
     { value: 'abandoned', label: t('spend.optimize.tabOption.abandoned', { amount: abandonedTotal }) },
+    ...(yieldData && !yieldData.summary.untracked ? [] : [{ value: 'untracked', label: t('spend.optimize.tabOption.untracked', { amount: yieldData?.summary.untracked ? formatUsd(yieldData.summary.untracked.costUSD) : '—' }) }]),
     // The Fixes tab renders topFindings (capped list), so label the count that shows.
     { value: 'fixes', label: t('spend.optimize.tabOption.fixes', { count: (optimizeBlock?.topFindings.length ?? 0).toLocaleString('en-US') }) },
   ]
@@ -109,7 +111,7 @@ export function OptimizeContent({
     <>
       {overview.error && <StaleBanner error={overview.error} />}
       <Panel
-        title={panelTitle(tab, tab === 'reverts' || tab === 'abandoned' ? yieldAge : optimizeAge)}
+        title={panelTitle(tab, tab === 'reverts' || tab === 'abandoned' || tab === 'untracked' ? yieldAge : optimizeAge)}
         right={<SegTabs options={options} value={tab} onChange={value => setTab(value as OptimizeTab)} />}
       >
         {tab === 'waste' ? (
@@ -118,6 +120,8 @@ export function OptimizeContent({
           <YieldRows report={yieldReport} category="reverted" empty={t('spend.optimize.reverts.empty')} />
         ) : tab === 'abandoned' ? (
           <YieldRows report={yieldReport} category="abandoned" empty={t('spend.optimize.abandoned.empty')} />
+        ) : tab === 'untracked' ? (
+          <YieldRows report={yieldReport} category="untracked" empty={t('spend.optimize.untracked.empty')} />
         ) : (
           <FixesRows block={optimizeBlock} error={optimizeSnapshot.error} />
         )}
@@ -324,6 +328,36 @@ function FindingRows({ findings, empty }: { findings: Finding[]; empty: string }
   )
 }
 
+/** Computed at call time (not a module-level const) so it re-reads the current locale. */
+function evidenceLabel(evidence: YieldEvidence): { group: string; meaning: string } {
+  return {
+    group: evidence === 'recorded' ? t('spend.optimize.yield.group.proven')
+      : evidence === 'time-window' || evidence === 'family' ? t('spend.optimize.yield.group.inferred')
+      : t('spend.optimize.yield.group.matched'),
+    meaning: {
+      recorded: t('spend.optimize.yield.evidence.recorded'),
+      confirmed: t('spend.optimize.yield.evidence.confirmed'),
+      'commit-call': t('spend.optimize.yield.evidence.commitCall'),
+      'edited-files': t('spend.optimize.yield.evidence.editedFiles'),
+      'time-window': t('spend.optimize.yield.evidence.timeWindow'),
+      family: t('spend.optimize.yield.evidence.family'),
+    }[evidence],
+  }
+}
+
+function reasonText(reason: UntrackedReason): string {
+  return {
+    unreadable: t('spend.optimize.yield.reason.unreadable'),
+    'no-folder': t('spend.optimize.yield.reason.noFolder'),
+    'commit-not-found': t('spend.optimize.yield.reason.commitNotFound'),
+    'commit-unreachable': t('spend.optimize.yield.reason.commitUnreachable'),
+    'not-committed': t('spend.optimize.yield.reason.notCommitted'),
+    'folder-gone': t('spend.optimize.yield.reason.folderGone'),
+    'outside-git': t('spend.optimize.yield.reason.outsideGit'),
+    'no-edits': t('spend.optimize.yield.reason.noEdits'),
+  }[reason]
+}
+
 function YieldRows({
   report,
   category,
@@ -340,21 +374,29 @@ function YieldRows({
 
   return (
     <>
-      {rows.map((row, i) => (
-        <div className="li" style={{ alignItems: 'flex-start' }} key={row.sessionId}>
-          <span className="no">{String(i + 1).padStart(2, '0')}</span>
-          <div className="lx">
-            <b>{row.project}</b>
-            <span>
-              {row.state ? `${t(row.state === 'unmerged' ? 'spend.optimize.yield.state.unmerged' : 'spend.optimize.yield.state.noCommit')} · ` : null}
-              {row.commitCount === 1
-                ? t('spend.optimize.yield.commit.one', { count: row.commitCount.toLocaleString('en-US') })
-                : t('spend.optimize.yield.commit.other', { count: row.commitCount.toLocaleString('en-US') })} · {row.sessionId}
-            </span>
+      {rows.map((row, i) => {
+        const evidence = row.evidence ? evidenceLabel(row.evidence) : null
+        return (
+          <div className="li" style={{ alignItems: 'flex-start' }} key={row.sessionId}>
+            <span className="no">{String(i + 1).padStart(2, '0')}</span>
+            <div className="lx">
+              <b>{row.project}</b>
+              {category === 'untracked' ? (
+                <span>{row.reason ? `${reasonText(row.reason)} · ` : null}{row.sessionId}</span>
+              ) : (
+                <span>
+                  {evidence ? <><span title={evidence.meaning}>{evidence.group}</span> · </> : null}
+                  {row.state ? `${t(row.state === 'unmerged' ? 'spend.optimize.yield.state.unmerged' : 'spend.optimize.yield.state.noCommit')} · ` : null}
+                  {row.commitCount === 1
+                    ? t('spend.optimize.yield.commit.one', { count: row.commitCount.toLocaleString('en-US') })
+                    : t('spend.optimize.yield.commit.other', { count: row.commitCount.toLocaleString('en-US') })} · {row.sessionId}
+                </span>
+              )}
+            </div>
+            <span className="val">{formatUsd(row.costUSD)}</span>
           </div>
-          <span className="val">{formatUsd(row.costUSD)}</span>
-        </div>
-      ))}
+        )
+      })}
     </>
   )
 }
