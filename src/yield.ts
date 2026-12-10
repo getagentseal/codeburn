@@ -672,9 +672,17 @@ function findShippedOffMain(
   // the branch counts only when that main commit changes one of its paths:
   // work undone later on the branch did not ship.
   if (isPartialClone(cwd, listings) || offMain.every(commit => shipped.has(commit.sha))) return shipped
-  const squashTwin = (tip: string): { twin: string; paths: string } | undefined => {
+  const refTime = new Map(refs.split('\n').map(line => [line.split(' ')[0]!, Number(line.split(' ')[2])]))
+  // A squash marks a commit only through a main commit made at or after the
+  // tip that changes one of its paths; without one, nothing is worth diffing.
+  const lastChanged = new Map<string, number>()
+  for (const [paths, shas] of mainByPaths) {
+    for (const sha of shas) for (const path of paths.split('\n')) lastChanged.set(path, Math.max(lastChanged.get(path) ?? 0, mainCommittedAt.get(sha)!))
+  }
+  const squashTwin = (tip: string, members: string[]): { twin: string; paths: string } | undefined => {
+    const tipAt = refTime.get(tip) ?? Number(runGit(['log', '-1', '--format=%ct', tip], cwd))
+    if (!members.some(sha => offMainPaths.get(sha)?.split('\n').some(path => (lastChanged.get(path) ?? -1) >= tipAt))) return undefined
     const base = runGit(['merge-base', tip, ...mainRefs], cwd)
-    const tipAt = Number(runGit(['log', '-1', '--format=%ct', tip], cwd))
     if (!base || !tipAt) return undefined
     const paths = pathSetKey(listGit(['diff', '--no-renames', '--name-only', base, tip], cwd).split('\n'))
     const twins = (mainByPaths.get(paths) ?? []).filter(sha => mainCommittedAt.get(sha)! >= tipAt).slice(0, MAX_COPY_CANDIDATES)
@@ -697,7 +705,7 @@ function findShippedOffMain(
   }
   for (const [tip, members] of tips) {
     if (members.every(sha => shipped.has(sha))) continue
-    const squash = squashTwin(tip)
+    const squash = squashTwin(tip, members.filter(sha => !shipped.has(sha)))
     if (!squash) continue
     const changed = new Set(squash.paths.split('\n'))
     for (const sha of members) {
