@@ -2530,10 +2530,11 @@ async function scanProjectDirs(
           // re-parse, so on any id overlap the shortcut is abandoned and the file
           // re-parses from byte 0 (rare: ~0.3% of real files).
           const cachedIds = new Set(cached.turns.flatMap(t => t.calls.map(c => c.deduplicationKey)))
-          // A result carrying commit ids whose call sits in the cached prefix can
-          // reach that call only through the same full re-parse: stated ids
-          // always, printed ids only while the last cached message (its advisor
-          // calls included) has a `git commit` still without them.
+          // A result carrying commit ids, an error or an interrupt whose call sits
+          // in the cached prefix can reach that call only through the same full
+          // re-parse: stated ids, errors and interrupts always, printed ids only
+          // while the last cached message (its advisor calls included) has a
+          // `git commit` still without them.
           const lastCalls = cached.turns.at(-1)?.calls ?? []
           const lastMessage = lastCalls.at(-1)?.deduplicationKey.replace(/:advisor:\d+$/, '')
           const tailAwaitsPrinted = lastCalls.filter(c => c.deduplicationKey.replace(/:advisor:\d+$/, '') === lastMessage).flatMap(c => c.toolSequence ?? []).flat()
@@ -2544,7 +2545,7 @@ async function scanProjectDirs(
           const straddles = newEntries !== null && (newEntries.some(e => {
             const id = getMessageId(e)
             return id !== null && cachedIds.has(id)
-          }) || [...toolResultMeta].some(([id, m]) => (m.commits || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
+          }) || [...toolResultMeta].some(([id, m]) => (m.commits || m.isError || m.interrupted || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
           if (!straddles) {
             const newTurns = newEntries
               ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta))

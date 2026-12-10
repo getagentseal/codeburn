@@ -540,4 +540,29 @@ describe('failed and interrupted calls through the real reader', () => {
       await rm(cacheDir, { recursive: true, force: true })
     }
   })
+
+  it('picks up an error result appended after its call was cached, and reads an ordinary append incrementally', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-late-error-'))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_e1')]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:03.000Z', 'toolu_e1', true) + '\n')
+      const warm = await parseWith(cacheDir)
+      expect(flagsOf(warm)).toEqual([{ toolErrors: 1, interrupted: undefined }])
+      expect(warm).toEqual(await coldFullReparse())
+
+      await appendFile(sessionPath,
+        asstLine('msg-b', '2026-05-01T10:00:04.000Z', { input_tokens: 100, output_tokens: 20 }, [bashBlock('ls')]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:05.000Z', 'toolu_x', false) + '\n')
+      readLineCalls.length = 0
+      const next = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).every(o => o !== undefined && o > 0)).toBe(true)
+      expect(next).toEqual(await coldFullReparse())
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
 })
