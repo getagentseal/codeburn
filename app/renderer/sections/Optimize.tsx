@@ -111,6 +111,7 @@ export function OptimizeContent({
     <>
       {overview.error && <StaleBanner error={overview.error} />}
       <Panel
+        className="opt-panel"
         title={panelTitle(tab, tab === 'reverts' || tab === 'abandoned' || tab === 'untracked' ? yieldAge : optimizeAge)}
         right={<SegTabs options={options} value={tab} onChange={value => setTab(value as OptimizeTab)} />}
       >
