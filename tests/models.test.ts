@@ -574,7 +574,7 @@ describe('getModelCosts', () => {
     const known = ['anthropic', 'x-ai', 'xai', 'qwen', 'moonshotai', 'nousresearch', 'kimi',
       'litellm_proxy', 'openai_like', 'zhipu', 'mimo', 'xiaomi',
       'cp', 'cline-pass', 'cline-free', 'cmd', 'antigravity', 'orcarouter',
-      'cliproxy', 'zcode']
+      'cliproxy', 'zcode', 'nodecode']
     for (const ns of known) {
       expect(getModelCosts(`${ns}/zzz-namespace-probe`), ns).not.toBeNull()
     }
@@ -668,6 +668,8 @@ describe('resolveCanonicalModelId', () => {
     expect(resolveCanonicalModelId('orcarouter/deepseek/deepseek-v4-pro')).toBe(
       resolveCanonicalModelId('deepseek/deepseek-v4-pro'),
     )
+    expect(resolveCanonicalModelId('nodecode/nodecode-cyber-v1')).toBe('nodecode-cyber-v1')
+    expect(resolveCanonicalModelId('nodecode/nodecode-decide-v1')).toBe('nodecode-decide-v1')
   })
 })
 
@@ -747,6 +749,10 @@ describe('getShortModelName', () => {
     expect(getShortModelName('grok-build-0.1')).toBe('Grok Build')
     // grok-composer has no alias, just a missing display entry.
     expect(getShortModelName('grok-composer-2.5-fast')).toBe('Grok Composer 2.5 Fast')
+    expect(getShortModelName('nodecode-cyber-v1')).toBe('Nodecode Cyber v1')
+    expect(getShortModelName('nodecode/nodecode-cyber-v1')).toBe('Nodecode Cyber v1')
+    expect(getShortModelName('nodecode-decide-v1')).toBe('Nodecode Decide v1')
+    expect(getShortModelName('nodecode/nodecode-decide-v1')).toBe('Nodecode Decide v1')
   })
 
   it('shows the last path segment for an unmapped path-style raw id', () => {
@@ -1489,6 +1495,56 @@ describe('Flex service tier pricing', () => {
     expect(costs.flex?.cacheReadCostPerToken).toBe(2e-7)
     expect(costs.flex?.longContextTier).toMatchObject({ thresholdTokens: 272_000, inputCostPerToken: 2e-6, outputCostPerToken: 1.5e-5 })
     expect(parseLiteLLMEntry({ input_cost_per_token: 2e-6, output_cost_per_token: 1e-5, input_cost_per_token_flex: 1e-6 } as never)!.flex).toBeUndefined()
+  })
+})
+
+describe('Nodecode model pricing', () => {
+  it('prices nodecode-cyber-v1 bare and namespaced, including the >262,144 cached-input tier', () => {
+    for (const id of ['nodecode-cyber-v1', 'nodecode/nodecode-cyber-v1']) {
+      const costs = getModelCosts(id)
+      expect(costs, id).not.toBeNull()
+      expect(costs!.inputCostPerToken).toBeCloseTo(0.33e-6, 12)
+      expect(costs!.outputCostPerToken).toBeCloseTo(1.32e-6, 12)
+      expect(costs!.cacheReadCostPerToken).toBeCloseTo(0.009e-6, 12)
+      expect(costs!.cacheWriteCostIsExplicit).toBe(false)
+      expect(costs!.longContextTier).toEqual({
+        thresholdTokens: 262_144,
+        inputCostPerToken: 0.33e-6,
+        outputCostPerToken: 1.32e-6,
+        cacheReadCostPerToken: 0.036e-6,
+      })
+    }
+
+    // Non-Anthropic implicit cache write bills as plain input ($0.33/M), not 1.25x.
+    expect(calculateCost('nodecode-cyber-v1', 100_000, 10_000, 50_000, 100_000, 0, 'standard', 0, 'claude'))
+      .toBeCloseTo(150_000 * 0.33e-6 + 10_000 * 1.32e-6 + 100_000 * 0.009e-6, 12)
+
+    // At exactly 262,144 prompt tokens the base cache-read rate ($0.009/M) applies.
+    expect(calculateCost('nodecode-cyber-v1', 62_144, 0, 0, 200_000, 0, 'standard', 0, 'claude'))
+      .toBeCloseTo(62_144 * 0.33e-6 + 200_000 * 0.009e-6, 12)
+
+    // Above 262,144 prompt tokens cached input bills at 4x ($0.036/M).
+    expect(calculateCost('nodecode/nodecode-cyber-v1', 62_145, 0, 0, 200_000, 0, 'standard', 0, 'claude'))
+      .toBeCloseTo(62_145 * 0.33e-6 + 200_000 * 0.036e-6, 12)
+  })
+
+  it('prices nodecode-decide-v1, keeps unknown nodecode/* ids fail-closed, and respects user overrides', () => {
+    for (const id of ['nodecode-decide-v1', 'nodecode/nodecode-decide-v1']) {
+      const costs = getModelCosts(id)
+      expect(costs, id).not.toBeNull()
+      expect(costs!.inputCostPerToken).toBeCloseTo(0.04e-6, 12)
+      expect(costs!.outputCostPerToken).toBe(0)
+      expect(costs!.cacheReadCostPerToken).toBeCloseTo(0.04e-6, 12)
+    }
+    expect(calculateCost('nodecode-decide-v1', 1_000_000, 500_000, 0, 250_000, 0)).toBeCloseTo(0.05, 12)
+    expect(findUnpricedModels([{ model: 'nodecode-decide-v1', calls: 1, cost: 0, tokens: 1000 }])).toEqual([])
+
+    expect(getModelCosts('nodecode/nosuchmodel-xyz')).toBeNull()
+    expect(getModelCosts('nodecode/nosuchvendor/zzz-router-probe')).toBeNull()
+
+    setPriceOverrides({ 'nodecode-cyber-v1': { input: 0.165, output: 0.66, cacheRead: 0.0045 } })
+    expect(calculateCost('nodecode/nodecode-cyber-v1', 100_000, 10_000, 0, 200_000, 0, 'standard', 0, 'claude'))
+      .toBeCloseTo(100_000 * 0.165e-6 + 10_000 * 0.66e-6 + 200_000 * 0.0045e-6, 12)
   })
 })
 
