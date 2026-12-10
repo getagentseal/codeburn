@@ -485,6 +485,18 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     expect(await categorizeIn(repo)).toBe('reverted')
   })
 
+  it('counts a revert only once the revert commit is on main', async () => {
+    const repo = await newRepo()
+    realCommit(repo, 'feat: kept', 'k.txt', 'k\n', '2026-01-01T10:30:00Z')
+    git(repo, ['switch', '-c', 'undo-it'])
+    git(repo, ['revert', '--no-edit', 'HEAD'], at('2026-01-03T09:00:00Z'))
+    git(repo, ['switch', 'main'])
+
+    expect(await categorizeIn(repo)).toBe('productive')
+    git(repo, ['merge', '-q', '--ff-only', 'undo-it'])
+    expect(await categorizeIn(repo)).toBe('reverted')
+  })
+
   it('keeps a commit on a never-merged branch abandoned', async () => {
     const repo = await newRepo()
     git(repo, ['switch', '-c', 'feature-dead'])

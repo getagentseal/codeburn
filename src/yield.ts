@@ -534,9 +534,10 @@ type SessionAttribution = {
 }
 
 /**
- * Find SHAs that were the target of a `git revert` ANYWHERE in the repo's
- * history (not just the time window). The standard `git revert` body
- * format is "This reverts commit <SHA>." which we grep out.
+ * Find SHAs that were the target of a `git revert` committed on main, at any
+ * time (not just the time window); a revert on an unmerged branch undid
+ * nothing. The standard `git revert` body format is "This reverts commit
+ * <SHA>." which we grep out.
  *
  * The previous implementation flagged a commit as `isRevert` based on the
  * substring "revert" appearing in its OWN subject. Two bugs there:
@@ -545,9 +546,10 @@ type SessionAttribution = {
  *    session whose work was being reverted — so the original session always
  *    looked productive even after its work was thrown away.
  */
-function getRevertedShas(cwd: string, listings?: Listings): Set<string> {
+function getRevertedShas(cwd: string, mainRefs: readonly string[], listings?: Listings): Set<string> {
+  if (mainRefs.length === 0) return new Set()
   const bodies = listGitOnce(
-    ['log', '--all', '--grep=^This reverts commit', '--format=%B%x1e'],
+    ['log', ...mainRefs, '--grep=^This reverts commit', '--format=%B%x1e'],
     cwd,
     listings,
   )
@@ -648,7 +650,7 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
   const mainCommits = new Set(mainRefs.length === 0 ? [] :
     listGitOnce(['log', ...mainRefs, '--format=%H'], cwd, listings).split('\n').filter(Boolean)
   )
-  const revertedShas = getRevertedShas(cwd, listings)
+  const revertedShas = getRevertedShas(cwd, mainRefs, listings)
   const isReverted = (sha: string) => revertedShas.has(sha.toLowerCase()) ||
     revertedShas.has(sha.toLowerCase().slice(0, 7))
 
