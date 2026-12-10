@@ -1307,7 +1307,7 @@ function gitInvocations(command: string): GitInvocation[] {
   return found
 }
 
-type RepoActivity = { info: Map<string, CommitInfo>; list: Array<{ sha: string; committedAt: number; authoredAt: number; subject: string; files: Set<string> }> }
+type RepoActivity = { info: Map<string, CommitInfo>; list: Array<{ sha: string; committedAt: number; authoredAt: number; subject: string; files: string[] }> }
 
 /** What a session's own tool calls show about where it worked. */
 type WorkScan = {
@@ -1490,8 +1490,9 @@ function creditWork<T>(
       if (at < window.start.getTime() || at > window.end.getTime()) continue
       const held = byCall.get(`${key}\0${c.sha}`)
       if (held && !held.tie) continue
-      const ours = [...c.files].filter(f => edited.has(f)).length
-      if (ours > 0 && ours * 2 >= c.files.size) claim(byFiles, `${key}\0${c.sha}`, owner, ours / c.files.size)
+      const files = new Set(c.files)
+      const ours = [...files].filter(f => edited.has(f)).length
+      if (ours > 0 && ours * 2 >= files.size) claim(byFiles, `${key}\0${c.sha}`, owner, ours / files.size)
     }
   }
   const credited = new Map<T, Map<string, YieldEvidence>>()
@@ -1583,7 +1584,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
           ? group.commits
           : getCommitsInRange(gitDir, range.start, range.end, getMainRefs(gitDir, listings), listings)
         const list = [...changedPaths(gitDir, range.start, range.end, listings)]
-          .map(([sha, c]) => ({ sha, committedAt: c.committedAt, authoredAt: c.authoredAt, subject: c.subject, files: new Set(c.files) }))
+          .map(([sha, c]) => ({ sha, committedAt: c.committedAt, authoredAt: c.authoredAt, subject: c.subject, files: c.files }))
         // A repository with no history cannot be where the work is judged.
         if (commits.length > 0 || runGitOnce(['rev-list', '-n', '1', '--all'], gitDir, listings)) {
           activity = { info: new Map(commits.map(c => [c.sha, c])), list }
