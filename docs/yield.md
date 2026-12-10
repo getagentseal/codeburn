@@ -13,7 +13,7 @@ Did the spend actually ship? `codeburn yield` correlates AI sessions with git co
 | Category | Meaning |
 |----------|---------|
 | Productive | Work from this session reached main |
-| Reverted | Work reached main and was later reverted |
+| Reverted | Work reached main and was later reverted there |
 | Not merged yet | The verdict rests on commits, the session's own or its family's, and none of them reached main. Often a branch still open |
 | No commit | Its repository has history, and no commit is credited to the session or inherited from its family |
 | Ambiguous | Session ran parallel to another and its window's commits were attributed to the tighter one |

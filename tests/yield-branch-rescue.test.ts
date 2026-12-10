@@ -391,6 +391,19 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     expect(await detailIn(repo)).toMatchObject({ category: 'abandoned', state: 'unmerged' })
   })
 
+  it('(d) keeps a branch commit unmerged, not reverted, when it was reverted on the branch before the squash', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-undo'])
+    realCommit(repo, 'feat: experiment', 'exp.txt', 'exp\n', '2026-01-01T10:30:00Z')
+    realCommit(repo, 'feat: keeper', 'keep.txt', 'keep\n', '2026-01-01T15:00:00Z')
+    git(repo, ['revert', '--no-edit', 'HEAD~1'], at('2026-01-01T16:00:00Z'))
+    git(repo, ['switch', 'main'])
+    realCommit(repo, 'chore: main moved', 'other.txt', 'other\n', '2026-01-02T09:00:00Z')
+    squashOntoMain(repo, 'feature-undo', '2026-01-03T09:00:00Z')
+
+    expect(await detailIn(repo)).toMatchObject({ category: 'abandoned', state: 'unmerged' })
+  })
+
   it('(a) counts a cherry-pick committed with a fresh author date', async () => {
     const repo = await newRepo()
     git(repo, ['switch', '-c', 'feature-fresh'])
