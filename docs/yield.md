@@ -17,7 +17,7 @@ Did the spend actually ship? `codeburn yield` correlates AI sessions with git co
 | Not merged yet | The verdict rests on commits, the session's own or its family's, and none of them reached main. Often a branch still open |
 | No commit | Its repository has history, and no commit is credited to the session or inherited from its family |
 | Ambiguous | Session ran parallel to another and its window's commits were attributed to the tighter one |
-| Untracked | No git history to check: the session has no repository of its own, or its repository has no commits at all. Not judged, and counted neither as not merged yet nor as no commit |
+| Untracked | The session could not be judged; each carries a reason, listed in the reasons table below. Counted neither as not merged yet nor as no commit |
 
 In the JSON, not merged yet and no commit are one category whose key stays `abandoned` (in `category` and `summary.abandoned`), so existing readers keep working. Each such row carries `state`: `unmerged` (not merged yet) or `no-commit`; `summary.abandoned` adds `unmerged` and `noCommit`, each with cost and sessions, and they add up to it. The text report shows them as two lines, each only when it has sessions.
 

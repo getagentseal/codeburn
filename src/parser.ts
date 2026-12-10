@@ -1402,9 +1402,8 @@ function applyLocalModelSavings(call: ParsedApiCall): ParsedApiCall {
 // ── Rich Session Capture (Claude) ──────────────────────────────────────
 //
 // Parse-time extraction of edit sizes, interruptions, error counts, git branch,
-// and session titles/PR links from the raw JSONL. Capture-only: no report or
-// payload consumes these yet. Everything is optional and omitted at zero/false
-// to keep the cache cost minimal.
+// and session titles/PR links from the raw JSONL. Everything is optional and
+// omitted at zero/false to keep the cache cost minimal.
 
 // Per-call metadata keyed by tool_use_id, built from a session's user
 // (tool-result) entries before compaction discards `toolUseResult` and the
