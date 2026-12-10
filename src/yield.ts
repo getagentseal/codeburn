@@ -641,9 +641,11 @@ function findShippedOffMain(
   // (d) A squash merge of several commits: the combined change from the merge
   // base with main to a tip (a branch containing the commit, or the last
   // commit of a chain of unreachable commits) has the patch of one main
-  // commit made at or after the tip that changes the same paths.
+  // commit made at or after the tip that changes the same paths. A commit of
+  // the branch counts only when that main commit changes one of its paths:
+  // work undone later on the branch did not ship.
   if (isPartialClone(cwd, listings) || offMain.every(commit => shipped.has(commit.sha))) return shipped
-  const squashTwin = (tip: string): string | undefined => {
+  const squashTwin = (tip: string): { twin: string; paths: string } | undefined => {
     const base = runGit(['merge-base', tip, ...mainRefs], cwd)
     const tipAt = Number(runGit(['log', '-1', '--format=%ct', tip], cwd))
     if (!base || !tipAt) return undefined
@@ -651,7 +653,8 @@ function findShippedOffMain(
     const twins = (mainByPaths.get(paths) ?? []).filter(sha => mainCommittedAt.get(sha)! >= tipAt).slice(0, MAX_COPY_CANDIDATES)
     if (twins.length === 0) return undefined
     const combined = listGit(['patch-id', '--stable'], cwd, listGit(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd)).split(' ')[0]
-    return combined ? [...patchIds(cwd, twins)].find(([, patchId]) => patchId === combined)?.[0] : undefined
+    const twin = combined ? [...patchIds(cwd, twins)].find(([, patchId]) => patchId === combined)?.[0] : undefined
+    return twin ? { twin, paths } : undefined
   }
   const tips = new Map<string, string[]>()
   for (const line of refs.split('\n')) {
@@ -666,8 +669,12 @@ function findShippedOffMain(
   }
   for (const [tip, members] of tips) {
     if (members.every(sha => shipped.has(sha))) continue
-    const twin = squashTwin(tip)
-    if (twin) for (const sha of members) if (!shipped.has(sha)) shipped.set(sha, twin)
+    const squash = squashTwin(tip)
+    if (!squash) continue
+    const changed = new Set(squash.paths.split('\n'))
+    for (const sha of members) {
+      if (!shipped.has(sha) && offMainPaths.get(sha)?.split('\n').some(path => changed.has(path))) shipped.set(sha, squash.twin)
+    }
   }
   return shipped
 }

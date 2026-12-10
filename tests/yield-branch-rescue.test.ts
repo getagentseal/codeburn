@@ -320,10 +320,14 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     return repo
   }
 
-  async function categorizeIn(repo: string, session: SessionSummary = makeSession({ sessionId: 'worker' })): Promise<string> {
+  async function detailIn(repo: string, session: SessionSummary = makeSession({ sessionId: 'worker' })) {
     parseAllSessionsMock.mockResolvedValue([{ project: 'app', projectPath: repo, sessions: [session] } as ProjectSummary])
     const summary = await computeYield(RANGE)
-    return summary.details[0]!.category
+    return summary.details[0]!
+  }
+
+  async function categorizeIn(repo: string, session?: SessionSummary): Promise<string> {
+    return (await detailIn(repo, session)).category
   }
 
   function squashOntoMain(repo: string, branch: string, iso: string): void {
@@ -371,6 +375,20 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     git(repo, ['commit', '-m', 'Steps (#7)'], at('2026-01-03T09:00:00Z'))
 
     expect(await categorizeIn(repo)).toBe('productive')
+  })
+
+  it('(d) keeps a branch commit unmerged when a later branch commit deleted its file before the squash', async () => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-exp'])
+    realCommit(repo, 'feat: experiment', 'exp.txt', 'exp\n', '2026-01-01T10:30:00Z')
+    realCommit(repo, 'feat: keeper', 'keep.txt', 'keep\n', '2026-01-01T15:00:00Z')
+    git(repo, ['rm', '-q', 'exp.txt'])
+    git(repo, ['commit', '-m', 'drop the experiment'], at('2026-01-01T16:00:00Z'))
+    git(repo, ['switch', 'main'])
+    realCommit(repo, 'chore: main moved', 'other.txt', 'other\n', '2026-01-02T09:00:00Z')
+    squashOntoMain(repo, 'feature-exp', '2026-01-03T09:00:00Z')
+
+    expect(await detailIn(repo)).toMatchObject({ category: 'abandoned', state: 'unmerged' })
   })
 
   it('(a) counts a cherry-pick committed with a fresh author date', async () => {
