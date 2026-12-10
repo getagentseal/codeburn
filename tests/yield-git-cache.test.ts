@@ -310,3 +310,45 @@ it('saves an answer over 512 KB, so an unchanged repository is not read again', 
   }
   expect(JSON.stringify(await computeYield(DAY))).toBe(first)
 })
+
+it('gives the same verdict after a work tree .gitmodules stops hiding a submodule', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-submodule-'))
+  dirs.push(root)
+  const [lib, repo] = [join(root, 'lib'), join(root, 'repo')]
+  mkdirSync(lib)
+  git(lib, ['init', '-q', '-b', 'main'])
+  git(lib, ['config', 'user.email', 't@example.com'])
+  git(lib, ['config', 'user.name', 'T'])
+  const [one, two] = [commit(lib, 'one.txt', 'one', '2025-12-01T09:00:00Z'), commit(lib, 'two.txt', 'two', '2025-12-01T09:00:00Z')]
+  mkdirSync(repo)
+  git(repo, ['init', '-q', '-b', 'main'])
+  git(repo, ['config', 'user.email', 't@example.com'])
+  git(repo, ['config', 'user.name', 'T'])
+  commit(repo, 'base.md', 'chore: base', '2025-12-01T09:00:00Z')
+  git(repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'sub'])
+  const pin = (sha: string, subject: string, iso: string) => {
+    git(join(repo, 'sub'), ['checkout', '-q', sha])
+    git(repo, ['add', 'sub', '.gitmodules'])
+    git(repo, ['commit', '-q', '-m', subject], at(iso))
+  }
+  pin(one, 'chore: add lib', '2025-12-01T09:00:00Z')
+  git(repo, ['switch', '-q', '-c', 'feature'])
+  pin(two, 'feat: bump lib', '2026-01-01T10:30:00Z')
+  git(repo, ['switch', '-q', 'main'])
+  git(join(repo, 'sub'), ['checkout', '-q', one])
+  commit(repo, 'other.md', 'chore: main moved', '2026-01-01T13:30:00Z')
+  pin(two, 'Ship lib bump (#3)', '2026-01-01T15:00:00Z')
+  const gitmodules = readFileSync(join(repo, '.gitmodules'), 'utf-8')
+  writeFileSync(join(repo, '.gitmodules'), `${gitmodules}\tignore = all\n`)
+  parseAllSessionsMock.mockResolvedValue([{ project: 'R', projectPath: repo, sessions: [session('s', {})] }] as unknown as ProjectSummary[])
+  const judge = async (cacheDir: string) => {
+    process.env['CODEBURN_CACHE_DIR'] = cacheDir
+    return JSON.stringify(await computeYield(DAY))
+  }
+  const warm = join(root, 'warm')
+  expect(JSON.parse(await judge(warm)).details[0]).toMatchObject({ category: 'abandoned', state: 'unmerged' })
+  writeFileSync(join(repo, '.gitmodules'), gitmodules)
+  const fresh = await judge(join(root, 'empty'))
+  expect(JSON.parse(fresh).details[0].category).toBe('productive')
+  expect(await judge(warm)).toBe(fresh)
+})

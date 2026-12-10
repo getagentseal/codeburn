@@ -1,6 +1,6 @@
 import { createHash, randomBytes, type Hash } from 'crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, type BigIntStats } from 'fs'
-import { dirname, join, resolve } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import { gunzipSync, gzipSync } from 'zlib'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
@@ -9,7 +9,7 @@ import { getCodeburnCacheDir } from './cache-dir.js'
 // has changed. Two fingerprints guard it: `stable` covers git, its environment
 // and config and the folders, for answers read from config alone; `full` adds
 // every ref, HEAD and reflog, what rewrites history (grafts, replace refs,
-// shallow) and the object store's listing.
+// shallow), each work tree's `.gitmodules` and the object store's listing.
 const VERSION = 2
 /** Uncompressed. A file over its cap drops its largest answers first. */
 const MAX_ANSWER_BYTES = 16 * 1024 * 1024
@@ -179,15 +179,15 @@ function addAdminFolder(hash: Hash, folder: string): void {
   addFile(hash, folder, join('info', 'grafts'))
 }
 
-/** The `.git` entry that ties `cwd` to its repository. */
-function addWorktreeLink(hash: Hash, cwd: string): void {
+/** The `.git` entry that ties `cwd` to its repository; the work tree it is in. */
+function addWorktreeLink(hash: Hash, cwd: string): string | null {
   for (let dir = cwd; ; dir = dirname(dir)) {
     if (existsSync(join(dir, '.git'))) {
       if (statSync(join(dir, '.git')).isDirectory()) hash.update(identityLine(join(dir, '.git')))
       else addFile(hash, dir, '.git')
-      return
+      return dir
     }
-    if (dirname(dir) === dir) return
+    if (dirname(dir) === dir) return null
   }
 }
 
@@ -214,7 +214,10 @@ export function fingerprint(repo: string, cwd: string, config: string, version: 
     stable.update(`v${VERSION}\n${version}\n${config}\n`)
     for (const name of Object.keys(process.env).filter(k => ENV_PATTERN.test(k)).sort()) stable.update(`${name}=${process.env[name]}\n`)
     stable.update(identityLine(repo) + identityLine(cwd))
-    addWorktreeLink(stable, cwd)
+    const workTrees = new Set<string>()
+    const own = addWorktreeLink(stable, cwd)
+    if (own) workTrees.add(own)
+    if (basename(repo) === '.git') workTrees.add(dirname(repo))
     const full = createHash('sha256')
     full.update(stable.copy().digest('hex'))
     addAdminFolder(full, repo)
@@ -225,6 +228,14 @@ export function fingerprint(repo: string, cwd: string, config: string, version: 
     for (const name of worktrees) {
       full.update(identityLine(join(repo, 'worktrees', name)))
       addAdminFolder(full, join(repo, 'worktrees', name))
+      try {
+        workTrees.add(dirname(resolve(join(repo, 'worktrees', name), readFileSync(join(repo, 'worktrees', name, 'gitdir'), 'utf-8').trim())))
+      } catch { /* pruned */ }
+    }
+    // Its `submodule.<name>.ignore` hides a submodule's path from the listings.
+    for (const root of [...workTrees].sort()) {
+      full.update(`${root}\n`)
+      addFile(full, root, '.gitmodules')
     }
     const objects = join(repo, 'objects')
     addFile(full, objects, join('info', 'alternates'))
