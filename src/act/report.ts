@@ -396,6 +396,11 @@ function readEditRow(
   }
 }
 
+/** The not merged or not committed share of spend, the same at baseline capture and at comparison. */
+function abandonedPct(summary: YieldSummary): number {
+  return summary.total.cost > 0 ? Math.round((summary.abandoned.cost / summary.total.cost) * 100) : 0
+}
+
 async function guardRow(
   base: ActReportRow, afterStart: Date, now: Date,
   baseline: ActionBaseline, opts: ActReportOptions,
@@ -415,8 +420,7 @@ async function guardRow(
   } catch {
     return { ...base, note: 'not measurable: yield could not be computed for the post-apply window' }
   }
-  // Untracked stays in the share: baselines captured before that category existed counted it as abandoned.
-  const abandonedNow = summary.total.cost > 0 ? Math.round(((summary.abandoned.cost + summary.untracked.cost) / summary.total.cost) * 100) : 0
+  const abandonedNow = abandonedPct(summary)
   const avgNow = summary.total.sessions > 0 ? summary.total.cost / summary.total.sessions : 0
   return {
     ...base,
@@ -909,7 +913,7 @@ export async function captureGuardBaseline(
     estimatedTokens: 0,
     sessions: summary.total.sessions,
     metrics: {
-      abandonedPct: summary.total.cost > 0 ? Math.round(((summary.abandoned.cost + summary.untracked.cost) / summary.total.cost) * 100) : 0,
+      abandonedPct: abandonedPct(summary),
       avgSessionCostUSD: summary.total.sessions > 0 ? summary.total.cost / summary.total.sessions : 0,
       yieldRules: YIELD_RULES_VERSION,
     },

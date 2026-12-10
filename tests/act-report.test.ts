@@ -1202,9 +1202,10 @@ describe('guard install yield baseline', () => {
   it('compares against a baseline measured under the current rules', async () => {
     const { captureGuardBaseline } = await import('../src/act/report.js')
     const baseline = (await captureGuardBaseline({ now: new Date(NOW.getTime() - 10 * 86_400_000), computeYield: yieldNow }))!
+    expect(baseline.metrics['abandonedPct']).toBe(10)
     const actionsDir = await writeJournal([guardRecord(baseline.metrics)])
     const report = await computeActReport({ actionsDir, now: NOW, loadProjects: load([projectOf(sessionsAt(20, daysAgo(5)))]), computeYield: yieldNow })
     expect(report.rows[0]!.status).toBe('measured')
-    expect(report.rows[0]!.correlation).toMatchObject({ abandonedPctThen: 70, abandonedPctNow: 70 })
+    expect(report.rows[0]!.correlation).toMatchObject({ abandonedPctThen: 10, abandonedPctNow: 10 })
   })
 })
