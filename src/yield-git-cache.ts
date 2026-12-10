@@ -5,10 +5,10 @@ import { dirname, join, resolve } from 'path'
 import { getCodeburnCacheDir } from './cache-dir.js'
 
 // What git answered for one repository, kept while nothing an answer depends on
-// has changed. Two fingerprints guard it: `stable` covers what can change the
-// answer for a commit id (git, its environment and config, the folders, and
-// what rewrites history: grafts, replace refs, shallow), `full` adds every ref,
-// HEAD and reflog and the object store's listing.
+// has changed. Two fingerprints guard it: `stable` covers git, its environment
+// and config and the folders, for answers read from config alone; `full` adds
+// every ref, HEAD and reflog, what rewrites history (grafts, replace refs,
+// shallow) and the object store's listing.
 const VERSION = 1
 const MAX_ANSWER_BYTES = 512 * 1024
 const MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -217,8 +217,6 @@ export function fingerprint(repo: string, cwd: string, config: string, version: 
     for (const name of Object.keys(process.env).filter(k => ENV_PATTERN.test(k)).sort()) stable.update(`${name}=${process.env[name]}\n`)
     stable.update(identityLine(repo) + identityLine(cwd))
     addWorktreeLink(stable, cwd)
-    for (const rel of ['shallow', join('info', 'grafts'), join('objects', 'info', 'alternates'), join('reftable', 'tables.list'), 'packed-refs']) addFile(stable, repo, rel)
-    addTree(stable, repo, join('refs', 'replace'), false)
     const full = createHash('sha256')
     full.update(stable.copy().digest('hex'))
     addAdminFolder(full, repo)
@@ -231,6 +229,7 @@ export function fingerprint(repo: string, cwd: string, config: string, version: 
       addAdminFolder(full, join(repo, 'worktrees', name))
     }
     const objects = join(repo, 'objects')
+    addFile(full, objects, join('info', 'alternates'))
     addObjectStore(full, objects)
     let alternates = ''
     try {

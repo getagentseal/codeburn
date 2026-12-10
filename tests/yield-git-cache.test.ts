@@ -177,3 +177,44 @@ it('gives the same verdicts from saved git answers as from an empty cache, as th
   await sameAsEmpty()
   for (const file of readdirSync(join(warm, 'yield-git.v1'))) expect(() => JSON.parse(readFileSync(join(warm, 'yield-git.v1', file), 'utf-8'))).not.toThrow()
 })
+
+it('gives the same verdict after git attributes change how a patch reads', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-attributes-'))
+  dirs.push(root)
+  process.env['XDG_CONFIG_HOME'] = join(root, 'xdg')
+  mkdirSync(join(root, 'xdg', 'git'), { recursive: true })
+  const attributeFiles = [
+    (repo: string) => join(repo, '.git', 'info', 'attributes'),
+    (repo: string) => join(repo, '.gitattributes'),
+    () => join(root, 'xdg', 'git', 'attributes'),
+    (repo: string) => join(repo, 'attributes-file'),
+  ]
+  for (const [index, attributesOf] of attributeFiles.entries()) {
+    const repo = join(root, `repo-${index}`)
+    mkdirSync(repo)
+    git(repo, ['init', '-q', '-b', 'main'])
+    git(repo, ['config', 'user.email', 't@example.com'])
+    git(repo, ['config', 'user.name', 'T'])
+    if (index === 3) git(repo, ['config', 'core.attributesFile', join(repo, 'attributes-file')])
+    commit(repo, 'base.md', 'chore: base', '2025-12-01T09:00:00Z')
+    git(repo, ['switch', '-q', '-c', 'feature'])
+    commit(repo, 'thing.txt', 'feat: thing', '2026-01-01T10:30:00Z')
+    git(repo, ['switch', '-q', 'main'])
+    commit(repo, 'other.md', 'chore: main moved', '2026-01-01T13:30:00Z')
+    // Re-authored with other whitespace: the same patch as text, another one as binary.
+    writeFileSync(join(repo, 'thing.txt'), 'feat:  thing\n')
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '-q', '-m', 'feat: thing'], at('2026-01-01T15:00:00Z'))
+    parseAllSessionsMock.mockResolvedValue([{ project: 'R', projectPath: repo, sessions: [session('s', {})] }] as unknown as ProjectSummary[])
+    const judge = async (cacheDir: string) => {
+      process.env['CODEBURN_CACHE_DIR'] = cacheDir
+      return JSON.stringify(await computeYield(DAY))
+    }
+    const warm = join(root, `warm-${index}`)
+    expect(JSON.parse(await judge(warm)).details[0].category).toBe('productive')
+    writeFileSync(attributesOf(repo), '*.txt -diff\n')
+    const fresh = await judge(join(root, `empty-${index}`))
+    expect(JSON.parse(fresh).details[0], `attributes file ${index}`).toMatchObject({ category: 'abandoned', state: 'unmerged' })
+    expect(await judge(warm), `attributes file ${index}`).toBe(fresh)
+  }
+})

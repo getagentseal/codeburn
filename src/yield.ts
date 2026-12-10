@@ -120,9 +120,10 @@ function runGit(args: string[], cwd: string): string | null {
 }
 
 /**
- * What a saved answer depends on: `stable` for config and the commit ids it
- * names alone, `full` for refs, HEADs and reflogs too. A read of anything
- * else (commits nothing reaches, objects named by a recorded id) is not saved.
+ * What a saved answer depends on: `stable` for config alone, `full` for refs,
+ * HEADs, reflogs and objects too. A read of anything else (commits nothing
+ * reaches, objects named by a recorded id, anything computed from a patch) is
+ * not saved.
  */
 type GitScope = 'stable' | 'full'
 type FolderAnswers = { repo: string; fingerprint: Fingerprint; saved: Record<GitScope, Answers>; used: Record<GitScope, Answers>; fresh: boolean }
@@ -621,11 +622,14 @@ function pathSetKey(paths: string[]): string {
   return paths.filter(Boolean).sort().join('\n')
 }
 
-/** `<sha> -> <patch-id>` for the given commits, in their order; each commit's is read once per run. */
+/**
+ * `<sha> -> <patch-id>` for the given commits, in their order; each commit's is
+ * read once per run and never saved, since git attributes in files no
+ * fingerprint covers (the work tree's `.gitattributes`) change how a patch reads.
+ */
 function patchIds(cwd: string, shas: string[], listings: Listings): Map<string, string> {
   const key = (sha: string) => `patch-id\0${sha}`
-  const folder = folderAnswers(listings, cwd)
-  const missing = [...new Set(shas.filter(sha => !readsOf(listings).has(`${cwd}\0${key(sha)}`) && !folder?.saved.stable.has(key(sha))))]
+  const missing = [...new Set(shas.filter(sha => !readsOf(listings).has(`${cwd}\0${key(sha)}`)))]
   const ids = new Map<string, string>()
   if (missing.length > 0) {
     const diff = listGit(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, missing.join('\n') + '\n')
@@ -636,7 +640,7 @@ function patchIds(cwd: string, shas: string[], listings: Listings): Map<string, 
       }
     }
   }
-  const known = new Map(shas.map(sha => [sha, once(listings, cwd, key(sha), () => ids.get(sha) ?? '', 'stable')]))
+  const known = new Map(shas.map(sha => [sha, once(listings, cwd, key(sha), () => ids.get(sha) ?? '')]))
   return new Map(shas.flatMap(sha => known.get(sha) ? [[sha, known.get(sha)!] as const] : []))
 }
 
@@ -807,7 +811,7 @@ function findShippedOffMain(
     const twins = (mainByPaths.get(paths) ?? []).filter(sha => mainCommittedAt.get(sha)! >= tipAt).slice(0, MAX_COPY_CANDIDATES)
     if (twins.length === 0) return undefined
     const combined = once(listings, cwd, `combined\0${base}\0${tip}`, () =>
-      listGit(['patch-id', '--stable'], cwd, listGit(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd)).split(' ')[0]!, scope)
+      listGit(['patch-id', '--stable'], cwd, listGit(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd)).split(' ')[0]!)
     const twin = combined ? [...patchIds(cwd, twins, listings)].find(([, patchId]) => patchId === combined)?.[0] : undefined
     return twin ? { twin, paths } : undefined
   }
