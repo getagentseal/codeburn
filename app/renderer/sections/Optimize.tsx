@@ -88,7 +88,7 @@ export function OptimizeContent({
   const optimizeBlock: OptimizeBlock | null = optimizeSnapshot.data?.optimize ?? null
   const optimizeAge = asOfLabel(optimizeSnapshot.data?.computedAt ?? null)
   const yieldAge = asOfLabel(yieldReport.lastSuccessAt)
-  const [tab, setTab] = useState<OptimizeTab>('waste')
+  const [selectedTab, setTab] = useState<OptimizeTab>('waste')
 
   if (!overview.data) {
     if (overview.error) return <CliErrorPanel error={overview.error} subject={t('common.subject.optimize')} />
@@ -106,6 +106,7 @@ export function OptimizeContent({
     // The Fixes tab renders topFindings (capped list), so label the count that shows.
     { value: 'fixes', label: t('spend.optimize.tabOption.fixes', { count: (optimizeBlock?.topFindings.length ?? 0).toLocaleString('en-US') }) },
   ]
+  const tab = options.some(option => option.value === selectedTab) ? selectedTab : 'waste'
 
   return (
     <>
@@ -330,23 +331,25 @@ function FindingRows({ findings, empty }: { findings: Finding[]; empty: string }
 }
 
 /** Computed at call time (not a module-level const) so it re-reads the current locale. */
-function evidenceLabel(evidence: YieldEvidence): { group: string; meaning: string } {
+function evidenceLabel(evidence: YieldEvidence): { group: string; meaning: string } | null {
+  const meaning = {
+    recorded: t('spend.optimize.yield.evidence.recorded'),
+    confirmed: t('spend.optimize.yield.evidence.confirmed'),
+    'commit-call': t('spend.optimize.yield.evidence.commitCall'),
+    'edited-files': t('spend.optimize.yield.evidence.editedFiles'),
+    'time-window': t('spend.optimize.yield.evidence.timeWindow'),
+    family: t('spend.optimize.yield.evidence.family'),
+  }[evidence]
+  if (!meaning) return null
   return {
     group: evidence === 'recorded' ? t('spend.optimize.yield.group.proven')
       : evidence === 'time-window' || evidence === 'family' ? t('spend.optimize.yield.group.inferred')
       : t('spend.optimize.yield.group.matched'),
-    meaning: {
-      recorded: t('spend.optimize.yield.evidence.recorded'),
-      confirmed: t('spend.optimize.yield.evidence.confirmed'),
-      'commit-call': t('spend.optimize.yield.evidence.commitCall'),
-      'edited-files': t('spend.optimize.yield.evidence.editedFiles'),
-      'time-window': t('spend.optimize.yield.evidence.timeWindow'),
-      family: t('spend.optimize.yield.evidence.family'),
-    }[evidence],
+    meaning,
   }
 }
 
-function reasonText(reason: UntrackedReason): string {
+function reasonText(reason: UntrackedReason): string | undefined {
   return {
     unreadable: t('spend.optimize.yield.reason.unreadable'),
     'no-folder': t('spend.optimize.yield.reason.noFolder'),
@@ -377,16 +380,18 @@ function YieldRows({
     <>
       {rows.map((row, i) => {
         const evidence = row.evidence ? evidenceLabel(row.evidence) : null
+        const reason = row.reason ? reasonText(row.reason) : undefined
+        const state = row.state === 'unmerged' ? t('spend.optimize.yield.state.unmerged') : row.state === 'no-commit' ? t('spend.optimize.yield.state.noCommit') : null
         return (
           <div className="li" style={{ alignItems: 'flex-start' }} key={row.sessionId}>
             <span className="no">{String(i + 1).padStart(2, '0')}</span>
             <div className="lx">
               <b>{row.project}</b>
               {category === 'untracked' ? (
-                <span>{row.reason ? `${reasonText(row.reason)} · ` : null}{row.sessionId}</span>
+                <span>{reason ? `${reason} · ` : null}{row.sessionId}</span>
               ) : (
                 <span>
-                  {row.state ? `${t(row.state === 'unmerged' ? 'spend.optimize.yield.state.unmerged' : 'spend.optimize.yield.state.noCommit')} · ` : null}
+                  {state ? `${state} · ` : null}
                   {row.commitCount === 1
                     ? t('spend.optimize.yield.commit.one', { count: row.commitCount.toLocaleString('en-US') })
                     : t('spend.optimize.yield.commit.other', { count: row.commitCount.toLocaleString('en-US') })}

@@ -369,6 +369,43 @@ describe('Optimize', () => {
     expect(screen.getByText('unt-1')).toBeInTheDocument()
   })
 
+  it('shows nothing for a reason, evidence or state value a newer CLI sends', async () => {
+    const report = makeYield()
+    report.summary.untracked = { costUSD: 7, sessions: 1, costPercent: 1, sessionPercent: 4 }
+    report.details = [
+      { sessionId: 'rev-1', project: 'codeburn', category: 'reverted', commitCount: 2, costUSD: 55, evidence: 'future-route' as never },
+      { sessionId: 'abn-1', project: 'open-branch', category: 'abandoned', commitCount: 1, costUSD: 50, state: 'future-state' as never },
+      { sessionId: 'unt-1', project: 'notes', category: 'untracked', commitCount: 0, costUSD: 7, reason: 'future-reason' as never },
+    ]
+    getYield.mockResolvedValue(report)
+    render(<Optimize period="30days" provider="all" />)
+    await screen.findByText('Opus is doing your small talk')
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Reverts $107.00' }))
+    expect(screen.getByText('2 commits · rev-1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $65.40' }))
+    expect(screen.getByText('1 commit · abn-1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Could not judge $7.00' }))
+    expect(screen.getByText('unt-1')).toBeInTheDocument()
+    expect(screen.queryByText(/undefined/)).not.toBeInTheDocument()
+  })
+
+  it('leaves the could-not-judge tab for one that exists when an older CLI\'s data loads', async () => {
+    const report = makeYield()
+    report.summary.untracked = { costUSD: 7, sessions: 1, costPercent: 1, sessionPercent: 4 }
+    report.details.push({ sessionId: 'unt-1', project: 'notes', category: 'untracked', commitCount: 0, costUSD: 7 })
+    getYield.mockReset().mockResolvedValueOnce(report).mockResolvedValue(makeYield())
+    const overview = { data: makePayload(), error: null, loading: false, switching: false, lastSuccessAt: Date.now(), refresh: vi.fn() }
+    const { rerender } = render(<OptimizeContent period="30days" overview={overview} refreshToken={0} />)
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Could not judge $7.00' }))
+    expect(screen.getByText('unt-1')).toBeInTheDocument()
+    rerender(<OptimizeContent period="30days" overview={overview} refreshToken={1} />)
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /Could not judge/ })).not.toBeInTheDocument())
+    expect(screen.getByRole('tab', { selected: true })).toHaveTextContent(/^Waste/)
+    expect(await screen.findByText('Opus is doing your small talk')).toBeInTheDocument()
+  })
+
   it('renders honest placeholders for unavailable yield totals and tab bodies', async () => {
     getYield.mockReset().mockRejectedValue(new Error('yield failed'))
     render(<Optimize period="30days" provider="all" />)
