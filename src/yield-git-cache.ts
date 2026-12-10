@@ -206,9 +206,11 @@ const ENV_PATTERN = /^(GIT_|LANG$|LANGUAGE$|LC_|HOME$|XDG_CONFIG_HOME$|TZ$|PREFI
  * Both fingerprints for answers read in `cwd` of the repository whose common
  * folder is `repo`. `config` is what `git config --list --show-origin -z`
  * printed there, `version` what `git --version` printed. Null when a folder
- * cannot be read.
+ * cannot be read or the repository borrows objects from another.
  */
 export function fingerprint(repo: string, cwd: string, config: string, version: string): Fingerprint | null {
+  // A borrowed store can borrow in turn, to any depth: its objects are not fingerprinted.
+  if (existsSync(join(repo, 'objects', 'info', 'alternates'))) return null
   try {
     const stable = createHash('sha256')
     stable.update(`v${VERSION}\n${version}\n${config}\n`)
@@ -237,14 +239,7 @@ export function fingerprint(repo: string, cwd: string, config: string, version: 
       full.update(`${root}\n`)
       addFile(full, root, '.gitmodules')
     }
-    const objects = join(repo, 'objects')
-    addFile(full, objects, join('info', 'alternates'))
-    addObjectStore(full, objects)
-    let alternates = ''
-    try {
-      alternates = readFileSync(join(objects, 'info', 'alternates'), 'utf-8')
-    } catch { /* none */ }
-    for (const line of alternates.split('\n').filter(line => line && !line.startsWith('#'))) addObjectStore(full, resolve(objects, line))
+    addObjectStore(full, join(repo, 'objects'))
     return { stable: stable.digest('hex'), full: full.digest('hex') }
   } catch {
     return null

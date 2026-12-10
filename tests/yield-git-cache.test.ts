@@ -352,3 +352,36 @@ it('gives the same verdict after a work tree .gitmodules stops hiding a submodul
   expect(JSON.parse(fresh).details[0].category).toBe('productive')
   expect(await judge(warm)).toBe(fresh)
 })
+
+it('gives the same verdict after an object arrives in a store borrowed through another borrowed one', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-alternates-'))
+  dirs.push(root)
+  const [a, b, c, source] = ['a', 'b', 'c', 'source'].map(name => join(root, name)) as [string, string, string, string]
+  mkdirSync(a)
+  git(a, ['init', '-q', '-b', 'main'])
+  git(a, ['config', 'user.email', 't@example.com'])
+  git(a, ['config', 'user.name', 'T'])
+  commit(a, 'base.md', 'chore: base', '2025-12-01T09:00:00Z')
+  git(root, ['clone', '-q', '--shared', a, b])
+  git(root, ['clone', '-q', '--shared', b, c])
+  git(root, ['clone', '-q', a, source])
+  git(source, ['config', 'user.email', 't@example.com'])
+  git(source, ['config', 'user.name', 'T'])
+  git(source, ['switch', '-q', '-c', 'work'])
+  const work = commit(source, 'work.txt', 'feat: work', '2026-01-01T10:30:00Z')
+  const elsewhere = join(root, 'elsewhere')
+  mkdirSync(elsewhere)
+  parseAllSessionsMock.mockResolvedValue([{ project: 'elsewhere', projectPath: elsewhere, sessions: [
+    session('s', calls([['2026-01-01T10:29:59.000Z', [{ tool: 'Bash', command: `git -C ${c} commit -m "feat: work"`, commits: [work.slice(0, 12)] }]]])),
+  ] }] as unknown as ProjectSummary[])
+  const judge = async (cacheDir: string) => {
+    process.env['CODEBURN_CACHE_DIR'] = cacheDir
+    return JSON.stringify(await computeYield(DAY))
+  }
+  const warm = join(root, 'warm')
+  expect(JSON.parse(await judge(warm)).details[0]).toMatchObject({ category: 'untracked', reason: 'commit-not-found' })
+  git(a, ['fetch', '-q', source, 'work:work'])
+  const fresh = await judge(join(root, 'empty'))
+  expect(JSON.parse(fresh).details[0]).toMatchObject({ category: 'untracked', reason: 'commit-unreachable' })
+  expect(await judge(warm)).toBe(fresh)
+})
