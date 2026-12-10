@@ -1,0 +1,179 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterAll, expect, it, vi } from 'vitest'
+
+import type { ProjectSummary, SessionSummary } from '../src/types.js'
+import { computeYield } from '../src/yield.js'
+
+const { parseAllSessionsMock, gitCalls } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), gitCalls: { counting: false, count: 0 } }))
+
+vi.mock('child_process', async () => {
+  const actual = await vi.importActual<typeof import('child_process')>('child_process')
+  return {
+    ...actual,
+    execFileSync: (file: string, args: string[], options: object) => {
+      if (gitCalls.counting && file === 'git') gitCalls.count++
+      return actual.execFileSync(file, args, options)
+    },
+  }
+})
+
+vi.mock('../src/parser.js', () => ({
+  parseAllSessions: parseAllSessionsMock,
+  filterProjectsByName: (projects: unknown[]) => projects,
+  unmatchedRootedPatterns: () => [],
+  isInteractiveScanUI: () => false,
+}))
+
+const at = (iso: string) => ({ GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso })
+function git(cwd: string, args: string[], env: Record<string, string> = {}): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf-8', env: { ...process.env, ...env } }).trim()
+}
+function commit(cwd: string, file: string, subject: string, iso: string): string {
+  writeFileSync(join(cwd, file), `${subject}\n`)
+  git(cwd, ['add', '-A'])
+  git(cwd, ['commit', '-q', '-m', subject], at(iso))
+  return git(cwd, ['rev-parse', 'HEAD'])
+}
+
+function session(id: string, overrides: Partial<SessionSummary>): SessionSummary {
+  return {
+    sessionId: id, project: 'app', firstTimestamp: '2026-01-01T10:00:00.000Z', lastTimestamp: '2026-01-01T11:00:00.000Z',
+    totalCostUSD: 1, totalSavingsUSD: 0, totalInputTokens: 0, totalOutputTokens: 0, totalReasoningTokens: 0,
+    totalCacheReadTokens: 0, totalCacheWriteTokens: 0, apiCalls: 1, turns: [], modelBreakdown: {}, toolBreakdown: {},
+    mcpBreakdown: {}, bashBreakdown: {}, categoryBreakdown: {} as SessionSummary['categoryBreakdown'], skillBreakdown: {}, subagentBreakdown: {},
+    ...overrides,
+  }
+}
+const calls = (list: Array<[string, Array<{ tool: string; file?: string; command?: string }>]>): Partial<SessionSummary> => ({
+  turns: [{
+    userMessage: 'work', timestamp: list[0]![0], sessionId: 's', category: 'coding', retries: 0, hasEdits: true,
+    assistantCalls: list.map(([timestamp, tools]) => ({ provider: 'claude', timestamp, toolSequence: tools.map(t => [t]) })),
+  }] as unknown as SessionSummary['turns'],
+})
+
+const dirs: string[] = []
+afterAll(async () => {
+  for (const dir of dirs) await rm(dir, { recursive: true, force: true })
+})
+
+const DAY = { start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') }
+const TWO_DAYS = { start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-03T00:00:00.000Z') }
+
+it('gives the same verdicts from saved git answers as from an empty cache, as the repository changes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-cache-'))
+  dirs.push(root)
+  const [t, plain, warm] = [join(root, 'T'), join(root, 'plain'), join(root, 'warm-cache')]
+  mkdirSync(t)
+  git(t, ['init', '-q', '-b', 'main'])
+  git(t, ['config', 'user.email', 't@example.com'])
+  git(t, ['config', 'user.name', 'T'])
+  commit(t, 'base.txt', 'chore: base', '2025-12-01T09:00:00Z')
+  commit(t, 'main.txt', 'chore: main moved', '2026-01-01T09:00:00Z')
+  for (const [branch, file, subject, iso] of [
+    ['feat', 'feat.txt', 'feat: feature', '2026-01-01T10:30:00Z'],
+    ['side', 'side.txt', 'feat: side work', '2026-01-01T14:31:00Z'],
+    ['pushed', 'pushed.txt', 'feat: pushed work', '2026-01-01T18:30:00Z'],
+  ] as const) {
+    git(t, ['switch', '-q', '-c', branch, 'main'])
+    commit(t, file, subject, iso)
+  }
+  git(t, ['switch', '-q', 'main'])
+  mkdirSync(plain)
+  git(plain, ['init', '-q', '-b', 'main'])
+  const wt = join(plain, 'wt')
+
+  const child = { isSidechain: true, parentSessionId: 'a', lineage: { parentSessionId: 'a', role: 'child', evidence: 'provider-recorded' } } as Partial<SessionSummary>
+  parseAllSessionsMock.mockResolvedValue([
+    { project: 'T', projectPath: t, sessions: [
+      session('a', {}),
+      session('c', { firstTimestamp: '2026-01-01T18:00:00.000Z', lastTimestamp: '2026-01-01T18:45:00.000Z' }),
+    ] },
+    { project: 'plain', projectPath: plain, sessions: [
+      session('b', { firstTimestamp: '2026-01-01T14:00:00.000Z', lastTimestamp: '2026-01-01T14:40:00.000Z', ...calls([['2026-01-01T14:30:30.000Z', [{ tool: 'Bash', command: `git -C ${t} commit -m "feat: side work"` }]]]) }),
+      session('d', { ...child, firstTimestamp: '2026-01-01T12:00:00.000Z', lastTimestamp: '2026-01-01T12:40:00.000Z', ...calls([['2026-01-01T12:30:30.000Z', [{ tool: 'Bash', command: `cd ${wt} && git commit -m "feat: worktree work"` }]]]) }),
+    ] },
+  ] as unknown as ProjectSummary[])
+
+  let fresh = 0
+  const judge = async (cacheDir: string, range = DAY) => {
+    process.env['CODEBURN_CACHE_DIR'] = cacheDir
+    const summary = await computeYield(range)
+    return JSON.stringify(summary)
+  }
+  const verdicts = (json: string) => Object.fromEntries((JSON.parse(json) as { details: Array<{ sessionId: string; category: string; state?: string; reason?: string }> }).details
+    .map(d => [d.sessionId, [d.category, d.state ?? d.reason].join(' ')]))
+  const sameAsEmpty = async (range = DAY) => {
+    const saved = await judge(warm, range)
+    expect(saved).toBe(await judge(join(root, `empty-${fresh++}`), range))
+    return verdicts(saved)
+  }
+
+  expect(await sameAsEmpty()).toMatchObject({ a: 'abandoned unmerged', b: 'abandoned unmerged', c: 'abandoned unmerged' })
+  expect(await sameAsEmpty()).toMatchObject({ a: 'abandoned unmerged' })
+
+  git(t, ['switch', '-q', 'feat'])
+  commit(t, 'feat2.txt', 'feat: more feature', '2026-01-01T10:45:00Z')
+  git(t, ['switch', '-q', 'main'])
+  await sameAsEmpty()
+
+  git(t, ['switch', '-q', 'pushed'])
+  writeFileSync(join(t, 'pushed.txt'), 'amended\n')
+  git(t, ['commit', '-q', '-a', '--amend', '--no-edit'], at('2026-01-01T18:31:00Z'))
+  const pushed = git(t, ['rev-parse', 'HEAD'])
+  git(t, ['switch', '-q', 'main'])
+  await sameAsEmpty()
+
+  git(t, ['update-ref', 'refs/remotes/origin/main', pushed])
+  git(t, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'])
+  expect(await sameAsEmpty()).toMatchObject({ c: 'productive ' })
+  git(t, ['update-ref', 'refs/remotes/origin/main', 'main'])
+  expect(await sameAsEmpty()).toMatchObject({ c: 'abandoned unmerged' })
+
+  git(t, ['branch', '-q', '-D', 'side'])
+  await sameAsEmpty()
+
+  git(t, ['merge', '-q', '--squash', 'feat'])
+  git(t, ['commit', '-q', '-m', 'Ship feat (#1)'], at('2026-01-01T19:00:00Z'))
+  expect(await sameAsEmpty()).toMatchObject({ a: 'productive ' })
+
+  git(t, ['worktree', 'add', '-q', '-b', 'wt-branch', wt])
+  commit(wt, 'wt.txt', 'feat: worktree work', '2026-01-01T12:31:00Z')
+  await sameAsEmpty()
+  git(t, ['worktree', 'remove', '--force', wt])
+  git(t, ['branch', '-q', '-D', 'wt-branch'])
+  expect(await sameAsEmpty()).toMatchObject({ d: 'untracked commit-unreachable' })
+
+  git(t, ['reflog', 'expire', '--expire=now', '--all'])
+  expect(await sameAsEmpty()).toMatchObject({ b: 'untracked commit-unreachable' })
+
+  await sameAsEmpty(TWO_DAYS)
+  await sameAsEmpty()
+
+  rmSync(t, { recursive: true, force: true })
+  mkdirSync(t)
+  git(t, ['init', '-q', '-b', 'main'])
+  git(t, ['config', 'user.email', 't@example.com'])
+  git(t, ['config', 'user.name', 'T'])
+  commit(t, 'base.txt', 'chore: base', '2025-12-01T09:00:00Z')
+  commit(t, 'feat.txt', 'feat: feature', '2026-01-01T10:30:00Z')
+  expect(await sameAsEmpty()).toMatchObject({ a: 'productive ' })
+
+  gitCalls.counting = true
+  await judge(warm)
+  gitCalls.counting = false
+  // Per repository its identity and fingerprint, once the git version, a failed
+  // origin/HEAD lookup in the repository without one, and the search for
+  // commits nothing reaches (four listings and two chain tips), never saved.
+  expect(gitCalls.count).toBeLessThanOrEqual(13)
+
+  const files = readdirSync(join(warm, 'yield-git.v1'))
+  expect(files.length).toBeGreaterThan(0)
+  for (const file of files) writeFileSync(join(warm, 'yield-git.v1', file), file.length % 2 ? '{"version":1,"repo":' : 'junk')
+  await sameAsEmpty()
+  for (const file of readdirSync(join(warm, 'yield-git.v1'))) expect(() => JSON.parse(readFileSync(join(warm, 'yield-git.v1', file), 'utf-8'))).not.toThrow()
+})

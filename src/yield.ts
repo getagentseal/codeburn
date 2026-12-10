@@ -2,6 +2,7 @@ import { execFileSync } from 'child_process'
 import { existsSync, realpathSync } from 'fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'path'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
+import { fingerprint, fitsAnswer, readRepoFile, sweepRepoFiles, writeRepoFile, type Answers, type Fingerprint } from './yield-git-cache.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
@@ -118,7 +119,18 @@ function runGit(args: string[], cwd: string): string | null {
   }
 }
 
+/**
+ * What a saved answer depends on: `stable` for config and the commit ids it
+ * names alone, `full` for refs, HEADs and reflogs too. A read of anything
+ * else (commits nothing reaches, objects named by a recorded id) is not saved.
+ */
+type GitScope = 'stable' | 'full'
+type FolderAnswers = { repo: string; fingerprint: Fingerprint; saved: Record<GitScope, Answers>; used: Record<GitScope, Answers>; fresh: boolean }
+type SavedAnswers = { identities: ReadonlyMap<string, RepoIdentity | null>; version?: string | null; folders: Map<string, FolderAnswers | null> }
+
 const runReads = new WeakMap<Listings, Map<string, string>>()
+const savedAnswers = new WeakMap<Listings, SavedAnswers>()
+const FAILED = '\0'
 
 function readsOf(listings: Listings): Map<string, string> {
   let reads = runReads.get(listings)
@@ -126,32 +138,102 @@ function readsOf(listings: Listings): Map<string, string> {
   return reads
 }
 
-/** Per run: a read made again with the same key is answered from the first; a failure is not kept, so it fails again where it did. */
-function once(listings: Listings | undefined, key: string, read: () => string): string {
-  if (!listings) return read()
-  const reads = readsOf(listings)
-  if (!reads.has(key)) reads.set(key, read())
-  return reads.get(key)!
+/** From now on, git's answers in this run are saved per repository and answered from what an earlier run saved. */
+function useSavedAnswers(listings: Listings, identities: ReadonlyMap<string, RepoIdentity | null>): void {
+  savedAnswers.set(listings, { identities, folders: new Map() })
 }
 
-function listGitOnce(args: string[], cwd: string, listings: Listings | undefined, input?: string): string {
-  return once(listings, [cwd, input ?? '', ...args].join('\0'), () => listGit(args, cwd, input))
+function fingerprintIn(state: SavedAnswers, repo: string, cwd: string): Fingerprint | null {
+  if (state.version === undefined) state.version = runGit(['--version'], cwd)
+  const config = runGit(['config', '--list', '--show-origin', '-z'], cwd)
+  return state.version && config !== null ? fingerprint(repo, cwd, config, state.version) : null
+}
+
+function folderAnswers(listings: Listings, cwd: string): FolderAnswers | null {
+  const state = savedAnswers.get(listings)
+  if (!state) return null
+  if (!state.folders.has(cwd)) {
+    let folder: FolderAnswers | null = null
+    const repo = [...state.identities.values()].find(identity => identity?.gitDir === cwd)?.key
+    const print = repo ? fingerprintIn(state, repo, cwd) : null
+    if (repo && print) {
+      const section = readRepoFile(repo)[cwd]
+      folder = {
+        repo,
+        fingerprint: print,
+        saved: {
+          stable: new Map(section?.stable === print.stable ? Object.entries(section.byStable) : []),
+          full: new Map(section?.full === print.full ? Object.entries(section.byFull) : []),
+        },
+        used: { stable: new Map(), full: new Map() },
+        fresh: false,
+      }
+    }
+    state.folders.set(cwd, folder)
+  }
+  return state.folders.get(cwd)!
+}
+
+/** Saves each repository's answers, unless the repository changed during the run. */
+function saveAnswers(listings: Listings): void {
+  const state = savedAnswers.get(listings)
+  if (!state) return
+  const byRepo = new Map<string, FolderAnswers[]>()
+  for (const folder of state.folders.values()) if (folder) byRepo.set(folder.repo, [...byRepo.get(folder.repo) ?? [], folder])
+  for (const [repo, folders] of byRepo) {
+    const sections = new Map<string, { fingerprint: Fingerprint; byStable: Answers; byFull: Answers }>()
+    for (const [cwd, folder] of state.folders) {
+      if (!folder || folder.repo !== repo || !folder.fresh) continue
+      const now = fingerprintIn(state, repo, cwd)
+      if (now?.full === folder.fingerprint.full) sections.set(cwd, { fingerprint: folder.fingerprint, byStable: folder.used.stable, byFull: folder.used.full })
+    }
+    writeRepoFile(repo, sections, !folders.some(folder => folder.fresh))
+  }
+  sweepRepoFiles()
+}
+
+/**
+ * Per run: a read made again with the same key is answered from the first; a
+ * failure is not kept, so it fails again where it did. With a scope, an answer
+ * saved by an earlier run is used, and a new one saved; never a failure.
+ */
+function once(listings: Listings | undefined, cwd: string, key: string, read: () => string, scope: GitScope | null = null): string {
+  if (!listings) return read()
+  const reads = readsOf(listings)
+  const memoKey = `${cwd}\0${key}`
+  let value = reads.get(memoKey)
+  if (value !== undefined) return value
+  const folder = scope ? folderAnswers(listings, cwd) : null
+  value = folder?.saved[scope!].get(key)
+  if (value === undefined) {
+    value = read()
+    if (folder && value !== FAILED && fitsAnswer(value)) folder.fresh = true
+  }
+  if (folder && value !== FAILED && fitsAnswer(value)) folder.used[scope!].set(key, value)
+  if (fitsAnswer(value)) reads.set(memoKey, value)
+  return value
+}
+
+function listGitOnce(args: string[], cwd: string, listings: Listings | undefined, input?: string, scope: GitScope | null = 'full'): string {
+  return once(listings, cwd, [input ?? '', ...args].join('\0'), () => listGit(args, cwd, input), scope)
 }
 
 /** Like `runGit`, and a failure is kept too: it is an answer (no such ref, say), not a lost read. */
-function runGitOnce(args: string[], cwd: string, listings: Listings | undefined): string | null {
-  const out = once(listings, ['run', cwd, ...args].join('\0'), () => runGit(args, cwd) ?? '\0')
-  return out === '\0' ? null : out
+function runGitOnce(args: string[], cwd: string, listings: Listings | undefined, scope: GitScope | null = 'full'): string | null {
+  const out = once(listings, cwd, ['run', ...args].join('\0'), () => runGit(args, cwd) ?? FAILED, scope)
+  return out === FAILED ? null : out
 }
 
 /** Exit status 1 of `git config --get-regexp` means nothing matched; any other failure throws. */
-function configMatches(args: string[], cwd: string): string {
-  try {
-    return listGit(['config', ...args], cwd)
-  } catch (error) {
-    if ((error as { status?: number }).status === 1) return ''
-    throw error
-  }
+function configMatches(args: string[], cwd: string, listings?: Listings): string {
+  return once(listings, cwd, ['config', ...args].join('\0'), () => {
+    try {
+      return listGit(['config', ...args], cwd)
+    } catch (error) {
+      if ((error as { status?: number }).status === 1) return ''
+      throw error
+    }
+  }, 'stable')
 }
 
 /**
@@ -168,14 +250,14 @@ const partialClones = new WeakMap<Listings, Map<string, boolean>>()
 function isPartialClone(cwd: string, listings: Listings): boolean {
   let known = partialClones.get(listings)
   if (!known) partialClones.set(listings, known = new Map())
-  if (!known.has(cwd)) known.set(cwd, detectPartialClone(cwd))
+  if (!known.has(cwd)) known.set(cwd, detectPartialClone(cwd, listings))
   return known.get(cwd)!
 }
 
-function detectPartialClone(cwd: string): boolean {
+function detectPartialClone(cwd: string, listings: Listings): boolean {
   try {
-    if (configMatches(['--get-regexp', '^(extensions\\.partialclone|remote\\..+\\.partialclonefilter)$'], cwd)) return true
-    return configMatches(['--type=bool', '--get-regexp', '^remote\\..+\\.promisor$'], cwd).split('\n').some(line => line.endsWith(' true'))
+    if (configMatches(['--get-regexp', '^(extensions\\.partialclone|remote\\..+\\.partialclonefilter)$'], cwd, listings)) return true
+    return configMatches(['--type=bool', '--get-regexp', '^remote\\..+\\.promisor$'], cwd, listings).split('\n').some(line => line.endsWith(' true'))
   } catch {
     return true
   }
@@ -411,9 +493,10 @@ const COMMIT_FORMAT = '--format=%H|%aI|%ct|%T|%at|%s'
 function getCommitsInRange(cwd: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings = new Map(), reflog = true): CommitInfo[] {
   // --reflog: a squash-merged branch is often deleted, leaving its commits
   // reachable only from reflogs; without it they could never be attributed.
-  const log = listGit(
+  const log = listGitOnce(
     ['log', '--all', ...(reflog ? ['--reflog'] : []), `--since=${since.toISOString()}`, `--until=${until.toISOString()}`, COMMIT_FORMAT],
-    cwd
+    cwd,
+    listings,
   )
   return judgeCommits(cwd, log, since, until, mainRefs, listings)
 }
@@ -472,7 +555,7 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
   if (!log) return []
 
   const mainCommits = new Set(mainRefs.length === 0 ? [] :
-    listGit(['log', ...mainRefs, '--format=%H'], cwd).split('\n').filter(Boolean)
+    listGitOnce(['log', ...mainRefs, '--format=%H'], cwd, listings).split('\n').filter(Boolean)
   )
   const revertedShas = getRevertedShas(cwd, listings)
   const isReverted = (sha: string) => revertedShas.has(sha.toLowerCase()) ||
@@ -520,10 +603,10 @@ function changedPaths(cwd: string, since: Date, until: Date, listings: Listings)
   let listing = listings.get(cwd)
   if (listing) return listing
   listing = new Map()
-  const log = listGit(['log', '--all', '--reflog', ...(isPartialClone(cwd, listings) ? [] : ['--no-renames', '--name-only']),
+  const log = listGitOnce(['log', '--all', '--reflog', ...(isPartialClone(cwd, listings) ? [] : ['--no-renames', '--name-only']),
     `--since=${new Date(since.getTime() - SHIP_LOOKBACK_MS).toISOString()}`,
     `--until=${new Date(until.getTime() + SHIP_LOOKAHEAD_MS).toISOString()}`,
-    '--format=%x1e%H %ct %at %s'], cwd)
+    '--format=%x1e%H %ct %at %s'], cwd, listings)
   for (const record of log.split('\x1e')) {
     const [head = '', ...files] = record.split('\n')
     const [sha = '', committed = '', authored = '', ...subject] = head.split(' ')
@@ -540,21 +623,21 @@ function pathSetKey(paths: string[]): string {
 
 /** `<sha> -> <patch-id>` for the given commits, in their order; each commit's is read once per run. */
 function patchIds(cwd: string, shas: string[], listings: Listings): Map<string, string> {
-  const known = readsOf(listings)
-  const key = (sha: string) => `patch-id\0${cwd}\0${sha}`
-  const missing = [...new Set(shas.filter(sha => !known.has(key(sha))))]
+  const key = (sha: string) => `patch-id\0${sha}`
+  const folder = folderAnswers(listings, cwd)
+  const missing = [...new Set(shas.filter(sha => !readsOf(listings).has(`${cwd}\0${key(sha)}`) && !folder?.saved.stable.has(key(sha))))]
+  const ids = new Map<string, string>()
   if (missing.length > 0) {
     const diff = listGit(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, missing.join('\n') + '\n')
-    const ids = new Map<string, string>()
     if (diff) {
       for (const line of listGit(['patch-id', '--stable'], cwd, diff).split('\n')) {
         const [patchId, sha] = line.split(' ')
         if (patchId && sha) ids.set(sha, patchId)
       }
     }
-    for (const sha of missing) known.set(key(sha), ids.get(sha) ?? '')
   }
-  return new Map(shas.flatMap(sha => known.get(key(sha)) ? [[sha, known.get(key(sha))!] as const] : []))
+  const known = new Map(shas.map(sha => [sha, once(listings, cwd, key(sha), () => ids.get(sha) ?? '', 'stable')]))
+  return new Map(shas.flatMap(sha => known.get(sha) ? [[sha, known.get(sha)!] as const] : []))
 }
 
 /**
@@ -714,15 +797,17 @@ function findShippedOffMain(
     for (const sha of shas) for (const path of paths.split('\n')) lastChanged.set(path, Math.max(lastChanged.get(path) ?? 0, mainCommittedAt.get(sha)!))
   }
   const squashTwin = (tip: string, members: string[]): { twin: string; paths: string } | undefined => {
-    const tipAt = refTime.get(tip) ?? Number(runGitOnce(['log', '-1', '--format=%ct', tip], cwd, listings))
+    // The last commit of a chain nothing reaches is not saved: it lives in the object store only.
+    const scope = refTime.has(tip) ? 'full' : null
+    const tipAt = refTime.get(tip) ?? Number(runGitOnce(['log', '-1', '--format=%ct', tip], cwd, listings, scope))
     if (!members.some(sha => offMainPaths.get(sha)?.split('\n').some(path => (lastChanged.get(path) ?? -1) >= tipAt))) return undefined
-    const base = runGitOnce(['merge-base', tip, ...mainRefs], cwd, listings)
+    const base = runGitOnce(['merge-base', tip, ...mainRefs], cwd, listings, scope)
     if (!base || !tipAt) return undefined
-    const paths = pathSetKey(listGitOnce(['diff', '--no-renames', '--name-only', base, tip], cwd, listings).split('\n'))
+    const paths = pathSetKey(listGitOnce(['diff', '--no-renames', '--name-only', base, tip], cwd, listings, undefined, scope).split('\n'))
     const twins = (mainByPaths.get(paths) ?? []).filter(sha => mainCommittedAt.get(sha)! >= tipAt).slice(0, MAX_COPY_CANDIDATES)
     if (twins.length === 0) return undefined
-    const combined = once(listings, `combined\0${cwd}\0${base}\0${tip}`, () =>
-      listGit(['patch-id', '--stable'], cwd, listGit(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd)).split(' ')[0]!)
+    const combined = once(listings, cwd, `combined\0${base}\0${tip}`, () =>
+      listGit(['patch-id', '--stable'], cwd, listGit(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd)).split(' ')[0]!, scope)
     const twin = combined ? [...patchIds(cwd, twins, listings)].find(([, patchId]) => patchId === combined)?.[0] : undefined
     return twin ? { twin, paths } : undefined
   }
@@ -827,10 +912,11 @@ function buildMergedBranchIndex(
   mainBranch: string,
   mainRefs: readonly string[],
   wanted: ReadonlySet<string>,
+  listings: Listings,
 ): MergedBranchIndex | null {
   if (wanted.size === 0 || mainRefs.length === 0) return null
 
-  const mainLog = listGit(['log', ...mainRefs, '--format=%T %ct'], gitDir)
+  const mainLog = listGitOnce(['log', ...mainRefs, '--format=%T %ct'], gitDir, listings)
   const mainTrees = new Map<string, number>()
   for (const line of mainLog.split('\n')) {
     const [tree, committed] = line.split(' ')
@@ -840,18 +926,18 @@ function buildMergedBranchIndex(
   // Collect EVERY matching ref per branch name: a stale local copy that does
   // not qualify must not hide a remote-tracking ref that does (and vice
   // versa), so all candidates become evidence rather than first-wins.
-  const allRefs = listGit(['for-each-ref', 'refs/heads', 'refs/remotes', '--format=%(refname:short)'], gitDir)
+  const allRefs = listGitOnce(['for-each-ref', 'refs/heads', 'refs/remotes', '--format=%(refname:short)'], gitDir, listings)
     .split('\n').map(l => l.trim()).filter(Boolean)
   const branches = new Map<string, BranchEvidence[]>()
   for (const branch of wanted) {
     const evidence: BranchEvidence[] = []
     for (const ref of allRefs) {
       if (!refMatchesSessionBranch(ref, branch)) continue
-      const [tree, committed] = (runGit(['log', '-1', '--format=%T %ct', ref], gitDir) ?? '').split(' ')
+      const [tree, committed] = (runGitOnce(['log', '-1', '--format=%T %ct', ref], gitDir, listings) ?? '').split(' ')
       if (!tree || !committed) continue
-      const base = runGit(['merge-base', ref, ...mainRefs], gitDir)
-      const baseTree = base ? runGit(['rev-parse', `${base}^{tree}`], gitDir) : null
-      const ownLog = base ? runGit(['log', '--format=%aI', `${base}..${ref}`], gitDir) ?? '' : ''
+      const base = runGitOnce(['merge-base', ref, ...mainRefs], gitDir, listings)
+      const baseTree = base ? runGitOnce(['rev-parse', `${base}^{tree}`], gitDir, listings) : null
+      const ownLog = base ? runGitOnce(['log', '--format=%aI', `${base}..${ref}`], gitDir, listings) ?? '' : ''
       const commitDates = ownLog.split('\n').filter(Boolean).map(d => new Date(d))
       evidence.push({ ref, tree, committedAt: Number(committed), baseTree, commitDates })
     }
@@ -1020,7 +1106,7 @@ function buildRepoGroups(
             commits = null
           }
         }
-        const anyCommit = identity !== null && commits !== null && !!runGit(['rev-list', '-n', '1', '--all'], identity.gitDir)
+        const anyCommit = identity !== null && commits !== null && !!runGitOnce(['rev-list', '-n', '1', '--all'], identity.gitDir, listings)
         group = {
           commits: commits ?? [],
           sessions: [],
@@ -1416,6 +1502,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
 
   const listings: Listings = new Map()
   const identityCache = new Map<string, RepoIdentity | null>()
+  useSavedAnswers(listings, identityCache)
   const repoGroups = buildRepoGroups(projects, range, 'project-path', listings, identityCache)
   const judged: JudgedSession[] = []
   const activities = new Map<string, RepoActivity | null>()
@@ -1433,7 +1520,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         const list = [...changedPaths(gitDir, range.start, range.end, listings)]
           .map(([sha, c]) => ({ sha, committedAt: c.committedAt, authoredAt: c.authoredAt, subject: c.subject, files: new Set(c.files) }))
         // A repository with no history cannot be where the work is judged.
-        if (commits.length > 0 || runGit(['rev-list', '-n', '1', '--all'], gitDir)) {
+        if (commits.length > 0 || runGitOnce(['rev-list', '-n', '1', '--all'], gitDir, listings)) {
           activity = { info: new Map(commits.map(c => [c.sha, c])), list }
         }
       } catch {
@@ -1457,7 +1544,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       if (groupBranches.size === 0 || !group.gitDir) return false
       if (mergedBranchIndex === undefined) {
         try {
-          mergedBranchIndex = buildMergedBranchIndex(group.gitDir, getMainBranch(group.gitDir, listings), getMainRefs(group.gitDir, listings), groupBranches)
+          mergedBranchIndex = buildMergedBranchIndex(group.gitDir, getMainBranch(group.gitDir, listings), getMainRefs(group.gitDir, listings), groupBranches, listings)
         } catch {
           mergedBranchIndex = 'failed'
         }
@@ -1762,7 +1849,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   const histories = new Map<string, boolean>()
   const hasHistoryAt = (repo: WorkRepo): boolean => {
     const key = repo.identity.key
-    if (!histories.has(key)) histories.set(key, repoGroups.get(key)?.hasHistory || !!activities.get(key) || !!runGit(['rev-list', '-n', '1', '--all'], repo.identity.gitDir))
+    if (!histories.has(key)) histories.set(key, repoGroups.get(key)?.hasHistory || !!activities.get(key) || !!runGitOnce(['rev-list', '-n', '1', '--all'], repo.identity.gitDir, listings))
     return histories.get(key)!
   }
   // Before a commit is called not found: every repository the run reads, and
@@ -1873,6 +1960,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     })
   }
 
+  saveAnswers(listings)
   return summary
 }
 
