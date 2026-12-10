@@ -1689,6 +1689,28 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('amend-then-tag')).toMatchObject({ category: 'productive', commitCount: 1 })
     expect(row('file-then-tag').category).toBe('untracked')
   })
+
+  it('(E1) treats one folder as one however it is written when an amend takes the last subject there', async () => {
+    const { start, target } = await setup()
+    const variants: Array<[string, string, string]> = [
+      ['10', `git -C ${target}/ commit -m "feat: slash"`, `git -C ${target} commit --amend --no-edit`],
+      ['12', `git -C ${target}/. commit -m "feat: dot"`, `git -C ${target}/sub/.. commit --amend --no-edit`],
+      ['14', `cd ${target} && git commit -m "feat: cd"`, `cd ${target} && git -C . commit --amend --no-edit`],
+    ]
+    for (const [hour, first] of variants) {
+      const subject = /"(.*)"/.exec(first)![1]!
+      await commitIn(target, `${hour}.txt`, subject, `2026-01-01T${hour}:31:00Z`)
+      await writeFile(join(target, `${hour}.txt`), 'amended\n')
+      git(target, ['add', '.'])
+      git(target, ['commit', '-q', '--amend', '--no-edit'], { GIT_COMMITTER_DATE: `2026-01-01T${hour}:36:00Z` })
+    }
+    const { summary } = await run([{ projectPath: start, sessions: variants.map(([hour, first, amend]) => makeSession({ sessionId: hour, ...worked([
+      [`2026-01-01T${hour}:30:30.000Z`, [{ tool: 'Bash', command: first }]],
+      [`2026-01-01T${hour}:35:30.000Z`, [{ tool: 'Bash', command: amend }]],
+    ]) })) }])
+
+    for (const [hour] of variants) expect(summary.details.find(d => d.sessionId === hour)).toMatchObject({ category: 'productive', commitCount: 1 })
+  })
 })
 
 describe('yield default branch', () => {

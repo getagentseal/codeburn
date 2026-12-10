@@ -1350,14 +1350,14 @@ function gitInvocations(command: string): GitInvocation[] {
     if (inBody(m.index)) continue
     if (m[1] !== undefined) {
       const dir = unquote(m[1])
-      cwd = isAbsolute(dir) ? dir : cwd ? join(cwd, dir) : null
+      cwd = isAbsolute(dir) ? join(dir, '.') : cwd ? join(cwd, dir, '.') : null
       continue
     }
     const git = gitSubcommand(command.slice(step.lastIndex))
     if (!git) continue
     step.lastIndex += git.end
     let dir = cwd
-    for (const named of git.dirs.map(unquote)) dir = isAbsolute(named) ? named : dir ? join(dir, named) : null
+    for (const named of git.dirs.map(unquote)) dir = isAbsolute(named) ? join(named, '.') : dir ? join(dir, named, '.') : null
     const isCommit = git.name === 'commit'
     // A commit with no directory named ran in the session's own folder, which has no history.
     if ((!dir || git.folderUnknown) && !isCommit) continue
