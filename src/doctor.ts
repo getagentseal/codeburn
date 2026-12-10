@@ -569,7 +569,7 @@ export function renderDoctorTable(
       out.push(
         c.yellow(line) + ' ' +
         `Daily totals survive in CodeBurn's cache, but per-session detail older than that is gone for good. ` +
-        `To keep it, set "cleanupPeriodDays": 3650 in ${r.settingsPath}.`,
+        `To keep it, run: codeburn act set-retention 3650 (writes "cleanupPeriodDays": 3650 in ${r.settingsPath}, undo with codeburn act undo).`,
       )
     } else {
       out.push(c.dim(line + ' Long transcript retention: per-session detail is preserved.'))

@@ -104,6 +104,61 @@ export function registerActCommands(program: Command): void {
     })
 
   act
+    .command('set-retention <days>')
+    .description('Set Claude Code transcript retention (cleanupPeriodDays) in settings.json; journaled, undo with act undo')
+    .action(async (daysArg: string) => {
+      try {
+        const { buildClaudeRetentionPlan, resolveClaudeRetentionTarget, validateRetentionDays } = await import('./claude-retention.js')
+        const { runAction } = await import('./apply.js')
+        const chalk = (await import('chalk')).default
+        const days = validateRetentionDays(Number(daysArg))
+        const target = await resolveClaudeRetentionTarget()
+        if (!target) {
+          console.error('No writable Claude config directory found.')
+          process.exitCode = 1
+          return
+        }
+        const plan = await buildClaudeRetentionPlan(days, target)
+        const record = await runAction(plan)
+        console.log(`Set cleanupPeriodDays to ${chalk.green(String(days))} in ${target.settingsPath}`)
+        for (const skipped of target.skippedPaths) {
+          console.log(chalk.dim(`  Not changed (separate config dir): ${skipped}`))
+        }
+        console.log(chalk.dim(`  Undo anytime: codeburn act undo ${shortId(record.id)}`))
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err))
+        process.exitCode = 1
+      }
+    })
+
+  act
+    .command('clear-retention')
+    .description('Remove cleanupPeriodDays from settings.json, back to the default retention; journaled, undo with act undo')
+    .action(async () => {
+      try {
+        const { buildClaudeRetentionPlan, resolveClaudeRetentionTarget } = await import('./claude-retention.js')
+        const { runAction } = await import('./apply.js')
+        const chalk = (await import('chalk')).default
+        const target = await resolveClaudeRetentionTarget()
+        if (!target) {
+          console.error('No writable Claude config directory found.')
+          process.exitCode = 1
+          return
+        }
+        const plan = await buildClaudeRetentionPlan(null, target)
+        const record = await runAction(plan)
+        console.log(`Removed cleanupPeriodDays from ${target.settingsPath} (default retention applies)`)
+        for (const skipped of target.skippedPaths) {
+          console.log(chalk.dim(`  Not changed (separate config dir): ${skipped}`))
+        }
+        console.log(chalk.dim(`  Undo anytime: codeburn act undo ${shortId(record.id)}`))
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err))
+        process.exitCode = 1
+      }
+    })
+
+  act
     .command('report')
     .description('Realized vs estimated savings for applied actions older than 3 days')
     .option('--json', 'Output the realized report as JSON')

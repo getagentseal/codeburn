@@ -75,6 +75,8 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 | `codeburn act list` | Every change CodeBurn has applied, newest first |
 | `codeburn act undo <id>` | Roll a change back (`--last` for the most recent, `--force` if files drifted) |
 | `codeburn act report` | Realized vs estimated savings for applied fixes |
+| `codeburn act set-retention <days>` | Set Claude Code transcript retention (`cleanupPeriodDays`) in `settings.json`; journaled, undo with `act undo` |
+| `codeburn act clear-retention` | Remove `cleanupPeriodDays`, back to Claude Code's default retention; journaled |
 | `codeburn guard install` | Budget-cap hooks for Claude Code (`--global`, `--statusline`) |
 | `codeburn guard status` | Show caps, install locations, and flagged projects |
 | `codeburn guard allow` | Lift the hard cap for the current session |
@@ -201,7 +203,7 @@ When a tool deletes a session's transcript, the session's spend stays in every t
 
 ## Diagnosing detection
 
-When a tool shows zero (or a number that looks wrong), `codeburn doctor` explains why. It runs fully offline and read-only, and never writes to caches or config.
+When a tool shows zero (or a number that looks wrong), `codeburn doctor` explains why. It runs fully offline and read-only, and never writes to caches or config. One exception it only reports: Claude Code deletes transcripts after `cleanupPeriodDays` (default 30 days), so doctor warns when per-session detail will age out — daily totals survive in CodeBurn's cache either way. To keep transcripts, run `codeburn act set-retention 3650`, which writes the key into Claude Code's `settings.json` as a journaled, undoable action (`codeburn act clear-retention` removes it again); doctor itself never makes that edit.
 
 ```bash
 codeburn doctor                     # every provider, human-readable table
