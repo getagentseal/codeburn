@@ -1458,16 +1458,17 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
   }
   const familyKeyOf = new Map(judged.map((member, index) => [member, keys[index]!]))
 
+  const holdersOf = (call: { at: number; subject: string }) => [...runRepos].filter(([key, gitDir]) => {
+    const activity = activityOf(key, gitDir)
+    return activity !== null && nearestCommit(activity.list, call) !== undefined
+  })
   // Members that ran a commit call some searched repository has a match for.
   const found = new Set<JudgedSession>()
   for (const [member, scan] of scans) {
     const near = new Set([...scan.votes.keys(), ...familyRepoKeys.get(familyKeyOf.get(member)!) ?? []])
     let tied = false
     for (const call of scan.unresolved) {
-      let holders = [...runRepos].filter(([key, gitDir]) => {
-        const activity = activityOf(key, gitDir)
-        return activity !== null && nearestCommit(activity.list, call) !== undefined
-      })
+      let holders = holdersOf(call)
       if (holders.length === 0) holders = [...runRepos].filter(([key]) => near.has(key) && nearestCommit(unreachableOf(key), call) !== undefined)
       if (holders.length > 0) found.add(member)
       if (holders.length !== 1) continue
@@ -1544,6 +1545,10 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     const activity = gitDir && activityOf(member.repoKey!, gitDir)
     if (!activity) return []
     const scan = scanWork(member.session, repoOf, folderGone, { identity: { key: member.repoKey!, gitDir }, top: gitDir })
+    for (const call of scan.unresolved) {
+      const holders = holdersOf(call)
+      if (holders.length === 1 && holders[0]![0] === member.repoKey) scan.commitCalls.push({ key: member.repoKey!, ...call })
+    }
     return [{ owner: member, key: member.repoKey!, scan, window: sessionWindow(member.session), activity }]
   })
   const labels = creditWork(inOwn, () => [], taken).credited

@@ -1524,4 +1524,29 @@ describe('yield R6: a session whose own folder has no history is judged where it
     expect(row('edit-a')).toMatchObject({ category: 'productive', evidence: 'time-window' })
     expect(row('edit-b')).toMatchObject({ category: 'productive', evidence: 'time-window' })
   })
+
+  it('(Own) counts a commit call in a removed folder as run in its own repository only when no other repository read holds a match', async () => {
+    const { target } = await setup()
+    const { target: other } = await setup()
+    const gone = join(tmpdir(), `codeburn-yield-gone-${basename(target)}`)
+    await commitIn(target, 'c.txt', 'feat: gone call', '2026-01-01T10:31:00Z')
+    await commitIn(target, 'k.txt', 'feat: gone printed', '2026-01-01T12:31:00Z')
+    const k = git(target, ['rev-parse', 'HEAD'])
+    await commitIn(target, 't.txt', 'feat: gone twice', '2026-01-01T14:31:00Z')
+    await commitIn(other, 't.txt', 'feat: gone twice', '2026-01-01T14:32:00Z')
+    const goneCall = (at: string, subject: string, printed?: string[]): [string, Array<{ tool: string; command: string; printed?: string[] }>] =>
+      [`2026-01-01T${at}.000Z`, [{ tool: 'Bash', command: `cd ${gone} && git commit -m "${subject}"`, printed }]]
+    const row = await ownLabelOnly(own => [
+      { projectPath: target, sessions: [
+        makeSession({ ...span('helper', '10:20', '10:40'), ...own([goneCall('10:30:30', 'feat: gone call')]) }),
+        makeSession({ ...span('printer', '12:20', '12:40'), ...own([goneCall('12:30:30', 'feat: gone printed', [shortId(k)])]) }),
+        makeSession({ ...span('twice', '14:20', '14:40'), ...own([goneCall('14:30:30', 'feat: gone twice')]) }),
+      ] },
+      { projectPath: other, sessions: [makeSession({ ...span('other-host', '20:00', '20:10') })] },
+    ])
+
+    expect(row('helper')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(row('printer')).toMatchObject({ category: 'productive', evidence: 'confirmed' })
+    expect(row('twice')).toMatchObject({ category: 'productive', evidence: 'time-window' })
+  })
 })
