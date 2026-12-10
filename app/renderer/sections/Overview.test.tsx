@@ -435,7 +435,7 @@ describe('Overview', () => {
     const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
     await waitFor(() => expect(outcome.querySelectorAll('.ov-outcome-split')).toHaveLength(2))
     const [split, shipped] = outcome.querySelectorAll('.ov-outcome-split')
-    expect(split).toHaveTextContent(/^productive 70% · reverted 13% · not merged yet 5% · no commit 2% · ambiguous 4% · no git history to check 6%$/)
+    expect(split).toHaveTextContent(/^productive 70% · reverted 13% · not merged yet 5% · no commit 2% · ambiguous 4% · could not judge 6%$/)
     expect([...split!.textContent!.matchAll(/(\d+)%/g)].reduce((sum, m) => sum + Number(m[1]), 0)).toBe(100)
     expect(shipped).toHaveTextContent(/^productive: \$60\.00 proven · \$30\.00 matched · \$30\.00 inferred$/)
   })
@@ -464,7 +464,7 @@ describe('Overview', () => {
     render(<Overview period="30days" provider="all" />)
 
     const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
-    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent('not merged or not committed 7% · no git history to check 17%'))
+    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent('not merged or not committed 7% · could not judge 17%'))
   })
 
   it('splits unshipped spend into not merged yet and no commit when the CLI reports the split', async () => {
