@@ -1,7 +1,7 @@
 import { execFileSync } from 'child_process'
 import { closeSync, existsSync, mkdtempSync, openSync, readSync, realpathSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
-import { dirname, isAbsolute, join, relative, resolve } from 'path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { fingerprint, fitsAnswer, readRepoFile, sweepRepoFiles, writeRepoFile, type Answers, type Fingerprint } from './yield-git-cache.js'
 import { gitSubcommand } from './bash-utils.js'
@@ -1372,7 +1372,7 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
           }
           vote(repo)
           const files = scan.edits.get(repo.identity.key) ?? new Set<string>()
-          files.add(relative(repo.top, tool.file))
+          files.add(relative(repo.top, tool.file).split(sep).join('/'))
           scan.edits.set(repo.identity.key, files)
         }
         if (tool.file && READ_TOOLS.has(tool.tool)) {
