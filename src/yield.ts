@@ -4,7 +4,7 @@ import { tmpdir } from 'os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { fingerprint, fitsAnswer, readRepoFile, sweepRepoFiles, writeRepoFile, type Answers, type Fingerprint } from './yield-git-cache.js'
-import { gitSubcommand } from './bash-utils.js'
+import { gitInvocations } from './bash-utils.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
@@ -1284,108 +1284,6 @@ function workRepoOf(dir: string, cache: Map<string, RepoIdentity | null>): WorkR
     }
     if (dirname(top) === top) return null
   }
-}
-
-/** Git's subject: the first paragraph of the message on one line. */
-function messageSubject(message: string): string {
-  return (message.split(/\n\s*\n/)[0] ?? '').split('\n').map(line => line.trim()).join(' ').trim()
-}
-
-function unquote(word: string): string {
-  if (word.startsWith("'")) return word.slice(1, -1)
-  if (word.startsWith('"')) return word.slice(1, -1).replace(/\\(["\\$`])/g, '$1')
-  return word
-}
-
-const REDIRECTIONS = /\d*>&\d+|\d*>>?\s*\S+/g
-
-/**
- * The subject of the first `-m` message of one `git commit` invocation, `own` (`-m "..."`, `-m '...'`, or
- * `-m "$(cat <<'EOF' ... EOF)"`), whether it amends with no message of its own, and whether nothing but
- * redirections follows it (`after`, the rest of the command).
- */
-function commitMessage(own: string, after: string): { subject: string | null; last: boolean; amend: boolean } {
-  const amend = /\s--amend\b/.test(own) && !/\s(?:-[a-zA-Z]*F|--file)(?:=|\s)/.test(own)
-  const last = !after.replace(REDIRECTIONS, '').trim()
-  const flag = /\s(?:-[a-zA-Z]*m|--message)(?:=|\s+)/.exec(own)
-  if (!flag) return { subject: null, last, amend }
-  const value = own.slice(flag.index + flag[0].length)
-  const heredoc = /^"\$\(cat\s+<<-?\s*['"]?(\w+)['"]?\s*\n([\s\S]*?)\n\s*\1\s*\n?\s*\)"/.exec(value)
-  const quoted = heredoc ? null : /^("(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|]+)/.exec(value)
-  const match = heredoc ?? quoted
-  if (!match) return { subject: null, last: false, amend }
-  const subject = messageSubject(heredoc ? heredoc[2]! : unquote(quoted![1]!)) || null
-  return { subject, last, amend }
-}
-
-/** `folderUnknown`: `--git-dir` or `--work-tree` named a folder this does not read. */
-type GitInvocation = { dir: string | null; folderUnknown: boolean; subject: string | null; isCommit: boolean; last: boolean; amend: boolean }
-
-/** Git invocations in a shell command: the directory each runs in (`git -C`, or a preceding `cd`), and a commit's subject. */
-function gitInvocations(command: string): GitInvocation[] {
-  // Here-document bodies and quoted text (to the end when a quote is never closed) are never commands;
-  // a quoted path given straight to `cd` or `-C` is read as that argument.
-  const bodies: Array<[number, number]> = []
-  for (const m of command.matchAll(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n([\s\S]*?)\n\s*\1\b/g)) {
-    bodies.push([m.index!, m.index! + m[0].length])
-  }
-  const heredocs = [...bodies]
-  for (let i = 0; i < command.length; i++) {
-    const body = heredocs.find(([from, to]) => i > from && i < to)
-    if (body) i = body[1]
-    else if (command[i] === '\\') i++
-    else if (command[i] === '#' && !command.slice(command.lastIndexOf('\n', i - 1) + 1, i).trim()) {
-      const end = command.indexOf('\n', i) === -1 ? command.length : command.indexOf('\n', i)
-      bodies.push([i - 1, end])
-      i = end
-    } else if (command[i] === '"' || command[i] === "'") {
-      let end = i + 1
-      while (end < command.length && command[end] !== command[i]) {
-        // A here-document inside "$(...)" runs to its terminator, whatever quotes it holds.
-        const inner = command[i] === '"' ? heredocs.find(([from, to]) => end > from && end < to) : undefined
-        end = inner ? inner[1] : end + (command[i] === '"' && command[end] === '\\' ? 2 : 1)
-      }
-      bodies.push([i, end])
-      i = end
-    }
-  }
-  const inBody = (at: number) => bodies.some(([from, to]) => at > from && at < to)
-  // Where a command ends: its first separator outside quotes and here-documents.
-  let masked: string | undefined
-  const commandEnd = (from: number): number => {
-    if (masked === undefined) {
-      const chars = command.split('')
-      for (const [start, to] of bodies) chars.fill(' ', start + 1, to)
-      masked = chars.join('')
-    }
-    const separator = /[;|\n]|(?<!>)&(?!>)/g
-    separator.lastIndex = from
-    return separator.exec(masked)?.index ?? command.length
-  }
-  const found: GitInvocation[] = []
-  let cwd: string | null = null
-  const word = `("[^"]*"|'[^']*'|[^\\s;&|()]+)`
-  const step = new RegExp(`(?:^|[\\s;&|(])(?:cd\\s+${word}|git(?=\\s))`, 'g')
-  for (let m; (m = step.exec(command));) {
-    if (inBody(m.index)) continue
-    if (m[1] !== undefined) {
-      const dir = unquote(m[1])
-      cwd = isAbsolute(dir) ? join(dir, '.') : cwd ? join(cwd, dir, '.') : null
-      continue
-    }
-    const git = gitSubcommand(command.slice(step.lastIndex))
-    if (!git) continue
-    step.lastIndex += git.end
-    let dir = cwd
-    for (const named of git.dirs.map(unquote)) dir = isAbsolute(named) ? join(named, '.') : dir ? join(dir, named, '.') : null
-    const isCommit = git.name === 'commit'
-    // A commit with no directory named ran in the session's own folder, which has no history.
-    if ((!dir || git.folderUnknown) && !isCommit) continue
-    const end = isCommit ? commandEnd(step.lastIndex) : 0
-    const message = isCommit ? commitMessage(command.slice(step.lastIndex, end), command.slice(end)) : { subject: null, last: false, amend: false }
-    found.push({ dir: git.folderUnknown ? null : dir, folderUnknown: git.folderUnknown, isCommit, ...message })
-  }
-  return found
 }
 
 type RepoActivity = { info: Map<string, CommitInfo>; list: Array<{ sha: string; committedAt: number; authoredAt: number; subject: string; files: string[] }>; reachable: Set<string> }
