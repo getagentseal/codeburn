@@ -1459,15 +1459,17 @@ program
           const query: UsageQuery = pf === 'all' ? range : { ...range, provider: pf }
           const localGetUsage = async (): Promise<typeof payload> => payload
           const results = await pullDevices(localGetUsage, query, hostname(), {})
-          payload.combined = summarizeDeviceUsage(results, {
-            start: toDateString(periodInfo.range.start),
-            end: toDateString(periodInfo.range.end),
-          })
-          // Fold paired devices into the breakdowns behind the combined
-          // headline (models, activities, providers, tooling, daily history).
-          // Computed before `--combined-details` below so the local device's
-          // detail entry still carries its own local-only figures.
-          const merged = mergeDevicePayloads({ ...payload }, results)
+          // The breakdowns behind the combined headline (models, activities,
+          // providers, tooling, daily history) fold in every paired device.
+          // They ride in their own block so the root current/history stay this
+          // device's own for consumers that read them as a local snapshot.
+          payload.combined = {
+            ...summarizeDeviceUsage(results, {
+              start: toDateString(periodInfo.range.start),
+              end: toDateString(periodInfo.range.end),
+            }),
+            breakdown: mergeDevicePayloads(payload, results),
+          }
           if (opts.combinedDetails) {
             payload.combinedDevices = results.map((device) => {
               // The local result references `payload` itself. Strip the
@@ -1487,8 +1489,6 @@ program
               }
             })
           }
-          payload.current = merged.current
-          payload.history = merged.history
         } catch {
           // best-effort only: the local payload is still emitted below
         }

@@ -2,12 +2,17 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter as pathDelimiter, join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 
 import { describe, expect, it, vi } from 'vitest'
 import { CACHE_SCHEMA_VERSION } from '../src/models.js'
 import { STATUS_SNAPSHOT_RENDER_VERSION } from '../src/status-snapshot-semantic.js'
 import { noonTz, utcDaysAgo } from './fixtures/clock.js'
+import { generateIdentity, loadOrCreateIdentity } from '../src/sharing/identity.js'
+import { PeerStore } from '../src/sharing/pairing.js'
+import { ShareServer, type UsageQuery } from '../src/sharing/share-server.js'
+import { hello, pair } from '../src/sharing/client.js'
+import { saveRemotes } from '../src/sharing/store.js'
 
 // Derive the revision tags rather than hard-coding them: a snapshot revision
 // bump on one branch would otherwise leave another branch's assertion pinned
@@ -710,8 +715,13 @@ describe('codeburn status --format menubar-json', () => {
         combinedDevices?: Array<{
           id: string
           local: boolean
-          payload?: { current: { cost: number } }
+          payload?: { current: { cost: number }; combined?: unknown }
         }>
+      }
+      const raw = JSON.parse(combinedResult.stdout) as {
+        current: Record<string, unknown>
+        history: Record<string, unknown>
+        combined: { breakdown?: { current: Record<string, unknown>; history: Record<string, unknown> } }
       }
 
       expect(payload.combined).toBeDefined()
@@ -752,6 +762,13 @@ describe('codeburn status --format menubar-json', () => {
         local: true,
         payload: { current: { cost: payload.current.cost } },
       })
+      expect(payload.combinedDevices![0]!.payload).not.toHaveProperty('combined')
+
+      // The merged breakdowns ride in combined.breakdown; the root stays this
+      // device's own snapshot. With no peers the two agree.
+      expect(raw.combined.breakdown).toBeDefined()
+      expect(raw.combined.breakdown!.current.cost).toBe(raw.current.cost)
+      expect(raw.combined.breakdown!.history).toEqual(raw.history)
 
       const localResult = runCli([
         'status',
@@ -767,6 +784,77 @@ describe('codeburn status --format menubar-json', () => {
       await rm(home, { recursive: true, force: true })
     }
   })
+
+  it('keeps the root payload local and puts paired devices in combined.breakdown', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-combined-peer-'))
+    const peerUsage = (providers: Array<[string, number]>) => ({
+      current: {
+        label: 'Today', cost: providers.reduce((s, [, c]) => s + c, 0), calls: 3, sessions: 1, sessionCountBasis: 'identity',
+        oneShotRate: null, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitPercent: 0,
+        topActivities: [], topModels: [], topProjects: [], topSessions: [], tools: [], skills: [], mcpServers: [], subagents: [],
+        providers: Object.fromEntries(providers),
+        providerDetails: providers.map(([id, cost]) => ({ id, label: id, cost, calls: 1, hasUsage: true })),
+      },
+      history: { daily: [] },
+    })
+    const peer = new ShareServer({
+      identity: await generateIdentity('netcup-1'),
+      peers: new PeerStore(),
+      getUsage: async (q: UsageQuery) => (q.provider === 'claude'
+        ? { ...peerUsage([['claude', 5]]), providerFilter: 'claude' }
+        : peerUsage([['claude', 5], ['codex', 2]])),
+    })
+    try {
+      // Pair this home's CLI identity with an in-process peer.
+      const sharingDir = join(home, '.config', 'codeburn', 'sharing')
+      const me = await loadOrCreateIdentity(sharingDir, 'Mac')
+      const port = await peer.listen(0, '127.0.0.1')
+      const pr = await pair({ identity: me, host: '127.0.0.1', port }, peer.openPairing(), 'Mac')
+      const token = (pr.json as { token: string }).token
+      const fingerprint = (await hello({ identity: me, host: '127.0.0.1', port })).serverFingerprint!
+      await saveRemotes([{ name: 'netcup-1', host: '127.0.0.1', port, fingerprint, token, addedAt: 0 }], sharingDir)
+
+      // The CLI runs as a child while this process serves the peer, so it must
+      // not block the event loop the way runCli's spawnSync would.
+      const run = (args: string[]) => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+        const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], {
+          cwd: process.cwd(),
+          env: { ...process.env, CLAUDE_CONFIG_DIR: join(home, '.claude'), CODEBURN_CACHE_DIR: join(home, '.cache', 'codeburn'), HOME: home, USERPROFILE: home, TZ: CLI_TZ },
+        })
+        let stdout = ''
+        let stderr = ''
+        child.stdout.on('data', (d) => { stdout += d })
+        child.stderr.on('data', (d) => { stderr += d })
+        child.on('close', (status) => resolve({ status, stdout, stderr }))
+      })
+      type Out = {
+        current: { cost: number }
+        history: { daily: unknown[] }
+        combined: {
+          combined: { cost: number; reachableCount: number }
+          breakdown: { current: { cost: number; providerDetails: Array<{ id: string; cost: number }> } }
+        }
+      }
+
+      const all = await run(['status', '--format', 'menubar-json', '--scope', 'combined', '--period', 'today', '--no-optimize'])
+      expect(all.status, `stderr: ${all.stderr}`).toBe(0)
+      const allOut = JSON.parse(all.stdout) as Out
+      expect(allOut.current.cost).toBe(0)
+      expect(allOut.combined.combined).toMatchObject({ cost: 7, reachableCount: 2 })
+      expect(allOut.combined.breakdown.current.cost).toBe(7)
+      expect(allOut.combined.breakdown.current.providerDetails.map((p) => [p.id, p.cost])).toEqual([['claude', 5], ['codex', 2]])
+
+      const claude = await run(['status', '--format', 'menubar-json', '--scope', 'combined', '--period', 'today', '--provider', 'claude', '--no-optimize'])
+      expect(claude.status, `stderr: ${claude.stderr}`).toBe(0)
+      const claudeOut = JSON.parse(claude.stdout) as Out
+      expect(claudeOut.current.cost).toBe(0)
+      expect(claudeOut.combined.breakdown.current.cost).toBe(5)
+      expect(claudeOut.combined.breakdown.current.providerDetails.map((p) => p.id)).toEqual(['claude'])
+    } finally {
+      await peer.close()
+      await rm(home, { recursive: true, force: true })
+    }
+  }, 60_000)
 
   it('accepts combined scope with a provider filter', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-combined-provider-'))

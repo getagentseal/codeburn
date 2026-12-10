@@ -237,6 +237,11 @@ export type CombinedUsage = {
     /// sessions exactly, so the per-device sum is exact; otherwise a lower bound.
     sessionCountBasis?: SessionCountBasis
   }
+  /// Add-only: the breakdowns behind the combined headline, every reachable
+  /// device folded in (see mergeDevicePayloads). The root `current`/`history`
+  /// stay this device's own, so existing consumers keep a local snapshot.
+  /// Absent on older CLIs.
+  breakdown?: Pick<MenubarPayload, 'current' | 'history'>
 }
 
 /// Optional full payloads used by clients that need to reproduce the detailed

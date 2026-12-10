@@ -149,8 +149,12 @@ function mergeRows<T, K>(rows: T[], key: (row: T) => K, merge: (group: T[]) => T
 }
 
 // The breakdowns behind the combined headline: the local `current`/`history`
-// with every reachable device's aggregate rows folded in. Project-, session-
-// and branch-level rows stay local, since remote payloads are sanitized of them.
+// with every reachable device's aggregate rows folded in. Merged: the
+// headline totals, one-shot rate, activities, models, providers, tools,
+// skills, MCP servers and the daily history. Everything else stays this
+// device's own: project, session, branch and PR rows (remote payloads are
+// sanitized of them), subagents, the efficiency, workflow, retry and routing
+// diagnostics, credits, savings, cost basis and the intraday timeline.
 export function mergeDevicePayloads(local: MenubarPayload, results: DeviceUsage[]): Pick<MenubarPayload, 'current' | 'history'> {
   const payloads = [
     local,
