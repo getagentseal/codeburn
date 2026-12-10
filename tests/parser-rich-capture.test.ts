@@ -9,6 +9,7 @@ import {
   groupIntoTurns,
   parsedTurnsToCachedTurns,
   buildSpawnPrSets,
+  cachedCallToApiCall,
   type ToolResultMeta,
 } from '../src/parser.js'
 import type { JournalEntry } from '../src/types.js'
@@ -116,6 +117,18 @@ describe('collectToolResultMeta + parseApiCall attribution', () => {
     expect(call!.toolErrors).toBe(1)
     expect(call!.interrupted).toBe(true)
     expect(call!.userModified).toBe(true)
+  })
+
+  it('keeps every rich field of a call read back from the cache', () => {
+    const map = new Map<string, ToolResultMeta>()
+    collectToolResultMeta(toolResultEntry({ toolUseId: 'tu1', structuredPatch: [{ lines: ['+a', '-b'] }], userModified: true }), map)
+    collectToolResultMeta(toolResultEntry({ toolUseId: 'tu2', isError: true, interrupted: true }), map)
+    const fresh = groupIntoTurns([assistantEntry('m1', ['tu1', 'tu2'])], new Set(), map)[0]!.assistantCalls[0]!
+    const cached = cachedCallToApiCall(parsedTurnsToCachedTurns(groupIntoTurns([assistantEntry('m1', ['tu1', 'tu2'])], new Set(), map))[0]!.calls[0]!)
+    const flags = (c: typeof fresh) => ({ locAdded: c.locAdded, locRemoved: c.locRemoved, toolErrors: c.toolErrors, interrupted: c.interrupted, userModified: c.userModified })
+    expect(flags(cached)).toEqual({ locAdded: 1, locRemoved: 1, toolErrors: 1, interrupted: true, userModified: true })
+    expect(flags(cached)).toEqual(flags(fresh))
+    expect(cached.costUSD).toBe(fresh.costUSD)
   })
 
   it('omits all rich fields when no meta map is supplied', () => {

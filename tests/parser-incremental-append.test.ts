@@ -511,3 +511,33 @@ describe('straddle guard (streamed id restated across the append boundary)', () 
     }
   })
 })
+
+describe('failed and interrupted calls through the real reader', () => {
+  const commitBlock = (id: string) => ({ type: 'tool_use', id, name: 'Bash', input: { command: 'git commit -m "feat: x"' } })
+  const resultLine = (ts: string, toolUseId: string, isError: boolean, toolUseResult: Record<string, unknown> = {}) => JSON.stringify({
+    type: 'user', sessionId: 'sess-1', timestamp: ts, cwd: CWD,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, is_error: isError, content: 'x' }] },
+    toolUseResult,
+  })
+  const flagsOf = (ps: ProjectSummary[]) => ps[0]!.sessions[0]!.turns.flatMap(t => t.assistantCalls.map(c => ({ toolErrors: c.toolErrors, interrupted: c.interrupted })))
+
+  it('keeps the error and interrupt flags when the session is read back from the cache', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-flags-'))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_e1')]) + '\n' +
+        resultLine('2026-05-01T10:00:03.000Z', 'toolu_e1', true) + '\n' +
+        asstLine('msg-b', '2026-05-01T10:00:04.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_i1')]) + '\n' +
+        resultLine('2026-05-01T10:00:05.000Z', 'toolu_i1', false, { interrupted: true }) + '\n')
+      const cold = await parseWith(cacheDir)
+      const warm = await parseWith(cacheDir)
+      const expected = [{ toolErrors: 1, interrupted: undefined }, { toolErrors: undefined, interrupted: true }]
+      expect(flagsOf(cold)).toEqual(expected)
+      expect(flagsOf(warm)).toEqual(expected)
+      expect(warm).toEqual(cold)
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+})
