@@ -486,16 +486,16 @@ function retryAfterMs(outcome: CliOutcome): number {
 function cliFailure(outcome: Exclude<CliOutcome, 'ok'>, askedAt: number, fresh: boolean, noUsageCommand = false): QuotaProvider {
   const asked = `when CodeBurn asked at ${clock(askedAt)}`
   const after = clock(askedAt + retryAfterMs(outcome))
-  const step = (connection: QuotaProvider['connection'], line: string, reason?: QuotaProvider['reason']) =>
-    ({ ...empty(connection, reason), footerLines: stepFooter([line]) })
+  // Disconnected, so no error reaches the JSON: the dock draws "Reconnect required" for any error.
+  const step = (line: string, reason?: QuotaProvider['reason']) => ({ ...empty('disconnected', reason), footerLines: stepFooter([line]) })
   switch (outcome) {
-    case 'timedOut': return step('transientFailure', `The Antigravity CLI did not answer within 10 seconds ${asked}. Run this again after ${after}.`)
+    case 'timedOut': return step(`The Antigravity CLI did not answer within 10 seconds ${asked}. Run this again after ${after}.`, 'unavailable')
     case 'signedOut': return fresh ? empty('disconnected')
-      : step('disconnected', `The Antigravity CLI said you were not signed in ${asked}. Run agy and sign in, then run this again after ${after}.`)
+      : step(`The Antigravity CLI said you were not signed in ${asked}. Run agy and sign in, then run this again after ${after}.`)
     case 'failed': return noUsageCommand
-      ? step('transientFailure', `This agy has no usage command, so it cannot report Antigravity limits (CodeBurn asked at ${clock(askedAt)}). Update the Antigravity CLI, then run this again after ${after}.`)
-      : step('transientFailure', `The Antigravity CLI could not report usage ${asked}. Run this again after ${after}.`)
-    case 'unreadable': return step('disconnected', `The Antigravity CLI answered ${asked}, but CodeBurn could not understand the answer. Its format may have changed: update CodeBurn, then run this again after ${after}.`, 'unreadableAnswer')
+      ? step(`This agy has no usage command, so it cannot report Antigravity limits (CodeBurn asked at ${clock(askedAt)}). Update the Antigravity CLI, then run this again after ${after}.`, 'unavailable')
+      : step(`The Antigravity CLI could not report usage ${asked}. Run this again after ${after}.`, 'unavailable')
+    case 'unreadable': return step(`The Antigravity CLI answered ${asked}, but CodeBurn could not understand the answer. Its format may have changed: update CodeBurn, then run this again after ${after}.`, 'unreadableAnswer')
   }
 }
 

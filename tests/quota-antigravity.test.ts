@@ -311,6 +311,15 @@ describe('Antigravity CLI usage as the second source', () => {
     expect(row.message).not.toMatch(/update CodeBurn/)
   })
 
+  it.each([
+    ['timed out', { code: -1, timedOut: true }],
+    ['failed', { code: 2 }],
+  ])('an agy that %s gives the row origin/main gave with no reading, not a reconnect', async (_case, more) => {
+    const row = toCommandProvider('antigravity', 'Antigravity', await readAbsent(run('', more)))
+    expect(row).toMatchObject({ available: false, windows: [], state: 'unavailable' })
+    expect(row.error).toBeUndefined()
+  })
+
   it('with no agy on the PATH the local refusal stands', async () => {
     const runAgy = run(usage(groups))
     const row = toCommandProvider('antigravity', 'Antigravity', await read(runAgy, () => null))
