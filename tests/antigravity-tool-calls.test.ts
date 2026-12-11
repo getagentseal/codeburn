@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, posix, win32 } from 'path'
 import { createRequire } from 'node:module'
@@ -531,6 +531,40 @@ describe('Antigravity conversation metadata', () => {
     const turns = (id: string) => projects.flatMap(p => p.sessions).find(s => s.sessionId === id)!.turns.map(t => t.assistantCalls.length)
     expect(turns('helper-2')).toEqual([2])
     expect(turns('fork-2')).toEqual([2])
+  })
+})
+
+describe('Antigravity ACP conversations', () => {
+  const all = { start: new Date('2000-01-01T00:00:00Z'), end: new Date('2100-01-01T00:00:00Z') }
+  const callsOf = async (id: string) => {
+    clearSessionCache()
+    const sessions = (await parseAllSessions(all, 'antigravity')).flatMap(p => p.sessions).filter(s => s.sessionId === id)
+    return sessions.reduce((n, s) => n + s.apiCalls, 0)
+  }
+
+  it('reads a conversation of the ACP folder with the working directory its .meta records', async () => {
+    if (!isSqliteAvailable()) return
+    const path = await makeDb({ folder: '/guessed', gens: [[]] }, 'antigravity-acp', 'acp-1')
+    await writeFile(path.replace(/\.db$/, '.meta'), JSON.stringify({ cwd: '/work/acp' }))
+    const sources = await createAntigravityProvider().discoverSessions()
+    expect(sources.filter(s => s.path.includes('antigravity-acp')).map(s => s.path)).toEqual([path])
+    const projects = await parseAllSessions(all, 'antigravity')
+    const session = projects.flatMap(p => p.sessions).find(s => s.sessionId === 'acp-1')!
+    expect([session.workingDirectory, session.apiCalls]).toEqual(['/work/acp', 1])
+    expect(projects.find(p => p.sessions.includes(session))!.projectPath).toBe('/work/acp')
+  })
+
+  it('counts a conversation found in two folders once, also after one copy changes', async () => {
+    if (!isSqliteAvailable()) return
+    const opts = { metadata: metadataBlob({ folder: '/w' }), gens: [[1], [2]], steps: [shell(1, 'git status'), shell(2, 'git log')] }
+    const app = await makeDb(opts, 'antigravity', 'twice')
+    const acp = await makeDb(opts, 'antigravity-acp', 'twice')
+    expect(await callsOf('twice')).toBe(2)
+    for (const path of [acp, app]) {
+      const later = new Date(Date.now() + 60_000)
+      await utimes(path, later, later)
+      expect(await callsOf('twice')).toBe(2)
+    }
   })
 })
 

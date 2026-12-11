@@ -70,6 +70,11 @@ function conversationRoots(): readonly AntigravityConversationRoot[] {
       project: 'antigravity-ide',
       extensions: ['.pb'],
     },
+    {
+      dir: join(home, '.gemini', 'antigravity-acp', 'conversations'),
+      project: 'antigravity-acp',
+      extensions: ['.db'],
+    },
   ]
 }
 const CACHE_VERSION = 14
@@ -2018,8 +2023,8 @@ export function antigravityFileUriPath(uri: string | undefined, windows = proces
 type AntigravityWorkspace = { path?: string; cwd?: string; branch?: string }
 
 // Conversation metadata: #1 workspaces {#1 folder URI, #2 git root URI,
-// #4 branch}, #7 workspace URIs. Without them, the first file:// URI in the
-// metadata or, for a .pb file, the file itself.
+// #4 branch}, #7 workspace URIs. Without them, an ACP conversation's .meta,
+// then the first file:// URI in the metadata or, for a .pb file, the file itself.
 async function extractWorkspace(filePath: string): Promise<AntigravityWorkspace> {
   const rows = trajectoryMetadataRows(filePath)
   for (const row of rows) {
@@ -2030,6 +2035,14 @@ async function extractWorkspace(filePath: string): Promise<AntigravityWorkspace>
       ?? antigravityFileUriPath(protoFieldText(firstProtoField(fields, 7)))
     const branch = protoFieldText(firstProtoField(workspace, 4))
     if (path) return { path, cwd: path, ...(branch ? { branch } : {}) }
+  }
+
+  // An ACP conversation keeps its working directory in <id>.meta beside it.
+  if (/\.db$/i.test(filePath)) {
+    try {
+      const { cwd } = JSON.parse(await readFile(filePath.replace(/\.db$/i, '.meta'), 'utf-8')) as { cwd?: unknown }
+      if (typeof cwd === 'string' && cwd) return { path: cwd, cwd }
+    } catch { /* no .meta */ }
   }
 
   let text = rows.map(row => protoTextDecoder.decode(row)).join(' ')
