@@ -870,6 +870,24 @@ describe('Antigravity runs the user cancelled', () => {
     expect(calls.map(c => c.interrupted ?? false)).toEqual([false, true, false, true, false, true])
   })
 
+  it('marks a cancelled call only when its last tool step did not complete, or it ran no tool', async () => {
+    if (!isSqliteAvailable()) return
+    const calls = await parseDb({
+      metadata: metadataBlob({ folder: '/w' }),
+      gens: [[1], [2], [3], [4], [5]],
+      execs: ['done', 'failed', 'cut', 'answer', 'ran-on'],
+      runs: [['done', 1, 2], ['failed', 2, 2], ['cut', 3, 2], ['answer', 4, 2], ['ran-on', 5, 2]],
+      steps: [
+        shell(1, 'git commit -m "feat: x"', { exit: 0, output: '[main abc1234] feat: x' }),
+        shell(2, 'npm test', { status: 7 }),
+        shell(3, 'npm run build', { status: 2 }),
+        { idx: 4, type: 15 },
+        shell(5, 'sleep 100', { status: 2, exit: 130 }),
+      ],
+    })
+    expect(calls.map(c => c.interrupted ?? false)).toEqual([false, false, true, true, false])
+  })
+
   it('marks the call holding the last step of a cancelled run that records no execution id', async () => {
     if (!isSqliteAvailable()) return
     const calls = await parseDb({ metadata: metadataBlob({ folder: '/w' }), gens: [[1], [2], [3], [4, 5], [6]], runs: [['', 5, 2]], steps: [1, 2, 3, 4, 5, 6].map(idx => ({ idx, type: 15 })) })
@@ -933,6 +951,23 @@ describe('Antigravity sessions in yield', () => {
     git(dir, ['add', '-A'])
     git(dir, ['commit', '-q', '-m', subject], at)
   }
+
+  it('credits a commit the last command of a cancelled run made by its commit call, as main does', async () => {
+    if (!isSqliteAvailable()) return
+    const work = join(home, 'cancel-repo')
+    repo(work)
+    commit(work, 'src/c.ts', 'feat: cancelled commit', T + 60)
+    const session = (id: string, runs?: Array<[string, number, number]>) => makeDb({ metadata: metadataBlob({ folder: work, branch: 'main' }), gens: [[1]], execs: ['run-1'], runs, steps: [
+      { ...shell(1, 'git commit -m "feat: cancelled commit"', { Cwd: work, exit: 0, output: '[main 1234567] feat: cancelled commit' }), at: T },
+    ] }, 'antigravity-cli', id)
+    await session('cancelled', [['run-1', 1, 2]])
+    const result = await computeYield({ start: new Date((T - 86_400) * 1000), end: new Date((T + 86_400) * 1000) }, 'antigravity')
+    const row = (id: string) => {
+      const d = result.details.find(x => x.sessionId === id)!
+      return { category: d.category, reason: d.reason, evidence: d.evidence, commitCount: d.commitCount }
+    }
+    expect(row('cancelled')).toEqual({ category: 'productive', reason: undefined, evidence: 'commit-call', commitCount: 1 })
+  })
 
   it('judges a session placed by the folders its steps name as it judges one with no folder', async () => {
     if (!isSqliteAvailable()) return

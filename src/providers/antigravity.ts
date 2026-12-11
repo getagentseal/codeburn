@@ -226,6 +226,8 @@ type TurnTools = {
   locAdded?: number
   locRemoved?: number
   toolSteps?: ToolStep[]
+  // The last tool step ended (status done or error) or recorded an exit code.
+  lastToolDone?: boolean
 }
 
 // Server discovery and model maps are memoized for the process lifetime, which
@@ -1102,6 +1104,7 @@ function extractAntigravityToolFromStep(
     const made = antigravityToolCall(toolName, args, single ? result : () => undefined)
     // steps.status: 7 error, 6 canceled, 12 interrupted (9 is waiting for the user).
     if (status === 7 || (made?.call.tool === 'Bash' && commandFailed(made.read))) turn.toolErrors = (turn.toolErrors ?? 0) + 1
+    turn.lastToolDone = status === 3 || status === 7 || (made?.call.tool === 'Bash' && made.read?.exitCode !== undefined)
     if (made) {
       (turn.toolSequence ??= []).push([made.call])
       if (status === 6 || status === 12) turn.interrupted = true
@@ -1416,7 +1419,7 @@ function buildCallsFromSqliteGenMetadata(
   const positions: Array<number | undefined> = []
   const seenResponseIds = new Set<string>()
   const modelCalls: Array<{ at?: number; time: number; model: string; estimated: boolean }> = []
-  const generations: Array<{ call: ParsedProviderCall; exec?: string; steps: number[] }> = []
+  const generations: Array<{ call: ParsedProviderCall; exec?: string; steps: number[]; toolDone?: boolean }> = []
 
   for (const row of rows) {
     const rootFields = parseProtoFields(genMetadataDataBytes(row.data))
@@ -1454,7 +1457,7 @@ function buildCallsFromSqliteGenMetadata(
     if (seenResponseIds.has(call.deduplicationKey)) continue
     seenResponseIds.add(call.deduplicationKey)
     calls.push(call)
-    generations.push({ call, exec: protoFieldText(firstProtoField(rootFields, 4)), steps: stepIndices })
+    generations.push({ call, exec: protoFieldText(firstProtoField(rootFields, 4)), steps: stepIndices, toolDone: turnTools.lastToolDone })
     positions.push(stepIndices[0])
     modelCalls.push({ at: stepIndices[0], time: Date.parse(call.timestamp), model: call.model, estimated: call.costIsEstimated === true })
   }
@@ -1462,14 +1465,16 @@ function buildCallsFromSqliteGenMetadata(
   // A run the user cancelled (executor_metadata #1 = 2) stopped at its last
   // call: the last generation of its execution id, else the one holding the
   // run's last step. A planner response that stopped as the client cancelled
-  // it (#20 #12 = 16) stopped its own call.
+  // it (#20 #12 = 16) stopped its own call. The cancel cut the call only when
+  // it ran no tool or its last tool step neither ended nor recorded an exit code.
+  const cut = (g: (typeof generations)[number]) => { if (g.toolDone !== true) g.call.interrupted = true }
   for (const run of runs) {
     if (run.reason !== USER_CANCELED_REASON) continue
     const last = (run.exec ? generations.filter(g => g.exec === run.exec).at(-1) : undefined) ?? generations.find(g => g.steps.includes(run.last))
-    if (last) last.call.interrupted = true
+    if (last) cut(last)
   }
   for (const g of generations) {
-    if (g.steps.some(idx => stepMap.get(idx)?.step_type === PLANNER_RESPONSE_STEP_TYPE && side(() => stopReasonAt(idx)) === CLIENT_CANCELED_STOP)) g.call.interrupted = true
+    if (g.steps.some(idx => stepMap.get(idx)?.step_type === PLANNER_RESPONSE_STEP_TYPE && side(() => stopReasonAt(idx)) === CLIENT_CANCELED_STOP)) cut(g)
   }
 
   // A context-compaction step records its summarization call only in its own
