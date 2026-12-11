@@ -207,6 +207,30 @@ const agentsPayload: SessionWhy = {
   findings: [{ id: 'f1', kind: 'slowCall', turn: 6, step: 1, usd: null, share: null, timeMs: 66_500, model: 'Fable 5.1', outputTokens: 1_000 }],
 }
 
+describe('SessionView failed request', () => {
+  it('draws a prompt whose only request failed, with no tokens and no cost, in every tab', async () => {
+    const user = userEvent.setup()
+    const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    const failedTurn = turn(5, 0, {
+      prompt: { text: 'Out of quota', kind: 'text' }, parts: parts(0), tokens: none, calls: 1, wallMs: 0,
+      steps: [{ kind: 'model', start: 0, end: 0, model: 'Gemini 3.1 Pro', cost: 0, parts: parts(0), tokens: none, startedBy: 'prompt', cachedPct: null, toolCalls: 0, answer: true, failure: 'quota' }],
+    })
+    getSessionWhy.mockResolvedValue({ ...payload, turns: [...payload.turns, failedTurn] })
+    const { container } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)
+    await user.click(await screen.findByText(/^All \d+$/))
+    await screen.findByText('Out of quota')
+    const tr = container.querySelector('#sv-turn-5')!
+    await user.click(within(tr as HTMLElement).getByRole('button', { name: /Out of quota/ }))
+    const tabs = within(tr as HTMLElement).queryAllByRole('tab')
+    expect(tabs.map(t => t.textContent)).toContain('Story')
+    for (const tab of tabs) {
+      await user.click(tab)
+      expect(tr.textContent).not.toMatch(/NaN|Infinity|undefined/)
+    }
+    expect(container.textContent).not.toMatch(/NaN|Infinity/)
+  })
+})
+
 describe('SessionView agents', () => {
   async function openAgents() {
     const user = userEvent.setup()

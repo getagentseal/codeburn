@@ -810,6 +810,7 @@ export type WhyStep =
   | {
     kind: 'model'; start: number; end: number; model: string; cost: number; basis?: 'recorded' | 'calculated' | 'estimated' | 'included' | 'unpriced'; parts: WhyParts; tokens: WhyTokens; startedBy: 'prompt' | 'tool' | 'message'
     cachedPct?: number | null; toolCalls?: number; answer?: boolean
+    failure?: 'quota' | 'unavailable' | 'API error'
   }
   | {
     kind: 'tool'; start: number; end: number; name: string; label: string; isError: boolean; error?: WhyError; helperCost?: number; detail: WhyDetail | null

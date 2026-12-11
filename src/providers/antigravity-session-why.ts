@@ -81,6 +81,7 @@ function callSteps(calls: ParsedApiCall[], start: number): Array<Extract<WhyStep
       startedBy: j === 0 ? 'prompt' : calls[j - 1]!.tools.length > 0 ? 'tool' : 'message',
       tokens: { input: u.inputTokens, output: u.outputTokens, cacheRead: u.cacheReadInputTokens, cacheWrite: u.cacheCreationInputTokens },
       cachedPct: cachedPct === null ? null : Math.round(cachedPct * 10) / 10, toolCalls: tools.length,
+      ...(c.failure ? { failure: c.failure } : {}),
     }
     timesOf.set(model, { start: true, end: ended })
     steps.push(model, ...tools.map(s => {
@@ -96,17 +97,10 @@ function callSteps(calls: ParsedApiCall[], start: number): Array<Extract<WhyStep
 
 const byTime = (calls: ParsedApiCall[]) => [...calls].sort((a, b) => ms(a.timestamp) - ms(b.timestamp))
 
-// The view's steps are the model calls that ran: a prompt whose only call
-// failed, recorded as a call of no tokens and no cost, has none.
-const ran = (s: SessionSummary): SessionSummary => ({
-  ...s,
-  turns: s.turns.map(t => ({ ...t, assistantCalls: t.assistantCalls.filter(c => !c.failure) })).filter(t => t.assistantCalls.length > 0),
-})
-
 // No stored call of the parent names the helper it started, so the helper's own
 // first call is its start: the renderer draws its steps from `delegatedAt`.
 function helperAgent(child: SessionSummary, start: number): { run: FindingHelper; agent: WhyAgent } {
-  const calls = byTime(ran(child).turns.flatMap(t => t.assistantCalls))
+  const calls = byTime(child.turns.flatMap(t => t.assistantCalls))
   const callList = calls.map(priced)
   const times = calls.map(c => ms(c.timestamp)).filter(Number.isFinite)
   const first = times.length ? new Date(Math.min(...times)).toISOString() : null
@@ -128,8 +122,7 @@ function helperAgent(child: SessionSummary, start: number): { run: FindingHelper
   }
 }
 
-export function antigravitySessionWhy(full: SessionSummary, stored: SessionSummary[]): SessionWhy {
-  const session = ran(full)
+export function antigravitySessionWhy(session: SessionSummary, stored: SessionSummary[]): SessionWhy {
   const allCalls: FindingInput['allCalls'] = []
   const pricedTurns: ParsedApiCall[][] = []
   const turns: WhyTurn[] = session.turns.map((t, ti) => {
