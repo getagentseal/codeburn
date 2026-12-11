@@ -36,6 +36,7 @@ type SessionRow = {
   directory: Uint8Array | string
   title: Uint8Array | string
   time_created: number
+  time_updated: number | null
 }
 
 type SessionTokenRow = {
@@ -474,6 +475,19 @@ export function createSqliteSessionParser(
   }
 }
 
+/** `time_updated` is the per-session clock, but a store older than the column
+ *  must still be discoverable. Missing means the row keeps the file-stat
+ *  fingerprint (correct, just slower) rather than a `time_created` that will
+ *  never move again. */
+function hasTimeUpdatedColumn(db: SqliteDatabase, table: string): boolean {
+  try {
+    return db.query<{ name: string }>(`PRAGMA table_info(${table})`).some((r) => r.name === 'time_updated')
+  } catch (err) {
+    if (isSqliteBusyError(err)) throw err
+    return false
+  }
+}
+
 export async function discoverSqliteSessions(
   config: SqliteProviderConfig,
 ): Promise<SessionSource[]> {
@@ -509,32 +523,50 @@ export async function discoverSqliteSessions(
         continue
       }
 
-      // Same projection on both generations; only the table name moves.
+      // Same projection on both generations; only the table name moves. A store
+      // that predates `time_updated` still projects the column as NULL, so the
+      // row falls back to the file fingerprint instead of failing discovery.
       const table = generation === 'v2' ? 'session_v2' : 'session'
-      const rows = db.query<SessionRow>(
-        `SELECT id, CAST(directory AS BLOB) AS directory, CAST(title AS BLOB) AS title, time_created
-         FROM ${table} WHERE parent_id IS NULL ORDER BY time_created DESC`,
-      )
+      const primaryVersioned = hasTimeUpdatedColumn(db, table)
+      const discovered: Array<{ row: SessionRow; versioned: boolean }> = db
+        .query<SessionRow>(
+          `SELECT id, CAST(directory AS BLOB) AS directory, CAST(title AS BLOB) AS title, time_created,
+                  ${primaryVersioned ? 'time_updated' : 'NULL AS time_updated'}
+           FROM ${table} WHERE parent_id IS NULL ORDER BY time_created DESC`,
+        )
+        .map((row) => ({ row, versioned: primaryVersioned }))
 
       // On an upgraded DB, also surface legacy top-level sessions that never
       // migrated into session_v2 — their frozen history is otherwise dropped
       // (#1293). Sessions present in both are excluded here so each is listed once.
       if (generation === 'v2' && validateSchemaDetailed(db).ok) {
-        rows.push(...db.query<SessionRow>(
-          `SELECT id, CAST(directory AS BLOB) AS directory, CAST(title AS BLOB) AS title, time_created
-           FROM session
-           WHERE parent_id IS NULL AND id NOT IN (SELECT id FROM session_v2)
-           ORDER BY time_created DESC`,
-        ))
+        const legacyVersioned = hasTimeUpdatedColumn(db, 'session')
+        discovered.push(
+          ...db
+            .query<SessionRow>(
+              `SELECT id, CAST(directory AS BLOB) AS directory, CAST(title AS BLOB) AS title, time_created,
+                      ${legacyVersioned ? 'time_updated' : 'NULL AS time_updated'}
+               FROM session
+               WHERE parent_id IS NULL AND id NOT IN (SELECT id FROM session_v2)
+               ORDER BY time_created DESC`,
+            )
+            .map((row) => ({ row, versioned: legacyVersioned })),
+        )
       }
 
-      for (const row of rows) {
+      for (const { row, versioned } of discovered) {
         const dir = blobToText(row.directory)
         const title = blobToText(row.title)
+        // OpenCode and KiloCode touch the session row whenever they append a
+        // message, so `time_updated` is this session's own clock. Rows from
+        // before the column existed fall back to `time_created`. A store
+        // without the column stays unversioned and keeps the file fingerprint.
+        const version = Number(row.time_updated ?? row.time_created)
         sessions.push({
           path: `${dbPath}:${row.id}`,
           project: dir ? sanitize(dir) : sanitize(title),
           provider: config.providerName,
+          sourceVersion: versioned && Number.isFinite(version) && version > 0 ? version : undefined,
         })
       }
     } catch (err) {

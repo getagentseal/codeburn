@@ -123,6 +123,14 @@ export type FileFingerprint = {
   sizeBytes: number
 }
 
+/** Cache identity for a source whose provider supplies its own row-level
+ *  version instead of a physical file's stat (many sessions in one SQLite
+ *  store). `mtimeMs` is the row's own timestamp, so the date floor and the
+ *  first-paint deferral judge the session, not the store that holds it. */
+export function fingerprintFromSourceVersion(version: number): FileFingerprint {
+  return { dev: 0, ino: version, mtimeMs: version, sizeBytes: 0 }
+}
+
 export type CachedFile = {
   fingerprint: FileFingerprint
   lastCompleteLineOffset?: number
