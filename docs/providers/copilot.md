@@ -55,16 +55,18 @@ names the project), and write no `assistant_usage_events` rows. Copilot CLI
   no `apiCallId` is a call of its own.
 - **One turn per prompt.** Calls sharing an `interactionId` (one per user
   prompt; helper calls carry their parent prompt's) are one turn with that
-  prompt's text. A later prompt reusing an id starts a new turn. A call
-  without one is a turn of its own. VS Code transcripts keep one call and one
+  prompt's text, even when its `user.message` is written after its first call.
+  A second `user.message` with the same id after calls of the first starts a
+  new turn. A call without one is a turn of its own. VS Code transcripts keep one call and one
   turn per message.
 - **Grouped at serve time.** The cache holds one call per `assistant.message`
   event with only that event's output and tools, plus its `apiCallId` and its
-  prompt (`interactionId` and the prompt's stamp). Events become calls and
+  prompt (`interactionId`, with a count of reuses). Events become calls and
   calls become turns when a report is served, so the figures do not depend on
-  how often or in what order a growing or shrinking journal was read. Events
-  cached by an older parser carry no ids and serve as before until their
-  journal is read again.
+  how often or in what order a growing or shrinking journal was read. Under a
+  date range only the events inside it join their call, so two adjacent ranges
+  split a call's output between them and lose none. Events cached by an older
+  parser carry no ids and serve as before until their journal is read again.
 - **Exact after the session ends.** The `session.shutdown` rollup is the only
   token record. When no `assistant.message` in a leg carried `outputTokens`, the
   rollup call carries that leg's output as well as input and cache. It also
@@ -199,9 +201,10 @@ see the #927 ruling in `src/session-cache.ts`).
 - **Behavioral weight.** Rollups and residuals are aggregate accounting: tokens
   and cost count, but never api-call / model-call / turn weight. A store row
   pairs with its session-state journal call by timestamp adjacency (2-minute
-  window, nearest call first, a call streamed as several events counting as
-  one, computed over the full serve set); VS Code chat-session requests and
-  trace calls of the same id never pair. Only unpaired rows (crash-recovered,
+  window, in order, one to one, computed over the full serve set). A call
+  streamed as several events is one candidate, stamped at its first event.
+  VS Code chat-session requests and trace calls of the same id never pair, so
+  an agent-host session with a chat-session journal serves its rows' tokens. Only unpaired rows (crash-recovered,
   store-only requests) count as calls. The same pairing decides output
   ownership (above). A mis-pair can count one request's output twice, which
   needs an older-CLI crash row inside another request's 2-minute window.

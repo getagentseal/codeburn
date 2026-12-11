@@ -1503,9 +1503,11 @@ function createJsonlParser(
       // Whether this leg's assistant.message events carried outputTokens. When
       // none did, the rollup is the only record of output and must carry it.
       let legHasPerTurnOutput = false
-      // CLI only: each prompt's stamp by interactionId, and its text until the
-      // first event of that prompt takes it.
-      const promptStamp = new Map<string, string>()
+      // CLI only, by interactionId: how many times a user.message reused the
+      // id after calls of its previous prompt (each reuse is a new prompt),
+      // whether calls came since its last user.message, and the prompt's text
+      // until the first event of that prompt takes it.
+      const prompts = new Map<string, { reuse: number; prompted: boolean; called: boolean }>()
       const unclaimedPrompt = new Map<string, string>()
 
       for (const line of lines) {
@@ -1585,7 +1587,11 @@ function createJsonlParser(
           pendingUserMessage = (event.data as UserMessageData).content ?? ''
           const interactionId = (event.data as UserMessageData).interactionId
           if (!isTranscript && typeof interactionId === 'string' && interactionId) {
-            promptStamp.set(interactionId, event.timestamp ?? '')
+            const prompt = prompts.get(interactionId) ?? { reuse: 0, prompted: false, called: false }
+            if (prompt.prompted && prompt.called) prompt.reuse++
+            prompt.prompted = true
+            prompt.called = false
+            prompts.set(interactionId, prompt)
             unclaimedPrompt.set(interactionId, pendingUserMessage)
           }
           continue
@@ -1791,13 +1797,15 @@ function createJsonlParser(
           const subagentType = currentSubagentType()
           const apiCallId = !isTranscript && typeof msgData.apiCallId === 'string' ? msgData.apiCallId : ''
           const interactionId = !isTranscript && typeof msgData.interactionId === 'string' ? msgData.interactionId : ''
-          const stamp = promptStamp.get(interactionId)
+          const prompt = interactionId ? prompts.get(interactionId) ?? { reuse: 0, prompted: false, called: false } : undefined
+          if (interactionId) prompts.set(interactionId, prompt!)
           // A helper of an earlier prompt must not take a queued prompt's text.
           let userMessage = pendingUserMessage
-          if (interactionId && stamp !== undefined) {
+          if (prompt?.prompted) {
             userMessage = unclaimedPrompt.get(interactionId) ?? ''
             unclaimedPrompt.delete(interactionId)
           }
+          if (prompt) prompt.called = true
 
           yield {
             provider: 'copilot',
@@ -1824,7 +1832,7 @@ function createJsonlParser(
             deduplicationKey: dedupKey,
             userMessage,
             ...(apiCallId ? { apiCallId } : {}),
-            ...(interactionId ? { interactionKey: stamp ? `${interactionId}@${stamp}` : interactionId } : {}),
+            ...(prompt ? { interactionKey: prompt.reuse ? `${interactionId}#${prompt.reuse}` : interactionId } : {}),
           }
           if (userMessage === pendingUserMessage) pendingUserMessage = ''
         }

@@ -630,6 +630,17 @@ describe('copilot provider - API call and prompt ids', () => {
     expect(calls.every(c => c.turnId === undefined && !c.supplementaryAccounting)).toBe(true)
   })
 
+  it('keeps a prompt whose user message is written after its first call under one key', async () => {
+    const calls = await parse('sess-late', [
+      modelChange('claude-sonnet-4.5'),
+      event('assistant.message', 2, { messageId: 'm1', interactionId: 'int-1', toolRequests: [] }),
+      event('user.message', 3, { content: 'late prompt', interactionId: 'int-1' }),
+      event('assistant.message', 4, { messageId: 'm2', interactionId: 'int-1', toolRequests: [] }),
+    ])
+
+    expect(calls.map(c => [c.interactionKey, c.userMessage])).toEqual([['int-1', ''], ['int-1', 'late prompt']])
+  })
+
   it('keys each call to its prompt and gives the prompt text to that prompt\'s first call only', async () => {
     const calls = await parse('sess-turns', [
       modelChange('claude-sonnet-4.5'),
@@ -644,13 +655,12 @@ describe('copilot provider - API call and prompt ids', () => {
       event('assistant.message', 9, { messageId: 'm5', interactionId: 'int-1', toolRequests: [] }),
     ])
 
-    const at = (sec: number) => new Date(Date.UTC(2026, 3, 15, 10, 0, sec)).toISOString()
     expect(calls.map(c => [c.interactionKey, c.userMessage])).toEqual([
-      [`int-1@${at(1)}`, 'first prompt'],
-      [`int-1@${at(1)}`, ''],
-      [`int-2@${at(3)}`, 'queued prompt'],
+      ['int-1', 'first prompt'],
+      ['int-1', ''],
+      ['int-2', 'queued prompt'],
       [undefined, 'no id prompt'],
-      [`int-1@${at(8)}`, 'reused id'],
+      ['int-1#1', 'reused id'],
     ])
   })
 })

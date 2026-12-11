@@ -3325,8 +3325,10 @@ function isBilledStoreRow(c: CachedCall): boolean {
 // skills in order) keyed by its first event, and calls sharing a prompt one
 // turn. The figures therefore never depend on how often, or in what order, a
 // growing or shrinking journal was parsed. Events cached without the ids
-// (an older parser, source gone) serve as cached.
-function groupCopilotJournalTurns(turns: CachedTurn[]): CachedTurn[] {
+// (an older parser, source gone) serve as cached. Under a date range only the
+// events inside it join their call, so two adjacent ranges split a call's
+// events between them and lose none.
+function groupCopilotJournalTurns(turns: CachedTurn[], dateRange?: DateRange): CachedTurn[] {
   if (!turns.some(t => t.calls.some(c => c.apiCallId || c.interactionKey))) return turns
   const out: CachedTurn[] = []
   const callByApi = new Map<string, CachedCall>()
@@ -3334,7 +3336,8 @@ function groupCopilotJournalTurns(turns: CachedTurn[]): CachedTurn[] {
   for (const t of turns) {
     let own: CachedTurn | undefined
     for (const c of t.calls) {
-      const merged = c.apiCallId ? callByApi.get(c.apiCallId) : undefined
+      const callKey = c.apiCallId && dateRange && !callsInRange([c], dateRange) ? `out:${c.apiCallId}` : c.apiCallId
+      const merged = callKey ? callByApi.get(callKey) : undefined
       if (merged) {
         for (const k of Object.keys(merged.usage) as Array<keyof CachedUsage>) merged.usage[k] += c.usage[k]
         merged.tools.push(...c.tools)
@@ -3346,7 +3349,7 @@ function groupCopilotJournalTurns(turns: CachedTurn[]): CachedTurn[] {
       const call = c.apiCallId
         ? { ...c, usage: { ...c.usage }, tools: [...c.tools], bashCommands: [...c.bashCommands], skills: [...c.skills] }
         : c
-      if (c.apiCallId) callByApi.set(c.apiCallId, call)
+      if (callKey) callByApi.set(callKey, call)
       let turn = c.interactionKey ? turnByPrompt.get(c.interactionKey) : own
       if (!turn) {
         turn = { ...t, calls: [] }
@@ -4565,9 +4568,10 @@ export async function parseProviderSources(
     const storeCalls = new Map<string, CopilotStamped[]>()
     const rollupLegs = new Map<string, Array<CopilotStamped & { rawTs: string; compactedAtMs: number }>>()
     const storeRowIds = new Map<string, Array<{ ts: number; dedupKey: string; stamped: CopilotStamped; billed: boolean }>>()
-    // One entry per journal API call: its events' time span, whether any
-    // carried output, and the key its served call takes (its first event's).
-    type JournalCall = { ts: number; last: number; hasOutput: boolean; dedupKey: string }
+    // One pairing candidate per journal API call, stamped at its first event
+    // (an event without an apiCallId is a candidate of its own, as before):
+    // whether any of its events carried output, and how serve time finds it.
+    type JournalCall = { ts: number; hasOutput: boolean; twinKey: string }
     const perTurnTs = new Map<string, JournalCall[]>()
     const journalCalls = new Map<string, JournalCall>()
     const sessionProject = new Map<string, string>()
@@ -4673,11 +4677,10 @@ export async function parseProviderSources(
               const call = apiKey ? journalCalls.get(apiKey) : undefined
               if (call) {
                 call.ts = Math.min(call.ts, ts)
-                call.last = Math.max(call.last, ts)
                 call.hasOutput ||= c.usage.outputTokens > 0
                 continue
               }
-              const entry = { ts, last: ts, hasOutput: c.usage.outputTokens > 0, dedupKey: c.deduplicationKey }
+              const entry = { ts, hasOutput: c.usage.outputTokens > 0, twinKey: apiKey ? `api:${apiKey}` : c.deduplicationKey }
               if (apiKey) journalCalls.set(apiKey, entry)
               const list = perTurnTs.get(aggKey) ?? []
               list.push(entry)
@@ -4746,9 +4749,6 @@ export async function parseProviderSources(
     const supplementaryStoreKeys = new Set<string>()
     const turnOwnedOutputKeys = new Set<string>()
     const billedTwinKeys = new Set<string>()
-    // Distance from a row to a call: 0 inside the call's span of events.
-    const gap = (rowTs: number, call: JournalCall): number =>
-      rowTs < call.ts ? call.ts - rowTs : rowTs > call.last ? rowTs - call.last : 0
     for (const [aggKey, ids] of storeRowIds) {
       const callTs = perTurnTs.get(aggKey)
       if (!callTs?.length) continue
@@ -4757,26 +4757,19 @@ export async function parseProviderSources(
       let i = 0
       let j = 0
       while (i < ids.length && j < callTs.length) {
-        const row = ids[i]!
-        const call = callTs[j]!
-        if (row.ts < call.ts - PAIR_WINDOW_MS) {
-          i++
-        } else if (row.ts > call.last + PAIR_WINDOW_MS) {
-          j++
-        } else if (j + 1 < callTs.length && gap(row.ts, callTs[j + 1]!) < gap(row.ts, call)) {
-          // The next call is nearer this row: this call has no row.
-          j++
-        } else if (i + 1 < ids.length && gap(ids[i + 1]!.ts, call) < gap(row.ts, call)) {
-          // The next row is nearer this call: this row has no call.
-          i++
-        } else {
-          supplementaryStoreKeys.add(row.dedupKey)
-          if (row.billed) billedTwinKeys.add(call.dedupKey)
-          if (call.hasOutput && row.stamped.output > 0) {
-            row.stamped.output = 0
-            turnOwnedOutputKeys.add(row.dedupKey)
+        const d = ids[i]!.ts - callTs[j]!.ts
+        if (Math.abs(d) <= PAIR_WINDOW_MS) {
+          supplementaryStoreKeys.add(ids[i]!.dedupKey)
+          if (ids[i]!.billed) billedTwinKeys.add(callTs[j]!.twinKey)
+          if (callTs[j]!.hasOutput && ids[i]!.stamped.output > 0) {
+            ids[i]!.stamped.output = 0
+            turnOwnedOutputKeys.add(ids[i]!.dedupKey)
           }
           i++
+          j++
+        } else if (d < 0) {
+          i++
+        } else {
           j++
         }
       }
@@ -4798,7 +4791,7 @@ export async function parseProviderSources(
         changed = true
         continue
       }
-      if (copilotRecon.billedTwinKeys.has(c.deduplicationKey)) {
+      if (copilotRecon.billedTwinKeys.has(c.apiCallId ? `api:${turn.sessionId}\n${c.apiCallId}` : c.deduplicationKey)) {
         kept.push({ ...c, costUSD: 0 })
         changed = true
         continue
@@ -4888,7 +4881,7 @@ export async function parseProviderSources(
     return { ...turn, calls: kept, ...(kept[0] !== turn.calls[0] ? { timestamp: kept[0]!.timestamp } : {}) }
   }
   const servedTurnsOf = (path: string, file: CachedFile): CachedTurn[] =>
-    providerName === 'copilot' && basename(path) === 'events.jsonl' ? groupCopilotJournalTurns(file.turns) : file.turns
+    providerName === 'copilot' && basename(path) === 'events.jsonl' ? groupCopilotJournalTurns(file.turns, dateRange) : file.turns
   const serveTurn = (rawTurn: CachedTurn): CachedTurn | null => {
     if (quickdeskMetered?.has(rawTurn.sessionId) && rawTurn.calls.every(c => c.deduplicationKey.startsWith('quickdesk-est:'))) return null
     const own = withoutCopies(rawTurn)

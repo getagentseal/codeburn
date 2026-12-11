@@ -4072,12 +4072,70 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     expect((await serve()).calls).toBe(1)
   })
 
-  it('takes the cost from the journal call nearest the billed row', async () => {
+  // Pairing is the in-order one-to-one match within two minutes, as before:
+  // with one row for two calls, the earlier call takes it.
+  it('pairs a billed row with the first journal call in its window', async () => {
     await journal([msg(10, { messageId: 'j1', apiCallId: 'a', outputTokens: 1000 }), msg(40, { messageId: 'j2', apiCallId: 'b', outputTokens: 10 })])
     store([{ sec: 41, nano: 7_000_000_000 }])
     const { served } = await serve()
-    expect(served.find(c => c.deduplicationKey.endsWith(':j2'))!.costUSD).toBe(0)
-    expect(served.find(c => c.deduplicationKey.endsWith(':j1'))!.costUSD).toBeGreaterThan(0)
+    expect(served.find(c => c.deduplicationKey.endsWith(':j1'))!.costUSD).toBe(0)
+    expect(served.find(c => c.deduplicationKey.endsWith(':j2'))!.costUSD).toBeGreaterThan(0)
+  })
+
+  // Every call has exactly one row in the window, in the same order: each
+  // pairs, output counts once and cost is the billed sum.
+  for (const [name, calls, rows] of [
+    ['a long call whose row lands after a later call\'s row', [[0, 100], [60, 200]], [[65, 200], [90, 100]]],
+    ['30 parallel calls with rows 50 s after each start', Array.from({ length: 30 }, (_, k) => [3 * k, 10 + k]), Array.from({ length: 30 }, (_, k) => [3 * k + 50, 10 + k])],
+    ['rows anywhere up to two minutes after their call', Array.from({ length: 40 }, (_, k) => [7 * k, k + 1]), Array.from({ length: 40 }, (_, k) => [7 * k + ((k * 37) % 113), k + 1])],
+  ] as Array<[string, number[][], number[][]]>) {
+    it(`pairs every call once: ${name}`, async () => {
+      await journal(calls.map(([sec, output], k) => msg(sec!, { messageId: `m${k}`, apiCallId: `c${k}`, outputTokens: output })))
+      store(rows.map(([sec, output]) => ({ sec: sec!, output, nano: 1_000_000_000 })))
+      const { s, calls: n, output } = await serve()
+      expect(n).toBe(calls.length)
+      expect(output).toBe(calls.reduce((sum, [, o]) => sum + o!, 0))
+      expect(s.totalCostUSD).toBeCloseTo(0.01 * rows.length, 12)
+    })
+  }
+
+  it('splits a call between two adjacent date ranges without losing output', async () => {
+    await journal([msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 10 }), msg(12, { messageId: 'e2', apiCallId: 'x', outputTokens: 20 })])
+    const range = async (start: number, end: number) => {
+      clearSessionCache()
+      const s = (await parseAllSessions({ start: new Date(base + start * 1000), end: new Date(base + end * 1000) }, 'copilot')).flatMap(p => p.sessions).find(x => x.sessionId === 's1')
+      return s?.totalOutputTokens ?? 0
+    }
+    expect([await range(0, 10.999), await range(11, 3600)]).toEqual([10, 20])
+    expect(await range(0, 3600)).toBe(30)
+  })
+
+  it('keeps a prompt one turn when its user message is written after its first call', async () => {
+    await journal([msg(10, { messageId: 'e1', apiCallId: 'x', interactionId: 'i1', outputTokens: 5 }),
+      ev('user.message', 11, { content: 'late prompt', interactionId: 'i1' }),
+      msg(12, { messageId: 'e2', apiCallId: 'y', interactionId: 'i1', outputTokens: 5 })])
+    const { turns, s } = await serve()
+    expect(turns).toBe(1)
+    expect(s.turns[0]!.userMessage).toBe('late prompt')
+  })
+
+  // The VS Code agent-host shape: tokenless CLI journal, store rows with the
+  // output, and a chat-session journal of the same id. Only the CLI journal
+  // pairs, so the served tokens are the rows' tokens.
+  it('serves the store rows\' tokens for an agent-host session with a chat-session journal', async () => {
+    const dir = join(tmpHome, 'af-global', 'emptyWindowChatSessions')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 's1.jsonl'), JSON.stringify({ kind: 0, v: { sessionId: 's1', creationDate: Date.parse(at(0)), requests: [
+      { requestId: 'r1', modelId: `copilot/${MODEL}`, timestamp: Date.parse(at(10)), promptTokens: 1000, completionTokens: 40 },
+      { requestId: 'r2', modelId: `copilot/${MODEL}`, timestamp: Date.parse(at(30)), promptTokens: 1000, completionTokens: 60 },
+    ] } }) + '\n')
+    await journal([
+      ev('user.message', 9, { content: 'p1', interactionId: 'i1' }), msg(11, { messageId: 'a', apiCallId: 'a', interactionId: 'i1' }),
+      ev('user.message', 29, { content: 'p2', interactionId: 'i2' }), msg(31, { messageId: 'b', apiCallId: 'b', interactionId: 'i2' }),
+    ])
+    store([{ sec: 12, output: 40, nano: null }, { sec: 32, output: 60, nano: null }])
+    const { s, calls, output } = await serve()
+    expect({ calls, output, input: s.totalInputTokens }).toEqual({ calls: 2, output: 100, input: 2000 })
   })
 
   it('never pairs a billed row with a VS Code chat-session request of the same id', async () => {
