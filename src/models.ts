@@ -140,6 +140,20 @@ const BUILTIN_PRICE_OVERRIDES: Record<string, SnapshotEntry> = {
   // Moonshot's published rate (platform.kimi.ai/docs/pricing/chat): $1.90 miss,
   // $0.38 hit, $8.00 output. LiteLLM only carries a reseller row for it.
   'kimi-k2.7-code-highspeed': [1.9e-6, 8e-6, null, 0.38e-6],
+  // Nodecode's published weekday rates (nodecode.ai/pricing and
+  // api.nodecode.ai/v1/models, verified live 2026-12-10; LiteLLM PR #51269 is
+  // open). Cyber v1: $0.33/M input, $1.32/M output, $0.009/M cached input, no
+  // separate cache-write rate, 4x cached input ($0.036/M) above 262,144 input
+  // tokens. Decide v1: $0.04/M input and cached input, $0 output. Weekend 50%
+  // off-peak pricing is left out, matching peak list rates elsewhere.
+  'nodecode-cyber-v1': [0.33e-6, 1.32e-6, null, 0.009e-6, null, {
+    threshold: 262_144,
+    input: 0.33e-6,
+    output: 1.32e-6,
+    cacheWrite: null,
+    cacheRead: 0.036e-6,
+  }],
+  'nodecode-decide-v1': [0.04e-6, 0, null, 0.04e-6],
 }
 
 // Assemble a ModelCosts, applying the cache-cost heuristics (write = 1.25x
@@ -501,6 +515,7 @@ let livePricingTimestamp: number | null = null
 const MAKER_PREFIXES: ReadonlySet<string> = new Set([
   'xai', 'mistral', 'cohere', 'anthropic', 'openai', 'gemini', 'deepseek', 'moonshot',
   'zai', 'minimax', 'ai21', 'perplexity', 'dashscope', 'meta_llama', 'xiaomi_mimo',
+  'nodecode',
 ])
 // Two segments only: `perplexity/openai/gpt-5.6-sol` is Perplexity reselling.
 const isMakerRow = (name: string) => name.split('/').length === 2 && MAKER_PREFIXES.has(name.split('/')[0]!)
@@ -1270,6 +1285,8 @@ const EXTRA_NAMESPACES = [
   // `zcode/` is CLIProxyAPI's provider spelling for the Z.ai coding plans; the
   // bare `glm-*` leaf already prices via its own catalog row, which carries an explicit zero cache-write cost.
   'zhipu', 'mimo', 'kimi', 'zcode',
+  // First-party providers published on models.dev whose LiteLLM rows are pending.
+  'nodecode',
 ]
 
 // Local runners. Their catalog rows are $0 stubs, so an unlisted local tag must
@@ -1822,6 +1839,8 @@ const SHORT_NAMES: Record<string, string> = {
   // pricing index above). SHORT_NAMES matching is case-sensitive, so map both.
   'minimax-m3': 'MiniMax M3',
   'MiniMax-M3': 'MiniMax M3',
+  'nodecode-cyber-v1': 'Nodecode Cyber v1',
+  'nodecode-decide-v1': 'Nodecode Decide v1',
 }
 
 // Sorted longest-first so more-specific prefixes match before shorter ones.
