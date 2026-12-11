@@ -850,6 +850,7 @@ export type WhyRules = {
 }
 export type SessionWhy = {
   sessionId: string
+  parentId?: string
   title: string
   project: string
   startedAt: string

@@ -338,6 +338,15 @@ describe('SessionView', () => {
     expect(hasSessionView({ ...row, isSidechain: true })).toBe(false)
   })
 
+  it('opens an Antigravity session under the same conditions as a Claude Code one', () => {
+    const agy = { ...row, provider: 'antigravity' }
+    expect(hasSessionView(agy)).toBe(true)
+    expect(hasSessionView({ ...agy, isSidechain: true })).toBe(false)
+    expect(hasSessionView({ ...agy, sessionId: undefined as unknown as string })).toBe(false)
+    expect(hasSessionView({ ...agy, sessionId: 'agent-a1b2c3' })).toBe(false)
+    expect(hasSessionView({ ...agy, provider: 'antigravity-cli' })).toBe(false)
+  })
+
   it('leads with the verdict, ranks findings by cost and shows the repriced option', async () => {
     getSessionWhy.mockResolvedValue(payload)
     const { container } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)

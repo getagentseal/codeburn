@@ -11,10 +11,10 @@ import { applyCodexSessionNames } from './codex-session-index.js'
 import { applyClaudeIdentities, identityLogPath, observeClaudeIdentities } from './claude-identity.js'
 import { normalizeContentBlocks, flatSlice, flatString } from './content-utils.js'
 import { estimateTokensFromChars } from './token-estimate.js'
-import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider } from './providers/index.js'
+import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider, safeDiscoverSessions } from './providers/index.js'
 import { copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
-import { antigravityCascadeIdFromPath, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, shouldReparseAntigravitySource } from './providers/antigravity.js'
+import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { kimicodeLineageForSource } from './providers/kimicode.js'
@@ -3038,6 +3038,8 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.locAdded ? { locAdded: call.locAdded } : {}),
     ...(call.locRemoved ? { locRemoved: call.locRemoved } : {}),
     ...(call.editFailed ? { editFailed: call.editFailed } : {}),
+    ...(call.interrupted ? { interrupted: true } : {}),
+    ...(call.toolErrors ? { toolErrors: call.toolErrors } : {}),
     ...(call.nanoAiu != null ? { nanoAiu: call.nanoAiu } : {}),
     ...(call.requestCount != null ? { requestCount: call.requestCount } : {}),
     ...(call.route ? { route: call.route } : {}),
@@ -3139,6 +3141,7 @@ function providerCallToCachedTurn(call: ParsedProviderCall): CachedTurn {
     sessionId: call.sessionId,
     userMessage: flatSlice(call.userMessage, 2000),
     calls: [providerCallToCachedCall(call)],
+    ...(call.gitBranch ? { gitBranch: call.gitBranch } : {}),
     ...(prRefs.length ? { prRefs } : {}),
   }
 }
@@ -3162,6 +3165,7 @@ function providerCallsToCachedTurns(calls: ParsedProviderCall[]): CachedTurn[] {
         sessionId: call.sessionId,
         userMessage: flatSlice(call.userMessage, 2000),
         calls: [],
+        ...(call.gitBranch ? { gitBranch: call.gitBranch } : {}),
         ...(prRefs.length ? { prRefs } : {}),
       }
       grouped.set(key, turn)
@@ -3603,7 +3607,7 @@ function cachedFileNeedsProviderReparse(providerName: string, sourcePath: string
   )
 }
 
-/// Per-source lineage resolver. Today only Kimi Code records parent/child
+/// Per-source lineage resolver. Kimi Code and Antigravity record parent/child
 /// evidence on disk outside Claude's own transcript; the rest of the
 /// providers return `undefined` so the install path is a no-op for them
 /// (no `state.json` re-reads, no extra I/O on codex/copilot/etc.). The
@@ -3614,6 +3618,7 @@ async function resolveProviderLineage(
   providerName: string,
   source: SessionSource,
 ): Promise<SessionLineage | undefined> {
+  if (providerName === 'antigravity') return antigravityLineageForSource(source.path)
   if (providerName !== 'kimicode') return undefined
   const agentId = source.sourceId || basename(dirname(source.path))
   return kimicodeLineageForSource(source.path, agentId)
@@ -3861,6 +3866,9 @@ export async function parseProviderSources(
   // scanProjectDirs.
   onFileParsed?: () => Promise<void>,
   readOnly = false,
+  // Parse into `diskCache` but publish nothing: the codex and Antigravity
+  // results files stay as they are.
+  holdWrites = false,
 ): Promise<ProjectSummary[]> {
   const provider = await getProvider(providerName)
   if (!provider) return []
@@ -4154,11 +4162,12 @@ export async function parseProviderSources(
         const canonicalCalls = await Promise.all(providerCalls.map(canonicalizeProviderCallProject))
         const turns = providerCallsToCachedTurns(canonicalCalls)
         const prLinks = [...new Set(canonicalCalls.flatMap(call => call.prLinks ?? []))]
-        // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code is
-        // the only non-Claude provider that records evidence on disk today;
+        // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code and
+        // Antigravity are the non-Claude providers that record evidence on disk;
         // every other provider returns `undefined` here, so the install path
         // stays a no-op for them.
         const sourceLineage = await resolveProviderLineage(providerName, source)
+        const copyOrigin = provider.copyOrigin?.(source.path)
         const sourceAgentMetadata = {
           ...(source.agentName ? { agentName: source.agentName } : {}),
           ...(source.agentStartedAt ? { agentStartedAt: source.agentStartedAt } : {}),
@@ -4261,7 +4270,7 @@ export async function parseProviderSources(
             if (prLinks.length) existingCacheEntry.prLinks = [...new Set([...(existingCacheEntry.prLinks ?? []), ...prLinks])]
             if (sourceLineage) existingCacheEntry.lineage = sourceLineage
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
           }
         }
         if (incomplete) {
@@ -4328,8 +4337,8 @@ export async function parseProviderSources(
     if (pool && process.env['CODEBURN_VERBOSE'] === '1') {
       process.stderr.write(`codeburn: codex parse workers done, ${workerDiscards}/${workerJobs.length} results re-parsed in-process on id overlap\n`)
     }
-    if (didParse && providerName === 'codex') await flushCodexCache()
-    if (didParse && providerName === 'antigravity') {
+    if (didParse && providerName === 'codex' && !holdWrites) await flushCodexCache()
+    if (didParse && providerName === 'antigravity' && !holdWrites) {
       const liveIds = new Set(sources.map(s => antigravityCascadeIdFromPath(s.path)))
       await flushAntigravityCache(liveIds, antigravityCacheDir)
     }
@@ -4415,7 +4424,7 @@ export async function parseProviderSources(
       evictCacheStub(diskCache, providerName, cachedPath)
     }
   }
-  if (evictedCodexResultCache) await flushCodexCache()
+  if (evictedCodexResultCache && !holdWrites) await flushCodexCache()
 
   // 90-day age-out for durable providers: prune only orphaned entries whose
   // newest call is older than 90 days. Still-discovered sources remain live
@@ -4783,15 +4792,28 @@ export async function parseProviderSources(
       .filter(t => t.calls.some(c => c.deduplicationKey.startsWith('quickdesk:')))
       .map(t => t.sessionId)))
     : null
+  // Calls the provider marks as copies of another source's leave their turn
+  // one by one, so the turn's own calls still serve.
+  const copiedKeys = provider.copiedCallKeys?.(Object.entries(section.files)) ?? new Set<string>()
+  const withoutCopies = (turn: CachedTurn): CachedTurn | null => {
+    if (!turn.calls.some(c => copiedKeys.has(c.deduplicationKey))) return turn
+    const kept = turn.calls.filter(c => !copiedKeys.has(c.deduplicationKey))
+    if (kept.length === 0) return null
+    return { ...turn, calls: kept, ...(kept[0] !== turn.calls[0] ? { timestamp: kept[0]!.timestamp } : {}) }
+  }
   const serveTurn = (rawTurn: CachedTurn): CachedTurn | null => {
     if (quickdeskMetered?.has(rawTurn.sessionId) && rawTurn.calls.every(c => c.deduplicationKey.startsWith('quickdesk-est:'))) return null
-    const turn = reconcileCopilotCalls(rawTurn)
+    const own = withoutCopies(rawTurn)
+    if (!own) return null
+    const turn = reconcileCopilotCalls(own)
     return turn && dropImportCoveredCalls(providerName, turn, importCoverage)
   }
 
   // Query-time: derive SessionSummary from all cached turns.
   // Uses seenKeys (shared across providers) for cross-provider dedup.
   const sessionMap = new Map<string, { project: string; projectPath?: string; workingDirectory?: string; turns: ClassifiedTurn[]; prLinks?: Set<string>; title?: string; lineage?: SessionLineage; agentName?: string; agentStartedAt?: string; source?: SessionSourceMetadata; retainedSince?: string }>()
+
+  for (const key of copiedKeys) seenKeys.add(key)
 
   for (const source of servedSources) {
     const cachedFile = section.files[source.path]
@@ -6726,6 +6748,22 @@ export function parseAllSessions(
   const parsed = parseAllSessionsUnfiltered(dateRange, providerFilter).then(applyCodexSessionNames).then(projects => applyClaudeIdentities(projects))
   if (opts?.includeAggregateOnly === true) return parsed
   return parsed.then(projects => excludeAggregateOnlyProjects(projects, providerFilter))
+}
+
+/// One provider's sessions as the session cache stores them: no source is read
+/// and nothing is written.
+export async function readStoredSessions(providerName: string): Promise<ProjectSummary[]> {
+  return runParse('', await loadCache(undefined, true, providerName), undefined, providerName, { readOnly: true, snapshotOnly: true, burstSig: '', parseStartedAt: Date.now() })
+}
+
+/// One provider's sessions as a refresh of that provider would serve them,
+/// with every source the stored data lacks or holds stale read into memory
+/// only: no session cache or results file is written.
+export async function readSessionsInMemory(providerName: string): Promise<ProjectSummary[]> {
+  const provider = await getProvider(providerName)
+  if (!provider) return []
+  const sources = await safeDiscoverSessions(provider)
+  return parseProviderSources(providerName, sources, new Set(), await loadCache(undefined, true, providerName), undefined, undefined, false, true)
 }
 
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {

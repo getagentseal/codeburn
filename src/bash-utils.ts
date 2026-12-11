@@ -1,4 +1,4 @@
-import { basename, isAbsolute, join } from 'path'
+import { basename, isAbsolute, join, posix } from 'path'
 import stripAnsi from 'strip-ansi'
 
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID } from './types.js'
@@ -275,8 +275,10 @@ function commitMessage(own: string, after: string): { subject: string | null; la
 /** `folderUnknown`: `--git-dir` or `--work-tree` named a folder this does not read. */
 export type GitInvocation = { dir: string | null; folderUnknown: boolean; name: string; subject: string | null; isCommit: boolean; last: boolean; amend: boolean }
 
-/** Git invocations in a shell command: the directory each runs in (`git -C`, or a preceding `cd`), and a commit's subject. */
-export function gitInvocations(command: string): GitInvocation[] {
+type PathFlavour = Pick<typeof posix, 'isAbsolute' | 'join'>
+
+/** Git invocations in a shell command: the directory each runs in (`git -C`, or a preceding `cd`), and a commit's subject. Folders resolve with `paths`, the host's by default. */
+export function gitInvocations(command: string, paths: PathFlavour = { isAbsolute, join }): GitInvocation[] {
   // Here-document bodies and quoted text (to the end when a quote is never closed) are never commands;
   // a quoted path given straight to `cd` or `-C` is read as that argument.
   const bodies: Array<[number, number]> = []
@@ -324,14 +326,14 @@ export function gitInvocations(command: string): GitInvocation[] {
     if (inBody(m.index)) continue
     if (m[1] !== undefined) {
       const dir = unquote(m[1])
-      cwd = isAbsolute(dir) ? join(dir, '.') : cwd ? join(cwd, dir, '.') : null
+      cwd = paths.isAbsolute(dir) ? paths.join(dir, '.') : cwd ? paths.join(cwd, dir, '.') : null
       continue
     }
     const git = gitSubcommand(command.slice(step.lastIndex))
     if (!git) continue
     step.lastIndex += git.end
     let dir = cwd
-    for (const named of git.dirs.map(unquote)) dir = isAbsolute(named) ? join(named, '.') : dir ? join(dir, named, '.') : null
+    for (const named of git.dirs.map(unquote)) dir = paths.isAbsolute(named) ? paths.join(named, '.') : dir ? paths.join(dir, named, '.') : null
     const isCommit = git.name === 'commit'
     // A commit with no directory named ran in the session's own folder, which has no history.
     if ((!dir || git.folderUnknown) && !isCommit) continue
@@ -340,4 +342,34 @@ export function gitInvocations(command: string): GitInvocation[] {
     found.push({ dir: git.folderUnknown ? null : dir, folderUnknown: git.folderUnknown, name: git.name, isCommit, ...message })
   }
   return found
+}
+
+function quoteWord(word: string): string {
+  return word.includes("'") ? `"${word}"` : `'${word}'`
+}
+
+/**
+ * The git calls of a shell command, rebuilt from what `gitInvocations` reads:
+ * each call's folder, subcommand and, for a commit, its subject and whether it
+ * amends, so reading the result gives the same calls in the same order. Every
+ * other word of the command (flags, other commands, environment) is left out.
+ * `cwd` is the folder the command ran in. A POSIX `cwd` resolves its folders as
+ * POSIX paths on every host, so a session recorded on a POSIX system and read
+ * on Windows keeps them as recorded; any other resolves the host's way.
+ * Undefined when no git call is read.
+ */
+export function reducedGitCommand(command: string, cwd?: string): string | undefined {
+  const paths = cwd?.startsWith('/') ? posix : { isAbsolute, join }
+  // A newline keeps the command's own first line a line of its own.
+  const calls = gitInvocations(cwd && paths.isAbsolute(cwd) ? `cd ${quoteWord(cwd)}\n${command}` : command, paths)
+  if (calls.length === 0) return undefined
+  const parts = calls.map(call => {
+    const place = call.folderUnknown ? ' --git-dir=?' : call.dir ? ` -C ${quoteWord(call.dir)}` : ''
+    if (!call.isCommit) return `git${place} ${call.name}`
+    const message = call.subject === null ? (call.amend ? ' --no-edit' : '') : ` -m "${call.subject.replace(/["\\$`]/g, '\\$&')}"`
+    return `git${place} commit${call.amend ? ' --amend' : ''}${message}`
+  })
+  // A commit that something followed must not read as the command's last step.
+  const final = calls[calls.length - 1]!
+  return parts.join(' && ') + (final.isCommit && !final.last ? ' && :' : '')
 }

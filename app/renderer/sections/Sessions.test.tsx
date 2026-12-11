@@ -8,13 +8,14 @@ import { EMPTY_FILTERS } from '../lib/investigation'
 import type { SessionDrillRow, SessionRow } from '../lib/types'
 import { INITIAL_VISIBLE, sessionRowKey, Sessions } from './Sessions'
 
-const { getSessions, getSessionsContributions } = vi.hoisted(() => ({
+const { getSessions, getSessionsContributions, getSessionWhy } = vi.hoisted(() => ({
   getSessions: vi.fn<(period: string, provider: string) => Promise<SessionRow[]>>(),
   getSessionsContributions: vi.fn<(period: string, provider: string) => Promise<SessionRow[]>>(),
+  getSessionWhy: vi.fn<(id: string) => Promise<unknown>>(),
 }))
 vi.mock('../lib/ipc', async orig => {
   const actual = await orig<typeof import('../lib/ipc')>()
-  return { ...actual, codeburn: { getSessions, getSessionsContributions } }
+  return { ...actual, codeburn: { getSessions, getSessionsContributions, getSessionWhy } }
 })
 
 function session(overrides: Partial<SessionRow> & Pick<SessionRow, 'sessionId' | 'project' | 'provider'>): SessionRow {
@@ -307,6 +308,17 @@ describe('Sessions', () => {
     expect(row).toHaveAttribute('aria-expanded', 'false')
     expect(row).toHaveFocus()
     expect(container.querySelectorAll('.session-row')).toHaveLength(6)
+  })
+
+  it('opens an Antigravity session in the session view instead of the drawer', async () => {
+    const user = userEvent.setup()
+    getSessionWhy.mockReturnValue(new Promise(() => {}))
+    getSessions.mockResolvedValue([...rows, session({ sessionId: '5f0c3a2e-9b1d-4c7e-8a6f-2d4b1e9c7a30', project: 'agy-project', provider: 'antigravity', cost: 1 })])
+    render(<Sessions period="30days" provider="all" />)
+    await screen.findByText(/^7 sessions/)
+    await user.click(screen.getByRole('button', { name: /agy\/project/ }))
+    expect(getSessionWhy).toHaveBeenCalledWith('5f0c3a2e-9b1d-4c7e-8a6f-2d4b1e9c7a30')
+    expect(screen.queryByRole('dialog', { name: /session details/i })).not.toBeInTheDocument()
   })
 
   it('folds the token tiles behind a summary line and opens them on click', async () => {
