@@ -3508,20 +3508,21 @@ program
 
 program
   .command('claude-accounts [action] [folder] [label]')
-  .description('Claude accounts `quota` shows: listed config folders and remembered accounts. claude-accounts list, add <folder> [label], remove <folder|account>, rename <folder|account> <label>')
-  .action(async (action?: string, folder?: string, label?: string) => {
+  .description('Claude accounts `quota` shows: listed config folders and remembered accounts. The listed folders are also the ones the usage reports read. claude-accounts list, add <folder> [label], remove <folder|account> [--yes], rename <folder|account> <label>')
+  .option('--yes', 'With remove: remove the default ~/.claude or the last listed folder')
+  .action(async (action: string | undefined, folder: string | undefined, label: string | undefined, opts: { yes?: boolean }) => {
     const { addClaudeAccount, claudeAccountsListing, cleanLabel, cleanText, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
     try {
       if (!action || action === 'list') {
         console.log(`\n  Claude accounts:\n${await claudeAccountsListing()}`)
       } else if (action === 'add' && folder) {
-        console.log(`\n  Added ${cleanText(await addClaudeAccount(folder, label))}`)
+        console.log(`\n  ${await addClaudeAccount(folder, label)}`)
       } else if (action === 'remove' && folder) {
-        console.log(`\n  Removed ${cleanText(await removeClaudeAccount(folder))}`)
+        console.log(`\n  ${await removeClaudeAccount(folder, { yes: opts.yes })}`)
       } else if (action === 'rename' && folder && label) {
         console.log(`\n  ${cleanText(await renameClaudeAccount(folder, label))} is now "${cleanLabel(label)}"`)
       } else {
-        console.error('\n  Usage: codeburn claude-accounts list | add <folder> [label] | remove <folder|account> | rename <folder|account> <label>\n')
+        console.error('\n  Usage: codeburn claude-accounts list | add <folder> [label] | remove <folder|account> [--yes] | rename <folder|account> <label>\n')
         process.exitCode = 1
         return
       }

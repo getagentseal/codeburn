@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -81,10 +81,30 @@ function listedDirs(config: CodeburnConfig): string[] {
   return Array.isArray(config.claudeConfigDirs) ? config.claudeConfigDirs.filter(d => typeof d === 'string' && d.trim().length > 0) : []
 }
 
+function names(dir: string): string[] {
+  try { return readdirSync(dir) } catch { return [] }
+}
+
+function isDir(path: string): boolean {
+  try { return statSync(path).isDirectory() } catch { return false }
+}
+
+/** Sessions the usage reports count in one config folder: the transcripts directly under each project folder. */
+export function claudeSessionCount(dir: string): number {
+  const projects = join(dir, 'projects')
+  return names(projects).filter(name => isDir(join(projects, name)))
+    .reduce((sum, name) => sum + names(join(projects, name)).filter(file => file.endsWith('.jsonl')).length, 0)
+}
+
+function sessions(count: number): string {
+  return count === 1 ? '1 session' : `${count} sessions`
+}
+
 async function noMatch(value: string): Promise<Error> {
   return new Error(`No listed folder or remembered account matches "${cleanText(value)}". The choices are:\n${await choices()}`)
 }
 
+/** Adds the folder and says what `claude-accounts add` prints. */
 export async function addClaudeAccount(folder: string, label?: string): Promise<string> {
   const dir = resolveClaudeConfigDir(folder)
   if (!existsSync(dir)) throw new Error(`No such folder: ${cleanText(dir)}`)
@@ -98,10 +118,12 @@ export async function addClaudeAccount(folder: string, label?: string): Promise<
   const clean = cleanLabel(label ?? '')
   if (clean) config.claudeConfigLabels = { ...config.claudeConfigLabels, [dir]: clean }
   await saveConfig(config)
-  return dir
+  return `Added ${cleanText(dir)}. The usage reports read this folder too.`
 }
 
-export async function removeClaudeAccount(value: string): Promise<string> {
+/** Removes the folder or remembered account and says what `claude-accounts remove` prints. The default
+ *  folder and the last listed one are removed only with `yes`. */
+export async function removeClaudeAccount(value: string, options: { yes?: boolean } = {}): Promise<string> {
   const found = await target(value)
   if ('marker' in found) {
     const { readings, writable } = await loadLastReadings()
@@ -109,7 +131,7 @@ export async function removeClaudeAccount(value: string): Promise<string> {
     // Gone until a live reading files it again.
     delete readings[CLAUDE_ACCOUNT_KEY + found.marker]
     await saveLastReadings(readings)
-    return found.marker
+    return `Removed ${found.marker}`
   }
   const config = await readConfig()
   const dirs = listedDirs(config)
@@ -120,12 +142,22 @@ export async function removeClaudeAccount(value: string): Promise<string> {
     }
     throw await noMatch(value)
   }
+  const dir = cleanText(found.dir)
+  const count = claudeSessionCount(found.dir)
+  const held = count ? ` (${sessions(count)})` : ''
+  if (!options.yes && found.dir === join(homedir(), '.claude')) {
+    throw new Error(`${dir} is the default Claude folder, and the usage reports read it too${held}. Run this again with --yes to remove it.`)
+  }
+  if (!options.yes && rest.length === 0) {
+    throw new Error(`${dir} is the last listed folder, and the usage reports read it too${held}; without it they read ~/.claude alone. Run this again with --yes to remove it.`)
+  }
   config.claudeConfigDirs = rest.length ? rest : undefined
   const labels = { ...config.claudeConfigLabels }
   delete labels[found.dir]
   config.claudeConfigLabels = Object.keys(labels).length ? labels : undefined
   await saveConfig(config)
-  return found.dir
+  const uncounted = count ? `: ${sessions(count)} in it ${count === 1 ? 'is' : 'are'} no longer counted` : ''
+  return `Removed ${dir}. The usage reports no longer read it either${uncounted}.${rest.length ? '' : ' With no folder listed, they read ~/.claude alone.'}`
 }
 
 export async function renameClaudeAccount(value: string, label: string): Promise<string> {
