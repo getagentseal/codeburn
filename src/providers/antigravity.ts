@@ -2508,8 +2508,9 @@ const inside = (path: NonNullable<ReturnType<typeof recordedPath>>, folder: NonN
  * shell steps name most often (the first one on a tie), else the deepest
  * folder holding every file its edit and write steps name, else every file its
  * read steps name. Paths under the tool's own folders (~/.gemini and every app
- * folder, which hold its brain and artifacts) are passed over, and a common
- * folder at the root counts as none.
+ * folder, which hold its brain and artifacts) are passed over, and a root, a
+ * drive or share root, the home folder or a folder above it is no project:
+ * the next most frequent command folder is taken instead, then the files.
  */
 function folderFromSteps(calls: readonly ParsedProviderCall[], filePath: string): string | undefined {
   const own = [join(homedir(), '.gemini'), ...appFolders(filePath)].flatMap(folder => recordedPath(folder) ?? [])
@@ -2517,12 +2518,18 @@ function folderFromSteps(calls: readonly ParsedProviderCall[], filePath: string)
     const read = path ? recordedPath(path) : null
     return read && !own.some(folder => inside(read, folder)) ? read : null
   }
+  const home = recordedPath(homedir())
+  type Recorded = NonNullable<ReturnType<typeof recordedPath>>
+  const project = (folder: Recorded) => {
+    const root = folder.parts.length <= 1 || (folder.flavour === win32 && folder.parts[0] === '' && folder.parts.length <= 3)
+    return !root && !(home && inside(home, folder))
+  }
   const tools = calls.flatMap(call => (call.toolSequence ?? []).flat())
   // Each command folder by its parts, with the first spelling seen and its count.
   const counts = new Map<string, { path: string; n: number }>()
   for (const tool of tools) {
     const cwd = tool.tool === 'Bash' ? usable(tool.cwd) : null
-    if (!cwd) continue
+    if (!cwd || !project(cwd)) continue
     const key = cwd.key.join('/')
     const seen = counts.get(key) ?? { path: tool.cwd!, n: 0 }
     seen.n++
@@ -2540,7 +2547,10 @@ function folderFromSteps(calls: readonly ParsedProviderCall[], filePath: string)
     depth = 0
     while (depth < limit && path.key[depth] === first.key[depth]) depth++
   }
-  return depth > 1 ? first.parts.slice(0, depth).join(first.flavour.sep) : undefined
+  const common = { ...first, parts: first.parts.slice(0, depth), key: first.key.slice(0, depth) }
+  if (depth === 0 || !project(common)) return undefined
+  // A share path (\\server\share) keeps both of its leading separators.
+  return (first.flavour === win32 && common.parts[0] === '' ? '\\' : '') + common.parts.join(first.flavour.sep)
 }
 
 const EDITED_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write'])

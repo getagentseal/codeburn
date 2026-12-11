@@ -455,6 +455,21 @@ describe('Antigravity tool calls', () => {
 })
 
 describe('Antigravity conversation metadata', () => {
+  it('never makes a root, a drive root, the home folder or a folder above it a project, falling back to the next folder', async () => {
+    if (!isSqliteAvailable()) return
+    const place = async (steps: Step[]) => (await parseDb({ metadata: metadataBlob({}), gens: [steps.map(s => s.idx)], steps }))[0]!.projectPath
+    const cmds = (...cwds: string[]) => cwds.map((Cwd, i) => shell(i + 1, 'ls', { Cwd }))
+    const edits = (...paths: string[]) => paths.map((Path, i): Step => ({ idx: i + 1, tool: 'edit_file', args: { Path } }))
+    for (const none of [cmds('/', '/'), cmds('C:\\'), cmds('\\\\server\\share'), cmds(home), cmds(dirname(home)), edits(join(home, 'a', 'x.ts'), join(home, 'b', 'y.ts')), edits('C:\\a\\x.ts', 'C:\\b\\y.ts')]) {
+      expect(await place(none), JSON.stringify(none.map(s => s.args))).toBeUndefined()
+    }
+    expect(await place(cmds('/', '/', home, '/work/next'))).toBe('/work/next')
+    expect(await place(cmds('C:\\', 'C:\\', 'D:\\work'))).toBe('D:\\work')
+    expect(await place([...cmds('/'), ...edits('/work/f/a.ts', '/work/f/b/c.ts').map(s => ({ ...s, idx: s.idx + 1 }))])).toBe('/work/f')
+    expect(await place(edits(join(home, 'proj', 'a.ts'), join(home, 'proj', 'b', 'c.ts')))).toBe(join(home, 'proj'))
+    expect(await place(edits('\\\\srv\\sh\\p\\a.ts', '\\\\srv\\sh\\p\\q\\b.ts'))).toBe('\\\\srv\\sh\\p')
+  })
+
   it('places a conversation with no recorded folder by its command folders, else the files it edited or wrote, else read', async () => {
     if (!isSqliteAvailable()) return
     const own = join(home, '.gemini', 'antigravity', 'brain', 'c1', 'plan.md')
