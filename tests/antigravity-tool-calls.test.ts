@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'fs/promises'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { join, posix, win32 } from 'path'
 import { pathToFileURL } from 'url'
 import { createRequire } from 'node:module'
 
@@ -234,13 +234,25 @@ describe('reducedGitCommand', () => {
   }
 
   it('keeps folders, subcommands and commit messages only', () => {
-    expect(reducedGitCommand('API_TOKEN=s3cret git -c credential.helper=s3cret -C /r push --force https://u:s3cret@host/x main && curl --api-key=s3cret x && git -C /r commit -q -m "feat: x" --author "A <a@b>"'))
+    expect(reducedGitCommand('API_TOKEN=s3cret git -c credential.helper=s3cret -C /r push --force https://u:s3cret@host/x main && curl --api-key=s3cret x && git -C /r commit -q -m "feat: x" --author "A <a@b>"', '/work'))
       .toBe("git -C '/r' push && git -C '/r' commit -m \"feat: x\"")
     expect(reducedGitCommand('git status', '/work/repo')).toBe("git -C '/work/repo' status")
     expect(reducedGitCommand('git -c http.extraheader="AUTHORIZATION: bearer TOKEN123" commit -m "feat: x"', '/work/repo'))
       .toBe("git -C '/work/repo' commit -m \"feat: x\"")
     expect(reducedGitCommand('cd sub && git -C ../other commit --amend --no-edit', '/work/repo')).toBe("git -C '/work/repo/other' commit --amend --no-edit")
     expect(reducedGitCommand('git commit -m "feat: then tests" && npm test')).toBe('git commit -m "feat: then tests" && :')
+  })
+
+  it('resolves folders as POSIX paths under a POSIX working directory on every system, and the host\'s way without one', () => {
+    expect(reducedGitCommand('cd ../other && git status && git -C /abs log', '/work/repo')).toBe("git -C '/work/other' status && git -C '/abs' log")
+    expect(reducedGitCommand('git -C /r status')).toBe(`git -C '${join('/r', '.')}' status`)
+  })
+
+  it('resolves a Windows command\'s folders with Windows paths when asked to', () => {
+    const dirs = (command: string, paths: typeof posix) => gitInvocations(command, paths).map(g => g.dir)
+    expect(dirs('cd C:\\work\\repo && git -C ..\\other status && git -C "D:\\x y" log', win32)).toEqual(['C:\\work\\other', 'D:\\x y'])
+    expect(dirs('cd /work/repo && git -C ../other status', posix)).toEqual(['/work/other'])
+    expect(dirs('cd C:\\work\\repo && git status', posix)).toEqual([])
   })
 
   it('stores nothing for a command with no git call', () => {
@@ -262,7 +274,7 @@ describe('Antigravity tool calls', () => {
       { idx: 6, tool: 'write_to_file', args: { TargetFile: '/repo/f.ts', CodeContent: 'body' } },
       { idx: 7, tool: 'read_file', args: { Path: '/repo/README.md' } },
       { idx: 8, tool: 'view_file', args: { AbsolutePath: '/repo/g.ts' } },
-      shell(9, 'npm test && git -C /repo status', { output: 'ok' }),
+      shell(9, 'npm test && git -C /repo status', { output: 'ok', Cwd: '/repo' }),
     ] })
     expect(call!.toolSequence).toEqual([
       [{ tool: 'Edit', file: '/repo/a.ts' }],
@@ -311,7 +323,7 @@ describe('Antigravity tool calls', () => {
     const output = '[main 1a2b3c4d] feat: widget\n 1 file changed, SECRET-OUTPUT-MARKER deadbeef99\n'
     const [call] = await parseDb({ gens: [[1, 2, 3, 4]], steps: [
       shell(1, 'git commit -m "feat: widget"', { output }),
-      shell(2, 'git -C /r log -1', { output }),
+      shell(2, 'git -C /r log -1', { output, Cwd: '/r' }),
       shell(3, 'git commit -m "feat: typed"', { typed: { full: '[dev 5e6f7a8b] feat: typed\n', stdout: 'ignored' } }),
       shell(4, 'git commit -m "feat: typed stdout"', { typed: { stdout: '[dev 9c8d7e6f] feat: typed stdout\n' } }),
     ] })
@@ -360,7 +372,7 @@ describe('Antigravity tool calls', () => {
       shell(5, 'git commit -m x'),
       { idx: 6, metadata: Buffer.from([0xff, 0xff, 0xff]) },
       { idx: 7, metadata: null },
-      shell(8, 'git -C /r status', { payload: Buffer.from([0xff, 0x01]) }),
+      shell(8, 'git -C /r status', { payload: Buffer.from([0xff, 0x01]), Cwd: '/r' }),
       { idx: 9, tool: 'read_file', args: { Path: 42 } },
     ] })
     expect(call!.toolSequence).toEqual([
