@@ -44,8 +44,9 @@ const AGY_EXIT_GRACE_MS = 300
 const CLI_SOURCE = 'Source: Antigravity CLI'
 // Callers poll `quota` every two minutes; `agy usage` asks Google each time it runs.
 const CLI_MIN_INTERVAL_MS = 5 * 60_000
-// Signing in clears a signed-out answer, so that one is asked again sooner.
-const CLI_SIGNED_OUT_RETRY_MS = 30_000
+// Signing in clears a signed-out answer, so the first one is asked again sooner; one that persists is asked
+// after five minutes, then hourly, so a signed-out agy does not reach its provider on every poll.
+const CLI_SIGNED_OUT_RETRY_MS = [30_000, 5 * 60_000, 60 * 60_000]
 // Shown in full in a terminal table, so a server cannot fill the screen.
 const MAX_GROUPS = 12
 const MAX_BUCKETS = 8
@@ -531,20 +532,21 @@ function clock(ms: number): string {
   return new Date(Math.ceil(ms / 1000) * 1000).toLocaleTimeString()
 }
 
-function retryAfterMs(outcome: CliOutcome): number {
-  return outcome === 'signedOut' ? CLI_SIGNED_OUT_RETRY_MS : CLI_MIN_INTERVAL_MS
+/// `signedOut` is how many signed-out answers came in a row, this one included.
+function retryAfterMs(outcome: CliOutcome, signedOut = 1): number {
+  return outcome === 'signedOut' ? CLI_SIGNED_OUT_RETRY_MS[Math.min(signedOut, CLI_SIGNED_OUT_RETRY_MS.length) - 1]! : CLI_MIN_INTERVAL_MS
 }
 
 /// Says when agy was asked and from when a run asks it again, since until then the answer is replayed.
-function cliFailure(outcome: Exclude<CliOutcome, 'ok'>, askedAt: number, fresh: boolean, noUsageCommand = false): QuotaProvider {
+function cliFailure(outcome: Exclude<CliOutcome, 'ok'>, askedAt: number, fresh: boolean, noUsageCommand = false, signedOut = 1): QuotaProvider {
   const asked = `when CodeBurn asked at ${clock(askedAt)}`
-  const after = clock(askedAt + retryAfterMs(outcome))
+  const after = clock(askedAt + retryAfterMs(outcome, signedOut))
   // Disconnected, so no error reaches the JSON: the dock draws "Reconnect required" for any error.
   const step = (line: string, reason?: QuotaProvider['reason']) => ({ ...empty('disconnected', reason), footerLines: stepFooter([line]) })
   switch (outcome) {
     case 'started': return step(`CodeBurn started the Antigravity CLI at ${clock(askedAt)} and it has not answered yet. Run this again after ${clock(askedAt + AGY_RUN_LIMIT_MS)}.`, 'unavailable')
     case 'timedOut': return step(`The Antigravity CLI did not answer within 10 seconds ${asked}. Run this again after ${after}.`, 'unavailable')
-    case 'signedOut': return fresh ? empty('disconnected')
+    case 'signedOut': return fresh && signedOut === 1 ? empty('disconnected')
       : step(`The Antigravity CLI said you were not signed in ${asked}. Run agy and sign in, then run this again after ${after}.`)
     case 'failed': return noUsageCommand
       ? step(`This agy has no usage command, so it cannot report Antigravity limits (CodeBurn asked at ${clock(askedAt)}). Update the Antigravity CLI, then run this again after ${after}.`, 'unavailable')
@@ -626,7 +628,8 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
   let askedAt = now
   let fresh = true
   let noUsageCommand = false
-  if (last?.outcome && lastAt <= now && now - lastAt < retryAfterMs(last.outcome)) {
+  let signedOut = last?.signedOut ?? 1
+  if (last?.outcome && lastAt <= now && now - lastAt < retryAfterMs(last.outcome, last.signedOut)) {
     // A good answer under five minutes old is the reading; a failed attempt is not repeated yet.
     if (last.outcome === 'ok') {
       const windows = last.windows.map(w => ({ label: w.label, percent: w.usedPct / 100, resetsAt: w.resetsAt ?? null }))
@@ -646,12 +649,15 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
     })
     await pidRecorded
     const stored = result.windows.map(w => ({ label: w.label, usedPct: Math.round(w.percent * 1000) / 10, ...(w.resetsAt ? { resetsAt: w.resetsAt } : {}) }))
-    await resolved.cliAttempts.record({ at: attempt.at, windows: stored, source: 'cli', outcome: result.outcome }).catch(() => {})
+    signedOut = (last?.outcome === 'signedOut' ? last.signedOut ?? 1 : 0) + 1
+    await resolved.cliAttempts.record({
+      at: attempt.at, windows: stored, source: 'cli', outcome: result.outcome, ...(result.outcome === 'signedOut' ? { signedOut } : {}),
+    }).catch(() => {})
     if (result.outcome === 'ok') return cliConnected(result.windows, CLI_SOURCE)
     outcome = result.outcome
     noUsageCommand = result.noUsageCommand === true
   }
-  const cli = cliFailure(outcome, askedAt, fresh, noUsageCommand)
+  const cli = cliFailure(outcome, askedAt, fresh, noUsageCommand, signedOut)
   return failureRank(cli) < failureRank(local) ? cli : local
 }
 

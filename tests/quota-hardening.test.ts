@@ -271,3 +271,48 @@ describe.skipIf(process.platform === 'win32')('without its record of attempts Co
     }
   })
 })
+
+describe('a signed-out agy is asked less and less often', () => {
+  const T0 = new Date('2026-12-08T12:00:00Z').getTime()
+  const at = (ms: number) => new Date(T0 + ms)
+  const clock = (ms: number) => at(ms).toLocaleTimeString()
+  const S = 1000
+  const M = 60 * S
+  const signedOut = { stdout: '', stderr: 'Error: not signed in', code: 1, timedOut: false }
+  const good = { stdout: JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ name: 'G', buckets: [{ id: 'w', name: 'Weekly', remaining_fraction: 0.5 }] }] } } }), stderr: '', code: 0, timedOut: false }
+  const kept = (asked: number, after: number) =>
+    `The Antigravity CLI said you were not signed in when CodeBurn asked at ${clock(asked)}. Run agy and sign in, then run this again after ${clock(after)}.`
+
+  it('30 seconds once, then five minutes, then hourly; any other answer starts over', async () => {
+    vi.stubEnv('CODEBURN_CACHE_DIR', folder())
+    const { toCommandProvider } = await import('../src/quota/index.js')
+    const runAgy = vi.fn(async () => signedOut)
+    const read = async (ms: number) => toCommandProvider('antigravity', 'Antigravity', await cli.fetchAntigravityQuota({
+      platform: 'darwin', execFile: async () => ({ stdout: '' }), request: async () => null, findAgy: () => '/opt/bin/agy', runAgy, now: () => at(ms),
+    }))
+    const expectRuns = async (ms: number, runs: number, message?: string) => {
+      const row = await read(ms)
+      expect(runAgy).toHaveBeenCalledTimes(runs)
+      if (message) expect(row.message).toBe(message)
+      return row
+    }
+
+    await expectRuns(0, 1, 'The Antigravity CLI says you are not signed in. Run agy and sign in, then run this again.')
+    await expectRuns(29 * S, 1, kept(0, 30 * S))
+    await expectRuns(30 * S, 2, kept(30 * S, 30 * S + 5 * M))
+    await expectRuns(30 * S + 4 * M, 2, kept(30 * S, 30 * S + 5 * M))
+    const third = 30 * S + 5 * M
+    await expectRuns(third, 3, kept(third, third + 60 * M))
+    await expectRuns(third + 59 * M, 3, kept(third, third + 60 * M))
+    const fourth = third + 60 * M
+    await expectRuns(fourth, 4, kept(fourth, fourth + 60 * M))
+    await expectRuns(fourth + 30 * M, 4)
+
+    runAgy.mockImplementation(async () => good)
+    const back = fourth + 60 * M
+    expect((await expectRuns(back, 5)).available).toBe(true)
+    runAgy.mockImplementation(async () => signedOut)
+    await expectRuns(back + 5 * M, 6, 'The Antigravity CLI says you are not signed in. Run agy and sign in, then run this again.')
+    await expectRuns(back + 5 * M + 30 * S, 7, kept(back + 5 * M + 30 * S, back + 10 * M + 30 * S))
+  })
+})

@@ -14,6 +14,7 @@ export type LastReading = {
   /** Antigravity only: which source gave the reading. Absent means unknown. */ source?: 'cli' | 'local'
   /** The Antigravity CLI attempt entry only: how that attempt ended. */ outcome?: CliOutcome
   /** A started attempt: a hash of the agy path and, once started, its process id. */ run?: { agy: string; pid?: number }
+  /** A signed-out attempt: how many signed-out answers came in a row. */ signedOut?: number
 }
 
 const SOURCES = new Set(['cli', 'local'])
@@ -47,6 +48,7 @@ function validReading(value: unknown): LastReading | undefined {
   if (!Array.isArray(r.windows)) return undefined
   if (r.run !== undefined && (!r.run || typeof r.run.agy !== 'string' || !/^[0-9a-f]{16}$/.test(r.run.agy)
     || (r.run.pid !== undefined && (!Number.isSafeInteger(r.run.pid) || r.run.pid < 2)))) return undefined
+  if (r.signedOut !== undefined && (!Number.isSafeInteger(r.signedOut) || r.signedOut < 1)) return undefined
   const windows = r.windows.map(validWindow)
   if (windows.includes(undefined)) return undefined
   return toLastReading({
@@ -54,6 +56,7 @@ function validReading(value: unknown): LastReading | undefined {
     source: SOURCES.has(r.source as string) ? r.source : undefined,
     outcome: OUTCOMES.has(r.outcome as string) ? r.outcome : undefined,
     run: r.run && { agy: r.run.agy, ...(r.run.pid !== undefined ? { pid: r.run.pid } : {}) },
+    signedOut: r.signedOut,
   }, new Date(r.at))
 }
 
@@ -87,6 +90,7 @@ export function toLastReading(live: Omit<LastReading, 'at'>, at: Date): LastRead
     ...(live.source ? { source: live.source } : {}),
     ...(live.outcome ? { outcome: live.outcome } : {}),
     ...(live.run ? { run: live.run } : {}),
+    ...(live.signedOut ? { signedOut: live.signedOut } : {}),
   }
 }
 
