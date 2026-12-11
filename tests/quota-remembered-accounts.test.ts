@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -245,5 +245,29 @@ describe('remembered accounts by age', () => {
     expect(within.claudeAccounts?.map(account => account.id)).toEqual([A])
     const past = await run(async () => connected('Max 5x', 0.8), new Date(T0.getTime() + MAX_READING_AGE_MS + 60_000))
     expect(past.claudeAccounts).toBeUndefined()
+  })
+})
+
+describe('a cache folder that cannot be written', () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('still names each account and lists the remembered ones', async () => {
+    const work = join(home, 'work')
+    mkdirSync(work)
+    signIn(mainDir, UUID_A)
+    await run(async () => connected('Pro', 0.4), T0)
+    signIn(mainDir, UUID_B)
+    signIn(work, UUID_B)
+    process.env.CLAUDE_CONFIG_DIRS = [mainDir, work].join(delimiter)
+    chmodSync(cache, 0o500)
+    try {
+      const report = await collectQuota({
+        readers: [{ id: 'claude', name: 'Claude', read: async () => connected('Max 5x', 0.8) }],
+        claudeProfileDetail: 'full', claudeProfileReader: async () => connected('Max 5x', 0.2), claudeToday: async () => new Map(), remember: true, now: () => T1,
+      })
+      expect(report.claudeProfiles?.map(profile => profile.account?.id)).toEqual([B, B])
+      expect(report.claudeAccounts?.map(account => account.id)).toEqual([A])
+    } finally {
+      chmodSync(cache, 0o700)
+      delete process.env.CLAUDE_CONFIG_DIRS
+    }
   })
 })

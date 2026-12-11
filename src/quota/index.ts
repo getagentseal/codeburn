@@ -542,7 +542,8 @@ async function rememberReadings(
       }
     }
   }
-  if (changed && writable) await saveLastReadings(readings)
+  // A cache folder that cannot be written loses only the new readings, not this run's account labels.
+  if (changed && writable) await saveLastReadings(readings).catch(() => {})
   if (claude.length === 0) return []
   const current = new Set([...markers.values()].filter((m): m is string => !!m))
   const everyFolderKnown = claude.every(({ row, path }) => row.windows !== undefined && markers.get(path))
