@@ -133,12 +133,9 @@ export function copilotCreditSpend(projects: ProjectSummary[]): CopilotCreditSpe
     const suppNano = copilot.filter(call => call.supplementaryAccounting && isFiniteNanoAiu(call.nanoAiu))
     // Store rows are the bill whether paired (supplementary) or not. A rollup
     // is counted only when nothing behavioral carries nanoAiu, so a paired
-    // rollup cannot double the credits. A rollup for a model with no rows
-    // bills requests no row records, so it counts either way: whether a row
-    // pairs must not decide whether another model's bill is counted.
-    const rowModels = new Set([...primaryNano, ...suppNano.filter(call => call.deduplicationKey.startsWith('copilot-store:'))].map(call => call.model))
+    // rollup cannot double the credits.
     const counted = primaryNano.length > 0
-      ? [...primaryNano, ...suppNano.filter(call => call.deduplicationKey.startsWith('copilot-store:') || !rowModels.has(call.model))]
+      ? [...primaryNano, ...suppNano.filter(call => call.deduplicationKey.startsWith('copilot-store:'))]
       : suppNano
     for (const call of counted) nanoSum += call.nanoAiu!
     const unrated = copilot.filter(call => !isFiniteNanoAiu(call.nanoAiu))
