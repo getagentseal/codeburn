@@ -41,6 +41,8 @@ type Step = {
   timedOut?: boolean
   /** Write the older typed run_command payload instead of the generic one. */
   typed?: { stdout?: string; full?: string }
+  /** Write the generic step with its result wrapping a typed step (an Any of type Step). */
+  wrapped?: boolean
   at?: number
   metadata?: Buffer | null
   payload?: Buffer | null
@@ -66,6 +68,10 @@ function stepPayload(step: Step): Buffer | null {
       ...(step.exit !== undefined ? intField(6, step.exit) : []),
       ...(step.timedOut ? intField(37, 1) : []),
     ]))
+  }
+  if (step.wrapped) {
+    const run = lenField(28, [...(step.exit !== undefined ? intField(6, step.exit) : []), ...(step.timedOut ? intField(37, 1) : [])])
+    return Buffer.from(lenField(140, lenField(2, lenField(6, [...strField(1, 'type.googleapis.com/gemini_coder.Step'), ...lenField(2, run)]))))
   }
   if (step.output === undefined && flags.length === 0) return null
   const runCommand = flags.length ? lenField(6, [...strField(1, 'type.googleapis.com/exa.cortex.core.tools.RunCommand'), ...lenField(2, flags)]) : []
@@ -349,17 +355,32 @@ describe('Antigravity tool calls', () => {
       { status: 3 }, { status: 7 }, { status: 6 }, { status: 12 }, { status: 9 },
       { exit: 0, output: 'done' }, { exit: 1 }, { exit: -1 }, { timedOut: true },
       { typed: { stdout: '' }, exit: 128 }, { typed: { stdout: '' }, timedOut: true }, { typed: { stdout: 'ok' }, exit: 0 },
+      { wrapped: true, exit: 2 }, { wrapped: true, exit: -1 }, { wrapped: true, timedOut: true }, { wrapped: true, exit: 0 },
     ]
     // One generation per case; a database holds at most nine (single-digit response ids).
     const calls = [
       ...await parseDb({ gens: cases.slice(0, 6).map((_, i) => [i + 1]), steps: cases.slice(0, 6).map((c, i) => shell(i + 1, commit, c)) }),
-      ...await parseDb({ gens: cases.slice(6).map((_, i) => [i + 1]), steps: cases.slice(6).map((c, i) => shell(i + 1, commit, c)) }),
+      ...await parseDb({ gens: cases.slice(6, 12).map((_, i) => [i + 1]), steps: cases.slice(6, 12).map((c, i) => shell(i + 1, commit, c)) }),
+      ...await parseDb({ gens: cases.slice(12).map((_, i) => [i + 1]), steps: cases.slice(12).map((c, i) => shell(i + 1, commit, c)) }),
     ]
     expect(calls.map(c => [c.toolErrors ?? 0, c.interrupted ?? false])).toEqual([
       [0, false], [1, false], [0, true], [0, true], [0, false],
       [0, false], [1, false], [1, false], [1, false],
       [1, false], [1, false], [0, false],
+      [1, false], [1, false], [1, false], [0, false],
     ])
+  })
+
+  it('counts a failed step of any tool, not only edit, write, read and shell', async () => {
+    if (!isSqliteAvailable()) return
+    const [call] = await parseDb({ gens: [[1, 2, 3, 4]], steps: [
+      { idx: 1, tool: 'grep_search', args: { Query: 'x' }, status: 7 },
+      { idx: 2, tool: 'search_web', args: { query: 'x' }, status: 7 },
+      { idx: 3, tool: 'generate_image', args: { Prompt: 'x' }, status: 7 },
+      { idx: 4, tool: 'list_dir', args: { DirectoryPath: '/r' } },
+    ] })
+    expect(call!.toolErrors).toBe(3)
+    expect(call!.toolSequence).toBeUndefined()
   })
 
   it('skips malformed steps without throwing and keeps the rest', async () => {
@@ -379,7 +400,7 @@ describe('Antigravity tool calls', () => {
       [{ tool: 'Bash', command: 'git commit -m "x"' }],
       [{ tool: 'Bash', command: "git -C '/r' status" }],
     ])
-    expect(call!.toolErrors).toBeUndefined()
+    expect(call!.toolErrors).toBe(2)
   })
 
   it('reads steps tables without status or payload columns as before', async () => {

@@ -1081,10 +1081,10 @@ function extractAntigravityToolFromStep(
     }
 
     const made = antigravityToolCall(toolName, args, single ? result : () => undefined)
+    // steps.status: 7 error, 6 canceled, 12 interrupted (9 is waiting for the user).
+    if (status === 7 || made?.failed) turn.toolErrors = (turn.toolErrors ?? 0) + 1
     if (made) {
       (turn.toolSequence ??= []).push([made.call])
-      // steps.status: 7 error, 6 canceled, 12 interrupted (9 is waiting for the user).
-      if (status === 7 || made.failed) turn.toolErrors = (turn.toolErrors ?? 0) + 1
       if (status === 6 || status === 12) turn.interrupted = true
     }
 
@@ -1492,10 +1492,15 @@ function protoFlag(field: ProtoField | undefined): boolean {
   return field?.value !== undefined && field.value !== 0n
 }
 
+// The older typed run_command step (#28): #6 exit code, #37 timed out.
+function typedRunFailed(run: readonly ProtoField[]): boolean {
+  return protoFlag(firstProtoField(run, 6)) || protoFlag(firstProtoField(run, 37))
+}
+
 // A command step's output text and whether it exited non-zero or timed out:
-// from the generic step (payload #140: result #2 with text #1 and a RunCommand
-// in the Any at #6) or the older typed run_command step (#28). Read one step at
-// a time so no session's outputs are held together.
+// from the generic step (payload #140: result #2 with text #1 and, in the Any
+// at #6, a RunCommand or a whole typed Step) or the typed run_command step
+// itself (#28). Read one step at a time so no session's outputs are held together.
 function antigravityStepResult(db: ReturnType<typeof openDatabase>, idx: number): StepResult | undefined {
   try {
     const payload = db.query<{ step_payload: Uint8Array | string | null }>('SELECT step_payload FROM steps WHERE idx = ?', [idx])[0]?.step_payload
@@ -1506,12 +1511,13 @@ function antigravityStepResult(db: ReturnType<typeof openDatabase>, idx: number)
       const result = parseProtoFields(protoFieldBytes(firstProtoField(parseProtoFields(generic), 2)) ?? new Uint8Array())
       const text = protoFieldBytes(firstProtoField(result, 1))
       const any = parseProtoFields(protoFieldBytes(firstProtoField(result, 6)) ?? new Uint8Array())
-      const run = protoFieldText(firstProtoField(any, 1))?.endsWith('RunCommand')
-        ? parseProtoFields(protoFieldBytes(firstProtoField(any, 2)) ?? new Uint8Array())
-        : []
+      const type = protoFieldText(firstProtoField(any, 1))?.split('.').at(-1)
+      const value = parseProtoFields(protoFieldBytes(firstProtoField(any, 2)) ?? new Uint8Array())
       return {
         ...(text ? { text: protoTextDecoder.decode(text) } : {}),
-        failed: protoFlag(firstProtoField(run, 1)) || protoFlag(firstProtoField(run, 2)),
+        failed: type === 'RunCommand'
+          ? protoFlag(firstProtoField(value, 1)) || protoFlag(firstProtoField(value, 2))
+          : type === 'Step' && typedRunFailed(parseProtoFields(protoFieldBytes(firstProtoField(value, 28)) ?? new Uint8Array())),
       }
     }
     const typed = protoFieldBytes(firstProtoField(fields, 28))
@@ -1521,7 +1527,7 @@ function antigravityStepResult(db: ReturnType<typeof openDatabase>, idx: number)
     const text = (combined ? protoFieldBytes(firstProtoField(parseProtoFields(combined), 1)) : undefined) ?? protoFieldBytes(firstProtoField(run, 4))
     return {
       ...(text ? { text: protoTextDecoder.decode(text) } : {}),
-      failed: protoFlag(firstProtoField(run, 6)) || protoFlag(firstProtoField(run, 37)),
+      failed: typedRunFailed(run),
     }
   } catch (err) {
     if (isSqliteBusyError(err)) throw err
