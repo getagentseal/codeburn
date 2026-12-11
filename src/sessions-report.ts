@@ -40,6 +40,48 @@ export type SessionRow = {
   subagents?: SessionRow[]
   retained?: { since: string }
   identity?: { hash: string; label: string }
+  /// Recorded reasoning effort over this session's in-range calls: the single
+  /// level when every recorded call agrees, `Mixed` when several levels
+  /// appear, `Partially recorded` when some calls recorded none. Absent when
+  /// no call recorded a level (older logs, other providers, source-dead days).
+  effort?: string
+}
+
+const EFFORT_LABELS: Record<string, string> = {
+  none: 'None',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+  ultra: 'Ultra',
+}
+
+export function effortLabel(level: string): string {
+  return EFFORT_LABELS[level] ?? level
+}
+
+/// Derive a session row's effort label from its calls' recorded levels.
+/// Supplementary accounting calls are excluded: they are not distinct
+/// requests, so their levels must not manufacture a Mixed/Partial label.
+export function sessionEffortLabel(calls: SessionSummary['turns'][number]['assistantCalls']): string | undefined {
+  const levels = new Set<string>()
+  let recorded = 0
+  let unrecorded = 0
+  for (const call of calls) {
+    if (call.supplementaryAccounting) continue
+    if (call.effort) {
+      recorded++
+      levels.add(call.effort)
+    } else {
+      unrecorded++
+    }
+  }
+  if (recorded === 0) return undefined
+  if (levels.size > 1) return 'Mixed'
+  const level = effortLabel([...levels][0]!)
+  return unrecorded > 0 ? 'Partially recorded' : level
 }
 
 function sessionCostLabel(cost: number): string {
@@ -83,6 +125,7 @@ export function aggregateSessions(projects: ProjectSummary[]): SessionRow[] {
     costBasis: costBasisShares(session.turns.flatMap(turn => turn.assistantCalls)),
     ...(session.retained ? { retained: session.retained } : {}),
     ...(session.identity ? { identity: session.identity } : {}),
+    ...((() => { const effort = sessionEffortLabel(session.turns.flatMap(turn => turn.assistantCalls)); return effort ? { effort } : {} })()),
   })))
 }
 
@@ -208,7 +251,16 @@ function cellValue(row: SessionRow, key: SessionColumnKey): string {
     case 'children': return ''
     case 'project': return cleanSessionProjectLabel(row.project)
     case 'provider': return row.provider
-    case 'models': return sessionModelLabel(row.models)
+    case 'models': {
+      const models = sessionModelLabel(row.models)
+      if (!row.effort) return models
+      // The grid is already width-fought; the recorded effort rides the
+      // Models cell instead of costing a column.
+      const suffix = row.effort === 'Mixed' || row.effort === 'Partially recorded'
+        ? ` · ${row.effort.toLowerCase()} effort`
+        : ` · ${row.effort}`
+      return `${models}${suffix}`
+    }
     case 'cost': return markEstimated(sessionCostLabel(row.cost), row.isEstimated)
     case 'cache': return cacheHitLabel(row.cacheHitPercent)
     case 'saved': return `$${row.savingsUSD.toFixed(2)}`
@@ -345,9 +397,20 @@ function groupWorkUnitRows<T extends SessionRow>(rows: T[], resolution: WorkUnit
     const inputTokens = sum(member => member.inputTokens)
     const cacheReadTokens = sum(member => member.cacheReadTokens)
     const cacheWriteTokens = sum(member => member.cacheWriteTokens)
+    // The folded row sums every member's calls, so its effort label must
+    // cover them all: members disagreeing (or any member unrecorded while
+    // another recorded) widens the root's label instead of inheriting it.
+    const memberEfforts = members.map(member => member.effort)
+    const foldedEffort = memberEfforts.some(e => e === 'Mixed' || e === 'Partially recorded')
+      || new Set(memberEfforts.filter(e => e !== undefined)).size > 1
+      ? 'Mixed'
+      : memberEfforts.some(e => e === undefined) && memberEfforts.some(e => e !== undefined)
+        ? 'Partially recorded'
+        : root.effort
     entries.push({
       row: {
         ...root,
+        ...(foldedEffort ? { effort: foldedEffort } : { effort: undefined }),
         models,
         cost,
         estimatedCost,

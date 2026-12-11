@@ -16,7 +16,7 @@ import { getCodeburnCacheDir } from './cache-dir.js'
 //   both: readSessionLines, and for optimize foldParsedLine, which decide the
 //     lines and the resume offset (fs-utils.ts)
 // tests/scan-facts-version.test.ts pins those sources to this number.
-export const FACTS_VERSION = 4
+export const FACTS_VERSION = 5
 
 // The digest of a file's first bytes as of the stored offset: the proof that the
 // bytes already read are still the same bytes before only the new ones are read.

@@ -109,6 +109,10 @@ export type CachedCall = {
   // would. Absent means the provider stated no fact; a value outside the two
   // modes fails validation rather than being coerced into one.
   billing?: BillingMode
+  // Reasoning effort the provider recorded for this call (see
+  // ParsedProviderCall.effort). Persisted so a warm read shows the same
+  // label a cold parse would; omitted when unrecorded.
+  effort?: string
 }
 
 export type CachedTurn = {
@@ -425,7 +429,10 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // result-flags-edit-paths-v1: an error or interrupt result written after its call
   // was cached, and the commit ids of a result line over 32 KB, reach their call;
   // MultiEdit and notebook edits keep their file path.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1',
+  // recorded-effort-v1: the reasoning effort recorded on each assistant entry
+  // (perTurnEffort override, else effort) rides on the call as display
+  // metadata. Cached calls hold no effort, so they must re-parse to gain it.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -492,8 +499,11 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cumulative-restart-v1: a cumulative-only total below the previous one is a
   // counter restart and an omitted field is unchanged, so cached negative or
   // overcounted token deltas re-parse.
+  // recorded-effort-v1: the effort recorded on each turn_context rides on the
+  // calls that turn produced, bound by turn_id. Cached calls hold no effort,
+  // so they must re-parse to gain it.
   // Compose every suffix so cached sessions receive all accounting fixes.
-  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1',
+  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1-recorded-effort-v1',
   // reported-cost-v1: cached Crush calls stored costUSD: undefined and must
   // re-parse to keep the recorded session cost.
   crush: 'reported-cost-v1',
@@ -1391,6 +1401,7 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalString(o['route'])
     && isOptionalString(o['costRung'])
     && (o['billing'] === undefined || parseBillingMode(o['billing'] as string) !== undefined)
+    && isOptionalString(o['effort'])
     && validateUsage(o['usage'])
 }
 
