@@ -1173,12 +1173,12 @@ describe('antigravity provider helpers', () => {
       const firstCall = calls[0]!
 
       expect(firstCall.tools).toEqual([
-        'run_command',
+        'Bash',
         'mcp__dart-mcp-server__analyze_files',
-        'view_file',
+        'Read',
         'Agent',
         'find_by_name',
-        'write_to_file',
+        'Write',
       ])
       expect(firstCall.bashCommands).toEqual(['git'])
       expect(firstCall.skills).toEqual(['graphify'])
@@ -1395,7 +1395,7 @@ describe('antigravity provider helpers', () => {
       const calls = await collectAntigravityCalls({ path: dbPath, project: 'antigravity', provider: 'antigravity' })
       expect(calls.length).toBeGreaterThan(0)
       // Tool name is preserved even when args fail JSON.parse
-      expect(calls[0]!.tools).toEqual(['run_command', 'call_mcp_tool'])
+      expect(calls[0]!.tools).toEqual(['Bash', 'call_mcp_tool'])
       expect(calls[0]!.bashCommands).toEqual([])
     })
   })
@@ -1476,7 +1476,7 @@ describe('antigravity provider helpers', () => {
       expect(calls).toHaveLength(2)
 
       // Turn 0 has tools and bash command
-      expect(calls[0]!.tools).toEqual(['run_command', 'view_file'])
+      expect(calls[0]!.tools).toEqual(['Bash', 'Read'])
       expect(calls[0]!.bashCommands).toEqual(['npm'])
 
       // Turn 1 has no tools (send_message skipped) and no bash commands (did not leak from Turn 0)
@@ -1546,7 +1546,7 @@ describe('antigravity provider helpers', () => {
 
       const calls = await collectAntigravityCalls({ path: dbPath, project: 'antigravity', provider: 'antigravity' })
       expect(calls).toHaveLength(1)
-      expect(calls[0]!.tools).toEqual(['run_command', 'view_file'])
+      expect(calls[0]!.tools).toEqual(['Bash', 'Read'])
       expect(calls[0]!.bashCommands).toEqual(['git'])
     })
   })
@@ -1603,7 +1603,7 @@ describe('antigravity provider helpers', () => {
         const calls = await collectAntigravityCalls({ path: dbPath, project: 'antigravity', provider: 'antigravity' })
         expect(calls.length).toBeGreaterThan(0)
         // Tool breakdown still records the run_command call.
-        expect(calls[0]!.tools).toEqual(['run_command'])
+        expect(calls[0]!.tools).toEqual(['Bash'])
         // Command breakdown carries the basename only — no secret reaches disk.
         expect(calls[0]!.bashCommands).toEqual(['curl'])
         expect(JSON.stringify(calls[0]!)).not.toContain('secret123')

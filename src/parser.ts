@@ -11,10 +11,10 @@ import { applyCodexSessionNames } from './codex-session-index.js'
 import { applyClaudeIdentities, identityLogPath, observeClaudeIdentities } from './claude-identity.js'
 import { normalizeContentBlocks, flatSlice, flatString } from './content-utils.js'
 import { estimateTokensFromChars } from './token-estimate.js'
-import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider } from './providers/index.js'
+import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider, safeDiscoverSessions } from './providers/index.js'
 import { copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
-import { antigravityCascadeIdFromPath, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, shouldReparseAntigravitySource } from './providers/antigravity.js'
+import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { kimicodeLineageForSource } from './providers/kimicode.js'
@@ -88,8 +88,9 @@ import type {
   ToolCall,
   ToolUseBlock,
 } from './types.js'
+import { BASH_COMMAND_CAP, FILE_PATH_CAP } from './types.js'
 import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
-import { extractBashCommands } from './bash-utils.js'
+import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
@@ -524,9 +525,11 @@ function extractLargeToolBlocks(source: JsonSource, contentBounds: JsonValueBoun
           const skillName = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'name'), 200)
           if (skill !== undefined) input['skill'] = skill
           if (skillName !== undefined) input['name'] = skillName
-        } else if (name === 'Read' || name === 'FileReadTool' || EDIT_TOOLS.has(name)) {
-          const filePath = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'file_path'), BASH_COMMAND_CAP)
-          if (filePath !== undefined) input['file_path'] = filePath
+        } else if (name === 'Read' || name === 'FileReadTool' || name === 'MultiEdit' || EDIT_TOOLS.has(name)) {
+          for (const key of FILE_PATH_KEYS) {
+            const filePath = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, key), FILE_PATH_CAP)
+            if (filePath !== undefined) input[key] = filePath
+          }
         } else if (name === 'Agent' || name === 'Task') {
           const subagentType = readJsonString(source, findObjectFieldValue(source, inputBounds.start, inputBounds.end, 'subagent_type'), 200)
           if (subagentType !== undefined) input['subagent_type'] = subagentType
@@ -574,6 +577,64 @@ function extractLargeUserText(source: JsonSource, contentBounds: JsonValueBounds
     i = objectEnd + 1
   }
   return text || undefined
+}
+
+// Only what collectToolResultMeta reads for errors and commit ids; the rest of
+// a large result (its output above all) is never decoded.
+function extractLargeToolResults(source: JsonSource, contentBounds: JsonValueBounds | null): ContentBlock[] {
+  if (!contentBounds || contentBounds.kind !== 'array') return []
+  const blocks: ContentBlock[] = []
+  let i = contentBounds.start + 1
+  while (i < contentBounds.end - 1 && blocks.length < MAX_TOOL_BLOCKS) {
+    i = skipJsonWhitespace(source, i, contentBounds.end)
+    if (jsonCharCodeAt(source, i) !== 0x7b) {
+      i++
+      continue
+    }
+    const objectEnd = findJsonContainerEnd(source, i, 0x7b, 0x7d, contentBounds.end)
+    if (objectEnd === -1) break
+    const fields = extractObjectFields(source, i, objectEnd + 1, ['type', 'tool_use_id', 'is_error'])
+    if (readJsonString(source, fields['type']) === 'tool_result') {
+      const isError = fields['is_error']
+      blocks.push({
+        type: 'tool_result',
+        tool_use_id: readJsonString(source, fields['tool_use_id'], 200) ?? '',
+        ...(isError?.kind === 'scalar' && source.slice(isError.start, isError.end) === 'true' ? { is_error: true } : {}),
+      })
+    }
+    i = objectEnd + 1
+  }
+  return blocks
+}
+
+function extractLargeToolUseResult(source: JsonSource, bounds: JsonValueBounds | null): Record<string, unknown> {
+  if (!bounds || bounds.kind !== 'object') return {}
+  const fields = extractObjectFields(source, bounds.start, bounds.end, ['stdout', 'interrupted', 'gitOperation'])
+  const result: Record<string, unknown> = {}
+  const stdout = readJsonString(source, fields['stdout'], RESULT_STDOUT_CAP)
+  if (stdout !== undefined) result['stdout'] = stdout
+  const interrupted = fields['interrupted']
+  if (interrupted?.kind === 'scalar' && source.slice(interrupted.start, interrupted.end) === 'true') result['interrupted'] = true
+  const git = fields['gitOperation']
+  const commit = git?.kind === 'object' ? findObjectFieldValue(source, git.start, git.end, 'commit') : null
+  const sha = commit?.kind === 'object' ? readJsonString(source, findObjectFieldValue(source, commit.start, commit.end, 'sha'), 100) : undefined
+  if (sha !== undefined) result['gitOperation'] = { commit: { sha } }
+  return result
+}
+
+// A large user line as collectToolResultMeta needs it: its tool_result blocks
+// and the few result fields it reads, decoded from the raw line.
+export function largeToolResultEntry(line: string | Buffer, entry: JournalEntry): JournalEntry {
+  if (entry.type !== 'user' || line.length <= LARGE_JSONL_LINE_BYTES) return entry
+  const source = createJsonSource(line)
+  const rootStart = skipJsonWhitespace(source, 0)
+  const rootEnd = findJsonContainerEnd(source, rootStart, 0x7b, 0x7d)
+  if (rootEnd === -1) return entry
+  const root = extractObjectFields(source, rootStart, rootEnd + 1, ['message', 'toolUseResult'])
+  const message = root['message']
+  const results = message?.kind === 'object' ? extractLargeToolResults(source, findObjectFieldValue(source, message.start, message.end, 'content')) : []
+  if (results.length === 0) return entry
+  return { ...entry, message: { role: 'user', content: results }, toolUseResult: extractLargeToolUseResult(source, root['toolUseResult']) } as JournalEntry
 }
 
 function extractLargeAddedNames(source: JsonSource, attachmentBounds: JsonValueBounds | null): string[] {
@@ -1104,9 +1165,12 @@ export function shouldSkipLine(line: string, threshold: string): boolean {
 }
 
 const USER_TEXT_CAP = 2000
-const BASH_COMMAND_CAP = 2000
+// A notebook edit names its file `notebook_path`.
+const FILE_PATH_KEYS = ['file_path', 'notebook_path'] as const
 const MAX_TOOL_BLOCKS = 500
 const MAX_ADDED_NAMES = 1000
+// Far above what Claude Code keeps of a command's output; bounds one decoded string.
+const RESULT_STDOUT_CAP = 1_000_000
 const QUEUED_SLASH_COMMAND = /^\/[a-z][\w:.-]*(?:\s|$)/
 
 // Peer and agent-message queued commands (`isMeta: true`, `origin.kind: "peer"`)
@@ -1198,9 +1262,9 @@ export function compactEntry(raw: JournalEntry): JournalEntry {
       const ri = (tb.input ?? {}) as Record<string, unknown>
       if (typeof ri['skill'] === 'string') input['skill'] = (ri['skill'] as string).slice(0, 200)
       if (typeof ri['name'] === 'string') input['name'] = (ri['name'] as string).slice(0, 200)
-    } else if (tb.name === 'Read' || tb.name === 'FileReadTool' || EDIT_TOOLS.has(tb.name)) {
+    } else if (tb.name === 'Read' || tb.name === 'FileReadTool' || tb.name === 'MultiEdit' || EDIT_TOOLS.has(tb.name)) {
       const ri = (tb.input ?? {}) as Record<string, unknown>
-      if (typeof ri['file_path'] === 'string') input['file_path'] = (ri['file_path'] as string).slice(0, BASH_COMMAND_CAP)
+      for (const key of FILE_PATH_KEYS) if (typeof ri[key] === 'string') input[key] = (ri[key] as string).slice(0, FILE_PATH_CAP)
     } else if (tb.name === 'Agent' || tb.name === 'Task') {
       const ri = (tb.input ?? {}) as Record<string, unknown>
       if (typeof ri['subagent_type'] === 'string') input['subagent_type'] = (ri['subagent_type'] as string).slice(0, 200)
@@ -1400,9 +1464,8 @@ function applyLocalModelSavings(call: ParsedApiCall): ParsedApiCall {
 // ── Rich Session Capture (Claude) ──────────────────────────────────────
 //
 // Parse-time extraction of edit sizes, interruptions, error counts, git branch,
-// and session titles/PR links from the raw JSONL. Capture-only: no report or
-// payload consumes these yet. Everything is optional and omitted at zero/false
-// to keep the cache cost minimal.
+// and session titles/PR links from the raw JSONL. Everything is optional and
+// omitted at zero/false to keep the cache cost minimal.
 
 // Per-call metadata keyed by tool_use_id, built from a session's user
 // (tool-result) entries before compaction discards `toolUseResult` and the
@@ -1413,6 +1476,10 @@ export type ToolResultMeta = {
   interrupted: boolean
   userModified: boolean
   isError: boolean
+  /** Ids only, of the commits git says the command made. */
+  commits?: string[]
+  /** Ids only: short hex tokens in stdout, kept on the call only when it runs `git commit`. */
+  printed?: string[]
 }
 
 // Session-level accumulator: last `ai-title` wins, `pr-link` URLs accumulate,
@@ -1475,12 +1542,20 @@ export function collectToolResultMeta(entry: JournalEntry, map: Map<string, Tool
   const loc = countStructuredPatchLoc(turObj?.['structuredPatch'])
   const interrupted = turObj?.['interrupted'] === true
   const userModified = turObj?.['userModified'] === true
+  // Commit ids belong to one call: never spread over several results in one entry.
+  const single = content.filter(b => (b as { type?: unknown } | null)?.type === 'tool_result').length === 1
+  const commits = single ? resultCommitIds(turObj) : []
+  const printed = single ? printedIds(turObj) : []
   for (const b of content) {
     if (!b || typeof b !== 'object' || (b as { type?: unknown }).type !== 'tool_result') continue
     const id = (b as { tool_use_id?: unknown }).tool_use_id
     if (typeof id !== 'string' || !id) continue
     const isError = (b as { is_error?: unknown }).is_error === true
-    map.set(id, { locAdded: loc.added, locRemoved: loc.removed, interrupted, userModified, isError })
+    map.set(id, {
+      locAdded: loc.added, locRemoved: loc.removed, interrupted, userModified, isError,
+      ...(commits.length > 0 ? { commits } : {}),
+      ...(printed.length > 0 ? { printed } : {}),
+    })
   }
 }
 
@@ -1594,8 +1669,14 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
     .map(b => {
       const call: ToolCall = { tool: b.name }
       const inp = (b.input ?? {}) as Record<string, unknown>
-      if (typeof inp['file_path'] === 'string') call.file = inp['file_path'] as string
-      if (typeof inp['command'] === 'string') call.command = inp['command'] as string
+      const file = inp['file_path'] ?? inp['notebook_path']
+      if (typeof file === 'string') call.file = file
+      if (typeof inp['command'] === 'string') {
+        call.command = inp['command'] as string
+        const { commits, printed } = toolResultMeta?.get(b.id) ?? {}
+        if (commits) call.commits = commits
+        if (printed && runsGitCommit(call.command)) call.printed = printed
+      }
       return [call]
     })
 
@@ -2490,10 +2571,22 @@ async function scanProjectDirs(
           // re-parse, so on any id overlap the shortcut is abandoned and the file
           // re-parses from byte 0 (rare: ~0.3% of real files).
           const cachedIds = new Set(cached.turns.flatMap(t => t.calls.map(c => c.deduplicationKey)))
-          const straddles = newEntries !== null && newEntries.some(e => {
+          // A result carrying commit ids, an error or an interrupt whose call sits
+          // in the cached prefix can reach that call only through the same full
+          // re-parse: stated ids, errors and interrupts always, printed ids only
+          // while the last cached message (its advisor calls included) has a
+          // `git commit` still without them.
+          const lastCalls = cached.turns.at(-1)?.calls ?? []
+          const lastMessage = lastCalls.at(-1)?.deduplicationKey.replace(/:advisor:\d+$/, '')
+          const tailAwaitsPrinted = lastCalls.filter(c => c.deduplicationKey.replace(/:advisor:\d+$/, '') === lastMessage).flatMap(c => c.toolSequence ?? []).flat()
+            .some(tool => tool.command !== undefined && runsGitCommit(tool.command) && !tool.printed)
+          const appendedCalls = new Set(newEntries?.flatMap(e => e.type === 'assistant'
+            ? normalizeContentBlocks((e.message as AssistantMessageContent | undefined)?.content).flatMap(b => b.type === 'tool_use' ? [(b as ToolUseBlock).id] : [])
+            : []))
+          const straddles = newEntries !== null && (newEntries.some(e => {
             const id = getMessageId(e)
             return id !== null && cachedIds.has(id)
-          })
+          }) || [...toolResultMeta].some(([id, m]) => (m.commits || m.isError || m.interrupted || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
           if (!straddles) {
             const newTurns = newEntries
               ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta))
@@ -2945,6 +3038,8 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.locAdded ? { locAdded: call.locAdded } : {}),
     ...(call.locRemoved ? { locRemoved: call.locRemoved } : {}),
     ...(call.editFailed ? { editFailed: call.editFailed } : {}),
+    ...(call.interrupted ? { interrupted: true } : {}),
+    ...(call.toolErrors ? { toolErrors: call.toolErrors } : {}),
     ...(call.nanoAiu != null ? { nanoAiu: call.nanoAiu } : {}),
     ...(call.requestCount != null ? { requestCount: call.requestCount } : {}),
     ...(call.route ? { route: call.route } : {}),
@@ -3046,6 +3141,7 @@ function providerCallToCachedTurn(call: ParsedProviderCall): CachedTurn {
     sessionId: call.sessionId,
     userMessage: flatSlice(call.userMessage, 2000),
     calls: [providerCallToCachedCall(call)],
+    ...(call.gitBranch ? { gitBranch: call.gitBranch } : {}),
     ...(prRefs.length ? { prRefs } : {}),
   }
 }
@@ -3069,6 +3165,7 @@ function providerCallsToCachedTurns(calls: ParsedProviderCall[]): CachedTurn[] {
         sessionId: call.sessionId,
         userMessage: flatSlice(call.userMessage, 2000),
         calls: [],
+        ...(call.gitBranch ? { gitBranch: call.gitBranch } : {}),
         ...(prRefs.length ? { prRefs } : {}),
       }
       grouped.set(key, turn)
@@ -3134,6 +3231,11 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
     toolWaitMs: call.toolWaitMs,
+    ...(call.locAdded ? { locAdded: call.locAdded } : {}),
+    ...(call.locRemoved ? { locRemoved: call.locRemoved } : {}),
+    ...(call.interrupted ? { interrupted: true } : {}),
+    ...(call.userModified ? { userModified: true } : {}),
+    ...(call.toolErrors ? { toolErrors: call.toolErrors } : {}),
     ...(call.nanoAiu != null ? { nanoAiu: call.nanoAiu } : {}),
     ...(call.requestCount != null ? { requestCount: call.requestCount } : {}),
     ...(call.route ? { route: call.route } : {}),
@@ -3350,7 +3452,7 @@ async function parseClaudeEntries(
     hasLines = true
     const entry = parseJsonlLine(line)
     if (!entry) continue
-    if (collectors?.toolResultMeta) collectToolResultMeta(entry, collectors.toolResultMeta)
+    if (collectors?.toolResultMeta) collectToolResultMeta(largeToolResultEntry(line, entry), collectors.toolResultMeta)
     if (collectors?.sessionMeta) collectSessionMeta(entry, collectors.sessionMeta)
     entries.push(compactEntry(entry))
   }
@@ -3505,7 +3607,7 @@ function cachedFileNeedsProviderReparse(providerName: string, sourcePath: string
   )
 }
 
-/// Per-source lineage resolver. Today only Kimi Code records parent/child
+/// Per-source lineage resolver. Kimi Code and Antigravity record parent/child
 /// evidence on disk outside Claude's own transcript; the rest of the
 /// providers return `undefined` so the install path is a no-op for them
 /// (no `state.json` re-reads, no extra I/O on codex/copilot/etc.). The
@@ -3516,6 +3618,7 @@ async function resolveProviderLineage(
   providerName: string,
   source: SessionSource,
 ): Promise<SessionLineage | undefined> {
+  if (providerName === 'antigravity') return antigravityLineageForSource(source.path)
   if (providerName !== 'kimicode') return undefined
   const agentId = source.sourceId || basename(dirname(source.path))
   return kimicodeLineageForSource(source.path, agentId)
@@ -3763,6 +3866,9 @@ export async function parseProviderSources(
   // scanProjectDirs.
   onFileParsed?: () => Promise<void>,
   readOnly = false,
+  // Parse into `diskCache` but publish nothing: the codex and Antigravity
+  // results files stay as they are.
+  holdWrites = false,
 ): Promise<ProjectSummary[]> {
   const provider = await getProvider(providerName)
   if (!provider) return []
@@ -4056,11 +4162,12 @@ export async function parseProviderSources(
         const canonicalCalls = await Promise.all(providerCalls.map(canonicalizeProviderCallProject))
         const turns = providerCallsToCachedTurns(canonicalCalls)
         const prLinks = [...new Set(canonicalCalls.flatMap(call => call.prLinks ?? []))]
-        // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code is
-        // the only non-Claude provider that records evidence on disk today;
+        // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code and
+        // Antigravity are the non-Claude providers that record evidence on disk;
         // every other provider returns `undefined` here, so the install path
         // stays a no-op for them.
         const sourceLineage = await resolveProviderLineage(providerName, source)
+        const copyOrigin = provider.copyOrigin?.(source.path)
         const sourceAgentMetadata = {
           ...(source.agentName ? { agentName: source.agentName } : {}),
           ...(source.agentStartedAt ? { agentStartedAt: source.agentStartedAt } : {}),
@@ -4163,7 +4270,7 @@ export async function parseProviderSources(
             if (prLinks.length) existingCacheEntry.prLinks = [...new Set([...(existingCacheEntry.prLinks ?? []), ...prLinks])]
             if (sourceLineage) existingCacheEntry.lineage = sourceLineage
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
           }
         }
         if (incomplete) {
@@ -4230,8 +4337,8 @@ export async function parseProviderSources(
     if (pool && process.env['CODEBURN_VERBOSE'] === '1') {
       process.stderr.write(`codeburn: codex parse workers done, ${workerDiscards}/${workerJobs.length} results re-parsed in-process on id overlap\n`)
     }
-    if (didParse && providerName === 'codex') await flushCodexCache()
-    if (didParse && providerName === 'antigravity') {
+    if (didParse && providerName === 'codex' && !holdWrites) await flushCodexCache()
+    if (didParse && providerName === 'antigravity' && !holdWrites) {
       const liveIds = new Set(sources.map(s => antigravityCascadeIdFromPath(s.path)))
       await flushAntigravityCache(liveIds, antigravityCacheDir)
     }
@@ -4317,7 +4424,7 @@ export async function parseProviderSources(
       evictCacheStub(diskCache, providerName, cachedPath)
     }
   }
-  if (evictedCodexResultCache) await flushCodexCache()
+  if (evictedCodexResultCache && !holdWrites) await flushCodexCache()
 
   // 90-day age-out for durable providers: prune only orphaned entries whose
   // newest call is older than 90 days. Still-discovered sources remain live
@@ -4685,15 +4792,28 @@ export async function parseProviderSources(
       .filter(t => t.calls.some(c => c.deduplicationKey.startsWith('quickdesk:')))
       .map(t => t.sessionId)))
     : null
+  // Calls the provider marks as copies of another source's leave their turn
+  // one by one, so the turn's own calls still serve.
+  const copiedKeys = provider.copiedCallKeys?.(Object.entries(section.files)) ?? new Set<string>()
+  const withoutCopies = (turn: CachedTurn): CachedTurn | null => {
+    if (!turn.calls.some(c => copiedKeys.has(c.deduplicationKey))) return turn
+    const kept = turn.calls.filter(c => !copiedKeys.has(c.deduplicationKey))
+    if (kept.length === 0) return null
+    return { ...turn, calls: kept, ...(kept[0] !== turn.calls[0] ? { timestamp: kept[0]!.timestamp } : {}) }
+  }
   const serveTurn = (rawTurn: CachedTurn): CachedTurn | null => {
     if (quickdeskMetered?.has(rawTurn.sessionId) && rawTurn.calls.every(c => c.deduplicationKey.startsWith('quickdesk-est:'))) return null
-    const turn = reconcileCopilotCalls(rawTurn)
+    const own = withoutCopies(rawTurn)
+    if (!own) return null
+    const turn = reconcileCopilotCalls(own)
     return turn && dropImportCoveredCalls(providerName, turn, importCoverage)
   }
 
   // Query-time: derive SessionSummary from all cached turns.
   // Uses seenKeys (shared across providers) for cross-provider dedup.
   const sessionMap = new Map<string, { project: string; projectPath?: string; workingDirectory?: string; turns: ClassifiedTurn[]; prLinks?: Set<string>; title?: string; lineage?: SessionLineage; agentName?: string; agentStartedAt?: string; source?: SessionSourceMetadata; retainedSince?: string }>()
+
+  for (const key of copiedKeys) seenKeys.add(key)
 
   for (const source of servedSources) {
     const cachedFile = section.files[source.path]
@@ -6628,6 +6748,22 @@ export function parseAllSessions(
   const parsed = parseAllSessionsUnfiltered(dateRange, providerFilter).then(applyCodexSessionNames).then(projects => applyClaudeIdentities(projects))
   if (opts?.includeAggregateOnly === true) return parsed
   return parsed.then(projects => excludeAggregateOnlyProjects(projects, providerFilter))
+}
+
+/// One provider's sessions as the session cache stores them: no source is read
+/// and nothing is written.
+export async function readStoredSessions(providerName: string): Promise<ProjectSummary[]> {
+  return runParse('', await loadCache(undefined, true, providerName), undefined, providerName, { readOnly: true, snapshotOnly: true, burstSig: '', parseStartedAt: Date.now() })
+}
+
+/// One provider's sessions as a refresh of that provider would serve them,
+/// with every source the stored data lacks or holds stale read into memory
+/// only: no session cache or results file is written.
+export async function readSessionsInMemory(providerName: string): Promise<ProjectSummary[]> {
+  const provider = await getProvider(providerName)
+  if (!provider) return []
+  const sources = await safeDiscoverSessions(provider)
+  return parseProviderSources(providerName, sources, new Set(), await loadCache(undefined, true, providerName), undefined, undefined, false, true)
 }
 
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {

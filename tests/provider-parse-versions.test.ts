@@ -8,5 +8,6 @@ describe('provider parse versions', () => {
     expect(PROVIDER_PARSE_VERSIONS['qwen']).toContain('cached-prompt-v1')
     expect(PROVIDER_PARSE_VERSIONS['qwen']).toContain('output-thoughts-v1')
     expect(PROVIDER_PARSE_VERSIONS['hermes']).toContain('ledger-v4')
+    expect(PROVIDER_PARSE_VERSIONS['claude']).toContain('result-flags-edit-paths-v1')
   })
 })

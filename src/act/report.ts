@@ -29,7 +29,7 @@ import {
   type WasteFinding,
 } from '../optimize.js'
 import { parseAllSessions } from '../parser.js'
-import { computeYield, type YieldSummary } from '../yield.js'
+import { computeYield, YIELD_RULES_VERSION, type YieldSummary } from '../yield.js'
 import { defaultActionsDir, readRecords, shortId } from './journal.js'
 import { undoAction } from './undo.js'
 import { renderTable } from '../text-table.js'
@@ -123,7 +123,6 @@ export type ActReport = {
 export type ActReportOptions = {
   actionsDir?: string
   now?: Date
-  cwd?: string
   loadProjects?: (range: DateRange) => Promise<ProjectSummary[]>
   computeYield?: (range: DateRange) => Promise<YieldSummary>
 }
@@ -397,6 +396,11 @@ function readEditRow(
   }
 }
 
+/** The not merged or not committed share of spend, the same at baseline capture and at comparison. */
+function abandonedPct(summary: YieldSummary): number {
+  return summary.total.cost > 0 ? Math.round((summary.abandoned.cost / summary.total.cost) * 100) : 0
+}
+
 async function guardRow(
   base: ActReportRow, afterStart: Date, now: Date,
   baseline: ActionBaseline, opts: ActReportOptions,
@@ -406,14 +410,17 @@ async function guardRow(
   if (abandonedThen === undefined || avgThen === undefined) {
     return { ...base, note: 'not measurable: no yield baseline captured at install time' }
   }
-  const yieldFn = opts.computeYield ?? ((range: DateRange) => computeYield(range, opts.cwd ?? process.cwd()))
+  if (baseline.metrics['yieldRules'] !== YIELD_RULES_VERSION) {
+    return { ...base, note: `not measurable: the baseline was measured under older yield rules; to start a new one, run codeburn act undo ${shortId(base.id)}, then codeburn guard install again` }
+  }
+  const yieldFn = opts.computeYield ?? ((range: DateRange) => computeYield(range))
   let summary: YieldSummary
   try {
     summary = await yieldFn({ start: afterStart, end: now })
   } catch {
     return { ...base, note: 'not measurable: yield could not be computed for the post-apply window' }
   }
-  const abandonedNow = summary.total.cost > 0 ? Math.round((summary.abandoned.cost / summary.total.cost) * 100) : 0
+  const abandonedNow = abandonedPct(summary)
   const avgNow = summary.total.sessions > 0 ? summary.total.cost / summary.total.sessions : 0
   return {
     ...base,
@@ -688,7 +695,7 @@ function realizedCell(r: ActReportRow): string {
   if (r.status === 'reverted') return 'reverted'
   if (r.status === 'pending') return 'not yet in effect'
   if (r.status === 'not-measurable') return 'not measurable'
-  if (r.correlation) return `abandoned ${r.correlation.abandonedPctThen}% -> ${r.correlation.abandonedPctNow}% (corr.)`
+  if (r.correlation) return `not merged or not committed ${r.correlation.abandonedPctThen}% -> ${r.correlation.abandonedPctNow}% (corr.)`
   if (r.kind === 'model-default') return 'correlation'
   return formatTokens(r.realizedTokens)
 }
@@ -889,11 +896,11 @@ export async function captureBaselinesForPlans(
 }
 
 export async function captureGuardBaseline(
-  opts: { now?: Date; cwd?: string; computeYield?: (range: DateRange) => Promise<YieldSummary> } = {},
+  opts: { now?: Date; computeYield?: (range: DateRange) => Promise<YieldSummary> } = {},
 ): Promise<ActionBaseline | undefined> {
   const now = opts.now ?? new Date()
   const range = { start: new Date(now.getTime() - BASELINE_WINDOW_DAYS * DAY_MS), end: now }
-  const yieldFn = opts.computeYield ?? ((r: DateRange) => computeYield(r, opts.cwd ?? process.cwd()))
+  const yieldFn = opts.computeYield ?? ((r: DateRange) => computeYield(r))
   let summary: YieldSummary
   try {
     summary = await yieldFn(range)
@@ -906,8 +913,9 @@ export async function captureGuardBaseline(
     estimatedTokens: 0,
     sessions: summary.total.sessions,
     metrics: {
-      abandonedPct: summary.total.cost > 0 ? Math.round((summary.abandoned.cost / summary.total.cost) * 100) : 0,
+      abandonedPct: abandonedPct(summary),
       avgSessionCostUSD: summary.total.sessions > 0 ? summary.total.cost / summary.total.sessions : 0,
+      yieldRules: YIELD_RULES_VERSION,
     },
   }
 }

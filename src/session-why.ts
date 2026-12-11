@@ -111,6 +111,8 @@ export type WhyPrWork = {
 }
 export type SessionWhy = {
   sessionId: string
+  /// A helper session: the id of the session that started it.
+  parentId?: string
   title: string
   project: string
   startedAt: string
@@ -191,7 +193,7 @@ export function partsOf(c: ParsedApiCall): WhyParts {
   }
 }
 
-function sumParts(calls: ParsedApiCall[]): { parts: WhyParts; tokens: WhyTokens } {
+export function sumParts(calls: ParsedApiCall[]): { parts: WhyParts; tokens: WhyTokens } {
   const parts = { ...ZERO_PARTS }
   const tokens: WhyTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   for (const c of calls) {
@@ -206,6 +208,9 @@ function sumParts(calls: ParsedApiCall[]): { parts: WhyParts; tokens: WhyTokens 
 }
 
 const costOf = (calls: ParsedApiCall[]) => calls.reduce((s, c) => s + c.costUSD, 0)
+
+export const cacheSavingOf = (calls: ParsedApiCall[]) =>
+  calls.reduce((s, c) => s + priceFor(c, c.usage.cacheReadInputTokens, 0, 0, 0) - priceFor(c, 0, 0, 0, c.usage.cacheReadInputTokens), 0)
 
 // One tier down, offered only as a repricing of the same tokens.
 export function tierDown(model: string): string | null {
@@ -517,7 +522,7 @@ function promptOf(text: string, system: boolean): WhyTurn['prompt'] {
   return { text: redact(text.replace(/<\/?pasted_content[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 280)), kind: pasted ? 'pasted' : 'text' }
 }
 
-function median(values: number[]): number {
+export function median(values: number[]): number {
   const v = values.filter(x => x > 0).sort((a, b) => a - b)
   if (v.length === 0) return 0
   const mid = v.length >> 1
@@ -665,7 +670,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
       handedBackAt: back ? iso(back.ts) : null, handedBackIn: k >= 0 ? k + 1 : null,
       taskTokensEst: estimateTokensFromChars(str(input['prompt']).length), reportTokensEst,
       handBackCost: reader ? Math.min(reader.costUSD, priceFor(reader, 0, 0, reportTokensEst, 0)) : 0,
-      cacheSaving: h.callList.reduce((s, c) => s + priceFor(c, c.usage.cacheReadInputTokens, 0, 0, 0) - priceFor(c, 0, 0, 0, c.usage.cacheReadInputTokens), 0),
+      cacheSaving: cacheSavingOf(h.callList),
       requests: h.calls, toolCalls: steps.filter(s => s.kind === 'tool').length, parts, tokens, steps,
     }
   }
@@ -758,19 +763,22 @@ function publicHelper(h: HelperRun | WhyHelper): WhyHelper {
   return { id, description, agentType, models, calls, cost, nested, loose }
 }
 
-type FindingInput = {
-  read: Read
+export type FindingHelper = Pick<HelperRun, 'id' | 'description' | 'models' | 'calls' | 'callList' | 'nested' | 'loose'>
+export type FindingInput = {
+  read: Pick<Read, 'turns' | 'compactions' | 'pastes'>
   turns: WhyTurn[]
-  helpers: HelperRun[]
+  helpers: FindingHelper[]
   turnOfHelper: Map<string, number>
   allCalls: Array<{ call: ParsedApiCall; ts: number; turn: number; toolUse: boolean }>
   stepResult: Map<WhyStep, Result>
   total: number
   helperCost: number
   median: number
+  /// Only these kinds, for a session whose data cannot support the others.
+  kinds?: ReadonlySet<WhyFinding['kind']>
 }
 
-function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResult, total, helperCost, median: med }: FindingInput): WhyFinding[] {
+export function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResult, total, helperCost, median: med, kinds }: FindingInput): WhyFinding[] {
   const R = WHY_RULES
   const out: WhyFinding[] = []
   const share = (usd: number) => (total > 0 ? usd / total : 0)
@@ -893,11 +901,12 @@ function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResul
     })
   }
 
+  const kept = kinds ? out.filter(f => kinds.has(f.kind)) : out
   const rank = (f: WhyFinding) => (f.kind === 'failed' && !f.userStopped ? 0 : f.kind === 'idle' || f.kind === 'slowCall' || (f.kind === 'failed' && f.userStopped) ? 2 : 1)
   const time = (f: WhyFinding) => ('timeMs' in f ? f.timeMs : 0)
-  out.sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0) || rank(a) - rank(b) || time(b) - time(a))
-  out.forEach((f, i) => { f.id = `f${i + 1}` })
-  return out
+  kept.sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0) || rank(a) - rank(b) || time(b) - time(a))
+  kept.forEach((f, i) => { f.id = `f${i + 1}` })
+  return kept
 }
 
 // ── text output (`codeburn sessions --id <id> --why`) ───────────────────
@@ -1094,14 +1103,39 @@ export function fitWhyJson(why: SessionWhy, budget = WHY_JSON_BUDGET_BYTES): Ses
   return why
 }
 
+// Another provider's session, built by the session view that provider offers:
+// from its stored data, else as a refresh would serve it, read in memory without
+// writing, as a session the list shows may not be stored yet.
+async function storedSessionWhy(id: string): Promise<SessionWhy | null> {
+  const { getAllProviders } = await import('./providers/index.js')
+  const { readSessionsInMemory, readStoredSessions } = await import('./parser.js')
+  const { setSqliteReadonlyCopies } = await import('./sqlite.js')
+  setSqliteReadonlyCopies(false)
+  try {
+    for (const provider of await getAllProviders()) {
+      if (!provider.sessionView) continue
+      let sessions = (await readStoredSessions(provider.name)).flatMap(p => p.sessions)
+      let session = sessions.find(s => s.sessionId === id)
+      if (!session) {
+        sessions = (await readSessionsInMemory(provider.name)).flatMap(p => p.sessions)
+        session = sessions.find(s => s.sessionId === id)
+      }
+      if (session) return await provider.sessionView(session, sessions)
+    }
+    return null
+  } finally {
+    setSqliteReadonlyCopies(true)
+  }
+}
+
 export async function runSessionWhy(id: string, format: string): Promise<number> {
   const { findClaudeSession } = await import('./context-tree.js')
-  const ref = await findClaudeSession(id)
-  if (!ref) {
-    process.stderr.write(`codeburn: no Claude Code session matches "${id}". --why reads Claude Code sessions only.\n`)
+  const ref = id ? await findClaudeSession(id) : null
+  const why = ref ? await buildSessionWhy(ref.filePath) : id ? await storedSessionWhy(id) : null
+  if (!why) {
+    process.stderr.write(`codeburn: no session that --why can read matches "${id}".\n`)
     return 1
   }
-  const why = await buildSessionWhy(ref.filePath)
   process.stdout.write((format === 'json' ? JSON.stringify(fitWhyJson(why)) : renderSessionWhyText(why)) + '\n')
   return 0
 }

@@ -371,6 +371,14 @@ function readOnlyCachePath(sourcePath: string, fingerprint: DatabaseFingerprint)
   }
 }
 
+let readonlyCopies = true
+
+/// Off while a read must leave CodeBurn's cache folder untouched: a database
+/// that cannot be read in place is then skipped instead of copied.
+export function setSqliteReadonlyCopies(on: boolean): void {
+  readonlyCopies = on
+}
+
 function openReadonlyCache(path: string, originalError: unknown): DatabaseSyncInstance {
   const Driver = DatabaseSync
   if (Driver === null) throw new Error(getSqliteLoadError())
@@ -395,6 +403,7 @@ function openReadonlyCache(path: string, originalError: unknown): DatabaseSyncIn
     }
   }
 
+  if (!readonlyCopies) throw originalError
   let cachedPath: string
   try {
     cachedPath = readOnlyCachePath(path, fingerprint)
