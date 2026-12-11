@@ -43,6 +43,8 @@ type Step = {
   typed?: { stdout?: string; full?: string }
   /** Write the generic step with its result wrapping a typed step (an Any of type Step). */
   wrapped?: boolean
+  /** Lines added and removed, as the FileEdit result's diff stats. */
+  diff?: [number, number]
   at?: number
   metadata?: Buffer | null
   payload?: Buffer | null
@@ -68,6 +70,10 @@ function stepPayload(step: Step): Buffer | null {
       ...(step.exit !== undefined ? intField(6, step.exit) : []),
       ...(step.timedOut ? intField(37, 1) : []),
     ]))
+  }
+  if (step.diff) {
+    const stats = lenField(4, [...intField(1, step.diff[0]), ...intField(2, step.diff[1])])
+    return Buffer.from(lenField(140, lenField(2, lenField(6, [...strField(1, 'type.googleapis.com/exa.cortex.core.tools.FileEdit'), ...lenField(2, stats)]))))
   }
   if (step.wrapped) {
     const run = lenField(28, [...(step.exit !== undefined ? intField(6, step.exit) : []), ...(step.timedOut ? intField(37, 1) : [])])
@@ -383,6 +389,19 @@ describe('Antigravity tool calls', () => {
       [1, false], [1, false], [0, false],
       [1, false], [1, false], [1, false], [0, false],
     ])
+  })
+
+  it('counts the lines an edit or write added and removed from its diff stats', async () => {
+    if (!isSqliteAvailable()) return
+    const [edited, none] = await parseDb({ gens: [[1, 2, 3, 4], [5]], steps: [
+      { idx: 1, tool: 'edit_file', args: { Path: '/r/a.ts' }, diff: [3, 1] },
+      { idx: 2, tool: 'write_to_file', args: { TargetFile: '/r/b.ts' }, diff: [10, 0] },
+      { idx: 3, tool: 'multi_replace_file_content', args: { TargetFile: '/r/c.ts' }, diff: [0, 4] },
+      { idx: 4, tool: 'edit_file', args: { Path: '/r/d.ts' } },
+      { idx: 5, tool: 'view_file', args: { AbsolutePath: '/r/a.ts' } },
+    ] })
+    expect([edited!.locAdded, edited!.locRemoved]).toEqual([13, 5])
+    expect([none!.locAdded, none!.locRemoved]).toEqual([undefined, undefined])
   })
 
   it('counts a failed step of any tool, not only edit, write, read and shell', async () => {

@@ -215,6 +215,8 @@ type TurnTools = {
   toolSequence?: ToolCall[][]
   toolErrors?: number
   interrupted?: boolean
+  locAdded?: number
+  locRemoved?: number
 }
 
 // Server discovery and model maps are memoized for the process lifetime, which
@@ -989,7 +991,7 @@ const toolCallKinds: Record<string, { tool: string; key: string }> = {
   run_command: { tool: 'Bash', key: 'CommandLine' },
 }
 
-type StepResult = { text?: string; failed: boolean }
+type StepResult = { text?: string; failed: boolean; added?: number; removed?: number }
 
 // The command text itself is never kept (flags can carry secrets): only its git
 // calls, rebuilt by reducedGitCommand.
@@ -997,11 +999,11 @@ function antigravityToolCall(
   toolName: string,
   args: Record<string, unknown> | null,
   result: () => StepResult | undefined,
-): { call: ToolCall; failed: boolean } | null {
+): { call: ToolCall; read?: StepResult } | null {
   const kind = ownValue(toolCallKinds, toolName)
   const value = kind ? args?.[kind.key] : undefined
   if (!kind || typeof value !== 'string' || !value) return null
-  if (kind.tool !== 'Bash') return { call: { tool: kind.tool, file: value.slice(0, FILE_PATH_CAP) }, failed: false }
+  if (kind.tool !== 'Bash') return { call: { tool: kind.tool, file: value.slice(0, FILE_PATH_CAP) }, read: kind.tool === 'Read' ? undefined : result() }
   const command = value.slice(0, BASH_COMMAND_CAP)
   const cwd = typeof args?.['Cwd'] === 'string' ? args['Cwd'] : undefined
   const call: ToolCall = { tool: kind.tool }
@@ -1014,7 +1016,7 @@ function antigravityToolCall(
     const printed = runsGitCommit(command) ? printedIds({ stdout: read.text }) : []
     if (printed.length > 0) call.printed = printed
   }
-  return { call, failed: read?.failed === true }
+  return { call, read }
 }
 
 /**
@@ -1087,9 +1089,11 @@ function extractAntigravityToolFromStep(
 
     const made = antigravityToolCall(toolName, args, single ? result : () => undefined)
     // steps.status: 7 error, 6 canceled, 12 interrupted (9 is waiting for the user).
-    if (status === 7 || made?.failed) turn.toolErrors = (turn.toolErrors ?? 0) + 1
+    if (status === 7 || (made?.call.tool === 'Bash' && made.read?.failed)) turn.toolErrors = (turn.toolErrors ?? 0) + 1
     if (made) {
       (turn.toolSequence ??= []).push([made.call])
+      if (made.read?.added) turn.locAdded = (turn.locAdded ?? 0) + made.read.added
+      if (made.read?.removed) turn.locRemoved = (turn.locRemoved ?? 0) + made.read.removed
       if (status === 6 || status === 12) turn.interrupted = true
     }
 
@@ -1271,6 +1275,8 @@ function buildCallFromSqliteGenMetadataRow(
     ...(turnTools?.toolSequence ? { toolSequence: turnTools.toolSequence } : {}),
     ...(turnTools?.toolErrors ? { toolErrors: turnTools.toolErrors } : {}),
     ...(turnTools?.interrupted ? { interrupted: true } : {}),
+    ...(turnTools?.locAdded ? { locAdded: turnTools.locAdded } : {}),
+    ...(turnTools?.locRemoved ? { locRemoved: turnTools.locRemoved } : {}),
   }
 }
 
@@ -1502,10 +1508,12 @@ function typedRunFailed(run: readonly ProtoField[]): boolean {
   return protoFlag(firstProtoField(run, 6)) || protoFlag(firstProtoField(run, 37))
 }
 
-// A command step's output text and whether it exited non-zero or timed out:
-// from the generic step (payload #140: result #2 with text #1 and, in the Any
-// at #6, a RunCommand or a whole typed Step) or the typed run_command step
-// itself (#28). Read one step at a time so no session's outputs are held together.
+// A step's output text, whether its command exited non-zero or timed out and
+// the lines its edit added and removed: from the generic step (payload #140:
+// result #2 with text #1 and, in the Any at #6, a RunCommand, a FileEdit with
+// diff stats #4 {#1 added, #2 removed} or a whole typed Step) or the typed
+// run_command step itself (#28). Read one step at a time so no session's
+// outputs are held together.
 function antigravityStepResult(db: ReturnType<typeof openDatabase>, idx: number): StepResult | undefined {
   try {
     const payload = db.query<{ step_payload: Uint8Array | string | null }>('SELECT step_payload FROM steps WHERE idx = ?', [idx])[0]?.step_payload
@@ -1518,8 +1526,11 @@ function antigravityStepResult(db: ReturnType<typeof openDatabase>, idx: number)
       const any = parseProtoFields(protoFieldBytes(firstProtoField(result, 6)) ?? new Uint8Array())
       const type = protoFieldText(firstProtoField(any, 1))?.split('.').at(-1)
       const value = parseProtoFields(protoFieldBytes(firstProtoField(any, 2)) ?? new Uint8Array())
+      const stats = type === 'FileEdit' ? parseProtoFields(protoFieldBytes(firstProtoField(value, 4)) ?? new Uint8Array()) : []
       return {
         ...(text ? { text: protoTextDecoder.decode(text) } : {}),
+        added: protoFieldPositiveInteger(firstProtoField(stats, 1)),
+        removed: protoFieldPositiveInteger(firstProtoField(stats, 2)),
         failed: type === 'RunCommand'
           ? protoFlag(firstProtoField(value, 1)) || protoFlag(firstProtoField(value, 2))
           : type === 'Step' && typedRunFailed(parseProtoFields(protoFieldBytes(firstProtoField(value, 28)) ?? new Uint8Array())),
