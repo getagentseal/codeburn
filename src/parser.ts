@@ -4513,7 +4513,7 @@ export async function parseProviderSources(
     const storeCalls = new Map<string, CopilotStamped[]>()
     const rollupLegs = new Map<string, Array<CopilotStamped & { rawTs: string; compactedAtMs: number }>>()
     const storeRowIds = new Map<string, Array<{ ts: number; dedupKey: string; stamped: CopilotStamped }>>()
-    const perTurnTs = new Map<string, Array<{ ts: number; hasOutput: boolean }>>()
+    const perTurnTs = new Map<string, Array<{ ts: number; hasOutput: boolean; dedupKey: string }>>()
     const sessionProject = new Map<string, string>()
     const storeProject = new Map<string, string>()
     // Stable timestamp fallbacks for rollup calls whose own stamp cannot
@@ -4589,6 +4589,7 @@ export async function parseProviderSources(
       for (const turn of cachedFile.turns) {
         const shutdownPrefix = `copilot:${turn.sessionId}:shutdown:`
         for (const c of turn.calls) {
+          if (c.supplementaryAccounting) continue
           if (seenAggKeys.has(c.deduplicationKey)) continue
           seenAggKeys.add(c.deduplicationKey)
           if (otelTwinKeys.has(c.deduplicationKey)) continue
@@ -4612,7 +4613,7 @@ export async function parseProviderSources(
             if (project && !sessionProject.has(turn.sessionId)) sessionProject.set(turn.sessionId, project)
             if (!Number.isNaN(ts)) {
               const list = perTurnTs.get(aggKey) ?? []
-              list.push({ ts, hasOutput: c.usage.outputTokens > 0 })
+              list.push({ ts, hasOutput: c.usage.outputTokens > 0, dedupKey: c.deduplicationKey })
               perTurnTs.set(aggKey, list)
             }
             continue
@@ -4713,6 +4714,10 @@ export async function parseProviderSources(
     let changed = false
     const kept: CachedCall[] = []
     for (const c of turn.calls) {
+      if (c.supplementaryAccounting) {
+        changed = true
+        continue
+      }
       if (copilotRecon.otelTwinKeys.has(c.deduplicationKey) ||
         (c.deduplicationKey.startsWith('copilot-chatsession:') && copilotRecon.agentHostUsageSessions.has(turn.sessionId))) {
         changed = true

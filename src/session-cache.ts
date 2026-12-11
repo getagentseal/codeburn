@@ -80,8 +80,8 @@ export type CachedCall = {
   // present. See ParsedProviderCall.initiator.
   initiator?: string
   // Hermes observation-time deltas persist this so a warm read does not
-  // depend on the `:obs:` key regex alone. Copilot still assigns the flag
-  // at serve time and does not persist it.
+  // depend on the `:obs:` key regex alone. Copilot assigns the flag at serve
+  // time; it persists only on a later event of an API call, which serve time drops.
   supplementaryAccounting?: boolean
   // Requests this one call stands for (see ParsedProviderCall.requestCount).
   requestCount?: number
@@ -561,7 +561,10 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // instead of model 'auto' at $0.
   // jetbrains-guid-case-v1: JetBrains conversation GUIDs match in any case, so
   // a store using uppercase or mixed-case ids re-attributes its turns.
-  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1',
+  // api-call-prompt-turns-v1: CLI events sharing an apiCallId are one call and
+  // calls sharing an interactionId one turn. Keys are unchanged; a later event
+  // of a call re-parses to an empty flagged call that serve time drops.
+  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1-api-call-prompt-turns-v1',
   // authoritative-usage-v4: persist one Grok session call from top-level
   // authoritative totals, use modelUsage only for priced attribution, clamp
   // reasoning per record, and label mixed sessions estimated.

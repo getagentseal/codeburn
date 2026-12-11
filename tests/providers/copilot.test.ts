@@ -598,6 +598,57 @@ describe('copilot provider - JSONL parsing', () => {
   })
 })
 
+describe('copilot provider - API calls and prompt turns', () => {
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'copilot-test-'))
+  })
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  const event = (type: string, sec: number, data: Record<string, unknown>) =>
+    JSON.stringify({ type, timestamp: new Date(Date.UTC(2026, 3, 15, 10, 0, sec)).toISOString(), data })
+  const parse = async (sessionId: string, lines: string[]) =>
+    collectCalls({ path: await createSessionDir(sessionId, lines), project: 'test', provider: 'copilot' })
+
+  it('folds the events of one API call into one call beside single-event calls', async () => {
+    const calls = await parse('sess-api', [
+      modelChange('claude-sonnet-4.5'),
+      event('user.message', 1, { content: 'ship it', interactionId: 'int-1' }),
+      event('assistant.message', 2, { messageId: 'm1', apiCallId: 'api-1', interactionId: 'int-1', toolRequests: [{ name: 'bash', arguments: { command: 'git status' } }] }),
+      event('assistant.message', 3, { messageId: 'm2', apiCallId: 'api-1', interactionId: 'int-1', toolRequests: [{ name: 'read_file' }, { name: 'skill', arguments: { skill: 'review' } }] }),
+      event('assistant.message', 4, { messageId: 'm3', apiCallId: 'api-2', interactionId: 'int-1', toolRequests: [{ name: 'bash', arguments: { command: 'npm test' } }] }),
+      event('assistant.message', 5, { messageId: 'm4', interactionId: 'int-1', toolRequests: [{ name: 'read_file' }] }),
+    ])
+
+    expect(calls.map(c => [c.deduplicationKey.split(':')[2], !!c.supplementaryAccounting])).toEqual([
+      ['m1', false], ['m2', true], ['m3', false], ['m4', false],
+    ])
+    const [head, folded, single, bare] = calls
+    expect(head!.tools).toEqual(['Bash', 'Read', 'Skill'])
+    expect(head!.bashCommands).toEqual(['git'])
+    expect(head!.skills).toEqual(['review'])
+    expect(folded).toMatchObject({ tools: [], bashCommands: [], outputTokens: 0, costUSD: 0, userMessage: '' })
+    expect(folded!.turnId).toBeUndefined()
+    expect(single!.bashCommands).toEqual(['npm'])
+    expect(bare!.tools).toEqual(['Read'])
+  })
+
+  it('prices the output of every event of an API call once, on the call', async () => {
+    const calls = await parse('sess-api-out', [
+      modelChange('gpt-4.1'),
+      event('assistant.message', 2, { messageId: 'm1', apiCallId: 'api-1', outputTokens: 0, toolRequests: [] }),
+      event('assistant.message', 3, { messageId: 'm2', apiCallId: 'api-1', outputTokens: 120, toolRequests: [] }),
+      event('assistant.message', 4, { messageId: 'm3', apiCallId: 'api-1', outputTokens: 30, toolRequests: [] }),
+    ])
+
+    expect(calls).toHaveLength(3)
+    expect(calls[0]).toMatchObject({ outputTokens: 150, costUSD: calculateCost('gpt-4.1', 0, 150, 0, 0, 0) })
+    expect(calls.slice(1).every(c => c.supplementaryAccounting && c.outputTokens === 0 && c.costUSD === 0)).toBe(true)
+  })
+})
+
 describe('copilot provider - session.shutdown token/cost rollup', () => {
   beforeEach(async () => {
     tmpDir = await mkdtemp(join(tmpdir(), 'copilot-shutdown-test-'))

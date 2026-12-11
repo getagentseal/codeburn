@@ -880,6 +880,8 @@ type AssistantMessageData = {
   // reaches the session.shutdown rollup.
   outputTokens?: number
   interactionId?: string
+  // One API call can stream several assistant.message events; they share it.
+  apiCallId?: string
   toolRequests?: ToolRequest[]
 }
 
@@ -1502,13 +1504,29 @@ function createJsonlParser(
       // none did, the rollup is the only record of output and must carry it.
       let legHasPerTurnOutput = false
 
+      const events: CopilotEvent[] = []
       for (const line of lines) {
-        let event: CopilotEvent
         try {
-          event = JSON.parse(line) as CopilotEvent
+          events.push(JSON.parse(line) as CopilotEvent)
         } catch {
           continue
         }
+      }
+      // CLI session-state only (transcripts keep one call per message): the
+      // events of one API call, so its later events can be folded into the
+      // call before it is yielded.
+      const apiCallEvents = new Map<string, AssistantMessageData[]>()
+      if (!isTranscript) {
+        for (const event of events) {
+          const data = event?.data as AssistantMessageData | undefined
+          if (event?.type === 'assistant.message' && typeof data?.apiCallId === 'string' && data.apiCallId) {
+            apiCallEvents.set(data.apiCallId, [...(apiCallEvents.get(data.apiCallId) ?? []), data])
+          }
+        }
+      }
+      const emittedApiCalls = new Set<string>()
+
+      for (const event of events) {
         if (typeof event.timestamp === 'string' && event.timestamp) lastEventTimestamp = event.timestamp
 
         if (event.type === 'session.start') {
@@ -1727,11 +1745,13 @@ function createJsonlParser(
 
         if (event.type === 'assistant.message') {
           const msgData = event.data as AssistantMessageData
-          const { messageId, model: msgModel, outputTokens = 0 } = msgData
-          const hasOutputField = typeof msgData.outputTokens === 'number'
-          if (hasOutputField) legHasPerTurnOutput = true
-          const rawRequests = (msgData as { toolRequests?: unknown }).toolRequests
-          const toolRequests = coerceToolRequests(rawRequests)
+          const { messageId, model: msgModel } = msgData
+          if (typeof msgData.outputTokens === 'number') legHasPerTurnOutput = true
+          const apiCallId = !isTranscript && typeof msgData.apiCallId === 'string' ? msgData.apiCallId : ''
+          const callEvents = (apiCallId && apiCallEvents.get(apiCallId)) || [msgData]
+          const hasOutputField = callEvents.some(d => typeof d.outputTokens === 'number')
+          const outputTokens = callEvents.reduce((sum, d) => sum + numberOrZero(d.outputTokens), 0)
+          const toolRequests = callEvents.flatMap(d => coerceToolRequests((d as { toolRequests?: unknown }).toolRequests))
 
           // model may be carried per-message in newer copilot-agent format
           if (msgModel) currentModel = msgModel
@@ -1743,6 +1763,35 @@ function createJsonlParser(
           const dedupKey = `copilot:${sessionId}:${messageId}`
           if (seenKeys.has(dedupKey)) continue
           seenKeys.add(dedupKey)
+
+          // A later event of an API call already yielded: its tools and output
+          // rode on that call. It still yields under its own key, empty and
+          // flagged, so a cache holding it as a call of its own is overwritten;
+          // serve time drops it.
+          if (apiCallId && emittedApiCalls.has(apiCallId)) {
+            yield {
+              provider: 'copilot',
+              sessionId,
+              model: currentModel,
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheCreationInputTokens: 0,
+              cacheReadInputTokens: 0,
+              cachedInputTokens: 0,
+              reasoningTokens: 0,
+              webSearchRequests: 0,
+              costUSD: 0,
+              tools: [],
+              bashCommands: [],
+              timestamp: event.timestamp ?? '',
+              speed: 'standard' as const,
+              deduplicationKey: dedupKey,
+              userMessage: '',
+              supplementaryAccounting: true,
+            }
+            continue
+          }
+          if (apiCallId) emittedApiCalls.add(apiCallId)
 
           const tools = toolRequests
             .map((t) => {
