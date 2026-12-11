@@ -57,13 +57,15 @@ function validReading(value: unknown): LastReading | undefined {
   }, new Date(r.at))
 }
 
-/** `writable` is false for a store written by a newer version: it is read as empty and left alone. */
-export async function loadLastReadings(): Promise<{ readings: LastReadings; writable: boolean }> {
+/** `writable` is false for a store written by a newer version: it is read as empty and left alone.
+ *  `unreadable` marks a store that is there but could not be read, as opposed to missing or not JSON. */
+export async function loadLastReadings(): Promise<{ readings: LastReadings; writable: boolean; unreadable?: true }> {
   let parsed: { version?: unknown; readings?: unknown }
   try {
     parsed = JSON.parse(await readFile(storePath(), 'utf8'))
-  } catch {
-    return { readings: {}, writable: true }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) return { readings: {}, writable: true }
+    return { readings: {}, writable: true, unreadable: true }
   }
   if (typeof parsed?.version === 'number' && parsed.version > VERSION) return { readings: {}, writable: false }
   const readings: LastReadings = {}

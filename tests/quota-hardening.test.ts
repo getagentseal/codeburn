@@ -239,3 +239,35 @@ describe.skipIf(process.platform === 'win32')('a CodeBurn killed while agy runs'
     expect(later.footerLines.join(' ')).toMatch(/^The Antigravity CLI did not answer within 10 seconds/)
   }, 30_000)
 })
+
+describe.skipIf(process.platform === 'win32')('without its record of attempts CodeBurn does not start agy', () => {
+  const ok = JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ name: 'G', buckets: [{ id: 'w', name: 'Weekly', remaining_fraction: 0.5 }] }] } } })
+  const read = async (runAgy: cli.AntigravityDeps['runAgy']) => {
+    const { toCommandProvider } = await import('../src/quota/index.js')
+    return toCommandProvider('antigravity', 'Antigravity', await cli.fetchAntigravityQuota({
+      platform: 'darwin', execFile: async () => ({ stdout: '' }), request: async () => null, findAgy: () => '/opt/bin/agy', runAgy,
+    }))
+  }
+
+  it.each([
+    ['written by a newer CodeBurn', (cache: string) => writeFileSync(join(cache, 'quota-last-readings.json'), '{"version":2,"readings":{}}'),
+      'CodeBurn did not start the Antigravity CLI: its record of when it last did was written by a newer CodeBurn. Update CodeBurn, then run this again.'],
+    ['in a folder that cannot be written', (cache: string) => chmodSync(cache, 0o500),
+      'CodeBurn did not start the Antigravity CLI: it could not read or save its record of when it last did. Check that the CodeBurn cache folder can be written, then run this again.'],
+    ['in a file that cannot be read', (cache: string) => writeFileSync(join(cache, 'quota-last-readings.json'), '{"version":1,"readings":{}}', { mode: 0o000 }),
+      'CodeBurn did not start the Antigravity CLI: it could not read or save its record of when it last did. Check that the CodeBurn cache folder can be written, then run this again.'],
+  ])('a record %s: agy is not started and the row says why, with no reconnect', async (_case, spoil, message) => {
+    const cache = folder()
+    vi.stubEnv('CODEBURN_CACHE_DIR', cache)
+    spoil(cache)
+    const runAgy = vi.fn(async () => ({ stdout: ok, stderr: '', code: 0, timedOut: false }))
+    try {
+      const row = await read(runAgy)
+      expect(runAgy).not.toHaveBeenCalled()
+      expect(row).toMatchObject({ available: false, state: 'unavailable', message })
+      expect(row.error).toBeUndefined()
+    } finally {
+      chmodSync(cache, 0o700)
+    }
+  })
+})

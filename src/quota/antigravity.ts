@@ -26,7 +26,7 @@ import { homedir, tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { loadLastReadings, saveLastReadings, type CliOutcome, type LastReading } from './last-reading.js'
+import { loadLastReadings, saveLastReadings, type CliOutcome, type LastReading, type LastReadings } from './last-reading.js'
 import { cleanLabel, fraction, sanitizeError } from './security.js'
 import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
@@ -231,13 +231,23 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
   })
 }
 
+// Without its record of attempts CodeBurn cannot keep agy to the limit, so it does not start agy; these say why.
+const STORE_NEWER = 'CodeBurn did not start the Antigravity CLI: its record of when it last did was written by a newer CodeBurn. Update CodeBurn, then run this again.'
+const STORE_UNUSABLE = 'CodeBurn did not start the Antigravity CLI: it could not read or save its record of when it last did. Check that the CodeBurn cache folder can be written, then run this again.'
+
+async function attemptStore(): Promise<LastReadings> {
+  const { readings, writable, unreadable } = await loadLastReadings()
+  if (!writable) throw new Error(STORE_NEWER)
+  if (unreadable) throw new Error(STORE_UNUSABLE)
+  return readings
+}
+
 const storedCliAttempts: AntigravityDeps['cliAttempts'] = {
-  last: async () => (await loadLastReadings()).readings[CLI_ATTEMPT_KEY] ?? null,
+  last: async () => (await attemptStore())[CLI_ATTEMPT_KEY] ?? null,
   record: async attempt => {
-    const { readings, writable } = await loadLastReadings()
-    if (!writable) return
+    const readings = await attemptStore()
     readings[CLI_ATTEMPT_KEY] = attempt
-    await saveLastReadings(readings)
+    await saveLastReadings(readings).catch(() => { throw new Error(STORE_UNUSABLE) })
   },
 }
 
@@ -560,6 +570,12 @@ async function readAgyUsage(deps: AntigravityDeps, file: string, env: NodeJS.Pro
   return { outcome: windows.length > 0 ? 'ok' : 'unreadable', windows }
 }
 
+/// Disconnected with no error, like any other agy failure, so the dock does not read it as "reconnect".
+function storeFailure(error: unknown): QuotaProvider {
+  const line = error instanceof Error && error.message === STORE_NEWER ? STORE_NEWER : STORE_UNUSABLE
+  return { ...empty('disconnected', 'unavailable'), footerLines: stepFooter([line]) }
+}
+
 function agyHash(file: string): string {
   return createHash('sha256').update(file).digest('hex').slice(0, 16)
 }
@@ -602,7 +618,8 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
   const agy = resolved.findAgy()
   if (!agy) return local
   const now = resolved.now().getTime()
-  let last = await resolved.cliAttempts.last().catch(() => null)
+  let last: LastReading | null
+  try { last = await resolved.cliAttempts.last() } catch (error) { return storeFailure(error) }
   if (last?.outcome === 'started' && now - Date.parse(last.at) >= AGY_RUN_LIMIT_MS) last = await endLeftover(resolved, last, agy)
   const lastAt = last ? Date.parse(last.at) : NaN
   let outcome: CliOutcome
@@ -622,7 +639,7 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
     // Recorded before agy starts, so a CodeBurn killed mid-run still leaves an attempt that counts against the limit.
     // ponytail: two callers at the same instant can both start agy (one extra start at most); a lock file if that matters.
     const attempt: LastReading = { at: new Date(now).toISOString(), windows: [], source: 'cli', outcome: 'started', run: { agy: agyHash(agy) } }
-    await resolved.cliAttempts.record(attempt).catch(() => {})
+    try { await resolved.cliAttempts.record(attempt) } catch (error) { return storeFailure(error) }
     let pidRecorded: Promise<void> = Promise.resolve()
     const result = await readAgyUsage(resolved, agy, agyEnvironment(process.env, resolved.platform), pid => {
       pidRecorded = resolved.cliAttempts.record({ ...attempt, run: { agy: agyHash(agy), pid } }).catch(() => {})
