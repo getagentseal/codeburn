@@ -2014,7 +2014,8 @@ export function antigravityFileUriPath(uri: string | undefined, windows = proces
   }
 }
 
-type AntigravityWorkspace = { path?: string; branch?: string }
+// `cwd` only when the conversation recorded the folder, never from a URI found in text.
+type AntigravityWorkspace = { path?: string; cwd?: string; branch?: string }
 
 // Conversation metadata: #1 workspaces {#1 folder URI, #2 git root URI,
 // #4 branch}, #7 workspace URIs. Without them, the first file:// URI in the
@@ -2028,7 +2029,7 @@ async function extractWorkspace(filePath: string): Promise<AntigravityWorkspace>
       ?? antigravityFileUriPath(protoFieldText(firstProtoField(workspace, 2)))
       ?? antigravityFileUriPath(protoFieldText(firstProtoField(fields, 7)))
     const branch = protoFieldText(firstProtoField(workspace, 4))
-    if (path) return { path, ...(branch ? { branch } : {}) }
+    if (path) return { path, cwd: path, ...(branch ? { branch } : {}) }
   }
 
   let text = rows.map(row => protoTextDecoder.decode(row)).join(' ')
@@ -2183,6 +2184,7 @@ function sanitizeProject(path: string): string {
 
 function applyAntigravityProject(call: ParsedProviderCall, source: SessionSource, workspace: AntigravityWorkspace): void {
   if (workspace.branch) call.gitBranch = workspace.branch
+  if (workspace.cwd) call.workingDirectory = workspace.cwd
   const projectPath = workspace.path
   if (projectPath) {
     call.projectPath = projectPath

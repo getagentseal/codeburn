@@ -450,6 +450,20 @@ describe('Antigravity conversation metadata', () => {
     expect(drive!.projectPath).toBe(antigravityFileUriPath('file:///c%3A/work/app'))
   })
 
+  it('gives the session the recorded workspace as its working directory, but not a path guessed from text', async () => {
+    if (!isSqliteAvailable()) return
+    const [byFolder] = await parseDb({ metadata: metadataBlob({ folder: '/work/app', gitRoot: '/work' }), gens: [[]] })
+    expect(byFolder!.workingDirectory).toBe('/work/app')
+    const [byList] = await parseDb({ metadata: metadataBlob({ uris: ['/listed'] }), gens: [[]] })
+    expect(byList!.workingDirectory).toBe('/listed')
+    const [byText] = await parseDb({ folder: '/plain/text', gens: [[]] })
+    expect(byText!.workingDirectory).toBeUndefined()
+    await makeDb({ metadata: metadataBlob({ folder: '/work/app' }), gens: [[]], firstResponse: 5 }, 'antigravity-cli', 'cwd-session')
+    const projects = await parseAllSessions({ start: new Date('2000-01-01T00:00:00Z'), end: new Date('2100-01-01T00:00:00Z') }, 'antigravity')
+    const session = projects.flatMap(p => p.sessions).find(s => s.sessionId === 'cwd-session')!
+    expect([session.workingDirectory, session.turns[0]!.assistantCalls.length]).toEqual(['/work/app', 1])
+  })
+
   it('links a helper to its parent, but not a fork or a battle-mode copy', async () => {
     if (!isSqliteAvailable()) return
     const helper = await makeDb({ metadata: metadataBlob({ folder: '/w', parent: 'parent-1', spec: {} }), gens: [[]] })
