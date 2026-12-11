@@ -204,8 +204,9 @@ export type ParsedApiCall = {
 
 /// Antigravity: what the conversation recorded about one entry of a call's
 /// `tools`, in the same order. `at`: when the step started (epoch ms); `ms`:
-/// how long it ran, only when both its start and its end were recorded.
-export type ToolStep = { at?: number; ms?: number }
+/// how long it ran, only when both its start and its end were recorded;
+/// `chars`: the size in bytes a file read recorded.
+export type ToolStep = { at?: number; ms?: number; chars?: number }
 
 /// A commit id as git prints it, and how many one shell call may carry.
 export const COMMIT_ID = /^[0-9a-f]{7,64}$/

@@ -409,6 +409,23 @@ describe('Antigravity session view', () => {
       .toEqual([['idle', 4, 120_000], ['slowCall', 3, 89_000]])
   })
 
+  it('gives a file read the size its result recorded', async () => {
+    if (!isSqliteAvailable()) return
+    const any = (type: string, value: Buffer) => msg([140, msg([2, msg([6, msg([1, `type.googleapis.com/exa.cortex.core.tools.${type}`], [2, value])])])])
+    createDb(join(conversations, 'reads.db'), {
+      gens: [gen('r1', [1, 2, 3], '2026-11-20T10:00:05Z')],
+      steps: [
+        prompt(0, '2026-11-20T10:00:00Z', 'p'),
+        { ...tool(1, 'read_file', { Path: '/r/a.ts' }), payload: any('ReadFile', msg([1, 40], [2, 12_345])) },
+        { ...tool(2, 'view_file', { AbsolutePath: '/r/b.ts' }), payload: any('ReadFile', msg([1, 3])) },
+        { ...tool(3, 'grep_search', { Query: 'x' }), payload: any('ReadFile', msg([2, 99])) },
+      ],
+    })
+    await stored('reads')
+    const why = await view('reads')
+    expect(why.turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.label, s.resultChars]] : []))).toEqual([['a.ts', 12_345], ['b.ts', 0], ['', 0]])
+  })
+
   it('finds no idle gap in a prompt that ran a helper', async () => {
     if (!isSqliteAvailable()) return
     createDb(join(conversations, 'waits.db'), {

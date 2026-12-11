@@ -46,7 +46,7 @@ function toolSteps(c: ParsedApiCall, at: number, start: number): Array<Extract<W
     const from = recorded?.at !== undefined ? recorded.at - start : at
     return {
       kind: 'tool' as const, start: from, end: from + (recorded?.ms ?? 0), name: toolName(name), label: path ? win32.basename(path) : command, isError: false,
-      detail: path ? { path } : command ? { command } : null, parent: -1, resultChars: 0, targeted: !!target,
+      detail: path ? { path } : command ? { command } : null, parent: -1, resultChars: recorded?.chars ?? 0, targeted: !!target,
     }
   })
   const targeted = steps.filter(s => s.targeted)

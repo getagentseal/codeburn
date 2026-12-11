@@ -1295,7 +1295,7 @@ function isToolCall(v: unknown): boolean {
 function isToolStep(v: unknown): boolean {
   if (!v || typeof v !== 'object') return false
   const o = v as Record<string, unknown>
-  return isOptionalNum(o['at']) && isOptionalNum(o['ms'])
+  return isOptionalNum(o['at']) && isOptionalNum(o['ms']) && isOptionalNum(o['chars'])
 }
 
 function isToolCallArray(v: unknown): boolean {

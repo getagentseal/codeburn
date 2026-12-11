@@ -993,7 +993,7 @@ const toolCallKinds: Record<string, { tool: string; key: string }> = {
   run_command: { tool: 'Bash', key: 'CommandLine' },
 }
 
-type StepResult = { text?: string; failed: boolean; added?: number; removed?: number }
+type StepResult = { text?: string; failed: boolean; added?: number; removed?: number; bytes?: number }
 
 // The command text itself is never kept (flags can carry secrets): only its git
 // calls, rebuilt by reducedGitCommand.
@@ -1005,7 +1005,7 @@ function antigravityToolCall(
   const kind = ownValue(toolCallKinds, toolName)
   const value = kind ? args?.[kind.key] : undefined
   if (!kind || typeof value !== 'string' || !value) return null
-  if (kind.tool !== 'Bash') return { call: { tool: kind.tool, file: value.slice(0, FILE_PATH_CAP) }, read: kind.tool === 'Read' ? undefined : result() }
+  if (kind.tool !== 'Bash') return { call: { tool: kind.tool, file: value.slice(0, FILE_PATH_CAP) }, read: result() }
   const command = value.slice(0, BASH_COMMAND_CAP)
   const cwd = typeof args?.['Cwd'] === 'string' ? args['Cwd'] : undefined
   const call: ToolCall = { tool: kind.tool }
@@ -1079,7 +1079,8 @@ function extractAntigravityToolFromStep(
     const toolFields = parseProtoFields(field.bytes)
     const toolName = protoFieldText(firstProtoField(toolFields, 2))
     if (!toolName || toolName === 'send_message') continue
-    ;(turn.toolSteps ??= []).push(toolStepTimes(fields))
+    const step = toolStepTimes(fields)
+    ;(turn.toolSteps ??= []).push(step)
 
     const rawArgs = protoFieldText(firstProtoField(toolFields, 3))
     let args: Record<string, unknown> | null = null
@@ -1095,6 +1096,7 @@ function extractAntigravityToolFromStep(
     if (status === 7 || (made?.call.tool === 'Bash' && made.read?.failed)) turn.toolErrors = (turn.toolErrors ?? 0) + 1
     if (made) {
       (turn.toolSequence ??= []).push([made.call])
+      if (made.call.tool === 'Read' && made.read?.bytes) step.chars = made.read.bytes
       if (made.read?.added) turn.locAdded = (turn.locAdded ?? 0) + made.read.added
       if (made.read?.removed) turn.locRemoved = (turn.locRemoved ?? 0) + made.read.removed
       if (status === 6 || status === 12) turn.interrupted = true
@@ -1541,7 +1543,8 @@ function typedRunFailed(run: readonly ProtoField[]): boolean {
 // A step's output text, whether its command exited non-zero or timed out and
 // the lines its edit added and removed: from the generic step (payload #140:
 // result #2 with text #1 and, in the Any at #6, a RunCommand, a FileEdit with
-// diff stats #4 {#1 added, #2 removed} or a whole typed Step) or the typed
+// diff stats #4 {#1 added, #2 removed}, a ReadFile with #2 its size in bytes,
+// or a whole typed Step) or the typed
 // run_command step itself (#28). Read one step at a time so no session's
 // outputs are held together.
 function antigravityStepResult(db: ReturnType<typeof openDatabase>, idx: number): StepResult | undefined {
@@ -1559,6 +1562,7 @@ function antigravityStepResult(db: ReturnType<typeof openDatabase>, idx: number)
       const stats = type === 'FileEdit' ? parseProtoFields(protoFieldBytes(firstProtoField(value, 4)) ?? new Uint8Array()) : []
       return {
         ...(text ? { text: protoTextDecoder.decode(text) } : {}),
+        ...(type === 'ReadFile' ? { bytes: protoFieldPositiveInteger(firstProtoField(value, 2)) } : {}),
         added: protoFieldPositiveInteger(firstProtoField(stats, 1)),
         removed: protoFieldPositiveInteger(firstProtoField(stats, 2)),
         failed: type === 'RunCommand'
