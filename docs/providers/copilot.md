@@ -68,6 +68,43 @@ names the project), and write no `assistant_usage_events` rows. Copilot CLI
   split a call's output between them and lose none. The part without the
   call's first event keeps its tokens and cost but does not count as a call. Events cached by an older
   parser carry no ids and serve as before until their journal is read again.
+- **Tool steps.** Each request in `assistant.message.toolRequests` is one entry
+  of the call's tools and tool sequence, in request order, under the common
+  name: `view` and `read_file` are `Read`, `edit` is `Edit`, `create` is
+  `Write`, `bash` is `Bash`, and the rest keep the names the reader already
+  gave them; calls cached under the old names serve under the common ones.
+  `view`, `edit` and `create` keep their `path`, `read_file`
+  its `filePath`, and `bash` its `command` (cut at 16,000 characters, as Claude
+  Code commands are); other tools keep only their name. The `bash` command
+  names still feed the shell command breakdown.
+- **Step outcomes.** `tool.execution_start` and `tool.execution_complete` are
+  matched to their request by `toolCallId` and read onto the request's call,
+  so a re-read of a growing journal equals a fresh read. A step started at its
+  start event and ran until its complete event. It failed when `success` is
+  false, labelled `denied` or `failure` from `error.code`, or when
+  `shellExecution.exitCode` is not 0, labelled `non-zero exit` with the code;
+  each failed step counts as a tool error. The step keeps the length of
+  `result.content`. Edit and create completions add `toolTelemetry.metrics`
+  `linesAdded` and `linesRemoved` to the call. A request with no complete event
+  has neither a length nor a failure. Neither the result text nor
+  `error.message` is stored. A malformed tool event loses only that step's
+  detail.
+- **Folder, branch and title.** The session's working directory is
+  `session.start` `context.cwd`, else `workspace.yaml` `cwd`; the project name
+  is still the folder's name. Because a CLI session carries its folder, sync
+  sends the folder's last part as the project name (`ai.project`) and checks
+  the folder against proxy paths for `ai.subscription_covered`, as it does for
+  every other tool that records a folder, and the files its edits name count
+  in the reworked-files list. Each call carries the branch in force when it
+  was made: `context.branch`, replaced by a later `session.context_changed`
+  branch. The title is the store's `sessions.summary`, else the first line of
+  `workspace.yaml` `name`, trimmed and cut to 200 characters like a Claude Code
+  title. A paired store row's `duration_ms` is its journal call's generation
+  time.
+- **Helpers and aborts.** A message with a top-level `agentId` is a helper
+  call; its type is the `agentType` of the `subagent.started` whose
+  `toolCallId` equals the message's `parentToolCallId`. An `abort` with reason
+  `user_initiated` marks the last call of the turn it names as interrupted.
 - **Exact after the session ends.** The `session.shutdown` rollup is the only
   token record. When no `assistant.message` in a leg carried `outputTokens`, the
   rollup call carries that leg's output as well as input and cache. It also

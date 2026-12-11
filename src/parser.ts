@@ -5,14 +5,14 @@ import { createHash } from 'crypto'
 import { performance } from 'node:perf_hooks'
 import { basename, dirname, join, resolve, sep } from 'path'
 import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines } from './fs-utils.js'
-import { billableOutputTokens, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, findUnpricedModels, hasPriceDiscounts } from './models.js'
+import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, findUnpricedModels, hasPriceDiscounts } from './models.js'
 import { resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
 import { applyCodexSessionNames } from './codex-session-index.js'
 import { applyClaudeIdentities, identityLogPath, observeClaudeIdentities } from './claude-identity.js'
 import { normalizeContentBlocks, flatSlice, flatString } from './content-utils.js'
 import { estimateTokensFromChars } from './token-estimate.js'
 import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider, safeDiscoverSessions } from './providers/index.js'
-import { copilotChatStorageKey } from './providers/copilot.js'
+import { CLI_TOOL_NAMES, copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
 import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, resetAntigravitySideData, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
@@ -93,6 +93,7 @@ import { BASH_COMMAND_CAP, FILE_PATH_CAP } from './types.js'
 import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
+import { inferSessionProvider } from './session-output.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -3357,10 +3358,18 @@ function groupCopilotJournalTurns(turns: CachedTurn[], dateRange?: DateRange): C
       const merged = callKey ? callByApi.get(callKey) : undefined
       if (merged) {
         for (const k of Object.keys(merged.usage) as Array<keyof CachedUsage>) merged.usage[k] += c.usage[k]
+        if (merged.toolSteps || c.toolSteps) {
+          merged.toolSteps = [...(merged.toolSteps ?? merged.tools.map(() => ({}))), ...(c.toolSteps ?? c.tools.map(() => ({})))]
+        }
+        if (c.toolErrors) merged.toolErrors = (merged.toolErrors ?? 0) + c.toolErrors
+        if (c.interrupted) merged.interrupted = true
+        if (c.locAdded) merged.locAdded = (merged.locAdded ?? 0) + c.locAdded
+        if (c.locRemoved) merged.locRemoved = (merged.locRemoved ?? 0) + c.locRemoved
         merged.tools.push(...c.tools)
         merged.bashCommands.push(...c.bashCommands)
         merged.skills.push(...c.skills)
         for (const a of c.subagentTypes ?? []) if (!merged.subagentTypes?.includes(a)) merged.subagentTypes = [...(merged.subagentTypes ?? []), a]
+        if (c.toolSequence?.length) merged.toolSequence = [...(merged.toolSequence ?? []), ...c.toolSequence]
         continue
       }
       const call = c.apiCallId
@@ -3382,6 +3391,13 @@ function groupCopilotJournalTurns(turns: CachedTurn[], dateRange?: DateRange): C
     }
   }
   return out
+}
+// Calls cached before CLI tools took the common names serve under them too,
+// so a period spanning the change shows each tool under one name.
+function withCliToolNames(turns: CachedTurn[]): CachedTurn[] {
+  const renamed = (tool: string) => ownValue(CLI_TOOL_NAMES, tool) ?? tool
+  if (!turns.some(t => t.calls.some(c => c.tools.some(tool => renamed(tool) !== tool)))) return turns
+  return turns.map(t => ({ ...t, calls: t.calls.map(c => c.tools.some(tool => renamed(tool) !== tool) ? { ...c, tools: c.tools.map(renamed) } : c) }))
 }
 // Local calendar day of an epoch ms value, matching day-aggregator's local
 // bucketing (not UTC): the fold must not move a turn across the boundary the
@@ -4602,6 +4618,7 @@ export async function parseProviderSources(
     supplementaryStoreKeys: Set<string>
     turnOwnedOutputKeys: Set<string>
     billedTwinKeys: Set<string>
+    twinGenerationMs: Map<string, number>
     sessionProject: Map<string, string>
     storeProject: Map<string, string>
     nanRollupFallbackTs: Map<string, string>
@@ -4620,7 +4637,7 @@ export async function parseProviderSources(
     const storeKeys = new Set<string>()
     const storeCalls = new Map<string, CopilotStamped[]>()
     const rollupLegs = new Map<string, Array<CopilotStamped & { rawTs: string; compactedAtMs: number }>>()
-    const storeRowIds = new Map<string, Array<{ ts: number; dedupKey: string; stamped: CopilotStamped; billed: boolean }>>()
+    const storeRowIds = new Map<string, Array<{ ts: number; dedupKey: string; stamped: CopilotStamped; billed: boolean; generationMs?: number }>>()
     // One pairing candidate per journal API call, stamped at its first event
     // (an event without an apiCallId is a candidate of its own, as before):
     // whether any of its events carried output, and how serve time finds it.
@@ -4770,7 +4787,7 @@ export async function parseProviderSources(
             storeCalls.set(aggKey, list)
             if (!isCompaction) {
               const ids = storeRowIds.get(aggKey) ?? []
-              ids.push({ ts, dedupKey: c.deduplicationKey, stamped, billed: isBilledStoreRow(c) })
+              ids.push({ ts, dedupKey: c.deduplicationKey, stamped, billed: isBilledStoreRow(c), generationMs: c.generationMs })
               storeRowIds.set(aggKey, ids)
             }
             if (c.project && !storeProject.has(turn.sessionId)) storeProject.set(turn.sessionId, c.project)
@@ -4803,6 +4820,8 @@ export async function parseProviderSources(
     const supplementaryStoreKeys = new Set<string>()
     const turnOwnedOutputKeys = new Set<string>()
     const billedTwinKeys = new Set<string>()
+    // A paired row's request time moves to its journal call, so it counts once.
+    const twinGenerationMs = new Map<string, number>()
     for (const [aggKey, ids] of storeRowIds) {
       const callTs = perTurnTs.get(aggKey)
       if (!callTs?.length) continue
@@ -4815,6 +4834,7 @@ export async function parseProviderSources(
         if (Math.abs(d) <= PAIR_WINDOW_MS) {
           supplementaryStoreKeys.add(ids[i]!.dedupKey)
           if (ids[i]!.billed) billedTwinKeys.add(callTs[j]!.twinKey)
+          if (ids[i]!.generationMs !== undefined) twinGenerationMs.set(callTs[j]!.twinKey, ids[i]!.generationMs!)
           if (callTs[j]!.hasOutput && ids[i]!.stamped.output > 0) {
             ids[i]!.stamped.output = 0
             turnOwnedOutputKeys.add(ids[i]!.dedupKey)
@@ -4828,7 +4848,7 @@ export async function parseProviderSources(
         }
       }
     }
-    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, billedTwinKeys, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
+    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, billedTwinKeys, twinGenerationMs, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
   }
   const copilotServeProject = (sessionId: string): string | undefined =>
     copilotRecon
@@ -4845,8 +4865,14 @@ export async function parseProviderSources(
         changed = true
         continue
       }
-      if (copilotRecon.billedTwinKeys.has(c.apiCallId ? `api:${turn.sessionId}\n${c.model}\n${c.apiCallId}` : c.deduplicationKey)) {
-        kept.push({ ...c, costUSD: 0 })
+      const twinKey = c.apiCallId ? `api:${turn.sessionId}\n${c.model}\n${c.apiCallId}` : c.deduplicationKey
+      const generationMs = c.supplementaryAccounting ? undefined : copilotRecon.twinGenerationMs.get(twinKey)
+      if (copilotRecon.billedTwinKeys.has(twinKey) || generationMs !== undefined) {
+        kept.push({
+          ...c,
+          ...(copilotRecon.billedTwinKeys.has(twinKey) ? { costUSD: 0 } : {}),
+          ...(generationMs !== undefined ? { generationMs } : {}),
+        })
         changed = true
         continue
       }
@@ -4890,6 +4916,10 @@ export async function parseProviderSources(
           served = { ...served, usage: { ...served.usage, outputTokens: 0 } }
         }
         if (isBilledStoreRow(c)) served = { ...served, costUSD: creditsToUsd(nanoAiuToCredits(c.nanoAiu!)) }
+        if (c.generationMs !== undefined && copilotRecon.supplementaryStoreKeys.has(c.deduplicationKey)) {
+          const { generationMs: _moved, ...rest } = served
+          served = rest
+        }
         if (served !== c) {
           kept.push(served)
           changed = true
@@ -4935,7 +4965,7 @@ export async function parseProviderSources(
     return { ...turn, calls: kept, ...(kept[0] !== turn.calls[0] ? { timestamp: kept[0]!.timestamp } : {}) }
   }
   const servedTurnsOf = (path: string, file: CachedFile): CachedTurn[] =>
-    providerName === 'copilot' && basename(path) === 'events.jsonl' ? groupCopilotJournalTurns(file.turns, dateRange) : file.turns
+    providerName === 'copilot' && basename(path) === 'events.jsonl' ? groupCopilotJournalTurns(withCliToolNames(file.turns), dateRange) : file.turns
   const serveTurn = (rawTurn: CachedTurn): CachedTurn | null => {
     if (quickdeskMetered?.has(rawTurn.sessionId) && rawTurn.calls.every(c => c.deduplicationKey.startsWith('quickdesk-est:'))) return null
     const own = withoutCopies(rawTurn)
@@ -5284,7 +5314,10 @@ export async function parseProviderSources(
     // apiCalls 0 by design but their tokens/cost are real and must serve.
     if (session.apiCalls > 0 || session.totalCostUSD > 0 || session.totalInputTokens + session.totalOutputTokens + session.totalCacheReadTokens + session.totalCacheWriteTokens + session.totalReasoningTokens > 0) {
       const absFromPath = projectPath ? normalizeAbsProjectPathKey(projectPath) : null
-      const absFromWd = workingDirectory ? normalizeAbsProjectPathKey(workingDirectory) : null
+      // A Copilot session's folder is for yield and the session view; its
+      // project row stays the name it had, so sessions with and without a
+      // recorded folder share one row.
+      const absFromWd = workingDirectory && providerName !== 'copilot' ? normalizeAbsProjectPathKey(workingDirectory) : null
       const absKey = absFromPath ?? absFromWd
       const groupKey = absKey ? `path:${absKey}` : `label:${project}`
       const resolvedPath = absFromPath ? projectPath : (absFromWd ? workingDirectory : projectPath)
@@ -5959,7 +5992,9 @@ function foldInto(existing: ProjectSummary, p: ProjectSummary): void {
 export function crossProviderProjectKey(p: ProjectSummary): string {
   const fromPath = normalizeAbsProjectPathKey(p.projectPath)
   if (fromPath) return `path:${fromPath}`
-  const wd = p.sessions.map(s => s.workingDirectory).find(w => typeof w === 'string' && w.trim())
+  // A Copilot session's folder is for yield and the session view, not for
+  // which row a project merges into (see the project grouping above).
+  const wd = p.sessions.filter(s => inferSessionProvider(s) !== 'copilot').map(s => s.workingDirectory).find(w => typeof w === 'string' && w.trim())
   if (wd) {
     const fromWd = normalizeAbsProjectPathKey(wd)
     if (fromWd) return `path:${fromWd}`
