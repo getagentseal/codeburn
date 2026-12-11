@@ -1416,8 +1416,6 @@ function buildCallsFromSqliteGenMetadata(
   const positions: Array<number | undefined> = []
   const seenResponseIds = new Set<string>()
   const modelCalls: Array<{ at?: number; time: number; model: string; estimated: boolean }> = []
-  // The model a failed attempt (a generation with no tokens) names, by its execution id (#4).
-  const attempts = new Map<string, { model: string; estimated: boolean }>()
   const generations: Array<{ call: ParsedProviderCall; exec?: string; steps: number[] }> = []
 
   for (const row of rows) {
@@ -1449,12 +1447,7 @@ function buildCallsFromSqliteGenMetadata(
       : ''
 
     const call = buildCallFromSqliteGenMetadataRow(cascadeId, row, rootFields, turnTools, firstStepTimestamp, userMessage)
-    if (!call) {
-      const exec = protoFieldText(firstProtoField(rootFields, 4))
-      const model = antigravitySqliteModel(parseProtoFields(protoFieldBytes(firstProtoField(rootFields, 1)) ?? new Uint8Array()))
-      if (exec && model.model !== 'unknown') attempts.set(exec, model)
-      continue
-    }
+    if (!call) continue
     // #7 is the model's only on a model step: a tool step carries its own.
     const spent = firstStep?.step_type === PLANNER_RESPONSE_STEP_TYPE ? side(() => antigravitySideData.generationMs(call.timestamp, firstStep.metadata)) : undefined
     if (spent !== undefined) call.generationMs = spent
@@ -1510,9 +1503,8 @@ function buildCallsFromSqliteGenMetadata(
   // In a conversation with calls, a prompt whose model call failed without
   // recording tokens has none: an error-message step follows it before the next
   // prompt. It gets one call of no tokens, priced at nothing, at the error's
-  // time, with the cause the error records, placed in the prompt's order. Its
-  // model is the one the failed attempt of the error's run names, else the
-  // nearest earlier call's.
+  // time, with the cause the error records, placed in the prompt's order, on
+  // the model of the nearest earlier call (the first call's when it comes first).
   const answered = new Set(calls.map((call, i) => promptOf(positions[i], Date.parse(call.timestamp))))
   if (calls.length > 0) prompts.forEach((prompt, i) => {
     if (answered.has(prompt)) return
@@ -1521,8 +1513,7 @@ function buildCallsFromSqliteGenMetadata(
     if (!error) return
     const timestamp = protoTimestampToIso(firstProtoField(parseProtoFields(genMetadataDataBytes(error.metadata ?? '')), 1))
       || (Number.isNaN(prompt.time) ? '' : new Date(prompt.time).toISOString())
-    const run = runs.filter(r => r.last >= error.idx).sort((a, b) => a.last - b.last)[0]
-    const source = (run && attempts.get(run.exec)) ?? compactionModelSource(modelCalls, error.idx, Date.parse(timestamp))
+    const source = compactionModelSource(modelCalls, error.idx, Date.parse(timestamp))
     const failure = side(() => failureAt(error.idx)) ?? 'API error'
     const call = { ...antigravityUsageCall(cascadeId, `failed:${error.idx}`, source?.model ?? 'unknown', source?.estimated ?? false, NO_USAGE, timestamp, userMessage), failure }
     const before = calls.findIndex((other, j) => (promptOf(positions[j], Date.parse(other.timestamp))?.idx ?? -1) > prompt.idx)

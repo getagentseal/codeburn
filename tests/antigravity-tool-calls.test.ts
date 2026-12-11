@@ -789,8 +789,9 @@ describe('Antigravity prompts whose model call failed', () => {
     ])
     const failed = calls.filter(c => c.failure)
     for (const call of failed) expect([call.inputTokens, call.outputTokens, call.reasoningTokens, call.cacheReadInputTokens, call.cacheCreationInputTokens, call.costUSD]).toEqual([0, 0, 0, 0, 0, 0])
-    // The attempt that run-2 made names its model; the others take the nearest earlier call's.
-    expect(failed.map(c => c.model)).toEqual(['gemini-3-flash', calls[2]!.model, calls[2]!.model, calls[2]!.model])
+    // The nearest earlier call's model, whatever the failed attempt's generation names.
+    expect(failed.map(c => c.model)).toEqual([calls[0]!.model, calls[2]!.model, calls[2]!.model, calls[2]!.model])
+    expect(failed.map(c => c.model)).not.toContain('gemini-3-flash')
     expect(JSON.stringify(calls)).not.toContain('SECRET-ERROR-TEXT')
     clearSessionCache()
     const session = (await parseAllSessions(all, 'antigravity')).flatMap(p => p.sessions).find(s => s.sessionId === 'failing')!
@@ -811,6 +812,12 @@ describe('Antigravity prompts whose model call failed', () => {
     const sessions = (await parseAllSessions(all, 'antigravity')).flatMap(p => p.sessions)
     const failedKeys = sessions.flatMap(s => s.turns.flatMap(t => t.assistantCalls.map(c => c.deduplicationKey))).filter(k => k.includes(':failed:'))
     expect(failedKeys.sort()).toEqual(['antigravity:other-f:failed:3', 'antigravity:parent-f:failed:3'])
+  })
+
+  it('gives a failed first prompt the first call\'s model, at the start of the conversation', async () => {
+    if (!isSqliteAvailable()) return
+    const calls = await parseDb({ metadata: metadataBlob({ folder: '/w' }), gens: [[3]], rawGens: [attempt('run-1', 'Gemini 3 Flash')], steps: [prompt(0, 'too early'), failure(1, 'UNAVAILABLE'), prompt(2, 'works'), { idx: 3, tool: 'list_dir', args: {}, at: T + 3 }] })
+    expect(calls.map(c => [key(c), c.userMessage, c.model])).toEqual([['failed:1', 'too early', calls[1]!.model], ['fixture-response-1', 'works', calls[1]!.model]])
   })
 
   it('gives a conversation whose every prompt failed no session', async () => {
