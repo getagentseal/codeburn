@@ -98,25 +98,48 @@ describe('with no ps or lsof in the system folders, as on a Windows host', () =>
   })
 })
 
-describe.skipIf(process.platform === 'win32')('on Windows the whole process tree is ended', () => {
+// The fake agy is node itself, so this runs on every platform: `node usage --json` runs usage.js from the home folder.
+describe('on Windows the whole process tree is ended, only while agy itself runs', () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
   afterEach(() => { Object.defineProperty(process, 'platform', platform) })
 
-  it('a timeout asks taskkill from System32 to end agy and everything it started', async () => {
-    const dir = folder()
-    const script = join(dir, 'agy')
-    writeFileSync(script, `#!/bin/sh\necho $$ > "${dir}/pid"\nexec sleep 30\n`, { mode: 0o755 })
+  function runAsWindows(usage: string, limits: { stopAfterMs: number; killAfterMs: number }) {
+    const home = folder()
+    writeFileSync(join(home, 'usage.js'), usage)
+    vi.stubEnv('HOME', home)
+    vi.stubEnv('USERPROFILE', home)
     spawnSyncCalls.length = 0
+    let pid = 0
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
-    const run = cli.runAgyUsage(script, { PATH: '/usr/bin:/bin', SystemRoot: 'C:\\Windows' }, { stopAfterMs: 500, killAfterMs: 200 })
+    const run = cli.runAgyUsage(process.execPath, { SystemRoot: 'C:\\Windows' }, limits, id => { pid = id; started.push(id) })
     Object.defineProperty(process, 'platform', platform)
+    const taskkills = () => spawnSyncCalls.filter(call => String(call[0]).endsWith('taskkill.exe'))
+    return { home, run, pid: () => pid, taskkills }
+  }
+
+  it('agy still running at the deadline: taskkill from System32 ends agy and everything it started, once', async () => {
+    const { run, pid, taskkills } = runAsWindows('setTimeout(() => {}, 60000)\n', { stopAfterMs: 500, killAfterMs: 200 })
+    expect((await run).timedOut).toBe(true)
+    expect(taskkills()).toHaveLength(1)
+    expect(taskkills()[0]![0]).toMatch(/^C:\\Windows[\\/]System32[\\/]taskkill\.exe$/)
+    expect(taskkills()[0]![1]).toEqual(['/T', '/F', '/PID', String(pid())])
+  })
+
+  it('agy exited while a program it started holds the pipe: its answer is read and nothing is killed by its id', async () => {
+    const { home, run, taskkills } = runAsWindows(`const { spawn } = require('node:child_process')
+const { writeFileSync } = require('node:fs')
+const { join } = require('node:path')
+const held = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true, windowsHide: true })
+writeFileSync(join(__dirname, 'held'), String(held.pid))
+held.unref()
+process.stdout.write('{"status":"SUCCESS"}')
+`, { stopAfterMs: 5_000, killAfterMs: 200 })
+    const begun = Date.now()
     const result = await run
-    const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'))
-    started.push(pid)
-    expect(result.timedOut).toBe(true)
-    const taskkill = spawnSyncCalls.find(call => String(call[0]).endsWith('taskkill.exe'))
-    expect(taskkill?.[0]).toMatch(/^C:\\Windows[\\/]System32[\\/]taskkill\.exe$/)
-    expect(taskkill?.[1]).toEqual(['/T', '/F', '/PID', String(pid)])
+    started.push(Number(readFileSync(join(home, 'held'), 'utf8')))
+    expect(Date.now() - begun).toBeLessThan(4_000)
+    expect(result).toMatchObject({ stdout: '{"status":"SUCCESS"}', code: 0, timedOut: false })
+    expect(taskkills()).toHaveLength(0)
   })
 })
 

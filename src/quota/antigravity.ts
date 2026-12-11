@@ -179,7 +179,8 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     const signal = (sig: NodeJS.Signals) => {
       if (!posix) {
         // Windows has no group to signal and no gentle stop: taskkill ends agy and everything it started, once.
-        if (treeEnded || !child.pid) return
+        // Once agy has exited its id can be another program's, so anything it left running is out of reach here.
+        if (treeEnded || !child.pid || child.exitCode !== null || child.signalCode !== null) return
         treeEnded = true
         if (spawnSync(system32('taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: 5_000 }).status !== 0) child.kill(sig)
         return
