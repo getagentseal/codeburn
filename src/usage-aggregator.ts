@@ -22,7 +22,7 @@ import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider } from './session-output.js'
 import { getDateRange } from './cli-date.js'
 import { activityStreak } from './streak.js'
-import { getDaysInRange, ensureCacheHydrated, loadDailyCache, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
+import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory } from './granular-history.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
@@ -255,12 +255,23 @@ async function hydrateCache(): Promise<DailyCache> {
   }
 }
 
-/// A provider-scoped read normally loads the cache as-is, but a provider the
-/// cache still owes a re-derive would be served its old version's days, so
-/// that read pays the same hydrate a full report runs.
+/// A provider-scoped read loads the cache as-is, except that a provider the
+/// cache still owes a re-derive gets its slices re-derived in memory from its
+/// own parse over the backfill window, so its old version's days are never
+/// served.
 export async function loadDailyCacheForProvider(provider: string): Promise<DailyCache> {
   const cache = await loadDailyCache()
-  return cache.pendingRederive?.includes(provider) ? hydrateCache() : cache
+  if (!cache.pendingRederive?.includes(provider)) return cache
+  const now = new Date()
+  const range: DateRange = {
+    start: new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS),
+    end: new Date(new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - 1),
+  }
+  const projects: ProjectSummary[] = []
+  for (const p of provider === 'cursor-agent' ? [provider, 'cursor'] : [provider]) {
+    projects.push(...await parseAllSessions(range, p, { includeAggregateOnly: true }))
+  }
+  return withProviderRederived(cache, provider, daysInRange(aggregateProjectsIntoDays(projects), range))
 }
 
 /**

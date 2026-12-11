@@ -1816,6 +1816,97 @@ export function daysInRange(days: DailyEntry[], range: DateRange, dateKeyFn: (da
   return days.filter(d => d.date >= first && d.date <= last)
 }
 
+/// The complete re-derive's merge of fresh days over the cache baseline.
+async function rederivedDays(
+  freshDays: DailyEntry[],
+  baseline: DailyEntry[],
+  pendingRederive: ReadonlySet<string> | undefined,
+  tzSubtraction?: ReadonlyMap<string, ReadonlyMap<string, ProviderDaySlice>>,
+  guardPartialSurvival = true,
+): Promise<DailyEntry[]> {
+  let carriedBaseline = baseline
+  const freshProviders = new Map(freshDays.map(d => [d.date, d.providers]))
+  // v73 moved Cursor IDE chat transcripts from cursor-agent to cursor. A day
+  // the fresh parse explains with a cursor slice and no cursor-agent slice
+  // is that move, not pruned history, so the old cursor-agent slice goes.
+  if (pendingRederive?.has('cursor-agent')) {
+    carriedBaseline = carriedBaseline.flatMap(day => {
+      const fresh = freshProviders.get(day.date)
+      if (!day.providers['cursor-agent'] || !fresh || fresh['cursor-agent'] || !fresh['cursor'] || !hasSliceData(fresh['cursor'])) return [day]
+      const copy = structuredClone(day)
+      subtractSliceFromDay(copy, 'cursor-agent', copy.providers['cursor-agent'])
+      return hasPositiveDayContent(copy) ? [copy] : []
+    })
+  }
+  // A pending provider's new accounting can empty a settled day outright (a
+  // Codex day of rate-limit pings, a Goose session moved across midnight,
+  // a Quick Desktop estimate its metrics replaced), and the merge would
+  // carry that slice as pruned history. Sources are pruned oldest first,
+  // so a day on or after the provider's earliest fresh day still has its
+  // sources: its missing slice goes on this one re-derive. Days before it
+  // stay carried. TRADE-OFF: a user who deleted one mid-history source
+  // file loses that day's carried slice once.
+  if (pendingRederive) {
+    const earliestFresh = new Map<string, string>()
+    for (const d of freshDays) {
+      for (const [provider, slice] of Object.entries(d.providers)) {
+        const seen = earliestFresh.get(provider)
+        if (pendingRederive.has(provider) && hasSliceData(slice) && (seen === undefined || d.date < seen)) earliestFresh.set(provider, d.date)
+      }
+    }
+    carriedBaseline = carriedBaseline.flatMap(day => {
+      const fresh = freshProviders.get(day.date)
+      const emptied = Object.keys(day.providers).filter(provider => {
+        const earliest = earliestFresh.get(provider)
+        return earliest !== undefined && day.date >= earliest && !fresh?.[provider]
+      })
+      if (emptied.length === 0) return [day]
+      const copy = structuredClone(day)
+      for (const provider of emptied) subtractSliceFromDay(copy, provider, copy.providers[provider])
+      return hasPositiveDayContent(copy) ? [copy] : []
+    })
+  }
+  return mergeDayEntries(freshDays, await withoutImportReplacedSlices(carriedBaseline), true, tzSubtraction, guardPartialSurvival, pendingRederive)
+}
+
+/// The cache as the complete re-derive would leave `provider`'s slices, built
+/// in memory from that provider's own fresh days over the backfill window (for
+/// cursor-agent, cursor's days too: the re-derive reads them). Other
+/// providers' slices and the file are untouched.
+export async function withProviderRederived(cache: DailyCache, provider: string, freshDays: DailyEntry[]): Promise<DailyCache> {
+  const sliceOf = (day: DailyEntry) => Object.hasOwn(day.providers, provider) ? day.providers[provider] : undefined
+  const blank = (date: string): DailyEntry => ({
+    date, cost: 0, savingsUSD: 0, calls: 0, sessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+    editTurns: 0, oneShotTurns: 0, models: {}, categories: {}, providers: {},
+  })
+  const baseline: DailyEntry[] = []
+  const byDate = new Map<string, DailyEntry>()
+  for (const day of cache.days) {
+    const slice = sliceOf(day)
+    if (!slice) {
+      byDate.set(day.date, day)
+      continue
+    }
+    const own = blank(day.date)
+    addSliceIntoDay(own, provider, slice)
+    baseline.push(own)
+    const rest = structuredClone(day)
+    subtractSliceFromDay(rest, provider, slice)
+    byDate.set(day.date, rest)
+  }
+  for (const day of await rederivedDays(freshDays, baseline, new Set([provider]))) {
+    const slice = sliceOf(day)
+    if (!slice) continue
+    const target = byDate.get(day.date) ?? blank(day.date)
+    addSliceIntoDay(target, provider, slice)
+    if (day.carried) target.carried = true
+    byDate.set(day.date, target)
+  }
+  const untouched = new Set(cache.days)
+  const days = [...byDate.values()].filter(day => untouched.has(day) || hasPositiveDayContent(day))
+  return { ...cache, days: days.sort((a, b) => a.date.localeCompare(b.date)) }
+}
+
 export async function ensureCacheHydrated(
   parseSessions: (range: DateRange) => Promise<ProjectSummary[]>,
   aggregateDays: (projects: ProjectSummary[]) => DailyEntry[],
@@ -1906,7 +1997,9 @@ export async function ensureCacheHydrated(
       c = { ...c, lastComputedDate: toDateString(pulledBack) }
     }
 
-    // Three reasons to re-derive the whole retention window:
+    // Four reasons to re-derive the whole retention window (the fourth: a
+    // provider is still listed in pendingRederive, which a cache already marked
+    // complete would otherwise never spend):
     //  1. Savings config changed — cached `savingsUSD` totals are stale.
     //  2. The cache was never finalized against a COMPLETE session parse (an old
     //     pre-marker cache, an adoption from older cache files, or one frozen
@@ -1924,7 +2017,7 @@ export async function ensureCacheHydrated(
     // into permanently lost history.
     const tzKey = currentTzKey()
     const tzChanged = c.tzKey !== undefined && c.tzKey !== tzKey
-    if (c.savingsConfigHash !== savingsConfigHash || c.complete !== true || tzChanged) {
+    if (c.savingsConfigHash !== savingsConfigHash || c.complete !== true || tzChanged || (c.pendingRederive?.length ?? 0) > 0) {
       const baseline = c.days
       const priorWatermark = c.lastComputedDate
       const backfillStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS)
@@ -1988,51 +2081,10 @@ export async function ensureCacheHydrated(
         }
       }
       const pendingRederive = c.pendingRederive?.length ? new Set(c.pendingRederive) : undefined
-      const freshProviders = new Map(freshDays.map(d => [d.date, d.providers]))
-      // v73 moved Cursor IDE chat transcripts from cursor-agent to cursor. A day
-      // the fresh parse explains with a cursor slice and no cursor-agent slice
-      // is that move, not pruned history, so the old cursor-agent slice goes.
-      if (parseWasComplete && pendingRederive?.has('cursor-agent')) {
-        carriedBaseline = carriedBaseline.flatMap(day => {
-          const fresh = freshProviders.get(day.date)
-          if (!day.providers['cursor-agent'] || !fresh || fresh['cursor-agent'] || !fresh['cursor'] || !hasSliceData(fresh['cursor'])) return [day]
-          const copy = structuredClone(day)
-          subtractSliceFromDay(copy, 'cursor-agent', copy.providers['cursor-agent'])
-          return hasPositiveDayContent(copy) ? [copy] : []
-        })
-      }
-      // A pending provider's new accounting can empty a settled day outright (a
-      // Codex day of rate-limit pings, a Goose session moved across midnight,
-      // a Quick Desktop estimate its metrics replaced), and the merge would
-      // carry that slice as pruned history. Sources are pruned oldest first,
-      // so a day on or after the provider's earliest fresh day still has its
-      // sources: its missing slice goes on this one re-derive. Days before it
-      // stay carried. TRADE-OFF: a user who deleted one mid-history source
-      // file loses that day's carried slice once.
-      if (parseWasComplete && pendingRederive) {
-        const earliestFresh = new Map<string, string>()
-        for (const d of freshDays) {
-          for (const [provider, slice] of Object.entries(d.providers)) {
-            const seen = earliestFresh.get(provider)
-            if (pendingRederive.has(provider) && hasSliceData(slice) && (seen === undefined || d.date < seen)) earliestFresh.set(provider, d.date)
-          }
-        }
-        carriedBaseline = carriedBaseline.flatMap(day => {
-          const fresh = freshProviders.get(day.date)
-          const emptied = Object.keys(day.providers).filter(provider => {
-            const earliest = earliestFresh.get(provider)
-            return earliest !== undefined && day.date >= earliest && !fresh?.[provider]
-          })
-          if (emptied.length === 0) return [day]
-          const copy = structuredClone(day)
-          for (const provider of emptied) subtractSliceFromDay(copy, provider, copy.providers[provider])
-          return hasPositiveDayContent(copy) ? [copy] : []
-        })
-      }
       // Without the subtraction an old-zone slice is never a partial survivor
       // of the fresh one, so the guard would swap a shifted day back in.
       const merged = parseWasComplete
-        ? mergeDayEntries(freshDays, await withoutImportReplacedSlices(carriedBaseline), true, tzSubtraction, !tzChanged || tzSubtraction !== undefined, pendingRederive)
+        ? await rederivedDays(freshDays, carriedBaseline, pendingRederive, tzSubtraction, !tzChanged || tzSubtraction !== undefined)
         : mergeDayEntries(baseline, freshDays, false)
       // Only the complete re-derive re-parses the whole window, so freshDays is
       // the authoritative record set and every non-carried merged day should be
