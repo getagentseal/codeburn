@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rm } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, posix, win32 } from 'path'
 import { createRequire } from 'node:module'
@@ -129,6 +129,20 @@ function writeDb(dbPath: string, opts: DbOptions): void {
     for (const step of opts.steps) {
       db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)')
         .run(step.idx, 0, step.status ?? 3, stepMetadata(step), stepPayload(step))
+    }
+  } finally {
+    db.close()
+  }
+}
+
+function writeSummaries(path: string, rows: Array<{ id: string; parent?: string; battle?: string; title?: string; raw?: Buffer }>): void {
+  const { DatabaseSync: Database } = requireForTest('node:sqlite')
+  const db = new Database(path) as TestDb
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "", parent_conversation_id text NOT NULL DEFAULT "", battle_id text NOT NULL DEFAULT "", raw_summary blob, PRIMARY KEY (conversation_id))')
+    for (const row of rows) {
+      db.prepare('INSERT OR REPLACE INTO conversation_summaries (conversation_id, title, parent_conversation_id, battle_id, raw_summary) VALUES (?, ?, ?, ?, ?)')
+        .run(row.id, row.title ?? '', row.parent ?? '', row.battle ?? '', row.raw ?? null)
     }
   } finally {
     db.close()
@@ -473,6 +487,31 @@ describe('Antigravity conversation metadata', () => {
     const plain = await makeDb({ folder: '/w', gens: [[]] })
     expect(antigravityLineageForSource(helper)).toEqual({ parentSessionId: 'parent-1', role: 'child', evidence: 'provider-recorded' })
     for (const path of [fork, battle, noSpec, plain]) expect(antigravityLineageForSource(path)).toBeUndefined()
+  })
+
+  it('links a helper whose conversation it cannot read from the summary store or the helper list of its parent', async () => {
+    if (!isSqliteAvailable()) return
+    const app = join(home, '.gemini', 'antigravity')
+    await mkdir(join(app, 'conversations'), { recursive: true })
+    for (const id of ['stored-helper', 'listed-helper', 'battle-arm', 'unknown', 'self']) await writeFile(join(app, 'conversations', `${id}.pb`), 'opaque')
+    writeSummaries(join(app, 'conversation_summaries.db'), [
+      { id: 'stored-helper', parent: 'parent-a' },
+      { id: 'battle-arm', parent: 'parent-a', battle: 'b1' },
+      { id: 'self', parent: 'self' },
+      { id: 'unknown' },
+    ])
+    for (const [parent, child, spawn] of [['parent-b', 'listed-helper', undefined], ['parent-b', 'other', 4]] as const) {
+      const dir = join(app, 'brain', parent, '.system_generated', 'subagents')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, `${child}.json`), JSON.stringify({ conversationId: child, state: 'done', subagentDescriptor: {}, ...(spawn !== undefined ? { spawnStepIndex: spawn } : {}) }))
+    }
+    const link = (id: string) => antigravityLineageForSource(join(app, 'conversations', `${id}.pb`))
+    expect(link('stored-helper')).toEqual({ parentSessionId: 'parent-a', role: 'child', evidence: 'provider-recorded' })
+    expect(link('listed-helper')).toEqual({ parentSessionId: 'parent-b', role: 'child', evidence: 'provider-recorded' })
+    for (const id of ['battle-arm', 'unknown', 'self']) expect(link(id)).toBeUndefined()
+    const readable = await makeDb({ folder: '/w', gens: [[]] }, 'antigravity', 'stored-helper-db')
+    writeSummaries(join(app, 'conversation_summaries.db'), [{ id: 'stored-helper-db', parent: 'parent-a' }])
+    expect(antigravityLineageForSource(readable)).toBeUndefined()
   })
 
   it('hands the branch to the turns and the parent link to the session', async () => {

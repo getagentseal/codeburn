@@ -1,4 +1,4 @@
-import { createReadStream, readdirSync } from 'fs'
+import { createReadStream, existsSync, readdirSync, readFileSync } from 'fs'
 import { readdir, readFile, mkdir, stat, open, rename, unlink } from 'fs/promises'
 import { createInterface } from 'readline'
 import { execFile } from 'child_process'
@@ -2048,16 +2048,66 @@ async function extractWorkspace(filePath: string): Promise<AntigravityWorkspace>
 /**
  * A helper conversation's link to the one that started it: metadata #5 names
  * the parent and #8 holds the helper's spec. A fork (spec #11) or a
- * battle-mode copy (#16) copies its parent's history and gets no link.
+ * battle-mode copy (#16) copies its parent's history and gets no link. A
+ * conversation whose file cannot be read takes the summary store's parent
+ * (not for a battle arm), else the conversation whose helper list names it.
  */
 export function antigravityLineageForSource(filePath: string): SessionLineage | undefined {
-  for (const row of trajectoryMetadataRows(filePath)) {
+  const rows = trajectoryMetadataRows(filePath)
+  for (const row of rows) {
     const fields = parseProtoFields(row)
     const parent = protoFieldText(firstProtoField(fields, 5))
     const spec = protoFieldBytes(firstProtoField(fields, 8))
     if (!parent || !spec) continue
     if (protoFlag(firstProtoField(parseProtoFields(spec), 11)) || protoFlag(firstProtoField(fields, 16))) return undefined
     return { parentSessionId: parent, role: 'child', evidence: 'provider-recorded' }
+  }
+  if (rows.length > 0) return undefined
+  const id = antigravityCascadeIdFromPath(filePath)
+  const summary = antigravitySummary(filePath)
+  const parent = (summary?.battle ? undefined : summary?.parent) || listedHelperParent(filePath, id)
+  return parent && parent !== id ? { parentSessionId: parent, role: 'child', evidence: 'provider-recorded' } : undefined
+}
+
+type AntigravitySummary = { title: string; parent: string; battle: string; raw: Uint8Array | null }
+
+// The app folder's summary store (conversation_summaries.db beside
+// `conversations`), one row per conversation. Opened read-only and never
+// copied: a store that cannot be read in place reads as absent.
+function antigravitySummary(filePath: string): AntigravitySummary | undefined {
+  const path = join(dirname(dirname(filePath)), 'conversation_summaries.db')
+  if (!isSqliteAvailable() || !existsSync(path)) return undefined
+  try {
+    const db = openDatabase(path, { copy: false })
+    try {
+      return db.query<AntigravitySummary>(
+        'SELECT title, parent_conversation_id AS parent, battle_id AS battle, raw_summary AS raw FROM conversation_summaries WHERE conversation_id = ?',
+        [antigravityCascadeIdFromPath(filePath)],
+      )[0]
+    } finally {
+      db.close()
+    }
+  } catch (err) {
+    if (isSqliteBusyError(err)) throw err
+    return undefined
+  }
+}
+
+// brain/<parent>/.system_generated/subagents/<helper>.json names the helper a
+// conversation started.
+function listedHelperParent(filePath: string, id: string): string | undefined {
+  const brain = join(dirname(dirname(filePath)), 'brain')
+  let parents: string[]
+  try {
+    parents = readdirSync(brain)
+  } catch {
+    return undefined
+  }
+  for (const parent of parents) {
+    try {
+      const listed = JSON.parse(readFileSync(join(brain, parent, '.system_generated', 'subagents', `${id}.json`), 'utf-8')) as { conversationId?: unknown }
+      if (listed?.conversationId === id) return parent
+    } catch { /* not listed under this conversation */ }
   }
   return undefined
 }
