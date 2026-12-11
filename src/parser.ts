@@ -3510,10 +3510,10 @@ const isCopilotStoreRow = (c: ParsedApiCall) => c.deduplicationKey.startsWith('c
 const isCopilotCompactionRow = (c: ParsedApiCall) => isCopilotStoreRow(c) && viewStampsOf(c).compactions !== undefined
 const isCopilotPrompt = (t: ClassifiedTurn) => t.assistantCalls.some(c => !c.supplementaryAccounting && !isCopilotStoreRow(c))
 // A prompt starts at the earlier of its send time and its first call. A store
-// row is no call of its own: one the fold filed here may be another prompt's.
+// row counts as neither: one the fold filed here may be another prompt's.
 export const copilotPromptSpan = (t: { timestamp: string; assistantCalls: ParsedApiCall[] }) => ({
   start: Math.min(...[t.timestamp, ...t.assistantCalls.flatMap(c => [c.helperRun || isCopilotStoreRow(c) ? '' : c.timestamp, viewStampsOf(c).promptAt ?? ''])].map(Date.parse).filter(Number.isFinite)),
-  calls: t.assistantCalls.map(c => Date.parse(c.timestamp)).filter(Number.isFinite),
+  calls: t.assistantCalls.filter(c => !isCopilotStoreRow(c)).map(c => Date.parse(c.timestamp)).filter(Number.isFinite),
 })
 // A compaction belongs to the prompt making the first call after it (its own
 // or its helpers'), if that prompt had started by then; else to the last

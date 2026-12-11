@@ -528,6 +528,25 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     }
   })
 
+  it('files a compaction row during a queued prompt under the running prompt, whichever turn the fold filed its calls\' rows in', async () => {
+    const msg = (sec: number, id: string, interactionId: string) => ev('assistant.message', sec, { messageId: id, apiCallId: id, interactionId, outputTokens: 20, toolRequests: [] })
+    await writeSession([
+      ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', 5, { content: 'first', interactionId: 'i1' }),
+      msg(10, 'a1', 'i1'), msg(20, 'a2', 'i1'),
+      ev('user.message', 25, { content: 'second', interactionId: 'i2' }),
+      msg(40, 'a3', 'i1'), msg(50, 'b1', 'i2'), msg(70, 'b2', 'i2'),
+    ])
+    for (const [sec, want] of [[30, [['first', 1], ['second', 0]]], [45, [['first', 0], ['second', 1]]]] as const) {
+      await rm(join(root, 'store.db'), { force: true })
+      await rm(join(root, 'cache'), { recursive: true, force: true })
+      writeStore([10, 20, 40, 50, 70].map(s => ({ sec: s - 0.5, input: 1000, cacheRead: 0, output: 20, nano: null, durationMs: 100 })))
+      insertCompactionRow(sec)
+      expect(rowsOn(await reported())).toEqual(want)
+      expect((await view()).turns.map(t => [t.prompt.text, t.compactions.length])).toEqual(want)
+    }
+  })
+
   it('files no other row under a compaction row', async () => {
     await writeSession(compactedJournal([]))
     writeStore(COMPACTED_ROWS)
