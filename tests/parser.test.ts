@@ -4177,6 +4177,17 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     expect(s.turns.map(t => t.userMessage)).toEqual(['p1', 'p2'])
   })
 
+  it('keeps one turn when a resumed session replays a prompt\'s user message', async () => {
+    await journal([
+      ev('user.message', 5, { content: 'p1', interactionId: 'i1', messageId: 'u1' }), msg(10, { messageId: 'a', apiCallId: 'a', interactionId: 'i1' }),
+      ev('session.resume', 100, {}), ev('user.message', 101, { content: 'p1', interactionId: 'i1', messageId: 'u1' }),
+      msg(110, { messageId: 'b', apiCallId: 'b', interactionId: 'i1' }),
+    ])
+    const { calls, turns, s } = await serve()
+    expect({ calls, turns }).toEqual({ calls: 2, turns: 1 })
+    expect(s.turns.map(t => t.userMessage)).toEqual(['p1'])
+  })
+
   it('gives a helper whose events carry their own interactionId a turn of its own', async () => {
     await journal([
       ev('user.message', 5, { content: 'p1', interactionId: 'i1' }), msg(10, { messageId: 'a', apiCallId: 'a', interactionId: 'i1' }),

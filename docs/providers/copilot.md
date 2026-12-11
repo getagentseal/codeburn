@@ -56,8 +56,8 @@ names the project), and write no `assistant_usage_events` rows. Copilot CLI
 - **One turn per prompt.** Calls sharing an `interactionId` (one per user
   prompt; helper calls carry their parent prompt's) are one turn with that
   prompt's text, even when its `user.message` is written after its first call.
-  A second `user.message` with the same id after calls of the first starts a
-  new turn. A call without one is a turn of its own. VS Code transcripts keep one call and one
+  A different `user.message` with the same id after calls of the first starts
+  a new turn; a resumed session replaying the same message does not. A call without one is a turn of its own. VS Code transcripts keep one call and one
   turn per message.
 - **Grouped at serve time.** The cache holds one call per `assistant.message`
   event with only that event's output and tools, plus its `apiCallId` and its

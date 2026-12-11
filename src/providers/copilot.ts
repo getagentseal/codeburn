@@ -1503,11 +1503,12 @@ function createJsonlParser(
       // Whether this leg's assistant.message events carried outputTokens. When
       // none did, the rollup is the only record of output and must carry it.
       let legHasPerTurnOutput = false
-      // CLI only, by interactionId: how many times a user.message reused the
-      // id after calls of its previous prompt (each reuse is a new prompt),
-      // whether calls came since its last user.message, and the prompt's text
-      // until the first event of that prompt takes it.
-      const prompts = new Map<string, { reuse: number; prompted: boolean; called: boolean }>()
+      // CLI only, by interactionId: how many times a different user.message
+      // reused the id after calls of its previous prompt (each reuse is a new
+      // prompt; a resume replaying the same message is not), whether calls
+      // came since its last user.message, and the prompt's text until the
+      // first event of that prompt takes it.
+      const prompts = new Map<string, { reuse: number; prompted: boolean; called: boolean; message?: string }>()
       const unclaimedPrompt = new Map<string, string>()
 
       for (const line of lines) {
@@ -1588,7 +1589,10 @@ function createJsonlParser(
           const interactionId = (event.data as UserMessageData).interactionId
           if (!isTranscript && typeof interactionId === 'string' && interactionId) {
             const prompt = prompts.get(interactionId) ?? { reuse: 0, prompted: false, called: false }
-            if (prompt.prompted && prompt.called) prompt.reuse++
+            const rawMessageId = (event.data as { messageId?: unknown }).messageId
+            const message = typeof rawMessageId === 'string' && rawMessageId ? rawMessageId : pendingUserMessage
+            if (prompt.prompted && prompt.called && message !== prompt.message) prompt.reuse++
+            prompt.message = message
             prompt.prompted = true
             prompt.called = false
             prompts.set(interactionId, prompt)
