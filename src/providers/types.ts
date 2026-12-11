@@ -1,7 +1,7 @@
 import type { BillingMode } from '../models.js'
 import type { CachedFile } from '../session-cache.js'
 import type { SessionWhy } from '../session-why.js'
-import type { DateRange, SessionSummary, ToolCall, ToolStep } from '../types.js'
+import type { CallFailure, DateRange, SessionSummary, ToolCall, ToolStep } from '../types.js'
 
 export type SessionSource = {
   path: string
@@ -162,6 +162,8 @@ export type ParsedProviderCall = {
   toolWaitMs?: number
   // Antigravity: see ParsedApiCall.toolSteps / generationMs.
   toolSteps?: ToolStep[]
+  failure?: CallFailure
+  projectFromSteps?: true
   generationMs?: number
 }
 

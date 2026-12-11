@@ -176,6 +176,11 @@ export type ParsedApiCall = {
   /// Antigravity: see ToolStep, and ms from `timestamp` to the end of the
   /// model's generation.
   toolSteps?: ToolStep[]
+  /// Antigravity: the model call failed and recorded no tokens; why, one of CALL_FAILURES.
+  failure?: CallFailure
+  /// Antigravity: the project was taken from the folders the steps name, not
+  /// recorded; it groups the report, and yield leaves it out.
+  projectFromSteps?: true
   generationMs?: number
   /// Supplementary accounting: this call's tokens/cost are real but the call is
   /// not a distinct behavioral request (copilot shutdown rollups and store rows
@@ -210,6 +215,8 @@ export type ParsedApiCall = {
 export type ToolStep = { at?: number; ms?: number; chars?: number; exitCode?: number; cause?: ToolStepCause }
 export const TOOL_STEP_CAUSES = ['non-zero exit', 'timed out', 'step error', 'canceled', 'interrupted'] as const
 export type ToolStepCause = typeof TOOL_STEP_CAUSES[number]
+export const CALL_FAILURES = ['quota', 'unavailable', 'API error'] as const
+export type CallFailure = typeof CALL_FAILURES[number]
 
 /// A commit id as git prints it, and how many one shell call may carry.
 export const COMMIT_ID = /^[0-9a-f]{7,64}$/

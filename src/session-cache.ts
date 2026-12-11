@@ -8,7 +8,7 @@ import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, type ToolCall, type ToolStep } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -70,6 +70,8 @@ export type CachedCall = {
   toolWaitMs?: number
   // Antigravity: see ParsedApiCall.toolSteps / generationMs.
   toolSteps?: ToolStep[]
+  failure?: CallFailure
+  projectFromSteps?: true
   generationMs?: number
   // Copilot session-store billing metadata. Plan math reads nanoAiu (1e9 = 1
   // credit). requestMultiplier stays capture-only. Omitted when the store's
@@ -742,7 +744,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // conversations that cannot be read (results cache v15 in lockstep).
   // commands-v1: shell calls keep their command line and working directory as
   // Claude Code shell calls keep theirs (results cache v16 in lockstep).
-  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1-step-details-v1-commands-v1',
+  // steps-v1: folders from step paths, failed prompts as calls of no tokens,
+  // cancelled runs, command result sizes (results cache v17 in lockstep).
+  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1-step-details-v1-commands-v1-steps-v1',
   // pr-attribution-v1: the parser now reads the `message`/`part` tables for
   // per-turn user prompt text and the GitHub PR URLs it references. Cached
   // ZCode sessions hold empty userMessage turns and no session prLinks, so
@@ -1341,6 +1345,8 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalNum(o['toolWaitMs'])
     && (o['toolSteps'] === undefined || (Array.isArray(o['toolSteps']) && (o['toolSteps'] as unknown[]).every(isToolStep)))
     && isOptionalNum(o['generationMs'])
+    && (o['failure'] === undefined || (CALL_FAILURES as readonly unknown[]).includes(o['failure']))
+    && (o['projectFromSteps'] === undefined || o['projectFromSteps'] === true)
     && isOptionalNum(o['nanoAiu'])
     && isOptionalNum(o['requestMultiplier'])
     && isOptionalString(o['compactedAt'])

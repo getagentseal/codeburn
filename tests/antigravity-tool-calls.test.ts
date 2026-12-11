@@ -35,6 +35,8 @@ const fileUri = (path: string) => `file://${encodeURI(path)}`
 
 type Step = {
   idx: number
+  /** steps.step_type; 0 when absent. */
+  type?: number
   status?: number
   tool?: string
   args?: Record<string, unknown> | string
@@ -113,7 +115,15 @@ function genRow(indices: number[], n: number): Buffer {
   return data
 }
 
-type DbOptions = { folder?: string; metadata?: Buffer; gens: number[][]; steps?: Step[]; oldSchema?: boolean; firstResponse?: number }
+type DbOptions = {
+  folder?: string; metadata?: Buffer; gens: number[][]; steps?: Step[]; oldSchema?: boolean; firstResponse?: number
+  /** Execution id (#4) of each generation in `gens`. */
+  execs?: string[]
+  /** gen_metadata rows written as given, after `gens`. */
+  rawGens?: Buffer[]
+  /** executor_metadata rows: execution id (#9, left out when empty), last step (#3), termination reason (#1). */
+  runs?: Array<[string, number, number]>
+}
 
 function writeDb(dbPath: string, opts: DbOptions): void {
   const { DatabaseSync: Database } = requireForTest('node:sqlite')
@@ -123,10 +133,14 @@ function writeDb(dbPath: string, opts: DbOptions): void {
     db.exec('CREATE TABLE trajectory_metadata_blob (id text DEFAULT "main", data blob, PRIMARY KEY (id))')
     db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)')
       .run('main', opts.metadata ?? Buffer.from(opts.folder ? fileUri(opts.folder) : 'no folder'))
-    opts.gens.forEach((indices, i) => {
-      const data = genRow(indices, (opts.firstResponse ?? 1) + i)
+    const exec = (i: number) => (opts.execs?.[i] ? Buffer.from(strField(4, opts.execs[i]!)) : Buffer.alloc(0))
+    ;[...opts.gens.map((indices, i) => Buffer.concat([exec(i), genRow(indices, (opts.firstResponse ?? 1) + i)])), ...(opts.rawGens ?? [])].forEach((data, i) => {
       db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(i, data, data.length)
     })
+    if (opts.runs) {
+      db.exec('CREATE TABLE executor_metadata (idx integer, data blob, PRIMARY KEY (idx))')
+      opts.runs.forEach(([id, last, reason], i) => db.prepare('INSERT INTO executor_metadata (idx, data) VALUES (?, ?)').run(i, Buffer.from([...intField(1, reason), ...intField(3, last), ...(id ? strField(9, id) : [])])))
+    }
     if (!opts.steps) return
     if (opts.oldSchema) {
       db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, metadata blob)')
@@ -136,7 +150,7 @@ function writeDb(dbPath: string, opts: DbOptions): void {
     db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, metadata blob, step_payload blob, error_details blob)')
     for (const step of opts.steps) {
       db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)')
-        .run(step.idx, 0, step.status ?? 3, stepMetadata(step), stepPayload(step))
+        .run(step.idx, step.type ?? 0, step.status ?? 3, stepMetadata(step), stepPayload(step))
     }
   } finally {
     db.close()
@@ -441,6 +455,44 @@ describe('Antigravity tool calls', () => {
 })
 
 describe('Antigravity conversation metadata', () => {
+  it('never makes a root, a drive root, the home folder or a folder above it a project, falling back to the next folder', async () => {
+    if (!isSqliteAvailable()) return
+    const place = async (steps: Step[]) => (await parseDb({ metadata: metadataBlob({}), gens: [steps.map(s => s.idx)], steps }))[0]!.projectPath
+    const cmds = (...cwds: string[]) => cwds.map((Cwd, i) => shell(i + 1, 'ls', { Cwd }))
+    const edits = (...paths: string[]) => paths.map((Path, i): Step => ({ idx: i + 1, tool: 'edit_file', args: { Path } }))
+    for (const none of [cmds('/', '/'), cmds('C:\\'), cmds('\\\\server\\share'), cmds(home), cmds(dirname(home)), edits(join(home, 'a', 'x.ts'), join(home, 'b', 'y.ts')), edits('C:\\a\\x.ts', 'C:\\b\\y.ts')]) {
+      expect(await place(none), JSON.stringify(none.map(s => s.args))).toBeUndefined()
+    }
+    expect(await place(cmds('/', '/', home, '/work/next'))).toBe('/work/next')
+    expect(await place(cmds('C:\\', 'C:\\', 'D:\\work'))).toBe('D:\\work')
+    expect(await place([...cmds('/'), ...edits('/work/f/a.ts', '/work/f/b/c.ts').map(s => ({ ...s, idx: s.idx + 1 }))])).toBe('/work/f')
+    expect(await place(edits(join(home, 'proj', 'a.ts'), join(home, 'proj', 'b', 'c.ts')))).toBe(join(home, 'proj'))
+    expect(await place(edits('\\\\srv\\sh\\p\\a.ts', '\\\\srv\\sh\\p\\q\\b.ts'))).toBe('\\\\srv\\sh\\p')
+  })
+
+  it('places a conversation with no recorded folder by its command folders, else the files it edited or wrote, else read', async () => {
+    if (!isSqliteAvailable()) return
+    const own = join(home, '.gemini', 'antigravity', 'brain', 'c1', 'plan.md')
+    const place = async (steps: Step[], metadata = metadataBlob({})) => (await parseDb({ metadata, gens: [steps.map(s => s.idx)], steps }))[0]!
+    const byCommand = await place([shell(1, 'ls', { Cwd: '/work/a' }), shell(2, 'ls', { Cwd: '/work/b' }), shell(3, 'ls', { Cwd: '/work/a' }), { idx: 4, tool: 'edit_file', args: { Path: '/other/x.ts' } }])
+    expect([byCommand.projectPath, byCommand.project, byCommand.workingDirectory]).toEqual(['/work/a', 'a', undefined])
+    const byEdits = await place([
+      { idx: 1, tool: 'edit_file', args: { Path: '/work/x/src/a.ts' } }, { idx: 2, tool: 'write_to_file', args: { TargetFile: '/work/x/lib/deep/b.ts' } },
+      { idx: 3, tool: 'view_file', args: { AbsolutePath: '/elsewhere/r.ts' } }, { idx: 4, tool: 'write_to_file', args: { TargetFile: own } },
+    ])
+    expect(byEdits.projectPath).toBe('/work/x')
+    const byReads = await place([{ idx: 1, tool: 'read_file', args: { Path: '/work/r/a/one.ts' } }, { idx: 2, tool: 'view_file', args: { AbsolutePath: '/work/r/b/two.ts' } }])
+    expect(byReads.projectPath).toBe('/work/r')
+    const windows = await place([{ idx: 1, tool: 'edit_file', args: { Path: 'C:\\w\\x\\a.ts' } }, { idx: 2, tool: 'edit_file', args: { Path: 'C:\\w\\x\\y\\b.ts' } }])
+    expect(windows.projectPath).toBe('C:\\w\\x')
+    const recorded = await place([shell(1, 'ls', { Cwd: '/work/a' })], metadataBlob({ folder: '/work/recorded' }))
+    expect(recorded.projectPath).toBe('/work/recorded')
+    for (const steps of [[{ idx: 1, tool: 'write_to_file', args: { TargetFile: own } }], [{ idx: 1, tool: 'edit_file', args: { Path: 'relative/a.ts' } }], [{ idx: 1, tool: 'edit_file', args: { Path: '/a.ts' } }, { idx: 2, tool: 'edit_file', args: { Path: '/b/c.ts' } }]] as Step[][]) {
+      const none = await place(steps)
+      expect([none.projectPath, none.project], JSON.stringify(steps)).toEqual([undefined, 'antigravity-cli'])
+    }
+  })
+
   it('reads the folder and branch from the workspace, then the git root, then the URI list, then any file URI', async () => {
     if (!isSqliteAvailable()) return
     const [byFolder] = await parseDb({ metadata: metadataBlob({ folder: '/work/app', gitRoot: '/work', branch: 'feat/login', uris: ['/elsewhere'] }), gens: [[]] })
@@ -717,6 +769,132 @@ describe('Antigravity summary store in a long-lived process', () => {
   }, 30_000)
 })
 
+describe('Antigravity prompts whose model call failed', () => {
+  const all = { start: new Date('2000-01-01T00:00:00Z'), end: new Date('2100-01-01T00:00:00Z') }
+  const T = Math.floor(Date.parse('2026-11-20T10:00:00Z') / 1000)
+  const prompt = (idx: number, text: string): Step => ({ idx, type: 14, at: T + idx, payload: Buffer.from(lenField(19, strField(2, text))) })
+  // An error-message step (type 17): payload #24, its error details #3 with #2 the error's name, #7 its code, #1 its message.
+  const failure = (idx: number, name: string, code?: number): Step => ({ idx, type: 17, at: T + idx, payload: Buffer.from(lenField(24, lenField(3, [
+    ...strField(1, `SECRET-ERROR-TEXT quota rate limit ${idx}`), ...(name ? strField(2, name) : []), ...(code !== undefined ? intField(7, code) : []),
+  ]))) })
+  // A failed attempt's generation: no steps, an execution id, the model's display name, no tokens.
+  const attempt = (exec: string, display: string) => Buffer.from([...lenField(1, strField(21, display)), ...strField(4, exec), ...lenField(5, strField(1, 'x'))])
+  const steps: Step[] = [
+    prompt(0, 'first'), { idx: 1, tool: 'list_dir', args: {}, at: T + 1 },
+    prompt(2, 'over quota'), failure(3, 'RESOURCE_EXHAUSTED', 429),
+    prompt(4, 'retried'), failure(5, 'UNAVAILABLE'), { idx: 6, tool: 'list_dir', args: {}, at: T + 6 },
+    prompt(7, 'down'), { idx: 8, type: 101, at: T + 8 }, failure(9, 'UNAVAILABLE', 503),
+    prompt(10, 'broken'), failure(11, 'INTERNAL'),
+    prompt(12, 'by code'), failure(13, '', 429),
+  ]
+  const key = (c: ParsedProviderCall) => c.deduplicationKey.split(':').slice(2).join(':')
+
+  it('gives a prompt whose only model call failed a turn of its own with one call of no tokens and a fixed cause', async () => {
+    if (!isSqliteAvailable()) return
+    const path = await makeDb({ metadata: metadataBlob({ folder: '/w' }), gens: [[1], [6]], execs: ['run-1', 'run-3'], rawGens: [attempt('run-2', 'Gemini 3 Flash')], runs: [['run-1', 1, 4], ['run-2', 3, 1], ['run-3', 6, 4]], steps }, 'antigravity-cli', 'failing')
+    const calls: ParsedProviderCall[] = []
+    for await (const call of createAntigravityProvider().createSessionParser({ path, project: 'antigravity-cli', provider: 'antigravity' }, new Set()).parse()) calls.push(call)
+    expect(calls.map(c => [key(c), c.turnId, c.userMessage, c.failure ?? null, c.timestamp])).toEqual([
+      ['fixture-response-1', 'step:0', 'first', null, calls[0]!.timestamp],
+      ['failed:3', 'step:2', 'over quota', 'quota', new Date((T + 3) * 1000).toISOString()],
+      ['fixture-response-2', 'step:4', 'retried', null, calls[2]!.timestamp],
+      ['failed:9', 'step:7', 'down', 'unavailable', new Date((T + 9) * 1000).toISOString()],
+      ['failed:11', 'step:10', 'broken', 'API error', new Date((T + 11) * 1000).toISOString()],
+      ['failed:13', 'step:12', 'by code', 'quota', new Date((T + 13) * 1000).toISOString()],
+    ])
+    const failed = calls.filter(c => c.failure)
+    for (const call of failed) expect([call.inputTokens, call.outputTokens, call.reasoningTokens, call.cacheReadInputTokens, call.cacheCreationInputTokens, call.costUSD]).toEqual([0, 0, 0, 0, 0, 0])
+    // The nearest earlier call's model, whatever the failed attempt's generation names.
+    expect(failed.map(c => c.model)).toEqual([calls[0]!.model, calls[2]!.model, calls[2]!.model, calls[2]!.model])
+    expect(failed.map(c => c.model)).not.toContain('gemini-3-flash')
+    expect(JSON.stringify(calls)).not.toContain('SECRET-ERROR-TEXT')
+    clearSessionCache()
+    const session = (await parseAllSessions(all, 'antigravity')).flatMap(p => p.sessions).find(s => s.sessionId === 'failing')!
+    expect(session.turns.map(t => [t.userMessage, t.assistantCalls.length])).toEqual([['first', 1], ['over quota', 1], ['retried', 1], ['down', 1], ['broken', 1], ['by code', 1]])
+    expect(session.apiCalls).toBe(6)
+    for (const file of await readdir(join(home, 'cache'), { recursive: true })) {
+      expect(await readFile(join(home, 'cache', file), 'utf-8').catch(() => ''), file).not.toContain('SECRET-ERROR-TEXT')
+    }
+  })
+
+  it('counts a failed prompt a fork copied from its parent once, in the parent, and one of an unrelated conversation in its own', async () => {
+    if (!isSqliteAvailable()) return
+    const failing = (parent?: string): DbOptions => ({ metadata: metadataBlob({ folder: '/w', ...(parent ? { parent, spec: { fork: true } } : {}) }), gens: [[1]], steps: [prompt(0, 'first'), { idx: 1, tool: 'list_dir', args: {}, at: T + 1 }, prompt(2, 'over quota'), failure(3, 'RESOURCE_EXHAUSTED')] })
+    await makeDb(failing(), 'antigravity-cli', 'parent-f')
+    await makeDb(failing('parent-f'), 'antigravity-cli', 'fork-f')
+    await makeDb({ ...failing(), firstResponse: 5 }, 'antigravity-cli', 'other-f')
+    clearSessionCache()
+    const sessions = (await parseAllSessions(all, 'antigravity')).flatMap(p => p.sessions)
+    const failedKeys = sessions.flatMap(s => s.turns.flatMap(t => t.assistantCalls.map(c => c.deduplicationKey))).filter(k => k.includes(':failed:'))
+    expect(failedKeys.sort()).toEqual(['antigravity:other-f:failed:3', 'antigravity:parent-f:failed:3'])
+  })
+
+  it('gives a failed first prompt the first call\'s model, at the start of the conversation', async () => {
+    if (!isSqliteAvailable()) return
+    const calls = await parseDb({ metadata: metadataBlob({ folder: '/w' }), gens: [[3]], rawGens: [attempt('run-1', 'Gemini 3 Flash')], steps: [prompt(0, 'too early'), failure(1, 'UNAVAILABLE'), prompt(2, 'works'), { idx: 3, tool: 'list_dir', args: {}, at: T + 3 }] })
+    expect(calls.map(c => [key(c), c.userMessage, c.model])).toEqual([['failed:1', 'too early', calls[1]!.model], ['fixture-response-1', 'works', calls[1]!.model]])
+  })
+
+  it('gives a conversation whose every prompt failed no session', async () => {
+    if (!isSqliteAvailable()) return
+    await makeDb({ metadata: metadataBlob({ folder: '/w' }), gens: [], rawGens: [attempt('run-1', 'Gemini 3 Flash')], steps: [prompt(0, 'p'), failure(1, 'RESOURCE_EXHAUSTED')] }, 'antigravity-cli', 'all-failed')
+    clearSessionCache()
+    expect((await parseAllSessions(all, 'antigravity')).flatMap(p => p.sessions).map(s => s.sessionId)).not.toContain('all-failed')
+  })
+})
+
+describe('Antigravity command result sizes', () => {
+  it('gives a command step the size in bytes of the result text its step holds, as a file read gets its recorded size', async () => {
+    if (!isSqliteAvailable()) return
+    const [call] = await parseDb({ gens: [[1, 2, 3]], steps: [
+      shell(1, 'ls', { output: 'héllo ✓\n' }),
+      shell(2, 'true'),
+      { idx: 3, tool: 'read_file', args: { Path: '/r/a.ts' }, payload: Buffer.from(lenField(140, lenField(2, lenField(6, [...strField(1, 'type.googleapis.com/exa.cortex.core.tools.ReadFile'), ...lenField(2, intField(2, 42))])))) },
+    ] })
+    expect(call!.toolSteps!.map(s => s.chars)).toEqual([Buffer.byteLength('héllo ✓\n'), undefined, 42])
+    expect(JSON.stringify(call)).not.toContain('héllo')
+  })
+})
+
+describe('Antigravity runs the user cancelled', () => {
+  it('marks the last call of a cancelled run interrupted, by its execution id, else the run\'s last step, and a call the client cancelled', async () => {
+    if (!isSqliteAvailable()) return
+    const step = (idx: number, stop?: number): Step => ({ idx, type: 15, ...(stop !== undefined ? { payload: Buffer.from(lenField(20, intField(12, stop))) } : {}) })
+    const calls = await parseDb({
+      metadata: metadataBlob({ folder: '/w' }),
+      gens: [[1], [2], [3], [4], [5], [6]],
+      execs: ['run-1', 'run-1', 'run-2', 'run-4', 'run-5', 'run-6'],
+      runs: [['run-1', 2, 2], ['run-2', 3, 4], ['run-3', 4, 2], ['run-5', 5, 1], ['run-6', 6, 4]],
+      steps: [step(1), step(2), step(3, 2), step(4), step(5, 18), step(6, 16)],
+    })
+    expect(calls.map(c => c.interrupted ?? false)).toEqual([false, true, false, true, false, true])
+  })
+
+  it('marks a cancelled call only when its last tool step did not complete, or it ran no tool', async () => {
+    if (!isSqliteAvailable()) return
+    const calls = await parseDb({
+      metadata: metadataBlob({ folder: '/w' }),
+      gens: [[1], [2], [3], [4], [5]],
+      execs: ['done', 'failed', 'cut', 'answer', 'ran-on'],
+      runs: [['done', 1, 2], ['failed', 2, 2], ['cut', 3, 2], ['answer', 4, 2], ['ran-on', 5, 2]],
+      steps: [
+        shell(1, 'git commit -m "feat: x"', { exit: 0, output: '[main abc1234] feat: x' }),
+        shell(2, 'npm test', { status: 7 }),
+        shell(3, 'npm run build', { status: 2 }),
+        { idx: 4, type: 15 },
+        shell(5, 'sleep 100', { status: 2, exit: 130 }),
+      ],
+    })
+    expect(calls.map(c => c.interrupted ?? false)).toEqual([false, false, true, true, false])
+  })
+
+  it('marks the call holding the last step of a cancelled run that records no execution id', async () => {
+    if (!isSqliteAvailable()) return
+    const calls = await parseDb({ metadata: metadataBlob({ folder: '/w' }), gens: [[1], [2], [3], [4, 5], [6]], runs: [['', 5, 2]], steps: [1, 2, 3, 4, 5, 6].map(idx => ({ idx, type: 15 })) })
+    expect(calls.map(c => c.interrupted ?? false)).toEqual([false, false, false, true, false])
+  })
+})
+
 describe('Antigravity ACP conversations', () => {
   const all = { start: new Date('2000-01-01T00:00:00Z'), end: new Date('2100-01-01T00:00:00Z') }
   const callsOf = async (id: string) => {
@@ -773,6 +951,44 @@ describe('Antigravity sessions in yield', () => {
     git(dir, ['add', '-A'])
     git(dir, ['commit', '-q', '-m', subject], at)
   }
+
+  it('credits a commit the last command of a cancelled run made by its commit call, as main does', async () => {
+    if (!isSqliteAvailable()) return
+    const work = join(home, 'cancel-repo')
+    repo(work)
+    commit(work, 'src/c.ts', 'feat: cancelled commit', T + 60)
+    const session = (id: string, runs?: Array<[string, number, number]>) => makeDb({ metadata: metadataBlob({ folder: work, branch: 'main' }), gens: [[1]], execs: ['run-1'], runs, steps: [
+      { ...shell(1, 'git commit -m "feat: cancelled commit"', { Cwd: work, exit: 0, output: '[main 1234567] feat: cancelled commit' }), at: T },
+    ] }, 'antigravity-cli', id)
+    await session('cancelled', [['run-1', 1, 2]])
+    const result = await computeYield({ start: new Date((T - 86_400) * 1000), end: new Date((T + 86_400) * 1000) }, 'antigravity')
+    const row = (id: string) => {
+      const d = result.details.find(x => x.sessionId === id)!
+      return { category: d.category, reason: d.reason, evidence: d.evidence, commitCount: d.commitCount }
+    }
+    expect(row('cancelled')).toEqual({ category: 'productive', reason: undefined, evidence: 'commit-call', commitCount: 1 })
+  })
+
+  it('judges a session placed by the folders its steps name as it judges one with no folder', async () => {
+    if (!isSqliteAvailable()) return
+    const work = join(home, 'work-repo')
+    repo(work)
+    const edit = (idx: number, status = 3): Step => ({ idx, at: T, status, tool: 'edit_file', args: { Path: join(work, 'src', 'a.ts') } })
+    await makeDb({ metadata: metadataBlob({}), gens: [[1]], steps: [edit(1)] }, 'antigravity', 'edited')
+    await makeDb({ metadata: metadataBlob({}), gens: [[1]], firstResponse: 2, steps: [edit(1, 7)] }, 'antigravity', 'edit-failed')
+    await makeDb({ metadata: metadataBlob({}), gens: [[1]], firstResponse: 3, steps: [{ idx: 1, at: T, tool: 'view_file', args: { AbsolutePath: join(work, 'base.txt') } }] }, 'antigravity', 'read-only')
+
+    const result = await computeYield({ start: new Date((T - 86_400) * 1000), end: new Date((T + 86_400) * 1000) }, 'antigravity')
+    const row = (id: string) => {
+      const d = result.details.find(x => x.sessionId === id)!
+      return { category: d.category, reason: d.reason, evidence: d.evidence, commitCount: d.commitCount }
+    }
+    expect(row('edited')).toEqual({ category: 'untracked', reason: 'not-committed', evidence: undefined, commitCount: 0 })
+    expect(row('edit-failed')).toEqual({ category: 'untracked', reason: 'not-committed', evidence: undefined, commitCount: 0 })
+    expect(row('read-only')).toEqual({ category: 'untracked', reason: 'no-edits', evidence: undefined, commitCount: 0 })
+    const sessions = (await parseAllSessions({ start: new Date((T - 86_400) * 1000), end: new Date((T + 86_400) * 1000) }, 'antigravity')).flatMap(p => p.sessions.map(s => [s.sessionId, p.projectPath]))
+    expect(Object.fromEntries(sessions)['edited']).toBe(join(work, 'src'))
+  })
 
   it('credits a command-line session by its git commit call and places an app session where it edited', async () => {
     if (!isSqliteAvailable()) return

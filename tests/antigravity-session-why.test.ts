@@ -494,6 +494,34 @@ describe('Antigravity session view', () => {
     expect(why.findings.map(f => f.id)).toEqual(why.findings.map((_, i) => `f${i + 1}`))
   })
 
+  it('shows a prompt whose only call failed as its own turn with one model step of no tokens and the failure, and the same findings', async () => {
+    if (!isSqliteAvailable()) return
+    const failure = (idx: number, at: string): Step => ({ idx, type: 17, meta: msg([1, time(at)]), payload: msg([24, msg([3, msg([2, 'RESOURCE_EXHAUSTED'])])]) })
+    const base = (failed: boolean) => ({
+      gens: [gen('q1', [1], '2026-11-20T10:00:10Z', 90_000), gen('q2', [3], '2026-11-20T10:05:10Z'), gen('q3', [5], '2026-11-20T10:10:10Z')],
+      steps: [
+        prompt(0, '2026-11-20T10:00:00Z', 'costly'), tool(1, 'view_file', { AbsolutePath: '/r/a.ts' }),
+        prompt(2, '2026-11-20T10:05:00Z', 'cheap'), tool(3, 'view_file', { AbsolutePath: '/r/b.ts' }),
+        prompt(4, '2026-11-20T10:10:00Z', 'cheaper'), tool(5, 'view_file', { AbsolutePath: '/r/c.ts' }),
+        ...(failed ? [prompt(6, '2026-11-20T10:20:00Z', 'out of quota'), failure(7, '2026-11-20T10:20:01Z')] : []),
+      ],
+    })
+    createDb(join(conversations, 'quota.db'), base(true))
+    createDb(join(conversations, 'plain.db'), { ...base(false), gens: base(false).gens.map((_, i) => gen(`p${i + 1}`, [i * 2 + 1], ['2026-11-20T10:00:10Z', '2026-11-20T10:05:10Z', '2026-11-20T10:10:10Z'][i]!, i === 0 ? 90_000 : 1000)) })
+    const session = await stored('quota')
+    expect(session.turns.map(t => [t.userMessage, t.assistantCalls.map(c => c.failure ?? 'ran')])).toEqual([['costly', ['ran']], ['cheap', ['ran']], ['cheaper', ['ran']], ['out of quota', ['quota']]])
+    const why = await view('quota')
+    expect([why.calls, why.turns.length]).toEqual([session.apiCalls, session.turns.length])
+    expect(why.cost).toBeCloseTo(session.totalCostUSD, 10)
+    const last = why.turns.at(-1)!
+    expect([last.prompt.text, last.cost, last.steps]).toEqual(['out of quota', 0, [expect.objectContaining({ kind: 'model', cost: 0, start: 0, end: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, failure: 'quota' })]])
+    const plain = await view('plain')
+    const strip = (w: SessionWhy) => w.findings.map(({ id: _id, ...f }) => f)
+    expect(plain.findings.map(f => f.kind)).toContain('hotspot')
+    expect(strip(why)).toEqual(strip(plain))
+    expect([why.median, why.turns.slice(0, 3).map(t => t.steps.length)]).toEqual([plain.median, plain.turns.map(t => t.steps.length)])
+  })
+
   it('produces only the findings stored data supports', async () => {
     if (!isSqliteAvailable()) return
     writeConversation()

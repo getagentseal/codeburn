@@ -16,7 +16,7 @@ import {
 import { callCommands, createHead, ghPrCommands, isCommit, namedPrNumber, pushes, readPrNumbers, readsCode, rounds } from './pr-signals.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
 import { estimateTokensFromChars } from './token-estimate.js'
-import type { CostBasis, JournalEntry, ParsedApiCall } from './types.js'
+import type { CallFailure, CostBasis, JournalEntry, ParsedApiCall } from './types.js'
 
 // One Claude Code session, read on demand: where its money went, prompt by
 // prompt and step by step. Money comes from the parser's own dedupe, turn
@@ -63,6 +63,8 @@ export type WhyDetail = {
 export type WhyStep =
   | {
     kind: 'model'; start: number; end: number; model: string; cost: number; basis?: CostBasis; parts: WhyParts; tokens: WhyTokens; startedBy: 'prompt' | 'tool' | 'message'
+    /** The call failed and recorded no tokens (Antigravity), for this reason. */
+    failure?: CallFailure
     cachedPct: number | null; toolCalls: number; answer?: true
   }
   | {

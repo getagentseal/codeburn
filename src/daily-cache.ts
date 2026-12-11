@@ -419,7 +419,11 @@ import type { DateRange, ProjectSummary } from './types.js'
 // command no longer counts as a check between edits and retries and one-shot
 // counts move. Calls and cost are unchanged, so no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 88
+// v89: an Antigravity prompt whose only model call failed counts as a turn with
+// one call of no tokens, and a conversation with no recorded folder is placed
+// by the folders its steps name, so call and turn counts and projects of
+// settled days move; antigravity moves to 89.
+export const DAILY_CACHE_VERSION = 89
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -471,8 +475,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   'cursor-agent': 73,
   // 59: standalone rows without created_at moved from the file mtime to the
   // first step's time. 84: a generation a fork or battle copy holds counts
-  // once, in its parent.
-  antigravity: 84,
+  // once, in its parent. 89: a prompt whose only model call failed counts as a
+  // call of no tokens in a turn of its own.
+  antigravity: 89,
   // 65: logged sessions moved from one rollup at last activity to per-request
   // calls at request time.
   grok: 65,

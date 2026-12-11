@@ -81,6 +81,7 @@ function callSteps(calls: ParsedApiCall[], start: number): Array<Extract<WhyStep
       startedBy: j === 0 ? 'prompt' : calls[j - 1]!.tools.length > 0 ? 'tool' : 'message',
       tokens: { input: u.inputTokens, output: u.outputTokens, cacheRead: u.cacheReadInputTokens, cacheWrite: u.cacheCreationInputTokens },
       cachedPct: cachedPct === null ? null : Math.round(cachedPct * 10) / 10, toolCalls: tools.length,
+      ...(c.failure ? { failure: c.failure } : {}),
     }
     timesOf.set(model, { start: true, end: ended })
     steps.push(model, ...tools.map(s => {
