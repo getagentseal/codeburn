@@ -120,7 +120,7 @@ describe.skipIf(process.platform === 'win32')('agy never outlives the run', () =
   }, 15_000)
 })
 
-// On Windows the fake is node itself: `node usage --json` runs usage.js from the folder the parent starts in.
+// On Windows the fake is node itself: `node usage --json` runs usage.js from the folder agy starts in, the temp folder.
 // The grandchild is detached because node otherwise ends its own children when it is ended.
 const WINDOWS_FAKE = `const { spawn } = require('node:child_process')
 const { writeFileSync } = require('node:fs')
@@ -159,7 +159,7 @@ describe.runIf(process.platform === 'win32')('agy never outlives the run on Wind
     const dir = join(root, 'timeout')
     mkdirSync(dir)
     writeFileSync(join(dir, 'usage.js'), WINDOWS_FAKE)
-    const parent = spawn(process.execPath, [join(root, 'parent.mjs'), join(root, 'runner.mjs'), '500', '300'], { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'] })
+    const parent = spawn(process.execPath, [join(root, 'parent.mjs'), join(root, 'runner.mjs'), '500', '300'], { env: { ...process.env, TEMP: dir, TMP: dir }, stdio: ['ignore', 'pipe', 'inherit'] })
     started.push(parent.pid!)
     let stdout = ''
     parent.stdout!.on('data', chunk => { stdout += chunk })

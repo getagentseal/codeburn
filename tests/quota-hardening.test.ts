@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -79,5 +79,16 @@ describe.skipIf(process.platform === 'win32')('on Windows the whole process tree
     const taskkill = spawnSyncCalls.find(call => String(call[0]).endsWith('taskkill.exe'))
     expect(taskkill?.[0]).toMatch(/^C:\\Windows[\\/]System32[\\/]taskkill\.exe$/)
     expect(taskkill?.[1]).toEqual(['/T', '/F', '/PID', String(pid)])
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('where agy runs', () => {
+  it('starts in the system temp folder, never the folder quota was run from', async () => {
+    const dir = folder()
+    const script = join(dir, 'agy')
+    writeFileSync(script, '#!/bin/sh\npwd -P\n', { mode: 0o755 })
+    const run = await cli.runAgyUsage(script, { PATH: '/usr/bin:/bin' }, { stopAfterMs: 5_000, killAfterMs: 300 })
+    expect(run.stdout.trim()).toBe(realpathSync(tmpdir()))
+    expect(run.stdout.trim()).not.toBe(realpathSync(process.cwd()))
   })
 })

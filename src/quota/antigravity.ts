@@ -21,7 +21,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process'
 import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -151,7 +151,8 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     let killTimer: NodeJS.Timeout | undefined
     let exitTimer: NodeJS.Timeout | undefined
     const posix = process.platform !== 'win32'
-    const child = spawn(file, ['usage', '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
+    // A neutral folder, so agy never runs inside the repository `quota` was started from.
+    const child = spawn(file, ['usage', '--json'], { cwd: tmpdir(), env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
     let treeEnded = false
     const signal = (sig: NodeJS.Signals) => {
       if (!posix) {
