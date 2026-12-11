@@ -598,7 +598,7 @@ describe('copilot provider - JSONL parsing', () => {
   })
 })
 
-describe('copilot provider - API calls and prompt turns', () => {
+describe('copilot provider - API call and prompt ids', () => {
   beforeEach(async () => {
     tmpDir = await mkdtemp(join(tmpdir(), 'copilot-test-'))
   })
@@ -612,59 +612,45 @@ describe('copilot provider - API calls and prompt turns', () => {
   const parse = async (sessionId: string, lines: string[]) =>
     collectCalls({ path: await createSessionDir(sessionId, lines), project: 'test', provider: 'copilot' })
 
-  it('folds the events of one API call into one call beside single-event calls', async () => {
+  it('yields each event as its own call, holding only its own output and tools, with its API call id', async () => {
     const calls = await parse('sess-api', [
-      modelChange('claude-sonnet-4.5'),
-      event('user.message', 1, { content: 'ship it', interactionId: 'int-1' }),
-      event('assistant.message', 2, { messageId: 'm1', apiCallId: 'api-1', interactionId: 'int-1', toolRequests: [{ name: 'bash', arguments: { command: 'git status' } }] }),
-      event('assistant.message', 3, { messageId: 'm2', apiCallId: 'api-1', interactionId: 'int-1', toolRequests: [{ name: 'read_file' }, { name: 'skill', arguments: { skill: 'review' } }] }),
-      event('assistant.message', 4, { messageId: 'm3', apiCallId: 'api-2', interactionId: 'int-1', toolRequests: [{ name: 'bash', arguments: { command: 'npm test' } }] }),
-      event('assistant.message', 5, { messageId: 'm4', interactionId: 'int-1', toolRequests: [{ name: 'read_file' }] }),
-    ])
-
-    expect(calls.map(c => [c.deduplicationKey.split(':')[2], !!c.supplementaryAccounting])).toEqual([
-      ['m1', false], ['m2', true], ['m3', false], ['m4', false],
-    ])
-    const [head, folded, single, bare] = calls
-    expect(head!.tools).toEqual(['Bash', 'Read', 'Skill'])
-    expect(head!.bashCommands).toEqual(['git'])
-    expect(head!.skills).toEqual(['review'])
-    expect(folded).toMatchObject({ tools: [], bashCommands: [], outputTokens: 0, costUSD: 0, userMessage: '' })
-    expect(folded!.turnId).toBeUndefined()
-    expect(single!.bashCommands).toEqual(['npm'])
-    expect(bare!.tools).toEqual(['Read'])
-  })
-
-  it('prices the output of every event of an API call once, on the call', async () => {
-    const calls = await parse('sess-api-out', [
       modelChange('gpt-4.1'),
-      event('assistant.message', 2, { messageId: 'm1', apiCallId: 'api-1', outputTokens: 0, toolRequests: [] }),
-      event('assistant.message', 3, { messageId: 'm2', apiCallId: 'api-1', outputTokens: 120, toolRequests: [] }),
+      event('assistant.message', 2, { messageId: 'm1', apiCallId: 'api-1', outputTokens: 0, toolRequests: [{ name: 'bash', arguments: { command: 'git status' } }] }),
+      event('assistant.message', 3, { messageId: 'm2', apiCallId: 'api-1', toolRequests: [{ name: 'read_file' }] }),
       event('assistant.message', 4, { messageId: 'm3', apiCallId: 'api-1', outputTokens: 30, toolRequests: [] }),
+      event('assistant.message', 5, { messageId: 'm4', outputTokens: 5, toolRequests: [] }),
     ])
 
-    expect(calls).toHaveLength(3)
-    expect(calls[0]).toMatchObject({ outputTokens: 150, costUSD: calculateCost('gpt-4.1', 0, 150, 0, 0, 0) })
-    expect(calls.slice(1).every(c => c.supplementaryAccounting && c.outputTokens === 0 && c.costUSD === 0)).toBe(true)
+    // m1 says 0 output and is skipped, as before; m2 has no output field and counts.
+    expect(calls.map(c => [c.deduplicationKey.split(':')[2], c.apiCallId, c.outputTokens, c.tools])).toEqual([
+      ['m2', 'api-1', 0, ['Read']],
+      ['m3', 'api-1', 30, []],
+      ['m4', undefined, 5, []],
+    ])
+    expect(calls.every(c => c.turnId === undefined && !c.supplementaryAccounting)).toBe(true)
   })
 
-  it('turns calls of one prompt, helpers included, into one turn with that prompt', async () => {
+  it('keys each call to its prompt and gives the prompt text to that prompt\'s first call only', async () => {
     const calls = await parse('sess-turns', [
       modelChange('claude-sonnet-4.5'),
       event('user.message', 1, { content: 'first prompt', interactionId: 'int-1' }),
-      event('assistant.message', 2, { messageId: 'm1', apiCallId: 'api-1', interactionId: 'int-1', toolRequests: [] }),
+      event('assistant.message', 2, { messageId: 'm1', interactionId: 'int-1', toolRequests: [] }),
       event('user.message', 3, { content: 'queued prompt', interactionId: 'int-2' }),
-      event('assistant.message', 4, { messageId: 'm2', apiCallId: 'api-2', interactionId: 'int-1', agentId: 'helper', toolRequests: [] }),
-      event('assistant.message', 5, { messageId: 'm3', apiCallId: 'api-3', interactionId: 'int-2', toolRequests: [] }),
+      event('assistant.message', 4, { messageId: 'm2', interactionId: 'int-1', agentId: 'helper', toolRequests: [] }),
+      event('assistant.message', 5, { messageId: 'm3', interactionId: 'int-2', toolRequests: [] }),
       event('user.message', 6, { content: 'no id prompt' }),
-      event('assistant.message', 7, { messageId: 'm4', apiCallId: 'api-4', toolRequests: [] }),
+      event('assistant.message', 7, { messageId: 'm4', toolRequests: [] }),
+      event('user.message', 8, { content: 'reused id', interactionId: 'int-1' }),
+      event('assistant.message', 9, { messageId: 'm5', interactionId: 'int-1', toolRequests: [] }),
     ])
 
-    expect(calls.map(c => [c.turnId, c.userMessage])).toEqual([
-      ['int-1', 'first prompt'],
-      ['int-1', ''],
-      ['int-2', 'queued prompt'],
+    const at = (sec: number) => new Date(Date.UTC(2026, 3, 15, 10, 0, sec)).toISOString()
+    expect(calls.map(c => [c.interactionKey, c.userMessage])).toEqual([
+      [`int-1@${at(1)}`, 'first prompt'],
+      [`int-1@${at(1)}`, ''],
+      [`int-2@${at(3)}`, 'queued prompt'],
       [undefined, 'no id prompt'],
+      [`int-1@${at(8)}`, 'reused id'],
     ])
   })
 })

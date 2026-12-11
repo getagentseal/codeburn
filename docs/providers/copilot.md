@@ -52,13 +52,19 @@ names the project), and write no `assistant_usage_events` rows. Copilot CLI
   one call with zero tokens: `assistant.message` events sharing an `apiCallId`
   are one call, carrying the tools, shell commands and skills of all its events
   in order (10 calls = `requests.count` 10 on the real session). An event with
-  no `apiCallId` is a call of its own. A later event of a call is cached as an
-  empty flagged call under its own key, so a cache written by an older parser
-  is overwritten, and serve time drops it.
+  no `apiCallId` is a call of its own.
 - **One turn per prompt.** Calls sharing an `interactionId` (one per user
   prompt; helper calls carry their parent prompt's) are one turn with that
-  prompt's text. A call without one is a turn of its own. VS Code transcripts
-  keep one call and one turn per message.
+  prompt's text. A later prompt reusing an id starts a new turn. A call
+  without one is a turn of its own. VS Code transcripts keep one call and one
+  turn per message.
+- **Grouped at serve time.** The cache holds one call per `assistant.message`
+  event with only that event's output and tools, plus its `apiCallId` and its
+  prompt (`interactionId` and the prompt's stamp). Events become calls and
+  calls become turns when a report is served, so the figures do not depend on
+  how often or in what order a growing or shrinking journal was read. Events
+  cached by an older parser carry no ids and serve as before until their
+  journal is read again.
 - **Exact after the session ends.** The `session.shutdown` rollup is the only
   token record. When no `assistant.message` in a leg carried `outputTokens`, the
   rollup call carries that leg's output as well as input and cache. It also
@@ -192,9 +198,11 @@ see the #927 ruling in `src/session-cache.ts`).
   loss.
 - **Behavioral weight.** Rollups and residuals are aggregate accounting: tokens
   and cost count, but never api-call / model-call / turn weight. A store row
-  pairs with its per-turn call by timestamp adjacency (2-minute window,
-  computed over the full serve set); only unpaired rows — crash-recovered,
-  store-only requests — count as calls. The same pairing decides output
+  pairs with its session-state journal call by timestamp adjacency (2-minute
+  window, nearest call first, a call streamed as several events counting as
+  one, computed over the full serve set); VS Code chat-session requests and
+  trace calls of the same id never pair. Only unpaired rows (crash-recovered,
+  store-only requests) count as calls. The same pairing decides output
   ownership (above). A mis-pair can count one request's output twice, which
   needs an older-CLI crash row inside another request's 2-minute window.
 - **Failure semantics.** True absence (ENOENT, no sqlite driver, `no such
@@ -223,10 +231,9 @@ see the #927 ruling in `src/session-cache.ts`).
   stores parse identically without). Plan math sums finite `nanoAiu` into
   Copilot AI credits (`codeburn plan set copilot-pro`). At serve time a row
   with `total_nano_aiu` > 0 costs that amount (credits × $0.01, as chat-session
-  requests do), and the per-turn call it pairs with adds no cost. A row with
+  requests do), and the journal call it pairs with adds no cost. A row with
   null or 0 is priced from its tokens. This holds for cached rows whose store
-  is gone too. Pairing is per API call, so a call streamed as several events
-  takes one row, not its neighbours'.
+  is gone too.
 
   These CLI session-store rows, the `session.shutdown` rollup's
   `totalNanoAiu` (CLI and VS Code agent host) and `copilotCredits` on VS Code

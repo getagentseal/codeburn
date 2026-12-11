@@ -3818,21 +3818,17 @@ describe.skipIf(!isSqliteAvailable())('(ac) Copilot CLI API calls, prompt turns 
     cost: Math.round(BILLED_COST * 1e9) / 1e9, credits: 7, prompts: ['fix the bug', 'now add a test'],
   }
 
-  // The cache today's parser writes: every event its own call and turn.
+  // The cache the previous parser wrote: every event its own call and turn,
+  // with no API call or prompt id.
   const ageCacheToPerEventCalls = async () => {
     clearSessionCache()
     const disk = await readCacheOnDisk()
     const section = disk.providers['copilot']!
-    for (const [path, file] of Object.entries(section.files)) {
-      if (!path.endsWith('events.jsonl')) continue
-      file.turns = file.turns.flatMap(t => t.calls.map((c, i) => {
-        if (c.supplementaryAccounting) {
-          delete c.supplementaryAccounting
-          c.tools = c.deduplicationKey.endsWith(':m-a2') ? ['Read'] : ['Skill']
-        }
-        if (c.deduplicationKey.endsWith(':m-a1')) c.tools = ['Bash']
-        return { ...t, userMessage: i === 0 ? t.userMessage : '', calls: [c] }
-      }))
+    for (const file of Object.values(section.files)) {
+      for (const t of file.turns) for (const c of t.calls) {
+        delete c.apiCallId
+        delete c.interactionKey
+      }
     }
     section.envFingerprint = '0000000000000000'
     await writeCacheOnDisk(disk)
@@ -3924,7 +3920,7 @@ describe.skipIf(!isSqliteAvailable())('(ac) Copilot CLI API calls, prompt turns 
 // (ad) plan credits do not move when a call's later events stop pairing
 // ═══════════════════════════════════════════════════════════════════════════
 describe.skipIf(!isSqliteAvailable())('(ad) Copilot plan credits across API-call pairing', () => {
-  const build = async (opts: { multiEvent: boolean; crashRow?: number }) => {
+  const build = async (opts: { multiEvent: boolean }) => {
     const sessionStateDir = join(tmpHome, 'ad-state')
     const dbPath = join(tmpHome, 'ad-store.db')
     await mkdir(join(sessionStateDir, 'sess-ad'), { recursive: true })
@@ -3963,7 +3959,6 @@ describe.skipIf(!isSqliteAvailable())('(ad) Copilot plan credits across API-call
       INSERT INTO sessions (id, cwd) VALUES ('sess-ad', '/home/user/adproj');
     `)
     const rows: Array<[number, number]> = [[12.5, 3_000_000_000], [20.5, 2_000_000_000]]
-    if (opts.crashRow !== undefined) rows.push([opts.crashRow, 1_000_000_000])
     for (const [sec, nano] of rows) {
       db.prepare(`INSERT INTO assistant_usage_events
         (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, total_nano_aiu, request_multiplier)
@@ -3987,67 +3982,158 @@ describe.skipIf(!isSqliteAvailable())('(ad) Copilot plan credits across API-call
     await build({ multiEvent: true })
     expect(await credits()).toBe(9)
   })
-
-  // Main served 6 here: an unpaired row dropped gpt-5-mini's rollup.
-  it('counts a rollup of a model with no rows beside a store-only row', async () => {
-    await build({ multiEvent: false, crashRow: 300 })
-    expect(await credits()).toBe(10)
-  })
-
-  it('the same with a store-only row the later events used to pair with', async () => {
-    await build({ multiEvent: true, crashRow: 13 })
-    expect(await credits()).toBe(10)
-  })
 })
 
+
 // ═══════════════════════════════════════════════════════════════════════════
-// (ae) the durable merge regroups only where a fresh turn of several calls
-//      differs from the cached grouping
+// (af) Copilot CLI journal events grouped at serve time
 // ═══════════════════════════════════════════════════════════════════════════
-describe('(ae) durable merge turn grouping', () => {
-  const synthFile = () => join(tmpHome, 'synth-group.txt')
-  const base = Date.now() - 3 * 86400000
-  const call = (key: string, extra: Partial<ParsedProviderCall> = {}): ParsedProviderCall => ({
-    provider: 'test-synthetic', model: 'gpt-4o',
-    inputTokens: 10, outputTokens: 8,
-    cacheCreationInputTokens: 0, cacheReadInputTokens: 0,
-    cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0,
-    costUSD: 0.002, tools: [], bashCommands: [],
-    timestamp: new Date(base + key.charCodeAt(0) * 1000).toISOString(),
-    speed: 'standard', deduplicationKey: `synth-${key}`, userMessage: `prompt ${key}`, sessionId: 'synth-group',
-    ...extra,
+describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at serve time', () => {
+  const MODEL = 'claude-sonnet-4-5'
+  const base = Date.now() - 4 * 24 * 3600 * 1000
+  const at = (sec: number): string => new Date(base + sec * 1000).toISOString()
+  const ev = (type: string, sec: number, data: Record<string, unknown>) => JSON.stringify({ type, timestamp: at(sec), data })
+  const msg = (sec: number, data: Record<string, unknown>) => ev('assistant.message', sec, { toolRequests: [], ...data })
+  const MC = ev('session.model_change', 0, { newModel: MODEL })
+  const stateDir = () => join(tmpHome, 'af-state')
+  const dbPath = () => join(tmpHome, 'af-store.db')
+
+  beforeEach(() => {
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STATE_DIR', stateDir())
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STORE_DB', dbPath())
+    vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '1')
+    vi.stubEnv('CODEBURN_COPILOT_WS_STORAGE_DIR', join(tmpHome, 'no-ws'))
+    vi.stubEnv('CODEBURN_COPILOT_GLOBAL_STORAGE_DIR', join(tmpHome, 'af-global'))
+    vi.stubEnv('CODEBURN_COPILOT_JETBRAINS_DIR', join(tmpHome, 'no-jb'))
   })
-  const parseWith = async (yields: ParsedProviderCall[], content: string) => {
-    _synthDurable = true
-    _synthSources = [{ path: synthFile(), project: 'test', provider: 'test-synthetic' }]
-    _synthYields = yields
-    await writeFile(synthFile(), content)
-    clearSessionCache()
-    await parseAllSessions(undefined, 'test-synthetic')
-    return (await readCacheOnDisk()).providers['test-synthetic']!.files[synthFile()]!.turns
+
+  const journal = async (lines: string[], sid = 's1') => {
+    await mkdir(join(stateDir(), sid), { recursive: true })
+    await writeFile(join(stateDir(), sid, 'workspace.yaml'), `id: ${sid}\ncwd: /home/user/proj\n`)
+    await writeFile(join(stateDir(), sid, 'events.jsonl'), [MC, ...lines].join('\n') + '\n')
   }
-  const shape = (turns: Array<{ calls: Array<{ deduplicationKey: string }> }>) => turns.map(t => t.calls.map(c => c.deduplicationKey))
+  const store = (rows: Array<{ sid?: string; sec: number; model?: string; output?: number; nano: number | null }>) => {
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(dbPath())
+    db.exec(`CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, created_at TEXT);
+      CREATE TABLE IF NOT EXISTS assistant_usage_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER,
+        created_at TEXT, total_nano_aiu INTEGER, request_multiplier REAL, initiator TEXT);`)
+    for (const r of rows) {
+      db.prepare(`INSERT OR IGNORE INTO sessions (id, cwd) VALUES (?, '/home/user/proj')`).run(r.sid ?? 's1')
+      db.prepare(`INSERT INTO assistant_usage_events (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, total_nano_aiu, request_multiplier)
+        VALUES (?, ?, 1000, ?, 0, 0, 0, ?, ?, 1)`).run(r.sid ?? 's1', r.model ?? MODEL, r.output ?? 0, at(r.sec), r.nano)
+    }
+    db.close()
+  }
+  const serve = async (sid = 's1') => {
+    clearSessionCache()
+    const s = (await parseAllSessions(undefined, 'copilot')).flatMap(p => p.sessions).find(x => x.sessionId === sid)!
+    return {
+      s,
+      calls: s.apiCalls,
+      turns: s.turns.filter(t => t.assistantCalls.some(c => !c.supplementaryAccounting)).length,
+      output: s.totalOutputTokens,
+      served: s.turns.flatMap(t => t.assistantCalls),
+    }
+  }
+  const three = [msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 10 }), msg(11, { messageId: 'e2', apiCallId: 'x', outputTokens: 20 }), msg(12, { messageId: 'e3', apiCallId: 'x', outputTokens: 30 })]
 
-  it('leaves cached turns byte-identical when the fresh parse groups the same calls the same way', async () => {
-    const first = await parseWith([call('a', { turnId: 't1' }), call('b', { turnId: 't1' }), call('c', { turnId: 't2' })], 'v1')
-    expect(shape(first)).toEqual([['synth-a', 'synth-b'], ['synth-c']])
-    const again = await parseWith([call('a', { turnId: 't1', userMessage: 'reworded' }), call('b', { turnId: 't1' }), call('c', { turnId: 't2' })], 'v2 longer')
-    expect(JSON.stringify(again)).toBe(JSON.stringify(first))
+  it('keeps a call\'s output when the journal loses its head events', async () => {
+    await journal(three)
+    expect((await serve()).output).toBe(60)
+    await journal(three.slice(1))
+    expect(await serve()).toMatchObject({ calls: 1, output: 60 })
   })
 
-  it('leaves a provider with no turnId on one call per turn, appending new calls', async () => {
-    await parseWith([call('a'), call('b')], 'v1')
-    const again = await parseWith([call('a', { outputTokens: 9 }), call('b'), call('c')], 'v2 longer')
-    expect(shape(again)).toEqual([['synth-a'], ['synth-b'], ['synth-c']])
-    expect(again[0]!.calls[0]!.usage.outputTokens).toBe(9)
-    expect(again[0]!.userMessage).toBe('prompt a')
+  it('keeps a call\'s output when the journal loses its tail events', async () => {
+    await journal(three)
+    await serve()
+    await journal(three.slice(0, 2))
+    expect(await serve()).toMatchObject({ calls: 1, output: 60 })
   })
 
-  it('keeps a cached call the fresh parse no longer yields', async () => {
-    await parseWith([call('a', { turnId: 't1' }), call('b', { turnId: 't1' })], 'v1')
-    const pruned = await parseWith([call('b', { turnId: 't1' })], 'v2 longer')
-    expect(shape(pruned)).toEqual([['synth-a', 'synth-b']])
-    const regrouped = await parseWith([call('b', { turnId: 't1' }), call('c', { turnId: 't1' })], 'v3 longer still')
-    expect(shape(regrouped)).toEqual([['synth-b', 'synth-c'], ['synth-a']])
+  it('matches a fresh parse after the journal grows mid-call and mid-prompt', async () => {
+    const head = [ev('user.message', 5, { content: 'p1', interactionId: 'i1' }), msg(10, { messageId: 'e1', apiCallId: 'x', interactionId: 'i1', outputTokens: 10 })]
+    const tail = [msg(11, { messageId: 'e2', apiCallId: 'x', interactionId: 'i1', outputTokens: 20 }), msg(20, { messageId: 'h', apiCallId: 'h', interactionId: 'i1', outputTokens: 5 }),
+      ev('user.message', 30, { content: 'p2', interactionId: 'i2' }), msg(40, { messageId: 'b', apiCallId: 'b', interactionId: 'i2', outputTokens: 7 })]
+    await journal(head)
+    await serve()
+    await journal([...head, ...tail])
+    const { calls, turns, output } = await serve()
+    expect({ calls, turns, output }).toEqual({ calls: 3, turns: 2, output: 42 })
+    await rm(join(tmpCache), { recursive: true, force: true })
+    const fresh = await serve()
+    expect({ calls: fresh.calls, turns: fresh.turns, output: fresh.output }).toEqual({ calls, turns, output })
+  })
+
+  it('counts a call whose first event says 0 output and whose later event has no output field', async () => {
+    await journal([msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 0 }), msg(11, { messageId: 'e2', apiCallId: 'x' })])
+    expect((await serve()).calls).toBe(1)
+  })
+
+  it('takes the cost from the journal call nearest the billed row', async () => {
+    await journal([msg(10, { messageId: 'j1', apiCallId: 'a', outputTokens: 1000 }), msg(40, { messageId: 'j2', apiCallId: 'b', outputTokens: 10 })])
+    store([{ sec: 41, nano: 7_000_000_000 }])
+    const { served } = await serve()
+    expect(served.find(c => c.deduplicationKey.endsWith(':j2'))!.costUSD).toBe(0)
+    expect(served.find(c => c.deduplicationKey.endsWith(':j1'))!.costUSD).toBeGreaterThan(0)
+  })
+
+  it('never pairs a billed row with a VS Code chat-session request of the same id', async () => {
+    const dir = join(tmpHome, 'af-global', 'emptyWindowChatSessions')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'cs1.jsonl'), JSON.stringify({ kind: 0, v: { sessionId: 'cs1', creationDate: Date.parse(at(0)), requests: [{
+      requestId: 'r1', modelId: 'copilot/gpt-4o', timestamp: Date.parse(at(10)), promptTokens: 1000, completionTokens: 50,
+    }] } }) + '\n')
+    store([{ sid: 'cs1', sec: 10.5, model: 'gpt-4o', output: 50, nano: 3_000_000_000 }])
+    const { s, served } = await serve('cs1')
+    const row = served.find(c => c.deduplicationKey.startsWith('copilot-store:'))!
+    expect(row.supplementaryAccounting).toBeFalsy()
+    expect(row.usage.outputTokens).toBe(50)
+    expect(s.apiCalls).toBe(1)
+    expect(s.totalCostUSD).toBeCloseTo(0.03, 12)
+  })
+
+  it('never pairs a billed row with a trace call of the same id', async () => {
+    const otel = join(tmpHome, 'af-traces.db')
+    vi.stubEnv('CODEBURN_COPILOT_OTEL_DB', otel)
+    vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '')
+    createOtelDb(otel)
+    insertOtelConv(otel, { spanId: 'sp1', traceId: 't1', convId: 'ot1', model: 'gpt-4o', input: 1000, output: 50, startTimeMs: Date.parse(at(10)) })
+    store([{ sid: 'ot1', sec: 10.5, model: 'gpt-4o', nano: 3_000_000_000 }])
+    const { s, served } = await serve('ot1')
+    const span = served.find(c => c.deduplicationKey.startsWith('copilot-otel:'))!
+    expect(span.costUSD).toBeGreaterThan(0)
+    expect(served.find(c => c.deduplicationKey.startsWith('copilot-store:'))!.supplementaryAccounting).toBeFalsy()
+    expect(s.apiCalls).toBe(2)
+  })
+
+  it('starts a new turn when a later prompt reuses an interactionId', async () => {
+    await journal([
+      ev('user.message', 5, { content: 'p1', interactionId: 'i1' }), msg(10, { messageId: 'a', apiCallId: 'a', interactionId: 'i1' }),
+      ev('user.message', 30, { content: 'p2', interactionId: 'i1' }), msg(40, { messageId: 'b', apiCallId: 'b', interactionId: 'i1' }),
+    ])
+    const { calls, turns, s } = await serve()
+    expect({ calls, turns }).toEqual({ calls: 2, turns: 2 })
+    expect(s.turns.map(t => t.userMessage)).toEqual(['p1', 'p2'])
+  })
+
+  it('gives a helper whose events carry their own interactionId a turn of its own', async () => {
+    await journal([
+      ev('user.message', 5, { content: 'p1', interactionId: 'i1' }), msg(10, { messageId: 'a', apiCallId: 'a', interactionId: 'i1' }),
+      msg(11, { messageId: 'h1', apiCallId: 'h', interactionId: 'ih', agentId: 'helper' }), msg(12, { messageId: 'h2', apiCallId: 'h', interactionId: 'ih', agentId: 'helper' }),
+      msg(13, { messageId: 'a2', apiCallId: 'a2', interactionId: 'i1' }),
+    ])
+    const { calls, turns, s } = await serve()
+    expect({ calls, turns }).toEqual({ calls: 3, turns: 2 })
+    expect(s.turns.map(t => [t.userMessage, t.assistantCalls.length])).toEqual([['p1', 2], ['', 1]])
+  })
+
+  it('keeps an apiCallId that appears in two sessions apart', async () => {
+    await journal([msg(10, { messageId: 'a1', apiCallId: 'same', outputTokens: 5 })], 's1')
+    await journal([msg(10, { messageId: 'b1', apiCallId: 'same', outputTokens: 7 })], 's2')
+    expect(await serve('s1')).toMatchObject({ calls: 1, output: 5 })
+    expect(await serve('s2')).toMatchObject({ calls: 1, output: 7 })
   })
 })

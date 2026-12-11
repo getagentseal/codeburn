@@ -1503,35 +1503,18 @@ function createJsonlParser(
       // Whether this leg's assistant.message events carried outputTokens. When
       // none did, the rollup is the only record of output and must carry it.
       let legHasPerTurnOutput = false
+      // CLI only: each prompt's stamp by interactionId, and its text until the
+      // first event of that prompt takes it.
+      const promptStamp = new Map<string, string>()
+      const unclaimedPrompt = new Map<string, string>()
 
-      const events: CopilotEvent[] = []
       for (const line of lines) {
+        let event: CopilotEvent
         try {
-          events.push(JSON.parse(line) as CopilotEvent)
+          event = JSON.parse(line) as CopilotEvent
         } catch {
           continue
         }
-      }
-      // CLI session-state only (transcripts keep one call and one turn per
-      // message): the events of one API call, and each prompt's text by its
-      // interactionId, so a call's later events and a prompt's helper calls
-      // can be folded before they are yielded.
-      const apiCallEvents = new Map<string, AssistantMessageData[]>()
-      const promptByInteraction = new Map<string, string>()
-      if (!isTranscript) {
-        for (const event of events) {
-          const data = event?.data as (AssistantMessageData & UserMessageData) | undefined
-          if (event?.type === 'assistant.message' && typeof data?.apiCallId === 'string' && data.apiCallId) {
-            apiCallEvents.set(data.apiCallId, [...(apiCallEvents.get(data.apiCallId) ?? []), data])
-          } else if (event?.type === 'user.message' && typeof data?.interactionId === 'string' && data.interactionId && !promptByInteraction.has(data.interactionId)) {
-            promptByInteraction.set(data.interactionId, data.content ?? '')
-          }
-        }
-      }
-      const emittedApiCalls = new Set<string>()
-      const emittedInteractions = new Set<string>()
-
-      for (const event of events) {
         if (typeof event.timestamp === 'string' && event.timestamp) lastEventTimestamp = event.timestamp
 
         if (event.type === 'session.start') {
@@ -1600,6 +1583,11 @@ function createJsonlParser(
 
         if (event.type === 'user.message') {
           pendingUserMessage = (event.data as UserMessageData).content ?? ''
+          const interactionId = (event.data as UserMessageData).interactionId
+          if (!isTranscript && typeof interactionId === 'string' && interactionId) {
+            promptStamp.set(interactionId, event.timestamp ?? '')
+            unclaimedPrompt.set(interactionId, pendingUserMessage)
+          }
           continue
         }
 
@@ -1750,13 +1738,11 @@ function createJsonlParser(
 
         if (event.type === 'assistant.message') {
           const msgData = event.data as AssistantMessageData
-          const { messageId, model: msgModel } = msgData
-          if (typeof msgData.outputTokens === 'number') legHasPerTurnOutput = true
-          const apiCallId = !isTranscript && typeof msgData.apiCallId === 'string' ? msgData.apiCallId : ''
-          const callEvents = (apiCallId && apiCallEvents.get(apiCallId)) || [msgData]
-          const hasOutputField = callEvents.some(d => typeof d.outputTokens === 'number')
-          const outputTokens = callEvents.reduce((sum, d) => sum + numberOrZero(d.outputTokens), 0)
-          const toolRequests = callEvents.flatMap(d => coerceToolRequests((d as { toolRequests?: unknown }).toolRequests))
+          const { messageId, model: msgModel, outputTokens = 0 } = msgData
+          const hasOutputField = typeof msgData.outputTokens === 'number'
+          if (hasOutputField) legHasPerTurnOutput = true
+          const rawRequests = (msgData as { toolRequests?: unknown }).toolRequests
+          const toolRequests = coerceToolRequests(rawRequests)
 
           // model may be carried per-message in newer copilot-agent format
           if (msgModel) currentModel = msgModel
@@ -1768,41 +1754,6 @@ function createJsonlParser(
           const dedupKey = `copilot:${sessionId}:${messageId}`
           if (seenKeys.has(dedupKey)) continue
           seenKeys.add(dedupKey)
-
-          // A later event of an API call already yielded: its tools and output
-          // rode on that call. It still yields under its own key, empty and
-          // flagged, so a cache holding it as a call of its own is overwritten;
-          // serve time drops it.
-          if (apiCallId && emittedApiCalls.has(apiCallId)) {
-            yield {
-              provider: 'copilot',
-              sessionId,
-              model: currentModel,
-              inputTokens: 0,
-              outputTokens: 0,
-              cacheCreationInputTokens: 0,
-              cacheReadInputTokens: 0,
-              cachedInputTokens: 0,
-              reasoningTokens: 0,
-              webSearchRequests: 0,
-              costUSD: 0,
-              tools: [],
-              bashCommands: [],
-              timestamp: event.timestamp ?? '',
-              speed: 'standard' as const,
-              deduplicationKey: dedupKey,
-              userMessage: '',
-              supplementaryAccounting: true,
-            }
-            continue
-          }
-          if (apiCallId) emittedApiCalls.add(apiCallId)
-          const interactionId = !isTranscript && typeof msgData.interactionId === 'string' ? msgData.interactionId : ''
-          const firstOfInteraction = interactionId !== '' && !emittedInteractions.has(interactionId)
-          if (interactionId) emittedInteractions.add(interactionId)
-          const userMessage = !interactionId
-            ? pendingUserMessage
-            : firstOfInteraction ? promptByInteraction.get(interactionId) ?? pendingUserMessage : ''
 
           const tools = toolRequests
             .map((t) => {
@@ -1838,6 +1789,15 @@ function createJsonlParser(
           // behaviour — OTel data (below) replaces it when available.
           const costUSD = calculateCost(currentModel, 0, outputTokens, 0, 0, 0)
           const subagentType = currentSubagentType()
+          const apiCallId = !isTranscript && typeof msgData.apiCallId === 'string' ? msgData.apiCallId : ''
+          const interactionId = !isTranscript && typeof msgData.interactionId === 'string' ? msgData.interactionId : ''
+          const stamp = promptStamp.get(interactionId)
+          // A helper of an earlier prompt must not take a queued prompt's text.
+          let userMessage = pendingUserMessage
+          if (interactionId && stamp !== undefined) {
+            userMessage = unclaimedPrompt.get(interactionId) ?? ''
+            unclaimedPrompt.delete(interactionId)
+          }
 
           yield {
             provider: 'copilot',
@@ -1863,9 +1823,10 @@ function createJsonlParser(
             speed: 'standard' as const,
             deduplicationKey: dedupKey,
             userMessage,
-            ...(interactionId ? { turnId: interactionId } : {}),
+            ...(apiCallId ? { apiCallId } : {}),
+            ...(interactionId ? { interactionKey: stamp ? `${interactionId}@${stamp}` : interactionId } : {}),
           }
-          pendingUserMessage = ''
+          if (userMessage === pendingUserMessage) pendingUserMessage = ''
         }
       }
     },

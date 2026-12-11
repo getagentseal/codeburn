@@ -178,8 +178,7 @@ export type ParsedApiCall = {
   /// that pair with an already-counted per-turn call; Hermes observation-time
   /// deltas). Aggregates keep its tokens/cost but skip it in apiCalls /
   /// model-call / turn counts. Hermes deltas persist the flag on CachedCall;
-  /// Copilot assigns it at serve time; the only Copilot call that caches it is
-  /// a later event of an API call, which serve time drops.
+  /// Copilot remains serve-time / never cached.
   supplementaryAccounting?: boolean
   /// Requests this one call stands for (see ParsedProviderCall.requestCount).
   /// Absent means 1. Read through `behavioralCallWeight`, never directly.
