@@ -14,6 +14,14 @@ echo $! > "$here/grandchild"
 echo $$ > "$here/child"
 wait
 `
+// Prints its answer and exits at once, leaving a background program holding the output pipe.
+const EXITS_EARLY = `#!/bin/sh
+here=$(dirname "$0")
+sleep 60 &
+echo $! > "$here/grandchild"
+echo '{"status":"SUCCESS"}'
+exit 0
+`
 const PARENT = `import { runAgyUsage } from './runner.mjs'
 const [file, stopAfterMs, killAfterMs] = process.argv.slice(2)
 const run = await runAgyUsage(file, { PATH: '/usr/bin:/bin' }, { stopAfterMs: Number(stopAfterMs), killAfterMs: Number(killAfterMs) })
@@ -42,9 +50,9 @@ function readPid(file: string): number {
   return pid
 }
 
-function startParent(dir: string, stopAfterMs: number, killAfterMs: number): { parent: ChildProcess; exited: Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string }> } {
+function startParent(dir: string, stopAfterMs: number, killAfterMs: number, fake = 'agy'): { parent: ChildProcess; exited: Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string }> } {
   mkdirSync(dir)
-  copyFileSync(join(root, 'agy'), join(dir, 'agy'))
+  copyFileSync(join(root, fake), join(dir, 'agy'))
   execFileSync('chmod', ['755', join(dir, 'agy')])
   const parent = spawn(process.execPath, [join(root, 'parent.mjs'), join(dir, 'agy'), String(stopAfterMs), String(killAfterMs)], { stdio: ['ignore', 'pipe', 'inherit'] })
   started.push(parent.pid!)
@@ -63,6 +71,7 @@ describe.skipIf(process.platform === 'win32')('agy never outlives the run', () =
       join(process.cwd(), 'src', 'quota', 'antigravity.ts'), '--bundle', '--platform=node', '--format=esm', '--log-level=warning', `--outfile=${join(root, 'runner.mjs')}`,
     ])
     writeFileSync(join(root, 'agy'), FAKE, { mode: 0o755 })
+    writeFileSync(join(root, 'exits-early'), EXITS_EARLY, { mode: 0o755 })
     writeFileSync(join(root, 'parent.mjs'), PARENT)
   })
 
@@ -83,6 +92,19 @@ describe.skipIf(process.platform === 'win32')('agy never outlives the run', () =
     parent.kill(sig)
     expect((await exited).signal).toBe(sig)
     expect(await waitFor(() => !alive(child) && !alive(grandchild), 5_000)).toBe(true)
+  }, 15_000)
+
+  it('an agy that answers and exits is read at once, though a background program holds the pipe, and that program is ended', async () => {
+    const dir = join(root, 'answered')
+    const begun = Date.now()
+    const { exited } = startParent(dir, 5_000, 300, 'exits-early')
+    const result = await exited
+    expect(Date.now() - begun).toBeLessThan(4_000)
+    const run = JSON.parse(result.stdout)
+    expect(run).toMatchObject({ timedOut: false, code: 0 })
+    expect(JSON.parse(run.stdout)).toEqual({ status: 'SUCCESS' })
+    const grandchild = readPid(join(dir, 'grandchild'))
+    expect(await waitFor(() => !alive(grandchild), 5_000)).toBe(true)
   }, 15_000)
 
   it('a timeout with a grandchild holding the pipe leaves nothing behind', async () => {

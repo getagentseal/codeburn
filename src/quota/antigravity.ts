@@ -34,6 +34,8 @@ const STATUS_PATH = '/exa.language_server_pb.LanguageServerService/GetUserStatus
 const LOCAL_TIMEOUT_MS = 3_000
 const AGY_LIMITS = { stopAfterMs: 10_000, killAfterMs: 2_000 }
 const AGY_MAX_OUTPUT = 1024 * 1024
+// Once agy itself has exited, what it printed is read this long after, even if something it started holds the pipe.
+const AGY_EXIT_GRACE_MS = 300
 const CLI_SOURCE = 'Source: Antigravity CLI'
 // Callers poll `quota` every two minutes; `agy usage` asks Google each time it runs.
 const CLI_MIN_INTERVAL_MS = 5 * 60_000
@@ -122,7 +124,7 @@ export function agyEnvironment(env: NodeJS.ProcessEnv, platform: string): NodeJS
 const PARENT_STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const
 
 /// Asks to stop at `stopAfterMs`, kills `killAfterMs` later, and answers within a second after that
-/// even if something still holds the pipes. On POSIX agy leads its own process group and the whole
+/// even if something still holds the pipes. Once agy itself exits its output is used after a short grace. On POSIX agy leads its own process group and the whole
 /// group is stopped, so nothing it started outlives the run. While it runs, a CodeBurn told to stop
 /// ends the group first and then lets the signal have its usual effect.
 export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_LIMITS): Promise<AgyRun> {
@@ -135,6 +137,7 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     let done = false
     let stoppedBy: NodeJS.Signals | undefined
     let killTimer: NodeJS.Timeout | undefined
+    let exitTimer: NodeJS.Timeout | undefined
     const posix = process.platform !== 'win32'
     const child = spawn(file, ['usage', '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
     const signal = (sig: NodeJS.Signals) => {
@@ -189,11 +192,14 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     const ended = (code: number) => {
       release()
       clearTimeout(killTimer)
-      if (timedOut || overflow) signal('SIGKILL')
+      clearTimeout(exitTimer)
+      // Whatever agy started and left running goes with it.
+      signal('SIGKILL')
       if (stoppedBy) raise(stoppedBy)
       finish(code)
     }
     child.on('error', () => ended(-1))
+    child.on('exit', code => { exitTimer ??= setTimeout(() => ended(code ?? -1), AGY_EXIT_GRACE_MS) })
     child.on('close', code => ended(code ?? -1))
   })
 }
