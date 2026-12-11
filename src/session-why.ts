@@ -1230,15 +1230,15 @@ async function storedSessionWhy(id: string): Promise<SessionWhy | null> {
   const { setSqliteReadonlyCopies } = await import('./sqlite.js')
   setSqliteReadonlyCopies(false)
   try {
-    for (const provider of await getAllProviders()) {
-      if (!provider.sessionView) continue
-      let sessions = (await readStoredSessions(provider.name)).flatMap(p => p.sessions)
-      let session = sessions.find(s => s.sessionId === id)
-      if (!session) {
-        sessions = (await readSessionsInMemory(provider.name)).flatMap(p => p.sessions)
-        session = sessions.find(s => s.sessionId === id)
+    const viewers = (await getAllProviders()).filter(provider => provider.sessionView)
+    // Every provider's stored sessions first, so a stored session never costs
+    // another provider's read of its files.
+    for (const read of [readStoredSessions, readSessionsInMemory]) {
+      for (const provider of viewers) {
+        const sessions = (await read(provider.name)).flatMap(p => p.sessions)
+        const session = sessions.find(s => s.sessionId === id)
+        if (session) return await provider.sessionView!(session, sessions)
       }
-      if (session) return await provider.sessionView(session, sessions)
     }
     return null
   } finally {

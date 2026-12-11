@@ -406,6 +406,24 @@ describe('copilot provider - JSONL parsing', () => {
     expect(byId('msg-unknown-run').subagentTypes).toBeUndefined()
   })
 
+  it('tells two helper runs of one type apart by an opaque run id', async () => {
+    const started = (id: string) => JSON.stringify({ type: 'subagent.started', timestamp: '2026-08-07T10:00:11Z', data: { toolCallId: id, agentType: 'explore', agentName: 'explore' } })
+    const helper = (messageId: string, parent: string) =>
+      JSON.stringify({ type: 'assistant.message', timestamp: '2026-08-07T10:00:14Z', agentId: `agent-${parent}`, data: { messageId, model: 'claude-sonnet-5', outputTokens: 10, parentToolCallId: parent, toolRequests: [] } })
+    const eventsPath = await createSessionDir('sess-helper-runs', [
+      modelChange('claude-sonnet-5'), started('run-A'), started('run-B'),
+      helper('a1', 'run-A'), helper('b1', 'run-B'), helper('a2', 'run-A'),
+      assistantMessage({ messageId: 'main', outputTokens: 5 }),
+    ])
+    const calls = await collectCalls({ path: eventsPath, project: 'test', provider: 'copilot', sourceType: 'jsonl' })
+    const run = (id: string) => calls.find(c => c.deduplicationKey.endsWith(`:${id}`))!.helperRun
+    expect(run('a1')).toMatch(/^[0-9a-z]+$/)
+    expect(run('a1')).toBe(run('a2'))
+    expect(run('b1')).not.toBe(run('a1'))
+    expect(run('main')).toBeUndefined()
+    expect(JSON.stringify(calls)).not.toContain('run-A')
+  })
+
   it('does not label CLI calls by subagent.selected', async () => {
     const eventsPath = await createSessionDir('sess-subagent-selected', [
       modelChange('claude-sonnet-5'),

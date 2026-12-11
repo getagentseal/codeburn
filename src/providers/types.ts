@@ -113,6 +113,8 @@ export type ParsedProviderCall = {
   // prompt's stamp). Serve time groups events into calls and calls into turns.
   apiCallId?: string
   interactionKey?: string
+  // Copilot CLI helper calls: an opaque id of the helper run that made the call.
+  helperRun?: string
   // Copilot session-store billing metadata. total_nano_aiu is the request's
   // charged AI-credit amount in nano-AIU (1e9 nano-AIU = 1 credit = $0.01);
   // plan math sums finite nanoAiu. request_multiplier stays capture-only
