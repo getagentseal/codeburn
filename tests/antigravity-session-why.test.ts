@@ -494,6 +494,25 @@ describe('Antigravity session view', () => {
     expect(why.findings.map(f => f.id)).toEqual(why.findings.map((_, i) => `f${i + 1}`))
   })
 
+  it('shows the model calls that ran, with the cost and tokens of the stored session', async () => {
+    if (!isSqliteAvailable()) return
+    const failure = (idx: number, at: string): Step => ({ idx, type: 17, meta: msg([1, time(at)]), payload: msg([24, msg([3, msg([2, 'RESOURCE_EXHAUSTED'])])]) })
+    createDb(join(conversations, 'quota.db'), {
+      gens: [gen('q1', [1], '2026-11-20T10:00:10Z'), gen('q2', [5], '2026-11-20T10:10:10Z')],
+      steps: [
+        prompt(0, '2026-11-20T10:00:00Z', 'works'), tool(1, 'view_file', { AbsolutePath: '/r/a.ts' }),
+        prompt(2, '2026-11-20T10:05:00Z', 'out of quota'), failure(3, '2026-11-20T10:05:01Z'),
+        prompt(4, '2026-11-20T10:10:00Z', 'again'), tool(5, 'view_file', { AbsolutePath: '/r/b.ts' }),
+      ],
+    })
+    const session = await stored('quota')
+    expect(session.turns.map(t => [t.userMessage, t.assistantCalls.map(c => c.failure ?? 'ran')])).toEqual([['works', ['ran']], ['out of quota', ['quota']], ['again', ['ran']]])
+    const why = await view('quota')
+    expect(why.turns.map(t => [t.i, t.prompt.text, t.steps.filter(s => s.kind === 'model').length])).toEqual([[1, 'works', 1], [2, 'again', 1]])
+    expect([why.calls, why.cost]).toEqual([2, session.totalCostUSD])
+    expect(why.cost).toBeCloseTo(session.totalCostUSD, 10)
+  })
+
   it('produces only the findings stored data supports', async () => {
     if (!isSqliteAvailable()) return
     writeConversation()

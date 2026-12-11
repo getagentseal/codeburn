@@ -8,7 +8,7 @@ import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, type ToolCall, type ToolStep } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -70,6 +70,7 @@ export type CachedCall = {
   toolWaitMs?: number
   // Antigravity: see ParsedApiCall.toolSteps / generationMs.
   toolSteps?: ToolStep[]
+  failure?: CallFailure
   generationMs?: number
   // Copilot session-store billing metadata. Plan math reads nanoAiu (1e9 = 1
   // credit). requestMultiplier stays capture-only. Omitted when the store's
@@ -1341,6 +1342,7 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalNum(o['toolWaitMs'])
     && (o['toolSteps'] === undefined || (Array.isArray(o['toolSteps']) && (o['toolSteps'] as unknown[]).every(isToolStep)))
     && isOptionalNum(o['generationMs'])
+    && (o['failure'] === undefined || (CALL_FAILURES as readonly unknown[]).includes(o['failure']))
     && isOptionalNum(o['nanoAiu'])
     && isOptionalNum(o['requestMultiplier'])
     && isOptionalString(o['compactedAt'])

@@ -35,6 +35,8 @@ const fileUri = (path: string) => `file://${encodeURI(path)}`
 
 type Step = {
   idx: number
+  /** steps.step_type; 0 when absent. */
+  type?: number
   status?: number
   tool?: string
   args?: Record<string, unknown> | string
@@ -113,7 +115,15 @@ function genRow(indices: number[], n: number): Buffer {
   return data
 }
 
-type DbOptions = { folder?: string; metadata?: Buffer; gens: number[][]; steps?: Step[]; oldSchema?: boolean; firstResponse?: number }
+type DbOptions = {
+  folder?: string; metadata?: Buffer; gens: number[][]; steps?: Step[]; oldSchema?: boolean; firstResponse?: number
+  /** Execution id (#4) of each generation in `gens`. */
+  execs?: string[]
+  /** gen_metadata rows written as given, after `gens`. */
+  rawGens?: Buffer[]
+  /** executor_metadata rows: execution id (#9), last step (#3), termination reason (#1). */
+  runs?: Array<[string, number, number]>
+}
 
 function writeDb(dbPath: string, opts: DbOptions): void {
   const { DatabaseSync: Database } = requireForTest('node:sqlite')
@@ -123,10 +133,14 @@ function writeDb(dbPath: string, opts: DbOptions): void {
     db.exec('CREATE TABLE trajectory_metadata_blob (id text DEFAULT "main", data blob, PRIMARY KEY (id))')
     db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)')
       .run('main', opts.metadata ?? Buffer.from(opts.folder ? fileUri(opts.folder) : 'no folder'))
-    opts.gens.forEach((indices, i) => {
-      const data = genRow(indices, (opts.firstResponse ?? 1) + i)
+    const exec = (i: number) => (opts.execs?.[i] ? Buffer.from(strField(4, opts.execs[i]!)) : Buffer.alloc(0))
+    ;[...opts.gens.map((indices, i) => Buffer.concat([exec(i), genRow(indices, (opts.firstResponse ?? 1) + i)])), ...(opts.rawGens ?? [])].forEach((data, i) => {
       db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(i, data, data.length)
     })
+    if (opts.runs) {
+      db.exec('CREATE TABLE executor_metadata (idx integer, data blob, PRIMARY KEY (idx))')
+      opts.runs.forEach(([id, last, reason], i) => db.prepare('INSERT INTO executor_metadata (idx, data) VALUES (?, ?)').run(i, Buffer.from([...intField(1, reason), ...intField(3, last), ...strField(9, id)])))
+    }
     if (!opts.steps) return
     if (opts.oldSchema) {
       db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, metadata blob)')
@@ -136,7 +150,7 @@ function writeDb(dbPath: string, opts: DbOptions): void {
     db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, metadata blob, step_payload blob, error_details blob)')
     for (const step of opts.steps) {
       db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)')
-        .run(step.idx, 0, step.status ?? 3, stepMetadata(step), stepPayload(step))
+        .run(step.idx, step.type ?? 0, step.status ?? 3, stepMetadata(step), stepPayload(step))
     }
   } finally {
     db.close()
@@ -738,6 +752,73 @@ describe('Antigravity summary store in a long-lived process', () => {
       writer.close()
     }
   }, 30_000)
+})
+
+describe('Antigravity prompts whose model call failed', () => {
+  const all = { start: new Date('2000-01-01T00:00:00Z'), end: new Date('2100-01-01T00:00:00Z') }
+  const T = Math.floor(Date.parse('2026-11-20T10:00:00Z') / 1000)
+  const prompt = (idx: number, text: string): Step => ({ idx, type: 14, at: T + idx, payload: Buffer.from(lenField(19, strField(2, text))) })
+  // An error-message step (type 17): payload #24, its error details #3 with #2 the error's name, #7 its code, #1 its message.
+  const failure = (idx: number, name: string, code?: number): Step => ({ idx, type: 17, at: T + idx, payload: Buffer.from(lenField(24, lenField(3, [
+    ...strField(1, `SECRET-ERROR-TEXT quota rate limit ${idx}`), ...(name ? strField(2, name) : []), ...(code !== undefined ? intField(7, code) : []),
+  ]))) })
+  // A failed attempt's generation: no steps, an execution id, the model's display name, no tokens.
+  const attempt = (exec: string, display: string) => Buffer.from([...lenField(1, strField(21, display)), ...strField(4, exec), ...lenField(5, strField(1, 'x'))])
+  const steps: Step[] = [
+    prompt(0, 'first'), { idx: 1, tool: 'list_dir', args: {}, at: T + 1 },
+    prompt(2, 'over quota'), failure(3, 'RESOURCE_EXHAUSTED', 429),
+    prompt(4, 'retried'), failure(5, 'UNAVAILABLE'), { idx: 6, tool: 'list_dir', args: {}, at: T + 6 },
+    prompt(7, 'down'), { idx: 8, type: 101, at: T + 8 }, failure(9, 'UNAVAILABLE', 503),
+    prompt(10, 'broken'), failure(11, 'INTERNAL'),
+    prompt(12, 'by code'), failure(13, '', 429),
+  ]
+  const key = (c: ParsedProviderCall) => c.deduplicationKey.split(':').slice(2).join(':')
+
+  it('gives a prompt whose only model call failed a turn of its own with one call of no tokens and a fixed cause', async () => {
+    if (!isSqliteAvailable()) return
+    const path = await makeDb({ metadata: metadataBlob({ folder: '/w' }), gens: [[1], [6]], execs: ['run-1', 'run-3'], rawGens: [attempt('run-2', 'Gemini 3 Flash')], runs: [['run-1', 1, 4], ['run-2', 3, 1], ['run-3', 6, 4]], steps }, 'antigravity-cli', 'failing')
+    const calls: ParsedProviderCall[] = []
+    for await (const call of createAntigravityProvider().createSessionParser({ path, project: 'antigravity-cli', provider: 'antigravity' }, new Set()).parse()) calls.push(call)
+    expect(calls.map(c => [key(c), c.turnId, c.userMessage, c.failure ?? null, c.timestamp])).toEqual([
+      ['fixture-response-1', 'step:0', 'first', null, calls[0]!.timestamp],
+      ['failed:3', 'step:2', 'over quota', 'quota', new Date((T + 3) * 1000).toISOString()],
+      ['fixture-response-2', 'step:4', 'retried', null, calls[2]!.timestamp],
+      ['failed:9', 'step:7', 'down', 'unavailable', new Date((T + 9) * 1000).toISOString()],
+      ['failed:11', 'step:10', 'broken', 'API error', new Date((T + 11) * 1000).toISOString()],
+      ['failed:13', 'step:12', 'by code', 'quota', new Date((T + 13) * 1000).toISOString()],
+    ])
+    const failed = calls.filter(c => c.failure)
+    for (const call of failed) expect([call.inputTokens, call.outputTokens, call.reasoningTokens, call.cacheReadInputTokens, call.cacheCreationInputTokens, call.costUSD]).toEqual([0, 0, 0, 0, 0, 0])
+    // The attempt that run-2 made names its model; the others take the nearest earlier call's.
+    expect(failed.map(c => c.model)).toEqual(['gemini-3-flash', calls[2]!.model, calls[2]!.model, calls[2]!.model])
+    expect(JSON.stringify(calls)).not.toContain('SECRET-ERROR-TEXT')
+    clearSessionCache()
+    const session = (await parseAllSessions(all, 'antigravity')).flatMap(p => p.sessions).find(s => s.sessionId === 'failing')!
+    expect(session.turns.map(t => [t.userMessage, t.assistantCalls.length])).toEqual([['first', 1], ['over quota', 1], ['retried', 1], ['down', 1], ['broken', 1], ['by code', 1]])
+    expect(session.apiCalls).toBe(6)
+    for (const file of await readdir(join(home, 'cache'), { recursive: true })) {
+      expect(await readFile(join(home, 'cache', file), 'utf-8').catch(() => ''), file).not.toContain('SECRET-ERROR-TEXT')
+    }
+  })
+
+  it('counts a failed prompt a fork copied from its parent once, in the parent, and one of an unrelated conversation in its own', async () => {
+    if (!isSqliteAvailable()) return
+    const failing = (parent?: string): DbOptions => ({ metadata: metadataBlob({ folder: '/w', ...(parent ? { parent, spec: { fork: true } } : {}) }), gens: [[1]], steps: [prompt(0, 'first'), { idx: 1, tool: 'list_dir', args: {}, at: T + 1 }, prompt(2, 'over quota'), failure(3, 'RESOURCE_EXHAUSTED')] })
+    await makeDb(failing(), 'antigravity-cli', 'parent-f')
+    await makeDb(failing('parent-f'), 'antigravity-cli', 'fork-f')
+    await makeDb({ ...failing(), firstResponse: 5 }, 'antigravity-cli', 'other-f')
+    clearSessionCache()
+    const sessions = (await parseAllSessions(all, 'antigravity')).flatMap(p => p.sessions)
+    const failedKeys = sessions.flatMap(s => s.turns.flatMap(t => t.assistantCalls.map(c => c.deduplicationKey))).filter(k => k.includes(':failed:'))
+    expect(failedKeys.sort()).toEqual(['antigravity:other-f:failed:3', 'antigravity:parent-f:failed:3'])
+  })
+
+  it('gives a conversation whose every prompt failed no session', async () => {
+    if (!isSqliteAvailable()) return
+    await makeDb({ metadata: metadataBlob({ folder: '/w' }), gens: [], rawGens: [attempt('run-1', 'Gemini 3 Flash')], steps: [prompt(0, 'p'), failure(1, 'RESOURCE_EXHAUSTED')] }, 'antigravity-cli', 'all-failed')
+    clearSessionCache()
+    expect((await parseAllSessions(all, 'antigravity')).flatMap(p => p.sessions).map(s => s.sessionId)).not.toContain('all-failed')
+  })
 })
 
 describe('Antigravity ACP conversations', () => {

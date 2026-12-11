@@ -16,7 +16,7 @@ import { daemonHub } from '../quota/antigravity.js'
 import type { CachedCall, CachedFile } from '../session-cache.js'
 import { isSqliteAvailable, isSqliteBusyError, openDatabase } from '../sqlite.js'
 import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
-import { BASH_COMMAND_CAP, FILE_PATH_CAP, type SessionLineage, type ToolCall, type ToolStep } from '../types.js'
+import { BASH_COMMAND_CAP, FILE_PATH_CAP, type CallFailure, type SessionLineage, type ToolCall, type ToolStep } from '../types.js'
 
 type AntigravityConversationRoot = {
   dir: string
@@ -206,8 +206,12 @@ type AntigravityStepRow = {
 }
 
 const CHECKPOINT_STEP_TYPE = 23
+
+// executor_metadata: one run of the agent, #9 its execution id, #3 its last step, #1 why it ended.
+type AntigravityRun = { exec: string; last: number; reason: number }
 const USER_INPUT_STEP_TYPE = 14
 const PLANNER_RESPONSE_STEP_TYPE = 15
+const ERROR_MESSAGE_STEP_TYPE = 17
 
 type TurnTools = {
   tools: string[]
@@ -1195,7 +1199,28 @@ function stepDetails(tool: string | undefined, read: StepResult | undefined, sta
 // sizes, lines changed, failure labels, the title, a parent link, an ACP
 // working directory). Every reader is called through `side`, so one that throws
 // loses only its own piece, never the conversation's calls.
-export const antigravitySideData = { stepTimes: toolStepTimes, generationMs, stepDetails, summary: summaryRow, listedParent, metaCwd, folderFromSteps }
+// An error-message step's cause from its error details (payload #24 #3): the
+// error's name (#2) and code (#7) only, never its message.
+function stepFailure(db: ReturnType<typeof openDatabase>, idx: number): CallFailure {
+  const payload = db.query<{ step_payload: Uint8Array | string | null }>('SELECT step_payload FROM steps WHERE idx = ?', [idx])[0]?.step_payload
+  const error = parseProtoFields(protoFieldBytes(firstProtoField(parseProtoFields(protoFieldBytes(firstProtoField(parseProtoFields(genMetadataDataBytes(payload ?? '')), 24)) ?? new Uint8Array()), 3)) ?? new Uint8Array())
+  const name = protoFieldText(firstProtoField(error, 2))
+  const code = firstProtoField(error, 7)?.value
+  if (name === 'RESOURCE_EXHAUSTED' || code === 429n) return 'quota'
+  if (name === 'UNAVAILABLE' || code === 503n) return 'unavailable'
+  return 'API error'
+}
+
+function executorRuns(db: ReturnType<typeof openDatabase>): AntigravityRun[] {
+  return db.query<{ data: Uint8Array | string | null }>('SELECT data FROM executor_metadata').flatMap(row => {
+    const fields = parseProtoFields(genMetadataDataBytes(row.data ?? ''))
+    const exec = protoFieldText(firstProtoField(fields, 9))
+    const last = firstProtoField(fields, 3)?.value
+    return exec && last !== undefined ? [{ exec, last: Number(last), reason: Number(firstProtoField(fields, 1)?.value ?? 0n) }] : []
+  })
+}
+
+export const antigravitySideData = { stepTimes: toolStepTimes, generationMs, stepDetails, summary: summaryRow, listedParent, metaCwd, folderFromSteps, failure: stepFailure, runs: executorRuns }
 
 function side<T>(read: () => T): T | undefined {
   try {
@@ -1373,11 +1398,15 @@ function buildCallsFromSqliteGenMetadata(
   userMessage = '',
   stepResult: (idx: number) => StepResult | undefined = () => undefined,
   promptAt: (idx: number) => string = () => '',
+  failureAt: (idx: number) => CallFailure | undefined = () => undefined,
+  runs: readonly AntigravityRun[] = [],
 ): ParsedProviderCall[] {
   const calls: ParsedProviderCall[] = []
   const positions: Array<number | undefined> = []
   const seenResponseIds = new Set<string>()
   const modelCalls: Array<{ at?: number; time: number; model: string; estimated: boolean }> = []
+  // The model a failed attempt (a generation with no tokens) names, by its execution id (#4).
+  const attempts = new Map<string, { model: string; estimated: boolean }>()
 
   for (const row of rows) {
     const rootFields = parseProtoFields(genMetadataDataBytes(row.data))
@@ -1408,7 +1437,12 @@ function buildCallsFromSqliteGenMetadata(
       : ''
 
     const call = buildCallFromSqliteGenMetadataRow(cascadeId, row, rootFields, turnTools, firstStepTimestamp, userMessage)
-    if (!call) continue
+    if (!call) {
+      const exec = protoFieldText(firstProtoField(rootFields, 4))
+      const model = antigravitySqliteModel(parseProtoFields(protoFieldBytes(firstProtoField(rootFields, 1)) ?? new Uint8Array()))
+      if (exec && model.model !== 'unknown') attempts.set(exec, model)
+      continue
+    }
     // #7 is the model's only on a model step: a tool step carries its own.
     const spent = firstStep?.step_type === PLANNER_RESPONSE_STEP_TYPE ? side(() => antigravitySideData.generationMs(call.timestamp, firstStep.metadata)) : undefined
     if (spent !== undefined) call.generationMs = spent
@@ -1445,10 +1479,36 @@ function buildCallsFromSqliteGenMetadata(
   const prompts: Array<{ idx: number; time: number; text?: string }> = [...stepMap.values()]
     .filter(step => step.step_type === USER_INPUT_STEP_TYPE)
     .map(step => ({ idx: step.idx, time: Date.parse(protoTimestampToIso(firstProtoField(parseProtoFields(genMetadataDataBytes(step.metadata ?? '')), 1))) }))
+  const promptOf = (at: number | undefined, time: number) => prompts.filter(p => at !== undefined ? p.idx <= at : p.time <= time).at(-1) ?? prompts[0]
+
+  // In a conversation with calls, a prompt whose model call failed without
+  // recording tokens has none: an error-message step follows it before the next
+  // prompt. It gets one call of no tokens, priced at nothing, at the error's
+  // time, with the cause the error records, placed in the prompt's order. Its
+  // model is the one the failed attempt of the error's run names, else the
+  // nearest earlier call's.
+  const answered = new Set(calls.map((call, i) => promptOf(positions[i], Date.parse(call.timestamp))))
+  if (calls.length > 0) prompts.forEach((prompt, i) => {
+    if (answered.has(prompt)) return
+    const next = prompts[i + 1]?.idx ?? Infinity
+    const error = [...stepMap.values()].find(step => step.step_type === ERROR_MESSAGE_STEP_TYPE && step.idx > prompt.idx && step.idx < next)
+    if (!error) return
+    const timestamp = protoTimestampToIso(firstProtoField(parseProtoFields(genMetadataDataBytes(error.metadata ?? '')), 1))
+      || (Number.isNaN(prompt.time) ? '' : new Date(prompt.time).toISOString())
+    const run = runs.filter(r => r.last >= error.idx).sort((a, b) => a.last - b.last)[0]
+    const source = (run && attempts.get(run.exec)) ?? compactionModelSource(modelCalls, error.idx, Date.parse(timestamp))
+    const failure = side(() => failureAt(error.idx)) ?? 'API error'
+    const call = { ...antigravityUsageCall(cascadeId, `failed:${error.idx}`, source?.model ?? 'unknown', source?.estimated ?? false, NO_USAGE, timestamp, userMessage), failure }
+    const before = calls.findIndex((other, j) => (promptOf(positions[j], Date.parse(other.timestamp))?.idx ?? -1) > prompt.idx)
+    const at = before < 0 ? calls.length : before
+    calls.splice(at, 0, call)
+    positions.splice(at, 0, error.idx)
+  })
+
   calls.forEach((call, i) => {
     const at = positions[i]
     const time = Date.parse(call.timestamp)
-    const prompt = prompts.filter(p => at !== undefined ? p.idx <= at : p.time <= time).at(-1) ?? prompts[0]
+    const prompt = promptOf(at, time)
     call.turnId = prompt ? `step:${prompt.idx}` : 'start'
     if (prompt) call.userMessage = (prompt.text ??= promptAt(prompt.idx)) || (prompt === prompts[0] ? userMessage : '')
   })
@@ -1663,7 +1723,7 @@ async function parseSqliteGenMetadataCalls(filePath: string, cascadeId: string):
       if (isSqliteBusyError(err)) throw err
     }
 
-    return buildCallsFromSqliteGenMetadata(cascadeId, rows, stepMap, userMessage, idx => antigravityStepResult(db!, idx), idx => antigravityPromptAt(db!, idx))
+    return buildCallsFromSqliteGenMetadata(cascadeId, rows, stepMap, userMessage, idx => antigravityStepResult(db!, idx), idx => antigravityPromptAt(db!, idx), idx => antigravitySideData.failure(db!, idx), side(() => antigravitySideData.runs(db!)) ?? [])
   } catch (err) {
     // Let a transient lock propagate so the run retries this file on the next
     // refresh instead of treating it as empty (see parser.ts busy handling).
@@ -2351,7 +2411,8 @@ function copyOrigins(value: unknown): CopyOrigin[] {
 function antigravityCopiedCallKeys(files: ReadonlyArray<[string, CachedFile]>): Set<string> {
   type Holder = { id: string; key: string; at: number; parents: Set<string> }
   const byResponse = new Map<string, Holder[]>()
-  const compactions = new Map<string, Map<number, string>>()
+  // Calls a conversation holds at a step of its own (compactions, failed prompts), by key suffix.
+  const compactions = new Map<string, Map<string, { step: number; usage: string }>>()
   const conversations = files.filter(([path]) => path.toLowerCase().endsWith('.db'))
   for (const [path, file] of conversations) {
     const id = antigravityCascadeIdFromPath(path)
@@ -2361,9 +2422,10 @@ function antigravityCopiedCallKeys(files: ReadonlyArray<[string, CachedFile]>): 
       for (const call of turn.calls) {
         if (!call.deduplicationKey.startsWith(prefix)) continue
         const responseId = call.deduplicationKey.slice(prefix.length)
-        if (responseId.startsWith('checkpoint:')) {
-          const steps = compactions.get(id) ?? new Map<number, string>()
-          steps.set(Number(responseId.slice('checkpoint:'.length)), cachedUsageSignature(call.usage))
+        const stepped = /^(?:checkpoint|failed):(\d+)$/.exec(responseId)
+        if (stepped) {
+          const steps = compactions.get(id) ?? new Map<string, { step: number; usage: string }>()
+          steps.set(responseId, { step: Number(stepped[1]), usage: cachedUsageSignature(call.usage) })
           compactions.set(id, steps)
           continue
         }
@@ -2397,11 +2459,11 @@ function antigravityCopiedCallKeys(files: ReadonlyArray<[string, CachedFile]>): 
   }
   for (const [path, file] of conversations) {
     const id = antigravityCascadeIdFromPath(path)
-    for (const [step, usage] of compactions.get(id) ?? []) {
+    for (const [suffix, { step, usage }] of compactions.get(id) ?? []) {
       for (const origin of copyOrigins(file.copyOrigin)) {
         if (origin.id === id || !conversations.some(([other]) => antigravityCascadeIdFromPath(other) === origin.id)) continue
-        const inherited = origin.forkAt !== undefined ? step < origin.forkAt : compactions.get(origin.id)?.get(step) === usage
-        if (inherited) copies.add(`antigravity:${id}:checkpoint:${step}`)
+        const inherited = origin.forkAt !== undefined ? step < origin.forkAt : compactions.get(origin.id)?.get(suffix)?.usage === usage
+        if (inherited) copies.add(`antigravity:${id}:${suffix}`)
       }
     }
   }
