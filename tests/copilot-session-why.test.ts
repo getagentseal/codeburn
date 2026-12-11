@@ -340,6 +340,38 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
       .toEqual([['refactor', [at(25), at(50)]], ['next', [at(80)]]])
   })
 
+  it('keeps exporter input unchanged: no served call carries a compaction stamp or the store\'s initiator', async () => {
+    await writeSession(compactedJournal([complete(25, true)]))
+    writeStore(COMPACTED_ROWS)
+    insertCompactionRow(200)
+    const text = JSON.stringify((await reported()).turns)
+    expect(text).not.toContain('"initiator"')
+    expect(text).not.toContain('"compactions"')
+    expect((await view()).turns.flatMap(t => t.compactions)).toEqual([at(25), at(200)])
+  })
+
+  it('lets each store row stand for the nearest journal compaction only', async () => {
+    await writeSession(compactedJournal([complete(25, true), complete(100, true)]))
+    writeStore(COMPACTED_ROWS)
+    insertCompactionRow(100.5)
+    await reported()
+    const why = await view()
+    expect(why.turns.filter(t => t.compactions.length).map(t => [t.prompt.text, t.compactions]))
+      .toEqual([['refactor', [at(25)]], ['next', [at(100.5)]]])
+  })
+
+  it('lists a compaction on a running prompt whose text is empty', async () => {
+    await writeSession([
+      ...compactedJournal([]),
+      ev('user.message', 75, { content: '', interactionId: 'i3' }),
+      ev('assistant.message', 78, { messageId: 'm4', apiCallId: 'd', interactionId: 'i3', toolRequests: [] }),
+      complete(80, true),
+      ev('assistant.message', 85, { messageId: 'm5', apiCallId: 'e', interactionId: 'i3', toolRequests: [] }),
+    ])
+    const why = await view()
+    expect(why.turns.map(t => [t.prompt.text, t.compactions])).toEqual([['refactor', []], ['next', []], ['', [at(80)]]])
+  })
+
   it('lists a successful compaction the journal records and no row stands for, once, with its tokens counted nowhere', async () => {
     await writeSession(compactedJournal([]))
     writeStore(COMPACTED_ROWS)

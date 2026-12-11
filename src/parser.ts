@@ -3189,6 +3189,12 @@ function providerCallsToCachedTurns(calls: ParsedProviderCall[]): CachedTurn[] {
   return turns
 }
 
+// Copilot compaction stamps a served call records (a store compaction row its
+// own time, a CLI journal call its session's events), for the session view
+// only: they stay off the call, so no output of calls carries them.
+const callCompactions = new WeakMap<ParsedApiCall, string[]>()
+export const compactionsOf = (call: ParsedApiCall): string[] => callCompactions.get(call) ?? []
+
 export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   const u = call.usage
   // Cache-rehydration twin of the fresh-parse pricing in
@@ -3247,8 +3253,6 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     ...(call.generationMs !== undefined ? { generationMs: call.generationMs } : {}),
     ...(call.helperRun ? { helperRun: call.helperRun } : {}),
     ...(call.twinOf ? { twinOf: call.twinOf } : {}),
-    ...(call.initiator ? { initiator: call.initiator } : {}),
-    ...(call.compactions ? { compactions: call.compactions } : {}),
     ...(call.locAdded ? { locAdded: call.locAdded } : {}),
     ...(call.locRemoved ? { locRemoved: call.locRemoved } : {}),
     ...(call.interrupted ? { interrupted: true } : {}),
@@ -3274,6 +3278,8 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     apiCall.estimatedCostUSD = Math.min(apiCall.costUSD, Math.max(0, costUSD - priceAt(discounted, 0)))
   }
   if (costUSD < listCostUSD && !apiCall.isLocalSavings) apiCall.listCostUSD = listCostUSD
+  const compactions = call.initiator === 'compaction' ? [call.timestamp] : call.compactions
+  if (compactions) callCompactions.set(apiCall, compactions)
   return apiCall
 }
 

@@ -186,9 +186,6 @@ export type ParsedApiCall = {
   helperRun?: string
   /// Copilot store rows: the key of the served call this row is the record of.
   twinOf?: string
-  /// Copilot: see ParsedProviderCall.initiator and ParsedProviderCall.compactions.
-  initiator?: string
-  compactions?: string[]
   /// Supplementary accounting: this call's tokens/cost are real but the call is
   /// not a distinct behavioral request (copilot shutdown rollups and store rows
   /// that pair with an already-counted per-turn call; Hermes observation-time

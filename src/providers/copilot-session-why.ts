@@ -1,5 +1,6 @@
 import { isBehavioralCall } from '../behavioral-weight.js'
 import { pricingModelAt } from '../models.js'
+import { compactionsOf } from '../parser.js'
 import type { SessionWhy, WhyFinding, WhyTurn } from '../session-why.js'
 import { callBillableOutputTokens } from '../session-output.js'
 import { byTime, storedSessionWhy, type StoredHelperRun } from '../stored-session-why.js'
@@ -59,19 +60,20 @@ function helperRuns(session: SessionSummary, turns: WhyTurn[]): Array<{ turn: Wh
 }
 
 // The store's compaction rows, and each successful compaction the journal
-// records that no row stands for (a row is written when its compaction
-// completes, so within the pairing window of it).
+// records that no row stands for. A row is written when its compaction
+// completes, so it stands for the nearest journal stamp within the window, one to one.
 const PAIR_WINDOW_MS = 2 * 60_000
+const isStoreRow = (c: ParsedApiCall) => c.deduplicationKey.startsWith('copilot-store:')
 function compactionTimes(session: SessionSummary): string[] {
   const calls = session.turns.flatMap(t => t.assistantCalls)
-  const rows = calls.filter(c => c.initiator === 'compaction').map(c => c.timestamp)
-  const unpaired = rows.map(r => Date.parse(r))
-  const journal = [...new Set(calls.flatMap(c => c.compactions ?? []))].filter(j => {
-    const i = unpaired.findIndex(r => Math.abs(r - Date.parse(j)) <= PAIR_WINDOW_MS)
-    if (i >= 0) unpaired.splice(i, 1)
-    return i < 0
-  })
-  return [...rows, ...journal].sort((a, b) => Date.parse(a) - Date.parse(b))
+  const rows = calls.filter(isStoreRow).flatMap(compactionsOf)
+  const journal = [...new Set(calls.filter(c => !isStoreRow(c)).flatMap(compactionsOf))]
+  const pairs = rows.flatMap((r, ri) => journal.map((j, ji) => ({ ri, ji, gap: Math.abs(Date.parse(r) - Date.parse(j)) })))
+    .filter(p => p.gap <= PAIR_WINDOW_MS).sort((a, b) => a.gap - b.gap)
+  const usedRows = new Set<number>()
+  const paired = new Set<number>()
+  for (const { ri, ji } of pairs) if (!usedRows.has(ri) && !paired.has(ji)) { usedRows.add(ri); paired.add(ji) }
+  return [...rows, ...journal.filter((_, ji) => !paired.has(ji))].sort((a, b) => Date.parse(a) - Date.parse(b))
 }
 
 export function copilotSessionWhy(session: SessionSummary): SessionWhy {
@@ -84,10 +86,10 @@ export function copilotSessionWhy(session: SessionSummary): SessionWhy {
     countsAsCall: isBehavioralCall,
     helpers: turns => helperRuns(session, turns),
   })
-  // A compaction belongs to the last user prompt that started by its time (the
-  // turns are not in time order, and a store row with no prompt forms a turn
-  // of its own), one before every prompt to the first.
-  const prompted = why.turns.filter((_, i) => session.turns[i]!.userMessage)
+  // A compaction belongs to the last prompt that started by its time (the turns
+  // are not in time order), one before every prompt to the first. A turn of
+  // store rows and accounting calls only is no prompt: an unpaired row forms it.
+  const prompted = why.turns.filter((_, i) => session.turns[i]!.assistantCalls.some(c => !isStoreRow(c) && !c.supplementaryAccounting))
   const byStart = [...(prompted.length ? prompted : why.turns)].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
   for (const c of compactionTimes(session)) ([...byStart].reverse().find(t => Date.parse(t.ts) <= Date.parse(c)) ?? byStart[0])?.compactions.push(c)
   // The session starts where the list starts it, at its first call of any kind.
