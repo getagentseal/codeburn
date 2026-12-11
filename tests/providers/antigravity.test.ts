@@ -1251,7 +1251,7 @@ describe('antigravity provider helpers', () => {
     })
   })
 
-  it('maps manage_task, search_web, read_url_content and invoke_subagent to canonical tools that classify', async () => {
+  it('maps update_steps, search_web, read_url_content and invoke_subagent to canonical tools that classify, and keeps manage_task', async () => {
     if (!isSqliteAvailable()) return
 
     await withTempAntigravityHome('codeburn-antigravity-tool-map-', async (tempHome) => {
@@ -1301,9 +1301,12 @@ describe('antigravity provider helpers', () => {
         return calls[0]!
       }
 
-      const planning = await callWithTools('planning', ['manage_task'])
+      const planning = await callWithTools('planning', ['update_steps'])
       expect(planning.tools).toEqual(['TodoWrite'])
       expect(classifyTurn(turnFromCall(planning)).category).toBe('planning')
+
+      const tasks = await callWithTools('tasks', ['manage_task'])
+      expect(tasks.tools).toEqual(['manage_task'])
 
       const exploration = await callWithTools('exploration', ['search_web', 'read_url_content'])
       expect(exploration.tools).toEqual(['WebSearch', 'WebFetch'])

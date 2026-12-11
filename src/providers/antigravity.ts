@@ -965,7 +965,7 @@ const SKILL_MD_PATTERN = /(?:^|[\\/])([^\\/]+)[\\/]SKILL\.md$/i
 
 const toolNameMap: Record<string, string> = {
   invoke_subagent: 'Agent',
-  manage_task: 'TodoWrite',
+  update_steps: 'TodoWrite',
   search_web: 'WebSearch',
   read_url_content: 'WebFetch',
 }
