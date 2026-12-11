@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { join, posix, win32 } from 'path'
+import { dirname, join, posix, win32 } from 'path'
 import { createRequire } from 'node:module'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -136,6 +136,17 @@ function writeDb(dbPath: string, opts: DbOptions): void {
       db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)')
         .run(step.idx, 0, step.status ?? 3, stepMetadata(step), stepPayload(step))
     }
+  } finally {
+    db.close()
+  }
+}
+
+function writeStore(path: string, columns: string[], rows: unknown[][]): void {
+  const { DatabaseSync: Database } = requireForTest('node:sqlite')
+  const db = new Database(path) as TestDb
+  try {
+    db.exec(`CREATE TABLE conversation_summaries (${columns.join(', ')})`)
+    for (const row of rows) db.prepare(`INSERT INTO conversation_summaries VALUES (${row.map(() => '?').join(', ')})`).run(...row)
   } finally {
     db.close()
   }
@@ -531,6 +542,49 @@ describe('Antigravity conversation metadata', () => {
     const readable = await makeDb({ folder: '/w', gens: [[]] }, 'antigravity', 'stored-helper-db')
     writeSummaries(join(app, 'conversation_summaries.db'), [{ id: 'stored-helper-db', parent: 'parent-a' }])
     expect(antigravityLineageForSource(readable)).toBeUndefined()
+  })
+
+  it('reads the title and the parent link from a summary store that has only some of the columns', async () => {
+    if (!isSqliteAvailable()) return
+    const title = createAntigravityProvider().sessionTitle!
+    const cases: Array<[string, string, unknown]> = [
+      ['title', 'title text', 'Named here'],
+      ['parent', 'parent_conversation_id text', 'parent-c'],
+      ['raw', 'raw_summary blob', Buffer.from(strField(1, 'Summarized here'))],
+    ]
+    for (const [id, column, value] of cases) {
+      const app = join(home, '.gemini', `antigravity-${id}`)
+      await mkdir(join(app, 'conversations'), { recursive: true })
+      const conversation = join(app, 'conversations', `${id}.pb`)
+      await writeFile(conversation, 'opaque')
+      writeStore(join(app, 'conversation_summaries.db'), ['conversation_id text PRIMARY KEY', column], [[id, value]])
+      expect([title(conversation), antigravityLineageForSource(conversation)?.parentSessionId], id).toEqual({
+        title: ['Named here', undefined], parent: [undefined, 'parent-c'], raw: ['Summarized here', undefined],
+      }[id])
+    }
+    const bare = join(home, '.gemini', 'antigravity', 'conversations', 'bare.pb')
+    await mkdir(dirname(bare), { recursive: true })
+    await writeFile(bare, 'opaque')
+    await writeFile(join(home, '.gemini', 'antigravity', 'conversation_summaries.db'), 'not a database')
+    expect([title(bare), antigravityLineageForSource(bare)]).toEqual([undefined, undefined])
+    expect(await readdir(home)).not.toContain('cache')
+  })
+
+  it('finds the title and the parent link in the summary store or helper list of another app folder', async () => {
+    if (!isSqliteAvailable()) return
+    const title = createAntigravityProvider().sessionTitle!
+    const gemini = join(home, '.gemini')
+    for (const app of ['antigravity', 'antigravity-cli', 'antigravity-acp']) await mkdir(join(gemini, app, 'conversations'), { recursive: true })
+    const cli = join(gemini, 'antigravity-cli', 'conversations', 'cli-helper.pb')
+    const acp = join(gemini, 'antigravity-acp', 'conversations', 'acp-helper.db')
+    await writeFile(cli, 'opaque')
+    await writeFile(acp, 'not a database')
+    writeSummaries(join(gemini, 'antigravity', 'conversation_summaries.db'), [{ id: 'cli-helper', parent: 'parent-d', title: 'From the app store' }])
+    const listed = join(gemini, 'antigravity', 'brain', 'parent-e', '.system_generated', 'subagents')
+    await mkdir(listed, { recursive: true })
+    await writeFile(join(listed, 'acp-helper.json'), JSON.stringify({ conversationId: 'acp-helper', spawnStepIndex: 2, state: 'done', subagentDescriptor: {} }))
+    expect([title(cli), antigravityLineageForSource(cli)?.parentSessionId]).toEqual(['From the app store', 'parent-d'])
+    expect(antigravityLineageForSource(acp)?.parentSessionId).toBe('parent-e')
   })
 
   it('hands the branch to the turns and the parent link to the session', async () => {

@@ -74,7 +74,7 @@ For older `.pb` files, cascade and response objects map to `ParsedProviderCall` 
 
 ### Conversation summary store
 
-Each app folder (`antigravity`, `antigravity-cli`) keeps `conversation_summaries.db`, one row per conversation in `conversation_summaries`. It is opened read-only and never copied into the cache folder; a store that cannot be read in place reads as absent.
+Each app folder (`antigravity`, `antigravity-cli`) keeps `conversation_summaries.db`, one row per conversation in `conversation_summaries`. A conversation's row is looked up in its own app folder's store first, then in every other app folder discovery reads; the helper lists are searched the same way. Only `conversation_id` is required: a store without `title`, `raw_summary`, `parent_conversation_id` or `battle_id` gives everything its other columns hold. A store is opened read-only and never copied into the cache folder; one that is missing or cannot be read in place reads as absent.
 
 - **Title:** the `title` column when not empty, else the generated title in `raw_summary` (#1), trimmed and cut to 200 characters like a Claude Code session title. Shown through the same secret masking.
 - **Helper link for a conversation CodeBurn cannot read** (a `.pb` file): the row's `parent_conversation_id` (not for a battle-mode arm, `battle_id` set), else the conversation whose `brain/<parent>/.system_generated/subagents/<helper>.json` names it in `conversationId` (with or without `spawnStepIndex`). A readable conversation is linked from its own metadata only.

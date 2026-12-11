@@ -2145,45 +2145,59 @@ function antigravityTitleForSource(filePath: string): string | undefined {
   return title ? flatString(title.slice(0, 200)) : undefined
 }
 
-type AntigravitySummary = { title: string; parent: string; battle: string; raw: Uint8Array | null }
+type AntigravitySummary = { title?: string; parent?: string; battle?: string; raw?: Uint8Array | null }
 
-// The app folder's summary store (conversation_summaries.db beside
-// `conversations`), one row per conversation. Opened read-only and never
-// copied: a store that cannot be read in place reads as absent.
+const SUMMARY_COLUMNS: Record<string, keyof AntigravitySummary> = { title: 'title', parent_conversation_id: 'parent', battle_id: 'battle', raw_summary: 'raw' }
+
+// The conversation's own app folder first, then every other one discovery reads.
+function appFolders(filePath: string): string[] {
+  return [...new Set([dirname(dirname(filePath)), ...conversationRoots().map(root => dirname(root.dir))])]
+}
+
+// An app folder's summary store (conversation_summaries.db beside
+// `conversations`), one row per conversation, ids unique across folders. Each
+// column but conversation_id is optional. Opened read-only and never copied:
+// a store that cannot be read in place reads as absent.
 function antigravitySummary(filePath: string): AntigravitySummary | undefined {
-  const path = join(dirname(dirname(filePath)), 'conversation_summaries.db')
-  if (!isSqliteAvailable() || !existsSync(path)) return undefined
-  try {
-    const db = openDatabase(path, { copy: false })
+  if (!isSqliteAvailable()) return undefined
+  const id = antigravityCascadeIdFromPath(filePath)
+  for (const folder of appFolders(filePath)) {
+    const path = join(folder, 'conversation_summaries.db')
+    if (!existsSync(path)) continue
     try {
-      return db.query<AntigravitySummary>(
-        'SELECT title, parent_conversation_id AS parent, battle_id AS battle, raw_summary AS raw FROM conversation_summaries WHERE conversation_id = ?',
-        [antigravityCascadeIdFromPath(filePath)],
-      )[0]
-    } finally {
-      db.close()
+      const db = openDatabase(path, { copy: false })
+      try {
+        const columns = db.query<{ name: string }>('PRAGMA table_info(conversation_summaries)')
+          .flatMap(({ name }) => ownValue(SUMMARY_COLUMNS, name) ? [`${name} AS ${SUMMARY_COLUMNS[name]}`] : [])
+        const row = db.query<AntigravitySummary>(`SELECT ${['conversation_id', ...columns].join(', ')} FROM conversation_summaries WHERE conversation_id = ?`, [id])[0]
+        if (row) return row
+      } finally {
+        db.close()
+      }
+    } catch (err) {
+      if (isSqliteBusyError(err)) throw err
     }
-  } catch (err) {
-    if (isSqliteBusyError(err)) throw err
-    return undefined
   }
+  return undefined
 }
 
 // brain/<parent>/.system_generated/subagents/<helper>.json names the helper a
-// conversation started.
+// conversation started, in any app folder.
 function listedHelperParent(filePath: string, id: string): string | undefined {
-  const brain = join(dirname(dirname(filePath)), 'brain')
-  let parents: string[]
-  try {
-    parents = readdirSync(brain)
-  } catch {
-    return undefined
-  }
-  for (const parent of parents) {
+  for (const folder of appFolders(filePath)) {
+    const brain = join(folder, 'brain')
+    let parents: string[]
     try {
-      const listed = JSON.parse(readFileSync(join(brain, parent, '.system_generated', 'subagents', `${id}.json`), 'utf-8')) as { conversationId?: unknown }
-      if (listed?.conversationId === id) return parent
-    } catch { /* not listed under this conversation */ }
+      parents = readdirSync(brain)
+    } catch {
+      continue
+    }
+    for (const parent of parents) {
+      try {
+        const listed = JSON.parse(readFileSync(join(brain, parent, '.system_generated', 'subagents', `${id}.json`), 'utf-8')) as { conversationId?: unknown }
+        if (listed?.conversationId === id) return parent
+      } catch { /* not listed under this conversation */ }
+    }
   }
   return undefined
 }
