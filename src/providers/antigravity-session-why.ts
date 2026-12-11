@@ -1,7 +1,7 @@
 import { win32 } from 'path'
 
 import { getShortModelName, pricingModelAt } from '../models.js'
-import { buildFindings, cacheSavingOf, median, partsOf, redact, sumParts, WHY_RULES, type FindingHelper, type FindingInput, type SessionWhy, type WhyAgent, type WhyFinding, type WhyStep, type WhyTurn } from '../session-why.js'
+import { buildFindings, cacheSavingOf, median, partsOf, redact, redactField, shellCommandDetail, sumParts, toolLabel, WHY_RULES, type FindingHelper, type FindingInput, type SessionWhy, type WhyAgent, type WhyFinding, type WhyStep, type WhyTurn } from '../session-why.js'
 import { callBillableOutputTokens } from '../session-output.js'
 import { sessionCacheHitPercent } from '../sessions-report.js'
 import type { ParsedApiCall, SessionSummary } from '../types.js'
@@ -37,8 +37,8 @@ const priced = (c: ParsedApiCall): ParsedApiCall => ({
 })
 
 // One step per tool in the order `tools` lists them; the edit, write, read and
-// shell ones take their target from `toolSequence`, which lists those in the
-// same order. A step runs from its recorded start for its recorded time, else
+// shell ones take their target (a file, or a command shown as the Claude Code
+// view shows one) from `toolSequence`, which lists those in the same order. A step runs from its recorded start for its recorded time, else
 // it sits at the call's start with no length; a time before `start` or more
 // than a day after `limit` counts as not recorded. A failed or stopped step
 // shows its recorded exit code and a fixed cause.
@@ -47,16 +47,16 @@ function toolSteps(c: ParsedApiCall, at: number, start: number, limit: number): 
   let next = 0
   return c.tools.map((name, i) => {
     const target = TARGETED.has(name) && targets[next]?.tool === name ? targets[next++] : undefined
-    const command = target?.command ? redact(target.command) : ''
+    const command = target?.command ?? ''
     const path = target?.file ? redact(target.file) : ''
     const recorded = c.toolSteps?.[i]
     const began = recorded?.at !== undefined && recorded.at >= start && recorded.at <= limit
     const ended = began && recorded.ms !== undefined && recorded.at! + recorded.ms <= limit
     const from = began ? recorded.at! - start : at
     const step = {
-      kind: 'tool' as const, start: from, end: from + (ended ? recorded.ms! : 0), name: toolName(name), label: path ? win32.basename(path) : command,
+      kind: 'tool' as const, start: from, end: from + (ended ? recorded.ms! : 0), name: toolName(name), label: path ? win32.basename(path) : redactField(toolLabel('Bash', { command })),
       isError: !!recorded?.cause, ...(recorded?.cause ? { error: { exitCode: recorded.exitCode ?? null, cause: recorded.cause, location: null, secondary: [] } } : {}),
-      detail: path ? { path } : command ? { command } : null, parent: -1, resultChars: recorded?.chars ?? 0,
+      detail: path ? { path } : command ? { command: shellCommandDetail(command) } : null, parent: -1, resultChars: recorded?.chars ?? 0,
     }
     timesOf.set(step, { start: began, end: ended })
     return step
@@ -107,7 +107,7 @@ function helperAgent(child: SessionSummary, start: number): { run: FindingHelper
   // The span the renderer gives the helper ends where its last step does.
   const last = first ? new Date(ms(first) + Math.max(0, ...steps.map(s => s.end))).toISOString() : null
   const models = steps.filter(s => s.kind === 'model')
-  const helper = { id: child.sessionId, description: redact(child.title ?? ''), models: shortModels(calls), calls: models.length, nested: false, loose: true }
+  const helper = { id: child.sessionId, description: redactField(child.title ?? ''), models: shortModels(calls), calls: models.length, nested: false, loose: true }
   const { parts, tokens } = sumParts(callList)
   return {
     run: { ...helper, callList },

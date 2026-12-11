@@ -7,11 +7,12 @@ import { createRequire } from 'node:module'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { gitInvocations, gitSubcommand, reducedGitCommand } from '../src/bash-utils.js'
+import { gitInvocations, gitInvocationsIn, gitSubcommand, type GitInvocation } from '../src/bash-utils.js'
 import { clearSessionCache, parseAllSessions, sessionMemoPublicationCount, setParseReuseValidator } from '../src/parser.js'
 import { antigravityFileUriPath, antigravityLineageForSource, antigravitySideData, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
 import type { ParsedProviderCall } from '../src/providers/types.js'
 import { isSqliteAvailable } from '../src/sqlite.js'
+import { BASH_COMMAND_CAP, FILE_PATH_CAP } from '../src/types.js'
 import { classifyRootReuse } from '../src/serve.js'
 import { computeYield } from '../src/yield.js'
 
@@ -232,58 +233,35 @@ describe('gitSubcommand', () => {
   })
 })
 
-describe('reducedGitCommand', () => {
-  const shapes = [
-    'git add -A && git commit -m "feat: own call"',
-    'git commit -F msg.txt',
-    'cd /r/a && git commit -m "feat: in both clones"',
-    'cd /r/target\n  # don\'t cd /r/other\ngit commit -m "feat: commented"',
-    'git --git-dir=/r/target/.git commit -m "feat: never made"',
-    'git --no-pager -C /r -C target commit -m "feat: chained dirs"',
-    'git -C /r/target -c commit.gpgsign=false commit -m "feat: with config"',
-    'git -C /r/target add -A && git -C /r/target commit --amend --no-edit',
-    'git -C /r/target commit --amend --no-edit && git -C /r/target tag -a v1 -m "Release v1"',
-    'git -C /r/target commit --amend -m "feat: old work"',
-    'git -C /r/target commit -F msg.txt && git -C /r/target tag -a v2 -m "Release v2"',
-    'git -C /r/target commit -m "fix" && git -C /r/target log --oneline -1 other',
-    'git -C /r/target status',
-    'git commit -m "$(cat <<\'EOF\'\nfeat: heredoc subject\n\nbody with "quotes" and $vars\nEOF\n)"',
-    'git commit -m "feat: quoted \\"inner\\" \\$HOME"',
-    'git commit -m "feat: failed then tested" && npm test',
-    'git commit -m "feat: redirected" > /dev/null 2>&1',
-    'git commit -m "feat: piped" | tail -1',
-    'cd sub && git commit -m "feat: relative cd" && cd .. && git -C other status',
-    "cd '/r/with space' && git commit -m 'feat: single quoted'",
-    ...optionShapes.map(([command]) => command),
+describe('git calls of a stored command and its working directory', () => {
+  const call = (dir: string | null, name: string, commit?: { subject: string | null; last: boolean; amend?: boolean }): GitInvocation => ({
+    dir, folderUnknown: false, name, isCommit: !!commit, subject: commit?.subject ?? null, last: commit?.last ?? false, amend: commit?.amend ?? false,
+  })
+  const rows: Array<[string, string | undefined, GitInvocation[]]> = [
+    ['git status', '/work/repo', [call('/work/repo', 'status')]],
+    ['git -C /abs log', '/work/repo', [call('/abs', 'log')]],
+    ['cd ../other && git status', '/work/repo', [call('/work/other', 'status')]],
+    ['git -C sub status && git -C ../up log', '/work/repo', [call('/work/repo/sub', 'status'), call('/work/up', 'log')]],
+    ['git add -A && git commit -m "feat: chained" && npm test', '/work/repo', [call('/work/repo', 'add'), call('/work/repo', 'commit', { subject: 'feat: chained', last: false })]],
+    ['git commit -m "feat: quoted \\"inner\\" \\$HOME"', '/work/repo', [call('/work/repo', 'commit', { subject: 'feat: quoted "inner" $HOME', last: true })]],
+    ["git commit -m \"$(cat <<'EOF'\nfeat: heredoc subject\n\nbody with \"quotes\"\nEOF\n)\"", '/work/repo', [call('/work/repo', 'commit', { subject: 'feat: heredoc subject', last: true })]],
+    ['git commit --amend --no-edit', '/work/repo', [call('/work/repo', 'commit', { subject: null, last: true, amend: true })]],
+    ["cd '/r/with space' && git commit -m 'feat: single quoted'", '/work/repo', [call('/r/with space', 'commit', { subject: 'feat: single quoted', last: true })]],
+    ['git --git-dir=/r/.git commit -m "feat: elsewhere"', '/work/repo', [{ ...call(null, 'commit', { subject: 'feat: elsewhere', last: true }), folderUnknown: true }]],
+    ['GH_TOKEN=s3cret git -c credential.helper=s3cret commit -q -m "feat: flags" && curl --api-key=s3cret x', '/work/repo', [call('/work/repo', 'commit', { subject: 'feat: flags', last: false })]],
+    ['cd /r && git commit -m "feat: no step folder"', undefined, [call(join('/r', '.'), 'commit', { subject: 'feat: no step folder', last: true })]],
+    ['git commit -m "feat: own folder"', undefined, [call(null, 'commit', { subject: 'feat: own folder', last: true })]],
+    ['npm test', '/work/repo', []],
   ]
 
-  for (const cwd of [undefined, '/work/repo']) {
-    it(`reads back the same git calls as the original${cwd ? ' with a working directory' : ''}`, () => {
-      for (const command of shapes) {
-        const original = gitInvocations(cwd ? `cd '${cwd}'\n${command}` : command)
-        const reduced = reducedGitCommand(command, cwd)
-        if (original.length === 0) {
-          expect(reduced, command).toBeUndefined()
-          continue
-        }
-        expect(gitInvocations(reduced!), `${command}\n=> ${reduced}`).toEqual(original)
-      }
-    })
-  }
-
-  it('keeps folders, subcommands and commit messages only', () => {
-    expect(reducedGitCommand('API_TOKEN=s3cret git -c credential.helper=s3cret -C /r push --force https://u:s3cret@host/x main && curl --api-key=s3cret x && git -C /r commit -q -m "feat: x" --author "A <a@b>"', '/work'))
-      .toBe("git -C '/r' push && git -C '/r' commit -m \"feat: x\"")
-    expect(reducedGitCommand('git status', '/work/repo')).toBe("git -C '/work/repo' status")
-    expect(reducedGitCommand('git -c http.extraheader="AUTHORIZATION: bearer TOKEN123" commit -m "feat: x"', '/work/repo'))
-      .toBe("git -C '/work/repo' commit -m \"feat: x\"")
-    expect(reducedGitCommand('cd sub && git -C ../other commit --amend --no-edit', '/work/repo')).toBe("git -C '/work/repo/other' commit --amend --no-edit")
-    expect(reducedGitCommand('git commit -m "feat: then tests" && npm test')).toBe('git commit -m "feat: then tests" && :')
+  // Each row's calls are what yield read from the git-only reduced form Antigravity commands were once stored as.
+  it('reads the same folder, subcommand, message and amend flag from the full command as from its reduced form', () => {
+    for (const [command, cwd, expected] of rows) expect(gitInvocationsIn(command, cwd), command).toEqual(expected)
   })
 
   it('resolves folders as POSIX paths under a POSIX working directory on every system, and the host\'s way without one', () => {
-    expect(reducedGitCommand('cd ../other && git status && git -C /abs log', '/work/repo')).toBe("git -C '/work/other' status && git -C '/abs' log")
-    expect(reducedGitCommand('git -C /r status')).toBe(`git -C '${join('/r', '.')}' status`)
+    expect(gitInvocationsIn('cd ../other && git status && git -C /abs log', '/work/repo').map(g => g.dir)).toEqual(['/work/other', '/abs'])
+    expect(gitInvocationsIn('git -C /r status').map(g => g.dir)).toEqual([join('/r', '.')])
   })
 
   it('resolves a Windows command\'s folders with Windows paths when asked to', () => {
@@ -291,12 +269,6 @@ describe('reducedGitCommand', () => {
     expect(dirs('cd C:\\work\\repo && git -C ..\\other status && git -C "D:\\x y" log', win32)).toEqual(['C:\\work\\other', 'D:\\x y'])
     expect(dirs('cd /work/repo && git -C ../other status', posix)).toEqual(['/work/other'])
     expect(dirs('cd C:\\work\\repo && git status', posix)).toEqual([])
-  })
-
-  it('stores nothing for a command with no git call', () => {
-    expect(reducedGitCommand('curl --api-key=secret123 https://example.com', '/work')).toBeUndefined()
-    expect(reducedGitCommand('echo "git commit -m x"')).toBeUndefined()
-    expect(reducedGitCommand('git status')).toBeUndefined()
   })
 })
 
@@ -323,7 +295,7 @@ describe('Antigravity tool calls', () => {
       [{ tool: 'Write', file: '/repo/f.ts' }],
       [{ tool: 'Read', file: '/repo/README.md' }],
       [{ tool: 'Read', file: '/repo/g.ts' }],
-      [{ tool: 'Bash', command: "git -C '/repo' status" }],
+      [{ tool: 'Bash', command: 'npm test && git -C /repo status', cwd: '/repo' }],
     ])
     expect(call!.tools).toEqual(['Edit', 'Edit', 'Edit', 'Edit', 'Write', 'Write', 'Read', 'Read', 'Bash'])
     expect(call!.bashCommands).toEqual(['npm', 'git'])
@@ -331,29 +303,30 @@ describe('Antigravity tool calls', () => {
     expect(call!.interrupted).toBeUndefined()
   })
 
-  it('stores only the git calls of a command, resolved against its working directory', async () => {
+  it('stores each command line as recorded, with the working directory it ran in, as a Claude Code command is stored', async () => {
     if (!isSqliteAvailable()) return
     const [call] = await parseDb({ gens: [[1, 2, 3]], steps: [
       shell(1, 'GH_TOKEN=secret123 git -c credential.helper=secret123 commit -q -m "feat: widget" && curl --api-key=secret123 x', { Cwd: '/work/repo' }),
       shell(2, 'cd ../other && git status', { Cwd: '/work/repo' }),
-      shell(3, 'curl --api-key=secret123 https://example.com', { Cwd: '/work/repo' }),
+      shell(3, 'curl --api-key=secret123 https://example.com'),
     ] })
     expect(call!.toolSequence).toEqual([
-      [{ tool: 'Bash', command: "git -C '/work/repo' commit -m \"feat: widget\" && :" }],
-      [{ tool: 'Bash', command: "git -C '/work/other' status" }],
-      [{ tool: 'Bash' }],
+      [{ tool: 'Bash', command: 'GH_TOKEN=secret123 git -c credential.helper=secret123 commit -q -m "feat: widget" && curl --api-key=secret123 x', cwd: '/work/repo' }],
+      [{ tool: 'Bash', command: 'cd ../other && git status', cwd: '/work/repo' }],
+      [{ tool: 'Bash', command: 'curl --api-key=secret123 https://example.com' }],
     ])
-    expect(JSON.stringify(call)).not.toContain('secret123')
+    expect(call!.bashCommands).toEqual(['git', 'curl', 'git', 'curl'])
   })
 
-  it('caps file paths at 2,000 and reads commands only within 16,000 characters', async () => {
+  it('caps file paths and working directories like file paths, and commands like a Claude Code command', async () => {
     if (!isSqliteAvailable()) return
+    const command = 'echo ' + 'c'.repeat(BASH_COMMAND_CAP) + ' && git -C /r status'
     const [call] = await parseDb({ gens: [[1, 2]], steps: [
-      { idx: 1, tool: 'read_file', args: { Path: '/' + 'p'.repeat(3000) } },
-      shell(2, 'echo ' + 'c'.repeat(20_000) + ' && git -C /r status'),
+      { idx: 1, tool: 'read_file', args: { Path: '/' + 'p'.repeat(FILE_PATH_CAP + 1000) } },
+      shell(2, command, { Cwd: '/' + 'd'.repeat(FILE_PATH_CAP + 1000) }),
     ] })
-    expect(call!.toolSequence![0]![0]!.file).toHaveLength(2000)
-    expect(call!.toolSequence![1]).toEqual([{ tool: 'Bash' }])
+    expect(call!.toolSequence![0]![0]!.file).toHaveLength(FILE_PATH_CAP)
+    expect(call!.toolSequence![1]).toEqual([{ tool: 'Bash', command: command.slice(0, BASH_COMMAND_CAP), cwd: ('/' + 'd'.repeat(FILE_PATH_CAP)).slice(0, FILE_PATH_CAP) }])
   })
 
   it('keeps only the commit ids git reported and, for git commit, the short ids it printed', async () => {
@@ -367,7 +340,7 @@ describe('Antigravity tool calls', () => {
     ] })
     expect(call!.toolSequence).toEqual([
       [{ tool: 'Bash', command: 'git commit -m "feat: widget"', commits: ['1a2b3c4d'], printed: ['1a2b3c4d', 'deadbeef99'] }],
-      [{ tool: 'Bash', command: "git -C '/r' log", commits: ['1a2b3c4d'] }],
+      [{ tool: 'Bash', command: 'git -C /r log -1', cwd: '/r', commits: ['1a2b3c4d'] }],
       [{ tool: 'Bash', command: 'git commit -m "feat: typed"', commits: ['5e6f7a8b'], printed: ['5e6f7a8b'] }],
       [{ tool: 'Bash', command: 'git commit -m "feat: typed stdout"', commits: ['9c8d7e6f'], printed: ['9c8d7e6f'] }],
     ])
@@ -442,8 +415,8 @@ describe('Antigravity tool calls', () => {
       { idx: 9, tool: 'read_file', args: { Path: 42 } },
     ] })
     expect(call!.toolSequence).toEqual([
-      [{ tool: 'Bash', command: 'git commit -m "x"' }],
-      [{ tool: 'Bash', command: "git -C '/r' status" }],
+      [{ tool: 'Bash', command: 'git commit -m x' }],
+      [{ tool: 'Bash', command: 'git -C /r status', cwd: '/r' }],
     ])
     expect(call!.toolErrors).toBe(2)
   })
@@ -452,7 +425,7 @@ describe('Antigravity tool calls', () => {
     if (!isSqliteAvailable()) return
     const [call] = await parseDb({ gens: [[1]], oldSchema: true, steps: [shell(1, 'git commit -m x')] })
     expect(call!.tools).toEqual(['Bash'])
-    expect(call!.toolSequence).toEqual([[{ tool: 'Bash', command: 'git commit -m "x"' }]])
+    expect(call!.toolSequence).toEqual([[{ tool: 'Bash', command: 'git commit -m x' }]])
   })
 
   it('leaves cost, tokens, model and session unchanged', async () => {
@@ -822,8 +795,5 @@ describe('Antigravity sessions in yield', () => {
     const bySession = new Map(result.details.map(d => [d.sessionId, d]))
     expect(bySession.get('cli-session')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
     expect(bySession.get('app-session')).toMatchObject({ category: 'productive', evidence: 'edited-files' })
-    for (const file of await readdir(join(home, 'cache'), { recursive: true })) {
-      expect(await readFile(join(home, 'cache', file), 'utf-8').catch(() => ''), file).not.toContain('TOKEN123')
-    }
   })
 })

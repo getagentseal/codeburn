@@ -415,7 +415,11 @@ import type { DateRange, ProjectSummary } from './types.js'
 // manage_task no longer does, and failed steps of every tool count, so
 // categories and retries move. Calls and cost are unchanged, so no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 87
+// v88: Antigravity shell calls keep their command lines, so a read-shaped
+// command no longer counts as a check between edits and retries and one-shot
+// counts move. Calls and cost are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 88
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

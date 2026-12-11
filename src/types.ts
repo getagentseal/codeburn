@@ -225,6 +225,8 @@ export type ToolCall = {
   tool: string
   file?: string
   command?: string
+  /// Antigravity shell calls: the folder the command ran in, as recorded.
+  cwd?: string
   /// Claude shell calls: commit ids the result recorded (at most 12, ids only).
   commits?: string[]
   /// Claude `git commit` calls: short hex ids printed to stdout (at most 16, ids only).

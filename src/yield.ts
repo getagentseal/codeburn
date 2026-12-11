@@ -4,7 +4,7 @@ import { tmpdir } from 'os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { fingerprint, fitsAnswer, readRepoFile, sweepRepoFiles, writeRepoFile, type Answers, type Fingerprint } from './yield-git-cache.js'
-import { gitInvocations } from './bash-utils.js'
+import { gitInvocationsIn } from './bash-utils.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
@@ -1365,7 +1365,7 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
         }
         if (!tool.command) continue
         const voted = new Set<string>()
-        for (const git of gitInvocations(tool.command)) {
+        for (const git of gitInvocationsIn(tool.command, tool.cwd)) {
           if (git.dir || git.folderUnknown) scan.hasPath = true
           const repo = git.folderUnknown ? null : git.dir ? repoOf(git.dir) : own
           const place = git.folderUnknown ? '\0' : git.dir ?? ''
@@ -1702,7 +1702,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       member,
       at: Date.parse(call.timestamp) / 1000,
       ids: tool.commits.filter(id => COMMIT_ID.test(id)).slice(0, MAX_CALL_COMMITS),
-      ranIn: gitInvocations(tool.command ?? '').flatMap(git => (git.isCommit && git.dir && repoOf(git.dir)) || []),
+      ranIn: gitInvocationsIn(tool.command ?? '', tool.cwd).flatMap(git => (git.isCommit && git.dir && repoOf(git.dir)) || []),
     }] : []))))
   const recordedIds = [...new Set(recordedCalls.flatMap(call => call.ids))]
   // A clone used only through `git -C` is read by no session, yet holds the commit.

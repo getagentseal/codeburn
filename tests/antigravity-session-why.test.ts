@@ -7,11 +7,10 @@ import { join } from 'path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { reducedGitCommand } from '../src/bash-utils.js'
 import { getShortModelName } from '../src/models.js'
 import { clearSessionCache, parseAllSessions, readStoredSessions } from '../src/parser.js'
 import { ANTIGRAVITY_CACHE_VERSION, antigravityCacheFileName, buildCallsFromGeneratorMetadata } from '../src/providers/antigravity.js'
-import { buildSessionWhy, fitWhyJson, runSessionWhy, type SessionWhy } from '../src/session-why.js'
+import { buildSessionWhy, fitWhyJson, redact, runSessionWhy, shellCommandDetail, toolLabel, type SessionWhy } from '../src/session-why.js'
 import { callBillableOutputTokens, sessionBillableOutput, sessionBillableOutputTokens } from '../src/session-output.js'
 import { isSqliteAvailable } from '../src/sqlite.js'
 import type { DateRange, SessionSummary } from '../src/types.js'
@@ -88,6 +87,9 @@ function createDb(path: string, opts: { gens: Buffer[]; steps?: Step[]; parent?:
 
 const GIT = 'git commit -m "fix login"'
 const SHELL_SECRET = 'npm test -- --token=hunter2secretvalue'
+// A shell step as the Claude Code view shows one.
+const shellLabel = (command: string) => redact(toolLabel('Bash', { command }))
+const shellDetail = (command: string) => ({ command: shellCommandDetail(command) })
 
 let home: string
 let conversations: string
@@ -208,27 +210,27 @@ describe('Antigravity session view', () => {
     expect(steps).toEqual([
       ['model', getShortModelName(PRO), 0, 3],
       ['tool', 'Edit', 'login.ts', { path: '/r/src/login.ts' }, 0, false],
-      ['tool', 'Bash', '', null, 0, false],
+      ['tool', 'Bash', shellLabel(SHELL_SECRET), shellDetail(SHELL_SECRET), 0, false],
       ['tool', 'find_by_name', '', null, 0, false],
       ['model', getShortModelName(PRO), 20_000, 2],
-      ['tool', 'Bash', reducedGitCommand(GIT, '/r'), { command: reducedGitCommand(GIT, '/r') }, 4, false],
+      ['tool', 'Bash', GIT, { command: GIT }, 4, false],
       ['tool', 'Read', 'auth.ts', { path: '/r/src/auth.ts' }, 4, false],
       ['model', getShortModelName(FLASH), 50_000, 0],
     ])
-    expect(reducedGitCommand(GIT, '/r')).toBeTruthy()
+    expect(shellLabel(SHELL_SECRET)).toBe('npm test -- --token=••••')
     const first = why.turns[0]!.steps[0]!
     expect(first).toMatchObject({ kind: 'model', startedBy: 'prompt', tokens: { input: 50_000, output: 300, cacheRead: 0, cacheWrite: 0 } })
     expect(why.turns[1]!.steps.filter(s => s.kind === 'model').at(-1)).toMatchObject({ answer: true })
   })
 
-  it('shows no shell command text and no tool output', async () => {
+  it('shows each shell command masked as the Claude Code view does, and no tool output', async () => {
     if (!isSqliteAvailable()) return
     writeConversation()
     await stored('view')
     const { out } = await run('view')
     expect(out).toContain('login.ts')
+    expect(out).toContain('npm test -- --token=••••')
     expect(out).not.toContain('hunter2')
-    expect(out).not.toContain('npm')
     expect(out).not.toContain('"output":"')
     expect(out).not.toContain('callList')
   })
@@ -266,10 +268,10 @@ describe('Antigravity session view', () => {
     ])
     const why = await view('view')
     expect(why.turns[1]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.name, s.label, s.error?.cause ?? null]] : []))).toEqual([
-      ['Bash', '', 'step error'],
+      ['Bash', 'npm run build', 'step error'],
       ['Edit', 'a.ts', 'step error'],
       ['Edit', 'b.ts', null],
-      ['Bash', '', 'interrupted'],
+      ['Bash', 'ls', 'interrupted'],
     ])
   })
 
@@ -322,7 +324,7 @@ describe('Antigravity session view', () => {
       ['tool', 'Write', 'sk-••••', { path: '/tmp/sk-••••' }, 0],
       ['tool', 'mcp__srv__sk-••••', '', null, 0],
       ['model', 30_000, helper.turns.flatMap(t => t.assistantCalls)[1]!.costUSD],
-      ['tool', 'Bash', reducedGitCommand(GIT, '/r'), { command: reducedGitCommand(GIT, '/r') }, 3],
+      ['tool', 'Bash', shellLabel(`${SHELL_SECRET} && ${GIT}`), shellDetail(`${SHELL_SECRET} && ${GIT}`), 3],
     ])
     const models = agent.steps.filter(s => s.kind === 'model')
     expect([agent.calls, agent.requests, agent.toolCalls]).toEqual([models.length, models.length, agent.steps.length - models.length])
@@ -330,7 +332,6 @@ describe('Antigravity session view', () => {
     expect(agent.cost).toBeCloseTo(helper.totalCostUSD, 10)
     expect(JSON.stringify(why)).not.toContain(secret)
     expect(JSON.stringify(why)).not.toContain('hunter2')
-    expect(reducedGitCommand(GIT, '/r')).toBeTruthy()
   })
 
   it('names a helper\'s parent, and gives a session with no parent no such key', async () => {
@@ -718,6 +719,35 @@ describe('Antigravity session view', () => {
     expect(code).toBe(1)
     expect(out).toBe('')
     expect(err).toBe('codeburn: no session that --why can read matches "nothing-here".\n')
+  })
+
+  it('masks a secret in a shell command whole where the label cut or a line cap falls inside it, as the Claude Code view does', async () => {
+    if (!isSqliteAvailable()) return
+    const secret = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    const acrossLabel = `echo ${'x'.repeat(85)} ${secret}`
+    const acrossLine = `echo ${'word '.repeat(78)} ${secret}`
+    const commands = [acrossLabel, acrossLine, `${SHELL_SECRET} && ${GIT}`]
+    createDb(join(conversations, 'cuts.db'), {
+      gens: [gen('c1', [1, 2, 3], '2026-11-20T10:00:10Z')],
+      steps: [prompt(0, '2026-11-20T10:00:00Z', 'p'), ...commands.map((CommandLine, i) => tool(i + 1, 'run_command', { CommandLine }))],
+    })
+    await stored('cuts')
+    const shown = (await view('cuts')).turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.label, s.detail?.command]] : []))
+    expect(JSON.stringify(shown)).not.toContain(secret.slice(0, 14))
+    expect(shown[0]![0]).toContain('sk-••••')
+    expect(shown[1]![1]).toMatch(/…$/)
+
+    const sid = '1d5f7c2e-6a8b-4f54-8e1f-3c2a8b7d0f21'
+    const dir = join(home, '.claude', 'projects', '-work-cuts')
+    await mkdir(dir, { recursive: true })
+    const line = (e: Record<string, unknown>) => JSON.stringify({ sessionId: sid, cwd: '/work/cuts', ...e })
+    const usage = { input_tokens: 2, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    await writeFile(join(dir, `${sid}.jsonl`), [
+      line({ type: 'user', timestamp: '2026-11-20T10:00:00.000Z', message: { role: 'user', content: 'p' } }),
+      line({ type: 'assistant', timestamp: '2026-11-20T10:00:02.000Z', message: { id: 'msg_c', role: 'assistant', model: 'claude-sonnet-5', content: commands.map((command, i) => ({ type: 'tool_use', id: `t${i}`, name: 'Bash', input: { command } })), usage } }),
+    ].join('\n') + '\n')
+    const claude = (await buildSessionWhy(join(dir, `${sid}.jsonl`))).turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.label, s.detail?.command]] : []))
+    expect(shown).toEqual(claude)
   })
 
   it('leaves a Claude Code session\'s view as it was', async () => {
