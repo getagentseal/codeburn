@@ -509,7 +509,13 @@ async function rememberReadings(
   let changed = false
   for (const { row, key, folder } of rows) {
     if (row.windows === undefined) continue
-    if (row.available && row.windows.length > 0) {
+    // Connected with no limit windows (an unlimited plan) is live: a capped reading kept from before no longer applies.
+    if (row.available && row.windows.length === 0) {
+      if (readings[key]) {
+        delete readings[key]
+        changed = true
+      }
+    } else if (row.available) {
       // A live Antigravity row without a source is the local server's: its JSON stays as it always was.
       const source = 'source' in row && row.source ? row.source : row.id === 'antigravity' ? 'local' as const : undefined
       const reading = toLastReading({ plan: row.plan, windows: row.windows, folder, ...(source ? { source } : {}) }, now)

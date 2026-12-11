@@ -187,6 +187,21 @@ describe('8. every message has a plain sentence and a step', () => {
     expect(live.state).toBeUndefined()
     expect(renderQuotaTable({ providers: [live] }, { color: false })).toContain('Not connected')
   })
+
+  it('a connected tool with no windows drops the capped reading kept from before', async () => {
+    const copilot = (percents: number[]) => ({ id: 'copilot' as const, name: 'GitHub Copilot', read: async (): Promise<QuotaProvider> => ({
+      provider: 'copilot', connection: 'connected', primary: null, planLabel: null, footerLines: [],
+      details: percents.map(percent => ({ label: 'Premium requests', percent, resetsAt: null })),
+    }) })
+    await collectQuota({ readers: [copilot([0.3])], remember: true, now: () => T0 })
+    const report = await collectQuota({ readers: [copilot([])], remember: true, now: () => T1 })
+    expect(report.providers[0]).toMatchObject({ available: true, windows: [] })
+    expect(report.providers[0]!.lastReading).toBeUndefined()
+    const table = renderQuotaTable(report, { color: false, now: T1 })
+    expect(table).not.toContain('Not live')
+    expect(table).not.toContain('30%')
+    expect(JSON.parse(readFileSync(storeFile(), 'utf8')).readings.copilot).toBeUndefined()
+  })
 })
 
 describe('9. small ones', () => {
