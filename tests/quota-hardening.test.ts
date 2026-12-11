@@ -46,7 +46,8 @@ afterEach(() => {
   for (const pid of started.splice(0)) {
     try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
   }
-  for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true })
+  // Windows keeps a folder busy until a just-killed process is really gone, so the removal is retried.
+  for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
 })
 
 describe.skipIf(process.platform === 'win32')('system tools are started by their full path', () => {
