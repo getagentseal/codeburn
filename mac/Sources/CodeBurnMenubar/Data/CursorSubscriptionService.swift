@@ -14,7 +14,6 @@ enum CursorSubscriptionService {
         case noCredentials
         case expiredSession
         case safeStorageLocked
-        case cliSessionLocked
         case authenticationRejected
         case appDataUnreadable
         case rateLimited
@@ -30,7 +29,7 @@ enum CursorSubscriptionService {
 
         var classification: Classification {
             switch self {
-            case .noCredentials, .expiredSession, .safeStorageLocked, .cliSessionLocked,
+            case .noCredentials, .expiredSession, .safeStorageLocked,
                  .authenticationRejected:
                 return .terminalAuth
             case .appDataUnreadable, .rateLimited, .providerUnavailable, .network:
@@ -48,8 +47,6 @@ enum CursorSubscriptionService {
                 return "The Cursor app session is expired or invalid. Sign in again, then click Retry."
             case .safeStorageLocked:
                 return "Cursor encrypted its app session. Click Retry or Reconnect, then allow the Cursor Safe Storage keychain prompt."
-            case .cliSessionLocked:
-                return "The cursor-agent CLI keeps its session in the login keychain. Click Retry or Reconnect, then allow the keychain prompt."
             case .authenticationRejected:
                 return "Cursor rejected the current app session. Sign in again, then click Retry."
             case .appDataUnreadable:
@@ -79,7 +76,7 @@ enum CursorSubscriptionService {
                 try CursorAppSessionStore().loadAccessToken()
             },
             loadCLIAccessToken: { allowPrompt in
-                try CursorCLISession.loadToken(allowPrompt: allowPrompt)
+                CursorCLISession.loadToken(allowPrompt: allowPrompt)
             },
             fetch: { request in
                 let configuration = URLSessionConfiguration.ephemeral
