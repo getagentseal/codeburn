@@ -1436,6 +1436,28 @@ function extractClaudeCacheCreation(usage: {
   }
 }
 
+function entryUsageTokens(entry: JournalEntry): number {
+  if (entry.type !== 'assistant') return 0
+  const msg = entry.message as AssistantMessageContent | undefined
+  const u = msg?.usage
+  if (!u) return 0
+  return (
+    safeNumber(u.input_tokens) +
+    safeNumber(u.output_tokens) +
+    extractClaudeCacheCreation(u).totalTokens +
+    safeNumber(u.cache_read_input_tokens)
+  )
+}
+
+function callUsageTokens(usage: TokenUsage | CachedUsage): number {
+  return (
+    usage.inputTokens +
+    usage.outputTokens +
+    usage.cacheCreationInputTokens +
+    usage.cacheReadInputTokens
+  )
+}
+
 /// Apply local-model savings accounting to a call. If the raw model name is
 /// mapped via `codeburn model-savings`, the call's actual cost is forced
 /// to $0 and the hypothetical baseline cost is recorded as `savingsUSD`.
@@ -1800,59 +1822,75 @@ export function parseAdvisorCalls(entry: JournalEntry): ParsedApiCall[] {
 
 export function dedupeStreamingMessageIds(entries: JournalEntry[]): JournalEntry[] {
   const firstIdxById = new Map<string, number>()
-  const lastIdxById = new Map<string, number>()
+  const bestIdxById = new Map<string, number>()
+  const bestTokensById = new Map<string, number>()
   const idxsById = new Map<string, number[]>()
   for (let i = 0; i < entries.length; i++) {
-    const id = getMessageId(entries[i]!)
+    const entry = entries[i]!
+    const id = getMessageId(entry)
     if (!id) continue
     if (!firstIdxById.has(id)) firstIdxById.set(id, i)
-    lastIdxById.set(id, i)
+    const tokens = entryUsageTokens(entry)
+    const prevBest = bestTokensById.get(id)
+    // Prefer larger usage so a zero-usage auto-compact copy cannot replace
+    // the original record; break ties in favor of the later entry (streaming).
+    if (prevBest === undefined || tokens >= prevBest) {
+      bestTokensById.set(id, tokens)
+      bestIdxById.set(id, i)
+    }
     const idxs = idxsById.get(id)
     if (idxs) idxs.push(i)
     else idxsById.set(id, [i])
   }
-  if (lastIdxById.size === 0) return entries
+  if (bestIdxById.size === 0) return entries
   const result: JournalEntry[] = []
   for (let i = 0; i < entries.length; i++) {
-    const id = getMessageId(entries[i]!)
-    if (id && lastIdxById.get(id) !== i) continue
-    if (id && firstIdxById.get(id) !== i) {
-      const firstIdx = firstIdxById.get(id)!
-      const firstTs = entries[firstIdx]!.timestamp
+    const entry = entries[i]!
+    const id = getMessageId(entry)
+    if (id && bestIdxById.get(id) !== i) continue
+    if (id) {
       const idxs = idxsById.get(id)!
-      let message = withEarlierToolUses(entries, idxs)
-      // A placeholder message is spread one content block per row, so its
-      // output estimate is the sum over every row of the id.
-      const last = entries[i]!.message as AssistantMessageContent
-      if (last.estimatedOutputChars !== undefined) {
-        let chars = 0
-        for (const j of idxs) chars += (entries[j]!.message as AssistantMessageContent).estimatedOutputChars ?? 0
-        message = { ...(message ?? last), estimatedOutputChars: chars }
+      if (idxs.length > 1) {
+        const firstIdx = firstIdxById.get(id)!
+        const firstTs = entries[firstIdx]!.timestamp
+        let message = withOtherToolUses(entries, idxs, i)
+        // A placeholder message is spread one content block per row, so its
+        // output estimate is the sum over every row of the id.
+        const kept = entry.message as AssistantMessageContent
+        if (kept.estimatedOutputChars !== undefined) {
+          let chars = 0
+          for (const j of idxs) chars += (entries[j]!.message as AssistantMessageContent).estimatedOutputChars ?? 0
+          message = { ...(message ?? kept), estimatedOutputChars: chars }
+        }
+        const timestamp = firstIdx !== i && firstTs ? firstTs : entry.timestamp
+        if (message || timestamp !== entry.timestamp) {
+          result.push({ ...entry, timestamp, ...(message ? { message } : {}) })
+          continue
+        }
       }
-      result.push({ ...entries[i]!, timestamp: firstTs ?? entries[i]!.timestamp, ...(message ? { message } : {}) })
-      continue
     }
-    result.push(entries[i]!)
+    result.push(entry)
   }
   return result
 }
 
 // Claude Code writes one line per content block, so the parallel tool calls of
 // one message sit on separate lines and the last line holds only the last of
-// them. Keeping the last line alone keeps the authoritative usage but drops the
-// earlier tool_use blocks, and with them their tool, MCP and Bash counts. This
-// returns the last line's message with those earlier blocks put back in order,
-// matched by block id so a stream that restates every block in its final write
-// (#110) is not counted twice. Null when nothing was missing.
-function withEarlierToolUses(entries: JournalEntry[], idxs: number[]): AssistantMessageContent | null {
-  const last = entries[idxs[idxs.length - 1]!]!.message as AssistantMessageContent
-  const lastContent = Array.isArray(last.content) ? last.content : []
+// them. Keeping the winning usage line alone drops tool_use blocks on sibling
+// lines, and with them their tool, MCP and Bash counts. This returns the kept
+// line's message with any missing tool_use blocks merged back in order, matched
+// by block id so a stream that restates every block (#110) is not counted twice.
+// Null when nothing was missing.
+function withOtherToolUses(entries: JournalEntry[], idxs: number[], keepIdx: number): AssistantMessageContent | null {
+  const kept = entries[keepIdx]!.message as AssistantMessageContent
+  const keptContent = Array.isArray(kept.content) ? kept.content : []
   const present = new Set<string>()
-  for (const block of lastContent) {
+  for (const block of keptContent) {
     if (block.type === 'tool_use' && typeof block.id === 'string') present.add(block.id)
   }
   const missing: ContentBlock[] = []
-  for (const j of idxs.slice(0, -1)) {
+  for (const j of idxs) {
+    if (j === keepIdx) continue
     const content = (entries[j]!.message as AssistantMessageContent).content
     if (!Array.isArray(content)) continue
     for (const block of content) {
@@ -1862,10 +1900,15 @@ function withEarlierToolUses(entries: JournalEntry[], idxs: number[]): Assistant
     }
   }
   if (missing.length === 0) return null
-  return { ...last, content: [...missing, ...lastContent] }
+  return { ...kept, content: [...missing, ...keptContent] }
 }
 
-export function groupIntoTurns(entries: JournalEntry[], seenMsgIds: Set<string>, toolResultMeta?: Map<string, ToolResultMeta>): ParsedTurn[] {
+export function groupIntoTurns(
+  entries: JournalEntry[],
+  seenMsgIds: Set<string>,
+  toolResultMeta?: Map<string, ToolResultMeta>,
+  seenMsgUsage?: Map<string, number>,
+): ParsedTurn[] {
   const turns: ParsedTurn[] = []
   let currentUserMessage = ''
   let currentCalls: ParsedApiCall[] = []
@@ -1927,8 +1970,14 @@ export function groupIntoTurns(entries: JournalEntry[], seenMsgIds: Set<string>,
     } else if (entry.type === 'assistant') {
       if (entryBranch && !currentBranch) currentBranch = entryBranch
       const msgId = getMessageId(entry)
-      if (msgId && seenMsgIds.has(msgId)) continue
-      if (msgId) seenMsgIds.add(msgId)
+      const entryTokens = msgId ? entryUsageTokens(entry) : 0
+      if (msgId && seenMsgIds.has(msgId)) {
+        const prevTokens = seenMsgUsage?.get(msgId)
+        if (prevTokens === undefined || entryTokens <= prevTokens) continue
+      }
+      if (msgId) {
+        seenMsgIds.add(msgId)
+      }
       const cwd = typeof entry.cwd === 'string' && entry.cwd.trim() ? entry.cwd.trim() : undefined
       const call = parseApiCall(entry, toolResultMeta)
       if (call) {
@@ -2438,11 +2487,63 @@ async function scanProjectDirs(
     unchangedFiles.push({ filePath, dirName, cached })
   }
 
+  // Track the winning usage and owning file per deduplicationKey so a later
+  // file holding the real record can supersede an earlier zero-usage copy.
+  const seenMsgUsage = new Map<string, number>()
+  const ownerFileByMsgId = new Map<string, string>()
+
+  const evictCallFromFile = (ownerPath: string, key: string): void => {
+    const ownerFile = section.files[ownerPath]
+    if (!ownerFile) return
+    let changed = false
+    const nextTurns: CachedTurn[] = []
+    for (const turn of ownerFile.turns) {
+      const remaining = turn.calls.filter(c => c.deduplicationKey !== key)
+      if (remaining.length !== turn.calls.length) changed = true
+      if (remaining.length > 0) {
+        nextTurns.push(remaining.length === turn.calls.length ? turn : { ...turn, calls: remaining })
+      }
+    }
+    if (!changed) return
+    ownerFile.turns = nextTurns
+    markCacheDirty(diskCache, 'claude', ownerPath)
+  }
+
+  const registerInstalledTurns = (ownerPath: string, turns: CachedTurn[]): void => {
+    for (const turn of turns) {
+      for (const call of turn.calls) {
+        const key = call.deduplicationKey
+        const tokens = callUsageTokens(call.usage)
+        const prevTokens = seenMsgUsage.get(key)
+        const prevOwner = ownerFileByMsgId.get(key)
+        if (prevTokens !== undefined && tokens > prevTokens && prevOwner && prevOwner !== ownerPath) {
+          evictCallFromFile(prevOwner, key)
+        }
+        if (prevTokens === undefined || tokens > prevTokens) {
+          seenMsgIds.add(key)
+          seenMsgUsage.set(key, tokens)
+          ownerFileByMsgId.set(key, ownerPath)
+        }
+      }
+    }
+  }
+
   // Pre-seed dedup set from cached (unchanged) files
-  for (const { cached } of unchangedFiles) {
+  for (const { filePath, cached } of unchangedFiles) {
     for (const turn of cached.turns) {
       for (const call of turn.calls) {
-        seenMsgIds.add(call.deduplicationKey)
+        const key = call.deduplicationKey
+        const tokens = callUsageTokens(call.usage)
+        const prevTokens = seenMsgUsage.get(key)
+        if (prevTokens === undefined || tokens > prevTokens) {
+          if (prevTokens !== undefined) {
+            const prevOwner = ownerFileByMsgId.get(key)
+            if (prevOwner && prevOwner !== filePath) evictCallFromFile(prevOwner, key)
+          }
+          seenMsgIds.add(key)
+          seenMsgUsage.set(key, tokens)
+          ownerFileByMsgId.set(key, filePath)
+        }
       }
     }
   }
@@ -2507,6 +2608,7 @@ async function scanProjectDirs(
       ...(parsed.ambiguousSpawnAgentIds?.length ? { ambiguousSpawnAgentIds: parsed.ambiguousSpawnAgentIds } : {}),
       ...(lineage ? { lineage } : {}),
     }
+    registerInstalledTurns(filePath, parsed.turns)
     markCacheDirty(diskCache, 'claude', filePath)
   }
 
@@ -2591,7 +2693,7 @@ async function scanProjectDirs(
           }) || [...toolResultMeta].some(([id, m]) => (m.commits || m.isError || m.interrupted || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
           if (!straddles) {
             const newTurns = newEntries
-              ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta))
+              ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta, seenMsgUsage))
               : []
 
             const mergedTurns: CachedTurn[] = cached.turns.map(t => ({ ...t, calls: [...t.calls] }))
@@ -2675,6 +2777,7 @@ async function scanProjectDirs(
               ...(mergedAmbiguousIds.length > 0 ? { ambiguousSpawnAgentIds: mergedAmbiguousIds } : {}),
               ...(mergedLineage ? { lineage: mergedLineage } : {}),
             }
+            registerInstalledTurns(filePath, mergedTurns)
             markCacheDirty(diskCache, 'claude', filePath)
             filesDone++
             await parseProgress.tick(filesDone)
@@ -2687,7 +2790,7 @@ async function scanProjectDirs(
           // Straddled: fall through to the full re-parse below.
         }
 
-        if (parsed === undefined) parsed = await parseClaudeFileFull(filePath, seenMsgIds)
+        if (parsed === undefined) parsed = await parseClaudeFileFull(filePath, seenMsgIds, seenMsgUsage)
         if (!parsed) { filesDone++; await parseProgress.tick(filesDone); continue }
 
         await installClaudeFile(filePath, info, parsed)
@@ -3513,20 +3616,27 @@ function foldCopilotSupplementaryTurns(
 function mergeBoundaryCalls(cachedCalls: CachedCall[], newCalls: CachedCall[]): CachedCall[] {
   const combined = [...cachedCalls, ...newCalls]
   const firstIdx = new Map<string, number>()
-  const lastIdx = new Map<string, number>()
+  const bestIdx = new Map<string, number>()
+  const bestTokens = new Map<string, number>()
   for (let i = 0; i < combined.length; i++) {
-    const key = combined[i]!.deduplicationKey
+    const call = combined[i]!
+    const key = call.deduplicationKey
     if (key.startsWith('claude:')) continue
     if (!firstIdx.has(key)) firstIdx.set(key, i)
-    lastIdx.set(key, i)
+    const tokens = callUsageTokens(call.usage)
+    const prevBest = bestTokens.get(key)
+    if (prevBest === undefined || tokens >= prevBest) {
+      bestTokens.set(key, tokens)
+      bestIdx.set(key, i)
+    }
   }
-  if (lastIdx.size === 0) return combined
+  if (bestIdx.size === 0) return combined
   const result: CachedCall[] = []
   for (let i = 0; i < combined.length; i++) {
     const call = combined[i]!
     const key = call.deduplicationKey
     if (key.startsWith('claude:')) { result.push(call); continue }
-    if (lastIdx.get(key) !== i) continue
+    if (bestIdx.get(key) !== i) continue
     if (firstIdx.get(key) !== i) {
       result.push({ ...call, timestamp: combined[firstIdx.get(key)!]!.timestamp })
       continue
@@ -3605,6 +3715,7 @@ function claudeLineageForParse(
 export async function parseClaudeFileFull(
   filePath: string,
   seenMsgIds: Set<string>,
+  seenMsgUsage?: Map<string, number>,
 ): Promise<ClaudeFileParse | null> {
   const tracker = { lastCompleteLineOffset: 0 }
   const toolResultMeta = new Map<string, ToolResultMeta>()
@@ -3612,7 +3723,7 @@ export async function parseClaudeFileFull(
   const entries = await parseClaudeEntries(filePath, tracker, undefined, { toolResultMeta, sessionMeta })
   if (!entries) return null
 
-  const turns = groupIntoTurns(dedupeStreamingMessageIds(entries), seenMsgIds, toolResultMeta)
+  const turns = groupIntoTurns(dedupeStreamingMessageIds(entries), seenMsgIds, toolResultMeta, seenMsgUsage)
   const cwd = extractCanonicalCwd(entries)
   return {
     lastCompleteLineOffset: tracker.lastCompleteLineOffset,
