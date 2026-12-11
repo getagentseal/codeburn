@@ -4153,7 +4153,7 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     expect(s.totalCostUSD).toBeCloseTo(0.03, 12)
   })
 
-  it('never pairs a billed row with a trace call of the same id', async () => {
+  it('serves a billed row, not a trace call of the same id', async () => {
     const otel = join(tmpHome, 'af-traces.db')
     vi.stubEnv('CODEBURN_COPILOT_OTEL_DB', otel)
     vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '')
@@ -4161,10 +4161,10 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     insertOtelConv(otel, { spanId: 'sp1', traceId: 't1', convId: 'ot1', model: 'gpt-4o', input: 1000, output: 50, startTimeMs: Date.parse(at(10)) })
     store([{ sid: 'ot1', sec: 10.5, model: 'gpt-4o', nano: 3_000_000_000 }])
     const { s, served } = await serve('ot1')
-    const span = served.find(c => c.deduplicationKey.startsWith('copilot-otel:'))!
-    expect(span.costUSD).toBeGreaterThan(0)
+    expect(served.some(c => c.deduplicationKey.startsWith('copilot-otel:'))).toBe(false)
     expect(served.find(c => c.deduplicationKey.startsWith('copilot-store:'))!.supplementaryAccounting).toBeFalsy()
-    expect(s.apiCalls).toBe(2)
+    expect(s.apiCalls).toBe(1)
+    expect(s.totalCostUSD).toBeCloseTo(0.03, 12)
   })
 
   it('starts a new turn when a later prompt reuses an interactionId', async () => {
@@ -4195,6 +4195,26 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     expect({ calls, output }).toEqual({ calls: 2, output: 30 })
     expect(Object.keys(s.modelBreakdown).length).toBe(2)
   })
+
+  // A session whose id both the store and agent-traces.db carry: the rows
+  // are the record, so tokens by kind are the rows' and no output doubles.
+  for (const journalOutput of [false, true]) {
+    it(`serves the store rows' tokens for a session with trace calls${journalOutput ? ' and a CLI journal with output' : ''}`, async () => {
+      const otel = join(tmpHome, 'af-traces.db')
+      vi.stubEnv('CODEBURN_COPILOT_OTEL_DB', otel)
+      vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '')
+      createOtelDb(otel)
+      insertOtelConv(otel, { spanId: 'sp1', traceId: 't1', convId: 's1', model: MODEL, input: 1000, output: 40, startTimeMs: Date.parse(at(10)) })
+      insertOtelConv(otel, { spanId: 'sp2', traceId: 't2', convId: 's1', model: MODEL, input: 1000, output: 60, startTimeMs: Date.parse(at(30)) })
+      if (journalOutput) {
+        await journal([msg(11, { messageId: 'a', apiCallId: 'a', outputTokens: 40 }), msg(31, { messageId: 'b', apiCallId: 'b', outputTokens: 60 })])
+      }
+      store([{ sec: 12, output: 40, nano: null }, { sec: 32, output: 60, nano: null }])
+      const { s, output } = await serve()
+      expect({ input: s.totalInputTokens, output, cacheRead: s.totalCacheReadTokens, cacheWrite: s.totalCacheWriteTokens })
+        .toEqual({ input: 2000, output: 100, cacheRead: 0, cacheWrite: 0 })
+    })
+  }
 
   it('keeps an apiCallId that appears in two sessions apart', async () => {
     await journal([msg(10, { messageId: 'a1', apiCallId: 'same', outputTokens: 5 })], 's1')

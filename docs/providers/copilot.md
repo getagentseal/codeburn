@@ -205,7 +205,9 @@ see the #927 ruling in `src/session-cache.ts`).
   window, in order, one to one, computed over the full serve set). A call
   streamed as several events is one candidate, stamped at its first event.
   VS Code chat-session requests and trace calls of the same id never pair, so
-  an agent-host session with a chat-session journal serves its rows' tokens. Only unpaired rows (crash-recovered,
+  an agent-host session with a chat-session journal serves its rows' tokens.
+  Trace calls of a session with store rows are left out at serve time: they
+  record the same requests, and the rows are the record. Only unpaired rows (crash-recovered,
   store-only requests) count as calls. The same pairing decides output
   ownership (above). A mis-pair can count one request's output twice, which
   needs an older-CLI crash row inside another request's 2-minute window.
