@@ -8,13 +8,19 @@ import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getShortModelName } from '../src/models.js'
-import { clearSessionCache, parseAllSessions, readStoredSessions } from '../src/parser.js'
+import { clearSessionCache, parseAllSessions, readSessionsInMemory, readStoredSessions } from '../src/parser.js'
 import { ANTIGRAVITY_CACHE_VERSION, antigravityCacheFileName, buildCallsFromGeneratorMetadata } from '../src/providers/antigravity.js'
 import { buildSessionWhy, fitWhyJson, redact, runSessionWhy, shellCommandDetail, toolLabel, type SessionWhy } from '../src/session-why.js'
 import { callBillableOutputTokens, sessionBillableOutput, sessionBillableOutputTokens } from '../src/session-output.js'
 import { isSqliteAvailable } from '../src/sqlite.js'
 import type { DateRange, SessionSummary } from '../src/types.js'
 import { CLEARED, REDIRECTED } from './setup/env-isolation-vars.js'
+
+// The session view's in-memory read, counted per provider.
+vi.mock('../src/parser.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/parser.js')>()
+  return { ...actual, readSessionsInMemory: vi.fn(actual.readSessionsInMemory) }
+})
 
 const requireForTest = createRequire(import.meta.url)
 type TestDb = { exec(sql: string): void; prepare(sql: string): { run(...params: unknown[]): void }; close(): void }
@@ -180,6 +186,19 @@ async function snapshot(dir: string): Promise<Record<string, string>> {
 }
 
 describe('Antigravity session view', () => {
+  it('opens a stored conversation without reading any provider\'s files in memory, even with a Copilot session on disk', async () => {
+    if (!isSqliteAvailable()) return
+    writeConversation()
+    await stored('view')
+    const copilotDir = join(home, '.copilot', 'session-state', '6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d')
+    await mkdir(copilotDir, { recursive: true })
+    await writeFile(join(copilotDir, 'events.jsonl'), JSON.stringify({ type: 'assistant.message', timestamp: '2026-11-20T10:00:00Z', data: { messageId: 'm1', model: 'gpt-4.1', outputTokens: 5, toolRequests: [] } }) + '\n')
+    vi.mocked(readSessionsInMemory).mockClear()
+    clearSessionCache()
+    expect((await view('view')).sessionId).toBe('view')
+    expect(vi.mocked(readSessionsInMemory).mock.calls).toEqual([])
+  })
+
   it('totals and the model breakdown equal the stored session to the cent', async () => {
     if (!isSqliteAvailable()) return
     writeConversation()
