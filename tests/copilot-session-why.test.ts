@@ -373,6 +373,38 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     expect(onPrompts(await view())).toEqual([['next', [at(65.2)]]])
   })
 
+  it('lists a compaction on the prompt still running when a later prompt was queued, its own calls or its helper\'s', async () => {
+    const queued = (helper: boolean) => [
+      ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', 5, { content: 'first', interactionId: 'i1' }),
+      ev('assistant.message', 10, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      ...(helper ? [ev('subagent.started', 20, { toolCallId: 'c1', agentType: 'explore', agentName: 'explore' })] : []),
+      ev('user.message', 30, { content: 'second', interactionId: 'i2' }),
+      complete(40, true),
+      helper
+        ? ev('assistant.message', 50, { messageId: 'h1', apiCallId: 'ha', interactionId: 'i1', parentToolCallId: 'c1', outputTokens: 20, toolRequests: [] }, { agentId: 'agent-1' })
+        : ev('assistant.message', 50, { messageId: 'm2', apiCallId: 'b', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      ev('assistant.message', 60, { messageId: 'm3', apiCallId: 'c', interactionId: 'i2', outputTokens: 20, toolRequests: [] }),
+    ]
+    for (const helper of [false, true]) {
+      await writeSession(queued(helper))
+      clearSessionCache()
+      expect(onPrompts(await view())).toEqual([['first', [at(40)]]])
+    }
+  })
+
+  it('lists a compaction on a prompt whose first call came before its send stamp', async () => {
+    await writeSession([
+      ev('session.start', -200, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', -100, { content: 'first', interactionId: 'i1' }),
+      ev('assistant.message', -90, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      ev('user.message', 30, { content: 'second', interactionId: 'i2' }),
+      ev('assistant.message', -10, { messageId: 'm2', apiCallId: 'b', interactionId: 'i2', outputTokens: 20, toolRequests: [] }),
+      complete(0, true),
+    ])
+    expect(onPrompts(await view())).toEqual([['second', [at(0)]]])
+  })
+
   it('keeps the markers on every read the view can take: in memory, stored, merged API call events, a resumed session', async () => {
     await writeSession([
       ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),

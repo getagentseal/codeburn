@@ -86,17 +86,24 @@ export function copilotSessionWhy(session: SessionSummary): SessionWhy {
     countsAsCall: isBehavioralCall,
     helpers: turns => helperRuns(session, turns),
   })
-  // A compaction belongs to the last prompt sent by its time (the turns are not
-  // in time order), one before every prompt to the first; a prompt with no
-  // stored send time counts from its turn's start. A turn of store rows and
+  // A prompt starts at the earlier of its send time and its turn's start. A
+  // compaction belongs to the prompt owning the first call after it (its own
+  // or its helpers'), if that prompt had started by then; else to the last
+  // prompt started by then; else to the first. A turn of store rows and
   // accounting calls only is no prompt: an unpaired row forms it.
-  const sent = why.turns.map((t, i) => {
-    const times = session.turns[i]!.assistantCalls.map(c => Date.parse(viewStampsOf(c).promptAt ?? '')).filter(Number.isFinite)
-    return { turn: t, at: times.length ? Math.min(...times) : Date.parse(t.ts) }
+  const all = why.turns.map((turn, i) => {
+    const calls = session.turns[i]!.assistantCalls
+    const sent = calls.map(c => Date.parse(viewStampsOf(c).promptAt ?? '')).filter(Number.isFinite)
+    return { turn, start: Math.min(Date.parse(turn.ts), ...sent), calls: calls.map(c => Date.parse(c.timestamp)).filter(Number.isFinite), isPrompt: calls.some(c => !isStoreRow(c) && !c.supplementaryAccounting) }
   })
-  const prompted = sent.filter((_, i) => session.turns[i]!.assistantCalls.some(c => !isStoreRow(c) && !c.supplementaryAccounting))
-  const bySent = [...(prompted.length ? prompted : sent)].sort((a, b) => a.at - b.at)
-  for (const c of compactionTimes(session)) ([...bySent].reverse().find(p => p.at <= Date.parse(c)) ?? bySent[0])?.turn.compactions.push(c)
+  const prompts = all.some(p => p.isPrompt) ? all.filter(p => p.isPrompt) : all
+  const byStart = [...prompts].sort((a, b) => a.start - b.start)
+  for (const c of compactionTimes(session)) {
+    const at = Date.parse(c)
+    const next = prompts.map(p => ({ p, call: Math.min(...p.calls.filter(ts => ts > at)) })).sort((a, b) => a.call - b.call)[0]
+    const owner = next && next.call < Infinity && next.p.start <= at ? next.p : [...byStart].reverse().find(p => p.start <= at) ?? byStart[0]
+    owner?.turn.compactions.push(c)
+  }
   // The session starts where the list starts it, at its first call of any kind.
   return { ...why, startedAt: session.firstTimestamp }
 }
