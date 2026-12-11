@@ -46,8 +46,11 @@ afterEach(() => {
   for (const pid of started.splice(0)) {
     try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
   }
-  // Windows keeps a folder busy until a just-killed process is really gone, so the removal is retried.
-  for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  // Windows keeps a folder busy until a just-killed process is really gone, so the removal is retried;
+  // a folder it still holds after that is left to the system's own temp cleanup rather than failing the test.
+  for (const dir of folders.splice(0)) {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }) } catch { /* still held */ }
+  }
 })
 
 describe.skipIf(process.platform === 'win32')('system tools are started by their full path', () => {
@@ -122,7 +125,8 @@ describe('on Windows the whole process tree is ended, only while agy itself runs
     const { run, pid, taskkills } = runAsWindows('setTimeout(() => {}, 60000)\n', { stopAfterMs: 500, killAfterMs: 200 })
     expect((await run).timedOut).toBe(true)
     expect(taskkills()).toHaveLength(1)
-    expect(taskkills()[0]![0]).toMatch(/^C:\\Windows[\\/]System32[\\/]taskkill\.exe$/)
+    // The system folder's letter case differs between Windows machines (C:\\Windows, C:\\WINDOWS).
+    expect(taskkills()[0]![0]).toMatch(/^C:\\Windows[\\/]System32[\\/]taskkill\.exe$/i)
     expect(taskkills()[0]![1]).toEqual(['/T', '/F', '/PID', String(pid())])
   })
 
