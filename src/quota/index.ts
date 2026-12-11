@@ -612,9 +612,15 @@ function wrap(text: string, width = 60): string[] {
 
 type QuotaBlock = { name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; message?: string; notes?: string[]; lastReading?: LastReading }
 
-function firstPerAccount<T extends { account?: ClaudeAccountRef }>(rows: T[]): T[] {
-  const seen = new Set<string>()
-  return rows.filter(row => !row.account || !seen.has(row.account.id) && !!seen.add(row.account.id))
+/** One row per account: the first live one, else the first. */
+function firstPerAccount<T extends { account?: ClaudeAccountRef; available?: boolean }>(rows: T[]): T[] {
+  const chosen = new Map<string, T>()
+  for (const row of rows) {
+    if (!row.account) continue
+    const kept = chosen.get(row.account.id)
+    if (!kept || (!kept.available && row.available)) chosen.set(row.account.id, row)
+  }
+  return rows.filter(row => !row.account || chosen.get(row.account.id) === row)
 }
 
 export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; now?: Date } = {}): string {

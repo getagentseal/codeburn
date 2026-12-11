@@ -122,6 +122,28 @@ describe('remembered Claude accounts', () => {
     expect(table.match(/Weekly/g)).toHaveLength(1)
   })
 
+  it('shows the live reading when one account is signed in to two folders and the first folder fails', async () => {
+    const work = join(home, '.claude-work')
+    mkdirSync(work)
+    process.env.CLAUDE_CONFIG_DIRS = [mainDir, work].join(delimiter)
+    signIn(mainDir, UUID_A)
+    signIn(work, UUID_A)
+    const failing: QuotaProvider = { provider: 'claude', connection: 'transientFailure', primary: null, details: [], planLabel: null, footerLines: [] }
+    try {
+      const report = await collectQuota({
+        readers: [{ id: 'claude', name: 'Claude', read: async () => failing }],
+        claudeProfileDetail: 'full', claudeToday: async () => new Map(), remember: true, now: () => T0,
+        claudeProfileReader: async () => connected('Pro', 0.4),
+      })
+      const table = renderQuotaTable(report, { color: false, now: T0 })
+      expect(table.match(/Claude ·/g)).toHaveLength(1)
+      expect(table).toMatch(/Weekly\s+│\s+40%/)
+      expect(table).not.toContain('could not be reached')
+    } finally {
+      delete process.env.CLAUDE_CONFIG_DIRS
+    }
+  })
+
   it('keeps the single-account output byte for byte', async () => {
     signIn(mainDir, UUID_A)
     const codex = { id: 'codex' as const, name: 'Codex', read: async (): Promise<QuotaProvider> => ({ ...connected('Plus', 0.5), provider: 'codex' }) }
