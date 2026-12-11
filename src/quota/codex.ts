@@ -552,7 +552,7 @@ export async function fetchCodexQuota(options: Partial<CodexDeps> & { signal?: A
       const raw = response.headers.get('Retry-After')
       let seconds = raw === null ? NaN : Number(raw)
       if (!Number.isFinite(seconds) && raw) seconds = (Date.parse(raw) - deps.now()) / 1000
-      return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
+      return { quota: { ...empty('transientFailure'), rateLimited: true }, retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
     }
     if (!response.ok) return { quota: empty(response.status >= 400 && response.status < 500 ? 'terminalFailure' : 'transientFailure') }
     return { quota: decodeCodexUsage(await response.json()) }

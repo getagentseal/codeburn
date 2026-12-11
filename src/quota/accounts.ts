@@ -1,10 +1,10 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 
 import { identityId, readIdentityLog, type IdentityLog } from '../claude-identity.js'
-import { readConfig, saveConfig } from '../config.js'
-import { discoverClaudeConfigSources, type ClaudeConfigSource } from '../providers/claude.js'
+import { readConfig, saveConfig, type CodeburnConfig } from '../config.js'
+import { discoverClaudeConfigSources, resolveClaudeConfigDir, type ClaudeConfigSource } from '../providers/claude.js'
 import { CLAUDE_ACCOUNT_KEY, loadLastReadings, saveLastReadings, type LastReading } from './last-reading.js'
 import { cleanLabel, cleanText } from './security.js'
 
@@ -20,11 +20,16 @@ export function markerPrefix(marker: string, known: Iterable<string>): string {
   return marker
 }
 
+/** A hand-edited config can hold anything under a label's key; only text counts as a label. */
+function labelText(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
 /** The person's own name for an account: one typed through claude-accounts, else the identity label
  *  (`codeburn identity-label`) for the account or its organization. */
 export function accountName(labels: Record<string, string> | undefined, log: IdentityLog | null, marker: string): string | undefined {
   const org = log?.entries.find(entry => identityId(entry) === marker)?.orgHash
-  return cleanLabel(labels?.[marker] ?? '') || cleanLabel(log?.labels[marker] ?? '') || cleanLabel((org && log?.labels[org]) || '') || undefined
+  return cleanLabel(labelText(labels?.[marker])) || cleanLabel(labelText(log?.labels[marker])) || cleanLabel(labelText(org && log?.labels[org])) || undefined
 }
 
 export function accountLabel(labels: Record<string, string> | undefined, log: IdentityLog | null, marker: string, known: Iterable<string>): string {
@@ -43,7 +48,7 @@ export async function rememberedClaudeAccounts(): Promise<RememberedAccount[]> {
 export async function claudeAccounts(): Promise<ClaudeConfigSource[]> {
   const [sources, config] = await Promise.all([discoverClaudeConfigSources(), readConfig()])
   const labels = config.claudeConfigLabels ?? {}
-  return sources.map(source => ({ ...source, label: cleanLabel(labels[source.path] ?? '') || cleanLabel(source.label) || 'folder' }))
+  return sources.map(source => ({ ...source, label: cleanLabel(labelText(labels[source.path])) || cleanLabel(source.label) || 'folder' }))
 }
 
 async function choices(): Promise<string> {
@@ -73,29 +78,74 @@ async function target(value: string): Promise<{ marker: string } | { dir: string
       throw new Error(`"${cleanText(value)}" fits more than one remembered account. Type more of it:\n${hits.map(a => `    ${a.label}  account ${a.id}`).join('\n')}`)
     }
   }
-  return { dir: resolve(value) }
+  return { dir: resolveClaudeConfigDir(value) }
+}
+
+/** The listed folders as the person wrote them, `~` and all. */
+function listedDirs(config: CodeburnConfig): string[] {
+  return Array.isArray(config.claudeConfigDirs) ? config.claudeConfigDirs.filter(d => typeof d === 'string' && d.trim().length > 0) : []
+}
+
+function names(dir: string): string[] {
+  try { return readdirSync(dir) } catch { return [] }
+}
+
+function isDir(path: string): boolean {
+  try { return statSync(path).isDirectory() } catch { return false }
+}
+
+/** Sessions the usage reports count in one config folder: the transcripts directly under each project folder. */
+export function claudeSessionCount(dir: string): number {
+  const projects = join(dir, 'projects')
+  return names(projects).filter(name => isDir(join(projects, name)))
+    .reduce((sum, name) => sum + names(join(projects, name)).filter(file => file.endsWith('.jsonl')).length, 0)
+}
+
+function sessions(count: number): string {
+  return count === 1 ? '1 session' : `${count} sessions`
+}
+
+/** A folder under the home folder written from `~`; on Windows the home folder matches in any letter case. */
+export function tilde(dir: string): string {
+  const home = homedir()
+  const fold = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path
+  const [d, h] = [fold(dir), fold(home)]
+  return d === h || d.startsWith(h + '/') || d.startsWith(h + '\\') ? '~' + dir.slice(home.length) : dir
+}
+
+function realDir(dir: string): string {
+  try { return realpathSync(dir) } catch { return dir }
+}
+
+/** Whether a listed entry names `dir`, through any spelling or link. */
+function namesDir(entry: string, dir: string): boolean {
+  return realDir(resolveClaudeConfigDir(entry)) === realDir(dir)
 }
 
 async function noMatch(value: string): Promise<Error> {
   return new Error(`No listed folder or remembered account matches "${cleanText(value)}". The choices are:\n${await choices()}`)
 }
 
+/** Adds the folder and says what `claude-accounts add` prints. */
 export async function addClaudeAccount(folder: string, label?: string): Promise<string> {
-  const dir = resolve(folder)
+  const dir = resolveClaudeConfigDir(folder)
   if (!existsSync(dir)) throw new Error(`No such folder: ${cleanText(dir)}`)
   if (!statSync(dir).isDirectory()) throw new Error(`Not a folder: ${cleanText(dir)}. claude-accounts add takes a Claude config folder.`)
   const config = await readConfig()
   // An empty list means "~/.claude only"; adding a second account must not drop that one.
-  const dirs = config.claudeConfigDirs?.length ? config.claudeConfigDirs.map(d => resolve(d)) : [join(homedir(), '.claude')]
-  if (!dirs.includes(dir)) dirs.push(dir)
+  const listed = listedDirs(config)
+  const dirs = listed.length ? listed : [join(homedir(), '.claude')]
+  if (!dirs.some(d => namesDir(d, dir))) dirs.push(dir)
   config.claudeConfigDirs = dirs
   const clean = cleanLabel(label ?? '')
   if (clean) config.claudeConfigLabels = { ...config.claudeConfigLabels, [dir]: clean }
   await saveConfig(config)
-  return dir
+  return `Added ${cleanText(tilde(dir))}. The usage reports read this folder too.`
 }
 
-export async function removeClaudeAccount(value: string): Promise<string> {
+/** Removes the folder or remembered account and says what `claude-accounts remove` prints. The default
+ *  folder and the last listed one are removed only with `yes`. */
+export async function removeClaudeAccount(value: string, options: { yes?: boolean } = {}): Promise<string> {
   const found = await target(value)
   if ('marker' in found) {
     const { readings, writable } = await loadLastReadings()
@@ -103,23 +153,34 @@ export async function removeClaudeAccount(value: string): Promise<string> {
     // Gone until a live reading files it again.
     delete readings[CLAUDE_ACCOUNT_KEY + found.marker]
     await saveLastReadings(readings)
-    return found.marker
+    return `Removed ${found.marker}`
   }
   const config = await readConfig()
-  const dirs = (config.claudeConfigDirs ?? []).map(d => resolve(d))
-  if (!dirs.includes(found.dir)) {
-    if (dirs.length === 0 && (await claudeAccounts()).some(source => source.path === found.dir)) {
+  const dirs = listedDirs(config)
+  const rest = dirs.filter(d => !namesDir(d, found.dir))
+  if (rest.length === dirs.length) {
+    if (dirs.length === 0 && (await claudeAccounts()).some(source => namesDir(source.path, found.dir))) {
       throw new Error(`No folders are listed, so CodeBurn reads ${cleanText(found.dir)} on its own. There is nothing to remove.`)
     }
     throw await noMatch(value)
   }
-  const rest = dirs.filter(d => d !== found.dir)
+  const dir = cleanText(tilde(found.dir))
+  const count = claudeSessionCount(found.dir)
+  const held = count ? ` (${sessions(count)})` : ''
+  if (!options.yes && namesDir(join(homedir(), '.claude'), found.dir)) {
+    throw new Error(`${dir} is the default Claude folder, and the usage reports read it too${held}. Run this again with --yes to remove it.`)
+  }
+  if (!options.yes && rest.length === 0) {
+    throw new Error(`${dir} is the last listed folder, and the usage reports read it too${held}; without it they read ~/.claude alone. Run this again with --yes to remove it.`)
+  }
   config.claudeConfigDirs = rest.length ? rest : undefined
   const labels = { ...config.claudeConfigLabels }
   delete labels[found.dir]
+  for (const d of dirs) if (namesDir(d, found.dir)) delete labels[resolveClaudeConfigDir(d)]
   config.claudeConfigLabels = Object.keys(labels).length ? labels : undefined
   await saveConfig(config)
-  return found.dir
+  const uncounted = count ? `: ${sessions(count)} in it ${count === 1 ? 'is' : 'are'} no longer counted` : ''
+  return `Removed ${dir}. The usage reports no longer read it either${uncounted}.${rest.length ? '' : ' With no folder listed, they read ~/.claude alone.'}`
 }
 
 export async function renameClaudeAccount(value: string, label: string): Promise<string> {

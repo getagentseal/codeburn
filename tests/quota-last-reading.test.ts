@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { claudeConfigSourceId } from '../src/providers/claude.js'
 import { fetchClaudeQuota } from '../src/quota/claude.js'
 import { collectQuota, renderQuotaTable } from '../src/quota/index.js'
+import { MAX_READING_AGE_MS } from '../src/quota/last-reading.js'
 import type { QuotaProvider } from '../src/quota/types.js'
 
 let cache: string
@@ -92,5 +93,31 @@ describe('last quota reading', () => {
         ],
       },
     } })
+  })
+})
+
+describe('how long a stored reading is shown', () => {
+  const signedOut: QuotaProvider = { ...down, connection: 'disconnected' }
+  const codex = (quota: QuotaProvider) => [{ id: 'codex' as const, name: 'Codex', read: async () => quota }]
+  const store = () => JSON.parse(readFileSync(join(cache, 'quota-last-readings.json'), 'utf8')).readings
+
+  it('is dropped once the tool reports no login', async () => {
+    await collectQuota({ readers: codex(live), remember: true, now: () => T0 })
+    const report = await collectQuota({ readers: codex(signedOut), remember: true, now: () => T1 })
+    expect(report.providers[0]!.state).toBe('noLogin')
+    expect(report.providers[0]!.lastReading).toBeUndefined()
+    expect(store().codex).toBeUndefined()
+    const later = await collectQuota({ readers: codex(down), remember: true, now: () => T1 })
+    expect(later.providers[0]!.lastReading).toBeUndefined()
+  })
+
+  it('is shown up to the maximum age and not after it', async () => {
+    await collectQuota({ readers: codex(live), remember: true, now: () => T0 })
+    const at = (ms: number) => new Date(T0.getTime() + ms)
+    const within = await collectQuota({ readers: codex(down), remember: true, now: () => at(MAX_READING_AGE_MS) })
+    expect(within.providers[0]!.lastReading?.at).toBe(T0.toISOString())
+    const past = await collectQuota({ readers: codex(down), remember: true, now: () => at(MAX_READING_AGE_MS + 60_000) })
+    expect(past.providers[0]!.lastReading).toBeUndefined()
+    expect(renderQuotaTable(past, { color: false, now: at(MAX_READING_AGE_MS + 60_000) })).not.toContain('42%')
   })
 })
