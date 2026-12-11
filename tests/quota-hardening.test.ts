@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -112,5 +112,19 @@ describe('a stored reading is cleaned and range-checked on load', () => {
     const { readings } = await loadLastReadings()
     expect(Object.keys(readings)).toEqual(['kept'])
     expect(readings.kept).toEqual({ at, plan: 'Pro plan', windows: [{ label: 'x'.repeat(40), usedPct: 30, resetsAt: '2026-12-15T13:14:47Z' }] })
+  })
+})
+
+describe('claude-accounts add takes a folder only', () => {
+  it('refuses a file and a missing path, and saves nothing', async () => {
+    const home = folder()
+    vi.stubEnv('HOME', home)
+    vi.stubEnv('XDG_CONFIG_HOME', join(home, '.config'))
+    const file = join(home, 'notes.txt')
+    writeFileSync(file, 'x')
+    const { addClaudeAccount } = await import('../src/quota/accounts.js')
+    await expect(addClaudeAccount(file)).rejects.toThrow(/^Not a folder: .*notes\.txt\. claude-accounts add takes a Claude config folder\.$/)
+    await expect(addClaudeAccount(join(home, 'missing'))).rejects.toThrow(/^No such folder: /)
+    expect(existsSync(join(home, '.config'))).toBe(false)
   })
 })

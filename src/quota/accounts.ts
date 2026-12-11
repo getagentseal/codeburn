@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -83,6 +83,7 @@ async function noMatch(value: string): Promise<Error> {
 export async function addClaudeAccount(folder: string, label?: string): Promise<string> {
   const dir = resolve(folder)
   if (!existsSync(dir)) throw new Error(`No such folder: ${cleanText(dir)}`)
+  if (!statSync(dir).isDirectory()) throw new Error(`Not a folder: ${cleanText(dir)}. claude-accounts add takes a Claude config folder.`)
   const config = await readConfig()
   // An empty list means "~/.claude only"; adding a second account must not drop that one.
   const dirs = config.claudeConfigDirs?.length ? config.claudeConfigDirs.map(d => resolve(d)) : [join(homedir(), '.claude')]
