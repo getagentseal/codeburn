@@ -22,7 +22,7 @@ import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider } from './session-output.js'
 import { getDateRange } from './cli-date.js'
 import { activityStreak } from './streak.js'
-import { getDaysInRange, ensureCacheHydrated, loadDailyCache, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
+import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory } from './granular-history.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
@@ -253,6 +253,30 @@ async function hydrateCache(): Promise<DailyCache> {
     )
     return emptyCache()
   }
+}
+
+/// A provider-scoped read loads the cache as-is, except when a full report
+/// would re-derive that provider's days first: the cache still owes it a
+/// re-derive, or the zone changed since the cache was written. Then its slices
+/// are re-derived in memory from its own parse over the backfill window, the
+/// same way, and nothing is written.
+export async function loadDailyCacheForProvider(provider: string): Promise<DailyCache> {
+  const cache = await loadDailyCache()
+  const pending = cache.pendingRederive?.includes(provider) === true
+  const oldTz = cache.tzKey
+  const tzChanged = oldTz !== undefined && oldTz !== currentTzKey()
+  if (!pending && !tzChanged) return cache
+  const now = new Date()
+  const range: DateRange = {
+    start: new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS),
+    end: new Date(new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - 1),
+  }
+  const providers = pending && provider === 'cursor-agent' ? [provider, 'cursor'] : [provider]
+  const parse = async (r: DateRange) => (await Promise.all(providers.map(p => parseAllSessions(r, p, { includeAggregateOnly: true })))).flat()
+  const freshDays = daysInRange(aggregateProjectsIntoDays(await parse(range)), range)
+  if (!tzChanged) return withProviderRederived(cache, provider, freshDays, pending)
+  const daysUnderOldTz = aggregateProjectsIntoDays(await parse({ start: range.start, end: now }), (iso) => dateKeyInTz(iso, oldTz))
+  return withProviderRederived(cache, provider, freshDays, pending, { daysUnderOldTz, sameConfig: cache.savingsConfigHash === getDailyCacheConfigHash() })
 }
 
 /**
@@ -918,9 +942,10 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
 
   // The shared daily cache is hydrated only by an all-provider request. A
   // provider tab must not turn into a hidden all-provider scan on a cold or
-  // migrating cache; it loads the durable cache as-is and overlays the selected
+  // migrating cache; it loads the durable cache as-is (unless that provider is
+  // pending re-derive or the zone changed) and overlays the selected
   // provider's surviving source data below.
-  const cache = pf === 'all' ? await hydrateCache() : await loadDailyCache()
+  const cache = pf === 'all' ? await hydrateCache() : await loadDailyCacheForProvider(pf)
 
   // The unscoped path parses all providers. A provider-scoped path parses only
   // that provider and overlays its fresh slices onto the durable cache below.

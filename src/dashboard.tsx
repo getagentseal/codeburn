@@ -11,9 +11,9 @@ import { aggregateModelEfficiency } from './model-efficiency.js'
 import { parseAllSessions, excludeAggregateOnlyProjects, filterProjectsByDateRange, filterProjectsByName, setInteractiveScanUI, withSinglePassParse, withColdFirstPaintFloor, filesParsedFromSourceCount, isCompleteSessionSnapshotAvailable } from './parser.js'
 import { findUnpricedModels, isExpectedFreeModel, loadPricing } from './models.js'
 import { aggregateModelTotals } from './model-breakdown.js'
-import { buildDurableOverviewFromNormalizedIndex, buildDurablePeriod, hydrateDailyCacheFromNormalizedProjects, type ExcludedGatewayTotals } from './usage-aggregator.js'
+import { buildDurableOverviewFromNormalizedIndex, buildDurablePeriod, hydrateDailyCacheFromNormalizedProjects, loadDailyCacheForProvider, type ExcludedGatewayTotals } from './usage-aggregator.js'
 import { identitySplit } from './claude-identity.js'
-import { loadDailyCache, type DailyCache } from './daily-cache.js'
+import { type DailyCache } from './daily-cache.js'
 import { exitAfterCacheCleanup } from './session-cache.js'
 import { getAllProviders, safeDiscoverSessions } from './providers/index.js'
 import { classHeaderLine, classTotals, findingBasis, findingClass, findingUSD, scanAndDetect, type FindingClass, type WasteFinding, type WasteAction, type OptimizeResult } from './optimize.js'
@@ -2426,7 +2426,7 @@ export async function buildDashboardHistoryIndex(
   // rewrites that shared history.
   const cache = provider === 'all'
     ? await hydrateDailyCacheFromNormalizedProjects(normalizedProjects, readyThrough === 'lifetime')
-    : await loadDailyCache()
+    : await loadDailyCacheForProvider(provider)
   const planUsages = readyThrough === 'lifetime' && !options.preferCompleteSnapshot ? await getPlanUsages() : []
   return { provider, normalizedProjects, cache, planUsages, readyThrough, projectFilter, excludeFilter }
 }
