@@ -264,7 +264,6 @@ describe('Antigravity CLI usage as the second source', () => {
 
   it.each([
     ['not JSON', 'Error: something'],
-    ['a wrong status', usage(groups, { status: 'ERROR' })],
     ['a wrong command', usage(groups, { command: { name: 'credits', data: { groups } } })],
     ['no buckets', usage([{ name: 'Gemini Models' }])],
     ['no groups', usage(undefined)],
@@ -293,6 +292,23 @@ describe('Antigravity CLI usage as the second source', () => {
     const row = toCommandProvider('antigravity', 'Antigravity', await read(run('', { code: 1, stderr: 'Error: not signed in' })))
     expect(row.state).toBe('noLogin')
     expect(row.message).toBe('The Antigravity CLI says you are not signed in. Run agy and sign in, then run this again.')
+  })
+
+  it.each([
+    ['its help', 'Usage:\n  agy [command]\n\nAvailable Commands:\n  chat   Start a chat\n  login  Log in to Antigravity\n'],
+    ['an unknown command', 'Error: unknown command "usage" for "agy"\nRun \'agy --help\' for usage.\n'],
+  ])('an agy without a usage command that prints %s is not called signed out', async (_case, stderr) => {
+    const row = toCommandProvider('antigravity', 'Antigravity', await readAbsent(run('', { code: 1, stderr })))
+    expect(row.state).toBe('unavailable')
+    expect(row.message).toMatch(/^This agy has no usage command/)
+    expect(row.message).not.toMatch(/signed in|sign in/i)
+  })
+
+  it('a JSON answer whose status is not SUCCESS is a failed run, not a reason to update CodeBurn', async () => {
+    const row = toCommandProvider('antigravity', 'Antigravity', await readAbsent(run(usage(groups, { status: 'ERROR' }))))
+    expect(row.state).toBe('unavailable')
+    expect(row.message).toMatch(/^The Antigravity CLI could not report usage/)
+    expect(row.message).not.toMatch(/update CodeBurn/)
   })
 
   it('with no agy on the PATH the local refusal stands', async () => {

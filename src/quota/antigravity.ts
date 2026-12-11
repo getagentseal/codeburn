@@ -458,7 +458,10 @@ export function decodeAgyUsage(body: unknown): QuotaWindow[] {
   })
 }
 
-const SIGNED_OUT = /not (signed|logged) in|sign in|log in|login required|unauthenticated/i
+// What agy prints when signed out. A bare "log in" is not enough: an older agy's help lists "login  Log in".
+const SIGNED_OUT = /\bnot (signed|logged) in\b|\blogin required\b|\bunauthenticated\b/i
+// Help or an unknown-command error from an agy that predates `usage`.
+const NO_USAGE_COMMAND = /^\s*usage:|available commands|unknown (sub)?command/im
 
 function connected(windows: QuotaWindow[], planLabel: string | null, footerLines: string[]): QuotaProvider {
   const sorted = [...windows].sort((a, b) => b.percent - a.percent)
@@ -474,7 +477,7 @@ function retryAfterMs(outcome: CliOutcome): number {
 }
 
 /// Says when agy was asked and from when a run asks it again, since until then the answer is replayed.
-function cliFailure(outcome: Exclude<CliOutcome, 'ok'>, askedAt: number, fresh: boolean): QuotaProvider {
+function cliFailure(outcome: Exclude<CliOutcome, 'ok'>, askedAt: number, fresh: boolean, noUsageCommand = false): QuotaProvider {
   const asked = `when CodeBurn asked at ${clock(askedAt)}`
   const after = clock(askedAt + retryAfterMs(outcome))
   const step = (connection: QuotaProvider['connection'], line: string, reason?: QuotaProvider['reason']) =>
@@ -483,12 +486,14 @@ function cliFailure(outcome: Exclude<CliOutcome, 'ok'>, askedAt: number, fresh: 
     case 'timedOut': return step('transientFailure', `The Antigravity CLI did not answer within 10 seconds ${asked}. Run this again after ${after}.`)
     case 'signedOut': return fresh ? empty('disconnected')
       : step('disconnected', `The Antigravity CLI said you were not signed in ${asked}. Run agy and sign in, then run this again after ${after}.`)
-    case 'failed': return step('transientFailure', `The Antigravity CLI could not report usage ${asked}. Run this again after ${after}.`)
+    case 'failed': return noUsageCommand
+      ? step('transientFailure', `This agy has no usage command, so it cannot report Antigravity limits (CodeBurn asked at ${clock(askedAt)}). Update the Antigravity CLI, then run this again after ${after}.`)
+      : step('transientFailure', `The Antigravity CLI could not report usage ${asked}. Run this again after ${after}.`)
     case 'unreadable': return step('disconnected', `The Antigravity CLI answered ${asked}, but CodeBurn could not understand the answer. Its format may have changed: update CodeBurn, then run this again after ${after}.`, 'unreadableAnswer')
   }
 }
 
-async function readAgyUsage(deps: AntigravityDeps, file: string, env: NodeJS.ProcessEnv): Promise<{ outcome: CliOutcome; windows: QuotaWindow[] }> {
+async function readAgyUsage(deps: AntigravityDeps, file: string, env: NodeJS.ProcessEnv): Promise<{ outcome: CliOutcome; windows: QuotaWindow[]; noUsageCommand?: true }> {
   let run: AgyRun
   try { run = await deps.runAgy(file, env) } catch (error) {
     console.warn(`Antigravity CLI quota unavailable: ${sanitizeError(error)}`)
@@ -496,8 +501,11 @@ async function readAgyUsage(deps: AntigravityDeps, file: string, env: NodeJS.Pro
   }
   if (run.timedOut) return { outcome: 'timedOut', windows: [] }
   const body = parseJson(run.stdout) as Record<string, unknown> | null
-  if (body?.status !== 'SUCCESS' && SIGNED_OUT.test(`${run.stderr}\n${run.stdout}`)) return { outcome: 'signedOut', windows: [] }
-  if (run.code !== 0) return { outcome: 'failed', windows: [] }
+  const output = `${run.stderr}\n${run.stdout}`
+  if (body?.status !== 'SUCCESS' && SIGNED_OUT.test(output)) return { outcome: 'signedOut', windows: [] }
+  if (body?.status !== 'SUCCESS' && NO_USAGE_COMMAND.test(output)) return { outcome: 'failed', windows: [], noUsageCommand: true }
+  // agy's own JSON saying the command did not succeed is a failed run, not an answer CodeBurn misread.
+  if (run.code !== 0 || (typeof body?.status === 'string' && body.status !== 'SUCCESS')) return { outcome: 'failed', windows: [] }
   const windows = decodeAgyUsage(body)
   return { outcome: windows.length > 0 ? 'ok' : 'unreadable', windows }
 }
@@ -530,6 +538,7 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
   let outcome: CliOutcome
   let askedAt = now
   let fresh = true
+  let noUsageCommand = false
   if (last?.outcome && lastAt <= now && now - lastAt < retryAfterMs(last.outcome)) {
     // A good answer under five minutes old is the reading; a failed attempt is not repeated yet.
     if (last.outcome === 'ok') {
@@ -546,8 +555,9 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
     await resolved.cliAttempts.record({ at: new Date(now).toISOString(), windows: stored, source: 'cli', outcome: result.outcome }).catch(() => {})
     if (result.outcome === 'ok') return cliConnected(result.windows, CLI_SOURCE)
     outcome = result.outcome
+    noUsageCommand = result.noUsageCommand === true
   }
-  const cli = cliFailure(outcome, askedAt, fresh)
+  const cli = cliFailure(outcome, askedAt, fresh, noUsageCommand)
   return failureRank(cli) < failureRank(local) ? cli : local
 }
 
