@@ -547,7 +547,7 @@ derivation and the host pick.
 - **Failed** steps are marked one by one, with `error.exitCode` the recorded exit code (or null) and `error.cause` one of `denied`, `failure` or `non-zero exit`.
 - **Result size:** a step's `resultChars` is the length of its `result.content`.
 - **Helpers:** each helper run is one helper under the prompt that started it, with its type, models, calls, cost and its own steps, drawn from its first call as in the Antigravity view. A helper call names its run by an opaque id stored on the call (a hash of the starting request's id); no helper prompt or task is stored or shown.
-- **Interrupted calls** are not marked in the view.
+- **Stopped steps:** in a call a user abort marked interrupted, a step that started and never completed is failed with `error.cause` `interrupted` and no exit code. Its other steps and other calls are unchanged.
 - **Compactions** are not listed in the view.
 - **Findings:** costly prompts, tool-heavy prompts, re-reading, helpers, idle gaps and slow model calls, as in the Antigravity view. Idle gaps are not produced in a prompt that ran a helper.
 

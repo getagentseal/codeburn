@@ -16,10 +16,15 @@ const priced = (c: ParsedApiCall): ParsedApiCall => ({
   usage: { ...c.usage, outputTokens: callBillableOutputTokens(c) },
 })
 
+// A user abort stopped the steps of its call that started and never ended.
+const stopped = (c: ParsedApiCall): ParsedApiCall => (c.interrupted && c.toolSteps
+  ? { ...c, toolSteps: c.toolSteps.map(s => (s.at !== undefined && s.ms === undefined && !s.cause ? { ...s, cause: 'interrupted' as const } : s)) }
+  : c)
+
 // A store row that pairs with a call of the same prompt is that call's record:
 // the two show as one request, the row's tokens and cost on the call.
 function withTwins(calls: ParsedApiCall[]): ParsedApiCall[] {
-  const own = new Map(calls.filter(c => !c.twinOf).map(c => [c.deduplicationKey, { ...c, usage: { ...c.usage } }]))
+  const own = new Map(calls.filter(c => !c.twinOf).map(c => [c.deduplicationKey, { ...stopped(c), usage: { ...c.usage } }]))
   const out: ParsedApiCall[] = []
   for (const c of calls) {
     const into = c.twinOf ? own.get(c.twinOf) : undefined

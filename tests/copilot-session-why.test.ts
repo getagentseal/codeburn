@@ -239,23 +239,61 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     })
   }
 
-  it('marks no step for a user abort and lists no compaction', async () => {
-    await writeSession([
+  it('changes nothing for a user abort that stopped no step', async () => {
+    const lines = [
       ...journal().slice(0, 3),
       JSON.stringify({ type: 'assistant.turn_start', timestamp: at(9), id: 'ts-1', data: {} }),
       ...journal().slice(3),
-      JSON.stringify({ type: 'abort', timestamp: at(19), id: 'ab-1', parentId: 'ts-1', data: { reason: 'user_initiated' } }),
-    ])
+    ]
+    await writeSession(lines)
     writeStore(ROWS)
-    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
-    const db = new DatabaseSync(join(root, 'store.db'))
-    db.prepare(`INSERT INTO assistant_usage_events (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, initiator)
-      VALUES (?, ?, 3000, 500, 0, 0, 0, ?, 'compaction')`).run(SID, MODEL, at(50))
-    db.close()
+    const plain = await view()
+    await writeSession([...lines, JSON.stringify({ type: 'abort', timestamp: at(19), id: 'ab-1', parentId: 'ts-1', data: { reason: 'user_initiated' } })])
+    clearSessionCache()
     const why = await view()
+    expect(why).toEqual(plain)
     const tools = why.turns.flatMap(t => [...t.steps, ...t.helpers.flatMap(h => h.steps)]).filter(st => st.kind === 'tool')
     expect(tools.filter(st => st.isError).map(st => st.kind === 'tool' && st.error?.cause)).toEqual(['non-zero exit', 'denied'])
-    expect(why.turns.flatMap(t => t.compactions)).toEqual([])
+  })
+
+  // One prompt: a call whose shell step the user stopped while it ran, after a
+  // read that finished; a second prompt runs a shell step to its end.
+  const stoppedJournal = (abort: boolean) => [
+    ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+    ev('user.message', 5, { content: 'build it', interactionId: 'i1' }),
+    JSON.stringify({ type: 'assistant.turn_start', timestamp: at(9), id: 'ts-1', data: {} }),
+    ev('assistant.message', 10, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', outputTokens: 40, toolRequests: [
+      req('t1', 'view', { path: join(folder, 'src', 'app.ts') }),
+      req('t2', 'bash', { command: 'npm run build' }),
+    ] }),
+    ev('tool.execution_start', 11, { toolCallId: 't1' }),
+    ev('tool.execution_complete', 12, { toolCallId: 't1', success: true, result: { content: 'x'.repeat(30) } }),
+    ev('tool.execution_start', 13, { toolCallId: 't2' }),
+    ...(abort ? [JSON.stringify({ type: 'abort', timestamp: at(20), id: 'ab-1', parentId: 'ts-1', data: { reason: 'user_initiated' } })] : []),
+    ev('user.message', 60, { content: 'again', interactionId: 'i2' }),
+    JSON.stringify({ type: 'assistant.turn_start', timestamp: at(61), id: 'ts-2', data: {} }),
+    ev('assistant.message', 62, { messageId: 'm2', apiCallId: 'b', interactionId: 'i2', outputTokens: 30, toolRequests: [req('t3', 'bash', { command: 'npm test' })] }),
+    ev('tool.execution_start', 63, { toolCallId: 't3' }),
+    ev('tool.execution_complete', 65, { toolCallId: 't3', success: true, shellExecution: { exitCode: 0 } }),
+  ]
+
+  it('marks the step a user abort stopped, and nothing else', async () => {
+    await writeSession(stoppedJournal(false))
+    const plain = await view()
+    await writeSession(stoppedJournal(true))
+    clearSessionCache()
+    const why = await view()
+    const shell = why.turns[0]!.steps[2] as Extract<WhyStep, { kind: 'tool' }>
+    expect(shell).toMatchObject({ name: 'Bash', isError: true, error: { exitCode: null, cause: 'interrupted', location: null, secondary: [] } })
+    expect(shell.end).toBe(shell.start)
+    expect(why.findings.some(f => f.kind === 'failed')).toBe(false)
+    const unmarked = structuredClone(why)
+    const step = unmarked.turns[0]!.steps[2] as Extract<WhyStep, { kind: 'tool' }>
+    step.isError = false
+    delete step.error
+    expect(unmarked).toEqual(plain)
+    const s = await reported()
+    expect([why.cost, why.calls]).toEqual([expect.closeTo(s.totalCostUSD, 12), s.apiCalls])
   })
 
   it('opens a stored session without reading any provider\'s files in memory, even with an Antigravity conversation on disk', async () => {
