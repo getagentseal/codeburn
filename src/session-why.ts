@@ -156,16 +156,127 @@ export function redact(text: string): string {
   return SECRET_PATTERNS.reduce((acc, [re, rep]) => acc.replace(re, rep), text)
 }
 
+const MASK_WINDOW = 2000
+
+// Cuts s at n as before, unless a secret found within MASK_WINDOW past the cut
+// starts before it and ends after it: then the text ends where that secret
+// starts, followed by its mask, so the whole secret is masked.
+function cutAt(s: string, n: number): string {
+  if (s.length <= n) return s
+  const w = s.slice(0, n + MASK_WINDOW)
+  let at = n
+  let mask = ''
+  for (const [re, rep] of SECRET_PATTERNS) {
+    for (const m of w.matchAll(re)) {
+      if (m.index >= at) break
+      if (m.index + m[0].length > n) { at = m.index; mask = rep.replace(/\$(\d)/g, (_, d: string) => m[Number(d)] ?? ''); break }
+    }
+  }
+  return (s.slice(0, at) + mask).slice(0, n)
+}
+
+// Uncapped fields stay whole up to this length; past it they are cut so that
+// masking stays bounded.
+const FIELD_CHARS = 4000
+const redactField = (s: string) => (s.length > FIELD_CHARS ? redact(cutAt(s, FIELD_CHARS)) + '…' : redact(s))
+
+// redact, also giving each output character's index in text (-1 for mask
+// characters) and which characters of text a mask took the place of.
+function redactTracked(text: string): { out: string; from: number[]; masked: Uint8Array } {
+  let out = text
+  let from = Array.from({ length: text.length }, (_, i) => i)
+  const masked = new Uint8Array(text.length)
+  for (const [re, rep] of SECRET_PATTERNS) {
+    let next = ''
+    const nextFrom: number[] = []
+    let last = 0
+    const keep = (a: number, b: number) => { next += out.slice(a, b); for (let i = a; i < b; i++) nextFrom.push(from[i]!) }
+    for (const m of out.matchAll(new RegExp(re.source, re.flags + 'd'))) {
+      keep(last, m.index)
+      const groups = new Set<number>()
+      for (const part of rep.split(/(\$\d)/)) {
+        const g = /^\$(\d)$/.exec(part)
+        const span = g ? m.indices![Number(g[1])] : undefined
+        if (span) { keep(span[0], span[1]); for (let i = span[0]; i < span[1]; i++) groups.add(i) }
+        else if (!g) { next += part; for (let i = 0; i < part.length; i++) nextFrom.push(-1) }
+      }
+      for (let i = m.index; i < m.index + m[0].length; i++) if (!groups.has(i) && from[i]! >= 0) masked[from[i]!] = 1
+      last = m.index + m[0].length
+    }
+    keep(last, out.length)
+    out = next
+    from = nextFrom
+  }
+  return { out, from, masked }
+}
+
+// A diff shows two texts: the old one (context and removed lines) and the new one
+// (context and added lines), each without its prefixes. The shown diff is masked as
+// a whole, as redact does, and every character that masking the old or the new
+// text masks is masked in it too.
+function redactDiff(shown: string): string {
+  const whole = redactTracked(shown)
+  const more = new Uint8Array(shown.length)
+  let any = false
+  const sides = [{ text: '', at: [] as number[] }, { text: '', at: [] as number[] }]
+  const flush = () => {
+    for (const side of sides) {
+      const { masked } = redactTracked(side.text)
+      side.at.forEach((pos, i) => { if (masked[i] && pos >= 0 && !whole.masked[pos]) { more[pos] = 1; any = true } })
+      side.text = ''
+      side.at = []
+    }
+  }
+  let offset = 0
+  for (const line of shown.split('\n')) {
+    const p = line.charAt(0)
+    if (p === ' ' || p === '-' || p === '+') {
+      for (const [k, side] of sides.entries()) {
+        if (p === (k ? '-' : '+')) continue
+        if (side.at.length) { side.text += '\n'; side.at.push(-1) }
+        side.text += line.slice(1)
+        for (let i = 1; i < line.length; i++) side.at.push(offset + i)
+      }
+    } else flush()
+    offset += line.length + 1
+  }
+  flush()
+  if (!any) return whole.out
+  let out = ''
+  for (let i = 0; i < whole.out.length; i++) {
+    const pos = whole.from[i]!
+    if (pos >= 0 && more[pos]) { if (!(i > 0 && whole.from[i - 1]! >= 0 && more[whole.from[i - 1]!])) out += '••••' }
+    else out += whole.out[i]
+  }
+  return out
+}
+
+// JSON escapes (\n, \") hide line starts and quotes from the patterns, so each
+// string, the last one possibly cut short, is masked as its own text.
+const redactJsonStrings = (j: string) => j.replace(/"((?:[^"\\\n]|\\.)*)("?)/g, (t, body: string, close: string) => {
+  try {
+    const v = JSON.parse(`"${body}"`) as string
+    const r = redact(v)
+    return r === v ? t : JSON.stringify(r).slice(0, close ? undefined : -1)
+  } catch { return t }
+})
+
 const LINE_CHARS = 400
-const capLine = (l: string) => (l.length > LINE_CHARS ? l.slice(0, LINE_CHARS) + '…' : l)
+const capLine = (l: string) => (l.length > LINE_CHARS ? cutAt(l, LINE_CHARS) + '…' : l)
 function capHead(s: string, n: number): string {
   const ls = s.split('\n')
   return (ls.length > n ? [...ls.slice(0, n), `… ${ls.length - n} more lines`] : ls).map(capLine).join('\n')
 }
+const KEY_FENCE = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g
 // Keeps the first lines too: "Exit code N" leads a failed command's output.
+// A private key opened in the dropped lines and closed in the kept ones gets its
+// header back, so the mask covers the kept part of it.
 function capTail(s: string, n = 40): string {
   const ls = s.split('\n')
-  return (ls.length > n ? [...ls.slice(0, 6), `… ${ls.length - n} lines`, ...ls.slice(-(n - 6))] : ls).map(capLine).join('\n')
+  if (ls.length <= n) return ls.map(capLine).join('\n')
+  const tail = ls.slice(-(n - 6))
+  const open = [...ls.slice(0, -(n - 6)).join('\n').matchAll(KEY_FENCE)].at(-1)?.[1] === 'BEGIN' && [...tail.join('\n').matchAll(KEY_FENCE)].some(m => m[1] === 'END')
+  return [...ls.slice(0, 6), `… ${ls.length - n} lines`, ...(open ? ['-----BEGIN PRIVATE KEY-----'] : []), ...tail].map(capLine).join('\n')
 }
 
 // ── pricing ─────────────────────────────────────────────────────────────
@@ -381,7 +492,7 @@ async function readHelpers(sessionFile: string, spawnLinks: Record<string, strin
     helpers.push({
       id,
       toolUseId,
-      description: typeof meta.description === 'string' ? redact(meta.description) : '',
+      description: typeof meta.description === 'string' ? redactField(meta.description) : '',
       agentType: typeof meta.agentType === 'string' ? meta.agentType : '',
       models: [...new Set(read.calls.map(c => getShortModelName(c.model)))],
       calls: read.calls.length,
@@ -403,7 +514,7 @@ async function readHelpers(sessionFile: string, spawnLinks: Record<string, strin
 // show, worked out now, not its raw tool input and output.
 function slimHelperRead(r: Read): Read {
   for (const m of r.msgs.values()) for (const tu of m.toolUses) {
-    tu.label = redact(toolLabel(tu.name, tu.input))
+    tu.label = redactField(toolLabel(tu.name, tu.input))
     if (tu.name !== 'Agent' && tu.name !== 'Task') tu.input = {}
   }
   for (const res of r.results.values()) {
@@ -475,7 +586,7 @@ function stripSetup(cmd: string): string {
 }
 
 function toolLabel(name: string, input: Record<string, unknown>): string {
-  if (name === 'Bash') return stripSetup(str(input['command'])).slice(0, 100)
+  if (name === 'Bash') return cutAt(stripSetup(str(input['command'])), 100)
   if (['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(name)) return basename(str(input['file_path']) || str(input['notebook_path']))
   if (name === 'Agent' || name === 'Task') return str(input['description'])
   if (name === 'Grep' || name === 'Glob') return str(input['pattern'])
@@ -488,21 +599,21 @@ function toolLabel(name: string, input: Record<string, unknown>): string {
 function toolDetail(name: string, input: Record<string, unknown>, res: Result | undefined): WhyDetail {
   const out = res?.text ?? ''
   const tur = res?.tur ?? {}
-  if (name === 'Bash') return { command: redact(capHead(str(input['command']), 40)), description: redact(str(input['description'])), output: redact(capTail(out || [str(tur['stdout']), str(tur['stderr'])].filter(Boolean).join('\n'))) }
+  if (name === 'Bash') return { command: redact(capHead(str(input['command']), 40)), description: redactField(str(input['description'])), output: redact(capTail(out || [str(tur['stdout']), str(tur['stderr'])].filter(Boolean).join('\n'))) }
   if (name === 'Edit' || name === 'MultiEdit') {
     const patch = Array.isArray(tur['structuredPatch']) ? tur['structuredPatch'] as Array<{ oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }> : []
     const diff = patch.flatMap(h => [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...(Array.isArray(h.lines) ? h.lines : [])]).join('\n')
-    return { path: str(input['file_path']), diff: redact(capHead(diff, 60)), ...(res?.isError ? { output: redact(capTail(out)) } : {}) }
+    return { path: str(input['file_path']), diff: redactDiff(capHead(diff, 60)), ...(res?.isError ? { output: redact(capTail(out)) } : {}) }
   }
   if (name === 'Write') {
     const c = str(input['content'])
-    return { path: str(input['file_path']), lines: c.split('\n').length, diff: redact(capHead(c.split('\n').slice(0, 14).map(l => '+' + l).join('\n'), 14)) }
+    return { path: str(input['file_path']), lines: c.split('\n').length, diff: redactDiff(capHead(c.split('\n').slice(0, 14).map(l => '+' + l).join('\n'), 14)) }
   }
   if (name === 'Read') {
     const f = (tur['file'] ?? {}) as { numLines?: number }
     return { path: str(input['file_path']), ...(typeof f.numLines === 'number' ? { lines: f.numLines } : {}), ...(res?.isError ? { output: redact(capTail(out)) } : {}) }
   }
-  return { input: redact(capHead(JSON.stringify(input, null, 1).slice(0, 1200), 30)), output: redact(capTail(out.slice(0, 4000))) }
+  return { input: redact(redactJsonStrings(capHead(cutAt(JSON.stringify(input, null, 1), 1200), 30))), output: redact(capTail(cutAt(out, 4000))) }
 }
 
 const DETAIL_BUDGET_CHARS = 6_000_000
@@ -516,10 +627,10 @@ const USER_STOP = /doesn't want to proceed|Request interrupted|was rejected/
 function promptOf(text: string, system: boolean): WhyTurn['prompt'] {
   if (system || SYSTEM_PROMPT.test(text)) {
     const cmd = /<command-name>([^<]+)<\/command-name>/.exec(text)?.[1]
-    return { text: redact((cmd ?? text.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 200)), kind: 'system' }
+    return { text: redact(cutAt((cmd ?? text.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim(), 200)), kind: 'system' }
   }
   const pasted = /<pasted_content/.test(text)
-  return { text: redact(text.replace(/<\/?pasted_content[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 280)), kind: pasted ? 'pasted' : 'text' }
+  return { text: redact(cutAt(text.replace(/<\/?pasted_content[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(), 280)), kind: pasted ? 'pasted' : 'text' }
 }
 
 export function median(values: number[]): number {
@@ -574,7 +685,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
         const detail = tu.detail ?? null
         if (detail && helper) detail.helper = publicHelper(helper)
         const step: WhyStep = {
-          kind: 'tool', start: tu.ts - start, end: doneTs - start, name: tu.name, label: tu.label ?? redact(toolLabel(tu.name, tu.input)),
+          kind: 'tool', start: tu.ts - start, end: doneTs - start, name: tu.name, label: tu.label ?? redactField(toolLabel(tu.name, tu.input)),
           isError: res?.isError === true, ...(res?.isError ? { error: res.error ?? errorCause(res.text) } : {}), ...(helper ? { helperCost: helper.cost } : {}), detail,
           parent: -1, ...(toolUses.length > 1 ? { parallel: { index: j + 1, of: toolUses.length } } : {}), resultChars: res?.chars ?? 0,
         }
@@ -665,7 +776,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
       ...publicHelper(h),
       agentType: h.agentType || str(input['subagent_type']),
       parentId: spawn?.owner?.id ?? null, model: h.models[0] ?? '', background, state,
-      task: redact(str(input['prompt']).split('\n').find(l => l.trim())?.trim().slice(0, 200) ?? ''),
+      task: redact(cutAt(str(input['prompt']).split('\n').find(l => l.trim())?.trim() ?? '', 200)),
       delegatedAt: spawn ? iso(spawn.tu.ts) : null, firstCallAt: models[0] ? iso(base + models[0].start) : null, lastCallAt: models.length ? iso(base + models.at(-1)!.end) : null,
       handedBackAt: back ? iso(back.ts) : null, handedBackIn: k >= 0 ? k + 1 : null,
       taskTokensEst: estimateTokensFromChars(str(input['prompt']).length), reportTokensEst,

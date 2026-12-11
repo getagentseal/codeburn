@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { calculateCost, getModelCosts, loadPricing } from '../src/models.js'
-import { buildSessionWhy, partsOf, errorCause, findingText, fitWhyJson, redact, renderSessionWhyText, type SessionWhy, type WhyFinding } from '../src/session-why.js'
+import { buildSessionWhy, partsOf, errorCause, findingText, fitWhyJson, redact, renderSessionWhyText, type SessionWhy, type WhyFinding, type WhyStep } from '../src/session-why.js'
 import { CLEARED, REDIRECTED } from './setup/env-isolation-vars.js'
 
 const SID = '0c4f6c1e-5a7b-4e43-9d0e-2b1f7a6c9e10'
@@ -582,4 +582,596 @@ describe('session cost diagnosis: many helpers', () => {
       expect((JSON.parse(run.stdout) as SessionWhy).helperCount).toBe(n)
     } finally { await rm(root, { recursive: true, force: true }) }
   }, 360_000)
+})
+
+describe('session cost diagnosis: masking before the length caps', () => {
+  const ghp = 'ghp_' + 'a'.repeat(30)
+  const secretText = /AKIA[0-9A-Z]|ghp_a|hunt/
+  let n = 0
+  const build = async (fill: (m: ReturnType<typeof transcript>) => void, helperOf?: string): Promise<SessionWhy> => {
+    const dir = join(home, 'cut')
+    const id = `cut-${++n}`
+    await mkdir(join(dir, id, 'subagents'), { recursive: true })
+    const m = transcript('2026-09-11T10:00:00.000Z')
+    fill(m)
+    await writeFile(join(dir, `${id}.jsonl`), m.lines.join('\n') + '\n')
+    if (helperOf) {
+      const h = transcript('2026-09-11T10:00:05.000Z')
+      h.raw({ type: 'user', message: { role: 'user', content: 'go' } })
+      h.call(SONNET, { out: 10, cr: 1_000, cw: 100 })
+      await writeFile(join(dir, id, 'subagents', 'agent-h1.jsonl'), h.lines.map(l => l.replace('"sessionId"', '"isSidechain":true,"sessionId"')).join('\n') + '\n')
+      await writeFile(join(dir, id, 'subagents', 'agent-h1.meta.json'), JSON.stringify({ agentType: 'general-purpose', description: 'helper', toolUseId: helperOf }))
+    }
+    return buildSessionWhy(join(dir, `${id}.jsonl`))
+  }
+  const toolStep = async (name: string, input: Record<string, unknown>, out: string, isError = false) => {
+    const w = await build(m => { m.prompt('go'); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, [{ id: 't1', name, input }]); m.result('t1', out, 1000, { isError }) })
+    return w.turns[0]!.steps.find((s): s is Extract<WhyStep, { kind: 'tool' }> => s.kind === 'tool')!
+  }
+
+  it('masks a prompt secret that crosses the cap, ends at it, or sits behind a long base64 run', async () => {
+    const at = (pos: number, secret: string) => '.'.repeat(pos - 1) + ' ' + secret + ' tail'
+    const prompts = [at(270, 'AKIAIOSFODNN7EXAMPLE'), at(260, 'AKIAIOSFODNN7EXAMPLE'), 'intro ' + 'QUJD'.repeat(50) + ' ' + '.'.repeat(61) + ' ' + ghp]
+    const w = await build(m => { for (const p of prompts) { m.prompt(p); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) } })
+    expect(w.turns.map(t => t.prompt.kind)).toEqual(['text', 'text', 'text'])
+    for (const t of w.turns) {
+      expect(t.prompt.text).not.toMatch(secretText)
+      expect(t.prompt.text.length).toBeLessThanOrEqual(280)
+    }
+    expect(w.turns[0]!.prompt.text).toBe('.'.repeat(269) + ' AKIA••••')
+  })
+
+  it('masks a system prompt secret that crosses its cap', async () => {
+    const w = await build(m => { m.prompt('<system-reminder>' + '.'.repeat(189) + ' token=hunter2hunter2 tail</system-reminder>'); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) })
+    expect(w.turns[0]!.prompt).toEqual({ kind: 'system', text: '.'.repeat(189) + ' token=••••' })
+  })
+
+  it('masks a helper task secret that crosses its cap', async () => {
+    const w = await build(m => {
+      m.prompt('go')
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, [{ id: 'a1', name: 'Agent', input: { description: 'helper', prompt: '.'.repeat(189) + ' token=hunter2hunter2\nmore', subagent_type: 'general-purpose' } }])
+      m.result('a1', 'done', 10_000, { tur: { agentId: 'h1' } })
+    }, 'a1')
+    expect(w.turns[0]!.helpers[0]!.task).toBe('.'.repeat(189) + ' token=••••')
+  })
+
+  it('masks a command secret that crosses the label cap or the line cap', async () => {
+    const s = await toolStep('Bash', { command: '.'.repeat(89) + ' token=hunter2hunter2\necho ' + '.'.repeat(389) + ' ' + ghp }, 'ok')
+    expect(s.label).toBe('.'.repeat(89) + ' token=••••')
+    expect(s.detail?.command).not.toMatch(secretText)
+  })
+
+  it('masks a secret that crosses the line cap of an error line', async () => {
+    const s = await toolStep('Bash', { command: 'make' }, 'Exit code 1\nerror: ' + '.'.repeat(387) + ' ' + ghp, true)
+    expect(s.error?.cause).not.toMatch(secretText)
+    expect(s.detail?.output).not.toMatch(secretText)
+  })
+
+  it('masks private key lines whose header the output tail drops', async () => {
+    const body = Array.from({ length: 40 }, () => 'QUJD'.repeat(16))
+    const out = ['Exit code 1', ...Array.from({ length: 10 }, (_, i) => `log ${i}`), '-----BEGIN RSA PRIVATE KEY-----', ...body, '-----END RSA PRIVATE KEY-----'].join('\n')
+    const s = await toolStep('Bash', { command: 'make' }, out, true)
+    expect(s.detail?.output).not.toContain('QUJD')
+    expect(s.detail?.output).toContain('[private key omitted]')
+    expect(s.error?.cause).not.toContain('QUJD')
+  })
+
+  it('masks a secret that crosses the character caps of other tools', async () => {
+    const y = '.'.repeat(380)
+    const outLines = [...Array.from({ length: 39 }, () => '.'.repeat(99)), '.'.repeat(90) + ' ' + ghp]
+    const s = await toolStep('Grep', { a: y, b: y, c: y, d: ghp }, outLines.join('\n'))
+    expect(JSON.stringify({ a: y, b: y, c: y, d: ghp }, null, 1).indexOf('ghp_')).toBe(1179)
+    expect(outLines.join('\n').indexOf('ghp_')).toBe(3991)
+    expect(s.detail?.input).not.toMatch(secretText)
+    expect(s.detail?.output).not.toMatch(secretText)
+  })
+
+  it('masks an edit diff line as it would be without its + or - in front', async () => {
+    const e = await build(m => {
+      m.prompt('go')
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, [{ id: 't1', name: 'Edit', input: { file_path: '/w/.env' } }])
+      m.result('t1', 'updated', 1000, { tur: { structuredPatch: [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: [' PORT=1', '-SECRET_KEY=oldvalue123', '+SECRET_KEY=newvalue456'] }] } })
+    })
+    const step = e.turns[0]!.steps.find((x): x is Extract<WhyStep, { kind: 'tool' }> => x.kind === 'tool')!
+    expect(step.detail?.diff).toBe('@@ -1,2 +1,2 @@\n PORT=1\n-SECRET_KEY=••••\n+SECRET_KEY=••••')
+  })
+
+  it('masks a written line as it would be without its + in front', async () => {
+    const s = await toolStep('Write', { file_path: '/w/.env', content: 'SECRET_KEY=abcdefghijk\nPORT=1' }, 'ok')
+    expect(s.detail?.diff).toBe('+SECRET_KEY=••••\n+PORT=1')
+  })
+
+  it('masks a tool input string as it would be without JSON quotes and escapes', async () => {
+    const s = await toolStep('Agent', { description: 'helper', prompt: 'setup:\nSECRET_KEY=abcdefghijk\nrun password="hunter2hunter2"' }, 'done')
+    expect(s.detail?.input).toContain('SECRET_KEY=••••')
+    expect(s.detail?.input).not.toMatch(/abcdefghijk|hunter2/)
+  })
+
+  it('keeps the tail of a key the parser cut out of view when a base64 run before it shrinks', async () => {
+    const key = 'AKIA' + 'IOSFODNN7EXAMPLE'
+    const head = 'intro ' + 'QUJD'.repeat(450) + ' '
+    const p = head + '.'.repeat(2000 - 19 - head.length - 1) + ' ' + key + ' tail'
+    const t = (await build(m => { m.prompt(p); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) })).turns[0]!.prompt.text
+    expect(t).not.toMatch(/AKIA[0-9A-Z]/)
+  })
+
+  it('masks an env line wrapped in a system or pasted-content tag', async () => {
+    const w = await build(m => {
+      m.prompt('<system-reminder>DB_PWD=hunter2hunter2</system-reminder>')
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 })
+      m.prompt('<pasted_content>SENTRY_DSN=https://abc123def456@sentry.example/1</pasted_content>')
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 })
+    })
+    expect(w.turns.map(t => t.prompt.text)).toEqual(['DB_PWD=••••', 'SENTRY_DSN=••••'])
+  })
+
+  it('finds the cause of a failure with one long env-like line quickly', () => {
+    const t0 = performance.now()
+    errorCause('Exit code 1\nA' + 'KEY'.repeat(26_667))
+    expect(performance.now() - t0).toBeLessThan(300)
+  })
+
+  it('masks everything the cut-then-mask order masked, wherever the secret sits', async () => {
+    const V = 'AbCdEfGhIjKlMnOpQrSt'
+    const secrets: Array<[string, string]> = [
+      ['sk-' + V, 'AbCd'], ['ghp_' + V + 'Uv', 'AbCd'], ['github_pat_' + V + '_x', 'AbCd'], ['glpat-' + V, 'AbCd'],
+      ['sk_' + 'live_' + V, 'AbCd'], ['aws_secret_access_key=' + V, 'AbCd'], ['https://user:' + V + '@host/x', 'AbCd'],
+      ['xoxb-' + V, 'AbCd'], ['AKIA' + 'QWERTYUIOPASDFGH', 'QWER'], ['AIza' + V + V.slice(0, 12), 'AbCd'],
+      ['eyJ' + V + '.' + V + '.' + V, 'AbCd'], ['-----BEGIN RSA PRIVATE KEY-----\n' + V + '\n-----END RSA PRIVATE KEY-----', 'AbCd'],
+      ['password=' + V, 'AbCd'], ['\nSECRET_KEY=' + V, 'AbCd'], ['DB_PWD=' + V, 'AbCd'], [V + 'x'.repeat(120), 'AbCd'],
+    ]
+    const fill = (k: number) => (k > 0 ? '.'.repeat(k - 1) + ' ' : '')
+    const placed = (cap: number) => secrets.flatMap(([sec, probe]) => [0, cap / 2, cap - Math.floor(sec.length / 2), cap + 10].map(at => ({ text: fill(at) + sec + ' tail', probe })))
+    let checked = 0
+    const fold = (t: string) => t.replace(/\s+/g, ' ').trim()
+    const capLineMain = (l: string) => (l.length > 400 ? l.slice(0, 400) + '…' : l)
+    const check = (cases: Array<{ text: string; probe: string }>, main: (t: string) => string, mine: string[]) => {
+      cases.forEach(({ text, probe }, i) => { if (!main(text).includes(probe)) { checked++; expect(mine[i], text).not.toContain(probe) } })
+    }
+    const prompts = placed(280)
+    const pw = await build(m => { for (const c of prompts) { m.prompt(c.text); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) } })
+    check(prompts, t => redact(fold(t).slice(0, 280)), pw.turns.map(t => t.prompt.text))
+    const tagged = placed(200)
+    const tw = await Promise.all(tagged.map(c => build(m => { m.prompt(`<system-reminder>${c.text}</system-reminder>`); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) })))
+    check(tagged, t => redact(fold(`<system-reminder>${t}</system-reminder>`.replace(/<[^>]+>/g, ' ')).slice(0, 200)), tw.map(w => w.turns[0]!.prompt.text))
+    for (const cap of [100, 400]) {
+      const cases = placed(cap)
+      const w = await build(m => {
+        m.prompt('go')
+        m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, cases.flatMap((c, i) => [{ id: `b${i}`, name: 'Bash', input: { command: c.text } }, { id: `e${i}`, name: 'Edit', input: { file_path: '/w/x' } }]))
+        cases.forEach((c, i) => {
+          m.result(`b${i}`, c.text, 10)
+          m.result(`e${i}`, 'ok', 10, { tur: { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: c.text.split('\n').map(l => '+' + l) }] } })
+        })
+      })
+      const steps = w.turns[0]!.steps.filter((s): s is Extract<WhyStep, { kind: 'tool' }> => s.kind === 'tool')
+      check(cases, t => redact(t.split('\n')[0]!.slice(0, 100)), steps.filter(s => s.name === 'Bash').map(s => s.label))
+      check(cases, t => redact(t.split('\n').map(capLineMain).join('\n')), steps.filter(s => s.name === 'Bash').map(s => s.detail?.output ?? ''))
+      check(cases, t => redact(['@@ -1,1 +1,1 @@', ...t.split('\n').map(l => '+' + l)].map(capLineMain).join('\n')), steps.filter(s => s.name === 'Edit').map(s => s.detail?.diff ?? ''))
+    }
+    expect(checked).toBeGreaterThan(400)
+  })
+
+  it('builds the view for a 5 MB env-like output line, command line and prompt within a second each', async () => {
+    const env = 'A' + 'KEY'.repeat(1_666_666)
+    const prose = ('lorem ipsum dolor sit amet ').repeat(200_000).slice(0, 5_000_000)
+    const runs: Array<(m: ReturnType<typeof transcript>) => void> = [
+      m => { m.prompt('go'); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, [{ id: 't1', name: 'Bash', input: { command: 'make' } }]); m.result('t1', 'Exit code 1\n' + env, 10, { isError: true }) },
+      m => { m.prompt('go'); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, [{ id: 't1', name: 'Bash', input: { command: env } }]); m.result('t1', 'ok', 10) },
+      m => { m.prompt(prose); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) },
+    ]
+    for (const fill of runs) {
+      const t0 = performance.now()
+      await build(fill)
+      expect(performance.now() - t0).toBeLessThan(1_000)
+    }
+  }, 30_000)
+
+  it('masks a private key whose header the output tail drops in linear time', async () => {
+    const lines = ['Exit code 1', ...Array.from({ length: 10 }, (_, i) => `log ${i}`), '-----BEGIN RSA PRIVATE KEY-----', ...Array.from({ length: 80_000 }, () => '-----BEGIN ' + 'QUJD'.repeat(15)), '-----END RSA PRIVATE KEY-----']
+    const t0 = performance.now()
+    const s = await toolStep('Bash', { command: 'make' }, lines.join('\n'), true)
+    expect(performance.now() - t0).toBeLessThan(1_000)
+    expect(lines.join('\n').length).toBeGreaterThan(5_000_000)
+    expect(s.detail?.output).not.toContain('QUJD')
+  }, 30_000)
+
+  type Hunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }
+  // The view as the cut-then-mask order built it, kept as the oracle for text the patterns leave alone.
+  const main = (() => {
+    const SUMMARY = /^\s*(Found \d+ errors?|\d+ (failed|errors?)\b|npm (ERR!|error) (A complete log|code|path|errno|command|Lifecycle|Failed at|This is probably))/
+    const ERR = /\b(error|Error|ERROR|ERR!|No such file|not found|failed|FAIL|Exception|denied|fatal)\b/
+    const capLine = (l: string) => (l.length > 400 ? l.slice(0, 400) + '…' : l)
+    const capHead = (t: string, n: number) => { const ls = t.split('\n'); return (ls.length > n ? [...ls.slice(0, n), `… ${ls.length - n} more lines`] : ls).map(capLine).join('\n') }
+    const capTail = (t: string, n = 40) => { const ls = t.split('\n'); return (ls.length > n ? [...ls.slice(0, 6), `… ${ls.length - n} lines`, ...ls.slice(-(n - 6))] : ls).map(capLine).join('\n') }
+    const fold = (t: string) => t.replace(/\s+/g, ' ').trim()
+    const cause = (text: string) => {
+      const lines = text.split('\n')
+      const exit = /Exit code (\d+)/.exec(lines[0] ?? '')
+      let c: string | null = null
+      let ci = -1
+      for (let i = lines.length - 1; i >= (exit ? 1 : 0); i--) if (ERR.test(lines[i]!) && !SUMMARY.test(lines[i]!)) { c = lines[i]!.trim(); ci = i; break }
+      if (!c) for (let i = lines.length - 1; i >= (exit ? 1 : 0); i--) if (lines[i]!.trim()) { c = lines[i]!.trim(); ci = i; break }
+      const secondary = lines.map((l, i) => ({ l: l.trim(), i })).filter(({ l, i }) => i > (exit ? 0 : -1) && ERR.test(l) && !SUMMARY.test(l) && i !== ci).map(x => redact(capLine(x.l))).slice(-3)
+      return { exitCode: exit ? Number(exit[1]) : null, cause: c === null ? null : redact(capLine(c)), location: null, secondary }
+    }
+    return {
+      prompt: (t: string) => redact(fold(t.slice(0, 2000).replace(/<\/?pasted_content[^>]*>/g, ' ')).slice(0, 280)),
+      system: (t: string) => redact(fold(t.slice(0, 2000).replace(/<[^>]+>/g, ' ')).slice(0, 200)),
+      task: (t: string) => redact(t.split('\n').find(l => l.trim())?.trim().slice(0, 200) ?? ''),
+      label: (c: string) => redact(c.split('\n')[0]!.slice(0, 100)),
+      command: (c: string) => redact(capHead(c, 40)),
+      output: (o: string) => redact(capTail(o)),
+      cause,
+      edit: (lines: string[]) => redact(capHead(['@@ -1,1 +1,1 @@', ...lines].join('\n'), 60)),
+      patch: (hunks: Hunk[]) => redact(capHead(hunks.flatMap(h => [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...h.lines]).join('\n'), 60)),
+      patchShown: (hunks: Hunk[]) => capHead(hunks.flatMap(h => [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...h.lines]).join('\n'), 60),
+      write: (c: string) => redact(capHead(c.split('\n').slice(0, 14).map(l => '+' + l).join('\n'), 14)),
+      input: (i: unknown) => redact(capHead(JSON.stringify(i, null, 1).slice(0, 1200), 30)),
+      fallback: (o: string) => redact(capTail(o.slice(0, 4000))),
+    }
+  })()
+  const tools = (w: SessionWhy) => w.turns.flatMap(t => t.steps).filter((s): s is Extract<WhyStep, { kind: 'tool' }> => s.kind === 'tool')
+
+  it('shows text without secrets exactly as the cut-then-mask order did', async () => {
+    const cjk = (k: number) => '修复登录错误并添加测试'.repeat(Math.ceil(k / 11)).slice(0, k)
+    const url = (k: number) => 'https://example.com/path?' + 'q=1&'.repeat(Math.ceil(k / 4))
+    const minJson = (k: number) => JSON.stringify(Object.fromEntries(Array.from({ length: Math.ceil(k / 8) }, (_, i) => [`key${i}`, i]))).slice(0, k)
+    const words = (k: number) => 'lorem ipsum dolor '.repeat(Math.ceil(k / 18)).slice(0, k)
+    const texts = [cjk(280), cjk(2000), cjk(5000), 'open ' + url(3000), minJson(300), minJson(1000), minJson(5000), 'node-e.' + 'ab-cd.'.repeat(500),
+      'line one\r\nline\ttwo\r\n' + words(500) + '\r\n' + minJson(900), words(1999), words(2000), words(2001), 'fix: ' + cjk(1995)]
+    const pw = await build(m => { for (const t of texts) { m.prompt(t); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) } })
+    expect(pw.turns.map(t => t.prompt.text)).toEqual(texts.map(main.prompt))
+    const sys = await Promise.all(texts.map(t => build(m => { m.prompt(`<system-reminder>${t}</system-reminder>`); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) })))
+    expect(sys.map(w => w.turns[0]!.prompt.text)).toEqual(texts.map(t => main.system(`<system-reminder>${t}</system-reminder>`)))
+    const w = await build(m => {
+      m.prompt('go')
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, texts.flatMap((t, i) => [
+        { id: `b${i}`, name: 'Bash', input: { command: t } }, { id: `x${i}`, name: 'Bash', input: { command: 'make' } },
+        { id: `e${i}`, name: 'Edit', input: { file_path: '/w/a' } }, { id: `w${i}`, name: 'Write', input: { file_path: '/w/b', content: t } },
+        { id: `g${i}`, name: 'Grep', input: { pattern: 'p', q: t } }, { id: `a${i}`, name: 'Agent', input: { description: 'h', prompt: '\n  ' + t } },
+      ]))
+      texts.forEach((t, i) => {
+        m.result(`b${i}`, t, 10)
+        m.result(`x${i}`, 'Exit code 1\n' + t, 10, { isError: true })
+        m.result(`e${i}`, 'ok', 10, { tur: { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: t.split('\n').map(l => '+' + l) }] } })
+        m.result(`w${i}`, 'ok', 10)
+        m.result(`g${i}`, t, 10)
+        m.result(`a${i}`, 'done', 10)
+      })
+    })
+    const got = tools(w)
+    const by = (name: string, k: number) => got.filter(s => s.name === name).filter((_, i) => i % k === 0)
+    const bash = got.filter(s => s.name === 'Bash')
+    expect(bash.filter((_, i) => i % 2 === 0).map(s => [s.label, s.detail?.command, s.detail?.output])).toEqual(texts.map(t => [main.label(t), main.command(t), main.output(t)]))
+    expect(bash.filter((_, i) => i % 2 === 1).map(s => [s.error, s.detail?.output])).toEqual(texts.map(t => [main.cause('Exit code 1\n' + t), main.output('Exit code 1\n' + t)]))
+    expect(by('Edit', 1).map(s => s.detail?.diff)).toEqual(texts.map(t => main.edit(t.split('\n').map(l => '+' + l))))
+    expect(by('Write', 1).map(s => s.detail?.diff)).toEqual(texts.map(main.write))
+    expect(by('Grep', 1).map(s => [s.detail?.input, s.detail?.output])).toEqual(texts.map(t => [main.input({ pattern: 'p', q: t }), main.fallback(t)]))
+    expect(by('Agent', 1).map(s => s.detail?.input)).toEqual(texts.map(t => main.input({ description: 'h', prompt: '\n  ' + t })))
+  })
+
+  it('changes text only where a secret crosses a cut, and masks that secret whole', async () => {
+    let seed = 7
+    const rand = (k: number) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed % k }
+    const ALPHA = 'QWXZ023456789'
+    const val = (k: number) => Array.from({ length: k }, () => ALPHA[rand(ALPHA.length)]).join('')
+    const gens = [() => 'sk-' + val(20), () => 'ghp_' + val(24), () => 'glpat-' + val(20), () => 'AKIA' + val(16), () => 'AIza' + val(32),
+      () => 'eyJ' + val(12) + '.' + val(12) + '.' + val(12), () => 'password=' + val(12), () => 'https://u:' + val(12) + '@h.example', () => 'xoxb-' + val(14), () => val(130)]
+    const vocab = ['lorem', 'ipsum', 'dolor', 'sit', 'amet', 'consectetur', 'elit', 'sed', 'do']
+    const filler = (k: number) => { let f = ''; while (f.length < k) f += vocab[rand(vocab.length)] + ' '; return f.slice(0, k) }
+    const sample = (cap: number) => Array.from({ length: 60 }, () => {
+      const sec = gens[rand(gens.length)]!()
+      const at = rand(4) === 0 ? rand(cap + 50) : Math.max(0, cap - sec.length + rand(sec.length + 10))
+      return filler(at) + ' ' + sec + ' ' + filler(200)
+    })
+    const near = (r: string, m: string) => {
+      let p = 0
+      while (p < r.length && r[p] === m[p]) p++
+      return /^[•@_-]*(\[base64 omitted\])?…?$/.test(r.slice(p))
+    }
+    const same = (rs: string[], ms: string[]) => rs.forEach((r, i) => {
+      const rl = r.split('\n')
+      const ml = ms[i]!.split('\n')
+      expect(rl.length).toBe(ml.length)
+      rl.forEach((x, k) => expect(near(x, ml[k]!), `${x}\n${ml[k]}`).toBe(true))
+      expect(r.replace(/\[base64 omitted\]/g, '').match(/.{0,40}[QWXZ02-9].{0,40}/)?.[0] ?? null, r).toBeNull()
+    })
+    const prompts = sample(280)
+    same((await build(m => { for (const t of prompts) { m.prompt(t); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) } })).turns.map(t => t.prompt.text), prompts.map(main.prompt))
+    const labels = sample(100)
+    const lines = sample(400)
+    const inputs = sample(1190)
+    const w = await build(m => {
+      m.prompt('go')
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, labels.flatMap((t, i) => [
+        { id: `b${i}`, name: 'Bash', input: { command: t } }, { id: `e${i}`, name: 'Edit', input: { file_path: '/w/a' } }, { id: `g${i}`, name: 'Grep', input: { q: inputs[i] } },
+      ]))
+      labels.forEach((_, i) => {
+        m.result(`b${i}`, lines[i]!, 10)
+        m.result(`e${i}`, 'ok', 10, { tur: { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['+' + lines[i]] }] } })
+        m.result(`g${i}`, 'ok', 10)
+      })
+    })
+    const got = tools(w)
+    same(got.filter(s => s.name === 'Bash').map(s => s.label), labels.map(main.label))
+    same(got.filter(s => s.name === 'Bash').map(s => s.detail?.output ?? ''), lines.map(main.output))
+    same(got.filter(s => s.name === 'Edit').map(s => s.detail?.diff ?? ''), lines.map(l => main.edit(['+' + l])))
+    same(got.filter(s => s.name === 'Grep').map(s => s.detail?.input ?? ''), inputs.map(q => main.input({ q })))
+  })
+
+  it('leaves the kept output alone when a dropped line only mentions a key header', async () => {
+    const lines = ['Exit code 1', ...Array.from({ length: 10 }, (_, i) => `log ${i}`), 'grep: docs/keys.md: -----BEGIN RSA PRIVATE KEY----- is the header to look for', ...Array.from({ length: 60 }, (_, i) => `visible line ${i}`)]
+    const s = await toolStep('Bash', { command: 'make' }, lines.join('\n'), true)
+    expect(s.detail?.output).toContain('visible line 59')
+    expect(s.detail?.output).not.toContain('private key omitted')
+  })
+
+  it('labels a step with a 1 MB search pattern within a second', async () => {
+    const big = 'A' + 'KEY'.repeat(333_333)
+    const t0 = performance.now()
+    const s = await toolStep('Grep', { pattern: big }, 'ok')
+    expect(performance.now() - t0).toBeLessThan(1_000)
+    expect(s.label.length).toBeLessThanOrEqual(4_001)
+  }, 600_000)
+
+  it('masks a keyword value on the next diff line when the same run adds a private key', async () => {
+    const key = ['-----BEGIN RSA PRIVATE KEY-----', ...Array.from({ length: 5 }, () => 'QUJD'.repeat(16)), '-----END RSA PRIVATE KEY-----']
+    const w = await build(m => {
+      m.prompt('go')
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, [{ id: 't1', name: 'Edit', input: { file_path: '/w/k' } }])
+      m.result('t1', 'ok', 10, { tur: { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 9, lines: [' x', ...key.map(l => '+' + l), '+token:', '+    hunter2hunter2xx'] }] } })
+    })
+    const diff = tools(w)[0]!.detail?.diff ?? ''
+    expect(diff).not.toMatch(/QUJD|hunter2/)
+    expect(diff).toBe('@@ -1,1 +1,9 @@\n x\n+[private key omitted]\n+token:\n+    ••••')
+  })
+
+  const diffSteps = async (edits: Hunk[][], writes: string[]) => {
+    const w = await build(m => {
+      m.prompt('go')
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, [
+        ...edits.map((_, i) => ({ id: `e${i}`, name: i % 2 ? 'MultiEdit' : 'Edit', input: { file_path: '/w/a' } })),
+        ...writes.map((c, i) => ({ id: `w${i}`, name: 'Write', input: { file_path: '/w/b', content: c } })),
+      ])
+      edits.forEach((h, i) => m.result(`e${i}`, 'ok', 1, { tur: { structuredPatch: h } }))
+      writes.forEach((_, i) => m.result(`w${i}`, 'ok', 1))
+    })
+    const got = tools(w)
+    return { edits: got.filter(s => s.name !== 'Write').map(s => s.detail?.diff), writes: got.filter(s => s.name === 'Write').map(s => s.detail?.diff) }
+  }
+
+  it('shows diff entries holding line breaks exactly as the cut-then-mask order did', async () => {
+    const hunks: Hunk[][] = [
+      [{ oldStart: 3, oldLines: 2, newStart: 3, newLines: 4, lines: [' const a = 1', '-const b = 2', '+const b = 3\nconst c = 4\nconst d = 5', ' end'] }],
+      [{ oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, lines: [' line one', '-old\r\nstill old', '+new\r\nstill new\n', '\\ No newline at end of file', ''] }],
+    ]
+    const got = await diffSteps(hunks, [])
+    expect(got.edits).toEqual(hunks.map(main.patch))
+  })
+
+  it('builds every generated diff without secrets exactly as the cut-then-mask order did', async () => {
+    let seed = 11
+    const rand = (k: number) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed % k }
+    const vocab = ['const', 'value', 'return', 'if', '(x)', '{', '}', 'foo.bar', 'baz;', '//', 'note', '=>', '"str"', 'café', '修复', '\u0001', 'a\u007fb', '\u00a0', 'x\ry']
+    const words = (k: number) => Array.from({ length: k }, () => vocab[rand(vocab.length)]).join(rand(5) ? ' ' : '\t')
+    const piece = () => [() => words(1 + rand(8)), () => '', () => words(80 + rand(200)), () => '  ' + words(3), () => words(2) + '\r', () => words(3) + '\n' + words(2), () => words(2) + '\r\n' + words(4) + (rand(2) ? '\n' : ''), () => '\r', () => words(2) + '\n\n']
+      [rand(9)]!()
+    const entry = () => (rand(15) === 0 ? '\\ No newline at end of file' : rand(20) === 0 ? '' : rand(25) === 0 ? '\u0000' + piece() : [' ', '+', '-'][rand(3)]! + piece())
+    const hunk = (): Hunk => ({ oldStart: 1 + rand(500), oldLines: rand(40), newStart: 1 + rand(500), newLines: rand(40), lines: Array.from({ length: rand(4) === 0 ? 40 + rand(60) : rand(12) }, entry) })
+    const content = () => Array.from({ length: 1 + rand(30) }, piece).join(rand(3) ? '\n' : '\r\n') + (rand(2) ? '\n' : '')
+    const cases = Number(process.env.DIFF_FUZZ_CASES ?? 300)
+    const edits = Array.from({ length: cases }, () => Array.from({ length: 1 + rand(3) }, hunk))
+    const writes = Array.from({ length: cases }, content)
+    const got = { edits: [] as Array<string | undefined>, writes: [] as Array<string | undefined> }
+    for (let k = 0; k < cases; k += 300) {
+      const part = await diffSteps(edits.slice(k, k + 300), writes.slice(k, k + 300))
+      got.edits.push(...part.edits)
+      got.writes.push(...part.writes)
+    }
+    const bad = [...edits.map((h, i) => (got.edits[i] === main.patch(h) ? -1 : i)), ...writes.map((c, i) => (got.writes[i] === main.write(c) ? -1 : cases + i))].filter(i => i >= 0)
+    expect(bad).toEqual([])
+  }, 120_000)
+
+  // Two real patches with every character but whitespace, prefixes and key fences
+  // replaced by x: key fences across lines and runs, one BEGIN with no END.
+  const REPRO_PATCHES: Hunk[][] = [[{"oldStart": 615, "oldLines": 6, "newStart": 615, "newLines": 15, "lines": ["   xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", " xxx", " ", "+xxxxxxx xxx xxxx xxx xx xxx xxxxx xxxxx xxx xxxxxx xx xxxxx xxxx xxx xxxxxxx xxx xxx xxxxx xxxxxxxx xxxxx xxxxxx xxxxxxxx xxxxx xx xx x", "+  xxxxx xxxx x xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "+  xxxxx xxx x xxxxx xxxxxxxxxxxxxxxxxxxxxxx-----BEGIN         PRIVATE KEY-----xxx x xxxxx xxxxxxxxxxxxxxxxxxxxxxxx xx xxxxxxx xxxxxxx xxxxxxxxxxxxxxxxxxxxx", "+  xxxxx xxxxxx x xxxxxxxxxxx xx xxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "+xxx", "+", " xxxxxxxxxxxxxxxxxxxxx xxxxxxxx xx xxxxxx xx xx xxxx xxxx xxx xxxx xx xx xxxxx xxxxx xx xx x", "   xxxxxxxxx xxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxx xxxxxxxxxx xxxxxxxxxxxxxxxxxxxxx xxxxx xxx", "   xxx x"]}], [{"oldStart": 636, "oldLines": 6, "newStart": 636, "newLines": 35, "lines": ["   xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", " xxx", " ", "+xxxxx xxx x xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxx", "+xxxxx xxxxxxxxx x xxxxxxxx xxxxxxx xx xxxxxxxxxxxxxxxxxxxxx xx xxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxx", "+", "+xxxxxxx xxxxxxx xxx xxxxx xxxxx xxxx xxxx xxxxxxxxx xxxxxxxx xxxx xx xxxxx xxxxx xxxxxx xx xxxxxxx xxxxx xx xx x", "+  xxxxx xxx x xxxxx xxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxx xxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxx xxxxxxx x-----END         PRIVATE KEY-----xxxx xxxxxxxxxxxx", "+  xxxxx xxxxxx x xxxxxxxxxxx xx xxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "+xxx", "+", "+xxxxxxx xxxxxxx xxx xxxxx xxx xxxx xxxx xxxxxxxxx xxxxxxxx xxxx xx xxxxx xxxxx xxxxxx xx xxxxxxx xxxxx xx xx x", "+  xxxxx xxx x xxxxx xxxxxxxxxxxxxxxxxxxxxxxxx x-----BEGIN         PRIVATE KEY-----xxxx xxxxxxx xxxxxxxxx xxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxx xxxxxxxxxxxx", "+  xxxxx xxxxxx x xxxxxxxxxxx xx xxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "+xxx", "+", "+xxxxxxx xxxxxxx xxxxx xxxxx xxxx xxx xx xxx xxxxx xxxxxx xxxx xx xxx xxxxxxx xx xxxx xxxx xxxxxxxx xxxxx xx xx x", "+  xxxxx xxxxx x x-----BEGIN         PRIVATE KEY-----xx", "+  xxxxx xxxxx x xxxxxxxxxxxxxxxxxx xx x xxx xxxxxxxxxxxxxxxxxxxxxxx xxxxx xx xxxxxxxxxxxx xxxxxxx xxxxxxxxxxxx x x xx xxx xxx xx xxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "+  xxxxx xxx x xxxxx xxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxx xx xxx xxxxxxx x-----END         PRIVATE KEY-----xxxxxx xxxxxxxxxxxx", "+  xxxxx xxxxxx x xxxxxxxxxxx xx xxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "+  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "+xxx", "+", " xxxxxxxxxxxxxxxxxxxxx xxxxxxxx xx xxxxxx xx xx xxxx xxxx xxx xxxx xx xx xxxxx xxxxx xx xx x", "   xxxxxxxxx xxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxx xxxxxxxxxx xxxxxxxxxxxxxxxxxxxxx xxxxx xxx", "   xxx x"]}]]
+
+  it('masks a key fence across diff runs exactly as the whole-text pass does', async () => {
+    const got = await diffSteps(REPRO_PATCHES, [])
+    expect(got.edits).toEqual(REPRO_PATCHES.map(main.patch))
+    expect(got.edits.map(d => [d!.length, d!.split('\n').length])).toEqual([[324, 7], [1299, 26]])
+  })
+
+  it('masks a key that spans three runs, and one with no END followed by other runs', async () => {
+    const body = (k: number) => Array.from({ length: k }, () => 'QUJD'.repeat(16))
+    const spans: Hunk[] = [{ oldStart: 1, oldLines: 9, newStart: 1, newLines: 9, lines: [' a', ' -----BEGIN RSA PRIVATE KEY-----', ...body(2).map(l => ' ' + l), '-' + body(1)[0], '+' + body(1)[0], ...body(2).map(l => ' ' + l), ' -----END RSA PRIVATE KEY-----', '+after'] }]
+    const open: Hunk[] = [{ oldStart: 1, oldLines: 9, newStart: 1, newLines: 9, lines: [' a', '+-----BEGIN EC PRIVATE KEY-----', ...body(2).map(l => '+' + l), ' context', '-gone', '+came'] }]
+    const got = await diffSteps([spans, open], [])
+    expect(got.edits).toEqual([main.patch(spans), main.patch(open)])
+    expect(got.edits.join('\n')).not.toContain('QUJD')
+  })
+
+  // Secret values use letters that no mask, fence, key name or filler holds, so the
+  // value positions left in a view can be read back from it.
+  const SECRET_ALPHA = 'FHLMOQUWXZ'
+  const MASKS = /\[base64 omitted\]|\[private key omitted\]/g
+  const valuePositions = (out: string, values: string[]) => {
+    const seen = new Set<string>()
+    for (const run of out.replace(MASKS, ' ').match(new RegExp(`[${SECRET_ALPHA}]+`, 'g')) ?? []) {
+      values.forEach((v, k) => { for (let at = v.indexOf(run); at >= 0; at = v.indexOf(run, at + 1)) for (let c = 0; c < run.length; c++) seen.add(`${k}:${at + c}`) })
+    }
+    return seen
+  }
+  const expectMasksKept = (mine: string, theirs: string, values: string[], note: string) => {
+    const inReference = valuePositions(theirs, values)
+    const extra = [...valuePositions(mine, values)].filter(p => !inReference.has(p))
+    expect(extra, `${note}\n${mine}\n---\n${theirs}`).toEqual([])
+  }
+  const secretMaker = (rand: (k: number) => number) => {
+    const val = (k: number) => Array.from({ length: k }, () => SECRET_ALPHA[rand(SECRET_ALPHA.length)]).join('')
+    const single = [() => 'sk-' + val(20), () => 'ghp_' + val(24), () => 'github_pat_' + val(22), () => 'glpat-' + val(20), () => 'sk_live_' + val(14),
+      () => 'aws_secret_access_key=' + val(16), () => 'https://u:' + val(12) + '@h.example', () => 'xoxb-' + val(14), () => 'AKIA' + val(16), () => 'AIza' + val(32),
+      () => 'eyJ' + val(12) + '.' + val(12) + '.' + val(12), () => 'password=' + val(12), () => 'Bearer ' + val(16), () => val(130)]
+    const key = (end: boolean) => ['-----BEGIN RSA PRIVATE KEY-----', ...Array.from({ length: 1 + rand(4) }, () => val(64)), ...(end ? ['-----END RSA PRIVATE KEY-----'] : [])]
+    return { val, single: () => single[rand(single.length)]!(), key }
+  }
+  const seeded = (seed: number) => (k: number) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed % k }
+
+  // The old text (context and removed lines) and the new text (context and added
+  // lines) of a shown diff, each without prefixes, split where a hunk ends.
+  const sidesOf = (shown: string) => {
+    const out = { old: [] as string[], new: [] as string[] }
+    let cur = { old: [] as string[], new: [] as string[] }
+    const flush = () => { out.old.push(cur.old.join('\n')); out.new.push(cur.new.join('\n')); cur = { old: [], new: [] } }
+    for (const l of shown.split('\n')) {
+      if (l[0] === ' ' || l[0] === '-') cur.old.push(l.slice(1))
+      if (l[0] === ' ' || l[0] === '+') cur.new.push(l.slice(1))
+      if (l[0] !== ' ' && l[0] !== '-' && l[0] !== '+') flush()
+    }
+    flush()
+    return out
+  }
+
+  it('masks the old and the new text of a diff and keeps every mask of the whole-text pass', async () => {
+    const rand = seeded(23)
+    const mk = secretMaker(rand)
+    const vocab = ['const', 'value', 'return', 'if', '(x)', '{', '}', 'foo.bar', 'baz;', '//', 'note', '=>']
+    const filler = (k: number) => Array.from({ length: k }, () => vocab[rand(vocab.length)]).join(' ')
+    const pre = () => [' ', '+', '-'][rand(3)]!
+    const cases = Number(process.env.DIFF_FUZZ_CASES ?? 300)
+    const made = Array.from({ length: cases }, () => {
+      const mixed = rand(3) === 0
+      const lines: string[] = Array.from({ length: rand(30) }, () => pre() + filler(1 + rand(10)))
+      for (let n = 1 + rand(3); n > 0; n--) {
+        const at = rand(lines.length + 1)
+        const kind = rand(mixed ? 6 : 2)
+        const one = ['+', '-'][rand(2)]!
+        const ins = kind === 0 ? (mixed ? mk.key(rand(2) === 0).map(l => pre() + l) : mk.key(true).map(l => one + l))
+          : kind === 1 ? [pre() + filler(rand(4)) + ' ' + mk.single() + ' ' + filler(rand(4))]
+            : kind === 2 ? [pre() + filler(60 + rand(20)) + ' ' + mk.single()]
+              : kind === 3 ? [pre() + 'API_KEY=' + mk.val(12) + ' ' + mk.single()]
+                : kind === 4 ? [pre() + 'token:', pre() + '    ' + mk.val(12) + ' ' + mk.single()]
+                  : [pre() + 'password', ' ', pre() + mk.val(12)]
+        lines.splice(at, 0, ...ins)
+      }
+      return { mixed, hunks: [{ oldStart: 1, oldLines: lines.length, newStart: 1, newLines: lines.length, lines }] as Hunk[] }
+    })
+    const got: Array<string | undefined> = []
+    for (let k = 0; k < cases; k += 300) got.push(...(await diffSteps(made.slice(k, k + 300).map(c => c.hunks), [])).edits)
+    const valuesIn = (t: string) => [...t.matchAll(new RegExp(`[${SECRET_ALPHA}]{12,}`, 'g'))].map(m => m[0])
+    made.forEach((c, i) => {
+      const mine = got[i]!
+      const theirs = main.patch(c.hunks)
+      expect(mine.split('\n').length, `case ${i}`).toBe(theirs.split('\n').length)
+      expectMasksKept(mine, theirs, valuesIn(c.hunks[0]!.lines.join('\n')), `case ${i}`)
+      const sides = sidesOf(main.patchShown(c.hunks))
+      for (const text of [...sides.old, ...sides.new]) expectMasksKept(mine, redact(text), valuesIn(text), `case ${i} side`)
+      if (!c.mixed) expect(mine, `case ${i}`).toBe(theirs)
+    })
+  }, 300_000)
+
+  it('masks a secret the old or the new text holds, whatever else its line holds or its neighbours are', async () => {
+    const KEY = ['-----BEGIN RSA PRIVATE KEY-----', 'QUJDQUJDQUJDQUJDQUJDKEYBODY1', '-----END RSA PRIVATE KEY-----']
+    const edits: Hunk[][] = [
+      ['+DB_PWD=QXZWQXZWQXZW token=JWXJWXJWXJWX', ' ctx'],
+      ['+token:', '+    QXZWQXZWQXZWxx AKIAQXZWQXZWQXZWQXZW', ' ctx'],
+      ['+MY_KEY=QXZWQXZWQXZW ' + KEY[0], '+' + KEY[1], '+' + KEY[2], '+DB_PWD=JWXJWXJWXJWX'],
+      [' token', '-oldvalue', '+QXZWQXZWQXZWxyz'],
+    ].map(lines => [{ oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, lines }])
+    const write = ['x', ...KEY, 'DB_PWD=QXZWQXZWQXZW', 'token:', '    JWXJWXJWXJWXxx AKIAQXZWQXZWQXZWQXZW'].join('\n')
+    const got = await diffSteps(edits, [write])
+    for (const d of [...got.edits, ...got.writes]) expect(d).not.toMatch(/QXZW|JWXJ|KEYBODY/)
+    expect(got.edits.map(d => d!.split('\n').length)).toEqual(edits.map(h => main.patch(h).split('\n').length))
+    expect(got.writes[0]!.split('\n').length).toBe(main.write(write).split('\n').length)
+  })
+
+  it('masks every pattern in the old text, the new text and across a context line boundary', async () => {
+    const rand = seeded(5)
+    const mk = secretMaker(rand)
+    const singles = Array.from({ length: 14 }, (_, k) => k).map(() => mk.single())
+    const layouts = (sec: string): string[][] => [['-' + sec, ' c'], ['+' + sec, ' c'], [' ' + sec, '+x'],
+      [' token:', '+    ' + mk.val(12)], [' token:', '-    ' + mk.val(12)], ['+API_KEY=' + mk.val(12) + ' ' + sec], ['-password', ' ', '-' + mk.val(12)]]
+    const edits = singles.flatMap(sec => layouts(sec).map(lines => [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines }] as Hunk[]))
+    const got = await diffSteps(edits, [])
+    edits.forEach((h, i) => {
+      const text = h[0]!.lines.join('\n')
+      expect(got.edits[i]!.replace(/\[base64 omitted\]|\[private key omitted\]/g, '').match(new RegExp(`[${SECRET_ALPHA}]{2,}`)), text).toBeNull()
+    })
+  })
+
+  it('masks on every path everything the cut-then-mask order masks, with secrets near every cut', async () => {
+    const rand = seeded(31)
+    const mk = secretMaker(rand)
+    const words = (k: number) => 'lorem ipsum dolor sit amet '.repeat(Math.ceil(k / 27)).slice(0, k)
+    const around = (cap: number) => {
+      const sec = rand(4) === 0 ? mk.key(rand(2) === 0).join('\n') : rand(5) === 0 ? 'token:\n    ' + mk.val(12) : mk.single()
+      const at = rand(3) === 0 ? rand(cap) : Math.max(0, cap - rand(sec.length + 20))
+      return words(at) + (rand(2) ? ' ' : '\n') + sec + ' ' + words(rand(300))
+    }
+    const valuesOf = (t: string) => [...t.matchAll(new RegExp(`[${SECRET_ALPHA}]{12,}`, 'g'))].map(m => m[0])
+    const n = 60
+    for (let round = Number(process.env.PATH_FUZZ_ROUNDS ?? 1); round > 0; round--) {
+      const prompts = Array.from({ length: n }, () => around(280))
+      const pw = await build(m => { for (const t of prompts) { m.prompt(t); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) } })
+      pw.turns.forEach((t, i) => expectMasksKept(t.prompt.text, main.prompt(prompts[i]!), valuesOf(prompts[i]!), 'prompt'))
+      const systems = Array.from({ length: Math.min(n, 30) }, () => around(200))
+      for (const t of systems) {
+        const w = await build(m => { m.prompt(`<system-reminder>${t}</system-reminder>`); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) })
+        expectMasksKept(w.turns[0]!.prompt.text, main.system(`<system-reminder>${t}</system-reminder>`), valuesOf(t), 'system')
+      }
+      const pick = (cap: number) => Array.from({ length: n }, () => around(cap))
+      const labels = pick(100)
+      const lines = pick(400).map(t => t.split('\n').map(l => l + '\n' + words(30)).join('\n'))
+      const tails = pick(4000)
+      const inputs = pick(1190)
+      const writes = pick(400)
+      const tasks = pick(200)
+      const w = await build(m => {
+        m.prompt('go')
+        m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, labels.flatMap((t, i) => [
+          { id: `b${i}`, name: 'Bash', input: { command: t } }, { id: `x${i}`, name: 'Bash', input: { command: 'make' } },
+          { id: `g${i}`, name: 'Grep', input: { q: inputs[i] } }, { id: `w${i}`, name: 'Write', input: { file_path: '/w/b', content: writes[i] } },
+          { id: `a${i}`, name: 'Agent', input: { description: 'h', prompt: tasks[i] } },
+        ]))
+        labels.forEach((_, i) => {
+          m.result(`b${i}`, lines[i]!, 10)
+          m.result(`x${i}`, 'Exit code 1\nerror: ' + lines[i], 10, { isError: true })
+          m.result(`g${i}`, tails[i]!, 10)
+          m.result(`w${i}`, 'ok', 10)
+          m.result(`a${i}`, 'done', 10)
+        })
+      })
+      const got = tools(w)
+      expect(got.every(s => s.detail)).toBe(true)
+      const of = (name: string) => got.filter(s => s.name === name)
+      const bash = of('Bash')
+      labels.forEach((t, i) => {
+        const b = bash[2 * i]!
+        const x = bash[2 * i + 1]!
+        expectMasksKept(b.label, main.label(t), valuesOf(t), 'label')
+        expectMasksKept(b.detail?.command ?? '', main.command(t), valuesOf(t), 'command')
+        expectMasksKept(b.detail?.output ?? '', main.output(lines[i]!), valuesOf(lines[i]!), 'output')
+        expectMasksKept(JSON.stringify(x.error), JSON.stringify(main.cause('Exit code 1\nerror: ' + lines[i])), valuesOf(lines[i]!), 'error')
+        expectMasksKept(of('Grep')[i]!.detail?.input ?? '', main.input({ q: inputs[i] }), valuesOf(inputs[i]!), 'input')
+        expectMasksKept(of('Grep')[i]!.detail?.output ?? '', main.fallback(tails[i]!), valuesOf(tails[i]!), 'fallback output')
+        expectMasksKept(of('Write')[i]!.detail?.diff ?? '', main.write(writes[i]!), valuesOf(writes[i]!), 'write')
+        expectMasksKept(of('Agent')[i]!.detail?.input ?? '', main.input({ description: 'h', prompt: tasks[i] }), valuesOf(tasks[i]!), 'agent input')
+      })
+    }
+  }, 300_000)
+
+  it('reads a 5 MB prompt and a 5 MB helper task quickly', async () => {
+    const big = ('lorem ipsum dolor sit amet ').repeat(200_000).slice(0, 5_000_000)
+    const t0 = performance.now()
+    const w = await build(m => {
+      m.prompt(big)
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, [{ id: 'a1', name: 'Agent', input: { description: 'helper', prompt: big } }])
+      m.result('a1', 'done', 10_000, { tur: { agentId: 'h1' } })
+    }, 'a1')
+    const ms = performance.now() - t0
+    expect(w.turns[0]!.prompt.text).toBe(big.slice(0, 280).trim())
+    expect(w.turns[0]!.helpers[0]!.task).toBe(big.slice(0, 200))
+    expect(ms).toBeLessThan(5_000)
+  })
 })
