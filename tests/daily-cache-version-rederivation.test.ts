@@ -383,3 +383,33 @@ describe('pi and omp re-derive after forks stopped counting copied history (v83)
     expect(hydrated.pendingRederive).toBeUndefined()
   })
 })
+
+describe('copilot re-derives after the events of one API call became one call (v86)', () => {
+  it('lets a settled copilot day shrink to the fresh call count, and guards the rest', async () => {
+    const settled = toDateString(new Date(Date.now() - 10 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    const slice = (calls: number) => ({ ...day(settled, calls).providers.grok!, calls })
+    const entry = (calls: number): DailyEntry => ({
+      ...day(settled, 2 * calls),
+      calls: 2 * calls,
+      providers: { copilot: slice(calls), claude: slice(calls) },
+      models: {},
+    })
+    await writeFile(join(cacheRoot, 'daily-cache.v85.json'), JSON.stringify({
+      version: 85,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [entry(5)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+
+    const hydrated = await ensureCacheHydrated(async () => [], () => [entry(3)], 'cfg', () => true)
+
+    const settledDay = hydrated.days.find(d => d.date === settled)!
+    expect(settledDay.providers.copilot?.calls).toBe(3)
+    expect(settledDay.providers.claude?.calls).toBe(5)
+    expect(hydrated.pendingRederive).toBeUndefined()
+  })
+})

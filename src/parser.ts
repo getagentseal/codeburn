@@ -68,6 +68,7 @@ import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
+import { creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from './copilot-aiu.js'
 import { gatewayIncludedInTotals } from './config.js'
 import { coverageFor, cursorImportPath, dropImportCoveredCalls, loadCursorImport, replacedProviders } from './cursor-import.js'
 import { RetryableSourceError, type ParsedProviderCall, type Provider, type SessionSource } from './providers/types.js'
@@ -3047,6 +3048,8 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.requestMultiplier != null ? { requestMultiplier: call.requestMultiplier } : {}),
     ...(call.compactedAt ? { compactedAt: call.compactedAt } : {}),
     ...(call.initiator ? { initiator: call.initiator } : {}),
+    ...(call.apiCallId ? { apiCallId: call.apiCallId } : {}),
+    ...(call.interactionKey ? { interactionKey: call.interactionKey } : {}),
     ...(call.supplementaryAccounting ? { supplementaryAccounting: true } : {}),
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
@@ -3311,6 +3314,67 @@ function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string): Clas
 // day. A session with no behavioral turn at all keeps its supplementary
 // turns as-is — separate weightless containers, each on its own day.
 const FOLD_WINDOW_MS = 30 * 60 * 1000
+// A store row with GitHub's billed amount costs that amount, as chat-session
+// requests do, and its journal twin adds nothing. Null or 0 is priced from tokens.
+function isBilledStoreRow(c: CachedCall): boolean {
+  return c.deduplicationKey.startsWith('copilot-store:') && isFiniteNanoAiu(c.nanoAiu) && c.nanoAiu > 0
+}
+// A Copilot CLI journal caches one call per assistant.message event, each
+// holding only its own usage and tools. Here, at serve time, events sharing
+// an apiCallId and a model become one call (usage summed; tools, shell commands and
+// skills in order) keyed by its first event, and calls sharing a prompt one
+// turn. The figures therefore never depend on how often, or in what order, a
+// growing or shrinking journal was parsed. Events cached without the ids
+// (an older parser, source gone) serve as cached. Under a date range only the
+// events inside it join their call, so two adjacent ranges split a call's
+// events between them and lose none; the part without the call's first event
+// keeps its tokens and cost but weighs nothing as a call.
+function groupCopilotJournalTurns(turns: CachedTurn[], dateRange?: DateRange): CachedTurn[] {
+  if (!turns.some(t => t.calls.some(c => c.apiCallId || c.interactionKey))) return turns
+  const headInRange = new Map<string, boolean>()
+  if (dateRange) {
+    for (const t of turns) for (const c of t.calls) {
+      const apiKey = c.apiCallId ? `${c.model}\n${c.apiCallId}` : ''
+      if (apiKey && !headInRange.has(apiKey)) headInRange.set(apiKey, callsInRange([c], dateRange) !== null)
+    }
+  }
+  const out: CachedTurn[] = []
+  const callByApi = new Map<string, CachedCall>()
+  const turnByPrompt = new Map<string, CachedTurn>()
+  for (const t of turns) {
+    let own: CachedTurn | undefined
+    for (const c of t.calls) {
+      const apiKey = c.apiCallId ? `${c.model}\n${c.apiCallId}` : ''
+      const callKey = apiKey && dateRange && !callsInRange([c], dateRange) ? `out:${apiKey}` : apiKey
+      const merged = callKey ? callByApi.get(callKey) : undefined
+      if (merged) {
+        for (const k of Object.keys(merged.usage) as Array<keyof CachedUsage>) merged.usage[k] += c.usage[k]
+        merged.tools.push(...c.tools)
+        merged.bashCommands.push(...c.bashCommands)
+        merged.skills.push(...c.skills)
+        for (const a of c.subagentTypes ?? []) if (!merged.subagentTypes?.includes(a)) merged.subagentTypes = [...(merged.subagentTypes ?? []), a]
+        continue
+      }
+      const call = c.apiCallId
+        ? { ...c, usage: { ...c.usage }, tools: [...c.tools], bashCommands: [...c.bashCommands], skills: [...c.skills] }
+        : c
+      if (callKey === apiKey && headInRange.get(apiKey) === false) call.supplementaryAccounting = true
+      if (callKey) callByApi.set(callKey, call)
+      let turn = c.interactionKey ? turnByPrompt.get(c.interactionKey) : own
+      if (!turn) {
+        turn = { ...t, calls: [] }
+        if (c.interactionKey) turnByPrompt.set(c.interactionKey, turn)
+        else own = turn
+        out.push(turn)
+      } else if (turn !== own) {
+        if (!turn.userMessage && t.userMessage) turn.userMessage = t.userMessage
+        if (t.prRefs?.length) turn.prRefs = [...new Set([...(turn.prRefs ?? []), ...t.prRefs])].sort()
+      }
+      turn.calls.push(call)
+    }
+  }
+  return out
+}
 // Local calendar day of an epoch ms value, matching day-aggregator's local
 // bucketing (not UTC): the fold must not move a turn across the boundary the
 // daily rollup buckets on.
@@ -4220,6 +4284,12 @@ export async function parseProviderSources(
               for (const k of Object.keys(usage) as Array<keyof CachedUsage>) usage[k] = Math.max(usage[k], fresh.usage[k])
               return { ...cached, usage }
             }
+            // A Copilot CLI call names its prompt (interactionKey), and the
+            // prompt's text belongs to the first call of that prompt, which an
+            // older parser could have filed elsewhere. A cached turn whose
+            // calls all sit in one fresh turn takes that turn's prompt text.
+            const freshPromptTurn = new Map<string, CachedTurn>()
+            for (const ft of turns) for (const c of ft.calls) if (c.interactionKey) freshPromptTurn.set(c.deduplicationKey, ft)
             if (freshByKey.size > 0) {
               existingEntry.turns = existingEntry.turns.map(t => {
                 // A JetBrains reply has no time of its own, only its store's
@@ -4230,7 +4300,12 @@ export async function parseProviderSources(
                   if (!fresh) return c
                   return c.deduplicationKey.startsWith('copilot:jb:') ? { ...fresh, timestamp: c.timestamp } : replace(c, fresh)
                 })
-                return calls.some((c, i) => c !== t.calls[i]) ? { ...t, calls } : t
+                const turn = calls.some((c, i) => c !== t.calls[i]) ? { ...t, calls } : t
+                const prompt = new Set(t.calls.map(c => freshPromptTurn.get(c.deduplicationKey)))
+                const ft = prompt.size === 1 ? [...prompt][0] : undefined
+                if (!ft || (ft.userMessage === turn.userMessage && ft.prRefs?.join() === turn.prRefs?.join())) return turn
+                const { prRefs: _stale, ...rest } = turn
+                return { ...rest, userMessage: ft.userMessage, ...(ft.prRefs ? { prRefs: ft.prRefs } : {}) }
               })
             }
             const existingKeys = new Set(
@@ -4494,6 +4569,7 @@ export async function parseProviderSources(
     rollupLegs: Map<string, Array<CopilotStamped & { rawTs: string; compactedAtMs: number }>>
     supplementaryStoreKeys: Set<string>
     turnOwnedOutputKeys: Set<string>
+    billedTwinKeys: Set<string>
     sessionProject: Map<string, string>
     storeProject: Map<string, string>
     nanRollupFallbackTs: Map<string, string>
@@ -4512,8 +4588,13 @@ export async function parseProviderSources(
     const storeKeys = new Set<string>()
     const storeCalls = new Map<string, CopilotStamped[]>()
     const rollupLegs = new Map<string, Array<CopilotStamped & { rawTs: string; compactedAtMs: number }>>()
-    const storeRowIds = new Map<string, Array<{ ts: number; dedupKey: string; stamped: CopilotStamped }>>()
-    const perTurnTs = new Map<string, Array<{ ts: number; hasOutput: boolean }>>()
+    const storeRowIds = new Map<string, Array<{ ts: number; dedupKey: string; stamped: CopilotStamped; billed: boolean }>>()
+    // One pairing candidate per journal API call, stamped at its first event
+    // (an event without an apiCallId is a candidate of its own, as before):
+    // whether any of its events carried output, and how serve time finds it.
+    type JournalCall = { ts: number; hasOutput: boolean; twinKey: string }
+    const perTurnTs = new Map<string, JournalCall[]>()
+    const journalCalls = new Map<string, JournalCall>()
     const sessionProject = new Map<string, string>()
     const storeProject = new Map<string, string>()
     // Stable timestamp fallbacks for rollup calls whose own stamp cannot
@@ -4610,9 +4691,21 @@ export async function parseProviderSources(
           if (!isStore && !isRollup) {
             const project = c.project ?? sourceProjectByPath.get(cachedPath)
             if (project && !sessionProject.has(turn.sessionId)) sessionProject.set(turn.sessionId, project)
-            if (!Number.isNaN(ts)) {
+            // A chat-session request of the same id is another record of the
+            // agent host's request, never the row's twin, and serve time drops
+            // it: pairing it would take the row's output with it.
+            if (!Number.isNaN(ts) && !c.deduplicationKey.startsWith('copilot-chatsession:')) {
+              const apiKey = c.apiCallId ? `${aggKey}\n${c.apiCallId}` : ''
+              const call = apiKey ? journalCalls.get(apiKey) : undefined
+              if (call) {
+                call.ts = Math.min(call.ts, ts)
+                call.hasOutput ||= c.usage.outputTokens > 0
+                continue
+              }
+              const entry = { ts, hasOutput: c.usage.outputTokens > 0, twinKey: apiKey ? `api:${apiKey}` : c.deduplicationKey }
+              if (apiKey) journalCalls.set(apiKey, entry)
               const list = perTurnTs.get(aggKey) ?? []
-              list.push({ ts, hasOutput: c.usage.outputTokens > 0 })
+              list.push(entry)
               perTurnTs.set(aggKey, list)
             }
             continue
@@ -4645,7 +4738,7 @@ export async function parseProviderSources(
             storeCalls.set(aggKey, list)
             if (!isCompaction) {
               const ids = storeRowIds.get(aggKey) ?? []
-              ids.push({ ts, dedupKey: c.deduplicationKey, stamped })
+              ids.push({ ts, dedupKey: c.deduplicationKey, stamped, billed: isBilledStoreRow(c) })
               storeRowIds.set(aggKey, ids)
             }
             if (c.project && !storeProject.has(turn.sessionId)) storeProject.set(turn.sessionId, c.project)
@@ -4677,6 +4770,7 @@ export async function parseProviderSources(
     const PAIR_WINDOW_MS = 2 * 60 * 1000
     const supplementaryStoreKeys = new Set<string>()
     const turnOwnedOutputKeys = new Set<string>()
+    const billedTwinKeys = new Set<string>()
     for (const [aggKey, ids] of storeRowIds) {
       const callTs = perTurnTs.get(aggKey)
       if (!callTs?.length) continue
@@ -4688,6 +4782,7 @@ export async function parseProviderSources(
         const d = ids[i]!.ts - callTs[j]!.ts
         if (Math.abs(d) <= PAIR_WINDOW_MS) {
           supplementaryStoreKeys.add(ids[i]!.dedupKey)
+          if (ids[i]!.billed) billedTwinKeys.add(callTs[j]!.twinKey)
           if (callTs[j]!.hasOutput && ids[i]!.stamped.output > 0) {
             ids[i]!.stamped.output = 0
             turnOwnedOutputKeys.add(ids[i]!.dedupKey)
@@ -4701,7 +4796,7 @@ export async function parseProviderSources(
         }
       }
     }
-    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
+    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, billedTwinKeys, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
   }
   const copilotServeProject = (sessionId: string): string | undefined =>
     copilotRecon
@@ -4715,6 +4810,11 @@ export async function parseProviderSources(
     for (const c of turn.calls) {
       if (copilotRecon.otelTwinKeys.has(c.deduplicationKey) ||
         (c.deduplicationKey.startsWith('copilot-chatsession:') && copilotRecon.agentHostUsageSessions.has(turn.sessionId))) {
+        changed = true
+        continue
+      }
+      if (copilotRecon.billedTwinKeys.has(c.apiCallId ? `api:${turn.sessionId}\n${c.model}\n${c.apiCallId}` : c.deduplicationKey)) {
+        kept.push({ ...c, costUSD: 0 })
         changed = true
         continue
       }
@@ -4757,6 +4857,7 @@ export async function parseProviderSources(
         if (copilotRecon.turnOwnedOutputKeys.has(c.deduplicationKey)) {
           served = { ...served, usage: { ...served.usage, outputTokens: 0 } }
         }
+        if (isBilledStoreRow(c)) served = { ...served, costUSD: creditsToUsd(nanoAiuToCredits(c.nanoAiu!)) }
         if (served !== c) {
           kept.push(served)
           changed = true
@@ -4801,6 +4902,8 @@ export async function parseProviderSources(
     if (kept.length === 0) return null
     return { ...turn, calls: kept, ...(kept[0] !== turn.calls[0] ? { timestamp: kept[0]!.timestamp } : {}) }
   }
+  const servedTurnsOf = (path: string, file: CachedFile): CachedTurn[] =>
+    providerName === 'copilot' && basename(path) === 'events.jsonl' ? groupCopilotJournalTurns(file.turns, dateRange) : file.turns
   const serveTurn = (rawTurn: CachedTurn): CachedTurn | null => {
     if (quickdeskMetered?.has(rawTurn.sessionId) && rawTurn.calls.every(c => c.deduplicationKey.startsWith('quickdesk-est:'))) return null
     const own = withoutCopies(rawTurn)
@@ -4838,7 +4941,7 @@ export async function parseProviderSources(
         }
       : undefined
 
-    for (const rawTurn of cachedFile.turns) {
+    for (const rawTurn of servedTurnsOf(source.path, cachedFile)) {
       const turn = serveTurn(rawTurn)
       if (!turn) continue
       const hasDup = turn.calls.some(c => seenKeys.has(c.deduplicationKey))
@@ -4928,7 +5031,7 @@ export async function parseProviderSources(
       // remain visible just like durable native orphans.
       if (wslStatus === 'active' && !provider.durableSources) continue
 
-      for (const rawTurn of cachedFile.turns) {
+      for (const rawTurn of servedTurnsOf(cachedPath, cachedFile)) {
         const turn = serveTurn(rawTurn)
         if (!turn) continue
         const hasDup = turn.calls.some(c => seenKeys.has(c.deduplicationKey))
