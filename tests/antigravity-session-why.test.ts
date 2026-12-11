@@ -463,6 +463,21 @@ describe('Antigravity session view', () => {
     })
   }
 
+  it('names a file by its last part whether the conversation recorded a Windows or a POSIX path', async () => {
+    if (!isSqliteAvailable()) return
+    createDb(join(conversations, 'paths.db'), {
+      gens: [gen('w1', [1, 2, 3], '2026-11-20T10:00:10Z')],
+      steps: [prompt(0, '2026-11-20T10:00:00Z', 'p'), tool(1, 'edit_file', { Path: 'C:\\work\\src\\login.ts' }), tool(2, 'view_file', { AbsolutePath: '/work/src/auth.ts' }), tool(3, 'write_to_file', { TargetFile: 'D:/mixed\\dir/notes.md' })],
+    })
+    await stored('paths')
+    const steps = (await view('paths')).turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.label, s.detail]] : []))
+    expect(steps).toEqual([
+      ['login.ts', { path: 'C:\\work\\src\\login.ts' }],
+      ['auth.ts', { path: '/work/src/auth.ts' }],
+      ['notes.md', { path: 'D:/mixed\\dir/notes.md' }],
+    ])
+  })
+
   it('shows no secret a file argument, a tool name or a skill path carries', async () => {
     if (!isSqliteAvailable()) return
     const secret = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
@@ -508,7 +523,9 @@ describe('Antigravity session view', () => {
     expect([code, out, err]).toEqual([1, '', 'codeburn: no session that --why can read matches "".\n'])
   })
 
-  it('copies no unstored conversation into the cache folder when it sits with unsaved changes in a folder it cannot be read from in place', async () => {
+  // chmod cannot make a Windows folder refuse new files, so the folder SQLite
+  // cannot write beside the database is not built there.
+  it.skipIf(process.platform === 'win32')('copies no unstored conversation into the cache folder when it sits with unsaved changes in a folder it cannot be read from in place', async () => {
     if (!isSqliteAvailable()) return
     const work = join(home, 'work')
     await mkdir(work)

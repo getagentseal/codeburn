@@ -1,4 +1,4 @@
-import { basename } from 'path'
+import { win32 } from 'path'
 
 import { getShortModelName, pricingModelAt } from '../models.js'
 import { buildFindings, cacheSavingOf, median, partsOf, redact, sumParts, WHY_RULES, type FindingHelper, type FindingInput, type SessionWhy, type WhyAgent, type WhyFinding, type WhyStep, type WhyTurn } from '../session-why.js'
@@ -41,7 +41,7 @@ function toolSteps(c: ParsedApiCall, at: number): Array<Extract<WhyStep, { kind:
     const command = target?.command ? redact(target.command) : ''
     const path = target?.file ? redact(target.file) : ''
     return {
-      kind: 'tool' as const, start: at, end: at, name: toolName(name), label: path ? basename(path) : command, isError: false,
+      kind: 'tool' as const, start: at, end: at, name: toolName(name), label: path ? win32.basename(path) : command, isError: false,
       detail: path ? { path } : command ? { command } : null, parent: -1, resultChars: 0, targeted: !!target,
     }
   })
