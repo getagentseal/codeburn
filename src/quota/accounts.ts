@@ -127,7 +127,7 @@ export async function addClaudeAccount(folder: string, label?: string): Promise<
   // An empty list means "~/.claude only"; adding a second account must not drop that one.
   const listed = listedDirs(config)
   const dirs = listed.length ? listed : [join(homedir(), '.claude')]
-  if (!dirs.some(d => resolveClaudeConfigDir(d) === dir)) dirs.push(dir)
+  if (!dirs.some(d => namesDir(d, dir))) dirs.push(dir)
   config.claudeConfigDirs = dirs
   const clean = cleanLabel(label ?? '')
   if (clean) config.claudeConfigLabels = { ...config.claudeConfigLabels, [dir]: clean }

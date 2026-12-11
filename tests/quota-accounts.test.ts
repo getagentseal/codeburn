@@ -312,6 +312,16 @@ describe('claude-accounts with folders reached through a link', () => {
     expect(listed()).toEqual(['~/a'])
   })
 
+  it('add of a link to a listed folder changes nothing', async ctx => {
+    folder('.claude')
+    const a = folder('a')
+    link(a, 'alink', () => ctx.skip())
+    writeConfig({ claudeConfigDirs: ['~/.claude', '~/a/'] })
+    await addClaudeAccount('~/alink')
+    await addClaudeAccount(join(home, 'alink'))
+    expect(listed()).toEqual(['~/.claude', '~/a/'])
+  })
+
   it('remove takes out every entry that reaches the named folder, and the last one needs --yes', async ctx => {
     const a = folder('a')
     link(a, 'alink', () => ctx.skip())
