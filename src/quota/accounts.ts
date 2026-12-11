@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -105,6 +105,15 @@ function sessions(count: number): string {
   return count === 1 ? '1 session' : `${count} sessions`
 }
 
+function realDir(dir: string): string {
+  try { return realpathSync(dir) } catch { return dir }
+}
+
+/** Whether a listed entry names `dir`, through any spelling or link. */
+function namesDir(entry: string, dir: string): boolean {
+  return realDir(resolveClaudeConfigDir(entry)) === realDir(dir)
+}
+
 async function noMatch(value: string): Promise<Error> {
   return new Error(`No listed folder or remembered account matches "${cleanText(value)}". The choices are:\n${await choices()}`)
 }
@@ -140,9 +149,9 @@ export async function removeClaudeAccount(value: string, options: { yes?: boolea
   }
   const config = await readConfig()
   const dirs = listedDirs(config)
-  const rest = dirs.filter(d => resolveClaudeConfigDir(d) !== found.dir)
+  const rest = dirs.filter(d => !namesDir(d, found.dir))
   if (rest.length === dirs.length) {
-    if (dirs.length === 0 && (await claudeAccounts()).some(source => source.path === found.dir)) {
+    if (dirs.length === 0 && (await claudeAccounts()).some(source => namesDir(source.path, found.dir))) {
       throw new Error(`No folders are listed, so CodeBurn reads ${cleanText(found.dir)} on its own. There is nothing to remove.`)
     }
     throw await noMatch(value)
@@ -150,7 +159,7 @@ export async function removeClaudeAccount(value: string, options: { yes?: boolea
   const dir = cleanText(found.dir)
   const count = claudeSessionCount(found.dir)
   const held = count ? ` (${sessions(count)})` : ''
-  if (!options.yes && found.dir === join(homedir(), '.claude')) {
+  if (!options.yes && namesDir(join(homedir(), '.claude'), found.dir)) {
     throw new Error(`${dir} is the default Claude folder, and the usage reports read it too${held}. Run this again with --yes to remove it.`)
   }
   if (!options.yes && rest.length === 0) {
@@ -159,6 +168,7 @@ export async function removeClaudeAccount(value: string, options: { yes?: boolea
   config.claudeConfigDirs = rest.length ? rest : undefined
   const labels = { ...config.claudeConfigLabels }
   delete labels[found.dir]
+  for (const d of dirs) if (namesDir(d, found.dir)) delete labels[resolveClaudeConfigDir(d)]
   config.claudeConfigLabels = Object.keys(labels).length ? labels : undefined
   await saveConfig(config)
   const uncounted = count ? `: ${sessions(count)} in it ${count === 1 ? 'is' : 'are'} no longer counted` : ''

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, relative, sep } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -279,5 +279,45 @@ describe('labels that are not text', () => {
     const report = await collectQuota({ readers: [{ id: 'claude', name: 'Claude', read: async () => connected('Pro', 0.4) }] })
     expect(report.claudeProfiles?.map(profile => profile.label)).toEqual(['Default Claude', 'claude-work'])
     expect(accountName({ abc123: 7 } as never, { version: 1, entries: [], labels: { abc123: [] } } as never, 'abc123')).toBeUndefined()
+  })
+})
+
+describe('claude-accounts with folders reached through a link', () => {
+  const configFile = () => join(home, '.config', 'codeburn', 'config.json')
+  const writeConfig = (config: unknown) => {
+    mkdirSync(join(home, '.config', 'codeburn'), { recursive: true })
+    writeFileSync(configFile(), JSON.stringify(config))
+  }
+  const listed = () => JSON.parse(readFileSync(configFile(), 'utf8')).claudeConfigDirs
+  /** A directory link; on Windows a junction, which needs no admin rights. Skips where none can be made. */
+  function link(target: string, name: string, skip: () => void): string {
+    const path = join(home, name)
+    try { symlinkSync(target, path, 'junction') } catch { skip() }
+    return path
+  }
+
+  beforeEach(() => {
+    delete process.env.CLAUDE_CONFIG_DIRS
+    delete process.env.CLAUDE_CONFIG_DIR
+  })
+
+  it('remove of a link to the default folder needs --yes', async ctx => {
+    const main = folder('.claude')
+    folder('a')
+    link(main, 'dlink', () => ctx.skip())
+    writeConfig({ claudeConfigDirs: ['~/dlink', '~/a'] })
+    await expect(removeClaudeAccount('~/dlink')).rejects.toThrow(/is the default Claude folder.*--yes/)
+    expect(listed()).toEqual(['~/dlink', '~/a'])
+    await removeClaudeAccount('~/dlink', { yes: true })
+    expect(listed()).toEqual(['~/a'])
+  })
+
+  it('remove takes out every entry that reaches the named folder, and the last one needs --yes', async ctx => {
+    const a = folder('a')
+    link(a, 'alink', () => ctx.skip())
+    writeConfig({ claudeConfigDirs: ['~/a', '~/alink'] })
+    await expect(removeClaudeAccount('~/a')).rejects.toThrow(/is the last listed folder.*--yes/)
+    await removeClaudeAccount(join(home, 'alink'), { yes: true })
+    expect(listed()).toBeUndefined()
   })
 })
