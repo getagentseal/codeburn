@@ -423,7 +423,12 @@ import type { DateRange, ProjectSummary } from './types.js'
 // one call of no tokens, and a conversation with no recorded folder is placed
 // by the folders its steps name, so call and turn counts and projects of
 // settled days move; antigravity moves to 89.
-export const DAILY_CACHE_VERSION = 89
+// v90: Copilot CLI calls keep their tool steps, failed steps and the lines
+// they changed, and their tools take the common names, so categories, retries
+// and one-shot counts move. Every Copilot day the session cache still holds is
+// rebuilt from it with the same calls and cost, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 90
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
