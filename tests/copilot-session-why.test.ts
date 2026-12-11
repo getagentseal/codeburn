@@ -239,23 +239,236 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     })
   }
 
-  it('marks no step for a user abort and lists no compaction', async () => {
-    await writeSession([
+  it('changes nothing for a user abort that stopped no step', async () => {
+    const lines = [
       ...journal().slice(0, 3),
       JSON.stringify({ type: 'assistant.turn_start', timestamp: at(9), id: 'ts-1', data: {} }),
       ...journal().slice(3),
-      JSON.stringify({ type: 'abort', timestamp: at(19), id: 'ab-1', parentId: 'ts-1', data: { reason: 'user_initiated' } }),
-    ])
+    ]
+    await writeSession(lines)
     writeStore(ROWS)
+    const plain = await view()
+    await writeSession([...lines, JSON.stringify({ type: 'abort', timestamp: at(19), id: 'ab-1', parentId: 'ts-1', data: { reason: 'user_initiated' } })])
+    clearSessionCache()
+    const why = await view()
+    expect(why).toEqual(plain)
+    const tools = why.turns.flatMap(t => [...t.steps, ...t.helpers.flatMap(h => h.steps)]).filter(st => st.kind === 'tool')
+    expect(tools.filter(st => st.isError).map(st => st.kind === 'tool' && st.error?.cause)).toEqual(['non-zero exit', 'denied'])
+  })
+
+  // One prompt: a call whose shell step the user stopped while it ran, after a
+  // read that finished; a second prompt runs a shell step to its end.
+  const stoppedJournal = (abort: boolean) => [
+    ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+    ev('user.message', 5, { content: 'build it', interactionId: 'i1' }),
+    JSON.stringify({ type: 'assistant.turn_start', timestamp: at(9), id: 'ts-1', data: {} }),
+    ev('assistant.message', 10, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', outputTokens: 40, toolRequests: [
+      req('t1', 'view', { path: join(folder, 'src', 'app.ts') }),
+      req('t2', 'bash', { command: 'npm run build' }),
+    ] }),
+    ev('tool.execution_start', 11, { toolCallId: 't1' }),
+    ev('tool.execution_complete', 12, { toolCallId: 't1', success: true, result: { content: 'x'.repeat(30) } }),
+    ev('tool.execution_start', 13, { toolCallId: 't2' }),
+    ...(abort ? [JSON.stringify({ type: 'abort', timestamp: at(20), id: 'ab-1', parentId: 'ts-1', data: { reason: 'user_initiated' } })] : []),
+    ev('user.message', 60, { content: 'again', interactionId: 'i2' }),
+    JSON.stringify({ type: 'assistant.turn_start', timestamp: at(61), id: 'ts-2', data: {} }),
+    ev('assistant.message', 62, { messageId: 'm2', apiCallId: 'b', interactionId: 'i2', outputTokens: 30, toolRequests: [req('t3', 'bash', { command: 'npm test' })] }),
+    ev('tool.execution_start', 63, { toolCallId: 't3' }),
+    ev('tool.execution_complete', 65, { toolCallId: 't3', success: true, shellExecution: { exitCode: 0 } }),
+  ]
+
+  it('marks the step a user abort stopped, and nothing else', async () => {
+    await writeSession(stoppedJournal(false))
+    const plain = await view()
+    await writeSession(stoppedJournal(true))
+    clearSessionCache()
+    const why = await view()
+    const shell = why.turns[0]!.steps[2] as Extract<WhyStep, { kind: 'tool' }>
+    expect(shell).toMatchObject({ name: 'Bash', isError: true, error: { exitCode: null, cause: 'interrupted', location: null, secondary: [] } })
+    expect(shell.end).toBe(shell.start)
+    expect(why.findings.some(f => f.kind === 'failed')).toBe(false)
+    const unmarked = structuredClone(why)
+    const step = unmarked.turns[0]!.steps[2] as Extract<WhyStep, { kind: 'tool' }>
+    step.isError = false
+    delete step.error
+    expect(unmarked).toEqual(plain)
+    const s = await reported()
+    expect([why.cost, why.calls]).toEqual([expect.closeTo(s.totalCostUSD, 12), s.apiCalls])
+  })
+
+  const insertCompactionRow = (sec: number) => {
     const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
     const db = new DatabaseSync(join(root, 'store.db'))
     db.prepare(`INSERT INTO assistant_usage_events (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, initiator)
-      VALUES (?, ?, 3000, 500, 0, 0, 0, ?, 'compaction')`).run(SID, MODEL, at(50))
+      VALUES (?, ?, 3000, 500, 0, 0, 0, ?, 'compaction')`).run(SID, MODEL, at(sec))
     db.close()
+  }
+  // Prompt 1 runs two calls with a compaction between them; prompt 2 one call.
+  const compactedJournal = (events: string[]) => [
+    ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+    ev('user.message', 5, { content: 'refactor', interactionId: 'i1' }),
+    ev('assistant.message', 10, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', toolRequests: [] }),
+    ...events,
+    ev('assistant.message', 40, { messageId: 'm2', apiCallId: 'b', interactionId: 'i1', toolRequests: [] }),
+    ev('user.message', 60, { content: 'next', interactionId: 'i2' }),
+    ev('assistant.message', 70, { messageId: 'm3', apiCallId: 'c', interactionId: 'i2', toolRequests: [] }),
+  ]
+  const COMPACTED_ROWS = [
+    { sec: 10.5, input: 9_000, cacheRead: 8_000, output: 100, nano: null, durationMs: 500 },
+    { sec: 40.5, input: 4_000, cacheRead: 1_000, output: 100, nano: null, durationMs: 500 },
+    { sec: 70.5, input: 5_000, cacheRead: 3_000, output: 100, nano: null, durationMs: 500 },
+  ]
+  const complete = (sec: number, success: boolean) =>
+    ev('session.compaction_complete', sec, { success, summaryContent: 'SUMMARY-SENTINEL', preCompactionTokens: 90_000, compactionTokensUsed: { input: 80_000, output: 900 } })
+
+  it('lists a compaction the store records on the prompt it happened in', async () => {
+    await writeSession(compactedJournal([]))
+    writeStore(COMPACTED_ROWS)
+    insertCompactionRow(25)
     const why = await view()
-    const tools = why.turns.flatMap(t => [...t.steps, ...t.helpers.flatMap(h => h.steps)]).filter(st => st.kind === 'tool')
-    expect(tools.filter(st => st.isError).map(st => st.kind === 'tool' && st.error?.cause)).toEqual(['non-zero exit', 'denied'])
-    expect(why.turns.flatMap(t => t.compactions)).toEqual([])
+    expect(why.turns.flatMap(t => t.compactions)).toEqual([at(25)])
+  })
+
+  it('lists store compactions on the prompt that was running, not on the turn their rows form', async () => {
+    await writeSession(compactedJournal([]))
+    writeStore(COMPACTED_ROWS)
+    insertCompactionRow(80)
+    insertCompactionRow(50)
+    insertCompactionRow(25)
+    const why = await view()
+    expect(why.turns.filter(t => t.compactions.length).map(t => [t.prompt.text, t.compactions]))
+      .toEqual([['refactor', [at(25), at(50)]], ['next', [at(80)]]])
+  })
+
+  it('keeps exporter input unchanged: no served call carries a compaction stamp or the store\'s initiator', async () => {
+    await writeSession(compactedJournal([complete(25, true)]))
+    writeStore(COMPACTED_ROWS)
+    insertCompactionRow(200)
+    const text = JSON.stringify((await reported()).turns)
+    expect(text).not.toContain('"initiator"')
+    expect(text).not.toContain('"compactions"')
+    expect(text).not.toContain('"promptAt"')
+    expect((await view()).turns.flatMap(t => t.compactions)).toEqual([at(25), at(200)])
+  })
+
+  it('lets each store row stand for the nearest journal compaction only', async () => {
+    await writeSession(compactedJournal([complete(25, true), complete(100, true)]))
+    writeStore(COMPACTED_ROWS)
+    insertCompactionRow(100.5)
+    await reported()
+    const why = await view()
+    expect(why.turns.filter(t => t.compactions.length).map(t => [t.prompt.text, t.compactions]))
+      .toEqual([['refactor', [at(25)]], ['next', [at(100.5)]]])
+  })
+
+  const onPrompts = (why: SessionWhy) => why.turns.filter(t => t.compactions.length).map(t => [t.prompt.text, t.compactions])
+
+  it('lists a compaction made after a prompt was sent and before its first call on that prompt', async () => {
+    await writeSession(compactedJournal([complete(65, true)]))
+    writeStore(COMPACTED_ROWS)
+    expect(onPrompts(await view())).toEqual([['next', [at(65)]]])
+    await writeSession(compactedJournal([]))
+    insertCompactionRow(65.2)
+    clearSessionCache()
+    expect(onPrompts(await view())).toEqual([['next', [at(65.2)]]])
+  })
+
+  it('lists a compaction on the prompt still running when a later prompt was queued, its own calls or its helper\'s', async () => {
+    const queued = (helper: boolean) => [
+      ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', 5, { content: 'first', interactionId: 'i1' }),
+      ev('assistant.message', 10, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      ...(helper ? [ev('subagent.started', 20, { toolCallId: 'c1', agentType: 'explore', agentName: 'explore' })] : []),
+      ev('user.message', 30, { content: 'second', interactionId: 'i2' }),
+      complete(40, true),
+      helper
+        ? ev('assistant.message', 50, { messageId: 'h1', apiCallId: 'ha', interactionId: 'i1', parentToolCallId: 'c1', outputTokens: 20, toolRequests: [] }, { agentId: 'agent-1' })
+        : ev('assistant.message', 50, { messageId: 'm2', apiCallId: 'b', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      ev('assistant.message', 60, { messageId: 'm3', apiCallId: 'c', interactionId: 'i2', outputTokens: 20, toolRequests: [] }),
+    ]
+    for (const helper of [false, true]) {
+      await writeSession(queued(helper))
+      clearSessionCache()
+      expect(onPrompts(await view())).toEqual([['first', [at(40)]]])
+    }
+  })
+
+  it('lists a compaction on a prompt whose first call came before its send stamp', async () => {
+    await writeSession([
+      ev('session.start', -200, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', -100, { content: 'first', interactionId: 'i1' }),
+      ev('assistant.message', -90, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      ev('user.message', 30, { content: 'second', interactionId: 'i2' }),
+      ev('assistant.message', -10, { messageId: 'm2', apiCallId: 'b', interactionId: 'i2', outputTokens: 20, toolRequests: [] }),
+      complete(0, true),
+    ])
+    expect(onPrompts(await view())).toEqual([['second', [at(0)]]])
+  })
+
+  it('keeps the markers on every read the view can take: in memory, stored, merged API call events, a resumed session', async () => {
+    await writeSession([
+      ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', 5, { content: 'first', interactionId: 'i1' }),
+      ev('assistant.message', 10, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      ev('assistant.message', 12, { messageId: 'm1b', apiCallId: 'a', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      complete(20, true),
+      ev('session.shutdown', 30, { modelMetrics: { [MODEL]: { usage: { inputTokens: 1000, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0 } } } }),
+      ev('session.start', 100, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', 105, { content: 'resumed', interactionId: 'i2' }),
+      complete(107, true),
+      ev('assistant.message', 110, { messageId: 'm2', apiCallId: 'b', interactionId: 'i2', outputTokens: 20, toolRequests: [] }),
+    ])
+    const want = [['first', [at(20)]], ['resumed', [at(107)]]]
+    expect(onPrompts(await view())).toEqual(want)
+    await reported()
+    clearSessionCache()
+    expect(onPrompts(await view())).toEqual(want)
+  })
+
+  it('lists a compaction on a running prompt whose text is empty', async () => {
+    await writeSession([
+      ...compactedJournal([]),
+      ev('user.message', 75, { content: '', interactionId: 'i3' }),
+      ev('assistant.message', 78, { messageId: 'm4', apiCallId: 'd', interactionId: 'i3', toolRequests: [] }),
+      complete(80, true),
+      ev('assistant.message', 85, { messageId: 'm5', apiCallId: 'e', interactionId: 'i3', toolRequests: [] }),
+    ])
+    const why = await view()
+    expect(why.turns.map(t => [t.prompt.text, t.compactions])).toEqual([['refactor', []], ['next', []], ['', [at(80)]]])
+  })
+
+  it('lists a successful compaction the journal records and no row stands for, once, with its tokens counted nowhere', async () => {
+    await writeSession(compactedJournal([]))
+    writeStore(COMPACTED_ROWS)
+    const s0 = await reported()
+    const plain = await view()
+    await writeSession(compactedJournal([ev('session.compaction_start', 20, {}), complete(25, true), complete(30, false)]))
+    const s = await reported()
+    const why = await view()
+    expect(why.turns.map(t => t.compactions)).toEqual([[at(25)], []])
+    expect(JSON.stringify(why)).not.toContain('SUMMARY-SENTINEL')
+    expect({ ...why, turns: why.turns.map(t => ({ ...t, compactions: [] })) }).toEqual(plain)
+    expect([s.totalCostUSD, s.apiCalls, s.turns.length, s.totalInputTokens, s.totalOutputTokens, s.totalCacheReadTokens, s.totalCacheWriteTokens])
+      .toEqual([s0.totalCostUSD, s0.apiCalls, s0.turns.length, s0.totalInputTokens, s0.totalOutputTokens, s0.totalCacheReadTokens, s0.totalCacheWriteTokens])
+
+    // The store's row for the same compaction stands for it.
+    insertCompactionRow(25.5)
+    await reported()
+    expect((await view()).turns.flatMap(t => t.compactions)).toEqual([at(25.5)])
+  })
+
+  it('lists the journal\'s compactions first on a cache an older reader wrote', async () => {
+    await writeSession(compactedJournal([complete(25, true)]))
+    writeStore(COMPACTED_ROWS)
+    await reported()
+    clearSessionCache()
+    const disk = await readCacheOnDisk()
+    const section = disk.providers['copilot']!
+    for (const file of Object.values(section.files)) for (const t of file.turns) for (const c of t.calls) delete c.compactions
+    section.envFingerprint = '0000000000000000'
+    await writeCacheOnDisk(disk)
+    clearSessionCache()
+    expect((await view()).turns.map(t => t.compactions)).toEqual([[at(25)], []])
   })
 
   it('opens a stored session without reading any provider\'s files in memory, even with an Antigravity conversation on disk', async () => {

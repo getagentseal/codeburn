@@ -1645,6 +1645,8 @@ function createJsonlParser(
       // far. Carried onto each shutdown leg because a compaction can reset the
       // rollup counters, so the leg may only describe requests after this point.
       let lastCompactionTs = ''
+      const compactions: string[] = []
+      let firstJournalCall: ParsedProviderCall | undefined
 
       // A resumed session appends one session.shutdown PER LEG, each carrying
       // CUMULATIVE per-model totals. Emitting each rollup whole would need the
@@ -1662,9 +1664,9 @@ function createJsonlParser(
       // reused the id after calls of its previous prompt (each reuse is a new
       // prompt; a resume replaying the same message is not), whether calls
       // came since its last user.message, and the prompt's text until the
-      // first event of that prompt takes it.
+      // first event of that prompt takes it, with the time it was sent.
       const prompts = new Map<string, { reuse: number; prompted: boolean; called: boolean; message?: string }>()
-      const unclaimedPrompt = new Map<string, string>()
+      const unclaimedPrompt = new Map<string, { text: string; at: string }>()
       // Calls are yielded once the file is read: a tool's completion is a
       // later event than its request, and its step lives on the request's call.
       const out: ParsedProviderCall[] = []
@@ -1728,6 +1730,7 @@ function createJsonlParser(
           const ts = typeof event.timestamp === 'string' ? event.timestamp : ''
           if (data?.success === true && ts && !Number.isNaN(new Date(ts).getTime())) {
             lastCompactionTs = ts
+            if (!isTranscript) compactions.push(ts)
           }
           continue
         }
@@ -1779,7 +1782,7 @@ function createJsonlParser(
             prompt.prompted = true
             prompt.called = false
             prompts.set(interactionId, prompt)
-            unclaimedPrompt.set(interactionId, pendingUserMessage)
+            unclaimedPrompt.set(interactionId, { text: pendingUserMessage, at: event.timestamp ?? '' })
           }
           continue
         }
@@ -2002,8 +2005,11 @@ function createJsonlParser(
           if (interactionId) prompts.set(interactionId, prompt!)
           // A helper of an earlier prompt must not take a queued prompt's text.
           let userMessage = pendingUserMessage
+          let promptAt = ''
           if (prompt?.prompted) {
-            userMessage = unclaimedPrompt.get(interactionId) ?? ''
+            const claimed = unclaimedPrompt.get(interactionId)
+            userMessage = claimed?.text ?? ''
+            promptAt = claimed?.at ?? ''
             unclaimedPrompt.delete(interactionId)
           }
           if (prompt) prompt.called = true
@@ -2035,10 +2041,12 @@ function createJsonlParser(
             userMessage,
             ...(apiCallId ? { apiCallId } : {}),
             ...(helperRun ? { helperRun } : {}),
+            ...(promptAt ? { promptAt } : {}),
             ...(prompt ? { interactionKey: prompt.reuse ? `${interactionId}#${prompt.reuse}` : interactionId } : {}),
           }
           if (currentBranch) call.gitBranch = currentBranch
           if (!isTranscript && turnStartId) lastCallOfTurn.set(turnStartId, call)
+          if (!isTranscript) firstJournalCall ??= call
           out.push(call)
           if (!isTranscript) {
             let index = 0
@@ -2071,6 +2079,7 @@ function createJsonlParser(
       if (!isTranscript) {
         sessionCwd ||= await readSessionFile(join(dirname(source.path), 'workspace.yaml')).then(yaml => parseCwd(yaml ?? '') ?? '', () => '')
         if (sessionCwd) for (const call of out) call.workingDirectory = sessionCwd
+        if (firstJournalCall && compactions.length) firstJournalCall.compactions = compactions
         // The session's project rides on its calls, so a read of stored data
         // alone (the session view) names it as the report does.
         for (const call of out) call.project ??= source.project
