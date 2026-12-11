@@ -8,7 +8,7 @@ import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, type ToolCall, type ToolStep } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, type ToolCall, type ToolStep } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -1295,7 +1295,8 @@ function isToolCall(v: unknown): boolean {
 function isToolStep(v: unknown): boolean {
   if (!v || typeof v !== 'object') return false
   const o = v as Record<string, unknown>
-  return isOptionalNum(o['at']) && isOptionalNum(o['ms']) && isOptionalNum(o['chars'])
+  return isOptionalNum(o['at']) && isOptionalNum(o['ms']) && isOptionalNum(o['chars']) && isOptionalNum(o['exitCode'])
+    && (o['cause'] === undefined || (TOOL_STEP_CAUSES as readonly unknown[]).includes(o['cause']))
 }
 
 function isToolCallArray(v: unknown): boolean {

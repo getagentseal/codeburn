@@ -33,26 +33,23 @@ const priced = (c: ParsedApiCall): ParsedApiCall => ({
 // One step per tool in the order `tools` lists them; the edit, write, read and
 // shell ones take their target from `toolSequence`, which lists those in the
 // same order. A step runs from its recorded start for its recorded time, else
-// it sits at the call's start with no length. Failures are counted per call,
-// so a step is marked only when the count leaves no doubt which steps failed.
+// it sits at the call's start with no length. A failed or stopped step shows
+// its recorded exit code and a fixed cause.
 function toolSteps(c: ParsedApiCall, at: number, start: number): Array<Extract<WhyStep, { kind: 'tool' }>> {
   const targets = (c.toolSequence ?? []).flat()
   let next = 0
-  const steps = c.tools.map((name, i) => {
+  return c.tools.map((name, i) => {
     const target = TARGETED.has(name) && targets[next]?.tool === name ? targets[next++] : undefined
     const command = target?.command ? redact(target.command) : ''
     const path = target?.file ? redact(target.file) : ''
     const recorded = c.toolSteps?.[i]
     const from = recorded?.at !== undefined ? recorded.at - start : at
     return {
-      kind: 'tool' as const, start: from, end: from + (recorded?.ms ?? 0), name: toolName(name), label: path ? win32.basename(path) : command, isError: false,
-      detail: path ? { path } : command ? { command } : null, parent: -1, resultChars: recorded?.chars ?? 0, targeted: !!target,
+      kind: 'tool' as const, start: from, end: from + (recorded?.ms ?? 0), name: toolName(name), label: path ? win32.basename(path) : command,
+      isError: !!recorded?.cause, ...(recorded?.cause ? { error: { exitCode: recorded.exitCode ?? null, cause: recorded.cause, location: null, secondary: [] } } : {}),
+      detail: path ? { path } : command ? { command } : null, parent: -1, resultChars: recorded?.chars ?? 0,
     }
   })
-  const targeted = steps.filter(s => s.targeted)
-  const errors = c.toolErrors ?? 0
-  const sure = targeted.length > 0 && (errors >= targeted.length || (targeted.length === 1 && c.interrupted === true))
-  return steps.map(({ targeted: t, ...s }) => (sure && t ? { ...s, isError: true } : s))
 }
 
 // A model step per call, in time order, each followed by its tool steps; times

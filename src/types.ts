@@ -205,8 +205,11 @@ export type ParsedApiCall = {
 /// Antigravity: what the conversation recorded about one entry of a call's
 /// `tools`, in the same order. `at`: when the step started (epoch ms); `ms`:
 /// how long it ran, only when both its start and its end were recorded;
-/// `chars`: the size in bytes a file read recorded.
-export type ToolStep = { at?: number; ms?: number; chars?: number }
+/// `chars`: the size in bytes a file read recorded; `cause`: why the step
+/// failed or stopped, one of TOOL_STEP_CAUSES, with the exit code it recorded.
+export type ToolStep = { at?: number; ms?: number; chars?: number; exitCode?: number; cause?: ToolStepCause }
+export const TOOL_STEP_CAUSES = ['non-zero exit', 'timed out', 'step error', 'canceled', 'interrupted'] as const
+export type ToolStepCause = typeof TOOL_STEP_CAUSES[number]
 
 /// A commit id as git prints it, and how many one shell call may carry.
 export const COMMIT_ID = /^[0-9a-f]{7,64}$/

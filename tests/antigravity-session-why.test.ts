@@ -232,17 +232,43 @@ describe('Antigravity session view', () => {
     expect(out).not.toContain('callList')
   })
 
-  it('marks a failed or interrupted call on its tool step only when the call leaves no doubt which', async () => {
+  it('marks each failed or interrupted tool step with its recorded exit code and a fixed cause, never text from the file', async () => {
     if (!isSqliteAvailable()) return
     writeConversation()
-    await stored('view')
+    const any = (type: string, value: Buffer) => msg([140, msg([2, msg([1, 'Error: SECRET-OUTPUT-MARKER'], [6, msg([1, `type.googleapis.com/${type}`], [2, value])])])])
+    // #6 exit code -1, as proto writes a negative int32
+    const negative = Buffer.from([0x30, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01])
+    createDb(join(conversations, 'fails.db'), {
+      gens: [gen('f1', [1, 2, 3, 4, 5, 6], '2026-11-20T10:00:05Z')],
+      steps: [
+        prompt(0, '2026-11-20T10:00:00Z', 'p'),
+        { ...tool(1, 'run_command', { CommandLine: 'npm test' }), payload: any('exa.cortex.core.tools.RunCommand', msg([1, 2])) },
+        { ...tool(2, 'run_command', { CommandLine: 'npm test' }), payload: any('gemini_coder.Step', msg([28, negative])) },
+        { ...tool(3, 'run_command', { CommandLine: 'npm test' }), payload: any('exa.cortex.core.tools.RunCommand', msg([2, 1])) },
+        tool(4, 'grep_search', { Query: 'x' }, 7),
+        tool(5, 'edit_file', { Path: '/r/a.ts' }, 6),
+        { ...tool(6, 'run_command', { CommandLine: 'npm test' }), payload: any('exa.cortex.core.tools.RunCommand', msg([6, 'zsh'])) },
+      ],
+    })
+    await stored('fails')
+    const { out } = await run('fails')
+    expect(out).not.toContain('SECRET-OUTPUT-MARKER')
+    const steps = (JSON.parse(out) as SessionWhy).turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.name, s.isError, s.error ?? null]] : []))
+    const error = (exitCode: number | null, cause: string) => ({ exitCode, cause, location: null, secondary: [] })
+    expect(steps).toEqual([
+      ['Bash', true, error(2, 'non-zero exit')],
+      ['Bash', true, error(-1, 'non-zero exit')],
+      ['Bash', true, error(null, 'timed out')],
+      ['grep_search', true, error(null, 'step error')],
+      ['Edit', true, error(null, 'canceled')],
+      ['Bash', false, null],
+    ])
     const why = await view('view')
-    const tools = why.turns[1]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.name, s.label, s.isError]] : []))
-    expect(tools).toEqual([
-      ['Bash', '', true],
-      ['Edit', 'a.ts', false],
-      ['Edit', 'b.ts', false],
-      ['Bash', '', true],
+    expect(why.turns[1]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.name, s.label, s.error?.cause ?? null]] : []))).toEqual([
+      ['Bash', '', 'step error'],
+      ['Edit', 'a.ts', 'step error'],
+      ['Edit', 'b.ts', null],
+      ['Bash', '', 'interrupted'],
     ])
   })
 

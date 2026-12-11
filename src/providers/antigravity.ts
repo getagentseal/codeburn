@@ -993,7 +993,9 @@ const toolCallKinds: Record<string, { tool: string; key: string }> = {
   run_command: { tool: 'Bash', key: 'CommandLine' },
 }
 
-type StepResult = { text?: string; failed: boolean; added?: number; removed?: number; bytes?: number }
+type StepResult = { text?: string; exitCode?: number; timedOut?: boolean; added?: number; removed?: number; bytes?: number }
+
+const commandFailed = (read: StepResult | undefined): boolean => !!read?.exitCode || read?.timedOut === true
 
 // The command text itself is never kept (flags can carry secrets): only its git
 // calls, rebuilt by reducedGitCommand.
@@ -1093,7 +1095,11 @@ function extractAntigravityToolFromStep(
 
     const made = antigravityToolCall(toolName, args, single ? result : () => undefined)
     // steps.status: 7 error, 6 canceled, 12 interrupted (9 is waiting for the user).
-    if (status === 7 || (made?.call.tool === 'Bash' && made.read?.failed)) turn.toolErrors = (turn.toolErrors ?? 0) + 1
+    const run = made?.call.tool === 'Bash' ? made.read : undefined
+    const cause = run?.timedOut ? 'timed out' : run?.exitCode ? 'non-zero exit'
+      : status === 7 ? 'step error' : status === 6 ? 'canceled' : status === 12 ? 'interrupted' : undefined
+    if (cause) Object.assign(step, { cause }, run?.exitCode !== undefined ? { exitCode: run.exitCode } : {})
+    if (status === 7 || commandFailed(run)) turn.toolErrors = (turn.toolErrors ?? 0) + 1
     if (made) {
       (turn.toolSequence ??= []).push([made.call])
       if (made.call.tool === 'Read' && made.read?.bytes) step.chars = made.read.bytes
@@ -1535,9 +1541,14 @@ function protoFlag(field: ProtoField | undefined): boolean {
   return field?.value !== undefined && field.value !== 0n
 }
 
+// An int32 as proto writes it, a negative one in ten bytes.
+function protoInt32(field: ProtoField | undefined): number | undefined {
+  return field?.value === undefined ? undefined : Number(BigInt.asIntN(32, field.value))
+}
+
 // The older typed run_command step (#28): #6 exit code, #37 timed out.
-function typedRunFailed(run: readonly ProtoField[]): boolean {
-  return protoFlag(firstProtoField(run, 6)) || protoFlag(firstProtoField(run, 37))
+function typedRun(run: readonly ProtoField[]): StepResult {
+  return { exitCode: protoInt32(firstProtoField(run, 6)), timedOut: protoFlag(firstProtoField(run, 37)) }
 }
 
 // A step's output text, whether its command exited non-zero or timed out and
@@ -1565,9 +1576,8 @@ function antigravityStepResult(db: ReturnType<typeof openDatabase>, idx: number)
         ...(type === 'ReadFile' ? { bytes: protoFieldPositiveInteger(firstProtoField(value, 2)) } : {}),
         added: protoFieldPositiveInteger(firstProtoField(stats, 1)),
         removed: protoFieldPositiveInteger(firstProtoField(stats, 2)),
-        failed: type === 'RunCommand'
-          ? protoFlag(firstProtoField(value, 1)) || protoFlag(firstProtoField(value, 2))
-          : type === 'Step' && typedRunFailed(parseProtoFields(protoFieldBytes(firstProtoField(value, 28)) ?? new Uint8Array())),
+        ...(type === 'RunCommand' ? { exitCode: protoInt32(firstProtoField(value, 1)), timedOut: protoFlag(firstProtoField(value, 2)) } : {}),
+        ...(type === 'Step' ? typedRun(parseProtoFields(protoFieldBytes(firstProtoField(value, 28)) ?? new Uint8Array())) : {}),
       }
     }
     const typed = protoFieldBytes(firstProtoField(fields, 28))
@@ -1577,7 +1587,7 @@ function antigravityStepResult(db: ReturnType<typeof openDatabase>, idx: number)
     const text = (combined ? protoFieldBytes(firstProtoField(parseProtoFields(combined), 1)) : undefined) ?? protoFieldBytes(firstProtoField(run, 4))
     return {
       ...(text ? { text: protoTextDecoder.decode(text) } : {}),
-      failed: typedRunFailed(run),
+      ...typedRun(run),
     }
   } catch (err) {
     if (isSqliteBusyError(err)) throw err
