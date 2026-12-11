@@ -1,0 +1,234 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdir, readFile, rm, stat, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
+
+import { DAILY_CACHE_VERSION, currentTzKey, dailyCachePath, type DailyEntry, type ProviderDaySlice } from '../src/daily-cache.js'
+import { getDateRange } from '../src/cli-date.js'
+import { loadPricing } from '../src/models.js'
+import type { DateRange, ProjectSummary } from '../src/types.js'
+
+const parseAllSessions = vi.hoisted(() => vi.fn(async (_range: DateRange, _provider?: string, _opts?: unknown): Promise<ProjectSummary[]> => []))
+
+vi.mock('../src/parser.js', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../src/parser.js')>()
+  return {
+    ...mod,
+    parseAllSessions,
+    isSessionHydrationComplete: vi.fn(() => true),
+    sessionHydrationSnapshot: vi.fn(() => ({ complete: true, deferredForFirstPaint: false, indexedFiles: 0, pendingFiles: 0 })),
+  }
+})
+
+const { buildDurablePeriod, buildMenubarPayloadForRange, getDailyCacheConfigHash } = await import('../src/usage-aggregator.js')
+const { buildDashboardHistoryIndex, selectDashboardHistoryIndex } = await import('../src/dashboard.js')
+const { filterProjectsByDateRange } = await import('../src/parser.js')
+
+const ROOT = join(tmpdir(), `codeburn-pending-filter-${process.pid}-${Date.now()}`)
+// copilot's re-derive contract is 86, so a v85 file owes it one.
+const OLD_VERSION = 85
+
+function daysAgo(n: number): string {
+  const now = new Date()
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - n)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+const SETTLED_DAY = daysAgo(20)
+const SOURCES_GONE_DAY = daysAgo(60)
+
+function slice(calls: number, cost: number): ProviderDaySlice {
+  return { calls, cost, savingsUSD: 0, sessions: 1, inputTokens: 100 * calls, outputTokens: 10 * calls, cacheReadTokens: 0, cacheWriteTokens: 0 }
+}
+
+function cachedDay(date: string, providers: Record<string, ProviderDaySlice>): DailyEntry {
+  const sum = (k: keyof ProviderDaySlice) => Object.values(providers).reduce((s, p) => s + ((p[k] as number | undefined) ?? 0), 0)
+  return {
+    date, cost: sum('cost'), savingsUSD: 0, calls: sum('calls'), sessions: sum('sessions'),
+    inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'), cacheReadTokens: 0, cacheWriteTokens: 0,
+    editTurns: 0, oneShotTurns: 0, models: {}, categories: {}, providers,
+  }
+}
+
+function call(provider: string, timestamp: string, costUSD: number, n: number) {
+  return {
+    provider, model: provider === 'copilot' ? 'gpt-5' : 'Opus 4.7',
+    usage: { inputTokens: 100, outputTokens: 10, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 },
+    costUSD, tools: [], mcpTools: [], skills: [], subagentTypes: [], hasAgentSpawn: false, hasPlanMode: false, speed: 'standard' as const,
+    timestamp, bashCommands: [], deduplicationKey: `${provider}-${timestamp}-${n}`,
+  }
+}
+
+function project(provider: string, date: string, calls: number, costPerCall: number): ProjectSummary {
+  const ts = new Date(`${date}T12:00:00`).toISOString()
+  const assistantCalls = Array.from({ length: calls }, (_, i) => call(provider, ts, costPerCall, i))
+  const total = calls * costPerCall
+  return {
+    project: `${provider}-p`, projectPath: `/work/${provider}-p`, totalCostUSD: total, totalApiCalls: calls,
+    sessions: [{
+      sessionId: `${provider}-${date}`, project: `${provider}-p`, firstTimestamp: ts, lastTimestamp: ts,
+      totalCostUSD: total, totalInputTokens: 100 * calls, totalOutputTokens: 10 * calls, totalCacheReadTokens: 0, totalCacheWriteTokens: 0,
+      apiCalls: calls,
+      turns: [{ userMessage: 'x', timestamp: ts, sessionId: `${provider}-${date}`, category: 'coding', retries: 0, hasEdits: false, assistantCalls }],
+      modelBreakdown: {}, toolBreakdown: {}, mcpBreakdown: {}, bashBreakdown: {}, categoryBreakdown: {} as never, skillBreakdown: {} as never,
+    }],
+  } as unknown as ProjectSummary
+}
+
+// What the session files say now: copilot has 3 calls ($3) on the settled day
+// where the old version recorded 10 ($8); its 60-day-old day has no sources.
+const sources = (): ProjectSummary[] => [
+  project('copilot', SETTLED_DAY, 3, 1),
+  project('claude', SETTLED_DAY, 2, 1),
+]
+
+async function seedOldCache(version = OLD_VERSION, extra: Record<string, unknown> = {}): Promise<void> {
+  await writeFile(join(ROOT, `daily-cache.v${version}.json`), JSON.stringify({
+    version,
+    savingsConfigHash: getDailyCacheConfigHash(),
+    tzKey: currentTzKey(),
+    lastComputedDate: daysAgo(1),
+    days: [
+      cachedDay(SOURCES_GONE_DAY, { copilot: slice(5, 4) }),
+      cachedDay(SETTLED_DAY, { copilot: slice(10, 8), claude: slice(2, 2) }),
+    ],
+    complete: true,
+    watermarkTrusted: true,
+    ...extra,
+  }))
+}
+
+const lifetime = () => getDateRange('lifetime')
+const parsedProviders = () => parseAllSessions.mock.calls.map(([, provider]) => provider ?? 'all')
+
+async function copilotLifetime() {
+  const d = await buildDurablePeriod(lifetime(), { provider: 'copilot' })
+  return { calls: d.data.calls, cost: d.data.cost }
+}
+
+beforeAll(async () => {
+  await loadPricing()
+})
+
+beforeEach(async () => {
+  process.env['CODEBURN_CACHE_DIR'] = ROOT
+  await rm(ROOT, { recursive: true, force: true })
+  await mkdir(ROOT, { recursive: true })
+  parseAllSessions.mockReset()
+  parseAllSessions.mockImplementation(async (range, provider = 'all') =>
+    filterProjectsByDateRange(sources(), range).filter(p => provider === 'all' || p.sessions[0]!.turns[0]!.assistantCalls[0]!.provider === provider))
+})
+
+afterEach(async () => {
+  await rm(ROOT, { recursive: true, force: true })
+})
+
+describe('provider-filtered reads of a provider pending re-derive', () => {
+  it('report --provider copilot as the first command serves the re-derived days', async () => {
+    await seedOldCache()
+    // 3 re-derived calls on the settled day + 5 carried on the day with no sources.
+    expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
+    const cache = JSON.parse(await readFile(dailyCachePath(), 'utf-8'))
+    expect(cache.pendingRederive).toBeUndefined()
+    expect(cache.complete).toBe(true)
+  })
+
+  it('status --format menubar-json --provider copilot serves the re-derived headline and history', async () => {
+    await seedOldCache()
+    const payload = await buildMenubarPayloadForRange(lifetime(), { provider: 'copilot', optimize: false, timeline: false })
+    expect(payload.current.calls).toBe(8)
+    expect(payload.current.cost).toBeCloseTo(7, 9)
+    const settled = payload.history.daily.find(d => d.date === SETTLED_DAY)
+    expect(settled?.calls).toBe(3)
+    expect(settled?.cost).toBeCloseTo(3, 9)
+  })
+
+  it('the provider-scoped dashboard index serves the re-derived days', async () => {
+    await seedOldCache()
+    const index = await buildDashboardHistoryIndex('copilot', [], [])
+    const { durable } = selectDashboardHistoryIndex(index, 'lifetime')
+    expect(durable.calls).toBe(8)
+    expect(durable.cost).toBeCloseTo(7, 9)
+  })
+
+  it('prints the same copilot figures as a full report does', async () => {
+    await seedOldCache()
+    const filteredFirst = await copilotLifetime()
+    await buildDurablePeriod(lifetime(), { provider: 'all' })
+    expect(await copilotLifetime()).toEqual(filteredFirst)
+  })
+
+  it('a filtered command then a full report leaves the same cache and totals as a full report alone', async () => {
+    await seedOldCache()
+    await copilotLifetime()
+    const afterFiltered = await buildDurablePeriod(lifetime(), { provider: 'all' })
+    const fileAfterFiltered = JSON.parse(await readFile(dailyCachePath(), 'utf-8'))
+
+    await rm(ROOT, { recursive: true, force: true })
+    await mkdir(ROOT, { recursive: true })
+    await seedOldCache()
+    const fullAlone = await buildDurablePeriod(lifetime(), { provider: 'all' })
+    const fileFullAlone = JSON.parse(await readFile(dailyCachePath(), 'utf-8'))
+
+    expect({ calls: afterFiltered.data.calls, cost: afterFiltered.data.cost }).toEqual({ calls: fullAlone.data.calls, cost: fullAlone.data.cost })
+    expect(fileAfterFiltered.days).toEqual(fileFullAlone.days)
+    expect(fileAfterFiltered.pendingRederive).toEqual(fileFullAlone.pendingRederive)
+    expect(fileAfterFiltered.complete).toBe(fileFullAlone.complete)
+  })
+
+  it('keeps the carried day of a pending provider whose sources are gone', async () => {
+    await seedOldCache()
+    await copilotLifetime()
+    const cache = JSON.parse(await readFile(dailyCachePath(), 'utf-8'))
+    const gone = cache.days.find((d: DailyEntry) => d.date === SOURCES_GONE_DAY)
+    expect(gone.providers.copilot.calls).toBe(5)
+    expect(gone.carried).toBe(true)
+  })
+
+  it('two independent module instances re-deriving at once leave a whole file', async () => {
+    await seedOldCache()
+    vi.resetModules()
+    const other = await import('../src/usage-aggregator.js')
+    await Promise.all([
+      copilotLifetime(),
+      other.buildDurablePeriod(lifetime(), { provider: 'all' }),
+      other.buildDurablePeriod(lifetime(), { provider: 'copilot' }),
+    ])
+    const cache = JSON.parse(await readFile(dailyCachePath(), 'utf-8'))
+    expect(cache.version).toBe(DAILY_CACHE_VERSION)
+    expect(cache.pendingRederive).toBeUndefined()
+    expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
+  })
+
+  it('re-derives once: the next filtered command parses only its provider', async () => {
+    await seedOldCache()
+    const t0 = performance.now()
+    await copilotLifetime()
+    const first = performance.now() - t0
+    expect(parsedProviders()).toEqual(['all', 'copilot'])
+
+    parseAllSessions.mockClear()
+    const t1 = performance.now()
+    await copilotLifetime()
+    const second = performance.now() - t1
+    expect(parsedProviders()).toEqual(['copilot'])
+    console.log(`pending filtered command ${first.toFixed(1)}ms, next filtered command ${second.toFixed(1)}ms`)
+  })
+
+  it('a filtered command for a provider that is not pending parses only that provider', async () => {
+    await seedOldCache()
+    await buildDurablePeriod(lifetime(), { provider: 'claude' })
+    expect(parsedProviders()).toEqual(['claude'])
+  })
+
+  it('a cache with nothing pending takes the same path: one provider parse, no write', async () => {
+    await seedOldCache(DAILY_CACHE_VERSION)
+    const path = dailyCachePath()
+    const before = { text: await readFile(path, 'utf-8'), mtimeMs: (await stat(path)).mtimeMs }
+    await new Promise(r => setTimeout(r, 20))
+    await copilotLifetime()
+    expect(parsedProviders()).toEqual(['copilot'])
+    expect(await readFile(path, 'utf-8')).toBe(before.text)
+    expect((await stat(path)).mtimeMs).toBe(before.mtimeMs)
+  })
+})
