@@ -1512,6 +1512,30 @@ describe('Cursor house model pricing', () => {
   }
 })
 
+// #1983: the longest-prefix fallback used to hand a speed-tier id the base
+// model's standard rate (`grok-4.7-high-fast` -> `grok-4.7`), under-reporting
+// spend with no hint. Such ids now stay unpriced; curated fast aliases keep
+// their explicit prices.
+describe('fast speed-tier ids do not borrow the base row by prefix (#1983)', () => {
+  for (const model of ['grok-4.7-fast', 'grok-4.7-build-fast', 'grok-4.7-high-fast', 'composer-2.5-fast']) {
+    it(`${model} stays unpriced`, () => {
+      expect(getModelCosts(model)).toBeNull()
+    })
+  }
+
+  it('the base ids still price through the same rows', () => {
+    expect(getModelCosts('grok-4.7')).not.toBeNull()
+    expect(getModelCosts('grok-4.7-high')).not.toBeNull()
+    expect(getModelCosts('composer-2.5')).not.toBeNull()
+  })
+
+  it('curated fast aliases keep their prices', () => {
+    for (const model of ['grok-4.6-high-fast', 'cursor-grok-4.6-high-fast', 'gpt-5-fast', 'claude-4-7-opus-xhigh-fast']) {
+      expect(getModelCosts(model)).not.toBeNull()
+    }
+  })
+})
+
 // Regression: LiteLLM ships `snowflake/claude-4-opus` ($5/M, a gateway rate),
 // which the bundler strips to a bare `claude-4-opus` snapshot key. Without the
 // alias-precedence guard in getModelCosts, that bare reseller key shadows the
