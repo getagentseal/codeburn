@@ -16,11 +16,11 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { fraction, quotaRequestSignal, readSecureFile, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const CODE_ASSIST_ENDPOINT = 'https://cloudcode-pa.googleapis.com/v1internal'
 const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token'
-const EXPIRED_FOOTER = ['Gemini CLI login expired. Run Gemini CLI once, then refresh.']
+const EXPIRED_FOOTER = stepFooter(['Gemini CLI login expired. Run Gemini CLI once, then refresh.'])
 
 type GeminiCredential = {
   access_token?: string

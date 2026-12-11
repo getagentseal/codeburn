@@ -53,6 +53,17 @@ export async function readClaudeAccount(file: string): Promise<{ accountUuid: st
   }
 }
 
+/** The identity id (see `identityId`) of the account Claude's settings file names for this folder now; undefined when it names none. */
+export async function currentClaudeMarker(configDir: string): Promise<string | undefined> {
+  for (const file of claudeJsonCandidates(configDir)) {
+    const account = await readClaudeAccount(file)
+    if (!account) continue
+    const accountHash = shortHash(account.accountUuid)
+    return account.organizationUuid ? shortHash(account.organizationUuid).slice(0, 6) + accountHash.slice(0, 6) : accountHash
+  }
+  return undefined
+}
+
 export async function readIdentityLog(): Promise<IdentityLog | null> {
   const file = await readExistingTextFile(identityLogPath())
   if (file.status === 'absent') return { version: 1, entries: [], labels: {} }

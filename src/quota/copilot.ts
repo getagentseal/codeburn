@@ -311,6 +311,7 @@ export async function fetchCopilotQuota(options: Partial<CopilotDeps> & { signal
     return { quota: decodeCopilotUsage(await response.json(), apiHost) }
   } catch (error) {
     console.warn(`Copilot quota unavailable from ${apiHost}: ${sanitizeError(error)}`)
+    if (error instanceof SyntaxError) return { quota: { ...empty('transientFailure'), reason: 'unreadableAnswer' as const } }
     return { quota: empty('transientFailure', [`Could not reach ${apiHost}: ${sanitizeError(error)}`]) }
   }
 }

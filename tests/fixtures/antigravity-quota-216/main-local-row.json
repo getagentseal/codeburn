@@ -1,0 +1,31 @@
+{
+  "providers": [
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "available": true,
+      "windows": [
+        {
+          "label": "Gemini Models · Weekly Limit Remaining",
+          "usedPct": 0,
+          "resetsAt": "2026-10-08T11:42:20.000Z"
+        },
+        {
+          "label": "Gemini Models · Five Hour Limit Remaining",
+          "usedPct": 0,
+          "resetsAt": "2026-10-07T03:08:15.000Z"
+        },
+        {
+          "label": "Claude and GPT models · Weekly Limit Remaining",
+          "usedPct": 0,
+          "resetsAt": "2026-10-13T22:08:15.000Z"
+        },
+        {
+          "label": "Claude and GPT models · Five Hour Limit Remaining",
+          "usedPct": 0,
+          "resetsAt": "2026-10-07T03:08:15.000Z"
+        }
+      ]
+    }
+  ]
+}

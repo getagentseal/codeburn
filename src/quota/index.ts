@@ -6,31 +6,41 @@
 // two trees will be deduped in a follow-up once every surface reads the CLI.
 
 import { existsSync } from 'node:fs'
+import os from 'node:os'
 
 import { renderTable } from '../text-table.js'
 import { filterProjectsByClaudeConfigSource, parseAllSessions } from '../parser.js'
-import { discoverClaudeConfigSources, getClaudeConfigDirs, type ClaudeConfigSource } from '../providers/claude.js'
+import { getClaudeConfigDirs, type ClaudeConfigSource } from '../providers/claude.js'
 import { buildPeriodData } from '../usage-aggregator.js'
-import { recordClaudePlan } from '../claude-identity.js'
+import { currentClaudeMarker, readIdentityLog, recordClaudePlan } from '../claude-identity.js'
+import { readConfig } from '../config.js'
+import { accountLabel, accountName, claudeAccounts, cleanLabel } from './accounts.js'
 import { fetchAntigravityQuota } from './antigravity.js'
 import { fetchClaudeQuota } from './claude.js'
 import { fetchClinePassQuota } from './clinepass.js'
 import { fetchCodexQuota } from './codex.js'
 import { fetchCommandCodeQuota } from './commandcode.js'
-import { fetchCopilotQuota } from './copilot.js'
+import { copilotConfigDirs, fetchCopilotQuota } from './copilot.js'
 import { fetchCursorQuota, type CursorKeychainReader } from './cursor.js'
 import { fetchDevinQuota } from './devin.js'
 import { fetchGeminiQuota } from './gemini.js'
 import { fetchGrokQuota } from './grok.js'
 import { fetchGrokbotQuota, grokbotInstalled } from './grokbot.js'
 import { fetchKimiQuota } from './kimi.js'
+import { CLAUDE_ACCOUNT_KEY, loadLastReadings, saveLastReadings, toLastReading, type LastReading } from './last-reading.js'
 import { KEYCHAIN_TIMEOUT_MS, readKeychainPassword, type KeychainOutcome } from './security.js'
-import type { ProviderName, QuotaProvider } from './types.js'
+import { footerHasStep, type ProviderName, type QuotaProvider } from './types.js'
 import type { DateRange } from '../types.js'
 import { fetchZaiQuota } from './zai.js'
 import { fetchZcodeQuota } from './zcode.js'
 
 export type QuotaCommandWindow = { label: string; usedPct: number; resetsAt?: string }
+
+/** A Claude account told apart by the tool's account marker: a hash, never the account id. */
+export type ClaudeAccountRef = { id: string; label: string; /** Set when the label is one the person chose. */ named?: true }
+
+/** Why a row has no live reading. Absent on a live row. */
+export type QuotaState = 'noLogin' | 'appNotRunning' | 'requestRefused' | 'loginExpired' | 'unreadableAnswer' | 'accessDenied' | 'rejected' | 'unavailable'
 
 export type QuotaCommandProvider = {
   id: ProviderName
@@ -41,9 +51,18 @@ export type QuotaCommandProvider = {
   error?: string
   /** Set to 'loginExpired' when the stored login is past its expiry. */
   status?: 'loginExpired'
+  state?: QuotaState
+  /** What is wrong and what to do, in plain words. */
+  message?: string
   /** Provider facts that are not a window, such as Codex's limit-reset credits.
    *  Printed under the provider's rows and carried in `--format json`. */
   notes?: string[]
+  /** The last live reading, kept from an earlier run, when this one could not be read live. */
+  lastReading?: LastReading
+  /** Claude only, once more than one account or folder is known: which account this row is. */
+  account?: ClaudeAccountRef
+  /** Antigravity only: which source gave the reading. */
+  source?: 'cli' | 'local'
 }
 
 /** One Claude config directory's entry in the quota payload. Without `--claude-profiles`
@@ -59,7 +78,12 @@ export type ClaudeProfileReport = {
   windows?: QuotaCommandWindow[]
   error?: string
   status?: 'loginExpired'
+  state?: QuotaState
+  message?: string
   today?: ClaudeProfileToday
+  lastReading?: LastReading
+  account?: ClaudeAccountRef
+  notes?: string[]
 }
 
 /** A profile's today totals, scoped to that config directory's sessions only.
@@ -74,7 +98,16 @@ export type ClaudeProfileToday = {
   cacheWriteTokens: number
 }
 
-export type QuotaReport = { providers: QuotaCommandProvider[]; claudeProfiles?: ClaudeProfileReport[] }
+/** A Claude account seen live before that no read folder shows now. `state` says whether another
+ *  account is known to be signed in, or CodeBurn cannot tell which one is. */
+export type RememberedAccount = { id: string; label: string; state: 'otherAccountSignedIn' | 'signedInAccountUnknown'; lastReading: LastReading }
+
+export type QuotaReport = {
+  providers: QuotaCommandProvider[]
+  claudeProfiles?: ClaudeProfileReport[]
+  /** Claude accounts seen live before that no folder is signed in to now, each with its last reading. */
+  claudeAccounts?: RememberedAccount[]
+}
 export type ProviderReader = (signal: AbortSignal, readCursorKeychain: CursorKeychainReader) => Promise<QuotaProvider>
 
 const READERS: { id: ProviderName; name: string; read: ProviderReader }[] = [
@@ -136,7 +169,87 @@ function toWindows(quota: QuotaProvider): QuotaCommandWindow[] {
   }))
 }
 
-export function toCommandProvider(id: ProviderName, name: string, quota: QuotaProvider): QuotaCommandProvider {
+function tilde(dir: string): string {
+  const home = os.homedir()
+  return dir === home || dir.startsWith(home + '/') || dir.startsWith(home + '\\') ? '~' + dir.slice(home.length) : dir
+}
+
+const NO_LOGIN: Partial<Record<ProviderName, string>> = {
+  antigravity: 'The Antigravity CLI says you are not signed in. Run agy and sign in, then run this again.',
+  codex: 'No Codex login found in ~/.codex or in the Codex app. Sign in with Codex, then run this again.',
+  gemini: 'No Gemini CLI login found in ~/.gemini. Sign in with the Gemini CLI, then run this again.',
+  kimi: 'No Kimi Code login found in ~/.kimi-code. Sign in with Kimi Code, then run this again.',
+  cursor: "No Cursor login found in the Cursor app's data on this machine. Sign in to the Cursor app, then run this again.",
+  zai: 'No Z.ai API key found in ZAI_API_KEY or in ~/.pi/agent/auth.json. Add one, then run this again.',
+  zcode: "No ZCode sign-in found in the ZCode app's data on this machine. Sign in to the ZCode app, then run this again.",
+  grok: 'No Grok login found in ~/.grok. Sign in with the Grok CLI, then run this again.',
+  grokbot: 'No Cursor login found for Grok Bot. Sign in to the Cursor app with the account Grok Bot uses, then run this again.',
+  clinepass: 'No Cline login found in ~/.cline. Sign in with Cline, then run this again.',
+  devin: 'No Devin sign-in found in ~/.cache/devin. Run the Devin CLI once to sign in, then run this again.',
+  commandcode: 'No Command Code login found in ~/.commandcode. Sign in with Command Code, then run this again.',
+}
+
+function noLoginMessage(id: ProviderName, name: string, claudeDir: string | undefined): string {
+  if (id === 'claude') {
+    const where = tilde(claudeDir ?? os.homedir() + '/.claude')
+    return `No Claude Code login found in ${where}${process.platform === 'darwin' ? ' or in the macOS Keychain' : ''}. Sign in with Claude Code, then run this again.`
+  }
+  if (id === 'copilot') {
+    return `No GitHub Copilot login found. CodeBurn looks for the login the Copilot plugin in your editor saves in ${copilotConfigDirs().map(tilde).join(' or ')}. `
+      + 'Sign in to Copilot in your editor, then run this again.'
+  }
+  return NO_LOGIN[id] ?? `No ${name} login found on this machine. Sign in to ${name}, then run this again.`
+}
+
+function stateOf(quota: QuotaProvider): QuotaState | undefined {
+  if (quota.loginExpired) return 'loginExpired'
+  if (quota.reason) return quota.reason
+  switch (quota.connection) {
+    case 'connected': return undefined
+    case 'disconnected': return 'noLogin'
+    case 'accessDenied': return 'accessDenied'
+    case 'terminalFailure': return 'rejected'
+    default: return 'unavailable'
+  }
+}
+
+function sentence(text: string): string {
+  const trimmed = text.trim()
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`
+}
+
+/** Tools CodeBurn reaches with an API key rather than a sign-in. */
+const KEY_BASED: ReadonlySet<ProviderName> = new Set(['zai', 'commandcode', 'clinepass'])
+
+function messageFor(state: QuotaState, id: ProviderName, name: string, quota: QuotaProvider, claudeDir: string | undefined): string {
+  // The adapter's own line says what happened; its desktop wording ("click Retry") gives way to the terminal's.
+  const line = quota.footerLines[0]
+  const detail = line?.replace(/,? then (click Retry|refresh)\.?$/i, ', then run this again.')
+  // A line that already says what to do is printed as it is. Readers tag theirs; an untagged line
+  // counts only when it ends in the desktop "then click Retry" or "then refresh" step.
+  if (detail && state !== 'noLogin' && (footerHasStep(quota.footerLines) || detail !== line)) return detail
+  // Antigravity's signed-out answer is agy's own, replayed for a short while with when it was given.
+  if (detail && state === 'noLogin' && id === 'antigravity' && footerHasStep(quota.footerLines)) return detail
+  switch (state) {
+    case 'noLogin': return noLoginMessage(id, name, claudeDir)
+    case 'appNotRunning': return `${name} is not running, or did not answer. Open ${name} and run this command again.`
+    case 'requestRefused': return `${name} is running, but it refused CodeBurn's request. Open the ${name} desktop app, whose server CodeBurn can read, and run this command again.`
+    case 'loginExpired': return `The ${name} login has expired. Sign in to ${name} again, then run this again.`
+    case 'unreadableAnswer': return `${name} answered, but CodeBurn could not understand the answer. Its format may have changed: update CodeBurn and run this again.`
+    case 'accessDenied': return `${sentence(detail ?? `CodeBurn was not allowed to read the ${name} login.`)} Run this again and allow access when your system asks.`
+    // A sign-in step only when the reader gave no reason of its own: a 4xx with no line is the login.
+    case 'rejected':
+      if (detail && !KEY_BASED.has(id)) return sentence(detail)
+      return `${sentence(detail ?? `${name} turned the request down.`)} ${KEY_BASED.has(id) ? `Check the ${name} API key CodeBurn reads` : `Sign in to ${name} again`}, then run this again.`
+    case 'unavailable': return `${sentence(detail ?? `${name} could not be reached just now.`)} Wait a minute, then run this again.`
+  }
+}
+
+function timedOutRow(id: ProviderName, name: string): QuotaCommandProvider {
+  return { id, name, available: false, windows: [], error: 'Timed out.', state: 'unavailable', message: `${name} did not answer in time. Run this again in a moment.` }
+}
+
+export function toCommandProvider(id: ProviderName, name: string, quota: QuotaProvider, claudeDir?: string): QuotaCommandProvider {
   const error = errorFor(quota)
   // errorFor() only surfaces footerLines on a non-connected state; a connected
   // read (e.g. Grok Bot's "this is the Cursor account's allowance" disclosure)
@@ -148,15 +261,19 @@ export function toCommandProvider(id: ProviderName, name: string, quota: QuotaPr
     ...baseNotes,
     ...(footerNote && !baseNotes.includes(footerNote) ? [footerNote] : []),
   ]
+  const windows = toWindows(quota)
+  const state = stateOf(quota)
   return {
     id,
     name,
     available: quota.connection === 'connected',
     ...(quota.planLabel ? { plan: quota.planLabel } : {}),
-    windows: toWindows(quota),
+    windows,
     ...(error ? { error } : {}),
     ...(quota.loginExpired ? { status: 'loginExpired' as const } : {}),
+    ...(state ? { state, message: messageFor(state, id, name, quota, claudeDir) } : {}),
     ...(notes.length ? { notes } : {}),
+    ...(quota.source ? { source: quota.source } : {}),
   }
 }
 
@@ -205,8 +322,8 @@ export async function claudeTodayBySource(sources: ClaudeConfigSource[]): Promis
 
 function toProfileRow(source: ClaudeConfigSource, quota: QuotaProvider | 'timeout'): ClaudeProfileReport {
   const row: QuotaCommandProvider = quota === 'timeout'
-    ? { id: 'claude', name: source.label, available: false, windows: [], error: 'Timed out.' }
-    : toCommandProvider('claude', source.label, quota)
+    ? timedOutRow('claude', 'Claude')
+    : toCommandProvider('claude', 'Claude', quota, source.path)
   return {
     id: source.id,
     label: source.label,
@@ -216,6 +333,7 @@ function toProfileRow(source: ClaudeConfigSource, quota: QuotaProvider | 'timeou
     windows: row.windows,
     ...(row.error ? { error: row.error } : {}),
     ...(row.status ? { status: row.status } : {}),
+    ...(row.state ? { state: row.state, message: row.message } : {}),
   }
 }
 
@@ -230,13 +348,16 @@ export async function collectQuota(options: {
   claudeProfileReader?: (source: ClaudeConfigSource, signal: AbortSignal) => Promise<QuotaProvider>
   /** Overridable so tests can answer today totals without a parse. */
   claudeToday?: (sources: ClaudeConfigSource[]) => Promise<Map<string, ClaudeProfileToday>>
+  /** Keep each live reading in the cache folder and show the kept one when a live read fails. */
+  remember?: boolean
+  now?: () => Date
 } = {}): Promise<QuotaReport> {
   const readers = options.readers ?? availableReaders()
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const detail = options.claudeProfileDetail ?? 'list'
   // Profiles exist only when two or more config directories are really on disk; a missing
   // directory in CLAUDE_CONFIG_DIRS is not a profile.
-  const discovered = await discoverClaudeConfigSources().catch(() => [])
+  const discovered = await claudeAccounts().catch(() => [])
   const sources = discovered.filter(source => existsSync(source.path))
   const profileSources = sources.length > 1 ? sources : []
   // The claude row reads the first configured directory, so that directory's profile is
@@ -253,9 +374,9 @@ export async function collectQuota(options: {
     try {
       const quota = await Promise.race([entry.read(controller.signal, readCursorKeychain), timedOut])
       if (quota === 'timeout') {
-        return { id: entry.id, name: entry.name, available: false, windows: [], error: 'Timed out.' }
+        return timedOutRow(entry.id, entry.name)
       }
-      return toCommandProvider(entry.id, entry.name, quota)
+      return toCommandProvider(entry.id, entry.name, quota, entry.id === 'claude' ? discovered[0]?.path : undefined)
     } finally {
       clearTimeout(timer)
     }
@@ -314,6 +435,8 @@ export async function collectQuota(options: {
       ...(claudeRow.plan ? { plan: claudeRow.plan } : {}),
       windows: claudeRow.windows,
       ...(claudeRow.error ? { error: claudeRow.error } : {}),
+      ...(claudeRow.status ? { status: claudeRow.status } : {}),
+      ...(claudeRow.state ? { state: claudeRow.state, message: claudeRow.message } : {}),
       ...(profiles.today.get(claudeRowSource.id) ? { today: profiles.today.get(claudeRowSource.id) } : {}),
     }
     claudeProfiles = profileSources.map(source =>
@@ -336,7 +459,141 @@ export async function collectQuota(options: {
       zaiRow.notes = [...(zaiRow.notes ?? []), 'A ZCode app login is also connected; it reads the same z.ai plan endpoint and is hidden as a duplicate.']
     }
   }
-  return claudeProfiles === undefined ? { providers } : { providers, claudeProfiles }
+  const remembered = options.remember
+    ? await rememberReadings(providers, claudeProfiles ?? [], discovered[0], profileSources.length > 0, options.now?.() ?? new Date()).catch(() => [])
+    : []
+  const report: QuotaReport = claudeProfiles === undefined ? { providers } : { providers, claudeProfiles }
+  if (remembered.length > 0) report.claudeAccounts = remembered
+  return report
+}
+
+/** What `codeburn quota` asks for. Each Claude folder's own login is read for the table only when a person
+ *  runs it in a terminal; any other table run reads what origin/main read: the first folder alone. */
+export function quotaCommandOptions(opts: { json: boolean; claudeProfiles?: boolean; tty: boolean }): Parameters<typeof collectQuota>[0] {
+  if (opts.json) return { claudeProfileDetail: opts.claudeProfiles ? 'full' : 'list', remember: true }
+  return opts.tty
+    ? { claudeProfileDetail: 'full', claudeToday: async () => new Map(), remember: true }
+    : { claudeProfileDetail: 'list', remember: true }
+}
+
+const REWRITE_AFTER_MS = 10 * 60_000
+
+/** Provider rows are kept under the provider id. A Claude row is kept under the account Claude's
+ *  settings file names for its folder now, or under the folder's source id when it names none, and
+ *  a stored reading is only ever shown under the key it was stored for. */
+async function rememberReadings(
+  providers: QuotaCommandProvider[],
+  profiles: ClaudeProfileReport[],
+  firstSource: ClaudeConfigSource | undefined,
+  severalFolders: boolean,
+  now: Date,
+): Promise<RememberedAccount[]> {
+  const [{ readings, writable }, config, log] = await Promise.all([loadLastReadings(), readConfig(), readIdentityLog().catch(() => null)])
+  const claude: { row: QuotaCommandProvider | ClaudeProfileReport; sourceId: string; path: string }[] = [
+    ...providers.filter(row => row.id === 'claude' && firstSource)
+      .map(row => ({ row, sourceId: firstSource!.id, path: firstSource!.path })),
+    ...profiles.map(row => ({ row, sourceId: row.id, path: row.path })),
+  ]
+  // A folder that was not read this run says nothing about who is signed in there.
+  const markers = new Map<string, string | undefined>()
+  for (const { row, path } of claude) {
+    if (row.windows !== undefined && !markers.has(path)) markers.set(path, await currentClaudeMarker(path).catch(() => undefined))
+  }
+  const rows = [
+    ...providers.filter(row => row.id !== 'claude').map(row => ({ row, key: row.id as string })),
+    ...claude.map(({ row, sourceId, path }) => {
+      const marker = markers.get(path)
+      return { row, marker, folder: marker ? sourceId : undefined, key: marker ? CLAUDE_ACCOUNT_KEY + marker : sourceId }
+    }),
+  ] as { row: QuotaCommandProvider | ClaudeProfileReport; marker?: string; folder?: string; key: string }[]
+  let changed = false
+  for (const { row, key, folder } of rows) {
+    if (row.windows === undefined) continue
+    // Connected with no limit windows (an unlimited plan) is live: a capped reading kept from before no longer applies.
+    if (row.available && row.windows.length === 0) {
+      if (readings[key]) {
+        delete readings[key]
+        changed = true
+      }
+    } else if (row.available) {
+      // A live Antigravity row without a source is the local server's: its JSON stays as it always was.
+      const source = 'source' in row && row.source ? row.source : row.id === 'antigravity' ? 'local' as const : undefined
+      const reading = toLastReading({ plan: row.plan, windows: row.windows, folder, ...(source ? { source } : {}) }, now)
+      const stored = readings[key]
+      const same = stored && JSON.stringify({ ...stored, at: '' }) === JSON.stringify({ ...reading, at: '' })
+      if (!same || now.getTime() - Date.parse(stored.at) >= REWRITE_AFTER_MS) {
+        readings[key] = reading
+        changed = true
+      }
+    } else if (readings[key]) {
+      row.lastReading = readings[key]
+      if (key.startsWith('claude-config:')) {
+        row.message = `${row.message ?? ''} CodeBurn cannot tell which Claude account is signed in here; the reading below is the last one kept for this folder.`.trim()
+      }
+    }
+  }
+  if (changed && writable) await saveLastReadings(readings)
+  if (claude.length === 0) return []
+  const current = new Set([...markers.values()].filter((m): m is string => !!m))
+  const everyFolderKnown = claude.every(({ row, path }) => row.windows !== undefined && markers.get(path))
+  const stored = Object.keys(readings).filter(key => key.startsWith(CLAUDE_ACCOUNT_KEY)).map(key => key.slice(CLAUDE_ACCOUNT_KEY.length))
+  const known = new Set([...stored, ...current])
+  // A folder read live without a known account may be showing one of the accounts last read there: those
+  // are left out rather than shown twice, and the live row says so.
+  const liveUnknown = new Map(claude
+    .filter(({ row, path }) => row.available && (row.windows?.length ?? 0) > 0 && !markers.get(path))
+    .map(({ row, sourceId }) => [sourceId, row]))
+  const hidden = new Map<string, number>()
+  // A run that reads only the first folder (the piped table, the dock's poll) cannot say an account is signed
+  // in to no folder: it may be signed in to one that was not read, so none is listed.
+  const someFolderUnread = claude.some(({ row }) => row.windows === undefined)
+  const remembered = stored.filter(id => !someFolderUnread && !current.has(id)).filter(id => {
+    const folder = readings[CLAUDE_ACCOUNT_KEY + id]!.folder
+    if (!folder || !liveUnknown.has(folder)) return true
+    hidden.set(folder, (hidden.get(folder) ?? 0) + 1)
+    return false
+  }).map((id): RememberedAccount => ({
+    id,
+    label: accountLabel(config.claudeConfigLabels, log, id, known),
+    state: everyFolderKnown ? 'otherAccountSignedIn' : 'signedInAccountUnknown',
+    lastReading: readings[CLAUDE_ACCOUNT_KEY + id]!,
+  }))
+  for (const [folder, count] of hidden) {
+    const row = liveUnknown.get(folder)!
+    row.notes = [...row.notes ?? [], hiddenAccountsNote(count)]
+  }
+  // One account and one folder keep today's output; past that, each read row says which account it is.
+  if (remembered.length > 0 || severalFolders) {
+    for (const { row, marker } of rows) {
+      if (!marker || row.windows === undefined) continue
+      const named = accountName(config.claudeConfigLabels, log, marker)
+      row.account = named ? { id: marker, label: named, named: true } : { id: marker, label: accountLabel(config.claudeConfigLabels, log, marker, known) }
+    }
+  }
+  return remembered
+}
+
+const KEPT_SOURCE = { cli: 'Source: Antigravity CLI', local: 'Source: Antigravity local server' }
+
+// Notes this branch adds are wrapped; every other note prints on one line, as origin/main prints it.
+const WRAPPED_NOTES = new Set<string>()
+
+export function hiddenAccountsNote(count: number): string {
+  const note = `CodeBurn cannot tell which Claude account this is, so ${count === 1 ? 'one remembered account' : `${count} remembered accounts`} last read here ${count === 1 ? 'is' : 'are'} not listed separately.`
+  WRAPPED_NOTES.add(note)
+  return note
+}
+
+function noteLines(note: string): string[] {
+  return WRAPPED_NOTES.has(note) ? wrap(note) : [note]
+}
+
+function ageLabel(at: Date, now: Date): string {
+  const minutes = Math.round((now.getTime() - at.getTime()) / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.round(minutes / 60)
+  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`
 }
 
 function resetLabel(iso: string | undefined): string {
@@ -345,21 +602,83 @@ function resetLabel(iso: string | undefined): string {
   return Number.isNaN(at.getTime()) ? '' : at.toLocaleString()
 }
 
-export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean } = {}): string {
+/** Message lines short enough that one long message does not widen the whole column. */
+function wrap(text: string, width = 60): string[] {
+  const lines: string[] = []
+  for (const word of text.split(' ')) {
+    const last = lines.length - 1
+    if (last >= 0 && lines[last]!.length + 1 + word.length <= width) lines[last] += ` ${word}`
+    else lines.push(word)
+  }
+  return lines
+}
+
+type QuotaBlock = { id?: string; name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; state?: QuotaState; message?: string; notes?: string[]; lastReading?: LastReading }
+
+/** One row per account: the first live one, else the first. */
+function firstPerAccount<T extends { account?: ClaudeAccountRef; available?: boolean }>(rows: T[]): T[] {
+  const chosen = new Map<string, T>()
+  for (const row of rows) {
+    if (!row.account) continue
+    const kept = chosen.get(row.account.id)
+    if (!kept || (!kept.available && row.available)) chosen.set(row.account.id, row)
+  }
+  return rows.filter(row => !row.account || chosen.get(row.account.id) === row)
+}
+
+export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; now?: Date } = {}): string {
   const rows: string[][] = []
-  for (const provider of report.providers) {
+  const now = opts.now ?? new Date()
+  // Profiles carry windows only once each account was read; then they replace the single claude row.
+  // The same account signed in through two folders is shown once.
+  const accounts = firstPerAccount(report.claudeProfiles?.filter(profile => profile.windows !== undefined) ?? [])
+  const remembered = (report.claudeAccounts ?? []).map((account): QuotaBlock => ({
+    name: `Claude · ${cleanLabel(account.label)}`, windows: [], lastReading: account.lastReading,
+    message: account.state === 'otherAccountSignedIn'
+      ? 'Another account is signed in on this machine now.'
+      : 'CodeBurn cannot tell which account is signed in now. This is the last reading for this account.',
+  }))
+  const blocks = report.providers.flatMap((provider): QuotaBlock[] => {
+    if (provider.id !== 'claude') return [provider]
+    const live: QuotaBlock[] = accounts.length > 0
+      ? accounts.map(profile => ({ ...profile, name: `Claude · ${cleanLabel(profile.account?.named ? profile.account.label : profile.label)}`, windows: profile.windows! }))
+      : [provider.account ? { ...provider, name: `Claude · ${cleanLabel(provider.account.label)}` } : provider]
+    return [...live, ...remembered]
+  })
+  const noLogin: string[] = []
+  for (const provider of blocks) {
+    const last = provider.windows.length === 0 ? provider.lastReading : undefined
+    if (last) {
+      const at = new Date(last.at)
+      const plan = provider.plan ?? last.plan
+      wrap(`Not live: ${provider.message ?? provider.error ?? 'Not connected.'}`)
+        .forEach((line, index) => rows.push([index === 0 ? (plan ? `${provider.name} (${plan})` : provider.name) : '', line, '', '']))
+      rows.push(['', `As of ${at.toLocaleString()} (${ageLabel(at, now)}):`, '', ''])
+      for (const window of last.windows) {
+        const reset = window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now.getTime()
+        rows.push(['', window.label, reset ? '' : `${window.usedPct}%`, reset ? 'Has reset since this reading' : resetLabel(window.resetsAt)])
+      }
+      if (last.source) rows.push(['', KEPT_SOURCE[last.source], '', ''])
+      continue
+    }
     const title = provider.plan ? `${provider.name} (${provider.plan})` : provider.name
     if (provider.windows.length === 0) {
-      rows.push([title, provider.error ?? 'Not connected', '', ''])
+      // Simply no login found prints what origin/main printed, and the footer names it. Antigravity's is agy's own answer.
+      const quiet = provider.state === 'noLogin' && provider.id !== 'antigravity'
+      if (quiet) noLogin.push(provider.name)
+      const lines = quiet ? ['Not connected'] : wrap(provider.message ?? provider.error ?? 'Not connected')
+      lines.forEach((line, index) => rows.push([index === 0 ? title : '', line, '', '']))
       // A provider with no readable window can still hold a fact worth saying.
-      for (const note of provider.notes ?? []) rows.push(['', note, '', ''])
+      for (const note of provider.notes ?? []) noteLines(note).forEach(line => rows.push(['', line, '', '']))
       continue
     }
     provider.windows.forEach((window, index) => {
       rows.push([index === 0 ? title : '', window.label, `${window.usedPct}%`, resetLabel(window.resetsAt)])
     })
-    for (const note of provider.notes ?? []) rows.push(['', note, '', ''])
+    for (const note of provider.notes ?? []) noteLines(note).forEach(line => rows.push(['', line, '', '']))
   }
   const columns = [{ header: 'Provider' }, { header: 'Window' }, { header: 'Used', right: true }, { header: 'Resets' }]
-  return renderTable(columns, rows, { color: opts.color })
+  const table = renderTable(columns, rows, { color: opts.color })
+  return noLogin.length === 0 ? table
+    : `${table}\nNo login found for ${noLogin.join(', ')}. Run codeburn quota --format json to see where CodeBurn looked.`
 }

@@ -21,20 +21,20 @@ import path from 'node:path'
 import {
   cursorAccessTokenFromDatabase,
   cursorDatabasePath,
-  cursorLockedMessage,
+  cursorLockedFooter,
   isCursorSafeStorageToken,
   unwrapCursorStoredToken,
   type CursorKeychainReader,
 } from './cursor.js'
 import { quotaRequestSignal, readKeychainPassword, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const USAGE_ENDPOINT = 'https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus'
 const WINDOW_LABEL = 'Weekly usage'
 const SOURCE_FOOTER = ['Source: Cursor dashboard (the account the Cursor app is signed into)']
-const SIGNED_OUT_FOOTER = ['Sign in to the Cursor app with the account Grok Bot uses, then click Retry.']
-const REJECTED_FOOTER = ['Cursor rejected the current app session. Sign in again, then click Retry.']
-const UNREADABLE_FOOTER = ["Could not read the Cursor app's local session data. Quit and reopen Cursor, then click Retry."]
+const SIGNED_OUT_FOOTER = stepFooter(['Sign in to the Cursor app with the account Grok Bot uses, then click Retry.'])
+const REJECTED_FOOTER = stepFooter(['Cursor rejected the current app session. Sign in again, then click Retry.'])
+const UNREADABLE_FOOTER = stepFooter(["Could not read the Cursor app's local session data. Quit and reopen Cursor, then click Retry."])
 const RATE_LIMITED_FOOTER = ['Cursor rate-limited the quota request.']
 const UNAVAILABLE_FOOTER = ['Grok Bot quota is temporarily unavailable.']
 const PARSE_FOOTER = ['Cursor returned an unrecognized Grok Bot quota response.']
@@ -75,6 +75,11 @@ function defaultDeps(): GrokbotQuotaDeps {
 
 function empty(connection: QuotaProvider['connection'], footerLines: string[] = []): QuotaProvider {
   return { provider: 'grokbot', connection, primary: null, details: [], planLabel: null, footerLines }
+}
+
+/** An answer CodeBurn could not understand: updating CodeBurn is the step, not waiting. */
+function unreadable(): QuotaProvider {
+  return { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' }
 }
 
 function resetsAt(value: unknown): string | null {
@@ -132,9 +137,9 @@ export async function fetchGrokbotQuota(
   if (!token) return { quota: empty('disconnected', SIGNED_OUT_FOOTER) }
 
   // Same consent rule as the Cursor reader: only a caller that says so may raise the prompt.
-  if (isCursorSafeStorageToken(token) && !options.allowKeychain) return { quota: empty('terminalFailure', [cursorLockedMessage()]) }
+  if (isCursorSafeStorageToken(token) && !options.allowKeychain) return { quota: empty('terminalFailure', cursorLockedFooter()) }
   const unwrapped = await unwrapCursorStoredToken(token, deps.readKeychain)
-  if ('locked' in unwrapped) return { quota: empty('terminalFailure', [cursorLockedMessage()]) }
+  if ('locked' in unwrapped) return { quota: empty('terminalFailure', cursorLockedFooter()) }
   token = unwrapped.token
 
   try {
@@ -160,7 +165,7 @@ export async function fetchGrokbotQuota(
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (!response.ok) return { quota: empty('transientFailure', [`Grok Bot answered with error ${response.status}.`]) }
 
     // Never log the body - it carries account data.
     const decoded = decodeGrokbotUsage(await response.json())
@@ -169,10 +174,10 @@ export async function fetchGrokbotQuota(
     // rather than a "sign in to Cursor" affordance.
     if (decoded === 'pooled') return { quota: empty('terminalFailure', POOLED_FOOTER) }
     if (decoded === 'noAllowance') return { quota: empty('terminalFailure', NO_ALLOWANCE_FOOTER) }
-    if (decoded === null) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (decoded === null) return { quota: unreadable() }
     return { quota: decoded }
   } catch (error) {
     console.warn(`Grok Bot quota unavailable: ${sanitizeError(error)}`)
-    return { quota: empty('transientFailure') }
+    return { quota: error instanceof SyntaxError ? unreadable() : empty('transientFailure') }
   }
 }

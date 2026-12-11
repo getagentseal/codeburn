@@ -269,6 +269,7 @@ describe('Antigravity quota', () => {
       execFile: async () => ({ stdout: '  501 /usr/bin/unrelated --flag\n' }),
       request: async () => { throw new Error('the test must not probe a port') },
       platform: 'darwin',
+      findAgy: () => null,
     })
     expect(quota.connection).toBe('disconnected')
   })
@@ -287,6 +288,7 @@ describe('Antigravity quota', () => {
         return { stdout: '' }
       },
       request: async () => { throw new Error('the test must not probe a port') },
+      findAgy: () => null,
     })
 
     expect(quota.connection).toBe('disconnected')
@@ -298,6 +300,7 @@ describe('Antigravity quota', () => {
       + ' --app_data_dir=antigravity --csrf_token=abc --extension_server_port=51234'
     const quota = await fetchAntigravityQuota({
       platform: 'win32',
+      findAgy: () => null,
       execFile: async file => {
         if (/powershell\.exe$/i.test(file)) return { stdout: `${line}\r\n` }
         // netstat, which is how a pid's listening ports are found there.
@@ -362,7 +365,7 @@ describe('quota command envelope', () => {
             { label: 'Weekly', usedPct: 50, resetsAt: '2026-07-19T12:00:00.000Z' },
           ],
         },
-        { id: 'kimi', name: 'Kimi', available: false, windows: [] },
+        { id: 'kimi', name: 'Kimi', available: false, windows: [], state: 'noLogin', message: expect.stringContaining('No Kimi Code login found') },
       ],
     })
     expect(renderQuotaTable(report, { color: false })).toContain('Claude (Max 20x)')
@@ -413,7 +416,10 @@ describe('quota command envelope', () => {
       timeoutMs: 5,
       readers: [{ id: 'gemini', name: 'Gemini', read: () => new Promise<QuotaProvider>(() => {}) }],
     })
-    expect(report.providers).toEqual([{ id: 'gemini', name: 'Gemini', available: false, windows: [], error: 'Timed out.' }])
+    expect(report.providers).toEqual([{
+      id: 'gemini', name: 'Gemini', available: false, windows: [], error: 'Timed out.',
+      state: 'unavailable', message: 'Gemini did not answer in time. Run this again in a moment.',
+    }])
   })
 })
 
@@ -466,7 +472,7 @@ describe('collectQuota claudeProfiles (#1523)', () => {
         },
         {
           id: sources[1].id, label: sources[1].label, path: sources[1].path,
-          available: false, windows: [],
+          available: false, windows: [], state: 'noLogin', message: expect.stringContaining('No Claude Code login found'),
         },
       ])
     })

@@ -18,15 +18,15 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { quotaRequestSignal, readKeychainPassword, sanitizeError, type KeychainOutcome } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const USAGE_ENDPOINT = 'https://cursor.com/api/usage-summary'
 const ACCESS_TOKEN_KEY = 'cursorAuth/accessToken'
 const SOURCE_FOOTER = ['Source: Cursor app']
-const SIGNED_OUT_FOOTER = ['Sign in to the Cursor app, then click Retry.']
-const EXPIRED_FOOTER = ['The Cursor app session is expired or invalid. Sign in again, then click Retry.']
-const REJECTED_FOOTER = ['Cursor rejected the current app session. Sign in again, then click Retry.']
-const UNREADABLE_FOOTER = ["Could not read the Cursor app's local session data. Quit and reopen Cursor, then click Retry."]
+const SIGNED_OUT_FOOTER = stepFooter(['Sign in to the Cursor app, then click Retry.'])
+const EXPIRED_FOOTER = stepFooter(['The Cursor app session is expired or invalid. Sign in again, then click Retry.'])
+const REJECTED_FOOTER = stepFooter(['Cursor rejected the current app session. Sign in again, then click Retry.'])
+const UNREADABLE_FOOTER = stepFooter(["Could not read the Cursor app's local session data. Quit and reopen Cursor, then click Retry."])
 const RATE_LIMITED_FOOTER = ['Cursor rate-limited the quota request.']
 const UNAVAILABLE_FOOTER = ['Cursor is temporarily unavailable.']
 const PARSE_FOOTER = ['Cursor returned an unrecognized quota response.']
@@ -104,6 +104,12 @@ export function cursorLockedMessage(platform: string = process.platform): string
   return `Cursor encrypted its app session, which CodeBurn cannot unlock on ${platform === 'win32' ? 'Windows' : 'Linux'} yet.`
 }
 
+/** The locked-session line as a footer; only the macOS wording carries a step. */
+export function cursorLockedFooter(platform: string = process.platform): string[] {
+  const line = cursorLockedMessage(platform)
+  return platform === 'darwin' ? stepFooter([line]) : [line]
+}
+
 export function isCursorSafeStorageToken(token: string): boolean {
   return token.startsWith(SAFE_STORAGE_PREFIX)
 }
@@ -146,6 +152,11 @@ export async function unwrapCursorStoredToken(
 
 function empty(connection: QuotaProvider['connection'], footerLines: string[] = []): QuotaProvider {
   return { provider: 'cursor', connection, primary: null, details: [], planLabel: null, footerLines }
+}
+
+/** An answer CodeBurn could not understand: updating CodeBurn is the step, not waiting. */
+function unreadable(): QuotaProvider {
+  return { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' }
 }
 
 function num(value: unknown): number | null {
@@ -284,9 +295,9 @@ export async function fetchCursorQuota(options: Partial<CursorDeps> & { signal?:
   if (!token) return { quota: empty('disconnected', SIGNED_OUT_FOOTER) }
 
   // Keychain consent is user-initiated, as for Claude: only a caller that says so may raise the prompt.
-  if (isCursorSafeStorageToken(token) && !options.allowKeychain) return { quota: empty('terminalFailure', [cursorLockedMessage()]) }
+  if (isCursorSafeStorageToken(token) && !options.allowKeychain) return { quota: empty('terminalFailure', cursorLockedFooter()) }
   const unwrapped = await unwrapCursorStoredToken(token, deps.readKeychain)
-  if ('locked' in unwrapped) return { quota: empty('terminalFailure', [cursorLockedMessage()]) }
+  if ('locked' in unwrapped) return { quota: empty('terminalFailure', cursorLockedFooter()) }
   const cookie = cursorSessionCookie(unwrapped.token, deps.now())
   if (cookie === null) return { quota: empty('terminalFailure', EXPIRED_FOOTER) }
 
@@ -305,12 +316,12 @@ export async function fetchCursorQuota(options: Partial<CursorDeps> & { signal?:
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (!response.ok) return { quota: empty('transientFailure', [`Cursor answered with error ${response.status}.`]) }
     // Never log the body - it carries account data.
     const quota = decodeCursorUsage(await response.json())
-    return { quota: quota ?? empty('transientFailure', PARSE_FOOTER) }
+    return { quota: quota ?? unreadable() }
   } catch (error) {
     console.warn(`Cursor quota unavailable: ${sanitizeError(error)}`)
-    return { quota: empty('transientFailure') }
+    return { quota: error instanceof SyntaxError ? unreadable() : empty('transientFailure') }
   }
 }
