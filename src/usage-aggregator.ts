@@ -255,6 +255,14 @@ async function hydrateCache(): Promise<DailyCache> {
   }
 }
 
+/// A provider-scoped read normally loads the cache as-is, but a provider the
+/// cache still owes a re-derive would be served its old version's days, so
+/// that read pays the same hydrate a full report runs.
+export async function loadDailyCacheForProvider(provider: string): Promise<DailyCache> {
+  const cache = await loadDailyCache()
+  return cache.pendingRederive?.includes(provider) ? hydrateCache() : cache
+}
+
 /**
  * Finish the existing durable day cache from an already-normalized lifetime
  * session index. The parser callback is only a range projection of `projects`:
@@ -918,9 +926,10 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
 
   // The shared daily cache is hydrated only by an all-provider request. A
   // provider tab must not turn into a hidden all-provider scan on a cold or
-  // migrating cache; it loads the durable cache as-is and overlays the selected
-  // provider's surviving source data below.
-  const cache = pf === 'all' ? await hydrateCache() : await loadDailyCache()
+  // migrating cache; it loads the durable cache as-is (unless that provider is
+  // pending re-derive) and overlays the selected provider's surviving source
+  // data below.
+  const cache = pf === 'all' ? await hydrateCache() : await loadDailyCacheForProvider(pf)
 
   // The unscoped path parses all providers. A provider-scoped path parses only
   // that provider and overlays its fresh slices onto the durable cache below.
