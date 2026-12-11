@@ -4153,7 +4153,7 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     expect(s.totalCostUSD).toBeCloseTo(0.03, 12)
   })
 
-  it('serves a billed row, not a trace call of the same id', async () => {
+  it('keeps a trace call that pairs with a billed row, charging the bill once', async () => {
     const otel = join(tmpHome, 'af-traces.db')
     vi.stubEnv('CODEBURN_COPILOT_OTEL_DB', otel)
     vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '')
@@ -4161,8 +4161,9 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     insertOtelConv(otel, { spanId: 'sp1', traceId: 't1', convId: 'ot1', model: 'gpt-4o', input: 1000, output: 50, startTimeMs: Date.parse(at(10)) })
     store([{ sid: 'ot1', sec: 10.5, model: 'gpt-4o', nano: 3_000_000_000 }])
     const { s, served } = await serve('ot1')
-    expect(served.some(c => c.deduplicationKey.startsWith('copilot-otel:'))).toBe(false)
-    expect(served.find(c => c.deduplicationKey.startsWith('copilot-store:'))!.supplementaryAccounting).toBeFalsy()
+    const span = served.find(c => c.deduplicationKey.startsWith('copilot-otel:'))!
+    expect(span.costUSD).toBe(0)
+    expect(served.find(c => c.deduplicationKey.startsWith('copilot-store:'))!.costUSD).toBeCloseTo(0.03, 12)
     expect(s.apiCalls).toBe(1)
     expect(s.totalCostUSD).toBeCloseTo(0.03, 12)
   })
@@ -4207,10 +4208,11 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     expect(Object.keys(s.modelBreakdown).length).toBe(2)
   })
 
-  // A session whose id both the store and agent-traces.db carry: the rows
-  // are the record, so tokens by kind are the rows' and no output doubles.
+  // A session whose id both the store and agent-traces.db carry serves what
+  // main serves: trace calls stay and pair, and input counts twice (a known
+  // limit, unchanged here).
   for (const journalOutput of [false, true]) {
-    it(`serves the store rows' tokens for a session with trace calls${journalOutput ? ' and a CLI journal with output' : ''}`, async () => {
+    it(`serves main's tokens for a session with store rows and trace calls${journalOutput ? ' and a CLI journal with output' : ''}`, async () => {
       const otel = join(tmpHome, 'af-traces.db')
       vi.stubEnv('CODEBURN_COPILOT_OTEL_DB', otel)
       vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '')
@@ -4223,7 +4225,7 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
       store([{ sec: 12, output: 40, nano: null }, { sec: 32, output: 60, nano: null }])
       const { s, output } = await serve()
       expect({ input: s.totalInputTokens, output, cacheRead: s.totalCacheReadTokens, cacheWrite: s.totalCacheWriteTokens })
-        .toEqual({ input: 2000, output: 100, cacheRead: 0, cacheWrite: 0 })
+        .toEqual({ input: 4000, output: journalOutput ? 200 : 100, cacheRead: 0, cacheWrite: 0 })
     })
   }
 

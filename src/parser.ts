@@ -4564,7 +4564,6 @@ export async function parseProviderSources(
     nanRollupFallbackTs: Map<string, string>
     sessionEarliestValidTs: Map<string, string>
     agentHostUsageSessions: Set<string>
-    storeUsageSessions: Set<string>
     otelTwinKeys: Set<string>
   } | null = null
   if (providerName === 'copilot') {
@@ -4602,9 +4601,6 @@ export async function parseProviderSources(
     // record of the same requests, so it is left out at serve time. A
     // session-state file with no usage yet keeps the journal.
     const agentHostUsageSessions = new Set<string>()
-    // Sessions with store rows. Trace calls of the same id record the same
-    // requests, and the rows are the record, so the trace calls are left out.
-    const storeUsageSessions = new Set<string>()
     // A chat-session journal or VS Code transcript request that agent-traces.db
     // also recorded holds the same usage under another key, so OTel wins for
     // that request. Spans carry no VS Code request id, so the match is by time
@@ -4671,7 +4667,6 @@ export async function parseProviderSources(
           if ((isStore || basename(cachedPath) === 'events.jsonl') && (c.nanoAiu != null ||
             c.usage.inputTokens + c.usage.outputTokens + c.usage.cacheReadInputTokens + c.usage.cacheCreationInputTokens > 0)) {
             agentHostUsageSessions.add(turn.sessionId)
-            if (isStore) storeUsageSessions.add(turn.sessionId)
           }
           const isRollup = c.deduplicationKey.startsWith(shutdownPrefix)
           const aggKey = `${turn.sessionId}\n${c.model}`
@@ -4685,9 +4680,10 @@ export async function parseProviderSources(
           if (!isStore && !isRollup) {
             const project = c.project ?? sourceProjectByPath.get(cachedPath)
             if (project && !sessionProject.has(turn.sessionId)) sessionProject.set(turn.sessionId, project)
-            // Only session-state journal calls pair with store rows: a chat
-            // session or trace of the same id is another record, never the twin.
-            if (!Number.isNaN(ts) && basename(cachedPath) === 'events.jsonl') {
+            // A chat-session request of the same id is another record of the
+            // agent host's request, never the row's twin, and serve time drops
+            // it: pairing it would take the row's output with it.
+            if (!Number.isNaN(ts) && !c.deduplicationKey.startsWith('copilot-chatsession:')) {
               const apiKey = c.apiCallId ? `${aggKey}\n${c.apiCallId}` : ''
               const call = apiKey ? journalCalls.get(apiKey) : undefined
               if (call) {
@@ -4789,7 +4785,7 @@ export async function parseProviderSources(
         }
       }
     }
-    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, billedTwinKeys, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, storeUsageSessions, otelTwinKeys }
+    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, billedTwinKeys, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
   }
   const copilotServeProject = (sessionId: string): string | undefined =>
     copilotRecon
@@ -4802,8 +4798,7 @@ export async function parseProviderSources(
     const kept: CachedCall[] = []
     for (const c of turn.calls) {
       if (copilotRecon.otelTwinKeys.has(c.deduplicationKey) ||
-        (c.deduplicationKey.startsWith('copilot-chatsession:') && copilotRecon.agentHostUsageSessions.has(turn.sessionId)) ||
-        (c.deduplicationKey.startsWith('copilot-otel:') && copilotRecon.storeUsageSessions.has(turn.sessionId))) {
+        (c.deduplicationKey.startsWith('copilot-chatsession:') && copilotRecon.agentHostUsageSessions.has(turn.sessionId))) {
         changed = true
         continue
       }

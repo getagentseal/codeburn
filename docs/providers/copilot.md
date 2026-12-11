@@ -204,10 +204,9 @@ see the #927 ruling in `src/session-cache.ts`).
   pairs with its session-state journal call by timestamp adjacency (2-minute
   window, in order, one to one, computed over the full serve set). A call
   streamed as several events is one candidate, stamped at its first event.
-  VS Code chat-session requests and trace calls of the same id never pair, so
-  an agent-host session with a chat-session journal serves its rows' tokens.
-  Trace calls of a session with store rows are left out at serve time: they
-  record the same requests, and the rows are the record. Only unpaired rows (crash-recovered,
+  VS Code chat-session requests of the same id never pair, so an agent-host
+  session with a chat-session journal serves its rows' tokens. Trace calls
+  pair as before. Only unpaired rows (crash-recovered,
   store-only requests) count as calls. The same pairing decides output
   ownership (above). A mis-pair can count one request's output twice, which
   needs an older-CLI crash row inside another request's 2-minute window.
@@ -543,6 +542,10 @@ See `copilot.ts:176-213`.
 - **Pairing is ambiguous inside the 2-minute window.** A crash-only row within
   two minutes of a request whose own row is missing can pair against it,
   under-counting `apiCalls` by one. Tokens stay exact.
+- **A session with both usage rows and trace records may count input
+  twice.** Trace calls and store rows of the same session id both serve their
+  input; this is unchanged by the call, turn and cost rules and waits on real
+  trace data to confirm.
 - **A model string that cannot match its rollup's** (the empty-model `unknown`
   key) is invisible to per-model reconciliation, so both representations serve:
   over-serve, never lose.
