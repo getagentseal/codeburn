@@ -1988,12 +1988,23 @@ function trajectoryMetadataRows(filePath: string): Uint8Array[] {
   }
 }
 
-function fileUriPath(uri: string | undefined): string | undefined {
+/**
+ * A file URI's path in the host's form. On Windows a URI with no drive (a
+ * conversation recorded on a POSIX system) keeps its POSIX path, which
+ * fileURLToPath would reject.
+ */
+export function antigravityFileUriPath(uri: string | undefined, windows = process.platform === 'win32'): string | undefined {
   if (!uri?.toLowerCase().startsWith('file://')) return undefined
   try {
-    return fileURLToPath(uri)
+    return fileURLToPath(uri, { windows })
   } catch {
-    return undefined
+    if (!windows) return undefined
+    try {
+      const url = new URL(uri)
+      return url.host ? undefined : decodeURIComponent(url.pathname) || undefined
+    } catch {
+      return undefined
+    }
   }
 }
 
@@ -2007,9 +2018,9 @@ async function extractWorkspace(filePath: string): Promise<AntigravityWorkspace>
   for (const row of rows) {
     const fields = parseProtoFields(row)
     const workspace = parseProtoFields(protoFieldBytes(firstProtoField(fields, 1)) ?? new Uint8Array())
-    const path = fileUriPath(protoFieldText(firstProtoField(workspace, 1)))
-      ?? fileUriPath(protoFieldText(firstProtoField(workspace, 2)))
-      ?? fileUriPath(protoFieldText(firstProtoField(fields, 7)))
+    const path = antigravityFileUriPath(protoFieldText(firstProtoField(workspace, 1)))
+      ?? antigravityFileUriPath(protoFieldText(firstProtoField(workspace, 2)))
+      ?? antigravityFileUriPath(protoFieldText(firstProtoField(fields, 7)))
     const branch = protoFieldText(firstProtoField(workspace, 4))
     if (path) return { path, ...(branch ? { branch } : {}) }
   }
@@ -2024,7 +2035,7 @@ async function extractWorkspace(filePath: string): Promise<AntigravityWorkspace>
   }
 
   const match = text.match(/file:\/\/\/[^\x00-\x1F\x7F"'\s]+/i)
-  return match ? { path: fileUriPath(match[0]) } : {}
+  return match ? { path: antigravityFileUriPath(match[0]) } : {}
 }
 
 /**

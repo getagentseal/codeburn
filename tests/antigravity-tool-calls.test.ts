@@ -3,14 +3,13 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, posix, win32 } from 'path'
-import { pathToFileURL } from 'url'
 import { createRequire } from 'node:module'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { gitInvocations, gitSubcommand, reducedGitCommand } from '../src/bash-utils.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
-import { antigravityLineageForSource, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
+import { antigravityFileUriPath, antigravityLineageForSource, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
 import type { ParsedProviderCall } from '../src/providers/types.js'
 import { isSqliteAvailable } from '../src/sqlite.js'
 import { computeYield } from '../src/yield.js'
@@ -29,7 +28,8 @@ const tag = (field: number, wire: number) => varint(field * 8 + wire)
 const lenField = (field: number, bytes: number[]) => [...tag(field, 2), ...varint(bytes.length), ...bytes]
 const strField = (field: number, str: string) => lenField(field, Array.from(Buffer.from(str, 'utf-8')))
 const intField = (field: number, n: number) => [...tag(field, 0), ...(n < 0 ? [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01] : varint(n))]
-const fileUri = (path: string) => pathToFileURL(path).href
+// The URI the tool writes for a POSIX folder, whatever system runs the test.
+const fileUri = (path: string) => `file://${encodeURI(path)}`
 
 type Step = {
   idx: number
@@ -412,6 +412,21 @@ describe('Antigravity conversation metadata', () => {
     expect([byList!.projectPath, byList!.gitBranch]).toEqual(['/listed', undefined])
     const [byText] = await parseDb({ folder: '/plain/text', gens: [[]] })
     expect([byText!.projectPath, byText!.gitBranch]).toEqual(['/plain/text', undefined])
+  })
+
+  it('reads a file URI in the form of the system it is read on, keeping a drive and never adding one', async () => {
+    const cases: Array<[string, string | undefined, string | undefined]> = [
+      ['file:///c:/work/app', 'c:\\work\\app', '/c:/work/app'],
+      ['file:///c%3A/work/app', 'c:\\work\\app', '/c:/work/app'],
+      ['file:///work/app', '/work/app', '/work/app'],
+      ['file:///work/my%20app', '/work/my app', '/work/my app'],
+      ['file://server/share/app', '\\\\server\\share\\app', undefined],
+      ['https://example.com/app', undefined, undefined],
+    ]
+    for (const [uri, windows, other] of cases) expect([antigravityFileUriPath(uri, true), antigravityFileUriPath(uri, false)], uri).toEqual([windows, other])
+    if (!isSqliteAvailable()) return
+    const [drive] = await parseDb({ metadata: Buffer.from(lenField(1, strField(1, 'file:///c%3A/work/app'))), gens: [[]] })
+    expect(drive!.projectPath).toBe(antigravityFileUriPath('file:///c%3A/work/app'))
   })
 
   it('links a helper to its parent, but not a fork or a battle-mode copy', async () => {
