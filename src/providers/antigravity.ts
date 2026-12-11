@@ -212,6 +212,8 @@ type AntigravityRun = { exec: string; last: number; reason: number }
 const USER_INPUT_STEP_TYPE = 14
 const PLANNER_RESPONSE_STEP_TYPE = 15
 const ERROR_MESSAGE_STEP_TYPE = 17
+const USER_CANCELED_REASON = 2
+const CLIENT_CANCELED_STOP = 16
 
 type TurnTools = {
   tools: string[]
@@ -1220,7 +1222,14 @@ function executorRuns(db: ReturnType<typeof openDatabase>): AntigravityRun[] {
   })
 }
 
-export const antigravitySideData = { stepTimes: toolStepTimes, generationMs, stepDetails, summary: summaryRow, listedParent, metaCwd, folderFromSteps, failure: stepFailure, runs: executorRuns }
+// A planner response's stop reason (payload #20 #12).
+function stopReason(db: ReturnType<typeof openDatabase>, idx: number): number | undefined {
+  const payload = db.query<{ step_payload: Uint8Array | string | null }>('SELECT step_payload FROM steps WHERE idx = ?', [idx])[0]?.step_payload
+  const value = firstProtoField(parseProtoFields(protoFieldBytes(firstProtoField(parseProtoFields(genMetadataDataBytes(payload ?? '')), 20)) ?? new Uint8Array()), 12)?.value
+  return value === undefined ? undefined : Number(value)
+}
+
+export const antigravitySideData = { stepTimes: toolStepTimes, generationMs, stepDetails, summary: summaryRow, listedParent, metaCwd, folderFromSteps, failure: stepFailure, runs: executorRuns, stopReason }
 
 function side<T>(read: () => T): T | undefined {
   try {
@@ -1400,6 +1409,7 @@ function buildCallsFromSqliteGenMetadata(
   promptAt: (idx: number) => string = () => '',
   failureAt: (idx: number) => CallFailure | undefined = () => undefined,
   runs: readonly AntigravityRun[] = [],
+  stopReasonAt: (idx: number) => number | undefined = () => undefined,
 ): ParsedProviderCall[] {
   const calls: ParsedProviderCall[] = []
   const positions: Array<number | undefined> = []
@@ -1407,6 +1417,7 @@ function buildCallsFromSqliteGenMetadata(
   const modelCalls: Array<{ at?: number; time: number; model: string; estimated: boolean }> = []
   // The model a failed attempt (a generation with no tokens) names, by its execution id (#4).
   const attempts = new Map<string, { model: string; estimated: boolean }>()
+  const generations: Array<{ call: ParsedProviderCall; exec?: string; steps: number[] }> = []
 
   for (const row of rows) {
     const rootFields = parseProtoFields(genMetadataDataBytes(row.data))
@@ -1449,8 +1460,22 @@ function buildCallsFromSqliteGenMetadata(
     if (seenResponseIds.has(call.deduplicationKey)) continue
     seenResponseIds.add(call.deduplicationKey)
     calls.push(call)
+    generations.push({ call, exec: protoFieldText(firstProtoField(rootFields, 4)), steps: stepIndices })
     positions.push(stepIndices[0])
     modelCalls.push({ at: stepIndices[0], time: Date.parse(call.timestamp), model: call.model, estimated: call.costIsEstimated === true })
+  }
+
+  // A run the user cancelled (executor_metadata #1 = 2) stopped at its last
+  // call: the last generation of its execution id, else the one holding the
+  // run's last step. A planner response that stopped as the client cancelled
+  // it (#20 #12 = 16) stopped its own call.
+  for (const run of runs) {
+    if (run.reason !== USER_CANCELED_REASON) continue
+    const last = generations.filter(g => g.exec === run.exec).at(-1) ?? generations.find(g => g.steps.includes(run.last))
+    if (last) last.call.interrupted = true
+  }
+  for (const g of generations) {
+    if (g.steps.some(idx => stepMap.get(idx)?.step_type === PLANNER_RESPONSE_STEP_TYPE && side(() => stopReasonAt(idx)) === CLIENT_CANCELED_STOP)) g.call.interrupted = true
   }
 
   // A context-compaction step records its summarization call only in its own
@@ -1723,7 +1748,7 @@ async function parseSqliteGenMetadataCalls(filePath: string, cascadeId: string):
       if (isSqliteBusyError(err)) throw err
     }
 
-    return buildCallsFromSqliteGenMetadata(cascadeId, rows, stepMap, userMessage, idx => antigravityStepResult(db!, idx), idx => antigravityPromptAt(db!, idx), idx => antigravitySideData.failure(db!, idx), side(() => antigravitySideData.runs(db!)) ?? [])
+    return buildCallsFromSqliteGenMetadata(cascadeId, rows, stepMap, userMessage, idx => antigravityStepResult(db!, idx), idx => antigravityPromptAt(db!, idx), idx => antigravitySideData.failure(db!, idx), side(() => antigravitySideData.runs(db!)) ?? [], idx => antigravitySideData.stopReason(db!, idx))
   } catch (err) {
     // Let a transient lock propagate so the run retries this file on the next
     // refresh instead of treating it as empty (see parser.ts busy handling).

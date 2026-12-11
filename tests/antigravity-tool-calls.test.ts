@@ -821,6 +821,21 @@ describe('Antigravity prompts whose model call failed', () => {
   })
 })
 
+describe('Antigravity runs the user cancelled', () => {
+  it('marks the last call of a cancelled run interrupted, by its execution id, else the run\'s last step, and a call the client cancelled', async () => {
+    if (!isSqliteAvailable()) return
+    const step = (idx: number, stop?: number): Step => ({ idx, type: 15, ...(stop !== undefined ? { payload: Buffer.from(lenField(20, intField(12, stop))) } : {}) })
+    const calls = await parseDb({
+      metadata: metadataBlob({ folder: '/w' }),
+      gens: [[1], [2], [3], [4], [5], [6]],
+      execs: ['run-1', 'run-1', 'run-2', 'run-4', 'run-5', 'run-6'],
+      runs: [['run-1', 2, 2], ['run-2', 3, 4], ['run-3', 4, 2], ['run-5', 5, 1], ['run-6', 6, 4]],
+      steps: [step(1), step(2), step(3, 2), step(4), step(5, 18), step(6, 16)],
+    })
+    expect(calls.map(c => c.interrupted ?? false)).toEqual([false, true, false, true, false, true])
+  })
+})
+
 describe('Antigravity ACP conversations', () => {
   const all = { start: new Date('2000-01-01T00:00:00Z'), end: new Date('2100-01-01T00:00:00Z') }
   const callsOf = async (id: string) => {
