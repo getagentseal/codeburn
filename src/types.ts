@@ -173,6 +173,10 @@ export type ParsedApiCall = {
   activeDurationMs?: number
   activeGeneratedTokens?: number
   toolWaitMs?: number
+  /// Antigravity: see ToolStep, and ms from `timestamp` to the end of the
+  /// model's generation.
+  toolSteps?: ToolStep[]
+  generationMs?: number
   /// Supplementary accounting: this call's tokens/cost are real but the call is
   /// not a distinct behavioral request (copilot shutdown rollups and store rows
   /// that pair with an already-counted per-turn call; Hermes observation-time
@@ -197,6 +201,15 @@ export type ParsedApiCall = {
   /// fact, never that the call is unbilled.
   billing?: BillingMode
 }
+
+/// Antigravity: what the conversation recorded about one entry of a call's
+/// `tools`, in the same order. `at`: when the step started (epoch ms); `ms`:
+/// how long it ran, only when both its start and its end were recorded;
+/// `chars`: the size in bytes a file read recorded; `cause`: why the step
+/// failed or stopped, one of TOOL_STEP_CAUSES, with the exit code it recorded.
+export type ToolStep = { at?: number; ms?: number; chars?: number; exitCode?: number; cause?: ToolStepCause }
+export const TOOL_STEP_CAUSES = ['non-zero exit', 'timed out', 'step error', 'canceled', 'interrupted'] as const
+export type ToolStepCause = typeof TOOL_STEP_CAUSES[number]
 
 /// A commit id as git prints it, and how many one shell call may carry.
 export const COMMIT_ID = /^[0-9a-f]{7,64}$/

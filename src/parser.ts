@@ -14,7 +14,7 @@ import { estimateTokensFromChars } from './token-estimate.js'
 import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider, safeDiscoverSessions } from './providers/index.js'
 import { copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
-import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, shouldReparseAntigravitySource } from './providers/antigravity.js'
+import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, resetAntigravitySideData, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { kimicodeLineageForSource } from './providers/kimicode.js'
@@ -3054,6 +3054,8 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
     toolWaitMs: call.toolWaitMs,
+    ...(call.toolSteps ? { toolSteps: call.toolSteps } : {}),
+    ...(call.generationMs !== undefined ? { generationMs: call.generationMs } : {}),
   }
 }
 
@@ -3234,6 +3236,8 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
     toolWaitMs: call.toolWaitMs,
+    ...(call.toolSteps ? { toolSteps: call.toolSteps } : {}),
+    ...(call.generationMs !== undefined ? { generationMs: call.generationMs } : {}),
     ...(call.locAdded ? { locAdded: call.locAdded } : {}),
     ...(call.locRemoved ? { locRemoved: call.locRemoved } : {}),
     ...(call.interrupted ? { interrupted: true } : {}),
@@ -3671,6 +3675,15 @@ function cachedFileNeedsProviderReparse(providerName: string, sourcePath: string
   )
 }
 
+/// Side data: a title reader that fails costs the source only its title.
+function sessionTitleOf(provider: Provider, sourcePath: string): string | undefined {
+  try {
+    return provider.sessionTitle?.(sourcePath)
+  } catch {
+    return undefined
+  }
+}
+
 /// Per-source lineage resolver. Kimi Code and Antigravity record parent/child
 /// evidence on disk outside Claude's own transcript; the rest of the
 /// providers return `undefined` so the install path is a no-op for them
@@ -3941,6 +3954,7 @@ export async function parseProviderSources(
   // before the final flush cannot redirect A's dirty state into (or past) B.
   const antigravityCacheDir = providerName === 'antigravity' ? getCodeburnCacheDir() : undefined
   if (antigravityCacheDir && !readOnly) await preloadAntigravityCache(antigravityCacheDir)
+  if (providerName === 'antigravity') resetAntigravitySideData()
 
   const section = getOrCreateProviderSection(diskCache, providerName)
   if (providerName === 'hermes' && !readOnly) {
@@ -4112,6 +4126,17 @@ export async function parseProviderSources(
   }
   for (const path of stubServed) for (const turn of stubs?.get(path)?.keys ?? []) for (const key of turn) parserDedup.add(key)
 
+  // A title the provider records outside the source can appear after the
+  // source was read; it is refreshed without reading the source again.
+  if (!readOnly && provider.sessionTitle) {
+    for (const { source, cached } of unchangedSources) {
+      const title = sessionTitleOf(provider, source.path)
+      if (!title || title === cached.title) continue
+      cached.title = title
+      markCacheDirty(diskCache, providerName, source.path)
+    }
+  }
+
   // Codex rollouts are the bulk of a cold parse (multi-GB against Claude's
   // hundreds of MB), so whole-file decodes go to worker threads. A file the
   // codex cache can serve exactly, or resume into from a byte offset, stays
@@ -4232,6 +4257,7 @@ export async function parseProviderSources(
         // stays a no-op for them.
         const sourceLineage = await resolveProviderLineage(providerName, source)
         const copyOrigin = provider.copyOrigin?.(source.path)
+        const sessionTitle = sessionTitleOf(provider, source.path)
         const sourceAgentMetadata = {
           ...(source.agentName ? { agentName: source.agentName } : {}),
           ...(source.agentStartedAt ? { agentStartedAt: source.agentStartedAt } : {}),
@@ -4331,8 +4357,9 @@ export async function parseProviderSources(
             // later grows into a parent; re-parsing it then promotes its
             // role to `root` here, never silently drops the field.
             if (sourceLineage) existingEntry.lineage = sourceLineage
+            if (sessionTitle) existingEntry.title = sessionTitle
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(source.durable ? { durable: true } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(source.durable ? { durable: true } : {}) }
           }
         } else {
           // Non-durable: overwrite (clearedPaths already deleted stale entry above)
@@ -4344,8 +4371,9 @@ export async function parseProviderSources(
             existingCacheEntry.turns = [...existingCacheEntry.turns, ...turns]
             if (prLinks.length) existingCacheEntry.prLinks = [...new Set([...(existingCacheEntry.prLinks ?? []), ...prLinks])]
             if (sourceLineage) existingCacheEntry.lineage = sourceLineage
+            if (sessionTitle) existingCacheEntry.title = sessionTitle
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
           }
         }
         if (incomplete) {

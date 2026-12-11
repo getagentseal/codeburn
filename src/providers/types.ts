@@ -1,7 +1,7 @@
 import type { BillingMode } from '../models.js'
 import type { CachedFile } from '../session-cache.js'
 import type { SessionWhy } from '../session-why.js'
-import type { DateRange, SessionSummary, ToolCall } from '../types.js'
+import type { DateRange, SessionSummary, ToolCall, ToolStep } from '../types.js'
 
 export type SessionSource = {
   path: string
@@ -160,6 +160,9 @@ export type ParsedProviderCall = {
   activeDurationMs?: number
   activeGeneratedTokens?: number
   toolWaitMs?: number
+  // Antigravity: see ParsedApiCall.toolSteps / generationMs.
+  toolSteps?: ToolStep[]
+  generationMs?: number
 }
 
 // A directory or database file that a provider's discoverSessions() scans.
@@ -199,6 +202,9 @@ export type Provider = {
   // Optional: what a source records about the files it was copied from. Kept
   // as is on its cache entry (CachedFile.copyOrigin) for copiedCallKeys.
   copyOrigin?(sourcePath: string): unknown
+  // Optional: the session's title as the provider recorded it outside the
+  // source (CachedFile.title).
+  sessionTitle?(sourcePath: string): string | undefined
   // Optional: the keys of cached calls that copy a call another of these files
   // holds. The serve step drops them before counting.
   copiedCallKeys?(files: ReadonlyArray<[string, CachedFile]>): Set<string>

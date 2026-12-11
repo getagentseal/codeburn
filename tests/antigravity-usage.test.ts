@@ -515,6 +515,14 @@ describe('Antigravity results carried over from an older cache version', () => {
     })
   }
 
+  it('serves each unreadable conversation from the newest older file that holds it', async () => {
+    for (const id of ['old-pb', 'newer-pb']) await writeFile(join(conversations, `${id}.pb`), 'opaque')
+    await writeOlder(N - 3, { 'old-pb': rpcCalls('old-pb', 300), 'newer-pb': rpcCalls('newer-pb', 3) })
+    await writeOlder(N - 1, { 'newer-pb': rpcCalls('newer-pb', 100) })
+
+    expect(await served()).toEqual([['newer-pb', 'antigravity:newer-pb:r1', 100], ['old-pb', 'antigravity:old-pb:r1', 300]])
+  })
+
   it('keeps a carried call\'s usage, model, time, keys and prompt exactly as stored', async () => {
     await writeFile(join(conversations, 'old-pb.pb'), 'opaque')
     const stored = rpcCalls('old-pb', 1234)
