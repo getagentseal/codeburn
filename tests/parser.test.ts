@@ -4269,6 +4269,146 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     expect(await servedTurns('s1')).toEqual(fresh)
   })
 
+  it('serves the tool steps of all events of one API call in request order', async () => {
+    await journal([
+      msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 5, toolRequests: [{ toolCallId: 't1', name: 'view', arguments: { path: '/r/a.ts' } }] }),
+      msg(11, { messageId: 'e2', apiCallId: 'x', outputTokens: 5, toolRequests: [{ toolCallId: 't2', name: 'bash', arguments: { command: 'git commit -m "x"' } }] }),
+    ])
+    const { served } = await serve()
+    expect(served).toHaveLength(1)
+    expect(served[0]!.toolSequence).toEqual([[{ tool: 'Read', file: '/r/a.ts' }], [{ tool: 'Bash', command: 'git commit -m "x"' }]])
+  })
+
+  it('gives a re-read of a growing journal the step outcomes a fresh read gives', async () => {
+    const head = [
+      msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 5, toolRequests: [{ toolCallId: 't1', name: 'bash', arguments: { command: 'npm test' } }] }),
+      msg(11, { messageId: 'e2', apiCallId: 'x', outputTokens: 5, toolRequests: [{ toolCallId: 't2', name: 'edit', arguments: { path: '/r/a.ts' } }] }),
+    ]
+    const tail = [
+      ev('tool.execution_complete', 12, { toolCallId: 't1', success: true, shellExecution: { exitCode: 1 } }),
+      ev('tool.execution_complete', 13, { toolCallId: 't2', success: false, error: { code: 'denied' } }),
+    ]
+    await journal(head)
+    expect((await serve()).served[0]!.toolErrors).toBeUndefined()
+    await journal([...head, ...tail])
+    const grown = (await serve()).served
+    await rm(tmpCache, { recursive: true, force: true })
+    expect((await serve()).served).toEqual(grown)
+    expect(grown[0]).toMatchObject({ toolErrors: 2, toolSteps: [{ cause: 'non-zero exit', exitCode: 1 }, { cause: 'denied' }] })
+  })
+
+  it('gives a journal call the request time of the store row it pairs with', async () => {
+    await journal([msg(10, { messageId: 'a', apiCallId: 'a', outputTokens: 5 }), msg(11, { messageId: 'a2', apiCallId: 'a', outputTokens: 5 })])
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(dbPath())
+    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, created_at TEXT);
+      CREATE TABLE assistant_usage_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER,
+        created_at TEXT, total_nano_aiu INTEGER, request_multiplier REAL, initiator TEXT, duration_ms INTEGER);`)
+    db.close()
+    store([{ sec: 11.5, output: 10, nano: null }, { sec: 400, output: 3, nano: null }])
+    const db2 = new DatabaseSync(dbPath())
+    db2.exec('UPDATE assistant_usage_events SET duration_ms = id * 1000')
+    db2.close()
+    const { served } = await serve()
+    const journalCall = served.find(c => c.deduplicationKey.endsWith(':a'))!
+    const rows = served.filter(c => c.deduplicationKey.startsWith('copilot-store:'))
+    expect(journalCall.generationMs).toBe(1000)
+    expect(rows.flatMap(r => r.generationMs ?? [])).toEqual([2000])
+    expect(rows).toHaveLength(2)
+  })
+
+  it('sums the lines changed by all events of one API call, steps with their tools', async () => {
+    await journal([
+      msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 5, toolRequests: [{ toolCallId: 't1', name: 'edit', arguments: { path: '/r/a.ts' } }] }),
+      msg(11, { messageId: 'e2', apiCallId: 'x', outputTokens: 5, toolRequests: [{ toolCallId: 't2', name: 'view', arguments: { path: '/r/b.ts' } }, { toolCallId: 't3', name: 'create', arguments: { path: '/r/c.ts' } }] }),
+      ev('tool.execution_complete', 12, { toolCallId: 't1', success: true, toolTelemetry: { metrics: { linesAdded: 4, linesRemoved: 1 } } }),
+      ev('tool.execution_complete', 13, { toolCallId: 't3', success: false, error: { code: 'failure' }, toolTelemetry: { metrics: { linesAdded: 2 } } }),
+    ])
+    const [call] = (await serve()).served
+    expect(call).toMatchObject({ locAdded: 6, locRemoved: 1, toolErrors: 1, tools: ['Edit', 'Read', 'Write'] })
+    expect(call!.toolSteps).toEqual([{}, {}, { cause: 'failure' }])
+  })
+
+  it('titles a CLI session from its workspace name', async () => {
+    await journal([msg(10, { messageId: 'a', apiCallId: 'a', outputTokens: 5 })])
+    await writeFile(join(stateDir(), 's1', 'workspace.yaml'), 'id: s1\ncwd: /home/user/proj\nname: Ship the parser\n')
+    expect((await serve()).s.title).toBe('Ship the parser')
+  })
+
+  it('serves the session folder and each turn\'s branch', async () => {
+    await journal([
+      ev('session.start', 1, { context: { cwd: '/home/user/proj', branch: 'main' } }),
+      ev('user.message', 5, { content: 'p1', interactionId: 'i1' }), msg(10, { messageId: 'a', apiCallId: 'a', interactionId: 'i1', outputTokens: 5 }),
+      ev('session.context_changed', 20, { branch: 'fix/y' }),
+      ev('user.message', 25, { content: 'p2', interactionId: 'i2' }), msg(30, { messageId: 'b', apiCallId: 'b', interactionId: 'i2', outputTokens: 5 }),
+    ])
+    const { s } = await serve()
+    expect(s.workingDirectory).toBe('/home/user/proj')
+    expect(s.turns.map(t => t.gitBranch)).toEqual(['main', 'fix/y'])
+  })
+
+  it('keeps each step\'s start, length, result size and failure with its own request', async () => {
+    const req = (id: string, name: string, args: Record<string, unknown>) => ({ toolCallId: id, name, arguments: args })
+    const done = (sec: number, id: string, content: string, extra: Record<string, unknown> = {}) =>
+      ev('tool.execution_complete', sec, { toolCallId: id, success: true, result: { content, detailedContent: 'x'.repeat(24) }, ...extra })
+    await journal([
+      msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 5, toolRequests: [req('t1', 'view', { path: '/r/a' }), req('t2', 'bash', { command: 'npm test' })] }),
+      msg(11, { messageId: 'e2', apiCallId: 'x', outputTokens: 5, toolRequests: [req('t3', 'view', { path: '/r/b' }), req('t4', 'edit', { path: '/r/c' })] }),
+      ev('tool.execution_start', 12, { toolCallId: 't3' }),
+      ev('tool.execution_start', 13, { toolCallId: 't1' }),
+      ev('tool.execution_start', 14, { toolCallId: 't4' }),
+      ev('tool.execution_start', 15, { toolCallId: 't2' }),
+      done(20, 't4', 'n'.repeat(9), { success: false, error: { code: 'denied' } }),
+      done(20, 't2', 't'.repeat(20), { shellExecution: { exitCode: 3 } }),
+      done(21, 't1', 'o'.repeat(15)),
+      done(23, 't3', 'h'.repeat(20)),
+    ])
+    const fresh = (await serve()).served
+    const [call] = (await serve()).served
+    expect(call).toEqual(fresh[0])
+    const t = (sec: number) => Date.parse(at(sec))
+    expect(call!.toolSteps).toEqual([
+      { at: t(13), ms: 8000, chars: 15 },
+      { at: t(15), ms: 5000, chars: 20, cause: 'non-zero exit', exitCode: 3 },
+      { at: t(12), ms: 11000, chars: 20 },
+      { at: t(14), ms: 6000, chars: 9, cause: 'denied' },
+    ])
+  })
+
+  it('keeps the project rows main gives: one per name, with or without a recorded folder', async () => {
+    await journal([ev('session.start', 1, { context: { cwd: '/home/user/proj' } }), msg(10, { messageId: 'a', apiCallId: 'a', outputTokens: 5 })])
+    await journal([ev('session.start', 1, { context: { cwd: '/other/proj' } }), msg(20, { messageId: 'b', apiCallId: 'b', outputTokens: 5 })], 's3')
+    await writeFile(join(stateDir(), 's3', 'workspace.yaml'), 'id: s3\ncwd: /other/proj\n')
+    store([{ sid: 's2', sec: 100, nano: null }])
+    clearSessionCache()
+    const projects = await parseAllSessions(undefined, 'copilot')
+    const rows = projects.filter(p => p.project === 'proj')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.sessions.map(x => x.sessionId).sort()).toEqual(['s1', 's2', 's3'])
+    expect(rows[0]!.sessions.find(x => x.sessionId === 's1')!.workingDirectory).toBe('/home/user/proj')
+  })
+
+  it('shows each CLI tool under one name across calls cached before and after the names changed', async () => {
+    const req = (id: string, name: string) => ({ toolCallId: id, name, arguments: { path: '/r/a' } })
+    await journal([msg(10, { messageId: 'a', outputTokens: 5, toolRequests: [req('t1', 'view'), req('t2', 'edit')] })])
+    await serve()
+    // The cache an earlier build wrote: raw names, no tool sequence; its journal is gone.
+    clearSessionCache()
+    const disk = await readCacheOnDisk()
+    for (const file of Object.values(disk.providers['copilot']!.files)) {
+      for (const t of file.turns) for (const c of t.calls) { c.tools = c.tools.map(x => x === 'Read' ? 'view' : x === 'Edit' ? 'edit' : x); delete c.toolSequence }
+    }
+    await writeCacheOnDisk(disk)
+    await rm(join(stateDir(), 's1'), { recursive: true, force: true })
+    await journal([msg(20, { messageId: 'b', outputTokens: 5, toolRequests: [req('t3', 'view')] })], 's2')
+    clearSessionCache()
+    const sessions = (await parseAllSessions(undefined, 'copilot')).flatMap(p => p.sessions)
+    const names = new Set(sessions.flatMap(x => Object.keys(x.toolBreakdown)))
+    expect([...names].sort()).toEqual(['Edit', 'Read'])
+    expect(sessions.find(x => x.sessionId === 's1')!.apiCalls).toBe(1)
+  })
+
   it('keeps an apiCallId that appears in two sessions apart', async () => {
     await journal([msg(10, { messageId: 'a1', apiCallId: 'same', outputTokens: 5 })], 's1')
     await journal([msg(10, { messageId: 'b1', apiCallId: 'same', outputTokens: 7 })], 's2')

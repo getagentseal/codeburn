@@ -362,110 +362,51 @@ describe('copilot provider - JSONL parsing', () => {
     expect(calls[0]!.model).toBe('gpt-4.1')
   })
 
-  it('attributes turns between subagent.started and subagent.completed to the subagent', async () => {
-    // CLI ≥ ~1.0.7x writes subagent.started/completed (not subagent.selected);
-    // event shapes from a real delegating 1.0.78 session. The label must cover
-    // the subagent's turns and clear afterwards, not bleed onto the parent's.
+  it('labels a helper call with the type of the run its parentToolCallId started', async () => {
+    // A CLI journal names its helper calls: a top-level agentId, and
+    // parentToolCallId pointing at the request that started the run. A main
+    // agent call written while the run is open is no helper call.
     const eventsPath = await createSessionDir('sess-subagent-cli', [
       modelChange('claude-sonnet-5'),
       userMessage('delegate a search'),
-      JSON.stringify({
-        type: 'subagent.started',
-        timestamp: '2026-08-07T10:00:11Z',
-        data: { toolCallId: 'toolu_01SZnHjC', agentName: 'explore', agentDisplayName: 'Explore Agent' },
-      }),
-      JSON.stringify({
-        type: 'assistant.message',
-        timestamp: '2026-08-07T10:00:14Z',
-        data: { messageId: 'msg-sub', model: 'claude-haiku-4.5', outputTokens: 197, toolRequests: [] },
-      }),
-      JSON.stringify({
-        type: 'subagent.completed',
-        timestamp: '2026-08-07T10:00:19Z',
-        data: { toolCallId: 'toolu_01SZnHjC', agentName: 'explore', model: 'claude-haiku-4.5', totalTokens: 26435 },
-      }),
-      JSON.stringify({
-        type: 'assistant.message',
-        timestamp: '2026-08-07T10:00:22Z',
-        data: { messageId: 'msg-parent', model: 'claude-sonnet-5', outputTokens: 51, toolRequests: [] },
-      }),
+      JSON.stringify({ type: 'subagent.started', timestamp: '2026-08-07T10:00:11Z', data: { toolCallId: 'toolu_01SZnHjC', agentType: 'explore', agentName: 'Explore Agent' } }),
+      JSON.stringify({ type: 'assistant.message', timestamp: '2026-08-07T10:00:14Z', agentId: 'agent-1', data: { messageId: 'msg-sub', model: 'claude-haiku-4.5', outputTokens: 197, parentToolCallId: 'toolu_01SZnHjC', toolRequests: [] } }),
+      JSON.stringify({ type: 'assistant.message', timestamp: '2026-08-07T10:00:15Z', data: { messageId: 'msg-main-open', model: 'claude-sonnet-5', outputTokens: 20, toolRequests: [] } }),
+      JSON.stringify({ type: 'subagent.completed', timestamp: '2026-08-07T10:00:19Z', data: { toolCallId: 'toolu_01SZnHjC', agentName: 'explore', durationMs: 8000 } }),
+      JSON.stringify({ type: 'assistant.message', timestamp: '2026-08-07T10:00:22Z', data: { messageId: 'msg-parent', model: 'claude-sonnet-5', outputTokens: 51, toolRequests: [] } }),
     ])
 
     const calls = await collectCalls({ path: eventsPath, project: 'test', provider: 'copilot', sourceType: 'jsonl' })
-    const sub = calls.find(c => c.deduplicationKey.endsWith(':msg-sub'))!
-    expect(sub.subagentTypes).toEqual(['explore'])
-    expect(sub.model).toBe('claude-haiku-4.5')
-    const parent = calls.find(c => c.deduplicationKey.endsWith(':msg-parent'))!
-    expect(parent.subagentTypes).toBeUndefined()
+    const byId = (id: string) => calls.find(c => c.deduplicationKey.endsWith(`:${id}`))!
+    expect(byId('msg-sub').subagentTypes).toEqual(['explore'])
+    expect(byId('msg-sub').model).toBe('claude-haiku-4.5')
+    expect(byId('msg-main-open').subagentTypes).toBeUndefined()
+    expect(byId('msg-parent').subagentTypes).toBeUndefined()
   })
 
-  it('completing a nested subagent restores the outer label, matched by toolCallId', async () => {
-    const started = (id: string, name: string) =>
-      JSON.stringify({ type: 'subagent.started', timestamp: '2026-08-07T10:00:11Z', data: { toolCallId: id, agentName: name } })
-    const completed = (id: string) =>
-      JSON.stringify({ type: 'subagent.completed', timestamp: '2026-08-07T10:00:19Z', data: { toolCallId: id, agentName: 'x' } })
-    const msg = (messageId: string, outputTokens = 10) =>
-      JSON.stringify({ type: 'assistant.message', timestamp: '2026-08-07T10:00:14Z', data: { messageId, model: 'claude-sonnet-5', outputTokens, toolRequests: [] } })
+  it('labels helper calls of nested runs each by their own run', async () => {
+    const started = (id: string, type: string) =>
+      JSON.stringify({ type: 'subagent.started', timestamp: '2026-08-07T10:00:11Z', data: { toolCallId: id, agentType: type, agentName: type } })
+    const helper = (messageId: string, parent: string) =>
+      JSON.stringify({ type: 'assistant.message', timestamp: '2026-08-07T10:00:14Z', agentId: `agent-${parent}`, data: { messageId, model: 'claude-sonnet-5', outputTokens: 10, parentToolCallId: parent, toolRequests: [] } })
 
     const eventsPath = await createSessionDir('sess-subagent-nested', [
       modelChange('claude-sonnet-5'),
       started('call-A', 'explore'),
       started('call-B', 'plan'),
-      msg('msg-inner'),      // while B runs → 'plan'
-      completed('call-B'),
-      msg('msg-outer'),      // B done, A still active → 'explore', NOT unlabeled
-      completed('call-A'),
-      msg('msg-after'),      // all done → no label
+      helper('msg-inner', 'call-B'),
+      helper('msg-outer', 'call-A'),
+      helper('msg-unknown-run', 'call-Z'),
     ])
 
     const calls = await collectCalls({ path: eventsPath, project: 'test', provider: 'copilot', sourceType: 'jsonl' })
     const byId = (id: string) => calls.find(c => c.deduplicationKey.endsWith(`:${id}`))!
     expect(byId('msg-inner').subagentTypes).toEqual(['plan'])
     expect(byId('msg-outer').subagentTypes).toEqual(['explore'])
-    expect(byId('msg-after').subagentTypes).toBeUndefined()
+    expect(byId('msg-unknown-run').subagentTypes).toBeUndefined()
   })
 
-  it('ignores a completed event whose non-empty toolCallId matches no active run', async () => {
-    // A completion for a run we never saw start must not evict an unrelated
-    // active run; only a genuinely ID-less completion may pop the stack.
-    const eventsPath = await createSessionDir('sess-subagent-unmatched', [
-      modelChange('claude-sonnet-5'),
-      JSON.stringify({
-        type: 'subagent.started',
-        timestamp: '2026-08-07T10:00:11Z',
-        data: { toolCallId: 'call-A', agentName: 'explore' },
-      }),
-      JSON.stringify({
-        type: 'subagent.completed',
-        timestamp: '2026-08-07T10:00:12Z',
-        data: { toolCallId: 'call-unknown', agentName: 'phantom' },
-      }),
-      JSON.stringify({
-        type: 'assistant.message',
-        timestamp: '2026-08-07T10:00:14Z',
-        data: { messageId: 'msg-1', model: 'claude-sonnet-5', outputTokens: 10, toolRequests: [] },
-      }),
-      JSON.stringify({
-        type: 'subagent.completed',
-        timestamp: '2026-08-07T10:00:15Z',
-        data: { agentName: 'legacy-no-id' },
-      }),
-      JSON.stringify({
-        type: 'assistant.message',
-        timestamp: '2026-08-07T10:00:16Z',
-        data: { messageId: 'msg-2', model: 'claude-sonnet-5', outputTokens: 12, toolRequests: [] },
-      }),
-    ])
-
-    const calls = await collectCalls({ path: eventsPath, project: 'test', provider: 'copilot', sourceType: 'jsonl' })
-    // The unmatched completion left 'explore' active…
-    expect(calls.find(c => c.deduplicationKey.endsWith(':msg-1'))!.subagentTypes).toEqual(['explore'])
-    // …and the ID-less completion (legacy shape) ended it.
-    expect(calls.find(c => c.deduplicationKey.endsWith(':msg-2'))!.subagentTypes).toBeUndefined()
-  })
-
-  it('keeps subagent.selected sticky when no completed event ever arrives', async () => {
-    // Older CLIs only write subagent.selected; nothing clears it.
+  it('does not label CLI calls by subagent.selected', async () => {
     const eventsPath = await createSessionDir('sess-subagent-selected', [
       modelChange('claude-sonnet-5'),
       JSON.stringify({ type: 'subagent.selected', data: { agentName: 'refactor' } }),
@@ -473,7 +414,7 @@ describe('copilot provider - JSONL parsing', () => {
       assistantMessage({ messageId: 'msg-2', outputTokens: 30, timestamp: '2026-04-15T10:01:00Z' }),
     ])
     const calls = await collectCalls({ path: eventsPath, project: 'test', provider: 'copilot', sourceType: 'jsonl' })
-    expect(calls.map(c => c.subagentTypes)).toEqual([['refactor'], ['refactor']])
+    expect(calls.map(c => c.subagentTypes)).toEqual([undefined, undefined])
     expect(calls.map(c => c.costIsEstimated)).toEqual([undefined, undefined])
   })
 
@@ -662,6 +603,222 @@ describe('copilot provider - API call and prompt ids', () => {
       [undefined, 'no id prompt'],
       ['int-1#1', 'reused id'],
     ])
+  })
+})
+
+describe('copilot provider - CLI tool steps', () => {
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'copilot-test-'))
+  })
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  const at = (ms: number) => new Date(Date.UTC(2026, 3, 15, 10, 0, 0) + ms).toISOString()
+  const event = (type: string, ms: number, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ type, timestamp: at(ms), id: `ev-${type}-${ms}`, data, ...extra })
+  const request = (toolCallId: string, name: string, args: Record<string, unknown> = {}) => ({ toolCallId, name, arguments: args })
+  const parse = async (lines: string[], sessionId = 'sess-steps') =>
+    collectCalls({ path: await createSessionDir(sessionId, [modelChange('claude-sonnet-4.5'), ...lines]), project: 'test', provider: 'copilot' })
+
+  it('keeps each request as one tool sequence entry, in order, with its file or command', async () => {
+    const longCommand = `echo ${'x'.repeat(20_000)}`
+    const calls = await parse([
+      event('assistant.message', 1000, { messageId: 'm1', toolRequests: [
+        request('t1', 'view', { path: '/repo/a.ts' }),
+        request('t2', 'edit', { path: '/repo/b.ts', old_str: 'a', new_str: 'b' }),
+        request('t3', 'create', { path: 'C:\\repo\\c.ts' }),
+        request('t4', 'read_file', { filePath: '/repo/d.ts' }),
+        request('t5', 'rg', { pattern: 'x', paths: ['/repo'] }),
+        request('t6', 'bash', { command: 'git status && npm test' }),
+        request('t7', 'bash', { command: longCommand }),
+        request('t8', 'task', { agent_type: 'explore', prompt: 'look' }),
+      ] }),
+    ])
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.toolSequence).toEqual([
+      [{ tool: 'Read', file: '/repo/a.ts' }],
+      [{ tool: 'Edit', file: '/repo/b.ts' }],
+      [{ tool: 'Write', file: 'C:\\repo\\c.ts' }],
+      [{ tool: 'Read', file: '/repo/d.ts' }],
+      [{ tool: 'rg' }],
+      [{ tool: 'Bash', command: 'git status && npm test' }],
+      [{ tool: 'Bash', command: longCommand.slice(0, 16_000) }],
+      [{ tool: 'task' }],
+    ])
+    expect(calls[0]!.bashCommands).toEqual(['git', 'npm', 'echo'])
+    expect(calls[0]!.tools).toEqual(['Read', 'Edit', 'Write', 'Read', 'rg', 'Bash', 'Bash', 'task'])
+  })
+
+  const complete = (ms: number, toolCallId: string, data: Record<string, unknown>) =>
+    event('tool.execution_complete', ms, { toolCallId, ...data })
+
+  it('marks a step failed when it did not succeed or its shell exited non-zero, with a fixed cause and no error text', async () => {
+    const calls = await parse([
+      event('assistant.message', 1000, { messageId: 'm1', toolRequests: [
+        request('t1', 'bash', { command: 'rm -rf build' }),
+        request('t2', 'edit', { path: '/repo/a.ts' }),
+        request('t3', 'bash', { command: 'npm test' }),
+        request('t4', 'bash', { command: 'ls' }),
+        request('t5', 'view', { path: '/repo/b.ts' }),
+        request('t6', 'view', { path: '/repo/c.ts' }),
+      ] }),
+      complete(1100, 't1', { success: false, error: { code: 'denied', message: 'SECRET-DENIED-TEXT' } }),
+      complete(1200, 't2', { success: false, error: { code: 'failure', message: 'SECRET-FAILURE-TEXT' } }),
+      complete(1300, 't3', { success: true, shellExecution: { exitCode: 2 }, result: { content: 'SECRET-OUTPUT' } }),
+      complete(1400, 't4', { success: true, shellExecution: { exitCode: 0 } }),
+      complete(1500, 't5', { success: true, shellExecution: 'not an object' }),
+      JSON.stringify({ type: 'tool.execution_complete', timestamp: at(1600), data: null }),
+    ])
+
+    expect(calls[0]!.toolSteps).toEqual([{ cause: 'denied' }, { cause: 'failure' }, { cause: 'non-zero exit', exitCode: 2, chars: 13 }, {}, {}, {}])
+    expect(calls[0]!.toolErrors).toBe(3)
+    expect(JSON.stringify(calls)).not.toMatch(/SECRET/)
+  })
+
+  it('times a step from its start and complete events', async () => {
+    const calls = await parse([
+      event('assistant.message', 1000, { messageId: 'm1', toolRequests: [
+        request('t1', 'bash', { command: 'make' }), request('t2', 'view', { path: '/r/a' }), request('t3', 'view', { path: '/r/b' }),
+      ] }),
+      event('tool.execution_start', 1100, { toolCallId: 't1', toolName: 'bash' }),
+      event('tool.execution_start', 1150, { toolCallId: 't2', toolName: 'view' }),
+      complete(1500, 't1', { success: true }),
+      complete(1600, 't3', { success: true }),
+    ])
+    const start = Date.parse(at(1100))
+    expect(calls[0]!.toolSteps).toEqual([{ at: start, ms: 400 }, { at: start + 50 }, {}])
+  })
+
+  it('sums the lines added and removed by the call\'s edit and create steps', async () => {
+    const calls = await parse([
+      event('assistant.message', 1000, { messageId: 'm1', toolRequests: [
+        request('t1', 'edit', { path: '/r/a' }), request('t2', 'create', { path: '/r/b' }), request('t3', 'bash', { command: 'x' }),
+      ] }),
+      complete(1100, 't1', { success: true, toolTelemetry: { metrics: { linesAdded: 3, linesRemoved: 2 } } }),
+      complete(1200, 't2', { success: true, toolTelemetry: { metrics: { linesAdded: 10, linesRemoved: 0 } } }),
+      complete(1300, 't3', { success: true, toolTelemetry: { metrics: { linesAdded: 99 } } }),
+    ])
+    expect([calls[0]!.locAdded, calls[0]!.locRemoved]).toEqual([13, 2])
+  })
+
+  it('gives each call the session folder and the branch in force when it was made', async () => {
+    const calls = await collectCalls({ path: await createSessionDir('sess-ctx', [
+      event('session.start', 0, { selectedModel: 'gpt-4.1', context: { cwd: 'C:\\Users\\dev\\repo', branch: 'main', gitRoot: 'C:\\Users\\dev\\repo' } }),
+      event('assistant.message', 1000, { messageId: 'm1', outputTokens: 5, toolRequests: [] }),
+      event('session.context_changed', 1500, { cwd: 'C:\\Users\\dev\\repo', branch: 'feature/x' }),
+      event('assistant.message', 2000, { messageId: 'm2', outputTokens: 5, toolRequests: [] }),
+    ], '/yaml/cwd'), project: 'test', provider: 'copilot' })
+    expect(calls.map(c => [c.workingDirectory, c.gitBranch])).toEqual([['C:\\Users\\dev\\repo', 'main'], ['C:\\Users\\dev\\repo', 'feature/x']])
+
+    const fromYaml = await parse([event('assistant.message', 1000, { messageId: 'm1', outputTokens: 5, toolRequests: [] })], 'sess-yaml')
+    expect(fromYaml.map(c => [c.workingDirectory, c.gitBranch])).toEqual([['/home/user/myproject', undefined]])
+  })
+
+  it('marks the last call of a turn the user aborted as interrupted', async () => {
+    const turnStart = (ms: number, id: string) => JSON.stringify({ type: 'assistant.turn_start', timestamp: at(ms), id, data: { turnId: '0' } })
+    const calls = await parse([
+      turnStart(500, 'ts-1'),
+      event('assistant.message', 1000, { messageId: 'm1', outputTokens: 5, toolRequests: [] }),
+      event('assistant.message', 1100, { messageId: 'm2', outputTokens: 5, toolRequests: [] }),
+      turnStart(2000, 'ts-2'),
+      event('assistant.message', 2100, { messageId: 'm3', outputTokens: 5, toolRequests: [] }),
+      JSON.stringify({ type: 'abort', timestamp: at(1200), id: 'ab-1', parentId: 'ts-1', data: { reason: 'user_initiated' } }),
+      JSON.stringify({ type: 'abort', timestamp: at(2200), id: 'ab-2', parentId: 'ts-2', data: { reason: 'other' } }),
+    ])
+    expect(calls.map(c => c.interrupted)).toEqual([undefined, true, undefined])
+  })
+
+  it('keeps the length of a step\'s result, never the result', async () => {
+    const calls = await parse([
+      event('assistant.message', 1000, { messageId: 'm1', toolRequests: [request('t1', 'view', { path: '/r/a' }), request('t2', 'bash', { command: 'ls' })] }),
+      complete(1100, 't1', { success: true, result: { content: 'SECRET-FILE-BODY', detailedContent: 'SECRET-DETAIL' } }),
+      complete(1200, 't2', { success: true, result: { content: 42 } }),
+    ])
+    expect(calls[0]!.toolSteps).toEqual([{ chars: 'SECRET-FILE-BODY'.length }, {}])
+    expect(JSON.stringify(calls)).not.toMatch(/SECRET/)
+  })
+
+  it('attaches a completion to its request\'s call however many events lie between', async () => {
+    const calls = await parse([
+      event('assistant.message', 1000, { messageId: 'm1', toolRequests: [request('t1', 'bash', { command: 'make' })] }),
+      event('assistant.message', 2000, { messageId: 'm2', toolRequests: [request('t2', 'view', { path: '/r/a' })] }),
+      complete(3000, 't1', { success: false, error: { code: 'failure' } }),
+    ])
+    expect(calls.map(c => [c.toolSteps, c.toolErrors])).toEqual([[[{ cause: 'failure' }], 1], [undefined, undefined]])
+  })
+})
+
+describe('copilot provider - CLI session title', () => {
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'copilot-test-'))
+  })
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('takes the store summary, else the first line of the workspace name, capped like a Claude Code title', async () => {
+    const write = async (id: string, yaml: string) => {
+      await mkdir(join(tmpDir, id), { recursive: true })
+      await writeFile(join(tmpDir, id, 'workspace.yaml'), yaml)
+      await writeFile(join(tmpDir, id, 'events.jsonl'), '')
+      return join(tmpDir, id, 'events.jsonl')
+    }
+    const a = await write('s-a', 'cwd: /r\nname: From yaml\n')
+    const b = await write('s-b', 'cwd: /r\nname: "First line\\nsecond line"\n')
+    const c = await write('s-c', 'cwd: /r\nname: |\n  Block first\n  Block second\n')
+    const d = await write('s-d', 'cwd: /r\n')
+    const e = await write('s-e', 'cwd: /r\n')
+    const storePath = join(tmpDir, 'store.db')
+    if (isSqliteAvailable()) {
+      const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as { DatabaseSync: new (path: string) => { exec(sql: string): void; close(): void } }
+      const db = new DatabaseSync(storePath)
+      db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, summary TEXT);
+        INSERT INTO sessions (id, summary) VALUES ('s-a', '  Fix the login flow  '), ('s-e', '${'y'.repeat(300)}');`)
+      db.close()
+    }
+    const title = createCopilotProvider(tmpDir, undefined, undefined, undefined, storePath).sessionTitle!
+    expect([title(a), title(b), title(c), title(d)]).toEqual([
+      isSqliteAvailable() ? 'Fix the login flow' : 'From yaml', 'First line', 'Block first', undefined,
+    ])
+    if (isSqliteAvailable()) expect(title(e)).toBe('y'.repeat(200))
+    expect(title(join(tmpDir, 'transcripts', 'x.jsonl'))).toBeUndefined()
+  })
+})
+
+describe.skipIf(!isSqliteAvailable())('copilot provider - CLI session title from a locked store', () => {
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'copilot-test-'))
+  })
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('reads the store again after a failed read instead of keeping no titles', async () => {
+    await mkdir(join(tmpDir, 's-a'), { recursive: true })
+    await writeFile(join(tmpDir, 's-a', 'workspace.yaml'), 'cwd: /r\nname: From yaml\n')
+    await writeFile(join(tmpDir, 's-a', 'events.jsonl'), '')
+    const storePath = join(tmpDir, 'store.db')
+    type Db = { exec(sql: string): void; close(): void }
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as { DatabaseSync: new (path: string) => Db }
+    const db = new DatabaseSync(storePath)
+    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, summary TEXT); INSERT INTO sessions (id, summary) VALUES ('s-a', 'From the store');`)
+    db.close()
+    const holder = new DatabaseSync(storePath)
+    holder.exec('BEGIN EXCLUSIVE')
+    const title = createCopilotProvider(tmpDir, undefined, undefined, undefined, storePath).sessionTitle!
+    const path = join(tmpDir, 's-a', 'events.jsonl')
+
+    expect(title(path)).toBe('From yaml')
+    holder.exec('ROLLBACK')
+    holder.close()
+    vi.useFakeTimers({ now: Date.now() + 31_000, toFake: ['Date'] })
+    expect(title(path)).toBe('From the store')
   })
 })
 

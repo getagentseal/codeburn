@@ -61,7 +61,9 @@
 import { readdir, stat } from 'fs/promises'
 import { homedir, platform } from 'os'
 import { join, basename, dirname, posix, win32 } from 'path'
-import { existsSync } from 'fs'
+import { existsSync, readFileSync, statSync } from 'fs'
+import { flatString } from '../content-utils.js'
+import { isSqliteAvailable, openDatabase } from '../sqlite.js'
 import { getEditorDataDir } from '../editor-data-dir.js'
 import { createHash } from 'crypto'
 import { readSessionFile } from '../fs-utils.js'
@@ -69,6 +71,7 @@ import { calculateCost, modelKeyMatches, ownValue } from '../models.js'
 import { NANO_AIU_PER_CREDIT, creditsToUsd, nanoAiuToCredits } from '../copilot-aiu.js'
 import { extractBashCommands } from '../bash-utils.js'
 import { estimateTokens } from '../context-tree.js'
+import { BASH_COMMAND_CAP, FILE_PATH_CAP, type ToolCall, type ToolStep } from '../types.js'
 import type {
   Provider,
   ProbeRoot,
@@ -850,6 +853,90 @@ const modelDisplayEntries = Object.entries(modelDisplayNames).sort(
 // these, we extract the `arguments.command` string into bashCommands[].
 const BASH_TOOL_NAMES = new Set(['bash', 'run_in_terminal', 'runInTerminal', 'runCommand'])
 
+// A CLI tool request awaiting its completion: the call it belongs to and its
+// place among the call's tools.
+type CliToolRequest = { call: ParsedProviderCall; index: number; name: string; completed?: boolean; startedAt?: number }
+
+// Side data: what a journal records about a call besides the call (tool
+// outcomes and times). A reader that throws loses only its own piece.
+function copilotSide<T>(read: () => T): T | undefined {
+  try {
+    return read()
+  } catch {
+    return undefined
+  }
+}
+
+function toolStepOf(request: CliToolRequest): ToolStep {
+  const steps = (request.call.toolSteps ??= request.call.tools.map(() => ({})))
+  return steps[request.index]!
+}
+
+// tool.execution_start: when the step started.
+function recordToolStart(requests: Map<string, CliToolRequest>, data: unknown, timestamp: string | undefined): void {
+  if (!isRecord(data) || typeof data['toolCallId'] !== 'string') return
+  const request = requests.get(data['toolCallId'])
+  const at = Date.parse(timestamp ?? '')
+  if (!request || request.startedAt !== undefined || Number.isNaN(at)) return
+  request.startedAt = at
+  toolStepOf(request).at = at
+}
+
+// tool.execution_complete: how long the step ran, the size of its result
+// (never the result), the lines an edit or create changed; a step failed when `success` is false (labelled by
+// its error code) or its shell exited non-zero. Error text is never kept.
+function recordToolCompletion(requests: Map<string, CliToolRequest>, data: unknown, timestamp: string | undefined): void {
+  if (!isRecord(data) || typeof data['toolCallId'] !== 'string') return
+  const request = requests.get(data['toolCallId'])
+  if (!request || request.completed) return
+  request.completed = true
+  const step = toolStepOf(request)
+  const ended = Date.parse(timestamp ?? '')
+  if (request.startedAt !== undefined && ended >= request.startedAt) step.ms = ended - request.startedAt
+  const result = data['result']
+  if (isRecord(result) && typeof result['content'] === 'string' && result['content']) step.chars = result['content'].length
+  const telemetry = data['toolTelemetry']
+  const metrics = isRecord(telemetry) ? telemetry['metrics'] : undefined
+  if ((request.name === 'edit' || request.name === 'create') && isRecord(metrics)) {
+    const added = metrics['linesAdded']
+    const removed = metrics['linesRemoved']
+    if (typeof added === 'number' && Number.isInteger(added) && added > 0) request.call.locAdded = (request.call.locAdded ?? 0) + added
+    if (typeof removed === 'number' && Number.isInteger(removed) && removed > 0) request.call.locRemoved = (request.call.locRemoved ?? 0) + removed
+  }
+  const shell = data['shellExecution']
+  const exitCode = isRecord(shell) && typeof shell['exitCode'] === 'number' && Number.isInteger(shell['exitCode']) ? shell['exitCode'] : undefined
+  const error = data['error']
+  const cause = data['success'] === false ? (isRecord(error) && error['code'] === 'denied' ? 'denied' : 'failure')
+    : exitCode !== undefined && exitCode !== 0 ? 'non-zero exit' : undefined
+  if (!cause) return
+  step.cause = cause
+  if (exitCode) step.exitCode = exitCode
+  request.call.toolErrors = (request.call.toolErrors ?? 0) + 1
+}
+
+// CLI session-state tools that read, edit or write a file, under the names
+// every other reader uses.
+export const CLI_TOOL_NAMES: Record<string, string> = { view: 'Read', edit: 'Edit', create: 'Write' }
+
+function cliToolName(name: string): string {
+  return ownValue(CLI_TOOL_NAMES, name) ?? normalizeTool(name)
+}
+
+// CLI session-state tools whose argument names a file, and the argument.
+const CLI_FILE_ARGS: Record<string, string> = { view: 'path', edit: 'path', create: 'path', read_file: 'filePath' }
+
+// One CLI tool request as Claude Code stores one: its common name, and the
+// file it names or the command it runs.
+function cliToolCall(name: string, args: Record<string, unknown> | undefined): ToolCall {
+  const call: ToolCall = { tool: cliToolName(name) }
+  const fileArg = ownValue(CLI_FILE_ARGS, name)
+  const file = fileArg ? args?.[fileArg] : undefined
+  if (typeof file === 'string' && file) call.file = file.slice(0, FILE_PATH_CAP)
+  const command = name === 'bash' ? args?.['command'] : undefined
+  if (typeof command === 'string' && command) call.command = command.slice(0, BASH_COMMAND_CAP)
+  return call
+}
+
 // ---------------------------------------------------------------------------
 // Types for JSONL session state events (unchanged from original)
 // ---------------------------------------------------------------------------
@@ -861,6 +948,8 @@ type ToolRequest = {
 
 type SessionStartData = {
   selectedModel?: string
+  // CLI: the folder and git branch the session started in.
+  context?: { cwd?: unknown; branch?: unknown }
 }
 
 type ModelChangeData = {
@@ -887,6 +976,8 @@ type AssistantMessageData = {
 
 type SubagentSelectedData = {
   agentName: string
+  // subagent.started (CLI): the helper's type, e.g. `explore`.
+  agentType?: string
   agentDisplayName?: string
   tools?: string[]
   // Present on subagent.started/completed (CLI ≥ ~1.0.7x): the delegation
@@ -931,6 +1022,7 @@ type CopilotEvent =
   | { type: 'session.shutdown'; data: SessionShutdownData; timestamp?: string }
   | { type: 'session.compaction_start'; data: Record<string, unknown>; timestamp?: string }
   | { type: 'session.compaction_complete'; data: SessionCompactionCompleteData; timestamp?: string }
+  | { type: 'tool.execution_start' | 'tool.execution_complete' | 'session.context_changed' | 'assistant.turn_start' | 'abort'; data: unknown; timestamp?: string; id?: unknown; parentId?: unknown }
 
 type ChatJournalPathSegment = string | number
 type ChatSessionRequest = Record<string, unknown>
@@ -1035,6 +1127,70 @@ function getJetBrainsCopilotRoot(override?: string): string {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+// A CLI session's title: the store's `sessions.summary`, else the first line
+// of workspace.yaml `name`, trimmed and capped like a Claude Code title.
+function cliSessionTitle(sourcePath: string, storePath: string): string | undefined {
+  if (basename(sourcePath) !== 'events.jsonl') return undefined
+  const sessionId = basename(dirname(sourcePath))
+  const summary = copilotSide(() => storeSummaries(storePath)?.get(sessionId))
+  const title = summary || copilotSide(() => parseYamlName(readFileSync(join(dirname(sourcePath), 'workspace.yaml'), 'utf-8')))
+  return title ? flatString(title.slice(0, 200)) : undefined
+}
+
+// The store's session summaries, read again only when the store changes. It
+// is opened as the usage reader opens it, so a store that needs a read-only
+// copy reuses that copy. Only a read that succeeded is kept; after a failed one
+// (a lock, a read error) the store is tried again after 30 seconds, so
+// one refresh does not retry it for every session.
+const SUMMARY_RETRY_MS = 30_000
+let summaryMemo: { key: string; rows: Map<string, string> } | undefined
+let summaryFailure: { key: string; at: number } | undefined
+function storeSummaries(storePath: string): Map<string, string> | null {
+  if (!isSqliteAvailable() || !existsSync(storePath)) return null
+  const stat = statSync(storePath)
+  const key = `${storePath}\0${stat.mtimeMs}\0${stat.size}`
+  if (summaryMemo?.key === key) return summaryMemo.rows
+  if (summaryFailure?.key === key && Date.now() - summaryFailure.at < SUMMARY_RETRY_MS) return null
+  try {
+    const db = openDatabase(storePath)
+    try {
+      const rows = new Map<string, string>()
+      const hasSummary = db.query<{ name: unknown }>('PRAGMA table_info(sessions)').some(column => column.name === 'summary')
+      if (hasSummary) {
+        for (const row of db.query<{ id: unknown; summary: unknown }>('SELECT id, summary FROM sessions')) {
+          if (typeof row.id === 'string' && typeof row.summary === 'string' && row.summary.trim()) rows.set(row.id, row.summary.trim())
+        }
+      }
+      summaryMemo = { key, rows }
+      summaryFailure = undefined
+      return rows
+    } finally {
+      db.close()
+    }
+  } catch {
+    summaryFailure = { key, at: Date.now() }
+    return null
+  }
+}
+
+function parseYamlName(yaml: string): string | undefined {
+  const match = yaml.match(/^name:[ \t]*(.*)$/m)
+  if (!match) return undefined
+  let raw = match[1]!.trim()
+  // A block scalar (`name: |`) holds its text on the indented lines below.
+  if (/^[|>][-+0-9]*$/.test(raw)) {
+    const below = yaml.slice(match.index! + match[0].length).split(/\r?\n/).slice(1)
+    return below.find(line => /^\s+\S/.test(line))?.trim()
+  }
+  if (raw.startsWith('"')) {
+    try { raw = JSON.parse(raw) as string } catch { raw = raw.replace(/^"|"$/g, '') }
+  } else {
+    raw = raw.replace(/^'|'$/g, '')
+  }
+  const first = raw.split(/\r?\n/).map(line => line.trim()).find(Boolean)
+  return first || undefined
+}
 
 function parseCwd(yaml: string): string | null {
   const match = yaml.match(/^cwd:\s*(.+)$/m)
@@ -1461,12 +1617,11 @@ function createJsonlParser(
 
       let currentModel = ''
       let pendingUserMessage = ''
-      // Subagent attribution. Older CLIs write subagent.selected — sticky
-      // until replaced, never cleared. CLI ≥ ~1.0.7x brackets each run with
-      // started/completed instead; runs can nest or overlap, so completed
-      // removes ONLY its own toolCallId's entry and the label falls back to
-      // the still-active run (or the sticky selected value) rather than
-      // wiping attribution for everything in flight.
+      // Subagent attribution in VS Code transcripts. subagent.selected is
+      // sticky until replaced; started/completed bracket a run, and completed
+      // removes ONLY its own toolCallId's entry so the label falls back to the
+      // still-active run (or the sticky selected value). A CLI journal names
+      // its helper calls instead (see helperTypes below).
       let selectedSubagentType: string | undefined
       const activeSubagents: Array<{ toolCallId: string; name: string }> = []
       const currentSubagentType = (): string | undefined =>
@@ -1510,6 +1665,22 @@ function createJsonlParser(
       // first event of that prompt takes it.
       const prompts = new Map<string, { reuse: number; prompted: boolean; called: boolean; message?: string }>()
       const unclaimedPrompt = new Map<string, string>()
+      // Calls are yielded once the file is read: a tool's completion is a
+      // later event than its request, and its step lives on the request's call.
+      const out: ParsedProviderCall[] = []
+      const requests = new Map<string, CliToolRequest>()
+      // CLI only: the session's folder (session.start context, else
+      // workspace.yaml) and the git branch in force at each call.
+      let sessionCwd = ''
+      let currentBranch = ''
+      // CLI only: the helper type each subagent.started records, by the
+      // toolCallId of the request that started it. A message with a top-level
+      // agentId is a helper call of the run its parentToolCallId names.
+      const helperTypes = new Map<string, string>()
+      // CLI only: the last call of each assistant turn, by its turn_start id,
+      // so a user's abort marks the call it stopped.
+      let turnStartId = ''
+      const lastCallOfTurn = new Map<string, ParsedProviderCall>()
 
       for (const line of lines) {
         let event: CopilotEvent
@@ -1523,7 +1694,17 @@ function createJsonlParser(
         if (event.type === 'session.start') {
           if (!isTranscript) {
             currentModel = (event.data as SessionStartData).selectedModel ?? currentModel
+            const context = copilotSide(() => (event.data as SessionStartData).context)
+            if (isRecord(context) && typeof context['cwd'] === 'string' && context['cwd'] && !sessionCwd) sessionCwd = context['cwd']
+            if (isRecord(context) && typeof context['branch'] === 'string' && context['branch']) currentBranch = context['branch']
           }
+          continue
+        }
+
+        // A later change of folder or branch; the branch applies to the calls after it.
+        if (event.type === 'session.context_changed') {
+          const branch = isRecord(event.data) ? event.data['branch'] : undefined
+          if (!isTranscript && typeof branch === 'string' && branch) currentBranch = branch
           continue
         }
 
@@ -1560,6 +1741,8 @@ function createJsonlParser(
         if (event.type === 'subagent.started') {
           const data = event.data as SubagentSelectedData
           activeSubagents.push({ toolCallId: data.toolCallId ?? '', name: data.agentName })
+          const type = data.agentType || data.agentName
+          if (!isTranscript && typeof data.toolCallId === 'string' && data.toolCallId && typeof type === 'string' && type) helperTypes.set(data.toolCallId, type)
           continue
         }
 
@@ -1719,7 +1902,7 @@ function createJsonlParser(
             // measured, not char-estimated: costIsEstimated is false.
             const costUSD = calculateCost(model, inputTokens, outputTokens, cacheWriteTokens, cacheReadTokens, 0)
 
-            yield {
+            out.push({
               provider: 'copilot',
               sessionId,
               model,
@@ -1740,7 +1923,7 @@ function createJsonlParser(
               userMessage: '',
               ...(lastCompactionTs ? { compactedAt: lastCompactionTs } : {}),
               ...(nanoAiu !== undefined ? { nanoAiu } : {}),
-            }
+            })
           }
           legHasPerTurnOutput = false
           continue
@@ -1770,9 +1953,16 @@ function createJsonlParser(
               const raw = typeof t === 'object' && t !== null
                 ? ((t as { name?: unknown; toolName?: unknown }).name ?? (t as { name?: unknown; toolName?: unknown }).toolName)
                 : null
-              return typeof raw === 'string' ? normalizeTool(raw) : null
+              return typeof raw === 'string' ? (isTranscript ? normalizeTool(raw) : cliToolName(raw)) : null
             })
             .filter((t): t is string => t !== null)
+
+          // CLI only: one sequence entry per named request, in request order.
+          const toolSequence = isTranscript ? [] : toolRequests.flatMap((t) => {
+            const name = typeof t === 'object' && t !== null ? t.name ?? t.toolName : undefined
+            if (typeof name !== 'string') return []
+            return [[cliToolCall(name, isRecord(t.arguments) ? t.arguments : undefined)]]
+          })
 
           const skills = toolRequests.flatMap((t) => {
             if (typeof t !== 'object' || t === null) return []
@@ -1798,7 +1988,9 @@ function createJsonlParser(
           // Cost will be lower than actual API cost. This is the original
           // behaviour — OTel data (below) replaces it when available.
           const costUSD = calculateCost(currentModel, 0, outputTokens, 0, 0, 0)
-          const subagentType = currentSubagentType()
+          const parentToolCallId = (msgData as { parentToolCallId?: unknown }).parentToolCallId
+          const subagentType = isTranscript ? currentSubagentType()
+            : (event as { agentId?: unknown }).agentId && typeof parentToolCallId === 'string' ? helperTypes.get(parentToolCallId) : undefined
           const apiCallId = !isTranscript && typeof msgData.apiCallId === 'string' ? msgData.apiCallId : ''
           const interactionId = !isTranscript && typeof msgData.interactionId === 'string' ? msgData.interactionId : ''
           const prompt = interactionId ? prompts.get(interactionId) ?? { reuse: 0, prompted: false, called: false } : undefined
@@ -1811,7 +2003,7 @@ function createJsonlParser(
           }
           if (prompt) prompt.called = true
 
-          yield {
+          const call: ParsedProviderCall = {
             provider: 'copilot',
             sessionId,
             model: currentModel,
@@ -1829,6 +2021,7 @@ function createJsonlParser(
             ...(isTranscript && outputTokens === 0 ? { costIsEstimated: true } : {}),
             tools,
             bashCommands,
+            ...(toolSequence.length > 0 ? { toolSequence } : {}),
             skills: skills.length > 0 ? skills : undefined,
             subagentTypes: subagentType ? [subagentType] : undefined,
             timestamp: event.timestamp ?? '',
@@ -1838,9 +2031,42 @@ function createJsonlParser(
             ...(apiCallId ? { apiCallId } : {}),
             ...(prompt ? { interactionKey: prompt.reuse ? `${interactionId}#${prompt.reuse}` : interactionId } : {}),
           }
+          if (currentBranch) call.gitBranch = currentBranch
+          if (!isTranscript && turnStartId) lastCallOfTurn.set(turnStartId, call)
+          out.push(call)
+          if (!isTranscript) {
+            let index = 0
+            for (const t of toolRequests) {
+              const name = typeof t === 'object' && t !== null ? t.name ?? t.toolName : undefined
+              if (typeof name !== 'string') continue
+              const id = (t as { toolCallId?: unknown }).toolCallId
+              if (typeof id === 'string' && id && !requests.has(id)) requests.set(id, { call, index, name })
+              index++
+            }
+          }
           if (userMessage === pendingUserMessage) pendingUserMessage = ''
+          continue
+        }
+
+        if (!isTranscript && event.type === 'assistant.turn_start') {
+          turnStartId = typeof event.id === 'string' ? event.id : ''
+        }
+        if (!isTranscript && event.type === 'abort' && typeof event.parentId === 'string') {
+          const stopped = isRecord(event.data) && event.data['reason'] === 'user_initiated' ? lastCallOfTurn.get(event.parentId) : undefined
+          if (stopped) stopped.interrupted = true
+        }
+        if (!isTranscript && event.type === 'tool.execution_start') {
+          copilotSide(() => recordToolStart(requests, event.data, event.timestamp))
+        }
+        if (!isTranscript && event.type === 'tool.execution_complete') {
+          copilotSide(() => recordToolCompletion(requests, event.data, event.timestamp))
         }
       }
+      if (!isTranscript) {
+        sessionCwd ||= await readSessionFile(join(dirname(source.path), 'workspace.yaml')).then(yaml => parseCwd(yaml ?? '') ?? '', () => '')
+        if (sessionCwd) for (const call of out) call.workingDirectory = sessionCwd
+      }
+      yield* out
     },
   }
 }
@@ -2915,7 +3141,10 @@ const SESSION_STORE_USAGE_SELECT = `SELECT ${SESSION_STORE_USAGE_COLUMNS}${SESSI
 // `output_tokens` rides on the SAME rung as `initiator`: both arrived after the
 // billing columns, and a store without them serves rows with output 0, leaving
 // output to the per-turn calls and the rollup residual as before.
+// `duration_ms`, the request's time, is the newest column and has its own rung.
 const SESSION_STORE_USAGE_SELECTS = [
+  `SELECT ${SESSION_STORE_USAGE_COLUMNS},
+       e.total_nano_aiu, e.request_multiplier, e.initiator, e.output_tokens, e.duration_ms${SESSION_STORE_USAGE_FROM}`,
   `SELECT ${SESSION_STORE_USAGE_COLUMNS},
        e.total_nano_aiu, e.request_multiplier, e.initiator, e.output_tokens${SESSION_STORE_USAGE_FROM}`,
   `SELECT ${SESSION_STORE_USAGE_COLUMNS},
@@ -2942,6 +3171,7 @@ type SessionStoreUsageRow = {
   request_multiplier?: number | null
   initiator?: string | null
   output_tokens?: number | null
+  duration_ms?: number | null
 }
 
 // FNV-1a 64-bit over the row's identifying content, base36. Collisions only
@@ -3145,6 +3375,9 @@ function createSessionStoreParser(
             ...(typeof row.total_nano_aiu === 'number' ? { nanoAiu: row.total_nano_aiu } : {}),
             ...(typeof row.request_multiplier === 'number' ? { requestMultiplier: row.request_multiplier } : {}),
             ...(row.initiator ? { initiator: row.initiator } : {}),
+            // How long the request took; serve time hands it to the journal
+            // call the row pairs with.
+            ...(typeof row.duration_ms === 'number' && Number.isFinite(row.duration_ms) && row.duration_ms >= 0 ? { generationMs: row.duration_ms } : {}),
           }
         }
       } finally {
@@ -3758,6 +3991,7 @@ export function createCopilotProvider(
     name: 'copilot',
     displayName: 'Copilot',
     durableSources: true,
+    sessionTitle: (sourcePath: string) => copilotSide(() => cliSessionTitle(sourcePath, getSessionStoreDbPath(sessionStoreDb))),
 
     // Every directory discovery scans, resolved the same way. Besides the
     // doctor, a resident process's root watchers are built from these — a
