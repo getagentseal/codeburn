@@ -547,16 +547,52 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     }
   })
 
-  it('files no other row under a compaction row', async () => {
+  it('files the rows a compaction row anchored under its prompt, and none under a turn of its own', async () => {
     await writeSession(compactedJournal([]))
     writeStore(COMPACTED_ROWS)
     const before = placement(await reported())
     insertCompactionRow(41)
     const s = await reported()
     const after = placement(s)
-    expect(Object.fromEntries(Object.keys(before).map(k => [k, after[k]]))).toEqual(before)
+    const nextToRow = s.turns.flatMap(t => t.assistantCalls).find(c => isRow(c) && c.timestamp === at(40.5))!.deduplicationKey
+    expect(before[nextToRow]).toBe('next')
+    expect(Object.fromEntries(Object.keys(before).map(k => [k, after[k]]))).toEqual({ ...before, [nextToRow]: 'refactor' })
     expect(rowsOn(s)).toEqual([['refactor', 1], ['next', 0]])
     expect((await view()).turns).toHaveLength(2)
+  })
+
+  const storeRows = (secs: number[]) => secs.map(s => ({ sec: s + 0.5, input: 1000, cacheRead: 0, output: 20, nano: null, durationMs: 100 }))
+  const call = (sec: number, id: string, interactionId: string) => ev('assistant.message', sec, { messageId: id, apiCallId: id, interactionId, outputTokens: 20, toolRequests: [] })
+
+  it('files the rows a compaction row anchors under its prompt, even past the fold window from the prompt\'s start', async () => {
+    const calls = [10, 2460, 2520, 2580]
+    await writeSession([
+      ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', 5, { content: 'first', interactionId: 'i1' }),
+      ...calls.map((sec, i) => call(sec, `a${i}`, 'i1')),
+      ev('user.message', 7200, { content: 'second', interactionId: 'i2' }),
+      call(7210, 'b0', 'i2'),
+    ])
+    writeStore(storeRows([...calls, 7210]))
+    insertCompactionRow(2400)
+    const s = await reported()
+    expect(s.turns.map(t => [t.userMessage, t.assistantCalls.filter(isRow).length])).toEqual([['first', 5], ['second', 1]])
+    expect((await view()).turns.map(t => [t.prompt.text, t.compactions.length])).toEqual([['first', 1], ['second', 0]])
+  })
+
+  it('keeps the rows a compaction row anchors with it when it stays its own turn on another local day', async () => {
+    const midnight = (new Date(2026, 10, 21).getTime() - base) / 1000
+    await writeSession([
+      ev('session.start', midnight - 700, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', midnight - 600, { content: 'first', interactionId: 'i1' }),
+      call(midnight - 590, 'a0', 'i1'),
+      call(midnight + 30, 'a1', 'i1'),
+    ])
+    writeStore(storeRows([midnight - 590, midnight + 30]))
+    insertCompactionRow(midnight + 10)
+    const s = await reported()
+    expect(s.turns.map(t => [t.userMessage, t.assistantCalls.filter(isRow).length])).toEqual([['', 2], ['first', 1]])
+    expect((await view()).turns.map(t => [t.prompt.text, t.compactions.length])).toEqual([['first', 1], ['', 0]])
   })
 
   it('keeps a compaction row its own turn when its prompt is on another local day', async () => {
@@ -564,7 +600,7 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     writeStore(COMPACTED_ROWS)
     insertCompactionRow(-86_400)
     const s = await reported()
-    expect(rowsOn(s)).toEqual([['refactor', 0], ['next', 0], ['', 1]])
+    expect(rowsOn(s)).toEqual([['', 1], ['refactor', 0], ['next', 0]])
     expect((await view()).turns.map(t => [t.prompt.text, t.compactions.length])).toEqual([['refactor', 1], ['next', 0], ['', 0]])
   })
 
