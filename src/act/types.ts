@@ -6,7 +6,7 @@ export type ActionKind =
   | 'archive-skill' | 'archive-agent' | 'archive-command'
   | 'claude-md-rule' | 'shell-config'
   | 'guard-install' | 'guard-uninstall'
-  | 'model-default'
+  | 'model-default' | 'claude-retention'
 
 export type FileChange = {
   path: string            // absolute path modified

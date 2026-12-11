@@ -237,7 +237,7 @@ function observedMcpServers(projects: ProjectSummary[], known: ReadonlySet<strin
 // A kind whose realized effect is a token saving (everything except guard,
 // which is a dollars/yield correlation, and out-of-scope kinds).
 function isTokenKind(kind: ActionKind): boolean {
-  return kind !== 'guard-install' && kind !== 'guard-uninstall' && kind !== 'model-default'
+  return kind !== 'guard-install' && kind !== 'guard-uninstall' && kind !== 'model-default' && kind !== 'claude-retention'
 }
 
 function confidenceFor(afterSessions: number, baseline: ActionBaseline, afterStart: Date, now: Date): 'low' | 'normal' {
@@ -517,6 +517,7 @@ async function computeRow(
   if (rec.kind === 'shell-config') return { ...base, note: 'not measurable: bash result token sizes are not retained in the summary' }
   if (rec.kind === 'guard-install') return guardRow(base, afterStart, now, baseline, opts)
   if (rec.kind === 'model-default') return modelDefaultRow(base, rec, sessions, baseline, afterStart, now, modelDefaultProjectFound)
+  if (rec.kind === 'claude-retention') return { ...base, note: 'not measurable: transcript retention has no token effect to measure' }
   return { ...base, note: 'not measurable: kind is not tracked by act report' }
 }
 
@@ -697,6 +698,7 @@ function realizedCell(r: ActReportRow): string {
   if (r.status === 'not-measurable') return 'not measurable'
   if (r.correlation) return `not merged or not committed ${r.correlation.abandonedPctThen}% -> ${r.correlation.abandonedPctNow}% (corr.)`
   if (r.kind === 'model-default') return 'correlation'
+  if (r.kind === 'claude-retention') return 'retention'
   return formatTokens(r.realizedTokens)
 }
 
