@@ -18,6 +18,7 @@
 //
 // When no local server gives windows, `agy usage --json` on the PATH is the second source.
 import { execFile, spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -33,6 +34,10 @@ const SUMMARY_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUser
 const STATUS_PATH = '/exa.language_server_pb.LanguageServerService/GetUserStatus'
 const LOCAL_TIMEOUT_MS = 3_000
 const AGY_LIMITS = { stopAfterMs: 10_000, killAfterMs: 2_000 }
+// The longest a run waits for agy before answering anyway; a started attempt older than this was cut off.
+const AGY_RUN_LIMIT_MS = AGY_LIMITS.stopAfterMs + AGY_LIMITS.killAfterMs + 1_000
+// A leftover agy is the recorded run only if it started this close to the recorded time.
+const START_TOLERANCE_MS = 3_000
 const AGY_MAX_OUTPUT = 1024 * 1024
 // Once agy itself has exited, what it printed is read this long after, even if something it started holds the pipe.
 const AGY_EXIT_GRACE_MS = 300
@@ -62,11 +67,13 @@ export type AntigravityDeps = {
   request: LocalRequestFn
   /// The `agy` binary on the PATH, or null.
   findAgy: () => string | null
-  /// Runs `agy usage --json` with only the given environment.
-  runAgy: (file: string, env: NodeJS.ProcessEnv) => Promise<AgyRun>
+  /// Runs `agy usage --json` with only the given environment, telling `started` its process id.
+  runAgy: (file: string, env: NodeJS.ProcessEnv, started?: (pid: number) => void) => Promise<AgyRun>
   /// The last `agy usage` attempt (its time, outcome and, when good, its windows), kept in the last-readings store.
   cliAttempts: { last: () => Promise<LastReading | null>; record: (attempt: LastReading) => Promise<void> }
   now: () => Date
+  /// When a process started (epoch ms) and its full command line, or null when that cannot be told.
+  processInfo: (pid: number) => Promise<{ startedAt: number; command: string } | null>
   /// Which process listing to ask for. Injected so both branches are testable from either OS.
   platform: string
 }
@@ -139,7 +146,7 @@ const PARENT_STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const
 /// even if something still holds the pipes. Once agy itself exits its output is used after a short grace. On POSIX agy leads its own process group and the whole
 /// group is stopped, so nothing it started outlives the run. While it runs, a CodeBurn told to stop
 /// ends the group first and then lets the signal have its usual effect.
-export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_LIMITS): Promise<AgyRun> {
+export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_LIMITS, started?: (pid: number) => void): Promise<AgyRun> {
   return new Promise(resolve => {
     const out: Buffer[] = []
     const err: Buffer[] = []
@@ -153,6 +160,7 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     const posix = process.platform !== 'win32'
     // A neutral folder, so agy never runs inside the repository `quota` was started from.
     const child = spawn(file, ['usage', '--json'], { cwd: tmpdir(), env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
+    if (child.pid) started?.(child.pid)
     let treeEnded = false
     const signal = (sig: NodeJS.Signals) => {
       if (!posix) {
@@ -233,13 +241,29 @@ const storedCliAttempts: AntigravityDeps['cliAttempts'] = {
   },
 }
 
+/// `ps` elapsed time is `[[dd-]hh:]mm:ss` on macOS and Linux alike, whatever the locale.
+async function psProcessInfo(pid: number): Promise<{ startedAt: number; command: string } | null> {
+  if (process.platform === 'win32') return null
+  try {
+    const { stdout } = await execFileAsync(systemTool('ps'), ['-ww', '-o', 'etime=,command=', '-p', String(pid)])
+    const match = stdout.match(/^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(.+)$/m)
+    if (!match) return null
+    const [, days = '0', hours = '0', minutes, seconds, command] = match
+    const elapsed = ((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds)
+    return { startedAt: Date.now() - elapsed * 1000, command: command! }
+  } catch {
+    return null
+  }
+}
+
 const defaults: AntigravityDeps = {
   execFile: execFileAsync,
   request: postLocal,
   findAgy: findAgyOnPath,
-  runAgy: runAgyUsage,
+  runAgy: (file, env, started) => runAgyUsage(file, env, AGY_LIMITS, started),
   cliAttempts: storedCliAttempts,
   now: () => new Date(),
+  processInfo: psProcessInfo,
   platform: process.platform,
 }
 
@@ -508,6 +532,7 @@ function cliFailure(outcome: Exclude<CliOutcome, 'ok'>, askedAt: number, fresh: 
   // Disconnected, so no error reaches the JSON: the dock draws "Reconnect required" for any error.
   const step = (line: string, reason?: QuotaProvider['reason']) => ({ ...empty('disconnected', reason), footerLines: stepFooter([line]) })
   switch (outcome) {
+    case 'started': return step(`CodeBurn started the Antigravity CLI at ${clock(askedAt)} and it has not answered yet. Run this again after ${clock(askedAt + AGY_RUN_LIMIT_MS)}.`, 'unavailable')
     case 'timedOut': return step(`The Antigravity CLI did not answer within 10 seconds ${asked}. Run this again after ${after}.`, 'unavailable')
     case 'signedOut': return fresh ? empty('disconnected')
       : step(`The Antigravity CLI said you were not signed in ${asked}. Run agy and sign in, then run this again after ${after}.`)
@@ -518,9 +543,9 @@ function cliFailure(outcome: Exclude<CliOutcome, 'ok'>, askedAt: number, fresh: 
   }
 }
 
-async function readAgyUsage(deps: AntigravityDeps, file: string, env: NodeJS.ProcessEnv): Promise<{ outcome: CliOutcome; windows: QuotaWindow[]; noUsageCommand?: true }> {
+async function readAgyUsage(deps: AntigravityDeps, file: string, env: NodeJS.ProcessEnv, started: (pid: number) => void): Promise<{ outcome: CliOutcome; windows: QuotaWindow[]; noUsageCommand?: true }> {
   let run: AgyRun
-  try { run = await deps.runAgy(file, env) } catch (error) {
+  try { run = await deps.runAgy(file, env, started) } catch (error) {
     console.warn(`Antigravity CLI quota unavailable: ${sanitizeError(error)}`)
     return { outcome: 'failed', windows: [] }
   }
@@ -533,6 +558,25 @@ async function readAgyUsage(deps: AntigravityDeps, file: string, env: NodeJS.Pro
   if (run.code !== 0 || (typeof body?.status === 'string' && body.status !== 'SUCCESS')) return { outcome: 'failed', windows: [] }
   const windows = decodeAgyUsage(body)
   return { outcome: windows.length > 0 ? 'ok' : 'unreadable', windows }
+}
+
+function agyHash(file: string): string {
+  return createHash('sha256').update(file).digest('hex').slice(0, 16)
+}
+
+/// An attempt still marked started after a run's own limit was cut off with agy perhaps still running. That agy
+/// is ended only when it is verifiably the recorded run: the same agy path, started at the recorded time. Process
+/// ids are reused, so an id alone is never enough; anything unverified is left alone and still counts as the attempt.
+async function endLeftover(deps: AntigravityDeps, last: LastReading, agy: string): Promise<LastReading> {
+  const pid = last.run?.pid
+  if (!pid || last.run?.agy !== agyHash(agy)) return last
+  const info = await deps.processInfo(pid).catch(() => null)
+  if (!info || Math.abs(info.startedAt - Date.parse(last.at)) > START_TOLERANCE_MS || !info.command.includes(`${agy} usage --json`)) return last
+  // agy leads its own process group, so this ends what it started too.
+  try { process.kill(-pid, 'SIGKILL') } catch { return last }
+  const ended: LastReading = { at: last.at, windows: [], source: 'cli', outcome: 'timedOut' }
+  await deps.cliAttempts.record(ended).catch(() => {})
+  return ended
 }
 
 function cliConnected(windows: QuotaWindow[], footer: string): QuotaProvider {
@@ -558,7 +602,8 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
   const agy = resolved.findAgy()
   if (!agy) return local
   const now = resolved.now().getTime()
-  const last = await resolved.cliAttempts.last().catch(() => null)
+  let last = await resolved.cliAttempts.last().catch(() => null)
+  if (last?.outcome === 'started' && now - Date.parse(last.at) >= AGY_RUN_LIMIT_MS) last = await endLeftover(resolved, last, agy)
   const lastAt = last ? Date.parse(last.at) : NaN
   let outcome: CliOutcome
   let askedAt = now
@@ -570,14 +615,21 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
       const windows = last.windows.map(w => ({ label: w.label, percent: w.usedPct / 100, resetsAt: w.resetsAt ?? null }))
       return cliConnected(windows, `${CLI_SOURCE}, read ${readAgo(lastAt, now)}`)
     }
-    outcome = last.outcome
+    outcome = last.outcome === 'started' && now - lastAt >= AGY_RUN_LIMIT_MS ? 'timedOut' : last.outcome
     askedAt = lastAt
     fresh = false
   } else {
+    // Recorded before agy starts, so a CodeBurn killed mid-run still leaves an attempt that counts against the limit.
     // ponytail: two callers at the same instant can both start agy (one extra start at most); a lock file if that matters.
-    const result = await readAgyUsage(resolved, agy, agyEnvironment(process.env, resolved.platform))
+    const attempt: LastReading = { at: new Date(now).toISOString(), windows: [], source: 'cli', outcome: 'started', run: { agy: agyHash(agy) } }
+    await resolved.cliAttempts.record(attempt).catch(() => {})
+    let pidRecorded: Promise<void> = Promise.resolve()
+    const result = await readAgyUsage(resolved, agy, agyEnvironment(process.env, resolved.platform), pid => {
+      pidRecorded = resolved.cliAttempts.record({ ...attempt, run: { agy: agyHash(agy), pid } }).catch(() => {})
+    })
+    await pidRecorded
     const stored = result.windows.map(w => ({ label: w.label, usedPct: Math.round(w.percent * 1000) / 10, ...(w.resetsAt ? { resetsAt: w.resetsAt } : {}) }))
-    await resolved.cliAttempts.record({ at: new Date(now).toISOString(), windows: stored, source: 'cli', outcome: result.outcome }).catch(() => {})
+    await resolved.cliAttempts.record({ at: attempt.at, windows: stored, source: 'cli', outcome: result.outcome }).catch(() => {})
     if (result.outcome === 'ok') return cliConnected(result.windows, CLI_SOURCE)
     outcome = result.outcome
     noUsageCommand = result.noUsageCommand === true

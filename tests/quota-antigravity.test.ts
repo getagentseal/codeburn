@@ -250,7 +250,7 @@ describe('Antigravity CLI usage as the second source', () => {
   it('shows the CLI windows, named like the local ones, when the local server refuses', async () => {
     const runAgy = run(usage(groups))
     const quota = await read(runAgy)
-    expect(runAgy).toHaveBeenCalledWith('/opt/bin/agy', expect.any(Object))
+    expect(runAgy).toHaveBeenCalledWith('/opt/bin/agy', expect.any(Object), expect.any(Function))
     expect(quota.connection).toBe('connected')
     expect(quota.footerLines).toEqual(['Source: Antigravity CLI'])
     expect(quota.details.map(w => [w.label, Math.round(w.percent * 100), w.resetsAt])).toEqual([

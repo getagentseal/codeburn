@@ -7,15 +7,17 @@ import { cleanLabel, cleanText } from './security.js'
 
 export type StoredWindow = { label: string; usedPct: number; resetsAt?: string }
 /** Figures, window names, plan and reset times only: never a token, email, name, label, path or account id. */
-export type CliOutcome = 'ok' | 'timedOut' | 'failed' | 'signedOut' | 'unreadable'
+/** `started` is written before agy runs and replaced when it ends, so a run that never ended still counts. */
+export type CliOutcome = 'ok' | 'timedOut' | 'failed' | 'signedOut' | 'unreadable' | 'started'
 export type LastReading = {
   at: string; plan?: string; windows: StoredWindow[]; /** Source id of the folder an account was last read in. */ folder?: string
   /** Antigravity only: which source gave the reading. Absent means unknown. */ source?: 'cli' | 'local'
   /** The Antigravity CLI attempt entry only: how that attempt ended. */ outcome?: CliOutcome
+  /** A started attempt: a hash of the agy path and, once started, its process id. */ run?: { agy: string; pid?: number }
 }
 
 const SOURCES = new Set(['cli', 'local'])
-const OUTCOMES = new Set(['ok', 'timedOut', 'failed', 'signedOut', 'unreadable'])
+const OUTCOMES = new Set(['ok', 'timedOut', 'failed', 'signedOut', 'unreadable', 'started'])
 export type LastReadings = Record<string, LastReading>
 
 /** Claude readings filed under the account marker (a hash), not the folder. */
@@ -43,12 +45,15 @@ function validReading(value: unknown): LastReading | undefined {
   if (r.plan !== undefined && typeof r.plan !== 'string') return undefined
   if (r.folder !== undefined && !/^claude-config:[0-9a-f]+$/.test(String(r.folder))) return undefined
   if (!Array.isArray(r.windows)) return undefined
+  if (r.run !== undefined && (!r.run || typeof r.run.agy !== 'string' || !/^[0-9a-f]{16}$/.test(r.run.agy)
+    || (r.run.pid !== undefined && (!Number.isSafeInteger(r.run.pid) || r.run.pid < 2)))) return undefined
   const windows = r.windows.map(validWindow)
   if (windows.includes(undefined)) return undefined
   return toLastReading({
     plan: r.plan === undefined ? undefined : cleanLabel(r.plan), windows: windows as StoredWindow[], folder: r.folder,
     source: SOURCES.has(r.source as string) ? r.source : undefined,
     outcome: OUTCOMES.has(r.outcome as string) ? r.outcome : undefined,
+    run: r.run && { agy: r.run.agy, ...(r.run.pid !== undefined ? { pid: r.run.pid } : {}) },
   }, new Date(r.at))
 }
 
@@ -79,6 +84,7 @@ export function toLastReading(live: Omit<LastReading, 'at'>, at: Date): LastRead
     ...(live.folder ? { folder: live.folder } : {}),
     ...(live.source ? { source: live.source } : {}),
     ...(live.outcome ? { outcome: live.outcome } : {}),
+    ...(live.run ? { run: live.run } : {}),
   }
 }
 

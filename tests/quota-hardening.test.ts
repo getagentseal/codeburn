@@ -1,7 +1,8 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import * as cli from '../src/quota/antigravity.js'
 
@@ -127,4 +128,114 @@ describe('claude-accounts add takes a folder only', () => {
     await expect(addClaudeAccount(join(home, 'missing'))).rejects.toThrow(/^No such folder: /)
     expect(existsSync(join(home, '.config'))).toBe(false)
   })
+})
+
+// The real reader, bundled and run under plain node as the dock runs it, against a fake agy that never answers.
+const HANGS = `#!/bin/sh
+here=$(dirname "$0")
+echo $$ >> "$here/starts"
+sleep 60 &
+echo $! > "$here/grandchild"
+wait
+`
+const READER = `import { fetchAntigravityQuota } from './reader.mjs'
+const [agy, offset] = process.argv.slice(2)
+const quota = await fetchAntigravityQuota({
+  platform: process.platform, execFile: async () => ({ stdout: '' }), request: async () => null,
+  findAgy: () => agy, now: () => new Date(Date.now() + Number(offset)),
+})
+process.stdout.write(JSON.stringify(quota))
+`
+
+describe.skipIf(process.platform === 'win32')('a CodeBurn killed while agy runs', () => {
+  function alive(pid: number): boolean {
+    try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
+  }
+  async function waitFor(check: () => boolean, ms: number): Promise<boolean> {
+    const until = Date.now() + ms
+    while (Date.now() < until) {
+      if (check()) return true
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return check()
+  }
+
+  let root: string
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'codeburn-agy-leftover-'))
+    execFileSync(join(process.cwd(), 'node_modules', '.bin', 'esbuild'), [
+      join(process.cwd(), 'src', 'quota', 'antigravity.ts'), '--bundle', '--platform=node', '--format=esm', '--log-level=warning', `--outfile=${join(root, 'reader.mjs')}`,
+    ])
+    writeFileSync(join(root, 'run.mjs'), READER)
+  })
+  afterAll(() => { rmSync(root, { recursive: true, force: true }) })
+
+  function setup(name: string) {
+    const dir = join(root, name)
+    mkdirSync(join(dir, 'bin'), { recursive: true })
+    mkdirSync(join(dir, 'home'))
+    const agy = join(dir, 'bin', 'agy')
+    writeFileSync(agy, HANGS, { mode: 0o755 })
+    const env = { PATH: '/usr/bin:/bin', HOME: join(dir, 'home'), CODEBURN_CACHE_DIR: join(dir, 'cache') }
+    const store = join(dir, 'cache', 'quota-last-readings.json')
+    const attempt = () => {
+      try { return JSON.parse(readFileSync(store, 'utf8')).readings['antigravity-cli-attempt'] } catch { return undefined }
+    }
+    const starts = () => existsSync(join(dir, 'bin', 'starts')) ? readFileSync(join(dir, 'bin', 'starts'), 'utf8').trim().split('\n').map(Number) : []
+    const read = (offset: number) => new Promise<{ footerLines: string[] }>((resolve, reject) => {
+      const reader = spawn(process.execPath, [join(root, 'run.mjs'), agy, String(offset)], { env, stdio: ['ignore', 'pipe', 'inherit'] })
+      started.push(reader.pid!)
+      let out = ''
+      reader.stdout!.on('data', chunk => { out += chunk })
+      reader.on('exit', code => code === 0 ? resolve(JSON.parse(out)) : reject(new Error(`reader exited ${code}`)))
+    })
+    // Starts a read and kills it with SIGKILL once agy runs and its process id is on record.
+    const readAndKill = async () => {
+      const reader = spawn(process.execPath, [join(root, 'run.mjs'), agy, '0'], { env, stdio: 'ignore' })
+      started.push(reader.pid!)
+      const ready = await waitFor(() => starts().length === 1 && existsSync(join(dir, 'bin', 'grandchild')) && attempt()?.run?.pid === starts()[0], 10_000)
+      reader.kill('SIGKILL')
+      await new Promise(resolve => reader.on('exit', resolve))
+      const grandchild = existsSync(join(dir, 'bin', 'grandchild')) ? Number(readFileSync(join(dir, 'bin', 'grandchild'), 'utf8')) : 0
+      started.push(...starts(), ...(grandchild ? [grandchild] : []))
+      expect(ready).toBe(true)
+      return { pid: starts()[0]!, grandchild }
+    }
+    return { attempt, starts, read, readAndKill }
+  }
+
+  it('leaves an attempt on record, so the next run starts no second agy, and a verified leftover is ended', async () => {
+    const { attempt, starts, read, readAndKill } = setup('verified')
+    const { pid, grandchild } = await readAndKill()
+    expect(alive(pid)).toBe(true)
+    expect(attempt()).toMatchObject({ outcome: 'started', run: { pid } })
+
+    const soon = await read(0)
+    expect(starts()).toEqual([pid])
+    expect(alive(pid)).toBe(true)
+    expect(soon.footerLines.join(' ')).toMatch(/^CodeBurn started the Antigravity CLI at .+ and it has not answered yet\. Run this again after .+\.$/)
+
+    const later = await read(60_000)
+    expect(await waitFor(() => !alive(pid) && !alive(grandchild), 5_000)).toBe(true)
+    expect(starts()).toEqual([pid])
+    expect(attempt()).toMatchObject({ outcome: 'timedOut' })
+    expect(later.footerLines.join(' ')).toMatch(/^The Antigravity CLI did not answer within 10 seconds/)
+  }, 30_000)
+
+  it('leaves a process it cannot verify alone and still starts no second agy', async () => {
+    const { attempt, starts, read, readAndKill } = setup('unverified')
+    const { pid } = await readAndKill()
+    const stranger = spawn('/bin/sleep', ['60'], { stdio: 'ignore' })
+    started.push(stranger.pid!)
+    const store = JSON.parse(readFileSync(join(root, 'unverified', 'cache', 'quota-last-readings.json'), 'utf8'))
+    store.readings['antigravity-cli-attempt'].run.pid = stranger.pid
+    writeFileSync(join(root, 'unverified', 'cache', 'quota-last-readings.json'), JSON.stringify(store))
+
+    const later = await read(60_000)
+    expect(alive(stranger.pid!)).toBe(true)
+    expect(alive(pid)).toBe(true)
+    expect(starts()).toEqual([pid])
+    expect(attempt()).toMatchObject({ outcome: 'started', run: { pid: stranger.pid } })
+    expect(later.footerLines.join(' ')).toMatch(/^The Antigravity CLI did not answer within 10 seconds/)
+  }, 30_000)
 })
