@@ -499,6 +499,24 @@ describe('Antigravity labels reach the terminal clean', () => {
   })
 })
 
+describe('the older local-server answer reaches the terminal clean', () => {
+  it('cleans and caps its window names and its plan', async () => {
+    const nasty = '\x1b]0;owned\x07Gemini\x1b[31m Models\n\x07'
+    const configs = Array.from({ length: 120 }, (_, i) => ({ label: i === 0 ? nasty : `M${i} ${'x'.repeat(80)}`, quotaInfo: { remainingFraction: 0.5 } }))
+    const body = { userStatus: { userTier: { name: `${nasty} ${'y'.repeat(80)}` }, cascadeModelConfigData: { clientModelConfigs: configs } } }
+    const windows = cli.decodeAntigravityStatus(body)
+    expect(windows[0]!.label).toBe('Gemini Models')
+    expect(windows.every(w => w.label.length <= 40)).toBe(true)
+    expect(windows).toHaveLength(12 * 8)
+    const quota = await cli.fetchAntigravityQuota({
+      platform: 'darwin', execFile, findAgy: () => null,
+      request: async (_port, _tls, pathName) => ({ status: 200, text: JSON.stringify(pathName.endsWith('/GetUserStatus') ? body : {}) }),
+    })
+    expect(quota.planLabel).toMatch(/^Gemini Models y+$/)
+    expect(quota.planLabel!.length).toBeLessThanOrEqual(40)
+  })
+})
+
 describe('a live local-server row is unchanged', () => {
   // main-local-row.json was printed by origin/main (75a1e572) code from these same inputs.
   it('prints byte for byte what origin/main prints', async () => {

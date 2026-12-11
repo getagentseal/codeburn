@@ -403,10 +403,10 @@ export function decodeAntigravityStatus(body: unknown): QuotaWindow[] {
   const data = body && typeof body === 'object' ? body as Record<string, any> : {}
   const configs = data.userStatus?.cascadeModelConfigData?.clientModelConfigs
   const windows: QuotaWindow[] = []
-  for (const config of Array.isArray(configs) ? configs : []) {
+  for (const config of (Array.isArray(configs) ? configs : []).slice(0, MAX_GROUPS * MAX_BUCKETS)) {
     // Current servers expose the display name as `label`, not `modelName`.
-    const name = typeof config?.label === 'string' && config.label.trim() ? config.label
-      : typeof config?.modelName === 'string' ? config.modelName : ''
+    const name = cleanLabel(typeof config?.label === 'string' && config.label.trim() ? config.label
+      : typeof config?.modelName === 'string' ? config.modelName : '')
     if (!name) continue
     const window = windowOf(name, config?.quotaInfo?.remainingFraction, config?.quotaInfo?.resetTime)
     if (window) windows.push(window)
@@ -419,7 +419,7 @@ function planFromStatus(body: unknown): string | null {
   // userTier is the Google subscription; planStatus.planInfo.planName says "Pro" even on the free tier.
   const plan = [data.userStatus?.userTier?.name, data.planName, data.userStatus?.planName, data.account_plan]
     .find(value => typeof value === 'string' && value.trim())
-  return plan ? plan.trim() : null
+  return plan ? cleanLabel(plan) || null : null
 }
 
 type Seen = { answered: boolean; refused: boolean }
