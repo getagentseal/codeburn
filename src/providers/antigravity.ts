@@ -2612,8 +2612,13 @@ export function createAntigravityProvider(): Provider {
     },
 
     async probeRoots(): Promise<ProbeRoot[]> {
+      // The summary stores (and the WAL a running app writes them through) hold
+      // titles and helper links, so a change to one must count as new data.
+      // The brain folders are left out: they change far more often than links do.
+      const stores = [...new Set(conversationRoots().map(root => join(dirname(root.dir), 'conversation_summaries.db')))]
       return [
         ...conversationRoots().map(root => ({ path: root.dir, label: 'conversations' })),
+        ...stores.flatMap(store => [{ path: store, label: 'summaries' }, { path: `${store}-wal`, label: 'summaries' }]),
         { path: getAntigravityStatusLineEventsPath(), label: 'statusline' },
       ]
     },

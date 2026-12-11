@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, join, posix, win32 } from 'path'
@@ -8,10 +8,11 @@ import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { gitInvocations, gitSubcommand, reducedGitCommand } from '../src/bash-utils.js'
-import { clearSessionCache, parseAllSessions } from '../src/parser.js'
+import { clearSessionCache, parseAllSessions, sessionMemoPublicationCount, setParseReuseValidator } from '../src/parser.js'
 import { antigravityFileUriPath, antigravityLineageForSource, antigravitySideData, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
 import type { ParsedProviderCall } from '../src/providers/types.js'
 import { isSqliteAvailable } from '../src/sqlite.js'
+import { classifyRootReuse } from '../src/serve.js'
 import { computeYield } from '../src/yield.js'
 
 const requireForTest = createRequire(import.meta.url)
@@ -693,6 +694,54 @@ describe('Antigravity side data', () => {
     expect(await served('later')).toMatchObject({ calls: 2, title: 'Named later' })
     expect(await readFile(path)).toBeTruthy()
   })
+})
+
+describe('Antigravity summary store in a long-lived process', () => {
+  it('shows a changed title on the next refresh, and an idle store causes no refresh and no cache write', async () => {
+    if (!isSqliteAvailable()) return
+    const app = join(home, '.gemini', 'antigravity-cli')
+    await makeDb({ gens: [[]], firstResponse: 7 }, 'antigravity-cli', 'renamed')
+    const { DatabaseSync: Database } = requireForTest('node:sqlite')
+    // The app keeps its store open and writes titles through the WAL.
+    const writer = new Database(join(app, 'conversation_summaries.db')) as TestDb
+    writer.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0')
+    writer.exec('CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text)')
+    writer.prepare('INSERT INTO conversation_summaries VALUES (?, ?)').run('renamed', 'First')
+    // Watch the provider's probe roots the way serve does, and validate reuse with serve's rule.
+    const startedAt = Date.now()
+    let lastEventAt = 0
+    const watchers: FSWatcher[] = []
+    for (const { path } of await createAntigravityProvider().probeRoots!()) {
+      try {
+        watchers.push(watch(path, { recursive: !/\.db(-wal)?$/.test(path) }, (_event, name) => { if (!String(name).endsWith('-shm')) lastEventAt = Date.now() }))
+      } catch { /* absent root */ }
+    }
+    setParseReuseValidator(since => classifyRootReuse(since, { startedAt, lastEventAt, healthy: true }))
+    const settle = () => new Promise(resolve => setTimeout(resolve, 150))
+    const all = { start: new Date('2000-01-01T00:00:00Z'), end: new Date('2100-01-01T00:00:00Z') }
+    const title = async () => (await parseAllSessions(all, 'antigravity')).flatMap(p => p.sessions).find(s => s.sessionId === 'renamed')?.title
+    const cacheFiles = async () => Object.fromEntries(await Promise.all((await readdir(join(home, 'cache'), { recursive: true })).map(async f => [f, await readFile(join(home, 'cache', f)).then(b => b.toString('base64'), () => '')])))
+    try {
+      await settle()
+      expect(await title()).toBe('First')
+      await settle()
+      const published = sessionMemoPublicationCount()
+      const files = await cacheFiles()
+      for (let i = 0; i < 2; i++) {
+        await settle()
+        expect(await title()).toBe('First')
+      }
+      expect(sessionMemoPublicationCount()).toBe(published)
+      expect(await cacheFiles()).toEqual(files)
+      writer.prepare('UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?').run('Second', 'renamed')
+      await settle()
+      expect(await title()).toBe('Second')
+    } finally {
+      setParseReuseValidator(null)
+      for (const watcher of watchers) watcher.close()
+      writer.close()
+    }
+  }, 30_000)
 })
 
 describe('Antigravity ACP conversations', () => {
