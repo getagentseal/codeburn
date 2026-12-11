@@ -334,7 +334,8 @@ export const PROVIDER_ENV_VARS: Record<string, string[]> = {
   amp: ['AMP_DATA_DIR'],
   claude: ['CLAUDE_CONFIG_DIRS', 'CLAUDE_CONFIG_DIR', 'CODEBURN_DESKTOP_SESSIONS_DIR', 'APPDATA', 'LOCALAPPDATA'],
   'cline-cli': ['CLINE_SESSION_DATA_DIR', 'CLINE_DATA_DIR', 'CLINE_DIR'],
-  codebuff: ['CODEBUFF_DATA_DIR'],
+  codebuff: ['CODEBUFF_DATA_DIR', 'FREEBUFF_CONFIG_DIR'],
+  freebuff: ['CODEBUFF_DATA_DIR', 'FREEBUFF_CONFIG_DIR'],
   codewhale: ['CODEWHALE_HOME'],
   'command-code': ['CODEBURN_COMMANDCODE_DIR'],
   codex: ['CODEX_HOME'],
@@ -767,7 +768,11 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // userMessage / per-turn prRefs / session prLinks. Cost totals are
   // unchanged.
   zcode: 'pr-attribution-v1',
-  codebuff: 'multiline-bash-v1',
+  // freebuff-split-v1: chats run by a Freebuff free-tier agent moved to the
+  // new freebuff provider at $0. Cached ones still show as Codebuff with a
+  // credit-based cost until re-parsed.
+  codebuff: 'multiline-bash-v1-freebuff-split-v1',
+  freebuff: 'freebuff-split-v1',
   forge: 'multiline-bash-v1',
   gemini: 'multiline-bash-v1',
   'mistral-vibe': 'multiline-bash-v1',
