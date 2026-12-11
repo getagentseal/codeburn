@@ -1890,14 +1890,16 @@ function tzChangeStep(
 
 /// The cache as the complete re-derive would leave `provider`'s slices, built
 /// in memory from that provider's own fresh days over the backfill window (for
-/// cursor-agent, cursor's days too: the re-derive reads them). Other
-/// providers' slices and the file are untouched. After a zone change,
-/// `tzChange` carries the provider's parse through now aggregated under the
-/// cache's old zone, for the same step the full re-derive applies.
+/// a pending cursor-agent, cursor's days too: the re-derive reads them). Other
+/// providers' slices and the file are untouched. `pending` says the cache
+/// still owes the provider its re-derive. After a zone change, `tzChange`
+/// carries the provider's parse through now aggregated under the cache's old
+/// zone, for the same step the full re-derive applies.
 export async function withProviderRederived(
   cache: DailyCache,
   provider: string,
   freshDays: DailyEntry[],
+  pending: boolean,
   tzChange?: { daysUnderOldTz: DailyEntry[]; sameConfig: boolean },
 ): Promise<DailyCache> {
   const sliceOf = (day: DailyEntry) => Object.hasOwn(day.providers, provider) ? day.providers[provider] : undefined
@@ -1923,7 +1925,7 @@ export async function withProviderRederived(
   const { carriedBaseline, tzSubtraction } = tzChange
     ? tzChangeStep(baseline, tzChange.daysUnderOldTz, tzChange.sameConfig)
     : { carriedBaseline: baseline, tzSubtraction: undefined }
-  for (const day of await rederivedDays(freshDays, carriedBaseline, new Set([provider]), tzSubtraction, !tzChange || tzSubtraction !== undefined)) {
+  for (const day of await rederivedDays(freshDays, carriedBaseline, pending ? new Set([provider]) : undefined, tzSubtraction, !tzChange || tzSubtraction !== undefined)) {
     const slice = sliceOf(day)
     if (!slice) continue
     const target = byDate.get(day.date) ?? blank(day.date)

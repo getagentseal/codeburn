@@ -301,4 +301,44 @@ describe('provider-filtered reads of a pending provider after a time-zone change
     const { filtered, full } = await filteredAndFull(oldTz, ts)
     expect(filtered).toEqual(full)
   })
+
+  for (const sameConfig of [true, false]) {
+    it(`a provider that is not pending, zone behind${sameConfig ? '' : ' and savings config changed'}: filtered figures equal the full report, two more provider parses and no write`, async () => {
+      const oldTz = currentTzKey() === 'Pacific/Pago_Pago' ? 'Pacific/Kiritimati' : 'Pacific/Pago_Pago'
+      const now = new Date()
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+      const ts = new Date(midnight + Math.min(60_000, Math.max(0, now.getTime() - midnight - 1000))).toISOString()
+      const old = zoneDate(ts, oldTz)
+      const seed = async () => {
+        await rm(ROOT, { recursive: true, force: true })
+        await mkdir(ROOT, { recursive: true })
+        await seedOldCache(DAILY_CACHE_VERSION, {
+          tzKey: oldTz,
+          ...(sameConfig ? {} : { savingsConfigHash: 'other-config' }),
+          days: [cachedDay(SOURCES_GONE_DAY, { claude: slice(5, 4) }), cachedDay(old, { claude: slice(2, 2) })],
+        })
+      }
+      parseAllSessions.mockImplementation(async (range, provider = 'all') =>
+        filterProjectsByDateRange([project('claude', '', 2, 1, ts)], range).filter(() => provider === 'all' || provider === 'claude'))
+      const figures = async () => {
+        const out: Record<string, { calls: number; cost: number }> = {}
+        for (const period of periods) {
+          const d = await buildDurablePeriod(getDateRange(period), { provider: 'claude' })
+          out[period] = { calls: d.data.calls, cost: d.data.cost }
+        }
+        return out
+      }
+      await seed()
+      const path = dailyCachePath()
+      const before = await readFile(path, 'utf-8')
+      parseAllSessions.mockClear()
+      await buildDurablePeriod(lifetime(), { provider: 'claude' })
+      expect(parsedProviders()).toEqual(['claude', 'claude', 'claude'])
+      expect(await readFile(path, 'utf-8')).toBe(before)
+      const filtered = await figures()
+      await seed()
+      await buildDurablePeriod(lifetime(), { provider: 'all' })
+      expect(filtered).toEqual(await figures())
+    })
+  }
 })
