@@ -470,21 +470,22 @@ async function loadCache(cacheDir: string): Promise<AntigravityCacheState> {
 
 const VERSIONED_CACHE_FILE = /^antigravity-results\.v(\d+)\.json$/
 
-// The newest older versioned file that parses, so a user who skipped a release
-// that bumped the version still finds the entries. The unsuffixed file belongs
-// to old binaries and is never carried from.
+// Each conversation from the newest older versioned file that parses and
+// holds it, so a user who skipped a release that bumped the version still finds
+// the entries. The unsuffixed file belongs to old binaries and is never carried from.
 async function newestOlderCascades(cacheDir: string): Promise<Record<string, CachedCascade>> {
   const versions = (await readdir(cacheDir).catch(() => [] as string[]))
     .map(name => Number(VERSIONED_CACHE_FILE.exec(name)?.[1]))
     .filter(version => version < CACHE_VERSION)
-    .sort((a, b) => b - a)
+    .sort((a, b) => a - b)
+  const cascades: Record<string, CachedCascade> = Object.create(null)
   for (const version of versions) {
     try {
       const cache = JSON.parse(await readFile(join(cacheDir, antigravityCacheFileName(version)), 'utf-8')) as AntigravityCache
-      if (cache.version === version && cache.cascades && typeof cache.cascades === 'object') return cache.cascades
-    } catch { /* damaged: try the next older file */ }
+      if (cache.version === version && cache.cascades && typeof cache.cascades === 'object') Object.assign(cascades, cache.cascades)
+    } catch { /* damaged: the other files still count */ }
   }
-  return {}
+  return cascades
 }
 
 const finiteOrZero = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) ? value : 0
