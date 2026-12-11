@@ -2046,9 +2046,11 @@ function trajectoryMetadataRows(filePath: string): Uint8Array[] {
   if (!filePath.endsWith('.db') || !isSqliteAvailable()) return []
   try {
     const db = openDatabase(filePath)
-    const rows = db.query<{ data: Uint8Array }>('SELECT data FROM trajectory_metadata_blob')
-    db.close()
-    return rows.flatMap(row => row.data ? [genMetadataDataBytes(row.data)] : [])
+    try {
+      return db.query<{ data: Uint8Array }>('SELECT data FROM trajectory_metadata_blob').flatMap(row => row.data ? [genMetadataDataBytes(row.data)] : [])
+    } finally {
+      db.close()
+    }
   } catch {
     return []
   }
