@@ -228,6 +228,8 @@ function messageFor(state: QuotaState, id: ProviderName, name: string, quota: Qu
   // A line that already says what to do is printed as it is. Readers tag theirs; an untagged line
   // counts only when it ends in the desktop "then click Retry" or "then refresh" step.
   if (detail && state !== 'noLogin' && (footerHasStep(quota.footerLines) || detail !== line)) return detail
+  // Antigravity's signed-out answer is agy's own, replayed for a short while with when it was given.
+  if (detail && state === 'noLogin' && id === 'antigravity' && footerHasStep(quota.footerLines)) return detail
   switch (state) {
     case 'noLogin': return noLoginMessage(id, name, claudeDir)
     case 'appNotRunning': return `${name} is not running, or did not answer. Open ${name} and run this command again.`

@@ -285,7 +285,7 @@ describe('Antigravity CLI usage as the second source', () => {
   it('a timeout is unavailable when no local server was found', async () => {
     const row = toCommandProvider('antigravity', 'Antigravity', await readAbsent(run('', { code: -1, timedOut: true })))
     expect(row.state).toBe('unavailable')
-    expect(row.message).toBe('The Antigravity CLI did not answer within 10 seconds. Wait a minute, then run this again.')
+    expect(row.message).toMatch(/^The Antigravity CLI did not answer within 10 seconds when CodeBurn asked at .+\. Run this again after .+\.$/)
   })
 
   it('a non-zero exit is unavailable; a signed-out answer asks to sign in', async () => {
@@ -311,6 +311,8 @@ describe('Antigravity CLI usage as the second source', () => {
 describe('Antigravity CLI usage is started at most once every five minutes', () => {
   const T0 = new Date('2026-12-08T12:00:00Z').getTime()
   const minutes = (n: number) => new Date(T0 + n * 60_000)
+  const seconds = (n: number) => new Date(T0 + n * 1000)
+  const clock = (at: Date) => at.toLocaleTimeString()
   const good = JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [
     { name: 'Gemini Models', buckets: [{ id: 'gemini-weekly', name: 'Weekly Limit Remaining', remaining_fraction: 0.7 }] },
   ] } } })
@@ -356,12 +358,24 @@ describe('Antigravity CLI usage is started at most once every five minutes', () 
       const report = await readAt(minutes(at))
       const row = report.providers[0]!
       expect(row).toMatchObject({ available: false, state: 'unavailable', lastReading: { at: minutes(0).toISOString(), source: 'cli' } })
-      expect(row.message).toBe('The Antigravity CLI did not answer within 10 seconds. Wait a minute, then run this again.')
+      expect(row.message).toBe(`The Antigravity CLI did not answer within 10 seconds when CodeBurn asked at ${clock(minutes(6))}. Run this again after ${clock(minutes(11))}.`)
       expect(renderQuotaTable(report, { color: false, now: minutes(at) })).toContain('Source: Antigravity CLI')
     }
     expect(runAgy).toHaveBeenCalledTimes(2)
     await readAt(minutes(11))
     expect(runAgy).toHaveBeenCalledTimes(3)
+  })
+
+  it('a signed-out answer is asked again after 30 seconds, and until then says when', async () => {
+    runAgy.mockImplementation(async () => ({ stdout: '', stderr: 'Error: not signed in', code: 1, timedOut: false }))
+    const first = (await readAt(seconds(0))).providers[0]!
+    expect(first.message).toBe('The Antigravity CLI says you are not signed in. Run agy and sign in, then run this again.')
+    const kept = (await readAt(seconds(20))).providers[0]!
+    expect(runAgy).toHaveBeenCalledTimes(1)
+    expect(kept).toMatchObject({ available: false, state: 'noLogin' })
+    expect(kept.message).toBe(`The Antigravity CLI said you were not signed in when CodeBurn asked at ${clock(seconds(0))}. Run agy and sign in, then run this again after ${clock(seconds(30))}.`)
+    await readAt(seconds(30))
+    expect(runAgy).toHaveBeenCalledTimes(2)
   })
 
   it('a kept local-server reading is never labelled as the CLI', async () => {

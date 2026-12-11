@@ -27,7 +27,7 @@ import { promisify } from 'node:util'
 
 import { loadLastReadings, saveLastReadings, type CliOutcome, type LastReading } from './last-reading.js'
 import { cleanLabel, fraction, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const SUMMARY_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary'
 const STATUS_PATH = '/exa.language_server_pb.LanguageServerService/GetUserStatus'
@@ -37,6 +37,8 @@ const AGY_MAX_OUTPUT = 1024 * 1024
 const CLI_SOURCE = 'Source: Antigravity CLI'
 // Callers poll `quota` every two minutes; `agy usage` asks Google each time it runs.
 const CLI_MIN_INTERVAL_MS = 5 * 60_000
+// Signing in clears a signed-out answer, so that one is asked again sooner.
+const CLI_SIGNED_OUT_RETRY_MS = 30_000
 // Shown in full in a terminal table, so a server cannot fill the screen.
 const MAX_GROUPS = 12
 const MAX_BUCKETS = 8
@@ -463,12 +465,26 @@ function connected(windows: QuotaWindow[], planLabel: string | null, footerLines
   return { provider: 'antigravity', connection: 'connected', primary: sorted[0] ?? null, details: sorted, planLabel, footerLines }
 }
 
-function cliFailure(outcome: Exclude<CliOutcome, 'ok'>): QuotaProvider {
+function clock(ms: number): string {
+  return new Date(Math.ceil(ms / 1000) * 1000).toLocaleTimeString()
+}
+
+function retryAfterMs(outcome: CliOutcome): number {
+  return outcome === 'signedOut' ? CLI_SIGNED_OUT_RETRY_MS : CLI_MIN_INTERVAL_MS
+}
+
+/// Says when agy was asked and from when a run asks it again, since until then the answer is replayed.
+function cliFailure(outcome: Exclude<CliOutcome, 'ok'>, askedAt: number, fresh: boolean): QuotaProvider {
+  const asked = `when CodeBurn asked at ${clock(askedAt)}`
+  const after = clock(askedAt + retryAfterMs(outcome))
+  const step = (connection: QuotaProvider['connection'], line: string, reason?: QuotaProvider['reason']) =>
+    ({ ...empty(connection, reason), footerLines: stepFooter([line]) })
   switch (outcome) {
-    case 'timedOut': return { ...empty('transientFailure'), footerLines: ['The Antigravity CLI did not answer within 10 seconds.'] }
-    case 'signedOut': return empty('disconnected')
-    case 'failed': return { ...empty('transientFailure'), footerLines: ['The Antigravity CLI could not report usage.'] }
-    case 'unreadable': return empty('disconnected', 'unreadableAnswer')
+    case 'timedOut': return step('transientFailure', `The Antigravity CLI did not answer within 10 seconds ${asked}. Run this again after ${after}.`)
+    case 'signedOut': return fresh ? empty('disconnected')
+      : step('disconnected', `The Antigravity CLI said you were not signed in ${asked}. Run agy and sign in, then run this again after ${after}.`)
+    case 'failed': return step('transientFailure', `The Antigravity CLI could not report usage ${asked}. Run this again after ${after}.`)
+    case 'unreadable': return step('disconnected', `The Antigravity CLI answered ${asked}, but CodeBurn could not understand the answer. Its format may have changed: update CodeBurn, then run this again after ${after}.`, 'unreadableAnswer')
   }
 }
 
@@ -512,13 +528,17 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
   const last = await resolved.cliAttempts.last().catch(() => null)
   const lastAt = last ? Date.parse(last.at) : NaN
   let outcome: CliOutcome
-  if (last?.outcome && lastAt <= now && now - lastAt < CLI_MIN_INTERVAL_MS) {
+  let askedAt = now
+  let fresh = true
+  if (last?.outcome && lastAt <= now && now - lastAt < retryAfterMs(last.outcome)) {
     // A good answer under five minutes old is the reading; a failed attempt is not repeated yet.
     if (last.outcome === 'ok') {
       const windows = last.windows.map(w => ({ label: w.label, percent: w.usedPct / 100, resetsAt: w.resetsAt ?? null }))
       return cliConnected(windows, `${CLI_SOURCE}, read ${readAgo(lastAt, now)}`)
     }
     outcome = last.outcome
+    askedAt = lastAt
+    fresh = false
   } else {
     // ponytail: two callers at the same instant can both start agy (one extra start at most); a lock file if that matters.
     const result = await readAgyUsage(resolved, agy, agyEnvironment(process.env, resolved.platform))
@@ -527,7 +547,7 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
     if (result.outcome === 'ok') return cliConnected(result.windows, CLI_SOURCE)
     outcome = result.outcome
   }
-  const cli = cliFailure(outcome)
+  const cli = cliFailure(outcome, askedAt, fresh)
   return failureRank(cli) < failureRank(local) ? cli : local
 }
 
