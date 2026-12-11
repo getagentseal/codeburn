@@ -208,7 +208,7 @@ type AntigravityStepRow = {
 const CHECKPOINT_STEP_TYPE = 23
 
 // executor_metadata: one run of the agent, #9 its execution id, #3 its last step, #1 why it ended.
-type AntigravityRun = { exec: string; last: number; reason: number }
+type AntigravityRun = { exec?: string; last: number; reason: number }
 const USER_INPUT_STEP_TYPE = 14
 const PLANNER_RESPONSE_STEP_TYPE = 15
 const ERROR_MESSAGE_STEP_TYPE = 17
@@ -1219,7 +1219,7 @@ function executorRuns(db: ReturnType<typeof openDatabase>): AntigravityRun[] {
     const fields = parseProtoFields(genMetadataDataBytes(row.data ?? ''))
     const exec = protoFieldText(firstProtoField(fields, 9))
     const last = firstProtoField(fields, 3)?.value
-    return exec && last !== undefined ? [{ exec, last: Number(last), reason: Number(firstProtoField(fields, 1)?.value ?? 0n) }] : []
+    return last !== undefined ? [{ ...(exec ? { exec } : {}), last: Number(last), reason: Number(firstProtoField(fields, 1)?.value ?? 0n) }] : []
   })
 }
 
@@ -1465,7 +1465,7 @@ function buildCallsFromSqliteGenMetadata(
   // it (#20 #12 = 16) stopped its own call.
   for (const run of runs) {
     if (run.reason !== USER_CANCELED_REASON) continue
-    const last = generations.filter(g => g.exec === run.exec).at(-1) ?? generations.find(g => g.steps.includes(run.last))
+    const last = (run.exec ? generations.filter(g => g.exec === run.exec).at(-1) : undefined) ?? generations.find(g => g.steps.includes(run.last))
     if (last) last.call.interrupted = true
   }
   for (const g of generations) {

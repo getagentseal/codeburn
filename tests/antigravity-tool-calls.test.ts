@@ -121,7 +121,7 @@ type DbOptions = {
   execs?: string[]
   /** gen_metadata rows written as given, after `gens`. */
   rawGens?: Buffer[]
-  /** executor_metadata rows: execution id (#9), last step (#3), termination reason (#1). */
+  /** executor_metadata rows: execution id (#9, left out when empty), last step (#3), termination reason (#1). */
   runs?: Array<[string, number, number]>
 }
 
@@ -139,7 +139,7 @@ function writeDb(dbPath: string, opts: DbOptions): void {
     })
     if (opts.runs) {
       db.exec('CREATE TABLE executor_metadata (idx integer, data blob, PRIMARY KEY (idx))')
-      opts.runs.forEach(([id, last, reason], i) => db.prepare('INSERT INTO executor_metadata (idx, data) VALUES (?, ?)').run(i, Buffer.from([...intField(1, reason), ...intField(3, last), ...strField(9, id)])))
+      opts.runs.forEach(([id, last, reason], i) => db.prepare('INSERT INTO executor_metadata (idx, data) VALUES (?, ?)').run(i, Buffer.from([...intField(1, reason), ...intField(3, last), ...(id ? strField(9, id) : [])])))
     }
     if (!opts.steps) return
     if (opts.oldSchema) {
@@ -853,6 +853,12 @@ describe('Antigravity runs the user cancelled', () => {
       steps: [step(1), step(2), step(3, 2), step(4), step(5, 18), step(6, 16)],
     })
     expect(calls.map(c => c.interrupted ?? false)).toEqual([false, true, false, true, false, true])
+  })
+
+  it('marks the call holding the last step of a cancelled run that records no execution id', async () => {
+    if (!isSqliteAvailable()) return
+    const calls = await parseDb({ metadata: metadataBlob({ folder: '/w' }), gens: [[1], [2], [3], [4, 5], [6]], runs: [['', 5, 2]], steps: [1, 2, 3, 4, 5, 6].map(idx => ({ idx, type: 15 })) })
+    expect(calls.map(c => c.interrupted ?? false)).toEqual([false, false, false, true, false])
   })
 })
 
