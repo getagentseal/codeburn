@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { getCodeburnCacheDir } from '../cache-dir.js'
+import { cleanLabel, cleanText } from './security.js'
 
 export type StoredWindow = { label: string; usedPct: number; resetsAt?: string }
 /** Figures, window names, plan and reset times only: never a token, email, name, label, path or account id. */
@@ -26,10 +27,14 @@ function storePath(): string {
   return join(getCodeburnCacheDir(), 'quota-last-readings.json')
 }
 
-function validWindow(value: unknown): value is StoredWindow {
+/// Shown again as a fresh reading would be, so it is cleaned and capped the same way; a number out of range drops the reading.
+function validWindow(value: unknown): StoredWindow | undefined {
   const w = value as StoredWindow
-  return !!w && typeof w === 'object' && typeof w.label === 'string' && Number.isFinite(w.usedPct)
-    && (w.resetsAt === undefined || (typeof w.resetsAt === 'string' && !Number.isNaN(Date.parse(w.resetsAt))))
+  if (!w || typeof w !== 'object' || typeof w.label !== 'string' || !Number.isFinite(w.usedPct) || w.usedPct < 0 || w.usedPct > 100) return undefined
+  if (w.resetsAt === undefined) return { label: cleanLabel(w.label), usedPct: w.usedPct }
+  const resetsAt = typeof w.resetsAt === 'string' ? cleanText(w.resetsAt) : ''
+  if (Number.isNaN(Date.parse(resetsAt))) return undefined
+  return { label: cleanLabel(w.label), usedPct: w.usedPct, resetsAt }
 }
 
 function validReading(value: unknown): LastReading | undefined {
@@ -37,9 +42,11 @@ function validReading(value: unknown): LastReading | undefined {
   if (!r || typeof r !== 'object' || typeof r.at !== 'string' || Number.isNaN(Date.parse(r.at))) return undefined
   if (r.plan !== undefined && typeof r.plan !== 'string') return undefined
   if (r.folder !== undefined && !/^claude-config:[0-9a-f]+$/.test(String(r.folder))) return undefined
-  if (!Array.isArray(r.windows) || !r.windows.every(validWindow)) return undefined
+  if (!Array.isArray(r.windows)) return undefined
+  const windows = r.windows.map(validWindow)
+  if (windows.includes(undefined)) return undefined
   return toLastReading({
-    plan: r.plan, windows: r.windows, folder: r.folder,
+    plan: r.plan === undefined ? undefined : cleanLabel(r.plan), windows: windows as StoredWindow[], folder: r.folder,
     source: SOURCES.has(r.source as string) ? r.source : undefined,
     outcome: OUTCOMES.has(r.outcome as string) ? r.outcome : undefined,
   }, new Date(r.at))

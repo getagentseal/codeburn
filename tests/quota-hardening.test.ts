@@ -92,3 +92,25 @@ describe.skipIf(process.platform === 'win32')('where agy runs', () => {
     expect(run.stdout.trim()).not.toBe(realpathSync(process.cwd()))
   })
 })
+
+describe('a stored reading is cleaned and range-checked on load', () => {
+  it('cleans and caps its text and ignores a reading whose figures are out of range', async () => {
+    const cache = folder()
+    vi.stubEnv('CODEBURN_CACHE_DIR', cache)
+    const at = '2026-12-08T12:00:00.000Z'
+    const window = (usedPct: unknown) => ({ label: 'Weekly', usedPct })
+    writeFileSync(join(cache, 'quota-last-readings.json'), `{"version":1,"readings":{
+      "kept": ${JSON.stringify({ at, plan: '\x1b]0;owned\x07Pro\x1b[31m plan', windows: [
+        { label: `\x1b[2J${'x'.repeat(80)}\n`, usedPct: 30, resetsAt: '2026-12-15T13:14:47Z\x1b[0m' },
+      ] })},
+      "over": ${JSON.stringify({ at, windows: [window(30), window(150)] })},
+      "under": ${JSON.stringify({ at, windows: [window(-1)] })},
+      "text": ${JSON.stringify({ at, windows: [window('30')] })},
+      "infinite": {"at":"${at}","windows":[{"label":"Weekly","usedPct":1e999}]}
+    }}`)
+    const { loadLastReadings } = await import('../src/quota/last-reading.js')
+    const { readings } = await loadLastReadings()
+    expect(Object.keys(readings)).toEqual(['kept'])
+    expect(readings.kept).toEqual({ at, plan: 'Pro plan', windows: [{ label: 'x'.repeat(40), usedPct: 30, resetsAt: '2026-12-15T13:14:47Z' }] })
+  })
+})
