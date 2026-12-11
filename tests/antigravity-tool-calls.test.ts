@@ -441,6 +441,29 @@ describe('Antigravity tool calls', () => {
 })
 
 describe('Antigravity conversation metadata', () => {
+  it('places a conversation with no recorded folder by its command folders, else the files it edited or wrote, else read', async () => {
+    if (!isSqliteAvailable()) return
+    const own = join(home, '.gemini', 'antigravity', 'brain', 'c1', 'plan.md')
+    const place = async (steps: Step[], metadata = metadataBlob({})) => (await parseDb({ metadata, gens: [steps.map(s => s.idx)], steps }))[0]!
+    const byCommand = await place([shell(1, 'ls', { Cwd: '/work/a' }), shell(2, 'ls', { Cwd: '/work/b' }), shell(3, 'ls', { Cwd: '/work/a' }), { idx: 4, tool: 'edit_file', args: { Path: '/other/x.ts' } }])
+    expect([byCommand.projectPath, byCommand.project, byCommand.workingDirectory]).toEqual(['/work/a', 'a', undefined])
+    const byEdits = await place([
+      { idx: 1, tool: 'edit_file', args: { Path: '/work/x/src/a.ts' } }, { idx: 2, tool: 'write_to_file', args: { TargetFile: '/work/x/lib/deep/b.ts' } },
+      { idx: 3, tool: 'view_file', args: { AbsolutePath: '/elsewhere/r.ts' } }, { idx: 4, tool: 'write_to_file', args: { TargetFile: own } },
+    ])
+    expect(byEdits.projectPath).toBe('/work/x')
+    const byReads = await place([{ idx: 1, tool: 'read_file', args: { Path: '/work/r/a/one.ts' } }, { idx: 2, tool: 'view_file', args: { AbsolutePath: '/work/r/b/two.ts' } }])
+    expect(byReads.projectPath).toBe('/work/r')
+    const windows = await place([{ idx: 1, tool: 'edit_file', args: { Path: 'C:\\w\\x\\a.ts' } }, { idx: 2, tool: 'edit_file', args: { Path: 'C:\\w\\x\\y\\b.ts' } }])
+    expect(windows.projectPath).toBe('C:\\w\\x')
+    const recorded = await place([shell(1, 'ls', { Cwd: '/work/a' })], metadataBlob({ folder: '/work/recorded' }))
+    expect(recorded.projectPath).toBe('/work/recorded')
+    for (const steps of [[{ idx: 1, tool: 'write_to_file', args: { TargetFile: own } }], [{ idx: 1, tool: 'edit_file', args: { Path: 'relative/a.ts' } }], [{ idx: 1, tool: 'edit_file', args: { Path: '/a.ts' } }, { idx: 2, tool: 'edit_file', args: { Path: '/b/c.ts' } }]] as Step[][]) {
+      const none = await place(steps)
+      expect([none.projectPath, none.project], JSON.stringify(steps)).toEqual([undefined, 'antigravity-cli'])
+    }
+  })
+
   it('reads the folder and branch from the workspace, then the git root, then the URI list, then any file URI', async () => {
     if (!isSqliteAvailable()) return
     const [byFolder] = await parseDb({ metadata: metadataBlob({ folder: '/work/app', gitRoot: '/work', branch: 'feat/login', uris: ['/elsewhere'] }), gens: [[]] })

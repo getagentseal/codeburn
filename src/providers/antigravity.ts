@@ -3,7 +3,7 @@ import { readdir, readFile, mkdir, stat, open, rename, unlink } from 'fs/promise
 import { createInterface } from 'readline'
 import { execFile } from 'child_process'
 import { randomBytes } from 'crypto'
-import { basename, dirname, join, resolve } from 'path'
+import { basename, dirname, join, posix, resolve, win32 } from 'path'
 import { homedir } from 'os'
 import { fileURLToPath } from 'url'
 import https from 'https'
@@ -1195,7 +1195,7 @@ function stepDetails(tool: string | undefined, read: StepResult | undefined, sta
 // sizes, lines changed, failure labels, the title, a parent link, an ACP
 // working directory). Every reader is called through `side`, so one that throws
 // loses only its own piece, never the conversation's calls.
-export const antigravitySideData = { stepTimes: toolStepTimes, generationMs, stepDetails, summary: summaryRow, listedParent, metaCwd }
+export const antigravitySideData = { stepTimes: toolStepTimes, generationMs, stepDetails, summary: summaryRow, listedParent, metaCwd, folderFromSteps }
 
 function side<T>(read: () => T): T | undefined {
   try {
@@ -2412,6 +2412,68 @@ function sanitizeProject(path: string): string {
   return basename(path.replace(/\\/g, '/'))
 }
 
+// A path the tool recorded, read the POSIX way when it starts with `/` and the
+// Windows way otherwise, on every host. Null when it is not absolute.
+function recordedPath(path: string): { flavour: typeof posix; parts: string[]; key: string[] } | null {
+  const flavour = path.startsWith('/') ? posix : win32
+  if (!flavour.isAbsolute(path) || (flavour === win32 && !/^([A-Za-z]:[\\/]|[\\/]{2})/.test(path))) return null
+  const parts = path.split(flavour === posix ? '/' : /[\\/]/).filter((part, i) => i === 0 || part)
+  return { flavour, parts, key: flavour === posix ? parts : parts.map(part => part.toLowerCase()) }
+}
+
+const inside = (path: NonNullable<ReturnType<typeof recordedPath>>, folder: NonNullable<ReturnType<typeof recordedPath>>) =>
+  path.flavour === folder.flavour && folder.key.every((part, i) => path.key[i] === part)
+
+/**
+ * The folder of a conversation that records none: the command folder its
+ * shell steps name most often (the first one on a tie), else the deepest
+ * folder holding every file its edit and write steps name, else every file its
+ * read steps name. Paths under the tool's own folders (~/.gemini and every app
+ * folder, which hold its brain and artifacts) are passed over, and a common
+ * folder at the root counts as none.
+ */
+function folderFromSteps(calls: readonly ParsedProviderCall[], filePath: string): string | undefined {
+  const own = [join(homedir(), '.gemini'), ...appFolders(filePath)].flatMap(folder => recordedPath(folder) ?? [])
+  const usable = (path: string | undefined) => {
+    const read = path ? recordedPath(path) : null
+    return read && !own.some(folder => inside(read, folder)) ? read : null
+  }
+  const tools = calls.flatMap(call => (call.toolSequence ?? []).flat())
+  // Each command folder by its parts, with the first spelling seen and its count.
+  const counts = new Map<string, { path: string; n: number }>()
+  for (const tool of tools) {
+    const cwd = tool.tool === 'Bash' ? usable(tool.cwd) : null
+    if (!cwd) continue
+    const key = cwd.key.join('/')
+    const seen = counts.get(key) ?? { path: tool.cwd!, n: 0 }
+    seen.n++
+    counts.set(key, seen)
+  }
+  if (counts.size > 0) return [...counts.values()].reduce((best, next) => (next.n > best.n ? next : best)).path
+  const files = (kinds: ReadonlySet<string>) => tools.flatMap(tool => (kinds.has(tool.tool) && usable(tool.file)) || [])
+  const named = files(EDITED_TOOLS)
+  const list = named.length > 0 ? named : files(READ_TOOLS)
+  const first = list[0]
+  if (!first || list.some(path => path.flavour !== first.flavour)) return undefined
+  let depth = first.parts.length - 1
+  for (const path of list) {
+    const limit = Math.min(depth, path.parts.length - 1)
+    depth = 0
+    while (depth < limit && path.key[depth] === first.key[depth]) depth++
+  }
+  return depth > 1 ? first.parts.slice(0, depth).join(first.flavour.sep) : undefined
+}
+
+const EDITED_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write'])
+const READ_TOOLS: ReadonlySet<string> = new Set(['Read'])
+
+// A conversation that records no folder is placed by its steps (folderFromSteps).
+function placedBySteps(workspace: AntigravityWorkspace, calls: readonly ParsedProviderCall[], filePath: string): AntigravityWorkspace {
+  if (workspace.cwd) return workspace
+  const folder = side(() => antigravitySideData.folderFromSteps(calls, filePath))
+  return folder ? { ...workspace, path: folder } : workspace
+}
+
 function applyAntigravityProject(call: ParsedProviderCall, source: SessionSource, workspace: AntigravityWorkspace): void {
   if (workspace.branch) call.gitBranch = workspace.branch
   if (workspace.cwd) call.workingDirectory = workspace.cwd
@@ -2483,8 +2545,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
 
       const cached = cache.cascades[cascadeId]
       if (cached && cached.mtimeMs === s.mtimeMs && cached.sizeBytes === s.size && cached.calls.length > 0) {
+        const placed = placedBySteps(workspace, cached.calls, source.path)
         for (const call of cached.calls) {
-          applyAntigravityProject(call, source, workspace)
+          applyAntigravityProject(call, source, placed)
           if (seenKeys.has(call.deduplicationKey)) continue
           seenKeys.add(call.deduplicationKey)
           yield withFallbackTimestamp(call, fallbackTimestamp)
@@ -2495,8 +2558,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
       const sqliteResults = await parseSqliteGenMetadataCalls(source.path, cascadeId)
       if (sqliteResults.length > 0) {
         assignStableTimestamps(sqliteResults, cached?.calls, fallbackTimestamp)
+        const placed = placedBySteps(workspace, sqliteResults, source.path)
         for (const call of sqliteResults) {
-          applyAntigravityProject(call, source, workspace)
+          applyAntigravityProject(call, source, placed)
         }
 
         cache.cascades[cascadeId] = {
