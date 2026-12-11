@@ -15,6 +15,8 @@ export type QuotaProvider = {
    *  upstream quota endpoint), so the UI can say so honestly instead of the
    *  generic "waiting" copy. */
   rateLimited?: boolean
+  /** The server turned down a login that has not expired. */
+  unauthorized?: boolean
   /** The stored login is past its expiry, so only signing in again can clear
    *  the failure; waiting out a backoff never will. */
   loginExpired?: boolean

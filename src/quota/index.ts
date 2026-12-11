@@ -171,7 +171,9 @@ function toWindows(quota: QuotaProvider): QuotaCommandWindow[] {
 
 function tilde(dir: string): string {
   const home = os.homedir()
-  return dir === home || dir.startsWith(home + '/') || dir.startsWith(home + '\\') ? '~' + dir.slice(home.length) : dir
+  const fold = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path
+  const [d, h] = [fold(dir), fold(home)]
+  return d === h || d.startsWith(h + '/') || d.startsWith(h + '\\') ? '~' + dir.slice(home.length) : dir
 }
 
 const NO_LOGIN: Partial<Record<ProviderName, string>> = {
@@ -241,7 +243,10 @@ function messageFor(state: QuotaState, id: ProviderName, name: string, quota: Qu
     case 'rejected':
       if (detail && !KEY_BASED.has(id)) return sentence(detail)
       return `${sentence(detail ?? `${name} turned the request down.`)} ${KEY_BASED.has(id) ? `Check the ${name} API key CodeBurn reads` : `Sign in to ${name} again`}, then run this again.`
-    case 'unavailable': return `${sentence(detail ?? `${name} could not be reached just now.`)} Wait a minute, then run this again.`
+    case 'unavailable':
+      if (!detail && quota.rateLimited) return `${name} answered that CodeBurn asked too often. Wait a few minutes, then run this again.`
+      if (!detail && quota.unauthorized) return `${name} turned down its login, although the login has not expired. Run this again in a minute; if it still fails, sign in to ${name} again.`
+      return `${sentence(detail ?? `${name} could not be reached just now.`)} Wait a minute, then run this again.`
   }
 }
 

@@ -238,7 +238,7 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
         // already over, so it is reported as terminal rather than as the blip its
         // consumers are meant to retry and to keep their last numbers through. A
         // token that has not expired is a real blip and keeps that backoff.
-        return { quota: isExpired(credential, deps) ? expiredLogin() : empty('transientFailure') }
+        return { quota: isExpired(credential, deps) ? expiredLogin() : { ...empty('transientFailure'), unauthorized: true } }
       }
       credential = reread
       response = await request(credential.accessToken, deps, options.signal)
@@ -250,7 +250,7 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
       let hint: unknown
       try { hint = (await response.json() as Record<string, unknown>).retry_after } catch { hint = undefined }
       const parsed = typeof hint === 'number' ? hint : typeof hint === 'string' ? Number(hint) : NaN
-      return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(parsed) ? parsed : 300, 60) }
+      return { quota: { ...empty('transientFailure'), rateLimited: true }, retryAfterSeconds: Math.max(Number.isFinite(parsed) ? parsed : 300, 60) }
     }
     if (!response.ok) return { quota: empty(response.status >= 400 && response.status < 500 ? 'terminalFailure' : 'transientFailure') }
     return { quota: decodeClaudeUsage(await response.json(), credential) }
