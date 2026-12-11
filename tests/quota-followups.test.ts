@@ -100,7 +100,8 @@ describe('quota follow-ups', () => {
 
   it('6. the account list prints folder paths cleaned', async () => {
     const odd = join(home, 'odd\x1b[31mred\x07│name')
-    mkdirSync(odd)
+    // Windows cannot hold a folder with control characters in its name; the listing never needs it to exist.
+    if (process.platform !== 'win32') mkdirSync(odd)
     process.env.CLAUDE_CONFIG_DIRS = [mainDir, odd].join(delimiter)
     const listing = await (accounts as Record<string, unknown> & { claudeAccountsListing: () => Promise<string> }).claudeAccountsListing()
     expect(listing).toContain(join(home, 'oddred name'))
