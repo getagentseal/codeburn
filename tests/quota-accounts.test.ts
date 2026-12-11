@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, join, relative, sep } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { getClaudeConfigDirs } from '../src/providers/claude.js'
 import { addClaudeAccount, claudeAccounts, removeClaudeAccount, renameClaudeAccount } from '../src/quota/accounts.js'
 import { collectQuota, renderQuotaTable } from '../src/quota/index.js'
 import type { QuotaProvider } from '../src/quota/types.js'
@@ -149,5 +150,64 @@ describe('quota table with several Claude accounts', () => {
       '│                │  Weekly  │   50%  │          │',
       '└────────────────┴──────────┴────────┴──────────┘',
     ].join('\n'))
+  })
+})
+
+describe('claude-accounts with folders written with ~', () => {
+  const configFile = () => join(home, '.config', 'codeburn', 'config.json')
+  const writeConfig = (config: unknown) => {
+    mkdirSync(join(home, '.config', 'codeburn'), { recursive: true })
+    writeFileSync(configFile(), JSON.stringify(config))
+  }
+  const listed = () => JSON.parse(readFileSync(configFile(), 'utf8')).claudeConfigDirs
+
+  beforeEach(() => {
+    delete process.env.CLAUDE_CONFIG_DIRS
+    delete process.env.CLAUDE_CONFIG_DIR
+  })
+
+  it('add keeps a ~ entry as written and the usage reports still read it', async () => {
+    const work = folder('.claude-work')
+    const third = folder('third')
+    writeConfig({ claudeConfigDirs: ['~/.claude-work'] })
+    await addClaudeAccount(third)
+    expect(listed()).toEqual(['~/.claude-work', third])
+    expect(await getClaudeConfigDirs()).toEqual([work, third])
+  })
+
+  it('add takes ~ and a bare ~ as the home folder', async () => {
+    const work = folder('.claude-work')
+    writeConfig({ claudeConfigDirs: ['~'] })
+    await addClaudeAccount('~/.claude-work')
+    expect(listed()).toEqual(['~', work])
+    expect(await getClaudeConfigDirs()).toEqual([home, work])
+  })
+
+  it('add of a folder already listed in another spelling changes nothing', async () => {
+    const work = folder('.claude-work')
+    writeConfig({ claudeConfigDirs: ['~/.claude-work/', join(home, '.claude')] })
+    folder('.claude')
+    for (const spelling of [work, work + sep, '~/.claude-work', relative(process.cwd(), work)]) {
+      await addClaudeAccount(spelling)
+      expect(listed()).toEqual(['~/.claude-work/', join(home, '.claude')])
+    }
+  })
+
+  it('add resolves a relative folder against the current folder', async () => {
+    folder('.claude')
+    const work = folder('.claude-work')
+    await addClaudeAccount(relative(process.cwd(), work))
+    expect(listed()).toEqual([join(home, '.claude'), work])
+  })
+
+  it('remove finds a ~ entry by any spelling and keeps the others as written', async () => {
+    const work = folder('.claude-work')
+    const side = folder('side')
+    for (const spelling of [work, work + sep, '~/.claude-work']) {
+      writeConfig({ claudeConfigDirs: ['~/.claude-work', '~/side/', join(home, '.claude')] })
+      expect(await removeClaudeAccount(spelling)).toBe(work)
+      expect(listed()).toEqual(['~/side/', join(home, '.claude')])
+    }
+    expect(await getClaudeConfigDirs()).toEqual([side, join(home, '.claude')])
   })
 })

@@ -1,10 +1,10 @@
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 
 import { identityId, readIdentityLog, type IdentityLog } from '../claude-identity.js'
-import { readConfig, saveConfig } from '../config.js'
-import { discoverClaudeConfigSources, type ClaudeConfigSource } from '../providers/claude.js'
+import { readConfig, saveConfig, type CodeburnConfig } from '../config.js'
+import { discoverClaudeConfigSources, resolveClaudeConfigDir, type ClaudeConfigSource } from '../providers/claude.js'
 import { CLAUDE_ACCOUNT_KEY, loadLastReadings, saveLastReadings, type LastReading } from './last-reading.js'
 import { cleanLabel, cleanText } from './security.js'
 
@@ -73,7 +73,12 @@ async function target(value: string): Promise<{ marker: string } | { dir: string
       throw new Error(`"${cleanText(value)}" fits more than one remembered account. Type more of it:\n${hits.map(a => `    ${a.label}  account ${a.id}`).join('\n')}`)
     }
   }
-  return { dir: resolve(value) }
+  return { dir: resolveClaudeConfigDir(value) }
+}
+
+/** The listed folders as the person wrote them, `~` and all. */
+function listedDirs(config: CodeburnConfig): string[] {
+  return Array.isArray(config.claudeConfigDirs) ? config.claudeConfigDirs.filter(d => typeof d === 'string' && d.trim().length > 0) : []
 }
 
 async function noMatch(value: string): Promise<Error> {
@@ -81,13 +86,14 @@ async function noMatch(value: string): Promise<Error> {
 }
 
 export async function addClaudeAccount(folder: string, label?: string): Promise<string> {
-  const dir = resolve(folder)
+  const dir = resolveClaudeConfigDir(folder)
   if (!existsSync(dir)) throw new Error(`No such folder: ${cleanText(dir)}`)
   if (!statSync(dir).isDirectory()) throw new Error(`Not a folder: ${cleanText(dir)}. claude-accounts add takes a Claude config folder.`)
   const config = await readConfig()
   // An empty list means "~/.claude only"; adding a second account must not drop that one.
-  const dirs = config.claudeConfigDirs?.length ? config.claudeConfigDirs.map(d => resolve(d)) : [join(homedir(), '.claude')]
-  if (!dirs.includes(dir)) dirs.push(dir)
+  const listed = listedDirs(config)
+  const dirs = listed.length ? listed : [join(homedir(), '.claude')]
+  if (!dirs.some(d => resolveClaudeConfigDir(d) === dir)) dirs.push(dir)
   config.claudeConfigDirs = dirs
   const clean = cleanLabel(label ?? '')
   if (clean) config.claudeConfigLabels = { ...config.claudeConfigLabels, [dir]: clean }
@@ -106,14 +112,14 @@ export async function removeClaudeAccount(value: string): Promise<string> {
     return found.marker
   }
   const config = await readConfig()
-  const dirs = (config.claudeConfigDirs ?? []).map(d => resolve(d))
-  if (!dirs.includes(found.dir)) {
+  const dirs = listedDirs(config)
+  const rest = dirs.filter(d => resolveClaudeConfigDir(d) !== found.dir)
+  if (rest.length === dirs.length) {
     if (dirs.length === 0 && (await claudeAccounts()).some(source => source.path === found.dir)) {
       throw new Error(`No folders are listed, so CodeBurn reads ${cleanText(found.dir)} on its own. There is nothing to remove.`)
     }
     throw await noMatch(value)
   }
-  const rest = dirs.filter(d => d !== found.dir)
   config.claudeConfigDirs = rest.length ? rest : undefined
   const labels = { ...config.claudeConfigLabels }
   delete labels[found.dir]
