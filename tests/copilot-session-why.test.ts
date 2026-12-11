@@ -580,6 +580,33 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     expect((await view()).turns.map(t => [t.prompt.text, t.compactions.length])).toEqual([['first', 1], ['second', 0]])
   })
 
+  it('sends a paired row the compaction row anchored to the prompt of its call, with that prompt\'s category cost', async () => {
+    await writeSession([
+      ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', 5, { content: 'first', interactionId: 'i1' }),
+      ev('assistant.message', 10, { messageId: 'a0', apiCallId: 'a0', interactionId: 'i1', outputTokens: 20, toolRequests: [req('t1', 'edit', { path: join(folder, 'a.ts') })] }),
+      call(2430, 'a1', 'i1'),
+      ev('user.message', 2460, { content: 'second', interactionId: 'i2' }),
+      call(2580, 'b0', 'i2'),
+      call(3000, 'b1', 'i2'),
+    ])
+    writeStore(storeRows([10, 2430, 2464.5, 3000]))
+    insertCompactionRow(2400)
+    clearSessionCache()
+    const projects = await parseAllSessions(undefined, 'copilot')
+    const s = projects.flatMap(p => p.sessions).find(x => x.sessionId === SID)!
+    const holder = new Map(s.turns.flatMap(t => t.assistantCalls.map(c => [c.deduplicationKey, t] as const)))
+    const twins = s.turns.flatMap(t => t.assistantCalls.filter(c => c.twinOf).map(c => [t.userMessage, holder.get(c.twinOf!)?.userMessage]))
+    expect(twins).toHaveLength(4)
+    for (const [inTurn, ofCall] of twins) expect(inTurn).toBe(ofCall)
+    expect(s.turns.map(t => [t.userMessage, t.category, t.assistantCalls.filter(isRow).length])).toEqual([['first', 'coding', 3], ['second', 'conversation', 2]])
+    const turnCost = (i: number) => s.turns[i]!.assistantCalls.reduce((n, c) => n + c.costUSD, 0)
+    const categories = aggregateProjectsIntoDays(projects)[0]!.categories
+    expect(categories['coding']!.cost).toBeCloseTo(turnCost(0), 12)
+    expect(categories['conversation']!.cost).toBeCloseTo(turnCost(1), 12)
+    expect((await view()).turns.map(t => [t.prompt.text, t.compactions.length])).toEqual([['first', 1], ['second', 0]])
+  })
+
   it('keeps the rows a compaction row anchors with it when it stays its own turn on another local day', async () => {
     const midnight = (new Date(2026, 10, 21).getTime() - base) / 1000
     await writeSession([

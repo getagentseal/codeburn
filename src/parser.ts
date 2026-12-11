@@ -3528,15 +3528,20 @@ export function compactionPrompt<T extends { start: number; calls: number[] }>(p
 function joinCopilotCompactionRows(turns: ClassifiedTurn[], rows: ClassifiedTurn[]): ClassifiedTurn[] {
   if (rows.length === 0) return turns
   const prompts = turns.filter(isCopilotPrompt).map(turn => ({ turn, ...copilotPromptSpan(turn) }))
+  const holder = new Map(turns.flatMap(t => t.assistantCalls.map(c => [c.deduplicationKey, t] as const)))
+  const sameDay = (t: ClassifiedTurn, ts: string) => localDayKey(Date.parse(t.timestamp)) === localDayKey(Date.parse(ts))
   const joined = new Set<ClassifiedTurn>()
   for (const row of rows) {
-    const at = Date.parse(row.timestamp)
-    const owner = compactionPrompt(prompts, at)?.turn
+    const owner = compactionPrompt(prompts, Date.parse(row.timestamp))?.turn
     // Same local day only, as the fold: a turn's category cost sits on its day.
-    if (owner && localDayKey(Date.parse(owner.timestamp)) === localDayKey(at)) {
-      owner.assistantCalls = [...owner.assistantCalls, ...row.assistantCalls]
-      joined.add(row)
+    if (!owner || !sameDay(owner, row.timestamp)) continue
+    // A paired row the compaction row anchored goes to its call's prompt.
+    for (const c of row.assistantCalls) {
+      const of = c.twinOf ? holder.get(c.twinOf) : undefined
+      const to = of && of !== row && sameDay(of, c.timestamp) ? of : owner
+      to.assistantCalls = [...to.assistantCalls, c]
     }
+    joined.add(row)
   }
   return joined.size ? turns.filter(t => !joined.has(t)) : turns
 }
