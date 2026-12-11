@@ -117,7 +117,7 @@ describe('quota states', () => {
     expect(row.message).toMatch(/expired/i)
   })
 
-  it('the table prints the message instead of a bare "Not connected"', async () => {
+  it('the table prints a real problem\'s message; simply no login is the short line and the footer', async () => {
     const report = await collectQuota({
       readers: [
         { id: 'kimi', name: 'Kimi', read: async () => ({ provider: 'kimi', connection: 'disconnected', primary: null, details: [], planLabel: null, footerLines: [] }) },
@@ -127,8 +127,9 @@ describe('quota states', () => {
     })
     expect(report.providers.map(row => row.state)).toEqual(['noLogin', 'unavailable'])
     const table = renderQuotaTable(report, { color: false })
-    expect(table).not.toContain('Not connected')
-    expect(table).toContain('No Kimi Code login found in ~/.kimi-code.')
+    expect(table).toMatch(/│  Kimi\s+│  Not connected\s+│/)
+    expect(table).not.toContain('No Kimi Code login found')
+    expect(table).toContain('No login found for Kimi.')
     expect(table).toContain('Gemini did not answer in time.')
   })
 })

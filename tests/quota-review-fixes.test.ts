@@ -204,6 +204,31 @@ describe('8. every message has a plain sentence and a step', () => {
   })
 })
 
+describe('10. a tool with simply no login is one short line and one footer', () => {
+  const answer = (provider: QuotaProvider['provider'], connection: QuotaProvider['connection'], footerLines: string[] = []): ProviderReader =>
+    async () => ({ provider, connection, primary: null, details: [], planLabel: null, footerLines })
+
+  it('prints what origin/main printed for it, names it under the table, and keeps the full message in the JSON', async () => {
+    const report = await collectQuota({ readers: [
+      { id: 'codex', name: 'Codex', read: answer('codex', 'disconnected') },
+      { id: 'gemini', name: 'Gemini', read: answer('gemini', 'disconnected') },
+      { id: 'kimi', name: 'Kimi', read: answer('kimi', 'terminalFailure', ['Kimi rejected the session. Sign in again, then click Retry.']) },
+    ] })
+    const table = renderQuotaTable(report, { color: false })
+    expect(table).toMatch(/│  Codex\s+│  Not connected\s+│/)
+    expect(table).toMatch(/│  Gemini\s+│  Not connected\s+│/)
+    expect(table).not.toContain('No Codex login found')
+    expect(table).toContain('Kimi rejected the session.')
+    expect(table.split('\n').at(-1)).toBe('No login found for Codex, Gemini. Run codeburn quota --format json to see where CodeBurn looked.')
+    expect(report.providers[0]).toMatchObject({ state: 'noLogin', message: expect.stringContaining('No Codex login found') })
+  })
+
+  it('adds no footer when every tool has a login', () => {
+    const table = renderQuotaTable({ providers: [{ id: 'codex', name: 'Codex', available: true, windows: [{ label: 'Weekly', usedPct: 5 }] }] }, { color: false })
+    expect(table.split('\n').at(-1)).toMatch(/^└/)
+  })
+})
+
 describe('9. small ones', () => {
   it('rewrites the store only when a figure changed or the reading is ten minutes old', async () => {
     signIn(mainDir, UUID_A)

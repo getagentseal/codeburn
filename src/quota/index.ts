@@ -613,7 +613,7 @@ function wrap(text: string, width = 60): string[] {
   return lines
 }
 
-type QuotaBlock = { name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; message?: string; notes?: string[]; lastReading?: LastReading }
+type QuotaBlock = { id?: string; name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; state?: QuotaState; message?: string; notes?: string[]; lastReading?: LastReading }
 
 /** One row per account: the first live one, else the first. */
 function firstPerAccount<T extends { account?: ClaudeAccountRef; available?: boolean }>(rows: T[]): T[] {
@@ -645,6 +645,7 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
       : [provider.account ? { ...provider, name: `Claude · ${cleanLabel(provider.account.label)}` } : provider]
     return [...live, ...remembered]
   })
+  const noLogin: string[] = []
   for (const provider of blocks) {
     const last = provider.windows.length === 0 ? provider.lastReading : undefined
     if (last) {
@@ -662,7 +663,11 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
     }
     const title = provider.plan ? `${provider.name} (${provider.plan})` : provider.name
     if (provider.windows.length === 0) {
-      wrap(provider.message ?? provider.error ?? 'Not connected').forEach((line, index) => rows.push([index === 0 ? title : '', line, '', '']))
+      // Simply no login found prints what origin/main printed, and the footer names it. Antigravity's is agy's own answer.
+      const quiet = provider.state === 'noLogin' && provider.id !== 'antigravity'
+      if (quiet) noLogin.push(provider.name)
+      const lines = quiet ? ['Not connected'] : wrap(provider.message ?? provider.error ?? 'Not connected')
+      lines.forEach((line, index) => rows.push([index === 0 ? title : '', line, '', '']))
       // A provider with no readable window can still hold a fact worth saying.
       for (const note of provider.notes ?? []) noteLines(note).forEach(line => rows.push(['', line, '', '']))
       continue
@@ -673,5 +678,7 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
     for (const note of provider.notes ?? []) noteLines(note).forEach(line => rows.push(['', line, '', '']))
   }
   const columns = [{ header: 'Provider' }, { header: 'Window' }, { header: 'Used', right: true }, { header: 'Resets' }]
-  return renderTable(columns, rows, { color: opts.color })
+  const table = renderTable(columns, rows, { color: opts.color })
+  return noLogin.length === 0 ? table
+    : `${table}\nNo login found for ${noLogin.join(', ')}. Run codeburn quota --format json to see where CodeBurn looked.`
 }
