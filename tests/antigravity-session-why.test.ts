@@ -721,6 +721,35 @@ describe('Antigravity session view', () => {
     expect(err).toBe('codeburn: no session that --why can read matches "nothing-here".\n')
   })
 
+  it('masks a secret in a shell command whole where the label cut or a line cap falls inside it, as the Claude Code view does', async () => {
+    if (!isSqliteAvailable()) return
+    const secret = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    const acrossLabel = `echo ${'x'.repeat(85)} ${secret}`
+    const acrossLine = `echo ${'word '.repeat(78)} ${secret}`
+    const commands = [acrossLabel, acrossLine, `${SHELL_SECRET} && ${GIT}`]
+    createDb(join(conversations, 'cuts.db'), {
+      gens: [gen('c1', [1, 2, 3], '2026-11-20T10:00:10Z')],
+      steps: [prompt(0, '2026-11-20T10:00:00Z', 'p'), ...commands.map((CommandLine, i) => tool(i + 1, 'run_command', { CommandLine }))],
+    })
+    await stored('cuts')
+    const shown = (await view('cuts')).turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.label, s.detail?.command]] : []))
+    expect(JSON.stringify(shown)).not.toContain(secret.slice(0, 14))
+    expect(shown[0]![0]).toContain('sk-••••')
+    expect(shown[1]![1]).toMatch(/…$/)
+
+    const sid = '1d5f7c2e-6a8b-4f54-8e1f-3c2a8b7d0f21'
+    const dir = join(home, '.claude', 'projects', '-work-cuts')
+    await mkdir(dir, { recursive: true })
+    const line = (e: Record<string, unknown>) => JSON.stringify({ sessionId: sid, cwd: '/work/cuts', ...e })
+    const usage = { input_tokens: 2, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    await writeFile(join(dir, `${sid}.jsonl`), [
+      line({ type: 'user', timestamp: '2026-11-20T10:00:00.000Z', message: { role: 'user', content: 'p' } }),
+      line({ type: 'assistant', timestamp: '2026-11-20T10:00:02.000Z', message: { id: 'msg_c', role: 'assistant', model: 'claude-sonnet-5', content: commands.map((command, i) => ({ type: 'tool_use', id: `t${i}`, name: 'Bash', input: { command } })), usage } }),
+    ].join('\n') + '\n')
+    const claude = (await buildSessionWhy(join(dir, `${sid}.jsonl`))).turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.label, s.detail?.command]] : []))
+    expect(shown).toEqual(claude)
+  })
+
   it('leaves a Claude Code session\'s view as it was', async () => {
     const sid = '0c4f6c1e-5a7b-4e43-9d0e-2b1f7a6c9e10'
     const dir = join(home, '.claude', 'projects', '-work-demo')

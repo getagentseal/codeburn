@@ -1,7 +1,7 @@
 import { win32 } from 'path'
 
 import { getShortModelName, pricingModelAt } from '../models.js'
-import { buildFindings, cacheSavingOf, median, partsOf, redact, shellCommandDetail, sumParts, toolLabel, WHY_RULES, type FindingHelper, type FindingInput, type SessionWhy, type WhyAgent, type WhyFinding, type WhyStep, type WhyTurn } from '../session-why.js'
+import { buildFindings, cacheSavingOf, median, partsOf, redact, redactField, shellCommandDetail, sumParts, toolLabel, WHY_RULES, type FindingHelper, type FindingInput, type SessionWhy, type WhyAgent, type WhyFinding, type WhyStep, type WhyTurn } from '../session-why.js'
 import { callBillableOutputTokens } from '../session-output.js'
 import { sessionCacheHitPercent } from '../sessions-report.js'
 import type { ParsedApiCall, SessionSummary } from '../types.js'
@@ -54,7 +54,7 @@ function toolSteps(c: ParsedApiCall, at: number, start: number, limit: number): 
     const ended = began && recorded.ms !== undefined && recorded.at! + recorded.ms <= limit
     const from = began ? recorded.at! - start : at
     const step = {
-      kind: 'tool' as const, start: from, end: from + (ended ? recorded.ms! : 0), name: toolName(name), label: path ? win32.basename(path) : redact(toolLabel('Bash', { command })),
+      kind: 'tool' as const, start: from, end: from + (ended ? recorded.ms! : 0), name: toolName(name), label: path ? win32.basename(path) : redactField(toolLabel('Bash', { command })),
       isError: !!recorded?.cause, ...(recorded?.cause ? { error: { exitCode: recorded.exitCode ?? null, cause: recorded.cause, location: null, secondary: [] } } : {}),
       detail: path ? { path } : command ? { command: shellCommandDetail(command) } : null, parent: -1, resultChars: recorded?.chars ?? 0,
     }
@@ -107,7 +107,7 @@ function helperAgent(child: SessionSummary, start: number): { run: FindingHelper
   // The span the renderer gives the helper ends where its last step does.
   const last = first ? new Date(ms(first) + Math.max(0, ...steps.map(s => s.end))).toISOString() : null
   const models = steps.filter(s => s.kind === 'model')
-  const helper = { id: child.sessionId, description: redact(child.title ?? ''), models: shortModels(calls), calls: models.length, nested: false, loose: true }
+  const helper = { id: child.sessionId, description: redactField(child.title ?? ''), models: shortModels(calls), calls: models.length, nested: false, loose: true }
   const { parts, tokens } = sumParts(callList)
   return {
     run: { ...helper, callList },
