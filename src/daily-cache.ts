@@ -428,7 +428,11 @@ import type { DateRange, ProjectSummary } from './types.js'
 // and one-shot counts move. Every Copilot day the session cache still holds is
 // rebuilt from it with the same calls and cost, so no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 90
+// v91: a Copilot store compaction row is a call of the prompt it ran in, not a
+// turn of its own, so turn counts and categories move. Calls and cost are
+// unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed; a
+// report filtered to copilot overlays its fresh days on equal calls.
+export const DAILY_CACHE_VERSION = 91
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
