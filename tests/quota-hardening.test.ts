@@ -19,6 +19,19 @@ vi.mock('node:child_process', async original => {
   }
 })
 
+// Lets a test see the system folders as a Windows host does: nothing in /bin or /usr/bin.
+const noSystemTools = vi.hoisted(() => ({ on: false }))
+vi.mock('node:fs', async original => {
+  const actual = await original<typeof import('node:fs')>()
+  return {
+    ...actual,
+    accessSync: ((...args: Parameters<typeof actual.accessSync>) => {
+      if (noSystemTools.on) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+      return actual.accessSync(...args)
+    }) as typeof actual.accessSync,
+  }
+})
+
 const started: number[] = []
 const folders: string[] = []
 
@@ -58,6 +71,30 @@ describe.skipIf(process.platform === 'win32')('system tools are started by their
       expect(file.startsWith(planted)).toBe(false)
       expect(file).toMatch(/^\/(usr\/)?s?bin\/(ps|lsof)$/)
     }
+  })
+})
+
+describe('with no ps or lsof in the system folders, as on a Windows host', () => {
+  it('the POSIX listing still asks by a full path and reads the server it finds', async () => {
+    const calls: string[] = []
+    const summary = { groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'weekly', remainingFraction: 0.5 }] }] }
+    noSystemTools.on = true
+    try {
+      const quota = await cli.fetchAntigravityQuota({
+        platform: 'darwin', findAgy: () => null,
+        request: async () => ({ status: 200, text: JSON.stringify(summary) }),
+        execFile: async file => {
+          calls.push(file)
+          return { stdout: /ps$/.test(file)
+            ? '1234 /Applications/Antigravity.app/Contents/Resources/antigravity/language_server --app_data_dir antigravity --csrf_token t\n'
+            : 'server 1234 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:54321 (LISTEN)\n' }
+        },
+      })
+      expect(quota.connection).toBe('connected')
+    } finally {
+      noSystemTools.on = false
+    }
+    expect(calls).toEqual(['/usr/bin/ps', '/usr/bin/lsof'])
   })
 })
 

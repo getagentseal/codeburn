@@ -127,10 +127,10 @@ function findAgyOnPath(): string | null {
 // Where the system keeps ps and lsof: macOS has lsof in /usr/sbin, Linux in /usr/bin or /usr/sbin.
 const SYSTEM_DIRS = ['/bin', '/usr/bin', '/usr/sbin', '/sbin']
 
+/// When none is found the answer is still a full path, so starting it fails the way a missing program always did
+/// and the caller's own error path decides; a POSIX listing driven from a Windows host gets the same path.
 function systemTool(name: string): string {
-  const file = findExecutable(name, SYSTEM_DIRS)
-  if (!file) throw new Error(`${name} is not in the system folders`)
-  return file
+  return findExecutable(name, SYSTEM_DIRS) ?? `/usr/bin/${name}`
 }
 
 // What agy needs to find its login, reach Google and speak the person's language; keys CodeBurn holds stay here.
