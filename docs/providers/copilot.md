@@ -48,9 +48,17 @@ names the project), and write no `assistant_usage_events` rows. Copilot CLI
 1.0.8x writes the same shape.
 
 - **No per-turn tokens.** `assistant.message` has no `outputTokens`, and
-  `assistant.turn_start` / `turn_end` carry only ids. Each `assistant.message`
-  is one model request and counts as one call with zero tokens (`apiCallId`
-  is per request; 10 messages = `requests.count` 10 on the real session).
+  `assistant.turn_start` / `turn_end` carry only ids. Each API call counts as
+  one call with zero tokens: `assistant.message` events sharing an `apiCallId`
+  are one call, carrying the tools, shell commands and skills of all its events
+  in order (10 calls = `requests.count` 10 on the real session). An event with
+  no `apiCallId` is a call of its own. A later event of a call is cached as an
+  empty flagged call under its own key, so a cache written by an older parser
+  is overwritten, and serve time drops it.
+- **One turn per prompt.** Calls sharing an `interactionId` (one per user
+  prompt; helper calls carry their parent prompt's) are one turn with that
+  prompt's text. A call without one is a turn of its own. VS Code transcripts
+  keep one call and one turn per message.
 - **Exact after the session ends.** The `session.shutdown` rollup is the only
   token record. When no `assistant.message` in a leg carried `outputTokens`, the
   rollup call carries that leg's output as well as input and cache. It also
@@ -213,8 +221,12 @@ see the #927 ruling in `src/session-cache.ts`).
 - **Billing metadata.** Each row's `total_nano_aiu` and `request_multiplier`
   are captured onto the cached call when the store's schema has them (older
   stores parse identically without). Plan math sums finite `nanoAiu` into
-  Copilot AI credits (`codeburn plan set copilot-pro`). Billing-grade cost
-  rewrite of every report is still upstream #890.
+  Copilot AI credits (`codeburn plan set copilot-pro`). At serve time a row
+  with `total_nano_aiu` > 0 costs that amount (credits × $0.01, as chat-session
+  requests do), and the per-turn call it pairs with adds no cost. A row with
+  null or 0 is priced from its tokens. This holds for cached rows whose store
+  is gone too. Pairing is per API call, so a call streamed as several events
+  takes one row, not its neighbours'.
 
   These CLI session-store rows, the `session.shutdown` rollup's
   `totalNanoAiu` (CLI and VS Code agent host) and `copilotCredits` on VS Code
