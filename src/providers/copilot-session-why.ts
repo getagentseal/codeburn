@@ -1,6 +1,6 @@
 import { isBehavioralCall } from '../behavioral-weight.js'
 import { pricingModelAt } from '../models.js'
-import { viewStampsOf } from '../parser.js'
+import { compactionPrompt, copilotPromptSpan, viewStampsOf } from '../parser.js'
 import type { SessionWhy, WhyFinding, WhyTurn } from '../session-why.js'
 import { callBillableOutputTokens } from '../session-output.js'
 import { byTime, storedSessionWhy, type StoredHelperRun } from '../stored-session-why.js'
@@ -86,24 +86,14 @@ export function copilotSessionWhy(session: SessionSummary): SessionWhy {
     countsAsCall: isBehavioralCall,
     helpers: turns => helperRuns(session, turns),
   })
-  // A prompt starts at the earlier of its send time and its turn's start. A
-  // compaction belongs to the prompt owning the first call after it (its own
-  // or its helpers'), if that prompt had started by then; else to the last
-  // prompt started by then; else to the first. A turn of store rows and
-  // accounting calls only is no prompt: an unpaired row forms it.
+  // A turn of store rows and accounting calls only is no prompt: an unpaired
+  // row forms it.
   const all = why.turns.map((turn, i) => {
     const calls = session.turns[i]!.assistantCalls
-    const sent = calls.map(c => Date.parse(viewStampsOf(c).promptAt ?? '')).filter(Number.isFinite)
-    return { turn, start: Math.min(Date.parse(turn.ts), ...sent), calls: calls.map(c => Date.parse(c.timestamp)).filter(Number.isFinite), isPrompt: calls.some(c => !isStoreRow(c) && !c.supplementaryAccounting) }
+    return { turn, ...copilotPromptSpan(session.turns[i]!), isPrompt: calls.some(c => !isStoreRow(c) && !c.supplementaryAccounting) }
   })
   const prompts = all.some(p => p.isPrompt) ? all.filter(p => p.isPrompt) : all
-  const byStart = [...prompts].sort((a, b) => a.start - b.start)
-  for (const c of compactionTimes(session)) {
-    const at = Date.parse(c)
-    const next = prompts.map(p => ({ p, call: Math.min(...p.calls.filter(ts => ts > at)) })).sort((a, b) => a.call - b.call)[0]
-    const owner = next && next.call < Infinity && next.p.start <= at ? next.p : [...byStart].reverse().find(p => p.start <= at) ?? byStart[0]
-    owner?.turn.compactions.push(c)
-  }
+  for (const c of compactionTimes(session)) compactionPrompt(prompts, Date.parse(c))?.turn.compactions.push(c)
   // The session starts where the list starts it, at its first call of any kind.
   return { ...why, startedAt: session.firstTimestamp }
 }

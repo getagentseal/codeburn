@@ -7,6 +7,8 @@ import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { behavioralTurnCount } from '../src/behavioral-weight.js'
+import { aggregateProjectsIntoDays } from '../src/day-aggregator.js'
 import { clearSessionCache, parseAllSessions, readSessionsInMemory } from '../src/parser.js'
 import { redact, redactField, runSessionWhy, shellCommandDetail, toolLabel, type SessionWhy, type WhyStep } from '../src/session-why.js'
 import { aggregateSessions } from '../src/sessions-report.js'
@@ -469,6 +471,90 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     await writeCacheOnDisk(disk)
     clearSessionCache()
     expect((await view()).turns.map(t => t.compactions)).toEqual([[at(25)], []])
+  })
+
+  const isRow = (c: SessionSummary['turns'][number]['assistantCalls'][number]) => c.deduplicationKey.startsWith('copilot-store:')
+  const rowsOn = (s: SessionSummary) => s.turns.map(t => [t.userMessage, t.assistantCalls.filter(c => isRow(c) && !c.supplementaryAccounting).length])
+  const placement = (s: SessionSummary) => Object.fromEntries(s.turns.flatMap(t => t.assistantCalls.filter(isRow).map(c => [c.deduplicationKey, t.userMessage])))
+
+  it('files a store compaction row under the prompt it ran in, as one more call and no turn of its own', async () => {
+    await writeSession(compactedJournal([]))
+    writeStore(COMPACTED_ROWS)
+    const s0 = await reported()
+    insertCompactionRow(25)
+    clearSessionCache()
+    const projects = await parseAllSessions(undefined, 'copilot')
+    const s = projects.flatMap(p => p.sessions).find(x => x.sessionId === SID)!
+    const row = s.turns.flatMap(t => t.assistantCalls).find(c => isRow(c) && !c.supplementaryAccounting)!
+    expect(rowsOn(s)).toEqual([['refactor', 1], ['next', 0]])
+    expect(behavioralTurnCount(s.turns)).toBe(2)
+    expect([s.apiCalls, s.totalInputTokens, s.totalOutputTokens, s.totalCacheReadTokens, s.totalCacheWriteTokens])
+      .toEqual([s0.apiCalls + 1, s0.totalInputTokens + 3000, s0.totalOutputTokens + 500, s0.totalCacheReadTokens, s0.totalCacheWriteTokens])
+    expect(s.totalCostUSD).toBeCloseTo(s0.totalCostUSD + row.costUSD, 12)
+    const days = aggregateProjectsIntoDays(projects)
+    expect(days.map(d => [d.calls, Object.values(d.categories).reduce((n, c) => n + c.turns, 0)])).toEqual([[s.apiCalls, 2]])
+    expect(days[0]!.cost).toBeCloseTo(s.totalCostUSD, 12)
+
+    const why = await view()
+    expect(why.turns.map(t => [t.prompt.text, t.compactions])).toEqual([['refactor', [at(25)]], ['next', []]])
+    expect(why.calls + why.turns.flatMap(t => t.helpers).reduce((n, h) => n + h.calls, 0)).toBe(s.apiCalls)
+    expect(why.cost + why.helperCost).toBeCloseTo(s.totalCostUSD, 12)
+  })
+
+  it('files a compaction row before a prompt\'s first call, after the last call, during a queued prompt and before any prompt by the view\'s rule', async () => {
+    const queued = [
+      ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', 5, { content: 'first', interactionId: 'i1' }),
+      ev('assistant.message', 10, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      ev('user.message', 30, { content: 'second', interactionId: 'i2' }),
+      ev('assistant.message', 50, { messageId: 'm2', apiCallId: 'b', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      ev('assistant.message', 60, { messageId: 'm3', apiCallId: 'c', interactionId: 'i2', outputTokens: 20, toolRequests: [] }),
+    ]
+    for (const [lines, sec, want] of [
+      [compactedJournal([]), 65.2, [['refactor', 0], ['next', 1]]],
+      [compactedJournal([]), 200, [['refactor', 0], ['next', 1]]],
+      [compactedJournal([]), 2, [['refactor', 1], ['next', 0]]],
+      [queued, 40, [['first', 1], ['second', 0]]],
+    ] as const) {
+      await rm(join(root, 'store.db'), { force: true })
+      await rm(join(root, 'cache'), { recursive: true, force: true })
+      await writeSession([...lines])
+      writeStore(lines === queued ? [] : COMPACTED_ROWS)
+      insertCompactionRow(sec)
+      const s = await reported()
+      expect(rowsOn(s)).toEqual(want)
+      const why = await view()
+      expect(why.turns.map(t => [t.prompt.text, t.compactions.length])).toEqual(want)
+    }
+  })
+
+  it('files no other row under a compaction row', async () => {
+    await writeSession(compactedJournal([]))
+    writeStore(COMPACTED_ROWS)
+    const before = placement(await reported())
+    insertCompactionRow(41)
+    const s = await reported()
+    const after = placement(s)
+    expect(Object.fromEntries(Object.keys(before).map(k => [k, after[k]]))).toEqual(before)
+    expect(rowsOn(s)).toEqual([['refactor', 1], ['next', 0]])
+    expect((await view()).turns).toHaveLength(2)
+  })
+
+  it('keeps a compaction row its own turn when its prompt is on another local day', async () => {
+    await writeSession(compactedJournal([]))
+    writeStore(COMPACTED_ROWS)
+    insertCompactionRow(-86_400)
+    const s = await reported()
+    expect(rowsOn(s)).toEqual([['refactor', 0], ['next', 0], ['', 1]])
+    expect((await view()).turns.map(t => [t.prompt.text, t.compactions.length])).toEqual([['refactor', 1], ['next', 0], ['', 0]])
+  })
+
+  it('keeps a compaction row its own turn in a session with no prompts', async () => {
+    writeStore([{ sec: 10, input: 1000, cacheRead: 0, output: 10, nano: null, durationMs: 100 }])
+    insertCompactionRow(25)
+    const s = await reported()
+    expect(s.turns.map(t => [t.userMessage, t.assistantCalls.length])).toEqual([['', 1], ['', 1]])
+    expect(behavioralTurnCount(s.turns)).toBe(2)
   })
 
   it('opens a stored session without reading any provider\'s files in memory, even with an Antigravity conversation on disk', async () => {
