@@ -1,6 +1,6 @@
 import { isBehavioralCall } from '../behavioral-weight.js'
 import { pricingModelAt } from '../models.js'
-import { compactionsOf } from '../parser.js'
+import { viewStampsOf } from '../parser.js'
 import type { SessionWhy, WhyFinding, WhyTurn } from '../session-why.js'
 import { callBillableOutputTokens } from '../session-output.js'
 import { byTime, storedSessionWhy, type StoredHelperRun } from '../stored-session-why.js'
@@ -66,8 +66,8 @@ const PAIR_WINDOW_MS = 2 * 60_000
 const isStoreRow = (c: ParsedApiCall) => c.deduplicationKey.startsWith('copilot-store:')
 function compactionTimes(session: SessionSummary): string[] {
   const calls = session.turns.flatMap(t => t.assistantCalls)
-  const rows = calls.filter(isStoreRow).flatMap(compactionsOf)
-  const journal = [...new Set(calls.filter(c => !isStoreRow(c)).flatMap(compactionsOf))]
+  const rows = calls.filter(isStoreRow).flatMap(c => viewStampsOf(c).compactions ?? [])
+  const journal = [...new Set(calls.filter(c => !isStoreRow(c)).flatMap(c => viewStampsOf(c).compactions ?? []))]
   const pairs = rows.flatMap((r, ri) => journal.map((j, ji) => ({ ri, ji, gap: Math.abs(Date.parse(r) - Date.parse(j)) })))
     .filter(p => p.gap <= PAIR_WINDOW_MS).sort((a, b) => a.gap - b.gap)
   const usedRows = new Set<number>()
@@ -86,12 +86,17 @@ export function copilotSessionWhy(session: SessionSummary): SessionWhy {
     countsAsCall: isBehavioralCall,
     helpers: turns => helperRuns(session, turns),
   })
-  // A compaction belongs to the last prompt that started by its time (the turns
-  // are not in time order), one before every prompt to the first. A turn of
-  // store rows and accounting calls only is no prompt: an unpaired row forms it.
-  const prompted = why.turns.filter((_, i) => session.turns[i]!.assistantCalls.some(c => !isStoreRow(c) && !c.supplementaryAccounting))
-  const byStart = [...(prompted.length ? prompted : why.turns)].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
-  for (const c of compactionTimes(session)) ([...byStart].reverse().find(t => Date.parse(t.ts) <= Date.parse(c)) ?? byStart[0])?.compactions.push(c)
+  // A compaction belongs to the last prompt sent by its time (the turns are not
+  // in time order), one before every prompt to the first; a prompt with no
+  // stored send time counts from its turn's start. A turn of store rows and
+  // accounting calls only is no prompt: an unpaired row forms it.
+  const sent = why.turns.map((t, i) => {
+    const times = session.turns[i]!.assistantCalls.map(c => Date.parse(viewStampsOf(c).promptAt ?? '')).filter(Number.isFinite)
+    return { turn: t, at: times.length ? Math.min(...times) : Date.parse(t.ts) }
+  })
+  const prompted = sent.filter((_, i) => session.turns[i]!.assistantCalls.some(c => !isStoreRow(c) && !c.supplementaryAccounting))
+  const bySent = [...(prompted.length ? prompted : sent)].sort((a, b) => a.at - b.at)
+  for (const c of compactionTimes(session)) ([...bySent].reverse().find(p => p.at <= Date.parse(c)) ?? bySent[0])?.turn.compactions.push(c)
   // The session starts where the list starts it, at its first call of any kind.
   return { ...why, startedAt: session.firstTimestamp }
 }

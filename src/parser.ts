@@ -3050,6 +3050,7 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.compactedAt ? { compactedAt: call.compactedAt } : {}),
     ...(call.initiator ? { initiator: call.initiator } : {}),
     ...(call.compactions ? { compactions: call.compactions } : {}),
+    ...(call.promptAt ? { promptAt: call.promptAt } : {}),
     ...(call.apiCallId ? { apiCallId: call.apiCallId } : {}),
     ...(call.interactionKey ? { interactionKey: call.interactionKey } : {}),
     ...(call.helperRun ? { helperRun: call.helperRun } : {}),
@@ -3189,11 +3190,12 @@ function providerCallsToCachedTurns(calls: ParsedProviderCall[]): CachedTurn[] {
   return turns
 }
 
-// Copilot compaction stamps a served call records (a store compaction row its
-// own time, a CLI journal call its session's events), for the session view
-// only: they stay off the call, so no output of calls carries them.
-const callCompactions = new WeakMap<ParsedApiCall, string[]>()
-export const compactionsOf = (call: ParsedApiCall): string[] => callCompactions.get(call) ?? []
+// Copilot stamps a served call records, for the session view only: the
+// compactions (a store compaction row its own time, a CLI journal call its
+// session's events) and when the prompt it takes was sent. They stay off the
+// call, so no output of calls carries them.
+const callStamps = new WeakMap<ParsedApiCall, { compactions?: string[]; promptAt?: string }>()
+export const viewStampsOf = (call: ParsedApiCall): { compactions?: string[]; promptAt?: string } => callStamps.get(call) ?? {}
 
 export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   const u = call.usage
@@ -3279,7 +3281,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   }
   if (costUSD < listCostUSD && !apiCall.isLocalSavings) apiCall.listCostUSD = listCostUSD
   const compactions = call.initiator === 'compaction' ? [call.timestamp] : call.compactions
-  if (compactions) callCompactions.set(apiCall, compactions)
+  if (compactions || call.promptAt) callStamps.set(apiCall, { compactions, promptAt: call.promptAt })
   return apiCall
 }
 

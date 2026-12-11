@@ -347,6 +347,7 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     const text = JSON.stringify((await reported()).turns)
     expect(text).not.toContain('"initiator"')
     expect(text).not.toContain('"compactions"')
+    expect(text).not.toContain('"promptAt"')
     expect((await view()).turns.flatMap(t => t.compactions)).toEqual([at(25), at(200)])
   })
 
@@ -358,6 +359,38 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     const why = await view()
     expect(why.turns.filter(t => t.compactions.length).map(t => [t.prompt.text, t.compactions]))
       .toEqual([['refactor', [at(25)]], ['next', [at(100.5)]]])
+  })
+
+  const onPrompts = (why: SessionWhy) => why.turns.filter(t => t.compactions.length).map(t => [t.prompt.text, t.compactions])
+
+  it('lists a compaction made after a prompt was sent and before its first call on that prompt', async () => {
+    await writeSession(compactedJournal([complete(65, true)]))
+    writeStore(COMPACTED_ROWS)
+    expect(onPrompts(await view())).toEqual([['next', [at(65)]]])
+    await writeSession(compactedJournal([]))
+    insertCompactionRow(65.2)
+    clearSessionCache()
+    expect(onPrompts(await view())).toEqual([['next', [at(65.2)]]])
+  })
+
+  it('keeps the markers on every read the view can take: in memory, stored, merged API call events, a resumed session', async () => {
+    await writeSession([
+      ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', 5, { content: 'first', interactionId: 'i1' }),
+      ev('assistant.message', 10, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      ev('assistant.message', 12, { messageId: 'm1b', apiCallId: 'a', interactionId: 'i1', outputTokens: 20, toolRequests: [] }),
+      complete(20, true),
+      ev('session.shutdown', 30, { modelMetrics: { [MODEL]: { usage: { inputTokens: 1000, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0 } } } }),
+      ev('session.start', 100, { selectedModel: MODEL, context: { cwd: folder } }),
+      ev('user.message', 105, { content: 'resumed', interactionId: 'i2' }),
+      complete(107, true),
+      ev('assistant.message', 110, { messageId: 'm2', apiCallId: 'b', interactionId: 'i2', outputTokens: 20, toolRequests: [] }),
+    ])
+    const want = [['first', [at(20)]], ['resumed', [at(107)]]]
+    expect(onPrompts(await view())).toEqual(want)
+    await reported()
+    clearSessionCache()
+    expect(onPrompts(await view())).toEqual(want)
   })
 
   it('lists a compaction on a running prompt whose text is empty', async () => {
