@@ -413,3 +413,33 @@ describe('copilot re-derives after the events of one API call became one call (v
     expect(hydrated.pendingRederive).toBeUndefined()
   })
 })
+
+describe('antigravity re-derives after failed prompts became calls and folders came from steps (v89)', () => {
+  it('lets a settled antigravity day take the fresh call count, and guards the rest', async () => {
+    const settled = toDateString(new Date(Date.now() - 10 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    const slice = (calls: number) => ({ ...day(settled, calls).providers.grok!, calls })
+    const entry = (calls: number): DailyEntry => ({
+      ...day(settled, 2 * calls),
+      calls: 2 * calls,
+      providers: { antigravity: slice(calls), claude: slice(calls) },
+      models: {},
+    })
+    await writeFile(join(cacheRoot, 'daily-cache.v88.json'), JSON.stringify({
+      version: 88,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [entry(5)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+
+    const hydrated = await ensureCacheHydrated(async () => [], () => [entry(3)], 'cfg', () => true)
+
+    const settledDay = hydrated.days.find(d => d.date === settled)!
+    expect(settledDay.providers.antigravity?.calls).toBe(3)
+    expect(settledDay.providers.claude?.calls).toBe(5)
+    expect(hydrated.pendingRederive).toBeUndefined()
+  })
+})
