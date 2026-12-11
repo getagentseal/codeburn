@@ -6931,9 +6931,14 @@ export function parseAllSessions(
 }
 
 /// One provider's sessions as the session cache stores them: no source is read
-/// and nothing is written.
+/// and nothing is written. A section stored under another environment
+/// fingerprint (an older parse version, say) is one a report re-reads, so it
+/// holds no sessions here, as it holds no snapshot a report would serve.
 export async function readStoredSessions(providerName: string): Promise<ProjectSummary[]> {
-  return runParse('', await loadCache(undefined, true, providerName), undefined, providerName, { readOnly: true, snapshotOnly: true, burstSig: '', parseStartedAt: Date.now() })
+  const cache = await loadCache(undefined, true, providerName)
+  const section = cache.providers[providerName]
+  if (section && section.envFingerprint !== computeEnvFingerprint(providerName)) return []
+  return runParse('', cache, undefined, providerName, { readOnly: true, snapshotOnly: true, burstSig: '', parseStartedAt: Date.now() })
 }
 
 /// One provider's sessions as a refresh of that provider would serve them,

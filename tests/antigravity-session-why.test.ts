@@ -15,6 +15,7 @@ import { callBillableOutputTokens, sessionBillableOutput, sessionBillableOutputT
 import { isSqliteAvailable } from '../src/sqlite.js'
 import type { DateRange, SessionSummary } from '../src/types.js'
 import { CLEARED, REDIRECTED } from './setup/env-isolation-vars.js'
+import { readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
 
 // The session view's in-memory read, counted per provider.
 vi.mock('../src/parser.js', async importOriginal => {
@@ -186,6 +187,25 @@ async function snapshot(dir: string): Promise<Record<string, string>> {
 }
 
 describe('Antigravity session view', () => {
+  it('opens first on a session cache an older reader wrote with the figures a report in that state gives', async () => {
+    if (!isSqliteAvailable()) return
+    writeConversation()
+    const fresh = await stored('view')
+    clearSessionCache()
+    const disk = await readCacheOnDisk()
+    const section = disk.providers['antigravity']!
+    for (const file of Object.values(section.files)) for (const t of file.turns) for (const c of t.calls) c.usage.outputTokens += 1000
+    section.envFingerprint = '0000000000000000'
+    await writeCacheOnDisk(disk)
+    clearSessionCache()
+    const why = await view('view')
+    const report = await stored('view')
+    expect(report.totalOutputTokens).toBe(fresh.totalOutputTokens)
+    expect(why.calls).toBe(report.apiCalls)
+    expect(why.cost).toBeCloseTo(report.totalCostUSD, 10)
+    expect(why.tokens.output).toBe(sessionBillableOutputTokens(report))
+  })
+
   it('opens a stored conversation without reading any provider\'s files in memory, even with a Copilot session on disk', async () => {
     if (!isSqliteAvailable()) return
     writeConversation()

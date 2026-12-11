@@ -12,6 +12,7 @@ import { redact, redactField, runSessionWhy, shellCommandDetail, toolLabel, type
 import { aggregateSessions } from '../src/sessions-report.js'
 import { isSqliteAvailable } from '../src/sqlite.js'
 import type { SessionSummary } from '../src/types.js'
+import { readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
 
 // The session view's in-memory read, counted per provider.
 vi.mock('../src/parser.js', async importOriginal => {
@@ -275,6 +276,54 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     const missing = await run('no-such-session')
     expect(missing.code).toBe(1)
     expect(vi.mocked(readSessionsInMemory).mock.calls.map(([name]) => name)).toEqual(expect.arrayContaining(['antigravity', 'copilot']))
+  })
+
+  it('opens first on a cache an older reader wrote with the figures a report in that state gives', async () => {
+    await writeSession(journal())
+    writeStore(ROWS)
+    await reported()
+    // The older reader stored one call per event with no API call, prompt or
+    // helper ids, under its own parse version.
+    clearSessionCache()
+    const disk = await readCacheOnDisk()
+    const section = disk.providers['copilot']!
+    for (const file of Object.values(section.files)) {
+      for (const t of file.turns) for (const c of t.calls) { delete c.apiCallId; delete c.interactionKey; delete c.helperRun; delete c.toolSteps; delete c.toolSequence }
+    }
+    section.envFingerprint = '0000000000000000'
+    await writeCacheOnDisk(disk)
+    clearSessionCache()
+
+    const why = await view()
+    const s = await reported()
+    const helpers = why.turns.flatMap(t => t.helpers)
+    expect(why.turns).toHaveLength(s.turns.length)
+    expect(why.calls + helpers.reduce((n, h) => n + h.calls, 0)).toBe(s.apiCalls)
+    expect(why.cost + why.helperCost).toBeCloseTo(s.totalCostUSD, 12)
+    expect([why.tokens, ...helpers.map(h => h.tokens)].reduce((n, t) => n + t.input + t.output + t.cacheRead + t.cacheWrite, 0))
+      .toBe(s.totalInputTokens + s.totalOutputTokens + s.totalCacheReadTokens + s.totalCacheWriteTokens)
+    expect(helpers).toHaveLength(2)
+  })
+
+  it('opens a session whose files are gone from an older reader\'s cache as a report in that state does, writing nothing', async () => {
+    await writeSession(journal())
+    writeStore(ROWS)
+    await reported()
+    clearSessionCache()
+    const disk = await readCacheOnDisk()
+    disk.providers['copilot']!.envFingerprint = '0000000000000000'
+    await writeCacheOnDisk(disk)
+    await rm(join(root, 'state'), { recursive: true, force: true })
+    await rm(join(root, 'store.db'), { force: true })
+    const before = await snapshot(join(root, 'cache'))
+    clearSessionCache()
+    const why = await view()
+    expect(await snapshot(join(root, 'cache'))).toEqual(before)
+    const s = await reported()
+    const helpers = why.turns.flatMap(t => t.helpers)
+    expect(why.calls + helpers.reduce((n, h) => n + h.calls, 0)).toBe(s.apiCalls)
+    expect(why.cost + why.helperCost).toBeCloseTo(s.totalCostUSD, 12)
+    expect(why.turns).toHaveLength(s.turns.length)
   })
 
   it('opens without writing or deleting anything in the cache folder', async () => {
