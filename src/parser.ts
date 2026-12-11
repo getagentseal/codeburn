@@ -4233,6 +4233,29 @@ export async function parseProviderSources(
                 return calls.some((c, i) => c !== t.calls[i]) ? { ...t, calls } : t
               })
             }
+            // A fresh turn of several calls (Copilot CLI: one per prompt) may
+            // hold calls the cache filed as turns of their own, by an older
+            // parser or before the prompt's later calls were written. The
+            // fresh grouping wins, so the cache matches a cold parse.
+            const freshTurnByKey = new Map<string, CachedTurn>()
+            for (const t of turns) if (t.calls.length > 1) for (const c of t.calls) freshTurnByKey.set(c.deduplicationKey, t)
+            if (freshTurnByKey.size > 0) {
+              const cachedByKey = new Map(existingEntry.turns.flatMap(t => t.calls).map(c => [c.deduplicationKey, c]))
+              const placed = new Set<CachedTurn>()
+              const regrouped: CachedTurn[] = []
+              for (const t of existingEntry.turns) {
+                const rest = t.calls.filter(c => !freshTurnByKey.has(c.deduplicationKey))
+                for (const c of t.calls) {
+                  const fresh = freshTurnByKey.get(c.deduplicationKey)
+                  if (!fresh || placed.has(fresh)) continue
+                  placed.add(fresh)
+                  regrouped.push({ ...fresh, calls: fresh.calls.map(f => cachedByKey.get(f.deduplicationKey) ?? f) })
+                }
+                if (rest.length === t.calls.length) regrouped.push(t)
+                else if (rest.length > 0) regrouped.push({ ...t, calls: rest })
+              }
+              existingEntry.turns = regrouped
+            }
             const existingKeys = new Set(
               existingEntry.turns.flatMap(t => t.calls.map(c => c.deduplicationKey))
             )

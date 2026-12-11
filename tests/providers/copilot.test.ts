@@ -647,6 +647,26 @@ describe('copilot provider - API calls and prompt turns', () => {
     expect(calls[0]).toMatchObject({ outputTokens: 150, costUSD: calculateCost('gpt-4.1', 0, 150, 0, 0, 0) })
     expect(calls.slice(1).every(c => c.supplementaryAccounting && c.outputTokens === 0 && c.costUSD === 0)).toBe(true)
   })
+
+  it('turns calls of one prompt, helpers included, into one turn with that prompt', async () => {
+    const calls = await parse('sess-turns', [
+      modelChange('claude-sonnet-4.5'),
+      event('user.message', 1, { content: 'first prompt', interactionId: 'int-1' }),
+      event('assistant.message', 2, { messageId: 'm1', apiCallId: 'api-1', interactionId: 'int-1', toolRequests: [] }),
+      event('user.message', 3, { content: 'queued prompt', interactionId: 'int-2' }),
+      event('assistant.message', 4, { messageId: 'm2', apiCallId: 'api-2', interactionId: 'int-1', agentId: 'helper', toolRequests: [] }),
+      event('assistant.message', 5, { messageId: 'm3', apiCallId: 'api-3', interactionId: 'int-2', toolRequests: [] }),
+      event('user.message', 6, { content: 'no id prompt' }),
+      event('assistant.message', 7, { messageId: 'm4', apiCallId: 'api-4', toolRequests: [] }),
+    ])
+
+    expect(calls.map(c => [c.turnId, c.userMessage])).toEqual([
+      ['int-1', 'first prompt'],
+      ['int-1', ''],
+      ['int-2', 'queued prompt'],
+      [undefined, 'no id prompt'],
+    ])
+  })
 })
 
 describe('copilot provider - session.shutdown token/cost rollup', () => {

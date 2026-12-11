@@ -1512,19 +1512,24 @@ function createJsonlParser(
           continue
         }
       }
-      // CLI session-state only (transcripts keep one call per message): the
-      // events of one API call, so its later events can be folded into the
-      // call before it is yielded.
+      // CLI session-state only (transcripts keep one call and one turn per
+      // message): the events of one API call, and each prompt's text by its
+      // interactionId, so a call's later events and a prompt's helper calls
+      // can be folded before they are yielded.
       const apiCallEvents = new Map<string, AssistantMessageData[]>()
+      const promptByInteraction = new Map<string, string>()
       if (!isTranscript) {
         for (const event of events) {
-          const data = event?.data as AssistantMessageData | undefined
+          const data = event?.data as (AssistantMessageData & UserMessageData) | undefined
           if (event?.type === 'assistant.message' && typeof data?.apiCallId === 'string' && data.apiCallId) {
             apiCallEvents.set(data.apiCallId, [...(apiCallEvents.get(data.apiCallId) ?? []), data])
+          } else if (event?.type === 'user.message' && typeof data?.interactionId === 'string' && data.interactionId && !promptByInteraction.has(data.interactionId)) {
+            promptByInteraction.set(data.interactionId, data.content ?? '')
           }
         }
       }
       const emittedApiCalls = new Set<string>()
+      const emittedInteractions = new Set<string>()
 
       for (const event of events) {
         if (typeof event.timestamp === 'string' && event.timestamp) lastEventTimestamp = event.timestamp
@@ -1792,6 +1797,12 @@ function createJsonlParser(
             continue
           }
           if (apiCallId) emittedApiCalls.add(apiCallId)
+          const interactionId = !isTranscript && typeof msgData.interactionId === 'string' ? msgData.interactionId : ''
+          const firstOfInteraction = interactionId !== '' && !emittedInteractions.has(interactionId)
+          if (interactionId) emittedInteractions.add(interactionId)
+          const userMessage = !interactionId
+            ? pendingUserMessage
+            : firstOfInteraction ? promptByInteraction.get(interactionId) ?? pendingUserMessage : ''
 
           const tools = toolRequests
             .map((t) => {
@@ -1851,7 +1862,8 @@ function createJsonlParser(
             timestamp: event.timestamp ?? '',
             speed: 'standard' as const,
             deduplicationKey: dedupKey,
-            userMessage: pendingUserMessage,
+            userMessage,
+            ...(interactionId ? { turnId: interactionId } : {}),
           }
           pendingUserMessage = ''
         }
