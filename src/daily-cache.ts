@@ -411,7 +411,11 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v86: Copilot CLI events of one API call count as one call, a prompt's calls
 // as one turn, and a store row carrying GitHub's billed amount costs that
 // amount. Calls leave settled days, so copilot moves to 86.
-export const DAILY_CACHE_VERSION = 86
+// v87: Antigravity's plan list (update_steps) classifies as TodoWrite and
+// manage_task no longer does, and failed steps of every tool count, so
+// categories and retries move. Calls and cost are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 87
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

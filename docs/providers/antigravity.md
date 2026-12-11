@@ -14,6 +14,7 @@ CodeBurn discovers Antigravity sessions from local directories on disk, then que
    - **Antigravity CLI:** `%USERPROFILE%\.gemini\antigravity-cli\conversations` (and `implicit`)
    - **Antigravity App/older path:** `%USERPROFILE%\.gemini\antigravity\conversations`. The standalone app (2.19+, `language_server --standalone --subclient_type hub --app_data_dir antigravity`) writes here too: new conversations as `.db`, older ones stay `.pb`.
    - **Antigravity IDE:** `%USERPROFILE%\.gemini\antigravity-ide\conversations` (and `implicit`). The IDE also maintains VSCode-style global state at `%APPDATA%\Antigravity IDE\User\globalStorage\state.vscdb`, but that DB stores trajectory metadata (titles, timestamps, workspace paths) — not token usage. Token usage data still comes from the `.db` conversation files.
+   - **Antigravity ACP:** `%USERPROFILE%\.gemini\antigravity-acp\conversations` (`.db` only). Each conversation's `<id>.meta` beside it is JSON with `cwd`, its working directory, used when the conversation records no workspace. A conversation found in two folders counts once.
    - **Orca (macOS only):** `~/Library/Application Support/orca/antigravity-chat/antigravity-acp/` and every `~/Library/Application Support/orca/agy-sessions/<session-hash>/` folder, each with `conversations` and `implicit`. Orca runs `agy acp` with its own `--gemini-dir` and `--app-data-dir`, so these sessions are not under `~/.gemini`. Paths for other platforms are not known and not read.
 2. **Language Server RPC Query:** It locates the active language-server process via `ps` on POSIX or `Get-CimInstance Win32_Process` on Windows. It extracts the port and CSRF token from the process arguments, and queries the local HTTPS RPC endpoint `GetCascadeTrajectoryGeneratorMetadata` to parse the session.
 3. **Cache Fallback:** If the language server is not running, it falls back to the local results cache.
@@ -53,7 +54,10 @@ Native Antigravity Desktop, IDE, and CLI sessions store structured state in SQLi
    - `metadata` BLOB Protobuf:
      - **Field 4 (`ToolCallMetadata`)**: Contains `call_id` (Field 1), canonical `tool_name` (Field 2), and `argumentsJson` (Field 3).
      - Standard tool calls are mapped directly:
-       - Edit tools (`edit_file`, `replace_file_content`, `multi_replace_file_content`, `sed_file`) are listed as `Edit`, `write_file` and `write_to_file` as `Write`, `read_file` and `view_file` as `Read`, and `run_command` as `Bash`, so edit turns, retries and one-shot rate count them. Other tools keep their own names.
+       - Edit tools (`edit_file`, `replace_file_content`, `multi_replace_file_content`, `sed_file`) are listed as `Edit`, `write_file` and `write_to_file` as `Write`, `read_file` and `view_file` as `Read`, and `run_command` as `Bash`, so edit turns, retries and one-shot rate count them. The plan list `update_steps` is listed as `TodoWrite`, `search_web` as `WebSearch`, `read_url_content` as `WebFetch` and `invoke_subagent` as `Agent`. Other tools, `manage_task` (background tasks) among them, keep their own names.
+       - **Failed steps:** a step of any tool whose `status` is 7, and a shell command whose result records a non-zero exit code or a time-out: in the generic step (`step_payload` #140 → #2 → #6, an Any holding a `RunCommand` with #1 exit code and #2 timed out, or a whole typed `Step` whose `run_command` #28 has #6 exit code and #37 timed out) or in the typed `run_command` step (#28). Status 6 (canceled) and 12 (interrupted) mark a step as stopped.
+       - **Lines changed:** an edit or write whose result holds a `FileEdit` adds its diff stats (#4: #1 lines added, #2 removed) to the call's `locAdded` and `locRemoved`.
+       - **Step details** kept for the session view, numbers and fixed labels only: each tool step's start (`steps.metadata` #32 `started_at`, else #1 `created_at`) and length (to #8 `completed_at`, only when both #32 and #8 are recorded), a file read's size in bytes (`ReadFile` #2), and a failed or stopped step's recorded exit code and cause. Each model call keeps how long its generation ran, from its start to #7 `finished_generating_at` on its first listed step; a tool step's own #7 is never used for the call.
        - `run_command`: populates `bashCommands`.
        - `call_mcp_tool`: extracts `ServerName` and `ToolName` as `mcp__<server>__<tool>`.
        - `read_file` and `view_file`: any argument holding a path ending in `<name>/SKILL.md` names an activated skill.
@@ -67,6 +71,15 @@ Native Antigravity Desktop, IDE, and CLI sessions store structured state in SQLi
    - User-cancelled turns (`status = 7`) commit partial token spend to `gen_metadata`.
 
 For older `.pb` files, cascade and response objects map to `ParsedProviderCall` directly via the language-server RPC.
+
+### Conversation summary store
+
+Each app folder (`antigravity`, `antigravity-cli`) keeps `conversation_summaries.db`, one row per conversation in `conversation_summaries`. It is opened read-only and never copied into the cache folder; a store that cannot be read in place reads as absent.
+
+- **Title:** the `title` column when not empty, else the generated title in `raw_summary` (#1), trimmed and cut to 200 characters like a Claude Code session title. Shown through the same secret masking.
+- **Helper link for a conversation CodeBurn cannot read** (a `.pb` file): the row's `parent_conversation_id` (not for a battle-mode arm, `battle_id` set), else the conversation whose `brain/<parent>/.system_generated/subagents/<helper>.json` names it in `conversationId` (with or without `spawnStepIndex`). A readable conversation is linked from its own metadata only.
+
+The session's working directory is the workspace folder its conversation metadata records (#1 #1, else #1 #2, else #7), or the ACP `.meta` `cwd`; a path found only as text in the metadata sets the project, never the working directory.
 
 ## Accuracy
 
@@ -124,11 +137,12 @@ RPC JSON names:
 
 - **Totals** are the stored session's calls, so cost, tokens and the model split match `codeburn sessions`.
 - **Turns** are the stored turns with their stored prompt (at most 500 characters). Each model call is a step with its cost, tokens, model and time; its tools follow it in order under their common names, with the file an edit, write or read touched, or the reduced git form of a shell command. A shell command without git shows no text. Tool output is never shown.
-- **Failed and interrupted** steps are marked only when the call's count leaves no doubt which tool failed (every edit, write, read or shell tool of the call failed, or it had only one); the cause text is not stored.
+- **Times:** a model step runs from its call's start to the end of its generation, a tool step from its recorded start for its recorded length; a time that was not recorded gives the step no length (`end = start`). A turn's wall time runs to its last step's end, and a helper's span to the end of its last step.
+- **Failed and stopped** steps are marked one by one, with `error.exitCode` the recorded exit code (or null) and `error.cause` one of a fixed list: `non-zero exit`, `timed out`, `step error` (status 7), `canceled` (status 6), `interrupted` (status 12). No text from the file is stored or shown.
+- **Result size:** a file read's `resultChars` is the size in bytes its result recorded; other steps show 0.
 - **Compactions** are listed under their turn and counted once, as their own model step.
 - **Helpers** that name this conversation as their parent are listed under the prompt they started in, with their own steps, built like the parent's, and the cost, calls and tool calls those steps add up to. A helper's own view names its parent in `parentId`.
-- **Findings:** costly prompts, tool-heavy prompts, re-reading and helpers. Idle gaps, slow calls, failed steps, carried results and starting context need step end times, result sizes, error text or the cache-write split, which are not stored, so they are not produced.
-- Model and tool steps have no end time, so they show no duration.
+- **Findings:** costly prompts, tool-heavy prompts, re-reading, helpers, idle gaps and slow model calls. Idle gaps are not produced in a prompt that ran a helper, whose wait is not a recorded step. Failed steps, carried results and starting context need error text, result text or the cache-write split, which are not stored, so they are not produced.
 
 ## Caching
 

@@ -736,7 +736,11 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // turns-v1: SQLite calls group into one turn per prompt with that prompt's
   // text, edit, write, read and shell tools take their common names, skills
   // and helpers read from every argument form (results cache v14 in lockstep).
-  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1',
+  // step-details-v1: calls carry each tool step's recorded span, read size and
+  // failure cause, the generation's span, diff line counts and failures of any
+  // tool; sessions gain a working directory, a title and helper links for
+  // conversations that cannot be read (results cache v15 in lockstep).
+  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1-step-details-v1',
   // pr-attribution-v1: the parser now reads the `message`/`part` tables for
   // per-turn user prompt text and the GitHub PR URLs it references. Cached
   // ZCode sessions hold empty userMessage turns and no session prLinks, so
