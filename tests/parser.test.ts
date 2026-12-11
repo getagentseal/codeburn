@@ -4188,6 +4188,14 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     expect(s.turns.map(t => [t.userMessage, t.assistantCalls.length])).toEqual([['p1', 2], ['', 1]])
   })
 
+  it('serves the events of one apiCallId that name two models as two calls', async () => {
+    await journal([msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 10, model: MODEL }), msg(11, { messageId: 'e2', apiCallId: 'x', outputTokens: 20, model: 'gpt-5-mini' })])
+    store([{ sec: 10.5, output: 10, nano: null }, { sec: 11.5, model: 'gpt-5-mini', output: 20, nano: null }])
+    const { s, calls, output } = await serve()
+    expect({ calls, output }).toEqual({ calls: 2, output: 30 })
+    expect(Object.keys(s.modelBreakdown).length).toBe(2)
+  })
+
   it('keeps an apiCallId that appears in two sessions apart', async () => {
     await journal([msg(10, { messageId: 'a1', apiCallId: 'same', outputTokens: 5 })], 's1')
     await journal([msg(10, { messageId: 'b1', apiCallId: 'same', outputTokens: 7 })], 's2')

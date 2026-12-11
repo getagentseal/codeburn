@@ -3321,7 +3321,7 @@ function isBilledStoreRow(c: CachedCall): boolean {
 }
 // A Copilot CLI journal caches one call per assistant.message event, each
 // holding only its own usage and tools. Here, at serve time, events sharing
-// an apiCallId become one call (usage summed; tools, shell commands and
+// an apiCallId and a model become one call (usage summed; tools, shell commands and
 // skills in order) keyed by its first event, and calls sharing a prompt one
 // turn. The figures therefore never depend on how often, or in what order, a
 // growing or shrinking journal was parsed. Events cached without the ids
@@ -3336,7 +3336,8 @@ function groupCopilotJournalTurns(turns: CachedTurn[], dateRange?: DateRange): C
   for (const t of turns) {
     let own: CachedTurn | undefined
     for (const c of t.calls) {
-      const callKey = c.apiCallId && dateRange && !callsInRange([c], dateRange) ? `out:${c.apiCallId}` : c.apiCallId
+      const apiKey = c.apiCallId ? `${c.model}\n${c.apiCallId}` : ''
+      const callKey = apiKey && dateRange && !callsInRange([c], dateRange) ? `out:${apiKey}` : apiKey
       const merged = callKey ? callByApi.get(callKey) : undefined
       if (merged) {
         for (const k of Object.keys(merged.usage) as Array<keyof CachedUsage>) merged.usage[k] += c.usage[k]
@@ -4673,7 +4674,7 @@ export async function parseProviderSources(
             // Only session-state journal calls pair with store rows: a chat
             // session or trace of the same id is another record, never the twin.
             if (!Number.isNaN(ts) && basename(cachedPath) === 'events.jsonl') {
-              const apiKey = c.apiCallId ? `${turn.sessionId}\n${c.apiCallId}` : ''
+              const apiKey = c.apiCallId ? `${aggKey}\n${c.apiCallId}` : ''
               const call = apiKey ? journalCalls.get(apiKey) : undefined
               if (call) {
                 call.ts = Math.min(call.ts, ts)
@@ -4791,7 +4792,7 @@ export async function parseProviderSources(
         changed = true
         continue
       }
-      if (copilotRecon.billedTwinKeys.has(c.apiCallId ? `api:${turn.sessionId}\n${c.apiCallId}` : c.deduplicationKey)) {
+      if (copilotRecon.billedTwinKeys.has(c.apiCallId ? `api:${turn.sessionId}\n${c.model}\n${c.apiCallId}` : c.deduplicationKey)) {
         kept.push({ ...c, costUSD: 0 })
         changed = true
         continue
