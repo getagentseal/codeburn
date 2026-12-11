@@ -84,9 +84,11 @@ export function copilotSessionWhy(session: SessionSummary): SessionWhy {
     countsAsCall: isBehavioralCall,
     helpers: turns => helperRuns(session, turns),
   })
-  // A compaction belongs to the last prompt that started by its time (the
-  // turns are not in time order), one before every prompt to the first.
-  const byStart = [...why.turns].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
+  // A compaction belongs to the last user prompt that started by its time (the
+  // turns are not in time order, and a store row with no prompt forms a turn
+  // of its own), one before every prompt to the first.
+  const prompted = why.turns.filter((_, i) => session.turns[i]!.userMessage)
+  const byStart = [...(prompted.length ? prompted : why.turns)].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
   for (const c of compactionTimes(session)) ([...byStart].reverse().find(t => Date.parse(t.ts) <= Date.parse(c)) ?? byStart[0])?.compactions.push(c)
   // The session starts where the list starts it, at its first call of any kind.
   return { ...why, startedAt: session.firstTimestamp }

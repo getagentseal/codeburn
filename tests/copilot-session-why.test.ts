@@ -329,6 +329,17 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     expect(why.turns.flatMap(t => t.compactions)).toEqual([at(25)])
   })
 
+  it('lists store compactions on the prompt that was running, not on the turn their rows form', async () => {
+    await writeSession(compactedJournal([]))
+    writeStore(COMPACTED_ROWS)
+    insertCompactionRow(80)
+    insertCompactionRow(50)
+    insertCompactionRow(25)
+    const why = await view()
+    expect(why.turns.filter(t => t.compactions.length).map(t => [t.prompt.text, t.compactions]))
+      .toEqual([['refactor', [at(25), at(50)]], ['next', [at(80)]]])
+  })
+
   it('lists a successful compaction the journal records and no row stands for, once, with its tokens counted nowhere', async () => {
     await writeSession(compactedJournal([]))
     writeStore(COMPACTED_ROWS)
