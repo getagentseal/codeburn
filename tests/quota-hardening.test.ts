@@ -59,3 +59,25 @@ describe.skipIf(process.platform === 'win32')('system tools are started by their
     }
   })
 })
+
+describe.skipIf(process.platform === 'win32')('on Windows the whole process tree is ended', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  afterEach(() => { Object.defineProperty(process, 'platform', platform) })
+
+  it('a timeout asks taskkill from System32 to end agy and everything it started', async () => {
+    const dir = folder()
+    const script = join(dir, 'agy')
+    writeFileSync(script, `#!/bin/sh\necho $$ > "${dir}/pid"\nexec sleep 30\n`, { mode: 0o755 })
+    spawnSyncCalls.length = 0
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+    const run = cli.runAgyUsage(script, { PATH: '/usr/bin:/bin', SystemRoot: 'C:\\Windows' }, { stopAfterMs: 500, killAfterMs: 200 })
+    Object.defineProperty(process, 'platform', platform)
+    const result = await run
+    const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'))
+    started.push(pid)
+    expect(result.timedOut).toBe(true)
+    const taskkill = spawnSyncCalls.find(call => String(call[0]).endsWith('taskkill.exe'))
+    expect(taskkill?.[0]).toMatch(/^C:\\Windows[\\/]System32[\\/]taskkill\.exe$/)
+    expect(taskkill?.[1]).toEqual(['/T', '/F', '/PID', String(pid)])
+  })
+})
