@@ -3919,3 +3919,83 @@ describe.skipIf(!isSqliteAvailable())('(ac) Copilot CLI API calls, prompt turns 
     expect(calls.find(c => c.nanoAiu === 7_000_000_000)!.usage.outputTokens).toBe(0)
   })
 })
+
+// ═══════════════════════════════════════════════════════════════════════════
+// (ad) plan credits do not move when a call's later events stop pairing
+// ═══════════════════════════════════════════════════════════════════════════
+describe.skipIf(!isSqliteAvailable())('(ad) Copilot plan credits across API-call pairing', () => {
+  const build = async (opts: { multiEvent: boolean; crashRow?: number }) => {
+    const sessionStateDir = join(tmpHome, 'ad-state')
+    const dbPath = join(tmpHome, 'ad-store.db')
+    await mkdir(join(sessionStateDir, 'sess-ad'), { recursive: true })
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STATE_DIR', sessionStateDir)
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STORE_DB', dbPath)
+    vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '1')
+    vi.stubEnv('CODEBURN_COPILOT_WS_STORAGE_DIR', join(tmpHome, 'no-ws'))
+    vi.stubEnv('CODEBURN_COPILOT_GLOBAL_STORAGE_DIR', join(tmpHome, 'no-global'))
+    vi.stubEnv('CODEBURN_COPILOT_JETBRAINS_DIR', join(tmpHome, 'no-jb'))
+    const base = Date.now() - 4 * 24 * 3600 * 1000
+    const at = (sec: number): string => new Date(base + sec * 1000).toISOString()
+    const msg = (sec: number, messageId: string, apiCallId: string) =>
+      JSON.stringify({ type: 'assistant.message', timestamp: at(sec), data: { messageId, apiCallId, toolRequests: [] } })
+    const usage = (input: number, cacheRead: number, nano: number) =>
+      ({ requests: { count: 1, cost: 1 }, totalNanoAiu: nano, usage: { inputTokens: input, outputTokens: 0, cacheReadTokens: cacheRead, cacheWriteTokens: 0, reasoningTokens: 0 } })
+    await writeFile(join(sessionStateDir, 'sess-ad', 'workspace.yaml'), 'id: sess-ad\ncwd: /home/user/adproj\n')
+    await writeFile(join(sessionStateDir, 'sess-ad', 'events.jsonl'), [
+      JSON.stringify({ type: 'session.model_change', timestamp: at(0), data: { newModel: 'claude-sonnet-4-5' } }),
+      ...(opts.multiEvent
+        ? [msg(10, 'm-x1', 'api-x'), msg(11, 'm-x2', 'api-x'), msg(12, 'm-x3', 'api-x')]
+        : [msg(10, 'm-x1', 'api-x')]),
+      msg(20, 'm-y', 'api-y'),
+      JSON.stringify({ type: 'session.shutdown', timestamp: at(30), data: { shutdownType: 'routine', modelMetrics: {
+        'claude-sonnet-4-5': usage(20000, 15000, 6_000_000_000),
+        'gpt-5-mini': usage(5000, 1000, 4_000_000_000),
+      } } }),
+    ].join('\n') + '\n')
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, created_at TEXT);
+      CREATE TABLE assistant_usage_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+        reasoning_tokens INTEGER, created_at TEXT, total_nano_aiu INTEGER, request_multiplier REAL, initiator TEXT);
+      INSERT INTO sessions (id, cwd) VALUES ('sess-ad', '/home/user/adproj');
+    `)
+    const rows: Array<[number, number]> = [[12.5, 3_000_000_000], [20.5, 2_000_000_000]]
+    if (opts.crashRow !== undefined) rows.push([opts.crashRow, 1_000_000_000])
+    for (const [sec, nano] of rows) {
+      db.prepare(`INSERT INTO assistant_usage_events
+        (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, total_nano_aiu, request_multiplier)
+        VALUES ('sess-ad', 'claude-sonnet-4-5', 6000, 10, 5000, 0, 0, ?, ?, 1)`).run(at(sec), nano)
+    }
+    db.close()
+  }
+  const credits = async () => {
+    const { copilotCreditSpend } = await import('../src/plan-usage.js')
+    return copilotCreditSpend(await parseAllSessions(undefined, 'copilot')).spentCredits
+  }
+
+  // Rows for claude (3 + 2 credits), a rollup for claude (dropped: rows cover
+  // it) and gpt-5-mini (4 credits, no rows). Values are what main serves.
+  it('rows for one model, a rollup for two', async () => {
+    await build({ multiEvent: false })
+    expect(await credits()).toBe(9)
+  })
+
+  it('the same with a multi-event call beside a single-event call', async () => {
+    await build({ multiEvent: true })
+    expect(await credits()).toBe(9)
+  })
+
+  // Main served 6 here: an unpaired row dropped gpt-5-mini's rollup.
+  it('counts a rollup of a model with no rows beside a store-only row', async () => {
+    await build({ multiEvent: false, crashRow: 300 })
+    expect(await credits()).toBe(10)
+  })
+
+  it('the same with a store-only row the later events used to pair with', async () => {
+    await build({ multiEvent: true, crashRow: 13 })
+    expect(await credits()).toBe(10)
+  })
+})
