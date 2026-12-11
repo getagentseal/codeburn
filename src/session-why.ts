@@ -178,7 +178,7 @@ function cutAt(s: string, n: number): string {
 // Uncapped fields stay whole up to this length; past it they are cut so that
 // masking stays bounded.
 const FIELD_CHARS = 4000
-const redactField = (s: string) => (s.length > FIELD_CHARS ? redact(cutAt(s, FIELD_CHARS)) + '…' : redact(s))
+export const redactField = (s: string) => (s.length > FIELD_CHARS ? redact(cutAt(s, FIELD_CHARS)) + '…' : redact(s))
 
 // redact, also giving each output character's index in text (-1 for mask
 // characters) and which characters of text a mask took the place of.
@@ -585,7 +585,7 @@ function stripSetup(cmd: string): string {
   return c
 }
 
-function toolLabel(name: string, input: Record<string, unknown>): string {
+export function toolLabel(name: string, input: Record<string, unknown>): string {
   if (name === 'Bash') return cutAt(stripSetup(str(input['command'])), 100)
   if (['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(name)) return basename(str(input['file_path']) || str(input['notebook_path']))
   if (name === 'Agent' || name === 'Task') return str(input['description'])
@@ -596,10 +596,15 @@ function toolLabel(name: string, input: Record<string, unknown>): string {
   return ''
 }
 
+/** A shell step's command as the view shows it: its first 40 lines, masked. */
+export function shellCommandDetail(command: string): string {
+  return redact(capHead(command, 40))
+}
+
 function toolDetail(name: string, input: Record<string, unknown>, res: Result | undefined): WhyDetail {
   const out = res?.text ?? ''
   const tur = res?.tur ?? {}
-  if (name === 'Bash') return { command: redact(capHead(str(input['command']), 40)), description: redactField(str(input['description'])), output: redact(capTail(out || [str(tur['stdout']), str(tur['stderr'])].filter(Boolean).join('\n'))) }
+  if (name === 'Bash') return { command: shellCommandDetail(str(input['command'])), description: redactField(str(input['description'])), output: redact(capTail(out || [str(tur['stdout']), str(tur['stderr'])].filter(Boolean).join('\n'))) }
   if (name === 'Edit' || name === 'MultiEdit') {
     const patch = Array.isArray(tur['structuredPatch']) ? tur['structuredPatch'] as Array<{ oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }> : []
     const diff = patch.flatMap(h => [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...(Array.isArray(h.lines) ? h.lines : [])]).join('\n')

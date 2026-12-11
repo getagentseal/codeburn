@@ -8,7 +8,7 @@ import { homedir } from 'os'
 import { fileURLToPath } from 'url'
 import https from 'https'
 
-import { extractBashCommands, printedIds, reducedGitCommand, resultCommitIds, runsGitCommit } from '../bash-utils.js'
+import { extractBashCommands, printedIds, resultCommitIds, runsGitCommit } from '../bash-utils.js'
 import { getCodeburnCacheDir, readExistingTextFile } from '../cache-dir.js'
 import { flatString } from '../content-utils.js'
 import { calculateCost, ownValue } from '../models.js'
@@ -78,7 +78,7 @@ function conversationRoots(): readonly AntigravityConversationRoot[] {
     },
   ]
 }
-const CACHE_VERSION = 15
+const CACHE_VERSION = 16
 export const STATUSLINE_KEY_PREFIX = 'antigravity-statusline:'
 
 export const ANTIGRAVITY_CACHE_VERSION = CACHE_VERSION
@@ -1000,8 +1000,8 @@ type StepResult = { text?: string; exitCode?: number; timedOut?: boolean; added?
 
 const commandFailed = (read: StepResult | undefined): boolean => !!read?.exitCode || read?.timedOut === true
 
-// The command text itself is never kept (flags can carry secrets): only its git
-// calls, rebuilt by reducedGitCommand.
+// A shell call keeps its command line as a Claude Code one does, with the
+// folder it ran in; never its output.
 function antigravityToolCall(
   toolName: string,
   args: Record<string, unknown> | null,
@@ -1012,10 +1012,8 @@ function antigravityToolCall(
   if (!kind || typeof value !== 'string' || !value) return null
   if (kind.tool !== 'Bash') return { call: { tool: kind.tool, file: value.slice(0, FILE_PATH_CAP) }, read: side(result) }
   const command = value.slice(0, BASH_COMMAND_CAP)
-  const cwd = typeof args?.['Cwd'] === 'string' ? args['Cwd'] : undefined
-  const call: ToolCall = { tool: kind.tool }
-  const reduced = reducedGitCommand(command, cwd)
-  if (reduced) call.command = reduced
+  const cwd = typeof args?.['Cwd'] === 'string' && args['Cwd'] ? args['Cwd'].slice(0, FILE_PATH_CAP) : undefined
+  const call: ToolCall = { tool: kind.tool, command, ...(cwd ? { cwd } : {}) }
   const read = result()
   if (read?.text) {
     const commits = resultCommitIds({ stdout: read.text })

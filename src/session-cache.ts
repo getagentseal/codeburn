@@ -740,7 +740,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // failure cause, the generation's span, diff line counts and failures of any
   // tool; sessions gain a working directory, a title and helper links for
   // conversations that cannot be read (results cache v15 in lockstep).
-  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1-step-details-v1',
+  // commands-v1: shell calls keep their command line and working directory as
+  // Claude Code shell calls keep theirs (results cache v16 in lockstep).
+  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1-step-details-v1-commands-v1',
   // pr-attribution-v1: the parser now reads the `message`/`part` tables for
   // per-turn user prompt text and the GitHub PR URLs it references. Cached
   // ZCode sessions hold empty userMessage turns and no session prLinks, so
@@ -1292,6 +1294,7 @@ function isToolCall(v: unknown): boolean {
   return typeof o['tool'] === 'string'
     && isOptionalString(o['file'])
     && isOptionalString(o['command'])
+    && isOptionalString(o['cwd'])
     && (o['commits'] === undefined || (isStringArray(o['commits']) && o['commits'].length <= MAX_CALL_COMMITS && o['commits'].every(id => COMMIT_ID.test(id))))
     && (o['printed'] === undefined || (isStringArray(o['printed']) && o['printed'].length <= MAX_CALL_PRINTED && o['printed'].every(id => PRINTED_ID.test(id))))
 }

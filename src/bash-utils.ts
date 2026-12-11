@@ -358,25 +358,3 @@ export function gitInvocationsIn(command: string, cwd?: string): GitInvocation[]
   // A newline keeps the command's own first line a line of its own.
   return gitInvocations(cwd && paths.isAbsolute(cwd) ? `cd ${quoteWord(cwd)}\n${command}` : command, paths)
 }
-
-/**
- * The git calls of a shell command, rebuilt from what `gitInvocations` reads:
- * each call's folder, subcommand and, for a commit, its subject and whether it
- * amends, so reading the result gives the same calls in the same order. Every
- * other word of the command (flags, other commands, environment) is left out.
- * `cwd` is the folder the command ran in, read as `gitInvocationsIn` reads it.
- * Undefined when no git call is read.
- */
-export function reducedGitCommand(command: string, cwd?: string): string | undefined {
-  const calls = gitInvocationsIn(command, cwd)
-  if (calls.length === 0) return undefined
-  const parts = calls.map(call => {
-    const place = call.folderUnknown ? ' --git-dir=?' : call.dir ? ` -C ${quoteWord(call.dir)}` : ''
-    if (!call.isCommit) return `git${place} ${call.name}`
-    const message = call.subject === null ? (call.amend ? ' --no-edit' : '') : ` -m "${call.subject.replace(/["\\$`]/g, '\\$&')}"`
-    return `git${place} commit${call.amend ? ' --amend' : ''}${message}`
-  })
-  // A commit that something followed must not read as the command's last step.
-  const final = calls[calls.length - 1]!
-  return parts.join(' && ') + (final.isCommit && !final.last ? ' && :' : '')
-}
