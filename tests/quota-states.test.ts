@@ -1,11 +1,11 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { fetchAntigravityQuota } from '../src/quota/antigravity.js'
 import { fetchClaudeQuota } from '../src/quota/claude.js'
-import { fetchCopilotQuota } from '../src/quota/copilot.js'
+import { copilotConfigDirs, fetchCopilotQuota } from '../src/quota/copilot.js'
 import { collectQuota, renderQuotaTable, toCommandProvider } from '../src/quota/index.js'
 import type { QuotaProvider } from '../src/quota/types.js'
 
@@ -31,7 +31,8 @@ describe('quota states', () => {
     const row = toCommandProvider('copilot', 'GitHub Copilot', quota)
     expect(row.state).toBe('noLogin')
     expect(row.message).toContain('No GitHub Copilot login found')
-    expect(row.message).toContain('the Copilot plugin in your editor saves in ~/.config/github-copilot')
+    const shown = copilotConfigDirs().map(dir => (dir.startsWith(home) ? '~' + dir.slice(home.length) : dir)).join(' or ')
+    expect(row.message).toContain(`the Copilot plugin in your editor saves in ${shown}`)
     expect(row.error).toBeUndefined()
     expect(row.available).toBe(false)
   })
@@ -39,7 +40,7 @@ describe('quota states', () => {
   it('no login: Claude names the folder it looked in', async () => {
     const row = toCommandProvider('claude', 'Claude', await claude({ fetch: noFetch, readFile: async () => null }), join(home, '.claude-work'))
     expect(row.state).toBe('noLogin')
-    expect(row.message).toMatch(/^No Claude Code login found in ~\/\.claude-work/)
+    expect(row.message).toMatch(new RegExp(`^No Claude Code login found in ~${sep === '\\' ? '\\\\' : '/'}\\.claude-work`))
   })
 
   it('app not running: Antigravity asks to be opened', async () => {
