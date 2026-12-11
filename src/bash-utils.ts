@@ -349,19 +349,26 @@ function quoteWord(word: string): string {
 }
 
 /**
+ * `gitInvocations` of a command that ran in `cwd`. A POSIX `cwd` resolves its
+ * folders as POSIX paths on every host, so a session recorded on a POSIX system
+ * and read on Windows keeps them as recorded; any other resolves the host's way.
+ */
+export function gitInvocationsIn(command: string, cwd?: string): GitInvocation[] {
+  const paths = cwd?.startsWith('/') ? posix : { isAbsolute, join }
+  // A newline keeps the command's own first line a line of its own.
+  return gitInvocations(cwd && paths.isAbsolute(cwd) ? `cd ${quoteWord(cwd)}\n${command}` : command, paths)
+}
+
+/**
  * The git calls of a shell command, rebuilt from what `gitInvocations` reads:
  * each call's folder, subcommand and, for a commit, its subject and whether it
  * amends, so reading the result gives the same calls in the same order. Every
  * other word of the command (flags, other commands, environment) is left out.
- * `cwd` is the folder the command ran in. A POSIX `cwd` resolves its folders as
- * POSIX paths on every host, so a session recorded on a POSIX system and read
- * on Windows keeps them as recorded; any other resolves the host's way.
+ * `cwd` is the folder the command ran in, read as `gitInvocationsIn` reads it.
  * Undefined when no git call is read.
  */
 export function reducedGitCommand(command: string, cwd?: string): string | undefined {
-  const paths = cwd?.startsWith('/') ? posix : { isAbsolute, join }
-  // A newline keeps the command's own first line a line of its own.
-  const calls = gitInvocations(cwd && paths.isAbsolute(cwd) ? `cd ${quoteWord(cwd)}\n${command}` : command, paths)
+  const calls = gitInvocationsIn(command, cwd)
   if (calls.length === 0) return undefined
   const parts = calls.map(call => {
     const place = call.folderUnknown ? ' --git-dir=?' : call.dir ? ` -C ${quoteWord(call.dir)}` : ''

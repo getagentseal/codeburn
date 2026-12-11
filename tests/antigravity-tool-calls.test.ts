@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { gitInvocations, gitSubcommand, reducedGitCommand } from '../src/bash-utils.js'
+import { gitInvocations, gitInvocationsIn, gitSubcommand, reducedGitCommand, type GitInvocation } from '../src/bash-utils.js'
 import { clearSessionCache, parseAllSessions, sessionMemoPublicationCount, setParseReuseValidator } from '../src/parser.js'
 import { antigravityFileUriPath, antigravityLineageForSource, antigravitySideData, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
 import type { ParsedProviderCall } from '../src/providers/types.js'
@@ -228,6 +228,36 @@ describe('gitSubcommand', () => {
   it('passes over -c values however they are quoted', () => {
     for (const [command, expected] of optionShapes) {
       expect(gitSubcommand(command.slice('git'.length)), command).toMatchObject(expected)
+    }
+  })
+})
+
+describe('git calls of a stored command and its working directory', () => {
+  const call = (dir: string | null, name: string, commit?: { subject: string | null; last: boolean; amend?: boolean }): GitInvocation => ({
+    dir, folderUnknown: false, name, isCommit: !!commit, subject: commit?.subject ?? null, last: commit?.last ?? false, amend: commit?.amend ?? false,
+  })
+  const rows: Array<[string, string | undefined, GitInvocation[]]> = [
+    ['git status', '/work/repo', [call('/work/repo', 'status')]],
+    ['git -C /abs log', '/work/repo', [call('/abs', 'log')]],
+    ['cd ../other && git status', '/work/repo', [call('/work/other', 'status')]],
+    ['git -C sub status && git -C ../up log', '/work/repo', [call('/work/repo/sub', 'status'), call('/work/up', 'log')]],
+    ['git add -A && git commit -m "feat: chained" && npm test', '/work/repo', [call('/work/repo', 'add'), call('/work/repo', 'commit', { subject: 'feat: chained', last: false })]],
+    ['git commit -m "feat: quoted \\"inner\\" \\$HOME"', '/work/repo', [call('/work/repo', 'commit', { subject: 'feat: quoted "inner" $HOME', last: true })]],
+    ["git commit -m \"$(cat <<'EOF'\nfeat: heredoc subject\n\nbody with \"quotes\"\nEOF\n)\"", '/work/repo', [call('/work/repo', 'commit', { subject: 'feat: heredoc subject', last: true })]],
+    ['git commit --amend --no-edit', '/work/repo', [call('/work/repo', 'commit', { subject: null, last: true, amend: true })]],
+    ["cd '/r/with space' && git commit -m 'feat: single quoted'", '/work/repo', [call('/r/with space', 'commit', { subject: 'feat: single quoted', last: true })]],
+    ['git --git-dir=/r/.git commit -m "feat: elsewhere"', '/work/repo', [{ ...call(null, 'commit', { subject: 'feat: elsewhere', last: true }), folderUnknown: true }]],
+    ['GH_TOKEN=s3cret git -c credential.helper=s3cret commit -q -m "feat: flags" && curl --api-key=s3cret x', '/work/repo', [call('/work/repo', 'commit', { subject: 'feat: flags', last: false })]],
+    ['cd /r && git commit -m "feat: no step folder"', undefined, [call(join('/r', '.'), 'commit', { subject: 'feat: no step folder', last: true })]],
+    ['git commit -m "feat: own folder"', undefined, [call(null, 'commit', { subject: 'feat: own folder', last: true })]],
+    ['npm test', '/work/repo', []],
+  ]
+
+  it('reads the same folder, subcommand, message and amend flag from the full command as from its reduced form', () => {
+    for (const [command, cwd, expected] of rows) {
+      // Yield read the reduced form; a POSIX folder reads the POSIX way on every host.
+      expect(gitInvocations(reducedGitCommand(command, cwd) ?? '', cwd?.startsWith('/') ? posix : undefined), command).toEqual(expected)
+      expect(gitInvocationsIn(command, cwd), command).toEqual(expected)
     }
   })
 })
