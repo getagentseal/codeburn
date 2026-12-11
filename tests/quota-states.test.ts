@@ -61,7 +61,7 @@ describe('quota states', () => {
     const quota = await fetchAntigravityQuota({
       platform: 'darwin',
       findAgy: () => null,
-      execFile: async file => ({ stdout: file === 'ps' ? `${line}\n` : '' }),
+      execFile: async file => ({ stdout: /(^|\/)ps$/.test(file) ? `${line}\n` : '' }),
       request: async () => ({ status: 200, text: '{"unexpected":true}' }),
     })
     expect(toCommandProvider('antigravity', 'Antigravity', quota).state).toBe('unreadableAnswer')
@@ -69,7 +69,7 @@ describe('quota states', () => {
 
   const agyLine = '777 agy\n'
   const twoPorts = 'agy 777 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:50001 (LISTEN)\nagy 777 user 13u IPv4 0x2 0t0 TCP 127.0.0.1:50002 (LISTEN)\n'
-  const listing = async (file: string) => ({ stdout: file === 'ps' ? agyLine : twoPorts })
+  const listing = async (file: string) => ({ stdout: /(^|\/)ps$/.test(file) ? agyLine : twoPorts })
   const refusal = { status: 401, text: '{"code":"unauthenticated","message":"unauthenticated: missing CSRF token"}' }
 
   it('refused: a running agy that answers 401 on every port is not called "not running"', async () => {

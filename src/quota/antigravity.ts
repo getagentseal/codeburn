@@ -99,10 +99,9 @@ function postLocal(port: number, tls: boolean, pathName: string, body: string, c
   })
 }
 
-/// Relative PATH entries are skipped so a binary in the current folder cannot answer for `agy`.
-function findAgyOnPath(): string | null {
-  const name = process.platform === 'win32' ? 'agy.exe' : 'agy'
-  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+/// Relative entries are skipped so a program in the current folder cannot answer for the one asked for.
+function findExecutable(name: string, dirs: string[]): string | null {
+  for (const dir of dirs) {
     if (!dir || !isAbsolute(dir)) continue
     const file = join(dir, name)
     try {
@@ -111,6 +110,19 @@ function findAgyOnPath(): string | null {
     } catch { /* not here */ }
   }
   return null
+}
+
+function findAgyOnPath(): string | null {
+  return findExecutable(process.platform === 'win32' ? 'agy.exe' : 'agy', (process.env.PATH ?? '').split(delimiter))
+}
+
+// Where the system keeps ps and lsof: macOS has lsof in /usr/sbin, Linux in /usr/bin or /usr/sbin.
+const SYSTEM_DIRS = ['/bin', '/usr/bin', '/usr/sbin', '/sbin']
+
+function systemTool(name: string): string {
+  const file = findExecutable(name, SYSTEM_DIRS)
+  if (!file) throw new Error(`${name} is not in the system folders`)
+  return file
 }
 
 // What agy needs to find its login, reach Google and speak the person's language; keys CodeBurn holds stay here.
@@ -146,8 +158,7 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
         // Windows has no group to signal and no gentle stop: taskkill ends agy and everything it started, once.
         if (treeEnded || !child.pid) return
         treeEnded = true
-        const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
-        if (spawnSync(taskkill, ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: 5_000 }).status !== 0) child.kill(sig)
+        if (spawnSync(system32('taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: 5_000 }).status !== 0) child.kill(sig)
         return
       }
       try { process.kill(-child.pid!, sig) } catch { /* the group is gone */ }
@@ -320,7 +331,7 @@ async function listProcesses(deps: AntigravityDeps): Promise<string> {
     ])
     return stdout
   }
-  const { stdout } = await deps.execFile('ps', ['-ax', '-o', 'pid=,command='])
+  const { stdout } = await deps.execFile(systemTool('ps'), ['-ax', '-o', 'pid=,command='])
   return stdout
 }
 
@@ -359,7 +370,7 @@ async function listeningPorts(deps: AntigravityDeps, pid: string): Promise<numbe
       const { stdout } = await deps.execFile(system32('netstat.exe'), ['-ano', '-p', 'TCP'])
       return parseNetstatPorts(stdout, pid)
     }
-    const { stdout } = await deps.execFile('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-a', '-p', pid])
+    const { stdout } = await deps.execFile(systemTool('lsof'), ['-nP', '-iTCP', '-sTCP:LISTEN', '-a', '-p', pid])
     const ports = [...stdout.matchAll(/:(\d+)\s/g)].map(match => Number(match[1]))
     return [...new Set(ports)].filter(port => Number.isFinite(port) && port > 0)
   } catch {

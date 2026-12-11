@@ -12,7 +12,7 @@ const summary = fixture('summary')
 const status = fixture('status')
 const appLine = '1234 /Applications/Antigravity.app/Contents/Resources/antigravity/language_server --app_data_dir antigravity --csrf_token fixture-token'
 const execFile: cli.ExecFileFn = async file => ({
-  stdout: file === 'ps' ? appLine : 'server 1234 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:54321 (LISTEN)\n',
+  stdout: /(^|\/)ps$/.test(file) ? appLine : 'server 1234 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:54321 (LISTEN)\n',
 })
 
 // Both shipped copies must understand the same live protocol. Importing the
@@ -202,7 +202,7 @@ describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity da
     vi.stubEnv('USERPROFILE', home)
     const request = vi.fn<cli.LocalRequestFn>(async () => ({ status: 200, text: JSON.stringify(summary) }))
     const quota = await reader.fetchAntigravityQuota({
-      execFile: async file => ({ stdout: file === 'ps' ? hubLine : 'server 4321 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:54322 (LISTEN)\n' }),
+      execFile: async file => ({ stdout: /(^|\/)ps$/.test(file) ? hubLine : 'server 4321 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:54322 (LISTEN)\n' }),
       request,
       platform: 'darwin',
       findAgy: () => null,
@@ -215,7 +215,7 @@ describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity da
 describe('Antigravity CLI usage as the second source', () => {
   const agyLine = '777 agy\n'
   const ports = 'agy 777 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:50001 (LISTEN)\n'
-  const agyListing: cli.ExecFileFn = async file => ({ stdout: file === 'ps' ? agyLine : ports })
+  const agyListing: cli.ExecFileFn = async file => ({ stdout: /(^|\/)ps$/.test(file) ? agyLine : ports })
   const refused: cli.LocalRequestFn = async () => ({ status: 401, text: '{"code":"unauthenticated","message":"unauthenticated: missing CSRF token"}' })
   const usage = (groups: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({
     conversation_id: '', status: 'SUCCESS', response: 'Gemini Models\tWeekly\t10%', duration_seconds: 0, num_turns: 0, usage: {},
