@@ -1251,7 +1251,7 @@ describe('antigravity provider helpers', () => {
     })
   })
 
-  it('maps manage_task, search_web, read_url_content and invoke_subagent to canonical tools that classify', async () => {
+  it('maps update_steps, search_web, read_url_content and invoke_subagent to canonical tools that classify, and keeps manage_task', async () => {
     if (!isSqliteAvailable()) return
 
     await withTempAntigravityHome('codeburn-antigravity-tool-map-', async (tempHome) => {
@@ -1301,9 +1301,12 @@ describe('antigravity provider helpers', () => {
         return calls[0]!
       }
 
-      const planning = await callWithTools('planning', ['manage_task'])
+      const planning = await callWithTools('planning', ['update_steps'])
       expect(planning.tools).toEqual(['TodoWrite'])
       expect(classifyTurn(turnFromCall(planning)).category).toBe('planning')
+
+      const tasks = await callWithTools('tasks', ['manage_task'])
+      expect(tasks.tools).toEqual(['manage_task'])
 
       const exploration = await callWithTools('exploration', ['search_web', 'read_url_content'])
       expect(exploration.tools).toEqual(['WebSearch', 'WebFetch'])
@@ -1551,7 +1554,7 @@ describe('antigravity provider helpers', () => {
     })
   })
 
-  it('stores only the basename for run_command, never the secret-bearing flags', async () => {
+  it('lists a run_command call by its command name and keeps its command line as a Claude Code one is kept', async () => {
     if (!isSqliteAvailable()) return
 
       await withTempAntigravityHome('codeburn-antigravity-secret-', async (tempHome) => {
@@ -1604,10 +1607,9 @@ describe('antigravity provider helpers', () => {
         expect(calls.length).toBeGreaterThan(0)
         // Tool breakdown still records the run_command call.
         expect(calls[0]!.tools).toEqual(['Bash'])
-        // Command breakdown carries the basename only — no secret reaches disk.
+        // The command breakdown carries the name; the call keeps the line, as a Claude Code shell call does.
         expect(calls[0]!.bashCommands).toEqual(['curl'])
-        expect(JSON.stringify(calls[0]!)).not.toContain('secret123')
-        expect(JSON.stringify(calls[0]!)).not.toContain('--api-key')
+        expect(calls[0]!.toolSequence).toEqual([[{ tool: 'Bash', command: 'curl --api-key=secret123 https://example.com' }]])
       })
     })
 })

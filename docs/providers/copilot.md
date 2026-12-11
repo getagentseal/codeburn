@@ -48,9 +48,26 @@ names the project), and write no `assistant_usage_events` rows. Copilot CLI
 1.0.8x writes the same shape.
 
 - **No per-turn tokens.** `assistant.message` has no `outputTokens`, and
-  `assistant.turn_start` / `turn_end` carry only ids. Each `assistant.message`
-  is one model request and counts as one call with zero tokens (`apiCallId`
-  is per request; 10 messages = `requests.count` 10 on the real session).
+  `assistant.turn_start` / `turn_end` carry only ids. Each API call counts as
+  one call with zero tokens: `assistant.message` events sharing an `apiCallId`
+  are one call, carrying the tools, shell commands and skills of all its events
+  in order (10 calls = `requests.count` 10 on the real session). An event with
+  no `apiCallId` is a call of its own.
+- **One turn per prompt.** Calls sharing an `interactionId` (one per user
+  prompt; helper calls carry their parent prompt's) are one turn with that
+  prompt's text, even when its `user.message` is written after its first call.
+  A different `user.message` with the same id after calls of the first starts
+  a new turn; a resumed session replaying the same message does not. A call without one is a turn of its own. VS Code transcripts keep one call and one
+  turn per message.
+- **Grouped at serve time.** The cache holds one call per `assistant.message`
+  event with only that event's output and tools, plus its `apiCallId` and its
+  prompt (`interactionId`, with a count of reuses). Events become calls and
+  calls become turns when a report is served, so the figures do not depend on
+  how often or in what order a growing or shrinking journal was read. Under a
+  date range only the events inside it join their call, so two adjacent ranges
+  split a call's output between them and lose none. The part without the
+  call's first event keeps its tokens and cost but does not count as a call. Events cached by an older
+  parser carry no ids and serve as before until their journal is read again.
 - **Exact after the session ends.** The `session.shutdown` rollup is the only
   token record. When no `assistant.message` in a leg carried `outputTokens`, the
   rollup call carries that leg's output as well as input and cache. It also
@@ -184,9 +201,13 @@ see the #927 ruling in `src/session-cache.ts`).
   loss.
 - **Behavioral weight.** Rollups and residuals are aggregate accounting: tokens
   and cost count, but never api-call / model-call / turn weight. A store row
-  pairs with its per-turn call by timestamp adjacency (2-minute window,
-  computed over the full serve set); only unpaired rows — crash-recovered,
-  store-only requests — count as calls. The same pairing decides output
+  pairs with its session-state journal call by timestamp adjacency (2-minute
+  window, in order, one to one, computed over the full serve set). A call
+  streamed as several events is one candidate, stamped at its first event.
+  VS Code chat-session requests of the same id never pair, so an agent-host
+  session with a chat-session journal serves its rows' tokens. Trace calls
+  pair as before. Only unpaired rows (crash-recovered,
+  store-only requests) count as calls. The same pairing decides output
   ownership (above). A mis-pair can count one request's output twice, which
   needs an older-CLI crash row inside another request's 2-minute window.
 - **Failure semantics.** True absence (ENOENT, no sqlite driver, `no such
@@ -213,8 +234,11 @@ see the #927 ruling in `src/session-cache.ts`).
 - **Billing metadata.** Each row's `total_nano_aiu` and `request_multiplier`
   are captured onto the cached call when the store's schema has them (older
   stores parse identically without). Plan math sums finite `nanoAiu` into
-  Copilot AI credits (`codeburn plan set copilot-pro`). Billing-grade cost
-  rewrite of every report is still upstream #890.
+  Copilot AI credits (`codeburn plan set copilot-pro`). At serve time a row
+  with `total_nano_aiu` > 0 costs that amount (credits × $0.01, as chat-session
+  requests do), and the journal call it pairs with adds no cost. A row with
+  null or 0 is priced from its tokens. This holds for cached rows whose store
+  is gone too.
 
   These CLI session-store rows, the `session.shutdown` rollup's
   `totalNanoAiu` (CLI and VS Code agent host) and `copilotCredits` on VS Code
@@ -518,6 +542,10 @@ See `copilot.ts:176-213`.
 - **Pairing is ambiguous inside the 2-minute window.** A crash-only row within
   two minutes of a request whose own row is missing can pair against it,
   under-counting `apiCalls` by one. Tokens stay exact.
+- **A session with both usage rows and trace records may count input
+  twice.** Trace calls and store rows of the same session id both serve their
+  input; this is unchanged by the call, turn and cost rules and waits on real
+  trace data to confirm.
 - **A model string that cannot match its rollup's** (the empty-model `unknown`
   key) is invisible to per-model reconciliation, so both representations serve:
   over-serve, never lose.

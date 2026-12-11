@@ -880,6 +880,8 @@ type AssistantMessageData = {
   // reaches the session.shutdown rollup.
   outputTokens?: number
   interactionId?: string
+  // One API call can stream several assistant.message events; they share it.
+  apiCallId?: string
   toolRequests?: ToolRequest[]
 }
 
@@ -1501,6 +1503,13 @@ function createJsonlParser(
       // Whether this leg's assistant.message events carried outputTokens. When
       // none did, the rollup is the only record of output and must carry it.
       let legHasPerTurnOutput = false
+      // CLI only, by interactionId: how many times a different user.message
+      // reused the id after calls of its previous prompt (each reuse is a new
+      // prompt; a resume replaying the same message is not), whether calls
+      // came since its last user.message, and the prompt's text until the
+      // first event of that prompt takes it.
+      const prompts = new Map<string, { reuse: number; prompted: boolean; called: boolean; message?: string }>()
+      const unclaimedPrompt = new Map<string, string>()
 
       for (const line of lines) {
         let event: CopilotEvent
@@ -1577,6 +1586,18 @@ function createJsonlParser(
 
         if (event.type === 'user.message') {
           pendingUserMessage = (event.data as UserMessageData).content ?? ''
+          const interactionId = (event.data as UserMessageData).interactionId
+          if (!isTranscript && typeof interactionId === 'string' && interactionId) {
+            const prompt = prompts.get(interactionId) ?? { reuse: 0, prompted: false, called: false }
+            const rawMessageId = (event.data as { messageId?: unknown }).messageId
+            const message = typeof rawMessageId === 'string' && rawMessageId ? rawMessageId : pendingUserMessage
+            if (prompt.prompted && prompt.called && message !== prompt.message) prompt.reuse++
+            prompt.message = message
+            prompt.prompted = true
+            prompt.called = false
+            prompts.set(interactionId, prompt)
+            unclaimedPrompt.set(interactionId, pendingUserMessage)
+          }
           continue
         }
 
@@ -1778,6 +1799,17 @@ function createJsonlParser(
           // behaviour — OTel data (below) replaces it when available.
           const costUSD = calculateCost(currentModel, 0, outputTokens, 0, 0, 0)
           const subagentType = currentSubagentType()
+          const apiCallId = !isTranscript && typeof msgData.apiCallId === 'string' ? msgData.apiCallId : ''
+          const interactionId = !isTranscript && typeof msgData.interactionId === 'string' ? msgData.interactionId : ''
+          const prompt = interactionId ? prompts.get(interactionId) ?? { reuse: 0, prompted: false, called: false } : undefined
+          if (interactionId) prompts.set(interactionId, prompt!)
+          // A helper of an earlier prompt must not take a queued prompt's text.
+          let userMessage = pendingUserMessage
+          if (prompt?.prompted) {
+            userMessage = unclaimedPrompt.get(interactionId) ?? ''
+            unclaimedPrompt.delete(interactionId)
+          }
+          if (prompt) prompt.called = true
 
           yield {
             provider: 'copilot',
@@ -1802,9 +1834,11 @@ function createJsonlParser(
             timestamp: event.timestamp ?? '',
             speed: 'standard' as const,
             deduplicationKey: dedupKey,
-            userMessage: pendingUserMessage,
+            userMessage,
+            ...(apiCallId ? { apiCallId } : {}),
+            ...(prompt ? { interactionKey: prompt.reuse ? `${interactionId}#${prompt.reuse}` : interactionId } : {}),
           }
-          pendingUserMessage = ''
+          if (userMessage === pendingUserMessage) pendingUserMessage = ''
         }
       }
     },
@@ -2840,7 +2874,7 @@ function createOtelParser(
 // never pairs: it has no assistant.message anywhere in events.jsonl.
 // The per-request billing
 // metadata (total_nano_aiu, request_multiplier) is captured onto the cached
-// calls but not priced or displayed — that design is upstream #890; the
+// calls; serve time costs a row with total_nano_aiu > 0 at that amount. The
 // throughput/latency columns are deliberately not read yet.
 
 // The one REQUIRED usage query, shared verbatim between the discovery probe

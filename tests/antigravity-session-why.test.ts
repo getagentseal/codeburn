@@ -7,11 +7,10 @@ import { join } from 'path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { reducedGitCommand } from '../src/bash-utils.js'
 import { getShortModelName } from '../src/models.js'
 import { clearSessionCache, parseAllSessions, readStoredSessions } from '../src/parser.js'
 import { ANTIGRAVITY_CACHE_VERSION, antigravityCacheFileName, buildCallsFromGeneratorMetadata } from '../src/providers/antigravity.js'
-import { buildSessionWhy, fitWhyJson, runSessionWhy, type SessionWhy } from '../src/session-why.js'
+import { buildSessionWhy, fitWhyJson, redact, runSessionWhy, shellCommandDetail, toolLabel, type SessionWhy } from '../src/session-why.js'
 import { callBillableOutputTokens, sessionBillableOutput, sessionBillableOutputTokens } from '../src/session-output.js'
 import { isSqliteAvailable } from '../src/sqlite.js'
 import type { DateRange, SessionSummary } from '../src/types.js'
@@ -23,6 +22,7 @@ type Field = [number, number | string | Buffer | undefined]
 type Step = { idx: number; type: number; meta: Buffer; status?: number; payload?: Buffer }
 
 const PRO = 'gemini-3.1-pro-high'
+const DAY = 86_400_000
 const FLASH = 'gemini-3-flash'
 const range: DateRange = { start: new Date('2026-01-01T00:00:00Z'), end: new Date('2027-12-31T23:59:59Z') }
 
@@ -56,6 +56,15 @@ const tool = (idx: number, name: string, args: object, status = 3): Step => ({
   idx, type: 132, status, meta: msg([1, time('2026-11-20T10:00:00Z')], [4, msg([1, `call-${idx}`], [2, name], [3, JSON.stringify(args)])]),
 })
 
+type Times = { created?: string; started?: string; completed?: string; finished?: string }
+// Step metadata times: #1 created, #32 started, #8 completed, #7 finished generating.
+const timed = (idx: number, type: number, t: Times, call?: [string, object], status = 3): Step => ({
+  idx, type, status, meta: msg(
+    [1, t.created ? time(t.created) : undefined], [4, call ? msg([1, `call-${idx}`], [2, call[0]], [3, JSON.stringify(call[1])]) : undefined],
+    [7, t.finished ? time(t.finished) : undefined], [8, t.completed ? time(t.completed) : undefined], [32, t.started ? time(t.started) : undefined],
+  ),
+})
+
 function createDb(path: string, opts: { gens: Buffer[]; steps?: Step[]; parent?: string }): void {
   const { DatabaseSync: Database } = requireForTest('node:sqlite')
   const db = new Database(path) as TestDb
@@ -78,6 +87,9 @@ function createDb(path: string, opts: { gens: Buffer[]; steps?: Step[]; parent?:
 
 const GIT = 'git commit -m "fix login"'
 const SHELL_SECRET = 'npm test -- --token=hunter2secretvalue'
+// A shell step as the Claude Code view shows one.
+const shellLabel = (command: string) => redact(toolLabel('Bash', { command }))
+const shellDetail = (command: string) => ({ command: shellCommandDetail(command) })
 
 let home: string
 let conversations: string
@@ -198,42 +210,68 @@ describe('Antigravity session view', () => {
     expect(steps).toEqual([
       ['model', getShortModelName(PRO), 0, 3],
       ['tool', 'Edit', 'login.ts', { path: '/r/src/login.ts' }, 0, false],
-      ['tool', 'Bash', '', null, 0, false],
+      ['tool', 'Bash', shellLabel(SHELL_SECRET), shellDetail(SHELL_SECRET), 0, false],
       ['tool', 'find_by_name', '', null, 0, false],
       ['model', getShortModelName(PRO), 20_000, 2],
-      ['tool', 'Bash', reducedGitCommand(GIT, '/r'), { command: reducedGitCommand(GIT, '/r') }, 4, false],
+      ['tool', 'Bash', GIT, { command: GIT }, 4, false],
       ['tool', 'Read', 'auth.ts', { path: '/r/src/auth.ts' }, 4, false],
       ['model', getShortModelName(FLASH), 50_000, 0],
     ])
-    expect(reducedGitCommand(GIT, '/r')).toBeTruthy()
+    expect(shellLabel(SHELL_SECRET)).toBe('npm test -- --token=••••')
     const first = why.turns[0]!.steps[0]!
     expect(first).toMatchObject({ kind: 'model', startedBy: 'prompt', tokens: { input: 50_000, output: 300, cacheRead: 0, cacheWrite: 0 } })
     expect(why.turns[1]!.steps.filter(s => s.kind === 'model').at(-1)).toMatchObject({ answer: true })
   })
 
-  it('shows no shell command text and no tool output', async () => {
+  it('shows each shell command masked as the Claude Code view does, and no tool output', async () => {
     if (!isSqliteAvailable()) return
     writeConversation()
     await stored('view')
     const { out } = await run('view')
     expect(out).toContain('login.ts')
+    expect(out).toContain('npm test -- --token=••••')
     expect(out).not.toContain('hunter2')
-    expect(out).not.toContain('npm')
     expect(out).not.toContain('"output":"')
     expect(out).not.toContain('callList')
   })
 
-  it('marks a failed or interrupted call on its tool step only when the call leaves no doubt which', async () => {
+  it('marks each failed or interrupted tool step with its recorded exit code and a fixed cause, never text from the file', async () => {
     if (!isSqliteAvailable()) return
     writeConversation()
-    await stored('view')
+    const any = (type: string, value: Buffer) => msg([140, msg([2, msg([1, 'Error: SECRET-OUTPUT-MARKER'], [6, msg([1, `type.googleapis.com/${type}`], [2, value])])])])
+    // #6 exit code -1, as proto writes a negative int32
+    const negative = Buffer.from([0x30, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01])
+    createDb(join(conversations, 'fails.db'), {
+      gens: [gen('f1', [1, 2, 3, 4, 5, 6], '2026-11-20T10:00:05Z')],
+      steps: [
+        prompt(0, '2026-11-20T10:00:00Z', 'p'),
+        { ...tool(1, 'run_command', { CommandLine: 'npm test' }), payload: any('exa.cortex.core.tools.RunCommand', msg([1, 2])) },
+        { ...tool(2, 'run_command', { CommandLine: 'npm test' }), payload: any('gemini_coder.Step', msg([28, negative])) },
+        { ...tool(3, 'run_command', { CommandLine: 'npm test' }), payload: any('exa.cortex.core.tools.RunCommand', msg([2, 1])) },
+        tool(4, 'grep_search', { Query: 'x' }, 7),
+        tool(5, 'edit_file', { Path: '/r/a.ts' }, 6),
+        { ...tool(6, 'run_command', { CommandLine: 'npm test' }), payload: any('exa.cortex.core.tools.RunCommand', msg([6, 'zsh'])) },
+      ],
+    })
+    await stored('fails')
+    const { out } = await run('fails')
+    expect(out).not.toContain('SECRET-OUTPUT-MARKER')
+    const steps = (JSON.parse(out) as SessionWhy).turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.name, s.isError, s.error ?? null]] : []))
+    const error = (exitCode: number | null, cause: string) => ({ exitCode, cause, location: null, secondary: [] })
+    expect(steps).toEqual([
+      ['Bash', true, error(2, 'non-zero exit')],
+      ['Bash', true, error(-1, 'non-zero exit')],
+      ['Bash', true, error(null, 'timed out')],
+      ['grep_search', true, error(null, 'step error')],
+      ['Edit', true, error(null, 'canceled')],
+      ['Bash', false, null],
+    ])
     const why = await view('view')
-    const tools = why.turns[1]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.name, s.label, s.isError]] : []))
-    expect(tools).toEqual([
-      ['Bash', '', true],
-      ['Edit', 'a.ts', false],
-      ['Edit', 'b.ts', false],
-      ['Bash', '', true],
+    expect(why.turns[1]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.name, s.label, s.error?.cause ?? null]] : []))).toEqual([
+      ['Bash', 'npm run build', 'step error'],
+      ['Edit', 'a.ts', 'step error'],
+      ['Edit', 'b.ts', null],
+      ['Bash', 'ls', 'interrupted'],
     ])
   })
 
@@ -286,7 +324,7 @@ describe('Antigravity session view', () => {
       ['tool', 'Write', 'sk-••••', { path: '/tmp/sk-••••' }, 0],
       ['tool', 'mcp__srv__sk-••••', '', null, 0],
       ['model', 30_000, helper.turns.flatMap(t => t.assistantCalls)[1]!.costUSD],
-      ['tool', 'Bash', reducedGitCommand(GIT, '/r'), { command: reducedGitCommand(GIT, '/r') }, 3],
+      ['tool', 'Bash', shellLabel(`${SHELL_SECRET} && ${GIT}`), shellDetail(`${SHELL_SECRET} && ${GIT}`), 3],
     ])
     const models = agent.steps.filter(s => s.kind === 'model')
     expect([agent.calls, agent.requests, agent.toolCalls]).toEqual([models.length, models.length, agent.steps.length - models.length])
@@ -294,7 +332,6 @@ describe('Antigravity session view', () => {
     expect(agent.cost).toBeCloseTo(helper.totalCostUSD, 10)
     expect(JSON.stringify(why)).not.toContain(secret)
     expect(JSON.stringify(why)).not.toContain('hunter2')
-    expect(reducedGitCommand(GIT, '/r')).toBeTruthy()
   })
 
   it('names a helper\'s parent, and gives a session with no parent no such key', async () => {
@@ -343,6 +380,118 @@ describe('Antigravity session view', () => {
     const why = await view('selfie')
     expect(Object.keys(why)).not.toContain('parentId')
     expect(why.helperCount).toBe(0)
+  })
+
+  it('titles a session from the summary store, capped like a Claude Code title and masked in the view', async () => {
+    if (!isSqliteAvailable()) return
+    const secret = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    for (const id of ['named', 'summarized', 'long', 'untitled']) {
+      createDb(join(conversations, `${id}.db`), { gens: [gen(`${id}-g`, [], '2026-11-20T10:00:10Z')], steps: [prompt(0, '2026-11-20T10:00:00Z', 'p')] })
+    }
+    const { DatabaseSync: Database } = requireForTest('node:sqlite')
+    const db = new Database(join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db')) as TestDb
+    db.exec('CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "", parent_conversation_id text NOT NULL DEFAULT "", battle_id text NOT NULL DEFAULT "", raw_summary blob, PRIMARY KEY (conversation_id))')
+    const insert = db.prepare('INSERT INTO conversation_summaries (conversation_id, title, raw_summary) VALUES (?, ?, ?)')
+    insert.run('named', `  Fix login with ${secret}  `, msg([1, 'generated title']))
+    insert.run('summarized', '', msg([1, 'Add the widget'], [2, 'other text']))
+    insert.run('long', 'x'.repeat(300), null)
+    insert.run('untitled', '', null)
+    db.close()
+    const titles = await Promise.all(['named', 'summarized', 'long', 'untitled'].map(async id => (await stored(id)).title))
+    expect(titles).toEqual([`Fix login with ${secret}`, 'Add the widget', 'x'.repeat(200), undefined])
+    const why = await view('named')
+    expect(why.title).toBe('Fix login with sk-••••')
+  })
+
+  it('gives each step the span its conversation recorded, and finds idle gaps and slow calls from them', async () => {
+    if (!isSqliteAvailable()) return
+    createDb(join(conversations, 'timed.db'), {
+      gens: [
+        gen('t1', [1, 2, 3], '2026-11-20T10:00:05Z'),
+        gen('t2', [4], '2026-11-20T10:01:31Z'),
+        gen('t3', [5, 6], '2026-11-20T10:05:00Z'),
+      ],
+      steps: [
+        prompt(0, '2026-11-20T10:00:00Z', 'p'),
+        timed(1, 15, { created: '2026-11-20T10:00:05Z', finished: '2026-11-20T10:00:12Z' }),
+        timed(2, 132, { created: '2026-11-20T10:00:12Z', started: '2026-11-20T10:00:12Z', completed: '2026-11-20T10:00:14Z', finished: '2026-11-20T10:09:00Z' }, ['edit_file', { Path: '/r/a.ts' }]),
+        timed(3, 132, { created: '2026-11-20T10:00:12Z', started: '2026-11-20T10:00:14Z', completed: '2026-11-20T10:01:30Z' }, ['run_command', { CommandLine: 'npm test' }]),
+        timed(4, 15, { created: '2026-11-20T10:01:31Z', finished: '2026-11-20T10:03:00Z' }),
+        timed(5, 17, { created: '2026-11-20T10:05:00Z' }),
+        timed(6, 132, { created: '2026-11-20T10:05:00Z', completed: '2026-11-20T10:05:09Z' }, ['grep_search', { Query: 'x' }]),
+      ],
+    })
+    await stored('timed')
+    const why = await view('timed')
+    const turn = why.turns[0]!
+    expect(turn.steps.map(s => [s.kind, s.start, s.end])).toEqual([
+      ['model', 0, 7_000],
+      ['tool', 7_000, 9_000],
+      ['tool', 9_000, 85_000],
+      ['model', 86_000, 175_000],
+      ['model', 295_000, 295_000],
+      ['tool', 295_000, 295_000],
+    ])
+    expect(turn.wallMs).toBe(295_000)
+    expect(why.findings.filter(f => f.kind === 'idle' || f.kind === 'slowCall').map(f => [f.kind, f.step, 'timeMs' in f ? f.timeMs : null]))
+      .toEqual([['idle', 4, 120_000], ['slowCall', 3, 89_000]])
+  })
+
+  it('gives a file read the size its result recorded', async () => {
+    if (!isSqliteAvailable()) return
+    const any = (type: string, value: Buffer) => msg([140, msg([2, msg([6, msg([1, `type.googleapis.com/exa.cortex.core.tools.${type}`], [2, value])])])])
+    createDb(join(conversations, 'reads.db'), {
+      gens: [gen('r1', [1, 2, 3], '2026-11-20T10:00:05Z')],
+      steps: [
+        prompt(0, '2026-11-20T10:00:00Z', 'p'),
+        { ...tool(1, 'read_file', { Path: '/r/a.ts' }), payload: any('ReadFile', msg([1, 40], [2, 12_345])) },
+        { ...tool(2, 'view_file', { AbsolutePath: '/r/b.ts' }), payload: any('ReadFile', msg([1, 3])) },
+        { ...tool(3, 'grep_search', { Query: 'x' }), payload: any('ReadFile', msg([2, 99])) },
+      ],
+    })
+    await stored('reads')
+    const why = await view('reads')
+    expect(why.turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.label, s.resultChars]] : []))).toEqual([['a.ts', 12_345], ['b.ts', 0], ['', 0]])
+  })
+
+  it('finds time only from times recorded inside the turn: no tool #7 for the model, no gap beside an unknown end, no negative start, no time a day outside', async () => {
+    if (!isSqliteAvailable()) return
+    const list = (idx: number, t: Times) => timed(idx, 132, t, ['list_dir', { DirectoryPath: '/r' }])
+    const cases: Array<[string, Step[]]> = [
+      ['toolfirst', [list(1, { created: '2026-11-20T10:00:05Z', started: '2026-11-20T10:00:06Z', completed: '2026-11-20T10:00:07Z', finished: '2026-11-20T10:30:00Z' })]],
+      ['noend', [timed(1, 15, { created: '2026-11-20T10:00:05Z' }), list(2, { created: '2026-11-20T10:00:05Z', started: '2026-11-20T10:01:40Z', completed: '2026-11-20T10:01:41Z' })]],
+      ['before', [list(1, { created: '2026-11-20T10:00:05Z', started: '2026-11-20T09:58:00Z', completed: '2026-11-20T09:58:01Z' })]],
+      ['farout', [list(1, { created: '2026-11-20T10:00:05Z', started: '2026-11-22T10:00:00Z', completed: '2026-11-22T10:00:01Z' })]],
+    ]
+    for (const [id, steps] of cases) {
+      createDb(join(conversations, `${id}.db`), { gens: [gen(`${id}-g`, steps.map(s => s.idx), '2026-11-20T10:00:05Z')], steps: [prompt(0, '2026-11-20T10:00:00Z', 'p'), ...steps] })
+      await stored(id)
+      const why = await view(id)
+      const turn = why.turns[0]!
+      expect(why.findings.filter(f => f.kind === 'idle' || f.kind === 'slowCall'), id).toEqual([])
+      for (const s of turn.steps) expect(s.start >= 0 && s.end >= s.start, id).toBe(true)
+      expect(turn.wallMs, id).toBeLessThan(DAY)
+    }
+    const before = (await view('before')).turns[0]!.steps
+    expect(before.map(s => [s.kind, s.start, s.end])).toEqual([['model', 0, 0], ['tool', 0, 0]])
+  })
+
+  it('finds no idle gap in a prompt that ran a helper', async () => {
+    if (!isSqliteAvailable()) return
+    createDb(join(conversations, 'waits.db'), {
+      gens: [gen('w1', [1], '2026-11-20T10:00:05Z'), gen('w2', [2], '2026-11-20T10:05:00Z')],
+      steps: [
+        prompt(0, '2026-11-20T10:00:00Z', 'p'),
+        timed(1, 132, { created: '2026-11-20T10:00:05Z', started: '2026-11-20T10:00:06Z', completed: '2026-11-20T10:00:07Z' }, ['invoke_subagent', { Role: 'r' }]),
+        timed(2, 15, { created: '2026-11-20T10:05:00Z', finished: '2026-11-20T10:05:10Z' }),
+      ],
+    })
+    createDb(join(conversations, 'waits-helper.db'), { parent: 'waits', gens: [gen('wh', [], '2026-11-20T10:01:00Z')] })
+    await stored('waits')
+    const why = await view('waits')
+    expect(why.turns[0]!.helpers).toHaveLength(1)
+    expect(why.findings.map(f => f.kind)).not.toContain('idle')
+    expect(why.findings.map(f => f.id)).toEqual(why.findings.map((_, i) => `f${i + 1}`))
   })
 
   it('produces only the findings stored data supports', async () => {
@@ -570,6 +719,35 @@ describe('Antigravity session view', () => {
     expect(code).toBe(1)
     expect(out).toBe('')
     expect(err).toBe('codeburn: no session that --why can read matches "nothing-here".\n')
+  })
+
+  it('masks a secret in a shell command whole where the label cut or a line cap falls inside it, as the Claude Code view does', async () => {
+    if (!isSqliteAvailable()) return
+    const secret = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    const acrossLabel = `echo ${'x'.repeat(85)} ${secret}`
+    const acrossLine = `echo ${'word '.repeat(78)} ${secret}`
+    const commands = [acrossLabel, acrossLine, `${SHELL_SECRET} && ${GIT}`]
+    createDb(join(conversations, 'cuts.db'), {
+      gens: [gen('c1', [1, 2, 3], '2026-11-20T10:00:10Z')],
+      steps: [prompt(0, '2026-11-20T10:00:00Z', 'p'), ...commands.map((CommandLine, i) => tool(i + 1, 'run_command', { CommandLine }))],
+    })
+    await stored('cuts')
+    const shown = (await view('cuts')).turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.label, s.detail?.command]] : []))
+    expect(JSON.stringify(shown)).not.toContain(secret.slice(0, 14))
+    expect(shown[0]![0]).toContain('sk-••••')
+    expect(shown[1]![1]).toMatch(/…$/)
+
+    const sid = '1d5f7c2e-6a8b-4f54-8e1f-3c2a8b7d0f21'
+    const dir = join(home, '.claude', 'projects', '-work-cuts')
+    await mkdir(dir, { recursive: true })
+    const line = (e: Record<string, unknown>) => JSON.stringify({ sessionId: sid, cwd: '/work/cuts', ...e })
+    const usage = { input_tokens: 2, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    await writeFile(join(dir, `${sid}.jsonl`), [
+      line({ type: 'user', timestamp: '2026-11-20T10:00:00.000Z', message: { role: 'user', content: 'p' } }),
+      line({ type: 'assistant', timestamp: '2026-11-20T10:00:02.000Z', message: { id: 'msg_c', role: 'assistant', model: 'claude-sonnet-5', content: commands.map((command, i) => ({ type: 'tool_use', id: `t${i}`, name: 'Bash', input: { command } })), usage } }),
+    ].join('\n') + '\n')
+    const claude = (await buildSessionWhy(join(dir, `${sid}.jsonl`))).turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.label, s.detail?.command]] : []))
+    expect(shown).toEqual(claude)
   })
 
   it('leaves a Claude Code session\'s view as it was', async () => {

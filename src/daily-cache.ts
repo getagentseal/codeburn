@@ -408,7 +408,18 @@ import type { DateRange, ProjectSummary } from './types.js'
 // read and shell tools classify, so turn counts, categories, edit turns and
 // one-shot counts move. Calls and cost are unchanged, so no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 85
+// v86: Copilot CLI events of one API call count as one call, a prompt's calls
+// as one turn, and a store row carrying GitHub's billed amount costs that
+// amount. Calls leave settled days, so copilot moves to 86.
+// v87: Antigravity's plan list (update_steps) classifies as TodoWrite and
+// manage_task no longer does, and failed steps of every tool count, so
+// categories and retries move. Calls and cost are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v88: Antigravity shell calls keep their command lines, so a read-shaped
+// command no longer counts as a check between edits and retries and one-shot
+// counts move. Calls and cost are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 88
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -435,8 +446,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   // 56: a store row now pairs with its tokenless per-turn twin, which can
   // move one call across midnight. 75: chat sessions that also ran on the
   // agent host are no longer counted from the journal. 79: the transcript of
-  // a chat the trace database also holds is no longer an extra call.
-  copilot: 79,
+  // a chat the trace database also holds is no longer an extra call. 86: the
+  // events of one API call are one call.
+  copilot: 86,
   // Codex response records replace stale/zero token_count twins and can
   // legitimately reduce counts as well as recover missing usage. 79: a
   // turn-start rate-limit ping is no longer an estimated call. A day whose

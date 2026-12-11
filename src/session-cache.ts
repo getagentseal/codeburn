@@ -8,7 +8,7 @@ import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, type ToolCall } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, type ToolCall, type ToolStep } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -68,6 +68,9 @@ export type CachedCall = {
   activeDurationMs?: number
   activeGeneratedTokens?: number
   toolWaitMs?: number
+  // Antigravity: see ParsedApiCall.toolSteps / generationMs.
+  toolSteps?: ToolStep[]
+  generationMs?: number
   // Copilot session-store billing metadata. Plan math reads nanoAiu (1e9 = 1
   // credit). requestMultiplier stays capture-only. Omitted when the store's
   // schema predates the columns.
@@ -79,6 +82,9 @@ export type CachedCall = {
   // Copilot session-store rows only: the store's `initiator` label when
   // present. See ParsedProviderCall.initiator.
   initiator?: string
+  // Copilot CLI journal events only. See ParsedProviderCall.apiCallId.
+  apiCallId?: string
+  interactionKey?: string
   // Hermes observation-time deltas persist this so a warm read does not
   // depend on the `:obs:` key regex alone. Copilot still assigns the flag
   // at serve time and does not persist it.
@@ -561,7 +567,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // instead of model 'auto' at $0.
   // jetbrains-guid-case-v1: JetBrains conversation GUIDs match in any case, so
   // a store using uppercase or mixed-case ids re-attributes its turns.
-  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1',
+  // api-call-ids-v1: CLI journal events carry their apiCallId and prompt, so
+  // serve time can count one call per API call and one turn per prompt.
+  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1-api-call-ids-v1',
   // authoritative-usage-v4: persist one Grok session call from top-level
   // authoritative totals, use modelUsage only for priced attribution, clamp
   // reasoning per record, and label mixed sessions estimated.
@@ -728,7 +736,13 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // turns-v1: SQLite calls group into one turn per prompt with that prompt's
   // text, edit, write, read and shell tools take their common names, skills
   // and helpers read from every argument form (results cache v14 in lockstep).
-  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1',
+  // step-details-v1: calls carry each tool step's recorded span, read size and
+  // failure cause, the generation's span, diff line counts and failures of any
+  // tool; sessions gain a working directory, a title and helper links for
+  // conversations that cannot be read (results cache v15 in lockstep).
+  // commands-v1: shell calls keep their command line and working directory as
+  // Claude Code shell calls keep theirs (results cache v16 in lockstep).
+  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1-step-details-v1-commands-v1',
   // pr-attribution-v1: the parser now reads the `message`/`part` tables for
   // per-turn user prompt text and the GitHub PR URLs it references. Cached
   // ZCode sessions hold empty userMessage turns and no session prLinks, so
@@ -1280,8 +1294,16 @@ function isToolCall(v: unknown): boolean {
   return typeof o['tool'] === 'string'
     && isOptionalString(o['file'])
     && isOptionalString(o['command'])
+    && isOptionalString(o['cwd'])
     && (o['commits'] === undefined || (isStringArray(o['commits']) && o['commits'].length <= MAX_CALL_COMMITS && o['commits'].every(id => COMMIT_ID.test(id))))
     && (o['printed'] === undefined || (isStringArray(o['printed']) && o['printed'].length <= MAX_CALL_PRINTED && o['printed'].every(id => PRINTED_ID.test(id))))
+}
+
+function isToolStep(v: unknown): boolean {
+  if (!v || typeof v !== 'object') return false
+  const o = v as Record<string, unknown>
+  return isOptionalNum(o['at']) && isOptionalNum(o['ms']) && isOptionalNum(o['chars']) && isOptionalNum(o['exitCode'])
+    && (o['cause'] === undefined || (TOOL_STEP_CAUSES as readonly unknown[]).includes(o['cause']))
 }
 
 function isToolCallArray(v: unknown): boolean {
@@ -1317,10 +1339,14 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalNum(o['activeDurationMs'])
     && isOptionalNum(o['activeGeneratedTokens'])
     && isOptionalNum(o['toolWaitMs'])
+    && (o['toolSteps'] === undefined || (Array.isArray(o['toolSteps']) && (o['toolSteps'] as unknown[]).every(isToolStep)))
+    && isOptionalNum(o['generationMs'])
     && isOptionalNum(o['nanoAiu'])
     && isOptionalNum(o['requestMultiplier'])
     && isOptionalString(o['compactedAt'])
     && isOptionalString(o['initiator'])
+    && isOptionalString(o['apiCallId'])
+    && isOptionalString(o['interactionKey'])
     && isStringArray(o['tools'])
     && isStringArray(o['bashCommands'])
     && isStringArray(o['skills'])

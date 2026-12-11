@@ -1,7 +1,7 @@
 import type { BillingMode } from '../models.js'
 import type { CachedFile } from '../session-cache.js'
 import type { SessionWhy } from '../session-why.js'
-import type { DateRange, SessionSummary, ToolCall } from '../types.js'
+import type { DateRange, SessionSummary, ToolCall, ToolStep } from '../types.js'
 
 export type SessionSource = {
   path: string
@@ -107,6 +107,12 @@ export type ParsedProviderCall = {
   // starts the leg's store-row subtraction interval here instead of at the
   // previous leg. Omitted when the leg contains no compaction.
   compactedAt?: string
+  // Copilot CLI journal events only: the API call the event belongs to (one
+  // call can stream several events) and the user prompt that led to it
+  // (`interactionId`, told apart from a later prompt reusing it by that
+  // prompt's stamp). Serve time groups events into calls and calls into turns.
+  apiCallId?: string
+  interactionKey?: string
   // Copilot session-store billing metadata. total_nano_aiu is the request's
   // charged AI-credit amount in nano-AIU (1e9 nano-AIU = 1 credit = $0.01);
   // plan math sums finite nanoAiu. request_multiplier stays capture-only
@@ -154,6 +160,9 @@ export type ParsedProviderCall = {
   activeDurationMs?: number
   activeGeneratedTokens?: number
   toolWaitMs?: number
+  // Antigravity: see ParsedApiCall.toolSteps / generationMs.
+  toolSteps?: ToolStep[]
+  generationMs?: number
 }
 
 // A directory or database file that a provider's discoverSessions() scans.
@@ -193,6 +202,9 @@ export type Provider = {
   // Optional: what a source records about the files it was copied from. Kept
   // as is on its cache entry (CachedFile.copyOrigin) for copiedCallKeys.
   copyOrigin?(sourcePath: string): unknown
+  // Optional: the session's title as the provider recorded it outside the
+  // source (CachedFile.title).
+  sessionTitle?(sourcePath: string): string | undefined
   // Optional: the keys of cached calls that copy a call another of these files
   // holds. The serve step drops them before counting.
   copiedCallKeys?(files: ReadonlyArray<[string, CachedFile]>): Set<string>

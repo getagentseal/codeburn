@@ -379,7 +379,7 @@ export function setSqliteReadonlyCopies(on: boolean): void {
   readonlyCopies = on
 }
 
-function openReadonlyCache(path: string, originalError: unknown): DatabaseSyncInstance {
+function openReadonlyCache(path: string, originalError: unknown, copy = readonlyCopies): DatabaseSyncInstance {
   const Driver = DatabaseSync
   if (Driver === null) throw new Error(getSqliteLoadError())
 
@@ -403,7 +403,7 @@ function openReadonlyCache(path: string, originalError: unknown): DatabaseSyncIn
     }
   }
 
-  if (!readonlyCopies) throw originalError
+  if (!copy) throw originalError
   let cachedPath: string
   try {
     cachedPath = readOnlyCachePath(path, fingerprint)
@@ -536,7 +536,8 @@ export function assertDatabaseReadable(path: string, script = TCC_PROBE): void {
   throw Object.assign(new Error(`macOS blocked access to ${path}`), { codeburnBlocked: true })
 }
 
-export function openDatabase(path: string): SqliteDatabase {
+/// `copy: false` skips a database that cannot be read in place instead of copying it.
+export function openDatabase(path: string, { copy = readonlyCopies }: { copy?: boolean } = {}): SqliteDatabase {
   if (!loadDriver() || DatabaseSync === null) {
     throw new Error(getSqliteLoadError())
   }
@@ -549,7 +550,7 @@ export function openDatabase(path: string): SqliteDatabase {
   } catch (err) {
     if (!isSqliteSidecarError(err)) throw err
     fallbackUsed = true
-    db = openReadonlyCache(path, err)
+    db = openReadonlyCache(path, err, copy)
     warnSqliteReadonlyOnce(path)
   }
   try {
@@ -571,7 +572,7 @@ export function openDatabase(path: string): SqliteDatabase {
         } catch {
           // The failed connection may already have been closed by node:sqlite.
         }
-        db = openReadonlyCache(path, err)
+        db = openReadonlyCache(path, err, copy)
         warnSqliteReadonlyOnce(path)
         try {
           db.exec?.('PRAGMA busy_timeout = 1000')

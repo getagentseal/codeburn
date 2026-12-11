@@ -598,6 +598,73 @@ describe('copilot provider - JSONL parsing', () => {
   })
 })
 
+describe('copilot provider - API call and prompt ids', () => {
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'copilot-test-'))
+  })
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  const event = (type: string, sec: number, data: Record<string, unknown>) =>
+    JSON.stringify({ type, timestamp: new Date(Date.UTC(2026, 3, 15, 10, 0, sec)).toISOString(), data })
+  const parse = async (sessionId: string, lines: string[]) =>
+    collectCalls({ path: await createSessionDir(sessionId, lines), project: 'test', provider: 'copilot' })
+
+  it('yields each event as its own call, holding only its own output and tools, with its API call id', async () => {
+    const calls = await parse('sess-api', [
+      modelChange('gpt-4.1'),
+      event('assistant.message', 2, { messageId: 'm1', apiCallId: 'api-1', outputTokens: 0, toolRequests: [{ name: 'bash', arguments: { command: 'git status' } }] }),
+      event('assistant.message', 3, { messageId: 'm2', apiCallId: 'api-1', toolRequests: [{ name: 'read_file' }] }),
+      event('assistant.message', 4, { messageId: 'm3', apiCallId: 'api-1', outputTokens: 30, toolRequests: [] }),
+      event('assistant.message', 5, { messageId: 'm4', outputTokens: 5, toolRequests: [] }),
+    ])
+
+    // m1 says 0 output and is skipped, as before; m2 has no output field and counts.
+    expect(calls.map(c => [c.deduplicationKey.split(':')[2], c.apiCallId, c.outputTokens, c.tools])).toEqual([
+      ['m2', 'api-1', 0, ['Read']],
+      ['m3', 'api-1', 30, []],
+      ['m4', undefined, 5, []],
+    ])
+    expect(calls.every(c => c.turnId === undefined && !c.supplementaryAccounting)).toBe(true)
+  })
+
+  it('keeps a prompt whose user message is written after its first call under one key', async () => {
+    const calls = await parse('sess-late', [
+      modelChange('claude-sonnet-4.5'),
+      event('assistant.message', 2, { messageId: 'm1', interactionId: 'int-1', toolRequests: [] }),
+      event('user.message', 3, { content: 'late prompt', interactionId: 'int-1' }),
+      event('assistant.message', 4, { messageId: 'm2', interactionId: 'int-1', toolRequests: [] }),
+    ])
+
+    expect(calls.map(c => [c.interactionKey, c.userMessage])).toEqual([['int-1', ''], ['int-1', 'late prompt']])
+  })
+
+  it('keys each call to its prompt and gives the prompt text to that prompt\'s first call only', async () => {
+    const calls = await parse('sess-turns', [
+      modelChange('claude-sonnet-4.5'),
+      event('user.message', 1, { content: 'first prompt', interactionId: 'int-1' }),
+      event('assistant.message', 2, { messageId: 'm1', interactionId: 'int-1', toolRequests: [] }),
+      event('user.message', 3, { content: 'queued prompt', interactionId: 'int-2' }),
+      event('assistant.message', 4, { messageId: 'm2', interactionId: 'int-1', agentId: 'helper', toolRequests: [] }),
+      event('assistant.message', 5, { messageId: 'm3', interactionId: 'int-2', toolRequests: [] }),
+      event('user.message', 6, { content: 'no id prompt' }),
+      event('assistant.message', 7, { messageId: 'm4', toolRequests: [] }),
+      event('user.message', 8, { content: 'reused id', interactionId: 'int-1' }),
+      event('assistant.message', 9, { messageId: 'm5', interactionId: 'int-1', toolRequests: [] }),
+    ])
+
+    expect(calls.map(c => [c.interactionKey, c.userMessage])).toEqual([
+      ['int-1', 'first prompt'],
+      ['int-1', ''],
+      ['int-2', 'queued prompt'],
+      [undefined, 'no id prompt'],
+      ['int-1#1', 'reused id'],
+    ])
+  })
+})
+
 describe('copilot provider - session.shutdown token/cost rollup', () => {
   beforeEach(async () => {
     tmpDir = await mkdtemp(join(tmpdir(), 'copilot-shutdown-test-'))

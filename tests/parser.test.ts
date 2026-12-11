@@ -191,6 +191,14 @@ function totalOutput(projects: Awaited<ReturnType<typeof parseAllSessions>>): nu
     .reduce((s, c) => s + c.usage.outputTokens, 0)
 }
 
+// Served turns of one session as a report reads them: prompt text, category
+// and each call's key, output and cost.
+async function servedTurns(sessionId: string) {
+  clearSessionCache()
+  const s = (await parseAllSessions(undefined, 'copilot')).flatMap(p => p.sessions).find(x => x.sessionId === sessionId)!
+  return s.turns.map(t => ({ prompt: t.userMessage, category: t.category, calls: t.assistantCalls.map(c => [c.deduplicationKey, c.usage.outputTokens, Math.round(c.costUSD * 1e9)]) }))
+}
+
 // ── Common env setup ──────────────────────────────────────────────────────
 let tmpHome: string
 let tmpCache: string
@@ -3727,5 +3735,574 @@ describe.skipIf(!isSqliteAvailable())('(sc) month-sharded cache integration for 
       vi.useRealTimers()
       setParseReuseValidator(null)
     }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// (ac) one call per API call, one turn per prompt, billed rows cost their bill
+// ═══════════════════════════════════════════════════════════════════════════
+describe.skipIf(!isSqliteAvailable())('(ac) Copilot CLI API calls, prompt turns and billed rows', () => {
+  const MODEL = 'claude-sonnet-4-5'
+  // row: [cache-inclusive input, cacheRead, cacheWrite, output, total_nano_aiu]
+  const ROWS: Record<string, [number, number, number, number, number | null]> = {
+    a: [12000, 10000, 1500, 40, 7_000_000_000],
+    h: [3000, 2000, 0, 10, null],
+    b: [5000, 4000, 500, 20, 0],
+  }
+  const rowPrice = ([input, cacheRead, cacheWrite, output]: (typeof ROWS)[string]) =>
+    calculateCost(MODEL, input - cacheRead - cacheWrite, output, cacheWrite, cacheRead, 0)
+  const BILLED_COST = 0.07 + rowPrice(ROWS.h!) + rowPrice(ROWS.b!)
+
+  const build = async (opts: { helperLater?: boolean } = {}) => {
+    const sessionStateDir = join(tmpHome, 'ac-state')
+    const dbPath = join(tmpHome, 'ac-store.db')
+    await mkdir(join(sessionStateDir, 'sess-ac'), { recursive: true })
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STATE_DIR', sessionStateDir)
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STORE_DB', dbPath)
+    vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '1')
+    vi.stubEnv('CODEBURN_COPILOT_WS_STORAGE_DIR', join(tmpHome, 'no-ws'))
+    vi.stubEnv('CODEBURN_COPILOT_GLOBAL_STORAGE_DIR', join(tmpHome, 'no-global'))
+    vi.stubEnv('CODEBURN_COPILOT_JETBRAINS_DIR', join(tmpHome, 'no-jb'))
+    const base = Date.now() - 4 * 24 * 3600 * 1000
+    const at = (sec: number): string => new Date(base + sec * 1000).toISOString()
+    const ev = (type: string, sec: number, data: Record<string, unknown>) => JSON.stringify({ type, timestamp: at(sec), data })
+    const msg = (sec: number, messageId: string, apiCallId: string, interactionId: string, toolRequests: unknown[] = [], extra = {}) =>
+      ev('assistant.message', sec, { messageId, apiCallId, interactionId, toolRequests, ...extra })
+    const head = [
+      ev('session.model_change', 0, { newModel: MODEL }),
+      ev('user.message', 5, { content: 'fix the bug', interactionId: 'int-1' }),
+      // One API call streamed as three events, none with outputTokens.
+      msg(10, 'm-a1', 'api-a', 'int-1', [{ name: 'bash', arguments: { command: 'git status' } }]),
+      msg(11, 'm-a2', 'api-a', 'int-1', [{ name: 'read_file' }]),
+      msg(12, 'm-a3', 'api-a', 'int-1', [{ name: 'skill', arguments: { skill: 'review' } }]),
+    ]
+    const helper = msg(20, 'm-h', 'api-h', 'int-1', [], { agentId: 'helper-1' })
+    const tail = [
+      ev('user.message', 30, { content: 'now add a test', interactionId: 'int-2' }),
+      msg(40, 'm-b', 'api-b', 'int-2'),
+    ]
+    const eventsPath = join(sessionStateDir, 'sess-ac', 'events.jsonl')
+    await writeFile(join(sessionStateDir, 'sess-ac', 'workspace.yaml'), 'id: sess-ac\ncwd: /home/user/acproj\n')
+    await writeFile(eventsPath, [...head, ...(opts.helperLater ? [] : [helper]), ...tail].join('\n') + '\n')
+
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, created_at TEXT);
+      CREATE TABLE assistant_usage_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+        reasoning_tokens INTEGER, created_at TEXT, total_nano_aiu INTEGER, request_multiplier REAL, initiator TEXT);
+      INSERT INTO sessions (id, cwd) VALUES ('sess-ac', '/home/user/acproj');
+    `)
+    for (const [key, sec] of [['a', 12.5], ['h', 20.5], ['b', 40.5]] as const) {
+      const [input, cacheRead, cacheWrite, output, nano] = ROWS[key]!
+      db.prepare(`INSERT INTO assistant_usage_events
+        (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, total_nano_aiu, request_multiplier)
+        VALUES ('sess-ac', ?, ?, ?, ?, ?, 0, ?, ?, 1)`).run(MODEL, input, output, cacheRead, cacheWrite, at(sec), nano)
+    }
+    db.close()
+    return { eventsPath, dbPath, appendHelper: async () => writeFile(eventsPath, [...head, helper, ...tail].join('\n') + '\n') }
+  }
+
+  const figures = async () => {
+    const projects = await parseAllSessions(undefined, 'copilot')
+    const s = projects.flatMap(p => p.sessions).find(x => x.sessionId === 'sess-ac')!
+    const { copilotCreditSpend } = await import('../src/plan-usage.js')
+    return {
+      calls: s.apiCalls,
+      turns: s.turns.filter(t => t.assistantCalls.some(c => !c.supplementaryAccounting)).length,
+      input: s.totalInputTokens,
+      cacheRead: s.totalCacheReadTokens,
+      cacheWrite: s.totalCacheWriteTokens,
+      output: s.totalOutputTokens,
+      cost: Math.round(s.totalCostUSD * 1e9) / 1e9,
+      credits: copilotCreditSpend(projects).spentCredits,
+      prompts: s.turns.map(t => t.userMessage).filter(Boolean),
+    }
+  }
+  const FRESH = {
+    calls: 3, turns: 2, input: 2000, cacheRead: 16000, cacheWrite: 2000, output: 70,
+    cost: Math.round(BILLED_COST * 1e9) / 1e9, credits: 7, prompts: ['fix the bug', 'now add a test'],
+  }
+
+  // The cache the previous parser wrote: every event its own call and turn,
+  // with no API call or prompt id.
+  const ageCacheToPerEventCalls = async () => {
+    clearSessionCache()
+    const disk = await readCacheOnDisk()
+    const section = disk.providers['copilot']!
+    for (const file of Object.values(section.files)) {
+      for (const t of file.turns) for (const c of t.calls) {
+        delete c.apiCallId
+        delete c.interactionKey
+      }
+    }
+    section.envFingerprint = '0000000000000000'
+    await writeCacheOnDisk(disk)
+    clearSessionCache()
+  }
+
+  it('serves one call per API call, one turn per prompt and the billed amount', async () => {
+    await build()
+    expect(await figures()).toEqual(FRESH)
+    const calls = (await parseAllSessions(undefined, 'copilot')).flatMap(p => p.sessions).flatMap(s => s.turns).flatMap(t => t.assistantCalls)
+    const a = calls.find(c => c.deduplicationKey === 'copilot:sess-ac:m-a1')!
+    expect(a.bashCommands).toEqual(['git'])
+    expect(a.skills).toEqual(['review'])
+    expect(calls.some(c => /:m-a[23]$/.test(c.deduplicationKey))).toBe(false)
+    const billed = calls.find(c => c.deduplicationKey.startsWith('copilot-store:') && c.nanoAiu === 7_000_000_000)!
+    expect(billed.costUSD).toBeCloseTo(0.07, 12)
+    expect(billed.costUSD).not.toBeCloseTo(rowPrice(ROWS.a!), 6)
+  })
+
+  it('gives a cache written by the per-event parser the fresh figures', async () => {
+    await build()
+    const fresh = await servedTurns('sess-ac')
+    await ageCacheToPerEventCalls()
+    expect(await figures()).toEqual(FRESH)
+    clearSessionCache()
+    expect(await figures()).toEqual(FRESH)
+    expect(await servedTurns('sess-ac')).toEqual(fresh)
+  })
+
+  it('keeps calls, turns and tokens of a per-event cache whose sources are gone, and costs its billed row', async () => {
+    const { eventsPath, dbPath } = await build()
+    await parseAllSessions(undefined, 'copilot')
+    await ageCacheToPerEventCalls()
+    await rm(eventsPath)
+    await rm(dbPath)
+    // Five cached events, five turns; the rows pair with the first three.
+    expect(await figures()).toEqual({ ...FRESH, calls: 5, turns: 5, prompts: ['fix the bug', 'now add a test'] })
+  })
+
+  it('files a helper call written after the cache into its prompt turn', async () => {
+    const { appendHelper } = await build({ helperLater: true })
+    await parseAllSessions(undefined, 'copilot')
+    await appendHelper()
+    clearSessionCache()
+    expect(await figures()).toEqual(FRESH)
+  })
+
+  it('pairs a call streamed as several events with one row, never its neighbour\'s', async () => {
+    const { dbPath } = await build()
+    const dir = join(tmpHome, 'ac-state', 'sess-ac')
+    const base = Date.now() - 4 * 24 * 3600 * 1000
+    const at = (sec: number) => new Date(base + sec * 1000).toISOString()
+    const msg = (sec: number, data: Record<string, unknown>) => JSON.stringify({ type: 'assistant.message', timestamp: at(sec), data: { interactionId: 'int-1', toolRequests: [], ...data } })
+    await writeFile(join(dir, 'events.jsonl'), [
+      JSON.stringify({ type: 'session.model_change', timestamp: at(0), data: { newModel: MODEL } }),
+      msg(10, { messageId: 'm-a1', apiCallId: 'api-a' }),
+      msg(11, { messageId: 'm-a2', apiCallId: 'api-a' }),
+      msg(12, { messageId: 'm-a3', apiCallId: 'api-a' }),
+      msg(13, { messageId: 'm-b', apiCallId: 'api-b', outputTokens: 40 }),
+    ].join('\n') + '\n')
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(dbPath)
+    db.exec('DELETE FROM assistant_usage_events')
+    db.prepare(`INSERT INTO assistant_usage_events (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, total_nano_aiu)
+      VALUES ('sess-ac', ?, 3000, 0, 2000, 0, 0, ?, NULL), ('sess-ac', ?, 5000, 40, 4000, 500, 0, ?, 7000000000)`).run(MODEL, at(12.5), MODEL, at(13.5))
+    db.close()
+
+    const s = (await parseAllSessions(undefined, 'copilot')).flatMap(p => p.sessions).find(x => x.sessionId === 'sess-ac')!
+    expect(s.apiCalls).toBe(2)
+    expect(s.totalOutputTokens).toBe(40)
+    expect(s.totalCostUSD).toBeCloseTo(0.07 + rowPrice([3000, 2000, 0, 0, null]), 12)
+  })
+
+  it('takes no cost from a journal call with output whose row carries the bill', async () => {
+    await build()
+    const dir = join(tmpHome, 'ac-state', 'sess-ac')
+    const at = (sec: number) => new Date(Date.now() - 4 * 24 * 3600 * 1000 + sec * 1000).toISOString()
+    await writeFile(join(dir, 'events.jsonl'), [
+      JSON.stringify({ type: 'session.model_change', timestamp: at(0), data: { newModel: MODEL } }),
+      JSON.stringify({ type: 'assistant.message', timestamp: at(12), data: { messageId: 'm-o', outputTokens: 40, interactionId: 'int-1', toolRequests: [] } }),
+    ].join('\n') + '\n')
+    const projects = await parseAllSessions(undefined, 'copilot')
+    const calls = projects.flatMap(p => p.sessions).filter(s => s.sessionId === 'sess-ac').flatMap(s => s.turns).flatMap(t => t.assistantCalls)
+    expect(calls.find(c => c.deduplicationKey === 'copilot:sess-ac:m-o')!.costUSD).toBe(0)
+    expect(calls.find(c => c.nanoAiu === 7_000_000_000)!.usage.outputTokens).toBe(0)
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// (ad) plan credits do not move when a call's later events stop pairing
+// ═══════════════════════════════════════════════════════════════════════════
+describe.skipIf(!isSqliteAvailable())('(ad) Copilot plan credits across API-call pairing', () => {
+  const build = async (opts: { multiEvent: boolean }) => {
+    const sessionStateDir = join(tmpHome, 'ad-state')
+    const dbPath = join(tmpHome, 'ad-store.db')
+    await mkdir(join(sessionStateDir, 'sess-ad'), { recursive: true })
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STATE_DIR', sessionStateDir)
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STORE_DB', dbPath)
+    vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '1')
+    vi.stubEnv('CODEBURN_COPILOT_WS_STORAGE_DIR', join(tmpHome, 'no-ws'))
+    vi.stubEnv('CODEBURN_COPILOT_GLOBAL_STORAGE_DIR', join(tmpHome, 'no-global'))
+    vi.stubEnv('CODEBURN_COPILOT_JETBRAINS_DIR', join(tmpHome, 'no-jb'))
+    const base = Date.now() - 4 * 24 * 3600 * 1000
+    const at = (sec: number): string => new Date(base + sec * 1000).toISOString()
+    const msg = (sec: number, messageId: string, apiCallId: string) =>
+      JSON.stringify({ type: 'assistant.message', timestamp: at(sec), data: { messageId, apiCallId, toolRequests: [] } })
+    const usage = (input: number, cacheRead: number, nano: number) =>
+      ({ requests: { count: 1, cost: 1 }, totalNanoAiu: nano, usage: { inputTokens: input, outputTokens: 0, cacheReadTokens: cacheRead, cacheWriteTokens: 0, reasoningTokens: 0 } })
+    await writeFile(join(sessionStateDir, 'sess-ad', 'workspace.yaml'), 'id: sess-ad\ncwd: /home/user/adproj\n')
+    await writeFile(join(sessionStateDir, 'sess-ad', 'events.jsonl'), [
+      JSON.stringify({ type: 'session.model_change', timestamp: at(0), data: { newModel: 'claude-sonnet-4-5' } }),
+      ...(opts.multiEvent
+        ? [msg(10, 'm-x1', 'api-x'), msg(11, 'm-x2', 'api-x'), msg(12, 'm-x3', 'api-x')]
+        : [msg(10, 'm-x1', 'api-x')]),
+      msg(20, 'm-y', 'api-y'),
+      JSON.stringify({ type: 'session.shutdown', timestamp: at(30), data: { shutdownType: 'routine', modelMetrics: {
+        'claude-sonnet-4-5': usage(20000, 15000, 6_000_000_000),
+        'gpt-5-mini': usage(5000, 1000, 4_000_000_000),
+      } } }),
+    ].join('\n') + '\n')
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, created_at TEXT);
+      CREATE TABLE assistant_usage_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+        reasoning_tokens INTEGER, created_at TEXT, total_nano_aiu INTEGER, request_multiplier REAL, initiator TEXT);
+      INSERT INTO sessions (id, cwd) VALUES ('sess-ad', '/home/user/adproj');
+    `)
+    const rows: Array<[number, number]> = [[12.5, 3_000_000_000], [20.5, 2_000_000_000]]
+    for (const [sec, nano] of rows) {
+      db.prepare(`INSERT INTO assistant_usage_events
+        (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, total_nano_aiu, request_multiplier)
+        VALUES ('sess-ad', 'claude-sonnet-4-5', 6000, 10, 5000, 0, 0, ?, ?, 1)`).run(at(sec), nano)
+    }
+    db.close()
+  }
+  const credits = async () => {
+    const { copilotCreditSpend } = await import('../src/plan-usage.js')
+    return copilotCreditSpend(await parseAllSessions(undefined, 'copilot')).spentCredits
+  }
+
+  // Rows for claude (3 + 2 credits), a rollup for claude (dropped: rows cover
+  // it) and gpt-5-mini (4 credits, no rows). Values are what main serves.
+  it('rows for one model, a rollup for two', async () => {
+    await build({ multiEvent: false })
+    expect(await credits()).toBe(9)
+  })
+
+  it('the same with a multi-event call beside a single-event call', async () => {
+    await build({ multiEvent: true })
+    expect(await credits()).toBe(9)
+  })
+})
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// (af) Copilot CLI journal events grouped at serve time
+// ═══════════════════════════════════════════════════════════════════════════
+describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at serve time', () => {
+  const MODEL = 'claude-sonnet-4-5'
+  const base = Date.now() - 4 * 24 * 3600 * 1000
+  const at = (sec: number): string => new Date(base + sec * 1000).toISOString()
+  const ev = (type: string, sec: number, data: Record<string, unknown>) => JSON.stringify({ type, timestamp: at(sec), data })
+  const msg = (sec: number, data: Record<string, unknown>) => ev('assistant.message', sec, { toolRequests: [], ...data })
+  const MC = ev('session.model_change', 0, { newModel: MODEL })
+  const stateDir = () => join(tmpHome, 'af-state')
+  const dbPath = () => join(tmpHome, 'af-store.db')
+
+  beforeEach(() => {
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STATE_DIR', stateDir())
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STORE_DB', dbPath())
+    vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '1')
+    vi.stubEnv('CODEBURN_COPILOT_WS_STORAGE_DIR', join(tmpHome, 'no-ws'))
+    vi.stubEnv('CODEBURN_COPILOT_GLOBAL_STORAGE_DIR', join(tmpHome, 'af-global'))
+    vi.stubEnv('CODEBURN_COPILOT_JETBRAINS_DIR', join(tmpHome, 'no-jb'))
+  })
+
+  const journal = async (lines: string[], sid = 's1') => {
+    await mkdir(join(stateDir(), sid), { recursive: true })
+    await writeFile(join(stateDir(), sid, 'workspace.yaml'), `id: ${sid}\ncwd: /home/user/proj\n`)
+    await writeFile(join(stateDir(), sid, 'events.jsonl'), [MC, ...lines].join('\n') + '\n')
+  }
+  const store = (rows: Array<{ sid?: string; sec: number; model?: string; output?: number; nano: number | null }>) => {
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(dbPath())
+    db.exec(`CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, created_at TEXT);
+      CREATE TABLE IF NOT EXISTS assistant_usage_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER,
+        created_at TEXT, total_nano_aiu INTEGER, request_multiplier REAL, initiator TEXT);`)
+    for (const r of rows) {
+      db.prepare(`INSERT OR IGNORE INTO sessions (id, cwd) VALUES (?, '/home/user/proj')`).run(r.sid ?? 's1')
+      db.prepare(`INSERT INTO assistant_usage_events (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, total_nano_aiu, request_multiplier)
+        VALUES (?, ?, 1000, ?, 0, 0, 0, ?, ?, 1)`).run(r.sid ?? 's1', r.model ?? MODEL, r.output ?? 0, at(r.sec), r.nano)
+    }
+    db.close()
+  }
+  const serve = async (sid = 's1') => {
+    clearSessionCache()
+    const s = (await parseAllSessions(undefined, 'copilot')).flatMap(p => p.sessions).find(x => x.sessionId === sid)!
+    return {
+      s,
+      calls: s.apiCalls,
+      turns: s.turns.filter(t => t.assistantCalls.some(c => !c.supplementaryAccounting)).length,
+      output: s.totalOutputTokens,
+      served: s.turns.flatMap(t => t.assistantCalls),
+    }
+  }
+  const three = [msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 10 }), msg(11, { messageId: 'e2', apiCallId: 'x', outputTokens: 20 }), msg(12, { messageId: 'e3', apiCallId: 'x', outputTokens: 30 })]
+
+  it('keeps a call\'s output when the journal loses its head events', async () => {
+    await journal(three)
+    expect((await serve()).output).toBe(60)
+    await journal(three.slice(1))
+    expect(await serve()).toMatchObject({ calls: 1, output: 60 })
+  })
+
+  it('keeps a call\'s output when the journal loses its tail events', async () => {
+    await journal(three)
+    await serve()
+    await journal(three.slice(0, 2))
+    expect(await serve()).toMatchObject({ calls: 1, output: 60 })
+  })
+
+  it('matches a fresh parse after the journal grows mid-call and mid-prompt', async () => {
+    const head = [ev('user.message', 5, { content: 'p1', interactionId: 'i1' }), msg(10, { messageId: 'e1', apiCallId: 'x', interactionId: 'i1', outputTokens: 10 })]
+    const tail = [msg(11, { messageId: 'e2', apiCallId: 'x', interactionId: 'i1', outputTokens: 20 }), msg(20, { messageId: 'h', apiCallId: 'h', interactionId: 'i1', outputTokens: 5 }),
+      ev('user.message', 30, { content: 'p2', interactionId: 'i2' }), msg(40, { messageId: 'b', apiCallId: 'b', interactionId: 'i2', outputTokens: 7 })]
+    await journal(head)
+    await serve()
+    await journal([...head, ...tail])
+    const { calls, turns, output } = await serve()
+    expect({ calls, turns, output }).toEqual({ calls: 3, turns: 2, output: 42 })
+    await rm(join(tmpCache), { recursive: true, force: true })
+    const fresh = await serve()
+    expect({ calls: fresh.calls, turns: fresh.turns, output: fresh.output }).toEqual({ calls, turns, output })
+  })
+
+  it('counts a call whose first event says 0 output and whose later event has no output field', async () => {
+    await journal([msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 0 }), msg(11, { messageId: 'e2', apiCallId: 'x' })])
+    expect((await serve()).calls).toBe(1)
+  })
+
+  // Pairing is the in-order one-to-one match within two minutes, as before:
+  // with one row for two calls, the earlier call takes it.
+  it('pairs a billed row with the first journal call in its window', async () => {
+    await journal([msg(10, { messageId: 'j1', apiCallId: 'a', outputTokens: 1000 }), msg(40, { messageId: 'j2', apiCallId: 'b', outputTokens: 10 })])
+    store([{ sec: 41, nano: 7_000_000_000 }])
+    const { served } = await serve()
+    expect(served.find(c => c.deduplicationKey.endsWith(':j1'))!.costUSD).toBe(0)
+    expect(served.find(c => c.deduplicationKey.endsWith(':j2'))!.costUSD).toBeGreaterThan(0)
+  })
+
+  // Every call has exactly one row in the window, in the same order: each
+  // pairs, output counts once and cost is the billed sum.
+  for (const [name, calls, rows] of [
+    ['a long call whose row lands after a later call\'s row', [[0, 100], [60, 200]], [[65, 200], [90, 100]]],
+    ['30 parallel calls with rows 50 s after each start', Array.from({ length: 30 }, (_, k) => [3 * k, 10 + k]), Array.from({ length: 30 }, (_, k) => [3 * k + 50, 10 + k])],
+    ['rows anywhere up to two minutes after their call', Array.from({ length: 40 }, (_, k) => [7 * k, k + 1]), Array.from({ length: 40 }, (_, k) => [7 * k + ((k * 37) % 113), k + 1])],
+  ] as Array<[string, number[][], number[][]]>) {
+    it(`pairs every call once: ${name}`, async () => {
+      await journal(calls.map(([sec, output], k) => msg(sec!, { messageId: `m${k}`, apiCallId: `c${k}`, outputTokens: output })))
+      store(rows.map(([sec, output]) => ({ sec: sec!, output, nano: 1_000_000_000 })))
+      const { s, calls: n, output } = await serve()
+      expect(n).toBe(calls.length)
+      expect(output).toBe(calls.reduce((sum, [, o]) => sum + o!, 0))
+      expect(s.totalCostUSD).toBeCloseTo(0.01 * rows.length, 12)
+    })
+  }
+
+  it('splits a call between two adjacent date ranges without losing output', async () => {
+    await journal([msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 10 }), msg(12, { messageId: 'e2', apiCallId: 'x', outputTokens: 20 })])
+    const range = async (start: number, end: number) => {
+      clearSessionCache()
+      const s = (await parseAllSessions({ start: new Date(base + start * 1000), end: new Date(base + end * 1000) }, 'copilot')).flatMap(p => p.sessions).find(x => x.sessionId === 's1')
+      return { calls: s?.apiCalls ?? 0, output: s?.totalOutputTokens ?? 0 }
+    }
+    expect([await range(0, 10.999), await range(11, 3600)]).toEqual([{ calls: 1, output: 10 }, { calls: 0, output: 20 }])
+    expect(await range(0, 3600)).toEqual({ calls: 1, output: 30 })
+  })
+
+  it('keeps a prompt one turn when its user message is written after its first call', async () => {
+    await journal([msg(10, { messageId: 'e1', apiCallId: 'x', interactionId: 'i1', outputTokens: 5 }),
+      ev('user.message', 11, { content: 'late prompt', interactionId: 'i1' }),
+      msg(12, { messageId: 'e2', apiCallId: 'y', interactionId: 'i1', outputTokens: 5 })])
+    const { turns, s } = await serve()
+    expect(turns).toBe(1)
+    expect(s.turns[0]!.userMessage).toBe('late prompt')
+  })
+
+  // The VS Code agent-host shape: tokenless CLI journal, store rows with the
+  // output, and a chat-session journal of the same id. Only the CLI journal
+  // pairs, so the served tokens are the rows' tokens.
+  it('serves the store rows\' tokens for an agent-host session with a chat-session journal', async () => {
+    const dir = join(tmpHome, 'af-global', 'emptyWindowChatSessions')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 's1.jsonl'), JSON.stringify({ kind: 0, v: { sessionId: 's1', creationDate: Date.parse(at(0)), requests: [
+      { requestId: 'r1', modelId: `copilot/${MODEL}`, timestamp: Date.parse(at(10)), promptTokens: 1000, completionTokens: 40 },
+      { requestId: 'r2', modelId: `copilot/${MODEL}`, timestamp: Date.parse(at(30)), promptTokens: 1000, completionTokens: 60 },
+    ] } }) + '\n')
+    await journal([
+      ev('user.message', 9, { content: 'p1', interactionId: 'i1' }), msg(11, { messageId: 'a', apiCallId: 'a', interactionId: 'i1' }),
+      ev('user.message', 29, { content: 'p2', interactionId: 'i2' }), msg(31, { messageId: 'b', apiCallId: 'b', interactionId: 'i2' }),
+    ])
+    store([{ sec: 12, output: 40, nano: null }, { sec: 32, output: 60, nano: null }])
+    const { s, calls, output } = await serve()
+    expect({ calls, output, input: s.totalInputTokens }).toEqual({ calls: 2, output: 100, input: 2000 })
+  })
+
+  it('never pairs a billed row with a VS Code chat-session request of the same id', async () => {
+    const dir = join(tmpHome, 'af-global', 'emptyWindowChatSessions')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'cs1.jsonl'), JSON.stringify({ kind: 0, v: { sessionId: 'cs1', creationDate: Date.parse(at(0)), requests: [{
+      requestId: 'r1', modelId: 'copilot/gpt-4o', timestamp: Date.parse(at(10)), promptTokens: 1000, completionTokens: 50,
+    }] } }) + '\n')
+    store([{ sid: 'cs1', sec: 10.5, model: 'gpt-4o', output: 50, nano: 3_000_000_000 }])
+    const { s, served } = await serve('cs1')
+    const row = served.find(c => c.deduplicationKey.startsWith('copilot-store:'))!
+    expect(row.supplementaryAccounting).toBeFalsy()
+    expect(row.usage.outputTokens).toBe(50)
+    expect(s.apiCalls).toBe(1)
+    expect(s.totalCostUSD).toBeCloseTo(0.03, 12)
+  })
+
+  it('keeps a trace call that pairs with a billed row, charging the bill once', async () => {
+    const otel = join(tmpHome, 'af-traces.db')
+    vi.stubEnv('CODEBURN_COPILOT_OTEL_DB', otel)
+    vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '')
+    createOtelDb(otel)
+    insertOtelConv(otel, { spanId: 'sp1', traceId: 't1', convId: 'ot1', model: 'gpt-4o', input: 1000, output: 50, startTimeMs: Date.parse(at(10)) })
+    store([{ sid: 'ot1', sec: 10.5, model: 'gpt-4o', nano: 3_000_000_000 }])
+    const { s, served } = await serve('ot1')
+    const span = served.find(c => c.deduplicationKey.startsWith('copilot-otel:'))!
+    expect(span.costUSD).toBe(0)
+    expect(served.find(c => c.deduplicationKey.startsWith('copilot-store:'))!.costUSD).toBeCloseTo(0.03, 12)
+    expect(s.apiCalls).toBe(1)
+    expect(s.totalCostUSD).toBeCloseTo(0.03, 12)
+  })
+
+  it('starts a new turn when a later prompt reuses an interactionId', async () => {
+    await journal([
+      ev('user.message', 5, { content: 'p1', interactionId: 'i1' }), msg(10, { messageId: 'a', apiCallId: 'a', interactionId: 'i1' }),
+      ev('user.message', 30, { content: 'p2', interactionId: 'i1' }), msg(40, { messageId: 'b', apiCallId: 'b', interactionId: 'i1' }),
+    ])
+    const { calls, turns, s } = await serve()
+    expect({ calls, turns }).toEqual({ calls: 2, turns: 2 })
+    expect(s.turns.map(t => t.userMessage)).toEqual(['p1', 'p2'])
+  })
+
+  it('keeps one turn when a resumed session replays a prompt\'s user message', async () => {
+    await journal([
+      ev('user.message', 5, { content: 'p1', interactionId: 'i1', messageId: 'u1' }), msg(10, { messageId: 'a', apiCallId: 'a', interactionId: 'i1' }),
+      ev('session.resume', 100, {}), ev('user.message', 101, { content: 'p1', interactionId: 'i1', messageId: 'u1' }),
+      msg(110, { messageId: 'b', apiCallId: 'b', interactionId: 'i1' }),
+    ])
+    const { calls, turns, s } = await serve()
+    expect({ calls, turns }).toEqual({ calls: 2, turns: 1 })
+    expect(s.turns.map(t => t.userMessage)).toEqual(['p1'])
+  })
+
+  it('gives a helper whose events carry their own interactionId a turn of its own', async () => {
+    await journal([
+      ev('user.message', 5, { content: 'p1', interactionId: 'i1' }), msg(10, { messageId: 'a', apiCallId: 'a', interactionId: 'i1' }),
+      msg(11, { messageId: 'h1', apiCallId: 'h', interactionId: 'ih', agentId: 'helper' }), msg(12, { messageId: 'h2', apiCallId: 'h', interactionId: 'ih', agentId: 'helper' }),
+      msg(13, { messageId: 'a2', apiCallId: 'a2', interactionId: 'i1' }),
+    ])
+    const { calls, turns, s } = await serve()
+    expect({ calls, turns }).toEqual({ calls: 3, turns: 2 })
+    expect(s.turns.map(t => [t.userMessage, t.assistantCalls.length])).toEqual([['p1', 2], ['', 1]])
+  })
+
+  it('serves the events of one apiCallId that name two models as two calls', async () => {
+    await journal([msg(10, { messageId: 'e1', apiCallId: 'x', outputTokens: 10, model: MODEL }), msg(11, { messageId: 'e2', apiCallId: 'x', outputTokens: 20, model: 'gpt-5-mini' })])
+    store([{ sec: 10.5, output: 10, nano: null }, { sec: 11.5, model: 'gpt-5-mini', output: 20, nano: null }])
+    const { s, calls, output } = await serve()
+    expect({ calls, output }).toEqual({ calls: 2, output: 30 })
+    expect(Object.keys(s.modelBreakdown).length).toBe(2)
+  })
+
+  // A session whose id both the store and agent-traces.db carry serves what
+  // main serves: trace calls stay and pair, and input counts twice (a known
+  // limit, unchanged here).
+  for (const journalOutput of [false, true]) {
+    it(`serves main's tokens for a session with store rows and trace calls${journalOutput ? ' and a CLI journal with output' : ''}`, async () => {
+      const otel = join(tmpHome, 'af-traces.db')
+      vi.stubEnv('CODEBURN_COPILOT_OTEL_DB', otel)
+      vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '')
+      createOtelDb(otel)
+      insertOtelConv(otel, { spanId: 'sp1', traceId: 't1', convId: 's1', model: MODEL, input: 1000, output: 40, startTimeMs: Date.parse(at(10)) })
+      insertOtelConv(otel, { spanId: 'sp2', traceId: 't2', convId: 's1', model: MODEL, input: 1000, output: 60, startTimeMs: Date.parse(at(30)) })
+      if (journalOutput) {
+        await journal([msg(11, { messageId: 'a', apiCallId: 'a', outputTokens: 40 }), msg(31, { messageId: 'b', apiCallId: 'b', outputTokens: 60 })])
+      }
+      store([{ sec: 12, output: 40, nano: null }, { sec: 32, output: 60, nano: null }])
+      const { s, output } = await serve()
+      expect({ input: s.totalInputTokens, output, cacheRead: s.totalCacheReadTokens, cacheWrite: s.totalCacheWriteTokens })
+        .toEqual({ input: 4000, output: journalOutput ? 200 : 100, cacheRead: 0, cacheWrite: 0 })
+    })
+  }
+
+  // Main filed a prompt's text on the next call by position, so a helper's
+  // prompt landed on a parent call written between it and the helper's first
+  // call. A re-read moves the text to where a fresh parse puts it.
+  it('serves the turns of a fresh parse after re-reading a cache main wrote', async () => {
+    await journal([
+      ev('user.message', 5, { content: 'parent prompt', interactionId: 'p' }),
+      msg(10, { messageId: 'p1', apiCallId: 'pa', interactionId: 'p', outputTokens: 5, toolRequests: [{ name: 'edit_file' }] }),
+      JSON.stringify({ type: 'user.message', timestamp: at(15), agentId: 'h', data: { content: 'helper prompt', interactionId: 'h' } }),
+      msg(16, { messageId: 'p2', apiCallId: 'pb', interactionId: 'p', outputTokens: 5 }),
+      msg(20, { messageId: 'h1', apiCallId: 'ha', interactionId: 'h', agentId: 'h', outputTokens: 5, toolRequests: [{ name: 'bash', arguments: { command: 'npm test' } }] }),
+      msg(21, { messageId: 'h2', apiCallId: 'hb', interactionId: 'h', agentId: 'h', outputTokens: 5 }),
+    ])
+    const fresh = await servedTurns('s1')
+    expect(fresh.map(t => t.prompt)).toEqual(['parent prompt', 'helper prompt'])
+
+    const mainText: Record<string, string> = { p1: 'parent prompt', p2: 'helper prompt', h1: '', h2: '' }
+    const disk = await readCacheOnDisk()
+    const section = disk.providers['copilot']!
+    for (const file of Object.values(section.files)) {
+      for (const t of file.turns) {
+        for (const c of t.calls) { delete c.apiCallId; delete c.interactionKey }
+        const id = t.calls[0]!.deduplicationKey.split(':').pop()!
+        if (id in mainText) t.userMessage = mainText[id]!
+      }
+    }
+    section.envFingerprint = '0000000000000000'
+    await writeCacheOnDisk(disk)
+    clearSessionCache()
+    expect(await servedTurns('s1')).toEqual(fresh)
+  })
+
+  it('keeps an apiCallId that appears in two sessions apart', async () => {
+    await journal([msg(10, { messageId: 'a1', apiCallId: 'same', outputTokens: 5 })], 's1')
+    await journal([msg(10, { messageId: 'b1', apiCallId: 'same', outputTokens: 7 })], 's2')
+    expect(await serve('s1')).toMatchObject({ calls: 1, output: 5 })
+    expect(await serve('s2')).toMatchObject({ calls: 1, output: 7 })
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// (ag) the durable re-read moves prompt text only for calls naming a prompt
+// ═══════════════════════════════════════════════════════════════════════════
+describe('(ag) durable re-read of a provider without prompt keys', () => {
+  it('leaves cached turns byte-identical when the fresh parse gives other prompt text', async () => {
+    const synthFile = join(tmpHome, 'synth-prompt.txt')
+    const base = Date.now() - 3 * 86400000
+    const call = (key: string, userMessage: string): ParsedProviderCall => ({
+      provider: 'test-synthetic', model: 'gpt-4o',
+      inputTokens: 10, outputTokens: 8,
+      cacheCreationInputTokens: 0, cacheReadInputTokens: 0,
+      cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0,
+      costUSD: 0.002, tools: [], bashCommands: [],
+      timestamp: new Date(base + key.charCodeAt(0) * 1000).toISOString(),
+      speed: 'standard', deduplicationKey: `synth-${key}`, userMessage, sessionId: 'synth-prompt',
+    })
+    const parseWith = async (yields: ParsedProviderCall[], content: string) => {
+      _synthDurable = true
+      _synthSources = [{ path: synthFile, project: 'test', provider: 'test-synthetic' }]
+      _synthYields = yields
+      await writeFile(synthFile, content)
+      clearSessionCache()
+      await parseAllSessions(undefined, 'test-synthetic')
+      return JSON.stringify((await readCacheOnDisk()).providers['test-synthetic']!.files[synthFile]!.turns)
+    }
+    const first = await parseWith([call('a', 'see https://github.com/o/r/pull/1'), call('b', '')], 'v1')
+    expect(await parseWith([call('a', ''), call('b', 'moved prompt')], 'v2 longer')).toBe(first)
   })
 })
