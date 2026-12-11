@@ -3729,3 +3729,193 @@ describe.skipIf(!isSqliteAvailable())('(sc) month-sharded cache integration for 
     }
   })
 })
+
+// ═══════════════════════════════════════════════════════════════════════════
+// (ac) one call per API call, one turn per prompt, billed rows cost their bill
+// ═══════════════════════════════════════════════════════════════════════════
+describe.skipIf(!isSqliteAvailable())('(ac) Copilot CLI API calls, prompt turns and billed rows', () => {
+  const MODEL = 'claude-sonnet-4-5'
+  // row: [cache-inclusive input, cacheRead, cacheWrite, output, total_nano_aiu]
+  const ROWS: Record<string, [number, number, number, number, number | null]> = {
+    a: [12000, 10000, 1500, 40, 7_000_000_000],
+    h: [3000, 2000, 0, 10, null],
+    b: [5000, 4000, 500, 20, 0],
+  }
+  const rowPrice = ([input, cacheRead, cacheWrite, output]: (typeof ROWS)[string]) =>
+    calculateCost(MODEL, input - cacheRead - cacheWrite, output, cacheWrite, cacheRead, 0)
+  const BILLED_COST = 0.07 + rowPrice(ROWS.h!) + rowPrice(ROWS.b!)
+
+  const build = async (opts: { helperLater?: boolean } = {}) => {
+    const sessionStateDir = join(tmpHome, 'ac-state')
+    const dbPath = join(tmpHome, 'ac-store.db')
+    await mkdir(join(sessionStateDir, 'sess-ac'), { recursive: true })
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STATE_DIR', sessionStateDir)
+    vi.stubEnv('CODEBURN_COPILOT_SESSION_STORE_DB', dbPath)
+    vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '1')
+    vi.stubEnv('CODEBURN_COPILOT_WS_STORAGE_DIR', join(tmpHome, 'no-ws'))
+    vi.stubEnv('CODEBURN_COPILOT_GLOBAL_STORAGE_DIR', join(tmpHome, 'no-global'))
+    vi.stubEnv('CODEBURN_COPILOT_JETBRAINS_DIR', join(tmpHome, 'no-jb'))
+    const base = Date.now() - 4 * 24 * 3600 * 1000
+    const at = (sec: number): string => new Date(base + sec * 1000).toISOString()
+    const ev = (type: string, sec: number, data: Record<string, unknown>) => JSON.stringify({ type, timestamp: at(sec), data })
+    const msg = (sec: number, messageId: string, apiCallId: string, interactionId: string, toolRequests: unknown[] = [], extra = {}) =>
+      ev('assistant.message', sec, { messageId, apiCallId, interactionId, toolRequests, ...extra })
+    const head = [
+      ev('session.model_change', 0, { newModel: MODEL }),
+      ev('user.message', 5, { content: 'fix the bug', interactionId: 'int-1' }),
+      // One API call streamed as three events, none with outputTokens.
+      msg(10, 'm-a1', 'api-a', 'int-1', [{ name: 'bash', arguments: { command: 'git status' } }]),
+      msg(11, 'm-a2', 'api-a', 'int-1', [{ name: 'read_file' }]),
+      msg(12, 'm-a3', 'api-a', 'int-1', [{ name: 'skill', arguments: { skill: 'review' } }]),
+    ]
+    const helper = msg(20, 'm-h', 'api-h', 'int-1', [], { agentId: 'helper-1' })
+    const tail = [
+      ev('user.message', 30, { content: 'now add a test', interactionId: 'int-2' }),
+      msg(40, 'm-b', 'api-b', 'int-2'),
+    ]
+    const eventsPath = join(sessionStateDir, 'sess-ac', 'events.jsonl')
+    await writeFile(join(sessionStateDir, 'sess-ac', 'workspace.yaml'), 'id: sess-ac\ncwd: /home/user/acproj\n')
+    await writeFile(eventsPath, [...head, ...(opts.helperLater ? [] : [helper]), ...tail].join('\n') + '\n')
+
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, created_at TEXT);
+      CREATE TABLE assistant_usage_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+        reasoning_tokens INTEGER, created_at TEXT, total_nano_aiu INTEGER, request_multiplier REAL, initiator TEXT);
+      INSERT INTO sessions (id, cwd) VALUES ('sess-ac', '/home/user/acproj');
+    `)
+    for (const [key, sec] of [['a', 12.5], ['h', 20.5], ['b', 40.5]] as const) {
+      const [input, cacheRead, cacheWrite, output, nano] = ROWS[key]!
+      db.prepare(`INSERT INTO assistant_usage_events
+        (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, total_nano_aiu, request_multiplier)
+        VALUES ('sess-ac', ?, ?, ?, ?, ?, 0, ?, ?, 1)`).run(MODEL, input, output, cacheRead, cacheWrite, at(sec), nano)
+    }
+    db.close()
+    return { eventsPath, dbPath, appendHelper: async () => writeFile(eventsPath, [...head, helper, ...tail].join('\n') + '\n') }
+  }
+
+  const figures = async () => {
+    const projects = await parseAllSessions(undefined, 'copilot')
+    const s = projects.flatMap(p => p.sessions).find(x => x.sessionId === 'sess-ac')!
+    const { copilotCreditSpend } = await import('../src/plan-usage.js')
+    return {
+      calls: s.apiCalls,
+      turns: s.turns.filter(t => t.assistantCalls.some(c => !c.supplementaryAccounting)).length,
+      input: s.totalInputTokens,
+      cacheRead: s.totalCacheReadTokens,
+      cacheWrite: s.totalCacheWriteTokens,
+      output: s.totalOutputTokens,
+      cost: Math.round(s.totalCostUSD * 1e9) / 1e9,
+      credits: copilotCreditSpend(projects).spentCredits,
+      prompts: s.turns.map(t => t.userMessage).filter(Boolean),
+    }
+  }
+  const FRESH = {
+    calls: 3, turns: 2, input: 2000, cacheRead: 16000, cacheWrite: 2000, output: 70,
+    cost: Math.round(BILLED_COST * 1e9) / 1e9, credits: 7, prompts: ['fix the bug', 'now add a test'],
+  }
+
+  // The cache today's parser writes: every event its own call and turn.
+  const ageCacheToPerEventCalls = async () => {
+    clearSessionCache()
+    const disk = await readCacheOnDisk()
+    const section = disk.providers['copilot']!
+    for (const [path, file] of Object.entries(section.files)) {
+      if (!path.endsWith('events.jsonl')) continue
+      file.turns = file.turns.flatMap(t => t.calls.map((c, i) => {
+        if (c.supplementaryAccounting) {
+          delete c.supplementaryAccounting
+          c.tools = c.deduplicationKey.endsWith(':m-a2') ? ['Read'] : ['Skill']
+        }
+        if (c.deduplicationKey.endsWith(':m-a1')) c.tools = ['Bash']
+        return { ...t, userMessage: i === 0 ? t.userMessage : '', calls: [c] }
+      }))
+    }
+    section.envFingerprint = '0000000000000000'
+    await writeCacheOnDisk(disk)
+    clearSessionCache()
+  }
+
+  it('serves one call per API call, one turn per prompt and the billed amount', async () => {
+    await build()
+    expect(await figures()).toEqual(FRESH)
+    const calls = (await parseAllSessions(undefined, 'copilot')).flatMap(p => p.sessions).flatMap(s => s.turns).flatMap(t => t.assistantCalls)
+    const a = calls.find(c => c.deduplicationKey === 'copilot:sess-ac:m-a1')!
+    expect(a.bashCommands).toEqual(['git'])
+    expect(a.skills).toEqual(['review'])
+    expect(calls.some(c => /:m-a[23]$/.test(c.deduplicationKey))).toBe(false)
+    const billed = calls.find(c => c.deduplicationKey.startsWith('copilot-store:') && c.nanoAiu === 7_000_000_000)!
+    expect(billed.costUSD).toBeCloseTo(0.07, 12)
+    expect(billed.costUSD).not.toBeCloseTo(rowPrice(ROWS.a!), 6)
+  })
+
+  it('gives a cache written by the per-event parser the fresh figures', async () => {
+    await build()
+    await parseAllSessions(undefined, 'copilot')
+    await ageCacheToPerEventCalls()
+    expect(await figures()).toEqual(FRESH)
+    clearSessionCache()
+    expect(await figures()).toEqual(FRESH)
+  })
+
+  it('keeps calls, turns and tokens of a per-event cache whose sources are gone, and costs its billed row', async () => {
+    const { eventsPath, dbPath } = await build()
+    await parseAllSessions(undefined, 'copilot')
+    await ageCacheToPerEventCalls()
+    await rm(eventsPath)
+    await rm(dbPath)
+    // Five cached events, five turns; the rows pair with the first three.
+    expect(await figures()).toEqual({ ...FRESH, calls: 5, turns: 5, prompts: ['fix the bug', 'now add a test'] })
+  })
+
+  it('files a helper call written after the cache into its prompt turn', async () => {
+    const { appendHelper } = await build({ helperLater: true })
+    await parseAllSessions(undefined, 'copilot')
+    await appendHelper()
+    clearSessionCache()
+    expect(await figures()).toEqual(FRESH)
+  })
+
+  it('pairs a call streamed as several events with one row, never its neighbour\'s', async () => {
+    const { dbPath } = await build()
+    const dir = join(tmpHome, 'ac-state', 'sess-ac')
+    const base = Date.now() - 4 * 24 * 3600 * 1000
+    const at = (sec: number) => new Date(base + sec * 1000).toISOString()
+    const msg = (sec: number, data: Record<string, unknown>) => JSON.stringify({ type: 'assistant.message', timestamp: at(sec), data: { interactionId: 'int-1', toolRequests: [], ...data } })
+    await writeFile(join(dir, 'events.jsonl'), [
+      JSON.stringify({ type: 'session.model_change', timestamp: at(0), data: { newModel: MODEL } }),
+      msg(10, { messageId: 'm-a1', apiCallId: 'api-a' }),
+      msg(11, { messageId: 'm-a2', apiCallId: 'api-a' }),
+      msg(12, { messageId: 'm-a3', apiCallId: 'api-a' }),
+      msg(13, { messageId: 'm-b', apiCallId: 'api-b', outputTokens: 40 }),
+    ].join('\n') + '\n')
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(dbPath)
+    db.exec('DELETE FROM assistant_usage_events')
+    db.prepare(`INSERT INTO assistant_usage_events (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, total_nano_aiu)
+      VALUES ('sess-ac', ?, 3000, 0, 2000, 0, 0, ?, NULL), ('sess-ac', ?, 5000, 40, 4000, 500, 0, ?, 7000000000)`).run(MODEL, at(12.5), MODEL, at(13.5))
+    db.close()
+
+    const s = (await parseAllSessions(undefined, 'copilot')).flatMap(p => p.sessions).find(x => x.sessionId === 'sess-ac')!
+    expect(s.apiCalls).toBe(2)
+    expect(s.totalOutputTokens).toBe(40)
+    expect(s.totalCostUSD).toBeCloseTo(0.07 + rowPrice([3000, 2000, 0, 0, null]), 12)
+  })
+
+  it('takes no cost from a journal call with output whose row carries the bill', async () => {
+    await build()
+    const dir = join(tmpHome, 'ac-state', 'sess-ac')
+    const at = (sec: number) => new Date(Date.now() - 4 * 24 * 3600 * 1000 + sec * 1000).toISOString()
+    await writeFile(join(dir, 'events.jsonl'), [
+      JSON.stringify({ type: 'session.model_change', timestamp: at(0), data: { newModel: MODEL } }),
+      JSON.stringify({ type: 'assistant.message', timestamp: at(12), data: { messageId: 'm-o', outputTokens: 40, interactionId: 'int-1', toolRequests: [] } }),
+    ].join('\n') + '\n')
+    const projects = await parseAllSessions(undefined, 'copilot')
+    const calls = projects.flatMap(p => p.sessions).filter(s => s.sessionId === 'sess-ac').flatMap(s => s.turns).flatMap(t => t.assistantCalls)
+    expect(calls.find(c => c.deduplicationKey === 'copilot:sess-ac:m-o')!.costUSD).toBe(0)
+    expect(calls.find(c => c.nanoAiu === 7_000_000_000)!.usage.outputTokens).toBe(0)
+  })
+})

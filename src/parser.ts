@@ -68,6 +68,7 @@ import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
+import { creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from './copilot-aiu.js'
 import { gatewayIncludedInTotals } from './config.js'
 import { coverageFor, cursorImportPath, dropImportCoveredCalls, loadCursorImport, replacedProviders } from './cursor-import.js'
 import { RetryableSourceError, type ParsedProviderCall, type Provider, type SessionSource } from './providers/types.js'
@@ -3311,6 +3312,11 @@ function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string): Clas
 // day. A session with no behavioral turn at all keeps its supplementary
 // turns as-is — separate weightless containers, each on its own day.
 const FOLD_WINDOW_MS = 30 * 60 * 1000
+// A store row with GitHub's billed amount costs that amount, as chat-session
+// requests do, and its per-turn twin adds nothing. Null or 0 is priced from tokens.
+function isBilledStoreRow(c: CachedCall): boolean {
+  return c.deduplicationKey.startsWith('copilot-store:') && isFiniteNanoAiu(c.nanoAiu) && c.nanoAiu > 0
+}
 // Local calendar day of an epoch ms value, matching day-aggregator's local
 // bucketing (not UTC): the fold must not move a turn across the boundary the
 // daily rollup buckets on.
@@ -4517,6 +4523,7 @@ export async function parseProviderSources(
     rollupLegs: Map<string, Array<CopilotStamped & { rawTs: string; compactedAtMs: number }>>
     supplementaryStoreKeys: Set<string>
     turnOwnedOutputKeys: Set<string>
+    billedTwinKeys: Set<string>
     sessionProject: Map<string, string>
     storeProject: Map<string, string>
     nanRollupFallbackTs: Map<string, string>
@@ -4535,7 +4542,7 @@ export async function parseProviderSources(
     const storeKeys = new Set<string>()
     const storeCalls = new Map<string, CopilotStamped[]>()
     const rollupLegs = new Map<string, Array<CopilotStamped & { rawTs: string; compactedAtMs: number }>>()
-    const storeRowIds = new Map<string, Array<{ ts: number; dedupKey: string; stamped: CopilotStamped }>>()
+    const storeRowIds = new Map<string, Array<{ ts: number; dedupKey: string; stamped: CopilotStamped; billed: boolean }>>()
     const perTurnTs = new Map<string, Array<{ ts: number; hasOutput: boolean; dedupKey: string }>>()
     const sessionProject = new Map<string, string>()
     const storeProject = new Map<string, string>()
@@ -4669,7 +4676,7 @@ export async function parseProviderSources(
             storeCalls.set(aggKey, list)
             if (!isCompaction) {
               const ids = storeRowIds.get(aggKey) ?? []
-              ids.push({ ts, dedupKey: c.deduplicationKey, stamped })
+              ids.push({ ts, dedupKey: c.deduplicationKey, stamped, billed: isBilledStoreRow(c) })
               storeRowIds.set(aggKey, ids)
             }
             if (c.project && !storeProject.has(turn.sessionId)) storeProject.set(turn.sessionId, c.project)
@@ -4701,6 +4708,7 @@ export async function parseProviderSources(
     const PAIR_WINDOW_MS = 2 * 60 * 1000
     const supplementaryStoreKeys = new Set<string>()
     const turnOwnedOutputKeys = new Set<string>()
+    const billedTwinKeys = new Set<string>()
     for (const [aggKey, ids] of storeRowIds) {
       const callTs = perTurnTs.get(aggKey)
       if (!callTs?.length) continue
@@ -4712,6 +4720,7 @@ export async function parseProviderSources(
         const d = ids[i]!.ts - callTs[j]!.ts
         if (Math.abs(d) <= PAIR_WINDOW_MS) {
           supplementaryStoreKeys.add(ids[i]!.dedupKey)
+          if (ids[i]!.billed) billedTwinKeys.add(callTs[j]!.dedupKey)
           if (callTs[j]!.hasOutput && ids[i]!.stamped.output > 0) {
             ids[i]!.stamped.output = 0
             turnOwnedOutputKeys.add(ids[i]!.dedupKey)
@@ -4725,7 +4734,7 @@ export async function parseProviderSources(
         }
       }
     }
-    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
+    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, billedTwinKeys, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
   }
   const copilotServeProject = (sessionId: string): string | undefined =>
     copilotRecon
@@ -4743,6 +4752,11 @@ export async function parseProviderSources(
       }
       if (copilotRecon.otelTwinKeys.has(c.deduplicationKey) ||
         (c.deduplicationKey.startsWith('copilot-chatsession:') && copilotRecon.agentHostUsageSessions.has(turn.sessionId))) {
+        changed = true
+        continue
+      }
+      if (copilotRecon.billedTwinKeys.has(c.deduplicationKey)) {
+        kept.push({ ...c, costUSD: 0 })
         changed = true
         continue
       }
@@ -4785,6 +4799,7 @@ export async function parseProviderSources(
         if (copilotRecon.turnOwnedOutputKeys.has(c.deduplicationKey)) {
           served = { ...served, usage: { ...served.usage, outputTokens: 0 } }
         }
+        if (isBilledStoreRow(c)) served = { ...served, costUSD: creditsToUsd(nanoAiuToCredits(c.nanoAiu!)) }
         if (served !== c) {
           kept.push(served)
           changed = true

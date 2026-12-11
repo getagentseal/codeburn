@@ -2901,7 +2901,7 @@ function createOtelParser(
 // never pairs: it has no assistant.message anywhere in events.jsonl.
 // The per-request billing
 // metadata (total_nano_aiu, request_multiplier) is captured onto the cached
-// calls but not priced or displayed — that design is upstream #890; the
+// calls; serve time costs a row with total_nano_aiu > 0 at that amount. The
 // throughput/latency columns are deliberately not read yet.
 
 // The one REQUIRED usage query, shared verbatim between the discovery probe
