@@ -4,7 +4,7 @@ import { delimiter, join, relative, sep } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { getClaudeConfigDirs } from '../src/providers/claude.js'
-import { addClaudeAccount, claudeAccounts, removeClaudeAccount, renameClaudeAccount } from '../src/quota/accounts.js'
+import { accountName, addClaudeAccount, claudeAccounts, claudeAccountsListing, removeClaudeAccount, renameClaudeAccount } from '../src/quota/accounts.js'
 import { collectQuota, renderQuotaTable } from '../src/quota/index.js'
 import type { QuotaProvider } from '../src/quota/types.js'
 
@@ -261,5 +261,23 @@ describe('claude-accounts says it changes the usage reports too', () => {
     expect(listed()).toEqual([work])
     expect(await removeClaudeAccount(work, { yes: true })).toBe(`Removed ${work}. The usage reports no longer read it either. With no folder listed, they read ~/.claude alone.`)
     expect(listed()).toBeUndefined()
+  })
+})
+
+describe('labels that are not text', () => {
+  it('count as no label in the listing and in quota', async () => {
+    delete process.env.CLAUDE_CONFIG_DIRS
+    delete process.env.CLAUDE_CONFIG_DIR
+    const main = folder('.claude')
+    const work = folder('.claude-work')
+    mkdirSync(join(home, '.config', 'codeburn'), { recursive: true })
+    writeFileSync(join(home, '.config', 'codeburn', 'config.json'), JSON.stringify({
+      claudeConfigDirs: [main, work], claudeConfigLabels: { [main]: 5, [work]: { name: 'x' }, abc123: null },
+    }))
+    expect((await claudeAccounts()).map(source => source.label)).toEqual(['Default Claude', 'claude-work'])
+    expect(await claudeAccountsListing()).toContain('claude-work')
+    const report = await collectQuota({ readers: [{ id: 'claude', name: 'Claude', read: async () => connected('Pro', 0.4) }] })
+    expect(report.claudeProfiles?.map(profile => profile.label)).toEqual(['Default Claude', 'claude-work'])
+    expect(accountName({ abc123: 7 } as never, { version: 1, entries: [], labels: { abc123: [] } } as never, 'abc123')).toBeUndefined()
   })
 })

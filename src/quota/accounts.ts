@@ -20,11 +20,16 @@ export function markerPrefix(marker: string, known: Iterable<string>): string {
   return marker
 }
 
+/** A hand-edited config can hold anything under a label's key; only text counts as a label. */
+function labelText(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
 /** The person's own name for an account: one typed through claude-accounts, else the identity label
  *  (`codeburn identity-label`) for the account or its organization. */
 export function accountName(labels: Record<string, string> | undefined, log: IdentityLog | null, marker: string): string | undefined {
   const org = log?.entries.find(entry => identityId(entry) === marker)?.orgHash
-  return cleanLabel(labels?.[marker] ?? '') || cleanLabel(log?.labels[marker] ?? '') || cleanLabel((org && log?.labels[org]) || '') || undefined
+  return cleanLabel(labelText(labels?.[marker])) || cleanLabel(labelText(log?.labels[marker])) || cleanLabel(labelText(org && log?.labels[org])) || undefined
 }
 
 export function accountLabel(labels: Record<string, string> | undefined, log: IdentityLog | null, marker: string, known: Iterable<string>): string {
@@ -43,7 +48,7 @@ export async function rememberedClaudeAccounts(): Promise<RememberedAccount[]> {
 export async function claudeAccounts(): Promise<ClaudeConfigSource[]> {
   const [sources, config] = await Promise.all([discoverClaudeConfigSources(), readConfig()])
   const labels = config.claudeConfigLabels ?? {}
-  return sources.map(source => ({ ...source, label: cleanLabel(labels[source.path] ?? '') || cleanLabel(source.label) || 'folder' }))
+  return sources.map(source => ({ ...source, label: cleanLabel(labelText(labels[source.path])) || cleanLabel(source.label) || 'folder' }))
 }
 
 async function choices(): Promise<string> {
