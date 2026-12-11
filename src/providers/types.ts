@@ -1,7 +1,7 @@
 import type { BillingMode } from '../models.js'
 import type { CachedFile } from '../session-cache.js'
 import type { SessionWhy } from '../session-why.js'
-import type { DateRange, SessionSummary, ToolCall } from '../types.js'
+import type { DateRange, SessionSummary, ToolCall, ToolStep } from '../types.js'
 
 export type SessionSource = {
   path: string
@@ -160,6 +160,9 @@ export type ParsedProviderCall = {
   activeDurationMs?: number
   activeGeneratedTokens?: number
   toolWaitMs?: number
+  // Antigravity: see ParsedApiCall.toolSteps / generationMs.
+  toolSteps?: ToolStep[]
+  generationMs?: number
 }
 
 // A directory or database file that a provider's discoverSessions() scans.

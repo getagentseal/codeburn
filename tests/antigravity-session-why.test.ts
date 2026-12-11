@@ -56,6 +56,15 @@ const tool = (idx: number, name: string, args: object, status = 3): Step => ({
   idx, type: 132, status, meta: msg([1, time('2026-11-20T10:00:00Z')], [4, msg([1, `call-${idx}`], [2, name], [3, JSON.stringify(args)])]),
 })
 
+type Times = { created?: string; started?: string; completed?: string; finished?: string }
+// Step metadata times: #1 created, #32 started, #8 completed, #7 finished generating.
+const timed = (idx: number, type: number, t: Times, call?: [string, object], status = 3): Step => ({
+  idx, type, status, meta: msg(
+    [1, t.created ? time(t.created) : undefined], [4, call ? msg([1, `call-${idx}`], [2, call[0]], [3, JSON.stringify(call[1])]) : undefined],
+    [7, t.finished ? time(t.finished) : undefined], [8, t.completed ? time(t.completed) : undefined], [32, t.started ? time(t.started) : undefined],
+  ),
+})
+
 function createDb(path: string, opts: { gens: Buffer[]; steps?: Step[]; parent?: string }): void {
   const { DatabaseSync: Database } = requireForTest('node:sqlite')
   const db = new Database(path) as TestDb
@@ -364,6 +373,58 @@ describe('Antigravity session view', () => {
     expect(titles).toEqual([`Fix login with ${secret}`, 'Add the widget', 'x'.repeat(200), undefined])
     const why = await view('named')
     expect(why.title).toBe('Fix login with sk-••••')
+  })
+
+  it('gives each step the span its conversation recorded, and finds idle gaps and slow calls from them', async () => {
+    if (!isSqliteAvailable()) return
+    createDb(join(conversations, 'timed.db'), {
+      gens: [
+        gen('t1', [1, 2, 3], '2026-11-20T10:00:05Z'),
+        gen('t2', [4], '2026-11-20T10:01:31Z'),
+        gen('t3', [5, 6], '2026-11-20T10:05:00Z'),
+      ],
+      steps: [
+        prompt(0, '2026-11-20T10:00:00Z', 'p'),
+        timed(1, 15, { created: '2026-11-20T10:00:05Z', finished: '2026-11-20T10:00:12Z' }),
+        timed(2, 132, { created: '2026-11-20T10:00:12Z', started: '2026-11-20T10:00:12Z', completed: '2026-11-20T10:00:14Z', finished: '2026-11-20T10:09:00Z' }, ['edit_file', { Path: '/r/a.ts' }]),
+        timed(3, 132, { created: '2026-11-20T10:00:12Z', started: '2026-11-20T10:00:14Z', completed: '2026-11-20T10:01:30Z' }, ['run_command', { CommandLine: 'npm test' }]),
+        timed(4, 15, { created: '2026-11-20T10:01:31Z', finished: '2026-11-20T10:03:00Z' }),
+        timed(5, 17, { created: '2026-11-20T10:05:00Z' }),
+        timed(6, 132, { created: '2026-11-20T10:05:00Z', completed: '2026-11-20T10:05:09Z' }, ['grep_search', { Query: 'x' }]),
+      ],
+    })
+    await stored('timed')
+    const why = await view('timed')
+    const turn = why.turns[0]!
+    expect(turn.steps.map(s => [s.kind, s.start, s.end])).toEqual([
+      ['model', 0, 7_000],
+      ['tool', 7_000, 9_000],
+      ['tool', 9_000, 85_000],
+      ['model', 86_000, 175_000],
+      ['model', 295_000, 295_000],
+      ['tool', 295_000, 295_000],
+    ])
+    expect(turn.wallMs).toBe(295_000)
+    expect(why.findings.filter(f => f.kind === 'idle' || f.kind === 'slowCall').map(f => [f.kind, f.step, 'timeMs' in f ? f.timeMs : null]))
+      .toEqual([['idle', 4, 120_000], ['slowCall', 3, 89_000]])
+  })
+
+  it('finds no idle gap in a prompt that ran a helper', async () => {
+    if (!isSqliteAvailable()) return
+    createDb(join(conversations, 'waits.db'), {
+      gens: [gen('w1', [1], '2026-11-20T10:00:05Z'), gen('w2', [2], '2026-11-20T10:05:00Z')],
+      steps: [
+        prompt(0, '2026-11-20T10:00:00Z', 'p'),
+        timed(1, 132, { created: '2026-11-20T10:00:05Z', started: '2026-11-20T10:00:06Z', completed: '2026-11-20T10:00:07Z' }, ['invoke_subagent', { Role: 'r' }]),
+        timed(2, 15, { created: '2026-11-20T10:05:00Z', finished: '2026-11-20T10:05:10Z' }),
+      ],
+    })
+    createDb(join(conversations, 'waits-helper.db'), { parent: 'waits', gens: [gen('wh', [], '2026-11-20T10:01:00Z')] })
+    await stored('waits')
+    const why = await view('waits')
+    expect(why.turns[0]!.helpers).toHaveLength(1)
+    expect(why.findings.map(f => f.kind)).not.toContain('idle')
+    expect(why.findings.map(f => f.id)).toEqual(why.findings.map((_, i) => `f${i + 1}`))
   })
 
   it('produces only the findings stored data supports', async () => {

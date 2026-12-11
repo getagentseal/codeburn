@@ -8,7 +8,7 @@ import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, type ToolCall } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, type ToolCall, type ToolStep } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -68,6 +68,9 @@ export type CachedCall = {
   activeDurationMs?: number
   activeGeneratedTokens?: number
   toolWaitMs?: number
+  // Antigravity: see ParsedApiCall.toolSteps / generationMs.
+  toolSteps?: ToolStep[]
+  generationMs?: number
   // Copilot session-store billing metadata. Plan math reads nanoAiu (1e9 = 1
   // credit). requestMultiplier stays capture-only. Omitted when the store's
   // schema predates the columns.
@@ -1289,6 +1292,12 @@ function isToolCall(v: unknown): boolean {
     && (o['printed'] === undefined || (isStringArray(o['printed']) && o['printed'].length <= MAX_CALL_PRINTED && o['printed'].every(id => PRINTED_ID.test(id))))
 }
 
+function isToolStep(v: unknown): boolean {
+  if (!v || typeof v !== 'object') return false
+  const o = v as Record<string, unknown>
+  return isOptionalNum(o['at']) && isOptionalNum(o['ms'])
+}
+
 function isToolCallArray(v: unknown): boolean {
   return Array.isArray(v) && (v as unknown[]).every(isToolCall)
 }
@@ -1322,6 +1331,8 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalNum(o['activeDurationMs'])
     && isOptionalNum(o['activeGeneratedTokens'])
     && isOptionalNum(o['toolWaitMs'])
+    && (o['toolSteps'] === undefined || (Array.isArray(o['toolSteps']) && (o['toolSteps'] as unknown[]).every(isToolStep)))
+    && isOptionalNum(o['generationMs'])
     && isOptionalNum(o['nanoAiu'])
     && isOptionalNum(o['requestMultiplier'])
     && isOptionalString(o['compactedAt'])

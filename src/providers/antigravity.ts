@@ -16,7 +16,7 @@ import { daemonHub } from '../quota/antigravity.js'
 import type { CachedCall, CachedFile } from '../session-cache.js'
 import { isSqliteAvailable, isSqliteBusyError, openDatabase } from '../sqlite.js'
 import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
-import { BASH_COMMAND_CAP, FILE_PATH_CAP, type SessionLineage, type ToolCall } from '../types.js'
+import { BASH_COMMAND_CAP, FILE_PATH_CAP, type SessionLineage, type ToolCall, type ToolStep } from '../types.js'
 
 type AntigravityConversationRoot = {
   dir: string
@@ -218,6 +218,7 @@ type TurnTools = {
   interrupted?: boolean
   locAdded?: number
   locRemoved?: number
+  toolSteps?: ToolStep[]
 }
 
 // Server discovery and model maps are memoized for the process lifetime, which
@@ -1078,6 +1079,7 @@ function extractAntigravityToolFromStep(
     const toolFields = parseProtoFields(field.bytes)
     const toolName = protoFieldText(firstProtoField(toolFields, 2))
     if (!toolName || toolName === 'send_message') continue
+    ;(turn.toolSteps ??= []).push(toolStepTimes(fields))
 
     const rawArgs = protoFieldText(firstProtoField(toolFields, 3))
     let args: Record<string, unknown> | null = null
@@ -1139,6 +1141,29 @@ function extractAntigravityToolFromStep(
 
     turn.tools.push(kind?.tool ?? ownValue(toolNameMap, toolName) ?? normalizeAntigravityToolCall(toolName, args))
   }
+}
+
+function protoTimeMs(field: ProtoField | undefined): number | undefined {
+  const iso = protoTimestampToIso(field)
+  return iso ? Date.parse(iso) : undefined
+}
+
+// Step metadata: #32 started, #8 completed, else #1 created as the start.
+function toolStepTimes(fields: readonly ProtoField[]): ToolStep {
+  const started = protoTimeMs(firstProtoField(fields, 32))
+  const completed = protoTimeMs(firstProtoField(fields, 8))
+  const at = started ?? protoTimeMs(firstProtoField(fields, 1))
+  return {
+    ...(at !== undefined ? { at } : {}),
+    ...(started !== undefined && completed !== undefined && completed >= started ? { ms: completed - started } : {}),
+  }
+}
+
+// From the call's start to #7 finished generating on its own first step.
+function generationMs(timestamp: string, metadata: AntigravityStepRow['metadata'] | undefined): number | undefined {
+  const finished = metadata ? protoTimeMs(firstProtoField(parseProtoFields(genMetadataDataBytes(metadata)), 7)) : undefined
+  const start = Date.parse(timestamp)
+  return finished !== undefined && finished >= start ? finished - start : undefined
 }
 
 function decodePackedVarints(data: Uint8Array): number[] {
@@ -1278,6 +1303,7 @@ function buildCallFromSqliteGenMetadataRow(
     ...(turnTools?.interrupted ? { interrupted: true } : {}),
     ...(turnTools?.locAdded ? { locAdded: turnTools.locAdded } : {}),
     ...(turnTools?.locRemoved ? { locRemoved: turnTools.locRemoved } : {}),
+    ...(turnTools?.toolSteps ? { toolSteps: turnTools.toolSteps } : {}),
   }
 }
 
@@ -1336,6 +1362,8 @@ function buildCallsFromSqliteGenMetadata(
 
     const call = buildCallFromSqliteGenMetadataRow(cascadeId, row, rootFields, turnTools, firstStepTimestamp, userMessage)
     if (!call) continue
+    const spent = generationMs(call.timestamp, firstStep?.metadata)
+    if (spent !== undefined) call.generationMs = spent
     if (seenResponseIds.has(call.deduplicationKey)) continue
     seenResponseIds.add(call.deduplicationKey)
     calls.push(call)
@@ -1359,7 +1387,8 @@ function buildCallsFromSqliteGenMetadata(
       ? { model: named, estimated: false }
       : compactionModelSource(modelCalls, step.idx, Date.parse(timestamp))
     if (!source) continue
-    calls.push(antigravityUsageCall(cascadeId, `checkpoint:${step.idx}`, source.model, source.estimated, usage, timestamp, userMessage))
+    const spent = generationMs(timestamp, step.metadata)
+    calls.push({ ...antigravityUsageCall(cascadeId, `checkpoint:${step.idx}`, source.model, source.estimated, usage, timestamp, userMessage), ...(spent !== undefined ? { generationMs: spent } : {}) })
     positions.push(step.idx)
   }
 
