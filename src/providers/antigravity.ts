@@ -207,6 +207,7 @@ type AntigravityStepRow = {
 
 const CHECKPOINT_STEP_TYPE = 23
 const USER_INPUT_STEP_TYPE = 14
+const PLANNER_RESPONSE_STEP_TYPE = 15
 
 type TurnTools = {
   tools: string[]
@@ -243,6 +244,7 @@ export function clearAntigravityCacheStates(): void {
   cachedServers.clear()
   cachedModelMaps.clear()
   previousVersionCascades.clear()
+  resetAntigravitySideData()
   for (const [dir, state] of cacheStates) {
     if (!state.dirty) cacheStates.delete(dir)
   }
@@ -1008,7 +1010,7 @@ function antigravityToolCall(
   const kind = ownValue(toolCallKinds, toolName)
   const value = kind ? args?.[kind.key] : undefined
   if (!kind || typeof value !== 'string' || !value) return null
-  if (kind.tool !== 'Bash') return { call: { tool: kind.tool, file: value.slice(0, FILE_PATH_CAP) }, read: result() }
+  if (kind.tool !== 'Bash') return { call: { tool: kind.tool, file: value.slice(0, FILE_PATH_CAP) }, read: side(result) }
   const command = value.slice(0, BASH_COMMAND_CAP)
   const cwd = typeof args?.['Cwd'] === 'string' ? args['Cwd'] : undefined
   const call: ToolCall = { tool: kind.tool }
@@ -1082,8 +1084,6 @@ function extractAntigravityToolFromStep(
     const toolFields = parseProtoFields(field.bytes)
     const toolName = protoFieldText(firstProtoField(toolFields, 2))
     if (!toolName || toolName === 'send_message') continue
-    const step = toolStepTimes(fields)
-    ;(turn.toolSteps ??= []).push(step)
 
     const rawArgs = protoFieldText(firstProtoField(toolFields, 3))
     let args: Record<string, unknown> | null = null
@@ -1096,18 +1096,15 @@ function extractAntigravityToolFromStep(
 
     const made = antigravityToolCall(toolName, args, single ? result : () => undefined)
     // steps.status: 7 error, 6 canceled, 12 interrupted (9 is waiting for the user).
-    const run = made?.call.tool === 'Bash' ? made.read : undefined
-    const cause = run?.timedOut ? 'timed out' : run?.exitCode ? 'non-zero exit'
-      : status === 7 ? 'step error' : status === 6 ? 'canceled' : status === 12 ? 'interrupted' : undefined
-    if (cause) Object.assign(step, { cause }, run?.exitCode !== undefined ? { exitCode: run.exitCode } : {})
-    if (status === 7 || commandFailed(run)) turn.toolErrors = (turn.toolErrors ?? 0) + 1
+    if (status === 7 || (made?.call.tool === 'Bash' && commandFailed(made.read))) turn.toolErrors = (turn.toolErrors ?? 0) + 1
     if (made) {
       (turn.toolSequence ??= []).push([made.call])
-      if (made.call.tool === 'Read' && made.read?.bytes) step.chars = made.read.bytes
-      if (made.read?.added) turn.locAdded = (turn.locAdded ?? 0) + made.read.added
-      if (made.read?.removed) turn.locRemoved = (turn.locRemoved ?? 0) + made.read.removed
       if (status === 6 || status === 12) turn.interrupted = true
     }
+    const details = side(() => antigravitySideData.stepDetails(made?.call.tool, made?.read, status))
+    ;(turn.toolSteps ??= []).push({ ...side(() => antigravitySideData.stepTimes(fields)), ...details?.step })
+    if (details?.added) turn.locAdded = (turn.locAdded ?? 0) + details.added
+    if (details?.removed) turn.locRemoved = (turn.locRemoved ?? 0) + details.removed
 
     if (toolName === 'call_mcp_tool') {
       turn.tools.push(normalizeAntigravityToolCall(toolName, args))
@@ -1152,9 +1149,14 @@ function extractAntigravityToolFromStep(
   }
 }
 
+// A time that cannot be read, or lies outside what a Date holds, is missing.
 function protoTimeMs(field: ProtoField | undefined): number | undefined {
-  const iso = protoTimestampToIso(field)
-  return iso ? Date.parse(iso) : undefined
+  try {
+    const iso = protoTimestampToIso(field)
+    return iso ? Date.parse(iso) : undefined
+  } catch {
+    return undefined
+  }
 }
 
 // Step metadata: #32 started, #8 completed, else #1 created as the start.
@@ -1168,11 +1170,49 @@ function toolStepTimes(fields: readonly ProtoField[]): ToolStep {
   }
 }
 
-// From the call's start to #7 finished generating on its own first step.
+// From the call's start to #7 finished generating on the model's own step.
 function generationMs(timestamp: string, metadata: AntigravityStepRow['metadata'] | undefined): number | undefined {
   const finished = metadata ? protoTimeMs(firstProtoField(parseProtoFields(genMetadataDataBytes(metadata)), 7)) : undefined
   const start = Date.parse(timestamp)
   return finished !== undefined && finished >= start ? finished - start : undefined
+}
+
+// A tool step's read size, the lines its edit changed, and for a failed or
+// stopped step its exit code and a fixed cause.
+function stepDetails(tool: string | undefined, read: StepResult | undefined, status: number | null | undefined): { step: ToolStep; added?: number; removed?: number } {
+  const run = tool === 'Bash' ? read : undefined
+  const cause = run?.timedOut ? 'timed out' : run?.exitCode ? 'non-zero exit'
+    : status === 7 ? 'step error' : status === 6 ? 'canceled' : status === 12 ? 'interrupted' : undefined
+  return {
+    step: {
+      ...(tool === 'Read' && read?.bytes ? { chars: read.bytes } : {}),
+      ...(cause ? { cause, ...(run?.exitCode !== undefined ? { exitCode: run.exitCode } : {}) } : {}),
+    },
+    added: read?.added,
+    removed: read?.removed,
+  }
+}
+
+// Side data: what a conversation records besides its calls (step times and
+// sizes, lines changed, failure labels, the title, a parent link, an ACP
+// working directory). Every reader is called through `side`, so one that throws
+// loses only its own piece, never the conversation's calls.
+export const antigravitySideData = { stepTimes: toolStepTimes, generationMs, stepDetails, summary: summaryRow, listedParent, metaCwd }
+
+function side<T>(read: () => T): T | undefined {
+  try {
+    return read()
+  } catch {
+    return undefined
+  }
+}
+
+async function sideAsync<T>(read: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await read()
+  } catch {
+    return undefined
+  }
 }
 
 function decodePackedVarints(data: Uint8Array): number[] {
@@ -1371,7 +1411,8 @@ function buildCallsFromSqliteGenMetadata(
 
     const call = buildCallFromSqliteGenMetadataRow(cascadeId, row, rootFields, turnTools, firstStepTimestamp, userMessage)
     if (!call) continue
-    const spent = generationMs(call.timestamp, firstStep?.metadata)
+    // #7 is the model's only on a model step: a tool step carries its own.
+    const spent = firstStep?.step_type === PLANNER_RESPONSE_STEP_TYPE ? side(() => antigravitySideData.generationMs(call.timestamp, firstStep.metadata)) : undefined
     if (spent !== undefined) call.generationMs = spent
     if (seenResponseIds.has(call.deduplicationKey)) continue
     seenResponseIds.add(call.deduplicationKey)
@@ -1396,7 +1437,7 @@ function buildCallsFromSqliteGenMetadata(
       ? { model: named, estimated: false }
       : compactionModelSource(modelCalls, step.idx, Date.parse(timestamp))
     if (!source) continue
-    const spent = generationMs(timestamp, step.metadata)
+    const spent = side(() => antigravitySideData.generationMs(timestamp, step.metadata))
     calls.push({ ...antigravityUsageCall(cascadeId, `checkpoint:${step.idx}`, source.model, source.estimated, usage, timestamp, userMessage), ...(spent !== undefined ? { generationMs: spent } : {}) })
     positions.push(step.idx)
   }
@@ -2095,13 +2136,8 @@ async function extractWorkspace(filePath: string): Promise<AntigravityWorkspace>
     if (path) return { path, cwd: path, ...(branch ? { branch } : {}) }
   }
 
-  // An ACP conversation keeps its working directory in <id>.meta beside it.
-  if (/\.db$/i.test(filePath)) {
-    try {
-      const { cwd } = JSON.parse(await readFile(filePath.replace(/\.db$/i, '.meta'), 'utf-8')) as { cwd?: unknown }
-      if (typeof cwd === 'string' && cwd) return { path: cwd, cwd }
-    } catch { /* no .meta */ }
-  }
+  const cwd = await sideAsync(() => antigravitySideData.metaCwd(filePath))
+  if (cwd) return { path: cwd, cwd }
 
   let text = rows.map(row => protoTextDecoder.decode(row)).join(' ')
   if (!text) {
@@ -2135,74 +2171,127 @@ export function antigravityLineageForSource(filePath: string): SessionLineage | 
   }
   if (rows.length > 0) return undefined
   const id = antigravityCascadeIdFromPath(filePath)
-  const summary = antigravitySummary(filePath)
-  const parent = (summary?.battle ? undefined : summary?.parent) || listedHelperParent(filePath, id)
+  const parent = side(() => antigravitySideData.summary(filePath)?.parent) ?? side(() => antigravitySideData.listedParent(filePath, id))
   return parent && parent !== id ? { parentSessionId: parent, role: 'child', evidence: 'provider-recorded' } : undefined
 }
 
-// The summary store's title, else the generated title its raw summary holds
-// (#1), trimmed and capped like a Claude Code session title.
 function antigravityTitleForSource(filePath: string): string | undefined {
-  const summary = antigravitySummary(filePath)
-  const title = summary?.title?.trim() || (summary?.raw ? protoFieldText(firstProtoField(parseProtoFields(genMetadataDataBytes(summary.raw)), 1))?.trim() : undefined)
-  return title ? flatString(title.slice(0, 200)) : undefined
+  return side(() => antigravitySideData.summary(filePath)?.title)
 }
 
-type AntigravitySummary = { title?: string; parent?: string; battle?: string; raw?: Uint8Array | null }
+type SummaryRow = { title?: string; parent?: string }
 
-const SUMMARY_COLUMNS: Record<string, keyof AntigravitySummary> = { title: 'title', parent_conversation_id: 'parent', battle_id: 'battle', raw_summary: 'raw' }
+const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+const SUMMARY_COLUMNS: Record<string, string> = { title: 'title', parent_conversation_id: 'parent_conversation_id', battle_id: 'battle_id', raw_summary: 'substr(raw_summary, 1, 4096)' }
+
+// Read once per parse pass (resetAntigravitySideData): every app folder
+// discovery reads, each summary store and each helper list index.
+const sideMemo: { folders?: { home: string; list: string[] }; stores: Map<string, Map<string, SummaryRow> | null>; listed: Map<string, Map<string, string>> } = { stores: new Map(), listed: new Map() }
+
+export function resetAntigravitySideData(): void {
+  sideMemo.folders = undefined
+  sideMemo.stores.clear()
+  sideMemo.listed.clear()
+}
 
 // The conversation's own app folder first, then every other one discovery reads.
 function appFolders(filePath: string): string[] {
-  return [...new Set([dirname(dirname(filePath)), ...conversationRoots().map(root => dirname(root.dir))])]
+  if (sideMemo.folders?.home !== homedir()) sideMemo.folders = { home: homedir(), list: conversationRoots().map(root => dirname(root.dir)) }
+  return [...new Set([dirname(dirname(filePath)), ...sideMemo.folders.list])]
 }
 
 // An app folder's summary store (conversation_summaries.db beside
-// `conversations`), one row per conversation, ids unique across folders. Each
-// column but conversation_id is optional. Opened read-only and never copied:
-// a store that cannot be read in place reads as absent.
-function antigravitySummary(filePath: string): AntigravitySummary | undefined {
-  if (!isSqliteAvailable()) return undefined
-  const id = antigravityCascadeIdFromPath(filePath)
-  for (const folder of appFolders(filePath)) {
-    const path = join(folder, 'conversation_summaries.db')
-    if (!existsSync(path)) continue
+// `conversations`), one row per conversation. Only conversation_id is required;
+// a column that is missing or holds another type gives nothing. The title is
+// `title`, else the generated title in raw_summary #1, trimmed and capped like
+// a Claude Code title; the parent is kept only when it looks like a
+// conversation id and the row is no battle-mode arm. Opened read-only and never
+// copied: a store that cannot be read in place reads as absent.
+function summaryStore(folder: string): Map<string, SummaryRow> | null {
+  const path = join(folder, 'conversation_summaries.db')
+  const memo = sideMemo.stores.get(path)
+  if (memo !== undefined) return memo
+  let rows: Map<string, SummaryRow> | null = null
+  if (isSqliteAvailable() && existsSync(path)) {
     try {
       const db = openDatabase(path, { copy: false })
       try {
-        const columns = db.query<{ name: string }>('PRAGMA table_info(conversation_summaries)')
-          .flatMap(({ name }) => ownValue(SUMMARY_COLUMNS, name) ? [`${name} AS ${SUMMARY_COLUMNS[name]}`] : [])
-        const row = db.query<AntigravitySummary>(`SELECT ${['conversation_id', ...columns].join(', ')} FROM conversation_summaries WHERE conversation_id = ?`, [id])[0]
-        if (row) return row
+        const columns = db.query<{ name: unknown }>('PRAGMA table_info(conversation_summaries)')
+          .flatMap(({ name }) => typeof name === 'string' && ownValue(SUMMARY_COLUMNS, name) ? [`${SUMMARY_COLUMNS[name]} AS ${name}`] : [])
+        rows = new Map()
+        for (const row of db.query<Record<string, unknown>>(`SELECT ${['conversation_id', ...columns].join(', ')} FROM conversation_summaries`)) {
+          if (typeof row['conversation_id'] !== 'string') continue
+          const raw = row['raw_summary']
+          const title = (typeof row['title'] === 'string' ? row['title'].trim() : '')
+            || (raw instanceof Uint8Array ? protoFieldText(firstProtoField(parseProtoFields(raw), 1))?.trim() : undefined)
+          const parent = row['parent_conversation_id']
+          const battle = row['battle_id']
+          rows.set(row['conversation_id'], {
+            ...(title ? { title: flatString(title.slice(0, 200)) } : {}),
+            ...(typeof parent === 'string' && CONVERSATION_ID.test(parent) && !(typeof battle === 'string' && battle) ? { parent } : {}),
+          })
+        }
       } finally {
         db.close()
       }
-    } catch (err) {
-      if (isSqliteBusyError(err)) throw err
+    } catch {
+      rows = null
     }
+  }
+  sideMemo.stores.set(path, rows)
+  return rows
+}
+
+// The row of the first app folder whose store holds the conversation (ids are unique across them).
+function summaryRow(filePath: string): SummaryRow | undefined {
+  const id = antigravityCascadeIdFromPath(filePath)
+  for (const folder of appFolders(filePath)) {
+    const row = summaryStore(folder)?.get(id)
+    if (row) return row
   }
   return undefined
 }
 
 // brain/<parent>/.system_generated/subagents/<helper>.json names the helper a
-// conversation started, in any app folder.
-function listedHelperParent(filePath: string, id: string): string | undefined {
+// conversation started, in any app folder: indexed once per folder, and the
+// one file a helper's id points at is read to confirm it.
+function listedParent(filePath: string, id: string): string | undefined {
   for (const folder of appFolders(filePath)) {
     const brain = join(folder, 'brain')
-    let parents: string[]
-    try {
-      parents = readdirSync(brain)
-    } catch {
-      continue
-    }
-    for (const parent of parents) {
+    let index = sideMemo.listed.get(brain)
+    if (!index) {
+      index = new Map()
+      let parents: string[] = []
       try {
-        const listed = JSON.parse(readFileSync(join(brain, parent, '.system_generated', 'subagents', `${id}.json`), 'utf-8')) as { conversationId?: unknown }
-        if (listed?.conversationId === id) return parent
-      } catch { /* not listed under this conversation */ }
+        parents = readdirSync(brain)
+      } catch { /* no brain folder */ }
+      for (const parent of parents) {
+        if (!CONVERSATION_ID.test(parent)) continue
+        let files: string[]
+        try {
+          files = readdirSync(join(brain, parent, '.system_generated', 'subagents'))
+        } catch {
+          continue
+        }
+        for (const file of files) if (file.endsWith('.json') && !index.has(file.slice(0, -5))) index.set(file.slice(0, -5), parent)
+      }
+      sideMemo.listed.set(brain, index)
     }
+    const parent = index.get(id)
+    if (!parent) continue
+    try {
+      const listed = JSON.parse(readFileSync(join(brain, parent, '.system_generated', 'subagents', `${id}.json`), 'utf-8')) as { conversationId?: unknown }
+      if (listed?.conversationId === id) return parent
+    } catch { /* unreadable */ }
   }
   return undefined
+}
+
+// An ACP conversation keeps its working directory in <id>.meta beside it.
+async function metaCwd(filePath: string): Promise<string | undefined> {
+  if (!/\.db$/i.test(filePath)) return undefined
+  const { cwd } = JSON.parse(await readFile(filePath.replace(/\.db$/i, '.meta'), 'utf-8')) as { cwd?: unknown }
+  return typeof cwd === 'string' && cwd ? cwd : undefined
 }
 
 // parent_references #5: 2 fork, 3 battle mode, 6 helper fork.

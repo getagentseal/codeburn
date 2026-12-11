@@ -5,11 +5,11 @@ import { tmpdir } from 'os'
 import { dirname, join, posix, win32 } from 'path'
 import { createRequire } from 'node:module'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { gitInvocations, gitSubcommand, reducedGitCommand } from '../src/bash-utils.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
-import { antigravityFileUriPath, antigravityLineageForSource, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
+import { antigravityFileUriPath, antigravityLineageForSource, antigravitySideData, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
 import type { ParsedProviderCall } from '../src/providers/types.js'
 import { isSqliteAvailable } from '../src/sqlite.js'
 import { computeYield } from '../src/yield.js'
@@ -604,6 +604,94 @@ describe('Antigravity conversation metadata', () => {
     const turns = (id: string) => projects.flatMap(p => p.sessions).find(s => s.sessionId === id)!.turns.map(t => t.assistantCalls.length)
     expect(turns('helper-2')).toEqual([2])
     expect(turns('fork-2')).toEqual([2])
+  })
+})
+
+describe('Antigravity side data', () => {
+  const all = { start: new Date('2000-01-01T00:00:00Z'), end: new Date('2100-01-01T00:00:00Z') }
+  const T = Math.floor(Date.parse('2026-11-20T10:00:00Z') / 1000)
+  // A tool step's metadata with its call and times: #1 created, #32 started, #8 completed (seconds).
+  const meta = (idx: number, tool: string, args: object, times: Array<[number, number]>) => Buffer.from([
+    ...lenField(1, intField(1, T)), ...lenField(4, [...strField(1, `call-${idx}`), ...strField(2, tool), ...strField(3, JSON.stringify(args))]),
+    ...times.flatMap(([field, seconds]) => lenField(field, intField(1, seconds))),
+  ])
+  let responses = 0
+  // Each conversation gets response ids of its own, so none is a copy of another.
+  const conversation = (times: Array<[number, number]> = [[32, T + 1], [8, T + 2]]): DbOptions => ({ metadata: metadataBlob({ folder: '/w' }), gens: [[1, 2, 3], [4]], firstResponse: 1 + (responses++ % 4) * 2, steps: [
+    { idx: 1, metadata: meta(1, 'edit_file', { Path: '/w/a.ts' }, times), diff: [3, 1] },
+    { ...shell(2, 'git status', { Cwd: '/w', exit: 2 }), metadata: meta(2, 'run_command', { CommandLine: 'git status', Cwd: '/w' }, times) },
+    { idx: 3, metadata: meta(3, 'grep_search', { Query: 'x' }, times), status: 7 },
+    { idx: 4, tool: 'read_file', args: { Path: '/w/b.ts' }, at: T + 60 },
+  ] })
+  const served = async (id: string) => {
+    clearSessionCache()
+    const session = (await parseAllSessions(all, 'antigravity')).flatMap(p => p.sessions).find(s => s.sessionId === id)
+    return session ? { calls: session.apiCalls, cost: session.totalCostUSD, input: session.totalInputTokens, output: session.totalOutputTokens, title: session.title } : undefined
+  }
+
+  it('keeps every call, token and dollar when each side-data reader throws, losing only that side data', async () => {
+    if (!isSqliteAvailable()) return
+    responses = 0
+    const before = await parseDb(conversation())
+    responses = 1
+    const app = join(home, '.gemini', 'antigravity-cli')
+    writeSummaries(join(app, 'conversation_summaries.db'), [{ id: 'sided', title: 'Side title' }])
+    await makeDb(conversation(), 'antigravity-cli', 'sided')
+    expect((await served('sided'))?.title).toBe('Side title')
+    for (const key of Object.keys(antigravitySideData) as Array<keyof typeof antigravitySideData>) {
+      vi.spyOn(antigravitySideData, key).mockImplementation(() => { throw new Error('side data') })
+    }
+    try {
+      responses = 0
+      const after = await parseDb(conversation())
+      expect(after.map(accounting)).toEqual(before.map(accounting))
+      expect(after.map(c => c.timestamp)).toEqual(before.map(c => c.timestamp))
+      expect(after.map(c => [c.toolSteps, c.generationMs, c.locAdded])).toEqual([[[{}, {}, {}], undefined, undefined], [[{}], undefined, undefined]])
+      await rm(join(home, 'cache'), { recursive: true, force: true })
+      const sided = await served('sided')
+      expect(sided).toMatchObject({ calls: 2, title: undefined })
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('keeps every call with a locked summary store, a title that is not text, or a step time no date can hold', async () => {
+    if (!isSqliteAvailable()) return
+    const app = join(home, '.gemini', 'antigravity-cli')
+    await makeDb(conversation([[32, 8_700_000_000_000], [8, 8_700_000_000_001]]), 'antigravity-cli', 'far')
+    expect((await served('far'))?.calls).toBe(2)
+    await makeDb(conversation(), 'antigravity-cli', 'blob', )
+    writeStore(join(app, 'conversation_summaries.db'), ['conversation_id text PRIMARY KEY', 'title blob'], [['blob', Buffer.from('bytes')], ['locked', 'Locked']])
+    expect(await served('blob')).toMatchObject({ calls: 2, title: undefined })
+    await makeDb(conversation(), 'antigravity-cli', 'locked')
+    const { DatabaseSync: Database } = requireForTest('node:sqlite')
+    const holder = new Database(join(app, 'conversation_summaries.db')) as TestDb
+    holder.exec('BEGIN EXCLUSIVE')
+    try {
+      expect((await served('locked'))?.calls).toBe(2)
+    } finally {
+      holder.exec('ROLLBACK')
+      holder.close()
+    }
+  }, 30_000)
+
+  it('takes a parent id from the summary store only in the shape of a conversation id', async () => {
+    if (!isSqliteAvailable()) return
+    const app = join(home, '.gemini', 'antigravity')
+    await mkdir(join(app, 'conversations'), { recursive: true })
+    for (const id of ['long', 'spaced', 'fine']) await writeFile(join(app, 'conversations', `${id}.pb`), 'opaque')
+    writeStore(join(app, 'conversation_summaries.db'), ['conversation_id text PRIMARY KEY', 'parent_conversation_id text'], [['long', 'p'.repeat(1000)], ['spaced', 'not an id'], ['fine', '0c4f6c1e-5a7b-4e43-9d0e-2b1f7a6c9e10']])
+    const parent = (id: string) => antigravityLineageForSource(join(app, 'conversations', `${id}.pb`))?.parentSessionId
+    expect([parent('long'), parent('spaced'), parent('fine')]).toEqual([undefined, undefined, '0c4f6c1e-5a7b-4e43-9d0e-2b1f7a6c9e10'])
+  })
+
+  it('picks up a title the summary store gains after the conversation was read, without reading the conversation again', async () => {
+    if (!isSqliteAvailable()) return
+    const path = await makeDb(conversation(), 'antigravity-cli', 'later')
+    expect(await served('later')).toMatchObject({ calls: 2, title: undefined })
+    writeSummaries(join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'), [{ id: 'later', title: 'Named later' }])
+    expect(await served('later')).toMatchObject({ calls: 2, title: 'Named later' })
+    expect(await readFile(path)).toBeTruthy()
   })
 })
 
