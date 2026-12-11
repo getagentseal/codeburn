@@ -22,7 +22,7 @@ vi.mock('../src/parser.js', async (importOriginal) => {
 
 const { buildDurablePeriod, buildMenubarPayloadForRange, getDailyCacheConfigHash } = await import('../src/usage-aggregator.js')
 const { buildDashboardHistoryIndex, selectDashboardHistoryIndex } = await import('../src/dashboard.js')
-const { filterProjectsByDateRange } = await import('../src/parser.js')
+const { filterProjectsByDateRange, isSessionHydrationComplete } = await import('../src/parser.js')
 
 const ROOT = join(tmpdir(), `codeburn-pending-filter-${process.pid}-${Date.now()}`)
 // copilot's re-derive contract is 86, so a v85 file owes it one.
@@ -129,8 +129,7 @@ describe('provider-filtered reads of a provider pending re-derive', () => {
     // 3 re-derived calls on the settled day + 5 carried on the day with no sources.
     expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
     const cache = JSON.parse(await readFile(dailyCachePath(), 'utf-8'))
-    expect(cache.pendingRederive).toBeUndefined()
-    expect(cache.complete).toBe(true)
+    expect(cache.pendingRederive).toContain('copilot')
   })
 
   it('status --format menubar-json --provider copilot serves the re-derived headline and history', async () => {
@@ -141,6 +140,8 @@ describe('provider-filtered reads of a provider pending re-derive', () => {
     const settled = payload.history.daily.find(d => d.date === SETTLED_DAY)
     expect(settled?.calls).toBe(3)
     expect(settled?.cost).toBeCloseTo(3, 9)
+    const today = await buildMenubarPayloadForRange(getDateRange('today'), { provider: 'copilot', optimize: false, timeline: false })
+    expect(today.history.daily.find(d => d.date === SETTLED_DAY)?.calls).toBe(3)
   })
 
   it('the provider-scoped dashboard index serves the re-derived days', async () => {
@@ -200,19 +201,40 @@ describe('provider-filtered reads of a provider pending re-derive', () => {
     expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
   })
 
-  it('re-derives once: the next filtered command parses only its provider', async () => {
+  it('parses only the pending provider, never every provider', async () => {
     await seedOldCache()
-    const t0 = performance.now()
-    await copilotLifetime()
-    const first = performance.now() - t0
-    expect(parsedProviders()).toEqual(['all', 'copilot'])
+    for (let i = 0; i < 5; i++) await copilotLifetime()
+    expect(parsedProviders()).toEqual(Array(10).fill('copilot'))
+  })
 
+  it('a partial session parse still serves the provider\'s fresh days, with no all-provider parse', async () => {
+    await seedOldCache()
+    vi.mocked(isSessionHydrationComplete).mockReturnValue(false)
+    try {
+      for (let i = 0; i < 5; i++) expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
+      expect(parsedProviders()).not.toContain('all')
+    } finally {
+      vi.mocked(isSessionHydrationComplete).mockReturnValue(true)
+    }
+  })
+
+  it('an all-provider parse that throws does not change the filtered figures', async () => {
+    await seedOldCache()
+    parseAllSessions.mockImplementation(async (range, provider = 'all') => {
+      if (provider === 'all') throw new Error('unreadable')
+      return filterProjectsByDateRange(sources(), range).filter(p => p.sessions[0]!.turns[0]!.assistantCalls[0]!.provider === provider)
+    })
+    expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
+  })
+
+  it('a current-version cache that still lists a pending provider: filtered and full reads re-derive it', async () => {
+    await seedOldCache(DAILY_CACHE_VERSION, { pendingRederive: ['copilot'] })
+    expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
+    await buildDurablePeriod(lifetime(), { provider: 'all' })
+    expect(JSON.parse(await readFile(dailyCachePath(), 'utf-8')).pendingRederive).toBeUndefined()
     parseAllSessions.mockClear()
-    const t1 = performance.now()
-    await copilotLifetime()
-    const second = performance.now() - t1
+    expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
     expect(parsedProviders()).toEqual(['copilot'])
-    console.log(`pending filtered command ${first.toFixed(1)}ms, next filtered command ${second.toFixed(1)}ms`)
   })
 
   it('a filtered command for a provider that is not pending parses only that provider', async () => {
