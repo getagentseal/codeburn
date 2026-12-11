@@ -61,6 +61,7 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 | `codeburn audit` | Per provider-model token source table: where every number comes from |
 | `codeburn context` | What fills a session's context window: interactive browser (Claude Code and Codex) |
 | `codeburn context <id> --json` | The same context tree, scriptable |
+| `codeburn sessions --id <id> --why` | Why one session cost what it did: findings, spend by prompt, and each prompt's model calls and tools (`--format json` for the desktop view). Claude Code sessions are read from their transcript; Antigravity sessions from CodeBurn's stored data, or from the conversation file when not stored yet, without writing to the cache |
 | `codeburn optimize` | Scan for waste and print copy-paste fixes (last 30 days) |
 | `codeburn optimize -p week` | Scope the waste scan to the last 7 days |
 | `codeburn compare` | Side-by-side model comparison |

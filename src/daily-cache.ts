@@ -400,7 +400,15 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v83: a Pi or OMP fork no longer counts the history it copied from its
 // parent (#1986). Calls leave the days that history ran on, so pi and omp
 // join PENDING_REDERIVE_PROVIDER_VERSIONS at 83.
-export const DAILY_CACHE_VERSION = 83
+// v84: Antigravity counts failed attempts and context-compaction steps, and a
+// generation a fork or battle copy holds counts once, in its parent. Calls
+// leave the days a copy held them on, so antigravity's
+// PENDING_REDERIVE_PROVIDER_VERSIONS contract moves to 84.
+// v85: Antigravity calls group into one turn per prompt and its edit, write,
+// read and shell tools classify, so turn counts, categories, edit turns and
+// one-shot counts move. Calls and cost are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 85
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -450,8 +458,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   // 73: transcripts of Cursor IDE chats are left to the cursor provider.
   'cursor-agent': 73,
   // 59: standalone rows without created_at moved from the file mtime to the
-  // first step's time.
-  antigravity: 59,
+  // first step's time. 84: a generation a fork or battle copy holds counts
+  // once, in its parent.
+  antigravity: 84,
   // 65: logged sessions moved from one rollup at last activity to per-request
   // calls at request time.
   grok: 65,

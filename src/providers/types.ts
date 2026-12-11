@@ -1,5 +1,7 @@
 import type { BillingMode } from '../models.js'
-import type { DateRange, ToolCall } from '../types.js'
+import type { CachedFile } from '../session-cache.js'
+import type { SessionWhy } from '../session-why.js'
+import type { DateRange, SessionSummary, ToolCall } from '../types.js'
 
 export type SessionSource = {
   path: string
@@ -113,6 +115,12 @@ export type ParsedProviderCall = {
   requestMultiplier?: number
   turnId?: string
   toolSequence?: ToolCall[][]
+  // A tool call of this call failed (count) or was interrupted, as recorded by
+  // the provider; yield reads them as it reads Claude's tool results.
+  toolErrors?: number
+  interrupted?: boolean
+  // The git branch the provider recorded for the session, handed to the turn.
+  gitBranch?: string
   userMessage: string
   sessionId: string
   project?: string
@@ -182,4 +190,14 @@ export type Provider = {
   // "tool not installed" vs "wrong override" is distinguishable). Providers
   // without it fall back to the paths of whatever sessions were discovered.
   probeRoots?(): Promise<ProbeRoot[]>
+  // Optional: what a source records about the files it was copied from. Kept
+  // as is on its cache entry (CachedFile.copyOrigin) for copiedCallKeys.
+  copyOrigin?(sourcePath: string): unknown
+  // Optional: the keys of cached calls that copy a call another of these files
+  // holds. The serve step drops them before counting.
+  copiedCallKeys?(files: ReadonlyArray<[string, CachedFile]>): Set<string>
+  // Optional: the session view (`sessions --id <id> --why`) of one stored
+  // session, built from stored data only. `stored` is every stored session of
+  // this provider.
+  sessionView?(session: SessionSummary, stored: SessionSummary[]): Promise<SessionWhy>
 }

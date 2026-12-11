@@ -177,6 +177,9 @@ export type CachedFile = {
   // Absent when no provider-recorded evidence exists - the brief forbids
   // inferring lineage from directory layout or time adjacency.
   lineage?: import('./types.js').SessionLineage
+  // The provider's own record of what this source was copied from (see
+  // Provider.copyOrigin). Opaque here.
+  copyOrigin?: unknown
   // Local date of the first write refresh that kept this entry after its
   // source file was gone. Absent while the source is still present.
   retainedSince?: string
@@ -717,7 +720,15 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // into a generic antigravity-cli bucket.
   // rpc-output-total-v1: RPC calls without a response/thinking split now keep
   // outputTokens as their output instead of 0 (results cache v11 in lockstep).
-  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1',
+  // tool-calls-v1: SQLite steps carry edit, read and shell calls with commit ids
+  // and failed/aborted flags for yield (results cache v12 in lockstep).
+  // usage-v1: SQLite conversations count failed attempts and context-compaction
+  // steps, and record the conversations they were copied from so a copied
+  // generation is served once (results cache v13 in lockstep).
+  // turns-v1: SQLite calls group into one turn per prompt with that prompt's
+  // text, edit, write, read and shell tools take their common names, skills
+  // and helpers read from every argument form (results cache v14 in lockstep).
+  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1',
   // pr-attribution-v1: the parser now reads the `message`/`part` tables for
   // per-turn user prompt text and the GitHub PR URLs it references. Cached
   // ZCode sessions hold empty userMessage turns and no session prLinks, so
@@ -1921,10 +1932,14 @@ export async function loadShardMemoized(dir: string, name: string): Promise<Reco
  * deliberately not part of any env fingerprint (PROVIDER_ENV_VARS) — setting or
  * unsetting it must never invalidate a cache, only change how much of it is read.
  */
-export async function loadCache(scope?: CacheLoadScope, dropStale = false): Promise<SessionCache> {
+/// `only` loads that one provider's section, for a read that never saves; such
+/// a partial view is not memoized, and a cache not in the current layout reads
+/// as empty instead of being migrated.
+export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?: string): Promise<SessionCache> {
   if (process.env['CODEBURN_CACHE_SCOPE'] === 'all') scope = undefined
   const dir = sessionCacheDir()
   let envelope = await readEnvelope(dir)
+  if (!envelope && only) return emptyCache()
   if (!envelope) {
     // A process that loses the re-layout race reads the winner's publish.
     await migrateMonthShardCache(dir)
@@ -1932,13 +1947,13 @@ export async function loadCache(scope?: CacheLoadScope, dropStale = false): Prom
   }
   if (!envelope) return afterMissingShardCache()
   const scopeKey = scope ? `${scope.fromMonth}..${scope.toMonth}` : 'all'
-  if (cacheMemo && cacheMemo.dir === dir && cacheMemo.nonce === envelope.nonce
+  if (!only && cacheMemo && cacheMemo.dir === dir && cacheMemo.nonce === envelope.nonce
     && (cacheMemo.scope === 'all' || cacheMemo.scope === scopeKey)) {
     if (scope) await coverRange(cacheMemo.cache, scope.startMs ?? -Infinity, scope.endMs ?? Infinity)
     return cacheMemo.cache
   }
   // Released before the new view is read, so the two are never held at once.
-  cacheMemo = null
+  if (!only) cacheMemo = null
 
   const cache: SessionCache = { version: CACHE_VERSION, providers: {}, complete: envelope.complete === true }
   const state = stateOf(cache)
@@ -1949,6 +1964,7 @@ export async function loadCache(scope?: CacheLoadScope, dropStale = false): Prom
     : null
   const reads: Promise<void>[] = []
   for (const [provider, meta] of Object.entries(envelope.providers)) {
+    if (only && provider !== only) continue
     if (RETIRED_PROVIDER_NAMES.has(provider)) {
       // Kept only in the base, so the next save leaves it out of the envelope
       // and deletes its index and pieces.
@@ -1983,7 +1999,7 @@ export async function loadCache(scope?: CacheLoadScope, dropStale = false): Prom
   }
   await Promise.all(reads)
   state.scope = scopeKey
-  cacheMemo = { dir, nonce: envelope.nonce, scope: scopeKey, cache }
+  if (!only) cacheMemo = { dir, nonce: envelope.nonce, scope: scopeKey, cache }
   return cache
 }
 
