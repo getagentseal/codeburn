@@ -14,7 +14,7 @@ import { getClaudeConfigDirs, type ClaudeConfigSource } from '../providers/claud
 import { buildPeriodData } from '../usage-aggregator.js'
 import { currentClaudeMarker, readIdentityLog, recordClaudePlan } from '../claude-identity.js'
 import { readConfig } from '../config.js'
-import { accountLabel, accountName, claudeAccounts, cleanLabel } from './accounts.js'
+import { accountLabel, accountName, claudeAccounts, cleanLabel, tilde } from './accounts.js'
 import { fetchAntigravityQuota } from './antigravity.js'
 import { fetchClaudeQuota } from './claude.js'
 import { fetchClinePassQuota } from './clinepass.js'
@@ -167,13 +167,6 @@ function toWindows(quota: QuotaProvider): QuotaCommandWindow[] {
     usedPct: Math.round(row.percent * 1000) / 10,
     ...(row.resetsAt ? { resetsAt: row.resetsAt } : {}),
   }))
-}
-
-function tilde(dir: string): string {
-  const home = os.homedir()
-  const fold = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path
-  const [d, h] = [fold(dir), fold(home)]
-  return d === h || d.startsWith(h + '/') || d.startsWith(h + '\\') ? '~' + dir.slice(home.length) : dir
 }
 
 const NO_LOGIN: Partial<Record<ProviderName, string>> = {

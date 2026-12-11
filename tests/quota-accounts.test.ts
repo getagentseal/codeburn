@@ -205,7 +205,7 @@ describe('claude-accounts with folders written with ~', () => {
     const side = folder('side')
     for (const spelling of [work, work + sep, '~/.claude-work']) {
       writeConfig({ claudeConfigDirs: ['~/.claude-work', '~/side/', join(home, '.claude')] })
-      expect(await removeClaudeAccount(spelling)).toBe(`Removed ${work}. The usage reports no longer read it either.`)
+      expect(await removeClaudeAccount(spelling)).toBe(`Removed ${join('~', '.claude-work')}. The usage reports no longer read it either.`)
       expect(listed()).toEqual(['~/side/', join(home, '.claude')])
     }
     expect(await getClaudeConfigDirs()).toEqual([side, join(home, '.claude')])
@@ -228,7 +228,7 @@ describe('claude-accounts says it changes the usage reports too', () => {
   it('add says the usage reports read the folder too', async () => {
     folder('.claude')
     const work = folder('.claude-work')
-    expect(await addClaudeAccount(work)).toBe(`Added ${work}. The usage reports read this folder too.`)
+    expect(await addClaudeAccount(work)).toBe(`Added ${join('~', '.claude-work')}. The usage reports read this folder too.`)
   })
 
   it('remove counts the sessions the usage reports stop counting', async () => {
@@ -237,7 +237,7 @@ describe('claude-accounts says it changes the usage reports too', () => {
     session(work, 'p1', 'a'); session(work, 'p1', 'b'); session(work, 'p2', 'c')
     writeFileSync(join(work, 'projects', 'p1', 'notes.txt'), '')
     await addClaudeAccount(work)
-    expect(await removeClaudeAccount(work)).toBe(`Removed ${work}. The usage reports no longer read it either: 3 sessions in it are no longer counted.`)
+    expect(await removeClaudeAccount(work)).toBe(`Removed ${join('~', '.claude-work')}. The usage reports no longer read it either: 3 sessions in it are no longer counted.`)
     expect(listed()).toEqual([main])
   })
 
@@ -246,9 +246,9 @@ describe('claude-accounts says it changes the usage reports too', () => {
     const work = folder('.claude-work')
     session(main, 'p1', 'a')
     await addClaudeAccount(work)
-    await expect(removeClaudeAccount(main)).rejects.toThrow(`${main} is the default Claude folder, and the usage reports read it too (1 session). Run this again with --yes to remove it.`)
+    await expect(removeClaudeAccount(main)).rejects.toThrow(`${join('~', '.claude')} is the default Claude folder, and the usage reports read it too (1 session). Run this again with --yes to remove it.`)
     expect(listed()).toEqual([main, work])
-    expect(await removeClaudeAccount('~/.claude', { yes: true })).toBe(`Removed ${main}. The usage reports no longer read it either: 1 session in it is no longer counted.`)
+    expect(await removeClaudeAccount('~/.claude', { yes: true })).toBe(`Removed ${join('~', '.claude')}. The usage reports no longer read it either: 1 session in it is no longer counted.`)
     expect(listed()).toEqual([work])
   })
 
@@ -257,9 +257,9 @@ describe('claude-accounts says it changes the usage reports too', () => {
     const work = folder('.claude-work')
     mkdirSync(join(home, '.config', 'codeburn'), { recursive: true })
     writeFileSync(configFile(), JSON.stringify({ claudeConfigDirs: [work] }))
-    await expect(removeClaudeAccount(work)).rejects.toThrow(`${work} is the last listed folder, and the usage reports read it too; without it they read ~/.claude alone. Run this again with --yes to remove it.`)
+    await expect(removeClaudeAccount(work)).rejects.toThrow(`${join('~', '.claude-work')} is the last listed folder, and the usage reports read it too; without it they read ~/.claude alone. Run this again with --yes to remove it.`)
     expect(listed()).toEqual([work])
-    expect(await removeClaudeAccount(work, { yes: true })).toBe(`Removed ${work}. The usage reports no longer read it either. With no folder listed, they read ~/.claude alone.`)
+    expect(await removeClaudeAccount(work, { yes: true })).toBe(`Removed ${join('~', '.claude-work')}. The usage reports no longer read it either. With no folder listed, they read ~/.claude alone.`)
     expect(listed()).toBeUndefined()
   })
 })

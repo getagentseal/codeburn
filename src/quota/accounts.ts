@@ -105,6 +105,14 @@ function sessions(count: number): string {
   return count === 1 ? '1 session' : `${count} sessions`
 }
 
+/** A folder under the home folder written from `~`; on Windows the home folder matches in any letter case. */
+export function tilde(dir: string): string {
+  const home = homedir()
+  const fold = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path
+  const [d, h] = [fold(dir), fold(home)]
+  return d === h || d.startsWith(h + '/') || d.startsWith(h + '\\') ? '~' + dir.slice(home.length) : dir
+}
+
 function realDir(dir: string): string {
   try { return realpathSync(dir) } catch { return dir }
 }
@@ -132,7 +140,7 @@ export async function addClaudeAccount(folder: string, label?: string): Promise<
   const clean = cleanLabel(label ?? '')
   if (clean) config.claudeConfigLabels = { ...config.claudeConfigLabels, [dir]: clean }
   await saveConfig(config)
-  return `Added ${cleanText(dir)}. The usage reports read this folder too.`
+  return `Added ${cleanText(tilde(dir))}. The usage reports read this folder too.`
 }
 
 /** Removes the folder or remembered account and says what `claude-accounts remove` prints. The default
@@ -156,7 +164,7 @@ export async function removeClaudeAccount(value: string, options: { yes?: boolea
     }
     throw await noMatch(value)
   }
-  const dir = cleanText(found.dir)
+  const dir = cleanText(tilde(found.dir))
   const count = claudeSessionCount(found.dir)
   const held = count ? ` (${sessions(count)})` : ''
   if (!options.yes && namesDir(join(homedir(), '.claude'), found.dir)) {
