@@ -23,6 +23,7 @@ type Field = [number, number | string | Buffer | undefined]
 type Step = { idx: number; type: number; meta: Buffer; status?: number; payload?: Buffer }
 
 const PRO = 'gemini-3.1-pro-high'
+const DAY = 86_400_000
 const FLASH = 'gemini-3-flash'
 const range: DateRange = { start: new Date('2026-01-01T00:00:00Z'), end: new Date('2027-12-31T23:59:59Z') }
 
@@ -450,6 +451,28 @@ describe('Antigravity session view', () => {
     await stored('reads')
     const why = await view('reads')
     expect(why.turns[0]!.steps.flatMap(s => (s.kind === 'tool' ? [[s.label, s.resultChars]] : []))).toEqual([['a.ts', 12_345], ['b.ts', 0], ['', 0]])
+  })
+
+  it('finds time only from times recorded inside the turn: no tool #7 for the model, no gap beside an unknown end, no negative start, no time a day outside', async () => {
+    if (!isSqliteAvailable()) return
+    const list = (idx: number, t: Times) => timed(idx, 132, t, ['list_dir', { DirectoryPath: '/r' }])
+    const cases: Array<[string, Step[]]> = [
+      ['toolfirst', [list(1, { created: '2026-11-20T10:00:05Z', started: '2026-11-20T10:00:06Z', completed: '2026-11-20T10:00:07Z', finished: '2026-11-20T10:30:00Z' })]],
+      ['noend', [timed(1, 15, { created: '2026-11-20T10:00:05Z' }), list(2, { created: '2026-11-20T10:00:05Z', started: '2026-11-20T10:01:40Z', completed: '2026-11-20T10:01:41Z' })]],
+      ['before', [list(1, { created: '2026-11-20T10:00:05Z', started: '2026-11-20T09:58:00Z', completed: '2026-11-20T09:58:01Z' })]],
+      ['farout', [list(1, { created: '2026-11-20T10:00:05Z', started: '2026-11-22T10:00:00Z', completed: '2026-11-22T10:00:01Z' })]],
+    ]
+    for (const [id, steps] of cases) {
+      createDb(join(conversations, `${id}.db`), { gens: [gen(`${id}-g`, steps.map(s => s.idx), '2026-11-20T10:00:05Z')], steps: [prompt(0, '2026-11-20T10:00:00Z', 'p'), ...steps] })
+      await stored(id)
+      const why = await view(id)
+      const turn = why.turns[0]!
+      expect(why.findings.filter(f => f.kind === 'idle' || f.kind === 'slowCall'), id).toEqual([])
+      for (const s of turn.steps) expect(s.start >= 0 && s.end >= s.start, id).toBe(true)
+      expect(turn.wallMs, id).toBeLessThan(DAY)
+    }
+    const before = (await view('before')).turns[0]!.steps
+    expect(before.map(s => [s.kind, s.start, s.end])).toEqual([['model', 0, 0], ['tool', 0, 0]])
   })
 
   it('finds no idle gap in a prompt that ran a helper', async () => {
