@@ -165,7 +165,7 @@ export async function fetchGrokbotQuota(
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: unreadable() }
+    if (!response.ok) return { quota: empty('transientFailure', [`Grok Bot answered with error ${response.status}.`]) }
 
     // Never log the body - it carries account data.
     const decoded = decodeGrokbotUsage(await response.json())

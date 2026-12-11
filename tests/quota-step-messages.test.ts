@@ -4,10 +4,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
+import { fetchClaudeQuota } from '../src/quota/claude.js'
 import { fetchClinePassQuota } from '../src/quota/clinepass.js'
-import { cursorLockedFooter } from '../src/quota/cursor.js'
+import { fetchCommandCodeQuota } from '../src/quota/commandcode.js'
+import { cursorLockedFooter, fetchCursorQuota } from '../src/quota/cursor.js'
 import { decodeDevinStatus, fetchDevinQuota } from '../src/quota/devin.js'
 import { fetchGeminiQuota } from '../src/quota/gemini.js'
+import { fetchGrokQuota } from '../src/quota/grok.js'
+import { fetchGrokbotQuota } from '../src/quota/grokbot.js'
+import { fetchZaiQuota } from '../src/quota/zai.js'
 import { toCommandProvider } from '../src/quota/index.js'
 import type { QuotaProvider } from '../src/quota/types.js'
 
@@ -99,5 +104,44 @@ describe('a sign-in step only where the reader says the login is the problem', (
   it('a reader line without a full stop is joined as whole sentences', () => {
     expect(toCommandProvider('copilot', 'GitHub Copilot', failed('copilot', ['ECONNRESET'], 'transientFailure')).message)
       .toBe('ECONNRESET. Wait a minute, then run this again.')
+  })
+})
+
+describe('"could not understand" only for an answer that arrived with success and did not parse', () => {
+  const answer = (status: number) => (async () => new Response('<html>proxy page</html>', { status })) as unknown as typeof fetch
+  const jwt = (() => {
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')
+    return `${encode({ alg: 'HS256' })}.${encode({ sub: 'auth0|synthetic', exp: Math.floor(Date.now() / 1000) + 3600 })}.signature`
+  })()
+  const readers: [QuotaProvider['provider'], string, (fetch: typeof globalThis.fetch) => Promise<{ quota: QuotaProvider }>][] = [
+    ['zai', 'Z.ai', fetch => fetchZaiQuota({ env: { ZAI_API_KEY: 'synthetic' }, credentialPath: join(tmpdir(), 'codeburn-missing-zai.json'), fetch })],
+    ['clinepass', 'ClinePass', fetch => fetchClinePassQuota({ env: { CLINE_API_KEY: 'synthetic' }, readFile: async () => null, fetch })],
+    ['commandcode', 'Command Code', fetch => fetchCommandCodeQuota({ authPath: '/synthetic/auth.json', readFile: async () => JSON.stringify({ apiKey: 'synthetic' }), fetch })],
+    ['grok', 'Grok', fetch => fetchGrokQuota({ credentialPath: '/synthetic/auth.json', readFile: async () => JSON.stringify({ 'https://auth.x.ai::p': { key: 'synthetic' } }), now: () => Date.now(), fetch })],
+    ['cursor', 'Cursor', fetch => fetchCursorQuota({ loadAccessToken: async () => jwt, now: () => Date.now(), fetch })],
+    ['grokbot', 'Grok Bot', fetch => fetchGrokbotQuota({ loadAccessToken: async () => jwt, fetch })],
+  ]
+
+  it.each(readers)('%s: an error status says the tool answered with an error, with its number only', async (id, name, read) => {
+    for (const status of [400, 402, 404]) {
+      const row = toCommandProvider(id, name, (await read(answer(status))).quota)
+      expect(row.message).toBe(`${name} answered with error ${status}. Wait a minute, then run this again.`)
+      expect(row.error).toBe(`${name} answered with error ${status}.`)
+    }
+  })
+
+  it.each(readers)('%s: a success status with a page that is not JSON is still not understood', async (id, name, read) => {
+    const row = toCommandProvider(id, name, (await read(answer(200))).quota)
+    expect(row.state).toBe('unreadableAnswer')
+  })
+
+  it.each([
+    ['claude', 'Claude', () => fetchClaudeQuota({ configDir: '/synthetic/.claude', allowKeychain: false, wslCredentialPaths: () => [], readFile: async () => '{"claudeAiOauth": {', fetch: neverFetch })],
+    ['clinepass', 'ClinePass', () => fetchClinePassQuota({ env: {}, readFile: async () => '{"providers": {', fetch: neverFetch })],
+    ['commandcode', 'Command Code', () => fetchCommandCodeQuota({ authPath: '/synthetic/auth.json', readFile: async () => '{"apiKey": ', fetch: neverFetch })],
+  ] as const)('%s: a damaged login file says that file could not be read', async (id, name, read) => {
+    const row = toCommandProvider(id, name, (await read()).quota)
+    expect(row.message).toMatch(/login file could not be read/)
+    expect(row.message).not.toMatch(/could not understand|answered/)
   })
 })

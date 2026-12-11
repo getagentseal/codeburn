@@ -129,7 +129,7 @@ describe('Z.ai HTTP failures', () => {
     expect(limited.quota.rateLimited).toBe(true)
     expect(limited.retryAfterSeconds).toBe(90)
     expect((await respond(503)).quota.footerLines).toEqual(['Z.ai is temporarily unavailable.'])
-    expect((await respond(404)).quota.footerLines).toEqual(['Z.ai returned an unrecognized quota response.'])
+    expect((await respond(404)).quota.footerLines).toEqual(['Z.ai answered with error 404.'])
   })
 
   it('turns a body-level authentication failure into a terminal state', async () => {
@@ -145,7 +145,6 @@ describe('Z.ai HTTP failures', () => {
 describe('an answer that is not understood', () => {
   it.each([
     ['a body that is not JSON', () => new Response('<html>oops</html>', { status: 200 })],
-    ['an unexpected client error', () => jsonResponse({}, 418)],
   ])('%s says to update CodeBurn, not to wait', async (_case, answer) => {
     const quota = (await fetchZaiQuota({
       env: { ZAI_API_KEY: SYNTHETIC_KEY },

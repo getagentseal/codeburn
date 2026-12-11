@@ -198,7 +198,7 @@ export async function fetchZcodeQuota(options: Partial<ZcodeDeps> & { signal?: A
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: unreadable() }
+    if (!response.ok) return { quota: empty('transientFailure', [`Z.ai answered with error ${response.status}.`]) }
     // Never log the body - it carries account data.
     const decoded = decodeZcodeUsage(await response.json())
     if (decoded === 'rejected') return { quota: empty('terminalFailure', EXPIRED_FOOTER) }

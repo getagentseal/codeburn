@@ -13,7 +13,7 @@ import path from 'node:path'
 
 import { compactAge } from './codex.js'
 import { quotaRequestSignal, readSecureFile, sanitizeError } from './security.js'
-import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
+import { DamagedLogin, stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const USAGE_ENDPOINT = 'https://api.cline.bot/api/v1/users/me/plan/usage-limits'
 const API_KEY_VARS = ['CLINEPASS_API_KEY', 'CLINE_API_KEY'] as const
@@ -21,6 +21,7 @@ const REJECTED_FOOTER = ['ClinePass rejected this API key.']
 const RATE_LIMITED_FOOTER = ['ClinePass rate-limited the quota request.']
 const UNAVAILABLE_FOOTER = ['ClinePass is temporarily unavailable.']
 const PARSE_FOOTER = ['ClinePass quota response was malformed.']
+const DAMAGED_FOOTER = stepFooter(['The Cline login file could not be read; it may be damaged. Sign in with Cline again, then click Retry.'])
 
 const WINDOW_LABELS: Record<string, string> = { five_hour: '5-hour', weekly: 'Weekly', monthly: 'Monthly' }
 
@@ -48,6 +49,10 @@ function empty(connection: QuotaProvider['connection'], footerLines: string[] = 
 /** An answer CodeBurn could not understand: updating CodeBurn is the step, not waiting. */
 function unreadable(): QuotaProvider {
   return { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' }
+}
+
+function parseLoginFile(file: string): ClineFileCredential | null {
+  try { return parseClineProviders(file) } catch (error) { throw error instanceof SyntaxError ? new DamagedLogin() : error }
 }
 
 export function clinePassApiKey(env: NodeJS.ProcessEnv): string | null {
@@ -152,7 +157,7 @@ export async function fetchClinePassQuota(options: Partial<ClinePassDeps> & { si
   try {
     const envKey = clinePassApiKey(deps.env)
     const file = envKey ? null : await deps.readFile(clineProvidersPath(deps.env, deps.homeDir), 1024 * 1024)
-    const credential = envKey ? { token: envKey, oauth: false, expiresAt: null } : file ? parseClineProviders(file) : null
+    const credential = envKey ? { token: envKey, oauth: false, expiresAt: null } : file ? parseLoginFile(file) : null
     if (!credential) return { quota: empty('disconnected') }
     // Not terminal: running cline refreshes the session file this only reads,
     // so the next scheduled read recovers on its own.
@@ -179,12 +184,13 @@ export async function fetchClinePassQuota(options: Partial<ClinePassDeps> & { si
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: unreadable() }
+    if (!response.ok) return { quota: empty('transientFailure', [`ClinePass answered with error ${response.status}.`]) }
     // Never log the body - it carries account data.
     const quota = decodeClinePassUsage(await response.json())
     return { quota: quota ?? unreadable() }
   } catch (error) {
     console.warn(`ClinePass quota unavailable: ${sanitizeError(error)}`)
+    if (error instanceof DamagedLogin) return { quota: empty('transientFailure', DAMAGED_FOOTER) }
     return { quota: error instanceof SyntaxError ? unreadable() : empty('transientFailure') }
   }
 }

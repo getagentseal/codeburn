@@ -316,7 +316,7 @@ export async function fetchCursorQuota(options: Partial<CursorDeps> & { signal?:
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: unreadable() }
+    if (!response.ok) return { quota: empty('transientFailure', [`Cursor answered with error ${response.status}.`]) }
     // Never log the body - it carries account data.
     const quota = decodeCursorUsage(await response.json())
     return { quota: quota ?? unreadable() }

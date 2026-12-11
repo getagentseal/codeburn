@@ -207,7 +207,7 @@ export async function fetchGrokQuota(options: Partial<GrokDeps> & { signal?: Abo
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: unreadable() }
+    if (!response.ok) return { quota: empty('transientFailure', [`Grok answered with error ${response.status}.`]) }
 
     // Never log the body - it carries account data.
     const billing = decodeGrokBilling(await response.json(), now)

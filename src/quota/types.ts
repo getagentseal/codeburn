@@ -30,6 +30,9 @@ export type QuotaProvider = {
 
 export type ProviderName = QuotaProvider['provider']
 
+/** A saved login that is there but does not parse. Not an answer from the tool, so never "could not understand". */
+export class DamagedLogin extends Error {}
+
 // Footers whose line already tells the person what to do; `codeburn quota` prints those as they are.
 // Tagged where the reader writes the line, and kept off the array itself so equality checks are unchanged.
 const stepFooters = new WeakSet<string[]>()
