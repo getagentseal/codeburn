@@ -296,6 +296,73 @@ describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
     expect([why.cost, why.calls]).toEqual([expect.closeTo(s.totalCostUSD, 12), s.apiCalls])
   })
 
+  const insertCompactionRow = (sec: number) => {
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(join(root, 'store.db'))
+    db.prepare(`INSERT INTO assistant_usage_events (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, initiator)
+      VALUES (?, ?, 3000, 500, 0, 0, 0, ?, 'compaction')`).run(SID, MODEL, at(sec))
+    db.close()
+  }
+  // Prompt 1 runs two calls with a compaction between them; prompt 2 one call.
+  const compactedJournal = (events: string[]) => [
+    ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } }),
+    ev('user.message', 5, { content: 'refactor', interactionId: 'i1' }),
+    ev('assistant.message', 10, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', toolRequests: [] }),
+    ...events,
+    ev('assistant.message', 40, { messageId: 'm2', apiCallId: 'b', interactionId: 'i1', toolRequests: [] }),
+    ev('user.message', 60, { content: 'next', interactionId: 'i2' }),
+    ev('assistant.message', 70, { messageId: 'm3', apiCallId: 'c', interactionId: 'i2', toolRequests: [] }),
+  ]
+  const COMPACTED_ROWS = [
+    { sec: 10.5, input: 9_000, cacheRead: 8_000, output: 100, nano: null, durationMs: 500 },
+    { sec: 40.5, input: 4_000, cacheRead: 1_000, output: 100, nano: null, durationMs: 500 },
+    { sec: 70.5, input: 5_000, cacheRead: 3_000, output: 100, nano: null, durationMs: 500 },
+  ]
+  const complete = (sec: number, success: boolean) =>
+    ev('session.compaction_complete', sec, { success, summaryContent: 'SUMMARY-SENTINEL', preCompactionTokens: 90_000, compactionTokensUsed: { input: 80_000, output: 900 } })
+
+  it('lists a compaction the store records on the prompt it happened in', async () => {
+    await writeSession(compactedJournal([]))
+    writeStore(COMPACTED_ROWS)
+    insertCompactionRow(25)
+    const why = await view()
+    expect(why.turns.flatMap(t => t.compactions)).toEqual([at(25)])
+  })
+
+  it('lists a successful compaction the journal records and no row stands for, once, with its tokens counted nowhere', async () => {
+    await writeSession(compactedJournal([]))
+    writeStore(COMPACTED_ROWS)
+    const s0 = await reported()
+    const plain = await view()
+    await writeSession(compactedJournal([ev('session.compaction_start', 20, {}), complete(25, true), complete(30, false)]))
+    const s = await reported()
+    const why = await view()
+    expect(why.turns.map(t => t.compactions)).toEqual([[at(25)], []])
+    expect(JSON.stringify(why)).not.toContain('SUMMARY-SENTINEL')
+    expect({ ...why, turns: why.turns.map(t => ({ ...t, compactions: [] })) }).toEqual(plain)
+    expect([s.totalCostUSD, s.apiCalls, s.turns.length, s.totalInputTokens, s.totalOutputTokens, s.totalCacheReadTokens, s.totalCacheWriteTokens])
+      .toEqual([s0.totalCostUSD, s0.apiCalls, s0.turns.length, s0.totalInputTokens, s0.totalOutputTokens, s0.totalCacheReadTokens, s0.totalCacheWriteTokens])
+
+    // The store's row for the same compaction stands for it.
+    insertCompactionRow(25.5)
+    await reported()
+    expect((await view()).turns.flatMap(t => t.compactions)).toEqual([at(25.5)])
+  })
+
+  it('lists the journal\'s compactions first on a cache an older reader wrote', async () => {
+    await writeSession(compactedJournal([complete(25, true)]))
+    writeStore(COMPACTED_ROWS)
+    await reported()
+    clearSessionCache()
+    const disk = await readCacheOnDisk()
+    const section = disk.providers['copilot']!
+    for (const file of Object.values(section.files)) for (const t of file.turns) for (const c of t.calls) delete c.compactions
+    section.envFingerprint = '0000000000000000'
+    await writeCacheOnDisk(disk)
+    clearSessionCache()
+    expect((await view()).turns.map(t => t.compactions)).toEqual([[at(25)], []])
+  })
+
   it('opens a stored session without reading any provider\'s files in memory, even with an Antigravity conversation on disk', async () => {
     await writeSession(journal())
     writeStore(ROWS)

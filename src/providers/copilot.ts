@@ -1645,6 +1645,8 @@ function createJsonlParser(
       // far. Carried onto each shutdown leg because a compaction can reset the
       // rollup counters, so the leg may only describe requests after this point.
       let lastCompactionTs = ''
+      const compactions: string[] = []
+      let firstJournalCall: ParsedProviderCall | undefined
 
       // A resumed session appends one session.shutdown PER LEG, each carrying
       // CUMULATIVE per-model totals. Emitting each rollup whole would need the
@@ -1728,6 +1730,7 @@ function createJsonlParser(
           const ts = typeof event.timestamp === 'string' ? event.timestamp : ''
           if (data?.success === true && ts && !Number.isNaN(new Date(ts).getTime())) {
             lastCompactionTs = ts
+            if (!isTranscript) compactions.push(ts)
           }
           continue
         }
@@ -2039,6 +2042,7 @@ function createJsonlParser(
           }
           if (currentBranch) call.gitBranch = currentBranch
           if (!isTranscript && turnStartId) lastCallOfTurn.set(turnStartId, call)
+          if (!isTranscript) firstJournalCall ??= call
           out.push(call)
           if (!isTranscript) {
             let index = 0
@@ -2071,6 +2075,7 @@ function createJsonlParser(
       if (!isTranscript) {
         sessionCwd ||= await readSessionFile(join(dirname(source.path), 'workspace.yaml')).then(yaml => parseCwd(yaml ?? '') ?? '', () => '')
         if (sessionCwd) for (const call of out) call.workingDirectory = sessionCwd
+        if (firstJournalCall && compactions.length) firstJournalCall.compactions = compactions
         // The session's project rides on its calls, so a read of stored data
         // alone (the session view) names it as the report does.
         for (const call of out) call.project ??= source.project

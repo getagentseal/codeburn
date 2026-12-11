@@ -107,6 +107,9 @@ export type ParsedProviderCall = {
   // starts the leg's store-row subtraction interval here instead of at the
   // previous leg. Omitted when the leg contains no compaction.
   compactedAt?: string
+  // Copilot CLI: the stamp of every successful compaction the journal records,
+  // on the session's first journal call only.
+  compactions?: string[]
   // Copilot CLI journal events only: the API call the event belongs to (one
   // call can stream several events) and the user prompt that led to it
   // (`interactionId`, told apart from a later prompt reusing it by that

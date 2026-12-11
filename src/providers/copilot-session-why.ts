@@ -58,16 +58,36 @@ function helperRuns(session: SessionSummary, turns: WhyTurn[]): Array<{ turn: Wh
   })
 }
 
+// The store's compaction rows, and each successful compaction the journal
+// records that no row stands for (a row is written when its compaction
+// completes, so within the pairing window of it).
+const PAIR_WINDOW_MS = 2 * 60_000
+function compactionTimes(session: SessionSummary): string[] {
+  const calls = session.turns.flatMap(t => t.assistantCalls)
+  const rows = calls.filter(c => c.initiator === 'compaction').map(c => c.timestamp)
+  const unpaired = rows.map(r => Date.parse(r))
+  const journal = [...new Set(calls.flatMap(c => c.compactions ?? []))].filter(j => {
+    const i = unpaired.findIndex(r => Math.abs(r - Date.parse(j)) <= PAIR_WINDOW_MS)
+    if (i >= 0) unpaired.splice(i, 1)
+    return i < 0
+  })
+  return [...rows, ...journal].sort((a, b) => Date.parse(a) - Date.parse(b))
+}
+
 export function copilotSessionWhy(session: SessionSummary): SessionWhy {
   const why = storedSessionWhy(session, {
     priced,
-    // A summarization row is stored, but its `initiator` label is not on the served call.
+    // Placed by time below, with the journal's compactions.
     isCompaction: () => false,
     findings: FINDINGS,
     ownCalls,
     countsAsCall: isBehavioralCall,
     helpers: turns => helperRuns(session, turns),
   })
+  // A compaction belongs to the last prompt that started by its time (the
+  // turns are not in time order), one before every prompt to the first.
+  const byStart = [...why.turns].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
+  for (const c of compactionTimes(session)) ([...byStart].reverse().find(t => Date.parse(t.ts) <= Date.parse(c)) ?? byStart[0])?.compactions.push(c)
   // The session starts where the list starts it, at its first call of any kind.
   return { ...why, startedAt: session.firstTimestamp }
 }

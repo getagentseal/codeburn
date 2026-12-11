@@ -548,7 +548,7 @@ derivation and the host pick.
 - **Result size:** a step's `resultChars` is the length of its `result.content`.
 - **Helpers:** each helper run is one helper under the prompt that started it, with its type, models, calls, cost and its own steps, drawn from its first call as in the Antigravity view. A helper call names its run by an opaque id stored on the call (a hash of the starting request's id); no helper prompt or task is stored or shown.
 - **Stopped steps:** in a call a user abort marked interrupted, a step that started and never completed is failed with `error.cause` `interrupted` and no exit code. Its other steps and other calls are unchanged.
-- **Compactions** are not listed in the view.
+- **Compactions** are listed by time under the last prompt that started by then: a store row with `initiator` `compaction`, else a `session.compaction_complete` with `success: true` that no such row lies within two minutes of. A CLI session's first journal call stores the stamp of each such event; nothing else of the event is kept.
 - **Findings:** costly prompts, tool-heavy prompts, re-reading, helpers, idle gaps and slow model calls, as in the Antigravity view. Idle gaps are not produced in a prompt that ran a helper.
 
 ## Caching
