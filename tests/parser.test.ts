@@ -3999,3 +3999,55 @@ describe.skipIf(!isSqliteAvailable())('(ad) Copilot plan credits across API-call
     expect(await credits()).toBe(10)
   })
 })
+
+// ═══════════════════════════════════════════════════════════════════════════
+// (ae) the durable merge regroups only where a fresh turn of several calls
+//      differs from the cached grouping
+// ═══════════════════════════════════════════════════════════════════════════
+describe('(ae) durable merge turn grouping', () => {
+  const synthFile = () => join(tmpHome, 'synth-group.txt')
+  const base = Date.now() - 3 * 86400000
+  const call = (key: string, extra: Partial<ParsedProviderCall> = {}): ParsedProviderCall => ({
+    provider: 'test-synthetic', model: 'gpt-4o',
+    inputTokens: 10, outputTokens: 8,
+    cacheCreationInputTokens: 0, cacheReadInputTokens: 0,
+    cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0,
+    costUSD: 0.002, tools: [], bashCommands: [],
+    timestamp: new Date(base + key.charCodeAt(0) * 1000).toISOString(),
+    speed: 'standard', deduplicationKey: `synth-${key}`, userMessage: `prompt ${key}`, sessionId: 'synth-group',
+    ...extra,
+  })
+  const parseWith = async (yields: ParsedProviderCall[], content: string) => {
+    _synthDurable = true
+    _synthSources = [{ path: synthFile(), project: 'test', provider: 'test-synthetic' }]
+    _synthYields = yields
+    await writeFile(synthFile(), content)
+    clearSessionCache()
+    await parseAllSessions(undefined, 'test-synthetic')
+    return (await readCacheOnDisk()).providers['test-synthetic']!.files[synthFile()]!.turns
+  }
+  const shape = (turns: Array<{ calls: Array<{ deduplicationKey: string }> }>) => turns.map(t => t.calls.map(c => c.deduplicationKey))
+
+  it('leaves cached turns byte-identical when the fresh parse groups the same calls the same way', async () => {
+    const first = await parseWith([call('a', { turnId: 't1' }), call('b', { turnId: 't1' }), call('c', { turnId: 't2' })], 'v1')
+    expect(shape(first)).toEqual([['synth-a', 'synth-b'], ['synth-c']])
+    const again = await parseWith([call('a', { turnId: 't1', userMessage: 'reworded' }), call('b', { turnId: 't1' }), call('c', { turnId: 't2' })], 'v2 longer')
+    expect(JSON.stringify(again)).toBe(JSON.stringify(first))
+  })
+
+  it('leaves a provider with no turnId on one call per turn, appending new calls', async () => {
+    await parseWith([call('a'), call('b')], 'v1')
+    const again = await parseWith([call('a', { outputTokens: 9 }), call('b'), call('c')], 'v2 longer')
+    expect(shape(again)).toEqual([['synth-a'], ['synth-b'], ['synth-c']])
+    expect(again[0]!.calls[0]!.usage.outputTokens).toBe(9)
+    expect(again[0]!.userMessage).toBe('prompt a')
+  })
+
+  it('keeps a cached call the fresh parse no longer yields', async () => {
+    await parseWith([call('a', { turnId: 't1' }), call('b', { turnId: 't1' })], 'v1')
+    const pruned = await parseWith([call('b', { turnId: 't1' })], 'v2 longer')
+    expect(shape(pruned)).toEqual([['synth-a', 'synth-b']])
+    const regrouped = await parseWith([call('b', { turnId: 't1' }), call('c', { turnId: 't1' })], 'v3 longer still')
+    expect(shape(regrouped)).toEqual([['synth-b', 'synth-c'], ['synth-a']])
+  })
+})

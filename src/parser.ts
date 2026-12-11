@@ -4245,6 +4245,12 @@ export async function parseProviderSources(
             // fresh grouping wins, so the cache matches a cold parse.
             const freshTurnByKey = new Map<string, CachedTurn>()
             for (const t of turns) if (t.calls.length > 1) for (const c of t.calls) freshTurnByKey.set(c.deduplicationKey, t)
+            for (const t of existingEntry.turns) {
+              const fresh = freshTurnByKey.get(t.calls[0]?.deduplicationKey ?? '')
+              if (fresh && fresh.calls.length === t.calls.length && fresh.calls.every((c, i) => c.deduplicationKey === t.calls[i]!.deduplicationKey)) {
+                for (const c of fresh.calls) freshTurnByKey.delete(c.deduplicationKey)
+              }
+            }
             if (freshTurnByKey.size > 0) {
               const cachedByKey = new Map(existingEntry.turns.flatMap(t => t.calls).map(c => [c.deduplicationKey, c]))
               const placed = new Set<CachedTurn>()
