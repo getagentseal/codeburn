@@ -8,7 +8,7 @@ import { recordClaudePlan } from '../src/claude-identity.js'
 import { claudeConfigSourceId } from '../src/providers/claude.js'
 import { claudeAccounts, rememberedClaudeAccounts, removeClaudeAccount, renameClaudeAccount } from '../src/quota/accounts.js'
 import { fetchClaudeQuota } from '../src/quota/claude.js'
-import { collectQuota, hiddenAccountsNote, renderQuotaTable, type ProviderReader } from '../src/quota/index.js'
+import { collectQuota, hiddenAccountsNote, quotaCommandOptions, renderQuotaTable, type ProviderReader } from '../src/quota/index.js'
 import type { ProviderName, QuotaProvider } from '../src/quota/types.js'
 
 let home: string
@@ -139,6 +139,30 @@ describe('remembered Claude accounts', () => {
       expect(table.match(/Claude ·/g)).toHaveLength(1)
       expect(table).toMatch(/Weekly\s+│\s+40%/)
       expect(table).not.toContain('could not be reached')
+    } finally {
+      delete process.env.CLAUDE_CONFIG_DIRS
+    }
+  })
+
+  it('a run that reads only the first folder does not list an account signed in to another folder', async () => {
+    const work = join(home, '.claude-work')
+    mkdirSync(work)
+    process.env.CLAUDE_CONFIG_DIRS = [mainDir, work].join(delimiter)
+    signIn(mainDir, UUID_A)
+    signIn(work, UUID_B)
+    try {
+      await collectQuota({
+        readers: [{ id: 'claude', name: 'Claude', read: async () => connected('Pro', 0.4) }],
+        claudeProfileDetail: 'full', claudeToday: async () => new Map(), remember: true, now: () => T0,
+        claudeProfileReader: async () => connected('Max 5x', 0.8),
+      })
+      for (const options of [quotaCommandOptions({ json: true, tty: false }), quotaCommandOptions({ json: false, tty: false })]) {
+        const report = await collectQuota({ ...options, readers: [{ id: 'claude', name: 'Claude', read: async () => connected('Pro', 0.4) }], now: () => T1 })
+        expect(report.claudeAccounts).toBeUndefined()
+        const table = renderQuotaTable(report, { color: false, now: T1 })
+        expect(table).not.toContain('cannot tell which account')
+        expect(table).not.toContain('Max 5x')
+      }
     } finally {
       delete process.env.CLAUDE_CONFIG_DIRS
     }

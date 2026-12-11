@@ -544,7 +544,10 @@ async function rememberReadings(
     .filter(({ row, path }) => row.available && (row.windows?.length ?? 0) > 0 && !markers.get(path))
     .map(({ row, sourceId }) => [sourceId, row]))
   const hidden = new Map<string, number>()
-  const remembered = stored.filter(id => !current.has(id)).filter(id => {
+  // A run that reads only the first folder (the piped table, the dock's poll) cannot say an account is signed
+  // in to no folder: it may be signed in to one that was not read, so none is listed.
+  const someFolderUnread = claude.some(({ row }) => row.windows === undefined)
+  const remembered = stored.filter(id => !someFolderUnread && !current.has(id)).filter(id => {
     const folder = readings[CLAUDE_ACCOUNT_KEY + id]!.folder
     if (!folder || !liveUnknown.has(folder)) return true
     hidden.set(folder, (hidden.get(folder) ?? 0) + 1)
