@@ -1611,7 +1611,9 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
         hasHistory: group.hasHistory,
         rescued: () => rescueIfShipped(session, sessionBranches(session)),
         noHistory: group.noHistory,
-        hasFolder: group.folders[index] ?? false,
+        // A Copilot CLI session records its folder on the session, not on the
+        // project row it shares, as a Claude Code session's row records its own.
+        hasFolder: (group.folders[index] ?? false) || (inferSessionProvider(session) === 'copilot' && isTrustedAbsoluteWorkingDirectory(session.workingDirectory)),
       })
     }
   }

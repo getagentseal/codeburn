@@ -93,6 +93,7 @@ import { BASH_COMMAND_CAP, FILE_PATH_CAP } from './types.js'
 import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
+import { inferSessionProvider } from './session-output.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -5991,7 +5992,9 @@ function foldInto(existing: ProjectSummary, p: ProjectSummary): void {
 export function crossProviderProjectKey(p: ProjectSummary): string {
   const fromPath = normalizeAbsProjectPathKey(p.projectPath)
   if (fromPath) return `path:${fromPath}`
-  const wd = p.sessions.map(s => s.workingDirectory).find(w => typeof w === 'string' && w.trim())
+  // A Copilot session's folder is for yield and the session view, not for
+  // which row a project merges into (see the project grouping above).
+  const wd = p.sessions.filter(s => inferSessionProvider(s) !== 'copilot').map(s => s.workingDirectory).find(w => typeof w === 'string' && w.trim())
   if (wd) {
     const fromWd = normalizeAbsProjectPathKey(wd)
     if (fromWd) return `path:${fromWd}`

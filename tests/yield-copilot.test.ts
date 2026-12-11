@@ -103,3 +103,46 @@ it('judges a Copilot CLI session that edits and commits in its folder productive
   const { sessionId: _cc, cost: _c2, ...claudeVerdict } = byId.get('cc-uncommitted')!
   expect(copilotVerdict).toEqual(claudeVerdict)
 })
+
+// The same shapes as a Copilot and as a Claude Code session: the Claude Code
+// verdict is the oracle.
+it('gives a Copilot CLI session the verdict a Claude Code session of the same shape gets', async () => {
+  const repo = join(root, 'live')
+  mkdirSync(repo)
+  git(repo, ['init', '-q', '-b', 'main'])
+  git(repo, ['config', 'user.email', 't@example.com'])
+  git(repo, ['config', 'user.name', 'T'])
+  writeFileSync(join(repo, 'README.md'), 'live\n')
+  git(repo, ['add', '-A'])
+  git(repo, ['commit', '-q', '-m', 'chore: start'], at(-3600))
+
+  type Shape = { name: string; folder: (who: string) => string; tool: (folder: string) => { copilot: { name: string; arguments: Record<string, unknown> }; claude: { name: string; input: Record<string, unknown> } } }
+  const shapes: Shape[] = [
+    { name: 'read-gone', folder: who => join(root, `gone-read-${who}`), tool: () => ({ copilot: { name: 'rg', arguments: { pattern: 'x' } }, claude: { name: 'Grep', input: { pattern: 'x' } } }) },
+    { name: 'edit-gone', folder: who => join(root, `gone-edit-${who}`), tool: f => ({ copilot: { name: 'edit', arguments: { path: join(f, 'x.ts') } }, claude: { name: 'Edit', input: { file_path: join(f, 'x.ts'), old_string: 'a', new_string: 'b' } } }) },
+    { name: 'read-live', folder: () => repo, tool: f => ({ copilot: { name: 'view', arguments: { path: join(f, 'README.md') } }, claude: { name: 'Read', input: { file_path: join(f, 'README.md') } } }) },
+  ]
+  shapes.forEach((shape, k) => {
+    const offset = (k + 1) * 4 * 3600
+    const cpFolder = shape.folder('cp')
+    session(`cp-${shape.name}`, cpFolder, [{ id: 't1', ...shape.tool(cpFolder).copilot }], offset)
+    const ccFolder = shape.folder('cc')
+    const dir = join(root, 'claude', 'projects', `cc-${shape.name}`)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, `cc-${shape.name}.jsonl`), JSON.stringify({
+      type: 'assistant', sessionId: `cc-${shape.name}`, timestamp: at(offset + 2 * 3600 + 10), cwd: ccFolder,
+      message: { id: `cc-${shape.name}-m1`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5',
+        content: [{ type: 'tool_use', id: 'tu1', ...shape.tool(ccFolder).claude }], usage: { input_tokens: 100, output_tokens: 50 } },
+    }) + '\n')
+  })
+
+  const summary = await computeYield({ start: new Date(base - 86_400_000), end: new Date() }, 'all')
+  const verdict = (id: string) => {
+    const { sessionId: _id, cost: _cost, project: _project, ...rest } = summary.details.find(d => d.sessionId === id)!
+    return rest
+  }
+  expect(verdict('cc-read-gone')).toMatchObject({ category: 'untracked', reason: 'no-edits' })
+  expect(verdict('cc-edit-gone')).toMatchObject({ category: 'untracked', reason: 'folder-gone' })
+  expect(verdict('cc-read-live')).toMatchObject({ category: 'abandoned', state: 'no-commit' })
+  for (const shape of shapes) expect(verdict(`cp-${shape.name}`)).toEqual(verdict(`cc-${shape.name}`))
+})
