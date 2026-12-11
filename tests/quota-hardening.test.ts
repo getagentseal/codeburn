@@ -121,13 +121,39 @@ describe.skipIf(process.platform === 'win32')('on Windows the whole process tree
 })
 
 describe.skipIf(process.platform === 'win32')('where agy runs', () => {
-  it('starts in the system temp folder, never the folder quota was run from', async () => {
-    const dir = folder()
-    const script = join(dir, 'agy')
+  it('starts in the home folder, never the folder quota was run from or the shared temp folder', async () => {
+    const home = folder()
+    vi.stubEnv('HOME', home)
+    const script = join(folder(), 'agy')
     writeFileSync(script, '#!/bin/sh\npwd -P\n', { mode: 0o755 })
     const run = await cli.runAgyUsage(script, { PATH: '/usr/bin:/bin' }, { stopAfterMs: 5_000, killAfterMs: 300 })
-    expect(run.stdout.trim()).toBe(realpathSync(tmpdir()))
-    expect(run.stdout.trim()).not.toBe(realpathSync(process.cwd()))
+    expect(run.stdout.trim()).toBe(realpathSync(home))
+  })
+})
+
+describe('without a home folder agy is not started', () => {
+  const message = 'CodeBurn did not start the Antigravity CLI: it could not find your home folder, the only folder it starts it in. Check that HOME (USERPROFILE on Windows) names a folder that exists, then run this again.'
+
+  it.each([
+    ['that is missing', (dir: string) => join(dir, 'missing')],
+    ['that is relative', () => '.'],
+    ['that is empty', () => ''],
+  ])('a home folder %s: the row says so, and nothing is started or recorded', async (_case, home) => {
+    const dir = folder()
+    vi.stubEnv('HOME', home(dir))
+    vi.stubEnv('USERPROFILE', home(dir))
+    const runAgy = vi.fn(async () => ({ stdout: '', stderr: '', code: 0, timedOut: false }))
+    const record = vi.fn(async () => {})
+    const { toCommandProvider } = await import('../src/quota/index.js')
+    const row = toCommandProvider('antigravity', 'Antigravity', await cli.fetchAntigravityQuota({
+      platform: 'darwin', execFile: async () => ({ stdout: '' }), request: async () => null, findAgy: () => '/opt/bin/agy', runAgy,
+      cliAttempts: { last: async () => null, record },
+    }))
+    expect(runAgy).not.toHaveBeenCalled()
+    expect(record).not.toHaveBeenCalled()
+    expect(row).toMatchObject({ available: false, state: 'unavailable', message })
+    expect(row.error).toBeUndefined()
+    await expect(cli.runAgyUsage(join(dir, 'agy'), {}, { stopAfterMs: 5_000, killAfterMs: 300 })).rejects.toThrow(message)
   })
 })
 

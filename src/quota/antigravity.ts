@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto'
 import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -143,6 +143,18 @@ export function agyEnvironment(env: NodeJS.ProcessEnv, platform: string): NodeJS
 
 const PARENT_STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const
 
+const NO_HOME = 'CodeBurn did not start the Antigravity CLI: it could not find your home folder, the only folder it starts it in. Check that HOME (USERPROFILE on Windows) names a folder that exists, then run this again.'
+
+/// The person's own folder: never the repository `quota` was started from, nor a shared temp folder another user can write to.
+function agyHome(): string | null {
+  try {
+    const home = homedir()
+    return isAbsolute(home) && statSync(home).isDirectory() ? home : null
+  } catch {
+    return null
+  }
+}
+
 /// Asks to stop at `stopAfterMs`, kills `killAfterMs` later, and answers within a second after that
 /// even if something still holds the pipes. Once agy itself exits its output is used after a short grace. On POSIX agy leads its own process group and the whole
 /// group is stopped, so nothing it started outlives the run. While it runs, a CodeBurn told to stop
@@ -159,8 +171,9 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     let killTimer: NodeJS.Timeout | undefined
     let exitTimer: NodeJS.Timeout | undefined
     const posix = process.platform !== 'win32'
-    // A neutral folder, so agy never runs inside the repository `quota` was started from.
-    const child = spawn(file, ['usage', '--json'], { cwd: tmpdir(), env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
+    const cwd = agyHome()
+    if (!cwd) throw new Error(NO_HOME)
+    const child = spawn(file, ['usage', '--json'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
     if (child.pid) started?.(child.pid)
     let treeEnded = false
     const signal = (sig: NodeJS.Signals) => {
@@ -573,9 +586,12 @@ async function readAgyUsage(deps: AntigravityDeps, file: string, env: NodeJS.Pro
 }
 
 /// Disconnected with no error, like any other agy failure, so the dock does not read it as "reconnect".
-function storeFailure(error: unknown): QuotaProvider {
-  const line = error instanceof Error && error.message === STORE_NEWER ? STORE_NEWER : STORE_UNUSABLE
+function notStarted(line: string): QuotaProvider {
   return { ...empty('disconnected', 'unavailable'), footerLines: stepFooter([line]) }
+}
+
+function storeFailure(error: unknown): QuotaProvider {
+  return notStarted(error instanceof Error && error.message === STORE_NEWER ? STORE_NEWER : STORE_UNUSABLE)
 }
 
 function agyHash(file: string): string {
@@ -639,6 +655,7 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
     askedAt = lastAt
     fresh = false
   } else {
+    if (!agyHome()) return notStarted(NO_HOME)
     // Recorded before agy starts, so a CodeBurn killed mid-run still leaves an attempt that counts against the limit.
     // ponytail: two callers at the same instant can both start agy (one extra start at most); a lock file if that matters.
     const attempt: LastReading = { at: new Date(now).toISOString(), windows: [], source: 'cli', outcome: 'started', run: { agy: agyHash(agy) } }
