@@ -906,6 +906,27 @@ describe('Antigravity sessions in yield', () => {
     git(dir, ['commit', '-q', '-m', subject], at)
   }
 
+  it('judges a session placed by the folders its steps name as it judges one with no folder', async () => {
+    if (!isSqliteAvailable()) return
+    const work = join(home, 'work-repo')
+    repo(work)
+    const edit = (idx: number, status = 3): Step => ({ idx, at: T, status, tool: 'edit_file', args: { Path: join(work, 'src', 'a.ts') } })
+    await makeDb({ metadata: metadataBlob({}), gens: [[1]], steps: [edit(1)] }, 'antigravity', 'edited')
+    await makeDb({ metadata: metadataBlob({}), gens: [[1]], firstResponse: 2, steps: [edit(1, 7)] }, 'antigravity', 'edit-failed')
+    await makeDb({ metadata: metadataBlob({}), gens: [[1]], firstResponse: 3, steps: [{ idx: 1, at: T, tool: 'view_file', args: { AbsolutePath: join(work, 'base.txt') } }] }, 'antigravity', 'read-only')
+
+    const result = await computeYield({ start: new Date((T - 86_400) * 1000), end: new Date((T + 86_400) * 1000) }, 'antigravity')
+    const row = (id: string) => {
+      const d = result.details.find(x => x.sessionId === id)!
+      return { category: d.category, reason: d.reason, evidence: d.evidence, commitCount: d.commitCount }
+    }
+    expect(row('edited')).toEqual({ category: 'untracked', reason: 'not-committed', evidence: undefined, commitCount: 0 })
+    expect(row('edit-failed')).toEqual({ category: 'untracked', reason: 'not-committed', evidence: undefined, commitCount: 0 })
+    expect(row('read-only')).toEqual({ category: 'untracked', reason: 'no-edits', evidence: undefined, commitCount: 0 })
+    const sessions = (await parseAllSessions({ start: new Date((T - 86_400) * 1000), end: new Date((T + 86_400) * 1000) }, 'antigravity')).flatMap(p => p.sessions.map(s => [s.sessionId, p.projectPath]))
+    expect(Object.fromEntries(sessions)['edited']).toBe(join(work, 'src'))
+  })
+
   it('credits a command-line session by its git commit call and places an app session where it edited', async () => {
     if (!isSqliteAvailable()) return
     const cliRepo = join(home, 'cli-repo')

@@ -3056,6 +3056,7 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     toolWaitMs: call.toolWaitMs,
     ...(call.toolSteps ? { toolSteps: call.toolSteps } : {}),
     ...(call.failure ? { failure: call.failure } : {}),
+    ...(call.projectFromSteps ? { projectFromSteps: true as const } : {}),
     ...(call.generationMs !== undefined ? { generationMs: call.generationMs } : {}),
   }
 }
@@ -3239,6 +3240,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     toolWaitMs: call.toolWaitMs,
     ...(call.toolSteps ? { toolSteps: call.toolSteps } : {}),
     ...(call.failure ? { failure: call.failure } : {}),
+    ...(call.projectFromSteps ? { projectFromSteps: true as const } : {}),
     ...(call.generationMs !== undefined ? { generationMs: call.generationMs } : {}),
     ...(call.locAdded ? { locAdded: call.locAdded } : {}),
     ...(call.locRemoved ? { locRemoved: call.locRemoved } : {}),

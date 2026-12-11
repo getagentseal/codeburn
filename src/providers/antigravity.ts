@@ -2203,7 +2203,7 @@ export function antigravityFileUriPath(uri: string | undefined, windows = proces
 }
 
 // `cwd` only when the conversation recorded the folder, never from a URI found in text.
-type AntigravityWorkspace = { path?: string; cwd?: string; branch?: string }
+type AntigravityWorkspace = { path?: string; cwd?: string; branch?: string; fromSteps?: true }
 
 // Conversation metadata: #1 workspaces {#1 folder URI, #2 git root URI,
 // #4 branch}, #7 workspace URIs. Without them, an ACP conversation's .meta,
@@ -2559,12 +2559,14 @@ const READ_TOOLS: ReadonlySet<string> = new Set(['Read'])
 function placedBySteps(workspace: AntigravityWorkspace, calls: readonly ParsedProviderCall[], filePath: string): AntigravityWorkspace {
   if (workspace.cwd) return workspace
   const folder = side(() => antigravitySideData.folderFromSteps(calls, filePath))
-  return folder ? { ...workspace, path: folder } : workspace
+  return folder ? { ...workspace, path: folder, fromSteps: true } : workspace
 }
 
 function applyAntigravityProject(call: ParsedProviderCall, source: SessionSource, workspace: AntigravityWorkspace): void {
   if (workspace.branch) call.gitBranch = workspace.branch
   if (workspace.cwd) call.workingDirectory = workspace.cwd
+  if (workspace.fromSteps) call.projectFromSteps = true
+  else delete call.projectFromSteps
   const projectPath = workspace.path
   if (projectPath) {
     call.projectPath = projectPath

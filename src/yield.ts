@@ -1202,9 +1202,11 @@ function buildRepoGroups(
   const repoGroups = new Map<string, RepoGroup>()
   for (const project of projects) {
     for (const session of project.sessions) {
+      // A project taken from the folders a session's steps name groups the
+      // report; yield judges where the session worked from its steps alone.
       const sourcePath = identityMode === 'trusted-session-cwd'
         ? session.workingDirectory
-        : project.projectPath
+        : session.turns.some(turn => turn.assistantCalls.some(call => call.projectFromSteps)) ? undefined : project.projectPath
       const identity = isTrustedAbsoluteWorkingDirectory(sourcePath)
         ? resolveRepoIdentity(sourcePath, repoIdentityCache)
         : null

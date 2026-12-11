@@ -163,6 +163,7 @@ export type ParsedProviderCall = {
   // Antigravity: see ParsedApiCall.toolSteps / generationMs.
   toolSteps?: ToolStep[]
   failure?: CallFailure
+  projectFromSteps?: true
   generationMs?: number
 }
 

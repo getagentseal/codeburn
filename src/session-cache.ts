@@ -71,6 +71,7 @@ export type CachedCall = {
   // Antigravity: see ParsedApiCall.toolSteps / generationMs.
   toolSteps?: ToolStep[]
   failure?: CallFailure
+  projectFromSteps?: true
   generationMs?: number
   // Copilot session-store billing metadata. Plan math reads nanoAiu (1e9 = 1
   // credit). requestMultiplier stays capture-only. Omitted when the store's
@@ -1345,6 +1346,7 @@ function validateCall(c: unknown): c is CachedCall {
     && (o['toolSteps'] === undefined || (Array.isArray(o['toolSteps']) && (o['toolSteps'] as unknown[]).every(isToolStep)))
     && isOptionalNum(o['generationMs'])
     && (o['failure'] === undefined || (CALL_FAILURES as readonly unknown[]).includes(o['failure']))
+    && (o['projectFromSteps'] === undefined || o['projectFromSteps'] === true)
     && isOptionalNum(o['nanoAiu'])
     && isOptionalNum(o['requestMultiplier'])
     && isOptionalString(o['compactedAt'])

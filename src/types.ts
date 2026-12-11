@@ -178,6 +178,9 @@ export type ParsedApiCall = {
   toolSteps?: ToolStep[]
   /// Antigravity: the model call failed and recorded no tokens; why, one of CALL_FAILURES.
   failure?: CallFailure
+  /// Antigravity: the project was taken from the folders the steps name, not
+  /// recorded; it groups the report, and yield leaves it out.
+  projectFromSteps?: true
   generationMs?: number
   /// Supplementary accounting: this call's tokens/cost are real but the call is
   /// not a distinct behavioral request (copilot shutdown rollups and store rows
