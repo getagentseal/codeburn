@@ -59,8 +59,7 @@ function call(provider: string, timestamp: string, costUSD: number, n: number) {
   }
 }
 
-function project(provider: string, date: string, calls: number, costPerCall: number): ProjectSummary {
-  const ts = new Date(`${date}T12:00:00`).toISOString()
+function project(provider: string, date: string, calls: number, costPerCall: number, ts = new Date(`${date}T12:00:00`).toISOString()): ProjectSummary {
   const assistantCalls = Array.from({ length: calls }, (_, i) => call(provider, ts, costPerCall, i))
   const total = calls * costPerCall
   return {
@@ -252,5 +251,54 @@ describe('provider-filtered reads of a provider pending re-derive', () => {
     expect(parsedProviders()).toEqual(['copilot'])
     expect(await readFile(path, 'utf-8')).toBe(before.text)
     expect((await stat(path)).mtimeMs).toBe(before.mtimeMs)
+  })
+})
+
+describe('provider-filtered reads of a pending provider after a time-zone change', () => {
+  const zoneDate = (iso: string, tz: string) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso))
+  const periods = ['lifetime', '30days', 'month', 'today'] as const
+
+  async function copilotFigures() {
+    const out: Record<string, { calls: number; cost: number }> = {}
+    for (const period of periods) {
+      const d = await buildDurablePeriod(getDateRange(period), { provider: 'copilot' })
+      out[period] = { calls: d.data.calls, cost: d.data.cost }
+    }
+    return out
+  }
+
+  async function filteredAndFull(oldTz: string, ts: string) {
+    const old = zoneDate(ts, oldTz)
+    expect(old).not.toBe(zoneDate(ts, currentTzKey()))
+    const seed = () => seedOldCache(OLD_VERSION, {
+      tzKey: oldTz,
+      days: [cachedDay(SOURCES_GONE_DAY, { copilot: slice(5, 4) }), cachedDay(old, { copilot: slice(10, 8) })],
+    })
+    parseAllSessions.mockImplementation(async (range, provider = 'all') =>
+      filterProjectsByDateRange([project('copilot', '', 3, 1, ts)], range).filter(() => provider === 'all' || provider === 'copilot'))
+    await seed()
+    const filtered = await copilotFigures()
+    await rm(ROOT, { recursive: true, force: true })
+    await mkdir(ROOT, { recursive: true })
+    await seed()
+    await buildDurablePeriod(lifetime(), { provider: 'all' })
+    return { filtered, full: await copilotFigures() }
+  }
+
+  it('a zone ahead of the machine: filtered figures equal the full report in every period', async () => {
+    const oldTz = currentTzKey() === 'Pacific/Kiritimati' ? 'Pacific/Pago_Pago' : 'Pacific/Kiritimati'
+    const now = new Date()
+    const ts = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 20, 12)).toISOString()
+    const { filtered, full } = await filteredAndFull(oldTz, ts)
+    expect(filtered).toEqual(full)
+  })
+
+  it('a zone behind the machine, the call early today: filtered figures equal the full report in every period', async () => {
+    const oldTz = currentTzKey() === 'Pacific/Pago_Pago' ? 'Pacific/Kiritimati' : 'Pacific/Pago_Pago'
+    const now = new Date()
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    const ts = new Date(midnight + Math.min(60_000, Math.max(0, now.getTime() - midnight - 1000))).toISOString()
+    const { filtered, full } = await filteredAndFull(oldTz, ts)
+    expect(filtered).toEqual(full)
   })
 })

@@ -1869,11 +1869,37 @@ async function rederivedDays(
   return mergeDayEntries(freshDays, await withoutImportReplacedSlices(carriedBaseline), true, tzSubtraction, guardPartialSurvival, pendingRederive)
 }
 
+/// The tz-change re-derive's step over the baseline, given the fresh parse
+/// through now aggregated under the cache's OLD zone (see ensureCacheHydrated).
+function tzChangeStep(
+  baseline: DailyEntry[],
+  daysUnderOldTz: DailyEntry[],
+  sameConfig: boolean,
+): { carriedBaseline: DailyEntry[]; tzSubtraction: ReadonlyMap<string, ReadonlyMap<string, ProviderDaySlice>> | undefined } {
+  const freshUnderOldTz = buildTzSubtraction(daysUnderOldTz)
+  if (sameConfig) return { carriedBaseline: baseline, tzSubtraction: freshUnderOldTz }
+  const carriedBaseline = structuredClone(baseline)
+  for (const day of carriedBaseline) {
+    for (const [provider, slice] of Object.entries(day.providers)) {
+      const explained = freshUnderOldTz.get(day.date)?.get(provider)
+      if (explained && hasSliceData(explained)) subtractSliceFromDay(day, provider, slice)
+    }
+  }
+  return { carriedBaseline: carriedBaseline.filter(hasPositiveDayContent), tzSubtraction: undefined }
+}
+
 /// The cache as the complete re-derive would leave `provider`'s slices, built
 /// in memory from that provider's own fresh days over the backfill window (for
 /// cursor-agent, cursor's days too: the re-derive reads them). Other
-/// providers' slices and the file are untouched.
-export async function withProviderRederived(cache: DailyCache, provider: string, freshDays: DailyEntry[]): Promise<DailyCache> {
+/// providers' slices and the file are untouched. After a zone change,
+/// `tzChange` carries the provider's parse through now aggregated under the
+/// cache's old zone, for the same step the full re-derive applies.
+export async function withProviderRederived(
+  cache: DailyCache,
+  provider: string,
+  freshDays: DailyEntry[],
+  tzChange?: { daysUnderOldTz: DailyEntry[]; sameConfig: boolean },
+): Promise<DailyCache> {
   const sliceOf = (day: DailyEntry) => Object.hasOwn(day.providers, provider) ? day.providers[provider] : undefined
   const blank = (date: string): DailyEntry => ({
     date, cost: 0, savingsUSD: 0, calls: 0, sessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
@@ -1894,7 +1920,10 @@ export async function withProviderRederived(cache: DailyCache, provider: string,
     subtractSliceFromDay(rest, provider, slice)
     byDate.set(day.date, rest)
   }
-  for (const day of await rederivedDays(freshDays, baseline, new Set([provider]))) {
+  const { carriedBaseline, tzSubtraction } = tzChange
+    ? tzChangeStep(baseline, tzChange.daysUnderOldTz, tzChange.sameConfig)
+    : { carriedBaseline: baseline, tzSubtraction: undefined }
+  for (const day of await rederivedDays(freshDays, carriedBaseline, new Set([provider]), tzSubtraction, !tzChange || tzSubtraction !== undefined)) {
     const slice = sliceOf(day)
     if (!slice) continue
     const target = byDate.get(day.date) ?? blank(day.date)
@@ -2066,19 +2095,7 @@ export async function ensureCacheHydrated(
         // days written to the cache stay exactly the history days and today is
         // still owned by the caller's live parse.
         const wideProjects = await parseSessions({ start: backfillStart, end: now })
-        const freshUnderOldTz = buildTzSubtraction(aggregateDaysInTz(wideProjects, c.tzKey))
-        if (c.savingsConfigHash === savingsConfigHash) {
-          tzSubtraction = freshUnderOldTz
-        } else {
-          carriedBaseline = structuredClone(baseline)
-          for (const day of carriedBaseline) {
-            for (const [provider, slice] of Object.entries(day.providers)) {
-              const explained = freshUnderOldTz.get(day.date)?.get(provider)
-              if (explained && hasSliceData(explained)) subtractSliceFromDay(day, provider, slice)
-            }
-          }
-          carriedBaseline = carriedBaseline.filter(hasPositiveDayContent)
-        }
+        ;({ carriedBaseline, tzSubtraction } = tzChangeStep(baseline, aggregateDaysInTz(wideProjects, c.tzKey), c.savingsConfigHash === savingsConfigHash))
       }
       const pendingRederive = c.pendingRederive?.length ? new Set(c.pendingRederive) : undefined
       // Without the subtraction an old-zone slice is never a partial survivor

@@ -22,7 +22,7 @@ import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider } from './session-output.js'
 import { getDateRange } from './cli-date.js'
 import { activityStreak } from './streak.js'
-import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
+import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory } from './granular-history.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
@@ -267,11 +267,13 @@ export async function loadDailyCacheForProvider(provider: string): Promise<Daily
     start: new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS),
     end: new Date(new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - 1),
   }
-  const projects: ProjectSummary[] = []
-  for (const p of provider === 'cursor-agent' ? [provider, 'cursor'] : [provider]) {
-    projects.push(...await parseAllSessions(range, p, { includeAggregateOnly: true }))
-  }
-  return withProviderRederived(cache, provider, daysInRange(aggregateProjectsIntoDays(projects), range))
+  const providers = provider === 'cursor-agent' ? [provider, 'cursor'] : [provider]
+  const parse = async (r: DateRange) => (await Promise.all(providers.map(p => parseAllSessions(r, p, { includeAggregateOnly: true })))).flat()
+  const freshDays = daysInRange(aggregateProjectsIntoDays(await parse(range)), range)
+  const oldTz = cache.tzKey
+  if (oldTz === undefined || oldTz === currentTzKey()) return withProviderRederived(cache, provider, freshDays)
+  const daysUnderOldTz = aggregateProjectsIntoDays(await parse({ start: range.start, end: now }), (iso) => dateKeyInTz(iso, oldTz))
+  return withProviderRederived(cache, provider, freshDays, { daysUnderOldTz, sameConfig: cache.savingsConfigHash === getDailyCacheConfigHash() })
 }
 
 /**
