@@ -162,7 +162,7 @@ describe('6. labels are made safe for a terminal', () => {
 })
 
 describe('7. the store is private', () => {
-  it('writes the file 0600 inside a 0700 folder', async () => {
+  it('writes the file 0600 inside the 0700 folder it creates', async () => {
     await collectQuota({ readers: [{ id: 'codex', name: 'Codex', read: async () => ({ ...connected('Plus', 0.5), provider: 'codex' }) }], remember: true, now: () => T0 })
     expect(statSync(storeFile()).mode & 0o777).toBe(0o600)
     expect(statSync(cache).mode & 0o777).toBe(0o700)
