@@ -27,7 +27,7 @@ import { fetchGeminiQuota } from './gemini.js'
 import { fetchGrokQuota } from './grok.js'
 import { fetchGrokbotQuota, grokbotInstalled } from './grokbot.js'
 import { fetchKimiQuota } from './kimi.js'
-import { CLAUDE_ACCOUNT_KEY, loadLastReadings, saveLastReadings, toLastReading, type LastReading } from './last-reading.js'
+import { CLAUDE_ACCOUNT_KEY, MAX_READING_AGE_MS, loadLastReadings, saveLastReadings, toLastReading, type LastReading } from './last-reading.js'
 import { KEYCHAIN_TIMEOUT_MS, readKeychainPassword, type KeychainOutcome } from './security.js'
 import { footerHasStep, type ProviderName, type QuotaProvider } from './types.js'
 import type { DateRange } from '../types.js'
@@ -506,6 +506,8 @@ async function rememberReadings(
       return { row, marker, folder: marker ? sourceId : undefined, key: marker ? CLAUDE_ACCOUNT_KEY + marker : sourceId }
     }),
   ] as { row: QuotaCommandProvider | ClaudeProfileReport; marker?: string; folder?: string; key: string }[]
+  const fresh = (key: string) => !!readings[key] && now.getTime() - Date.parse(readings[key].at) <= MAX_READING_AGE_MS
+  const liveKeys = new Set(rows.filter(({ row }) => row.available).map(({ key }) => key))
   let changed = false
   for (const { row, key, folder } of rows) {
     if (row.windows === undefined) continue
@@ -525,7 +527,10 @@ async function rememberReadings(
         readings[key] = reading
         changed = true
       }
-    } else if (readings[key]) {
+    } else if (row.state === 'noLogin' && readings[key] && !liveKeys.has(key)) {
+      delete readings[key]
+      changed = true
+    } else if (fresh(key)) {
       row.lastReading = readings[key]
       if (key.startsWith('claude-config:')) {
         row.message = `${row.message ?? ''} CodeBurn cannot tell which Claude account is signed in here; the reading below is the last one kept for this folder.`.trim()
@@ -547,7 +552,7 @@ async function rememberReadings(
   // A run that reads only the first folder (the piped table, the dock's poll) cannot say an account is signed
   // in to no folder: it may be signed in to one that was not read, so none is listed.
   const someFolderUnread = claude.some(({ row }) => row.windows === undefined)
-  const remembered = stored.filter(id => !someFolderUnread && !current.has(id)).filter(id => {
+  const remembered = stored.filter(id => !someFolderUnread && !current.has(id) && fresh(CLAUDE_ACCOUNT_KEY + id)).filter(id => {
     const folder = readings[CLAUDE_ACCOUNT_KEY + id]!.folder
     if (!folder || !liveUnknown.has(folder)) return true
     hidden.set(folder, (hidden.get(folder) ?? 0) + 1)

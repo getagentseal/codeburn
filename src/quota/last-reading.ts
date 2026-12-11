@@ -24,6 +24,9 @@ export type LastReadings = Record<string, LastReading>
 /** Claude readings filed under the account marker (a hash), not the folder. */
 export const CLAUDE_ACCOUNT_KEY = 'claude-account:'
 
+/** No plan window is longer than a month, so a reading older than the longest month says nothing current. */
+export const MAX_READING_AGE_MS = 31 * 24 * 60 * 60_000
+
 const VERSION = 1
 
 function storePath(): string {

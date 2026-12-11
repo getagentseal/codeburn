@@ -9,6 +9,7 @@ import { claudeConfigSourceId } from '../src/providers/claude.js'
 import { claudeAccounts, rememberedClaudeAccounts, removeClaudeAccount, renameClaudeAccount } from '../src/quota/accounts.js'
 import { fetchClaudeQuota } from '../src/quota/claude.js'
 import { collectQuota, hiddenAccountsNote, quotaCommandOptions, renderQuotaTable, type ProviderReader } from '../src/quota/index.js'
+import { MAX_READING_AGE_MS } from '../src/quota/last-reading.js'
 import type { ProviderName, QuotaProvider } from '../src/quota/types.js'
 
 let home: string
@@ -232,5 +233,17 @@ describe('the hidden-accounts note', () => {
       { id: 'codex', name: 'Codex', read: async () => live('codex', '5-hour', { notes: ['Limit resets · 3 available · 2 usable now · latest banked reset granted 2d ago · next expires in 5d'] }) },
     ] })
     expect(renderQuotaTable(report, { color: false }) + '\n').toBe(readFileSync(new URL('./fixtures/quota-main-live-notes.txt', import.meta.url), 'utf8'))
+  })
+})
+
+describe('remembered accounts by age', () => {
+  it('lists an account last read within the maximum age and not one read before it', async () => {
+    signIn(mainDir, UUID_A)
+    await run(async () => connected('Pro', 0.4), T0)
+    signIn(mainDir, UUID_B)
+    const within = await run(async () => connected('Max 5x', 0.8), new Date(T0.getTime() + MAX_READING_AGE_MS))
+    expect(within.claudeAccounts?.map(account => account.id)).toEqual([A])
+    const past = await run(async () => connected('Max 5x', 0.8), new Date(T0.getTime() + MAX_READING_AGE_MS + 60_000))
+    expect(past.claudeAccounts).toBeUndefined()
   })
 })
