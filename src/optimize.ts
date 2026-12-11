@@ -1,23 +1,27 @@
 import chalk from 'chalk'
 import stripAnsi from 'strip-ansi'
 import { createHash } from 'crypto'
-import { open, readdir, stat, type FileHandle } from 'fs/promises'
+import { readdir, stat } from 'fs/promises'
 import { existsSync, statSync } from 'fs'
 import { basename, join } from 'path'
 import { homedir } from 'os'
 
 import { isReadShapedBashCommand } from './bash-utils.js'
+import { fileFacts, type FactsPass } from './scan-facts.js'
 import { EDIT_TOOLS } from './classifier.js'
-import { readSessionLines, readSessionFileSync } from './fs-utils.js'
+import { foldParsedLine, readSessionLines, readSessionFileSync } from './fs-utils.js'
 import { discoverAllSessions, providerDisplayName } from './providers/index.js'
 import { parseJsonlLine, shouldSkipLine } from './parser.js'
-import type { DateRange, ProjectSummary, SessionSummary } from './types.js'
+import type { DateRange, ParsedApiCall, ProjectSummary, SessionSummary } from './types.js'
+import { billableOutputTokens, cacheWriteCostPerToken, calculateCost, getModelCosts, getShortModelName, pricingModelAt, type ModelCosts } from './models.js'
 import { formatCost } from './currency.js'
 import { formatTokens } from './format.js'
+import { detectOneHourCacheUnused } from './optimize-one-hour-cache.js'
 import { recommendModelDefault, type ModelDefaultRecommendation } from './act/model-defaults.js'
 import { appliedFixGlyph, formatAppliedFix, type AppliedFix } from './act/types.js'
 import { isUserStartedSession, userStartedProjects } from './session-population.js'
 import { countSessions, inferSessionProvider, sessionBillableOutputTokens } from './session-output.js'
+import { sessionCacheHitPercent } from './sessions-report.js'
 import { aggregateFileChurn, buildCoachingNotes, scanUserCorrections, medianTimeToFirstEditMs, worstOneShotCategory, type ReworkedFile } from './workflow-insights.js'
 
 // ============================================================================
@@ -117,6 +121,9 @@ const LOW_CACHE_HIT_MIN_INPUT_TOKENS = CONTEXT_BLOAT_MIN_INPUT_TOKENS
 const LOW_CACHE_HIT_MIN_CALLS = 5
 const LOW_CACHE_HIT_PREVIEW = 5
 const WORTH_IT_MIN_COST_USD = 2
+const PREMIUM_MIN_USD = 1
+const PREMIUM_HIGH_USD = 20
+const PREMIUM_MEDIUM_USD = 5
 const WORTH_IT_NO_EDIT_MIN_COST_USD = 3
 // A zero-edit session's full cost is an upper bound on recoverable waste, not
 // a point estimate, so use a bounded fraction for honest savings numbers.
@@ -181,6 +188,13 @@ const DEFER_THRESHOLD_DEFAULT_PERCENT = 10
 const DEFER_THRESHOLD_MAX_PERCENT = 100
 const DEFER_THRESHOLD_MIN_TOKENS_PER_SESSION = 5_000
 const DEFER_THRESHOLD_MEDIUM_IMPACT_TOKENS = 200_000
+// Idle compaction only fires once the context reaches this threshold, so a window at or below it blocks it: https://code.claude.com/docs/en/settings-reference.md#idlecompaction
+const IDLE_COMPACT_DEFAULT_MIN_TOKENS = 200_000
+const IDLE_COMPACT_FLOOR_TOKENS = 100_000
+const IDLE_COMPACTION_MIN_VERSION = '2.1.290'
+const AUTO_COMPACT_WINDOW_MAX_TOKENS = 1_000_000
+const AUTO_COMPACT_WINDOW_VAR = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
+const IDLE_COMPACT_MIN_TOKENS_VAR = 'CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS'
 // "recurring-context": the same block opening session after session. 1.5 KB
 // is roughly 400 tokens at BASH_TOKENS_PER_CHAR — below that a repeated
 // opener costs too little to be worth a habit change, and five sessions is
@@ -366,12 +380,16 @@ export type FindingId =
   | 'context-heavy-sessions'
   | 'cost-outliers'
   | 'low-cache-hit-sessions'
+  | 'one-hour-cache-unused'
   | 'claude-md-too-long'
   | 'bash-output-cap'
   | 'unused-agents'
   | 'unused-skills'
   | 'unused-commands'
   | 'recurring-context'
+  | 'fast-mode-background'
+  | 'long-context-premium'
+  | 'idle-compaction-blocked'
 
 /// How a finding is meant to be acted on:
 /// - `fix`   CodeBurn can write the change itself (`codeburn optimize --apply`)
@@ -405,12 +423,16 @@ export const FINDING_CLASS: Record<FindingId, FindingClass> = {
   'context-heavy-sessions': 'keep',  // context-heavy work is often load-bearing
   'cost-outliers': 'nudge',
   'low-cache-hit-sessions': 'nudge',
+  'one-hour-cache-unused': 'nudge',
   'claude-md-too-long': 'nudge',     // trimming is a judgement call, not a rule block
   'bash-output-cap': 'fix',
   'unused-agents': 'fix',
   'unused-skills': 'fix',
   'unused-commands': 'fix',
   'recurring-context': 'nudge',
+  'fast-mode-background': 'nudge',  // some runs pay for speed on purpose
+  'long-context-premium': 'keep',   // the context may be needed
+  'idle-compaction-blocked': 'nudge',
 }
 
 /// Ids whose plan is built from the `apply` payload: without it the plan
@@ -446,6 +468,7 @@ export const FINDING_BASIS: Record<FindingId, FindingBasis> = {
   'context-heavy-sessions': 'measured',    // counted input/cache tokens above the target ratio
   'cost-outliers': 'measured',             // counted session tokens above the peer average
   'low-cache-hit-sessions': 'estimated',   // counted tokens below the target hit ratio x read discount
+  'one-hour-cache-unused': 'measured',     // counted one-hour write tokens x their own 60% premium
   'claude-md-too-long': 'estimated',       // lines x CLAUDEMD_TOKENS_PER_LINE
   'bash-output-cap': 'estimated',          // chars x BASH_TOKENS_PER_CHAR
   'unused-agents': 'estimated',            // count x TOKENS_PER_AGENT_DEF
@@ -455,6 +478,9 @@ export const FINDING_BASIS: Record<FindingId, FindingBasis> = {
   // system prompt, tool schemas and CLAUDE.md in with the pasted block, so
   // nothing counted isolates the block. Its size is modelled from its bytes.
   'recurring-context': 'estimated',        // block chars x BASH_TOKENS_PER_CHAR x repeats
+  'fast-mode-background': 'measured',     // priced calls, fast minus standard
+  'long-context-premium': 'measured',     // priced calls, tier minus base rates
+  'idle-compaction-blocked': 'estimated',  // config conflict, no tokens counted
 }
 
 /// Scope label for a setting that lives in ~/.zshrc / ~/.bashrc. The MCP
@@ -491,6 +517,14 @@ export const CLASS_HEADERS: Record<FindingClass, string> = {
 
 export type ClassTotals = { tokensSaved: number; savingsUSD: number; count: number }
 
+/// A finding's dollars for `tokens` of its `tokensSaved` (the whole finding by
+/// default): its own `savingsUSD` scaled to that share, else the blended rate.
+export function findingUSD(f: WasteFinding, costRate: number, tokens = f.tokensSaved): number {
+  if (f.savingsUSD === undefined) return tokens * costRate
+  if (tokens === f.tokensSaved) return f.savingsUSD
+  return f.tokensSaved > 0 ? f.savingsUSD * (tokens / f.tokensSaved) : 0
+}
+
 export function classTotals(findings: WasteFinding[], costRate: number): Record<FindingClass, ClassTotals> {
   const totals: Record<FindingClass, ClassTotals> = {
     fix: { tokensSaved: 0, savingsUSD: 0, count: 0 },
@@ -508,7 +542,7 @@ export function classTotals(findings: WasteFinding[], costRate: number): Record<
     const tokens = cls === 'fix' ? f.applyTokensSaved ?? f.tokensSaved : f.tokensSaved
     const t = totals[cls]
     t.tokensSaved += tokens
-    t.savingsUSD += tokens * costRate
+    t.savingsUSD += findingUSD(f, costRate, tokens)
     t.count++
   }
   return totals
@@ -519,7 +553,8 @@ export function classTotals(findings: WasteFinding[], costRate: number): Record<
 export function classHeaderLine(cls: FindingClass, totals: ClassTotals, costRate: number): string {
   const cost = costRate > 0 ? ` (~${formatCost(totals.savingsUSD)})` : ''
   const suffix = cls === 'fix' ? ' — codeburn optimize --apply' : ''
-  return `${CLASS_HEADERS[cls]} · ~${formatTokens(totals.tokensSaved)} tokens${cost} · ${totals.count} finding${totals.count === 1 ? '' : 's'}${suffix}`
+  const figure = totals.tokensSaved > 0 || totals.savingsUSD > 0 ? ` · ~${formatTokens(totals.tokensSaved)} tokens${cost}` : ''
+  return `${CLASS_HEADERS[cls]}${figure} · ${totals.count} finding${totals.count === 1 ? '' : 's'}${suffix}`
 }
 
 // Cause taxonomy for defer-enable plans (mcp-deferral-off findings).
@@ -570,6 +605,10 @@ export type WasteFinding = {
   /// command (for example, connector guidance beside a local MCP removal).
   /// Internal apply UI metadata; the stable optimize JSON mapper omits it.
   manualFollowUp?: { label: string; text: string }
+  /// Dollars priced from the calls the finding points at (their own model
+  /// rates or real cost). Absent: `tokensSaved` at the blended `costRate`.
+  /// Read through `findingUSD`.
+  savingsUSD?: number
   fix: WasteAction
   trend?: Trend
   apply?: FindingApply
@@ -646,6 +685,7 @@ export type ToolCall = {
 export type ApiCallMeta = {
   cacheCreationTokens: number
   version: string
+  sessionId?: string
   tsMs?: number
   recent?: boolean
 }
@@ -664,7 +704,7 @@ type ScanData = {
   toolCalls: ToolCall[]
   projectCwds: Set<string>
   apiCalls: ApiCallMeta[]
-  userMessages: string[]
+  commandNames: string[]
   openers: SessionOpener[]
 }
 
@@ -676,16 +716,18 @@ function cappedString(value: unknown, cap = OPTIMIZE_FIELD_CAP): string | undefi
   return typeof value === 'string' ? value.slice(0, cap) : undefined
 }
 
-function compactOptimizeInput(name: string, input: unknown): Record<string, unknown> {
+export function compactOptimizeInput(name: string, input: unknown): Record<string, unknown> {
   if (!input || typeof input !== 'object') return {}
   const raw = input as Record<string, unknown>
   if (isReadTool(name)) {
     const filePath = cappedString(raw['file_path'], OPTIMIZE_TEXT_CAP)
     return filePath ? { file_path: filePath } : {}
   }
+  // Only whether the command reads is ever asked of it, so that is all a call
+  // keeps: the command text was most of what a scan held.
   if (BASH_TOOL_NAMES.has(name)) {
     const command = cappedString(raw['command'], OPTIMIZE_TEXT_CAP)
-    return command ? { command } : {}
+    return command && isReadShapedBashCommand(command) ? { readShaped: true } : {}
   }
   if (name === 'Agent' || name === 'Task') {
     const subagentType = cappedString(raw['subagent_type'])
@@ -752,7 +794,7 @@ type ScanFileResult = {
   calls: ToolCall[]
   cwds: string[]
   apiCalls: ApiCallMeta[]
-  userMessages: string[]
+  commandNames: string[]
   openers: SessionOpener[]
 }
 
@@ -824,7 +866,8 @@ export async function scanJsonlFile(
 /// lets one entry serve every period.
 type ScanFileRecord = {
   calls: ToolCall[]
-  cwds: Array<{ value: string; tsMs: number }>
+  /// Consecutive lines naming the same cwd, with the instant of each.
+  cwds: Array<{ value: string; tsMs: number[] }>
   apiCalls: Array<{ call: ApiCallMeta; versionIndex: number }>
   /// The version each line carried, in order, one entry per CHANGE of version:
   /// a run of lines repeating one version collapses to a single event whose
@@ -834,7 +877,9 @@ type ScanFileRecord = {
   /// file that changed version partway through resolves exactly as a scan
   /// carrying that range would have.
   versionEvents: Array<{ version: string; anchor: string | null }>
-  users: Array<{ tsMs: number; messages: string[]; opener: SessionOpener | null }>
+  /// Each user entry that carried text: the slash commands it names, which is
+  /// all of its text a detector reads, and its opening block when it is one.
+  users: Array<{ tsMs: number; commands: string[]; opener: SessionOpener | null }>
   /// A line marking the file as a sidechain qualifies unless the range filter
   /// would have skipped it: `always` is one that can never be skipped, `maxTs`
   /// the latest timestamp among those that can.
@@ -876,9 +921,9 @@ async function scanFileRecord(
   const carry = resume ? { ...resume.carry } : emptyCarry()
   const sessionId = basename(filePath, '.jsonl')
 
-  // Tracks the byte after the last complete line, so a partial line left by a
-  // writer mid-append is never consumed and is re-read whole next time.
-  const tracker = { lastCompleteLineOffset: resume?.fromOffset ?? 0 }
+  // Tracks the byte after the last line folded, where the next read resumes
+  // (see foldParsedLine for a last line still missing its newline).
+  const tracker: { lastCompleteLineOffset: number; unterminatedLineEnd?: number } = { lastCompleteLineOffset: resume?.fromOffset ?? 0 }
   const lines = readSessionLines(filePath, undefined, {
     largeLineAsBuffer: true,
     byteOffsetTracker: tracker,
@@ -888,7 +933,7 @@ async function scanFileRecord(
     if (typeof line === 'string' && !line.trim()) continue
     if (Buffer.isBuffer(line) && line.length === 0) continue
     const parsed = parseJsonlLine(line)
-    if (!parsed) continue
+    if (!parsed || !foldParsedLine(tracker, parsed)) continue
     const entry = parsed as Record<string, unknown>
     const skipTs = skipTimestampOf(entry)
 
@@ -914,7 +959,11 @@ async function scanFileRecord(
     const ts = typeof entry.timestamp === 'string' ? entry.timestamp : undefined
     const tsMs = ts === undefined ? Number.NaN : Date.parse(ts)
 
-    if (entry.cwd && typeof entry.cwd === 'string') record.cwds.push({ value: entry.cwd, tsMs })
+    if (entry.cwd && typeof entry.cwd === 'string') {
+      const run = record.cwds[record.cwds.length - 1]
+      if (run && run.value === entry.cwd) run.tsMs.push(tsMs)
+      else record.cwds.push({ value: entry.cwd, tsMs: [tsMs] })
+    }
 
     if (entry.type === 'user') {
       const msg = entry.message as Record<string, unknown> | undefined
@@ -943,7 +992,7 @@ async function scanFileRecord(
       }
       // An entry with no text at all is not recorded: the opening block is the
       // first user message that carries text, and this one never claims it.
-      if (messages.length > 0) record.users.push({ tsMs, messages, opener })
+      if (messages.length > 0) record.users.push({ tsMs, commands: messages.flatMap(commandNames), opener })
       continue
     }
 
@@ -955,7 +1004,7 @@ async function scanFileRecord(
       const cacheCreate = (usage.cache_creation_input_tokens as number) ?? 0
       if (cacheCreate > 0) {
         record.apiCalls.push({
-          call: { cacheCreationTokens: cacheCreate, version: carry.version, tsMs },
+          call: { cacheCreationTokens: cacheCreate, version: carry.version, sessionId, tsMs },
           versionIndex: record.versionEvents.length,
         })
       }
@@ -1032,7 +1081,7 @@ function projectRecord(record: ScanFileRecord, dateRange: DateRange | undefined)
     calls.push(call)
   }
   const cwds: string[] = []
-  for (const cwd of record.cwds) if (within(cwd.tsMs)) cwds.push(cwd.value)
+  for (const run of record.cwds) for (const tsMs of run.tsMs) if (within(tsMs)) cwds.push(run.value)
   const apiCalls: ApiCallMeta[] = []
   // The version a call carried is the last version line before it that the
   // range's own skip threshold would have left in place. Resolved for every
@@ -1051,18 +1100,18 @@ function projectRecord(record: ScanFileRecord, dateRange: DateRange | undefined)
     versions.push(versionBefore[entry.versionIndex]!)
     apiCalls.push(entry.call)
   }
-  const userMessages: string[] = []
+  const commandNamesInRange: string[] = []
   const openers: SessionOpener[] = []
   let sawUserText = false
   for (const user of record.users) {
     if (!within(user.tsMs)) continue
-    for (const message of user.messages) userMessages.push(message)
+    for (const name of user.commands) commandNamesInRange.push(name)
     if (!sawUserText) {
       sawUserText = true
       if (user.opener) openers.push(user.opener)
     }
   }
-  return { result: { calls, cwds, apiCalls, userMessages, openers }, sidechain: isSidechain, versions }
+  return { result: { calls, cwds, apiCalls, commandNames: commandNamesInRange, openers }, sidechain: isSidechain, versions }
 }
 
 // The session scan reads Claude Code transcripts only, so a `--provider` that
@@ -1078,11 +1127,10 @@ export function providerCoversClaude(provider?: string): boolean {
 // for. The scan re-read every Claude transcript overlapping the period on every
 // request - about six of the seven seconds a desktop period switch cost - while
 // all but the handful of files written since the last request produce exactly
-// the same result. An unchanged file is served as it is; a file that only grew
-// is read from the byte after the last complete line the previous read consumed
-// and the new lines are merged in, which is what keeps a live transcript from
-// costing its whole length on every request. Anything else - a file that shrank,
-// or whose opening bytes changed - is read in full. The recency flag is stamped
+// the same result. An unchanged file is served as it is; any other comes from
+// the stored record (scan-facts.ts), which reads only what a file appended since
+// it was stored, so a live transcript does not cost its whole length on every
+// request, and a new process does not re-read the corpus. The recency flag is stamped
 // afterwards, so a kept result is not pinned to the cutoff it was first scanned
 // under. Bounded by bytes with age and least-recently-used eviction, like the
 // shard memo.
@@ -1092,27 +1140,17 @@ export function providerCoversClaude(provider?: string): boolean {
 // which then drops every memo and hands the next request a cold scan.
 const SCAN_RETAINED_FACTOR = 1.8
 const CALL_SAMPLE_STRIDE = 16
-// How recently a file must have been written to be worth the digest that lets a
-// later read resume from an offset.
-const SCAN_RESUMABLE_AGE_MS = 24 * 60 * 60 * 1000
 // The desktop rotates through six named periods; holding a selection for each
 // of them per file is references only, and past that the oldest is dropped.
 const MAX_PROJECTIONS_PER_FILE = 6
 const SCAN_MEMO_MAX_BYTES = 160 * 1024 * 1024
 const SCAN_MEMO_MAX_AGE_MS = 10 * 60 * 1000
-// `head` is the digest of the file's first bytes as of the stored offset: the
-// cheapest proof that the bytes already consumed are still the same bytes, and
-// the one an in-place rewrite that happens to grow the file cannot fake.
-const SCAN_HEAD_BYTES = 4096
 type ScanMemoEntry = {
   record: ScanFileRecord
   // Least-recently-used order; `bytes` below counts these too.
   projections: Map<string, ScanProjection>
-  carry: ScanCarry
-  offset: number
   size: number
   mtimeMs: number
-  head: string
   /// The record plus every selection currently held for it.
   bytes: number
   usedAt: number
@@ -1149,7 +1187,8 @@ export function evictScanFileMemo(now: number, maxBytes: number = SCAN_MEMO_MAX_
 /// plus a flat per-record overhead, scaled by the measured retention factor,
 /// tracks the real footprint closely enough to bound it.
 function scanResultBytes(record: ScanFileRecord): number {
-  let bytes = record.apiCalls.length * 96 + record.cwds.length * 80
+  let bytes = record.apiCalls.length * 96
+  for (const run of record.cwds) bytes += 80 + run.tsMs.length * 8
   // Sampled, not exhaustive: measuring every tool input meant serializing the
   // whole corpus on every scan, which cost more than the memo saved.
   let sampled = 0
@@ -1162,34 +1201,17 @@ function scanResultBytes(record: ScanFileRecord): number {
   bytes += record.calls.length * (128 + averageInput)
   for (const user of record.users) {
     bytes += 96
-    for (const message of user.messages) bytes += message.length
+    for (const name of user.commands) bytes += name.length
     if (user.opener) bytes += user.opener.preview.length + 96
   }
   return Math.round(bytes * SCAN_RETAINED_FACTOR)
 }
 
-/// Digest of a file's opening bytes, or null when they cannot be read.
-async function headDigest(filePath: string): Promise<string | null> {
-  let handle: FileHandle
-  try {
-    handle = await open(filePath, 'r')
-  } catch { return null }
-  try {
-    const buffer = Buffer.allocUnsafe(SCAN_HEAD_BYTES)
-    const { bytesRead } = await handle.read(buffer, 0, SCAN_HEAD_BYTES, 0)
-    return createHash('sha256').update(buffer.subarray(0, bytesRead)).digest('hex')
-  } catch {
-    return null
-  } finally {
-    await handle.close()
-  }
-}
-
 /// What one range's selection costs to keep: slots holding references, not the
 /// items themselves, which is the whole reason a period can have its own.
 function projectionBytes(projection: ScanProjection): number {
-  const { calls, cwds, apiCalls, userMessages, openers } = projection.result
-  const slots = calls.length + cwds.length + apiCalls.length + userMessages.length
+  const { calls, cwds, apiCalls, commandNames, openers } = projection.result
+  const slots = calls.length + cwds.length + apiCalls.length + commandNames.length
     + openers.length + projection.versions.length
   return slots * 24
 }
@@ -1222,6 +1244,78 @@ function rangeProjection(entry: ScanMemoEntry, dateRange: DateRange | undefined,
   return useProjection(projection, recentCutoffMs)
 }
 
+/// The stored form of a file's record (scan-facts.ts). Per-call session and
+/// project are the file's own, so they are not repeated; an instant that did not
+/// parse is NaN in memory and null in JSON, so it is written as null and read
+/// back as NaN, never as 0.
+type StoredScan = {
+  project: string
+  carry: ScanCarry
+  sidechainAlways: boolean
+  sidechainMaxTs: string | null
+  versionEvents: ScanFileRecord['versionEvents']
+  calls: Array<[name: string, input: Record<string, unknown>, tsMs: number | null]>
+  cwds: Array<[value: string, tsMs: Array<number | null>]>
+  apiCalls: Array<[cacheCreationTokens: number, tsMs: number | null, versionIndex: number]>
+  users: Array<[tsMs: number | null, commands: string[], opener: SessionOpener | null]>
+}
+
+const storedMs = (tsMs: number | undefined): number | null => tsMs === undefined || Number.isNaN(tsMs) ? null : tsMs
+const loadedMs = (tsMs: number | null): number => tsMs === null ? Number.NaN : tsMs
+
+function storeScan(project: string, pass: ScanPass): FactsPass<StoredScan> {
+  const { record, carry } = pass
+  return {
+    offset: pass.offset,
+    facts: {
+      project,
+      carry,
+      sidechainAlways: record.sidechainAlways,
+      sidechainMaxTs: record.sidechainMaxTs,
+      versionEvents: record.versionEvents,
+      calls: record.calls.map(c => [c.name, c.input, storedMs(c.tsMs)]),
+      cwds: record.cwds.map(run => [run.value, run.tsMs.map(storedMs)]),
+      apiCalls: record.apiCalls.map(a => [a.call.cacheCreationTokens, storedMs(a.call.tsMs), a.versionIndex]),
+      users: record.users.map(u => [storedMs(u.tsMs), u.commands, u.opener]),
+    },
+  }
+}
+
+function loadScan(filePath: string, stored: StoredScan): { record: ScanFileRecord; carry: ScanCarry } {
+  const sessionId = basename(filePath, '.jsonl')
+  const { project } = stored
+  return {
+    carry: { ...stored.carry },
+    record: {
+      calls: stored.calls.map(([name, input, tsMs]) => ({ name, input, sessionId, project, tsMs: loadedMs(tsMs) })),
+      cwds: stored.cwds.map(([value, tsMs]) => ({ value, tsMs: tsMs.map(loadedMs) })),
+      apiCalls: stored.apiCalls.map(([cacheCreationTokens, tsMs, versionIndex]) => ({
+        call: { cacheCreationTokens, version: '', sessionId, tsMs: loadedMs(tsMs) },
+        versionIndex,
+      })),
+      versionEvents: stored.versionEvents.map(e => ({ ...e })),
+      users: stored.users.map(([tsMs, commands, opener]) => ({ tsMs: loadedMs(tsMs), commands, opener })),
+      sidechainAlways: stored.sidechainAlways,
+      sidechainMaxTs: stored.sidechainMaxTs,
+    },
+  }
+}
+
+/// A file's record from the facts store, scanned (or resumed) only when the
+/// stored one no longer matches the file. Always read back through the stored
+/// form, so a record served from disk is the very one a fresh scan would use.
+async function storedRecord(filePath: string, project: string): Promise<ScanFileRecord> {
+  const stored = await fileFacts<StoredScan>('optimize', filePath, async resume => {
+    if (resume && resume.facts.project === project) {
+      const { record, carry } = loadScan(filePath, resume.facts)
+      return storeScan(project, await scanFileRecord(filePath, project, { fromOffset: resume.fromOffset, carry, into: record }))
+    }
+    return storeScan(project, await scanFileRecord(filePath, project))
+  })
+  if (stored.project !== project) return (await scanFileRecord(filePath, project)).record
+  return loadScan(filePath, stored).record
+}
+
 export async function scanJsonlFileMemoized(
   filePath: string,
   project: string,
@@ -1241,39 +1335,18 @@ export async function scanJsonlFileMemoized(
     scanFileMemo.set(key, hit)
     return rangeProjection(hit, dateRange, recentCutoffMs)
   }
-
-  // Only growth past a still-intact head can be read as an append. A file that
-  // shrank, or whose offset now sits past its end, is a different file as far
-  // as this scan is concerned and is read from the top.
-  let resume: { fromOffset: number; carry: ScanCarry; into: ScanFileRecord } | undefined
-  if (hit && hit.head !== '' && identity.size > hit.size && hit.offset <= identity.size) {
-    const head = await headDigest(filePath)
-    if (head !== null && head === hit.head) {
-      resume = { fromOffset: hit.offset, carry: hit.carry, into: hit.record }
-    }
-  }
   if (hit) {
     scanFileMemo.delete(key)
     scanFileMemoBytes -= hit.bytes
   }
 
-  const pass = await scanFileRecord(filePath, project, resume)
-  // Only a file that could still be written to is worth a head digest. Digesting
-  // every file in the window meant opening the whole corpus a second time on
-  // every scan, which cost more than the resume it enables; a file untouched for
-  // a day that then grows simply gets a full read.
-  const mayGrow = now - identity.mtimeMs < SCAN_RESUMABLE_AGE_MS
-  const head = resume ? hit!.head : mayGrow ? await headDigest(filePath) : null
-  if (head === null && mayGrow) return useProjection(projectRecord(pass.record, dateRange), recentCutoffMs)
-  const bytes = scanResultBytes(pass.record)
+  const record = await storedRecord(filePath, project)
+  const bytes = scanResultBytes(record)
   const entry: ScanMemoEntry = {
-    record: pass.record,
+    record,
     projections: new Map(),
-    carry: pass.carry,
-    offset: pass.offset,
     size: identity.size,
     mtimeMs: identity.mtimeMs,
-    head: head ?? '',
     bytes,
     usedAt: now,
   }
@@ -1285,13 +1358,13 @@ export async function scanJsonlFileMemoized(
 
 async function scanSessions(dateRange?: DateRange, provider?: string): Promise<ScanData> {
   if (!providerCoversClaude(provider)) {
-    return { toolCalls: [], projectCwds: new Set(), apiCalls: [], userMessages: [], openers: [] }
+    return { toolCalls: [], projectCwds: new Set(), apiCalls: [], commandNames: [], openers: [] }
   }
   const sources = await discoverAllSessions('claude')
   const allCalls: ToolCall[] = []
   const allCwds = new Set<string>()
   const allApiCalls: ApiCallMeta[] = []
-  const allUserMessages: string[] = []
+  const allCommandNames: string[] = []
   const allOpeners: SessionOpener[] = []
 
   const tasks: Array<{ file: string; project: string; identity: { size: number; mtimeMs: number } | null }> = []
@@ -1310,17 +1383,22 @@ async function scanSessions(dateRange?: DateRange, provider?: string): Promise<S
   // reads the same window and a memoized file is stamped with the same verdict
   // a freshly read one would get.
   const recentCutoffMs = Date.now() - RECENT_WINDOW_MS
-  await runWithConcurrency(tasks, FILE_READ_CONCURRENCY, async ({ file, project, identity }) => {
-    const { calls, cwds, apiCalls, userMessages, openers } =
-      await scanJsonlFileMemoized(file, project, dateRange, identity, recentCutoffMs)
+  // Joined in discovery order, not in the order the reads finish: sums, ties in
+  // the previews and which settings file wins all follow this order, so a join
+  // by completion made two runs over the same files disagree.
+  const results: ScanFileResult[] = new Array(tasks.length)
+  await runWithConcurrency(tasks.map((task, slot) => ({ ...task, slot })), FILE_READ_CONCURRENCY, async ({ file, project, identity, slot }) => {
+    results[slot] = await scanJsonlFileMemoized(file, project, dateRange, identity, recentCutoffMs)
+  })
+  for (const { calls, cwds, apiCalls, commandNames, openers } of results) {
     allCalls.push(...calls)
     for (const cwd of cwds) allCwds.add(cwd)
     allApiCalls.push(...apiCalls)
-    allUserMessages.push(...userMessages)
+    allCommandNames.push(...commandNames)
     allOpeners.push(...openers)
-  })
+  }
 
-  return { toolCalls: allCalls, projectCwds: allCwds, apiCalls: allApiCalls, userMessages: allUserMessages, openers: allOpeners }
+  return { toolCalls: allCalls, projectCwds: allCwds, apiCalls: allApiCalls, commandNames: allCommandNames, openers: allOpeners }
 }
 
 // ============================================================================
@@ -1344,7 +1422,9 @@ function isReadTool(name: string): boolean {
 
 type McpConfigEntry = {
   normalized: string
-  original: string
+  // Every config name that maps to this namespace: "a.b" and "a:b" both
+  // become "a_b", but each is its own key a plan has to find.
+  originals: string[]
   mtime: number
   // Config files where this server entry carries `"alwaysLoad": true`
   // (union across all readable scopes, so the hygiene fix can name every
@@ -1354,14 +1434,31 @@ type McpConfigEntry = {
   alwaysLoadPaths: string[]
 }
 
-// `homeDir` is injectable for tests (mirrors src/act/plans.ts PlanContext);
-// production callers omit it.
-export function loadMcpConfigs(projectCwds: Iterable<string>, homeDir = homedir()): Map<string, McpConfigEntry> {
+/// A server's name as Claude Code writes it into tool names (mcp__<name>__tool):
+/// every character outside letters, digits, "_" and "-" becomes "_".
+export function mcpNamespace(name: string): string {
+  return name.replace(/[^A-Za-z0-9_-]/g, '_')
+}
+
+/// The server half of an mcp__<server>__<tool> name. Either half may contain
+/// "__", so the longest known server namespace wins; an unknown server falls
+/// back to the first segment, the way the parser keys its MCP breakdown.
+/// With servers "a" and "a__b" both configured, mcp__a__b__c is ambiguous in
+/// Claude Code's own encoding (it joins with "__" and escapes nothing).
+export function mcpServerOf(toolName: string, known: Iterable<string>): string | undefined {
+  const rest = toolName.slice('mcp__'.length)
+  let best: string | undefined
+  for (const ns of known) {
+    if (rest.startsWith(ns + '__') && ns.length > (best?.length ?? 0)) best = ns
+  }
+  return best ?? toolName.split('__')[1]
+}
+
+// Claude Code does not read mcpServers from ~/.claude/settings*.json (user
+// servers live in ~/.claude.json), and the remove plan never edits them.
+export function loadMcpConfigs(projectCwds: Iterable<string>): Map<string, McpConfigEntry> {
   const servers = new Map<string, McpConfigEntry>()
-  const configPaths = [
-    join(homeDir, '.claude', 'settings.json'),
-    join(homeDir, '.claude', 'settings.local.json'),
-  ]
+  const configPaths: string[] = []
   for (const cwd of projectCwds) {
     configPaths.push(join(cwd, '.mcp.json'))
     configPaths.push(join(cwd, '.claude', 'settings.json'))
@@ -1376,16 +1473,18 @@ export function loadMcpConfigs(projectCwds: Iterable<string>, homeDir = homedir(
     try { mtime = statSync(p).mtimeMs } catch {}
     const serversObj = (config.mcpServers ?? {}) as Record<string, unknown>
     for (const [name, rawEntry] of Object.entries(serversObj)) {
-      const normalized = name.replace(/:/g, '_')
+      const normalized = mcpNamespace(name)
       const existing = servers.get(normalized)
       if (!existing || existing.mtime < mtime) {
         servers.set(normalized, {
           normalized,
-          original: name,
+          originals: existing?.originals ?? [],
           mtime,
           alwaysLoadPaths: existing?.alwaysLoadPaths ?? [],
         })
       }
+      const server = servers.get(normalized)!
+      if (!server.originals.includes(name)) server.originals.push(name)
       const entry = rawEntry as Record<string, unknown> | null
       if (entry && typeof entry === 'object' && entry.alwaysLoad === true) {
         servers.get(normalized)!.alwaysLoadPaths.push(p)
@@ -1396,8 +1495,8 @@ export function loadMcpConfigs(projectCwds: Iterable<string>, homeDir = homedir(
 }
 
 /// Server names owned by readable local MCP config, normalized the way
-/// transcript namespaces are (":" -> "_"). `loadMcpConfigs` covers
-/// settings.json and .mcp.json; `~/.claude.json` adds the top-level and
+/// transcript namespaces are (mcpNamespace). `loadMcpConfigs` covers
+/// project settings and .mcp.json; `~/.claude.json` adds the top-level and
 /// per-project `mcpServers` containers the remove plan also edits.
 ///
 /// A `claude_ai_*` namespace listed here is a local server that happens to
@@ -1405,13 +1504,13 @@ export function loadMcpConfigs(projectCwds: Iterable<string>, homeDir = homedir(
 /// read simply contributes no names, which leaves those namespaces on the
 /// conservative connector path.
 export function localMcpServerNames(projectCwds: Iterable<string>, homeDir = homedir()): Set<string> {
-  const names = new Set(loadMcpConfigs(projectCwds, homeDir).keys())
+  const names = new Set(loadMcpConfigs(projectCwds).keys())
   const userJson = readJsonFile(join(homeDir, '.claude.json'))
   const projects = (userJson?.['projects'] ?? {}) as Record<string, { mcpServers?: unknown } | null>
   const containers = [userJson?.['mcpServers'], ...Object.values(projects).map(entry => entry?.mcpServers)]
   for (const container of containers) {
     if (!container || typeof container !== 'object') continue
-    for (const name of Object.keys(container)) names.add(name.replace(/:/g, '_'))
+    for (const name of Object.keys(container)) names.add(mcpNamespace(name))
   }
   return names
 }
@@ -1420,10 +1519,11 @@ export function localMcpServerNames(projectCwds: Iterable<string>, homeDir = hom
 // Detectors
 // ============================================================================
 
-export function detectJunkReads(calls: ToolCall[], dateRange?: DateRange): WasteFinding | null {
+export function detectJunkReads(calls: ToolCall[], dateRange?: DateRange, pricing?: FindingPricing): WasteFinding | null {
   const dirCounts = new Map<string, number>()
   let totalJunkReads = 0
   let recentJunkReads = 0
+  let savingsUSD = 0
 
   for (const call of calls) {
     if (!isReadTool(call.name)) continue
@@ -1431,6 +1531,7 @@ export function detectJunkReads(calls: ToolCall[], dateRange?: DateRange): Waste
     if (!filePath || !JUNK_PATTERN.test(filePath)) continue
     totalJunkReads++
     if (call.recent) recentJunkReads++
+    if (pricing) savingsUSD += sessionTokensUSD(pricing, call.sessionId, AVG_TOKENS_PER_READ, 'input')
     for (const dir of JUNK_DIRS) {
       if (filePath.includes(`/${dir}/`)) {
         dirCounts.set(dir, (dirCounts.get(dir) ?? 0) + 1)
@@ -1460,6 +1561,7 @@ export function detectJunkReads(calls: ToolCall[], dateRange?: DateRange): Waste
     explanation: `Claude read into ${dirList} (${totalJunkReads} reads). These are generated or dependency directories, not your code. Tell Claude in CLAUDE.md to avoid them.`,
     impact: totalJunkReads > JUNK_READS_HIGH_THRESHOLD ? 'high' : totalJunkReads > JUNK_READS_MEDIUM_THRESHOLD ? 'medium' : 'low',
     tokensSaved,
+    ...(pricing ? { savingsUSD } : {}),
     fix: {
       type: 'paste',
       destination: 'claude-md',
@@ -1470,21 +1572,21 @@ export function detectJunkReads(calls: ToolCall[], dateRange?: DateRange): Waste
   }
 }
 
-export function detectDuplicateReads(calls: ToolCall[], dateRange?: DateRange): WasteFinding | null {
+export function detectDuplicateReads(calls: ToolCall[], dateRange?: DateRange, pricing?: FindingPricing): WasteFinding | null {
   // A sidechain re-reading what its parent read is not a repeat: a subagent
   // starts on a fresh context and has to read it. Junk reads and the
   // read:edit ratio keep the full call population - that waste is waste
   // whoever does it, and the CLAUDE.md rule they suggest binds subagents too.
   calls = calls.filter(call => call.isSidechain !== true)
-  const sessionFiles = new Map<string, Map<string, { count: number; recent: number }>>()
+  const sessionFiles = new Map<string, { sessionId: string; files: Map<string, { count: number; recent: number }> }>()
 
   for (const call of calls) {
     if (!isReadTool(call.name)) continue
     const filePath = call.input.file_path as string | undefined
     if (!filePath || JUNK_PATTERN.test(filePath)) continue
     const key = `${call.project}:${call.sessionId}`
-    if (!sessionFiles.has(key)) sessionFiles.set(key, new Map())
-    const fm = sessionFiles.get(key)!
+    if (!sessionFiles.has(key)) sessionFiles.set(key, { sessionId: call.sessionId, files: new Map() })
+    const fm = sessionFiles.get(key)!.files
     const entry = fm.get(filePath) ?? { count: 0, recent: 0 }
     entry.count++
     if (call.recent) entry.recent++
@@ -1493,13 +1595,15 @@ export function detectDuplicateReads(calls: ToolCall[], dateRange?: DateRange): 
 
   let totalDuplicates = 0
   let recentDuplicates = 0
+  let savingsUSD = 0
   const fileDupes = new Map<string, number>()
 
-  for (const fm of sessionFiles.values()) {
-    for (const [file, entry] of fm) {
+  for (const { sessionId, files } of sessionFiles.values()) {
+    for (const [file, entry] of files) {
       if (entry.count <= 1) continue
       const extra = entry.count - 1
       totalDuplicates += extra
+      if (pricing) savingsUSD += sessionTokensUSD(pricing, sessionId, extra * AVG_TOKENS_PER_READ, 'input')
       if (entry.recent > 1) recentDuplicates += entry.recent - 1
       const name = basename(file)
       fileDupes.set(name, (fileDupes.get(name) ?? 0) + extra)
@@ -1526,6 +1630,7 @@ export function detectDuplicateReads(calls: ToolCall[], dateRange?: DateRange): 
     explanation: `${totalDuplicates} redundant re-reads across sessions. Top repeats: ${worst}. Each re-read loads the same content into context again.`,
     impact: totalDuplicates > DUPLICATE_READS_HIGH_THRESHOLD ? 'high' : totalDuplicates > DUPLICATE_READS_MEDIUM_THRESHOLD ? 'medium' : 'low',
     tokensSaved,
+    ...(pricing ? { savingsUSD } : {}),
     fix: {
       type: 'paste',
       destination: 'prompt',
@@ -1562,6 +1667,7 @@ type McpSchemaCostEstimate = {
 
 type McpSchemaCostAttribution = McpSchemaCostEstimate & {
   byServer: Record<string, McpSchemaCostEstimate>
+  usd: number
 }
 
 type McpUnusedToolsByServer = Record<string, number | readonly string[]>
@@ -1753,6 +1859,7 @@ function estimateMcpSchemaCostAttributed(
   unusedToolsByServer: McpUnusedToolsByServer,
   projects: ProjectSummary[],
   servers: string[],
+  pricing?: FindingPricing,
 ): McpSchemaCostAttribution {
   servers = [...new Set(servers)]
   const byServer: Record<string, McpSchemaCostEstimate> = {}
@@ -1764,15 +1871,17 @@ function estimateMcpSchemaCostAttributed(
     loaded: Array<{ server: string; schemaTokens: number }>,
     bucket: number,
     key: 'cacheWriteTokens' | 'cacheReadTokens',
-  ): void => {
-    if (bucket <= 0) return
+  ): number => {
+    if (bucket <= 0) return 0
     const totalSchemaTokens = loaded.reduce((sum, entry) => sum + entry.schemaTokens, 0)
-    if (totalSchemaTokens <= 0) return
+    if (totalSchemaTokens <= 0) return 0
     const charged = Math.min(totalSchemaTokens, bucket)
     for (const entry of loaded) {
       byServer[entry.server]![key] += charged * (entry.schemaTokens / totalSchemaTokens)
     }
+    return charged
   }
+  let usd = 0
 
   for (const project of projects) {
     for (const session of project.sessions) {
@@ -1802,8 +1911,13 @@ function estimateMcpSchemaCostAttributed(
           // combined total and makes any local-only subset additive.
           // The tool lines sit in the prefix: a call that read cache read
           // them; only a call with no cache read wrote them.
-          if (call.usage.cacheReadInputTokens > 0) addBucket(loaded, call.usage.cacheReadInputTokens, 'cacheReadTokens')
-          else addBucket(loaded, call.usage.cacheCreationInputTokens, 'cacheWriteTokens')
+          if (call.usage.cacheReadInputTokens > 0) {
+            const charged = addBucket(loaded, call.usage.cacheReadInputTokens, 'cacheReadTokens')
+            if (pricing && charged > 0) usd += schemaChargeUSD(pricing, call.model, charged, 'cacheRead')
+          } else {
+            const charged = addBucket(loaded, call.usage.cacheCreationInputTokens, 'cacheWriteTokens')
+            if (pricing && charged > 0) usd += schemaChargeUSD(pricing, call.model, charged, 'cacheWrite')
+          }
         }
       }
     }
@@ -1822,7 +1936,30 @@ function estimateMcpSchemaCostAttributed(
     cacheReadTokens,
     effectiveInputTokens: cacheWriteTokens * CACHE_WRITE_MULTIPLIER + cacheReadTokens * CACHE_READ_DISCOUNT,
     byServer,
+    usd,
   }
+}
+
+/// The effective schema tokens per loaded session that mcp-low-coverage
+/// charges each of `servers`, from the same per-call attribution as the finding.
+export function mcpLowCoverageSchemaPerSession(
+  projects: ProjectSummary[], coverage: McpServerCoverage[], servers: string[],
+): Record<string, number> {
+  const covByServer = new Map(coverage.filter(c => servers.includes(c.server)).map(c => [c.server, c]))
+  const unused = Object.fromEntries([...covByServer].map(([server, c]) => [server, c.unusedTools]))
+  const cost = estimateMcpSchemaCostAttributed(unused, projects, servers)
+  return Object.fromEntries(servers.map(server => {
+    const loaded = covByServer.get(server)?.loadedSessions ?? 0
+    return [server, loaded > 0 ? (cost.byServer[server]?.effectiveInputTokens ?? 0) / loaded : 0]
+  }))
+}
+
+/// Cached schema tokens at the call model's own cache rate; unpriced models
+/// keep the effective-input weighting at the blended rate.
+function schemaChargeUSD(pricing: FindingPricing, model: string, tokens: number, kind: 'cacheWrite' | 'cacheRead'): number {
+  const rate = modelRate(pricing, model, kind)
+    ?? pricing.fallbackRate * (kind === 'cacheWrite' ? CACHE_WRITE_MULTIPLIER : CACHE_READ_DISCOUNT)
+  return tokens * rate
 }
 
 /**
@@ -1843,6 +1980,7 @@ export function detectMcpToolCoverage(
   projects: ProjectSummary[],
   coverage = aggregateMcpCoverage(projects),
   localServerNames: ReadonlySet<string> = new Set(),
+  pricing?: FindingPricing,
 ): WasteFinding | null {
   if (coverage.length === 0) return null
 
@@ -1886,7 +2024,7 @@ export function detectMcpToolCoverage(
   // total unused-schema budget across all flagged servers, so two
   // flagged servers cannot independently claim the same call's cache
   // bucket and overstate `tokensSaved`.
-  const cost = estimateMcpSchemaCostAttributed(unusedToolsByServer, projects, flaggedServers)
+  const cost = estimateMcpSchemaCostAttributed(unusedToolsByServer, projects, flaggedServers, pricing)
   const tokensSaved = Math.round(cost.effectiveInputTokens)
   const applyTokensSavedByServer = Object.fromEntries(localServers.map(server => [
     server,
@@ -1963,6 +2101,7 @@ export function detectMcpToolCoverage(
       `${lines.join('; ')}.${connectorGuidance}${ambiguousGuidance}`,
     impact,
     tokensSaved,
+    ...(pricing ? { savingsUSD: cost.usd } : {}),
     ...(applyTokensSaved !== undefined ? { applyTokensSaved } : {}),
     ...(localServers.length > 0 ? { applyTokensSavedByServer } : {}),
     ...(localServers.length > 0 && connectorAction ? { manualFollowUp: connectorAction } : {}),
@@ -2029,13 +2168,15 @@ function estimateMcpProfileColdSchemaCost(
   projects: ProjectSummary[],
   serverToolCounts: Map<string, number>,
   coldProjectKeysByServer: Map<string, Set<string>>,
-): McpSchemaCostEstimate {
+  pricing?: FindingPricing,
+): McpSchemaCostEstimate & { usd: number } {
   if (serverToolCounts.size === 0 || coldProjectKeysByServer.size === 0) {
-    return { cacheWriteTokens: 0, cacheReadTokens: 0, effectiveInputTokens: 0 }
+    return { cacheWriteTokens: 0, cacheReadTokens: 0, effectiveInputTokens: 0, usd: 0 }
   }
 
   let cacheWriteTokens = 0
   let cacheReadTokens = 0
+  let usd = 0
   for (const project of projects) {
     const projectKey = projectProfileKey(project)
     for (const session of project.sessions) {
@@ -2050,9 +2191,13 @@ function estimateMcpProfileColdSchemaCost(
       for (const turn of session.turns) {
         for (const call of turn.assistantCalls) {
           if (call.usage.cacheReadInputTokens > 0) {
-            cacheReadTokens += Math.min(schemaTokens, call.usage.cacheReadInputTokens)
+            const charged = Math.min(schemaTokens, call.usage.cacheReadInputTokens)
+            cacheReadTokens += charged
+            if (pricing) usd += schemaChargeUSD(pricing, call.model, charged, 'cacheRead')
           } else if (call.usage.cacheCreationInputTokens > 0) {
-            cacheWriteTokens += Math.min(schemaTokens, call.usage.cacheCreationInputTokens)
+            const charged = Math.min(schemaTokens, call.usage.cacheCreationInputTokens)
+            cacheWriteTokens += charged
+            if (pricing) usd += schemaChargeUSD(pricing, call.model, charged, 'cacheWrite')
           }
         }
       }
@@ -2060,7 +2205,24 @@ function estimateMcpProfileColdSchemaCost(
   }
 
   const effectiveInputTokens = cacheWriteTokens * CACHE_WRITE_MULTIPLIER + cacheReadTokens * CACHE_READ_DISCOUNT
-  return { cacheWriteTokens, cacheReadTokens, effectiveInputTokens }
+  return { cacheWriteTokens, cacheReadTokens, effectiveInputTokens, usd }
+}
+
+/// The effective cold-project schema tokens per cold loaded session that
+/// mcp-project-scope charges each scoped server, from the finding's own pass.
+export function mcpProjectScopeSchemaPerSession(
+  projects: ProjectSummary[], coverage: McpServerCoverage[],
+  scoped: Array<{ server: string; removeProjects: string[] }>,
+): Record<string, number> {
+  const tools = new Map(coverage.map(c => [c.server, c.toolsAvailable]))
+  return Object.fromEntries(scoped.map(({ server, removeProjects }) => {
+    const cold = new Set(removeProjects)
+    const cost = estimateMcpProfileColdSchemaCost(projects, new Map([[server, tools.get(server) ?? 0]]), new Map([[server, cold]]))
+    const sessions = projects
+      .filter(p => cold.has(projectProfileKey(p)))
+      .reduce((n, p) => n + p.sessions.filter(s => sessionLoadedMcpServer(s, server)).length, 0)
+    return [server, sessions > 0 ? cost.effectiveInputTokens / sessions : 0]
+  }))
 }
 
 function collectMcpProjectProfiles(
@@ -2170,6 +2332,7 @@ export function detectMcpProfileAdvisor(
   projects: ProjectSummary[],
   coverage = aggregateMcpCoverage(projects),
   provider?: string,
+  pricing?: FindingPricing,
 ): WasteFinding | null {
   const candidates = collectMcpProjectProfiles(projects, coverage)
   if (candidates.length === 0) return null
@@ -2190,7 +2353,7 @@ export function detectMcpProfileAdvisor(
   const extra = candidates.length > preview.length ? `; +${candidates.length - preview.length} more` : ''
   const serverToolCounts = new Map(candidates.map(c => [c.server, c.toolsAvailable]))
   const coldProjectKeysByServer = new Map(candidates.map(c => [c.server, c.coldProjectKeys]))
-  const combinedCost = estimateMcpProfileColdSchemaCost(projects, serverToolCounts, coldProjectKeysByServer)
+  const combinedCost = estimateMcpProfileColdSchemaCost(projects, serverToolCounts, coldProjectKeysByServer, pricing)
   const tokensSaved = Math.round(combinedCost.effectiveInputTokens)
   const impact: Impact = tokensSaved >= MCP_PROFILE_HIGH_IMPACT_TOKENS
     || candidates.length >= UNUSED_MCP_HIGH_THRESHOLD
@@ -2205,6 +2368,7 @@ export function detectMcpProfileAdvisor(
       `Project-scoping them keeps the hot-project workflow while avoiding their tool lines elsewhere. ${lines.join('; ')}${extra}.`,
     impact,
     tokensSaved,
+    ...(pricing ? { savingsUSD: combinedCost.usd } : {}),
     fix: {
       type: 'paste',
       destination: 'prompt',
@@ -2408,6 +2572,7 @@ export function detectCapabilityReliability(projects: ProjectSummary[], provider
 
   const candidateKeys = new Set(candidates.map(c => capabilityKey(c)))
   const uniqueRetryTurnSavings = new Map<string, number>()
+  const retryTurnUSD = new Map<string, number>()
   for (const project of projects) {
     for (const session of project.sessions) {
       for (let turnIndex = 0; turnIndex < session.turns.length; turnIndex++) {
@@ -2422,11 +2587,14 @@ export function detectCapabilityReliability(projects: ProjectSummary[], provider
         const key = reliabilityTurnKey(project, session, turn, turnIndex)
         const tokens = Math.round(turnEffectiveTokenTotal(turn) * CAPABILITY_RELIABILITY_RECOVERY_FRACTION)
         uniqueRetryTurnSavings.set(key, Math.max(uniqueRetryTurnSavings.get(key) ?? 0, tokens))
+        const turnCost = turn.assistantCalls.reduce((sum, call) => sum + call.costUSD, 0)
+        retryTurnUSD.set(key, turnCost * CAPABILITY_RELIABILITY_RECOVERY_FRACTION)
       }
     }
   }
 
   const tokensSaved = Array.from(uniqueRetryTurnSavings.values()).reduce((sum, tokens) => sum + tokens, 0)
+  const savingsUSD = Array.from(retryTurnUSD.values()).reduce((sum, usd) => sum + usd, 0)
   const preview = candidates.slice(0, CAPABILITY_RELIABILITY_PREVIEW)
   const list = preview.map(c => {
     const percent = Math.round(c.retryRate * 100)
@@ -2461,6 +2629,7 @@ export function detectCapabilityReliability(projects: ProjectSummary[], provider
     explanation: `Edit turns using these capabilities are retry-heavy: ${list}${extra}. This is a correlation report, not proof of causation; compare the retry-heavy turns with one-shot turns before changing MCP scope or skill instructions.`,
     impact,
     tokensSaved,
+    savingsUSD,
     fix: {
       type: 'paste',
       destination: 'prompt',
@@ -2475,6 +2644,7 @@ export function detectUnusedMcp(
   projects: ProjectSummary[],
   projectCwds: Set<string>,
   mcpCoverage = aggregateMcpCoverage(projects),
+  pricing?: FindingPricing,
 ): WasteFinding | null {
   const configured = loadMcpConfigs(projectCwds)
   if (configured.size === 0) return null
@@ -2482,7 +2652,7 @@ export function detectUnusedMcp(
   const calledServers = new Set<string>()
   for (const call of calls) {
     if (!call.name.startsWith('mcp__')) continue
-    const seg = call.name.split('__')[1]
+    const seg = mcpServerOf(call.name, configured.keys())
     if (seg) calledServers.add(seg)
   }
   for (const p of projects) {
@@ -2513,12 +2683,14 @@ export function detectUnusedMcp(
     if (calledServers.has(entry.normalized)) continue
     if (coverageReportedServers.has(entry.normalized)) continue
     if (entry.mtime > 0 && now - entry.mtime < MCP_NEW_CONFIG_GRACE_MS) continue
-    unused.push(entry.original)
+    unused.push(...entry.originals)
   }
 
   if (unused.length === 0) return null
 
-  const totalSessions = countSessions(projects)
+  // The servers come from Claude Code config, so only Claude sessions load them.
+  const claudeProjects = projects.map(p => ({ sessions: p.sessions.filter(isClaudeSession) }))
+  const totalSessions = countSessions(claudeProjects)
   const schemaTokensPerSession = unused.length * TOOLS_PER_MCP_SERVER * TOKENS_PER_MCP_TOOL
   const tokensSaved = schemaTokensPerSession * Math.max(totalSessions, 1)
 
@@ -2528,6 +2700,7 @@ export function detectUnusedMcp(
     explanation: `Never called in this period: ${unused.join(', ')}. Each server loads ~${TOOLS_PER_MCP_SERVER * TOKENS_PER_MCP_TOOL} tokens of tool schema into every session.`,
     impact: unused.length >= UNUSED_MCP_HIGH_THRESHOLD ? 'high' : 'medium',
     tokensSaved,
+    ...(pricing ? { savingsUSD: perSessionSchemaUSD(pricing, claudeProjects.flatMap(p => p.sessions), tokensSaved) } : {}),
     apply: { kind: 'mcp-remove', servers: unused },
     fix: {
       type: 'command',
@@ -2562,11 +2735,7 @@ type DeferralEnvHit = {
 // effect. Shell profiles come last: settings "env" entries override the
 // inherited environment. `homeDir` is injectable for tests (PlanContext
 // style in src/act/plans.ts).
-export function findDeferralEnvSetting(
-  name: string,
-  projectCwds: Iterable<string>,
-  homeDir = homedir(),
-): DeferralEnvHit | null {
+function claudeSettingsScopes(projectCwds: Iterable<string>, homeDir: string): Array<{ scope: string; path: string }> {
   const scopes: Array<{ scope: string; path: string }> = []
   for (const cwd of projectCwds) {
     scopes.push({ scope: 'project local settings', path: join(cwd, '.claude', 'settings.local.json') })
@@ -2574,7 +2743,28 @@ export function findDeferralEnvSetting(
   }
   scopes.push({ scope: 'user local settings', path: join(homeDir, '.claude', 'settings.local.json') })
   scopes.push({ scope: 'user settings', path: join(homeDir, '.claude', 'settings.json') })
-  for (const { scope, path } of scopes) {
+  return scopes
+}
+
+function findClaudeSetting(
+  key: string,
+  projectCwds: Iterable<string>,
+  homeDir: string,
+): { value: unknown; scope: string; path: string } | null {
+  for (const { scope, path } of claudeSettingsScopes(projectCwds, homeDir)) {
+    if (!existsSync(path)) continue
+    const value = readJsonFile(path)?.[key]
+    if (value !== undefined) return { value, scope, path }
+  }
+  return null
+}
+
+export function findDeferralEnvSetting(
+  name: string,
+  projectCwds: Iterable<string>,
+  homeDir = homedir(),
+): DeferralEnvHit | null {
+  for (const { scope, path } of claudeSettingsScopes(projectCwds, homeDir)) {
     if (!existsSync(path)) continue
     const config = readJsonFile(path)
     const env = config?.env as Record<string, unknown> | undefined
@@ -2757,12 +2947,14 @@ export function detectMcpDeferralOff(
   projectCwds: Set<string>,
   apiCalls: ApiCallMeta[],
   homeDir = homedir(),
+  pricing?: FindingPricing,
+  unusedMcpServers: Set<string> = new Set(),
 ): WasteFinding | null {
   // Deferral-active evidence anywhere in the window suppresses the finding.
   if (calls.some(c => c.name === TOOL_SEARCH_TOOL_NAME)) return null
   if (anySessionHasMcpInventory(projects)) return null
 
-  const configured = loadMcpConfigs(projectCwds, homeDir)
+  const configured = loadMcpConfigs(projectCwds)
   // Servers pinned with alwaysLoad load upfront BY DESIGN: they are never
   // deferred (so their missing inventory is not evidence deferral is
   // broken), and their schema cost is mcp-alwaysload-hygiene's jurisdiction
@@ -2770,30 +2962,31 @@ export function detectMcpDeferralOff(
   const pinnedServers = new Set(
     [...configured.values()].filter(e => e.alwaysLoadPaths.length > 0).map(e => e.normalized),
   )
-  const configuredUnpinned = [...configured.keys()].filter(s => !pinnedServers.has(s))
+  // unused-mcp already charges a never-called server's schema.
+  const configuredUnpinned = [...configured.keys()].filter(s => !pinnedServers.has(s) && !unusedMcpServers.has(s))
 
   // `calls` comes from scanSessions, which reads Claude Code JSONL only, so
   // it is already Claude-scoped (see isClaudeSession for why that matters).
   const observedServers = new Set<string>()
   for (const call of calls) {
     if (!call.name.startsWith('mcp__')) continue
-    const seg = call.name.split('__')[1]
+    const seg = mcpServerOf(call.name, configured.keys())
     if (seg && !pinnedServers.has(seg)) observedServers.add(seg)
   }
   let invocations = 0
-  let sessionsWithMcpCalls = 0
-  let totalSessions = 0
+  const claudeSessions: SessionSummary[] = []
+  const mcpCallSessions: SessionSummary[] = []
   for (const project of projects) {
     for (const session of project.sessions) {
       if (!isClaudeSession(session)) continue
-      totalSessions++
+      claudeSessions.push(session)
       let sessionCalls = 0
       for (const [server, data] of Object.entries(session.mcpBreakdown)) {
         if (pinnedServers.has(server)) continue
         observedServers.add(server)
         sessionCalls += data.calls
       }
-      if (sessionCalls > 0) sessionsWithMcpCalls++
+      if (sessionCalls > 0) mcpCallSessions.push(session)
       invocations += sessionCalls
     }
   }
@@ -2803,7 +2996,8 @@ export function detectMcpDeferralOff(
 
   // Configured servers load their schemas into every session; with only
   // invocation evidence we can vouch just for the sessions that called MCP.
-  const affectedSessions = configuredUnpinned.length > 0 ? totalSessions : sessionsWithMcpCalls
+  const affected = configuredUnpinned.length > 0 ? claudeSessions : mcpCallSessions
+  const affectedSessions = affected.length
   if (affectedSessions < DEFERRAL_OFF_MIN_MCP_SESSIONS) return null
 
   const enableToolSearch = findDeferralEnvSetting(ENABLE_TOOL_SEARCH_VAR, projectCwds, homeDir)
@@ -2840,6 +3034,7 @@ export function detectMcpDeferralOff(
     explanation: `${evidence} ${cause}`,
     impact: tokensSaved >= DEFERRAL_OFF_HIGH_IMPACT_TOKENS ? 'high' : 'medium',
     tokensSaved,
+    ...(pricing ? { savingsUSD: perSessionSchemaUSD(pricing, affected, tokensSaved) } : {}),
     fix,
     ...(apply ? { apply } : {}),
   }
@@ -2859,10 +3054,11 @@ export function detectMcpAlwaysLoadHygiene(
   projectCwds: Set<string>,
   apiCalls: ApiCallMeta[] = [],
   mcpCoverage = aggregateMcpCoverage(projects),
-  homeDir = homedir(),
+  pricing?: FindingPricing,
+  unusedMcpServers: Set<string> = new Set(),
 ): WasteFinding | null {
-  const configured = loadMcpConfigs(projectCwds, homeDir)
-  const pinned = [...configured.values()].filter(e => e.alwaysLoadPaths.length > 0)
+  const configured = loadMcpConfigs(projectCwds)
+  const pinned = [...configured.values()].filter(e => e.alwaysLoadPaths.length > 0 && !unusedMcpServers.has(e.normalized))
   if (pinned.length === 0) return null
 
   // When every observed Claude Code version predates server-level
@@ -2888,6 +3084,8 @@ export function detectMcpAlwaysLoadHygiene(
   const fixLines: string[] = []
   const applyServers: Array<{ server: string; paths: string[] }> = []
   let tokensSaved = 0
+  let savingsUSD = 0
+  const allSessions = projects.flatMap(p => p.sessions)
   for (const entry of pinned) {
     const invocations = invocationsByServer.get(entry.normalized) ?? 0
     const callRate = invocations / totalSessions
@@ -2898,12 +3096,17 @@ export function detectMcpAlwaysLoadHygiene(
     const coverage = coverageByServer.get(entry.normalized)
     const toolsAvailable = coverage?.toolsAvailable ?? TOOLS_PER_MCP_SERVER
     const loadedSessions = coverage?.loadedSessions ?? totalSessions
-    tokensSaved += toolsAvailable * TOKENS_PER_MCP_TOOL * loadedSessions
-    lines.push(`${entry.original}: ${invocations} call${invocations === 1 ? '' : 's'} across ${totalSessions} session${totalSessions === 1 ? '' : 's'}`)
-    fixLines.push(`- Remove "alwaysLoad": true from ${entry.original} in ${entry.alwaysLoadPaths.map(shortHomePath).join(', ')}.`)
+    const serverTokens = toolsAvailable * TOKENS_PER_MCP_TOOL * loadedSessions
+    tokensSaved += serverTokens
+    if (pricing) {
+      const sessions = coverage ? allSessions.filter(s => sessionLoadedMcpServer(s, entry.normalized)) : allSessions
+      savingsUSD += perSessionSchemaUSD(pricing, sessions, serverTokens)
+    }
+    lines.push(`${entry.originals.join(', ')}: ${invocations} call${invocations === 1 ? '' : 's'} across ${totalSessions} session${totalSessions === 1 ? '' : 's'}`)
+    fixLines.push(`- Remove "alwaysLoad": true from ${entry.originals.join(', ')} in ${entry.alwaysLoadPaths.map(shortHomePath).join(', ')}.`)
     // Original (config-key) name plus the exact files carrying the pin, so
     // the defer-alwaysload plan edits precisely what was observed.
-    applyServers.push({ server: entry.original, paths: entry.alwaysLoadPaths })
+    for (const server of entry.originals) applyServers.push({ server, paths: entry.alwaysLoadPaths })
   }
   if (lines.length === 0) return null
 
@@ -2916,6 +3119,7 @@ export function detectMcpAlwaysLoadHygiene(
       `(up to ${ALWAYSLOAD_STARTUP_CAP_SECONDS}s). Usage doesn't justify the pin: ${lines.join('; ')}.`,
     impact: tokensSaved >= ALWAYSLOAD_HIGH_IMPACT_TOKENS ? 'high' : 'medium',
     tokensSaved,
+    ...(pricing ? { savingsUSD } : {}),
     apply: { kind: 'defer-alwaysload', servers: applyServers },
     fix: {
       type: 'paste',
@@ -2937,6 +3141,7 @@ export function detectMcpDeferThreshold(
   projects: ProjectSummary[],
   projectCwds: Set<string>,
   homeDir = homedir(),
+  pricing?: FindingPricing,
 ): WasteFinding | null {
   const setting = findDeferralEnvSetting(ENABLE_TOOL_SEARCH_VAR, projectCwds, homeDir)
   if (!setting) return null
@@ -2954,18 +3159,19 @@ export function detectMcpDeferThreshold(
   // and deferral is working; nothing to tune.
   if (anySessionHasMcpInventory(projects)) return null
 
-  const configured = loadMcpConfigs(projectCwds, homeDir)
+  const configured = loadMcpConfigs(projectCwds)
   const servers = new Set(configured.keys())
   // Claude-scoped for the same reason as detectMcpDeferralOff: other
   // providers' sessions carry MCP breakdowns but not this override's cost.
-  let totalSessions = 0
+  const claudeSessions: SessionSummary[] = []
   for (const project of projects) {
     for (const session of project.sessions) {
       if (!isClaudeSession(session)) continue
-      totalSessions++
+      claudeSessions.push(session)
       for (const server of Object.keys(session.mcpBreakdown)) servers.add(server)
     }
   }
+  const totalSessions = claudeSessions.length
   if (servers.size === 0) return null
   if (totalSessions === 0) return null
 
@@ -2997,6 +3203,7 @@ export function detectMcpDeferThreshold(
       `so every tool still loads upfront in all ${totalSessions} session${totalSessions === 1 ? '' : 's'}.`,
     impact: tokensSaved >= DEFER_THRESHOLD_MEDIUM_IMPACT_TOKENS ? 'medium' : 'low',
     tokensSaved,
+    ...(pricing ? { savingsUSD: perSessionSchemaUSD(pricing, claudeSessions, tokensSaved) } : {}),
     apply: {
       kind: 'defer-threshold',
       settingPath: setting.path,
@@ -3013,6 +3220,75 @@ export function detectMcpDeferThreshold(
         ? `Remove the ${ENABLE_TOOL_SEARCH_VAR}=${setting.value} override from ${setting.path}; the default auto threshold (${DEFER_THRESHOLD_DEFAULT_PERCENT}%) already defers this volume of tool definitions.`
         : `In ${setting.path}, change ${ENABLE_TOOL_SEARCH_VAR}=${setting.value} to ${ENABLE_TOOL_SEARCH_VAR}=auto:${recommendedPercent} so ~${formatTokens(defsPerSession)} tokens of MCP tool definitions per session are deferred instead of loaded upfront.`,
     },
+  }
+}
+
+function parseAutoCompactWindow(value: unknown): number | null {
+  const match = /^(\d+)(k?)$/i.exec(String(value).trim())
+  const tokens = match ? Number(match[1]) * (match[2] ? 1000 : 1) : NaN
+  return tokens >= IDLE_COMPACT_FLOOR_TOKENS && tokens <= AUTO_COMPACT_WINDOW_MAX_TOKENS ? tokens : null
+}
+
+export function detectIdleCompactionBlocked(
+  projects: ProjectSummary[],
+  projectCwds: Set<string>,
+  apiCalls: ApiCallMeta[],
+  homeDir = homedir(),
+): WasteFinding | null {
+  const onOneHourCache = projects.some(p => p.sessions.some(s => s.turns.some(t =>
+    t.assistantCalls.some(c => c.provider === 'claude' && (c.cacheCreationOneHourTokens ?? 0) > 0))))
+  if (!onOneHourCache) return null
+  if (!apiCalls.some(c => parseVersion(c.version) && !versionPredates(c.version, IDLE_COMPACTION_MIN_VERSION))) return null
+  if (findClaudeSetting('idleCompaction', projectCwds, homeDir)?.value === false) return null
+  if (findClaudeSetting('autoCompactEnabled', projectCwds, homeDir)?.value === false) return null
+  const disableAuto = findDeferralEnvSetting('DISABLE_AUTO_COMPACT', projectCwds, homeDir)
+  if (disableAuto && !isEnvValueFalse(disableAuto.value)) return null
+
+  const envWindow = findDeferralEnvSetting(AUTO_COMPACT_WINDOW_VAR, projectCwds, homeDir)
+  const keyWindow = findClaudeSetting('autoCompactWindow', projectCwds, homeDir)
+  const fromEnv = envWindow !== null && parseAutoCompactWindow(envWindow.value) !== null
+  const windowHit = fromEnv ? envWindow : keyWindow
+  const window = windowHit ? parseAutoCompactWindow(windowHit.value) : null
+  if (!windowHit || window === null) return null
+
+  const thresholdHit = findDeferralEnvSetting(IDLE_COMPACT_MIN_TOKENS_VAR, projectCwds, homeDir)
+  const thresholdSet = thresholdHit !== null && /^\d+$/.test(thresholdHit.value) && Number(thresholdHit.value) > 0
+  const threshold = thresholdSet ? Math.max(IDLE_COMPACT_FLOOR_TOKENS, Number(thresholdHit.value)) : IDLE_COMPACT_DEFAULT_MIN_TOKENS
+  if (window > threshold) return null
+
+  const windowSetting = fromEnv ? `${AUTO_COMPACT_WINDOW_VAR}=${windowHit.value}` : `"autoCompactWindow": ${windowHit.value}`
+  const thresholdWhere = thresholdSet
+    ? `${IDLE_COMPACT_MIN_TOKENS_VAR}=${thresholdHit.value} in ${thresholdHit.scope} (${shortHomePath(thresholdHit.path)})`
+    : 'its default'
+  const thresholdFile = thresholdSet && thresholdHit.scope !== SHELL_PROFILE_SCOPE ? shortHomePath(thresholdHit.path) : '~/.claude/settings.json'
+  const lowerThreshold = `"${IDLE_COMPACT_MIN_TOKENS_VAR}": "${IDLE_COMPACT_FLOOR_TOKENS}"`
+
+  return {
+    id: 'idle-compaction-blocked',
+    title: 'Auto-compact window blocks idle compaction',
+    explanation:
+      `${windowSetting} in ${windowHit.scope} (${shortHomePath(windowHit.path)}) compacts at ${formatTokens(window)} tokens, ` +
+      `at or below the ${formatTokens(threshold)}-token idle compaction threshold (${thresholdWhere}). ` +
+      `Idle compaction (on by default since Claude Code v${IDLE_COMPACTION_MIN_VERSION}) only runs once the context reaches that threshold, so it never runs: ` +
+      `a conversation left for about an hour is not compacted before its prompt cache expires, and the next message writes the whole context to the cache again. ` +
+      `Unsetting the window does not help on a 200K-context model, which compacts before 200K too; \`/autocompact\` with no argument shows the window in use.`,
+    impact: 'low',
+    tokensSaved: 0,
+    fix: window > IDLE_COMPACT_FLOOR_TOKENS
+      ? {
+        type: 'paste',
+        destination: 'manual',
+        label: `Lower the idle compaction threshold below the window, in the "env" block of ${thresholdFile}:`,
+        text: lowerThreshold,
+      }
+      : {
+        type: 'paste',
+        destination: 'manual',
+        label: `The window is at its ${formatTokens(IDLE_COMPACT_FLOOR_TOKENS)} minimum, so no threshold can sit below it. Raise the window in ${shortHomePath(windowHit.path)} and lower the threshold:`,
+        text: fromEnv
+          ? `"env": { "${AUTO_COMPACT_WINDOW_VAR}": "150000", ${lowerThreshold} }`
+          : `"autoCompactWindow": 150000,\n"env": { ${lowerThreshold} }`,
+      },
   }
 }
 
@@ -3097,7 +3373,7 @@ export function detectLowReadEditRatio(calls: ToolCall[]): WasteFinding | null {
     if (READ_TOOL_NAMES.has(call.name)) {
       reads++
       if (call.recent) recentReads++
-    } else if (BASH_TOOL_NAMES.has(call.name) && typeof call.input['command'] === 'string' && isReadShapedBashCommand(call.input['command'])) {
+    } else if (BASH_TOOL_NAMES.has(call.name) && call.input['readShaped'] === true) {
       // A session that looks things up with rg/cat/git log IS reading (#941):
       // ignoring shell reads scored disciplined rg-first workflows as
       // reckless editors (90%+ of real reads were invisible to this ratio).
@@ -3156,7 +3432,7 @@ function computeBudgetAwareCacheBaseline(projects: ProjectSummary[]): number {
   return sorted[Math.floor(sorted.length * CACHE_BASELINE_QUANTILE)] || DEFAULT_CACHE_BASELINE_TOKENS
 }
 
-export function detectCacheBloat(apiCalls: ApiCallMeta[], projects: ProjectSummary[], dateRange?: DateRange): WasteFinding | null {
+export function detectCacheBloat(apiCalls: ApiCallMeta[], projects: ProjectSummary[], dateRange?: DateRange, pricing?: FindingPricing): WasteFinding | null {
   if (apiCalls.length < MIN_API_CALLS_FOR_CACHE) return null
 
   const sorted = apiCalls.map(c => c.cacheCreationTokens).sort((a, b) => a - b)
@@ -3187,6 +3463,9 @@ export function detectCacheBloat(apiCalls: ApiCallMeta[], projects: ProjectSumma
 
   const excess = median - baseline
   const tokensSaved = excess * apiCalls.length
+  const savingsUSD = pricing
+    ? apiCalls.reduce((sum, call) => sum + sessionTokensUSD(pricing, call.sessionId, excess, 'cacheWrite'), 0)
+    : undefined
 
   let versionNote = ''
   if (versionAvgs.length >= 2) {
@@ -3203,6 +3482,7 @@ export function detectCacheBloat(apiCalls: ApiCallMeta[], projects: ProjectSumma
     explanation: `Median cache_creation per call is ${formatTokens(median)} tokens, about ${formatTokens(excess)} above your baseline of ${formatTokens(baseline)}.${versionNote}`,
     impact: excess > CACHE_EXCESS_HIGH_THRESHOLD ? 'high' : 'medium',
     tokensSaved,
+    ...(savingsUSD !== undefined ? { savingsUSD } : {}),
     fix: {
       type: 'paste',
       destination: 'shell-config',
@@ -3265,7 +3545,7 @@ export async function detectGhostAgents(calls: ToolCall[]): Promise<WasteFinding
   }
 }
 
-export async function detectGhostSkills(calls: ToolCall[]): Promise<WasteFinding | null> {
+export async function detectGhostSkills(calls: ToolCall[], commandNames: string[] = []): Promise<WasteFinding | null> {
   const defined = await listSkillDirs(join(homedir(), '.claude', 'skills'))
   if (defined.length === 0) return null
 
@@ -3275,6 +3555,7 @@ export async function detectGhostSkills(calls: ToolCall[]): Promise<WasteFinding
     const skillName = (call.input.skill as string) || (call.input.name as string)
     if (skillName) invoked.add(skillName)
   }
+  for (const name of commandNames) invoked.add(name)
 
   const ghosts = defined.filter(name => !invoked.has(name))
   if (ghosts.length === 0) return null
@@ -3297,18 +3578,22 @@ export async function detectGhostSkills(calls: ToolCall[]): Promise<WasteFinding
   }
 }
 
-export async function detectGhostCommands(userMessages: string[]): Promise<WasteFinding | null> {
+/// The slash commands a user message names, as the ghost-command detector
+/// counts them: `<command-name>` tags and `/name` tokens.
+export function commandNames(text: string): string[] {
+  const names: string[] = []
+  for (const m of text.matchAll(COMMAND_PATTERN)) {
+    const name = (m[1] || m[2] || '').trim().replace(/^\//, '')
+    if (name) names.push(name)
+  }
+  return names
+}
+
+export async function detectGhostCommands(names: string[]): Promise<WasteFinding | null> {
   const defined = await listMarkdownFiles(join(homedir(), '.claude', 'commands'))
   if (defined.length === 0) return null
 
-  const invoked = new Set<string>()
-  for (const msg of userMessages) {
-    COMMAND_PATTERN.lastIndex = 0
-    for (const m of msg.matchAll(COMMAND_PATTERN)) {
-      const name = (m[1] || m[2] || '').trim()
-      if (name) invoked.add(name)
-    }
-  }
+  const invoked = new Set(names)
 
   const ghosts = defined.filter(name => !invoked.has(name))
   if (ghosts.length === 0) return null
@@ -3331,22 +3616,9 @@ export async function detectGhostCommands(userMessages: string[]): Promise<Waste
   }
 }
 
-function readShellProfileLimit(): number | null {
-  for (const profile of SHELL_PROFILES) {
-    const path = join(homedir(), profile)
-    if (!existsSync(path)) continue
-    const content = readSessionFileSync(path)
-    if (content === null) continue
-    const match = content.match(/^\s*export\s+BASH_MAX_OUTPUT_LENGTH\s*=\s*['"]?(\d+)['"]?/m)
-    if (match) return parseInt(match[1], 10)
-  }
-  return null
-}
-
-export function detectBashBloat(): WasteFinding | null {
-  const profileLimit = readShellProfileLimit()
-  const envLimit = process.env['BASH_MAX_OUTPUT_LENGTH']
-  const configured = profileLimit ?? (envLimit ? parseInt(envLimit, 10) : null)
+export function detectBashBloat(projectCwds: Iterable<string> = []): WasteFinding | null {
+  const setting = findDeferralEnvSetting('BASH_MAX_OUTPUT_LENGTH', projectCwds)?.value ?? process.env['BASH_MAX_OUTPUT_LENGTH']
+  const configured = setting ? parseInt(setting, 10) : null
 
   if (configured !== null && configured <= BASH_RECOMMENDED_LIMIT) return null
 
@@ -3537,17 +3809,15 @@ function sessionEditSteps(session: ProjectSummary['sessions'][number]): number {
 //     we credit the model with that and only flag the retry overhead.
 // A retry is a re-edit, so the fraction is retries over edit steps, not over
 // user prompts (an agent loop can make dozens of edits per prompt).
-function estimateLowWorthRecoverableTokens(
+function lowWorthRecoveryFraction(
   session: ProjectSummary['sessions'][number],
   editTurns: number,
   retries: number,
 ): number {
-  const tokens = sessionTokenTotal(session)
-  if (editTurns === 0) return Math.round(tokens * WORTH_IT_NO_EDIT_RECOVERY_FRACTION)
+  if (editTurns === 0) return WORTH_IT_NO_EDIT_RECOVERY_FRACTION
   const editSteps = sessionEditSteps(session)
   if (editSteps === 0) return 0
-  const fraction = Math.min(1, Math.max(0, retries / editSteps))
-  return Math.round(tokens * fraction)
+  return Math.min(1, Math.max(0, retries / editSteps))
 }
 
 // Session-opener texts, the single source of truth shared by the optimize
@@ -3562,6 +3832,8 @@ export type LowWorthCandidate = {
   date: string
   cost: number
   tokens: number
+  /// The session's real cost times the same recovery fraction as `tokens`.
+  recoverableUSD: number
   reasons: string[]
 }
 
@@ -3595,12 +3867,14 @@ export function findLowWorthCandidates(projects: ProjectSummary[]): LowWorthCand
 
       if (reasons.length === 0) continue
 
+      const fraction = lowWorthRecoveryFraction(session, editTurns, retries)
       candidates.push({
         project: project.project,
         sessionId: session.sessionId,
         date: session.firstTimestamp.slice(0, 10),
         cost: session.totalCostUSD,
-        tokens: estimateLowWorthRecoverableTokens(session, editTurns, retries),
+        tokens: Math.round(sessionTokenTotal(session) * fraction),
+        recoverableUSD: session.totalCostUSD * fraction,
         reasons,
       })
     }
@@ -3627,6 +3901,7 @@ export function detectLowWorthSessions(projects: ProjectSummary[], provider?: st
   // Per-candidate `tokens` is already the recoverable estimate (bounded
   // no-edit fraction, retry-fraction for edit-with-retries). Sum across candidates.
   const tokensSaved = Math.round(candidates.reduce((sum, s) => sum + s.tokens, 0))
+  const savingsUSD = candidates.reduce((sum, s) => sum + s.recoverableUSD, 0)
   const totalCost = candidates.reduce((sum, s) => sum + s.cost, 0)
 
   // Three tiers consistent with detectContextBloat: high at >=10 candidates
@@ -3647,6 +3922,7 @@ export function detectLowWorthSessions(projects: ProjectSummary[], provider?: st
     explanation: `Sessions with meaningful spend but weak delivery signals: ${list}${extra}. This is a review candidate, not proof of waste: CodeBurn flags missing edit turns, repeated retries, and sessions without git delivery commands so you can decide whether the work was worth its cost before it becomes a habit.`,
     impact,
     tokensSaved,
+    savingsUSD,
     fix: {
       type: 'paste',
       destination: 'session-opener',
@@ -3862,14 +4138,11 @@ export function detectLowCacheHitSessions(projects: ProjectSummary[]): WasteFind
       if (!isOptimizeSession(session)) continue
       const reads = session.totalCacheReadTokens
       const writes = session.totalCacheWriteTokens
-      // Parsers record unreported cache usage as 0, so a session with no cache
-      // tokens at all is unmeasured, not a 0% hit rate.
-      if (reads + writes === 0) continue
+      const hitPercent = sessionCacheHitPercent(session.totalInputTokens, reads, writes)
+      if (hitPercent === null) continue
       if (session.apiCalls < LOW_CACHE_HIT_MIN_CALLS) continue
       const totalInput = session.totalInputTokens + reads + writes
       if (totalInput < LOW_CACHE_HIT_MIN_INPUT_TOKENS) continue
-      // Same formula as the dashboard overview: reads over all input incl. writes.
-      const hitPercent = (reads / totalInput) * 100
       if (hitPercent >= LOW_CACHE_HIT_TARGET_PERCENT) continue
       candidates.push({
         project: project.project,
@@ -3903,6 +4176,119 @@ export function detectLowCacheHitSessions(projects: ProjectSummary[]): WasteFind
       destination: 'manual',
       label: 'Keep the prompt cache valid:',
       text: 'Stay on one model per session, and start a new session after editing instruction files or MCP config instead of continuing the old one.',
+    },
+  }
+}
+
+/// The call's tokens priced again at `speed`; `provider` undefined drops the
+/// long-context tier, as `tieredCostsFor` applies it only to tiered providers.
+function repricedCallUSD(call: ParsedApiCall, speed: ParsedApiCall['speed'], provider: string | undefined): number {
+  const u = call.usage
+  return calculateCost(
+    pricingModelAt(call.model, call.timestamp), u.inputTokens,
+    billableOutputTokens(call.provider, u.outputTokens, u.reasoningTokens),
+    u.cacheCreationInputTokens, u.cacheReadInputTokens, u.webSearchRequests,
+    speed, call.cacheCreationOneHourTokens ?? 0, provider,
+  )
+}
+
+function premiumImpact(usd: number): Impact {
+  return usd > PREMIUM_HIGH_USD ? 'high' : usd > PREMIUM_MEDIUM_USD ? 'medium' : 'low'
+}
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`
+}
+
+export function detectFastModeBackground(projects: ProjectSummary[]): WasteFinding | null {
+  let calls = 0
+  let premiumUSD = 0
+  const models = new Set<string>()
+  for (const project of projects) {
+    for (const session of project.sessions) {
+      if (session.isSidechain !== true) continue
+      for (const turn of session.turns) {
+        for (const call of turn.assistantCalls) {
+          if (call.speed !== 'fast' || call.supplementaryAccounting) continue
+          const premium = call.costUSD - repricedCallUSD(call, 'standard', call.provider)
+          if (premium <= 0) continue
+          calls++
+          premiumUSD += premium
+          models.add(getShortModelName(call.model))
+        }
+      }
+    }
+  }
+  if (premiumUSD < PREMIUM_MIN_USD) return null
+
+  return {
+    id: 'fast-mode-background',
+    title: `Fast mode cost ${formatCost(premiumUSD)} extra on background agents`,
+    explanation: `${plural(calls, 'fast-mode call')} ran inside subagent sessions on ${[...models].sort().join(', ')}, where nobody waits for the reply. At standard speed the same tokens would have cost ${formatCost(premiumUSD)} less. Some background runs need the speed, so this is a habit check, not a rule.`,
+    impact: premiumImpact(premiumUSD),
+    // Standard speed bills the same tokens at a lower rate: dollars saved, no tokens.
+    tokensSaved: 0,
+    savingsUSD: premiumUSD,
+    fix: {
+      type: 'paste',
+      destination: 'manual',
+      label: 'Keep fast mode for interactive work:',
+      text: 'Use fast mode only for interactive work. Turn it off before long subagent or background runs, where nobody waits for the speed.',
+    },
+  }
+}
+
+export function detectLongContextPremium(projects: ProjectSummary[]): WasteFinding | null {
+  let totalCalls = 0
+  let tokensAbove = 0
+  let premiumUSD = 0
+  const sessions = new Set<string>()
+  const byModel = new Map<string, { threshold: number; calls: number }>()
+  for (const project of projects) {
+    for (const session of project.sessions) {
+      for (const turn of session.turns) {
+        for (const call of turn.assistantCalls) {
+          if (call.supplementaryAccounting) continue
+          totalCalls++
+          const threshold = getModelCosts(pricingModelAt(call.model, call.timestamp))?.longContextTier?.thresholdTokens
+          if (threshold === undefined) continue
+          // Priced at the call's speed minus fast, so fast-mode-background owns the fast premium.
+          const speed = call.speed === 'fast' ? 'standard' : call.speed
+          const premium = repricedCallUSD(call, speed, call.provider) - repricedCallUSD(call, speed, undefined)
+          if (premium <= 0) continue
+          const u = call.usage
+          const prompt = u.inputTokens + u.cacheReadInputTokens + Math.max(u.cacheCreationInputTokens, call.cacheCreationOneHourTokens ?? 0)
+          tokensAbove += Math.max(0, prompt - threshold)
+          premiumUSD += premium
+          sessions.add(`${project.projectPath}\0${session.sessionId}`)
+          const name = getShortModelName(call.model)
+          const entry = byModel.get(name) ?? { threshold, calls: 0 }
+          entry.calls++
+          byModel.set(name, entry)
+        }
+      }
+    }
+  }
+  if (premiumUSD < PREMIUM_MIN_USD) return null
+
+  const crossed = [...byModel.values()].reduce((sum, m) => sum + m.calls, 0)
+  const models = [...byModel.entries()].sort((a, b) => b[1].calls - a[1].calls || a[0].localeCompare(b[0]))
+  const list = models.map(([name, m]) => `${name} above ${formatTokens(m.threshold)}: ${plural(m.calls, 'call')}`).join('; ')
+  const share = ((crossed / totalCalls) * 100).toFixed(1)
+  const limits = models.map(([name, m]) => `${formatTokens(m.threshold)} on ${name}`).join(', ')
+
+  return {
+    id: 'long-context-premium',
+    title: `${plural(crossed, 'call')} crossed the long-context price line, ${formatCost(premiumUSD)} extra`,
+    explanation: `${crossed} of ${totalCalls} calls (${share}%) in ${plural(sessions.size, 'session')} sent more prompt tokens than the model's long-context threshold (${list}), so each of those requests billed at the higher tier. The context may have been needed; this is what it cost.`,
+    impact: premiumImpact(premiumUSD),
+    tokensSaved: tokensAbove,
+    savingsUSD: premiumUSD,
+    fix: {
+      type: 'paste',
+      destination: 'manual',
+      label: 'Stay under the long-context price line:',
+      text: `Compact or start a fresh session before the prompt passes ${limits}.`,
     },
   }
 }
@@ -4015,6 +4401,80 @@ export function computeInputCostRate(projects: ProjectSummary[]): number {
   return (totalCost * INPUT_COST_RATIO) / totalTokens
 }
 
+/// Rates for pricing a finding from the calls it points at. `fallbackRate` is
+/// the blended input rate, kept for tokens whose session or model is unpriced.
+export type FindingPricing = {
+  fallbackRate: number
+  /// Each session's most-called model, by session id.
+  sessionModels: ReadonlyMap<string, string>
+  costs: (model: string) => ModelCosts | null
+}
+
+export function findingPricing(projects: ProjectSummary[], fallbackRate: number): FindingPricing {
+  const sessionModels = new Map<string, string>()
+  for (const project of projects) {
+    for (const session of project.sessions) {
+      const counts = new Map<string, number>()
+      let best: string | undefined
+      let bestCount = 0
+      for (const turn of session.turns) {
+        for (const call of turn.assistantCalls) {
+          const n = (counts.get(call.model) ?? 0) + 1
+          counts.set(call.model, n)
+          if (n > bestCount) { best = call.model; bestCount = n }
+        }
+      }
+      if (best !== undefined) sessionModels.set(session.sessionId, best)
+    }
+  }
+  const memo = new Map<string, ModelCosts | null>()
+  const costs = (model: string): ModelCosts | null => {
+    if (!memo.has(model)) memo.set(model, getModelCosts(model))
+    return memo.get(model)!
+  }
+  return { fallbackRate, sessionModels, costs }
+}
+
+type TokenKind = 'input' | 'cacheWrite' | 'cacheRead'
+
+/// One token of `kind` at `model`'s own price; undefined when it has none.
+function modelRate(pricing: FindingPricing, model: string | undefined, kind: TokenKind): number | undefined {
+  const costs = model === undefined ? null : pricing.costs(model)
+  if (!costs) return undefined
+  if (kind === 'input') return costs.inputCostPerToken
+  if (kind === 'cacheWrite') return cacheWriteCostPerToken(model!, costs)
+  return costs.cacheReadCostPerToken
+}
+
+/// `tokens` of one session at its own model's rate, else at the blended rate.
+export function sessionTokensUSD(pricing: FindingPricing, sessionId: string | undefined, tokens: number, kind: TokenKind): number {
+  const model = sessionId === undefined ? undefined : pricing.sessionModels.get(sessionId)
+  return tokens * (modelRate(pricing, model, kind) ?? pricing.fallbackRate)
+}
+
+/// The token kind a measured finding prices its tokens at, so `act report`
+/// prices that fix's realized tokens the same way. Absent: the blended rate.
+export const FINDING_TOKEN_KIND: Readonly<Record<string, 'input' | 'cacheWrite'>> = {
+  // Their act baselines store effective tokens (writes x1.25, reads x0.1),
+  // which the input rate prices as the finding's per-call cache rates.
+  'mcp-low-coverage': 'input',
+  'mcp-project-scope': 'input',
+  'unused-mcp': 'input',
+  'mcp-deferral-off': 'input',
+  'mcp-alwaysload-hygiene': 'input',
+  'mcp-defer-threshold': 'input',
+  'redundant-rereads': 'input',
+  'build-folder-reads': 'input',
+}
+
+/// Schema tokens charged once per session, priced at the input rate of each
+/// session in `sessions`: the token count times their mean rate.
+function perSessionSchemaUSD(pricing: FindingPricing, sessions: SessionSummary[], tokens: number): number {
+  if (sessions.length === 0) return tokens * pricing.fallbackRate
+  const meanRate = sessions.reduce((sum, s) => sum + sessionTokensUSD(pricing, s.sessionId, 1, 'input'), 0) / sessions.length
+  return tokens * meanRate
+}
+
 // ============================================================================
 // Main entry points
 // ============================================================================
@@ -4068,9 +4528,10 @@ export async function scanAndDetect(
   if (cached && Date.now() - cached.ts < RESULT_CACHE_TTL_MS) return cached.data
 
   const costRate = computeInputCostRate(projects)
+  const pricing = findingPricing(projects, costRate)
   const behavioralProjects = userStartedProjects(projects)
   const scanCoversClaude = providerCoversClaude(provider)
-  const { toolCalls, projectCwds, apiCalls, userMessages, openers } = await scanSessions(dateRange, provider)
+  const { toolCalls, projectCwds, apiCalls, commandNames, openers } = await scanSessions(dateRange, provider)
   const mcpCoverage = aggregateMcpCoverage(projects)
 
   const findings: WasteFinding[] = []
@@ -4092,25 +4553,31 @@ export async function scanAndDetect(
   // unused when it was simply not measured.
   const claudeOnly = (detect: () => WasteFinding | null): (() => WasteFinding | null) =>
     scanCoversClaude ? detect : () => null
+  const unusedMcp = scanCoversClaude ? detectUnusedMcp(toolCalls, projects, projectCwds, mcpCoverage, pricing) : null
+  const unusedMcpServers = new Set(unusedMcp?.apply?.kind === 'mcp-remove' ? unusedMcp.apply.servers.map(mcpNamespace) : [])
   const syncDetectors: Array<() => WasteFinding | null> = [
-    claudeOnly(() => detectCacheBloat(apiCalls, projects, dateRange)),
+    claudeOnly(() => detectCacheBloat(apiCalls, projects, dateRange, pricing)),
     claudeOnly(() => detectLowReadEditRatio(toolCalls)),
-    claudeOnly(() => detectJunkReads(toolCalls, dateRange)),
-    claudeOnly(() => detectDuplicateReads(toolCalls, dateRange)),
-    claudeOnly(() => detectUnusedMcp(toolCalls, projects, projectCwds, mcpCoverage)),
-    () => detectMcpToolCoverage(projects, mcpCoverage, localMcpServerNames(projectCwds)),
-    () => detectMcpProfileAdvisor(projects, mcpCoverage, provider),
+    claudeOnly(() => detectJunkReads(toolCalls, dateRange, pricing)),
+    claudeOnly(() => detectDuplicateReads(toolCalls, dateRange, pricing)),
+    () => unusedMcp,
+    () => detectMcpToolCoverage(projects, mcpCoverage, localMcpServerNames(projectCwds), pricing),
+    () => detectMcpProfileAdvisor(projects, mcpCoverage, provider, pricing),
     // mcp-deferral-gaps family (#614): detection only, no apply plans yet.
-    claudeOnly(() => detectMcpDeferralOff(toolCalls, projects, projectCwds, apiCalls)),
-    claudeOnly(() => detectMcpAlwaysLoadHygiene(projects, projectCwds, apiCalls, mcpCoverage)),
-    claudeOnly(() => detectMcpDeferThreshold(projects, projectCwds)),
+    claudeOnly(() => detectMcpDeferralOff(toolCalls, projects, projectCwds, apiCalls, undefined, pricing, unusedMcpServers)),
+    claudeOnly(() => detectMcpAlwaysLoadHygiene(projects, projectCwds, apiCalls, mcpCoverage, pricing, unusedMcpServers)),
+    claudeOnly(() => detectMcpDeferThreshold(projects, projectCwds, undefined, pricing)),
+    claudeOnly(() => detectIdleCompactionBlocked(projects, projectCwds, apiCalls)),
     () => detectCapabilityReliability(behavioralProjects, provider),
     () => detectLowWorthSessions(behavioralProjects, provider),
     () => detectContextBloat(behavioralProjects, lowWorthSessionIds, provider),
     () => detectSessionOutliers(behavioralProjects, outlierExclusions, provider),
     () => detectLowCacheHitSessions(behavioralProjects),
+    () => detectFastModeBackground(projects),
+    () => detectLongContextPremium(projects),
+    () => detectOneHourCacheUnused(projects),
     claudeOnly(() => detectBloatedClaudeMd(projectCwds)),
-    claudeOnly(() => detectBashBloat()),
+    claudeOnly(() => detectBashBloat(projectCwds)),
     claudeOnly(() => detectRecurringContext(openers)),
   ]
   for (const detect of syncDetectors) {
@@ -4121,8 +4588,8 @@ export async function scanAndDetect(
   const ghostResults = scanCoversClaude
     ? await Promise.all([
       detectGhostAgents(toolCalls),
-      detectGhostSkills(toolCalls),
-      detectGhostCommands(userMessages),
+      detectGhostSkills(toolCalls, commandNames),
+      detectGhostCommands(commandNames),
     ])
     : []
   for (const f of ghostResults) if (f) findings.push(f)
@@ -4192,7 +4659,7 @@ function renderActionHeader(action: WasteAction, copy: OptimizeRemediationCopy):
 
 function renderFinding(n: number, f: WasteFinding, costRate: number, copy: OptimizeRemediationCopy): string[] {
   const lines: string[] = []
-  const costSaved = f.tokensSaved * costRate
+  const costSaved = findingUSD(f, costRate)
   const impactLabel = f.impact.charAt(0).toUpperCase() + f.impact.slice(1)
   const trendBadge = f.trend === 'improving' ? ' improving \u2193 ' : ''
   const savings = `~${formatTokens(f.tokensSaved)} tokens (~${formatCost(costSaved)})`
@@ -4208,8 +4675,10 @@ function renderFinding(n: number, f: WasteFinding, costRate: number, copy: Optim
   lines.push('')
   lines.push(wrap(f.explanation, PANEL_WIDTH - 4, '  '))
   lines.push('')
-  lines.push(chalk.hex(GOLD)(`  Potential savings: ${savings}`) + chalk.dim(`  ${findingBasis(f)}`))
-  lines.push('')
+  if (f.tokensSaved > 0 || costSaved > 0) {
+    lines.push(chalk.hex(GOLD)(`  Potential savings: ${savings}`) + chalk.dim(`  ${findingBasis(f)}`))
+    lines.push('')
+  }
 
   // Destination header — issue #277. Tells the user where each suggestion
   // belongs (CLAUDE.md / session opener / current chat / shell config) so
@@ -4320,7 +4789,7 @@ export function renderOptimize(
   }
 
   const totalTokens = findings.reduce((s, f) => s + f.tokensSaved, 0)
-  const totalCost = totalTokens * costRate
+  const totalCost = findings.reduce((s, f) => s + findingUSD(f, costRate), 0)
   const pctRaw = periodCost > 0 ? (totalCost / periodCost) * 100 : 0
   const pct = pctRaw >= 1 ? pctRaw.toFixed(0) : pctRaw.toFixed(1)
 
@@ -4426,7 +4895,7 @@ export function buildOptimizeJsonReport(
   const periodCostUSD = projects.reduce((s, p) => s + p.totalCostUSD, 0)
   const calls = projects.reduce((s, p) => s + p.totalApiCalls, 0)
   const potentialSavingsTokens = result.findings.reduce((s, f) => s + f.tokensSaved, 0)
-  const potentialSavingsCostUSD = potentialSavingsTokens * result.costRate
+  const potentialSavingsCostUSD = result.findings.reduce((s, f) => s + findingUSD(f, result.costRate), 0)
   const potentialSavingsPercent = periodCostUSD > 0
     ? Math.round((potentialSavingsCostUSD / periodCostUSD) * 1000) / 10
     : null
@@ -4450,7 +4919,7 @@ export function buildOptimizeJsonReport(
       costRateUSD: result.costRate,
       measuredSavingsUSD: result.findings
         .filter(f => findingBasis(f) === 'measured')
-        .reduce((s, f) => s + f.tokensSaved * result.costRate, 0),
+        .reduce((s, f) => s + findingUSD(f, result.costRate), 0),
       byClass: classTotals(result.findings, result.costRate),
     },
     findings: result.findings.map(f => ({
@@ -4460,7 +4929,7 @@ export function buildOptimizeJsonReport(
       severity: f.impact,
       trend: f.trend ?? null,
       tokensSaved: f.tokensSaved,
-      estimatedSavingsUSD: f.tokensSaved * result.costRate,
+      estimatedSavingsUSD: findingUSD(f, result.costRate),
       class: findingClass(f),
       basis: findingBasis(f),
       fix: f.fix,

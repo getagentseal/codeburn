@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawn, type ChildProcess } from 'child_process'
+import { readFileSync } from 'fs'
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { classifyRootReuse, createOutputMemoEntry, fileDaySpan, outputMemoKey, servedDayRange } from '../src/serve.js'
+import { classifyRootReuse, createOutputMemoEntry, fileDaySpan, outputMemoKey, scansTranscripts, servedDayRange, serveMemoryPressure, serveMemoryPressureAfterCollect } from '../src/serve.js'
 import { noonTz } from './fixtures/clock.js'
 
 it('timestamps a completed output memo before parsing begins', () => {
@@ -27,6 +28,57 @@ it('classifies watcher gaps as unknown without confusing them with dirty roots',
   expect(classifyRootReuse(100, { startedAt: 50, lastEventAt: 100, healthy: false })).toBe('dirty')
   expect(classifyRootReuse(100, { startedAt: 50, lastEventAt: 100, healthy: true })).toBe('dirty')
   expect(classifyRootReuse(100, { startedAt: 50, lastEventAt: 99, healthy: true })).toBe('clean')
+})
+
+it('sheds on heap pressure while resident size is still under its ceiling', () => {
+  const GB = 1024 ** 3
+  const maxRss = 6 * GB
+  // The measured abort: 3.8GB of a 4.2GB heap, 5.4GB resident.
+  expect(serveMemoryPressure({ usedHeap: 3.8 * GB, heapLimit: 4.2 * GB, rss: 5.4 * GB }, 0, 0.7, maxRss)).toBe('heap')
+  expect(serveMemoryPressure({ usedHeap: 2.8 * GB, heapLimit: 4.2 * GB, rss: 5.4 * GB }, 0, 0.7, maxRss)).toBe(null)
+  // The heap check repeats while memos stay over the line; the RSS check keeps its hysteresis.
+  expect(serveMemoryPressure({ usedHeap: 3.8 * GB, heapLimit: 4.2 * GB, rss: 6.1 * GB }, 6.1 * GB, 0.7, maxRss)).toBe('heap')
+  expect(serveMemoryPressure({ usedHeap: 1 * GB, heapLimit: 4.2 * GB, rss: 6.1 * GB }, 0, 0.7, maxRss)).toBe('rss')
+  expect(serveMemoryPressure({ usedHeap: 1 * GB, heapLimit: 4.2 * GB, rss: 6.1 * GB }, 6 * GB, 0.7, maxRss)).toBe(null)
+  // A transcript scan starts only with its own ~1.6GB free.
+  expect(serveMemoryPressure({ usedHeap: 2.5 * GB, heapLimit: 4.2 * GB, rss: 3 * GB }, 0, 0.4, maxRss)).toBe('heap')
+  expect(scansTranscripts(['optimize', '--format', 'json', '--period', 'all'])).toBe(true)
+  expect(scansTranscripts(['status', '--format', 'menubar-json', '--period', '30days'])).toBe(true)
+  expect(scansTranscripts(['status', '--format', 'menubar-json', '--period', 'all', '--no-optimize'])).toBe(false)
+  expect(scansTranscripts(['sessions', '--format', 'json', '--period', 'all'])).toBe(false)
+  // Plans and Settings poll this; it reads two durable totals, never the transcripts.
+  expect(scansTranscripts(['status', '--format', 'json', '--period', 'month'])).toBe(false)
+  expect(scansTranscripts(['status'])).toBe(false)
+  expect(scansTranscripts(['status', '--format=menubar-json'])).toBe(true)
+})
+
+it('collects garbage before a heap reading drops the memos', async () => {
+  const GB = 1024 ** 3
+  const run = async (usedHeaps: number[], rss = 3 * GB) => {
+    const readings = usedHeaps.map(usedHeap => ({ usedHeap, heapLimit: 4.2 * GB, rss }))
+    let collected = 0
+    const result = await serveMemoryPressureAfterCollect(() => readings.shift()!, 0, 0.7, async () => { collected++ })
+    return { pressure: result.pressure, collected }
+  }
+  // Used heap counts unreachable objects until the next collection.
+  expect(await run([3.8 * GB, 0.5 * GB])).toEqual({ pressure: null, collected: 1 })
+  expect(await run([3.8 * GB, 3.5 * GB])).toEqual({ pressure: 'heap', collected: 1 })
+  expect(await run([1 * GB])).toEqual({ pressure: null, collected: 0 })
+  expect(await run([1 * GB], 7 * GB)).toEqual({ pressure: 'rss', collected: 0 })
+  // A collector that fails keeps the first verdict: release, never fail the request.
+  const failing = await serveMemoryPressureAfterCollect(() => ({ usedHeap: 3.8 * GB, heapLimit: 4.2 * GB, rss: 3 * GB }), 0, 0.7, async () => { throw new Error('no gc') })
+  expect(failing.pressure).toBe('heap')
+})
+
+it('the resident pressure check confirms a heap reading after a collection', () => {
+  // Structural pin: the guard inside runStdioServe cannot be driven to a real
+  // near-limit heap in a test, so pin that it goes through the confirming helper.
+  const source = readFileSync(join(__dirname, '..', 'src', 'serve.ts'), 'utf-8')
+  const start = source.indexOf('const shedIfPressured = ')
+  const body = source.slice(start, source.indexOf('\n  }\n', start))
+  expect(start).toBeGreaterThan(-1)
+  expect(body).toContain('serveMemoryPressureAfterCollect(readMemory,')
+  expect(body).not.toMatch(/serveMemoryPressure\(/)
 })
 
 describe('day-scoped invalidation', () => {
@@ -673,11 +725,6 @@ describe('codeburn serve --stdio never defers a menubar poll', () => {
         HOME: home, USERPROFILE: home,
         CLAUDE_CONFIG_DIR: join(home, '.claude'),
         CODEBURN_CACHE_DIR: join(home, '.cache', 'codeburn'),
-        // Force the snapshot settle window wide open. The real one is 2s, and
-        // racing a 2s wall clock from a CI runner is how this test would rot;
-        // a window this large makes "the deferral must not happen in serve"
-        // deterministic instead of timing-dependent.
-        CODEBURN_STATUS_SNAPSHOT_SETTLE_MS: '600000',
         TZ: noonTz(),
       },
     })
@@ -718,12 +765,11 @@ describe('codeburn serve --stdio never defers a menubar poll', () => {
     // test - exactly the protocol that pinned the menubar.
     await appendFile(sessionFile, pricedCall(2, 120_000) + '\n', 'utf8')
     // Let the root watcher observe the write before polling, so the poll below
-    // is the one that has to decide between deferring and answering. Generous
-    // rather than tight: nothing here races the settle window.
+    // is the one that has to decide between deferring and answering.
     await new Promise(resolve => setTimeout(resolve, 3000))
 
-    // Inside the settle window: a one-shot CLI may debounce here, the resident
-    // process must not - it has the parse state and cannot be re-asked.
+    // The resident process must answer with the change - it has the parse
+    // state and cannot be re-asked.
     const inWindow = await request(501, args)
     expect(inWindow['ok'], JSON.stringify(inWindow)).toBe(true)
     expect(calls(inWindow)).toBe(2)

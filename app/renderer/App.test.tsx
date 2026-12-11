@@ -462,6 +462,33 @@ describe('App shortcuts', () => {
     await waitFor(() => expect(mocks.getOverview.mock.calls.length).toBeGreaterThan(overviewCalls))
   })
 
+  it('lets ⌘R on Plans force a keychain-allowed quota refresh', async () => {
+    render(<App />)
+    expect(await screen.findByText('Most expensive sessions')).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: '8', metaKey: true })
+    expect(await screen.findByText('Not connected. Log in with the Claude CLI.')).toBeInTheDocument()
+    for (const call of mocks.getQuota.mock.calls) expect(call[0]).toBe(false)
+    mocks.getQuota.mockClear()
+    fireEvent.keyDown(document, { key: 'r', metaKey: true })
+    await waitFor(() => expect(mocks.getQuota).toHaveBeenCalledWith(true, expect.any(Array)))
+  })
+
+  it('forces the quota refresh an IDE command asks for while it opens Plans from Overview', async () => {
+    let send: ((command: { section?: string; refresh?: boolean }) => void) | undefined
+    const bridge = mocks as unknown as { onIdeCommand?: (cb: (command: { section?: string; refresh?: boolean }) => void) => () => void }
+    bridge.onIdeCommand = cb => { send = cb; return () => { send = undefined } }
+    try {
+      render(<App />)
+      expect(await screen.findByText('Most expensive sessions')).toBeInTheDocument()
+      mocks.getQuota.mockClear()
+      act(() => send!({ refresh: true, section: 'plans' }))
+      expect(await screen.findByText('Not connected. Log in with the Claude CLI.')).toBeInTheDocument()
+      await waitFor(() => expect(mocks.getQuota).toHaveBeenCalledWith(true, expect.any(Array)))
+    } finally {
+      delete bridge.onIdeCommand
+    }
+  })
+
   it('ignores Ctrl+2 on mac', async () => {
     render(<App />)
 
@@ -972,12 +999,26 @@ describe('overview idle warming', () => {
       expect(mocks.getSessions.mock.calls.some(call => call[0] === '30days' && call[3] === true)).toBe(true)
       expect(mocks.getSpendFlow.mock.calls.some(call => call[0] === '30days' && call[3] === true)).toBe(true)
       expect(mocks.getModels.mock.calls.some(call => call[0] === '30days' && call[4] === true)).toBe(true)
-      expect(mocks.getCompareModels.mock.calls.some(call => call[0] === '30days' && call[2] === true)).toBe(true)
-      expect(mocks.getOptimizeReport.mock.calls.some(call => call[0] === '30days' && call[3] === true)).toBe(true)
       expect(mocks.getPlans.mock.calls.some(call => call[0] === '30days' && call[1] === true)).toBe(true)
       // Yield is polled by the visible Overview itself, so the sweep finds it
       // already in the memo and skips it — warm either way.
       expect(hasPolledMemo(reportMemoKey('yield', '30days', 'all'))).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('never warms Compare or Optimize, so no click queues behind them in serve', async () => {
+    vi.useFakeTimers()
+    try {
+      setVisibility('visible')
+      render(<App />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(240_000) })
+
+      expect(mocks.getPlans.mock.calls.some(call => call[0] === '30days' && call[1] === true)).toBe(true)
+      expect(mocks.getCompareModels).not.toHaveBeenCalled()
+      expect(mocks.getOptimizeReport).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }
@@ -1152,7 +1193,7 @@ describe('freshness: hidden-window polling', () => {
   // app's dominant idle drain, so the interval stops while hidden and catches up
   // on return.
   it('stops interval refreshes while hidden and catches up on return', async () => {
-    vi.useFakeTimers()
+    vi.useFakeTimers({ now: new Date(2026, 10, 4, 12) })
     try {
       setVisibility('visible')
       render(<App />)

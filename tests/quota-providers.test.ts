@@ -8,7 +8,7 @@ import { decodeClaudeUsage, fetchClaudeQuota, planLabel } from '../src/quota/cla
 import { decodeCodexUsage, fetchCodexQuota } from '../src/quota/codex.js'
 import { decodeCopilotUsage, fetchCopilotQuota } from '../src/quota/copilot.js'
 import { decodeGeminiUsage, fetchGeminiQuota } from '../src/quota/gemini.js'
-import { collectQuota, renderQuotaTable } from '../src/quota/index.js'
+import { collectQuota, renderQuotaTable, toCommandProvider } from '../src/quota/index.js'
 import { decodeKimiUsage, fetchKimiQuota } from '../src/quota/kimi.js'
 import { discoverClaudeConfigSources } from '../src/providers/claude.js'
 import type { QuotaProvider } from '../src/quota/types.js'
@@ -23,7 +23,7 @@ describe('Claude quota', () => {
       seven_day: { utilization: 50, resets_at: '2026-07-19T12:00:00Z' },
     }, { accessToken: 'hidden', rateLimitTier: 'max_20x' })
     expect(quota.connection).toBe('connected')
-    expect(quota.planLabel).toBe('Max 20x')
+    expect(quota.planLabel).toBe('Ultra')
     expect(quota.details.map(row => row.label)).toEqual(['5-hour', 'Weekly'])
     expect(quota.primary).toEqual({ label: 'Weekly', percent: 0.5, resetsAt: '2026-07-19T12:00:00.000Z' })
   })
@@ -35,14 +35,19 @@ describe('Claude quota', () => {
 
   it('prefers subscriptionType over rateLimitTier for the plan label', () => {
     const cases: Array<[string | undefined, string | undefined, string]> = [
-      ['max', 'default_claude_max_20x', 'Max 20x'],
+      ['max', 'default_claude_max_20x', 'Ultra'],
       ['team', 'default_claude_max_5x', 'Team Premium'],
       ['team', undefined, 'Team'],
       ['enterprise', 'default_claude_max_5x', 'Enterprise Premium'],
       ['pro', 'default_claude_pro', 'Pro'],
       [undefined, 'max_5x', 'Max 5x'],
-      [undefined, 'max_20x', 'Max 20x'],
+      [undefined, 'max_20x', 'Ultra'],
       [undefined, 'team', 'Team'],
+      [undefined, 'default_claude_max_10x', 'Max 10x'],
+      [undefined, 'default_claude_ultra', 'Ultra'],
+      [undefined, 'default_claude_foo_bar', 'Foo bar'],
+      ['max', '', 'Max'],
+      [undefined, 'default_claude_max', 'Max'],
       [undefined, undefined, 'Subscription'],
     ]
     for (const [subscriptionType, rateLimitTier, label] of cases) {
@@ -89,6 +94,28 @@ describe('Claude quota', () => {
       expect(result.quota.connection).toBe('terminalFailure')
       expect(result.quota.footerLines[0]).toMatch(/expired/i)
       expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('reports an expired login, not a rate limit, when an expired token gets a 429', async () => {
+      const keychain = vi.fn(async () => ({ status: 'found' as const, value: stored('unchanged', now() - HOUR) }))
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ retry_after: 2400 }), { status: 429 }))
+
+      const result = await fetchClaudeQuota({ fetch: fetchMock as unknown as typeof fetch, readFile: noFile, keychain, allowKeychain: true, now })
+      const row = toCommandProvider('claude', 'Claude', result.quota)
+
+      expect(row.status).toBe('loginExpired')
+      expect(row.available).toBe(false)
+      expect(row.error).toBe('Claude Code login expired. Run Claude Code once, then refresh.')
+    })
+
+    it('keeps the rate limit for a 429 on a login still within its life', async () => {
+      const keychain = vi.fn(async () => ({ status: 'found' as const, value: stored('unchanged', now() + HOUR) }))
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ retry_after: 2400 }), { status: 429 }))
+
+      const result = await fetchClaudeQuota({ fetch: fetchMock as unknown as typeof fetch, readFile: noFile, keychain, allowKeychain: true, now })
+
+      expect(result.retryAfterSeconds).toBe(2400)
+      expect(toCommandProvider('claude', 'Claude', result.quota).status).toBeUndefined()
     })
 
     it('keeps a transient failure while the credential is still within its life', async () => {
@@ -176,6 +203,36 @@ describe('Gemini quota', () => {
   it('reports disconnected without the CLI oauth credential', async () => {
     const result = await fetchGeminiQuota({ fetch: neverFetch as unknown as typeof fetch, readFile: noFile })
     expect(result.quota.connection).toBe('disconnected')
+  })
+
+  describe('after a rejected credential', () => {
+    const now = () => 1_760_000_000_000
+    const stored = (expiry_date?: number) => JSON.stringify({ access_token: 'unchanged', refresh_token: 'r', expiry_date })
+    const rejectedWith = async (expiry: number | undefined, client: string) => {
+      vi.stubEnv('GEMINI_OAUTH_CLIENT_ID', client)
+      vi.stubEnv('GEMINI_OAUTH_CLIENT_SECRET', client)
+      try {
+        const fetchMock = vi.fn(async () => new Response('{}', { status: 401 }))
+        return (await fetchGeminiQuota({ fetch: fetchMock as unknown as typeof fetch, readFile: (async () => stored(expiry)) as never, now })).quota
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    }
+    const EXPIRED = ['Gemini CLI login expired. Run Gemini CLI once, then refresh.']
+
+    it('reports a rejected login nothing can refresh as terminal, whatever the stored expiry says', async () => {
+      for (const expiry of [now() - 3_600_000, undefined, now() + 3_600_000]) {
+        const quota = await rejectedWith(expiry, '')
+        expect(quota.connection).toBe('terminalFailure')
+        expect(quota.footerLines).toEqual(EXPIRED)
+      }
+    })
+
+    it('keeps a transient failure when a refresher is configured', async () => {
+      const quota = await rejectedWith(now() + 3_600_000, 'client')
+      expect(quota.connection).toBe('transientFailure')
+      expect(quota.footerLines).toEqual([])
+    })
   })
 })
 
@@ -455,6 +512,27 @@ describe('collectQuota claudeProfiles (#1523)', () => {
       if (previousDirs === undefined) delete process.env.CLAUDE_CONFIG_DIRS
       else process.env.CLAUDE_CONFIG_DIRS = previousDirs
     }
+  })
+
+  it('full mode reuses the claude row for the first configured directory, wherever it lives', async () => {
+    await withTwoDirs(async (_dirs, sources) => {
+      const claudeRow: QuotaProvider = {
+        provider: 'claude', connection: 'connected', planLabel: 'Pro', footerLines: [],
+        primary: { label: 'Weekly', percent: 0.4, resetsAt: null }, details: [],
+      }
+      const reads: string[] = []
+      const report = await collectQuota({
+        readers: [{ id: 'claude', name: 'Claude', read: async () => claudeRow }],
+        claudeProfileDetail: 'full',
+        claudeProfileReader: async source => {
+          reads.push(source.id)
+          return { provider: 'claude', connection: 'disconnected', primary: null, details: [], planLabel: null, footerLines: [] }
+        },
+        claudeToday: async () => new Map(),
+      })
+      expect(reads).toEqual([sources[1].id])
+      expect(report.claudeProfiles?.[0]).toMatchObject({ id: sources[0].id, available: true, plan: 'Pro' })
+    })
   })
 
   it('list mode (the default) names the directories without reading or parsing any of them', async () => {

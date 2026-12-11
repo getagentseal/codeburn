@@ -14,6 +14,7 @@ CodeBurn discovers Antigravity sessions from local directories on disk, then que
    - **Antigravity CLI:** `%USERPROFILE%\.gemini\antigravity-cli\conversations` (and `implicit`)
    - **Antigravity App/older path:** `%USERPROFILE%\.gemini\antigravity\conversations`. The standalone app (2.19+, `language_server --standalone --subclient_type hub --app_data_dir antigravity`) writes here too: new conversations as `.db`, older ones stay `.pb`.
    - **Antigravity IDE:** `%USERPROFILE%\.gemini\antigravity-ide\conversations` (and `implicit`). The IDE also maintains VSCode-style global state at `%APPDATA%\Antigravity IDE\User\globalStorage\state.vscdb`, but that DB stores trajectory metadata (titles, timestamps, workspace paths) — not token usage. Token usage data still comes from the `.db` conversation files.
+   - **Orca (macOS only):** `~/Library/Application Support/orca/antigravity-chat/antigravity-acp/` and every `~/Library/Application Support/orca/agy-sessions/<session-hash>/` folder, each with `conversations` and `implicit`. Orca runs `agy acp` with its own `--gemini-dir` and `--app-data-dir`, so these sessions are not under `~/.gemini`. Paths for other platforms are not known and not read.
 2. **Language Server RPC Query:** It locates the active language-server process via `ps` on POSIX or `Get-CimInstance Win32_Process` on Windows. It extracts the port and CSRF token from the process arguments, and queries the local HTTPS RPC endpoint `GetCascadeTrajectoryGeneratorMetadata` to parse the session.
 3. **Cache Fallback:** If the language server is not running, it falls back to the local results cache.
 
@@ -52,11 +53,13 @@ Native Antigravity Desktop, IDE, and CLI sessions store structured state in SQLi
    - `metadata` BLOB Protobuf:
      - **Field 4 (`ToolCallMetadata`)**: Contains `call_id` (Field 1), canonical `tool_name` (Field 2), and `argumentsJson` (Field 3).
      - Standard tool calls are mapped directly:
+       - Edit tools (`edit_file`, `replace_file_content`, `multi_replace_file_content`, `sed_file`) are listed as `Edit`, `write_file` and `write_to_file` as `Write`, `read_file` and `view_file` as `Read`, and `run_command` as `Bash`, so edit turns, retries and one-shot rate count them. Other tools keep their own names.
        - `run_command`: populates `bashCommands`.
        - `call_mcp_tool`: extracts `ServerName` and `ToolName` as `mcp__<server>__<tool>`.
-       - `view_file`: scans `AbsolutePath` for `SKILL.md` to identify activated skills.
-       - `invoke_subagent`: parses `Subagents` array for subagent archetype roles.
+       - `read_file` and `view_file`: any argument holding a path ending in `<name>/SKILL.md` names an activated skill.
+       - `invoke_subagent`: the helper's `TypeName` or `Role`, from each entry of `Subagents` or from the top level of the arguments.
        - Assistant-to-assistant replies (`send_message`) are explicitly excluded from developer tools.
+     - **Turns:** a new turn starts at each user-input step (`step_type` 14, prompt text in `step_payload` #19 #2, else #1, cut to 500 characters; the items list #3 is not read). Every model call, compaction steps included, belongs to the turn of the latest user-input step before its first step, or before its time when it lists no step. Calls before the first user-input step join its turn; a conversation with none is one turn with its first prompt. A call that counts in another conversation (see Accuracy) leaves its turn on its own, and the rest of the turn still counts.
 3. **Concurrency & Lifecycle**:
    - Operates in SQLite WAL mode.
    - Transient database write locks during progressing sessions propagate `SQLITE_BUSY` to allow automatic retry on the next refresh pass.
@@ -86,6 +89,14 @@ RPC JSON names:
 - **Exact:** call count, input, output, thinking and cache-read tokens, from
   both `.db` files and the RPC. Cache read is separate from input (it is often
   larger), so it is priced at the cache-read rate on top of input.
+- **Also counted in `.db` files:** failed attempts that were retried (each
+  `ChatModel` retry entry with a failure reason adds its tokens to that
+  generation), and context-compaction steps (`step_type` 23, usage in the step
+  metadata), each as a call of its own. A generation that a fork or battle copy
+  holds under the same response id counts once, in the parent conversation,
+  and so does a compaction step it copied from before its fork point. A `.pb`
+  conversation's call whose response id a `.db` conversation also holds counts
+  once, in the `.db`.
 - **Estimated:** the model of `.db` calls that carry only a placeholder. The
   standalone app writes `model_enum=MODEL_PLACEHOLDER_M16` and
   `gemini-pro-default`, with no display name. CodeBurn maps the placeholder
@@ -107,9 +118,21 @@ RPC JSON names:
 - A placeholder that is in neither the table nor the live catalog stays
   unpriced and shows as `$0` under `codeburn models --unpriced`.
 
+## Session view
+
+`codeburn sessions --id <id> --why` and the desktop Sessions view open an Antigravity session from CodeBurn's stored session data, read through `src/providers/antigravity-session-why.ts`; only the Antigravity part of the session cache is loaded. A session the cache does not hold (not refreshed yet, held unpublished by the desktop's background process, or stored under another spelling of `CODEBURN_CACHE_DIR`, which the stored copy's fingerprint records as spelled) is read in memory the way a refresh of Antigravity serves it: stored conversations from the store, the rest from their files, so a fork's copied calls count in its parent exactly as in the list. A cache folder in an older layout is never migrated by the view; it reads as empty and the session is read in memory. Nothing is written to the session cache or the results cache either way, and a conversation SQLite can only read through a copy in the cache folder is not read for the view. Tool names, file paths and git commands pass through the same secret masking as Claude Code step labels.
+
+- **Totals** are the stored session's calls, so cost, tokens and the model split match `codeburn sessions`.
+- **Turns** are the stored turns with their stored prompt (at most 500 characters). Each model call is a step with its cost, tokens, model and time; its tools follow it in order under their common names, with the file an edit, write or read touched, or the reduced git form of a shell command. A shell command without git shows no text. Tool output is never shown.
+- **Failed and interrupted** steps are marked only when the call's count leaves no doubt which tool failed (every edit, write, read or shell tool of the call failed, or it had only one); the cause text is not stored.
+- **Compactions** are listed under their turn and counted once, as their own model step.
+- **Helpers** that name this conversation as their parent are listed under the prompt they started in, with their own steps, built like the parent's, and the cost, calls and tool calls those steps add up to. A helper's own view names its parent in `parentId`.
+- **Findings:** costly prompts, tool-heavy prompts, re-reading and helpers. Idle gaps, slow calls, failed steps, carried results and starting context need step end times, result sizes, error text or the cache-write split, which are not stored, so they are not produced.
+- Model and tool steps have no end time, so they show no duration.
+
 ## Caching
 
-Custom file cache at `$CODEBURN_CACHE_DIR/antigravity-results.v<n>.json` (version 8, defaults to `~/.cache/codeburn/`). The unsuffixed `antigravity-results.json` is left for older binaries; a matching-version copy is adopted once and never overwritten. The cache is also used as the data source when the RPC endpoint is unavailable, not just as an optimization. Bumping the cache version forces a recompute.
+Custom file cache at `$CODEBURN_CACHE_DIR/antigravity-results.v<n>.json` (defaults to `~/.cache/codeburn/`), where `<n>` is the reader's current cache version. The unsuffixed `antigravity-results.json` is left for older binaries; a matching-version copy is adopted once and never overwritten. The cache is also used as the data source when the RPC endpoint is unavailable, not just as an optimization. Bumping the cache version forces a recompute.
 
 ## Deduplication
 
@@ -121,7 +144,7 @@ double-counted.
 
 ## Quirks
 
-- **`.pb` conversations need the live process.** `.db` conversations are read straight from SQLite; `.pb` ones only through the RPC, so with Antigravity closed they come from the results cache. After a cache-version bump, a `.pb` cascade missing from the new file is served from the previous version's file (stored with `mtimeMs: -1`) until a run with Antigravity open re-fetches it.
+- **`.pb` conversations need the live process.** `.db` conversations are read straight from SQLite; `.pb` ones only through the RPC, so with Antigravity closed they come from the results cache. After a cache-version bump, a `.pb` cascade missing from the new file is served from the newest older version's file that can be read, however many versions back (stored with `mtimeMs: -1`), until a run with Antigravity open re-fetches it. Only the call's usage, model, cost, time, keys, first prompt and project are carried, never tool calls or command text an older file may hold.
 - `~/.gemini/antigravity-backup` is not scanned. On the machine checked it held only a copy of a conversation also under `antigravity` and `antigravity-ide`, which the cascade-id dedup would drop anyway.
 - **Antigravity CLI has a shorter capture window than the desktop app.** `agy`
   exposes its language server only while the CLI session is active. The status

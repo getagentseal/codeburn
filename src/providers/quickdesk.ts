@@ -2,9 +2,9 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 
-import { calculateCost } from '../models.js'
+import { calculateCost, ownValue } from '../models.js'
 import { estimateTokensFromChars } from '../token-estimate.js'
-import { blobToText, isSqliteAvailable, openDatabase } from '../sqlite.js'
+import { blobToText, isSqliteAvailable, isSqliteBusyError, openDatabase } from '../sqlite.js'
 import type { SqliteDatabase } from '../sqlite.js'
 import type { ParsedProviderCall, ProbeRoot, Provider, SessionParser, SessionSource } from './types.js'
 
@@ -176,6 +176,7 @@ async function discoverSources(): Promise<SessionSource[]> {
         provider: 'quickdesk',
         sourceId: 'sessions-db',
         sourcePath: base.path,
+        durable: false,
       })
     }
   }
@@ -218,7 +219,7 @@ function toolNames(value: unknown): string[] {
 }
 
 function uniqueMappedTools(values: string[]): string[] {
-  return [...new Set(values.map(value => toolNameMap[value] ?? value).filter(Boolean))]
+  return [...new Set(values.map(value => ownValue(toolNameMap, value) ?? value).filter(Boolean))]
 }
 
 function timestampSeconds(value: unknown): number | undefined {
@@ -238,7 +239,9 @@ function loadDatabaseSnapshot(basePath: string): DatabaseSnapshot {
   let db: SqliteDatabase
   try {
     db = openDatabase(join(basePath, 'sessions', 'sessions.db'))
-  } catch {
+  } catch (err) {
+    // A locked store must defer the parse, not read as a store with no sessions.
+    if (isSqliteBusyError(err)) throw err
     return empty
   }
 
@@ -307,13 +310,15 @@ function loadDatabaseSnapshot(basePath: string): DatabaseSnapshot {
         }
         session.tools.push(...toolNames(row.tool_names))
       }
-    } catch {
+    } catch (err) {
+      if (isSqliteBusyError(err)) throw err
       return { sessions, canEstimate: false }
     }
     for (const session of sessions.values()) session.tools = uniqueMappedTools(session.tools)
 
     return { sessions, canEstimate: true }
-  } catch {
+  } catch (err) {
+    if (isSqliteBusyError(err)) throw err
     return empty
   } finally {
     db.close()
@@ -364,7 +369,7 @@ function collectMetricTools(records: MetricsRecord[]): Map<string, string[]> {
     const tool = stringValue(record['ToolName'])
     if (!key || !tool) continue
     const current = tools.get(key) ?? []
-    current.push(toolNameMap[tool] ?? tool)
+    current.push(ownValue(toolNameMap, tool) ?? tool)
     tools.set(key, current)
   }
   for (const [key, values] of tools) tools.set(key, [...new Set(values)])
@@ -530,11 +535,11 @@ export const quickdesk: Provider = {
 
   modelDisplayName(model: string): string {
     if (model === 'quickdesk-auto') return 'Quick Desktop (auto)'
-    return modelDisplayNames[model] ?? model
+    return ownValue(modelDisplayNames, model) ?? model
   },
 
   toolDisplayName(rawTool: string): string {
-    return toolNameMap[rawTool] ?? rawTool
+    return ownValue(toolNameMap, rawTool) ?? rawTool
   },
 
   async probeRoots(): Promise<ProbeRoot[]> {

@@ -2,7 +2,7 @@
   "name": "codeburn",
   "displayName": "CodeBurn",
   "description": "See where your AI coding spend goes, by project, model, session and pull request, without leaving the editor. Local only.",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "publisher": "codeburn",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -302,6 +302,9 @@
     "test:smoke": "node test/smoke/run.mjs",
     "package": "npm run build && vsce package --no-dependencies --baseImagesUrl https://raw.githubusercontent.com/getagentseal/codeburn/main/vscode"
   },
+  "overrides": {
+    "minimatch": "^11.0.1"
+  },
   "devDependencies": {
     "@types/node": "^22.19.17",
     "@types/vscode": "~1.82.0",
@@ -309,6 +312,7 @@
     "@vscode/vsce": "^4.0.0",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.0",
-    "vitest": "^3.2.4"
+    "vite": "^7.3.7",
+    "vitest": "^5.0.5"
   }
 }

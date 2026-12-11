@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -8,6 +10,10 @@ import type { QuotaProvider, QuotaWindow } from './types'
 const ENDPOINT = 'https://api.anthropic.com/api/oauth/usage'
 const KEYCHAIN_SERVICE = 'Claude Code-credentials'
 const EXPIRED_FOOTER = ['Claude Code login expired. Run Claude Code once, then refresh.']
+const REFUSED_FOOTER = {
+  denied: ['Keychain access to the Claude Code login was denied.'],
+  unanswered: ['The Keychain prompt for the Claude Code login was not answered.'],
+}
 
 type ClaudeCredential = { accessToken: string; expiresAt?: number; rateLimitTier?: string; subscriptionType?: string }
 /** Where the credential in hand came from, so a rejected token is re-read from that same place. */
@@ -17,14 +23,34 @@ export type ClaudeDeps = {
   credentialPath: string
   readFile: typeof readSecureFile
   now: () => number
-  keychain?: () => Promise<KeychainOutcome>
+  keychain: () => Promise<KeychainOutcome>
 }
 
-const defaults: ClaudeDeps = {
+const defaults: Omit<ClaudeDeps, 'credentialPath' | 'keychain'> = {
   fetch: globalThis.fetch,
-  credentialPath: path.join(os.homedir(), '.claude', '.credentials.json'),
   readFile: readSecureFile,
   now: Date.now,
+}
+
+/** The first config dir in the CLI's order (src/providers/claude.ts): CLAUDE_CONFIG_DIRS,
+ *  CLAUDE_CONFIG_DIR, the menubar's `claudeConfigDirs` in config.json, ~/.claude. Read here
+ *  because bridge-handlers, which has a config reader, imports the quota module. */
+export function claudeConfigDir(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
+  const expand = (dir: string) => path.resolve(dir === '~' ? home : dir.startsWith('~/') || dir.startsWith('~\\') ? path.join(home, dir.slice(2)) : dir)
+  const multi = (env.CLAUDE_CONFIG_DIRS ?? '').split(path.delimiter).map(dir => dir.trim()).find(dir => dir.length > 0)
+  if (multi) return expand(multi)
+  if (env.CLAUDE_CONFIG_DIR) return expand(env.CLAUDE_CONFIG_DIR)
+  let dirs: unknown
+  try { dirs = (JSON.parse(readFileSync(path.join(home, '.config', 'codeburn', 'config.json'), 'utf8')) as { claudeConfigDirs?: unknown }).claudeConfigDirs } catch { /* no config: ~/.claude */ }
+  const first = Array.isArray(dirs) ? dirs.find((dir): dir is string => typeof dir === 'string' && dir.trim().length > 0) : undefined
+  return first ? expand(first.trim()) : path.join(home, '.claude')
+}
+
+/** Claude Code keeps the login of any config dir but ~/.claude under its own Keychain
+ *  item, suffixed with the first 8 hex chars of the SHA-256 of the dir's NFC path. */
+export function claudeKeychainService(configDir: string): string {
+  if (path.resolve(configDir) === path.resolve(os.homedir(), '.claude')) return KEYCHAIN_SERVICE
+  return `${KEYCHAIN_SERVICE}-${createHash('sha256').update(configDir.normalize('NFC')).digest('hex').slice(0, 8)}`
 }
 
 function empty(connection: QuotaProvider['connection'], footerLines: string[] = []): QuotaProvider {
@@ -58,7 +84,7 @@ async function credentialFromFile(deps: ClaudeDeps): Promise<ClaudeCredential | 
  */
 async function credentialFrom(source: CredentialSource, deps: ClaudeDeps): Promise<ClaudeCredential | null> {
   if (source === 'file') return credentialFromFile(deps)
-  const outcome = await (deps.keychain ?? readClaudeKeychain)()
+  const outcome = await deps.keychain()
   return outcome.status === 'found' ? parseCredential(outcome.value) : null
 }
 
@@ -77,12 +103,12 @@ function unrecoverable(credential: ClaudeCredential, deps: ClaudeDeps): QuotaPro
   return expired ? { ...empty('terminalFailure', EXPIRED_FOOTER), connectable: true } : empty('transientFailure')
 }
 
-export async function readClaudeKeychain(): Promise<KeychainOutcome> {
+export async function readClaudeKeychain(service: string): Promise<KeychainOutcome> {
   // Claude Code has written the item under both `$USER` (2.1.x) and the older
   // hardcoded "agentseal" account; a user-scoped miss must fall through to the
   // service-only lookup rather than reporting disconnected.
   const user = process.env.USER
-  return readKeychainPassword(KEYCHAIN_SERVICE, user ? [user, null] : [null])
+  return readKeychainPassword(service, user ? [user, null] : [null])
 }
 
 function windowOf(label: string, value: unknown): QuotaWindow | null {
@@ -98,7 +124,7 @@ function windowOf(label: string, value: unknown): QuotaWindow | null {
 export function planLabel(credential: Pick<ClaudeCredential, 'subscriptionType' | 'rateLimitTier'>): string {
   const subscriptionType = credential.subscriptionType?.toLowerCase() ?? ''
   const tier = credential.rateLimitTier?.toLowerCase() ?? ''
-  const hasMax20 = tier.includes('max_20x') || tier.includes('max20x') || tier.includes('max-20x')
+  const multiplier = tier.match(/max[_-]?(\d+)x/)?.[1]
   const hasMax = tier.includes('max')
   if (subscriptionType === 'team' || (subscriptionType === '' && tier.includes('team'))) {
     return hasMax ? 'Team Premium' : 'Team'
@@ -106,13 +132,15 @@ export function planLabel(credential: Pick<ClaudeCredential, 'subscriptionType' 
   if (subscriptionType === 'enterprise' || (subscriptionType === '' && tier.includes('enterprise'))) {
     return hasMax ? 'Enterprise Premium' : 'Enterprise'
   }
-  if (subscriptionType === 'max' || hasMax) {
-    return hasMax20 ? 'Max 20x' : 'Max 5x'
-  }
+  if (tier.includes('ultra')) return 'Ultra'
+  if (multiplier === '20') return 'Ultra'
+  if (multiplier) return `Max ${multiplier}x`
+  if (subscriptionType === 'max' || hasMax) return 'Max'
   if (subscriptionType === 'pro' || tier.includes('pro')) {
     return 'Pro'
   }
-  return 'Subscription'
+  const readable = tier.replace(/^default_claude_/, '').replace(/_/g, ' ')
+  return readable ? readable[0].toUpperCase() + readable.slice(1) : 'Subscription'
 }
 
 export function decodeClaudeUsage(body: unknown, credential: ClaudeCredential): QuotaProvider {
@@ -153,18 +181,43 @@ async function request(token: string, deps: ClaudeDeps, parent?: AbortSignal): P
   })
 }
 
-export type ClaudeResult = { quota: QuotaProvider; retryAfterSeconds?: number }
+export type ClaudeResult = { quota: QuotaProvider; retryAfterSeconds?: number; credentialKey?: string }
 
-export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?: AbortSignal; allowKeychain?: boolean } = {}): Promise<ClaudeResult> {
-  const deps = { ...defaults, ...options }
+/** Identifies a login without storing any part of its token, so a 429 block can
+ *  be dropped once the user logs in again instead of being waited out. */
+export function claudeCredentialKey(accessToken: string): string {
+  return createHash('sha256').update(accessToken).digest('hex').slice(0, 16)
+}
+
+/** The key of the file login, read silently. Null for a Keychain-only login,
+ *  which a background poll may not read; a forced refresh clears the block anyway. */
+export async function currentClaudeCredentialKey(configDir: string): Promise<string | null> {
+  try {
+    const raw = await readSecureFile(path.join(configDir, '.credentials.json'), 64 * 1024)
+    const credential = raw ? parseCredential(raw) : null
+    return credential ? claudeCredentialKey(credential.accessToken) : null
+  } catch {
+    return null
+  }
+}
+
+export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?: AbortSignal; allowKeychain?: boolean; configDir?: string } = {}): Promise<ClaudeResult> {
+  const configDir = options.configDir ?? path.join(os.homedir(), '.claude')
+  const deps = { ...defaults, credentialPath: path.join(configDir, '.credentials.json'), keychain: () => readClaudeKeychain(claudeKeychainService(configDir)), ...options }
   try {
     let credential = await credentialFromFile(deps)
     let source: CredentialSource = 'file'
-    if (!credential && options.allowKeychain && process.platform === 'darwin') {
-      const outcome = await (deps.keychain ?? readClaudeKeychain)()
-      if (outcome.status === 'accessDenied') return { quota: empty('accessDenied') }
-      credential = outcome.status === 'found' ? parseCredential(outcome.value) : null
-      source = 'keychain'
+    // A file left from before Claude Code moved the login into the Keychain keeps an
+    // expired token: the Keychain's login wins, and without one the file still answers.
+    const fileExpired = credential?.expiresAt !== undefined && credential.expiresAt <= deps.now()
+    if ((!credential || fileExpired) && options.allowKeychain && process.platform === 'darwin') {
+      const outcome = await deps.keychain()
+      if (outcome.status === 'accessDenied') return { quota: empty('accessDenied', outcome.reason ? REFUSED_FOOTER[outcome.reason] : []) }
+      const fromKeychain = outcome.status === 'found' ? parseCredential(outcome.value) : null
+      if (fromKeychain) {
+        credential = fromKeychain
+        source = 'keychain'
+      }
     }
     // A Claude Code 2.x login lives only in the macOS keychain: no credentials
     // file at all. Since a background poll never reads the keychain, "no file"
@@ -173,6 +226,9 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
     if (!credential) {
       return { quota: empty(!options.allowKeychain && process.platform === 'darwin' ? 'keychainUnchecked' : 'disconnected') }
     }
+    // Nor is an expired file, which a Keychain login may have replaced: the card
+    // keeps whatever the last forced check found.
+    if (fileExpired && !options.allowKeychain && process.platform === 'darwin') return { quota: empty('keychainUnchecked') }
 
     let response: Response
     // A keychain read can raise a macOS prompt, so a keychain credential is only
@@ -193,7 +249,7 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
       let hint: unknown
       try { hint = (await response.json() as Record<string, unknown>).retry_after } catch { hint = undefined }
       const parsed = typeof hint === 'number' ? hint : typeof hint === 'string' ? Number(hint) : NaN
-      return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(parsed) ? parsed : 300, 60) }
+      return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(parsed) ? parsed : 300, 60), credentialKey: claudeCredentialKey(credential.accessToken) }
     }
     if (!response.ok) return { quota: { ...empty(response.status >= 400 && response.status < 500 ? 'terminalFailure' : 'transientFailure'), ...(response.status === 401 || response.status === 403 ? { connectable: true } : {}) } }
     return { quota: decodeClaudeUsage(await response.json(), credential) }

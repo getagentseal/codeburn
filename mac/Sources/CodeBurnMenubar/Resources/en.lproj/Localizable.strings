@@ -37,6 +37,7 @@
 "South African Rand" = "South African Rand";
 "Danish Krone" = "Danish Krone";
 "Romanian Leu" = "Romanian Leu";
+"Russian Ruble" = "Russian Ruble";
 "All" = "All";
 "Plan" = "Plan";
 "Trend" = "Trend";
@@ -232,8 +233,9 @@
 "Change accent color" = "Change accent color";
 "Copy update command to clipboard" = "Copy update command to clipboard";
 "Enjoying CodeBurn?" = "Enjoying CodeBurn?";
-"Star us on GitHub" = "Star us on GitHub";
-"Hide this banner" = "Hide this banner";
+"If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open." = "If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open.";
+"Not now" = "Not now";
+"Star on GitHub" = "Star on GitHub";
 "CSV (folder)" = "CSV (folder)";
 "JSON" = "JSON";
 "Export" = "Export";
@@ -248,6 +250,7 @@
 "Saved %@ with local models" = "Saved %@ with local models";
 "%1$lld of %2$lld devices" = "%1$lld of %2$lld devices";
 "%@ · local" = "%@ · local";
+"Unattributed" = "Unattributed";
 
 /* MARK: Period strip and date picker */
 "Clear" = "Clear";
@@ -346,6 +349,7 @@
 "Cache hit" = "Cache hit";
 "Cost / session" = "Cost / session";
 "Cost/edit" = "Cost/edit";
+"%@/edit" = "%@/edit";
 "Save ~%1$@ / ~%2$@ tokens · 1 finding" = "Save ~%1$@ / ~%2$@ tokens · 1 finding";
 "Save ~%1$@ / ~%2$@ tokens · %3$lld findings" = "Save ~%1$@ / ~%2$@ tokens · %3$lld findings";
 "Favorite model" = "Favorite model";
@@ -431,6 +435,7 @@
 "%@%% in deficit" = "%@%% in deficit";
 "%@%% in reserve" = "%@%% in reserve";
 "%1$@ · hits 100%% %2$@" = "%1$@ · hits 100%% %2$@";
+"%@ · lasts until reset" = "%@ · lasts until reset";
 "%1$@ · %2$@ at reset" = "%1$@ · %2$@ at reset";
 "On pace: %1$@ at reset · hits 100%% %2$@" = "On pace: %1$@ at reset · hits 100%% %2$@";
 "Based on last cycle: %@" = "Based on last cycle: %@";
@@ -651,6 +656,7 @@
 "%@ today" = "%@ today";
 "%@ tok today" = "%@ tok today";
 "%lld%% left" = "%lld%% left";
+"out %@" = "out %@";
 
 /* MARK: Codex credit limit */
 "Monthly" = "Monthly";
@@ -724,9 +730,12 @@
 "Input tokens reused from this provider's prompt cache today — not fresh input (arrow.down), not cache writes, and already priced at the cache-read rate inside the burned figure." = "Input tokens reused from this provider's prompt cache today — not fresh input (arrow.down), not cache writes, and already priced at the cache-read rate inside the burned figure.";
 
 /* MARK: Quota crossing notifications */
-"%1$@ · %2$@ at 80%%" = "%1$@ · %2$@ at 80%%";
+"%1$@ · %2$@ at %3$lld%%" = "%1$@ · %2$@ at %3$lld%%";
 "%1$@ · %2$@ limit reached" = "%1$@ · %2$@ limit reached";
+"%1$@ %2$@ runs out at %3$@" = "%1$@ %2$@ runs out at %3$@";
+"At this pace. Resets %@." = "At this pace. Resets %@.";
 "Quota crossings (%1$lld%% and %2$lld%%)" = "Quota crossings (%1$lld%% and %2$lld%%)";
+"Warn at" = "Warn at";
 
 /* MARK: Privacy */
 "Privacy" = "Privacy";

@@ -4,10 +4,11 @@ import { basename, join, resolve } from 'path'
 import { homedir } from 'os'
 
 import { createTextReadStream, FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines } from '../fs-utils.js'
-import { billableOutputTokens, calculateCost, getModelCosts, pricingModelAt } from '../models.js'
+import { billableOutputTokens, calculateCost, getModelCosts, ownValue, pricingModelAt } from '../models.js'
 import { readCachedCodexResults, writeCachedCodexResults, getCachedCodexProject, fingerprintFile, type CodexFileFingerprint } from '../codex-cache.js'
 import { mergeToolIntervals } from '../codex-throughput.js'
-import { codexReplayResponseIdentity, codexReplayUsageIdentity, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplay, startCodexForkReplay, type CodexForkReplayState } from '../codex-fork-replay.js'
+import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState } from '../codex-fork-replay.js'
+import { findRawObjectField, getRawObjectFieldWindow } from '../codex-jsonl-fields.js'
 import { normalizeContentBlocks } from '../content-utils.js'
 import { estimateTokensFromChars } from '../token-estimate.js'
 import { wslHomes } from '../wsl.js'
@@ -59,23 +60,15 @@ const toolNameMap: Record<string, string> = {
 // counts as Bash since it genuinely is a shell exec. Scoped to the mcp-cli
 // binary; other wrappers would need their own pattern.
 //
-// The negative lookbehind keeps `mcp-cli` a standalone binary (a leading
-// quote/space/slash from a `bash -lc "..."` wrapper or absolute path is fine,
-// but `foo-mcp-cli` is not). `(?:\s+(?!call\b)[^\s;|&]+)*` skips any options and
-// their values between the binary and the subcommand (e.g.
-// `mcp-cli -c ./mcp.json call ...`) without crossing a shell separator, and
-// stops at the `call` token. This is substring matching, so a command that
-// merely mentions the phrase (a comment, an echo, a commit message) can
-// false-positive, an accepted tradeoff for the common case. \s+ and the token
-// class don't overlap, so there is no catastrophic backtracking.
-const MCP_CLI_CALL = /(?<![\w.-])mcp-cli(?:\s+(?!call\b)[^\s;|&]+)*\s+call\s+(\S+)\s+(\S+)/
+// `mcp-cli` must be the command being run: the first word of a command
+// segment (text start, after a shell separator, `(`, a backtick, a `-c`/`-lc`
+// shell flag, or the exec tool's `cmd:`), optionally behind a directory prefix.
+// Options before `call` are skipped, and the server and tool must be
+// identifier-shaped, so a commit message or an echo that mentions it is not a call.
+const MCP_CLI_CALL = /(?:^|[;|&\n(`]|\s-l?c\s+['"]?|cmd:\s*['"]?)\s*(?:[\w.~/-]*\/)?(?<![\w.-])mcp-cli(?:\s+(?!call\b)[^\s;|&]+)*\s+call\s+(['"]?)([\w.-]+)\1\s+(['"]?)([\w.-]+)\3(?=[\s'"`;|&)]|$)/
 function mcpToolFromShellCommand(text: string): string | null {
   const m = MCP_CLI_CALL.exec(text)
-  if (!m) return null
-  const server = m[1]!.replace(/['"]/g, '')
-  const tool = m[2]!.replace(/['"]/g, '')
-  if (!server || !tool) return null
-  return `mcp__${server}__${tool}`
+  return m ? `mcp__${m[2]}__${m[4]}` : null
 }
 
 // Codex has no dedicated skill tool: loading a skill is an ordinary shell exec
@@ -90,7 +83,7 @@ function mcpToolFromShellCommand(text: string): string | null {
 // for a native skill read (#588) and the same vocabulary the Claude parser
 // records from the `Skill` tool, so the Skills breakdown stays cross-provider
 // coherent. Substring matching, so a command that merely quotes the phrase can
-// false-positive — the same accepted tradeoff as MCP_CLI_CALL above.
+// false-positive, an accepted tradeoff for this matcher.
 const SKILL_MD_READ = /(?<![\w.-])(?:cat|bat|sed|head|tail|less|more)\b[^;|&]*?[\s'"]([^\s;|&'"]*[\\/]([^\\/;|&'"]+)[\\/]SKILL\.md)\b/
 function skillFromShellCommand(text: string): string | null {
   const m = SKILL_MD_READ.exec(text)
@@ -129,6 +122,7 @@ type CodexEntry = {
   timestamp?: string
   payload?: {
     type?: string
+    id?: string
     turn_id?: string
     call_id?: string
     started_at?: number
@@ -156,6 +150,7 @@ type CodexEntry = {
     /// Raw shape of the `thread_settings_applied` payload; only the service
     /// tier is read off it.
     thread_settings?: { service_tier?: string }
+    item?: Record<string, unknown>
     invocation?: { server?: string; tool?: string }
     content?: Array<{ type?: string; text?: string }>
     info?: {
@@ -166,6 +161,45 @@ type CodexEntry = {
     }
     usage?: CodexTokenUsage
   }
+}
+
+type CodexNativeToolEvent = {
+  tool: 'WebSearch' | 'ToolSearch' | 'ImageGeneration'
+  identity?: string
+}
+
+type CodexPendingNativeToolEvent = {
+  tool: CodexNativeToolEvent['tool']
+  toolIndex: number
+  sequenceIndex: number
+}
+
+function nativeToolEvent(entry: CodexEntry): CodexNativeToolEvent | null {
+  const payload = entry.payload
+  if (!payload) return null
+
+  let tool: CodexNativeToolEvent['tool'] | null = null
+  let identity: string | undefined
+  if (entry.type === 'response_item') {
+    if (payload.type === 'web_search_call') tool = 'WebSearch'
+    else if (payload.type === 'tool_search_call') tool = 'ToolSearch'
+    else if (payload.type === 'image_generation_call') tool = 'ImageGeneration'
+    if (!tool) return null
+    identity = typeof payload.id === 'string' && payload.id
+      ? payload.id
+      : typeof payload.call_id === 'string' && payload.call_id
+        ? payload.call_id
+        : undefined
+  } else if (entry.type === 'event_msg' && payload.type === 'item_completed') {
+    const item = payload.item
+    if (!item) return null
+    if (item['type'] !== 'WebSearch' && !(item['type'] === 'Extension' && item['kind'] === 'web.search')) return null
+    tool = 'WebSearch'
+    identity = typeof item['id'] === 'string' && item['id'] ? item['id'] : undefined
+  }
+
+  if (!tool) return null
+  return { tool, ...(identity ? { identity: codexReplayNativeToolIdentity(tool, identity) } : {}) }
 }
 
 type CodexTokenUsage = {
@@ -278,52 +312,22 @@ function getRawJsonNumberField(head: string, field: string): number | undefined 
   return Number.isFinite(value) ? value : undefined
 }
 
-function getRawPayloadFieldWindow(source: Buffer, field: string, windowBytes = 4096): string | undefined {
-  const payloadKey = Buffer.from('"payload"')
-  const payloadIndex = source.indexOf(payloadKey)
-  if (payloadIndex < 0) return undefined
-  let payloadStart = source.indexOf(0x7b, payloadIndex + payloadKey.length) // {
-  if (payloadStart < 0) return undefined
+function getRawPayloadObjectStart(source: Buffer): number | undefined {
+  const payload = findRawObjectField(source, 0, 'payload')
+  return payload && source[payload.valueStart] === 0x7b ? payload.valueStart : undefined
+}
 
-  let depth = 0
-  let inString = false
-  let escaped = false
-  for (let i = payloadStart; i < source.length; i++) {
-    const byte = source[i]!
-    if (inString) {
-      if (escaped) escaped = false
-      else if (byte === 0x5c) escaped = true // \\
-      else if (byte === 0x22) inString = false // "
-      continue
-    }
-    if (byte === 0x22) {
-      const keyStart = i + 1
-      let keyEnd = keyStart
-      let keyEscaped = false
-      for (; keyEnd < source.length; keyEnd++) {
-        const keyByte = source[keyEnd]!
-        if (keyEscaped) { keyEscaped = false; continue }
-        if (keyByte === 0x5c) { keyEscaped = true; continue }
-        if (keyByte === 0x22) break
-      }
-      if (depth === 1 && keyEnd < source.length) {
-        const key = source.subarray(keyStart, keyEnd).toString('utf-8')
-        let valueStart = keyEnd + 1
-        while (valueStart < source.length && (source[valueStart] === 0x20 || source[valueStart] === 0x09 || source[valueStart] === 0x0a || source[valueStart] === 0x0d)) valueStart++
-        if (source[valueStart] === 0x3a && key === field) {
-          return source.subarray(i, Math.min(source.length, i + windowBytes)).toString('utf-8')
-        }
-      }
-      i = keyEnd
-      inString = false
-      continue
-    }
-    if (byte === 0x22) inString = true
-    else if (byte === 0x7b || byte === 0x5b) depth++ // { or [
-    else if (byte === 0x7d || byte === 0x5d) depth-- // } or ]
-    if (depth < 0) break
-  }
-  return undefined
+function getRawPayloadFieldWindow(source: Buffer, field: string, windowBytes = 4096): string | undefined {
+  const payloadStart = getRawPayloadObjectStart(source)
+  return payloadStart === undefined ? undefined : getRawObjectFieldWindow(source, payloadStart, field, windowBytes)
+}
+
+function getRawPayloadItemFieldWindow(source: Buffer, field: string, windowBytes = 4096): string | undefined {
+  const payloadStart = getRawPayloadObjectStart(source)
+  if (payloadStart === undefined) return undefined
+  const item = findRawObjectField(source, payloadStart, 'item')
+  if (!item || source[item.valueStart] !== 0x7b) return undefined
+  return getRawObjectFieldWindow(source, item.valueStart, field, windowBytes)
 }
 
 function getRawDurationMs(head: string): number | undefined {
@@ -378,9 +382,11 @@ function getRawTokenUsage(head: string, field: 'last_token_usage' | 'total_token
   }
 }
 
-function payloadHead(head: string): string {
-  const idx = head.indexOf('"payload"')
-  return idx === -1 ? head : head.slice(idx)
+function payloadHead(source: Buffer): string {
+  const payloadStart = getRawPayloadObjectStart(source)
+  return payloadStart === undefined
+    ? ''
+    : source.subarray(payloadStart, Math.min(source.length, payloadStart + RAW_HEAD_BYTES)).toString('utf-8')
 }
 
 function getRawInvocation(head: string): { server?: string; tool?: string } | undefined {
@@ -459,8 +465,9 @@ function serviceTierFromThreadSettings(payload: CodexEntry['payload']): string |
 // `"flex"` bills at the model's published Flex rates, or standard without them.
 // Everything else - `"default"`, an unrecognised value, no tier at all - is
 // standard, never a guess.
-function speedForServiceTier(tier: string): 'standard' | 'fast' | 'flex' {
+function speedForServiceTier(tier: string): 'standard' | 'fast' | 'flex' | 'ultrafast' {
   if (tier === 'flex') return 'flex'
+  if (tier === 'ultrafast') return 'ultrafast'
   return tier === 'priority' || tier === 'fast' ? 'fast' : 'standard'
 }
 
@@ -485,8 +492,14 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   const head = line.subarray(0, RAW_HEAD_BYTES).toString('utf-8')
   const type = getRawJsonStringField(head, 'type')
   if (!type) return null
-  const pHead = payloadHead(head)
-  const payloadType = getRawJsonStringField(pHead, 'type')
+  const pHead = payloadHead(line)
+  // The depth-1 scan walks past large values when the key is missing (compacted
+  // history has no payload type), so only native tool candidates pay for it.
+  const headPayloadType = getRawJsonStringField(pHead, 'type')
+  const payloadType = headPayloadType === 'web_search_call' || headPayloadType === 'tool_search_call'
+    || headPayloadType === 'image_generation_call' || headPayloadType === 'item_completed'
+    ? getRawJsonStringField(getRawPayloadFieldWindow(line, 'type') ?? '', 'type')
+    : headPayloadType
   const role = getRawJsonStringField(pHead, 'role')
   // task_complete appends the potentially huge final assistant message before
   // its duration fields. Fall back to the full Buffer only for this event so
@@ -518,6 +531,27 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   const compactModelName = getRawJsonStringField(pHead, 'model_name')
   const compactLastUsage = getRawTokenUsage(pHead, 'last_token_usage')
   const compactTotalUsage = getRawTokenUsage(pHead, 'total_token_usage')
+  const itemTypeWindow = type === 'event_msg' && payloadType === 'item_completed'
+    ? getRawPayloadItemFieldWindow(line, 'type')
+    : undefined
+  const compactItemType = itemTypeWindow ? getRawJsonStringField(itemTypeWindow, 'type') : undefined
+  const isSearchItem = compactItemType === 'WebSearch' || compactItemType === 'Extension'
+  const itemIdWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'id') : undefined
+  const itemKindWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'kind') : undefined
+  const compactItemId = itemIdWindow ? getRawJsonStringField(itemIdWindow, 'id') : undefined
+  const compactItemKind = itemKindWindow ? getRawJsonStringField(itemKindWindow, 'kind') : undefined
+  const compactItem = compactItemType
+    ? { type: compactItemType, ...(compactItemId ? { id: compactItemId } : {}), ...(compactItemKind ? { kind: compactItemKind } : {}) }
+    : undefined
+  const isNativeResponseTool = type === 'response_item' && (
+    payloadType === 'web_search_call' || payloadType === 'tool_search_call' || payloadType === 'image_generation_call'
+  )
+  const nativeIdWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'id') : undefined
+  const nativeCallIdWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'call_id') : undefined
+  const compactId = nativeIdWindow ? getRawJsonStringField(nativeIdWindow, 'id') : undefined
+  const compactCallId = isNativeResponseTool
+    ? nativeCallIdWindow ? getRawJsonStringField(nativeCallIdWindow, 'call_id') : undefined
+    : getRawJsonStringField(pHead, 'call_id')
   const compactInfo = compactModel || compactModelName || compactLastUsage || compactTotalUsage
     ? { model: compactModel, model_name: compactModelName, last_token_usage: compactLastUsage, total_token_usage: compactTotalUsage }
     : undefined
@@ -528,6 +562,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
     timestamp: getRawJsonStringField(head, 'timestamp'),
     payload: {
       type: payloadType,
+      id: compactId ?? (type === 'session_meta' ? payloadString('id') : undefined),
       role,
       cwd: payloadString('cwd'),
       model_provider: payloadString('model_provider'),
@@ -539,8 +574,9 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
         : undefined,
       model: compactModel,
       name: payloadString('name'),
+      item: compactItem,
       invocation,
-      call_id: getRawJsonStringField(pHead, 'call_id'),
+      call_id: compactCallId,
       turn_id: getRawJsonStringField(pHead, 'turn_id'),
       // #1616: oversized thread_settings_applied records (a fat permission
       // profile or plugin list can push them past the buffer threshold) still
@@ -697,10 +733,13 @@ function isValidCodexTokenUsage(value: unknown): value is CodexTokenUsage {
 type CodexResumeState = {
   sessionModel?: string
   sessionId: string
+  threadId?: string
   sessionCwd?: string
   forkedFromId: string
   forkReplayState?: CodexForkReplayState
   prevCumulativeTotal: number | null
+  /// Counter restarts seen so far; keys a repeated cumulative state after one.
+  restartEpoch?: number
   /// Byte-identity of the last token_count info payload (#257 re-emission
   /// collapse). Optional so resume states written before it still decode.
   prevInfoIdentity?: string | null
@@ -719,6 +758,10 @@ type CodexResumeState = {
   prevReasoning: number
   pendingTools: string[]
   pendingToolSequence: ToolCall[][]
+  /// Native tool identities make response_item / item_completed mirrors one
+  /// attribution after an append resume or a task-boundary checkpoint.
+  pendingNativeToolEvents?: CodexPendingNativeToolEvent[]
+  nativeToolEventIdentities?: string[]
   /// Optional so a resume state written before skills attribution existed still
   /// decodes (isResumeState does not require it); absent reads as "no skills".
   pendingSkills?: string[]
@@ -744,10 +787,38 @@ type CodexResumeState = {
 function isResumeState(value: unknown): value is CodexResumeState {
   if (!value || typeof value !== 'object') return false
   const v = value as Record<string, unknown>
+  const pendingTools = v['pendingTools']
+  const pendingToolSequence = v['pendingToolSequence']
+  const pendingNativeToolEvents = v['pendingNativeToolEvents']
+  const nativeToolEventIdentities = v['nativeToolEventIdentities']
+  const validPendingNativeToolEvents = pendingNativeToolEvents === undefined || (
+    Array.isArray(pendingNativeToolEvents)
+    && Array.isArray(pendingTools)
+    && Array.isArray(pendingToolSequence)
+    && pendingNativeToolEvents.every(event => {
+      if (!event || typeof event !== 'object') return false
+      const item = event as Record<string, unknown>
+      const toolIndex = item['toolIndex']
+      const sequenceIndex = item['sequenceIndex']
+      return (item['tool'] === 'WebSearch' || item['tool'] === 'ToolSearch' || item['tool'] === 'ImageGeneration')
+        && typeof toolIndex === 'number'
+        && Number.isInteger(toolIndex)
+        && toolIndex >= 0
+        && toolIndex < pendingTools.length
+        && pendingTools[toolIndex] === item['tool']
+        && typeof sequenceIndex === 'number'
+        && Number.isInteger(sequenceIndex)
+        && sequenceIndex >= 0
+        && sequenceIndex < pendingToolSequence.length
+        && Array.isArray(pendingToolSequence[sequenceIndex])
+    })
+  )
   return typeof v['sessionId'] === 'string'
+    && (v['threadId'] === undefined || typeof v['threadId'] === 'string')
     && typeof v['forkedFromId'] === 'string'
     && (v['forkReplayState'] === undefined || isCodexForkReplayState(v['forkReplayState']))
     && (v['prevCumulativeTotal'] === null || typeof v['prevCumulativeTotal'] === 'number')
+    && (v['restartEpoch'] === undefined || typeof v['restartEpoch'] === 'number')
     && (v['prevInfoIdentity'] === undefined || v['prevInfoIdentity'] === null || typeof v['prevInfoIdentity'] === 'string')
     && (v['hasTokenUsageRecord'] === undefined || typeof v['hasTokenUsageRecord'] === 'boolean')
     && (v['serviceTier'] === undefined || typeof v['serviceTier'] === 'string')
@@ -756,8 +827,10 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && typeof v['prevCacheWrite'] === 'number'
     && typeof v['prevOutput'] === 'number'
     && typeof v['prevReasoning'] === 'number'
-    && Array.isArray(v['pendingTools'])
-    && Array.isArray(v['pendingToolSequence'])
+    && Array.isArray(pendingTools)
+    && Array.isArray(pendingToolSequence)
+    && validPendingNativeToolEvents
+    && (nativeToolEventIdentities === undefined || (Array.isArray(nativeToolEventIdentities) && nativeToolEventIdentities.every(id => typeof id === 'string')))
     && typeof v['pendingUserMessage'] === 'string'
     && typeof v['pendingOutputChars'] === 'number'
     && typeof v['pendingLocAdded'] === 'number'
@@ -801,25 +874,39 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
       let sessionModel: string | undefined = resume?.state.sessionModel
       let sessionId = resume?.state.sessionId ?? ''
+      let threadId = resume?.state.threadId ?? sessionId
       let sessionCwd: string | undefined = resume?.state.sessionCwd
       let forkedFromId = resume?.state.forkedFromId ?? ''
       let forkReplayState = resume?.state.forkReplayState ? { ...resume.state.forkReplayState } : undefined
-      // What the parent rollout recorded before the fork: a burst record found
-      // there is a copy and is dropped. The rest is the parent's work that its
-      // rollout kept only inside a running total, so it counts here. Loaded on
-      // the first burst usage record; null drops the whole burst.
+      // What the parent rollout recorded before the fork. Usage records use
+      // their conservative replay anchor; native items use exact ID membership.
+      // Loaded on the first relevant record; null drops the whole replay burst.
       let parentReplay: Set<string> | null | undefined
+      let parentNativeReplay: Set<string> | null | undefined
       let parentReplayAnchored = false
+      const loadParentReplay = async (): Promise<void> => {
+        if (parentReplay !== undefined) return
+        const index = forkedFromId && forkReplayState
+          ? await loadCodexParentReplayIndex(source.path, forkedFromId, forkReplayState.startedAtMs)
+          : null
+        parentReplay = index?.usageIdentities.size ? index.usageIdentities : null
+        parentNativeReplay = index?.nativeIdentities ?? null
+      }
       const isParentReplay = async (identity: string | undefined): Promise<boolean> => {
-        if (parentReplay === undefined) {
-          parentReplay = forkedFromId && forkReplayState ? await loadCodexParentReplay(source.path, forkedFromId, forkReplayState.startedAtMs) : null
-        }
+        await loadParentReplay()
         if (!parentReplay || identity === undefined) return true
         if (parentReplay.has(identity)) { parentReplayAnchored = true; return true }
         // A burst that opens with a record the parent lacks was not copied from
         // this parent file; fall back to dropping the burst.
         if (!parentReplayAnchored) { parentReplay = null; return true }
         return false
+      }
+      const isParentNativeReplay = async (identity: string | undefined): Promise<boolean> => {
+        await loadParentReplay()
+        // Without a readable parent set or a stable item ID, retain the old
+        // burst suppression. A loaded set makes membership an exact decision,
+        // independent of whether a token record has anchored the fork yet.
+        return !parentNativeReplay || identity === undefined || parentNativeReplay.has(identity)
       }
       // Null sentinel rather than `0` so the FIRST event is never confused
       // with a duplicate. A session that only emits last_token_usage (no
@@ -829,6 +916,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // total and dedup on equality regardless of whether it is zero.
       let prevCumulativeTotal: number | null = resume?.state.prevCumulativeTotal ?? null
       let prevInfoIdentity: string | null = resume?.state.prevInfoIdentity ?? null
+      let restartEpoch = resume?.state.restartEpoch ?? 0
       let hasTokenUsageRecord = resume?.state.hasTokenUsageRecord ?? false
       // #1616: the service tier `thread_settings_applied` last set. Everything
       // the loop reads from a PRIOR line must ride CodexResumeState, and this
@@ -842,6 +930,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let prevReasoning = resume?.state.prevReasoning ?? 0
       let pendingTools: string[] = resume ? [...resume.state.pendingTools] : []
       let pendingToolSequence: ToolCall[][] = resume ? [...resume.state.pendingToolSequence] : []
+      let pendingNativeToolEvents: CodexPendingNativeToolEvent[] = resume?.state.pendingNativeToolEvents
+        ? resume.state.pendingNativeToolEvents.map(event => ({ ...event }))
+        : []
+      const nativeToolEventIdentities = new Set(resume?.state.nativeToolEventIdentities ?? [])
+      let afterSearchItem = false
       let pendingSkills: string[] = resume?.state.pendingSkills ? [...resume.state.pendingSkills] : []
       // Attribution names already emitted from a `response_item` tool call.
       // Codex's item model repeats a finished shell command as
@@ -882,6 +975,16 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           pendingToolSequence.push([{ tool: 'Skill', file: skill }])
         }
       }
+
+      const attributeNativeToolEvent = (event: CodexNativeToolEvent): void => {
+        if (event.identity && nativeToolEventIdentities.has(event.identity)) return
+        if (event.identity) nativeToolEventIdentities.add(event.identity)
+        const toolIndex = pendingTools.length
+        const sequenceIndex = pendingToolSequence.length
+        pendingTools.push(event.tool)
+        pendingToolSequence.push([{ tool: event.tool }])
+        pendingNativeToolEvents.push({ tool: event.tool, toolIndex, sequenceIndex })
+      }
       let pendingUserMessage = resume?.state.pendingUserMessage ?? ''
       let pendingOutputChars = resume?.state.pendingOutputChars ?? 0
       // Rich-session-capture: edit LOC deltas and failed-patch count accumulated
@@ -909,11 +1012,36 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // decodes in agreement instead of back-patching already-emitted calls.
       // Bounded by one task's calls; flushed at the next task_started and at EOF.
       let pendingTaskCalls: ParsedProviderCall[] = []
+      // Null-info ping estimates. Measured usage later in the same turn and
+      // task replaces all of them, so the turn is measured calls only.
+      let pingEstimates: ParsedProviderCall[] = []
       let taskGeneratedTokens = 0
       let taskToolIntervals: Array<[number, number]> = []
       let taskStartedAt: number | undefined = resume?.state.taskStartedAt
       let taskActiveStartedAt: number | undefined = resume?.state.taskActiveStartedAt
       const openToolStarts = new Map<string, number>()
+
+      // Tool items can be serialized after their response's usage record. Keep
+      // normal forward attribution as the first choice, but attach any still
+      // pending native items to the last call in this task before it is flushed.
+      // The parallel indexes let this move just the native items without
+      // disturbing other pending tool attribution across a resume boundary.
+      const attachPendingNativeToolEvents = (target: ParsedProviderCall | undefined): void => {
+        if (!target || pendingNativeToolEvents.length === 0) return
+        const ordered = [...pendingNativeToolEvents].sort((a, b) => a.sequenceIndex - b.sequenceIndex)
+        target.tools.push(...ordered.map(event => event.tool))
+        target.toolSequence = [
+          ...(target.toolSequence ?? []),
+          ...ordered.map(event => [{ tool: event.tool }]),
+        ]
+        for (const event of [...pendingNativeToolEvents].sort((a, b) => b.toolIndex - a.toolIndex)) {
+          pendingTools.splice(event.toolIndex, 1)
+        }
+        for (const event of [...pendingNativeToolEvents].sort((a, b) => b.sequenceIndex - a.sequenceIndex)) {
+          pendingToolSequence.splice(event.sequenceIndex, 1)
+        }
+        pendingNativeToolEvents = []
+      }
 
       const accountUsage = (entry: CodexEntry, usage: CodexTokenUsage, dedupKey: string): void => {
         const inputTokens = usage.input_tokens ?? 0
@@ -922,7 +1050,24 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const outputTokens = usage.output_tokens ?? 0
         const reasoningTokens = usage.reasoning_output_tokens ?? 0
         const totalTokens = inputTokens + cachedInputTokens + outputTokens + reasoningTokens
-        if (totalTokens === 0 || seenKeys.has(dedupKey)) return
+        if (totalTokens === 0) return
+
+        const ests = pingEstimates.filter(est => est.turnId === currentTurnId && pendingTaskCalls.includes(est))
+        pingEstimates = []
+        if (ests.length > 0) {
+          pendingTaskCalls = pendingTaskCalls.filter(call => !ests.includes(call))
+          for (const est of ests) taskGeneratedTokens -= est.outputTokens
+          pendingTools = [...ests.flatMap(est => est.tools), ...pendingTools]
+          pendingToolSequence = [...ests.flatMap(est => est.toolSequence ?? []), ...pendingToolSequence]
+          pendingSkills = [...ests.flatMap(est => est.skills ?? []), ...pendingSkills]
+          pendingUserMessage = ests.find(est => est.userMessage)?.userMessage || pendingUserMessage
+          for (const est of ests) {
+            pendingLocAdded += est.locAdded ?? 0
+            pendingLocRemoved += est.locRemoved ?? 0
+            pendingEditFailed += est.editFailed ?? 0
+          }
+        }
+        if (seenKeys.has(dedupKey)) return
 
         // OpenAI includes cached tokens inside input_tokens; Anthropic does not.
         // Normalize to Anthropic semantics: inputTokens = non-cached only.
@@ -995,6 +1140,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
         pendingTools = []
         pendingToolSequence = []
+        pendingNativeToolEvents = []
         pendingSkills = []
         pendingUserMessage = ''
         pendingOutputChars = 0
@@ -1025,6 +1171,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
         if (entry.type === 'session_meta') {
           sessionId = entry.payload?.session_id ?? rolloutStem(basename(source.path))
+          // `id` is the thread UUID a fork names in `forked_from_id` (older
+          // rollouts carry only `id`). Dedup keys use it so a fork's replayed
+          // history collides with the parent's own records.
+          threadId = entry.payload?.id ?? entry.payload?.session_id ?? sessionId
           // Guarded for the same reason as discoverSessionFile: parseCodexLine
           // hands back an unchecked JSON.parse cast, and a non-string cwd would
           // ride into projectPath/workingDirectory where the parser's path
@@ -1039,6 +1189,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             || entry.payload?.source?.subagent?.thread_spawn?.parent_thread_id
             || ''
           parentReplay = undefined
+          parentNativeReplay = undefined
           parentReplayAnchored = false
           if (forkedFromId) {
             forkReplayState = startCodexForkReplay(entry.timestamp)
@@ -1068,6 +1219,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         }
 
         const isForkReplay = isCodexForkReplay(forkReplayState, entry.timestamp)
+        const nativeEvent = nativeToolEvent(entry)
+        // Codex builds of May 2026 follow each item_completed WebSearch with an
+        // id-less web_search_call repeating its action: the same search.
+        const searchMirror = afterSearchItem && entry.type === 'response_item' && nativeEvent?.tool === 'WebSearch' && !nativeEvent.identity
+        afterSearchItem = entry.type === 'event_msg' && nativeEvent?.tool === 'WebSearch'
+        if (searchMirror) continue
+
+        if (nativeEvent && isForkReplay && await isParentNativeReplay(nativeEvent.identity)) continue
 
         if (entry.type === 'turn_context' && typeof entry.payload?.model === 'string') {
           sessionModel = entry.payload.model
@@ -1096,7 +1255,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           entry.payload?.type === 'custom_tool_call' ||
           entry.payload?.type === 'custom_tool_call_output' ||
           entry.payload?.type === 'mcp_tool_call_end' ||
-          entry.payload?.type === 'item_completed' ||
+          (entry.payload?.type === 'item_completed' && !nativeEvent) ||
           entry.payload?.type === 'patch_apply_end'
         )) continue
 
@@ -1113,11 +1272,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             if (total) {
               const cumulativeTotal = total.total_tokens ?? 0
               prevCumulativeTotal = reportsCumulative ? cumulativeTotal : null
-              prevInput = total.input_tokens ?? 0
-              prevCached = total.cached_input_tokens ?? 0
-              prevCacheWrite = total.cache_write_input_tokens ?? 0
-              prevOutput = total.output_tokens ?? 0
-              prevReasoning = total.reasoning_output_tokens ?? 0
+              prevInput = total.input_tokens ?? prevInput
+              prevCached = total.cached_input_tokens ?? prevCached
+              prevCacheWrite = total.cache_write_input_tokens ?? prevCacheWrite
+              prevOutput = total.output_tokens ?? prevOutput
+              prevReasoning = total.reasoning_output_tokens ?? prevReasoning
             } else {
               prevCumulativeTotal = null
             }
@@ -1132,8 +1291,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         if (entry.type === 'event_msg' && entry.payload?.type === 'task_started') {
           // Emit the previous task. If it never reached task_complete its timing
           // fields simply stay unset, matching the un-buffered behaviour.
+          attachPendingNativeToolEvents(pendingTaskCalls.at(-1))
           results.push(...pendingTaskCalls)
           pendingTaskCalls = []
+          pingEstimates = []
           taskGeneratedTokens = 0
           taskToolIntervals = []
           const startedAt = entry.timestamp ? Date.parse(entry.timestamp) : NaN
@@ -1147,10 +1308,12 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           resumeState = {
             ...(sessionModel !== undefined ? { sessionModel } : {}),
             sessionId,
+            threadId,
             ...(sessionCwd !== undefined ? { sessionCwd } : {}),
             forkedFromId,
             ...(forkReplayState ? { forkReplayState: { ...forkReplayState } } : {}),
             prevCumulativeTotal,
+            restartEpoch,
             prevInfoIdentity,
             hasTokenUsageRecord,
             serviceTier,
@@ -1161,6 +1324,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             prevReasoning,
             pendingTools: [...pendingTools],
             pendingToolSequence: [...pendingToolSequence],
+            pendingNativeToolEvents: pendingNativeToolEvents.map(event => ({ ...event })),
+            nativeToolEventIdentities: [...nativeToolEventIdentities],
             pendingSkills: [...pendingSkills],
             pendingUserMessage,
             pendingOutputChars,
@@ -1176,12 +1341,26 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           continue
         }
 
+        if (nativeEvent) {
+          // Status transitions share an item identity. The first observed
+          // record proves tool activity even when the rollout ends before its
+          // completed status; mirrors from the item model are ignored by id.
+          attributeNativeToolEvent(nativeEvent)
+          continue
+        }
+
         if (entry.type === 'response_item' && (entry.payload?.type === 'function_call' || entry.payload?.type === 'custom_tool_call')) {
           const rawName = entry.payload.name ?? ''
-          const mapped = toolNameMap[rawName] ?? rawName
+          const mapped = ownValue(toolNameMap, rawName) ?? rawName
           pendingTools.push(mapped)
           const call: ToolCall = { tool: mapped }
           const rawArgs = (entry.payload as Record<string, unknown>)['arguments']
+          // The model generated this call, so a tool-only turn still has output
+          // for the null-ping estimate.
+          const rawInput = (entry.payload as Record<string, unknown>)['input']
+          pendingOutputChars += rawName.length
+            + (typeof rawArgs === 'string' ? rawArgs.length : rawArgs ? JSON.stringify(rawArgs).length : 0)
+            + (typeof rawInput === 'string' ? rawInput.length : 0)
           const args = typeof rawArgs === 'string'
             ? (() => { try { return JSON.parse(rawArgs) as Record<string, unknown> } catch { return null } })()
             : typeof rawArgs === 'object' && rawArgs ? rawArgs as Record<string, unknown> : null
@@ -1348,7 +1527,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           hasTokenUsageRecord = true
 
           const dedupKey = typeof responseId === 'string' && responseId
-            ? `codex:${forkedFromId || sessionId}:response:${responseId}`
+            ? `codex:${forkedFromId || threadId}:response:${responseId}`
             : `codex:usage-record:${JSON.stringify([source.path, tracker.lastCompleteLineOffset])}`
           accountUsage(entry, usage, dedupKey)
           continue
@@ -1362,7 +1541,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           if (hasTokenUsageRecord) continue
           const info = entry.payload.info
           if (!info) {
-            if (pendingOutputChars === 0 && pendingUserMessage.length === 0) continue
+            // Codex writes a null-info token_count (a rate-limit snapshot) at
+            // turn start, before any output. That is not a request: leave the
+            // prompt pending for the measured call that follows. A turn that
+            // ends on such a ping with nothing after it priced nothing: no call.
+            // After output, the ping estimates the turn until measured usage
+            // for it arrives (pingEstimates).
+            if (pendingOutputChars === 0) continue
             const estInput = estimateTokensFromChars(pendingUserMessage.length)
             const estOutput = estimateTokensFromChars(pendingOutputChars)
             if (estInput === 0 && estOutput === 0) continue
@@ -1371,7 +1556,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             const timestamp = entry.timestamp ?? ''
             const dedupKey = `codex:${sessionId}:${timestamp}:est${estCounter++}`
 
-            if (seenKeys.has(dedupKey)) { pendingTools = []; pendingToolSequence = []; pendingSkills = []; pendingUserMessage = ''; pendingOutputChars = 0; pendingLocAdded = 0; pendingLocRemoved = 0; pendingEditFailed = 0; continue }
+            if (seenKeys.has(dedupKey)) { pendingTools = []; pendingToolSequence = []; pendingNativeToolEvents = []; pendingSkills = []; pendingUserMessage = ''; pendingOutputChars = 0; pendingLocAdded = 0; pendingLocRemoved = 0; pendingEditFailed = 0; continue }
             seenKeys.add(dedupKey)
 
             // An estimated prompt can cross a long-context threshold and tier
@@ -1407,10 +1592,12 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               ...(pendingLocRemoved ? { locRemoved: pendingLocRemoved } : {}),
               ...(pendingEditFailed ? { editFailed: pendingEditFailed } : {}),
             })
+            pingEstimates.push(pendingTaskCalls.at(-1)!)
             taskGeneratedTokens += estOutput
 
             pendingTools = []
             pendingToolSequence = []
+            pendingNativeToolEvents = []
             pendingSkills = []
             pendingUserMessage = ''
             pendingOutputChars = 0
@@ -1437,6 +1624,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           if (infoIdentity === prevInfoIdentity) continue
           prevInfoIdentity = infoIdentity
           if (reportsCumulative && prevCumulativeTotal !== null && cumulativeTotal === prevCumulativeTotal) continue
+          const prevTotal = prevCumulativeTotal
           prevCumulativeTotal = reportsCumulative ? cumulativeTotal : null
 
           const last = info.last_token_usage
@@ -1455,11 +1643,27 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           } else if (cumulativeTotal > 0) {
             const total = info.total_token_usage
             if (!total) continue
-            inputTokens = (total.input_tokens ?? 0) - prevInput
-            cachedInputTokens = (total.cached_input_tokens ?? 0) - prevCached
-            cacheWriteTokens = (total.cache_write_input_tokens ?? 0) - prevCacheWrite
-            outputTokens = (total.output_tokens ?? 0) - prevOutput
-            reasoningTokens = (total.reasoning_output_tokens ?? 0) - prevReasoning
+            // A total at most a tenth of the previous one (or, without a
+            // previous total, every reported field at most a tenth) is a restart
+            // (resume, compaction): every counter, reported or not, starts
+            // again from zero. A smaller drop is a correction: a falling field
+            // adds nothing. An omitted field is unchanged.
+            const counters: Array<[number | undefined, number]> = [
+              [total.input_tokens, prevInput], [total.cached_input_tokens, prevCached],
+              [total.cache_write_input_tokens, prevCacheWrite], [total.output_tokens, prevOutput],
+              [total.reasoning_output_tokens, prevReasoning],
+            ]
+            const present = counters.filter(([now]) => now !== undefined) as Array<[number, number]>
+            const restart = prevTotal !== null
+              ? cumulativeTotal * 10 <= prevTotal
+              : present.length > 0 && present.every(([now, prev]) => now * 10 <= prev)
+            if (restart) { restartEpoch++; prevInput = 0; prevCached = 0; prevCacheWrite = 0; prevOutput = 0; prevReasoning = 0 }
+            const since = (now: number | undefined, prev: number) => now === undefined ? 0 : Math.max(0, now - prev)
+            inputTokens = since(total.input_tokens, prevInput)
+            cachedInputTokens = since(total.cached_input_tokens, prevCached)
+            cacheWriteTokens = since(total.cache_write_input_tokens, prevCacheWrite)
+            outputTokens = since(total.output_tokens, prevOutput)
+            reasoningTokens = since(total.reasoning_output_tokens, prevReasoning)
           }
 
           // Always advance the prev counters to track the cumulative state.
@@ -1471,11 +1675,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // event used `last` or fell back to deltas.
           const total = info.total_token_usage
           if (total) {
-            prevInput = total.input_tokens ?? 0
-            prevCached = total.cached_input_tokens ?? 0
-            prevCacheWrite = total.cache_write_input_tokens ?? 0
-            prevOutput = total.output_tokens ?? 0
-            prevReasoning = total.reasoning_output_tokens ?? 0
+            prevInput = total.input_tokens ?? prevInput
+            prevCached = total.cached_input_tokens ?? prevCached
+            prevCacheWrite = total.cache_write_input_tokens ?? prevCacheWrite
+            prevOutput = total.output_tokens ?? prevOutput
+            prevReasoning = total.reasoning_output_tokens ?? prevReasoning
           }
 
           // Forked sessions copy the parent's entire token_count history
@@ -1503,8 +1707,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // deliberately weakens forkedFromId replay protection past the replay
           // burst (accepted trade-off: the alternative collapsed
           // distinct requests wholesale).
+          // Two rollouts of one thread at identical cumulative totals are the
+          // same calls replayed (resume), so sharing this key is intended. After
+          // a counter restart the same totals are new calls: the epoch tells.
+          // The prev counters hold the resolved totals (an omitted field reads
+          // as unchanged), so omitted and explicit forms share one key.
           const dedupKey = reportsCumulative
-            ? `codex:${forkedFromId || sessionId}:${cumulativeTotal}:${total?.input_tokens ?? 0}:${total?.cached_input_tokens ?? 0}:${total?.output_tokens ?? 0}:${total?.reasoning_output_tokens ?? 0}`
+            ? `codex:${forkedFromId || threadId}:${cumulativeTotal}:${prevInput}:${prevCached}:${prevOutput}:${prevReasoning}${restartEpoch ? `:r${restartEpoch}` : ''}`
             : `codex:record:${JSON.stringify([source.path, tracker.lastCompleteLineOffset])}`
 
           accountUsage(entry, {
@@ -1528,6 +1737,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       }
 
       // Flush the final task, which has no following task_started to trigger it.
+      attachPendingNativeToolEvents(pendingTaskCalls.at(-1))
       results.push(...pendingTaskCalls)
 
       // Offsets into decompressed text cannot pass the cache's raw-byte append
@@ -1612,7 +1822,7 @@ export function createCodexProvider(
     },
 
     toolDisplayName(rawTool: string): string {
-      return toolNameMap[rawTool] ?? rawTool
+      return ownValue(toolNameMap, rawTool) ?? rawTool
     },
 
     // Trees discoverSessions actually walks. Honors CODEX_HOME; when the

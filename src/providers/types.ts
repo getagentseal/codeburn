@@ -1,5 +1,7 @@
 import type { BillingMode } from '../models.js'
-import type { DateRange, ToolCall } from '../types.js'
+import type { CachedFile } from '../session-cache.js'
+import type { SessionWhy } from '../session-why.js'
+import type { DateRange, SessionSummary, ToolCall } from '../types.js'
 
 export type SessionSource = {
   path: string
@@ -23,10 +25,24 @@ export type SessionSource = {
   //     #992 that exemption is redundant (only ORPHANS age out) — kept as the
   //     explicit statement of intent, not as the thing enforcing it.
   retainWhilePresent?: boolean
+  // Overrides the provider's durableSources for how a re-parse lands in the
+  // cache: true merges into the cached calls (Grok Bot's sliding mirror keeps
+  // requests that slid out), false replaces them (Quick Desktop's sessions.db
+  // estimates are superseded once metrics land). Orphan handling still
+  // follows the provider.
+  durable?: boolean
 }
+
+// Thrown by a parser whose source is temporarily unreadable (a network fetch
+// that failed transiently). The parse loop treats it like a busy SQLite
+// store: the source's cached rows keep serving and the next refresh retries.
+export class RetryableSourceError extends Error {}
 
 export type SessionParser = {
   parse(): AsyncGenerator<ParsedProviderCall>
+  // True after parse() when the source holds usage this parse left for a later
+  // one, so the source is read again even while its file is unchanged.
+  incomplete?: () => boolean
 }
 
 export type ParsedProviderCall = {
@@ -49,6 +65,12 @@ export type ParsedProviderCall = {
   // update still reaches it. Orthogonal to `costIsEstimated`: a credit rate is
   // an estimate of dollars, but it is still billing-derived.
   costFromBilling?: boolean
+  // Which record a billing-derived cost came from (Warp's cost ladder rung),
+  // so a cost that moved to another record is not read as growth.
+  costRung?: string
+  // Warp: an exchange still running. It takes its share of the conversation
+  // total but is never cached or reported until it finishes.
+  inProgress?: boolean
   // A cost the tool recorded for this call, used only while CodeBurn prices
   // the call's tokens at $0 (an id the catalog does not know). Kept on the
   // cached call so the fallback survives the cache, while a later catalog row
@@ -63,7 +85,7 @@ export type ParsedProviderCall = {
   // breakdown; optional since most providers don't expose it.
   skills?: string[]
   timestamp: string
-  speed: 'standard' | 'fast' | 'flex'
+  speed: 'standard' | 'fast' | 'flex' | 'ultrafast'
   deduplicationKey: string
   // Lines added/removed by this call's edits, counted from the provider's diff
   // records (Codex: `patch_apply_end.changes[*].unified_diff`). Numbers only;
@@ -93,6 +115,12 @@ export type ParsedProviderCall = {
   requestMultiplier?: number
   turnId?: string
   toolSequence?: ToolCall[][]
+  // A tool call of this call failed (count) or was interrupted, as recorded by
+  // the provider; yield reads them as it reads Claude's tool results.
+  toolErrors?: number
+  interrupted?: boolean
+  // The git branch the provider recorded for the session, handed to the turn.
+  gitBranch?: string
   userMessage: string
   sessionId: string
   project?: string
@@ -162,4 +190,14 @@ export type Provider = {
   // "tool not installed" vs "wrong override" is distinguishable). Providers
   // without it fall back to the paths of whatever sessions were discovered.
   probeRoots?(): Promise<ProbeRoot[]>
+  // Optional: what a source records about the files it was copied from. Kept
+  // as is on its cache entry (CachedFile.copyOrigin) for copiedCallKeys.
+  copyOrigin?(sourcePath: string): unknown
+  // Optional: the keys of cached calls that copy a call another of these files
+  // holds. The serve step drops them before counting.
+  copiedCallKeys?(files: ReadonlyArray<[string, CachedFile]>): Set<string>
+  // Optional: the session view (`sessions --id <id> --why`) of one stored
+  // session, built from stored data only. `stored` is every stored session of
+  // this provider.
+  sessionView?(session: SessionSummary, stored: SessionSummary[]): Promise<SessionWhy>
 }

@@ -1,4 +1,4 @@
-import { readFile, mkdir, stat, open, rename, unlink } from 'fs/promises'
+import { readFile, readdir, mkdir, stat, open, rename, unlink } from 'fs/promises'
 import { existsSync } from 'fs'
 import { randomBytes } from 'crypto'
 import { join, resolve } from 'path'
@@ -68,7 +68,19 @@ import { isWslUncPath } from './wsl.js'
 // GPT-5.3 Codex Spark instead of $0. Stored costUSD and speed are the old ones.
 // v22: a fork's replay burst drops only records found in the parent rollout
 // and counts the rest. v21 entries dropped the whole burst.
-export const CODEX_CACHE_VERSION = 22
+// v23: attribute the Responses built-in tools and item-model WebSearch records;
+// v22 exact entries have no such tool activity, so they must reparse.
+// v24: mcp-cli counts as an MCP call only in command position; v23 entries can
+// hold fake mcp__ tools from commit messages, echoes and comments.
+// v25: rollouts that name the thread only as payload.id key their calls on
+// that UUID, so fork replays collide with them; v24 entries hold stem-keyed
+// calls and double-counted fork replays. Same version: a turn-start
+// rate-limit ping (null info, no output yet) is no longer an estimated call,
+// a cumulative-only total that drops reads as a restart, not negative usage,
+// a cumulative field the record omits counts as unchanged, not as zero, a
+// restart zeroes every counter and starts a new key epoch, and measured usage
+// replaces a ping estimate of the same turn.
+export const CODEX_CACHE_VERSION = 25
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`
@@ -137,6 +149,24 @@ function isCurrentCache(cache: ResultCache): boolean {
   return cache.version === CODEX_CACHE_VERSION && !!cache.files && typeof cache.files === 'object'
 }
 
+// Match the session cache's grace period: a different process (including a
+// sandboxed CLI with its own PID namespace) may still be writing a recent temp.
+const TEMP_FILE_MAX_AGE_MS = 5 * 60 * 1000
+
+async function cleanOrphanedTemps(cacheDir: string): Promise<void> {
+  const now = Date.now()
+  try {
+    for (const name of await readdir(cacheDir)) {
+      if (!/^codex-(?:results(?:\.v\d+)?|projects\.v\d+)\.json\.[a-f0-9]{16}\.tmp$/.test(name)) continue
+      try {
+        const path = join(cacheDir, name)
+        const info = await stat(path)
+        if (now - info.mtimeMs > TEMP_FILE_MAX_AGE_MS) await unlink(path)
+      } catch {}
+    }
+  } catch {}
+}
+
 // Embedded consumers can change CODEBURN_CACHE_DIR without reloading this
 // module. Keep each directory's in-memory state separate so a warm cache (or an
 // unflushed update) from A can never be read from or written into B.
@@ -187,12 +217,12 @@ async function writeFileAtomic(finalPath: string, payload: string): Promise<void
   const tempPath = `${finalPath}.${randomBytes(8).toString('hex')}.tmp`
   const handle = await open(tempPath, 'w', 0o600)
   try {
-    await handle.writeFile(payload, { encoding: 'utf-8' })
-    await handle.sync()
-  } finally {
-    await handle.close()
-  }
-  try {
+    try {
+      await handle.writeFile(payload, { encoding: 'utf-8' })
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
     await rename(tempPath, finalPath)
   } catch (err) {
     try { await unlink(tempPath) } catch {}
@@ -216,6 +246,7 @@ function loadCache(cacheDir: string): Promise<ResultCache> {
 }
 
 async function loadCacheFromDisk(cacheDir: string): Promise<ResultCache> {
+  await cleanOrphanedTemps(cacheDir)
   const empty = { version: CODEX_CACHE_VERSION, files: {} }
   const versioned = await readExistingTextFile(getCachePath(cacheDir))
   if (versioned.status === 'ok') {
@@ -387,6 +418,7 @@ export async function flushCodexCache(): Promise<void> {
   const memCache = memCaches.get(cacheDir)
   if (!memCache) return
   try {
+    await cleanOrphanedTemps(cacheDir)
     // Evict entries for files that no longer exist on disk
     const paths = Object.keys(memCache.files)
     for (const p of paths) {

@@ -686,7 +686,7 @@ describe('adoption union across older cache files', () => {
     expect(loaded.days[0]!.categories).toEqual({})
   })
 
-  it('drops inherited provider and model keys before period aggregation', async () => {
+  it('drops inherited provider keys and keeps a model named constructor through period aggregation', async () => {
     const target = daysAgoStr(20)
     const modelStats = {
       calls: 1,
@@ -729,7 +729,8 @@ describe('adoption union across older cache files', () => {
     }
 
     expect(Object.hasOwn(loadedDay.providers, 'toString')).toBe(false)
-    expect(Object.hasOwn(loadedDay.models, 'constructor')).toBe(false)
+    expect(Object.hasOwn(loadedDay.models, 'constructor')).toBe(true)
+    expect(period.models.find(m => m.name === 'constructor')?.calls).toBe(modelStats.calls)
     const assertFiniteNumbers = (value: unknown): void => {
       if (typeof value === 'number') {
         expect(Number.isFinite(value)).toBe(true)
@@ -765,12 +766,12 @@ describe('token-only slices across migrations', () => {
   const tokens = (inputTokens: number, outputTokens: number) => ({ inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 })
   const model = (calls: number, cost: number, inputTokens: number, outputTokens: number) => ({ calls, cost, savingsUSD: 0, ...tokens(inputTokens, outputTokens) })
   const tokenOnlyDay = (inputScale = 1) => day('2026-08-28', {
-    claude: slice(650, 3607, { sessions: 4, ...tokens(16569, 2000), models: { 'Opus 4.8': model(3607, 650, 16569, 2000) } }),
-    hermes: slice(0, 0, { sessions: 1, ...tokens(2898477, 16118), models: { 'minimax/MiniMax-M3': model(0, 0, 2898477, 16118) } }),
+    claude: slice(500, 3000, { sessions: 4, ...tokens(10000, 2000), models: { 'Opus 4.8': model(3000, 500, 10000, 2000) } }),
+    hermes: slice(0, 0, { sessions: 1, ...tokens(3000000, 20000), models: { 'minimax/MiniMax-M3': model(0, 0, 3000000, 20000) } }),
   }, {
     sessions: 5,
-    ...tokens(16569 + 2898477 * inputScale, 2000 + 16118 * inputScale),
-    models: { 'Opus 4.8': model(3607, 650, 16569, 2000), 'minimax/MiniMax-M3': model(0, 0, 2898477 * inputScale, 16118 * inputScale) },
+    ...tokens(10000 + 3000000 * inputScale, 2000 + 20000 * inputScale),
+    models: { 'Opus 4.8': model(3000, 500, 10000, 2000), 'minimax/MiniMax-M3': model(0, 0, 3000000 * inputScale, 20000 * inputScale) },
   })
   const fileFor = (version: number, days: DailyEntry[]) => ({ version, savingsConfigHash: '', tzKey: currentTzKey(), lastComputedDate: '2026-08-28', complete: true, days })
   const totals = (d: DailyEntry) => ({ cost: d.cost, calls: d.calls, inputTokens: d.inputTokens, outputTokens: d.outputTokens, minimax: d.models['minimax/MiniMax-M3'], hermes: d.providers['hermes'] })
@@ -802,11 +803,11 @@ describe('token-only slices across migrations', () => {
   })
 
   it('leaves a day alone when its calls exceed its slices too', async () => {
-    const damaged = { ...tokenOnlyDay(10), calls: 4107 }
+    const damaged = { ...tokenOnlyDay(10), calls: 3500 }
     await writeFile(dailyCachePath(), JSON.stringify(fileFor(DAILY_CACHE_VERSION, [damaged])), 'utf-8')
     const loaded = (await loadDailyCache()).days[0]!
-    expect([loaded.calls, loaded.inputTokens, loaded.outputTokens]).toEqual([4107, damaged.inputTokens, damaged.outputTokens])
-    expect(loaded.models['minimax/MiniMax-M3']!.inputTokens).toBe(2898477 * 10)
+    expect([loaded.calls, loaded.inputTokens, loaded.outputTokens]).toEqual([3500, damaged.inputTokens, damaged.outputTokens])
+    expect(loaded.models['minimax/MiniMax-M3']!.inputTokens).toBe(3000000 * 10)
   })
 })
 
@@ -904,7 +905,7 @@ describe('#946: a migration re-derives copilot instead of carrying it', () => {
     const loaded = await loadDailyCache()
     // From v32, Copilot (v56), Codex, Hermes, Devin, Cursor Agent (v58) and Antigravity (v59) are owed
     // re-derivation; dsh's v32 contract is already satisfied.
-    expect(loaded.pendingRederive).toEqual(['copilot', 'codex', 'hermes', 'devin', 'cursor-agent', 'antigravity', 'grok', 'cursor'])
+    expect(loaded.pendingRederive).toEqual(['copilot', 'codex', 'hermes', 'devin', 'cursor-agent', 'antigravity', 'grok', 'cursor', 'goose', 'quickdesk', 'pi', 'omp'])
   })
 
   it('preserves an older cache pending repair while adding a newer provider repair', async () => {
@@ -924,7 +925,7 @@ describe('#946: a migration re-derives copilot instead of carrying it', () => {
     )
 
     const loaded = await loadDailyCache()
-    expect(loaded.pendingRederive).toEqual(['copilot', 'codex', 'hermes', 'devin', 'cursor-agent', 'antigravity', 'grok', 'cursor'])
+    expect(loaded.pendingRederive).toEqual(['copilot', 'codex', 'hermes', 'devin', 'cursor-agent', 'antigravity', 'grok', 'cursor', 'goose', 'quickdesk', 'pi', 'omp'])
   })
 
   it('still carries the slice whole when the sources are gone (never-lose, #1033)', async () => {
@@ -958,7 +959,7 @@ describe('#946: a migration re-derives copilot instead of carrying it', () => {
   it('a PARTIAL parse does not spend the entitlement', async () => {
     await seedOlderCache([day(settled, { copilot: PRE_STORE })])
     const partial = await ensureCacheHydrated(noSessions, () => [], 'cfg-A', () => false)
-    expect(partial.pendingRederive).toEqual(['copilot', 'codex', 'hermes', 'dsh', 'devin', 'cursor-agent', 'antigravity', 'grok', 'cursor'])
+    expect(partial.pendingRederive).toEqual(['copilot', 'codex', 'hermes', 'dsh', 'devin', 'cursor-agent', 'antigravity', 'grok', 'cursor', 'goose', 'quickdesk', 'pi', 'omp'])
     // The next COMPLETE run still gets to re-derive.
     const out = await ensureCacheHydrated(noSessions, () => [day(settled, { copilot: STORE_BACKED })], 'cfg-A')
     expect(out.days.find(d => d.date === settled)!.providers['copilot'])

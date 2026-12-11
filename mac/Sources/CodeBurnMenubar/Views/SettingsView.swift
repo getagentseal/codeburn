@@ -392,6 +392,9 @@ private struct GeneralSettingsTab: View {
     @AppStorage(QuotaCrossingPreference.defaultsKey)
     private var notifyAboutQuotaCrossings: Bool = true
 
+    @AppStorage(QuotaCrossingPreference.warningPercentKey)
+    private var quotaWarningPercent: Int = QuotaCrossingPreference.defaultWarningPercent
+
     private let costPresets: Set<Double> = [25, 50, 100, 200, 500]
     private let tokenPresets: Set<Double> = [1_000_000, 5_000_000, 10_000_000, 25_000_000, 50_000_000, 100_000_000]
 
@@ -426,7 +429,7 @@ private struct GeneralSettingsTab: View {
             Section(L("Display")) {
                 Picker(L("Currency"), selection: Binding(
                     get: { store.currency },
-                    set: { applyCurrency(code: $0) }
+                    set: { store.applyCurrency(code: $0) }
                 )) {
                     ForEach(SupportedCurrency.allCases) { currency in
                         Text(currency.pickerLabel).tag(currency.rawValue)
@@ -539,7 +542,13 @@ private struct GeneralSettingsTab: View {
                 Text(L("Posts a notification when a provider resets a usage limit before its scheduled time, so you know the capacity is back."))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                Toggle(L("Quota crossings (%1$lld%% and %2$lld%%)", 80, 100), isOn: $notifyAboutQuotaCrossings)
+                Toggle(L("Quota crossings (%1$lld%% and %2$lld%%)", quotaWarningPercent, 100), isOn: $notifyAboutQuotaCrossings)
+                Picker(L("Warn at"), selection: $quotaWarningPercent) {
+                    ForEach(QuotaCrossingPreference.warningPercentOptions, id: \.self) { percent in
+                        Text(verbatim: "\(percent)%").tag(percent)
+                    }
+                }
+                .pickerStyle(.menu)
             }
 
             Section(L("Terminal")) {
@@ -639,21 +648,6 @@ private struct GeneralSettingsTab: View {
         }
         .formStyle(.grouped)
         .padding()
-    }
-
-    private func applyCurrency(code: String) {
-        let symbol = CurrencyState.symbolForCode(code)
-        Task {
-            let cached = await FXRateCache.shared.cachedRate(for: code)
-            if let cached {
-                store.currency = code
-                CurrencyState.shared.apply(code: code, rate: cached, symbol: symbol)
-            }
-            let fresh = await FXRateCache.shared.rate(for: code)
-            store.currency = code
-            CurrencyState.shared.apply(code: code, rate: fresh ?? cached, symbol: symbol)
-        }
-        CLICurrencyConfig.persist(code: code)
     }
 }
 
@@ -1804,13 +1798,13 @@ private struct AntigravityConnectionRow: View {
                     Text(L("CodeBurn will stop tracking Antigravity quota. Nothing is read from or written to disk. The Antigravity app keeps working."))
                 }
         case .terminalFailure, .noCredentials, .failed:
-            Button(L("Reconnect")) { Task { await store.bootstrapAntigravity() } }
+            Button(L("Reconnect")) { Task { await store.bootstrapAntigravity(userInitiated: true) } }
                 .buttonStyle(.borderedProminent)
         case .dormant:
-            Button(L("Load Quota")) { Task { await store.bootstrapAntigravity() } }
+            Button(L("Load Quota")) { Task { await store.bootstrapAntigravity(userInitiated: true) } }
                 .buttonStyle(.borderedProminent)
         case .notBootstrapped:
-            Button(L("Connect")) { Task { await store.bootstrapAntigravity() } }
+            Button(L("Connect")) { Task { await store.bootstrapAntigravity(userInitiated: true) } }
                 .buttonStyle(.borderedProminent)
         case .bootstrapping:
             ProgressView().controlSize(.small)

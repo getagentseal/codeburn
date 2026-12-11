@@ -405,10 +405,111 @@ describe('Overview', () => {
     expect(outcome).not.toBeNull()
     expect(within(outcome as HTMLElement).getByText('$25.00')).toBeInTheDocument()
     expect(within(outcome as HTMLElement).getByText('$40.00')).toBeInTheDocument()
+    // A CLI without the untracked bucket leaves the split as it was.
+    expect((outcome as HTMLElement).querySelector('.ov-outcome-split')).toHaveTextContent(/^productive 80% · reverted 13% · not merged or not committed 7%$/)
     // The weekday-spike anomaly is absorbed into the Signals card as a risk.
     const signals = screen.getByLabelText('Coaching signals')
     const risks = within(signals).getByText('Risks').closest('.ov-signal-group') as HTMLElement
     expect(within(risks).getByText(/Today's spend is 10× your typical/)).toBeInTheDocument()
+  })
+
+  it('shows ambiguous and could-not-judge shares that add up to 100, and splits productive by evidence', async () => {
+    getOverview.mockResolvedValue(makePayload(new Date()))
+    const report = makeYieldReport()
+    const part = (costUSD: number) => ({ costUSD, sessions: costUSD > 0 ? 1 : 0, costPercent: 0, sessionPercent: 0 })
+    report.summary.productive = { ...report.summary.productive, costPercent: 70.3, byEvidence: {
+      recorded: part(60), confirmed: part(10), 'commit-call': part(20), 'edited-files': part(0), 'time-window': part(25), family: part(5), none: part(0),
+    } }
+    report.summary.reverted.costPercent = 13.3
+    report.summary.abandoned = {
+      ...report.summary.abandoned,
+      unmerged: { costUSD: 7, sessions: 1, costPercent: 4.7, sessionPercent: 10 },
+      noCommit: { costUSD: 3, sessions: 1, costPercent: 2, sessionPercent: 10 },
+    }
+    report.summary.ambiguous = { costUSD: 5, sessions: 1, costPercent: 3.4, sessionPercent: 10 }
+    report.summary.untracked = { costUSD: 9, sessions: 1, costPercent: 6.3, sessionPercent: 10 }
+    getYield.mockResolvedValue(report)
+
+    render(<Overview period="30days" provider="all" />)
+
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    await waitFor(() => expect(outcome.querySelectorAll('.ov-outcome-split')).toHaveLength(2))
+    const [split, shipped] = outcome.querySelectorAll('.ov-outcome-split')
+    expect(split).toHaveTextContent(/^productive 70% · reverted 13% · not merged yet 5% · no commit 2% · ambiguous 4% · could not judge 6%$/)
+    expect([...split!.textContent!.matchAll(/(\d+)%/g)].reduce((sum, m) => sum + Number(m[1]), 0)).toBe(100)
+    expect(shipped).toHaveTextContent(/^productive: \$60\.00 proven · \$30\.00 matched · \$30\.00 inferred$/)
+  })
+
+  it('counts an evidence route the CLI does not send as zero', async () => {
+    getOverview.mockResolvedValue(makePayload(new Date()))
+    const report = makeYieldReport()
+    const part = (costUSD: number) => ({ costUSD, sessions: 1, costPercent: 0, sessionPercent: 0 })
+    report.summary.productive.byEvidence = { recorded: part(60), 'commit-call': part(20), 'time-window': part(40) } as unknown as NonNullable<typeof report.summary.productive.byEvidence>
+    getYield.mockResolvedValue(report)
+
+    render(<Overview period="30days" provider="all" />)
+
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    await waitFor(() => expect(outcome.querySelectorAll('.ov-outcome-split')).toHaveLength(2))
+    expect(outcome.querySelectorAll('.ov-outcome-split')[1]).toHaveTextContent(/^productive: \$60\.00 proven · \$20\.00 matched · \$40\.00 inferred$/)
+  })
+
+  it('never shows a negative zero for the inferred share', async () => {
+    getOverview.mockResolvedValue(makePayload(new Date()))
+    const report = makeYieldReport()
+    const part = (costUSD: number) => ({ costUSD, sessions: 1, costPercent: 0, sessionPercent: 0 })
+    report.summary.productive = { ...report.summary.productive, costUSD: 0.3 }
+    report.summary.productive.byEvidence = { recorded: part(0.1), 'commit-call': part(0.2) } as unknown as NonNullable<typeof report.summary.productive.byEvidence>
+    getYield.mockResolvedValue(report)
+
+    render(<Overview period="30days" provider="all" />)
+
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    await waitFor(() => expect(outcome.querySelectorAll('.ov-outcome-split')).toHaveLength(2))
+    expect(outcome.querySelectorAll('.ov-outcome-split')[1]).toHaveTextContent(/^productive: \$0\.10 proven · \$0\.20 matched · \$0\.00 inferred$/)
+  })
+
+  it('leaves out the evidence line for a CLI that sends no evidence totals', async () => {
+    getOverview.mockResolvedValue(makePayload(new Date()))
+    const report = makeYieldReport()
+    report.summary.ambiguous = { costUSD: 0, sessions: 0, costPercent: 0, sessionPercent: 0 }
+    report.summary.productive.byFamily = { costUSD: 0, sessions: 0, costPercent: 0, sessionPercent: 0 }
+    getYield.mockResolvedValue(report)
+
+    render(<Overview period="30days" provider="all" />)
+
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent(/^productive 80% · reverted 13% · not merged or not committed 7%$/))
+    expect(outcome.querySelectorAll('.ov-outcome-split')).toHaveLength(1)
+    expect(outcome).not.toHaveTextContent('proven')
+  })
+
+  it('adds the no-history share to the outcome split when the CLI reports one', async () => {
+    getOverview.mockResolvedValue(makePayload(new Date()))
+    const report = makeYieldReport()
+    report.summary.untracked = { costUSD: 30, sessions: 2, costPercent: 17, sessionPercent: 29 }
+    getYield.mockResolvedValue(report)
+
+    render(<Overview period="30days" provider="all" />)
+
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent('not merged or not committed 7% · could not judge 17%'))
+  })
+
+  it('splits unshipped spend into not merged yet and no commit when the CLI reports the split', async () => {
+    getOverview.mockResolvedValue(makePayload(new Date()))
+    const report = makeYieldReport()
+    report.summary.abandoned = {
+      ...report.summary.abandoned,
+      unmerged: { costUSD: 7, sessions: 1, costPercent: 4.7, sessionPercent: 10 },
+      noCommit: { costUSD: 3, sessions: 1, costPercent: 2, sessionPercent: 10 },
+    }
+    getYield.mockResolvedValue(report)
+
+    render(<Overview period="30days" provider="all" />)
+
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent(/^productive 80% · reverted 13% · not merged yet 5% · no commit 2%$/))
   })
 
   it('hides the applied-fixes line when there are no realized savings', async () => {
@@ -421,6 +522,20 @@ describe('Overview', () => {
     await waitFor(() => expect(getActReport).toHaveBeenCalled())
     expect(screen.queryByText('Saved by applied fixes')).not.toBeInTheDocument()
     expect(screen.queryByText(/across \d+ fix/)).not.toBeInTheDocument()
+  })
+
+  it('shows the Claude account card only for two or more accounts', async () => {
+    const payload = makePayload(new Date())
+    const { rerender } = render(<OverviewContent period="30days" provider="all" overview={polled(payload)} />)
+    expect(screen.queryByText('Claude accounts')).not.toBeInTheDocument()
+    payload.current.identities = [
+      { hash: 'a1b2c3d4e5f6', label: 'Acme', cost: 12, calls: 30, sessions: 4 },
+      { hash: 'unattributed', label: 'unattributed', cost: 3, calls: 5, sessions: 1 },
+    ]
+    rerender(<OverviewContent period="30days" provider="all" overview={polled(payload)} />)
+    const card = screen.getByText('Claude accounts').closest('.ov-card')!
+    expect(card).toHaveTextContent('Acme$12.004 sessions30 calls')
+    expect(card).toHaveTextContent('unattributed$3.001 session5 calls')
   })
 
   it('renders when the act report carries no totals', async () => {

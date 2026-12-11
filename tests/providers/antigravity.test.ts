@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, readFile, rm, stat, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { join, resolve } from 'path'
+import { fileURLToPath, pathToFileURL } from 'url'
 import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 
@@ -35,6 +36,7 @@ import { classifyTurn } from '../../src/classifier.js'
 import type { ParsedApiCall, ParsedTurn } from '../../src/types.js'
 
 const requireForTest = createRequire(import.meta.url)
+const PRIVATE_PROJECT_URI = pathToFileURL(resolve('/Users/example/private-project')).href
 
 // Mirrors the parsed-call -> turn shape src/parser.ts builds (cachedCallToApiCall).
 function turnFromCall(call: ParsedProviderCall): ParsedTurn {
@@ -84,7 +86,7 @@ function createCurrentAntigravityCliDb(dbPath: string, fixture: CurrentCliFixtur
     db.exec('CREATE TABLE trajectory_metadata_blob (id text DEFAULT "main", data blob, PRIMARY KEY (id))')
     db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run(
       'main',
-      Buffer.from('file:///Users/example/private-project'),
+      Buffer.from(PRIVATE_PROJECT_URI),
     )
     for (const row of fixture.rows) {
       const data = Buffer.from(row.hex, 'hex')
@@ -223,6 +225,28 @@ describe('antigravity provider helpers', () => {
     expect(parseAntigravityServerInfoFromLine(
       'antigravity language_server --extension_server_port 62300 --extension_server_csrf_token short',
     )).toBeNull()
+  })
+
+  it('takes the port and token of a 2.34 server from the daemon file that names its pid', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-agy-daemon-'))
+    try {
+      const line = '  4321 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub'
+        + ' --override_ide_version 2.34.0 --https_server_port 0 --app_data_dir antigravity --read_host_bridge_token_from_stdin'
+      const token = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0'
+      const hub = (pid: number) => JSON.stringify({ pid, httpsPort: 54321, httpPort: 54322, lsVersion: '2.34.0', csrfToken: token })
+      const legacy = '4321 antigravity language_server_macos_arm --app_data_dir antigravity --https_server_port 57101 --csrf_token 01234567-89ab-cdef-0123-456789abcdef'
+
+      expect(parseAntigravityServerInfoFromLine(line, home)).toBeNull()
+      await writeFile(join(home, 'hub_54322.json'), hub(9999))
+      expect(parseAntigravityServerInfoFromLine(line, home)).toBeNull()
+      await writeFile(join(home, 'hub_54322.json'), '{"pid": 4321, "csrfToken":')
+      expect(parseAntigravityServerInfoFromLine(line, home)).toBeNull()
+      await writeFile(join(home, 'hub_54322.json'), hub(4321))
+      expect(parseAntigravityServerInfoFromLine(line, home)).toEqual({ port: 54321, csrfToken: token })
+      expect(parseAntigravityServerInfoFromLine(legacy, home)).toEqual({ port: 57101, csrfToken: '01234567-89ab-cdef-0123-456789abcdef' })
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
   })
 
   it('extracts model maps from wrapped and unwrapped RPC responses', () => {
@@ -459,6 +483,42 @@ describe('antigravity provider helpers', () => {
     }
   })
 
+  it('matches RPC-covered conversation ids exactly, including ids with colons', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codeburn-antigravity-statusline-rpc-ids-'))
+    process.env['CODEBURN_CACHE_DIR'] = dir
+
+    try {
+      for (const conversationId of ['rpc:covered', 'rpc:covered-other']) {
+        expect(await recordAntigravityStatusLinePayload({
+          conversation_id: conversationId,
+          session_id: 'session-1',
+          model: 'Gemini 3.5 Flash (High)',
+          context_window: {
+            current_usage: {
+              input_tokens: 1000,
+              output_tokens: 100,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+            },
+          },
+        })).toBe(true)
+      }
+
+      const parser = createAntigravityProvider().createSessionParser({
+        path: getAntigravityStatusLineEventsPath(),
+        project: 'antigravity-cli',
+        provider: 'antigravity',
+      }, new Set(['antigravity:rpc:covered:response-1']))
+
+      const calls = []
+      for await (const call of parser.parse()) calls.push(call)
+
+      expect(calls.map(call => call.sessionId)).toEqual(['rpc:covered-other'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('skips singleton statusLine snapshots and deltas monotonic usage', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'codeburn-antigravity-statusline-runs-'))
     process.env['CODEBURN_CACHE_DIR'] = dir
@@ -622,9 +682,9 @@ describe('antigravity provider helpers', () => {
         outputTokens: 71,
         reasoningTokens: 659,
         sessionId: fixture.conversationId,
-        project: 'antigravity-cli',
+        project: 'private-project',
+        projectPath: fileURLToPath(PRIVATE_PROJECT_URI),
       })
-      expect(calls[0]!.projectPath).toBeUndefined()
       expect(calls[0]!.costUSD).toBeGreaterThan(0)
     } finally {
       if (previousCacheDir === undefined) delete process.env['CODEBURN_CACHE_DIR']
@@ -874,6 +934,73 @@ describe('antigravity provider helpers', () => {
     expect(calls[1]!.model).toBe('unknown')
   })
 
+  it('keeps outputTokens as output when an RPC entry has no response/thinking split', () => {
+    const calls = buildCallsFromGeneratorMetadata('split-less', [
+      { chatModel: { model: 'gemini-3-pro', usage: { model: 'gemini-3-pro', inputTokens: '1000', outputTokens: '4000', responseId: 'r1' } } },
+      { chatModel: { model: 'gemini-3-pro', usage: { model: 'gemini-3-pro', inputTokens: '1000', outputTokens: '4000', thinkingOutputTokens: '1000', responseId: 'r2' } } },
+      { chatModel: { model: 'gemini-3-pro', usage: { model: 'gemini-3-pro', inputTokens: '1000', outputTokens: '100', thinkingOutputTokens: '200', responseOutputTokens: '50', responseId: 'r3' } } },
+      { chatModel: { model: 'gemini-3-pro', usage: { model: 'gemini-3-pro', inputTokens: '1000', outputTokens: '0', thinkingOutputTokens: '100', responseOutputTokens: '50', responseId: 'r4' } } },
+      { chatModel: { model: 'gemini-3-pro', usage: { model: 'gemini-3-pro', inputTokens: '1000', thinkingOutputTokens: '100', responseOutputTokens: '50', responseId: 'r5' } } },
+      { chatModel: { model: 'gemini-3-pro', usage: { model: 'gemini-3-pro', inputTokens: '1000', outputTokens: '', thinkingOutputTokens: '100', responseOutputTokens: '50', responseId: 'r6' } } },
+    ], {})
+    // The output total wins over a split that disagrees, even when thinking
+    // alone is larger than the total, or the total is an explicit 0. With no
+    // total at all, or one that is not a number, the split stands.
+    expect(calls.map(c => [c.outputTokens, c.reasoningTokens])).toEqual([[4000, 0], [3000, 1000], [0, 100], [0, 0], [50, 100], [50, 100]])
+    expect(calls[0]!.costUSD).toBeCloseTo(calls[1]!.costUSD, 12)
+    expect(calls[0]!.costUSD).toBeGreaterThan(0.04)
+  })
+
+  it('keeps a SQLite split when the output total is absent, and caps it at an explicit 0', async () => {
+    if (!isSqliteAvailable()) return
+
+    await withTempAntigravityHome('codeburn-antigravity-split-', async (tempHome) => {
+      const varint = (n: number): number[] => { const out: number[] = []; while (n > 127) { out.push((n & 127) | 128); n >>>= 7 } out.push(n); return out }
+      const num = (field: number, value: number) => [...varint(field << 3), ...varint(value)]
+      const msg = (field: number, data: number[]) => [...varint((field << 3) | 2), ...varint(data.length), ...data]
+      const row = (idx: number, usage: number[]) => ({ idx, hex: Buffer.from(msg(1, msg(4, usage))).toString('hex') })
+      const split = [...num(2, 1000), ...num(9, 100), ...num(10, 50)]
+      const conversationsDir = join(tempHome, '.gemini', 'antigravity-cli', 'conversations')
+      await mkdir(conversationsDir, { recursive: true })
+      const dbPath = join(conversationsDir, 'split-shapes.db')
+      createCurrentAntigravityCliDb(dbPath, {
+        conversationId: 'split-shapes',
+        rows: [row(0, split), row(1, [...num(3, 0), ...split])],
+      })
+
+      const calls = await collectAntigravityCalls({ path: dbPath, project: 'antigravity-cli', provider: 'antigravity' })
+      expect(calls.map(c => [c.outputTokens, c.reasoningTokens])).toEqual([[50, 100], [0, 0]])
+    })
+  })
+
+  it('counts a conversation once when it sits in two roots', async () => {
+    if (!isSqliteAvailable()) return
+
+    await withTempAntigravityHome('codeburn-antigravity-two-roots-', async (tempHome) => {
+      const fixture = JSON.parse(await readFile(
+        new URL('../fixtures/antigravity-cli-current/gen-metadata.json', import.meta.url),
+        'utf-8',
+      )) as CurrentCliFixture
+      const first = join(tempHome, '.gemini', 'antigravity-cli', 'conversations')
+      const second = join(tempHome, 'orca', 'agy-sessions', 'abc123', 'conversations')
+      await mkdir(first, { recursive: true })
+      await mkdir(second, { recursive: true })
+      const paths = [join(first, `${fixture.conversationId}.db`), join(second, `${fixture.conversationId}.db`)]
+      for (const path of paths) createCurrentAntigravityCliDb(path, fixture)
+
+      const seen = new Set<string>()
+      const calls: ParsedProviderCall[] = []
+      for (const path of paths) {
+        const parser = createAntigravityProvider().createSessionParser({ path, project: 'antigravity-cli', provider: 'antigravity' }, seen)
+        for await (const call of parser.parse()) calls.push(call)
+      }
+      const single = await collectAntigravityCalls({ path: paths[0]!, project: 'antigravity-cli', provider: 'antigravity' })
+
+      expect(single.length).toBeGreaterThan(0)
+      expect(calls).toHaveLength(single.length)
+    })
+  })
+
   it('stamps file mtime as fallback timestamp for SQLite-parsed calls', async () => {
     if (!isSqliteAvailable()) return
 
@@ -1046,12 +1173,12 @@ describe('antigravity provider helpers', () => {
       const firstCall = calls[0]!
 
       expect(firstCall.tools).toEqual([
-        'run_command',
+        'Bash',
         'mcp__dart-mcp-server__analyze_files',
-        'view_file',
+        'Read',
         'Agent',
         'find_by_name',
-        'write_to_file',
+        'Write',
       ])
       expect(firstCall.bashCommands).toEqual(['git'])
       expect(firstCall.skills).toEqual(['graphify'])
@@ -1268,7 +1395,7 @@ describe('antigravity provider helpers', () => {
       const calls = await collectAntigravityCalls({ path: dbPath, project: 'antigravity', provider: 'antigravity' })
       expect(calls.length).toBeGreaterThan(0)
       // Tool name is preserved even when args fail JSON.parse
-      expect(calls[0]!.tools).toEqual(['run_command', 'call_mcp_tool'])
+      expect(calls[0]!.tools).toEqual(['Bash', 'call_mcp_tool'])
       expect(calls[0]!.bashCommands).toEqual([])
     })
   })
@@ -1349,7 +1476,7 @@ describe('antigravity provider helpers', () => {
       expect(calls).toHaveLength(2)
 
       // Turn 0 has tools and bash command
-      expect(calls[0]!.tools).toEqual(['run_command', 'view_file'])
+      expect(calls[0]!.tools).toEqual(['Bash', 'Read'])
       expect(calls[0]!.bashCommands).toEqual(['npm'])
 
       // Turn 1 has no tools (send_message skipped) and no bash commands (did not leak from Turn 0)
@@ -1419,7 +1546,7 @@ describe('antigravity provider helpers', () => {
 
       const calls = await collectAntigravityCalls({ path: dbPath, project: 'antigravity', provider: 'antigravity' })
       expect(calls).toHaveLength(1)
-      expect(calls[0]!.tools).toEqual(['run_command', 'view_file'])
+      expect(calls[0]!.tools).toEqual(['Bash', 'Read'])
       expect(calls[0]!.bashCommands).toEqual(['git'])
     })
   })
@@ -1476,7 +1603,7 @@ describe('antigravity provider helpers', () => {
         const calls = await collectAntigravityCalls({ path: dbPath, project: 'antigravity', provider: 'antigravity' })
         expect(calls.length).toBeGreaterThan(0)
         // Tool breakdown still records the run_command call.
-        expect(calls[0]!.tools).toEqual(['run_command'])
+        expect(calls[0]!.tools).toEqual(['Bash'])
         // Command breakdown carries the basename only — no secret reaches disk.
         expect(calls[0]!.bashCommands).toEqual(['curl'])
         expect(JSON.stringify(calls[0]!)).not.toContain('secret123')

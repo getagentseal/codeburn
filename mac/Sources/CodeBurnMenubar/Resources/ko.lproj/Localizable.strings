@@ -30,6 +30,7 @@
 "South African Rand" = "남아공 랜드";
 "Danish Krone" = "덴마크 크로네";
 "Romanian Leu" = "루마니아 레우";
+"Russian Ruble" = "러시아 루블";
 "All" = "전체";
 "Plan" = "요금제";
 "Trend" = "추세";
@@ -225,8 +226,9 @@
 "Change accent color" = "강조 색상 변경";
 "Copy update command to clipboard" = "업데이트 명령어를 클립보드에 복사";
 "Enjoying CodeBurn?" = "CodeBurn이 마음에 드시나요?";
-"Star us on GitHub" = "GitHub에서 스타를 눌러주세요";
-"Hide this banner" = "이 배너 숨기기";
+"If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open." = "도움이 되셨다면 GitHub에 스타를 남겨 주시면 큰 힘이 됩니다. 프로젝트가 무료로, 오픈 소스로 유지되는 데 도움이 됩니다.";
+"Not now" = "나중에";
+"Star on GitHub" = "GitHub에서 스타 누르기";
 "CSV (folder)" = "CSV (폴더)";
 "JSON" = "JSON";
 "Export" = "내보내기";
@@ -241,6 +243,7 @@
 "Saved %@ with local models" = "로컬 모델로 %@ 절약";
 "%1$lld of %2$lld devices" = "%2$lld대 중 %1$lld대 기기";
 "%@ · local" = "%@ · 로컬";
+"Unattributed" = "미할당";
 
 /* MARK: Period strip and date picker */
 "Clear" = "지우기";
@@ -339,6 +342,7 @@
 "Cache hit" = "캐시 적중";
 "Cost / session" = "세션당 비용";
 "Cost/edit" = "편집당 비용";
+"%@/edit" = "%@/edit";
 "Save ~%1$@ / ~%2$@ tokens · 1 finding" = "약 %1$@ / 약 %2$@ 토큰 절약 가능 · 발견 사항 1건";
 "Save ~%1$@ / ~%2$@ tokens · %3$lld findings" = "약 %1$@ / 약 %2$@ 토큰 절약 가능 · 발견 사항 %3$lld건";
 "Favorite model" = "가장 많이 쓴 모델";
@@ -424,6 +428,7 @@
 "%@%% in deficit" = "%@%% 초과";
 "%@%% in reserve" = "%@%% 여유";
 "%1$@ · hits 100%% %2$@" = "%1$@ · %2$@에 100%% 도달";
+"%@ · lasts until reset" = "%@ · 초기화까지 유지";
 "%1$@ · %2$@ at reset" = "%1$@ · 초기화 시점 %2$@";
 "On pace: %1$@ at reset · hits 100%% %2$@" = "예상 순항: 초기화 시점 %1$@ · %2$@에 100%% 도달";
 "Based on last cycle: %@" = "지난 주기 기준: %@";
@@ -644,6 +649,7 @@
 "%@ today" = "오늘 %@";
 "%@ tok today" = "오늘 %@ tok";
 "%lld%% left" = "%lld%% 남음";
+"out %@" = "%@ 소진";
 
 /* MARK: Codex credit limit */
 "Monthly" = "월간";
@@ -717,9 +723,12 @@
 "Input tokens reused from this provider's prompt cache today — not fresh input (arrow.down), not cache writes, and already priced at the cache-read rate inside the burned figure." = "오늘 이 제공업체의 프롬프트 캐시에서 재사용된 입력 토큰입니다 — 새 입력(arrow.down)도 캐시 쓰기도 아니며, 소진 금액에 이미 캐시 읽기 요율로 계산되어 있습니다.";
 
 /* MARK: Quota crossing notifications */
-"%1$@ · %2$@ at 80%%" = "%1$@ · %2$@ 80%% 도달";
+"%1$@ · %2$@ at %3$lld%%" = "%1$@ · %2$@ %3$lld%% 도달";
 "%1$@ · %2$@ limit reached" = "%1$@ · %2$@ 한도 도달";
+"%1$@ %2$@ runs out at %3$@" = "%1$@ %2$@ %3$@에 소진";
+"At this pace. Resets %@." = "이 속도 기준. 초기화 %@.";
 "Quota crossings (%1$lld%% and %2$lld%%)" = "할당량 임계값 알림 (%1$lld%% 및 %2$lld%%)";
+"Warn at" = "알림 기준";
 
 /* MARK: Privacy */
 "Privacy" = "개인정보";

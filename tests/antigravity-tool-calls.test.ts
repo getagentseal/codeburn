@@ -1,0 +1,511 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join, posix, win32 } from 'path'
+import { createRequire } from 'node:module'
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import { gitInvocations, gitSubcommand, reducedGitCommand } from '../src/bash-utils.js'
+import { clearSessionCache, parseAllSessions } from '../src/parser.js'
+import { antigravityFileUriPath, antigravityLineageForSource, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
+import type { ParsedProviderCall } from '../src/providers/types.js'
+import { isSqliteAvailable } from '../src/sqlite.js'
+import { computeYield } from '../src/yield.js'
+
+const requireForTest = createRequire(import.meta.url)
+type TestDb = { exec(sql: string): void; prepare(sql: string): { run(...params: unknown[]): void }; close(): void }
+
+const varint = (n: number): number[] => {
+  const out: number[] = []
+  let v = n
+  while (v > 0x7f) { out.push((v & 0x7f) | 0x80); v = Math.floor(v / 128) }
+  out.push(v)
+  return out
+}
+const tag = (field: number, wire: number) => varint(field * 8 + wire)
+const lenField = (field: number, bytes: number[]) => [...tag(field, 2), ...varint(bytes.length), ...bytes]
+const strField = (field: number, str: string) => lenField(field, Array.from(Buffer.from(str, 'utf-8')))
+const intField = (field: number, n: number) => [...tag(field, 0), ...(n < 0 ? [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01] : varint(n))]
+// The URI the tool writes for a POSIX folder, whatever system runs the test.
+const fileUri = (path: string) => `file://${encodeURI(path)}`
+
+type Step = {
+  idx: number
+  status?: number
+  tool?: string
+  args?: Record<string, unknown> | string
+  output?: string
+  exit?: number
+  timedOut?: boolean
+  /** Write the older typed run_command payload instead of the generic one. */
+  typed?: { stdout?: string; full?: string }
+  at?: number
+  metadata?: Buffer | null
+  payload?: Buffer | null
+}
+
+function stepMetadata(step: Step): Buffer | null {
+  if (step.metadata !== undefined) return step.metadata
+  const args = typeof step.args === 'string' ? step.args : JSON.stringify(step.args ?? {})
+  const bytes = [
+    ...(step.at ? lenField(1, intField(1, step.at)) : []),
+    ...(step.tool ? lenField(4, [...strField(1, `call-${step.idx}`), ...strField(2, step.tool), ...strField(3, args)]) : []),
+  ]
+  return bytes.length ? Buffer.from(bytes) : null
+}
+
+function stepPayload(step: Step): Buffer | null {
+  if (step.payload !== undefined) return step.payload
+  const flags = [...(step.exit !== undefined ? intField(1, step.exit) : []), ...(step.timedOut ? intField(2, 1) : [])]
+  if (step.typed) {
+    return Buffer.from(lenField(28, [
+      ...(step.typed.stdout !== undefined ? strField(4, step.typed.stdout) : []),
+      ...(step.typed.full !== undefined ? lenField(21, strField(1, step.typed.full)) : []),
+      ...(step.exit !== undefined ? intField(6, step.exit) : []),
+      ...(step.timedOut ? intField(37, 1) : []),
+    ]))
+  }
+  if (step.output === undefined && flags.length === 0) return null
+  const runCommand = flags.length ? lenField(6, [...strField(1, 'type.googleapis.com/exa.cortex.core.tools.RunCommand'), ...lenField(2, flags)]) : []
+  return Buffer.from(lenField(140, lenField(2, [...(step.output !== undefined ? strField(1, step.output) : []), ...runCommand])))
+}
+
+function metadataBlob(opts: { folder?: string; gitRoot?: string; branch?: string; uris?: string[]; parent?: string; spec?: { fork?: boolean }; battle?: boolean }): Buffer {
+  const workspace = [
+    ...(opts.folder ? strField(1, fileUri(opts.folder)) : []),
+    ...(opts.gitRoot ? strField(2, fileUri(opts.gitRoot)) : []),
+    ...(opts.branch ? strField(4, opts.branch) : []),
+  ]
+  return Buffer.from([
+    ...(workspace.length ? lenField(1, workspace) : []),
+    ...(opts.parent ? strField(5, opts.parent) : []),
+    ...(opts.parent ? strField(6, opts.parent) : []),
+    ...(opts.uris ?? []).flatMap(uri => strField(7, fileUri(uri))),
+    ...(opts.spec ? lenField(8, [...strField(1, 'researcher'), ...(opts.spec.fork ? intField(11, 1) : [])]) : []),
+    ...(opts.battle ? intField(16, 1) : []),
+  ])
+}
+
+let fixtureHex = ''
+
+/** The fixture's one generation, pointing at `indices`, with response id `fixture-response-<n>`. */
+function genRow(indices: number[], n: number): Buffer {
+  const rest = Buffer.from(fixtureHex, 'hex').subarray(4)
+  const packed = indices.flatMap(i => varint(i))
+  const data = Buffer.concat([Buffer.from([...tag(2, 2), ...varint(packed.length), ...packed]), rest])
+  data[data.indexOf(Buffer.from('fixture-response-1')) + 'fixture-response-'.length] = String(n).charCodeAt(0)
+  return data
+}
+
+type DbOptions = { folder?: string; metadata?: Buffer; gens: number[][]; steps?: Step[]; oldSchema?: boolean; firstResponse?: number }
+
+function writeDb(dbPath: string, opts: DbOptions): void {
+  const { DatabaseSync: Database } = requireForTest('node:sqlite')
+  const db = new Database(dbPath) as TestDb
+  try {
+    db.exec('CREATE TABLE gen_metadata (idx integer, data blob, size integer NOT NULL DEFAULT 0, PRIMARY KEY (idx))')
+    db.exec('CREATE TABLE trajectory_metadata_blob (id text DEFAULT "main", data blob, PRIMARY KEY (id))')
+    db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)')
+      .run('main', opts.metadata ?? Buffer.from(opts.folder ? fileUri(opts.folder) : 'no folder'))
+    opts.gens.forEach((indices, i) => {
+      const data = genRow(indices, (opts.firstResponse ?? 1) + i)
+      db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(i, data, data.length)
+    })
+    if (!opts.steps) return
+    if (opts.oldSchema) {
+      db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, metadata blob)')
+      for (const step of opts.steps) db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(step.idx, 0, stepMetadata(step))
+      return
+    }
+    db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, metadata blob, step_payload blob, error_details blob)')
+    for (const step of opts.steps) {
+      db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)')
+        .run(step.idx, 0, step.status ?? 3, stepMetadata(step), stepPayload(step))
+    }
+  } finally {
+    db.close()
+  }
+}
+
+let home: string
+let saved: Record<string, string | undefined>
+
+beforeEach(async () => {
+  fixtureHex = (JSON.parse(await readFile(new URL('./fixtures/antigravity-cli-current/gen-metadata.json', import.meta.url), 'utf-8')) as { rows: Array<{ hex: string }> }).rows[0]!.hex
+  home = await mkdtemp(join(tmpdir(), 'codeburn-antigravity-tools-'))
+  saved = { HOME: process.env['HOME'], USERPROFILE: process.env['USERPROFILE'], CODEBURN_CACHE_DIR: process.env['CODEBURN_CACHE_DIR'] }
+  process.env['HOME'] = home
+  process.env['USERPROFILE'] = home
+  process.env['CODEBURN_CACHE_DIR'] = join(home, 'cache')
+})
+
+afterEach(async () => {
+  clearSessionCache()
+  for (const [key, value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  await rm(home, { recursive: true, force: true })
+})
+
+let dbCount = 0
+async function makeDb(opts: DbOptions, app = 'antigravity-cli', name = `conversation-${++dbCount}`): Promise<string> {
+  const dir = join(home, '.gemini', app, 'conversations')
+  await mkdir(dir, { recursive: true })
+  const dbPath = join(dir, `${name}.db`)
+  writeDb(dbPath, opts)
+  return dbPath
+}
+
+async function parseDb(opts: DbOptions, app = 'antigravity-cli'): Promise<ParsedProviderCall[]> {
+  const dbPath = await makeDb(opts, app)
+  const parser = createAntigravityProvider().createSessionParser({ path: dbPath, project: app, provider: 'antigravity' }, new Set())
+  const calls: ParsedProviderCall[] = []
+  for await (const call of parser.parse()) calls.push(call)
+  return calls
+}
+
+const shell = (idx: number, CommandLine: string, extra: Partial<Step> & { Cwd?: string } = {}): Step => {
+  const { Cwd, ...rest } = extra
+  return { idx, tool: 'run_command', args: { CommandLine, ...(Cwd ? { Cwd } : {}) }, ...rest }
+}
+
+const accounting = (call: ParsedProviderCall) => ({
+  model: call.model, inputTokens: call.inputTokens, outputTokens: call.outputTokens, reasoningTokens: call.reasoningTokens,
+  cacheCreationInputTokens: call.cacheCreationInputTokens, cacheReadInputTokens: call.cacheReadInputTokens,
+  costUSD: call.costUSD, responseId: call.deduplicationKey.split(':').pop(),
+})
+
+const optionShapes: Array<[string, { name: string; dirs: string[] }]> = [
+  ['git -c http.extraheader="AUTHORIZATION: bearer TOKEN123" commit -m "feat: x"', { name: 'commit', dirs: [] }],
+  ['git -c "a.b=c d" -C /r commit -m "feat: fully quoted"', { name: 'commit', dirs: ['/r'] }],
+  ["git -c 'a.b=c d' commit -m \"feat: single quoted\"", { name: 'commit', dirs: [] }],
+  ['git -c a.b=c=d commit -m "feat: equals"', { name: 'commit', dirs: [] }],
+  ['git -c alias.ci="commit -v" -C /r status', { name: 'status', dirs: ['/r'] }],
+]
+
+describe('gitSubcommand', () => {
+  it('passes over -c values however they are quoted', () => {
+    for (const [command, expected] of optionShapes) {
+      expect(gitSubcommand(command.slice('git'.length)), command).toMatchObject(expected)
+    }
+  })
+})
+
+describe('reducedGitCommand', () => {
+  const shapes = [
+    'git add -A && git commit -m "feat: own call"',
+    'git commit -F msg.txt',
+    'cd /r/a && git commit -m "feat: in both clones"',
+    'cd /r/target\n  # don\'t cd /r/other\ngit commit -m "feat: commented"',
+    'git --git-dir=/r/target/.git commit -m "feat: never made"',
+    'git --no-pager -C /r -C target commit -m "feat: chained dirs"',
+    'git -C /r/target -c commit.gpgsign=false commit -m "feat: with config"',
+    'git -C /r/target add -A && git -C /r/target commit --amend --no-edit',
+    'git -C /r/target commit --amend --no-edit && git -C /r/target tag -a v1 -m "Release v1"',
+    'git -C /r/target commit --amend -m "feat: old work"',
+    'git -C /r/target commit -F msg.txt && git -C /r/target tag -a v2 -m "Release v2"',
+    'git -C /r/target commit -m "fix" && git -C /r/target log --oneline -1 other',
+    'git -C /r/target status',
+    'git commit -m "$(cat <<\'EOF\'\nfeat: heredoc subject\n\nbody with "quotes" and $vars\nEOF\n)"',
+    'git commit -m "feat: quoted \\"inner\\" \\$HOME"',
+    'git commit -m "feat: failed then tested" && npm test',
+    'git commit -m "feat: redirected" > /dev/null 2>&1',
+    'git commit -m "feat: piped" | tail -1',
+    'cd sub && git commit -m "feat: relative cd" && cd .. && git -C other status',
+    "cd '/r/with space' && git commit -m 'feat: single quoted'",
+    ...optionShapes.map(([command]) => command),
+  ]
+
+  for (const cwd of [undefined, '/work/repo']) {
+    it(`reads back the same git calls as the original${cwd ? ' with a working directory' : ''}`, () => {
+      for (const command of shapes) {
+        const original = gitInvocations(cwd ? `cd '${cwd}'\n${command}` : command)
+        const reduced = reducedGitCommand(command, cwd)
+        if (original.length === 0) {
+          expect(reduced, command).toBeUndefined()
+          continue
+        }
+        expect(gitInvocations(reduced!), `${command}\n=> ${reduced}`).toEqual(original)
+      }
+    })
+  }
+
+  it('keeps folders, subcommands and commit messages only', () => {
+    expect(reducedGitCommand('API_TOKEN=s3cret git -c credential.helper=s3cret -C /r push --force https://u:s3cret@host/x main && curl --api-key=s3cret x && git -C /r commit -q -m "feat: x" --author "A <a@b>"', '/work'))
+      .toBe("git -C '/r' push && git -C '/r' commit -m \"feat: x\"")
+    expect(reducedGitCommand('git status', '/work/repo')).toBe("git -C '/work/repo' status")
+    expect(reducedGitCommand('git -c http.extraheader="AUTHORIZATION: bearer TOKEN123" commit -m "feat: x"', '/work/repo'))
+      .toBe("git -C '/work/repo' commit -m \"feat: x\"")
+    expect(reducedGitCommand('cd sub && git -C ../other commit --amend --no-edit', '/work/repo')).toBe("git -C '/work/repo/other' commit --amend --no-edit")
+    expect(reducedGitCommand('git commit -m "feat: then tests" && npm test')).toBe('git commit -m "feat: then tests" && :')
+  })
+
+  it('resolves folders as POSIX paths under a POSIX working directory on every system, and the host\'s way without one', () => {
+    expect(reducedGitCommand('cd ../other && git status && git -C /abs log', '/work/repo')).toBe("git -C '/work/other' status && git -C '/abs' log")
+    expect(reducedGitCommand('git -C /r status')).toBe(`git -C '${join('/r', '.')}' status`)
+  })
+
+  it('resolves a Windows command\'s folders with Windows paths when asked to', () => {
+    const dirs = (command: string, paths: typeof posix) => gitInvocations(command, paths).map(g => g.dir)
+    expect(dirs('cd C:\\work\\repo && git -C ..\\other status && git -C "D:\\x y" log', win32)).toEqual(['C:\\work\\other', 'D:\\x y'])
+    expect(dirs('cd /work/repo && git -C ../other status', posix)).toEqual(['/work/other'])
+    expect(dirs('cd C:\\work\\repo && git status', posix)).toEqual([])
+  })
+
+  it('stores nothing for a command with no git call', () => {
+    expect(reducedGitCommand('curl --api-key=secret123 https://example.com', '/work')).toBeUndefined()
+    expect(reducedGitCommand('echo "git commit -m x"')).toBeUndefined()
+    expect(reducedGitCommand('git status')).toBeUndefined()
+  })
+})
+
+describe('Antigravity tool calls', () => {
+  it('reads every edit, write, read and shell tool into the shared tool call shape', async () => {
+    if (!isSqliteAvailable()) return
+    const [call] = await parseDb({ gens: [[1, 2, 3, 4, 5, 6, 7, 8, 9]], steps: [
+      { idx: 1, tool: 'edit_file', args: { Path: '/repo/a.ts', Target: 'x', Replacement: 'y' } },
+      { idx: 2, tool: 'replace_file_content', args: { TargetFile: '/repo/b.ts' } },
+      { idx: 3, tool: 'multi_replace_file_content', args: { TargetFile: '/repo/c.ts' } },
+      { idx: 4, tool: 'sed_file', args: { target_file: '/repo/d.ts', expressions: ['s/a/b/'] } },
+      { idx: 5, tool: 'write_file', args: { Path: '/repo/e.ts', Content: 'body' } },
+      { idx: 6, tool: 'write_to_file', args: { TargetFile: '/repo/f.ts', CodeContent: 'body' } },
+      { idx: 7, tool: 'read_file', args: { Path: '/repo/README.md' } },
+      { idx: 8, tool: 'view_file', args: { AbsolutePath: '/repo/g.ts' } },
+      shell(9, 'npm test && git -C /repo status', { output: 'ok', Cwd: '/repo' }),
+    ] })
+    expect(call!.toolSequence).toEqual([
+      [{ tool: 'Edit', file: '/repo/a.ts' }],
+      [{ tool: 'Edit', file: '/repo/b.ts' }],
+      [{ tool: 'Edit', file: '/repo/c.ts' }],
+      [{ tool: 'Edit', file: '/repo/d.ts' }],
+      [{ tool: 'Write', file: '/repo/e.ts' }],
+      [{ tool: 'Write', file: '/repo/f.ts' }],
+      [{ tool: 'Read', file: '/repo/README.md' }],
+      [{ tool: 'Read', file: '/repo/g.ts' }],
+      [{ tool: 'Bash', command: "git -C '/repo' status" }],
+    ])
+    expect(call!.tools).toEqual(['Edit', 'Edit', 'Edit', 'Edit', 'Write', 'Write', 'Read', 'Read', 'Bash'])
+    expect(call!.bashCommands).toEqual(['npm', 'git'])
+    expect(call!.toolErrors).toBeUndefined()
+    expect(call!.interrupted).toBeUndefined()
+  })
+
+  it('stores only the git calls of a command, resolved against its working directory', async () => {
+    if (!isSqliteAvailable()) return
+    const [call] = await parseDb({ gens: [[1, 2, 3]], steps: [
+      shell(1, 'GH_TOKEN=secret123 git -c credential.helper=secret123 commit -q -m "feat: widget" && curl --api-key=secret123 x', { Cwd: '/work/repo' }),
+      shell(2, 'cd ../other && git status', { Cwd: '/work/repo' }),
+      shell(3, 'curl --api-key=secret123 https://example.com', { Cwd: '/work/repo' }),
+    ] })
+    expect(call!.toolSequence).toEqual([
+      [{ tool: 'Bash', command: "git -C '/work/repo' commit -m \"feat: widget\" && :" }],
+      [{ tool: 'Bash', command: "git -C '/work/other' status" }],
+      [{ tool: 'Bash' }],
+    ])
+    expect(JSON.stringify(call)).not.toContain('secret123')
+  })
+
+  it('caps file paths at 2,000 and reads commands only within 16,000 characters', async () => {
+    if (!isSqliteAvailable()) return
+    const [call] = await parseDb({ gens: [[1, 2]], steps: [
+      { idx: 1, tool: 'read_file', args: { Path: '/' + 'p'.repeat(3000) } },
+      shell(2, 'echo ' + 'c'.repeat(20_000) + ' && git -C /r status'),
+    ] })
+    expect(call!.toolSequence![0]![0]!.file).toHaveLength(2000)
+    expect(call!.toolSequence![1]).toEqual([{ tool: 'Bash' }])
+  })
+
+  it('keeps only the commit ids git reported and, for git commit, the short ids it printed', async () => {
+    if (!isSqliteAvailable()) return
+    const output = '[main 1a2b3c4d] feat: widget\n 1 file changed, SECRET-OUTPUT-MARKER deadbeef99\n'
+    const [call] = await parseDb({ gens: [[1, 2, 3, 4]], steps: [
+      shell(1, 'git commit -m "feat: widget"', { output }),
+      shell(2, 'git -C /r log -1', { output, Cwd: '/r' }),
+      shell(3, 'git commit -m "feat: typed"', { typed: { full: '[dev 5e6f7a8b] feat: typed\n', stdout: 'ignored' } }),
+      shell(4, 'git commit -m "feat: typed stdout"', { typed: { stdout: '[dev 9c8d7e6f] feat: typed stdout\n' } }),
+    ] })
+    expect(call!.toolSequence).toEqual([
+      [{ tool: 'Bash', command: 'git commit -m "feat: widget"', commits: ['1a2b3c4d'], printed: ['1a2b3c4d', 'deadbeef99'] }],
+      [{ tool: 'Bash', command: "git -C '/r' log", commits: ['1a2b3c4d'] }],
+      [{ tool: 'Bash', command: 'git commit -m "feat: typed"', commits: ['5e6f7a8b'], printed: ['5e6f7a8b'] }],
+      [{ tool: 'Bash', command: 'git commit -m "feat: typed stdout"', commits: ['9c8d7e6f'], printed: ['9c8d7e6f'] }],
+    ])
+    await flushAntigravityCache(undefined, join(home, 'cache'))
+    const cacheFiles = await readdir(join(home, 'cache'))
+    expect(cacheFiles.some(f => f.startsWith('antigravity-results'))).toBe(true)
+    for (const file of cacheFiles) {
+      expect(await readFile(join(home, 'cache', file), 'utf-8').catch(() => '')).not.toContain('SECRET-OUTPUT-MARKER')
+    }
+    expect(JSON.stringify(call)).not.toContain('SECRET-OUTPUT-MARKER')
+  })
+
+  it('reads failed and interrupted calls from step status, exit code and timeout', async () => {
+    if (!isSqliteAvailable()) return
+    const commit = 'git commit -m "x"'
+    const cases: Array<Partial<Step>> = [
+      { status: 3 }, { status: 7 }, { status: 6 }, { status: 12 }, { status: 9 },
+      { exit: 0, output: 'done' }, { exit: 1 }, { exit: -1 }, { timedOut: true },
+      { typed: { stdout: '' }, exit: 128 }, { typed: { stdout: '' }, timedOut: true }, { typed: { stdout: 'ok' }, exit: 0 },
+    ]
+    // One generation per case; a database holds at most nine (single-digit response ids).
+    const calls = [
+      ...await parseDb({ gens: cases.slice(0, 6).map((_, i) => [i + 1]), steps: cases.slice(0, 6).map((c, i) => shell(i + 1, commit, c)) }),
+      ...await parseDb({ gens: cases.slice(6).map((_, i) => [i + 1]), steps: cases.slice(6).map((c, i) => shell(i + 1, commit, c)) }),
+    ]
+    expect(calls.map(c => [c.toolErrors ?? 0, c.interrupted ?? false])).toEqual([
+      [0, false], [1, false], [0, true], [0, true], [0, false],
+      [0, false], [1, false], [1, false], [1, false],
+      [1, false], [1, false], [0, false],
+    ])
+  })
+
+  it('skips malformed steps without throwing and keeps the rest', async () => {
+    if (!isSqliteAvailable()) return
+    const [call] = await parseDb({ gens: [[1, 2, 3, 4, 5, 6, 7, 8, 9]], steps: [
+      { idx: 1, tool: 'edit_file', args: '{not json' },
+      { idx: 2, tool: 'edit_file', args: { File: '/repo/a.ts' } },
+      { idx: 3, tool: 'run_command', args: { Cmd: 'ls' }, status: 7 },
+      { idx: 4, tool: 'mystery_tool', args: { Path: '/repo/a.ts' }, status: 7 },
+      shell(5, 'git commit -m x'),
+      { idx: 6, metadata: Buffer.from([0xff, 0xff, 0xff]) },
+      { idx: 7, metadata: null },
+      shell(8, 'git -C /r status', { payload: Buffer.from([0xff, 0x01]), Cwd: '/r' }),
+      { idx: 9, tool: 'read_file', args: { Path: 42 } },
+    ] })
+    expect(call!.toolSequence).toEqual([
+      [{ tool: 'Bash', command: 'git commit -m "x"' }],
+      [{ tool: 'Bash', command: "git -C '/r' status" }],
+    ])
+    expect(call!.toolErrors).toBeUndefined()
+  })
+
+  it('reads steps tables without status or payload columns as before', async () => {
+    if (!isSqliteAvailable()) return
+    const [call] = await parseDb({ gens: [[1]], oldSchema: true, steps: [shell(1, 'git commit -m x')] })
+    expect(call!.tools).toEqual(['Bash'])
+    expect(call!.toolSequence).toEqual([[{ tool: 'Bash', command: 'git commit -m "x"' }]])
+  })
+
+  it('leaves cost, tokens, model and session unchanged', async () => {
+    if (!isSqliteAvailable()) return
+    const bare = await parseDb({ gens: [[1], [2]] })
+    const withTools = await parseDb({ metadata: metadataBlob({ folder: '/work/repo', branch: 'feat/x', parent: 'p', spec: {} }), gens: [[1], [2]], steps: [
+      shell(1, 'git commit -m x', { output: '[main abc1234] x', status: 7, exit: 1 }),
+      { idx: 2, tool: 'edit_file', args: { Path: '/repo/a.ts' }, status: 12 },
+    ] })
+    expect(withTools.map(accounting)).toEqual(bare.map(accounting))
+    expect(withTools).toHaveLength(2)
+  })
+})
+
+describe('Antigravity conversation metadata', () => {
+  it('reads the folder and branch from the workspace, then the git root, then the URI list, then any file URI', async () => {
+    if (!isSqliteAvailable()) return
+    const [byFolder] = await parseDb({ metadata: metadataBlob({ folder: '/work/app', gitRoot: '/work', branch: 'feat/login', uris: ['/elsewhere'] }), gens: [[]] })
+    expect([byFolder!.projectPath, byFolder!.gitBranch]).toEqual(['/work/app', 'feat/login'])
+    const [byRoot] = await parseDb({ metadata: metadataBlob({ gitRoot: '/work', branch: 'main' }), gens: [[]] })
+    expect([byRoot!.projectPath, byRoot!.gitBranch]).toEqual(['/work', 'main'])
+    const [byList] = await parseDb({ metadata: metadataBlob({ uris: ['/listed'] }), gens: [[]] })
+    expect([byList!.projectPath, byList!.gitBranch]).toEqual(['/listed', undefined])
+    const [byText] = await parseDb({ folder: '/plain/text', gens: [[]] })
+    expect([byText!.projectPath, byText!.gitBranch]).toEqual(['/plain/text', undefined])
+  })
+
+  it('reads a file URI in the form of the system it is read on, keeping a drive and never adding one', async () => {
+    const cases: Array<[string, string | undefined, string | undefined]> = [
+      ['file:///c:/work/app', 'c:\\work\\app', '/c:/work/app'],
+      ['file:///c%3A/work/app', 'c:\\work\\app', '/c:/work/app'],
+      ['file:///work/app', '/work/app', '/work/app'],
+      ['file:///work/my%20app', '/work/my app', '/work/my app'],
+      ['file://server/share/app', '\\\\server\\share\\app', undefined],
+      ['https://example.com/app', undefined, undefined],
+    ]
+    for (const [uri, windows, other] of cases) expect([antigravityFileUriPath(uri, true), antigravityFileUriPath(uri, false)], uri).toEqual([windows, other])
+    if (!isSqliteAvailable()) return
+    const [drive] = await parseDb({ metadata: Buffer.from(lenField(1, strField(1, 'file:///c%3A/work/app'))), gens: [[]] })
+    expect(drive!.projectPath).toBe(antigravityFileUriPath('file:///c%3A/work/app'))
+  })
+
+  it('links a helper to its parent, but not a fork or a battle-mode copy', async () => {
+    if (!isSqliteAvailable()) return
+    const helper = await makeDb({ metadata: metadataBlob({ folder: '/w', parent: 'parent-1', spec: {} }), gens: [[]] })
+    const fork = await makeDb({ metadata: metadataBlob({ folder: '/w', parent: 'parent-1', spec: { fork: true } }), gens: [[]] })
+    const battle = await makeDb({ metadata: metadataBlob({ folder: '/w', parent: 'parent-1', spec: {}, battle: true }), gens: [[]] })
+    const noSpec = await makeDb({ metadata: metadataBlob({ folder: '/w', parent: 'parent-1' }), gens: [[]] })
+    const plain = await makeDb({ folder: '/w', gens: [[]] })
+    expect(antigravityLineageForSource(helper)).toEqual({ parentSessionId: 'parent-1', role: 'child', evidence: 'provider-recorded' })
+    for (const path of [fork, battle, noSpec, plain]) expect(antigravityLineageForSource(path)).toBeUndefined()
+  })
+
+  it('hands the branch to the turns and the parent link to the session', async () => {
+    if (!isSqliteAvailable()) return
+    await makeDb({ metadata: metadataBlob({ folder: '/w', branch: 'feat/helper', parent: 'parent-1', spec: {} }), gens: [[]] }, 'antigravity-cli', 'helper-1')
+    const projects = await parseAllSessions({ start: new Date('2000-01-01T00:00:00Z'), end: new Date('2100-01-01T00:00:00Z') }, 'antigravity')
+    const session = projects.flatMap(p => p.sessions).find(s => s.sessionId === 'helper-1')!
+    expect(session.turns.map(t => t.gitBranch)).toEqual(['feat/helper'])
+    expect(session.lineage).toEqual({ parentSessionId: 'parent-1', role: 'child', evidence: 'provider-recorded' })
+  })
+
+  it('groups the calls of a helper and of a fork into turns', async () => {
+    if (!isSqliteAvailable()) return
+    await makeDb({ metadata: metadataBlob({ folder: '/w', parent: 'parent-1', spec: {} }), gens: [[1], [2]] }, 'antigravity-cli', 'helper-2')
+    await makeDb({ metadata: metadataBlob({ folder: '/w', parent: 'parent-1', spec: { fork: true } }), gens: [[1], [2]], firstResponse: 3 }, 'antigravity-cli', 'fork-2')
+    const projects = await parseAllSessions({ start: new Date('2000-01-01T00:00:00Z'), end: new Date('2100-01-01T00:00:00Z') }, 'antigravity')
+    const turns = (id: string) => projects.flatMap(p => p.sessions).find(s => s.sessionId === id)!.turns.map(t => t.assistantCalls.length)
+    expect(turns('helper-2')).toEqual([2])
+    expect(turns('fork-2')).toEqual([2])
+  })
+})
+
+describe('Antigravity sessions in yield', () => {
+  const T = Date.parse('2026-11-20T10:00:00Z') / 1000
+  const iso = (seconds: number) => new Date(seconds * 1000).toISOString()
+
+  function git(cwd: string, args: string[], at?: number): void {
+    const dates = at ? { GIT_AUTHOR_DATE: iso(at), GIT_COMMITTER_DATE: iso(at) } : {}
+    execFileSync('git', args, { cwd, env: { ...process.env, ...dates }, stdio: 'pipe' })
+  }
+  function repo(dir: string): void {
+    mkdirSync(join(dir, 'src'), { recursive: true })
+    git(dir, ['init', '-q', '-b', 'main'])
+    git(dir, ['config', 'user.email', 't@example.com'])
+    git(dir, ['config', 'user.name', 'T'])
+    writeFileSync(join(dir, 'base.txt'), 'base\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-q', '-m', 'chore: base'], T - 86_400 * 3)
+  }
+  function commit(dir: string, file: string, subject: string, at: number): void {
+    writeFileSync(join(dir, file), `${subject}\n`)
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-q', '-m', subject], at)
+  }
+
+  it('credits a command-line session by its git commit call and places an app session where it edited', async () => {
+    if (!isSqliteAvailable()) return
+    const cliRepo = join(home, 'cli-repo')
+    const appRepo = join(home, 'app-repo')
+    repo(cliRepo)
+    repo(appRepo)
+    commit(cliRepo, 'src/widget.ts', 'feat: add widget', T + 60)
+    commit(appRepo, 'src/a.ts', 'fix: tidy a', T + 120)
+
+    await makeDb({ metadata: metadataBlob({ folder: cliRepo, branch: 'main' }), gens: [[1]], steps: [
+      { ...shell(1, 'git add -A && git -c http.extraheader="AUTHORIZATION: bearer TOKEN123" commit -m "feat: add widget"', { Cwd: cliRepo }), at: T },
+    ] }, 'antigravity-cli', 'cli-session')
+    // Two conversations holding one response id are copies of each other.
+    await makeDb({ gens: [[1]], firstResponse: 2, steps: [
+      { idx: 1, at: T, tool: 'edit_file', args: { Path: join(appRepo, 'src', 'a.ts') } },
+    ] }, 'antigravity', 'app-session')
+
+    const result = await computeYield({ start: new Date((T - 86_400) * 1000), end: new Date((T + 86_400) * 1000) }, 'antigravity')
+    const bySession = new Map(result.details.map(d => [d.sessionId, d]))
+    expect(bySession.get('cli-session')).toMatchObject({ category: 'productive', evidence: 'commit-call' })
+    expect(bySession.get('app-session')).toMatchObject({ category: 'productive', evidence: 'edited-files' })
+    for (const file of await readdir(join(home, 'cache'), { recursive: true })) {
+      expect(await readFile(join(home, 'cache', file), 'utf-8').catch(() => ''), file).not.toContain('TOKEN123')
+    }
+  })
+})

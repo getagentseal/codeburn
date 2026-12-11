@@ -1,44 +1,35 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { ChartTip } from '../components/ChartTip'
 import { cliErrorDisplay } from '../components/CliErrorPanel'
 import { Panel } from '../components/Panel'
 import { SessionDetails } from '../components/SessionDrawer'
+import { SegTabs } from '../components/SegTabs'
 import { SectionSkeleton } from '../components/Skeleton'
 import { Usd } from '../components/Usd'
-import { Icon } from '../components/icons'
+import { Icon, type IconName } from '../components/icons'
 import { t } from '../i18n'
 import { formatAxisMoney, niceTicks } from '../lib/chartAxis'
 import { formatCompact, formatDayLong, formatUsd, formatUsdDifference, shortenProjectPath } from '../lib/format'
 import type { InvestigationFilters } from '../lib/investigation'
 import { codeburn, normalizeCliError } from '../lib/ipc'
-import type { CliError, SessionDrillRow, SessionWhy, WhyFinding, WhyParts, WhyPrWork, WhyStep, WhyTokens, WhyTurn } from '../lib/types'
+import { added, at, context, formatStepDuration, type ModelStep, offset, type Request, requestsOf, span, storyMarkdown, storyOf, type StoryKind, tookOf, type ToolRef, toolName } from '../lib/story'
+import type { CliError, SessionDrillRow, SessionWhy, WhyAgent, WhyFinding, WhyParts, WhyPrWork, WhyStep, WhyTokens, WhyTurn } from '../lib/types'
 
-/** Claude Code main sessions are `<uuid>.jsonl`; `--why` resolves only those. */
+/** Claude Code main sessions are `<uuid>.jsonl` and Antigravity conversations `<uuid>.db`; `--why` resolves those. */
 const CLAUDE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function hasSessionView(row: SessionDrillRow): boolean {
-  return row.provider === 'claude' && !row.isSidechain && CLAUDE_SESSION_ID.test(row.sessionId)
+  return (row.provider === 'claude' || row.provider === 'antigravity') && !row.isSidechain && CLAUDE_SESSION_ID.test(row.sessionId)
 }
 
 const FINDINGS_SHOWN = 5
-const STEPS_SHOWN = 12
 
 const pct = (p: number) => (p > 0 && p < 0.01 ? '<1%' : `${Math.round(p * 100)}%`)
 const tok = (n: number) => formatCompact(Math.round(n))
 const usdFine = (n: number) => (n > 0 && n < 0.01 ? `<${formatUsd(0.01)}` : formatUsd(n))
 const plural = (key: string, count: number, vars: Record<string, string | number> = {}) => t(`${key}.${count === 1 ? 'one' : 'other'}`, { count, ...vars })
 const one = (key: string, count: number) => `${key}.${count === 1 ? 'one' : 'other'}`
-
-export function formatStepDuration(ms: number): string {
-  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`
-  const s = ms / 1000
-  if (s < 10) return `${s.toFixed(1)}s`
-  if (s < 60) return `${Math.round(s)}s`
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m}m ${String(Math.round(s % 60)).padStart(2, '0')}s`
-  return `${Math.floor(m / 60)}h ${m % 60}m`
-}
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
@@ -358,85 +349,325 @@ function StepDetail({ step }: { step: WhyStep }) {
   )
 }
 
-function turnSummary(turn: WhyTurn): string {
-  const calls = turn.steps.filter(s => s.kind === 'model').length
-  const tools = turn.steps.length - calls
-  const top = PART_KEYS.slice().sort((a, b) => turn.parts[b] - turn.parts[a])[0]!
-  return t('sessions.why.turn.summary', {
-    calls, tools, duration: formatStepDuration(turn.wallMs), share: pct(turn.cost > 0 ? turn.parts[top] / turn.cost : 0),
-    amount: formatUsd(turn.cost), part: t(`sessions.why.partName.${top}`),
-  }) + (turn.helperCost > 0 ? ' ' + t('sessions.why.turn.helpers', { amount: formatUsd(turn.helperCost) }) : '')
+type Insight = { key: string; label: string; value: string; pill: string; step: number; tone?: 'top' | 'bad'; flag: boolean }
+
+function insightsOf(turn: WhyTurn, reqs: Request[], rules: SessionWhy['rules']): Insight[] {
+  if (!reqs.length) return []
+  const reqPill = (r: Request) => t('sessions.why.inspect.request', { n: r.n })
+  const tools = reqs.flatMap(r => r.tools)
+  const slow = reqs.reduce((a, b) => (span(b.s) > span(a.s) ? b : a))
+  const dear = reqs.reduce((a, b) => (b.s.cost > a.s.cost ? b : a))
+  const rows: Insight[] = [
+    { key: 'slowest', label: t('sessions.why.inspect.slowest'), value: formatStepDuration(span(slow.s)), pill: reqPill(slow), step: slow.k, flag: span(slow.s) >= rules.slowCallMs },
+    { key: 'costliest', label: t('sessions.why.inspect.costliest'), value: t('sessions.why.inspect.costValue', { amount: usdFine(dear.s.cost), share: pct(turn.cost > 0 ? dear.s.cost / turn.cost : 0) }), pill: reqPill(dear), step: dear.k, tone: 'top', flag: false },
+  ]
+  const big = tools.reduce<ToolRef | null>((a, b) => (added(b.s) > (a ? added(a.s) : 0) ? b : a), null)
+  if (big) rows.push({ key: 'context', label: t('sessions.why.inspect.context'), value: t('sessions.why.inspect.contextValue', { tokens: tok(added(big.s)) }), pill: toolName(big.s), step: big.k, flag: added(big.s) >= rules.carryTokens })
+  if (tools.length) {
+    const asked = reqs.filter(r => r.tools.length)
+    const widest = asked.reduce((a, b) => (b.tools.length > a.tools.length ? b : a))
+    rows.push(asked.length === tools.length
+      ? { key: 'tools', label: t('sessions.why.inspect.toolCalls'), value: plural('sessions.why.inspect.sequential', tools.length), pill: reqPill(widest), step: widest.k, flag: false }
+      : { key: 'tools', label: t('sessions.why.inspect.toolCalls'), value: t(one('sessions.why.inspect.batches', asked.length), { count: tools.length, batches: asked.length }), pill: t('sessions.why.inspect.batchPill', { request: reqPill(widest), count: widest.tools.length }), step: widest.k, flag: false })
+  }
+  const failed = tools.filter(x => x.s.isError)
+  if (failed.length) rows.push({ key: 'problems', label: t('sessions.why.inspect.problems'), value: plural('sessions.why.inspect.failed', failed.length), pill: toolName(failed[0]!.s), step: failed[0]!.k, tone: 'bad', flag: true })
+  return rows.sort((a, b) => Number(b.flag) - Number(a.flag)).slice(0, 5)
 }
 
-function stepClass(s: WhyStep): string {
-  if (s.kind === 'model') return 'model'
-  if (s.isError) return 'err'
-  return s.helperCost !== undefined || s.name === 'Agent' || s.name === 'Task' ? 'agent' : 'tool'
+function roleOf(r: Request): string {
+  if (r.tools.length) return plural('sessions.why.inspect.role.tools', r.tools.length)
+  return t(r.s.answer ? 'sessions.why.inspect.role.answer' : 'sessions.why.inspect.role.none')
 }
 
-function TurnDetail({ turn, findings, why, openStep, onStep }: { turn: WhyTurn; findings: WhyFinding[]; why: SessionWhy; openStep: number | null; onStep: (k: number | null) => void }) {
-  const [tip, setTip] = useState<{ x: number; y: number; step: WhyStep } | null>(null)
-  const [allSteps, setAllSteps] = useState(false)
-  const span = Math.max(1, ...turn.steps.map(s => s.end))
-  const indexed = turn.steps.map((s, k) => ({ s, k }))
-  const tools = indexed.filter(x => x.s.kind === 'tool')
-  const flaggedSteps = new Set(findings.map(f => f.step).filter((s): s is number => s !== undefined))
-  const shown = allSteps || tools.length <= STEPS_SHOWN ? tools : tools.filter((x, j) => j < 8 || (x.s.kind === 'tool' && x.s.isError) || flaggedSteps.has(x.k) || x.k === openStep)
-  const sel = openStep !== null ? turn.steps[openStep] : undefined
-  const bars = (list: typeof indexed) => list.map(({ s, k }) => (
-    <button
-      key={k}
-      type="button"
-      className={`sv-wf-bar ${stepClass(s)}${openStep === k ? ' sel' : ''}`}
-      style={{ left: `${s.start / span * 100}%`, width: `${Math.max(0, s.end - s.start) / span * 100}%` }}
-      aria-label={s.kind === 'model' ? `${t('sessions.why.step.model')} ${s.model} ${formatUsd(s.cost)}` : `${s.name} ${s.label}`}
-      onClick={() => onStep(openStep === k ? null : k)}
-      onMouseMove={e => setTip({ x: e.clientX, y: e.clientY, step: s })}
-      onMouseLeave={() => setTip(null)}
-    />
-  ))
+function TurnDetail({ turn, findings, why, openStep, onStep, seg }: { turn: WhyTurn; findings: WhyFinding[]; why: SessionWhy; openStep: number | null; onStep: (k: number | null) => void; seg?: ReactNode }) {
+  const [query, setQuery] = useState('')
+  const [mode, setMode] = useState('all')
+  const [newest, setNewest] = useState(true)
+  const reqs = requestsOf(turn)
+  const longest = Math.max(1, ...turn.steps.map(span))
+  const tk = turn.tokens
+  const toggle = (k: number) => onStep(openStep === k ? null : k)
+  const detail = (k: number) => openStep === k && <StepDetail step={turn.steps[k]!} />
+  const q = query.trim().toLowerCase()
+  const hit = (...xs: string[]) => xs.some(x => x.toLowerCase().includes(q))
+  const shown = reqs.map(r => {
+    const head = !q || hit(t('sessions.why.inspect.request', { n: r.n }), r.s.model)
+    return { r, head, tools: r.tools.filter(x => head || hit(x.s.name, x.s.label)) }
+  }).filter(x => x.head || x.tools.length)
+  if (newest) shown.reverse()
+  const toolRow = ({ s, k }: ToolRef) => (
+    <Fragment key={k}>
+      <button type="button" className={`sv-rq-tool${s.isError ? ' err' : ''}${openStep === k ? ' sel' : ''}`} aria-expanded={openStep === k} onClick={() => toggle(k)}>
+        <span className="nm">{toolName(s)}</span>
+        <span className="lb">{s.name === 'Bash' ? s.label.slice(0, 60) : s.label}</span>
+        <span className="tg">
+          {s.isError && <span className="sv-pill bad">{t('sessions.why.kind.failed')}</span>}
+          {s.parallel && <span className="sv-pill">{t('sessions.why.inspect.parallel', { index: s.parallel.index, of: s.parallel.of })}</span>}
+        </span>
+        <span className="tk">{added(s) > 0 ? `+${tok(added(s))}` : ''}</span>
+        <span className="du">{formatStepDuration(span(s))}</span>
+      </button>
+      {detail(k)}
+    </Fragment>
+  )
   return (
     <div className="sv-td">
+      {seg}
       {turn.prompt.text && <p className="sv-td-prompt">{turn.prompt.text}</p>}
-      <p className="sv-td-sum">{turnSummary(turn)}</p>
+      <p className="sv-td-sum">
+        {plural('sessions.why.inspect.summary', turn.calls, { duration: formatStepDuration(turn.wallMs), amount: formatUsd(turn.cost), tokens: tok(tk.input + tk.cacheRead + tk.cacheWrite), reread: tok(tk.cacheRead), fresh: tok(tk.input + tk.cacheWrite), out: tok(tk.output) })}
+        {turn.helperCost > 0 && ' ' + t('sessions.why.turn.helpers', { amount: formatUsd(turn.helperCost) })}
+      </p>
       {findings.length > 0 && (
         <ul className="sv-td-flags">
           {findings.map(f => <li key={f.id}><i className={`sv-dot ${severity(f)}`} aria-hidden="true" />{findingCopy(f, why).title}</li>)}
         </ul>
       )}
-      <div className="sv-wf">
-        <span className="sv-wf-lab">{t('sessions.why.lane.model')}</span>
-        <div className="sv-wf-track">{bars(indexed.filter(x => x.s.kind === 'model'))}</div>
-        <span className="sv-wf-lab">{t('sessions.why.lane.tools')}</span>
-        <div className="sv-wf-track">{bars(tools)}</div>
-        <div className="sv-wf-axis"><span>{clock(turn.ts)}</span><span>{formatStepDuration(span)}</span></div>
-      </div>
-      {tip && (
-        <ChartTip x={tip.x} y={tip.y}>
-          <div className="chart-tip-d">{tip.step.kind === 'model' ? `${t('sessions.why.step.model')} · ${tip.step.model}` : `${tip.step.name}${tip.step.label ? ` · ${tip.step.label.slice(0, 60)}` : ''}`}</div>
-          <div className="chart-tip-v">{tip.step.kind === 'model' ? usdFine(tip.step.cost) : formatStepDuration(tip.step.end - tip.step.start)}</div>
-          <div className="chart-tip-s">+{formatStepDuration(tip.step.start)}{tip.step.kind === 'model' ? ` · ${formatStepDuration(tip.step.end - tip.step.start)}` : ''}</div>
-        </ChartTip>
-      )}
-      {tools.length > 0 && (
-        <div className="sv-steps">
-          {shown.map(({ s, k }) => s.kind === 'tool' && (
-            <button key={k} type="button" className={`sv-st${s.isError ? ' err' : ''}${openStep === k ? ' sel' : ''}`} onClick={() => onStep(openStep === k ? null : k)} aria-expanded={openStep === k}>
-              <i className={`sv-sw ${stepClass(s)}`} aria-hidden="true" />
-              <span className="nm">{s.name.replace(/^mcp__(.+?)__/, '')}</span>
-              <span className="lb">{s.label}</span>
-              {s.helperCost !== undefined && <span className="hc">{formatUsd(s.helperCost)}</span>}
-              <span className="du">{formatStepDuration(s.end - s.start)}</span>
+      {reqs.length > 0 && (
+        <div className="sv-ins">
+          {insightsOf(turn, reqs, why.rules).map(row => (
+            <button key={row.key} type="button" className="sv-ins-row" onClick={() => onStep(row.step)}>
+              <span className="lb">{row.label}</span>
+              <b className={row.tone}>{row.value}</b>
+              <span className="sv-pill">{row.pill}</span>
             </button>
           ))}
-          {shown.length < tools.length && (
-            <button type="button" className="sv-more" onClick={() => setAllSteps(true)}>{t('sessions.why.steps.more', { count: tools.length - shown.length })}</button>
-          )}
         </div>
       )}
-      {sel && <StepDetail step={sel} />}
+      {reqs.length > 0 && (
+        <div className="sv-rq-bar">
+          <input className="sessions-search" type="search" aria-label={t('sessions.why.inspect.search')} placeholder={t('sessions.why.inspect.search')} value={query} onChange={e => setQuery(e.target.value)} />
+          <SegTabs options={[{ value: 'all', label: t('sessions.why.inspect.all') }, { value: 'model', label: t('sessions.why.lane.model') }, { value: 'tools', label: t('sessions.why.lane.tools') }]} value={mode} onChange={setMode} />
+          <button type="button" className="sv-jump" onClick={() => setNewest(!newest)}>{t(newest ? 'sessions.why.inspect.newest' : 'sessions.why.inspect.oldest')}</button>
+        </div>
+      )}
+      {reqs.length > 0 && !shown.length && <p className="sv-note">{t('sessions.why.inspect.noMatch')}</p>}
+      {turn.truncatedSteps ? <p className="sv-note">{plural('sessions.why.step.truncated', turn.truncatedSteps)}</p> : null}
+      {mode === 'tools'
+        ? shown.some(x => x.tools.length) && <div className="sv-rq">{shown.flatMap(x => (newest ? [...x.tools].reverse() : x.tools).map(toolRow))}</div>
+        : (
+          <div className="sv-rq-list">
+            {shown.map(({ r, tools }) => (
+              <div key={r.k} className={`sv-rq${openStep === r.k ? ' sel' : ''}`}>
+                <button type="button" className="sv-rq-head" aria-expanded={openStep === r.k} onClick={() => toggle(r.k)}>
+                  <span className="ti"><b>{t('sessions.why.inspect.request', { n: r.n })}</b><span>{r.s.model}</span></span>
+                  <span className="pl">
+                    <span className="sv-pill">{usdFine(r.s.cost)}</span>
+                  </span>
+                  <span className="mt">
+                    {t('sessions.why.inspect.tokens', { in: tok(r.s.tokens.input + r.s.tokens.cacheRead + r.s.tokens.cacheWrite), out: tok(r.s.tokens.output), cached: r.s.cachedPct == null ? '—' : `${Math.round(r.s.cachedPct)}%` })}
+                    {' · '}{roleOf(r)}
+                  </span>
+                  <span className="du"><i><b style={{ width: `${span(r.s) / longest * 100}%` }} /></i>{formatStepDuration(span(r.s))}</span>
+                </button>
+                {detail(r.k)}
+                {mode === 'all' && tools.length > 0 && <div className="sv-rq-tools">{tools.map(toolRow)}</div>}
+              </div>
+            ))}
+          </div>
+        )}
     </div>
   )
+}
+
+const KIND_SEGMENTS = [['read', 'cacheRead', 'flagship'], ['written', 'cacheWrite', 'premium'], ['new', 'input', 'fast'], ['out', 'output', 'balanced']] as const
+const AGENT_TONES = ['flagship', 'premium', 'balanced', 'fast', 'other']
+
+function statsLine(took: number, requests: number, tools: number, tk: WhyTokens, cost: number): string {
+  return [formatStepDuration(took), plural('sessions.why.agents.requests', requests), plural('sessions.why.agents.toolCalls', tools),
+    t('sessions.why.agents.in', { tokens: tok(context(tk)) }), t('sessions.why.agents.out', { tokens: tok(tk.output) }), formatUsd(cost)].join(' · ')
+}
+
+function Segments({ items, className }: { items: Array<{ key: string; tone: string; value: number; label: string }>; className: string }) {
+  const total = items.reduce((s, x) => s + x.value, 0)
+  return (
+    <span className={className} aria-hidden="true">
+      {total > 0 && items.filter(x => x.value > 0).map(x => <i key={x.key} className={x.tone} title={x.label} style={{ flexGrow: x.value / total }} />)}
+    </span>
+  )
+}
+
+export function costByAgent(turn: WhyTurn): { main: number; helpers: Array<{ h: WhyAgent; cost: number }>; handBacks: number } {
+  const readBy = (id: string | null) => turn.helpers.filter(h => h.parentId === id).reduce((s, h) => s + h.handBackCost, 0)
+  return {
+    main: turn.cost - readBy(null),
+    helpers: turn.helpers.map(h => ({ h, cost: h.cost - readBy(h.id) })),
+    handBacks: turn.helpers.reduce((s, h) => s + h.handBackCost, 0),
+  }
+}
+
+function treeOf(hs: WhyAgent[]): Array<{ h: WhyAgent; depth: number }> {
+  const ids = new Set(hs.map(h => h.id))
+  const out: Array<{ h: WhyAgent; depth: number }> = []
+  const walk = (parent: string | null, depth: number) => hs
+    .filter(h => (h.parentId && ids.has(h.parentId) ? h.parentId : null) === parent)
+    .forEach(h => { out.push({ h, depth }); walk(h.id, depth + 1) })
+  walk(null, 0)
+  return out
+}
+
+const agentName = (h: WhyAgent) => h.agentType || t('sessions.why.agents.helper')
+
+function Lifecycle({ h }: { h: WhyAgent }) {
+  const base = at(h.delegatedAt ?? h.firstCallAt)
+  const off = (iso: string | null) => (Number.isFinite(at(iso) - base) ? `+${formatStepDuration(at(iso) - base)}` : '—')
+  const reqs = h.steps.filter((s): s is ModelStep => s.kind === 'model')
+  const first = reqs[0]?.tokens
+  const peak = Math.max(1, ...reqs.map(s => context(s.tokens) + s.tokens.output))
+  const inputs = reqs.map(s => tok(context(s.tokens)))
+  const legend = KIND_SEGMENTS.map(([key]) => t(`sessions.why.agents.legend.${key}`))
+  const stages: Array<{ key: string; offset: string; body: ReactNode }> = [
+    { key: 'delegate', offset: h.delegatedAt ? '+0s' : '—', body: <p>{t('sessions.why.agents.delegate', { tokens: tok(h.taskTokensEst) })}</p> },
+    { key: 'initialize', offset: off(h.firstCallAt), body: first && <p>{t('sessions.why.agents.initialize', { tokens: tok(context(first)), written: tok(first.cacheWrite) })}</p> },
+    {
+      key: 'run', offset: off(h.lastCallAt), body: (
+        <>
+          <p>{[plural('sessions.why.agents.requests', h.requests), plural('sessions.why.agents.toolCalls', h.toolCalls), t('sessions.why.agents.cached', { share: pct(context(h.tokens) > 0 ? h.tokens.cacheRead / context(h.tokens) : 0) })].join(', ')}</p>
+          {h.truncatedSteps ? <p className="sv-note">{plural('sessions.why.step.truncated', h.truncatedSteps)}</p> : null}
+          <span className="sv-lc-bars" aria-hidden="true">
+            {reqs.map((s, j) => (
+              <span key={j} style={{ height: `${(context(s.tokens) + s.tokens.output) / peak * 100}%` }}>
+                {KIND_SEGMENTS.map(([key, part, tone]) => <i key={key} className={tone} style={{ flexGrow: s.tokens[part] }} />)}
+              </span>
+            ))}
+          </span>
+          <span className="sv-lc-legend">{legend.map((l, n) => <span key={l}><i className={KIND_SEGMENTS[n]![2]} />{l}</span>)}</span>
+          {inputs.length > 0 && <p className="mono">{inputs.slice(0, 4).join(' → ') + (inputs.length > 4 ? ' → …' : '')}</p>}
+        </>
+      ),
+    },
+    {
+      key: 'handBack', offset: off(h.handedBackAt), body: h.handedBackAt
+        ? <><p>{t('sessions.why.agents.report', { tokens: tok(h.reportTokensEst) })}</p>{h.handedBackIn !== null && <p>{t('sessions.why.agents.readIn', { n: h.handedBackIn })}</p>}</>
+        : <p>{t(`sessions.why.agents.noReport.${h.state === 'running' ? 'running' : 'stopped'}`)}</p>,
+    },
+    {
+      key: 'cost', offset: `+${formatStepDuration(tookOf(h))}`, body: (
+        <>
+          <p>{t('sessions.why.agents.apiRates', { amount: formatUsd(h.cost) })}</p>
+          <Segments className="sv-lc-kind" items={KIND_SEGMENTS.map(([key, part, tone], n) => ({ key, tone, value: h.parts[part], label: legend[n]! }))} />
+          {h.cacheSaving > 0 && <p>{t('sessions.why.agents.saved', { amount: usdFine(h.cacheSaving) })}</p>}
+        </>
+      ),
+    },
+  ]
+  return (
+    <ol className="sv-lc">
+      {stages.map(x => (
+        <li key={x.key} data-stage={x.key}>
+          <span className="pt"><b>{t(`sessions.why.agents.stage.${x.key}`)}</b><span className="off">{x.offset}</span></span>
+          <div className="dt">{x.body}</div>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function AgentsView({ turn, why, seg }: { turn: WhyTurn; why: SessionWhy; seg: ReactNode }) {
+  const [open, setOpen] = useState<string | null>(null)
+  const [step, setStep] = useState<number | null>(null)
+  const tree = treeOf(turn.helpers)
+  const nested = tree.some(x => x.depth > 0)
+  const split = costByAgent(turn)
+  const total = turn.cost + turn.helperCost
+  const share = (v: number) => pct(total > 0 ? v / total : 0)
+  const rows = [
+    { key: 'main', tone: 'main', label: t('sessions.why.agents.main'), value: split.main },
+    ...split.helpers.map(({ h, cost }, n) => ({ key: h.id, tone: AGENT_TONES[n % AGENT_TONES.length]!, label: `${agentName(h)} · ${h.description}`, value: cost })),
+    { key: 'handBacks', tone: 'back', label: t('sessions.why.agents.byAgent.handBacks'), value: split.handBacks },
+  ]
+  const byType = new Map<string, number>()
+  for (const h of turn.helpers) byType.set(agentName(h), (byType.get(agentName(h)) ?? 0) + h.cost)
+  return (
+    <div className="sv-td">
+      {seg}
+      <div className="sv-ag-topo">
+        <b>{plural('sessions.why.agents.topology', turn.helpers.length)}</b>
+        {nested
+          ? <ul className="sv-ag-tree">{tree.map(({ h, depth }) => <li key={h.id} data-depth={depth} style={{ paddingLeft: depth * 16 }}>{agentName(h)} <span>{h.description}</span></li>)}</ul>
+          : <span>{tree.map(x => agentName(x.h)).join(' · ')}</span>}
+      </div>
+      <p className="sv-ag-main"><b>{t('sessions.why.agents.main')}</b> <span>{[turn.models.join('/'), statsLine(turn.wallMs, turn.calls, turn.steps.filter(s => s.kind === 'tool').length, turn.tokens, turn.cost)].filter(Boolean).join(' · ')}</span></p>
+      {tree.map(({ h }) => (
+        <div key={h.id} className="sv-ag" data-agent={h.id}>
+          <div className="sv-ag-head">
+            <span className="ti"><b>{agentName(h)}</b><span>{h.description}</span></span>
+            <span className={`sv-pill ${h.state}`}>{t(`sessions.why.agents.state.${h.state}`)}</span>
+            <button type="button" className="sv-jump" aria-expanded={open === h.id} onClick={() => { setOpen(open === h.id ? null : h.id); setStep(null) }}>{t('sessions.why.view.inspect')}<Icon name="chevron-right" /></button>
+          </div>
+          {h.task && <p className="sv-ag-task">{h.task}</p>}
+          <p className="sv-ag-stats">{statsLine(tookOf(h), h.requests, h.toolCalls, h.tokens, h.cost)}</p>
+          <Lifecycle h={h} />
+          {open === h.id && (
+            <TurnDetail
+              turn={{ ...turn, ts: h.delegatedAt ?? turn.ts, prompt: { text: '', kind: 'text' }, cost: h.cost, parts: h.parts, tokens: h.tokens, calls: h.requests, models: h.models, helperCost: 0, helpers: [], wallMs: tookOf(h), steps: h.steps, truncatedSteps: h.truncatedSteps }}
+              findings={[]} why={why} openStep={step} onStep={setStep}
+            />
+          )}
+        </div>
+      ))}
+      <div className="sv-ag-cost">
+        <div className="sv-ag-cost-head"><b>{t('sessions.why.agents.byAgent.title')}</b><span>{formatUsd(total)}</span></div>
+        <Segments className="sv-ag-bar" items={rows} />
+        {rows.filter(r => r.key !== 'handBacks' || r.value > 0).map(r => (
+          <div key={r.key} className="sv-ag-row" data-row={r.key}>
+            <i className={r.tone} aria-hidden="true" />
+            <span>{r.label}</span>
+            <b>{r.key === 'handBacks' ? '≈' : ''}{usdFine(r.value)}</b>
+            <span className="pc">{share(r.value)}</span>
+          </div>
+        ))}
+        <p className="sv-ag-type">{t('sessions.why.agents.byAgent.byType', { list: [...byType].map(([k, v]) => `${k} ${formatUsd(v)}`).join(' · ') })}</p>
+      </div>
+    </div>
+  )
+}
+
+const STORY_GLYPHS: Record<StoryKind, IconName> = {
+  prompt: 'arrow-right', model: 'sparkles', tools: 'zap', failed: 'triangle-alert', delegate: 'arrow-up-right',
+  compact: 'box', idle: 'circle', answer: 'circle-check', helperDone: 'arrow-down',
+}
+
+function StoryView({ turn, why, seg, onOpen }: { turn: WhyTurn; why: SessionWhy; seg: ReactNode; onOpen: (k: number) => void }) {
+  const story = storyOf(turn, why.rules.idleMs)
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    await navigator.clipboard.writeText(storyMarkdown(story))
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1_500)
+  }
+  return (
+    <div className="sv-td">
+      {seg}
+      <div className="sv-story-head">
+        <p>{story.header}</p>
+        <button type="button" className="sv-jump" onClick={() => void copy()}>{t(copied ? 'spend.optimize.copy.done' : 'sessions.why.story.copy')}</button>
+      </div>
+      <ol className="sv-story">
+        {story.lines.map((l, n) => (
+          <li key={n} data-kind={l.kind}>
+            <span className="off">{offset(l.at)}</span>
+            <Icon name={STORY_GLYPHS[l.kind]} />
+            <span className="tx">{l.text}</span>
+            {l.step !== undefined
+              ? <button type="button" className="sv-jump" aria-label={t('sessions.why.story.open')} onClick={() => onOpen(l.step!)}><Icon name="chevron-right" /></button>
+              : <span />}
+          </li>
+        ))}
+      </ol>
+      {turn.truncatedSteps ? <p className="sv-note">{plural('sessions.why.step.truncated', turn.truncatedSteps)}</p> : null}
+      <p className="sv-note">{t('sessions.why.story.footer')}</p>
+    </div>
+  )
+}
+
+function PromptDetail(props: { turn: WhyTurn; findings: WhyFinding[]; why: SessionWhy; openStep: number | null; onStep: (k: number | null) => void }) {
+  const [view, setView] = useState('inspect')
+  const options = [{ value: 'inspect', label: t('sessions.why.view.inspect') }, ...(props.turn.helpers.length ? [{ value: 'agents', label: t('sessions.why.view.agents') }] : []), { value: 'story', label: t('sessions.why.view.story') }]
+  const seg = <SegTabs options={options} value={view} onChange={setView} style={{ alignSelf: 'flex-start' }} />
+  if (view === 'story') return <StoryView turn={props.turn} why={props.why} seg={seg} onOpen={k => { setView('inspect'); props.onStep(k) }} />
+  return view === 'agents' ? <AgentsView turn={props.turn} why={props.why} seg={seg} /> : <TurnDetail {...props} seg={seg} />
 }
 
 const prLabel = (url: string) => url.replace(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+).*$/, '$1/$2#$3')
@@ -652,7 +883,7 @@ export function SessionView({ row, filters, medianCost, onBack }: {
                   </span>
                   <span className="sv-tr-dur">{formatStepDuration(turn.wallMs)}</span>
                 </button>
-                {isOpen && <TurnDetail turn={turn} findings={fs} why={why} openStep={openStep} onStep={setOpenStep} />}
+                {isOpen && <PromptDetail turn={turn} findings={fs} why={why} openStep={openStep} onStep={setOpenStep} />}
               </div>
             </Fragment>
           )

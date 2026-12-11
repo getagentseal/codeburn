@@ -30,6 +30,7 @@
 "South African Rand" = "南非蘭特";
 "Danish Krone" = "丹麥克朗";
 "Romanian Leu" = "羅馬尼亞列伊";
+"Russian Ruble" = "俄羅斯盧布";
 "All" = "全部";
 "Plan" = "方案";
 "Trend" = "趨勢";
@@ -225,8 +226,9 @@
 "Change accent color" = "更改主題色";
 "Copy update command to clipboard" = "將更新命令複製到剪貼簿";
 "Enjoying CodeBurn?" = "喜歡 CodeBurn 嗎？";
-"Star us on GitHub" = "在 GitHub 上點個 Star";
-"Hide this banner" = "隱藏此橫幅";
+"If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open." = "如果它對您有幫助，在 GitHub 上點個 Star 對我們意義重大。這能讓專案保持免費和開源。";
+"Not now" = "稍後再說";
+"Star on GitHub" = "在 GitHub 上點 Star";
 "CSV (folder)" = "CSV（資料夾）";
 "JSON" = "JSON";
 "Export" = "匯出";
@@ -241,6 +243,7 @@
 "Saved %@ with local models" = "使用本地模型節省了 %@";
 "%1$lld of %2$lld devices" = "%1$lld/%2$lld 臺裝置";
 "%@ · local" = "%@ · 本機";
+"Unattributed" = "未歸屬";
 
 /* MARK: Period strip and date picker */
 "Clear" = "清除";
@@ -339,6 +342,7 @@
 "Cache hit" = "快取命中";
 "Cost / session" = "每會話花費";
 "Cost/edit" = "每次編輯花費";
+"%@/edit" = "%@/edit";
 "Save ~%1$@ / ~%2$@ tokens · 1 finding" = "可省約 %1$@ / 約 %2$@ Token · 1 項建議";
 "Save ~%1$@ / ~%2$@ tokens · %3$lld findings" = "可省約 %1$@ / 約 %2$@ Token · %3$lld 項建議";
 "Favorite model" = "最常用模型";
@@ -424,6 +428,7 @@
 "%@%% in deficit" = "超出 %@%%";
 "%@%% in reserve" = "結餘 %@%%";
 "%1$@ · hits 100%% %2$@" = "%1$@ · %2$@達到 100%%";
+"%@ · lasts until reset" = "%@ · 可撐到重置";
 "%1$@ · %2$@ at reset" = "%1$@ · 重置時 %2$@";
 "On pace: %1$@ at reset · hits 100%% %2$@" = "符合節奏：重置時 %1$@ · %2$@達到 100%%";
 "Based on last cycle: %@" = "按上一週期估算：%@";
@@ -640,6 +645,7 @@
 "%@ today" = "今日 %@";
 "%@ tok today" = "今日 %@ tok";
 "%lld%% left" = "剩餘 %lld%%";
+"out %@" = "%@ 用盡";
 
 /* MARK: Codex credit limit */
 "Monthly" = "每月";
@@ -713,9 +719,12 @@
 "Input tokens reused from this provider's prompt cache today — not fresh input (arrow.down), not cache writes, and already priced at the cache-read rate inside the burned figure." = "今天從該服務商提示快取中複用的輸入 Token。不是新的輸入（arrow.down），也不是快取寫入，並且已按快取讀取費率計入已消耗金額。";
 
 /* MARK: Quota crossing notifications */
-"%1$@ · %2$@ at 80%%" = "%1$@ · %2$@ 已達 80%%";
+"%1$@ · %2$@ at %3$lld%%" = "%1$@ · %2$@ 已達 %3$lld%%";
 "%1$@ · %2$@ limit reached" = "%1$@ · %2$@ 已達上限";
+"%1$@ %2$@ runs out at %3$@" = "%1$@ %2$@ 將在 %3$@ 用盡";
+"At this pace. Resets %@." = "按此速度。%@ 重置。";
 "Quota crossings (%1$lld%% and %2$lld%%)" = "配額跨越（%1$lld%% 與 %2$lld%%）";
+"Warn at" = "提醒閾值";
 
 /* MARK: Privacy */
 "Privacy" = "隱私";

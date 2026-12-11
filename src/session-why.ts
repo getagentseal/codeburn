@@ -2,7 +2,7 @@ import { readdir, readFile } from 'fs/promises'
 import { basename, join } from 'path'
 
 import { readSessionLines } from './fs-utils.js'
-import { calculateCost, getShortModelName } from './models.js'
+import { calculateCost, discountFactors, getShortModelName, NO_DISCOUNT } from './models.js'
 import {
   collectSessionMeta,
   collectToolResultMeta,
@@ -14,8 +14,9 @@ import {
   type ToolResultMeta,
 } from './parser.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPrNumber, pushes, readPrNumbers, readsCode, rounds } from './pr-signals.js'
+import { sessionCacheHitPercent } from './sessions-report.js'
 import { estimateTokensFromChars } from './token-estimate.js'
-import type { JournalEntry, ParsedApiCall } from './types.js'
+import type { CostBasis, JournalEntry, ParsedApiCall } from './types.js'
 
 // One Claude Code session, read on demand: where its money went, prompt by
 // prompt and step by step. Money comes from the parser's own dedupe, turn
@@ -43,6 +44,12 @@ export type WhyTokens = { input: number; output: number; cacheRead: number; cach
 export type WhyAlt = { model: string; cost: number }
 export type WhyError = { exitCode: number | null; cause: string | null; location: string | null; secondary: string[] }
 export type WhyHelper = { id: string; description: string; agentType: string; models: string[]; calls: number; cost: number; nested: boolean; loose: boolean }
+export type WhyAgent = WhyHelper & {
+  parentId: string | null; model: string; background: boolean; state: 'running' | 'done' | 'stopped'; task: string
+  delegatedAt: string | null; firstCallAt: string | null; lastCallAt: string | null; handedBackAt: string | null; handedBackIn: number | null
+  taskTokensEst: number; reportTokensEst: number; handBackCost: number; cacheSaving: number
+  requests: number; toolCalls: number; parts: WhyParts; tokens: WhyTokens; steps: WhyStep[]; truncatedSteps?: number
+}
 export type WhyDetail = {
   command?: string
   description?: string
@@ -54,8 +61,14 @@ export type WhyDetail = {
   helper?: WhyHelper
 }
 export type WhyStep =
-  | { kind: 'model'; start: number; end: number; model: string; cost: number; parts: WhyParts; tokens: WhyTokens; startedBy: 'prompt' | 'tool' | 'message' }
-  | { kind: 'tool'; start: number; end: number; name: string; label: string; isError: boolean; error?: WhyError; helperCost?: number; detail: WhyDetail | null }
+  | {
+    kind: 'model'; start: number; end: number; model: string; cost: number; basis?: CostBasis; parts: WhyParts; tokens: WhyTokens; startedBy: 'prompt' | 'tool' | 'message'
+    cachedPct: number | null; toolCalls: number; answer?: true
+  }
+  | {
+    kind: 'tool'; start: number; end: number; name: string; label: string; isError: boolean; error?: WhyError; helperCost?: number; detail: WhyDetail | null
+    parent: number; parallel?: { index: number; of: number }; resultChars: number
+  }
 export type WhyTurn = {
   i: number
   ts: string
@@ -66,9 +79,11 @@ export type WhyTurn = {
   calls: number
   models: string[]
   helperCost: number
-  helpers: WhyHelper[]
+  helpers: WhyAgent[]
   wallMs: number
   steps: WhyStep[]
+  compactions: string[]
+  truncatedSteps?: number
 }
 type Base = { id: string; turn?: number; step?: number; usd: number | null; share: number | null }
 export type WhyFinding = Base & (
@@ -96,6 +111,8 @@ export type WhyPrWork = {
 }
 export type SessionWhy = {
   sessionId: string
+  /// A helper session: the id of the session that started it.
+  parentId?: string
   title: string
   project: string
   startedAt: string
@@ -155,21 +172,28 @@ function capTail(s: string, n = 40): string {
 
 const ZERO_PARTS: WhyParts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, webSearch: 0 }
 
-// calculateCost is linear per token kind for Claude (no provider tier), so the
-// parts priced one at a time add up to the call's cost.
+// Tokens priced on a call's behalf take that call's long-context tier, which
+// its whole prompt decides, so the parts priced one at a time add up to its cost.
+function priceFor(c: ParsedApiCall, input: number, output: number, cacheWrite: number, cacheRead: number, webSearch = 0, oneHour = 0, model = c.model): number {
+  const safe = (n: number | undefined) => (n !== undefined && Number.isFinite(n) && n > 0 ? n : 0)
+  const prompt = safe(c.usage.inputTokens) + safe(c.usage.cacheReadInputTokens) + Math.max(safe(c.usage.cacheCreationInputTokens), safe(c.cacheCreationOneHourTokens))
+  return calculateCost(model, input, output, cacheWrite, cacheRead, webSearch, c.speed, oneHour, c.provider, false, prompt)
+}
+
 export function partsOf(c: ParsedApiCall): WhyParts {
   if (c.costUSD === 0) return { ...ZERO_PARTS }
-  const { model: m, speed: s, usage: u } = c
+  const u = c.usage
+  const d = c.listCostUSD === undefined ? NO_DISCOUNT : discountFactors(c.model, c.provider)
   return {
-    input: calculateCost(m, u.inputTokens, 0, 0, 0, 0, s),
-    output: calculateCost(m, 0, u.outputTokens, 0, 0, 0, s),
-    cacheRead: calculateCost(m, 0, 0, 0, u.cacheReadInputTokens, 0, s),
-    cacheWrite: calculateCost(m, 0, 0, u.cacheCreationInputTokens, 0, 0, s, c.cacheCreationOneHourTokens ?? 0),
-    webSearch: calculateCost(m, 0, 0, 0, 0, u.webSearchRequests, s),
+    input: priceFor(c, u.inputTokens, 0, 0, 0) * d.input,
+    output: priceFor(c, 0, u.outputTokens, 0, 0) * d.output,
+    cacheRead: priceFor(c, 0, 0, 0, u.cacheReadInputTokens) * d.cacheRead,
+    cacheWrite: priceFor(c, 0, 0, u.cacheCreationInputTokens, 0, 0, c.cacheCreationOneHourTokens ?? 0) * d.cacheWrite,
+    webSearch: priceFor(c, 0, 0, 0, 0, u.webSearchRequests) * d.other,
   }
 }
 
-function sumParts(calls: ParsedApiCall[]): { parts: WhyParts; tokens: WhyTokens } {
+export function sumParts(calls: ParsedApiCall[]): { parts: WhyParts; tokens: WhyTokens } {
   const parts = { ...ZERO_PARTS }
   const tokens: WhyTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   for (const c of calls) {
@@ -185,6 +209,9 @@ function sumParts(calls: ParsedApiCall[]): { parts: WhyParts; tokens: WhyTokens 
 
 const costOf = (calls: ParsedApiCall[]) => calls.reduce((s, c) => s + c.costUSD, 0)
 
+export const cacheSavingOf = (calls: ParsedApiCall[]) =>
+  calls.reduce((s, c) => s + priceFor(c, c.usage.cacheReadInputTokens, 0, 0, 0) - priceFor(c, 0, 0, 0, c.usage.cacheReadInputTokens), 0)
+
 // One tier down, offered only as a repricing of the same tokens.
 export function tierDown(model: string): string | null {
   const m = model.toLowerCase()
@@ -198,16 +225,17 @@ function repriced(calls: ParsedApiCall[]): WhyAlt | null {
   const models = new Set(calls.map(c => c.model))
   const alt = models.size === 1 ? tierDown([...models][0]!) : null
   if (!alt) return null
-  const cost = calls.reduce((s, c) => s + calculateCost(alt, c.usage.inputTokens, c.usage.outputTokens, c.usage.cacheCreationInputTokens,
-    c.usage.cacheReadInputTokens, c.usage.webSearchRequests, c.speed, c.cacheCreationOneHourTokens ?? 0), 0)
+  const cost = calls.reduce((s, c) => s + priceFor(c, c.usage.inputTokens, c.usage.outputTokens, c.usage.cacheCreationInputTokens,
+    c.usage.cacheReadInputTokens, c.usage.webSearchRequests, c.cacheCreationOneHourTokens ?? 0, alt), 0)
   return cost > 0 && cost < costOf(calls) ? { model: getShortModelName(alt), cost } : null
 }
 
 // ── transcript reading ─────────────────────────────────────────────────
 
-type ToolUse = { id: string; name: string; input: Record<string, unknown>; ts: number }
-type Result = { ts: number; isError: boolean; text: string; tur: Record<string, unknown> }
+type ToolUse = { id: string; name: string; input: Record<string, unknown>; ts: number; label?: string; detail?: WhyDetail | null }
+type Result = { ts: number; isError: boolean; text: string; tur: Record<string, unknown>; chars: number; error?: WhyError }
 type Msg = { firstTs: number; lastTs: number; toolUses: ToolUse[] }
+type HandBack = { ts: number; deliveredTs: number | null; status: string; chars: number }
 type Read = {
   calls: ParsedApiCall[]
   turns: ReturnType<typeof groupIntoTurns>
@@ -222,6 +250,7 @@ type Read = {
   cwd: string
   spawnLinks: Record<string, string>
   spawnIds: string[]
+  handBacks: Map<string, HandBack>
 }
 
 const MAX_CONTENT_LINE_BYTES = 64 * 1024 * 1024
@@ -237,11 +266,27 @@ function blockText(content: unknown): string {
   return content.map(b => (b && typeof b === 'object' && (b as { type?: unknown }).type === 'text' ? String((b as { text?: unknown }).text ?? '') : '')).join('\n')
 }
 
+// An async helper's tool_result only acknowledges the launch. Its hand-back is a
+// `<task-notification>` naming the spawn's `<tool-use-id>` and a `<status>`, with
+// the report in `<result>`: first a `queue-operation` enqueue line when the helper
+// finished, then a user line (string content) when the parent read it.
+function noteHandBack(r: Read, text: string, ts: number, delivered: boolean): void {
+  const id = /<tool-use-id>([^<]+)<\/tool-use-id>/.exec(text)?.[1]
+  if (!id || !Number.isFinite(ts)) return
+  const prev = r.handBacks.get(id)
+  r.handBacks.set(id, {
+    ts: Math.min(prev?.ts ?? ts, ts),
+    deliveredTs: prev?.deliveredTs ?? (delivered ? ts : null),
+    status: prev?.status || (/<status>([^<]*)<\/status>/.exec(text)?.[1] ?? ''),
+    chars: Math.max(prev?.chars ?? 0, /<result>([\s\S]*)<\/result>/.exec(text)?.[1]?.length ?? 0),
+  })
+}
+
 async function readTranscript(filePath: string): Promise<Read> {
   const compacted: JournalEntry[] = []
   const toolMeta = new Map<string, ToolResultMeta>()
   const sessionMeta = emptySessionMeta()
-  const r: Read = { calls: [], turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [] }
+  const r: Read = { calls: [], turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [], handBacks: new Map() }
   for await (const line of readSessionLines(filePath, undefined, { largeLineAsBuffer: true })) {
     const parsed = parseJsonlLine(line)
     if (!parsed) continue
@@ -253,6 +298,10 @@ async function readTranscript(filePath: string): Promise<Read> {
     const e = Buffer.isBuffer(line) && line.length <= MAX_CONTENT_LINE_BYTES ? fullEntry(line) ?? parsed : parsed
     const ts = ms(e.timestamp)
     if (typeof e.cwd === 'string' && e.cwd) r.cwd = e.cwd
+    if (e.type === 'queue-operation') {
+      if (e['operation'] === 'enqueue' && typeof e['content'] === 'string') noteHandBack(r, e['content'], ts, false)
+      continue
+    }
     if (e.type === 'system') {
       if (e['subtype'] === 'turn_duration' && typeof e['durationMs'] === 'number') r.durations.push({ ts, ms: e['durationMs'] })
       if (e['subtype'] === 'compact_boundary') r.compactions.push(ts)
@@ -281,10 +330,12 @@ async function readTranscript(filePath: string): Promise<Read> {
       const tur = e['toolUseResult']
       for (const b of content as Array<Record<string, unknown>>) {
         if (b?.['type'] !== 'tool_result' || typeof b['tool_use_id'] !== 'string') continue
-        r.results.set(b['tool_use_id'], { ts, isError: b['is_error'] === true, text: blockText(b['content']), tur: tur && typeof tur === 'object' ? tur as Record<string, unknown> : {} })
+        const text = blockText(b['content'])
+        r.results.set(b['tool_use_id'], { ts, isError: b['is_error'] === true, text, tur: tur && typeof tur === 'object' ? tur as Record<string, unknown> : {}, chars: text.length })
       }
     } else {
       const text = blockText(content)
+      if (/^\s*<task-notification>/.test(text)) noteHandBack(r, text, ts, true)
       if (e['isMeta'] === true || e['isCompactSummary'] === true || SYSTEM_PROMPT.test(text)) r.systemTs.add(String(e.timestamp))
       const pasted = text.match(/<pasted_content[\s\S]*?(<\/pasted_content>|$)/g)
       if (pasted) r.pastes.set(ts, pasted.join('').length)
@@ -306,7 +357,7 @@ async function readTranscript(filePath: string): Promise<Read> {
 
 // ── helpers (sub-agent transcripts) ─────────────────────────────────────
 
-type HelperRun = WhyHelper & { toolUseId: string; startTs: number; callList: ParsedApiCall[]; spawnIds: string[]; opens: PrOpen[]; mentioned: number | null }
+type HelperRun = WhyHelper & { toolUseId: string; startTs: number; callList: ParsedApiCall[]; spawnIds: string[]; opens: PrOpen[]; mentioned: number | null; read: Read }
 
 async function jsonlUnder(dir: string, out: string[] = []): Promise<string[]> {
   for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
@@ -317,11 +368,12 @@ async function jsonlUnder(dir: string, out: string[] = []): Promise<string[]> {
   return out
 }
 
-async function readHelpers(sessionFile: string, spawnLinks: Record<string, string>): Promise<HelperRun[]> {
+async function readHelpers(sessionFile: string, spawnLinks: Record<string, string>, budget: DetailBudget): Promise<HelperRun[]> {
   const files = await jsonlUnder(join(sessionFile.replace(/\.jsonl$/, ''), 'subagents'))
   const helpers: HelperRun[] = []
   for (const file of files.sort()) {
     const read = await readTranscript(file)
+    decideDetails(read, read.calls, budget)
     let meta: { toolUseId?: unknown; description?: unknown; agentType?: unknown } = {}
     try { meta = JSON.parse(await readFile(file.replace(/\.jsonl$/, '.meta.json'), 'utf8')) } catch { /* no sidecar */ }
     const id = basename(file, '.jsonl')
@@ -341,9 +393,43 @@ async function readHelpers(sessionFile: string, spawnLinks: Record<string, strin
       spawnIds: read.spawnIds,
       opens: prOpens(read),
       mentioned: namedPrNumber(typeof meta.description === 'string' ? meta.description : ''),
+      read: slimHelperRead(read),
     })
   }
   return helpers
+}
+
+// A session can have thousands of helpers, so each keeps only what its steps
+// show, worked out now, not its raw tool input and output.
+function slimHelperRead(r: Read): Read {
+  for (const m of r.msgs.values()) for (const tu of m.toolUses) {
+    tu.label = redact(toolLabel(tu.name, tu.input))
+    if (tu.name !== 'Agent' && tu.name !== 'Task') tu.input = {}
+  }
+  for (const res of r.results.values()) {
+    if (res.isError) res.error = errorCause(res.text)
+    res.text = ''
+    res.tur = { isAsync: res.tur['isAsync'], status: res.tur['status'] }
+  }
+  r.turns = []
+  return r
+}
+
+const toolUsesOf = (r: Read, call: ParsedApiCall): ToolUse[] => {
+  const m = r.msgs.get(call.deduplicationKey.split(':advisor:')[0]!)
+  return call.deduplicationKey.includes(':advisor:') || !m ? [] : m.toolUses
+}
+
+type DetailBudget = { left: number; omitted: boolean }
+// Decided per transcript as it is read, in the order steps are built (the
+// session's prompts, then each helper), so a detail past the budget is never held.
+// ponytail: one global budget keeps the payload under the app's 16MB pipe cap; per-turn loading if real sessions hit it.
+function decideDetails(r: Read, calls: ParsedApiCall[], budget: DetailBudget): void {
+  for (const call of calls) for (const tu of toolUsesOf(r, call)) {
+    const detail = toolDetail(tu.name, tu.input, r.results.get(tu.id))
+    const size = JSON.stringify(detail).length
+    if (size > budget.left) { tu.detail = null; budget.omitted = true } else { tu.detail = detail; budget.left -= size }
+  }
 }
 
 // ── steps ───────────────────────────────────────────────────────────────
@@ -420,6 +506,7 @@ function toolDetail(name: string, input: Record<string, unknown>, res: Result | 
 }
 
 const DETAIL_BUDGET_CHARS = 6_000_000
+const STILL_RUNNING_MS = 10 * 60_000
 
 // ── the view model ──────────────────────────────────────────────────────
 
@@ -435,7 +522,7 @@ function promptOf(text: string, system: boolean): WhyTurn['prompt'] {
   return { text: redact(text.replace(/<\/?pasted_content[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 280)), kind: pasted ? 'pasted' : 'text' }
 }
 
-function median(values: number[]): number {
+export function median(values: number[]): number {
   const v = values.filter(x => x > 0).sort((a, b) => a - b)
   if (v.length === 0) return 0
   const mid = v.length >> 1
@@ -443,70 +530,88 @@ function median(values: number[]): number {
 }
 
 export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
+  const budget: DetailBudget = { left: DETAIL_BUDGET_CHARS, omitted: false }
   const read = await readTranscript(filePath)
-  const helpers = await readHelpers(filePath, read.spawnLinks)
+  decideDetails(read, read.calls, budget)
+  const helpers = await readHelpers(filePath, read.spawnLinks, budget)
   const helperByTool = new Map(helpers.filter(h => h.toolUseId).map(h => [h.toolUseId, h]))
   const stepResult = new Map<WhyStep, Result>()
-  let budget = DETAIL_BUDGET_CHARS
-  let detailsOmitted = false
 
   // Every priced call in time order, for "later calls" math.
   const allCalls: Array<{ call: ParsedApiCall; ts: number; turn: number; toolUse: boolean }> = []
+  const callOf = new Map<WhyStep, ParsedApiCall>()
+  const stepsOf = (r: Read, calls: ParsedApiCall[], start: number, turn: number) => {
+    const steps: WhyStep[] = []
+    const parentOf = new Map<WhyStep, WhyStep>()
+    const seen: HelperRun[] = []
+    let end = start
+    for (const call of calls) {
+      const id = call.deduplicationKey.split(':advisor:')[0]!
+      const m = r.msgs.get(id)
+      const firstTs = m?.firstTs ?? ms(call.timestamp)
+      const lastTs = m?.lastTs ?? firstTs
+      const input = r.inputs.filter(x => x.ts <= firstTs).at(-1)
+      const sentAt = input && input.ts >= start ? input.ts : start
+      const startedBy = !input || input.ts <= start ? 'prompt' : input.kind
+      const toolUses = toolUsesOf(r, call)
+      if (turn) allCalls.push({ call, ts: firstTs, turn, toolUse: toolUses.length > 0 })
+      const u = call.usage
+      const cachedPct = sessionCacheHitPercent(u.inputTokens, u.cacheReadInputTokens, u.cacheCreationInputTokens)
+      const modelStep: WhyStep = {
+        kind: 'model', start: sentAt - start, end: lastTs - start, model: getShortModelName(call.model), cost: call.costUSD,
+        ...(call.costBasis && call.costBasis !== 'calculated' ? { basis: call.costBasis } : {}), parts: partsOf(call), startedBy,
+        tokens: { input: u.inputTokens, output: u.outputTokens, cacheRead: u.cacheReadInputTokens, cacheWrite: u.cacheCreationInputTokens },
+        cachedPct: cachedPct === null ? null : Math.round(cachedPct * 10) / 10, toolCalls: toolUses.length,
+      }
+      steps.push(modelStep)
+      callOf.set(modelStep, call)
+      end = Math.max(end, lastTs)
+      toolUses.forEach((tu, j) => {
+        const res = r.results.get(tu.id)
+        const helper = helperByTool.get(tu.id)
+        if (helper) seen.push(helper)
+        const doneTs = (tu.name === 'Agent' || tu.name === 'Task' ? r.handBacks.get(tu.id)?.ts : undefined) ?? res?.ts ?? tu.ts
+        const detail = tu.detail ?? null
+        if (detail && helper) detail.helper = publicHelper(helper)
+        const step: WhyStep = {
+          kind: 'tool', start: tu.ts - start, end: doneTs - start, name: tu.name, label: tu.label ?? redact(toolLabel(tu.name, tu.input)),
+          isError: res?.isError === true, ...(res?.isError ? { error: res.error ?? errorCause(res.text) } : {}), ...(helper ? { helperCost: helper.cost } : {}), detail,
+          parent: -1, ...(toolUses.length > 1 ? { parallel: { index: j + 1, of: toolUses.length } } : {}), resultChars: res?.chars ?? 0,
+        }
+        if (res) stepResult.set(step, res)
+        parentOf.set(step, modelStep)
+        steps.push(step)
+        end = Math.max(end, doneTs)
+      })
+    }
+    steps.sort((a, b) => a.start - b.start)
+    const answer = steps.filter((s): s is Extract<WhyStep, { kind: 'model' }> => s.kind === 'model').at(-1)
+    if (answer) answer.answer = true
+    for (const s of steps) if (s.kind === 'tool') s.parent = steps.indexOf(parentOf.get(s)!)
+    return { steps, seen, end }
+  }
+
+  const turnRuns: HelperRun[][] = []
   const turns: WhyTurn[] = read.turns.map((pt, ti) => {
     const firstCallTs = ms(pt.assistantCalls[0]?.timestamp)
     const start = Number.isFinite(ms(pt.timestamp)) ? ms(pt.timestamp) : firstCallTs
-    const steps: WhyStep[] = []
-    const turnHelpers: WhyHelper[] = []
-    let end = start
-    for (const call of pt.assistantCalls) {
-      const id = call.deduplicationKey.split(':advisor:')[0]!
-      const m = read.msgs.get(id)
-      const firstTs = m?.firstTs ?? ms(call.timestamp)
-      const lastTs = m?.lastTs ?? firstTs
-      const input = read.inputs.filter(x => x.ts <= firstTs).at(-1)
-      const sentAt = input && input.ts >= start ? input.ts : start
-      const startedBy = !input || input.ts <= start ? 'prompt' : input.kind
-      const isAdvisor = call.deduplicationKey.includes(':advisor:')
-      allCalls.push({ call, ts: firstTs, turn: ti + 1, toolUse: !isAdvisor && (m?.toolUses.length ?? 0) > 0 })
-      steps.push({
-        kind: 'model', start: sentAt - start, end: lastTs - start, model: getShortModelName(call.model), cost: call.costUSD, parts: partsOf(call), startedBy,
-        tokens: { input: call.usage.inputTokens, output: call.usage.outputTokens, cacheRead: call.usage.cacheReadInputTokens, cacheWrite: call.usage.cacheCreationInputTokens },
-      })
-      end = Math.max(end, lastTs)
-      if (isAdvisor || !m) continue
-      for (const tu of m.toolUses) {
-        const res = read.results.get(tu.id)
-        const helper = helperByTool.get(tu.id)
-        if (helper) turnHelpers.push(helper)
-        let detail: WhyDetail | null = toolDetail(tu.name, tu.input, res)
-        const size = JSON.stringify(detail).length
-        // ponytail: one global budget keeps the payload under the app's 16MB pipe cap; per-turn loading if real sessions hit it.
-        if (size > budget) { detail = null; detailsOmitted = true } else budget -= size
-        if (detail && helper) detail.helper = publicHelper(helper)
-        const step: WhyStep = {
-          kind: 'tool', start: tu.ts - start, end: (res?.ts ?? tu.ts) - start, name: tu.name, label: redact(toolLabel(tu.name, tu.input)),
-          isError: res?.isError === true, ...(res?.isError ? { error: errorCause(res.text) } : {}), ...(helper ? { helperCost: helper.cost } : {}), detail,
-        }
-        if (res) stepResult.set(step, res)
-        steps.push(step)
-        end = Math.max(end, res?.ts ?? tu.ts)
-      }
-    }
-    steps.sort((a, b) => a.start - b.start)
+    const { steps, seen, end } = stepsOf(read, pt.assistantCalls, start, ti + 1)
+    turnRuns.push(seen)
     const nextStart = Number.isFinite(ms(read.turns[ti + 1]?.timestamp)) ? ms(read.turns[ti + 1]!.timestamp) : Infinity
     const wall = Math.max(0, ...read.durations.filter(d => d.ts >= start && d.ts < nextStart).map(d => d.ms))
     const { parts, tokens } = sumParts(pt.assistantCalls)
     return {
       i: ti + 1, ts: new Date(start).toISOString(), prompt: promptOf(pt.userMessage, read.systemTs.has(pt.timestamp)), cost: costOf(pt.assistantCalls), parts, tokens,
       calls: pt.assistantCalls.length, models: [...new Set(pt.assistantCalls.map(c => getShortModelName(c.model)))],
-      helperCost: 0, helpers: turnHelpers, wallMs: wall || end - start, steps,
+      helperCost: 0, helpers: [], wallMs: wall || end - start, steps,
+      compactions: read.compactions.filter(c => c >= start && c < nextStart).map(c => new Date(c).toISOString()),
     }
   })
   allCalls.sort((a, b) => a.ts - b.ts)
 
   // Nested helpers go to the prompt whose helper transcript holds the launch call.
   const turnOfHelper = new Map<string, number>()
-  turns.forEach(t => t.helpers.forEach(h => turnOfHelper.set(h.id, t.i)))
+  turnRuns.forEach((hs, ti) => hs.forEach(h => turnOfHelper.set(h.id, ti + 1)))
   for (let changed = true; changed;) {
     changed = false
     for (const h of helpers) {
@@ -526,13 +631,52 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
     turnOfHelper.set(h.id, t.i)
   }
   for (const h of helpers) {
-    const t = turns[(turnOfHelper.get(h.id) ?? 0) - 1]
-    if (!t) continue
-    if (!t.helpers.includes(h)) t.helpers.push(h)
+    const hs = turnRuns[(turnOfHelper.get(h.id) ?? 0) - 1]
+    if (hs && !hs.includes(h)) hs.push(h)
+  }
+  const spawns = new Map<string, { r: Read; tu: ToolUse; owner: HelperRun | null }>()
+  for (const [r, owner] of [[read, null] as const, ...helpers.map(h => [h.read, h] as const)]) {
+    for (const m of r.msgs.values()) for (const tu of m.toolUses) if (tu.name === 'Agent' || tu.name === 'Task') spawns.set(tu.id, { r, tu, owner })
+  }
+  const runs = new Map(helpers.map(h => {
+    const base = spawns.get(h.toolUseId)?.tu.ts ?? h.startTs
+    return [h, { base, steps: stepsOf(h.read, h.callList, base, 0).steps }]
+  }))
+  const iso = (n: number) => (Number.isFinite(n) ? new Date(n).toISOString() : null)
+  const agentOf = (h: HelperRun, t: WhyTurn): WhyAgent => {
+    const spawn = spawns.get(h.toolUseId)
+    const res = spawn?.r.results.get(h.toolUseId)
+    const input = spawn?.tu.input ?? {}
+    const background = res?.tur['isAsync'] === true || res?.tur['status'] === 'async_launched' || String(input['run_in_background']) === 'true'
+    const back = spawn?.r.handBacks.get(h.toolUseId)
+      ?? (!background && res ? { ts: res.ts, deliveredTs: res.ts, status: res.isError ? 'failed' : 'completed', chars: res.chars } : undefined)
+    const { base, steps } = runs.get(h)!
+    const models = steps.filter((s): s is Extract<WhyStep, { kind: 'model' }> => s.kind === 'model')
+    const owner = spawn?.owner ? runs.get(spawn.owner)! : spawn ? { base: Date.parse(t.ts), steps: t.steps } : null
+    const ownerModels = owner?.steps.filter((s): s is Extract<WhyStep, { kind: 'model' }> => s.kind === 'model') ?? []
+    const readAt = back ? back.deliveredTs ?? back.ts : Infinity
+    const k = ownerModels.findIndex(s => owner!.base + s.start >= readAt)
+    const reportTokensEst = estimateTokensFromChars(back?.chars ?? 0)
+    const reader = k >= 0 ? callOf.get(ownerModels[k]!) : undefined
+    const lastSeen = Math.max(models.length ? base + models.at(-1)!.end : 0, h.read.inputs.at(-1)?.ts ?? 0)
+    const state = back ? (/killed|stopped/.test(back.status) ? 'stopped' : 'done') : Date.now() - lastSeen < STILL_RUNNING_MS ? 'running' : 'stopped'
+    const { parts, tokens } = sumParts(h.callList)
+    return {
+      ...publicHelper(h),
+      agentType: h.agentType || str(input['subagent_type']),
+      parentId: spawn?.owner?.id ?? null, model: h.models[0] ?? '', background, state,
+      task: redact(str(input['prompt']).split('\n').find(l => l.trim())?.trim().slice(0, 200) ?? ''),
+      delegatedAt: spawn ? iso(spawn.tu.ts) : null, firstCallAt: models[0] ? iso(base + models[0].start) : null, lastCallAt: models.length ? iso(base + models.at(-1)!.end) : null,
+      handedBackAt: back ? iso(back.ts) : null, handedBackIn: k >= 0 ? k + 1 : null,
+      taskTokensEst: estimateTokensFromChars(str(input['prompt']).length), reportTokensEst,
+      handBackCost: reader ? Math.min(reader.costUSD, priceFor(reader, 0, 0, reportTokensEst, 0)) : 0,
+      cacheSaving: cacheSavingOf(h.callList),
+      requests: h.calls, toolCalls: steps.filter(s => s.kind === 'tool').length, parts, tokens, steps,
+    }
   }
   for (const t of turns) {
+    t.helpers = turnRuns[t.i - 1]!.map(h => agentOf(h, t))
     t.helperCost = t.helpers.reduce((s, h) => s + h.cost, 0)
-    t.helpers = t.helpers.map(h => publicHelper(h as HelperRun))
   }
 
   const total = costOf(read.calls)
@@ -560,7 +704,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
     turns,
     findings,
     rules: WHY_RULES,
-    detailsOmitted,
+    detailsOmitted: budget.omitted,
     prWork: buildPrWork(read, helpers),
   }
 }
@@ -619,19 +763,22 @@ function publicHelper(h: HelperRun | WhyHelper): WhyHelper {
   return { id, description, agentType, models, calls, cost, nested, loose }
 }
 
-type FindingInput = {
-  read: Read
+export type FindingHelper = Pick<HelperRun, 'id' | 'description' | 'models' | 'calls' | 'callList' | 'nested' | 'loose'>
+export type FindingInput = {
+  read: Pick<Read, 'turns' | 'compactions' | 'pastes'>
   turns: WhyTurn[]
-  helpers: HelperRun[]
+  helpers: FindingHelper[]
   turnOfHelper: Map<string, number>
   allCalls: Array<{ call: ParsedApiCall; ts: number; turn: number; toolUse: boolean }>
   stepResult: Map<WhyStep, Result>
   total: number
   helperCost: number
   median: number
+  /// Only these kinds, for a session whose data cannot support the others.
+  kinds?: ReadonlySet<WhyFinding['kind']>
 }
 
-function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResult, total, helperCost, median: med }: FindingInput): WhyFinding[] {
+export function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResult, total, helperCost, median: med, kinds }: FindingInput): WhyFinding[] {
   const R = WHY_RULES
   const out: WhyFinding[] = []
   const share = (usd: number) => (total > 0 ? usd / total : 0)
@@ -709,8 +856,8 @@ function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResul
     const later = allCalls.filter(c => c.ts >= ts && c.ts < stop)
     if (later.length === 0) return null
     const first = later[0]!.call
-    const writeUsd = calculateCost(first.model, 0, 0, tokens, 0, 0, first.speed, (first.cacheCreationOneHourTokens ?? 0) > 0 ? tokens : 0)
-    const readUsd = later.slice(1).reduce((s, c) => s + calculateCost(c.call.model, 0, 0, 0, tokens, 0, c.call.speed), 0)
+    const writeUsd = priceFor(first, 0, 0, tokens, 0, 0, (first.cacheCreationOneHourTokens ?? 0) > 0 ? tokens : 0)
+    const readUsd = later.slice(1).reduce((s, c) => s + priceFor(c.call, 0, 0, 0, tokens), 0)
     return { tokens, calls: later.length, writeUsd, readUsd }
   }
   for (const x of toolSteps) {
@@ -738,7 +885,7 @@ function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResul
       const cached = first.usage.cacheReadInputTokens + first.usage.cacheCreationInputTokens
       const readers = later.filter(c => c.call.usage.cacheReadInputTokens >= cached)
       const writeUsd = partsOf(first).cacheWrite
-      const readUsd = readers.reduce((s, c) => s + calculateCost(c.call.model, 0, 0, 0, cached, 0, c.call.speed), 0)
+      const readUsd = readers.reduce((s, c) => s + priceFor(c.call, 0, 0, 0, cached), 0)
       out.push({ id: '', kind: 'prefix', estimate: true, turn: 1, usd: writeUsd + readUsd, share: share(writeUsd + readUsd), tokens, cached, uncached: first.usage.cacheCreationInputTokens, writeUsd, readUsd, laterCalls: later.length, readCalls: readers.length })
     }
   }
@@ -754,11 +901,12 @@ function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResul
     })
   }
 
+  const kept = kinds ? out.filter(f => kinds.has(f.kind)) : out
   const rank = (f: WhyFinding) => (f.kind === 'failed' && !f.userStopped ? 0 : f.kind === 'idle' || f.kind === 'slowCall' || (f.kind === 'failed' && f.userStopped) ? 2 : 1)
   const time = (f: WhyFinding) => ('timeMs' in f ? f.timeMs : 0)
-  out.sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0) || rank(a) - rank(b) || time(b) - time(a))
-  out.forEach((f, i) => { f.id = `f${i + 1}` })
-  return out
+  kept.sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0) || rank(a) - rank(b) || time(b) - time(a))
+  kept.forEach((f, i) => { f.id = `f${i + 1}` })
+  return kept
 }
 
 // ── text output (`codeburn sessions --id <id> --why`) ───────────────────
@@ -932,14 +1080,62 @@ export function renderSessionWhyText(why: SessionWhy): string {
   return out.join('\n')
 }
 
+// The desktop reads this JSON through a 16 MiB pipe. Past the budget, whole step
+// lists go, cheapest first, helpers before prompts; totals and findings stay.
+const WHY_JSON_BUDGET_BYTES = 12 * 1024 * 1024
+
+export function fitWhyJson(why: SessionWhy, budget = WHY_JSON_BUDGET_BYTES): SessionWhy {
+  const byCost = <T extends { cost: number }>(xs: T[]) => [...xs].sort((a, b) => a.cost - b.cost)
+  const lists = [...byCost(why.turns.flatMap(t => t.helpers)), ...byCost(why.turns)]
+  // Sized one step list at a time: the whole payload as one string can outgrow the heap.
+  const sizes = lists.map(x => Buffer.byteLength(JSON.stringify(x.steps)) - 2)
+  const kept = lists.map(x => x.steps)
+  for (const x of lists) x.steps = []
+  let over = Buffer.byteLength(JSON.stringify(why)) + sizes.reduce((s, n) => s + n, 0) - budget
+  lists.forEach((x, i) => { x.steps = kept[i]! })
+  for (const [i, x] of lists.entries()) {
+    if (over <= 0) break
+    if (!x.steps.length) continue
+    over -= sizes[i]!
+    x.truncatedSteps = x.steps.length
+    x.steps = []
+  }
+  return why
+}
+
+// Another provider's session, built by the session view that provider offers:
+// from its stored data, else as a refresh would serve it, read in memory without
+// writing, as a session the list shows may not be stored yet.
+async function storedSessionWhy(id: string): Promise<SessionWhy | null> {
+  const { getAllProviders } = await import('./providers/index.js')
+  const { readSessionsInMemory, readStoredSessions } = await import('./parser.js')
+  const { setSqliteReadonlyCopies } = await import('./sqlite.js')
+  setSqliteReadonlyCopies(false)
+  try {
+    for (const provider of await getAllProviders()) {
+      if (!provider.sessionView) continue
+      let sessions = (await readStoredSessions(provider.name)).flatMap(p => p.sessions)
+      let session = sessions.find(s => s.sessionId === id)
+      if (!session) {
+        sessions = (await readSessionsInMemory(provider.name)).flatMap(p => p.sessions)
+        session = sessions.find(s => s.sessionId === id)
+      }
+      if (session) return await provider.sessionView(session, sessions)
+    }
+    return null
+  } finally {
+    setSqliteReadonlyCopies(true)
+  }
+}
+
 export async function runSessionWhy(id: string, format: string): Promise<number> {
   const { findClaudeSession } = await import('./context-tree.js')
-  const ref = await findClaudeSession(id)
-  if (!ref) {
-    process.stderr.write(`codeburn: no Claude Code session matches "${id}". --why reads Claude Code sessions only.\n`)
+  const ref = id ? await findClaudeSession(id) : null
+  const why = ref ? await buildSessionWhy(ref.filePath) : id ? await storedSessionWhy(id) : null
+  if (!why) {
+    process.stderr.write(`codeburn: no session that --why can read matches "${id}".\n`)
     return 1
   }
-  const why = await buildSessionWhy(ref.filePath)
-  process.stdout.write((format === 'json' ? JSON.stringify(why) : renderSessionWhyText(why)) + '\n')
+  process.stdout.write((format === 'json' ? JSON.stringify(fitWhyJson(why)) : renderSessionWhyText(why)) + '\n')
   return 0
 }

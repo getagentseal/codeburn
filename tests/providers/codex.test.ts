@@ -842,6 +842,190 @@ describe('codex provider - JSONL parsing', () => {
     expect(calls[0]!.outputTokens).toBeGreaterThan(0)
   })
 
+  it('reads a cumulative-only total that drops as a counter restart, never as negative usage', async () => {
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-cumulative-reset.jsonl', [
+      sessionMeta({ session_id: 'sess-reset', model: 'gpt-5.5' }),
+      tokenCount({ timestamp: '2026-04-14T10:00:10Z', total: { input: 8_000, output: 800 } }),
+      tokenCount({ timestamp: '2026-04-14T10:10:10Z', total: { input: 300, output: 30 } }),
+      tokenCount({ timestamp: '2026-04-14T10:10:20Z', total: { input: 600, output: 60 } }),
+    ])
+
+    const provider = createCodexProvider(tmpDir)
+    const calls: ParsedProviderCall[] = []
+    for await (const call of provider.createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+
+    expect(calls.map(c => [c.inputTokens, c.outputTokens])).toEqual([[8_000, 800], [300, 30], [300, 30]])
+  })
+
+  it('counts a cumulative state repeated after a restart as a new call', async () => {
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-cumulative-restart-repeat.jsonl', [
+      sessionMeta({ session_id: 'sess-restart-repeat', model: 'gpt-5.5' }),
+      tokenCount({ timestamp: '2026-04-14T10:00:10Z', total: { input: 1_000, output: 100 } }),
+      tokenCount({ timestamp: '2026-04-14T10:00:20Z', total: { input: 50, output: 5 } }),
+      tokenCount({ timestamp: '2026-04-14T10:00:30Z', total: { input: 1_000, output: 100 } }),
+    ])
+
+    const provider = createCodexProvider(tmpDir)
+    const calls: ParsedProviderCall[] = []
+    for await (const call of provider.createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+
+    expect(calls.map(c => [c.inputTokens, c.outputTokens])).toEqual([[1_000, 100], [50, 5], [950, 95]])
+  })
+
+  it('restarts every counter on a restart, including one the restart record omits', async () => {
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-cumulative-restart-omitted.jsonl', [
+      sessionMeta({ session_id: 'sess-restart-omitted', model: 'gpt-5.5' }),
+      tokenCount({ timestamp: '2026-04-14T10:00:10Z', total: { input: 8_000, output: 800 } }),
+      JSON.stringify({ type: 'event_msg', timestamp: '2026-04-14T10:00:20Z', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 300, total_tokens: 300 } } } }),
+      tokenCount({ timestamp: '2026-04-14T10:00:30Z', total: { input: 600, output: 30 } }),
+    ])
+
+    const provider = createCodexProvider(tmpDir)
+    const calls: ParsedProviderCall[] = []
+    for await (const call of provider.createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+
+    expect(calls.map(c => [c.inputTokens, c.outputTokens])).toEqual([[8_000, 800], [300, 0], [300, 30]])
+  })
+
+  it('keys an omitted cumulative field like the same value written out', async () => {
+    const total = (timestamp: string, usage: Record<string, number>) => JSON.stringify({
+      type: 'event_msg', timestamp, payload: { type: 'token_count', info: { total_token_usage: usage } },
+    })
+    const keys: string[][] = []
+    for (const [name, second] of [['omitted', { input_tokens: 150, total_tokens: 160 }], ['explicit', { input_tokens: 150, output_tokens: 10, total_tokens: 160 }]] as const) {
+      const filePath = await writeSession(tmpDir, '2026-04-14', `rollout-key-${name}.jsonl`, [
+        sessionMeta({ session_id: 'sess-key-form', model: 'gpt-5.5' }),
+        total('2026-04-14T10:00:10Z', { input_tokens: 100, output_tokens: 10, total_tokens: 110 }),
+        total('2026-04-14T10:00:20Z', second),
+      ])
+      const calls: ParsedProviderCall[] = []
+      for await (const call of createCodexProvider(tmpDir).createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+      keys.push(calls.map(c => c.deduplicationKey))
+    }
+
+    expect(keys[0]).toHaveLength(2)
+    expect(keys[0]).toEqual(keys[1])
+  })
+
+  for (const [input, output] of [[7_900, 790], [4_000, 400]]) {
+    it(`reads a drop of every field to ${input}/${output} as a correction, not a restart`, async () => {
+      const filePath = await writeSession(tmpDir, '2026-04-14', `rollout-cumulative-downward-${input}.jsonl`, [
+        sessionMeta({ session_id: 'sess-downward', model: 'gpt-5.5' }),
+        tokenCount({ timestamp: '2026-04-14T10:00:10Z', total: { input: 8_000, output: 800 } }),
+        tokenCount({ timestamp: '2026-04-14T10:00:20Z', total: { input, output } }),
+      ])
+
+      const provider = createCodexProvider(tmpDir)
+      const calls: ParsedProviderCall[] = []
+      for await (const call of provider.createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+
+      expect(calls.map(c => [c.inputTokens, c.outputTokens])).toEqual([[8_000, 800]])
+    })
+  }
+
+  it('reads one falling field under a rising total as a correction, not a restart', async () => {
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-cumulative-correction.jsonl', [
+      sessionMeta({ session_id: 'sess-correction', model: 'gpt-5.5' }),
+      tokenCount({ timestamp: '2026-04-14T10:00:10Z', total: { input: 8_000, output: 800 } }),
+      tokenCount({ timestamp: '2026-04-14T10:00:20Z', total: { input: 9_000, output: 790, total: 9_790 } }),
+    ])
+
+    const provider = createCodexProvider(tmpDir)
+    const calls: ParsedProviderCall[] = []
+    for await (const call of provider.createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+
+    expect(calls.map(c => [c.inputTokens, c.outputTokens])).toEqual([[8_000, 800], [1_000, 0]])
+  })
+
+  it('reads a cumulative field the record omits as unchanged', async () => {
+    const total = (timestamp: string, usage: Record<string, number>) => JSON.stringify({
+      type: 'event_msg', timestamp, payload: { type: 'token_count', info: { total_token_usage: usage } },
+    })
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-cumulative-omitted.jsonl', [
+      sessionMeta({ session_id: 'sess-omitted', model: 'gpt-5.5' }),
+      total('2026-04-14T10:00:10Z', { input_tokens: 100, output_tokens: 10, total_tokens: 110 }),
+      total('2026-04-14T10:00:20Z', { input_tokens: 150, total_tokens: 160 }),
+      total('2026-04-14T10:00:30Z', { input_tokens: 200, output_tokens: 20, total_tokens: 220 }),
+    ])
+
+    const provider = createCodexProvider(tmpDir)
+    const calls: ParsedProviderCall[] = []
+    for await (const call of provider.createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+
+    expect(calls.map(c => [c.inputTokens, c.outputTokens])).toEqual([[100, 10], [50, 0], [50, 10]])
+  })
+
+  describe('a null-info ping after assistant output', () => {
+    const textThenPing = (s: string) => [
+      JSON.stringify({ type: 'response_item', timestamp: `2026-04-14T10:00:0${s}Z`, payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'looking at the test now' }] } }),
+      JSON.stringify({ type: 'event_msg', timestamp: `2026-04-14T10:00:0${s}.5Z`, payload: { type: 'token_count', info: null, rate_limits: { primary: { used_percent: 3 } } } }),
+    ]
+    const lines = (measured: boolean, pings: number) => [
+      sessionMeta({ session_id: 'sess-ping-output', model: 'gpt-5.5' }),
+      userMessage('fix the failing test'),
+      ...textThenPing('3'),
+      ...(pings > 1 ? textThenPing('4') : []),
+      ...(measured ? [tokenCount({ timestamp: '2026-04-14T10:00:05Z', last: { input: 5_000, output: 200 }, total: { input: 5_000, output: 200 } })] : []),
+    ]
+    const parse = async (measured: boolean, pings = 1) => {
+      const filePath = await writeSession(tmpDir, '2026-04-14', `rollout-ping-output-${measured}-${pings}.jsonl`, lines(measured, pings))
+      const calls: ParsedProviderCall[] = []
+      for await (const call of createCodexProvider(tmpDir).createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+      return calls
+    }
+
+    it('yields to measured usage later in the same turn', async () => {
+      const calls = await parse(true)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toMatchObject({ inputTokens: 5_000, outputTokens: 200, userMessage: 'fix the failing test' })
+      expect(calls[0]!.costIsEstimated).toBeUndefined()
+    })
+
+    it('yields every ping estimate of the turn to the measured usage', async () => {
+      const calls = await parse(true, 2)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toMatchObject({ inputTokens: 5_000, outputTokens: 200, userMessage: 'fix the failing test' })
+    })
+
+    it('keeps a tool-only turn that ends without measured usage as one estimated call', async () => {
+      const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-ping-tool-only.jsonl', [
+        sessionMeta({ session_id: 'sess-ping-tool-only', model: 'gpt-5.5' }),
+        userMessage('run the test suite'),
+        JSON.stringify({ type: 'response_item', timestamp: '2026-04-14T10:00:03Z', payload: { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd: 'npm test' }), call_id: 'call-1' } }),
+        JSON.stringify({ type: 'event_msg', timestamp: '2026-04-14T10:00:04Z', payload: { type: 'token_count', info: null, rate_limits: { primary: { used_percent: 3 } } } }),
+      ])
+      const calls: ParsedProviderCall[] = []
+      for await (const call of createCodexProvider(tmpDir).createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toMatchObject({ costIsEstimated: true, tools: ['Bash'], userMessage: 'run the test suite' })
+      expect(calls[0]!.outputTokens).toBeGreaterThan(0)
+    })
+
+    it('stays an estimated call when the turn ends without measured usage', async () => {
+      const calls = await parse(false)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toMatchObject({ costIsEstimated: true, userMessage: 'fix the failing test' })
+    })
+  })
+
+  it('treats a turn-start rate-limit ping with no usage info as no call and keeps the prompt', async () => {
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-rate-limit-ping.jsonl', [
+      sessionMeta({ session_id: 'sess-ping', model: 'gpt-5.5' }),
+      userMessage('fix the failing test in src/foo.ts please, and run the suite after'),
+      JSON.stringify({ type: 'event_msg', timestamp: '2026-04-14T10:00:02Z', payload: { type: 'token_count', info: null, rate_limits: { primary: { used_percent: 3 } } } }),
+      tokenCount({ timestamp: '2026-04-14T10:00:05Z', last: { input: 5_000, output: 200 }, total: { input: 5_000, output: 200 } }),
+    ])
+
+    const provider = createCodexProvider(tmpDir)
+    const calls: ParsedProviderCall[] = []
+    for await (const call of provider.createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ inputTokens: 5_000, outputTokens: 200, userMessage: 'fix the failing test in src/foo.ts please, and run the suite after' })
+    expect(calls[0]!.costIsEstimated).toBeUndefined()
+  })
+
   it('attributes MCP calls emitted as event_msg/mcp_tool_call_end', async () => {
     const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-mcp.jsonl', [
       sessionMeta({ session_id: 'sess-mcp', model: 'gpt-5.5' }),
@@ -1056,6 +1240,39 @@ describe('codex provider - JSONL parsing', () => {
       'mcp__github__get_issue',
       'mcp__linear__list_issues',
       'mcp__slack__post_message',
+    ])
+  })
+
+  it('attributes mcp-cli only when it is the command being run', async () => {
+    const execStr = (command: string) => JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-04-14T10:00:30Z',
+      payload: { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ command }) },
+    })
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-mcpcli-position.jsonl', [
+      sessionMeta({ session_id: 'sess-mcpcli-position', model: 'gpt-5.5' }),
+      userMessage('mention the MCP CLI without running it'),
+      execStr('git commit -m "mcp-cli call orion-merger initech-term-sheet"'),
+      execStr('echo mcp-cli call a b'),
+      execStr('ls -la # mcp-cli call a b'),
+      execStr('grep -rn "run mcp-cli call github get_issue to fetch" docs/'),
+      execStr('mcp-cli call "orion merger" initech'),
+      execStr('cd repo && mcp-cli call linear list_issues'),
+      execStr('./mcp-cli call github get_issue'),
+      tokenCount({ timestamp: '2026-04-14T10:01:00Z', last: { input: 300, output: 100 }, total: { total: 400 } }),
+    ])
+
+    const provider = createCodexProvider(tmpDir)
+    const source = { path: filePath, project: 'test', provider: 'codex' }
+    const calls: ParsedProviderCall[] = []
+    for await (const call of provider.createSessionParser(source, new Set()).parse()) calls.push(call)
+
+    expect(calls).toHaveLength(1)
+    const tools = calls[0]!.tools
+    expect(tools.filter(t => t === 'Bash')).toHaveLength(7)
+    expect(tools.filter(t => t.startsWith('mcp__')).sort()).toEqual([
+      'mcp__github__get_issue',
+      'mcp__linear__list_issues',
     ])
   })
 
@@ -1406,6 +1623,58 @@ describe('codex provider - forked session dedupe', () => {
     const { tokens } = await aggregateTokens(tmpDir)
     expect(tokens).toBe(200)
   })
+
+  // Older Codex builds name the thread only as payload.id; a parent can also
+  // carry a session_id that differs from the id forks reference. Oversized
+  // metas take the compact decoder, so pad one past the large-line threshold too.
+  for (const [padded, parentSessionId] of [[false, undefined], [true, undefined], [false, 'rollout-A']] as const) {
+    it(`drops a fork replay past the burst when the fork names the parent's payload.id${padded ? ' (oversized meta)' : ''}${parentSessionId ? ' (parent also carries a different session_id)' : ''}`, async () => {
+      const parentId = '0199aaaa-0000-7000-8000-000000000001'
+      const meta = (id: string, timestamp: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+        type: 'session_meta',
+        timestamp,
+        payload: { id, cwd: '/x', model: 'gpt-5.5', ...extra, ...(padded ? { base_instructions: { text: 'x'.repeat(40_000) } } : {}) },
+      })
+      await writeSession(tmpDir, '2026-10-01', `rollout-2026-10-01T09-00-00-${parentId}.jsonl`, [
+        meta(parentId, '2026-10-01T09:00:00Z', parentSessionId ? { session_id: parentSessionId } : {}),
+        tokenUsageRecord({ timestamp: '2026-10-01T09:00:10Z', responseId: 'resp_1', usage: { input: 10_000, output: 1_000 } }),
+      ])
+      const forkId = '0199bbbb-0000-7000-8000-000000000002'
+      await writeSession(tmpDir, '2026-10-01', `rollout-2026-10-01T10-00-00-${forkId}.jsonl`, [
+        meta(forkId, '2026-10-01T10:00:00.000Z', { forked_from_id: parentId }),
+        tokenUsageRecord({ timestamp: '2026-10-01T10:00:01.600Z', responseId: 'resp_1', usage: { input: 10_000, output: 1_000 } }),
+      ])
+
+      expect(await aggregateTokens(tmpDir)).toEqual({ tokens: 11_000, calls: 1 })
+    })
+  }
+})
+
+describe('codex provider - ping estimate against a replayed measured record', () => {
+  it('drops the ping estimate when the turn\'s measured record is a fork replay already counted', async () => {
+    const parentId = '0199aaaa-0000-7000-8000-000000000011'
+    const forkId = '0199bbbb-0000-7000-8000-000000000012'
+    const meta = (id: string, timestamp: string, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ type: 'session_meta', timestamp, payload: { id, cwd: '/x', model: 'gpt-5.5', ...extra } })
+    await writeSession(tmpDir, '2026-10-01', `rollout-2026-10-01T09-00-00-${parentId}.jsonl`, [
+      meta(parentId, '2026-10-01T09:00:00Z'),
+      tokenUsageRecord({ timestamp: '2026-10-01T09:00:10Z', responseId: 'resp_1', usage: { input: 10_000, output: 1_000 } }),
+    ])
+    await writeSession(tmpDir, '2026-10-01', `rollout-2026-10-01T10-00-00-${forkId}.jsonl`, [
+      meta(forkId, '2026-10-01T10:00:00.000Z', { forked_from_id: parentId }),
+      JSON.stringify({ type: 'response_item', timestamp: '2026-10-01T10:00:01.600Z', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'replayed answer text' }] } }),
+      JSON.stringify({ type: 'event_msg', timestamp: '2026-10-01T10:00:01.700Z', payload: { type: 'token_count', info: null, rate_limits: { primary: { used_percent: 3 } } } }),
+      tokenUsageRecord({ timestamp: '2026-10-01T10:00:01.800Z', responseId: 'resp_1', usage: { input: 10_000, output: 1_000 } }),
+    ])
+
+    const provider = createCodexProvider(tmpDir)
+    const sessions = (await provider.discoverSessions()).sort((a, b) => (a.path < b.path ? -1 : 1))
+    const seen = new Set<string>()
+    const calls: ParsedProviderCall[] = []
+    for (const s of sessions) for await (const c of provider.createSessionParser(s, seen).parse()) calls.push(c)
+
+    expect(calls.map(c => [c.inputTokens, c.outputTokens, c.costIsEstimated ?? false])).toEqual([[10_000, 1_000, false]])
+  })
 })
 
 describe('codex provider - fork replay masking against the parent rollout', () => {
@@ -1522,6 +1791,289 @@ describe('codex provider - fork replay masking against the parent rollout', () =
       tokenCount({ timestamp: at('01:00.010'), last: { input: 500 }, total: { input: 1_500 } }),
     ])
     expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([500])
+  })
+})
+describe('codex provider - native tool events', () => {
+  function nativeResponseItem(type: string, item: Record<string, unknown>, timestamp: string) {
+    return JSON.stringify({ type: 'response_item', timestamp, payload: { type, ...item } })
+  }
+
+  function completedWebSearch(id: string, timestamp: string) {
+    return JSON.stringify({
+      type: 'event_msg', timestamp,
+      payload: {
+        type: 'item_completed',
+        item: { type: 'WebSearch', id, query: 'fixture query', results: [] },
+      },
+    })
+  }
+
+  function completedExtension(kind: string, id: string, timestamp: string, results: unknown[] = []) {
+    return JSON.stringify({
+      type: 'event_msg', timestamp,
+      payload: {
+        type: 'item_completed',
+        item: { type: 'Extension', results, id, action: { type: 'search' }, kind, query: 'fixture query' },
+      },
+    })
+  }
+
+  async function parseFile(filePath: string): Promise<ParsedProviderCall[]> {
+    const provider = createCodexProvider(tmpDir)
+    const calls: ParsedProviderCall[] = []
+    for await (const call of provider.createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) {
+      calls.push(call)
+    }
+    return calls
+  }
+
+  it('attributes built-in response tools without changing recorded usage or cost', async () => {
+    const nativePath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-tools.jsonl', [
+      sessionMeta({ session_id: 'sess-native-tools' }),
+      userMessage('use the built-in tools'),
+      nativeResponseItem('web_search_call', { id: 'ws-1', status: 'completed', action: { type: 'search', query: 'fixture' } }, '2026-04-14T10:00:10Z'),
+      nativeResponseItem('tool_search_call', { id: 'ts-1', call_id: 'search-1', status: 'completed', execution: 'server', arguments: { query: 'fixture' } }, '2026-04-14T10:00:11Z'),
+      nativeResponseItem('image_generation_call', { id: 'ig-1', status: 'completed', result: 'fixture-image-result' }, '2026-04-14T10:00:12Z'),
+      tokenUsageRecord({ responseId: 'resp-native-tools', usage: { input: 1000, cached: 200, output: 100 } }),
+    ])
+    const controlPath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-control.jsonl', [
+      sessionMeta({ session_id: 'sess-native-control' }),
+      tokenUsageRecord({ responseId: 'resp-native-control', usage: { input: 1000, cached: 200, output: 100 } }),
+    ])
+
+    const [native] = await parseFile(nativePath)
+    const [control] = await parseFile(controlPath)
+
+    expect(native).toBeDefined()
+    expect(native!.tools).toEqual(['WebSearch', 'ToolSearch', 'ImageGeneration'])
+    expect(native!.toolSequence?.map(step => step[0]?.tool)).toEqual(native!.tools)
+    expect(native).toMatchObject({ inputTokens: 800, cachedInputTokens: 200, outputTokens: 100, webSearchRequests: 0 })
+    expect(native!.costUSD).toBe(control!.costUSD)
+  })
+
+  it('deduplicates partial, completed, and mirrored WebSearch events by item identity', async () => {
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-dedup.jsonl', [
+      sessionMeta({ session_id: 'sess-native-dedup' }),
+      nativeResponseItem('web_search_call', { id: 'ws-shared', status: 'searching', action: { type: 'search', query: 'fixture' } }, '2026-04-14T10:00:10Z'),
+      nativeResponseItem('web_search_call', { id: 'ws-shared', status: 'completed', action: { type: 'search', query: 'fixture' } }, '2026-04-14T10:00:11Z'),
+      completedWebSearch('ws-shared', '2026-04-14T10:00:12Z'),
+      completedWebSearch('ws-item-only', '2026-04-14T10:00:13Z'),
+      tokenUsageRecord({ responseId: 'resp-native-dedup', usage: { input: 100, output: 20 } }),
+    ])
+
+    const [call] = await parseFile(filePath)
+
+    expect(call?.tools).toEqual(['WebSearch', 'WebSearch'])
+    expect(call?.toolSequence?.map(step => step[0]?.tool)).toEqual(['WebSearch', 'WebSearch'])
+  })
+
+  it('counts an id-less web_search_call written right after its item once', async () => {
+    const action = { type: 'search', query: 'fixture query' }
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-idless-mirror.jsonl', [
+      sessionMeta({ session_id: 'sess-native-idless-mirror' }),
+      completedWebSearch('ws-a', '2026-04-14T10:00:10.000Z'),
+      nativeResponseItem('web_search_call', { status: 'completed', action }, '2026-04-14T10:00:10.002Z'),
+      completedWebSearch('ws-b', '2026-04-14T10:00:11.000Z'),
+      nativeResponseItem('web_search_call', { status: 'completed', action }, '2026-04-14T10:00:11.001Z'),
+      nativeResponseItem('web_search_call', { status: 'completed', action }, '2026-04-14T10:00:12.000Z'),
+      tokenUsageRecord({ responseId: 'resp-native-idless-mirror', usage: { input: 100, output: 20 } }),
+    ])
+
+    const [call] = await parseFile(filePath)
+
+    expect(call?.tools).toEqual(['WebSearch', 'WebSearch', 'WebSearch'])
+  })
+
+  it('recognizes only Extension items with the explicit web.search kind', async () => {
+    const largeResults = [{ body: 'fixture result body '.repeat(3_000) }]
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-extension-search.jsonl', [
+      sessionMeta({ session_id: 'sess-native-extension-search' }),
+      completedExtension('web.search', 'ext-search', '2026-04-14T10:00:10Z', largeResults),
+      completedExtension('file.search', 'ext-other', '2026-04-14T10:00:11Z'),
+      tokenUsageRecord({ responseId: 'resp-native-extension-search', usage: { input: 100, output: 20 } }),
+    ])
+
+    const [call] = await parseFile(filePath)
+
+    expect(call?.tools).toEqual(['WebSearch'])
+  })
+
+  it('attaches native tool events after the final usage record to that turn', async () => {
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-trailing.jsonl', [
+      sessionMeta({ session_id: 'sess-native-trailing' }),
+      tokenUsageRecord({ responseId: 'resp-native-trailing', usage: { input: 100, output: 20 } }),
+      completedWebSearch('ws-trailing', '2026-04-14T10:01:00Z'),
+    ])
+
+    const calls = await parseFile(filePath)
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.tools).toEqual(['WebSearch'])
+  })
+
+  it('suppresses native tool events replayed by a fork while keeping divergent work', async () => {
+    const parentPath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-parent.jsonl', [
+      sessionMeta({ session_id: 'sess-native-parent' }),
+      nativeResponseItem('web_search_call', { id: 'ws-parent', status: 'completed' }, '2026-04-14T10:00:01Z'),
+      tokenUsageRecord({ timestamp: '2026-04-14T10:00:02Z', responseId: 'resp-parent', usage: { input: 100, output: 20 } }),
+    ])
+    const forkPath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-fork.jsonl', [
+      sessionMeta({ session_id: 'sess-native-fork', forked_from_id: 'sess-native-parent', timestamp: '2026-04-14T10:00:10Z' }),
+      nativeResponseItem('web_search_call', { id: 'ws-parent', status: 'completed' }, '2026-04-14T10:00:10.100Z'),
+      tokenUsageRecord({ timestamp: '2026-04-14T10:00:10.200Z', responseId: 'resp-parent', usage: { input: 100, output: 20 } }),
+      completedWebSearch('ws-parent', '2026-04-14T10:00:10.300Z'),
+      nativeResponseItem('web_search_call', { id: 'ws-fork', status: 'completed' }, '2026-04-14T10:00:14Z'),
+      tokenUsageRecord({ timestamp: '2026-04-14T10:00:14.100Z', responseId: 'resp-fork', usage: { input: 80, output: 15 } }),
+    ])
+
+    const parentCalls = await parseFile(parentPath)
+    const forkCalls = await parseFile(forkPath)
+
+    expect(parentCalls[0]?.tools).toEqual(['WebSearch'])
+    expect(forkCalls).toHaveLength(1)
+    expect(forkCalls[0]?.tools).toEqual(['WebSearch'])
+  })
+
+  it('keeps a fork-only native identity before replay usage anchors and suppresses parent item ids', async () => {
+    const largeParentImage = ` \t${JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-10-17T10:00:01.500Z',
+      payload: { type: 'image_generation_call', status: 'completed', result: 'x'.repeat(128 * 1024), id: 'ig-parent' },
+    })}`
+    const parentPath = await writeSession(tmpDir, '2026-10-17', 'rollout-2026-10-17T10-00-00-sess-native-parent.jsonl', [
+      sessionMeta({ session_id: 'sess-native-parent', timestamp: '2026-10-17T10:00:00Z' }),
+      nativeResponseItem('web_search_call', { id: 'ws-parent', status: 'completed' }, '2026-10-17T10:00:01Z'),
+      completedExtension('web.search', 'ext-parent', '2026-10-17T10:00:01.250Z', [{ body: 'parent extension body '.repeat(3_000) }]),
+      largeParentImage,
+      tokenUsageRecord({ timestamp: '2026-10-17T10:00:02Z', responseId: 'resp-parent', usage: { input: 100, output: 20 } }),
+    ])
+    const forkPath = await writeSession(tmpDir, '2026-10-17', 'rollout-2026-10-17T10-00-10-sess-native-fork.jsonl', [
+      sessionMeta({ session_id: 'sess-native-fork', forked_from_id: 'sess-native-parent', timestamp: '2026-10-17T10:00:10Z' }),
+      nativeResponseItem('web_search_call', { id: 'ws-fork', status: 'completed' }, '2026-10-17T10:00:10.100Z'),
+      nativeResponseItem('web_search_call', { id: 'ws-parent', status: 'completed' }, '2026-10-17T10:00:10.200Z'),
+      nativeResponseItem('image_generation_call', { id: 'ig-parent', status: 'completed', result: 'small' }, '2026-10-17T10:00:10.250Z'),
+      completedExtension('web.search', 'ext-parent', '2026-10-17T10:00:10.275Z'),
+      tokenUsageRecord({ timestamp: '2026-10-17T10:00:10.300Z', responseId: 'resp-parent', usage: { input: 100, output: 20 } }),
+      tokenUsageRecord({ timestamp: '2026-10-17T10:00:10.400Z', responseId: 'resp-fork', usage: { input: 80, output: 15 } }),
+    ])
+
+    const parentCalls = await parseFile(parentPath)
+    const forkCalls = await parseFile(forkPath)
+
+    expect(parentCalls[0]?.tools).toEqual(['WebSearch', 'WebSearch', 'ImageGeneration'])
+    expect(forkCalls).toHaveLength(1)
+    expect(forkCalls[0]?.tools).toEqual(['WebSearch'])
+    expect(forkCalls[0]?.inputTokens).toBe(80)
+  })
+
+  it('keeps direct native identities in large lines without reading nested or sibling ids', async () => {
+    const largeImage = JSON.stringify({
+      type: 'response_item', timestamp: '2026-04-14T10:00:10Z',
+      payload: { type: 'image_generation_call', status: 'completed', revised_prompt: 'fixture', result: 'a'.repeat(2 * 1024 * 1024), id: 'ig-late' },
+    })
+    const duplicateImage = JSON.stringify({
+      type: 'response_item', timestamp: '2026-04-14T10:00:11Z',
+      payload: { type: 'image_generation_call', id: 'ig-late', status: 'completed', result: 'small' },
+    })
+    const imageWithoutId = JSON.stringify({
+      type: 'response_item', timestamp: '2026-04-14T10:00:12Z',
+      payload: { type: 'image_generation_call', status: 'completed', result: 'b'.repeat(128 * 1024) },
+      metadata: { id: 'ig-sibling' },
+    })
+    const imageSiblingControl = JSON.stringify({
+      type: 'response_item', timestamp: '2026-04-14T10:00:13Z',
+      payload: { type: 'image_generation_call', id: 'ig-sibling', status: 'completed', result: 'small' },
+    })
+    const largeToolSearch = JSON.stringify({
+      type: 'response_item', timestamp: '2026-04-14T10:00:14Z',
+      payload: { type: 'tool_search_call', arguments: { filler: 'c'.repeat(128 * 1024) }, call_id: 'ts-late' },
+    })
+    const duplicateToolSearch = JSON.stringify({
+      type: 'response_item', timestamp: '2026-04-14T10:00:15Z',
+      payload: { type: 'tool_search_call', call_id: 'ts-late', arguments: {} },
+    })
+    const toolSearchWithoutId = JSON.stringify({
+      type: 'response_item', timestamp: '2026-04-14T10:00:16Z',
+      payload: { type: 'tool_search_call', arguments: { filler: 'd'.repeat(128 * 1024) } },
+      metadata: { call_id: 'ts-sibling' },
+    })
+    const toolSearchSiblingControl = JSON.stringify({
+      type: 'response_item', timestamp: '2026-04-14T10:00:17Z',
+      payload: { type: 'tool_search_call', call_id: 'ts-sibling', arguments: {} },
+    })
+    const largeItemCompleted = JSON.stringify({
+      type: 'event_msg', timestamp: '2026-04-14T10:00:18Z',
+      payload: {
+        type: 'item_completed',
+        item: {
+          results: [{ type: 'NestedResult', id: 'nested-result', body: 'e'.repeat(128 * 1024) }],
+          action: { type: 'search', id: 'nested-action' },
+          type: 'WebSearch',
+          id: 'ws-late',
+        },
+      },
+    })
+    const duplicateItemCompleted = JSON.stringify({
+      type: 'event_msg', timestamp: '2026-04-14T10:00:19Z',
+      payload: { type: 'item_completed', item: { results: [], type: 'WebSearch', id: 'ws-late' } },
+    })
+    const itemWithoutId = JSON.stringify({
+      type: 'event_msg', timestamp: '2026-04-14T10:00:20Z',
+      payload: { type: 'item_completed', item: { results: [{ type: 'NestedResult', id: 'nested-result' }], type: 'WebSearch' } },
+      metadata: { item: { type: 'WebSearch', id: 'ws-sibling' } },
+    })
+    const itemSiblingControl = JSON.stringify({
+      type: 'event_msg', timestamp: '2026-04-14T10:00:21Z',
+      payload: { type: 'item_completed', item: { type: 'WebSearch', id: 'ws-sibling' } },
+    })
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-large-image.jsonl', [
+      sessionMeta({ session_id: 'sess-native-large-image' }),
+      largeImage,
+      duplicateImage,
+      imageWithoutId,
+      imageSiblingControl,
+      largeToolSearch,
+      duplicateToolSearch,
+      toolSearchWithoutId,
+      toolSearchSiblingControl,
+      largeItemCompleted,
+      duplicateItemCompleted,
+      itemWithoutId,
+      itemSiblingControl,
+      tokenUsageRecord({ responseId: 'resp-native-large-image', usage: { input: 100, output: 20 } }),
+    ])
+
+    const calls = await parseFile(filePath)
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.tools).toEqual([
+      'ImageGeneration', 'ImageGeneration', 'ImageGeneration',
+      'ToolSearch', 'ToolSearch', 'ToolSearch',
+      'WebSearch', 'WebSearch', 'WebSearch',
+    ])
+  })
+
+  it('does not classify a large compact line from a nested metadata payload', async () => {
+    const misleadingPayload = ` \t${JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-04-14T10:00:10Z',
+      metadata: { payload: { type: 'image_generation_call', id: 'ig-decoy' } },
+      payload: {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'large message body '.repeat(5_000) }],
+      },
+    })}`
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-nested-payload.jsonl', [
+      sessionMeta({ session_id: 'sess-native-nested-payload' }),
+      misleadingPayload,
+      tokenUsageRecord({ responseId: 'resp-native-nested-payload', usage: { input: 100, output: 20 } }),
+    ])
+
+    const calls = await parseFile(filePath)
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.tools).toEqual([])
   })
 })
 
@@ -2008,6 +2560,18 @@ describe('codex provider - priority service tier (#1616)', () => {
     expect(calls[1]!.costUSD).toBeCloseTo((800 * GPT54.input + 200 * GPT54.cacheRead + 500 * GPT54.output) * 2, 12)
   })
 
+  it('prices service_tier "ultrafast" turns at the ultrafast rates', async () => {
+    const calls = await parseCalls([
+      sessionMeta({ session_id: 'sess-ultra', model: 'gpt-6-astra', timestamp: '2026-09-28T10:00:00Z' }),
+      threadSettings('ultrafast', '2026-09-28T10:00:01Z'),
+      userMessage('ultrafast turn', '2026-09-28T10:01:00Z'),
+      tokenCount({ timestamp: '2026-09-28T10:01:30Z', last: { input: 1000, cached: 200, output: 500 }, total: { input: 1000, cached: 200, output: 500, total: 1700 } }),
+    ])
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.speed).toBe('ultrafast')
+    expect(calls[0]!.costUSD).toBeCloseTo(800 * 6e-5 + 200 * 6e-6 + 500 * 3e-4, 12)
+  })
+
   it('prices a flex turn at standard when the model publishes no flex rates', async () => {
     const calls = await parseCalls([
       sessionMeta({ session_id: 'sess-flex-none', model: 'gpt-5.3-codex', timestamp: '2026-09-28T10:00:00Z' }),
@@ -2131,7 +2695,7 @@ describe('codex provider - priority service tier (#1616)', () => {
   })
 })
 
-describe.skipIf(typeof (zlib as { zstdCompressSync?: unknown }).zstdCompressSync !== 'function')('codex provider - Zstandard-compressed rollouts', () => {
+describe('codex provider - Zstandard-compressed rollouts', () => {
   const lines = [
     // Larger than a stream chunk, so the first line spans several decoded chunks.
     JSON.stringify({

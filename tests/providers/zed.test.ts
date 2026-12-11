@@ -11,13 +11,9 @@ import type { ParsedProviderCall } from '../../src/providers/types.js'
 
 const requireForTest = createRequire(import.meta.url)
 
-const zstd = (zlib as { zstdCompressSync?: (buf: Buffer) => Buffer }).zstdCompressSync
-
 const skipReason = !isSqliteAvailable()
   ? 'node:sqlite not available — needs Node 22+; skipping'
-  : !zstd
-    ? 'zlib zstd not available — needs Node 22.15+; skipping'
-    : null
+  : null
 
 let tmpDir: string
 
@@ -60,7 +56,7 @@ function insertThread(db: {
   thread?: unknown
   rawData?: Buffer
 }): void {
-  const data = opts.rawData ?? zstd!(Buffer.from(JSON.stringify(opts.thread ?? {})))
+  const data = opts.rawData ?? zlib.zstdCompressSync(Buffer.from(JSON.stringify(opts.thread ?? {})))
   db.prepare('INSERT INTO threads (id, summary, updated_at, data_type, data) VALUES (?, ?, ?, ?, ?)').run(
     opts.id,
     opts.summary ?? 'a thread',
@@ -227,6 +223,22 @@ describe.skipIf(skipReason !== null)('zed provider (#480)', () => {
     })
 
     expect((await collectCalls(dbPath)).length).toBe(0)
+  })
+
+  it('rethrows a locked database instead of parsing it as empty', async () => {
+    const dbPath = buildDb(db => insertThread(db, {
+      id: 't1',
+      thread: { model: { model: 'claude-sonnet-4-6' }, request_token_usage: { r1: { input_tokens: 10, output_tokens: 5 } } },
+    }))
+    const { DatabaseSync: Database } = requireForTest('node:sqlite')
+    const writer = new Database(dbPath)
+    writer.exec('BEGIN EXCLUSIVE')
+    try {
+      await expect(collectCalls(dbPath)).rejects.toThrow(/locked|busy/i)
+    } finally {
+      writer.exec('ROLLBACK')
+      writer.close()
+    }
   })
 
   it('discovers nothing when the database does not exist', async () => {
