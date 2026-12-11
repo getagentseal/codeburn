@@ -191,6 +191,14 @@ function totalOutput(projects: Awaited<ReturnType<typeof parseAllSessions>>): nu
     .reduce((s, c) => s + c.usage.outputTokens, 0)
 }
 
+// Served turns of one session as a report reads them: prompt text, category
+// and each call's key, output and cost.
+async function servedTurns(sessionId: string) {
+  clearSessionCache()
+  const s = (await parseAllSessions(undefined, 'copilot')).flatMap(p => p.sessions).find(x => x.sessionId === sessionId)!
+  return s.turns.map(t => ({ prompt: t.userMessage, category: t.category, calls: t.assistantCalls.map(c => [c.deduplicationKey, c.usage.outputTokens, Math.round(c.costUSD * 1e9)]) }))
+}
+
 // ── Common env setup ──────────────────────────────────────────────────────
 let tmpHome: string
 let tmpCache: string
@@ -3850,11 +3858,12 @@ describe.skipIf(!isSqliteAvailable())('(ac) Copilot CLI API calls, prompt turns 
 
   it('gives a cache written by the per-event parser the fresh figures', async () => {
     await build()
-    await parseAllSessions(undefined, 'copilot')
+    const fresh = await servedTurns('sess-ac')
     await ageCacheToPerEventCalls()
     expect(await figures()).toEqual(FRESH)
     clearSessionCache()
     expect(await figures()).toEqual(FRESH)
+    expect(await servedTurns('sess-ac')).toEqual(fresh)
   })
 
   it('keeps calls, turns and tokens of a per-event cache whose sources are gone, and costs its billed row', async () => {
@@ -4229,10 +4238,71 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     })
   }
 
+  // Main filed a prompt's text on the next call by position, so a helper's
+  // prompt landed on a parent call written between it and the helper's first
+  // call. A re-read moves the text to where a fresh parse puts it.
+  it('serves the turns of a fresh parse after re-reading a cache main wrote', async () => {
+    await journal([
+      ev('user.message', 5, { content: 'parent prompt', interactionId: 'p' }),
+      msg(10, { messageId: 'p1', apiCallId: 'pa', interactionId: 'p', outputTokens: 5, toolRequests: [{ name: 'edit_file' }] }),
+      JSON.stringify({ type: 'user.message', timestamp: at(15), agentId: 'h', data: { content: 'helper prompt', interactionId: 'h' } }),
+      msg(16, { messageId: 'p2', apiCallId: 'pb', interactionId: 'p', outputTokens: 5 }),
+      msg(20, { messageId: 'h1', apiCallId: 'ha', interactionId: 'h', agentId: 'h', outputTokens: 5, toolRequests: [{ name: 'bash', arguments: { command: 'npm test' } }] }),
+      msg(21, { messageId: 'h2', apiCallId: 'hb', interactionId: 'h', agentId: 'h', outputTokens: 5 }),
+    ])
+    const fresh = await servedTurns('s1')
+    expect(fresh.map(t => t.prompt)).toEqual(['parent prompt', 'helper prompt'])
+
+    const mainText: Record<string, string> = { p1: 'parent prompt', p2: 'helper prompt', h1: '', h2: '' }
+    const disk = await readCacheOnDisk()
+    const section = disk.providers['copilot']!
+    for (const file of Object.values(section.files)) {
+      for (const t of file.turns) {
+        for (const c of t.calls) { delete c.apiCallId; delete c.interactionKey }
+        const id = t.calls[0]!.deduplicationKey.split(':').pop()!
+        if (id in mainText) t.userMessage = mainText[id]!
+      }
+    }
+    section.envFingerprint = '0000000000000000'
+    await writeCacheOnDisk(disk)
+    clearSessionCache()
+    expect(await servedTurns('s1')).toEqual(fresh)
+  })
+
   it('keeps an apiCallId that appears in two sessions apart', async () => {
     await journal([msg(10, { messageId: 'a1', apiCallId: 'same', outputTokens: 5 })], 's1')
     await journal([msg(10, { messageId: 'b1', apiCallId: 'same', outputTokens: 7 })], 's2')
     expect(await serve('s1')).toMatchObject({ calls: 1, output: 5 })
     expect(await serve('s2')).toMatchObject({ calls: 1, output: 7 })
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// (ag) the durable re-read moves prompt text only for calls naming a prompt
+// ═══════════════════════════════════════════════════════════════════════════
+describe('(ag) durable re-read of a provider without prompt keys', () => {
+  it('leaves cached turns byte-identical when the fresh parse gives other prompt text', async () => {
+    const synthFile = join(tmpHome, 'synth-prompt.txt')
+    const base = Date.now() - 3 * 86400000
+    const call = (key: string, userMessage: string): ParsedProviderCall => ({
+      provider: 'test-synthetic', model: 'gpt-4o',
+      inputTokens: 10, outputTokens: 8,
+      cacheCreationInputTokens: 0, cacheReadInputTokens: 0,
+      cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0,
+      costUSD: 0.002, tools: [], bashCommands: [],
+      timestamp: new Date(base + key.charCodeAt(0) * 1000).toISOString(),
+      speed: 'standard', deduplicationKey: `synth-${key}`, userMessage, sessionId: 'synth-prompt',
+    })
+    const parseWith = async (yields: ParsedProviderCall[], content: string) => {
+      _synthDurable = true
+      _synthSources = [{ path: synthFile, project: 'test', provider: 'test-synthetic' }]
+      _synthYields = yields
+      await writeFile(synthFile, content)
+      clearSessionCache()
+      await parseAllSessions(undefined, 'test-synthetic')
+      return JSON.stringify((await readCacheOnDisk()).providers['test-synthetic']!.files[synthFile]!.turns)
+    }
+    const first = await parseWith([call('a', 'see https://github.com/o/r/pull/1'), call('b', '')], 'v1')
+    expect(await parseWith([call('a', ''), call('b', 'moved prompt')], 'v2 longer')).toBe(first)
   })
 })

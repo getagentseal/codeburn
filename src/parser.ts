@@ -4284,6 +4284,12 @@ export async function parseProviderSources(
               for (const k of Object.keys(usage) as Array<keyof CachedUsage>) usage[k] = Math.max(usage[k], fresh.usage[k])
               return { ...cached, usage }
             }
+            // A Copilot CLI call names its prompt (interactionKey), and the
+            // prompt's text belongs to the first call of that prompt, which an
+            // older parser could have filed elsewhere. A cached turn whose
+            // calls all sit in one fresh turn takes that turn's prompt text.
+            const freshPromptTurn = new Map<string, CachedTurn>()
+            for (const ft of turns) for (const c of ft.calls) if (c.interactionKey) freshPromptTurn.set(c.deduplicationKey, ft)
             if (freshByKey.size > 0) {
               existingEntry.turns = existingEntry.turns.map(t => {
                 // A JetBrains reply has no time of its own, only its store's
@@ -4294,7 +4300,12 @@ export async function parseProviderSources(
                   if (!fresh) return c
                   return c.deduplicationKey.startsWith('copilot:jb:') ? { ...fresh, timestamp: c.timestamp } : replace(c, fresh)
                 })
-                return calls.some((c, i) => c !== t.calls[i]) ? { ...t, calls } : t
+                const turn = calls.some((c, i) => c !== t.calls[i]) ? { ...t, calls } : t
+                const prompt = new Set(t.calls.map(c => freshPromptTurn.get(c.deduplicationKey)))
+                const ft = prompt.size === 1 ? [...prompt][0] : undefined
+                if (!ft || (ft.userMessage === turn.userMessage && ft.prRefs?.join() === turn.prRefs?.join())) return turn
+                const { prRefs: _stale, ...rest } = turn
+                return { ...rest, userMessage: ft.userMessage, ...(ft.prRefs ? { prRefs: ft.prRefs } : {}) }
               })
             }
             const existingKeys = new Set(
