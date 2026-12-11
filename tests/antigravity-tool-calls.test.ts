@@ -821,6 +821,19 @@ describe('Antigravity prompts whose model call failed', () => {
   })
 })
 
+describe('Antigravity command result sizes', () => {
+  it('gives a command step the size in bytes of the result text its step holds, as a file read gets its recorded size', async () => {
+    if (!isSqliteAvailable()) return
+    const [call] = await parseDb({ gens: [[1, 2, 3]], steps: [
+      shell(1, 'ls', { output: 'héllo ✓\n' }),
+      shell(2, 'true'),
+      { idx: 3, tool: 'read_file', args: { Path: '/r/a.ts' }, payload: Buffer.from(lenField(140, lenField(2, lenField(6, [...strField(1, 'type.googleapis.com/exa.cortex.core.tools.ReadFile'), ...lenField(2, intField(2, 42))])))) },
+    ] })
+    expect(call!.toolSteps!.map(s => s.chars)).toEqual([Buffer.byteLength('héllo ✓\n'), undefined, 42])
+    expect(JSON.stringify(call)).not.toContain('héllo')
+  })
+})
+
 describe('Antigravity runs the user cancelled', () => {
   it('marks the last call of a cancelled run interrupted, by its execution id, else the run\'s last step, and a call the client cancelled', async () => {
     if (!isSqliteAvailable()) return

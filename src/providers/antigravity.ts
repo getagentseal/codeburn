@@ -1002,6 +1002,7 @@ const toolCallKinds: Record<string, { tool: string; key: string }> = {
   run_command: { tool: 'Bash', key: 'CommandLine' },
 }
 
+// `bytes`: a file read's recorded size, else the size of the result text the generic step holds.
 type StepResult = { text?: string; exitCode?: number; timedOut?: boolean; added?: number; removed?: number; bytes?: number }
 
 const commandFailed = (read: StepResult | undefined): boolean => !!read?.exitCode || read?.timedOut === true
@@ -1189,7 +1190,7 @@ function stepDetails(tool: string | undefined, read: StepResult | undefined, sta
     : status === 7 ? 'step error' : status === 6 ? 'canceled' : status === 12 ? 'interrupted' : undefined
   return {
     step: {
-      ...(tool === 'Read' && read?.bytes ? { chars: read.bytes } : {}),
+      ...((tool === 'Read' || tool === 'Bash') && read?.bytes ? { chars: read.bytes } : {}),
       ...(cause ? { cause, ...(run?.exitCode !== undefined ? { exitCode: run.exitCode } : {}) } : {}),
     },
     added: read?.added,
@@ -1698,7 +1699,7 @@ function antigravityStepResult(db: ReturnType<typeof openDatabase>, idx: number)
       const stats = type === 'FileEdit' ? parseProtoFields(protoFieldBytes(firstProtoField(value, 4)) ?? new Uint8Array()) : []
       return {
         ...(text ? { text: protoTextDecoder.decode(text) } : {}),
-        ...(type === 'ReadFile' ? { bytes: protoFieldPositiveInteger(firstProtoField(value, 2)) } : {}),
+        ...(type === 'ReadFile' ? { bytes: protoFieldPositiveInteger(firstProtoField(value, 2)) } : text ? { bytes: text.length } : {}),
         added: protoFieldPositiveInteger(firstProtoField(stats, 1)),
         removed: protoFieldPositiveInteger(firstProtoField(stats, 2)),
         ...(type === 'RunCommand' ? { exitCode: protoInt32(firstProtoField(value, 1)), timedOut: protoFlag(firstProtoField(value, 2)) } : {}),
