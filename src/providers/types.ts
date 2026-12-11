@@ -199,6 +199,9 @@ export type Provider = {
   // Optional: what a source records about the files it was copied from. Kept
   // as is on its cache entry (CachedFile.copyOrigin) for copiedCallKeys.
   copyOrigin?(sourcePath: string): unknown
+  // Optional: the session's title as the provider recorded it outside the
+  // source (CachedFile.title).
+  sessionTitle?(sourcePath: string): string | undefined
   // Optional: the keys of cached calls that copy a call another of these files
   // holds. The serve step drops them before counting.
   copiedCallKeys?(files: ReadonlyArray<[string, CachedFile]>): Set<string>

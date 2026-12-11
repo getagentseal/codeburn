@@ -4232,6 +4232,7 @@ export async function parseProviderSources(
         // stays a no-op for them.
         const sourceLineage = await resolveProviderLineage(providerName, source)
         const copyOrigin = provider.copyOrigin?.(source.path)
+        const sessionTitle = provider.sessionTitle?.(source.path)
         const sourceAgentMetadata = {
           ...(source.agentName ? { agentName: source.agentName } : {}),
           ...(source.agentStartedAt ? { agentStartedAt: source.agentStartedAt } : {}),
@@ -4331,8 +4332,9 @@ export async function parseProviderSources(
             // later grows into a parent; re-parsing it then promotes its
             // role to `root` here, never silently drops the field.
             if (sourceLineage) existingEntry.lineage = sourceLineage
+            if (sessionTitle) existingEntry.title = sessionTitle
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(source.durable ? { durable: true } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(source.durable ? { durable: true } : {}) }
           }
         } else {
           // Non-durable: overwrite (clearedPaths already deleted stale entry above)
@@ -4344,8 +4346,9 @@ export async function parseProviderSources(
             existingCacheEntry.turns = [...existingCacheEntry.turns, ...turns]
             if (prLinks.length) existingCacheEntry.prLinks = [...new Set([...(existingCacheEntry.prLinks ?? []), ...prLinks])]
             if (sourceLineage) existingCacheEntry.lineage = sourceLineage
+            if (sessionTitle) existingCacheEntry.title = sessionTitle
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
           }
         }
         if (incomplete) {

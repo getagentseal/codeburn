@@ -10,6 +10,7 @@ import https from 'https'
 
 import { extractBashCommands, printedIds, reducedGitCommand, resultCommitIds, runsGitCommit } from '../bash-utils.js'
 import { getCodeburnCacheDir, readExistingTextFile } from '../cache-dir.js'
+import { flatString } from '../content-utils.js'
 import { calculateCost, ownValue } from '../models.js'
 import { daemonHub } from '../quota/antigravity.js'
 import type { CachedCall, CachedFile } from '../session-cache.js'
@@ -2093,6 +2094,14 @@ export function antigravityLineageForSource(filePath: string): SessionLineage | 
   return parent && parent !== id ? { parentSessionId: parent, role: 'child', evidence: 'provider-recorded' } : undefined
 }
 
+// The summary store's title, else the generated title its raw summary holds
+// (#1), trimmed and capped like a Claude Code session title.
+function antigravityTitleForSource(filePath: string): string | undefined {
+  const summary = antigravitySummary(filePath)
+  const title = summary?.title?.trim() || (summary?.raw ? protoFieldText(firstProtoField(parseProtoFields(genMetadataDataBytes(summary.raw)), 1))?.trim() : undefined)
+  return title ? flatString(title.slice(0, 200)) : undefined
+}
+
 type AntigravitySummary = { title: string; parent: string; battle: string; raw: Uint8Array | null }
 
 // The app folder's summary store (conversation_summaries.db beside
@@ -2469,6 +2478,7 @@ export function createAntigravityProvider(): Provider {
     },
 
     copyOrigin: antigravityCopyOrigin,
+    sessionTitle: antigravityTitleForSource,
     copiedCallKeys: antigravityCopiedCallKeys,
 
     async sessionView(session, stored) {

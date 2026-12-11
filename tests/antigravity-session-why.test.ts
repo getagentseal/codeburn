@@ -345,6 +345,27 @@ describe('Antigravity session view', () => {
     expect(why.helperCount).toBe(0)
   })
 
+  it('titles a session from the summary store, capped like a Claude Code title and masked in the view', async () => {
+    if (!isSqliteAvailable()) return
+    const secret = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    for (const id of ['named', 'summarized', 'long', 'untitled']) {
+      createDb(join(conversations, `${id}.db`), { gens: [gen(`${id}-g`, [], '2026-11-20T10:00:10Z')], steps: [prompt(0, '2026-11-20T10:00:00Z', 'p')] })
+    }
+    const { DatabaseSync: Database } = requireForTest('node:sqlite')
+    const db = new Database(join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db')) as TestDb
+    db.exec('CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "", parent_conversation_id text NOT NULL DEFAULT "", battle_id text NOT NULL DEFAULT "", raw_summary blob, PRIMARY KEY (conversation_id))')
+    const insert = db.prepare('INSERT INTO conversation_summaries (conversation_id, title, raw_summary) VALUES (?, ?, ?)')
+    insert.run('named', `  Fix login with ${secret}  `, msg([1, 'generated title']))
+    insert.run('summarized', '', msg([1, 'Add the widget'], [2, 'other text']))
+    insert.run('long', 'x'.repeat(300), null)
+    insert.run('untitled', '', null)
+    db.close()
+    const titles = await Promise.all(['named', 'summarized', 'long', 'untitled'].map(async id => (await stored(id)).title))
+    expect(titles).toEqual([`Fix login with ${secret}`, 'Add the widget', 'x'.repeat(200), undefined])
+    const why = await view('named')
+    expect(why.title).toBe('Fix login with sk-••••')
+  })
+
   it('produces only the findings stored data supports', async () => {
     if (!isSqliteAvailable()) return
     writeConversation()
