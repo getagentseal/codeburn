@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { basename } from 'path'
 import stripAnsi from 'strip-ansi'
-import { extractBashCommands, isReadShapedBashCommand } from '../src/bash-utils.js'
+import { extractBashCommands, gitSubcommand, isReadShapedBashCommand } from '../src/bash-utils.js'
 import { BASH_TOOLS } from '../src/classifier.js'
 
 describe('extractBashCommands', () => {
@@ -334,5 +334,21 @@ describe('isReadShapedBashCommand (#941)', () => {
     expect(isReadShapedBashCommand('cat <<< "x"\nrm -rf y')).toBe(false)
     expect(isReadShapedBashCommand('cat x \\\n  y')).toBe(true)
     expect(isReadShapedBashCommand('ls\n# then\npwd')).toBe(true)
+  })
+})
+
+describe('gitSubcommand', () => {
+  it('passes over -c values however they are quoted', () => {
+    const shapes: Array<[string, { name: string; dirs: string[] }]> = [
+      ['git -c user.name="A B" commit -m "feat: x"', { name: 'commit', dirs: [] }],
+      ['git -c http.extraheader="AUTHORIZATION: bearer x" commit -m "feat: x"', { name: 'commit', dirs: [] }],
+      ['git -c "a.b=c d" -C /r commit -m "feat: fully quoted"', { name: 'commit', dirs: ['/r'] }],
+      ["git -c 'a.b=c d' commit -m \"feat: single quoted\"", { name: 'commit', dirs: [] }],
+      ['git -c a.b=c=d commit -m "feat: equals"', { name: 'commit', dirs: [] }],
+      ['git -c k=v commit -m "feat: x"', { name: 'commit', dirs: [] }],
+    ]
+    for (const [command, expected] of shapes) {
+      expect(gitSubcommand(command.slice('git'.length)), command).toMatchObject(expected)
+    }
   })
 })
