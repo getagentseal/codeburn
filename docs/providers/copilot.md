@@ -65,7 +65,8 @@ names the project), and write no `assistant_usage_events` rows. Copilot CLI
   calls become turns when a report is served, so the figures do not depend on
   how often or in what order a growing or shrinking journal was read. Under a
   date range only the events inside it join their call, so two adjacent ranges
-  split a call's output between them and lose none. Events cached by an older
+  split a call's output between them and lose none. The part without the
+  call's first event keeps its tokens and cost but does not count as a call. Events cached by an older
   parser carry no ids and serve as before until their journal is read again.
 - **Exact after the session ends.** The `session.shutdown` rollup is the only
   token record. When no `assistant.message` in a leg carried `outputTokens`, the

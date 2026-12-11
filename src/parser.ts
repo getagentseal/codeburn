@@ -3327,9 +3327,17 @@ function isBilledStoreRow(c: CachedCall): boolean {
 // growing or shrinking journal was parsed. Events cached without the ids
 // (an older parser, source gone) serve as cached. Under a date range only the
 // events inside it join their call, so two adjacent ranges split a call's
-// events between them and lose none.
+// events between them and lose none; the part without the call's first event
+// keeps its tokens and cost but weighs nothing as a call.
 function groupCopilotJournalTurns(turns: CachedTurn[], dateRange?: DateRange): CachedTurn[] {
   if (!turns.some(t => t.calls.some(c => c.apiCallId || c.interactionKey))) return turns
+  const headInRange = new Map<string, boolean>()
+  if (dateRange) {
+    for (const t of turns) for (const c of t.calls) {
+      const apiKey = c.apiCallId ? `${c.model}\n${c.apiCallId}` : ''
+      if (apiKey && !headInRange.has(apiKey)) headInRange.set(apiKey, callsInRange([c], dateRange) !== null)
+    }
+  }
   const out: CachedTurn[] = []
   const callByApi = new Map<string, CachedCall>()
   const turnByPrompt = new Map<string, CachedTurn>()
@@ -3350,6 +3358,7 @@ function groupCopilotJournalTurns(turns: CachedTurn[], dateRange?: DateRange): C
       const call = c.apiCallId
         ? { ...c, usage: { ...c.usage }, tools: [...c.tools], bashCommands: [...c.bashCommands], skills: [...c.skills] }
         : c
+      if (callKey === apiKey && headInRange.get(apiKey) === false) call.supplementaryAccounting = true
       if (callKey) callByApi.set(callKey, call)
       let turn = c.interactionKey ? turnByPrompt.get(c.interactionKey) : own
       if (!turn) {

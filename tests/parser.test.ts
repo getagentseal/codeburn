@@ -4104,10 +4104,10 @@ describe.skipIf(!isSqliteAvailable())('(af) Copilot journal events grouped at se
     const range = async (start: number, end: number) => {
       clearSessionCache()
       const s = (await parseAllSessions({ start: new Date(base + start * 1000), end: new Date(base + end * 1000) }, 'copilot')).flatMap(p => p.sessions).find(x => x.sessionId === 's1')
-      return s?.totalOutputTokens ?? 0
+      return { calls: s?.apiCalls ?? 0, output: s?.totalOutputTokens ?? 0 }
     }
-    expect([await range(0, 10.999), await range(11, 3600)]).toEqual([10, 20])
-    expect(await range(0, 3600)).toBe(30)
+    expect([await range(0, 10.999), await range(11, 3600)]).toEqual([{ calls: 1, output: 10 }, { calls: 0, output: 20 }])
+    expect(await range(0, 3600)).toEqual({ calls: 1, output: 30 })
   })
 
   it('keeps a prompt one turn when its user message is written after its first call', async () => {
