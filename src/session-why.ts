@@ -180,6 +180,77 @@ function cutAt(s: string, n: number): string {
 const FIELD_CHARS = 4000
 const redactField = (s: string) => (s.length > FIELD_CHARS ? redact(cutAt(s, FIELD_CHARS)) + '…' : redact(s))
 
+// redact, also giving each output character's index in text (-1 for mask
+// characters) and which characters of text a mask took the place of.
+function redactTracked(text: string): { out: string; from: number[]; masked: Uint8Array } {
+  let out = text
+  let from = Array.from({ length: text.length }, (_, i) => i)
+  const masked = new Uint8Array(text.length)
+  for (const [re, rep] of SECRET_PATTERNS) {
+    let next = ''
+    const nextFrom: number[] = []
+    let last = 0
+    const keep = (a: number, b: number) => { next += out.slice(a, b); for (let i = a; i < b; i++) nextFrom.push(from[i]!) }
+    for (const m of out.matchAll(new RegExp(re.source, re.flags + 'd'))) {
+      keep(last, m.index)
+      const groups = new Set<number>()
+      for (const part of rep.split(/(\$\d)/)) {
+        const g = /^\$(\d)$/.exec(part)
+        const span = g ? m.indices![Number(g[1])] : undefined
+        if (span) { keep(span[0], span[1]); for (let i = span[0]; i < span[1]; i++) groups.add(i) }
+        else if (!g) { next += part; for (let i = 0; i < part.length; i++) nextFrom.push(-1) }
+      }
+      for (let i = m.index; i < m.index + m[0].length; i++) if (!groups.has(i) && from[i]! >= 0) masked[from[i]!] = 1
+      last = m.index + m[0].length
+    }
+    keep(last, out.length)
+    out = next
+    from = nextFrom
+  }
+  return { out, from, masked }
+}
+
+// A diff shows two texts: the old one (context and removed lines) and the new one
+// (context and added lines), each without its prefixes. The shown diff is masked as
+// a whole, as redact does, and every character that masking the old or the new
+// text masks is masked in it too.
+function redactDiff(shown: string): string {
+  const whole = redactTracked(shown)
+  const more = new Uint8Array(shown.length)
+  let any = false
+  const sides = [{ text: '', at: [] as number[] }, { text: '', at: [] as number[] }]
+  const flush = () => {
+    for (const side of sides) {
+      const { masked } = redactTracked(side.text)
+      side.at.forEach((pos, i) => { if (masked[i] && pos >= 0 && !whole.masked[pos]) { more[pos] = 1; any = true } })
+      side.text = ''
+      side.at = []
+    }
+  }
+  let offset = 0
+  for (const line of shown.split('\n')) {
+    const p = line.charAt(0)
+    if (p === ' ' || p === '-' || p === '+') {
+      for (const [k, side] of sides.entries()) {
+        if (p === (k ? '-' : '+')) continue
+        if (side.at.length) { side.text += '\n'; side.at.push(-1) }
+        side.text += line.slice(1)
+        for (let i = 1; i < line.length; i++) side.at.push(offset + i)
+      }
+    } else flush()
+    offset += line.length + 1
+  }
+  flush()
+  if (!any) return whole.out
+  let out = ''
+  for (let i = 0; i < whole.out.length; i++) {
+    const pos = whole.from[i]!
+    if (pos >= 0 && more[pos]) { if (!(i > 0 && whole.from[i - 1]! >= 0 && more[whole.from[i - 1]!])) out += '••••' }
+    else out += whole.out[i]
+  }
+  return out
+}
+
 // JSON escapes (\n, \") hide line starts and quotes from the patterns, so each
 // string, the last one possibly cut short, is masked as its own text.
 const redactJsonStrings = (j: string) => j.replace(/"((?:[^"\\\n]|\\.)*)("?)/g, (t, body: string, close: string) => {
@@ -532,11 +603,11 @@ function toolDetail(name: string, input: Record<string, unknown>, res: Result | 
   if (name === 'Edit' || name === 'MultiEdit') {
     const patch = Array.isArray(tur['structuredPatch']) ? tur['structuredPatch'] as Array<{ oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }> : []
     const diff = patch.flatMap(h => [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...(Array.isArray(h.lines) ? h.lines : [])]).join('\n')
-    return { path: str(input['file_path']), diff: redact(capHead(diff, 60)), ...(res?.isError ? { output: redact(capTail(out)) } : {}) }
+    return { path: str(input['file_path']), diff: redactDiff(capHead(diff, 60)), ...(res?.isError ? { output: redact(capTail(out)) } : {}) }
   }
   if (name === 'Write') {
     const c = str(input['content'])
-    return { path: str(input['file_path']), lines: c.split('\n').length, diff: redact(capHead(c.split('\n').slice(0, 14).map(l => '+' + l).join('\n'), 14)) }
+    return { path: str(input['file_path']), lines: c.split('\n').length, diff: redactDiff(capHead(c.split('\n').slice(0, 14).map(l => '+' + l).join('\n'), 14)) }
   }
   if (name === 'Read') {
     const f = (tur['file'] ?? {}) as { numLines?: number }
