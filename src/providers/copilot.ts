@@ -1989,8 +1989,13 @@ function createJsonlParser(
           // behaviour — OTel data (below) replaces it when available.
           const costUSD = calculateCost(currentModel, 0, outputTokens, 0, 0, 0)
           const parentToolCallId = (msgData as { parentToolCallId?: unknown }).parentToolCallId
+          const agentId = isTranscript ? undefined : (event as { agentId?: unknown }).agentId
           const subagentType = isTranscript ? currentSubagentType()
-            : (event as { agentId?: unknown }).agentId && typeof parentToolCallId === 'string' ? helperTypes.get(parentToolCallId) : undefined
+            : agentId && typeof parentToolCallId === 'string' ? helperTypes.get(parentToolCallId) : undefined
+          // Which helper run made the call, as an opaque id: the run's starting
+          // request id, else the agent id, hashed.
+          const runId = typeof parentToolCallId === 'string' && parentToolCallId ? parentToolCallId : typeof agentId === 'string' ? agentId : ''
+          const helperRun = agentId && runId ? fnv1a64(`helper\0${runId}`) : undefined
           const apiCallId = !isTranscript && typeof msgData.apiCallId === 'string' ? msgData.apiCallId : ''
           const interactionId = !isTranscript && typeof msgData.interactionId === 'string' ? msgData.interactionId : ''
           const prompt = interactionId ? prompts.get(interactionId) ?? { reuse: 0, prompted: false, called: false } : undefined
@@ -2029,6 +2034,7 @@ function createJsonlParser(
             deduplicationKey: dedupKey,
             userMessage,
             ...(apiCallId ? { apiCallId } : {}),
+            ...(helperRun ? { helperRun } : {}),
             ...(prompt ? { interactionKey: prompt.reuse ? `${interactionId}#${prompt.reuse}` : interactionId } : {}),
           }
           if (currentBranch) call.gitBranch = currentBranch
@@ -2065,6 +2071,9 @@ function createJsonlParser(
       if (!isTranscript) {
         sessionCwd ||= await readSessionFile(join(dirname(source.path), 'workspace.yaml')).then(yaml => parseCwd(yaml ?? '') ?? '', () => '')
         if (sessionCwd) for (const call of out) call.workingDirectory = sessionCwd
+        // The session's project rides on its calls, so a read of stored data
+        // alone (the session view) names it as the report does.
+        for (const call of out) call.project ??= source.project
       }
       yield* out
     },
@@ -3992,6 +4001,10 @@ export function createCopilotProvider(
     displayName: 'Copilot',
     durableSources: true,
     sessionTitle: (sourcePath: string) => copilotSide(() => cliSessionTitle(sourcePath, getSessionStoreDbPath(sessionStoreDb))),
+
+    async sessionView(session) {
+      return (await import('./copilot-session-why.js')).copilotSessionWhy(session)
+    },
 
     // Every directory discovery scans, resolved the same way. Besides the
     // doctor, a resident process's root watchers are built from these — a

@@ -1,0 +1,314 @@
+// The session view of a Copilot CLI session, built from stored session data.
+import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { clearSessionCache, parseAllSessions, readSessionsInMemory } from '../src/parser.js'
+import { redact, redactField, runSessionWhy, shellCommandDetail, toolLabel, type SessionWhy, type WhyStep } from '../src/session-why.js'
+import { aggregateSessions } from '../src/sessions-report.js'
+import { isSqliteAvailable } from '../src/sqlite.js'
+import type { SessionSummary } from '../src/types.js'
+
+// The session view's in-memory read, counted per provider.
+vi.mock('../src/parser.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/parser.js')>()
+  return { ...actual, readSessionsInMemory: vi.fn(actual.readSessionsInMemory) }
+})
+
+const requireForTest = createRequire(import.meta.url)
+type TestDb = { exec(sql: string): void; prepare(sql: string): { run(...params: unknown[]): void }; close(): void }
+
+const SID = '6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
+const MODEL = 'claude-sonnet-4.5'
+const SECRET = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
+const base = Date.UTC(2026, 10, 20, 9, 0, 0)
+const at = (sec: number) => new Date(base + sec * 1000).toISOString()
+const ev = (type: string, sec: number, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ type, timestamp: at(sec), id: `${type}-${sec}`, data, ...extra })
+const req = (toolCallId: string, name: string, args: Record<string, unknown>) => ({ toolCallId, name, arguments: args, intentionSummary: 'INTENT-SENTINEL' })
+
+let root: string
+let folder: string
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'codeburn-copilot-why-'))
+  folder = join(root, 'work', 'app')
+  vi.stubEnv('HOME', root)
+  vi.stubEnv('USERPROFILE', root)
+  vi.stubEnv('CODEBURN_CACHE_DIR', join(root, 'cache'))
+  vi.stubEnv('CLAUDE_CONFIG_DIR', join(root, 'no-claude'))
+  vi.stubEnv('CODEBURN_DESKTOP_SESSIONS_DIR', join(root, 'no-desktop'))
+  vi.stubEnv('CODEBURN_COPILOT_SESSION_STATE_DIR', join(root, 'state'))
+  vi.stubEnv('CODEBURN_COPILOT_SESSION_STORE_DB', join(root, 'store.db'))
+  vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '1')
+  vi.stubEnv('CODEBURN_COPILOT_WS_STORAGE_DIR', join(root, 'no-ws'))
+  vi.stubEnv('CODEBURN_COPILOT_GLOBAL_STORAGE_DIR', join(root, 'no-global'))
+  vi.stubEnv('CODEBURN_COPILOT_JETBRAINS_DIR', join(root, 'no-jb'))
+  clearSessionCache()
+})
+
+afterEach(async () => {
+  vi.restoreAllMocks()
+  clearSessionCache()
+  vi.unstubAllEnvs()
+  await rm(root, { recursive: true, force: true })
+})
+
+async function writeSession(lines: string[]): Promise<void> {
+  const dir = join(root, 'state', SID)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'workspace.yaml'), `id: ${SID}\ncwd: ${folder}\nname: Fix login ${SECRET}\n`)
+  await writeFile(join(dir, 'events.jsonl'), lines.join('\n') + '\n')
+}
+
+function writeStore(rows: Array<{ sec: number; input: number; cacheRead: number; output: number; nano: number | null; durationMs: number }>): void {
+  const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+  const db = new DatabaseSync(join(root, 'store.db'))
+  db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, created_at TEXT, summary TEXT);
+    CREATE TABLE assistant_usage_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, model TEXT NOT NULL,
+      input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER,
+      created_at TEXT, total_nano_aiu INTEGER, request_multiplier REAL, initiator TEXT, duration_ms INTEGER);`)
+  db.prepare(`INSERT INTO sessions (id, cwd) VALUES (?, ?)`).run(SID, folder)
+  for (const r of rows) {
+    db.prepare(`INSERT INTO assistant_usage_events (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, total_nano_aiu, request_multiplier, duration_ms)
+      VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, 1, ?)`).run(SID, MODEL, r.input, r.output, r.cacheRead, at(r.sec), r.nano, r.durationMs)
+  }
+  db.close()
+}
+
+// Prompt 1: one API call streamed as two events (view + failing shell, then an
+// edit), and two runs of one helper type; prompt 2: one call.
+function journal(): string[] {
+  return [
+    ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder, branch: 'main' } }),
+    ev('user.message', 5, { content: `log in with ${SECRET} please`, interactionId: 'i1' }),
+    ev('assistant.message', 10, { messageId: 'm1', apiCallId: 'a', interactionId: 'i1', toolRequests: [
+      req('t1', 'view', { path: join(folder, 'src', 'app.ts') }),
+      req('t2', 'bash', { command: `git status && echo ${SECRET}` }),
+    ] }),
+    ev('tool.execution_start', 11, { toolCallId: 't1' }),
+    ev('tool.execution_complete', 12, { toolCallId: 't1', success: true, result: { content: 'x'.repeat(240), detailedContent: 'RESULT-SENTINEL' } }),
+    ev('tool.execution_start', 13, { toolCallId: 't2' }),
+    ev('tool.execution_complete', 16, { toolCallId: 't2', success: true, shellExecution: { exitCode: 2 }, result: { content: 'OUTPUT-SENTINEL' } }),
+    ev('assistant.message', 17, { messageId: 'm2', apiCallId: 'a', interactionId: 'i1', toolRequests: [req('t3', 'edit', { path: join(folder, 'src', 'app.ts') })] }),
+    ev('tool.execution_complete', 18, { toolCallId: 't3', success: false, error: { code: 'denied', message: 'ERROR-SENTINEL' } }),
+    ev('subagent.started', 20, { toolCallId: 'c9', agentType: 'explore', agentName: 'explore' }),
+    ev('assistant.message', 21, { messageId: 'h1', apiCallId: 'ha', interactionId: 'i1', parentToolCallId: 'c9', toolRequests: [req('t4', 'view', { path: join(folder, 'README.md') })] }, { agentId: 'agent-1' }),
+    ev('tool.execution_start', 22, { toolCallId: 't4' }),
+    ev('tool.execution_complete', 23, { toolCallId: 't4', success: true, result: { content: 'y'.repeat(50) } }),
+    ev('assistant.message', 24, { messageId: 'h2', apiCallId: 'hb', interactionId: 'i1', parentToolCallId: 'c9', toolRequests: [] }, { agentId: 'agent-1' }),
+    ev('subagent.started', 30, { toolCallId: 'c10', agentType: 'explore', agentName: 'explore' }),
+    ev('assistant.message', 31, { messageId: 'h3', apiCallId: 'hc', interactionId: 'i1', parentToolCallId: 'c10', toolRequests: [] }, { agentId: 'agent-2' }),
+    ev('user.message', 60, { content: 'now the tests', interactionId: 'i2' }),
+    ev('assistant.message', 70, { messageId: 'm3', apiCallId: 'b', interactionId: 'i2', toolRequests: [req('t5', 'bash', { command: 'npm test' })] }),
+  ]
+}
+
+const ROWS = [
+  { sec: 17.5, input: 12_000, cacheRead: 10_000, output: 400, nano: 3_000_000_000, durationMs: 6_000 },
+  { sec: 21.5, input: 5_000, cacheRead: 4_000, output: 100, nano: null, durationMs: 1_500 },
+  { sec: 24.5, input: 5_500, cacheRead: 4_500, output: 80, nano: null, durationMs: 1_000 },
+  { sec: 31.5, input: 3_000, cacheRead: 2_000, output: 60, nano: null, durationMs: 900 },
+  { sec: 70.5, input: 8_000, cacheRead: 7_000, output: 200, nano: null, durationMs: 2_000 },
+]
+
+async function run(id: string): Promise<{ code: number; out: string; err: string }> {
+  let out = ''
+  let err = ''
+  vi.spyOn(process.stdout, 'write').mockImplementation(chunk => { out += String(chunk); return true })
+  vi.spyOn(process.stderr, 'write').mockImplementation(chunk => { err += String(chunk); return true })
+  const code = await runSessionWhy(id, 'json')
+  vi.restoreAllMocks()
+  return { code, out, err }
+}
+
+async function view(): Promise<SessionWhy> {
+  const { code, out } = await run(SID)
+  expect(code).toBe(0)
+  return JSON.parse(out) as SessionWhy
+}
+
+async function reported(): Promise<SessionSummary> {
+  clearSessionCache()
+  return (await parseAllSessions(undefined, 'copilot')).flatMap(p => p.sessions).find(s => s.sessionId === SID)!
+}
+
+async function snapshot(dir: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {}
+  for (const e of await readdir(dir, { withFileTypes: true, recursive: true }).catch(() => [])) {
+    if (!e.isFile()) continue
+    const path = join(e.parentPath, e.name)
+    out[path] = createHash('sha256').update(await readFile(path)).digest('hex')
+  }
+  return out
+}
+
+const numbersIn = (value: unknown): number[] =>
+  typeof value === 'number' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(numbersIn) : []
+
+describe.skipIf(!isSqliteAvailable())('copilot session view', () => {
+  it('opens a Copilot CLI session with the report\'s totals, and gives a missing id the no-match error', async () => {
+    await writeSession(journal())
+    writeStore(ROWS)
+    const s = await reported()
+    const why = await view()
+    expect(why).toMatchObject({ sessionId: SID, project: 'app', endedAt: s.lastTimestamp })
+    expect(why.title).toContain('Fix login')
+    expect(why.title).not.toContain(SECRET)
+    expect(why.startedAt).toBe(s.firstTimestamp)
+
+    const helpers = why.turns.flatMap(t => t.helpers)
+    expect(why.cost + why.helperCost).toBeCloseTo(s.totalCostUSD, 12)
+    expect(why.calls + helpers.reduce((n, h) => n + h.calls, 0)).toBe(s.apiCalls)
+    const tokens = [why.tokens, ...helpers.map(h => h.tokens)]
+    expect(tokens.reduce((n, t) => n + t.input, 0)).toBe(s.totalInputTokens)
+    expect(tokens.reduce((n, t) => n + t.output, 0)).toBe(s.totalOutputTokens)
+    expect(tokens.reduce((n, t) => n + t.cacheRead, 0)).toBe(s.totalCacheReadTokens)
+    expect(tokens.reduce((n, t) => n + t.cacheWrite, 0)).toBe(s.totalCacheWriteTokens)
+    expect(why.models.map(m => m.model)).toEqual(['Sonnet 4.5'])
+
+    expect(why.turns.map(t => [t.prompt.text.includes(SECRET), t.cost + t.helperCost])).toEqual(
+      s.turns.map(t => [false, expect.closeTo(t.assistantCalls.reduce((n, c) => n + c.costUSD, 0), 12)]))
+    expect(why.turns.map(t => t.calls + t.helpers.reduce((n, h) => n + h.calls, 0))).toEqual(
+      s.turns.map(t => t.assistantCalls.filter(c => !c.supplementaryAccounting).length))
+    expect(why.turns[0]!.prompt.text).toMatch(/^log in with .* please$/)
+
+    expect((await run('no-such-session')).code).toBe(1)
+    expect((await run('no-such-session')).err).toContain('no session that --why can read matches')
+  })
+
+  it('draws each call as a model step with its tools, failures, times and sizes, and each helper run once', async () => {
+    await writeSession(journal())
+    writeStore(ROWS)
+    const why = await view()
+    const [first, second] = why.turns
+    const steps = first!.steps
+    expect(steps.map(st => st.kind)).toEqual(['model', 'tool', 'tool', 'tool'])
+    const model = steps[0] as Extract<WhyStep, { kind: 'model' }>
+    expect(model).toMatchObject({ model: 'Sonnet 4.5', start: 0, end: 6000, tokens: { input: 2000, output: 400, cacheRead: 10_000, cacheWrite: 0 }, toolCalls: 3 })
+    expect(model.cost).toBeCloseTo(0.03, 12)
+    const [view1, shell, edit] = steps.slice(1) as Array<Extract<WhyStep, { kind: 'tool' }>>
+    expect(view1).toMatchObject({ name: 'Read', label: 'app.ts', start: 1000, end: 2000, isError: false, resultChars: 240, detail: { path: join(folder, 'src', 'app.ts') } })
+    expect(shell).toMatchObject({ name: 'Bash', start: 3000, end: 6000, isError: true, resultChars: 15,
+      error: { exitCode: 2, cause: 'non-zero exit', location: null, secondary: [] } })
+    expect(shell!.label).toBe(redactField(toolLabel('Bash', { command: `git status && echo ${SECRET}` })))
+    expect(shell!.detail).toEqual({ command: shellCommandDetail(`git status && echo ${SECRET}`) })
+    expect(JSON.stringify(shell)).not.toContain(SECRET)
+    expect(edit).toMatchObject({ name: 'Edit', label: 'app.ts', isError: true, error: { exitCode: null, cause: 'denied', location: null, secondary: [] } })
+    expect(edit!.start).toBe(edit!.end)
+
+    expect(first!.helpers.map(h => [h.agentType, h.calls, h.models, h.description, h.task])).toEqual([
+      ['explore', 2, ['Sonnet 4.5'], '', ''],
+      ['explore', 1, ['Sonnet 4.5'], '', ''],
+    ])
+    const helper = first!.helpers[0]!
+    expect(helper.delegatedAt).toBe(at(21))
+    expect(helper.steps.map(st => [st.kind, st.start, st.end])).toEqual([['model', 0, 1500], ['tool', 1000, 2000], ['model', 3000, 4000]])
+    expect(first!.helperCost).toBeCloseTo(first!.helpers.reduce((n, h) => n + h.cost, 0), 12)
+    expect(second!.steps.map(st => st.kind)).toEqual(['model', 'tool'])
+
+    const text = JSON.stringify(why)
+    for (const hidden of ['RESULT-SENTINEL', 'OUTPUT-SENTINEL', 'ERROR-SENTINEL', 'INTENT-SENTINEL', SECRET]) expect(text).not.toContain(hidden)
+    expect(text).not.toContain('"output":"')
+    expect(numbersIn(why).every(n => Number.isFinite(n) && n >= 0)).toBe(true)
+  })
+
+  for (const [stored, withStore] of [[true, true], [true, false], [false, true], [false, false]]) {
+    it(`names the session, its title, start and end as the sessions list does (${stored ? 'stored' : 'read in memory'}, ${withStore ? 'with' : 'without'} store rows)`, async () => {
+      folder = join(root, 'work', 'view-repo')
+      await writeSession(journal())
+      if (withStore) writeStore(ROWS)
+      const rows = aggregateSessions((clearSessionCache(), await parseAllSessions(undefined, 'copilot')))
+      const row = rows.find(r => r.sessionId === SID)!
+      expect(row.project).toBe('view-repo')
+      if (!stored) await rm(join(root, 'cache'), { recursive: true, force: true })
+      clearSessionCache()
+      const why = await view()
+      expect({ project: why.project, title: why.title, startedAt: why.startedAt, endedAt: why.endedAt })
+        .toEqual({ project: row.project, title: redact(row.title), startedAt: row.startedAt, endedAt: row.endedAt })
+      // Own calls plus helper calls are the list row, for the session and each prompt.
+      const helpers = why.turns.flatMap(t => t.helpers)
+      expect(why.cost + why.helperCost).toBeCloseTo(row.cost, 12)
+      expect(why.calls + helpers.reduce((n, h) => n + h.calls, 0)).toBe(row.calls)
+      expect(helpers.length).toBe(2)
+    })
+  }
+
+  it('marks no step for a user abort and lists no compaction', async () => {
+    await writeSession([
+      ...journal().slice(0, 3),
+      JSON.stringify({ type: 'assistant.turn_start', timestamp: at(9), id: 'ts-1', data: {} }),
+      ...journal().slice(3),
+      JSON.stringify({ type: 'abort', timestamp: at(19), id: 'ab-1', parentId: 'ts-1', data: { reason: 'user_initiated' } }),
+    ])
+    writeStore(ROWS)
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(join(root, 'store.db'))
+    db.prepare(`INSERT INTO assistant_usage_events (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at, initiator)
+      VALUES (?, ?, 3000, 500, 0, 0, 0, ?, 'compaction')`).run(SID, MODEL, at(50))
+    db.close()
+    const why = await view()
+    const tools = why.turns.flatMap(t => [...t.steps, ...t.helpers.flatMap(h => h.steps)]).filter(st => st.kind === 'tool')
+    expect(tools.filter(st => st.isError).map(st => st.kind === 'tool' && st.error?.cause)).toEqual(['non-zero exit', 'denied'])
+    expect(why.turns.flatMap(t => t.compactions)).toEqual([])
+  })
+
+  it('opens a stored session without reading any provider\'s files in memory, even with an Antigravity conversation on disk', async () => {
+    await writeSession(journal())
+    writeStore(ROWS)
+    await reported()
+    const conversations = join(root, '.gemini', 'antigravity-cli', 'conversations')
+    await mkdir(conversations, { recursive: true })
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => TestDb }
+    const db = new DatabaseSync(join(conversations, 'other.db'))
+    db.exec('CREATE TABLE gen_metadata (idx integer, data blob, size integer NOT NULL DEFAULT 0, PRIMARY KEY (idx)); CREATE TABLE steps (idx integer, step_type integer, status integer, metadata blob, step_payload blob, PRIMARY KEY (idx))')
+    db.close()
+    vi.mocked(readSessionsInMemory).mockClear()
+    clearSessionCache()
+    expect((await view()).sessionId).toBe(SID)
+    expect(vi.mocked(readSessionsInMemory).mock.calls).toEqual([])
+
+    const missing = await run('no-such-session')
+    expect(missing.code).toBe(1)
+    expect(vi.mocked(readSessionsInMemory).mock.calls.map(([name]) => name)).toEqual(expect.arrayContaining(['antigravity', 'copilot']))
+  })
+
+  it('opens without writing or deleting anything in the cache folder', async () => {
+    await writeSession(journal())
+    writeStore(ROWS)
+    await reported()
+    const before = await snapshot(join(root, 'cache'))
+    clearSessionCache()
+    await view()
+    expect(await snapshot(join(root, 'cache'))).toEqual(before)
+  })
+
+  it('opens a session no refresh has stored yet without writing a cache', async () => {
+    await writeSession(journal())
+    writeStore(ROWS)
+    const why = await view()
+    expect(why.sessionId).toBe(SID)
+    expect(await snapshot(join(root, 'cache'))).toEqual({})
+  })
+
+  it('builds the view of a large journal well under a second', async () => {
+    const lines = [ev('session.start', 0, { selectedModel: MODEL, context: { cwd: folder } })]
+    for (let i = 0; i < 4000; i++) {
+      lines.push(ev('user.message', 10 * i, { content: `p${i}`, interactionId: `i${i}` }))
+      lines.push(ev('assistant.message', 10 * i + 1, { messageId: `m${i}`, apiCallId: `a${i}`, interactionId: `i${i}`, outputTokens: 20, toolRequests: [req(`t${i}`, 'bash', { command: `echo ${i}` })] }))
+      lines.push(ev('tool.execution_start', 10 * i + 2, { toolCallId: `t${i}` }))
+      lines.push(ev('tool.execution_complete', 10 * i + 3, { toolCallId: `t${i}`, success: true, result: { content: 'z'.repeat(300) } }))
+    }
+    await writeSession(lines)
+    await reported()
+    clearSessionCache()
+    const t0 = performance.now()
+    const why = await view()
+    expect(why.turns).toHaveLength(4000)
+    expect(performance.now() - t0).toBeLessThan(1000)
+  }, 60_000)
+})

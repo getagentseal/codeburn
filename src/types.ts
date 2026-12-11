@@ -182,6 +182,10 @@ export type ParsedApiCall = {
   /// recorded; it groups the report, and yield leaves it out.
   projectFromSteps?: true
   generationMs?: number
+  /// Copilot CLI: an opaque id of the helper run that made this call.
+  helperRun?: string
+  /// Copilot store rows: the key of the served call this row is the record of.
+  twinOf?: string
   /// Supplementary accounting: this call's tokens/cost are real but the call is
   /// not a distinct behavioral request (copilot shutdown rollups and store rows
   /// that pair with an already-counted per-turn call; Hermes observation-time

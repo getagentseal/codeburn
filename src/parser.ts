@@ -3051,6 +3051,7 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.initiator ? { initiator: call.initiator } : {}),
     ...(call.apiCallId ? { apiCallId: call.apiCallId } : {}),
     ...(call.interactionKey ? { interactionKey: call.interactionKey } : {}),
+    ...(call.helperRun ? { helperRun: call.helperRun } : {}),
     ...(call.supplementaryAccounting ? { supplementaryAccounting: true } : {}),
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
@@ -3243,6 +3244,8 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     ...(call.failure ? { failure: call.failure } : {}),
     ...(call.projectFromSteps ? { projectFromSteps: true as const } : {}),
     ...(call.generationMs !== undefined ? { generationMs: call.generationMs } : {}),
+    ...(call.helperRun ? { helperRun: call.helperRun } : {}),
+    ...(call.twinOf ? { twinOf: call.twinOf } : {}),
     ...(call.locAdded ? { locAdded: call.locAdded } : {}),
     ...(call.locRemoved ? { locRemoved: call.locRemoved } : {}),
     ...(call.interrupted ? { interrupted: true } : {}),
@@ -4619,6 +4622,7 @@ export async function parseProviderSources(
     turnOwnedOutputKeys: Set<string>
     billedTwinKeys: Set<string>
     twinGenerationMs: Map<string, number>
+    twinOfRow: Map<string, string>
     sessionProject: Map<string, string>
     storeProject: Map<string, string>
     nanRollupFallbackTs: Map<string, string>
@@ -4641,7 +4645,7 @@ export async function parseProviderSources(
     // One pairing candidate per journal API call, stamped at its first event
     // (an event without an apiCallId is a candidate of its own, as before):
     // whether any of its events carried output, and how serve time finds it.
-    type JournalCall = { ts: number; hasOutput: boolean; twinKey: string }
+    type JournalCall = { ts: number; hasOutput: boolean; twinKey: string; headKey: string }
     const perTurnTs = new Map<string, JournalCall[]>()
     const journalCalls = new Map<string, JournalCall>()
     const sessionProject = new Map<string, string>()
@@ -4751,7 +4755,7 @@ export async function parseProviderSources(
                 call.hasOutput ||= c.usage.outputTokens > 0
                 continue
               }
-              const entry = { ts, hasOutput: c.usage.outputTokens > 0, twinKey: apiKey ? `api:${apiKey}` : c.deduplicationKey }
+              const entry = { ts, hasOutput: c.usage.outputTokens > 0, twinKey: apiKey ? `api:${apiKey}` : c.deduplicationKey, headKey: c.deduplicationKey }
               if (apiKey) journalCalls.set(apiKey, entry)
               const list = perTurnTs.get(aggKey) ?? []
               list.push(entry)
@@ -4822,6 +4826,9 @@ export async function parseProviderSources(
     const billedTwinKeys = new Set<string>()
     // A paired row's request time moves to its journal call, so it counts once.
     const twinGenerationMs = new Map<string, number>()
+    // A paired row names the served call it is the record of (the session view
+    // shows the two as one request).
+    const twinOfRow = new Map<string, string>()
     for (const [aggKey, ids] of storeRowIds) {
       const callTs = perTurnTs.get(aggKey)
       if (!callTs?.length) continue
@@ -4835,6 +4842,7 @@ export async function parseProviderSources(
           supplementaryStoreKeys.add(ids[i]!.dedupKey)
           if (ids[i]!.billed) billedTwinKeys.add(callTs[j]!.twinKey)
           if (ids[i]!.generationMs !== undefined) twinGenerationMs.set(callTs[j]!.twinKey, ids[i]!.generationMs!)
+          twinOfRow.set(ids[i]!.dedupKey, callTs[j]!.headKey)
           if (callTs[j]!.hasOutput && ids[i]!.stamped.output > 0) {
             ids[i]!.stamped.output = 0
             turnOwnedOutputKeys.add(ids[i]!.dedupKey)
@@ -4848,7 +4856,7 @@ export async function parseProviderSources(
         }
       }
     }
-    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, billedTwinKeys, twinGenerationMs, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
+    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, billedTwinKeys, twinGenerationMs, twinOfRow, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
   }
   const copilotServeProject = (sessionId: string): string | undefined =>
     copilotRecon
@@ -4920,6 +4928,8 @@ export async function parseProviderSources(
           const { generationMs: _moved, ...rest } = served
           served = rest
         }
+        const twinOf = copilotRecon.twinOfRow.get(c.deduplicationKey)
+        if (twinOf) served = { ...served, twinOf }
         if (served !== c) {
           kept.push(served)
           changed = true
