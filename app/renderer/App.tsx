@@ -11,7 +11,7 @@ import { SplashThenNudge } from './components/StarNudge'
 import { UpdateBanner } from './components/UpdateBanner'
 import { rangeLabel, TopBar } from './components/TopBar'
 import { Window } from './components/Window'
-import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoTimestamp, primePolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
+import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
 import { readDailyBudget } from './lib/budget'
 import { formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
 import {
@@ -48,7 +48,7 @@ import { OverviewContent, type InvestigateRequest } from './sections/Overview'
 import { OptimizeContent } from './sections/Optimize'
 import { Models } from './sections/Models'
 import { INITIAL_VISIBLE, Sessions, type SessionSort } from './sections/Sessions'
-import { PullRequestsContent } from './sections/PullRequests'
+import { PullRequestsContent, pullRequestsMemoKey } from './sections/PullRequests'
 import { Compare } from './sections/Compare'
 import { PeriodCompare } from './sections/PeriodCompare'
 import { Plans } from './sections/Plans'
@@ -184,7 +184,8 @@ export function selectedReportMemoKeys(
   activeOverviewKey: string,
   disabledProviders: Iterable<string> = readDisabledProviders(),
 ): string[] {
-  if (section === 'overview' || section === 'pullRequests') return [activeOverviewKey]
+  if (section === 'overview') return [activeOverviewKey]
+  if (section === 'pullRequests') return [pullRequestsMemoKey(activeOverviewKey)]
   if (section === 'sessions') return [reportMemoKey('sessions', period, provider, range)]
   if (section === 'spend') return [activeOverviewKey, reportMemoKey('spendflow', period, provider, range)]
   if (section === 'optimize') return [
@@ -469,8 +470,14 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // exact unscoped local overview that produced it so a scoped view cannot leak
   // providers from a different time horizon while its own payload is loading.
   const allProviderOverviewKey = overviewMemoKey('all', period, customRange, null, 'local', new Date())
-  const overview = usePolled<MenubarPayload>(
-    () => scope === 'combined'
+  // Only the Pull Requests page draws the list, so the shared poll asks for it
+  // while that page is shown, under its own key, and runs lean everywhere else.
+  const withPullRequests = section === 'pullRequests'
+  const overviewPollKey = withPullRequests ? pullRequestsMemoKey(activeOverviewKey) : activeOverviewKey
+  const polledOverview = usePolled<MenubarPayload>(
+    () => withPullRequests
+      ? codeburn.getOverview(period, scope === 'combined' ? 'all' : provider, customRange ?? undefined, scope === 'combined' ? undefined : claudeConfigSource, undefined, scope === 'combined' ? 'combined' : undefined, true)
+      : scope === 'combined'
       ? codeburn.getOverview(period, 'all', customRange ?? undefined, undefined, undefined, 'combined')
       : claudeConfigSource
       ? codeburn.getOverview(period, provider, customRange ?? undefined, claudeConfigSource)
@@ -478,8 +485,19 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       ? codeburn.getOverview(period, provider, customRange)
       : codeburn.getOverview(period, provider),
     [period, provider, customRange?.from, customRange?.to, claudeConfigSource, scope],
-    { memoKey: activeOverviewKey },
+    { memoKey: overviewPollKey },
   )
+  // Until the list arrives, the shell keeps showing this selection's lean
+  // payload; only the page's rows wait for the full one.
+  const leanForShell = withPullRequests && (!polledOverview.data || (polledMemoTimestamp(activeOverviewKey) ?? 0) > (polledMemoTimestamp(overviewPollKey) ?? 0))
+    ? readPolledMemo<MenubarPayload>(activeOverviewKey)
+    : undefined
+  useEffect(() => {
+    if (!withPullRequests || !polledOverview.data || polledOverview.dataKey !== overviewPollKey) return
+    const { pullRequests: _list, ...current } = polledOverview.data.current
+    primePolledMemo(activeOverviewKey, { ...polledOverview.data, current })
+  }, [activeOverviewKey, overviewPollKey, polledOverview.data, polledOverview.dataKey, withPullRequests])
+  const overview = leanForShell ? { ...polledOverview, data: leanForShell, dataKey: activeOverviewKey } : polledOverview
   const refreshOverview = overview.refresh
   // A compact, privacy-minimized last exact headline makes a returning launch or
   // an as-yet-unwarmed period useful immediately. It is never presented as the
@@ -493,9 +511,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     // React renders once with the previous hook result before the dependency-
     // change effect clears or swaps it. Never persist that previous payload
     // beneath the newly selected period/provider key.
-    if (!overview.data || overview.dataKey !== activeOverviewKey || customRange || scope !== 'local' || transientProject) return
+    if (!overview.data || overview.dataKey !== overviewPollKey || customRange || scope !== 'local' || transientProject) return
     writeOverviewHeadline(activeOverviewKey, overview.data, overview.lastSuccessAt ?? Date.now())
-  }, [activeOverviewKey, customRange, overview.data, overview.dataKey, overview.lastSuccessAt, scope, transientProject])
+  }, [activeOverviewKey, customRange, overview.data, overview.dataKey, overview.lastSuccessAt, overviewPollKey, scope, transientProject])
 
   useEffect(() => {
     if (overview.data || !headlineSnapshot?.currency) return
@@ -1043,7 +1061,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 // was when that position was committed.
                 <Sessions period={period} provider={provider} range={customRange} refreshToken={refreshToken} detectedProviders={visibleProviderEntries} onProviderChange={onProviderSelect} ready={ready} filters={filters} onFiltersChange={next => commitNav({ filters: next, visibleCount: INITIAL_VISIBLE })} openSessionId={openSessionId} onSessionOpen={key => commitNav({ sessionId: key })} onSessionClose={() => commitNav({ sessionId: null })} sort={nav.sort as SessionSort} onSortChange={value => commitNav({ sort: value, visibleCount: INITIAL_VISIBLE })} visibleCount={nav.visibleCount} onVisibleCountChange={value => commitNav({ visibleCount: value })} />
               ) : section === 'pullRequests' ? (
-                <PullRequestsContent overview={overview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
+                <PullRequestsContent overview={polledOverview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
               ) : section === 'spend' ? (
                 <SpendContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'optimize' ? (

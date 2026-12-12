@@ -330,6 +330,9 @@ export type AggregateOpts = {
   /// true. The desktop app never renders it, so it passes `--no-timeline` to
   /// skip the buildGranularHistory pass on every menubar poll.
   timeline?: boolean
+  /// Build `current.pullRequests`. Defaults to true; the desktop Overview poll
+  /// passes `--no-pull-requests` and asks for the list only on its own page.
+  pullRequests?: boolean
 }
 
 type ConfigOption = { id: string; label: string; path: string }
@@ -1948,18 +1951,20 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Claude-config-scoped path (which replaces scanProjects with one config's
   // sessions) so this stays the genuine unscoped all-provider aggregation.
   if (isAllProviders && !effectivelyScoped) {
-    // One pass yields both rows and totals, so they never disagree.
-    const { rows: prRows, totals: prTotals } = buildPrAttribution(mergeProjectSplits(scanProjects))
-    if (prRows.length > 0) {
-      currentData.pullRequests = {
-        // PRs are user-auditable spend records, so never collapse the tail into
-        // an opaque "Other" bucket. The desktop list scrolls with the page.
-        rows: prRows,
-        distinctCost: prTotals.cost,
-        distinctSessions: prTotals.sessions,
-        attributedCost: prTotals.attributedCost,
-        unattributedCost: prTotals.unattributedCost,
-        ...(prTotals.subagentSessions > 0 ? { subagentSessions: prTotals.subagentSessions } : {}),
+    if (opts.pullRequests !== false) {
+      // One pass yields both rows and totals, so they never disagree.
+      const { rows: prRows, totals: prTotals } = buildPrAttribution(mergeProjectSplits(scanProjects))
+      if (prRows.length > 0) {
+        currentData.pullRequests = {
+          // PRs are user-auditable spend records, so never collapse the tail into
+          // an opaque "Other" bucket. The desktop list scrolls with the page.
+          rows: prRows,
+          distinctCost: prTotals.cost,
+          distinctSessions: prTotals.sessions,
+          attributedCost: prTotals.attributedCost,
+          unattributedCost: prTotals.unattributedCost,
+          ...(prTotals.subagentSessions > 0 ? { subagentSessions: prTotals.subagentSessions } : {}),
+        }
       }
     }
     const branchRows = aggregateByBranch(scanProjects)

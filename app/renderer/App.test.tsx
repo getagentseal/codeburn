@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { App, overviewMemoKey, refreshedLabel, selectedReportMemoKeys, topCategoryByModel, usageSnapshotProps } from './App'
 import { sanitizeProps } from '../electron/telemetry'
-import { __resetPolledMemo, hasPolledMemo, primePolledMemo } from './hooks/usePolled'
+import { __resetPolledMemo, hasPolledMemo, primePolledMemo, readPolledMemo } from './hooks/usePolled'
 import { reportMemoKey } from './lib/reportMemoKey'
 import { setActiveCurrency } from './lib/format'
 import { readOverviewHeadline, writeOverviewHeadline } from './lib/overviewSnapshot'
@@ -327,6 +327,9 @@ describe('App shortcuts', () => {
   it('maps the footer to the selected report instead of reusing Overview freshness', () => {
     expect(selectedReportMemoKeys('sessions', 'week', 'claude', null, 'overview-key'))
       .toEqual(['sessions|week|claude|-||'])
+    // The Overview payload leaves the list out, so the page has its own payload.
+    expect(selectedReportMemoKeys('pullRequests', 'week', 'claude', null, 'overview-key'))
+      .toEqual(['pullRequests|overview-key'])
     expect(selectedReportMemoKeys('spend', 'week', 'claude', null, 'overview-key'))
       .toEqual(['overview-key', 'spendflow|week|claude|-||'])
     expect(selectedReportMemoKeys('optimize', 'week', 'claude', null, 'overview-key'))
@@ -1688,5 +1691,167 @@ describe('refresh indicators', () => {
 
     await waitFor(() => expect(container.querySelector('.refresh-mark.spinning')).toBeNull())
     expect(container.querySelector('.refresh-mark')).not.toBeNull()
+  })
+})
+
+// Foreground status requests on the Pull Requests page, per trigger. The
+// prefetcher's background warms (fifth argument true) are not counted.
+describe('pull request list requests', () => {
+  const withRows = (): MenubarPayload => {
+    const base = overviewPayload()
+    return { ...base, current: { ...base.current, pullRequests: {
+      rows: [{ url: 'https://github.com/o/r/pull/1', label: 'o/r#1', cost: 1, savingsUSD: 0, sessions: 1, calls: 2, firstStarted: '2026-07-01T10:00:00Z', lastEnded: '2026-07-01T11:00:00Z', models: ['sonnet'], categories: [] }],
+      distinctCost: 1, distinctSessions: 1,
+    } } }
+  }
+  // The seventh argument of each foreground call since the last read: true asks for the list.
+  let seen = 0
+  const take = () => {
+    const calls = mocks.getOverview.mock.calls.filter(call => call[4] !== true)
+    const fresh = calls.slice(seen).map(call => (call as unknown[])[6] === true ? 'full' : 'lean')
+    seen = calls.length
+    return fresh
+  }
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+
+  beforeEach(() => {
+    installDefaultMocks()
+    mocks.getOverview.mockReset()
+    mocks.getOverview.mockResolvedValue(withRows())
+    localStorage.clear()
+    localStorage.setItem('codeburn.refreshInterval', '30s')
+    localStorage.setItem('codeburn.defaultPeriod', '30days')
+    __resetPolledMemo()
+    setPlatform('darwin')
+    setVisibility('visible')
+    seen = 0
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    clearPlatform()
+  })
+
+  it('asks for the list only while its page is shown, once per trigger', async () => {
+    vi.useFakeTimers()
+    render(<App />)
+    await settle()
+    const boot = take()
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(screen.getByRole('link', { name: 'o/r#1' })).toBeInTheDocument()
+    const firstOpen = take()
+
+    fireEvent.keyDown(document, { key: 'r', metaKey: true })
+    await settle()
+    const manualRefresh = take()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    const intervalTick = take()
+
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    await settle()
+    const toOverview = take()
+    fireEvent.keyDown(document, { key: 'r', metaKey: true })
+    await settle()
+    const overviewRefresh = take()
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    const backToPullRequests = take()
+
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    await settle()
+    take()
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+    const overviewTick = take()
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    const reopenAfter30s = take()
+
+    const steps = { boot, firstOpen, manualRefresh, intervalTick, toOverview, overviewRefresh, backToPullRequests, overviewTick, reopenAfter30s }
+    // Measured with this test on main 8afda100, where every call carried the list.
+    const mainCounts = { boot: 1, firstOpen: 0, manualRefresh: 1, intervalTick: 1, toOverview: 0, overviewRefresh: 1, backToPullRequests: 0, overviewTick: 1, reopenAfter30s: 0 }
+    // The cost of loading rows on demand: opening the page fetches its rows,
+    // returning to the Overview revalidates its lean payload, and reopening the
+    // page revalidates the list, each only when that key is older than 30s.
+    expect(Object.fromEntries(Object.entries(steps).map(([step, calls]) => [step, calls.length])))
+      .toEqual({ ...mainCounts, firstOpen: 1, toOverview: 1, reopenAfter30s: 1 })
+    expect(steps).toEqual({
+      boot: ['lean'],
+      firstOpen: ['full'],
+      manualRefresh: ['full'],
+      intervalTick: ['full'],
+      toOverview: ['lean'],
+      overviewRefresh: ['lean'],
+      backToPullRequests: [],
+      overviewTick: ['lean'],
+      reopenAfter30s: ['full'],
+    })
+  })
+
+  it('keeps the shell on the lean payload while the list is pending, and never draws it as an empty list', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('codeburn.dailyBudget', JSON.stringify({ kind: 'usd', value: 14 }))
+    const lean = withConfigs(overviewPayload())
+    lean.hydration = { complete: false, indexedFiles: 24, totalFiles: 100 }
+    let resolveFull: (value: MenubarPayload) => void = () => {}
+    const full = new Promise<MenubarPayload>(resolve => { resolveFull = resolve })
+    mocks.getOverview.mockImplementation((...args: unknown[]) => args[6] === true ? full : Promise.resolve(lean))
+    const indexing = 'Indexing history · 24/100 files · You can keep using CodeBurn; totals update as indexing completes.'
+    const budget = "Today's spend is at 88% of your daily budget"
+    const shell = () => ({
+      picker: screen.queryByLabelText('Claude config source') != null,
+      indexing: screen.queryByText(indexing) != null,
+      budget: screen.queryByText(budget) != null,
+    })
+    render(<App />)
+    await settle()
+    expect(shell()).toEqual({ picker: true, indexing: true, budget: true })
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(shell()).toEqual({ picker: true, indexing: true, budget: true })
+    expect(screen.getByText('Scanning pull requests…')).toBeInTheDocument()
+    expect(screen.queryByText(/mentioned a pull request URL/)).toBeNull()
+
+    await act(async () => { resolveFull({ ...withRows(), claudeConfigs: lean.claudeConfigs, hydration: lean.hydration }); await vi.advanceTimersByTimeAsync(1_000) })
+    expect(screen.getByRole('link', { name: 'o/r#1' })).toBeInTheDocument()
+    expect(shell()).toEqual({ picker: true, indexing: true, budget: true })
+  })
+
+  it('never draws the lean Overview payload as an empty list', async () => {
+    vi.useFakeTimers()
+    mocks.getOverview.mockImplementation((...args: unknown[]) => args[6] === true ? new Promise(() => {}) : Promise.resolve(overviewPayload()))
+    render(<App />)
+    await settle()
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(screen.queryByText(/mentioned a pull request URL/)).toBeNull()
+    expect(screen.getByText('Scanning pull requests…')).toBeInTheDocument()
+  })
+
+  it('returns to the Overview on the numbers the list payload brought, without the list', async () => {
+    vi.useFakeTimers()
+    const newer = withRows()
+    newer.current = { ...newer.current, cost: 99.99 }
+    let leanCalls = 0
+    mocks.getOverview.mockImplementation((...args: unknown[]) => {
+      if (args[6] === true) return Promise.resolve(newer)
+      return ++leanCalls === 1 ? Promise.resolve(overviewPayload()) : new Promise(() => {})
+    })
+    render(<App />)
+    await settle()
+    expect(screen.getAllByText(/12\.34/).length).toBeGreaterThan(0)
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(screen.getByRole('link', { name: 'o/r#1' })).toBeInTheDocument()
+
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    expect(screen.getAllByText(/99\.99/).length).toBeGreaterThan(0)
+    const lean = readPolledMemo<MenubarPayload>(overviewMemoKey('all', '30days', null, null, 'local', new Date()))
+    expect(lean?.current.cost).toBe(99.99)
+    expect(lean?.current.pullRequests).toBeUndefined()
   })
 })

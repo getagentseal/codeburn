@@ -604,13 +604,18 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // fresh ~0.2s scan on every poll. The three figures the UI takes from it come
   // from the once-a-day cache below (`codeburn:getOptimizeSnapshot`), which
   // runs this same argv WITHOUT the flag, so no displayed number changes value.
-  const buildOverviewArgs = (period: string, provider: string, range?: DateRange, configSource?: string | null, scope?: string, optimize = false): string[] => {
+  //
+  // The pull request list is OFF this argv too (`--no-pull-requests`): it is
+  // most of the payload's bytes on a large history and only the Pull Requests
+  // page draws it, so that page alone asks with `pullRequests` set.
+  const buildOverviewArgs = (period: string, provider: string, range?: DateRange, configSource?: string | null, scope?: string, optimize = false, pullRequests = false): string[] => {
     const vScopeValue = vScope(scope)
     const filterArgs = projectArgs()
     const combined = vScopeValue === 'combined' && filterArgs.length === 0
     return [
       'status', '--format', 'menubar-json', '--period', vPeriod(period), '--no-timeline',
       ...(optimize ? [] : ['--no-optimize']),
+      ...(pullRequests ? [] : ['--no-pull-requests']),
       ...(combined ? ['--scope', 'combined'] : providerArgs(vProvider(provider))),
       ...filterArgs,
       ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
@@ -667,13 +672,13 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // `background` (renderer prefetch only) drops this fetch to background priority
   // so it yields the CLI's run slots to any interactive poll or click. Optional
   // and defaulting to interactive, so an older preload that omits it is unchanged.
-  const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string) => {
+  const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string, pullRequests?: boolean) => {
     coldStartBegan ??= Date.now()
     const priority: SpawnPriority | undefined = background ? 'background' : undefined
     const startedAt = Date.now()
     let args: string[] | undefined
     try {
-      args = buildOverviewArgs(period, provider, range, configSource, scope)
+      args = buildOverviewArgs(period, provider, range, configSource, scope, false, pullRequests === true)
       if (overviewWarmed) return { ok: true, value: trackProviderIssues(await deps.spawnCli(args, priority ? { priority } : undefined)) }
       const value = trackProviderIssues(await deps.spawnCli(args, {
         timeoutMs: WARMUP_TIMEOUT_MS,
