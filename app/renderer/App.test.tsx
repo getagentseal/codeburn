@@ -1693,3 +1693,99 @@ describe('refresh indicators', () => {
     expect(container.querySelector('.refresh-mark')).not.toBeNull()
   })
 })
+
+// Foreground status requests on the Pull Requests page, per trigger. The
+// prefetcher's background warms (fifth argument true) are not counted.
+describe('pull request list requests', () => {
+  const withRows = (): MenubarPayload => {
+    const base = overviewPayload()
+    return { ...base, current: { ...base.current, pullRequests: {
+      rows: [{ url: 'https://github.com/o/r/pull/1', label: 'o/r#1', cost: 1, savingsUSD: 0, sessions: 1, calls: 2, firstStarted: '2026-07-01T10:00:00Z', lastEnded: '2026-07-01T11:00:00Z', models: ['sonnet'], categories: [] }],
+      distinctCost: 1, distinctSessions: 1,
+    } } }
+  }
+  // The seventh argument of each foreground call since the last read: true asks for the list.
+  let seen = 0
+  const take = () => {
+    const calls = mocks.getOverview.mock.calls.filter(call => call[4] !== true)
+    const fresh = calls.slice(seen).map(call => (call as unknown[])[6] === true ? 'full' : 'lean')
+    seen = calls.length
+    return fresh
+  }
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+
+  beforeEach(() => {
+    installDefaultMocks()
+    mocks.getOverview.mockReset()
+    mocks.getOverview.mockResolvedValue(withRows())
+    localStorage.clear()
+    localStorage.setItem('codeburn.refreshInterval', '30s')
+    localStorage.setItem('codeburn.defaultPeriod', '30days')
+    __resetPolledMemo()
+    setPlatform('darwin')
+    setVisibility('visible')
+    seen = 0
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    clearPlatform()
+  })
+
+  it('asks for the list only while its page is shown, once per trigger', async () => {
+    vi.useFakeTimers()
+    render(<App />)
+    await settle()
+    const boot = take()
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(screen.getByRole('link', { name: 'o/r#1' })).toBeInTheDocument()
+    const firstOpen = take()
+
+    fireEvent.keyDown(document, { key: 'r', metaKey: true })
+    await settle()
+    const manualRefresh = take()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    const intervalTick = take()
+
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    await settle()
+    const toOverview = take()
+    fireEvent.keyDown(document, { key: 'r', metaKey: true })
+    await settle()
+    const overviewRefresh = take()
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    const backToPullRequests = take()
+
+    const steps = { boot, firstOpen, manualRefresh, intervalTick, toOverview, overviewRefresh, backToPullRequests }
+    // Measured with this test on main 8afda100, where every call carried the list.
+    const mainCounts = { boot: 1, firstOpen: 0, manualRefresh: 1, intervalTick: 1, toOverview: 0, overviewRefresh: 1, backToPullRequests: 0 }
+    // Opening the page fetches its rows once, and returning to the Overview
+    // revalidates its lean payload when that is older than the 30s fresh window.
+    expect(Object.fromEntries(Object.entries(steps).map(([step, calls]) => [step, calls.length])))
+      .toEqual({ ...mainCounts, firstOpen: 1, toOverview: 1 })
+    expect(steps).toEqual({
+      boot: ['lean'],
+      firstOpen: ['full'],
+      manualRefresh: ['full'],
+      intervalTick: ['full'],
+      toOverview: ['lean'],
+      overviewRefresh: ['lean'],
+      backToPullRequests: [],
+    })
+  })
+
+  it('never draws the lean Overview payload as an empty list', async () => {
+    vi.useFakeTimers()
+    mocks.getOverview.mockImplementation((...args: unknown[]) => args[6] === true ? new Promise(() => {}) : Promise.resolve(overviewPayload()))
+    render(<App />)
+    await settle()
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(screen.queryByText(/mentioned a pull request URL/)).toBeNull()
+    expect(screen.getByText('Scanning pull requests…')).toBeInTheDocument()
+  })
+})

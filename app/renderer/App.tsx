@@ -470,8 +470,14 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // exact unscoped local overview that produced it so a scoped view cannot leak
   // providers from a different time horizon while its own payload is loading.
   const allProviderOverviewKey = overviewMemoKey('all', period, customRange, null, 'local', new Date())
+  // Only the Pull Requests page draws the list, so the shared poll asks for it
+  // while that page is shown, under its own key, and runs lean everywhere else.
+  const withPullRequests = section === 'pullRequests'
+  const overviewPollKey = withPullRequests ? pullRequestsMemoKey(activeOverviewKey) : activeOverviewKey
   const overview = usePolled<MenubarPayload>(
-    () => scope === 'combined'
+    () => withPullRequests
+      ? codeburn.getOverview(period, scope === 'combined' ? 'all' : provider, customRange ?? undefined, scope === 'combined' ? undefined : claudeConfigSource, undefined, scope === 'combined' ? 'combined' : undefined, true)
+      : scope === 'combined'
       ? codeburn.getOverview(period, 'all', customRange ?? undefined, undefined, undefined, 'combined')
       : claudeConfigSource
       ? codeburn.getOverview(period, provider, customRange ?? undefined, claudeConfigSource)
@@ -479,7 +485,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       ? codeburn.getOverview(period, provider, customRange)
       : codeburn.getOverview(period, provider),
     [period, provider, customRange?.from, customRange?.to, claudeConfigSource, scope],
-    { memoKey: activeOverviewKey },
+    { memoKey: overviewPollKey },
   )
   const refreshOverview = overview.refresh
   // A compact, privacy-minimized last exact headline makes a returning launch or
@@ -494,9 +500,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     // React renders once with the previous hook result before the dependency-
     // change effect clears or swaps it. Never persist that previous payload
     // beneath the newly selected period/provider key.
-    if (!overview.data || overview.dataKey !== activeOverviewKey || customRange || scope !== 'local' || transientProject) return
+    if (!overview.data || overview.dataKey !== overviewPollKey || customRange || scope !== 'local' || transientProject) return
     writeOverviewHeadline(activeOverviewKey, overview.data, overview.lastSuccessAt ?? Date.now())
-  }, [activeOverviewKey, customRange, overview.data, overview.dataKey, overview.lastSuccessAt, scope, transientProject])
+  }, [activeOverviewKey, customRange, overview.data, overview.dataKey, overview.lastSuccessAt, overviewPollKey, scope, transientProject])
 
   useEffect(() => {
     if (overview.data || !headlineSnapshot?.currency) return
@@ -1044,7 +1050,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 // was when that position was committed.
                 <Sessions period={period} provider={provider} range={customRange} refreshToken={refreshToken} detectedProviders={visibleProviderEntries} onProviderChange={onProviderSelect} ready={ready} filters={filters} onFiltersChange={next => commitNav({ filters: next, visibleCount: INITIAL_VISIBLE })} openSessionId={openSessionId} onSessionOpen={key => commitNav({ sessionId: key })} onSessionClose={() => commitNav({ sessionId: null })} sort={nav.sort as SessionSort} onSortChange={value => commitNav({ sort: value, visibleCount: INITIAL_VISIBLE })} visibleCount={nav.visibleCount} onVisibleCountChange={value => commitNav({ visibleCount: value })} />
               ) : section === 'pullRequests' ? (
-                <PullRequestsContent overview={overview} overviewKey={activeOverviewKey} period={period} provider={provider} range={customRange} configSource={claudeConfigSource} scope={scope} refreshToken={refreshToken} onInvestigate={investigate} />
+                <PullRequestsContent overview={overview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
               ) : section === 'spend' ? (
                 <SpendContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'optimize' ? (
