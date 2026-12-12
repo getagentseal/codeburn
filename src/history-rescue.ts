@@ -8,7 +8,7 @@ import { basename, join } from 'path'
 // Nothing reads it, sends it or shows it. It sits outside every
 // version-numbered cache folder and carries its own version, so neither a
 // cache sweep nor a cache version bump touches it.
-export const RESCUE_DIR = 'history-rescue'
+const RESCUE_DIR = 'history-rescue'
 const RESCUE_VERSION = 'v1'
 
 export function rescueRoot(cacheDir: string): string {
