@@ -424,17 +424,22 @@ async function stripLines(cacheDir: string, root: string, path: string): Promise
   if (dropped.length > 0) await logStrip(root, path, `dropped ${dropped.length} unreadable line(s) and their identity markers`)
 }
 
-// Larger files are left whole rather than read as one string past V8's limit.
-const STRIP_WHOLE_MAX_BYTES = 256 * 1024 * 1024
+// Larger files are not read as one string, which could pass V8's limit.
+let stripWholeMaxBytes = 256 * 1024 * 1024
+
+export function setStripWholeLimit(bytes: number): void {
+  stripWholeMaxBytes = bytes
+}
 
 /// Remove prompt and command text from everything the rescue area holds, for
 /// an owner who declines keeping it, and rewrite each file atomically.
 /// `.jsonl` files (the batches) stream line by line, whatever their size, and
-/// are never removed. Any other file is read whole as JSON: one that cannot be
-/// (a partial temp, a torn write) is removed; one too large to read whole
-/// (over STRIP_WHOLE_MAX_BYTES) is left as it is. Both are recorded in
-/// `stripped.jsonl`. The area's logs and the empty identity markers hold no
-/// such text.
+/// are never removed. Any other file is read whole as JSON and rewritten. A
+/// strip can therefore remove whole files: one that cannot be read as JSON (a
+/// partial temp, a torn write) and one too large to read whole (over 256 MiB)
+/// are removed, since the caller asked for their text to go, and
+/// `stripped.jsonl` records each by name, size and reason. The area's logs and
+/// the empty identity markers hold no such text.
 export async function stripRescuedText(cacheDir: string): Promise<void> {
   const root = rescueRoot(cacheDir)
   const logs = new Set([join(root, 'failed.jsonl'), join(root, 'stripped.jsonl')])
@@ -444,13 +449,17 @@ export async function stripRescuedText(cacheDir: string): Promise<void> {
       if (path.endsWith('.jsonl')) { await stripLines(cacheDir, root, path); continue }
       const size = (await stat(path)).size
       if (size === 0) continue
-      if (size > STRIP_WHOLE_MAX_BYTES) { await logStrip(root, path, 'left unstripped: too large to read whole'); continue }
+      if (size > stripWholeMaxBytes) {
+        await unlink(path)
+        await logStrip(root, path, `removed ${size} bytes: too large to read whole and strip`)
+        continue
+      }
       let value: unknown
       try {
         value = JSON.parse(await readFile(path, 'utf-8'))
       } catch {
         await unlink(path)
-        await logStrip(root, path, 'removed: not readable as JSON, so its text could not be stripped')
+        await logStrip(root, path, `removed ${size} bytes: not readable as JSON, so its text could not be stripped`)
         continue
       }
       if (stripText(value)) await replaceWith(cacheDir, path, async handle => { await handle.write(JSON.stringify(value), null, 'utf-8') })

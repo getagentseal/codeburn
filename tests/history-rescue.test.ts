@@ -8,7 +8,7 @@ import { promisify } from 'util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { flushCodexCache, evictCachedCodexResults, writeCachedCodexResults, codexCacheFileName, withCodexCacheDirectory, clearCodexMemCaches } from '../src/codex-cache.js'
-import { continues, rescueEntries, rescueFiles, rescueRoot, setRescueBatchCap, STRONGER_RULE_TOOLS, stripRescuedText } from '../src/history-rescue.js'
+import { continues, rescueEntries, rescueFiles, rescueRoot, setRescueBatchCap, setStripWholeLimit, STRONGER_RULE_TOOLS, stripRescuedText } from '../src/history-rescue.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
 import { antigravityCacheFileName, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
 import type { ParsedProviderCall, SessionSource } from '../src/providers/types.js'
@@ -105,6 +105,7 @@ afterEach(async () => {
   await rm(codexHome, { recursive: true, force: true })
   await rm(factoryHome, { recursive: true, force: true })
   setRescueBatchCap(64 * 1024 * 1024)
+  setStripWholeLimit(256 * 1024 * 1024)
 })
 
 type Rescued = { tool: string; family: string; version: number; path: string; reason: string; at: string; entry: unknown }
@@ -1033,5 +1034,30 @@ describe('the stronger rule is for tools proven stable', () => {
     expect(continues('droid', view(stored[2]!), view(stored[3]!), true)).toBe(false)
     expect(continues('droid', view(stored[2]!), view(stored[3]!))).toBe(true)
     expect((await rescued()).filter(r => r.tool === 'droid').length).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('strip of a file too large to read whole', () => {
+  it('removes it, logs it, and leaves batches and markers alone', async () => {
+    await rescueEntries(cacheDir, [{ tool: 't', family: 'f', version: 1, path: '/kept', reason: 'r', read: () => '{"turns":[]}' }])
+    const moved = join(cacheDir, 'session-cache.v6.json')
+    await writeFile(moved, JSON.stringify({ providers: { claude: { files: { '/x': { turns: [{ userMessage: 'OVERSIZED-MARKER '.repeat(200) }] } } } } }))
+    await rescueFiles(cacheDir, [moved], { family: 'session-cache', version: 6, reason: 'superseded' }, p => unlink(p))
+    const entries = join(rescueRoot(cacheDir), 'entries')
+    const batchesBefore = await Promise.all((await readdir(entries)).map(n => readFile(join(entries, n), 'utf-8')))
+    const idsBefore = await readdir(join(rescueRoot(cacheDir), 'ids'))
+    setStripWholeLimit(1024)
+
+    await stripRescuedText(cacheDir)
+
+    const files = join(rescueRoot(cacheDir), 'files')
+    const [folder] = await readdir(files)
+    expect(await readdir(join(files, folder!))).toEqual(['rescue.json'])
+    const log = (await readFile(join(rescueRoot(cacheDir), 'stripped.jsonl'), 'utf-8')).trim().split('\n').map(l => JSON.parse(l) as { path: string; what: string })
+    expect(log).toHaveLength(1)
+    expect(log[0]!.path.endsWith('session-cache.v6.json')).toBe(true)
+    expect(log[0]!.what).toMatch(/^removed \d+ bytes: too large/)
+    expect(await Promise.all((await readdir(entries)).map(n => readFile(join(entries, n), 'utf-8')))).toEqual(batchesBefore)
+    expect(await readdir(join(rescueRoot(cacheDir), 'ids'))).toEqual(idsBefore)
   })
 })
