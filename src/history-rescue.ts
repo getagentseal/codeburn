@@ -334,11 +334,11 @@ async function keepBatch(cacheDir: string, at: string, held: Held[]): Promise<vo
 async function makePrivate(path: string): Promise<void> {
   if (process.platform === 'win32') return
   const info = await lstat(path).catch(() => null)
-  if (!info || info.isSymbolicLink()) return
+  if (!info) return
   if (info.isDirectory()) {
     await chmod(path, 0o700).catch(() => {})
     for (const name of await readdir(path).catch(() => [] as string[])) await makePrivate(join(path, name))
-  } else {
+  } else if (plainFile(info)) {
     await chmod(path, 0o600).catch(() => {})
   }
 }

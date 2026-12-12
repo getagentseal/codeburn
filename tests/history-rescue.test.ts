@@ -2,7 +2,7 @@ import { execFile } from 'child_process'
 import { createHash } from 'crypto'
 import { createRequire } from 'module'
 import { existsSync, readFileSync } from 'fs'
-import { link, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, utimes, writeFile } from 'fs/promises'
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, join, relative } from 'path'
 import { promisify } from 'util'
@@ -1129,6 +1129,21 @@ describe('the holding area is used only through real folders', () => {
       await rescueEntries(dir, [entry(() => { throw new Error('unreadable') })])
     }
     expect(await snapshot(outside)).toEqual(before)
+  })
+
+  it.skipIf(!posix)('making a moved folder private leaves a file hard-linked from outside as it was', async () => {
+    const shared = join(outside, 'shared.json')
+    await writeFile(shared, '{}')
+    await chmod(shared, 0o644)
+    const folder = join(cacheDir, 'session-cache.v8')
+    await mkdir(folder)
+    await link(shared, join(folder, 'shard.json'))
+    const before = await snapshot(outside)
+
+    await rescueFiles(cacheDir, [folder], { family: 'session-cache', version: 8, reason: 'superseded' }, p => rm(p, { recursive: true }))
+
+    expect(await snapshot(outside)).toEqual(before)
+    expect((await movedFolders())[0]!.names).toEqual(['session-cache.v8'])
   })
 
   it.skipIf(!posix)('a pipe in place of the failure log never holds up a run', async () => {
