@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'crypto'
 import { existsSync } from 'fs'
-import { appendFile, link, mkdir, open, readdir, readFile, rename, rmdir, unlink, writeFile } from 'fs/promises'
-import { basename, join } from 'path'
+import { appendFile, chmod, link, lstat, mkdir, open, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from 'fs/promises'
+import { basename, dirname, join } from 'path'
 
 // The last copy of session history a cache dropped (its source is gone, or the
 // file holding it was superseded), kept until a history archive can import it.
@@ -42,10 +42,28 @@ async function noteFailure(cacheDir: string, origin: Origin, err: unknown): Prom
   } catch { /* nothing left to record it in */ }
 }
 
+// Temp files live in their own folder, so a crash's leftovers are found
+// without listing the entries.
+function tempPathIn(cacheDir: string): string {
+  return join(rescueRoot(cacheDir), 'tmp', `${randomBytes(8).toString('hex')}.tmp`)
+}
+
+const TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000
+
+async function sweepTemps(cacheDir: string): Promise<void> {
+  const dir = join(rescueRoot(cacheDir), 'tmp')
+  const now = Date.now()
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!name.endsWith('.tmp')) continue
+    const path = join(dir, name)
+    if (now - ((await stat(path).catch(() => null))?.mtimeMs ?? now) > TEMP_MAX_AGE_MS) await unlink(path).catch(() => {})
+  }
+}
+
 // link() refuses an existing name, so of two processes rescuing the same entry
 // exactly one publishes it, and a reader never sees a partial file.
-async function writeOnce(finalPath: string, text: string): Promise<void> {
-  const tempPath = `${finalPath}.${randomBytes(8).toString('hex')}.tmp`
+async function writeOnce(cacheDir: string, finalPath: string, text: string): Promise<void> {
+  const tempPath = tempPathIn(cacheDir)
   const handle = await open(tempPath, 'wx', 0o600)
   try {
     try {
@@ -60,25 +78,66 @@ async function writeOnce(finalPath: string, text: string): Promise<void> {
   }
 }
 
-/// Keep each entry before its cache drops it. The file name is a hash of where
-/// it came from and its stored text, so the same eviction seen twice (two
-/// processes, or a retried save) keeps one copy. Never throws: an entry that
-/// cannot be kept is lost as before and counted in `failed.jsonl`.
+// What a cache stores about its source file rather than about the session:
+// the file's identity and size (fingerprint, dev, ino, mtimeMs, sizeBytes),
+// where to resume reading it (lastCompleteLineOffset, resumeOffset,
+// resumeState, resumeCallCount), and when it was last kept or failed
+// (retainedSince, failedAt, retryableFailures). Two parses of the same history
+// differ only here, so none of it takes part in an entry's identity.
+const BOOKKEEPING = ['fingerprint', 'dev', 'ino', 'mtimeMs', 'sizeBytes', 'lastCompleteLineOffset', 'resumeOffset', 'resumeState', 'resumeCallCount', 'retainedSince', 'failedAt', 'retryableFailures']
+
+function historyId(origin: Omit<EvictedEntry, 'read'>, text: string): string {
+  const entry = JSON.parse(text) as Record<string, unknown>
+  if (entry && typeof entry === 'object') for (const key of BOOKKEEPING) delete entry[key]
+  return createHash('sha256').update([origin.tool, origin.family, origin.path, JSON.stringify(entry)].join('\0')).digest('hex')
+}
+
+/// True when `after` lacks a call `before` held: a re-read that would leave
+/// the cache with less history than it had.
+export function dropsAnyKey(before: Iterable<string>, after: Iterable<string>): boolean {
+  const kept = new Set(after)
+  for (const key of before) if (!kept.has(key)) return true
+  return false
+}
+
+/// Keep each entry before its cache drops it. The file name is a hash of the
+/// tool, family, path and the entry's history (BOOKKEEPING left out), so the
+/// same history evicted again, by two processes, a retried save or a later
+/// run, keeps one copy. Never throws: an entry that cannot be kept is lost as
+/// before and counted in `failed.jsonl`.
 export async function rescueEntries(cacheDir: string, entries: Iterable<EvictedEntry>): Promise<void> {
   const dir = join(rescueRoot(cacheDir), 'entries')
   let made = false
   for (const { read, ...origin } of entries) {
     try {
       const text = await read()
-      const id = createHash('sha256').update([origin.tool, origin.family, origin.version, origin.path, text].join('\0')).digest('hex')
-      const finalPath = join(dir, `${id}.json`)
+      const finalPath = join(dir, `${historyId(origin, text)}.json`)
       if (existsSync(finalPath)) continue
-      if (!made) { await mkdir(dir, { recursive: true, mode: 0o700 }); made = true }
+      if (!made) {
+        await mkdir(dir, { recursive: true, mode: 0o700 })
+        await mkdir(join(rescueRoot(cacheDir), 'tmp'), { recursive: true, mode: 0o700 })
+        await sweepTemps(cacheDir)
+        made = true
+      }
       const head = JSON.stringify({ ...origin, at: new Date().toISOString() })
-      await writeOnce(finalPath, `${head.slice(0, -1)},"entry":${text}}`)
+      await writeOnce(cacheDir, finalPath, `${head.slice(0, -1)},"entry":${text}}`)
     } catch (err) {
       await noteFailure(cacheDir, origin, err)
     }
+  }
+}
+
+// A moved file keeps the mode it had in the cache; the rescue area holds
+// everything private whatever that was.
+async function makePrivate(path: string): Promise<void> {
+  if (process.platform === 'win32') return
+  const info = await lstat(path).catch(() => null)
+  if (!info || info.isSymbolicLink()) return
+  if (info.isDirectory()) {
+    await chmod(path, 0o700).catch(() => {})
+    for (const name of await readdir(path).catch(() => [] as string[])) await makePrivate(join(path, name))
+  } else {
+    await chmod(path, 0o600).catch(() => {})
   }
 }
 
@@ -103,6 +162,7 @@ export async function rescueFiles(cacheDir: string, paths: string[], origin: Ori
       if (!ready) throw new Error('rescue folder unavailable')
       await rename(path, join(target, basename(path)))
       moved.push(path)
+      await makePrivate(join(target, basename(path)))
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT' && !existsSync(path)) continue
       if (ready) await noteFailure(cacheDir, { ...origin, path }, err)
@@ -149,8 +209,9 @@ export async function stripRescuedText(cacheDir: string): Promise<void> {
     try {
       const value: unknown = JSON.parse(await readFile(path, 'utf-8'))
       if (!stripText(value)) continue
-      const tempPath = `${path}.${randomBytes(8).toString('hex')}.tmp`
+      const tempPath = tempPathIn(cacheDir)
       try {
+        await mkdir(dirname(tempPath), { recursive: true, mode: 0o700 })
         await writeFile(tempPath, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
         await rename(tempPath, path)
       } finally {
