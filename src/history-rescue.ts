@@ -450,19 +450,24 @@ async function stripLines(cacheDir: string, root: string, path: string): Promise
   const dropped: string[] = []
   const source = await openPlain(path, O_RDONLY)
   await replaceWith(cacheDir, path, async handle => {
-    for await (const line of createInterface({ input: source.createReadStream({ encoding: 'utf-8', autoClose: false }), crlfDelay: Infinity })) {
-      if (!line.trim()) continue
-      let value: unknown
-      try {
-        value = JSON.parse(line)
-      } catch {
-        changed = true
-        const id = /^\{"id":"([0-9a-f]{64})"/.exec(line)?.[1]
-        if (id) dropped.push(id)
-        continue
+    try {
+      for await (const line of createInterface({ input: source.createReadStream({ encoding: 'utf-8', autoClose: false }), crlfDelay: Infinity })) {
+        if (!line.trim()) continue
+        let value: unknown
+        try {
+          value = JSON.parse(line)
+        } catch {
+          changed = true
+          const id = /^\{"id":"([0-9a-f]{64})"/.exec(line)?.[1]
+          if (id) dropped.push(id)
+          continue
+        }
+        if (stripText(value)) changed = true
+        await handle.write(JSON.stringify(value) + '\n', null, 'utf-8')
       }
-      if (stripText(value)) changed = true
-      await handle.write(JSON.stringify(value) + '\n', null, 'utf-8')
+    } finally {
+      // Windows refuses to replace a file that is still open.
+      await source.close()
     }
     if (!changed) throw new Error('unchanged')
   }).catch(err => { if ((err as Error).message !== 'unchanged') throw err }).finally(() => source.close())
