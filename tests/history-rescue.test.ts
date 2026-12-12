@@ -1,0 +1,468 @@
+import { execFile } from 'child_process'
+import { existsSync } from 'fs'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, utimes, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { promisify } from 'util'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { flushCodexCache, evictCachedCodexResults, writeCachedCodexResults, codexCacheFileName, withCodexCacheDirectory, clearCodexMemCaches } from '../src/codex-cache.js'
+import { rescueEntries, rescueFiles, rescueRoot, stripRescuedText } from '../src/history-rescue.js'
+import { clearSessionCache, parseAllSessions } from '../src/parser.js'
+import { antigravityCacheFileName, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
+import type { ParsedProviderCall, SessionSource } from '../src/providers/types.js'
+import {
+  CACHE_VERSION,
+  cacheStubs,
+  cleanupOrphanedTempFiles,
+  clearLoadCacheMemo,
+  computeEnvFingerprint,
+  evictCacheStub,
+  loadCache,
+  markCacheDirty,
+  monthScopeForRange,
+  noteCacheEviction,
+  saveCache,
+  sessionCacheDir,
+  type CachedFile,
+} from '../src/session-cache.js'
+import { publishedMembers, readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
+import { setHome } from './setup/home.js'
+
+let synthSources: SessionSource[] = []
+let synthDurable = false
+let synthYields: ParsedProviderCall[] = []
+
+vi.mock('../src/providers/index.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/providers/index.js')>()
+  const discoverAllSessions = async (filter?: string): Promise<SessionSource[]> =>
+    filter === 'test-synthetic' ? synthSources : actual.discoverAllSessions(filter)
+  return {
+    ...actual,
+    discoverAllSessions,
+    async discoverAllSessionsWithFailures(filter?: string) {
+      return { sources: await discoverAllSessions(filter), failedProviders: [] }
+    },
+    async getProvider(name: string) {
+      if (name !== 'test-synthetic') return actual.getProvider(name)
+      return {
+        name: 'test-synthetic',
+        displayName: 'Test Synthetic',
+        durableSources: synthDurable,
+        modelDisplayName: (m: string) => m,
+        toolDisplayName: (t: string) => t,
+        async discoverSessions() { return synthSources },
+        createSessionParser(_s: SessionSource, seen: Set<string>) {
+          return {
+            async *parse(): AsyncGenerator<ParsedProviderCall> {
+              for (const call of synthYields) {
+                if (seen.has(call.deduplicationKey)) continue
+                seen.add(call.deduplicationKey)
+                yield call
+              }
+            },
+          }
+        },
+      }
+    },
+  }
+})
+
+let home: string
+let cacheDir: string
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), 'cb-rescue-home-'))
+  cacheDir = await mkdtemp(join(tmpdir(), 'cb-rescue-cache-'))
+  setHome(home)
+  process.env['CODEBURN_CACHE_DIR'] = cacheDir
+  synthSources = []
+  synthDurable = false
+  synthYields = []
+  clearLoadCacheMemo()
+})
+
+afterEach(async () => {
+  clearSessionCache()
+  clearCodexMemCaches()
+  vi.unstubAllEnvs()
+  await rm(home, { recursive: true, force: true })
+  await rm(cacheDir, { recursive: true, force: true })
+})
+
+type Rescued = { tool: string; family: string; version: number; path: string; reason: string; at: string; entry: unknown }
+
+async function rescued(): Promise<Rescued[]> {
+  const dir = join(rescueRoot(cacheDir), 'entries')
+  if (!existsSync(dir)) return []
+  const names = (await readdir(dir)).filter(name => name.endsWith('.json'))
+  return Promise.all(names.map(async name => JSON.parse(await readFile(join(dir, name), 'utf-8')) as Rescued))
+}
+
+async function movedFolders(): Promise<Array<{ meta: { family: string; version: number; reason: string; from: string[] }; names: string[] }>> {
+  const dir = join(rescueRoot(cacheDir), 'files')
+  if (!existsSync(dir)) return []
+  return Promise.all((await readdir(dir)).map(async name => ({
+    meta: JSON.parse(await readFile(join(dir, name, 'rescue.json'), 'utf-8')),
+    names: (await readdir(join(dir, name))).filter(n => n !== 'rescue.json').sort(),
+  })))
+}
+
+async function failures(): Promise<unknown[]> {
+  const path = join(rescueRoot(cacheDir), 'failed.jsonl')
+  if (!existsSync(path)) return []
+  return (await readFile(path, 'utf-8')).trim().split('\n').map(line => JSON.parse(line))
+}
+
+async function writeClaudeSession(name: string, prompt: string): Promise<string> {
+  const dir = join(home, '.claude', 'projects', 'app')
+  await mkdir(dir, { recursive: true })
+  const path = join(dir, `${name}.jsonl`)
+  await writeFile(path, [
+    JSON.stringify({ type: 'user', sessionId: name, timestamp: '2026-07-18T12:00:00.000Z', message: { role: 'user', content: prompt } }),
+    JSON.stringify({
+      type: 'assistant', sessionId: name, timestamp: '2026-07-18T12:00:10.000Z',
+      message: { id: `msg-${name}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'tool_use', id: `tu-${name}`, name: 'Bash', input: { command: 'npm test' } }], usage: { input_tokens: 1000, output_tokens: 100 } },
+    }),
+  ].join('\n') + '\n')
+  return path
+}
+
+function synthCall(key: string, timestamp = new Date().toISOString()): ParsedProviderCall {
+  return {
+    provider: 'test-synthetic', model: 'gpt-4o',
+    inputTokens: 10, outputTokens: 5,
+    cacheCreationInputTokens: 0, cacheReadInputTokens: 0,
+    cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0,
+    costUSD: 0.001, tools: [], bashCommands: ['ls -la'],
+    timestamp, speed: 'standard', deduplicationKey: key,
+    userMessage: 'secret prompt', sessionId: `s-${key}`,
+  }
+}
+
+function cachedFile(day: string, key: string): CachedFile {
+  return {
+    fingerprint: { dev: 1, ino: 2, mtimeMs: 3, sizeBytes: 4 },
+    mcpInventory: [],
+    turns: [{
+      timestamp: `${day}T10:00:00Z`, sessionId: key, userMessage: 'a prompt',
+      calls: [{
+        provider: 'claude', model: 'claude-sonnet-4-5',
+        usage: { inputTokens: 1, outputTokens: 2, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0, cacheCreationOneHourTokens: 0 },
+        speed: 'standard', timestamp: `${day}T10:00:00Z`, tools: [], bashCommands: [], skills: [], subagentTypes: [], deduplicationKey: key,
+      }],
+    }],
+  }
+}
+
+describe('entries evicted from the session cache', () => {
+  it('keeps a deleted Claude transcript exactly as the cache stored it, and still evicts it', async () => {
+    const path = await writeClaudeSession('gone', 'please fix the build')
+    await parseAllSessions(undefined, 'claude')
+    const stored = (await publishedMembers('claude'))[path]
+    expect(stored).toBeDefined()
+
+    await unlink(path)
+    clearSessionCache()
+    const after = await parseAllSessions(undefined, 'claude')
+
+    expect(after.flatMap(p => p.sessions)).toEqual([])
+    expect((await publishedMembers('claude'))[path]).toBeUndefined()
+    const kept = await rescued()
+    expect(kept).toHaveLength(1)
+    expect(kept[0]).toMatchObject({ tool: 'claude', family: 'session-cache', version: CACHE_VERSION, path, reason: 'source-gone' })
+    expect(JSON.stringify(kept[0]!.entry)).toBe(JSON.stringify(stored))
+  })
+
+  it('keeps an entry of another tool whose source left discovery', async () => {
+    const a = join(home, 'a.txt')
+    const b = join(home, 'b.txt')
+    await writeFile(a, 'a')
+    await writeFile(b, 'b')
+    synthSources = [{ path: a, project: 'p', provider: 'test-synthetic' }, { path: b, project: 'p', provider: 'test-synthetic' }]
+    synthYields = [synthCall('only-a')]
+    await parseAllSessions(undefined, 'test-synthetic')
+    const stored = (await publishedMembers('test-synthetic'))[a]
+    expect(stored?.turns).toHaveLength(1)
+
+    clearSessionCache()
+    synthSources = [{ path: b, project: 'p', provider: 'test-synthetic' }]
+    synthYields = []
+    await parseAllSessions(undefined, 'test-synthetic')
+
+    expect((await publishedMembers('test-synthetic'))[a]).toBeUndefined()
+    const kept = await rescued()
+    expect(kept.map(r => [r.tool, r.path, r.reason])).toEqual([['test-synthetic', a, 'source-gone']])
+    expect(kept[0]!.entry).toEqual(stored)
+  })
+
+  it('keeps a durable entry the 90-day age-out drops', async () => {
+    const a = join(home, 'old.txt')
+    await writeFile(a, 'a')
+    synthDurable = true
+    synthSources = [{ path: a, project: 'p', provider: 'test-synthetic' }]
+    synthYields = [synthCall('old', new Date(Date.now() - 91 * 24 * 60 * 60 * 1000).toISOString())]
+    await parseAllSessions(undefined, 'test-synthetic')
+    const stored = (await publishedMembers('test-synthetic'))[a]
+
+    clearSessionCache()
+    synthSources = []
+    await parseAllSessions(undefined, 'test-synthetic')
+
+    expect((await publishedMembers('test-synthetic'))[a]).toBeUndefined()
+    const kept = await rescued()
+    expect(kept.map(r => r.reason)).toEqual(['durable-age-out'])
+    expect(kept[0]!.entry).toEqual(stored)
+  })
+
+  it('keeps a gone-source entry a fingerprint change leaves behind', async () => {
+    const a = join(home, 'a.txt')
+    const b = join(home, 'b.txt')
+    await writeFile(a, 'a')
+    await writeFile(b, 'b')
+    synthSources = [{ path: a, project: 'p', provider: 'test-synthetic' }, { path: b, project: 'p', provider: 'test-synthetic' }]
+    synthYields = [synthCall('fp')]
+    await parseAllSessions(undefined, 'test-synthetic')
+    const stored = (await publishedMembers('test-synthetic'))[a]
+    expect(stored?.turns).toHaveLength(1)
+
+    // The source goes while a parse-version bump lands: the new section is
+    // built without it before the source-gone pass ever sees it.
+    await unlink(a)
+    clearSessionCache()
+    const disk = await readCacheOnDisk()
+    disk.providers['test-synthetic']!.envFingerprint = '0000000000000000'
+    await writeCacheOnDisk(disk)
+    synthSources = [{ path: b, project: 'p', provider: 'test-synthetic' }]
+    synthYields = []
+    await parseAllSessions(undefined, 'test-synthetic')
+
+    expect((await publishedMembers('test-synthetic'))[a]).toBeUndefined()
+    const kept = await rescued()
+    expect(kept.map(r => [r.path, r.reason])).toEqual([[a, 'fingerprint-change']])
+    expect(kept[0]!.entry).toEqual(stored)
+  })
+
+  it('keeps a stub of a ranged load from the piece that holds it', async () => {
+    const early = cachedFile('2026-05-10', 'early')
+    await saveCache({ version: CACHE_VERSION, complete: true, providers: { claude: { envFingerprint: computeEnvFingerprint('claude'), files: { '/p/early.jsonl': early, '/p/late.jsonl': cachedFile('2026-05-20', 'late') } } } })
+    clearLoadCacheMemo()
+    const cache = await loadCache(monthScopeForRange(new Date('2026-05-19T00:00:00Z'), new Date('2026-05-21T00:00:00Z')))
+    expect([...cacheStubs(cache, 'claude')!.keys()]).toEqual(['/p/early.jsonl'])
+
+    evictCacheStub(cache, 'claude', '/p/early.jsonl')
+    noteCacheEviction(cache, 'claude', '/p/early.jsonl', 'source-gone')
+    await saveCache(cache)
+
+    expect((await publishedMembers('claude'))['/p/early.jsonl']).toBeUndefined()
+    expect((await rescued()).map(r => r.entry)).toEqual([early])
+  })
+
+  it('keeps nothing for an eviction a later re-parse undid', async () => {
+    const file = cachedFile('2026-05-10', 'back')
+    const cache = { version: CACHE_VERSION, complete: true, providers: { claude: { envFingerprint: computeEnvFingerprint('claude'), files: { '/p/back.jsonl': file } } } }
+    await saveCache(cache)
+    delete cache.providers.claude.files['/p/back.jsonl']
+    noteCacheEviction(cache, 'claude', '/p/back.jsonl', 'source-gone')
+    cache.providers.claude.files['/p/back.jsonl'] = file
+    markCacheDirty(cache, 'claude', '/p/back.jsonl')
+    await saveCache(cache)
+    expect(await rescued()).toEqual([])
+  })
+
+  it('moves a retired provider\'s files instead of deleting them', async () => {
+    await saveCache({ version: CACHE_VERSION, complete: true, providers: { 'roo-code': { envFingerprint: 'fp', files: { '/r/a.json': cachedFile('2026-05-10', 'roo') } } } })
+    const before = (await readdir(sessionCacheDir())).filter(name => name.includes('roo-code')).sort()
+    clearLoadCacheMemo()
+    await saveCache(await loadCache())
+
+    expect((await readdir(sessionCacheDir())).some(name => name.includes('roo-code'))).toBe(false)
+    const [folder] = await movedFolders()
+    expect(folder!.meta).toMatchObject({ family: 'session-cache', version: CACHE_VERSION, reason: 'provider-retired' })
+    expect(folder!.names).toEqual(before)
+  })
+})
+
+describe('superseded layouts and files', () => {
+  it('moves the v7 file after its re-layout', async () => {
+    const v7 = join(cacheDir, 'session-cache.v7.json')
+    const text = JSON.stringify({ version: 7, complete: true, providers: { claude: { envFingerprint: 'fp', files: { '/a.jsonl': cachedFile('2026-05-10', 'a') } } } })
+    await writeFile(v7, text)
+    await loadCache()
+    expect(existsSync(v7)).toBe(false)
+    const [folder] = await movedFolders()
+    expect(folder!.meta).toMatchObject({ family: 'session-cache', version: 7, reason: 'superseded' })
+    expect(await readFile(join(rescueRoot(cacheDir), 'files', (await readdir(join(rescueRoot(cacheDir), 'files')))[0]!, 'session-cache.v7.json'), 'utf-8')).toBe(text)
+  })
+
+  it('moves the v8 and v9 directories after their re-layout', async () => {
+    const v8 = join(cacheDir, 'session-cache.v8')
+    await mkdir(v8)
+    await writeFile(join(v8, 'claude.abc.json'), JSON.stringify({ envFingerprint: 'fp', files: { '/a.jsonl': cachedFile('2026-05-10', 'a') } }))
+    await writeFile(join(v8, 'envelope.json'), JSON.stringify({ version: 8, complete: true, nonce: 'n', shards: { claude: 'claude.abc.json' } }))
+    await loadCache()
+    expect(existsSync(v8)).toBe(false)
+
+    await rm(sessionCacheDir(), { recursive: true })
+    clearLoadCacheMemo()
+    const v9 = join(cacheDir, 'session-cache.v9')
+    await mkdir(v9)
+    await writeFile(join(v9, 'claude.2026-05.a.json'), JSON.stringify({ '/b.jsonl': cachedFile('2026-05-11', 'b') }))
+    await writeFile(join(v9, 'envelope.json'), JSON.stringify({ version: 9, complete: true, nonce: 'n', providers: {
+      claude: { envFingerprint: computeEnvFingerprint('claude'), shards: { '2026-05': { name: 'claude.2026-05.a.json', until: '2026-05' } } },
+    } }))
+    await loadCache()
+    expect(existsSync(v9)).toBe(false)
+
+    const folders = (await movedFolders()).map(f => [f.meta.version, f.names]).sort()
+    expect(folders).toEqual([[8, ['session-cache.v8']], [9, ['session-cache.v9']]])
+    const files = join(rescueRoot(cacheDir), 'files')
+    const v9Folder = (await movedFolders()).findIndex(f => f.meta.version === 9)
+    const v9Moved = join(files, (await readdir(files))[v9Folder]!, 'session-cache.v9')
+    expect((await readdir(v9Moved)).sort()).toEqual(['claude.2026-05.a.json', 'envelope.json'])
+  })
+
+  it('moves leftover v7, v8 and v9 layouts the cleanup retires', async () => {
+    await saveCache({ version: CACHE_VERSION, complete: true, providers: { claude: { envFingerprint: 'fp', files: { '/a.jsonl': cachedFile('2026-05-10', 'a') } } } })
+    const v8 = join(cacheDir, 'session-cache.v8')
+    const v9 = join(cacheDir, 'session-cache.v9')
+    const v7 = join(cacheDir, 'session-cache.v7.json')
+    await mkdir(v8)
+    await mkdir(v9)
+    await writeFile(join(v8, 'envelope.json'), '{}')
+    await writeFile(join(v9, 'envelope.json'), '{}')
+    await writeFile(v7, '{}')
+    const old = new Date(Date.now() - 90 * 60 * 1000)
+    for (const path of [join(v8, 'envelope.json'), join(v9, 'envelope.json'), v7]) await utimes(path, old, old)
+
+    await cleanupOrphanedTempFiles()
+
+    for (const path of [v7, v8, v9]) expect(existsSync(path)).toBe(false)
+    expect((await movedFolders()).map(f => f.names[0]).sort()).toEqual(['session-cache.v7.json', 'session-cache.v8', 'session-cache.v9'])
+  })
+})
+
+describe('result caches', () => {
+  it('keeps a Codex result entry whose rollout is gone, as the results file stored it', async () => {
+    const rollout = join(home, 'rollout.jsonl')
+    await writeFile(rollout, 'x')
+    const s = await stat(rollout)
+    await withCodexCacheDirectory(cacheDir, async () => {
+      await writeCachedCodexResults(rollout, 'proj', [synthCall('codex-1') as ParsedProviderCall], { dev: s.dev, ino: s.ino, mtimeMs: s.mtimeMs, sizeBytes: s.size })
+      await flushCodexCache()
+      const stored = JSON.parse(await readFile(join(cacheDir, codexCacheFileName()), 'utf-8')).files[rollout]
+      await unlink(rollout)
+      await flushCodexCache()
+      expect(JSON.parse(await readFile(join(cacheDir, codexCacheFileName()), 'utf-8')).files[rollout]).toBeUndefined()
+      const kept = await rescued()
+      expect(kept.map(r => [r.tool, r.family, r.reason])).toEqual([['codex', 'codex-results', 'source-gone']])
+      expect(kept[0]!.entry).toEqual(stored)
+    })
+  })
+
+  it('keeps a Codex result entry evicted by path', async () => {
+    const rollout = join(home, 'wsl-rollout.jsonl')
+    await withCodexCacheDirectory(cacheDir, async () => {
+      await writeCachedCodexResults(rollout, 'proj', [synthCall('codex-2') as ParsedProviderCall], { dev: 0, ino: 0, mtimeMs: 1, sizeBytes: 2 })
+      expect(await evictCachedCodexResults([rollout])).toBe(true)
+      expect((await rescued()).map(r => r.path)).toEqual([rollout])
+    })
+  })
+
+  it('keeps an Antigravity conversation that is no longer live', async () => {
+    const conversations = join(home, '.gemini', 'antigravity-cli', 'conversations')
+    await mkdir(conversations, { recursive: true })
+    const pb = join(conversations, 'conv.pb')
+    await writeFile(pb, 'opaque')
+    const previous = Number(antigravityCacheFileName().match(/\.v(\d+)\.json$/)![1]) - 1
+    await writeFile(join(cacheDir, antigravityCacheFileName(previous)), JSON.stringify({ version: previous, cascades: { conv: { mtimeMs: 1, sizeBytes: 6, calls: [{ ...synthCall('ag'), provider: 'antigravity' }] } } }))
+    const parser = createAntigravityProvider().createSessionParser({ path: pb, project: 'antigravity-cli', provider: 'antigravity' }, new Set())
+    for await (const _ of parser.parse()) { /* drain */ }
+    await flushAntigravityCache(undefined, cacheDir)
+    const stored = JSON.parse(await readFile(join(cacheDir, antigravityCacheFileName()), 'utf-8')).cascades['conv']
+
+    await flushAntigravityCache(new Set(), cacheDir)
+
+    expect(JSON.parse(await readFile(join(cacheDir, antigravityCacheFileName()), 'utf-8')).cascades['conv']).toBeUndefined()
+    const kept = await rescued()
+    expect(kept.map(r => [r.tool, r.path, r.reason])).toEqual([['antigravity', 'conv', 'conversation-gone']])
+    expect(kept[0]!.entry).toEqual(stored)
+  })
+})
+
+describe('rescue failures', () => {
+  it('a rescue write that fails still evicts, never fails the run, and is counted', async () => {
+    await mkdir(rescueRoot(cacheDir), { recursive: true })
+    await writeFile(join(rescueRoot(cacheDir), 'entries'), 'damaged')
+    const path = await writeClaudeSession('lost', 'p')
+    await parseAllSessions(undefined, 'claude')
+    await unlink(path)
+    clearSessionCache()
+
+    await expect(parseAllSessions(undefined, 'claude')).resolves.toEqual([])
+    expect((await publishedMembers('claude'))[path]).toBeUndefined()
+    expect(await failures()).toMatchObject([{ tool: 'claude', path, reason: 'source-gone' }])
+  })
+
+  it('a file that cannot be moved is deleted as before and counted', async () => {
+    await mkdir(rescueRoot(cacheDir), { recursive: true })
+    await writeFile(join(rescueRoot(cacheDir), 'files'), 'damaged')
+    const doomed = join(cacheDir, 'session-cache.v5.json')
+    await writeFile(doomed, '{}')
+    await rescueFiles(cacheDir, [doomed], { family: 'session-cache', version: 5, reason: 'superseded' }, p => unlink(p))
+    expect(existsSync(doomed)).toBe(false)
+    expect(await failures()).toHaveLength(1)
+  })
+})
+
+describe('rescued once', () => {
+  const entry = (text: string) => ({ tool: 't', family: 'session-cache', version: 1, path: '/x', reason: 'source-gone', read: () => text })
+
+  it('the same eviction seen twice, or concurrently, keeps one copy', async () => {
+    await Promise.all([rescueEntries(cacheDir, [entry('{"a":1}')]), rescueEntries(cacheDir, [entry('{"a":1}')])])
+    await rescueEntries(cacheDir, [entry('{"a":1}')])
+    expect(await rescued()).toHaveLength(1)
+    await rescueEntries(cacheDir, [entry('{"a":2}')])
+    expect(await rescued()).toHaveLength(2)
+    expect((await readdir(join(rescueRoot(cacheDir), 'entries'))).filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('two processes rescuing the same entry keep one copy', async () => {
+    const module = join(process.cwd(), 'src', 'history-rescue.ts')
+    const script = `import(${JSON.stringify(module)}).then(m => m.rescueEntries(${JSON.stringify(cacheDir)}, Array.from({ length: 50 }, (_, i) => ({ tool: 't', family: 'f', version: 1, path: '/p' + i, reason: 'r', read: () => '{"i":' + i + '}' }))))`
+    const run = () => promisify(execFile)(process.execPath, ['--import', 'tsx', '-e', script])
+    await Promise.all([run(), run()])
+    expect(await rescued()).toHaveLength(50)
+    expect(await failures()).toEqual([])
+  })
+})
+
+describe('stripRescuedText', () => {
+  it('removes prompt and command text and nothing else', async () => {
+    const file: CachedFile = {
+      ...cachedFile('2026-05-10', 'k'),
+      title: 'Fix the flaky login test',
+    }
+    file.turns[0]!.calls[0]!.bashCommands = ['rm -rf build']
+    file.turns[0]!.calls[0]!.toolSequence = [[{ tool: 'Bash', command: 'rm -rf build', commits: ['abcdef1'] }, { tool: 'Read', file: '/a.ts' }]]
+    await rescueEntries(cacheDir, [{ tool: 'claude', family: 'session-cache', version: CACHE_VERSION, path: '/a.jsonl', reason: 'source-gone', read: () => JSON.stringify(file) }])
+    const moved = join(cacheDir, 'codex-results.v1.json')
+    const call = synthCall('c', '2026-05-10T10:00:00Z')
+    await writeFile(moved, JSON.stringify({ version: 1, files: { '/r': { project: 'p', calls: [{ ...call, bashCommands: ['git push'] }] } } }))
+    await rescueFiles(cacheDir, [moved], { family: 'codex-results', version: 1, reason: 'superseded' }, p => unlink(p))
+    const [before] = await rescued()
+
+    await stripRescuedText(cacheDir)
+
+    const [after] = await rescued()
+    const expected = structuredClone(before!.entry) as CachedFile
+    delete expected.title
+    expected.turns[0]!.userMessage = ''
+    expected.turns[0]!.calls[0]!.bashCommands = []
+    delete expected.turns[0]!.calls[0]!.toolSequence![0]![0]!.command
+    expect(after).toEqual({ ...before, entry: expected })
+    const files = join(rescueRoot(cacheDir), 'files')
+    const strippedFile = JSON.parse(await readFile(join(files, (await readdir(files))[0]!, 'codex-results.v1.json'), 'utf-8'))
+    expect(strippedFile.files['/r'].calls[0]).toEqual({ ...call, userMessage: '', bashCommands: [] })
+  })
+})
