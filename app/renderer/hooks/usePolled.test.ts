@@ -97,6 +97,22 @@ describe('usePolled', () => {
     expect(result.current.error).toMatchObject({ kind: 'nonzero', message: 'boom' })
   })
 
+  it('treats a superseded read as nothing happened: no error, no extra fetch, the next load asks again', async () => {
+    const calls: Array<{ resolve: (v: string) => void; reject: (e: unknown) => void }> = []
+    const fetcher = vi.fn(() => new Promise<string>((resolve, reject) => { calls.push({ resolve, reject }) }))
+    const { result } = renderHook(() => usePolled(fetcher, [], { intervalMs: null }))
+
+    await act(async () => { calls[0]!.reject({ kind: 'superseded', message: 'codeburn read superseded' }) })
+    expect(result.current.error).toBeNull()
+    expect(result.current.loading).toBe(true)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    act(() => { result.current.refresh() })
+    await act(async () => { calls[1]!.resolve('answer') })
+    expect(result.current.data).toBe('answer')
+    expect(result.current.loading).toBe(false)
+  })
+
   it('serves last-good data instantly on switch-back and flags `switching` while it refreshes', async () => {
     vi.useFakeTimers()
     try {

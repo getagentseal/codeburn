@@ -458,6 +458,9 @@ export function usePolled<T>(
     setError(null)
     setErrorKey(null)
     addInFlight(1)
+    // A background read dropped before it was sent: nothing happened, so the
+    // state stays as this load left it until the next load asks again.
+    let superseded = false
     let pending: Promise<T>
     try {
       pending = fetcher()
@@ -489,12 +492,14 @@ export function usePolled<T>(
       })
       .catch(err => {
         if (epochRef.current !== epoch) return
-        setError(normalizeCliError(err))
+        const error = normalizeCliError(err)
+        if (error.kind === 'superseded') { superseded = true; return }
+        setError(error)
         setErrorKey(memoKey ?? null)
       })
       .finally(() => {
         addInFlight(-1)
-        if (epochRef.current !== epoch) return
+        if (epochRef.current !== epoch || superseded) return
         setLoading(false)
         setSwitching(false)
       })

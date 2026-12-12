@@ -12,7 +12,7 @@ export type Scope = 'local' | 'combined'
 
 export type DateRange = { from: string; to: string }
 
-export type CliErrorKind = 'not-found' | 'nonzero' | 'bad-json' | 'timeout' | 'too-large' | 'bad-args'
+export type CliErrorKind = 'not-found' | 'nonzero' | 'bad-json' | 'timeout' | 'too-large' | 'bad-args' | 'superseded'
 
 /** Structured failure surfaced across the IPC boundary as plain data. */
 export interface CliError {
@@ -1429,6 +1429,9 @@ export interface CodeburnBridge {
   /** Scope every report to one project path until cleared or the app restarts.
    *  Absent on the IDE host, which has its own workspace scope. */
   setTransientProject?(projectPath: string | null): Promise<void>
+  /** The period, tool and range on screen. Background reads made for another
+   *  one are dropped before they are sent. Absent on the IDE host. */
+  setSelection?(key: string): Promise<void>
   setPriceOverride(model: string, rates: PriceRates): Promise<ActionResult>
   removePriceOverride(model: string): Promise<ActionResult>
   setCurrency(code: string): Promise<ActionResult>

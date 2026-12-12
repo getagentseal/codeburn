@@ -66,7 +66,10 @@ export function useOptimizeSnapshot(
         // A failed scan must not look like one still running: the Optimize page
         // shows the error (a manual refresh re-runs it), Overview just omits
         // the clause.
-        .catch(err => { if (!cancelled) setState({ data: null, loading: false, error: normalizeCliError(err) }) })
+        .catch(err => {
+          const error = normalizeCliError(err)
+          if (!cancelled && error.kind !== 'superseded') setState({ data: null, loading: false, error })
+        })
     }, 0)
     return () => { cancelled = true; clearTimeout(handle) }
   }, [period, provider, range?.from, range?.to, configSource, scope, enabled, alwaysFresh, refreshToken, localDay])
