@@ -308,6 +308,11 @@ export function primePolledMemo(key: string, value: unknown): void {
   memoSet(key, value)
 }
 
+/** The memoized result for `key`, if any. */
+export function readPolledMemo<T>(key: string): T | undefined {
+  return memoGet<T>(key)?.value
+}
+
 /** Whether a live result is already memoized for `key`. A durable hit is promoted
  *  into the bounded memory LRU so the prefetcher can skip work already warmed. */
 export function hasPolledMemo(key: string): boolean {

@@ -1759,13 +1759,23 @@ describe('pull request list requests', () => {
     await settle()
     const backToPullRequests = take()
 
-    const steps = { boot, firstOpen, manualRefresh, intervalTick, toOverview, overviewRefresh, backToPullRequests }
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    await settle()
+    take()
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+    const overviewTick = take()
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    const reopenAfter30s = take()
+
+    const steps = { boot, firstOpen, manualRefresh, intervalTick, toOverview, overviewRefresh, backToPullRequests, overviewTick, reopenAfter30s }
     // Measured with this test on main 8afda100, where every call carried the list.
-    const mainCounts = { boot: 1, firstOpen: 0, manualRefresh: 1, intervalTick: 1, toOverview: 0, overviewRefresh: 1, backToPullRequests: 0 }
-    // Opening the page fetches its rows once, and returning to the Overview
-    // revalidates its lean payload when that is older than the 30s fresh window.
+    const mainCounts = { boot: 1, firstOpen: 0, manualRefresh: 1, intervalTick: 1, toOverview: 0, overviewRefresh: 1, backToPullRequests: 0, overviewTick: 1, reopenAfter30s: 0 }
+    // The cost of loading rows on demand: opening the page fetches its rows,
+    // returning to the Overview revalidates its lean payload, and reopening the
+    // page revalidates the list, each only when that key is older than 30s.
     expect(Object.fromEntries(Object.entries(steps).map(([step, calls]) => [step, calls.length])))
-      .toEqual({ ...mainCounts, firstOpen: 1, toOverview: 1 })
+      .toEqual({ ...mainCounts, firstOpen: 1, toOverview: 1, reopenAfter30s: 1 })
     expect(steps).toEqual({
       boot: ['lean'],
       firstOpen: ['full'],
@@ -1774,7 +1784,39 @@ describe('pull request list requests', () => {
       toOverview: ['lean'],
       overviewRefresh: ['lean'],
       backToPullRequests: [],
+      overviewTick: ['lean'],
+      reopenAfter30s: ['full'],
     })
+  })
+
+  it('keeps the shell on the lean payload while the list is pending, and never draws it as an empty list', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('codeburn.dailyBudget', JSON.stringify({ kind: 'usd', value: 14 }))
+    const lean = withConfigs(overviewPayload())
+    lean.hydration = { complete: false, indexedFiles: 24, totalFiles: 100 }
+    let resolveFull: (value: MenubarPayload) => void = () => {}
+    const full = new Promise<MenubarPayload>(resolve => { resolveFull = resolve })
+    mocks.getOverview.mockImplementation((...args: unknown[]) => args[6] === true ? full : Promise.resolve(lean))
+    const indexing = 'Indexing history · 24/100 files · You can keep using CodeBurn; totals update as indexing completes.'
+    const budget = "Today's spend is at 88% of your daily budget"
+    const shell = () => ({
+      picker: screen.queryByLabelText('Claude config source') != null,
+      indexing: screen.queryByText(indexing) != null,
+      budget: screen.queryByText(budget) != null,
+    })
+    render(<App />)
+    await settle()
+    expect(shell()).toEqual({ picker: true, indexing: true, budget: true })
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(shell()).toEqual({ picker: true, indexing: true, budget: true })
+    expect(screen.getByText('Scanning pull requests…')).toBeInTheDocument()
+    expect(screen.queryByText(/mentioned a pull request URL/)).toBeNull()
+
+    await act(async () => { resolveFull({ ...withRows(), claudeConfigs: lean.claudeConfigs, hydration: lean.hydration }); await vi.advanceTimersByTimeAsync(1_000) })
+    expect(screen.getByRole('link', { name: 'o/r#1' })).toBeInTheDocument()
+    expect(shell()).toEqual({ picker: true, indexing: true, budget: true })
   })
 
   it('never draws the lean Overview payload as an empty list', async () => {

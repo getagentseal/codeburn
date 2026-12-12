@@ -11,7 +11,7 @@ import { SplashThenNudge } from './components/StarNudge'
 import { UpdateBanner } from './components/UpdateBanner'
 import { rangeLabel, TopBar } from './components/TopBar'
 import { Window } from './components/Window'
-import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoTimestamp, primePolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
+import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
 import { readDailyBudget } from './lib/budget'
 import { formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
 import {
@@ -474,7 +474,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // while that page is shown, under its own key, and runs lean everywhere else.
   const withPullRequests = section === 'pullRequests'
   const overviewPollKey = withPullRequests ? pullRequestsMemoKey(activeOverviewKey) : activeOverviewKey
-  const overview = usePolled<MenubarPayload>(
+  const polledOverview = usePolled<MenubarPayload>(
     () => withPullRequests
       ? codeburn.getOverview(period, scope === 'combined' ? 'all' : provider, customRange ?? undefined, scope === 'combined' ? undefined : claudeConfigSource, undefined, scope === 'combined' ? 'combined' : undefined, true)
       : scope === 'combined'
@@ -487,6 +487,10 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     [period, provider, customRange?.from, customRange?.to, claudeConfigSource, scope],
     { memoKey: overviewPollKey },
   )
+  // Until the list arrives, the shell keeps showing this selection's lean
+  // payload; only the page's rows wait for the full one.
+  const leanForShell = withPullRequests && !polledOverview.data ? readPolledMemo<MenubarPayload>(activeOverviewKey) : undefined
+  const overview = leanForShell ? { ...polledOverview, data: leanForShell, dataKey: activeOverviewKey } : polledOverview
   const refreshOverview = overview.refresh
   // A compact, privacy-minimized last exact headline makes a returning launch or
   // an as-yet-unwarmed period useful immediately. It is never presented as the
@@ -1050,7 +1054,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 // was when that position was committed.
                 <Sessions period={period} provider={provider} range={customRange} refreshToken={refreshToken} detectedProviders={visibleProviderEntries} onProviderChange={onProviderSelect} ready={ready} filters={filters} onFiltersChange={next => commitNav({ filters: next, visibleCount: INITIAL_VISIBLE })} openSessionId={openSessionId} onSessionOpen={key => commitNav({ sessionId: key })} onSessionClose={() => commitNav({ sessionId: null })} sort={nav.sort as SessionSort} onSortChange={value => commitNav({ sort: value, visibleCount: INITIAL_VISIBLE })} visibleCount={nav.visibleCount} onVisibleCountChange={value => commitNav({ visibleCount: value })} />
               ) : section === 'pullRequests' ? (
-                <PullRequestsContent overview={overview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
+                <PullRequestsContent overview={polledOverview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
               ) : section === 'spend' ? (
                 <SpendContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'optimize' ? (
