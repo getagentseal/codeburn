@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { App, overviewMemoKey, refreshedLabel, selectedReportMemoKeys, topCategoryByModel, usageSnapshotProps } from './App'
 import { sanitizeProps } from '../electron/telemetry'
-import { __resetPolledMemo, hasPolledMemo, primePolledMemo } from './hooks/usePolled'
+import { __resetPolledMemo, hasPolledMemo, primePolledMemo, readPolledMemo } from './hooks/usePolled'
 import { reportMemoKey } from './lib/reportMemoKey'
 import { setActiveCurrency } from './lib/format'
 import { readOverviewHeadline, writeOverviewHeadline } from './lib/overviewSnapshot'
@@ -1829,5 +1829,29 @@ describe('pull request list requests', () => {
     await settle()
     expect(screen.queryByText(/mentioned a pull request URL/)).toBeNull()
     expect(screen.getByText('Scanning pull requests…')).toBeInTheDocument()
+  })
+
+  it('returns to the Overview on the numbers the list payload brought, without the list', async () => {
+    vi.useFakeTimers()
+    const newer = withRows()
+    newer.current = { ...newer.current, cost: 99.99 }
+    let leanCalls = 0
+    mocks.getOverview.mockImplementation((...args: unknown[]) => {
+      if (args[6] === true) return Promise.resolve(newer)
+      return ++leanCalls === 1 ? Promise.resolve(overviewPayload()) : new Promise(() => {})
+    })
+    render(<App />)
+    await settle()
+    expect(screen.getAllByText(/12\.34/).length).toBeGreaterThan(0)
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(screen.getByRole('link', { name: 'o/r#1' })).toBeInTheDocument()
+
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    expect(screen.getAllByText(/99\.99/).length).toBeGreaterThan(0)
+    const lean = readPolledMemo<MenubarPayload>(overviewMemoKey('all', '30days', null, null, 'local', new Date()))
+    expect(lean?.current.cost).toBe(99.99)
+    expect(lean?.current.pullRequests).toBeUndefined()
   })
 })

@@ -489,7 +489,14 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   )
   // Until the list arrives, the shell keeps showing this selection's lean
   // payload; only the page's rows wait for the full one.
-  const leanForShell = withPullRequests && !polledOverview.data ? readPolledMemo<MenubarPayload>(activeOverviewKey) : undefined
+  const leanForShell = withPullRequests && (!polledOverview.data || (polledMemoTimestamp(activeOverviewKey) ?? 0) > (polledMemoTimestamp(overviewPollKey) ?? 0))
+    ? readPolledMemo<MenubarPayload>(activeOverviewKey)
+    : undefined
+  useEffect(() => {
+    if (!withPullRequests || !polledOverview.data || polledOverview.dataKey !== overviewPollKey) return
+    const { pullRequests: _list, ...current } = polledOverview.data.current
+    primePolledMemo(activeOverviewKey, { ...polledOverview.data, current })
+  }, [activeOverviewKey, overviewPollKey, polledOverview.data, polledOverview.dataKey, withPullRequests])
   const overview = leanForShell ? { ...polledOverview, data: leanForShell, dataKey: activeOverviewKey } : polledOverview
   const refreshOverview = overview.refresh
   // A compact, privacy-minimized last exact headline makes a returning launch or
