@@ -8,7 +8,7 @@ import { promisify } from 'util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { flushCodexCache, evictCachedCodexResults, writeCachedCodexResults, codexCacheFileName, withCodexCacheDirectory, clearCodexMemCaches } from '../src/codex-cache.js'
-import { continues, rescueEntries, rescueFiles, rescueRoot, stripRescuedText } from '../src/history-rescue.js'
+import { continues, rescueEntries, rescueFiles, rescueRoot, setRescueBatchCap, STRONGER_RULE_TOOLS, stripRescuedText } from '../src/history-rescue.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
 import { antigravityCacheFileName, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
 import type { ParsedProviderCall, SessionSource } from '../src/providers/types.js'
@@ -33,6 +33,11 @@ import { setHome } from './setup/home.js'
 const codexHome = vi.hoisted(() => {
   const path = `${process.env['TMPDIR'] ?? '/tmp'}/cb-rescue-codex-${process.pid}`
   process.env['CODEX_HOME'] = path
+  return path
+})
+const factoryHome = vi.hoisted(() => {
+  const path = `${process.env['TMPDIR'] ?? '/tmp'}/cb-rescue-factory-${process.pid}`
+  process.env['FACTORY_DIR'] = path
   return path
 })
 
@@ -84,6 +89,7 @@ beforeEach(async () => {
   setHome(home)
   process.env['CODEBURN_CACHE_DIR'] = cacheDir
   process.env['CODEX_HOME'] = codexHome
+  process.env['FACTORY_DIR'] = factoryHome
   synthSources = []
   synthDurable = false
   synthYields = []
@@ -97,6 +103,8 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true })
   await rm(cacheDir, { recursive: true, force: true })
   await rm(codexHome, { recursive: true, force: true })
+  await rm(factoryHome, { recursive: true, force: true })
+  setRescueBatchCap(64 * 1024 * 1024)
 })
 
 type Rescued = { tool: string; family: string; version: number; path: string; reason: string; at: string; entry: unknown }
@@ -781,18 +789,21 @@ describe('a source replaced by another conversation under the same identity', ()
 })
 
 describe('the stronger continuation rule', () => {
-  it('keeps an entry whose earlier calls changed under the same keys and first turn', async () => {
-    const a = join(home, 'pos.txt')
-    await writeFile(a, 'v1')
-    synthSources = [{ path: a, project: 'p', provider: 'test-synthetic' }]
-    synthYields = [synthCall('t0', '2026-05-10T10:00:00Z'), synthCall('t1', '2026-05-10T10:01:00Z'), synthCall('t2', '2026-05-10T10:02:00Z')]
-    await parseAllSessions(undefined, 'test-synthetic')
-    const stored = (await publishedMembers('test-synthetic'))[a]
+  it('keeps a Claude transcript whose earlier call changed under the same keys and first turn', async () => {
+    const path = await writeClaudeSession('mid', 'same opening prompt')
+    const more = (id: string, minute: number, output: number) => JSON.stringify({
+      type: 'assistant', sessionId: 'mid', timestamp: `2026-07-18T12:0${minute}:00.000Z`,
+      message: { id, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'x' }], usage: { input_tokens: 10, output_tokens: output } },
+    })
+    const opening = await readFile(path, 'utf-8')
+    await writeFile(path, opening + more('msg-mid-2', 2, 5) + '\n' + more('msg-mid-3', 3, 5) + '\n')
+    await parseAllSessions(undefined, 'claude')
+    const stored = (await publishedMembers('claude'))[path]
 
-    await writeFile(a, 'v2, different later content')
-    synthYields = [synthCall('t0', '2026-05-10T10:00:00Z'), { ...synthCall('t1', '2026-05-10T10:01:00Z'), outputTokens: 999 }, synthCall('t2', '2026-05-10T10:02:00Z'), synthCall('t3', '2026-05-10T10:03:00Z')]
+    await unlink(path)
+    await writeFile(path, opening + more('msg-mid-2', 2, 999) + '\n' + more('msg-mid-3', 3, 5) + '\n' + more('msg-mid-4', 4, 5) + '\n')
     clearSessionCache()
-    await parseAllSessions(undefined, 'test-synthetic')
+    await parseAllSessions(undefined, 'claude')
 
     expect((await rescued()).map(r => [r.reason, r.entry])).toEqual([['source-replaced', stored]])
   })
@@ -850,7 +861,7 @@ describe('strip covers every format the area holds', () => {
     }
     await walk(rescueRoot(cacheDir))
     expect(leftovers).toEqual([])
-    const log = (await readFile(join(rescueRoot(cacheDir), 'stripped.jsonl'), 'utf-8')).trim().split('\n').map(l => JSON.parse(l).removed as string)
+    const log = (await readFile(join(rescueRoot(cacheDir), 'stripped.jsonl'), 'utf-8')).trim().split('\n').map(l => JSON.parse(l) as { path: string; what: string }).filter(l => l.what.startsWith('removed')).map(l => l.path)
     expect(log.map(p => p.split('/').pop()).sort()).toEqual(['claude.2026-05.a.json.0123456789abcdef.tmp', 'crash.tmp'])
     const kept = await rescued()
     expect(kept).toHaveLength(1)
@@ -867,5 +878,160 @@ describe('rescueFiles', () => {
     await rescueFiles(cacheDir, [join(cacheDir, 'x', 'same.json'), join(cacheDir, 'y', 'same.json')], { family: 'f', version: 1, reason: 'r' }, p => unlink(p))
     const [folder] = await movedFolders()
     expect(folder!.names).toEqual(['1-same.json', 'same.json'])
+  })
+})
+
+describe('batches', () => {
+  it('splits an eviction over the cap into batches and keeps every entry once', async () => {
+    setRescueBatchCap(4096)
+    const big = (i: number) => JSON.stringify({ i, pad: 'p'.repeat(3000) })
+    const entries = [0, 1, 2, 3, 4, 5].map(i => ({ tool: 't', family: 'f', version: 1, path: `/big${i}`, reason: 'r', read: () => big(i) }))
+    await rescueEntries(cacheDir, [...entries, { tool: 't', family: 'f', version: 1, path: '/small', reason: 'r', read: () => '{"small":true}' }])
+
+    const files = await readdir(join(rescueRoot(cacheDir), 'entries'))
+    expect(files.length).toBeGreaterThanOrEqual(6)
+    expect((await rescued()).map(r => r.path).sort()).toEqual(['/big0', '/big1', '/big2', '/big3', '/big4', '/big5', '/small'])
+    expect(await readdir(join(rescueRoot(cacheDir), 'ids'))).toHaveLength(7)
+  })
+
+  it('logs a failed entry by error kind only, never its text, and keeps the others', async () => {
+    await rescueEntries(cacheDir, [
+      { tool: 't', family: 'f', version: 1, path: '/bad', reason: 'r', read: () => '{"userMessage":"SECRETFRAG' },
+      { tool: 't', family: 'f', version: 1, path: '/good', reason: 'r', read: () => '{"ok":1}' },
+    ])
+    const log = await readFile(join(rescueRoot(cacheDir), 'failed.jsonl'), 'utf-8')
+    expect(log).not.toContain('SECRETFRAG')
+    expect(JSON.parse(log.trim()).error).toBe('SyntaxError')
+    expect((await rescued()).map(r => r.path)).toEqual(['/good'])
+  })
+
+  it('strips a batch line by line, never removes it, and keeps markers and entries matched', async () => {
+    const entries = Array.from({ length: 300 }, (_, i) => ({ tool: 't', family: 'f', version: 1, path: `/e${i}`, reason: 'r', read: () => JSON.stringify({ i, turns: [{ userMessage: `PROMPT-${i}` }] }) }))
+    await rescueEntries(cacheDir, entries)
+    const dir = join(rescueRoot(cacheDir), 'entries')
+    const [batch] = await readdir(dir)
+    const lines = (await readFile(join(dir, batch!), 'utf-8')).trim().split('\n')
+    const tornId = JSON.parse(lines[7]!).id as string
+    lines[7] = lines[7]!.slice(0, 120)
+    await writeFile(join(dir, batch!), lines.join('\n') + '\n')
+
+    await stripRescuedText(cacheDir)
+
+    expect(await readdir(dir)).toEqual([batch])
+    const after = await rescued()
+    expect(after).toHaveLength(299)
+    expect(JSON.stringify(after)).not.toContain('PROMPT-')
+    const ids = await readdir(join(rescueRoot(cacheDir), 'ids'))
+    expect(ids).not.toContain(tornId)
+    expect(ids.sort()).toEqual(after.map(r => (r as unknown as { id: string }).id).sort())
+  })
+})
+
+describe('the stronger rule is for tools proven stable', () => {
+  it('lists exactly the tools with a growth test below', () => {
+    expect([...STRONGER_RULE_TOOLS].sort()).toEqual(['antigravity', 'claude', 'codex'])
+  })
+
+  async function rewriteUnchanged(path: string): Promise<void> {
+    const bytes = await readFile(path)
+    await unlink(path)
+    await writeFile(path, bytes)
+  }
+
+  it('claude: five growing re-reads and one of unchanged bytes keep nothing', async () => {
+    const path = await writeClaudeSession('stable', 'p')
+    for (let run = 0; run < 5; run++) {
+      await writeFile(path, (await readFile(path, 'utf-8')) + JSON.stringify({
+        type: 'assistant', sessionId: 'stable', timestamp: `2026-07-18T12:1${run}:00.000Z`,
+        message: { id: `msg-stable-${run}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'x' }], usage: { input_tokens: 7, output_tokens: 2 } },
+      }) + '\n')
+      await rewriteUnchanged(path)
+      clearSessionCache()
+      await parseAllSessions(undefined, 'claude')
+    }
+    await rewriteUnchanged(path)
+    clearSessionCache()
+    await parseAllSessions(undefined, 'claude')
+    expect(existsSync(rescueRoot(cacheDir))).toBe(false)
+  })
+
+  it('codex: five growing re-reads and one of unchanged bytes keep nothing', async () => {
+    const dir = join(codexHome, 'sessions', '2026', '04', '14')
+    await mkdir(dir, { recursive: true })
+    const path = join(dir, 'rollout-2026-04-14T10-00-00-stable.jsonl')
+    const lines = (n: number) => [
+      { type: 'session_meta', timestamp: '2026-04-14T10:00:00Z', payload: { session_id: 'sess-stable', model: 'gpt-5.5', cwd: '/work/app', originator: 'codex_cli_rs' } },
+      ...Array.from({ length: n }, (_, i) => [
+        { type: 'response_item', timestamp: `2026-04-14T10:0${i}:10Z`, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `turn ${i}` }] } },
+        { type: 'event_msg', timestamp: `2026-04-14T10:0${i}:50Z`, payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 300, output_tokens: 100 }, total_token_usage: { total_tokens: 400 * (i + 1) } } } },
+      ]).flat(),
+    ].map(l => JSON.stringify(l)).join('\n') + '\n'
+    for (let run = 1; run <= 5; run++) {
+      await unlink(path).catch(() => {})
+      await writeFile(path, lines(run))
+      clearSessionCache()
+      clearCodexMemCaches()
+      await parseAllSessions(undefined, 'codex')
+    }
+    await rewriteUnchanged(path)
+    clearSessionCache()
+    clearCodexMemCaches()
+    await parseAllSessions(undefined, 'codex')
+    expect(existsSync(rescueRoot(cacheDir))).toBe(false)
+  })
+
+  it('antigravity: five growing re-reads and one of unchanged bytes keep nothing', async () => {
+    const requireForTest = createRequire(import.meta.url)
+    const fixture = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/antigravity-standalone/gen-metadata.json'), 'utf-8')) as { rows: Array<{ idx: number; hex: string }> }
+    const dir = join(home, '.gemini', 'antigravity-cli', 'conversations')
+    await mkdir(dir, { recursive: true })
+    const path = join(dir, 'stable.db')
+    const write = async (rows: number): Promise<void> => {
+      await rm(path, { force: true })
+      const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => { exec(sql: string): void; prepare(sql: string): { run(...a: unknown[]): void }; close(): void } }
+      const db = new DatabaseSync(path)
+      db.exec('CREATE TABLE gen_metadata (idx integer, data blob, size integer NOT NULL DEFAULT 0, PRIMARY KEY (idx))')
+      db.exec('CREATE TABLE trajectory_metadata_blob (id text DEFAULT "main", data blob, PRIMARY KEY (id))')
+      db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run('main', Buffer.from('file:///work/app'))
+      for (const row of fixture.rows.slice(0, rows)) {
+        const data = Buffer.from(row.hex, 'hex')
+        db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(row.idx, data, data.length)
+      }
+      db.close()
+    }
+    for (let run = 1; run <= 5; run++) {
+      await write(run)
+      clearSessionCache()
+      await parseAllSessions(undefined, 'antigravity')
+    }
+    await rewriteUnchanged(path)
+    clearSessionCache()
+    await parseAllSessions(undefined, 'antigravity')
+    expect(existsSync(rescueRoot(cacheDir))).toBe(false)
+  })
+
+  it('droid rewrites earlier calls as it grows, so it keeps the weaker rule and stays at one copy at most', async () => {
+    const dir = join(factoryHome, 'sessions', '-work-app')
+    await mkdir(dir, { recursive: true })
+    const path = join(dir, 'grow.jsonl')
+    const stored: CachedFile[] = []
+    for (let turns = 1; turns <= 8; turns++) {
+      const lines: unknown[] = [{ type: 'session_start', id: 'grow', cwd: '/work/app', title: 'growing' }]
+      for (let t = 0; t < turns; t++) {
+        lines.push({ type: 'message', id: `u${t}`, timestamp: `2026-04-20T10:0${t}:00.000Z`, message: { role: 'user', content: [{ type: 'text', text: `ask ${t}` }] } })
+        lines.push({ type: 'message', id: `a${t}`, timestamp: `2026-04-20T10:0${t}:30.000Z`, message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } })
+      }
+      await writeFile(path, lines.map(l => JSON.stringify(l)).join('\n'))
+      await writeFile(join(dir, 'grow.settings.json'), JSON.stringify({ model: 'gpt-5', tokenUsage: { inputTokens: 1000 * turns, outputTokens: 100 * turns, cacheCreationTokens: 0, cacheReadTokens: 0, thinkingTokens: 0 } }))
+      clearSessionCache()
+      await parseAllSessions(undefined, 'droid')
+      const member = (await publishedMembers('droid'))[path]
+      if (member) stored.push(member)
+    }
+    expect(stored.length).toBe(8)
+    const view = (f: CachedFile) => ({ calls: f.turns.flatMap(t => t.calls.map(c => ({ key: c.deduplicationKey, model: c.model, timestamp: c.timestamp, tokens: [c.usage.inputTokens, c.usage.outputTokens] }))), starts: f.turns })
+    expect(continues('droid', view(stored[2]!), view(stored[3]!), true)).toBe(false)
+    expect(continues('droid', view(stored[2]!), view(stored[3]!))).toBe(true)
+    expect((await rescued()).filter(r => r.tool === 'droid').length).toBeLessThanOrEqual(1)
   })
 })
