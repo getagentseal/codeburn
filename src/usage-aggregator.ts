@@ -906,6 +906,9 @@ export type DurablePeriod = {
   /// Fresh per-period parse (provider + name filtered) for detail views that
   /// still need surviving session files.
   liveProjects: ProjectSummary[]
+  /// `aggregateProjectsIntoDays(liveProjects)`, set on the provider-scoped path
+  /// only, where the daily history needs it again.
+  liveDays?: DailyEntry[]
   /// Shared durable cache. All-provider requests hydrate it; provider-scoped
   /// requests load it without triggering unrelated provider scans.
   cache: DailyCache
@@ -956,6 +959,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   let liveProjects: ProjectSummary[]
   let todayAllDays: DailyEntry[]
   let freshProviderDays: DailyEntry[] = []
+  let liveDays: DailyEntry[] | undefined
   let scanRange: DateRange
   if (pf === 'all') {
     if (isTodayOnly) {
@@ -989,6 +993,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
       ? aggregateProjectsIntoDays(filterProjectsByDays(rawProv, new Set([todayStr]))).filter(d => d.date === todayStr)
       : []
     liveProjects = daysSelection && !isTodayOnly ? filterProjectsByDays(rawProv, daysSelection.days) : rawProv
+    liveDays = liveProjects === rawProv ? freshProviderDays : aggregateProjectsIntoDays(liveProjects)
     scanRange = isTodayOnly ? todayRange : periodInfo.range
   }
 
@@ -1020,7 +1025,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   // The period parse above already read these dates; today is excluded because
   // the union takes it from `todayAllDays`, which re-anchors a turn straddling
   // midnight (see the todayAllDays note above) and must stay the today source.
-  const liveHistoricalDays = aggregateProjectsIntoDays(liveProjects).filter(d => d.date < todayStr)
+  const liveHistoricalDays = (liveDays ?? aggregateProjectsIntoDays(liveProjects)).filter(d => d.date < todayStr)
   // Day derivation above needed the whole corpus (the cache seals the gateway
   // slice). Everything downstream of here is a DETAIL view of the same period
   // the headline reports, so it drops the aggregate-only provider under the
@@ -1115,10 +1120,10 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
         }]
       })) as PeriodTotals
     : undefined
-  const durable = { data, days, sessionCountCacheDays, carriedCostUSD, unattributedCostUSD, excludedGateway: excludedGatewayTotals(days, pf), liveProjects, knownProjects, cache, todayAllDays, scanRange, periodTotals }
+  const durable = { data, days, sessionCountCacheDays, carriedCostUSD, unattributedCostUSD, excludedGateway: excludedGatewayTotals(days, pf), liveProjects, liveDays, knownProjects, cache, todayAllDays, scanRange, periodTotals }
   if (!opts.identity) return durable
   const scoped = filterProjectsByIdentity(await applyClaudeIdentities(liveProjects, true), opts.identity)
-  return { ...durable, data: buildPeriodData(periodInfo.label, scoped), days: aggregateProjectsIntoDays(scoped), sessionCountCacheDays: [], carriedCostUSD: 0, unattributedCostUSD: 0, excludedGateway: { costUSD: 0, calls: 0, tokens: 0 }, liveProjects: scoped, periodTotals: undefined }
+  return { ...durable, data: buildPeriodData(periodInfo.label, scoped), days: aggregateProjectsIntoDays(scoped), sessionCountCacheDays: [], carriedCostUSD: 0, unattributedCostUSD: 0, excludedGateway: { costUSD: 0, calls: 0, tokens: 0 }, liveProjects: scoped, liveDays: undefined, periodTotals: undefined }
 }
 
 type PayloadProject = NonNullable<PeriodData['projects']>[number]
@@ -1704,6 +1709,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   /// from, so carried days count even after their session files are gone.
   let cacheDaysForPeriod: DailyEntry[] | null = null
   let sessionCountCacheDays: DailyEntry[] | null = null
+  let scanDays: DailyEntry[] | undefined
   let claudeConfigs: ClaudeConfigSelector | undefined
   const requestedClaudeConfigSourceId = opts.claudeConfigSourceId?.trim() || null
   const isClaudeConfigScoped = requestedClaudeConfigSourceId !== null
@@ -1753,6 +1759,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     sessionCountCacheDays = durable.sessionCountCacheDays
     cache = durable.cache
     todayAllDays = durable.todayAllDays
+    scanDays = durable.liveDays
     durablePeriodTotals = durable.periodTotals
   }
   claudeConfigs = claudeConfigs ?? await claudeConfigSelector(scanProjects, null)
@@ -1892,7 +1899,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     const fullHistory = excludeGatewayFromDays([...allCacheDays, ...todayDays], pf)
     dailyHistory = dailyEntriesToHistory(fullHistory)
   } else {
-    const freshHistory = [...aggregateProjectsIntoDays(scanProjects), ...(todayAllDays ?? [])]
+    const freshHistory = [...(scanDays ?? aggregateProjectsIntoDays(scanProjects)), ...(todayAllDays ?? [])]
       .filter(day => day.date >= historyStartStr && day.date <= todayStr)
     dailyHistory = dailyEntriesToHistory(overlayProviderDaySlices(allCacheDays, freshHistory, pf))
   }
