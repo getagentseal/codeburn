@@ -8,7 +8,7 @@ import { promisify } from 'util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { flushCodexCache, evictCachedCodexResults, writeCachedCodexResults, codexCacheFileName, withCodexCacheDirectory, clearCodexMemCaches } from '../src/codex-cache.js'
-import { rescueEntries, rescueFiles, rescueRoot, stripRescuedText } from '../src/history-rescue.js'
+import { continues, rescueEntries, rescueFiles, rescueRoot, stripRescuedText } from '../src/history-rescue.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
 import { antigravityCacheFileName, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
 import type { ParsedProviderCall, SessionSource } from '../src/providers/types.js'
@@ -104,8 +104,9 @@ type Rescued = { tool: string; family: string; version: number; path: string; re
 async function rescued(): Promise<Rescued[]> {
   const dir = join(rescueRoot(cacheDir), 'entries')
   if (!existsSync(dir)) return []
-  const names = (await readdir(dir)).filter(name => name.endsWith('.json'))
-  return Promise.all(names.map(async name => JSON.parse(await readFile(join(dir, name), 'utf-8')) as Rescued))
+  const names = (await readdir(dir)).filter(name => name.endsWith('.jsonl'))
+  const texts = await Promise.all(names.map(name => readFile(join(dir, name), 'utf-8')))
+  return texts.flatMap(text => text.split('\n').filter(Boolean).map(line => JSON.parse(line) as Rescued))
 }
 
 async function movedFolders(): Promise<Array<{ meta: { family: string; version: number; reason: string; from: string[] }; names: string[] }>> {
@@ -433,7 +434,7 @@ describe('rescued once', () => {
     expect(await rescued()).toHaveLength(1)
     await rescueEntries(cacheDir, [entry('{"a":2}')])
     expect(await rescued()).toHaveLength(2)
-    expect((await readdir(join(rescueRoot(cacheDir), 'entries'))).filter(name => name.endsWith('.tmp'))).toEqual([])
+    expect(await readdir(join(rescueRoot(cacheDir), 'tmp'))).toEqual([])
   })
 
   it('two processes rescuing the same entry keep one copy', async () => {
@@ -526,10 +527,11 @@ describe('a source re-read with less history than the cache held', () => {
   it('keeps a Codex result entry a full re-read shrinks', async () => {
     await withCodexCacheDirectory(cacheDir, async () => {
       const fp = { dev: 1, ino: 2, mtimeMs: 3, sizeBytes: 4 }
-      await writeCachedCodexResults('/r.jsonl', 'p', [synthCall('x'), synthCall('y')], fp)
-      await writeCachedCodexResults('/r.jsonl', 'p', [synthCall('x'), synthCall('y'), synthCall('z')], fp)
+      const at = (key: string, min: number) => synthCall(key, `2026-05-10T10:0${min}:00Z`)
+      await writeCachedCodexResults('/r.jsonl', 'p', [at('x', 1), at('y', 2)], fp)
+      await writeCachedCodexResults('/r.jsonl', 'p', [at('x', 1), at('y', 2), at('z', 3)], fp)
       expect(await rescued()).toEqual([])
-      await writeCachedCodexResults('/r.jsonl', 'p', [synthCall('z')], fp)
+      await writeCachedCodexResults('/r.jsonl', 'p', [at('z', 3)], fp)
       expect((await rescued()).map(r => [r.family, r.reason])).toEqual([['codex-results', 'source-replaced']])
     })
   })
@@ -608,14 +610,14 @@ describe('rescue area protection', () => {
     await writeFile(join(tmp, 'old.tmp'), 'partial')
     await utimes(join(tmp, 'old.tmp'), old, old)
     await writeFile(join(tmp, 'fresh.tmp'), 'in flight')
-    await writeFile(join(entries, 'kept.json'), '{"entry":{}}')
-    await utimes(join(entries, 'kept.json'), old, old)
+    await writeFile(join(entries, 'kept.jsonl'), '{"entry":{}}\n')
+    await utimes(join(entries, 'kept.jsonl'), old, old)
 
     await rescueEntries(cacheDir, [{ tool: 't', family: 'f', version: 1, path: '/p', reason: 'r', read: () => '{"a":1}' }])
 
     expect((await readdir(tmp)).sort()).toEqual(['fresh.tmp'])
-    expect((await readdir(entries)).filter(n => n !== 'kept.json')).toHaveLength(1)
-    expect(existsSync(join(entries, 'kept.json'))).toBe(true)
+    expect((await readdir(entries)).filter(n => n !== 'kept.jsonl')).toHaveLength(1)
+    expect(existsSync(join(entries, 'kept.jsonl'))).toBe(true)
   })
 })
 
@@ -775,5 +777,95 @@ describe('a source replaced by another conversation under the same identity', ()
       await parseAllSessions(undefined, 'test-synthetic')
     }
     expect(existsSync(rescueRoot(cacheDir))).toBe(false)
+  })
+})
+
+describe('the stronger continuation rule', () => {
+  it('keeps an entry whose earlier calls changed under the same keys and first turn', async () => {
+    const a = join(home, 'pos.txt')
+    await writeFile(a, 'v1')
+    synthSources = [{ path: a, project: 'p', provider: 'test-synthetic' }]
+    synthYields = [synthCall('t0', '2026-05-10T10:00:00Z'), synthCall('t1', '2026-05-10T10:01:00Z'), synthCall('t2', '2026-05-10T10:02:00Z')]
+    await parseAllSessions(undefined, 'test-synthetic')
+    const stored = (await publishedMembers('test-synthetic'))[a]
+
+    await writeFile(a, 'v2, different later content')
+    synthYields = [synthCall('t0', '2026-05-10T10:00:00Z'), { ...synthCall('t1', '2026-05-10T10:01:00Z'), outputTokens: 999 }, synthCall('t2', '2026-05-10T10:02:00Z'), synthCall('t3', '2026-05-10T10:03:00Z')]
+    clearSessionCache()
+    await parseAllSessions(undefined, 'test-synthetic')
+
+    expect((await rescued()).map(r => [r.reason, r.entry])).toEqual([['source-replaced', stored]])
+  })
+
+  it('a Claude transcript that re-emits an earlier call unchanged keeps nothing across five runs', async () => {
+    const path = await writeClaudeSession('echo', 'p')
+    const first = (await readFile(path, 'utf-8')).split('\n')[1]!
+    for (let run = 0; run < 5; run++) {
+      const extra = JSON.stringify({
+        type: 'assistant', sessionId: 'echo', timestamp: `2026-07-18T12:0${run + 1}:00.000Z`,
+        message: { id: `msg-echo-${run}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'x' }], usage: { input_tokens: 5, output_tokens: 1 } },
+      })
+      await writeFile(path, (await readFile(path, 'utf-8')) + first + '\n' + extra + '\n')
+      clearSessionCache()
+      await parseAllSessions(undefined, 'claude')
+    }
+    expect(existsSync(rescueRoot(cacheDir))).toBe(false)
+  })
+
+  it('treats malformed input as no continuation instead of throwing', () => {
+    expect(continues('claude', { calls: null as never, starts: [] }, { calls: [], starts: [] })).toBe(false)
+  })
+})
+
+describe('strip covers every format the area holds', () => {
+  it('leaves no prompt, command or title text anywhere', async () => {
+    const marker = 'PLANTED-SECRET-TEXT'
+    const file: CachedFile = { ...cachedFile('2026-05-10', 'k'), title: `${marker} title` }
+    file.turns[0]!.userMessage = `${marker} prompt`
+    file.turns[0]!.calls[0]!.bashCommands = [`${marker} cmd`]
+    file.turns[0]!.calls[0]!.toolSequence = [[{ tool: 'Bash', command: `${marker} seq` }]]
+    await rescueEntries(cacheDir, [{ tool: 'claude', family: 'session-cache', version: CACHE_VERSION, path: '/a.jsonl', reason: 'source-gone', read: () => JSON.stringify(file) }])
+
+    const bak = join(cacheDir, 'session-cache.json.v7.bak')
+    await writeFile(bak, JSON.stringify({ version: 7, providers: { claude: { files: { '/b': file } } } }))
+    const codex = join(cacheDir, 'codex-results.v24.json')
+    await writeFile(codex, JSON.stringify({ version: 24, files: { '/r': { calls: [{ ...synthCall('c'), userMessage: `${marker} c` }], resumeState: { pendingUserMessage: `${marker} pending`, pendingTools: ['Bash'] } } } }))
+    const v9 = join(cacheDir, 'session-cache.v9')
+    await mkdir(v9)
+    await writeFile(join(v9, 'claude.2026-05.a.json'), JSON.stringify({ '/c': file }))
+    await writeFile(join(v9, 'claude.2026-05.a.json.0123456789abcdef.tmp'), `{"/d":{"turns":[{"userMessage":"${marker} torn`)
+    await rescueFiles(cacheDir, [bak, codex, v9], { family: 'mixed', version: 1, reason: 'superseded' }, p => rm(p, { recursive: true }))
+    await mkdir(join(rescueRoot(cacheDir), 'tmp'), { recursive: true })
+    await writeFile(join(rescueRoot(cacheDir), 'tmp', 'crash.tmp'), `{"entry":{"userMessage":"${marker} crash`)
+
+    await stripRescuedText(cacheDir)
+
+    const leftovers: string[] = []
+    const walk = async (dir: string): Promise<void> => {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name)
+        if (entry.isDirectory()) await walk(path)
+        else if ((await readFile(path, 'utf-8')).includes(marker)) leftovers.push(path)
+      }
+    }
+    await walk(rescueRoot(cacheDir))
+    expect(leftovers).toEqual([])
+    const log = (await readFile(join(rescueRoot(cacheDir), 'stripped.jsonl'), 'utf-8')).trim().split('\n').map(l => JSON.parse(l).removed as string)
+    expect(log.map(p => p.split('/').pop()).sort()).toEqual(['claude.2026-05.a.json.0123456789abcdef.tmp', 'crash.tmp'])
+    const kept = await rescued()
+    expect(kept).toHaveLength(1)
+    expect((kept[0]!.entry as CachedFile).turns[0]!.calls[0]!.usage).toEqual(file.turns[0]!.calls[0]!.usage)
+  })
+})
+
+describe('rescueFiles', () => {
+  it('keeps two files that share a base name', async () => {
+    await mkdir(join(cacheDir, 'x'))
+    await mkdir(join(cacheDir, 'y'))
+    await writeFile(join(cacheDir, 'x', 'same.json'), '1')
+    await writeFile(join(cacheDir, 'y', 'same.json'), '2')
+    await rescueFiles(cacheDir, [join(cacheDir, 'x', 'same.json'), join(cacheDir, 'y', 'same.json')], { family: 'f', version: 1, reason: 'r' }, p => unlink(p))
+    const [folder] = await movedFolders()
+    expect(folder!.names).toEqual(['1-same.json', 'same.json'])
   })
 })
