@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'fs'
 import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, join, relative } from 'path'
+import { pathToFileURL } from 'url'
 import { promisify } from 'util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -457,7 +458,7 @@ describe('rescued once', () => {
   })
 
   it('two processes rescuing the same entry keep one copy', async () => {
-    const module = join(process.cwd(), 'src', 'history-rescue.ts')
+    const module = pathToFileURL(join(process.cwd(), 'src', 'history-rescue.ts')).href
     const script = `import(${JSON.stringify(module)}).then(m => m.rescueEntries(${JSON.stringify(cacheDir)}, Array.from({ length: 50 }, (_, i) => ({ tool: 't', family: 'f', version: 1, path: '/p' + i, reason: 'r', read: () => '{"i":' + i + '}' }))))`
     const run = () => promisify(execFile)(process.execPath, ['--import', 'tsx', '-e', script])
     await Promise.all([run(), run()])
@@ -601,7 +602,7 @@ describe('the same history evicted again', () => {
 })
 
 describe('rescue area protection', () => {
-  it('makes moved files 0600 and moved folders 0700, recursively', async () => {
+  it.skipIf(process.platform === 'win32')('makes moved files 0600 and moved folders 0700, recursively', async () => {
     const file = join(cacheDir, 'session-cache.v7.json')
     const folder = join(cacheDir, 'session-cache.v8')
     await writeFile(file, '{}', { mode: 0o644 })
@@ -1154,8 +1155,7 @@ describe('the holding area is used only through real folders', () => {
   it('a moved folder holds its note before the first file arrives, so a stop at any point leaves it explained', async () => {
     const first = join(cacheDir, 'session-cache.v7.json')
     await writeFile(first, '{}')
-    await writeFile(join(cacheDir, 'plain'), '')
-    const unmovable = join(cacheDir, 'plain', 'child')
+    const unmovable = join(cacheDir, 'not\0a-name')
     let midway: Awaited<ReturnType<typeof movedFolders>> | undefined
 
     await rescueFiles(cacheDir, [first, unmovable], { family: 'session-cache', version: 7, reason: 'superseded' }, async () => { midway = await movedFolders() })
