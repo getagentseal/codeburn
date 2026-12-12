@@ -873,7 +873,7 @@ describe('strip covers every format the area holds', () => {
     await walk(rescueRoot(cacheDir))
     expect(leftovers).toEqual([])
     const log = (await readFile(join(rescueRoot(cacheDir), 'stripped.jsonl'), 'utf-8')).trim().split('\n').map(l => JSON.parse(l) as { path: string; what: string }).filter(l => l.what.startsWith('removed')).map(l => l.path)
-    expect(log.map(p => p.split('/').pop()).sort()).toEqual(['claude.2026-05.a.json.0123456789abcdef.tmp', 'crash.tmp'])
+    expect(log.map(p => p.split(/[\\/]/).pop()).sort()).toEqual(['claude.2026-05.a.json.0123456789abcdef.tmp', 'crash.tmp'])
     const kept = await rescued()
     expect(kept).toHaveLength(1)
     expect((kept[0]!.entry as CachedFile).turns[0]!.calls[0]!.usage).toEqual(file.turns[0]!.calls[0]!.usage)
