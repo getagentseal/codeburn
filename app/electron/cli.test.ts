@@ -2023,7 +2023,7 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
 
       for (const period of ['week', 'month', 'all']) {
         const before = resident.sent().length
-        await handlers['codeburn:setSelection']!(JSON.stringify([period, 'all', null, null]))
+        await handlers['codeburn:setSelection']!(period, 'all')
         const overview = await handlers['codeburn:getOverview']!(period, 'all')
         expect(overview.ok).toBe(true)
         expect(resident.sent().indexOf(overviewLine(period))).toBeLessThanOrEqual(before + 1)

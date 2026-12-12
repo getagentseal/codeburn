@@ -512,12 +512,16 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   }
   // The period, tool and range on screen, as the renderer last reported them.
   // A host that never reports one (the IDE) never has background work dropped.
-  let selection: string | null = null
+  let selection: { period: string; provider: string; range: string } | null = null
   let projectEpoch = 0
-  const onScreen = (): string | null => selection === null ? null : `${projectEpoch}\0${selection}`
-  const background = (): { priority: SpawnPriority; stale?: () => boolean } => {
-    const madeFor = onScreen()
-    return madeFor === null ? { priority: 'background' } : { priority: 'background', stale: () => onScreen() !== madeFor }
+  // `anyPeriod`: a read whose argv names no period or range of the screen's
+  // (the lifetime pull request hint) is not dropped when only those change.
+  const onScreen = (anyPeriod: boolean): string | null => selection === null
+    ? null
+    : JSON.stringify([projectEpoch, selection.provider, anyPeriod ? null : [selection.period, selection.range]])
+  const background = (anyPeriod = false): { priority: SpawnPriority; stale?: () => boolean } => {
+    const madeFor = onScreen(anyPeriod)
+    return madeFor === null ? { priority: 'background' } : { priority: 'background', stale: () => onScreen(anyPeriod) !== madeFor }
   }
   const telemetry = deps.telemetry ?? null
   // The CLI lists providers it could not read on the payload; forwarded as enums only,
@@ -680,7 +684,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // and defaulting to interactive, so an older preload that omits it is unchanged.
   const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, isBackground?: boolean, scope?: string, pullRequests?: boolean) => {
     coldStartBegan ??= Date.now()
-    const lane = isBackground ? background() : undefined
+    const lane = isBackground ? background(period === 'lifetime' && !range) : undefined
     const startedAt = Date.now()
     let args: string[] | undefined
     try {
@@ -879,8 +883,10 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       projectEpoch += 1
       return { ok: true, value: undefined }
     },
-    'codeburn:setSelection': async (key?: unknown) => {
-      selection = typeof key === 'string' ? key : null
+    'codeburn:setSelection': async (period?: unknown, provider?: unknown, range?: unknown) => {
+      selection = typeof period === 'string' && typeof provider === 'string'
+        ? { period, provider, range: JSON.stringify(range ?? null) }
+        : null
       return { ok: true, value: undefined }
     },
     'codeburn:setProjectFilter': async (filter?: unknown) => {

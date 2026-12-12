@@ -467,8 +467,11 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // same flag-free argv as before, so local users are unaffected.
   // Layout, not passive: it must reach main before any section's fetch for the
   // new selection, and child passive effects run before this component's.
-  const selectionKey = JSON.stringify([period, provider, customRange?.from ?? null, customRange?.to ?? null])
-  useLayoutEffect(() => { void codeburn.setSelection?.(selectionKey).catch(() => {}) }, [selectionKey])
+  const rangeFrom = customRange?.from
+  const rangeTo = customRange?.to
+  useLayoutEffect(() => {
+    void codeburn.setSelection?.(period, provider, rangeFrom && rangeTo ? { from: rangeFrom, to: rangeTo } : undefined).catch(() => {})
+  }, [period, provider, rangeFrom, rangeTo])
   const activeOverviewKey = overviewMemoKey(provider, period, customRange, claudeConfigSource, scope, new Date())
   // Provider membership is period/range-specific. Keep the catalog tied to the
   // exact unscoped local overview that produced it so a scoped view cannot leak
@@ -588,11 +591,15 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     }
     void (async () => {
       let modelCategories: Map<string, string> | undefined
-      try {
-        modelCategories = topCategoryByModel(await codeburn.getModels(period, 'all', false, undefined, true))
-      } catch (err) {
-        if (normalizeCliError(err).kind === 'superseded') { snapshotDayRef.current = null; return }
-        /* degrade: emit the snapshot without per-model topCategory */
+      // A superseded read was never sent: ask again, behind whatever is on screen now.
+      for (;;) {
+        try {
+          modelCategories = topCategoryByModel(await codeburn.getModels(period, 'all', false, undefined, true))
+        } catch (err) {
+          if (normalizeCliError(err).kind === 'superseded') continue
+          /* degrade: emit the snapshot without per-model topCategory */
+        }
+        break
       }
       trackEvent('usage_snapshot', usageSnapshotProps(payload, modelCategories))
     })()

@@ -1431,7 +1431,7 @@ export interface CodeburnBridge {
   setTransientProject?(projectPath: string | null): Promise<void>
   /** The period, tool and range on screen. Background reads made for another
    *  one are dropped before they are sent. Absent on the IDE host. */
-  setSelection?(key: string): Promise<void>
+  setSelection?(period: Period, provider: string, range?: DateRange): Promise<void>
   setPriceOverride(model: string, rates: PriceRates): Promise<ActionResult>
   removePriceOverride(model: string): Promise<ActionResult>
   setCurrency(code: string): Promise<ActionResult>

@@ -672,7 +672,7 @@ describe('createBridgeHandlers (cold-start warmup)', () => {
     const handlers = createBridgeHandlers(base({ spawnCli, emitProgress: vi.fn() }))
     const isStale = (o: Record<string, unknown> | undefined) => (o?.stale as () => boolean)()
 
-    await handlers['codeburn:setSelection']!('["week","all",null,null]')
+    await handlers['codeburn:setSelection']!('week', 'all')
     await handlers['codeburn:getOverview']!('week', 'all')
     await handlers['codeburn:getYield']!('week', 'all', undefined, true)
     await handlers['codeburn:getOptimizeSnapshot']!('week', 'all')
@@ -686,14 +686,39 @@ describe('createBridgeHandlers (cold-start warmup)', () => {
     expect(coldPoll?.stale).toBeUndefined()
     expect(warmPoll?.stale).toBeUndefined()
 
-    await handlers['codeburn:setSelection']!('["month","all",null,null]')
+    await handlers['codeburn:setSelection']!('month', 'all')
     expect(background.map(isStale)).toEqual([true, true, true])
-    await handlers['codeburn:setSelection']!('["week","all",null,null]')
+    await handlers['codeburn:setSelection']!('week', 'all')
     expect(background.map(isStale)).toEqual([false, false, false])
+    await handlers['codeburn:setSelection']!('week', 'all', { from: '2026-07-01', to: '2026-07-11' })
+    expect(background.map(isStale)).toEqual([true, true, true])
+    await handlers['codeburn:setSelection']!('week', 'all')
 
     // The project scope is part of the selection too.
     await handlers['codeburn:setTransientProject']!('/work/app')
     expect(background.map(isStale)).toEqual([true, true, true])
+  })
+
+  it('keeps the lifetime pull request hint across period and range changes, but not across a tool or project change', async () => {
+    const opts: Array<Record<string, unknown> | undefined> = []
+    const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return { current: { cost: 1 } } })
+    const handlers = createBridgeHandlers(base({ spawnCli, emitProgress: vi.fn() }))
+    await handlers['codeburn:getOverview']!('week', 'all')
+
+    await handlers['codeburn:setSelection']!('week', 'all')
+    await handlers['codeburn:getOverview']!('lifetime', 'all', undefined, undefined, true, undefined, true)
+    const hint = opts.at(-1)!.stale as () => boolean
+
+    await handlers['codeburn:setSelection']!('month', 'all')
+    expect(hint()).toBe(false)
+    await handlers['codeburn:setSelection']!('month', 'all', { from: '2026-07-01', to: '2026-07-11' })
+    expect(hint()).toBe(false)
+    await handlers['codeburn:setSelection']!('month', 'claude')
+    expect(hint()).toBe(true)
+    await handlers['codeburn:setSelection']!('week', 'all')
+    expect(hint()).toBe(false)
+    await handlers['codeburn:setTransientProject']!('/work/app')
+    expect(hint()).toBe(true)
   })
 
   it('drops nothing for a host that never reports a selection, as the IDE host does not', async () => {

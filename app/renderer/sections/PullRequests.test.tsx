@@ -363,6 +363,20 @@ describe('PullRequests', () => {
     expect(getOverview).toHaveBeenCalledWith('lifetime', 'all', undefined, undefined, true, undefined, true)
   })
 
+  it('asks for the lifetime hint again when its read was superseded while its note is still shown', async () => {
+    let lifetimeAsks = 0
+    getOverview.mockImplementation(async (period: string) => {
+      if (period !== 'lifetime') return makePayload()
+      lifetimeAsks += 1
+      if (lifetimeAsks === 1) throw { kind: 'superseded', message: 'codeburn read superseded' }
+      return makePayload(SAMPLE)
+    })
+    render(<PullRequests period="today" provider="all" />)
+
+    expect(await screen.findByText(/Lifetime has 2 pull requests/)).toBeInTheDocument()
+    expect(lifetimeAsks).toBe(2)
+  })
+
   it('names the custom range, not the dormant standard period', async () => {
     getOverview.mockResolvedValue(makePayload())
     render(<PullRequests period="30days" provider="all" range={{ from: '2026-08-20', to: '2026-08-22' }} />)

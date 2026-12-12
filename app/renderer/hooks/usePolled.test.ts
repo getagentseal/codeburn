@@ -97,20 +97,33 @@ describe('usePolled', () => {
     expect(result.current.error).toMatchObject({ kind: 'nonzero', message: 'boom' })
   })
 
-  it('treats a superseded read as nothing happened: no error, no extra fetch, the next load asks again', async () => {
+  it('asks again, once per superseded result, while its own request is still current, and shows no error', async () => {
     const calls: Array<{ resolve: (v: string) => void; reject: (e: unknown) => void }> = []
     const fetcher = vi.fn(() => new Promise<string>((resolve, reject) => { calls.push({ resolve, reject }) }))
     const { result } = renderHook(() => usePolled(fetcher, [], { intervalMs: null }))
+    const superseded = { kind: 'superseded', message: 'codeburn read superseded' }
 
-    await act(async () => { calls[0]!.reject({ kind: 'superseded', message: 'codeburn read superseded' }) })
+    await act(async () => { calls[0]!.reject(superseded) })
+    expect(fetcher).toHaveBeenCalledTimes(2)
     expect(result.current.error).toBeNull()
     expect(result.current.loading).toBe(true)
-    expect(fetcher).toHaveBeenCalledTimes(1)
 
-    act(() => { result.current.refresh() })
-    await act(async () => { calls[1]!.resolve('answer') })
+    await act(async () => { calls[1]!.reject(superseded) })
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    await act(async () => { calls[2]!.resolve('answer') })
     expect(result.current.data).toBe('answer')
     expect(result.current.loading).toBe(false)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not ask again for a superseded read whose own request has moved on', async () => {
+    const calls: Array<{ resolve: (v: string) => void; reject: (e: unknown) => void }> = []
+    const fetcher = vi.fn(() => new Promise<string>((resolve, reject) => { calls.push({ resolve, reject }) }))
+    const { rerender } = renderHook(({ p }: { p: string }) => usePolled(fetcher, [p], { intervalMs: null }), { initialProps: { p: 'week' } })
+
+    rerender({ p: 'month' })
+    await act(async () => { calls[0]!.reject({ kind: 'superseded', message: 'codeburn read superseded' }) })
+    expect(fetcher).toHaveBeenCalledTimes(2)
   })
 
   it('serves last-good data instantly on switch-back and flags `switching` while it refreshes', async () => {

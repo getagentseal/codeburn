@@ -187,12 +187,15 @@ function PrEmptyNote({ period, provider, range }: { period: Period; provider: st
   useEffect(() => {
     if (!canProbeWider) return
     let cancelled = false
-    void codeburn.getOverview('lifetime', provider, undefined, undefined, true, undefined, true).then(payload => {
+    const ask = () => codeburn.getOverview('lifetime', provider, undefined, undefined, true, undefined, true).then(payload => {
       if (cancelled) return
       setWiderCount(payload.current.pullRequests?.rows.length ?? 0)
     }).catch(err => {
-      if (!cancelled && normalizeCliError(err).kind !== 'superseded') setWiderCount(null)
+      if (cancelled) return
+      if (normalizeCliError(err).kind === 'superseded') void ask()
+      else setWiderCount(null)
     })
+    void ask()
     return () => { cancelled = true }
   }, [canProbeWider, provider])
 

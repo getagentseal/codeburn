@@ -43,7 +43,7 @@ const mocks = vi.hoisted(() => ({
   getProjectFilter: vi.fn<() => Promise<{ project: string[]; exclude: string[] }>>(),
   getUnfilteredProjects: vi.fn(),
   setTransientProject: vi.fn<(projectPath: string | null) => Promise<void>>(),
-  setSelection: vi.fn<(key: string) => Promise<void>>(),
+  setSelection: vi.fn<(period: string, provider: string, range?: DateRange) => Promise<void>>(),
   getAliases: vi.fn(),
   setCurrency: vi.fn(),
   resetCurrency: vi.fn(),
@@ -446,7 +446,7 @@ describe('App shortcuts', () => {
     fireEvent.click(screen.getByRole('tab', { name: '7D' }))
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('week', 'all'))
 
-    const reported = mocks.setSelection.mock.calls.findIndex(([key]) => key === JSON.stringify(['week', 'all', null, null]))
+    const reported = mocks.setSelection.mock.calls.findIndex(([period, provider, range]) => period === 'week' && provider === 'all' && range === undefined)
     const fetched = mocks.getOverview.mock.calls.findIndex(([period]) => period === 'week')
     expect(reported).toBeGreaterThanOrEqual(0)
     expect(mocks.setSelection.mock.invocationCallOrder[reported]).toBeLessThan(mocks.getOverview.mock.invocationCallOrder[fetched]!)
@@ -1478,15 +1478,15 @@ describe('usage_snapshot dispatch', () => {
     expect(mocks.getModels).toHaveBeenCalled()
   })
 
-  it('asks for the by-model join in the background, and sends nothing for a superseded one', async () => {
+  it('asks for the by-model join in the background, and asks again when it is superseded', async () => {
     mocks.getOverview.mockResolvedValue(overviewPayload())
-    mocks.getModels.mockRejectedValue({ kind: 'superseded', message: 'codeburn read superseded' })
+    mocks.getModels.mockRejectedValueOnce({ kind: 'superseded', message: 'codeburn read superseded' }).mockResolvedValue([])
 
     render(<App />)
 
-    await waitFor(() => expect(mocks.getModels).toHaveBeenCalledWith('30days', 'all', false, undefined, true))
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
-    expect(mocks.telemetryTrack).not.toHaveBeenCalledWith('usage_snapshot', expect.anything())
+    await waitFor(() => expect(mocks.telemetryTrack).toHaveBeenCalledWith('usage_snapshot', expect.objectContaining({ period: 'Last 30 days' })))
+    expect(mocks.getModels).toHaveBeenCalledWith('30days', 'all', false, undefined, true)
+    expect(mocks.telemetryTrack.mock.calls.filter(([name]) => name === 'usage_snapshot')).toHaveLength(1)
   })
 
   it('sends nothing when the snapshot field is explicitly null and the payload is empty', async () => {
