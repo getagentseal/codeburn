@@ -80,7 +80,8 @@ afterEach(() => {
 })
 
 /** Runs a yield whose every git call takes GIT_CALL_MS of clock, with the keepalive timer frozen, and returns git calls and beats in order. */
-async function slowYield(): Promise<string[]> {
+let lastSummary: unknown
+async function slowYield(failWrites = false): Promise<string[]> {
   // A fresh git cache, so every run does the whole git phase.
   process.env['CODEBURN_CACHE_DIR'] = await mkdtemp(join(root, 'cache-'))
   // Date moves only when git runs; the interval never fires, so any beat came from between the calls.
@@ -88,12 +89,13 @@ async function slowYield(): Promise<string[]> {
   clock.events = []
   const spy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
     if (String(chunk).startsWith(PROGRESS_LINE_PREFIX)) clock.events.push(String(chunk).includes('"keepalive"') ? 'beat' : 'other')
+    if (failWrites) throw new Error('EPIPE')
     return true
   }) as typeof process.stderr.write)
   try {
     startProgressKeepalive()
     clock.slow = true
-    await computeYield({ start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') })
+    lastSummary = await computeYield({ start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') })
   } finally {
     clock.slow = false
     spy.mockRestore()
@@ -118,4 +120,15 @@ it('emits nothing when progress mode is off', async () => {
   const events = await slowYield()
   expect(events.filter(e => e === 'git').length).toBeGreaterThan(5)
   expect(events.filter(e => e !== 'git')).toEqual([])
+})
+
+it('gives the same yield when every progress write throws as with progress off', async () => {
+  delete process.env['CODEBURN_PROGRESS']
+  await slowYield()
+  const quiet = lastSummary
+  stopProgressKeepalive()
+  process.env['CODEBURN_PROGRESS'] = '1'
+  const events = await slowYield(true)
+  expect(events).toContain('beat')
+  expect(lastSummary).toEqual(quiet)
 })
