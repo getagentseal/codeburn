@@ -392,6 +392,34 @@ describe('App shortcuts', () => {
     expect(weekYields()[0]).toEqual(['week', 'all'])
   })
 
+  it('sends one yield for a period left and re-selected within the fresh window', async () => {
+    __resetPolledMemo()
+    const installedYield: unknown = await mocks.getYield()
+    const log: string[] = []
+    mocks.getOverview.mockImplementation((period: string) => {
+      log.push(`O:${period}`)
+      if (period === 'week') return new Promise<MenubarPayload>(() => {})
+      return Promise.resolve(overviewPayload()).then(value => { log.push(`Odone:${period}`); return value })
+    })
+    mocks.getYield.mockImplementation((period: string, _provider: string, _range?: unknown, background?: boolean) => {
+      if (background !== true) log.push(`Y:${period}`)
+      return Promise.resolve(installedYield)
+    })
+
+    render(<App />)
+    await waitFor(() => expect(log).toContain('Y:30days'))
+    await act(async () => { await Promise.resolve() })
+
+    fireEvent.click(screen.getByRole('tab', { name: '7D' }))
+    await waitFor(() => expect(log).toContain('O:week'))
+    fireEvent.click(screen.getByRole('tab', { name: '30D' }))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+
+    expect(log.filter(entry => entry === 'Y:30days')).toHaveLength(1)
+    expect(log).not.toContain('Y:week')
+    expect(log.indexOf('Odone:30days')).toBeLessThan(log.indexOf('Y:30days'))
+  })
+
   it('never asks for yield for a newly selected period whose overview timed out', async () => {
     __resetPolledMemo()
     mocks.getOverview.mockImplementation((period: string) => period === 'week'
