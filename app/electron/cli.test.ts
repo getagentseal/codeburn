@@ -11,7 +11,7 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...actual, spawn: vi.fn(actual.spawn) }
 })
 
-import { spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startServe, killAll, serveUsage, shutdownAll, CliError, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
+import { spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startServe, killAll, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
 
 let dir: string
 const originalBin = process.env.CODEBURN_BIN
@@ -1714,6 +1714,186 @@ describe('resident serve idle retire', { timeout: 30_000 }, () => {
     expect(readMaybe(files.startsFile)).toBe('ss')
     expect(readMaybe(files.oneShotsFile)).toBe('')
   })
+})
+
+/** A resident that logs every request it is sent, in order, and holds any
+ * request carrying `--hold <tag>` until the test releases that tag. `yield`
+ * answers after `yieldMs`, so a replay can model a slow background read. */
+function fakeLaneResident(yieldMs = 0): {
+  sent: () => string[]
+  release: (tag: string) => void
+  startsFile: string
+  oneShotsFile: string
+  actionsFile: string
+} {
+  const sentFile = join(dir, 'sent')
+  const startsFile = join(dir, 'serve-starts')
+  const oneShotsFile = join(dir, 'one-shot-reads')
+  const actionsFile = join(dir, 'actions')
+  fakeBin(
+    'lane-resident.js',
+    `const fs = require('node:fs'); const readline = require('node:readline');
+     const command = process.argv[2];
+     if (command === 'serve') {
+       fs.appendFileSync(${JSON.stringify(startsFile)}, 's');
+       const generation = fs.readFileSync(${JSON.stringify(startsFile)}, 'utf8').length;
+       const rl = readline.createInterface({ input: process.stdin });
+       (async () => {
+         for await (const line of rl) {
+           const request = JSON.parse(line);
+           fs.appendFileSync(${JSON.stringify(sentFile)}, request.args.join(' ') + '\\n');
+           const hold = request.args.indexOf('--hold');
+           if (hold >= 0) {
+             const release = ${JSON.stringify(join(dir, 'release-'))} + request.args[hold + 1];
+             while (!fs.existsSync(release)) await new Promise(resolve => setTimeout(resolve, 5));
+           }
+           if (request.args[0] === 'yield') await new Promise(resolve => setTimeout(resolve, ${yieldMs}));
+           process.stdout.write(JSON.stringify({ id: request.id, ok: true, output: JSON.stringify({ via: 'serve', generation, args: request.args }) }) + '\\n');
+         }
+       })();
+     } else if (command === 'currency') {
+       fs.appendFileSync(${JSON.stringify(actionsFile)}, 'a');
+       process.stdout.write('currency updated');
+     } else {
+       fs.appendFileSync(${JSON.stringify(oneShotsFile)}, 'o');
+       process.stdout.write(JSON.stringify({ via: 'spawn', command }));
+     }`,
+  )
+  return {
+    sent: () => readMaybe(sentFile).split('\n').filter(Boolean),
+    release: tag => writeFileSync(join(dir, `release-${tag}`), ''),
+    startsFile,
+    oneShotsFile,
+    actionsFile,
+  }
+}
+
+describe('resident serve lanes', { timeout: 30_000 }, () => {
+  /** Warm the child, then occupy it with one held interactive read. */
+  async function occupied(resident: ReturnType<typeof fakeLaneResident>, tag = 'running'): Promise<{ running: Promise<unknown> }> {
+    startServe()
+    await spawnCli(['status', '--warm'], { timeoutMs: 5_000 })
+    const running = spawnCli(['status', '--hold', tag], { timeoutMs: 5_000 })
+    await waitFor(() => resident.sent().includes(`status --hold ${tag}`))
+    return { running }
+  }
+
+  it('sends a click next even when three background reads wait', async () => {
+    const resident = fakeLaneResident()
+    const { running } = await occupied(resident)
+    const waiting = [
+      spawnCli(['yield', '--bg', '1'], { timeoutMs: 5_000, priority: 'background' }),
+      spawnCli(['sessions', '--bg', '2'], { timeoutMs: 5_000, priority: 'background' }),
+      spawnCli(['models', '--bg', '3'], { timeoutMs: 5_000, priority: 'background' }),
+    ]
+    const click = spawnCli(['status', '--click'], { timeoutMs: 5_000 })
+
+    resident.release('running')
+    await Promise.all([running, click, ...waiting])
+
+    expect(resident.sent().slice(2)).toEqual(['status --click', 'yield --bg 1', 'sessions --bg 2', 'models --bg 3'])
+  })
+
+  it('never sends background reads of a selection that left the screen, and their callers see superseded', async () => {
+    const resident = fakeLaneResident()
+    let onScreen = 'week'
+    const madeForWeek = () => onScreen !== 'week'
+    const { running } = await occupied(resident)
+    const yieldWeek = spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: madeForWeek })
+    const plansWeek = spawnCli(['status', '--format', 'json', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: madeForWeek })
+
+    onScreen = 'month'
+    const click = spawnCli(['status', '--period', 'month'], { timeoutMs: 5_000 })
+    resident.release('running')
+
+    await expect(yieldWeek).rejects.toBeInstanceOf(Superseded)
+    await expect(plansWeek).rejects.toMatchObject({ kind: 'superseded' })
+    await expect(click).resolves.toMatchObject({ via: 'serve' })
+    await running
+    expect(resident.sent().filter(line => line.includes('week'))).toEqual([])
+
+    // Returning to the selection asks again, normally.
+    onScreen = 'week'
+    await expect(spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: madeForWeek }))
+      .resolves.toMatchObject({ via: 'serve' })
+  })
+
+  it('moves a waiting background read to the interactive lane when a click asks for the same argv, and both share its answer', async () => {
+    const resident = fakeLaneResident()
+    let onScreen = 'week'
+    const { running } = await occupied(resident)
+    const other = spawnCli(['sessions', '--period', 'week'], { timeoutMs: 5_000, priority: 'background' })
+    const background = spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'week' })
+    const click = spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000 })
+    // Interactive now: leaving the selection no longer drops it.
+    onScreen = 'month'
+
+    resident.release('running')
+    const [fromBackground, fromClick] = await Promise.all([background, click, other, running])
+
+    expect(fromClick).toBe(fromBackground)
+    expect(resident.sent().slice(2)).toEqual(['yield --period week', 'sessions --period week'])
+  })
+
+  it('a newer background caller of the same argv keeps a waiting read alive for its own selection', async () => {
+    const resident = fakeLaneResident()
+    let onScreen = 'week'
+    const { running } = await occupied(resident)
+    const first = spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'week' })
+    onScreen = 'week-again'
+    const second = spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'week-again' })
+
+    resident.release('running')
+    await running
+
+    await expect(second).resolves.toMatchObject({ via: 'serve' })
+    expect(await first).toBe(await second)
+  })
+
+  it('never drops the interactive poll, even when it carries a stale check', async () => {
+    const resident = fakeLaneResident()
+    const { running } = await occupied(resident)
+    const poll = spawnCli(['status', '--poll'], { timeoutMs: 5_000, stale: () => true })
+
+    resident.release('running')
+
+    await expect(poll).resolves.toMatchObject({ via: 'serve' })
+    await running
+    expect(resident.sent()).toContain('status --poll')
+  })
+
+  it('a dropped read spends no death budget, spawns no one-shot and keeps the child', async () => {
+    const resident = fakeLaneResident()
+    const { running } = await occupied(resident)
+    const dropped = Array.from({ length: 5 }, (_, n) =>
+      spawnCli(['models', '--dropped', String(n)], { timeoutMs: 5_000, priority: 'background', stale: () => true }))
+
+    resident.release('running')
+    for (const read of dropped) await expect(read).rejects.toBeInstanceOf(Superseded)
+    await running
+
+    await expect(spawnCli(['status', '--after'], { timeoutMs: 5_000 })).resolves.toMatchObject({ via: 'serve', generation: 1 })
+    expect(readMaybe(resident.startsFile)).toBe('s')
+    expect(readMaybe(resident.oneShotsFile)).toBe('')
+  })
+
+  it('runs a mutation at once beside waiting reads, and the reads queued before it go to the replacement child', async () => {
+    const resident = fakeLaneResident()
+    const { running } = await occupied(resident)
+    const background = spawnCli(['yield', '--queued'], { timeoutMs: 5_000, priority: 'background' })
+    const interactive = spawnCli(['models', '--queued'], { timeoutMs: 5_000 })
+
+    // Actions never wait on the resident's queue; a success replaces the child.
+    await expect(spawnCliAction(['currency', 'EUR'], { timeoutMs: 5_000 })).resolves.toMatchObject({ ok: true })
+    expect(readMaybe(resident.actionsFile)).toBe('a')
+
+    // The held read was on the retired child: it falls back to a one-shot, as before.
+    await expect(running).resolves.toMatchObject({ via: 'spawn' })
+    await expect(interactive).resolves.toMatchObject({ via: 'serve', generation: 2 })
+    await expect(background).resolves.toMatchObject({ via: 'serve', generation: 2 })
+    expect(resident.sent().slice(2)).toEqual(['models --queued', 'yield --queued'])
+  })
+
 })
 
 describe('killAll', () => {
