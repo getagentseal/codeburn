@@ -1,9 +1,10 @@
 import { execFile } from 'child_process'
+import { createHash } from 'crypto'
 import { createRequire } from 'module'
 import { existsSync, readFileSync } from 'fs'
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, utimes, writeFile } from 'fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { dirname, join, relative } from 'path'
 import { promisify } from 'util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -1059,5 +1060,61 @@ describe('strip of a file too large to read whole', () => {
     expect(log[0]!.what).toMatch(/^removed \d+ bytes: too large/)
     expect(await Promise.all((await readdir(entries)).map(n => readFile(join(entries, n), 'utf-8')))).toEqual(batchesBefore)
     expect(await readdir(join(rescueRoot(cacheDir), 'ids'))).toEqual(idsBefore)
+  })
+})
+
+describe('the holding area is used only through real folders', () => {
+  const posix = process.platform !== 'win32'
+  const entry = (read: () => string = () => '{"a":1}') => ({ tool: 't', family: 'f', version: 1, path: '/p', reason: 'r', read })
+  let outside: string
+  beforeEach(async () => { outside = await mkdtemp(join(tmpdir(), 'cb-rescue-outside-')) })
+  afterEach(async () => { await rm(outside, { recursive: true, force: true }) })
+
+  async function snapshot(dir: string): Promise<Record<string, string>> {
+    const out: Record<string, string> = {}
+    for (const item of await readdir(dir, { withFileTypes: true, recursive: true })) {
+      const path = join(item.parentPath, item.name)
+      const info = await lstat(path)
+      out[relative(dir, path)] = info.isFile() ? `${(info.mode & 0o777).toString(8)} ${createHash('sha256').update(await readFile(path)).digest('hex')}` : info.isDirectory() ? 'dir' : 'other'
+    }
+    return out
+  }
+
+  it.skipIf(!posix)('never clears temps in a folder reached through a link', async () => {
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000)
+    await mkdir(join(outside, 'v1', 'tmp'), { recursive: true })
+    for (const path of [join(outside, 'old.tmp'), join(outside, 'v1', 'tmp', 'old.tmp')]) {
+      await writeFile(path, 'canary')
+      await utimes(path, old, old)
+    }
+    const before = await snapshot(outside)
+    const tmpLinked = join(cacheDir, 'tmp-linked')
+    await mkdir(rescueRoot(tmpLinked), { recursive: true })
+    await symlink(outside, join(rescueRoot(tmpLinked), 'tmp'))
+    const areaLinked = join(cacheDir, 'area-linked')
+    await mkdir(areaLinked)
+    await symlink(outside, join(areaLinked, 'history-rescue'))
+
+    for (const dir of [tmpLinked, areaLinked]) await rescueEntries(dir, [entry()])
+
+    expect(await snapshot(outside)).toEqual(before)
+  })
+
+  it.skipIf(!posix)('writes, moves and marks nothing through a linked folder or log', async () => {
+    await writeFile(join(outside, 'canary.json'), 'keep me')
+    const before = await snapshot(outside)
+    for (const at of ['history-rescue', 'history-rescue/v1', 'history-rescue/v1/entries', 'history-rescue/v1/ids', 'history-rescue/v1/files']) {
+      const dir = join(cacheDir, at.replaceAll('/', '-'))
+      await mkdir(dirname(join(dir, at)), { recursive: true })
+      await symlink(outside, join(dir, at))
+      const superseded = join(dir, 'session-cache.v5.json')
+      await writeFile(superseded, '{}')
+
+      await rescueEntries(dir, [entry()])
+      await rescueFiles(dir, [superseded], { family: 'session-cache', version: 5, reason: 'superseded' }, p => unlink(p))
+
+      expect(existsSync(superseded)).toBe(false)
+      expect(await snapshot(outside), at).toEqual(before)
+    }
   })
 })

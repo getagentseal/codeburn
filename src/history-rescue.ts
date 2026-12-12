@@ -18,6 +18,23 @@ export function rescueRoot(cacheDir: string): string {
   return join(cacheDir, RESCUE_DIR, RESCUE_VERSION)
 }
 
+// Each folder from `history-rescue` down to `names` is made when missing and
+// must be a real folder, not a link: a planted link would send every write,
+// move and delete below it out of the area.
+async function realDir(cacheDir: string, ...names: string[]): Promise<string> {
+  let dir = cacheDir
+  for (const name of [RESCUE_DIR, RESCUE_VERSION, ...names]) {
+    dir = join(dir, name)
+    let info = await lstat(dir).catch(() => null)
+    if (!info) {
+      await mkdir(dir, { mode: 0o700 }).catch(() => {})
+      info = await lstat(dir)
+    }
+    if (!info.isDirectory()) throw Object.assign(new Error('not a real folder'), { code: 'ENOTDIR' })
+  }
+  return dir
+}
+
 export type EvictedEntry = {
   tool: string
   family: string
@@ -41,9 +58,7 @@ function errorCode(err: unknown): string {
 // line loses the count too.
 async function noteFailure(cacheDir: string, origin: Origin, err: unknown): Promise<void> {
   try {
-    const root = rescueRoot(cacheDir)
-    await mkdir(root, { recursive: true, mode: 0o700 })
-    await appendFile(join(root, 'failed.jsonl'), JSON.stringify({ ...origin, at: new Date().toISOString(), error: errorCode(err) }) + '\n', { mode: 0o600 })
+    await appendFile(join(await realDir(cacheDir), 'failed.jsonl'), JSON.stringify({ ...origin, at: new Date().toISOString(), error: errorCode(err) }) + '\n', { mode: 0o600 })
   } catch { /* nothing left to record it in */ }
 }
 
@@ -61,18 +76,18 @@ async function sweepTemps(cacheDir: string): Promise<void> {
   for (const name of await readdir(dir).catch(() => [] as string[])) {
     if (!name.endsWith('.tmp')) continue
     const path = join(dir, name)
-    if (now - ((await stat(path).catch(() => null))?.mtimeMs ?? now) > TEMP_MAX_AGE_MS) await unlink(path).catch(() => {})
+    const info = await lstat(path).catch(() => null)
+    if (info?.isFile() && info.nlink === 1 && now - info.mtimeMs > TEMP_MAX_AGE_MS) await unlink(path).catch(() => {})
   }
 }
 
-// Each folder is made, and old temps cleared, once per process; a folder
-// removed since is made again on the first write that misses it.
+// The folders are checked on every use, and old temps cleared once per process.
 const prepared = new Set<string>()
 
 async function prepare(cacheDir: string): Promise<void> {
+  for (const dir of ['entries', 'ids', 'tmp']) await realDir(cacheDir, dir)
   const root = rescueRoot(cacheDir)
   if (prepared.has(root)) return
-  for (const dir of ['entries', 'ids', 'tmp']) await mkdir(join(root, dir), { recursive: true, mode: 0o700 })
   await sweepTemps(cacheDir)
   prepared.add(root)
 }
@@ -110,8 +125,7 @@ async function writeBatch(cacheDir: string, finalPath: string, held: Held[]): Pr
     handle = await open(tempPath, 'wx', 0o600)
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
-    prepared.delete(rescueRoot(cacheDir))
-    await prepare(cacheDir)
+    await realDir(cacheDir, 'tmp')
     handle = await open(tempPath, 'wx', 0o600)
   }
   try {
@@ -229,13 +243,12 @@ export function callsView(calls: ParsedProviderCall[]): ConversationView {
 /// once. Never throws: an entry that cannot be kept is lost as before and
 /// counted in `failed.jsonl`.
 export async function rescueEntries(cacheDir: string, entries: Iterable<EvictedEntry>): Promise<void> {
-  const ids = join(rescueRoot(cacheDir), 'ids')
   const pending = new Map<string, { origin: Omit<EvictedEntry, 'read'>; text: string }>()
   for (const { read, ...origin } of entries) {
     try {
       const text = await read()
       const id = historyId(origin, text)
-      if (!pending.has(id) && !existsSync(join(ids, id))) pending.set(id, { origin, text })
+      if (!pending.has(id)) pending.set(id, { origin, text })
     } catch (err) {
       await noteFailure(cacheDir, origin, err)
     }
@@ -248,6 +261,8 @@ export async function rescueEntries(cacheDir: string, entries: Iterable<EvictedE
     for (const { origin } of pending.values()) await noteFailure(cacheDir, origin, err)
     return
   }
+  for (const id of pending.keys()) if (existsSync(join(rescueRoot(cacheDir), 'ids', id))) pending.delete(id)
+  if (pending.size === 0) return
   let batch: Held[] = []
   let bytes = 0
   for (const [id, { origin, text }] of pending) {
@@ -318,7 +333,7 @@ export async function rescueFiles(cacheDir: string, paths: string[], origin: Ori
   const moved: string[] = []
   let ready = true
   try {
-    await mkdir(target, { recursive: true, mode: 0o700 })
+    await realDir(cacheDir, 'files', basename(target))
   } catch (err) {
     ready = false
     await noteFailure(cacheDir, origin, err)
@@ -382,7 +397,7 @@ async function logStrip(root: string, path: string, what: string): Promise<void>
 async function replaceWith(cacheDir: string, path: string, write: (handle: Awaited<ReturnType<typeof open>>) => Promise<void>): Promise<void> {
   const tempPath = tempPathIn(cacheDir)
   try {
-    await mkdir(dirname(tempPath), { recursive: true, mode: 0o700 })
+    await realDir(cacheDir, 'tmp')
     const handle = await open(tempPath, 'wx', 0o600)
     try {
       await write(handle)
@@ -420,7 +435,10 @@ async function stripLines(cacheDir: string, root: string, path: string): Promise
     }
     if (!changed) throw new Error('unchanged')
   }).catch(err => { if ((err as Error).message !== 'unchanged') throw err })
-  for (const id of dropped) await unlink(join(root, 'ids', id)).catch(() => {})
+  if (dropped.length > 0) {
+    const ids = await realDir(cacheDir, 'ids')
+    for (const id of dropped) await unlink(join(ids, id)).catch(() => {})
+  }
   if (dropped.length > 0) await logStrip(root, path, `dropped ${dropped.length} unreadable line(s) and their identity markers`)
 }
 
@@ -441,7 +459,9 @@ export function setStripWholeLimit(bytes: number): void {
 /// `stripped.jsonl` records each by name, size and reason. The area's logs and
 /// the empty identity markers hold no such text.
 export async function stripRescuedText(cacheDir: string): Promise<void> {
-  const root = rescueRoot(cacheDir)
+  if (!existsSync(rescueRoot(cacheDir))) return
+  const root = await realDir(cacheDir).catch(() => null)
+  if (!root) return
   const logs = new Set([join(root, 'failed.jsonl'), join(root, 'stripped.jsonl')])
   for await (const path of allFiles(root)) {
     if (logs.has(path)) continue
