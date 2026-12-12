@@ -503,7 +503,7 @@ describe('a source re-read with less history than the cache held', () => {
   })
 
   it('keeps a Claude transcript deleted and recreated with different content', async () => {
-    const path = await writeClaudeSession('swap', 'first prompt')
+    const path = await writeClaudeSession('swap', 'the very first prompt')
     await parseAllSessions(undefined, 'claude')
     const stored = (await publishedMembers('claude'))[path]
     await unlink(path)
@@ -709,7 +709,9 @@ describe('a source replaced by another conversation under the same identity', ()
     const path = await writeClaudeSession('same-ids', 'the original prompt')
     await parseAllSessions(undefined, 'claude')
     const stored = (await publishedMembers('claude'))[path]
-    const replacement = (await readFile(path, 'utf-8')).replace('the original prompt', 'an unrelated prompt!')
+    // Shorter than the original: a longer file on a reused inode (Linux reuses
+    // the one unlink freed) is read as an append, which drops nothing.
+    const replacement = (await readFile(path, 'utf-8')).replace('the original prompt', 'another prompt')
     await unlink(path)
     await writeFile(path, replacement)
     clearSessionCache()
