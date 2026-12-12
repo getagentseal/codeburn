@@ -403,7 +403,7 @@ describe('Overview', () => {
     expect(await screen.findByLabelText('Efficiency grade B')).toHaveTextContent('B')
     const outcome = screen.getByText('Cost per outcome').closest('.ov-panel')
     expect(outcome).not.toBeNull()
-    expect(within(outcome as HTMLElement).getByText('$25.00')).toBeInTheDocument()
+    expect(await within(outcome as HTMLElement).findByText('$25.00')).toBeInTheDocument()
     expect(within(outcome as HTMLElement).getByText('$40.00')).toBeInTheDocument()
     // A CLI without the untracked bucket leaves the split as it was.
     expect((outcome as HTMLElement).querySelector('.ov-outcome-split')).toHaveTextContent(/^productive 80% · reverted 13% · not merged or not committed 7%$/)
@@ -1271,7 +1271,7 @@ describe('Overview', () => {
     // Cost per outcome sources raw-USD yield values: $/commit = 150/6 = 25 → €22.50,
     // $/productive session = 120/3 = 40 → €36.00 (rate applied exactly once).
     const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
-    expect(within(outcome).getByText('€22.50')).toBeInTheDocument()
+    expect(await within(outcome).findByText('€22.50')).toBeInTheDocument()
     expect(within(outcome).getByText('€36.00')).toBeInTheDocument()
   })
 
@@ -1343,6 +1343,18 @@ describe('Overview', () => {
 
     rerender(<OverviewContent period="week" provider="all" overview={polled(payload)} headlineSnapshot={snapshot} />)
     expect(container.querySelector('[data-countup-animation]')).toHaveAttribute('data-countup-animation', 'enabled')
+  })
+
+  it('asks for yield only after the overview for the same period and tool has resolved', async () => {
+    getOptimizeSnapshot.mockResolvedValue(snapshot({ findingCount: 0, savingsUSD: 0, topFindings: [] }))
+    const pending: Polled<MenubarPayload> = { data: null, error: null, loading: true, switching: false, lastSuccessAt: null, refresh: vi.fn() }
+    const { rerender } = render(<OverviewContent period="30days" provider="all" overview={pending} ready />)
+    await act(async () => { await Promise.resolve() })
+    expect(getYield).not.toHaveBeenCalled()
+
+    rerender(<OverviewContent period="30days" provider="all" overview={polled(makePayload(new Date()))} ready />)
+    await waitFor(() => expect(getYield).toHaveBeenCalledTimes(1))
+    expect(getYield).toHaveBeenCalledWith('30days', 'all')
   })
 })
 

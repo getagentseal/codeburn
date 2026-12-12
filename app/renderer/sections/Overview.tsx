@@ -1090,7 +1090,13 @@ export function OverviewContent({
   }, [overview.data, overview.error?.kind])
   const detailsReady = ready && !timeoutBlocked && overview.error?.kind !== 'timeout'
   const actReport = usePolled<ActReportJson>(() => codeburn.getActReport(), [refreshToken], { enabled: detailsReady, memoKey: 'overview-act', cadence: { slowMs: ACT_SLOW_MS } })
-  const yieldReport = usePolled<YieldJsonReport>(() => codeburn.getYield(period, provider), [period, provider, refreshToken], { enabled: detailsReady, memoKey: reportMemoKey('yield', period, provider), cadence: { slowMs: YIELD_SLOW_MS } })
+  // The CLI queue is serial and yield can take minutes, so it must never enter ahead of this period and tool's overview.
+  const yieldKey = reportMemoKey('yield', period, provider)
+  const overviewSettled = !overview.loading && (overview.data != null || (overview.error != null && overview.error.kind !== 'timeout'))
+  const [yieldGateKey, setYieldGateKey] = useState<string | null>(null)
+  const nextYieldGateKey = overviewSettled || yieldGateKey === yieldKey ? yieldKey : null
+  if (nextYieldGateKey !== yieldGateKey) setYieldGateKey(nextYieldGateKey)
+  const yieldReport = usePolled<YieldJsonReport>(() => codeburn.getYield(period, provider), [period, provider, refreshToken], { enabled: detailsReady && yieldGateKey === yieldKey, memoKey: yieldKey, cadence: { slowMs: YIELD_SLOW_MS } })
   // Daily tier: the live poll runs --no-optimize, so the coach figures below
   // come from the on-disk scan for this exact scope, with their age on screen.
   const optimizeSnapshot = useOptimizeSnapshot(

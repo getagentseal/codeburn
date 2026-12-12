@@ -3888,6 +3888,7 @@ export type ScanProgressEvent =
 
 export function emitScanProgress(event: ScanProgressEvent): void {
   if (process.env['CODEBURN_PROGRESS'] !== '1') return
+  lastProgressAt = Date.now()
   try { process.stderr.write(`${PROGRESS_LINE_PREFIX}${JSON.stringify(event)}\n`) } catch { /* stderr closed */ }
 }
 
@@ -3898,12 +3899,21 @@ export function emitScanProgress(event: ScanProgressEvent): void {
 const PROGRESS_KEEPALIVE_MS = 10_000
 let keepaliveTimer: ReturnType<typeof setInterval> | null = null
 let keepaliveDepth = 0
+let lastProgressAt = 0
 
 export function startProgressKeepalive(): void {
   keepaliveDepth += 1
   if (keepaliveTimer || process.env['CODEBURN_PROGRESS'] !== '1') return
   keepaliveTimer = setInterval(() => emitScanProgress({ kind: 'keepalive' }), PROGRESS_KEEPALIVE_MS)
   keepaliveTimer.unref?.()
+  lastProgressAt = Date.now()
+}
+
+// The timer cannot fire while synchronous work holds the event loop (yield's
+// git calls ran 76s without a beat), so such work calls this between steps.
+// Only between them: a step that hangs must still look dead to the watchdog.
+export function beatProgressIfDue(): void {
+  if (keepaliveTimer && Date.now() - lastProgressAt >= PROGRESS_KEEPALIVE_MS) emitScanProgress({ kind: 'keepalive' })
 }
 
 export function stopProgressKeepalive(): void {

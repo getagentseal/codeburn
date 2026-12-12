@@ -371,6 +371,69 @@ describe('App shortcuts', () => {
     expect(mocks.getYield).not.toHaveBeenCalled()
   })
 
+  it('holds yield for a newly selected period until that period overview resolves', async () => {
+    __resetPolledMemo()
+    let resolveWeek!: (value: MenubarPayload) => void
+    const pendingWeek = new Promise<MenubarPayload>(resolve => { resolveWeek = resolve })
+    mocks.getOverview.mockImplementation((period: string) =>
+      period === 'week' ? pendingWeek : Promise.resolve(overviewPayload()))
+    const weekYields = () => mocks.getYield.mock.calls.filter(call => call[0] === 'week' && call[3] !== true)
+
+    render(<App />)
+    await waitFor(() => expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all'))
+
+    fireEvent.click(screen.getByRole('tab', { name: '7D' }))
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('week', 'all'))
+    await act(async () => { await Promise.resolve() })
+    expect(weekYields()).toHaveLength(0)
+
+    await act(async () => { resolveWeek(overviewPayload()) })
+    await waitFor(() => expect(weekYields()).toHaveLength(1))
+    expect(weekYields()[0]).toEqual(['week', 'all'])
+  })
+
+  it('sends one yield for a period left and re-selected within the fresh window', async () => {
+    __resetPolledMemo()
+    const installedYield: unknown = await mocks.getYield()
+    const log: string[] = []
+    mocks.getOverview.mockImplementation((period: string) => {
+      log.push(`O:${period}`)
+      if (period === 'week') return new Promise<MenubarPayload>(() => {})
+      return Promise.resolve(overviewPayload()).then(value => { log.push(`Odone:${period}`); return value })
+    })
+    mocks.getYield.mockImplementation((period: string, _provider: string, _range?: unknown, background?: boolean) => {
+      if (background !== true) log.push(`Y:${period}`)
+      return Promise.resolve(installedYield)
+    })
+
+    render(<App />)
+    await waitFor(() => expect(log).toContain('Y:30days'))
+    await act(async () => { await Promise.resolve() })
+
+    fireEvent.click(screen.getByRole('tab', { name: '7D' }))
+    await waitFor(() => expect(log).toContain('O:week'))
+    fireEvent.click(screen.getByRole('tab', { name: '30D' }))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+
+    expect(log.filter(entry => entry === 'Y:30days')).toHaveLength(1)
+    expect(log).not.toContain('Y:week')
+    expect(log.indexOf('Odone:30days')).toBeLessThan(log.indexOf('Y:30days'))
+  })
+
+  it('never asks for yield for a newly selected period whose overview timed out', async () => {
+    __resetPolledMemo()
+    mocks.getOverview.mockImplementation((period: string) => period === 'week'
+      ? Promise.reject({ kind: 'timeout', message: 'no output for 600000ms' })
+      : Promise.resolve(overviewPayload()))
+
+    render(<App />)
+    await waitFor(() => expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all'))
+
+    fireEvent.click(screen.getByRole('tab', { name: '7D' }))
+    expect(await screen.findByText("Couldn't read data")).toBeInTheDocument()
+    expect(mocks.getYield.mock.calls.filter(call => call[0] === 'week')).toHaveLength(0)
+  })
+
   it('applies the persisted theme on app boot before Settings mounts', async () => {
     localStorage.setItem('codeburn.theme', 'dark')
     render(<App />)

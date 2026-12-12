@@ -393,7 +393,9 @@ export function usePolled<T>(
   const lastKeyRef = useRef<string | undefined>(undefined)
 
   const load = useCallback(() => {
-    if (!enabled) return
+    // A gate closed under another key still counts as leaving the last key, so
+    // re-opening on it may serve a fresh memo instead of refetching.
+    if (!enabled) { if (memoKey !== lastKeyRef.current) lastKeyRef.current = undefined; return }
     const epoch = ++epochRef.current
     const loadMemoEpoch = memoEpoch
     // A switch (new memoKey) may serve a still-fresh cached payload without
