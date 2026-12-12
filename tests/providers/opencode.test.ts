@@ -1254,6 +1254,31 @@ skipUnlessSqlite('opencode provider - v2 generation (session_v2 + session_messag
     expect(sum((c) => c.cacheReadInputTokens)).toBe(13312)
   })
 
+  it('reads tool calls from session_part rows (OpenCode 2.4+)', async () => {
+    const dbPath = createV2TestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      db.exec(`CREATE TABLE session_part (
+        id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+        type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL
+      )`)
+      insertV2Session(db, 'ses_v24')
+      insertV2Message(db, 'msg_a', 'ses_v24', 'assistant', 1, 1700000000123, {
+        model: { id: 'glm-5.3-flash', providerID: 'opencode' },
+        content: [],
+        cost: 0.001,
+        tokens: { input: 100, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+      })
+      const ins = db.prepare(`INSERT INTO session_part (id, message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?, 'msg_a', 'ses_v24', ?, ?, NULL, 1, 1, ?)`)
+      ins.run('p2', 1, 'tool', JSON.stringify({ type: 'tool', name: 'read', state: { status: 'completed', input: { path: '/x' } } }))
+      ins.run('p1', 0, 'tool', JSON.stringify({ type: 'tool', name: 'bash', state: { status: 'completed', input: { command: 'ls -la' } } }))
+    })
+
+    const calls = await collectCalls(createOpenCodeProvider(tmpDir), dbPath, 'ses_v24')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.tools).toEqual(['Bash', 'Read'])
+    expect(calls[0]!.bashCommands).toEqual(['ls'])
+  })
+
   it('prices a v2 turn the same as the identical 1.x turn', async () => {
     const tokens = { input: 12_000, output: 800, reasoning: 0, cache: { read: 4_000, write: 0 } }
     const v2Path = createV2TestDb(tmpDir)

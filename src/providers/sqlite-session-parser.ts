@@ -99,7 +99,24 @@ function sessionInV2(db: SqliteDatabase, id: string): boolean {
  * table), `model` as a `{id, providerID}` ref, and `tokens` in the same
  * normalized shape legacy stored.
  */
-function v2RowsToLegacyShape(rows: V2MessageRow[]): { messages: MessageRow[]; partsByMsg: Map<string, PartData[]> } {
+function v2ContentItemToPart(item: unknown): PartData | null {
+  if (item === null || typeof item !== 'object') return null
+  const c = item as Record<string, unknown>
+  if ((c['type'] === 'text' || c['type'] === 'reasoning') && typeof c['text'] === 'string' && c['text']) {
+    return { type: c['type'] as string, text: c['text'] }
+  }
+  if (c['type'] === 'tool') {
+    const state = c['state']
+    const input = state !== null && typeof state === 'object' && (state as Record<string, unknown>)['input'] !== null
+      && typeof (state as Record<string, unknown>)['input'] === 'object'
+      ? (state as Record<string, unknown>)['input'] as Record<string, unknown>
+      : {}
+    return { type: 'tool', tool: typeof c['name'] === 'string' ? c['name'] : '', state: { input } }
+  }
+  return null
+}
+
+function v2RowsToLegacyShape(rows: V2MessageRow[], extraParts?: Map<string, PartData[]>): { messages: MessageRow[]; partsByMsg: Map<string, PartData[]> } {
   const messages: MessageRow[] = []
   const partsByMsg = new Map<string, PartData[]>()
 
@@ -139,22 +156,14 @@ function v2RowsToLegacyShape(rows: V2MessageRow[]): { messages: MessageRow[]; pa
     const tokens = payload['tokens']
     if (tokens !== null && typeof tokens === 'object' && !Array.isArray(tokens)) data.tokens = tokens as MessageData['tokens']
 
-    const parts: PartData[] = []
+    // OpenCode 2.4+ writes parts to `session_part` and leaves content empty;
+    // those rows come before any inline content (upstream history order).
+    const parts: PartData[] = [...(extraParts?.get(row.id) ?? [])]
     const content = payload['content']
     if (Array.isArray(content)) {
       for (const item of content) {
-        if (item === null || typeof item !== 'object') continue
-        const c = item as Record<string, unknown>
-        if ((c['type'] === 'text' || c['type'] === 'reasoning') && typeof c['text'] === 'string' && c['text']) {
-          parts.push({ type: c['type'] as string, text: c['text'] })
-        } else if (c['type'] === 'tool') {
-          const state = c['state']
-          const input = state !== null && typeof state === 'object' && (state as Record<string, unknown>)['input'] !== null
-            && typeof (state as Record<string, unknown>)['input'] === 'object'
-            ? (state as Record<string, unknown>)['input'] as Record<string, unknown>
-            : {}
-          parts.push({ type: 'tool', tool: typeof c['name'] === 'string' ? c['name'] : '', state: { input } })
-        }
+        const part = v2ContentItemToPart(item)
+        if (part) parts.push(part)
       }
     }
 
@@ -361,7 +370,38 @@ export function createSqliteSessionParser(
             ORDER BY time_created ASC, session_id ASC, seq ASC`,
             [sessionId],
           )
-          const normalized = v2RowsToLegacyShape(rows)
+          const sessionParts = new Map<string, PartData[]>()
+          try {
+            const partRows = db.query<{ message_id: string; data: Uint8Array | string }>(
+              `WITH RECURSIVE session_tree(id) AS (
+                SELECT id FROM session_v2 WHERE id = ?
+                UNION
+                SELECT child.id
+                FROM session_v2 child
+                JOIN session_tree parent ON child.parent_id = parent.id
+              )
+              SELECT message_id, CAST(data AS BLOB) AS data
+              FROM session_part
+              WHERE session_id IN (SELECT id FROM session_tree)
+              ORDER BY message_id, ordinal ASC`,
+              [sessionId],
+            )
+            for (const pr of partRows) {
+              try {
+                const part = v2ContentItemToPart(JSON.parse(blobToText(pr.data)))
+                if (!part) continue
+                const list = sessionParts.get(pr.message_id) ?? []
+                list.push(part)
+                sessionParts.set(pr.message_id, list)
+              } catch {
+                // skip corrupt part data
+              }
+            }
+          } catch (err) {
+            if (isSqliteBusyError(err)) throw err
+            // no session_part table: pre-2.4 database
+          }
+          const normalized = v2RowsToLegacyShape(rows, sessionParts)
           messages.push(...normalized.messages)
           for (const [id, parts] of normalized.partsByMsg) {
             if (!partsByMsg.has(id)) partsByMsg.set(id, parts)
