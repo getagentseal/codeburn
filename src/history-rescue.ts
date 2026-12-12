@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'crypto'
-import { existsSync } from 'fs'
+import { createReadStream, existsSync } from 'fs'
 import { appendFile, chmod, lstat, mkdir, open, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from 'fs/promises'
 import { basename, dirname, join, relative } from 'path'
+import { createInterface } from 'readline'
 
 import type { ParsedProviderCall } from './providers/types.js'
 
@@ -29,8 +30,10 @@ export type EvictedEntry = {
 
 type Origin = { tool?: string; family: string; version: number; path?: string; reason: string }
 
+// The code or the error's kind only: a message can quote the entry it failed
+// on (a JSON parse error does), and the log must hold no session text.
 function errorCode(err: unknown): string {
-  return (err as NodeJS.ErrnoException)?.code ?? String((err as Error)?.message ?? err)
+  return (err as NodeJS.ErrnoException)?.code ?? (err as Error)?.name ?? 'Error'
 }
 
 // One line per entry or file that could not be kept, so a later status check
@@ -74,12 +77,32 @@ async function prepare(cacheDir: string): Promise<void> {
   prepared.add(root)
 }
 
-type Held = { id: string; line: string }
+type Held = { id: string; line: string; origin: Omit<EvictedEntry, 'read'> }
+
+// A batch is closed at this size. Far under V8's string limit (about 512 MB),
+// so no batch ever has to be one string, and a failed batch loses little.
+// Lines are written one at a time; an entry larger than the cap gets a batch
+// of its own.
+let batchMaxBytes = 64 * 1024 * 1024
+
+export function setRescueBatchCap(bytes: number): void {
+  batchMaxBytes = bytes
+}
+
+// Syncing a folder makes the names in it (a rename, a create) survive a power
+// loss. Not every platform can open a folder (Windows cannot), so a failure
+// costs only that guarantee.
+async function syncFolder(dir: string): Promise<void> {
+  try {
+    const handle = await open(dir, 'r')
+    try { await handle.sync() } finally { await handle.close() }
+  } catch { /* not supported here */ }
+}
 
 // One file per batch, synced once: a sync is a full device flush on macOS
 // (about 5 ms) and does not overlap, so one per entry made a large eviction
-// take seconds. Written aside, synced, then renamed into place, so a batch
-// is whole whenever it is visible.
+// take seconds. Written aside, synced, renamed into place and the folder
+// synced, so a batch is whole whenever it is visible and stays visible.
 async function writeBatch(cacheDir: string, finalPath: string, held: Held[]): Promise<void> {
   const tempPath = tempPathIn(cacheDir)
   let handle
@@ -93,12 +116,13 @@ async function writeBatch(cacheDir: string, finalPath: string, held: Held[]): Pr
   }
   try {
     try {
-      for (let i = 0; i < held.length; i += 256) await handle.writeFile(held.slice(i, i + 256).map(h => h.line + '\n').join(''), { encoding: 'utf-8' })
+      for (const { line } of held) await handle.write(line + '\n', null, 'utf-8')
       await handle.sync()
     } finally {
       await handle.close()
     }
     await rename(tempPath, finalPath)
+    await syncFolder(dirname(finalPath))
   } finally {
     await unlink(tempPath).catch(() => {})
   }
@@ -139,10 +163,13 @@ export type CallView = { key: string; model: string; timestamp: string; tokens: 
  *  (or calls) whose earliest one marks where it starts. */
 export type ConversationView = { calls: CallView[]; starts: Mark[] }
 
-// Tools that date some calls by their source file's modification time, so two
-// parses of the same bytes can disagree on a call's time: for them a call's
-// time is not history, and only the keys and the opening prompt are compared.
-const FILE_TIMED_TOOLS: ReadonlySet<string> = new Set(['codewhale', 'cursor', 'cursor-agent', 'kiro', 'openclaw', 'pi', 'qwen'])
+// Tools whose parser gives every earlier call the same model, time and token
+// figures on each re-read of a growing source, proven by a test that re-reads
+// a growing fixture of the tool five times and once unchanged, and keeps
+// nothing. Only these get the stronger rule; a tool that rewrites earlier
+// calls as it grows (droid splits the session total over every call) would be
+// kept again on every turn.
+export const STRONGER_RULE_TOOLS: ReadonlySet<string> = new Set(['antigravity', 'claude', 'codex'])
 
 // Where a conversation starts: its earliest turn or call, by time and then
 // prompt, so the order a tool lists them in does not matter.
@@ -159,17 +186,17 @@ function sameCall(a: CallView, b: CallView): boolean {
   return a.model === b.model && a.timestamp === b.timestamp && a.tokens.length === b.tokens.length && a.tokens.every((n, i) => n === b.tokens[i])
 }
 
-/// True when a re-read entry carries on from the stored one: it starts with
-/// the same turn (time and prompt), and every stored call is still there under
-/// its key with the same model, time and token figures, except the latest
-/// call, which a tool may still be updating. Growth passes; a source replaced
-/// by other content does not, even when the tool's keys (an id and a
-/// position) come out the same. For FILE_TIMED_TOOLS only the keys and the
-/// opening prompt are compared. Malformed input never throws: it is not a
+/// True when a re-read entry carries on from the stored one. Every tool: every
+/// stored call is still there under its key, and the conversation opens with
+/// the same prompt. Tools in STRONGER_RULE_TOOLS also: the same opening time,
+/// and every stored call but the latest (which a tool may still be updating)
+/// with the same model, time and token figures. Growth passes; a source
+/// replaced by other content does not, even when the tool's keys (an id and a
+/// position) come out the same. Malformed input never throws: it is not a
 /// continuation, so the stored entry is kept.
-export function continues(tool: string, before: ConversationView, after: ConversationView): boolean {
+export function continues(tool: string, before: ConversationView, after: ConversationView, strong = STRONGER_RULE_TOOLS.has(tool)): boolean {
   try {
-    const timed = !FILE_TIMED_TOOLS.has(tool)
+    const timed = strong
     const now = new Map(after.calls.map(call => [call.key, call]))
     let latest: CallView | undefined
     for (const call of before.calls) if (!latest || call.timestamp >= latest.timestamp) latest = call
@@ -215,16 +242,38 @@ export async function rescueEntries(cacheDir: string, entries: Iterable<EvictedE
   }
   if (pending.size === 0) return
   const at = new Date().toISOString()
-  const held: Held[] = [...pending].map(([id, { origin, text }]) => {
-    const head = JSON.stringify({ id, ...origin, at })
-    return { id, line: `${head.slice(0, -1)},"entry":${text}}` }
-  })
-  const batch = join(rescueRoot(cacheDir), 'entries', `${at.replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}.jsonl`)
   try {
     await prepare(cacheDir)
-    await writeBatch(cacheDir, batch, held)
   } catch (err) {
     for (const { origin } of pending.values()) await noteFailure(cacheDir, origin, err)
+    return
+  }
+  let batch: Held[] = []
+  let bytes = 0
+  for (const [id, { origin, text }] of pending) {
+    const head = JSON.stringify({ id, ...origin, at })
+    const line = `${head.slice(0, -1)},"entry":${text}}`
+    const size = Buffer.byteLength(line) + 1
+    if (batch.length > 0 && bytes + size > batchMaxBytes) {
+      await keepBatch(cacheDir, at, batch)
+      batch = []
+      bytes = 0
+    }
+    batch.push({ id, line, origin })
+    bytes += size
+  }
+  if (batch.length > 0) await keepBatch(cacheDir, at, batch)
+}
+
+// A batch that cannot be written is retried an entry at a time, so one entry
+// that fails never takes the others with it.
+async function keepBatch(cacheDir: string, at: string, held: Held[]): Promise<void> {
+  const batch = join(rescueRoot(cacheDir), 'entries', `${at.replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}.jsonl`)
+  try {
+    await writeBatch(cacheDir, batch, held)
+  } catch (err) {
+    if (held.length > 1) for (const one of held) await keepBatch(cacheDir, at, [one])
+    else await noteFailure(cacheDir, held[0]!.origin, err)
     return
   }
   const taken = new Set<string>()
@@ -233,6 +282,9 @@ export async function rescueEntries(cacheDir: string, entries: Iterable<EvictedE
       if (!await claim(cacheDir, id)) taken.add(id)
     } catch { /* unclaimed: held in the batch, though a later eviction may keep it again */ }
   }
+  // A claim lost to a power loss only means a later eviction keeps that
+  // history once more; one sync per batch keeps even that from happening.
+  await syncFolder(join(rescueRoot(cacheDir), 'ids'))
   if (taken.size === 0) return
   const rest = held.filter(h => !taken.has(h.id))
   try {
@@ -323,44 +375,85 @@ async function* allFiles(dir: string): AsyncGenerator<string> {
   }
 }
 
-function parseAll(text: string, path: string): unknown[] {
-  if (!path.endsWith('.jsonl')) return [JSON.parse(text)]
-  return text.split('\n').filter(line => line.trim()).map(line => JSON.parse(line) as unknown)
+async function logStrip(root: string, path: string, what: string): Promise<void> {
+  await appendFile(join(root, 'stripped.jsonl'), JSON.stringify({ at: new Date().toISOString(), path: relative(root, path), what }) + '\n', { mode: 0o600 }).catch(() => {})
 }
 
+async function replaceWith(cacheDir: string, path: string, write: (handle: Awaited<ReturnType<typeof open>>) => Promise<void>): Promise<void> {
+  const tempPath = tempPathIn(cacheDir)
+  try {
+    await mkdir(dirname(tempPath), { recursive: true, mode: 0o700 })
+    const handle = await open(tempPath, 'wx', 0o600)
+    try {
+      await write(handle)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await rename(tempPath, path)
+  } finally {
+    await unlink(tempPath).catch(() => {})
+  }
+}
+
+// A `.jsonl` file is streamed a line at a time, whatever its size, and never
+// removed: a line that cannot be read is dropped and, when it is a batch line
+// whose id can still be read, its identity marker with it, so every marker
+// keeps its entry and every entry its marker.
+async function stripLines(cacheDir: string, root: string, path: string): Promise<void> {
+  let changed = false
+  const dropped: string[] = []
+  await replaceWith(cacheDir, path, async handle => {
+    for await (const line of createInterface({ input: createReadStream(path, { encoding: 'utf-8' }), crlfDelay: Infinity })) {
+      if (!line.trim()) continue
+      let value: unknown
+      try {
+        value = JSON.parse(line)
+      } catch {
+        changed = true
+        const id = /^\{"id":"([0-9a-f]{64})"/.exec(line)?.[1]
+        if (id) dropped.push(id)
+        continue
+      }
+      if (stripText(value)) changed = true
+      await handle.write(JSON.stringify(value) + '\n', null, 'utf-8')
+    }
+    if (!changed) throw new Error('unchanged')
+  }).catch(err => { if ((err as Error).message !== 'unchanged') throw err })
+  for (const id of dropped) await unlink(join(root, 'ids', id)).catch(() => {})
+  if (dropped.length > 0) await logStrip(root, path, `dropped ${dropped.length} unreadable line(s) and their identity markers`)
+}
+
+// Larger files are left whole rather than read as one string past V8's limit.
+const STRIP_WHOLE_MAX_BYTES = 256 * 1024 * 1024
+
 /// Remove prompt and command text from everything the rescue area holds, for
-/// an owner who declines keeping it. Every file is read as JSON (a `.jsonl`
-/// file line by line), stripped and rewritten atomically. A file that cannot
-/// be read that way (a partial temp, a torn write) is removed, and
-/// `stripped.jsonl` says which and why. The area's own logs and the empty
-/// identity markers hold no such text and are left as they are.
+/// an owner who declines keeping it, and rewrite each file atomically.
+/// `.jsonl` files (the batches) stream line by line, whatever their size, and
+/// are never removed. Any other file is read whole as JSON: one that cannot be
+/// (a partial temp, a torn write) is removed; one too large to read whole
+/// (over STRIP_WHOLE_MAX_BYTES) is left as it is. Both are recorded in
+/// `stripped.jsonl`. The area's logs and the empty identity markers hold no
+/// such text.
 export async function stripRescuedText(cacheDir: string): Promise<void> {
   const root = rescueRoot(cacheDir)
   const logs = new Set([join(root, 'failed.jsonl'), join(root, 'stripped.jsonl')])
   for await (const path of allFiles(root)) {
     if (logs.has(path)) continue
-    let values: unknown[]
     try {
-      const text = await readFile(path, 'utf-8')
-      if (text === '') continue
-      values = parseAll(text, path)
-    } catch {
+      if (path.endsWith('.jsonl')) { await stripLines(cacheDir, root, path); continue }
+      const size = (await stat(path)).size
+      if (size === 0) continue
+      if (size > STRIP_WHOLE_MAX_BYTES) { await logStrip(root, path, 'left unstripped: too large to read whole'); continue }
+      let value: unknown
       try {
+        value = JSON.parse(await readFile(path, 'utf-8'))
+      } catch {
         await unlink(path)
-        await appendFile(join(root, 'stripped.jsonl'), JSON.stringify({ at: new Date().toISOString(), removed: relative(root, path), why: 'not readable as JSON, so its text could not be stripped' }) + '\n', { mode: 0o600 })
-      } catch { /* left; the next run tries again */ }
-      continue
-    }
-    let changed = false
-    for (const value of values) if (stripText(value)) changed = true
-    if (!changed) continue
-    const tempPath = tempPathIn(cacheDir)
-    try {
-      await mkdir(dirname(tempPath), { recursive: true, mode: 0o700 })
-      await writeFile(tempPath, path.endsWith('.jsonl') ? values.map(v => JSON.stringify(v) + '\n').join('') : JSON.stringify(values[0]), { mode: 0o600, flag: 'wx' })
-      await rename(tempPath, path)
-    } catch { /* unwritable: left as it is */ } finally {
-      await unlink(tempPath).catch(() => {})
-    }
+        await logStrip(root, path, 'removed: not readable as JSON, so its text could not be stripped')
+        continue
+      }
+      if (stripText(value)) await replaceWith(cacheDir, path, async handle => { await handle.write(JSON.stringify(value), null, 'utf-8') })
+    } catch { /* unreadable or unwritable: left; the next run tries again */ }
   }
 }
