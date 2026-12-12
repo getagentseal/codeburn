@@ -5,7 +5,7 @@ import { join, resolve } from 'path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { getCodeburnCacheDir, readExistingTextFile } from './cache-dir.js'
-import { dropsAnyKey, rescueEntries } from './history-rescue.js'
+import { continues, rescueEntries } from './history-rescue.js'
 import type { ParsedProviderCall } from './providers/types.js'
 import { isWslUncPath } from './wsl.js'
 
@@ -385,7 +385,7 @@ export async function writeCachedCodexResults(
     const cacheDir = currentCacheDir()
     const cache = await loadCache(cacheDir)
     const prior = cache.files[filePath]
-    if (prior && dropsAnyKey(prior.calls.map(c => c.deduplicationKey), calls.map(c => c.deduplicationKey))) {
+    if (prior && !continues(prior.calls.map(c => c.deduplicationKey), prior.calls, calls.map(c => c.deduplicationKey), calls)) {
       await rescueCodexEntry(cacheDir, filePath, prior, 'source-replaced')
     }
     cache.files[filePath] = {

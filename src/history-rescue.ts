@@ -92,12 +92,29 @@ function historyId(origin: Omit<EvictedEntry, 'read'>, text: string): string {
   return createHash('sha256').update([origin.tool, origin.family, origin.path, JSON.stringify(entry)].join('\0')).digest('hex')
 }
 
-/// True when `after` lacks a call `before` held: a re-read that would leave
-/// the cache with less history than it had.
-export function dropsAnyKey(before: Iterable<string>, after: Iterable<string>): boolean {
-  const kept = new Set(after)
-  for (const key of before) if (!kept.has(key)) return true
-  return false
+type Mark = { timestamp?: string; userMessage?: string }
+
+// Where a conversation starts: its earliest turn or call, by time and then
+// prompt, so the order a tool lists them in does not matter.
+function startOf(items: Iterable<Mark>): string | undefined {
+  let start: string | undefined
+  for (const item of items) {
+    const mark = `${item.timestamp ?? ''}\0${item.userMessage ?? ''}`
+    if (start === undefined || mark < start) start = mark
+  }
+  return start
+}
+
+/// True when a re-read entry carries on from the stored one: every call it
+/// held is still there by key, and it starts with the same turn (time and
+/// prompt). Growth passes; a source replaced by another conversation does not,
+/// even when the tool's keys (an id and a position) come out the same. A call
+/// updated in place later in the conversation still counts as carrying on.
+export function continues(beforeKeys: Iterable<string>, beforeMarks: Iterable<Mark>, afterKeys: Iterable<string>, afterMarks: Iterable<Mark>): boolean {
+  const kept = new Set(afterKeys)
+  for (const key of beforeKeys) if (!kept.has(key)) return false
+  const start = startOf(beforeMarks)
+  return start === undefined || start === startOf(afterMarks)
 }
 
 /// Keep each entry before its cache drops it. The file name is a hash of the

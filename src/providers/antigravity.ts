@@ -11,7 +11,7 @@ import https from 'https'
 import { extractBashCommands, printedIds, resultCommitIds, runsGitCommit } from '../bash-utils.js'
 import { getCodeburnCacheDir, readExistingTextFile } from '../cache-dir.js'
 import { flatString } from '../content-utils.js'
-import { dropsAnyKey, rescueEntries } from '../history-rescue.js'
+import { continues, rescueEntries } from '../history-rescue.js'
 import { calculateCost, ownValue } from '../models.js'
 import { daemonHub } from '../quota/antigravity.js'
 import type { CachedCall, CachedFile } from '../session-cache.js'
@@ -554,9 +554,9 @@ function rescueCascade(cacheDir: string, id: string, cascade: CachedCascade, rea
   return rescueEntries(cacheDir, [{ tool: 'antigravity', family: 'antigravity-results', version: CACHE_VERSION, path: id, reason, read: () => JSON.stringify(cascade) }])
 }
 
-// A re-read that comes back without a call the cached conversation held.
+// A re-read that does not carry on from the cached conversation.
 async function keepReplacedCascade(cacheDir: string, id: string, cached: CachedCascade | undefined, calls: ParsedProviderCall[]): Promise<void> {
-  if (cached && dropsAnyKey(cached.calls.map(c => c.deduplicationKey), calls.map(c => c.deduplicationKey))) await rescueCascade(cacheDir, id, cached, 'source-replaced')
+  if (cached && !continues(cached.calls.map(c => c.deduplicationKey), cached.calls, calls.map(c => c.deduplicationKey), calls)) await rescueCascade(cacheDir, id, cached, 'source-replaced')
 }
 
 async function flushCache(liveCascadeIds?: Set<string>, cacheDir = currentCacheDir()): Promise<void> {

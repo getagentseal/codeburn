@@ -6,7 +6,7 @@ import { StringDecoder } from 'string_decoder'
 
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
-import { dropsAnyKey, rescueEntries, rescueFiles, type EvictedEntry } from './history-rescue.js'
+import { continues, rescueEntries, rescueFiles, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
@@ -2628,13 +2628,12 @@ async function rescueEvicted(dir: string, state: CacheState, cache: SessionCache
       const current = cache.providers[provider]?.files[path]
       let text: string | undefined
       if (replaced) {
-        const now = current ? keysOf(current).flat() : []
         if (replaced.prior) {
-          if (!dropsAnyKey(keysOf(replaced.prior).flat(), now)) continue
+          if (entryContinues(replaced.prior, current)) continue
         } else {
           try {
             text = await readMemberText(join(dir, piece), path, row)
-            if (!dropsAnyKey(keysOf(JSON.parse(text) as CachedFile).flat(), now)) continue
+            if (entryContinues(JSON.parse(text) as CachedFile, current)) continue
           } catch { text = undefined }
         }
       } else if (current || stubs?.has(path)) {
@@ -2644,6 +2643,10 @@ async function rescueEvicted(dir: string, state: CacheState, cache: SessionCache
     }
   }
   if (entries.length > 0) await rescueEntries(dirname(dir), entries)
+}
+
+function entryContinues(before: CachedFile, after: CachedFile | undefined): boolean {
+  return continues(keysOf(before).flat(), before.turns, after ? keysOf(after).flat() : [], after?.turns ?? [])
 }
 
 async function readMemberText(piece: string, path: string, row: IndexRow): Promise<string> {
