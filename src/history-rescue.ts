@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto'
-import { createReadStream, existsSync } from 'fs'
-import { appendFile, chmod, lstat, mkdir, open, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from 'fs/promises'
+import { constants, existsSync, type Stats } from 'fs'
+import { chmod, lstat, mkdir, open, readdir, rename, rmdir, unlink, writeFile, type FileHandle } from 'fs/promises'
 import { basename, dirname, join, relative } from 'path'
 import { createInterface } from 'readline'
 
@@ -35,6 +35,27 @@ async function realDir(cacheDir: string, ...names: string[]): Promise<string> {
   return dir
 }
 
+// Windows has neither flag; the type check still refuses a link or a pipe there.
+const { O_APPEND, O_CREAT, O_RDONLY, O_WRONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = constants
+
+function plainFile(info: Stats): boolean {
+  return info.isFile() && info.nlink === 1
+}
+
+// A file the area reads or appends to must be a regular file with no other
+// name: a link would send the write elsewhere, a hard link would change a
+// file outside, and a pipe would block the open until something reads it.
+async function openPlain(path: string, flags: number): Promise<FileHandle> {
+  const info = await lstat(path).catch(err => { if ((err as NodeJS.ErrnoException).code === 'ENOENT' && flags & O_CREAT) return null; throw err })
+  if (info && !plainFile(info)) throw Object.assign(new Error('not a plain file'), { code: 'EFTYPE' })
+  return open(path, flags | O_NOFOLLOW | O_NONBLOCK, 0o600)
+}
+
+async function appendLine(path: string, line: string): Promise<void> {
+  const handle = await openPlain(path, O_WRONLY | O_APPEND | O_CREAT)
+  try { await handle.write(line + '\n', null, 'utf-8') } finally { await handle.close() }
+}
+
 export type EvictedEntry = {
   tool: string
   family: string
@@ -58,7 +79,7 @@ function errorCode(err: unknown): string {
 // line loses the count too.
 async function noteFailure(cacheDir: string, origin: Origin, err: unknown): Promise<void> {
   try {
-    await appendFile(join(await realDir(cacheDir), 'failed.jsonl'), JSON.stringify({ ...origin, at: new Date().toISOString(), error: errorCode(err) }) + '\n', { mode: 0o600 })
+    await appendLine(join(await realDir(cacheDir), 'failed.jsonl'), JSON.stringify({ ...origin, at: new Date().toISOString(), error: errorCode(err) }))
   } catch { /* nothing left to record it in */ }
 }
 
@@ -77,7 +98,7 @@ async function sweepTemps(cacheDir: string): Promise<void> {
     if (!name.endsWith('.tmp')) continue
     const path = join(dir, name)
     const info = await lstat(path).catch(() => null)
-    if (info?.isFile() && info.nlink === 1 && now - info.mtimeMs > TEMP_MAX_AGE_MS) await unlink(path).catch(() => {})
+    if (info && plainFile(info) && now - info.mtimeMs > TEMP_MAX_AGE_MS) await unlink(path).catch(() => {})
   }
 }
 
@@ -391,7 +412,7 @@ async function* allFiles(dir: string): AsyncGenerator<string> {
 }
 
 async function logStrip(root: string, path: string, what: string): Promise<void> {
-  await appendFile(join(root, 'stripped.jsonl'), JSON.stringify({ at: new Date().toISOString(), path: relative(root, path), what }) + '\n', { mode: 0o600 }).catch(() => {})
+  await appendLine(join(root, 'stripped.jsonl'), JSON.stringify({ at: new Date().toISOString(), path: relative(root, path), what })).catch(() => {})
 }
 
 async function replaceWith(cacheDir: string, path: string, write: (handle: Awaited<ReturnType<typeof open>>) => Promise<void>): Promise<void> {
@@ -418,8 +439,9 @@ async function replaceWith(cacheDir: string, path: string, write: (handle: Await
 async function stripLines(cacheDir: string, root: string, path: string): Promise<void> {
   let changed = false
   const dropped: string[] = []
+  const source = await openPlain(path, O_RDONLY)
   await replaceWith(cacheDir, path, async handle => {
-    for await (const line of createInterface({ input: createReadStream(path, { encoding: 'utf-8' }), crlfDelay: Infinity })) {
+    for await (const line of createInterface({ input: source.createReadStream({ encoding: 'utf-8', autoClose: false }), crlfDelay: Infinity })) {
       if (!line.trim()) continue
       let value: unknown
       try {
@@ -434,7 +456,7 @@ async function stripLines(cacheDir: string, root: string, path: string): Promise
       await handle.write(JSON.stringify(value) + '\n', null, 'utf-8')
     }
     if (!changed) throw new Error('unchanged')
-  }).catch(err => { if ((err as Error).message !== 'unchanged') throw err })
+  }).catch(err => { if ((err as Error).message !== 'unchanged') throw err }).finally(() => source.close())
   if (dropped.length > 0) {
     const ids = await realDir(cacheDir, 'ids')
     for (const id of dropped) await unlink(join(ids, id)).catch(() => {})
@@ -467,7 +489,9 @@ export async function stripRescuedText(cacheDir: string): Promise<void> {
     if (logs.has(path)) continue
     try {
       if (path.endsWith('.jsonl')) { await stripLines(cacheDir, root, path); continue }
-      const size = (await stat(path)).size
+      const info = await lstat(path)
+      if (!plainFile(info)) continue
+      const size = info.size
       if (size === 0) continue
       if (size > stripWholeMaxBytes) {
         await unlink(path)
@@ -476,7 +500,8 @@ export async function stripRescuedText(cacheDir: string): Promise<void> {
       }
       let value: unknown
       try {
-        value = JSON.parse(await readFile(path, 'utf-8'))
+        const source = await openPlain(path, O_RDONLY)
+        try { value = JSON.parse(await source.readFile('utf-8')) } finally { await source.close() }
       } catch {
         await unlink(path)
         await logStrip(root, path, `removed ${size} bytes: not readable as JSON, so its text could not be stripped`)

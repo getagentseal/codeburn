@@ -2,7 +2,7 @@ import { execFile } from 'child_process'
 import { createHash } from 'crypto'
 import { createRequire } from 'module'
 import { existsSync, readFileSync } from 'fs'
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, utimes, writeFile } from 'fs/promises'
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, join, relative } from 'path'
 import { promisify } from 'util'
@@ -1117,4 +1117,25 @@ describe('the holding area is used only through real folders', () => {
       expect(await snapshot(outside), at).toEqual(before)
     }
   })
+
+  it.skipIf(!posix)('appends to a log only when it is a plain file of its own', async () => {
+    const canary = join(outside, 'canary.jsonl')
+    await writeFile(canary, '{"keep":"me"}\n')
+    const before = await snapshot(outside)
+    for (const [name, plant] of [['linked', symlink], ['hard-linked', link]] as const) {
+      const dir = join(cacheDir, name)
+      await mkdir(rescueRoot(dir), { recursive: true })
+      await plant(canary, join(rescueRoot(dir), 'failed.jsonl'))
+      await rescueEntries(dir, [entry(() => { throw new Error('unreadable') })])
+    }
+    expect(await snapshot(outside)).toEqual(before)
+  })
+
+  it.skipIf(!posix)('a pipe in place of the failure log never holds up a run', async () => {
+    await mkdir(rescueRoot(cacheDir), { recursive: true })
+    await promisify(execFile)('mkfifo', [join(rescueRoot(cacheDir), 'failed.jsonl')])
+    const module = join(process.cwd(), 'src', 'history-rescue.ts')
+    const script = `import(${JSON.stringify(module)}).then(m => m.rescueEntries(${JSON.stringify(cacheDir)}, [{ tool: 't', family: 'f', version: 1, path: '/p', reason: 'r', read: () => { throw new Error('unreadable') } }]))`
+    await expect(promisify(execFile)(process.execPath, ['--import', 'tsx', '-e', script], { timeout: 15_000 })).resolves.toBeDefined()
+  }, 30_000)
 })
