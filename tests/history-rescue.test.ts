@@ -2,7 +2,7 @@ import { execFile } from 'child_process'
 import { createHash } from 'crypto'
 import { createRequire } from 'module'
 import { existsSync, readFileSync } from 'fs'
-import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, utimes, writeFile } from 'fs/promises'
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, join, relative } from 'path'
 import { promisify } from 'util'
@@ -146,6 +146,15 @@ async function writeClaudeSession(name: string, prompt: string): Promise<string>
     }),
   ].join('\n') + '\n')
   return path
+}
+
+// The new file exists beside the old one before it takes its name, so its inode
+// always differs and the cache sees a replacement on every file system, even
+// one that hands a freed inode straight to the next file.
+async function replaceSource(path: string, write: (next: string) => Promise<unknown>): Promise<void> {
+  const next = `${path}.next`
+  await write(next)
+  await rename(next, path)
 }
 
 function synthCall(key: string, timestamp = new Date().toISOString()): ParsedProviderCall {
@@ -503,13 +512,11 @@ describe('a source re-read with less history than the cache held', () => {
   })
 
   it('keeps a Claude transcript deleted and recreated with different content', async () => {
-    const path = await writeClaudeSession('swap', 'the very first prompt')
+    const path = await writeClaudeSession('swap', 'first prompt')
     await parseAllSessions(undefined, 'claude')
     const stored = (await publishedMembers('claude'))[path]
-    await unlink(path)
     const other = await writeClaudeSession('other', 'second prompt')
-    await writeFile(path, await readFile(other, 'utf-8'))
-    await unlink(other)
+    await replaceSource(path, next => rename(other, next))
     clearSessionCache()
     await parseAllSessions(undefined, 'claude')
 
@@ -524,7 +531,7 @@ describe('a source re-read with less history than the cache held', () => {
     await parseAllSessions(undefined, 'test-synthetic')
     const stored = (await publishedMembers('test-synthetic'))[a]
 
-    await writeFile(a, 'one call, rewritten')
+    await replaceSource(a, next => writeFile(next, 'one call, rewritten'))
     synthYields = [synthCall('one')]
     clearSessionCache()
     await parseAllSessions(undefined, 'test-synthetic')
@@ -645,24 +652,25 @@ describe('a source replaced by another conversation under the same identity', ()
   async function writeAntigravityDb(id: string, prompt: string, rows: number, at: Date): Promise<string> {
     await mkdir(conversations(), { recursive: true })
     const path = join(conversations(), `${id}.db`)
-    await rm(path, { force: true })
     const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => { exec(sql: string): void; prepare(sql: string): { run(...a: unknown[]): void }; close(): void } }
-    const db = new DatabaseSync(path)
-    db.exec('CREATE TABLE gen_metadata (idx integer, data blob, size integer NOT NULL DEFAULT 0, PRIMARY KEY (idx))')
-    db.exec('CREATE TABLE trajectory_metadata_blob (id text DEFAULT "main", data blob, PRIMARY KEY (id))')
-    db.exec('CREATE TABLE steps (idx integer, step_type integer, step_payload blob, metadata blob, PRIMARY KEY (idx))')
-    db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run('main', Buffer.from('file:///work/app'))
-    db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)').run(0, 14, promptPayload(prompt))
-    for (const row of fixture.rows.slice(0, rows)) {
-      const data = Buffer.from(row.hex, 'hex')
-      db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(row.idx, data, data.length)
-    }
-    db.close()
+    await replaceSource(path, async next => {
+      const db = new DatabaseSync(next)
+      db.exec('CREATE TABLE gen_metadata (idx integer, data blob, size integer NOT NULL DEFAULT 0, PRIMARY KEY (idx))')
+      db.exec('CREATE TABLE trajectory_metadata_blob (id text DEFAULT "main", data blob, PRIMARY KEY (id))')
+      db.exec('CREATE TABLE steps (idx integer, step_type integer, step_payload blob, metadata blob, PRIMARY KEY (idx))')
+      db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run('main', Buffer.from('file:///work/app'))
+      db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)').run(0, 14, promptPayload(prompt))
+      for (const row of fixture.rows.slice(0, rows)) {
+        const data = Buffer.from(row.hex, 'hex')
+        db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(row.idx, data, data.length)
+      }
+      db.close()
+    })
     await utimes(path, at, at)
     return path
   }
 
-  async function writeRollout(name: string, prompt: string, events = 1): Promise<string> {
+  async function writeRollout(name: string, prompt: string, events = 1, write: (path: string, text: string) => Promise<unknown> = writeFile): Promise<string> {
     const dir = join(codexHome, 'sessions', '2026', '04', '14')
     await mkdir(dir, { recursive: true })
     const path = join(dir, name)
@@ -671,7 +679,7 @@ describe('a source replaced by another conversation under the same identity', ()
       { type: 'response_item', timestamp: '2026-04-14T10:00:10Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] } },
       ...Array.from({ length: events }, (_, i) => ({ type: 'event_msg', timestamp: `2026-04-14T10:0${i + 1}:00Z`, payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 300 + i, output_tokens: 100 }, total_token_usage: { total_tokens: 400 * (i + 1) } } } })),
     ]
-    await writeFile(path, lines.map(l => JSON.stringify(l)).join('\n') + '\n')
+    await write(path, lines.map(l => JSON.stringify(l)).join('\n') + '\n')
     return path
   }
 
@@ -709,11 +717,8 @@ describe('a source replaced by another conversation under the same identity', ()
     const path = await writeClaudeSession('same-ids', 'the original prompt')
     await parseAllSessions(undefined, 'claude')
     const stored = (await publishedMembers('claude'))[path]
-    // Shorter than the original: a longer file on a reused inode (Linux reuses
-    // the one unlink freed) is read as an append, which drops nothing.
-    const replacement = (await readFile(path, 'utf-8')).replace('the original prompt', 'another prompt')
-    await unlink(path)
-    await writeFile(path, replacement)
+    const replacement = (await readFile(path, 'utf-8')).replace('the original prompt', 'an unrelated prompt!')
+    await replaceSource(path, next => writeFile(next, replacement))
     clearSessionCache()
     await parseAllSessions(undefined, 'claude')
 
@@ -732,6 +737,8 @@ describe('a source replaced by another conversation under the same identity', ()
       } else {
         await writeFile(path, text.replace(/"output_tokens":(\d+)\}\}\}\n$/, (_, n) => `"output_tokens":${Number(n) + 5}}}}\n`))
       }
+      const later = new Date(Date.now() + (run + 1) * 60_000)
+      await utimes(path, later, later)
       clearSessionCache()
       await parseAllSessions(undefined, 'claude')
     }
@@ -743,7 +750,7 @@ describe('a source replaced by another conversation under the same identity', ()
     await parseAllSessions(undefined, 'codex')
     const stored = (await publishedMembers('codex'))[path]
     expect(stored?.turns.length).toBeGreaterThan(0)
-    await writeRollout('rollout-2026-04-14T10-00-00-r.jsonl', 'another codex prompt entirely')
+    await writeRollout('rollout-2026-04-14T10-00-00-r.jsonl', 'another codex prompt entirely', 1, (p, text) => replaceSource(p, next => writeFile(next, text)))
     clearSessionCache()
     clearCodexMemCaches()
     await parseAllSessions(undefined, 'codex')
@@ -752,7 +759,7 @@ describe('a source replaced by another conversation under the same identity', ()
     expect((await rescued()).find(r => r.family === 'session-cache')!.entry).toEqual(stored)
   })
 
-  it('a Codex rollout that only grows keeps nothing across five runs', async () => {
+  it('a Codex rollout that only grows in place keeps nothing across five runs', async () => {
     for (let run = 0; run < 5; run++) {
       await writeRollout('rollout-2026-04-14T10-00-00-g.jsonl', 'same prompt', run + 1)
       clearSessionCache()
@@ -769,7 +776,7 @@ describe('a source replaced by another conversation under the same identity', ()
     await parseAllSessions(undefined, 'test-synthetic')
     const stored = (await publishedMembers('test-synthetic'))[a]
 
-    await writeFile(a, 'second, a different conversation')
+    await replaceSource(a, next => writeFile(next, 'second, a different conversation'))
     synthYields = [{ ...synthCall('k1', '2026-05-10T10:00:00Z'), userMessage: 'a different prompt' }]
     clearSessionCache()
     await parseAllSessions(undefined, 'test-synthetic')
@@ -781,7 +788,7 @@ describe('a source replaced by another conversation under the same identity', ()
     const a = join(home, 'g.txt')
     synthSources = [{ path: a, project: 'p', provider: 'test-synthetic' }]
     for (let run = 0; run < 5; run++) {
-      await writeFile(a, `run ${run}`)
+      await replaceSource(a, next => writeFile(next, `run ${run}`))
       const calls = Array.from({ length: Math.min(run + 1, 3) }, (_, i) => synthCall(`g${i}`, `2026-05-10T10:0${i}:00Z`))
       calls[calls.length - 1] = { ...calls[calls.length - 1]!, outputTokens: 5 + run }
       synthYields = calls
@@ -804,15 +811,14 @@ describe('the stronger continuation rule', () => {
     await parseAllSessions(undefined, 'claude')
     const stored = (await publishedMembers('claude'))[path]
 
-    await unlink(path)
-    await writeFile(path, opening + more('msg-mid-2', 2, 999) + '\n' + more('msg-mid-3', 3, 5) + '\n' + more('msg-mid-4', 4, 5) + '\n')
+    await replaceSource(path, next => writeFile(next, opening + more('msg-mid-2', 2, 999) + '\n' + more('msg-mid-3', 3, 5) + '\n' + more('msg-mid-4', 4, 5) + '\n'))
     clearSessionCache()
     await parseAllSessions(undefined, 'claude')
 
     expect((await rescued()).map(r => [r.reason, r.entry])).toEqual([['source-replaced', stored]])
   })
 
-  it('a Claude transcript that re-emits an earlier call unchanged keeps nothing across five runs', async () => {
+  it('a Claude transcript that appends a re-emitted earlier call keeps nothing across five runs', async () => {
     const path = await writeClaudeSession('echo', 'p')
     const first = (await readFile(path, 'utf-8')).split('\n')[1]!
     for (let run = 0; run < 5; run++) {
@@ -938,8 +944,7 @@ describe('the stronger rule is for tools proven stable', () => {
 
   async function rewriteUnchanged(path: string): Promise<void> {
     const bytes = await readFile(path)
-    await unlink(path)
-    await writeFile(path, bytes)
+    await replaceSource(path, next => writeFile(next, bytes))
   }
 
   it('claude: five growing re-reads and one of unchanged bytes keep nothing', async () => {
@@ -971,8 +976,7 @@ describe('the stronger rule is for tools proven stable', () => {
       ]).flat(),
     ].map(l => JSON.stringify(l)).join('\n') + '\n'
     for (let run = 1; run <= 5; run++) {
-      await unlink(path).catch(() => {})
-      await writeFile(path, lines(run))
+      await replaceSource(path, next => writeFile(next, lines(run)))
       clearSessionCache()
       clearCodexMemCaches()
       await parseAllSessions(undefined, 'codex')
@@ -990,10 +994,9 @@ describe('the stronger rule is for tools proven stable', () => {
     const dir = join(home, '.gemini', 'antigravity-cli', 'conversations')
     await mkdir(dir, { recursive: true })
     const path = join(dir, 'stable.db')
-    const write = async (rows: number): Promise<void> => {
-      await rm(path, { force: true })
+    const write = (rows: number): Promise<void> => replaceSource(path, async next => {
       const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => { exec(sql: string): void; prepare(sql: string): { run(...a: unknown[]): void }; close(): void } }
-      const db = new DatabaseSync(path)
+      const db = new DatabaseSync(next)
       db.exec('CREATE TABLE gen_metadata (idx integer, data blob, size integer NOT NULL DEFAULT 0, PRIMARY KEY (idx))')
       db.exec('CREATE TABLE trajectory_metadata_blob (id text DEFAULT "main", data blob, PRIMARY KEY (id))')
       db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run('main', Buffer.from('file:///work/app'))
@@ -1002,7 +1005,7 @@ describe('the stronger rule is for tools proven stable', () => {
         db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(row.idx, data, data.length)
       }
       db.close()
-    }
+    })
     for (let run = 1; run <= 5; run++) {
       await write(run)
       clearSessionCache()
@@ -1025,8 +1028,8 @@ describe('the stronger rule is for tools proven stable', () => {
         lines.push({ type: 'message', id: `u${t}`, timestamp: `2026-04-20T10:0${t}:00.000Z`, message: { role: 'user', content: [{ type: 'text', text: `ask ${t}` }] } })
         lines.push({ type: 'message', id: `a${t}`, timestamp: `2026-04-20T10:0${t}:30.000Z`, message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } })
       }
-      await writeFile(path, lines.map(l => JSON.stringify(l)).join('\n'))
-      await writeFile(join(dir, 'grow.settings.json'), JSON.stringify({ model: 'gpt-5', tokenUsage: { inputTokens: 1000 * turns, outputTokens: 100 * turns, cacheCreationTokens: 0, cacheReadTokens: 0, thinkingTokens: 0 } }))
+      await replaceSource(path, next => writeFile(next, lines.map(l => JSON.stringify(l)).join('\n')))
+      await replaceSource(join(dir, 'grow.settings.json'), next => writeFile(next, JSON.stringify({ model: 'gpt-5', tokenUsage: { inputTokens: 1000 * turns, outputTokens: 100 * turns, cacheCreationTokens: 0, cacheReadTokens: 0, thinkingTokens: 0 } })))
       clearSessionCache()
       await parseAllSessions(undefined, 'droid')
       const member = (await publishedMembers('droid'))[path]
