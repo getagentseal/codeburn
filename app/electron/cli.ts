@@ -120,7 +120,8 @@ const MAX_CONCURRENT_CLI = 2
 // Every live child so `before-quit` can reap them (Electron does not on macOS).
 const activeChildren = new Set<ChildProcess>()
 type Lane = { priority: SpawnPriority; stale?: () => boolean }
-const readInflight = new Map<string, { flight: Promise<unknown>; join?: (lane: Lane) => void }>()
+// `join` answers false when the waiting read it would share was just dropped.
+const readInflight = new Map<string, { flight: Promise<unknown>; join?: (lane: Lane) => boolean }>()
 // Successful mutations advance the epoch before their promise resolves. A read
 // begun against older config may still settle for its original caller, but can
 // never be reused by the post-mutation refetch or delete that newer flight.
@@ -778,10 +779,14 @@ type QueuedServeRequest = {
   args: string[]
   timeoutMs: number
   onStderr?: (chunk: string) => void
-  stale?: () => boolean
+  /** One per background caller; the read is dropped only when all of them are stale. */
+  stales: Array<() => boolean>
+  dropped?: true
   resolve: (v: unknown) => void
   reject: (e: Error) => void
 }
+
+const neverStale = () => false
 
 class ServeClient {
   private child: ReturnType<typeof spawn> | null = null
@@ -995,31 +1000,35 @@ class ServeClient {
   // so queued calls do not start their timers while a cold request is still
   // hydrating the cache in front of them. Two lanes: whenever the child frees,
   // the oldest interactive request goes before any background one.
-  request(args: string[], timeoutMs: number, onStderr: ((chunk: string) => void) | undefined, lane: Lane): { result: Promise<unknown>; join: (lane: Lane) => void } {
+  request(args: string[], timeoutMs: number, onStderr: ((chunk: string) => void) | undefined, lane: Lane): { result: Promise<unknown>; join: (lane: Lane) => boolean } {
     let entry!: QueuedServeRequest
     const result = new Promise<unknown>((resolve, reject) => {
-      entry = { args, timeoutMs, onStderr, stale: lane.stale, resolve, reject }
+      entry = { args, timeoutMs, onStderr, stales: [lane.stale ?? neverStale], resolve, reject }
     })
     ;(lane.priority === 'background' ? this.background : this.interactive).push(entry)
     this.pump()
     return { result, join: next => this.join(entry, next) }
   }
 
-  /** A same-argv caller joined a request that is still waiting. An interactive
-   *  one takes it into its own lane; a background one makes it answer for the
-   *  newest selection that asked. */
-  private join(entry: QueuedServeRequest, lane: Lane): void {
+  /** A same-argv caller joined a request. An interactive one takes a waiting
+   *  background read into its own lane; a background one adds its own
+   *  selection to the ones keeping it alive. */
+  private join(entry: QueuedServeRequest, lane: Lane): boolean {
+    if (entry.dropped) return false
     const at = this.background.indexOf(entry)
-    if (at < 0) return
-    if (lane.priority === 'background') { entry.stale = lane.stale; return }
-    entry.stale = undefined
-    this.background.splice(at, 1)
-    this.interactive.push(entry)
+    if (at < 0) return true
+    if (lane.priority === 'background') entry.stales.push(lane.stale ?? neverStale)
+    else {
+      this.background.splice(at, 1)
+      this.interactive.push(entry)
+    }
+    return true
   }
 
   private pump(): void {
     this.background = this.background.filter(entry => {
-      if (!entry.stale?.()) return true
+      if (!entry.stales.every(stale => stale())) return true
+      entry.dropped = true
       entry.reject(new Superseded())
       return false
     })
@@ -1233,10 +1242,7 @@ export function spawnCli(
   // A same-cadence re-poll during a slow cold warmup coalesces onto the one
   // in-flight child (which already carries onStderr); no second cold parse.
   // Coalesced calls settle here, BEFORE queueing, so they never hold a slot.
-  if (existing) {
-    existing.join?.(lane)
-    return existing.flight
-  }
+  if (existing && existing.join?.(lane) !== false) return existing.flight
 
   // Serve fast-path: the child is started once at app startup. It accepts the
   // first real query before its ready frame, making that request the single
@@ -1264,7 +1270,7 @@ export function spawnCli(
             opts.onStderr,
           )
         })
-        .finally(() => { readInflight.delete(key) })
+        .finally(() => { if (readInflight.get(key)?.flight === flight) readInflight.delete(key) })
       readInflight.set(key, { flight, join })
       return flight
     }

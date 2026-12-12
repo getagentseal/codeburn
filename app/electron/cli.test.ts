@@ -1851,6 +1851,122 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
     expect(await first).toBe(await second)
   })
 
+  it('keeps a shared waiting read while any of its background callers is still on screen', async () => {
+    const resident = fakeLaneResident()
+    let onScreen = 'S1'
+    const { running } = await occupied(resident)
+    const forS1 = spawnCli(['yield', '--shared'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'S1' })
+    onScreen = 'S2'
+    const forS2 = spawnCli(['yield', '--shared'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'S2' })
+    onScreen = 'S1'
+
+    resident.release('running')
+    await running
+
+    await expect(forS1).resolves.toMatchObject({ via: 'serve' })
+    await expect(forS2).resolves.toMatchObject({ via: 'serve' })
+    expect(resident.sent()).toContain('yield --shared')
+  })
+
+  it('answers an interactive caller that asks for a read in the same tick it is dropped, never with superseded', async () => {
+    const resident = fakeLaneResident()
+    let gone = false
+    const { running } = await occupied(resident)
+    const background = spawnCli(['yield', '--same-tick'], { timeoutMs: 5_000, priority: 'background', stale: () => gone })
+    gone = true
+    // A new request pumps the lanes, which drops the background read synchronously.
+    const other = spawnCli(['status', '--other'], { timeoutMs: 5_000 })
+    const click = spawnCli(['yield', '--same-tick'], { timeoutMs: 5_000 })
+
+    resident.release('running')
+
+    await expect(background).rejects.toBeInstanceOf(Superseded)
+    await expect(click).resolves.toMatchObject({ via: 'serve', args: ['yield', '--same-tick'] })
+    await Promise.all([running, other])
+  })
+
+  it('random interleavings of clicks, background reads, selection changes and joins match the lane rules', async () => {
+    const resident = fakeLaneResident()
+    startServe()
+    await spawnCli(['status', '--warm'], { timeoutMs: 5_000 })
+    let seed = 20261212
+    const random = () => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!
+    type Caller = { interactive: boolean; argv: string[]; result: Promise<unknown> }
+    type Flight = { argv: string; interactive: boolean; madeFor: string[]; callers: Caller[]; dropped: boolean }
+
+    for (let round = 0; round < 300; round++) {
+      let onScreen = pick(['S1', 'S2', 'S3'])
+      const tag = `r${round}`
+      const running = spawnCli(['status', '--hold', tag], { timeoutMs: 5_000 })
+      await waitFor(() => resident.sent().includes(`status --hold ${tag}`))
+      const sentBefore = resident.sent().length
+
+      // A model of the rule: a read waits in its lane, joins share one flight, and
+      // every new flight pumps the lanes, dropping a background flight only when
+      // every one of its callers belongs to a selection no longer on screen.
+      const flights: Flight[] = []
+      const lanes: { interactive: Flight[]; background: Flight[] } = { interactive: [], background: [] }
+      const callers: Array<Caller & { flight: Flight }> = []
+      const pump = () => {
+        for (const flight of flights) {
+          if (!flight.dropped && !flight.interactive && flight.madeFor.every(s => s !== onScreen)) flight.dropped = true
+        }
+      }
+      for (let op = 0; op < 8; op++) {
+        if (random() < 0.3) { onScreen = pick(['S1', 'S2', 'S3']); continue }
+        const interactive = random() < 0.4
+        const argv = [pick(['yield', 'models', 'sessions']), '--seq', tag]
+        const madeFor = onScreen
+        let flight = flights.find(f => !f.dropped && f.argv === argv.join(' '))
+        if (flight) {
+          if (!interactive) flight.madeFor.push(madeFor)
+          else if (!flight.interactive) {
+            flight.interactive = true
+            lanes.background.splice(lanes.background.indexOf(flight), 1)
+            lanes.interactive.push(flight)
+          }
+        } else {
+          flight = { argv: argv.join(' '), interactive, madeFor: interactive ? [] : [madeFor], callers: [], dropped: false }
+          flights.push(flight)
+          lanes[interactive ? 'interactive' : 'background'].push(flight)
+          pump()
+        }
+        const result = spawnCli(argv, interactive
+          ? { timeoutMs: 5_000 }
+          : { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== madeFor })
+        result.catch(() => {})
+        callers.push({ interactive, argv, result, flight })
+        flight.callers.push(callers[callers.length - 1]!)
+      }
+      onScreen = pick(['S1', 'S2', 'S3'])
+      pump()
+      const order = [...lanes.interactive, ...lanes.background].filter(f => !f.dropped).map(f => f.argv)
+
+      resident.release(tag)
+      await running
+      const outcomes = await Promise.allSettled(callers.map(c => c.result))
+
+      outcomes.forEach((outcome, i) => {
+        const caller = callers[i]!
+        if (caller.flight.dropped) {
+          expect(caller.interactive, `round ${round}`).toBe(false)
+          expect(outcome, `round ${round}`).toMatchObject({ status: 'rejected', reason: { kind: 'superseded' } })
+        } else {
+          expect(outcome, `round ${round}`).toMatchObject({ status: 'fulfilled', value: { via: 'serve', args: caller.argv } })
+        }
+      })
+      expect(resident.sent().slice(sentBefore), `round ${round}`).toEqual(order)
+    }
+    expect(readMaybe(resident.startsFile)).toBe('s')
+    expect(readMaybe(resident.oneShotsFile)).toBe('')
+  }, 120_000)
+
   it('never drops the interactive poll, even when it carries a stale check', async () => {
     const resident = fakeLaneResident()
     const { running } = await occupied(resident)
