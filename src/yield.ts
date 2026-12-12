@@ -6,7 +6,7 @@ import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { fingerprint, fitsAnswer, readRepoFile, sweepRepoFiles, writeRepoFile, type Answers, type Fingerprint } from './yield-git-cache.js'
 import { gitInvocationsIn } from './bash-utils.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
-import { filterProjectsByName, parseAllSessions } from './parser.js'
+import { beatProgressIfDue, filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, PRINTED_ID, type DateRange, type ProjectSummary, type SessionSummary } from './types.js'
@@ -113,7 +113,11 @@ const GIT_TIMEOUT_MS = 120_000
 
 /** Throws when git fails, times out or its output overflows: for lists a verdict depends on. */
 function listGit(args: string[], cwd: string, input?: string, timeout = GIT_TIMEOUT_MS): string {
-  return execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout, env: gitEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
+  try {
+    return execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout, env: gitEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
+  } finally {
+    beatProgressIfDue()
+  }
 }
 
 const GIT_OPTIONS = ['-c', 'log.showSignature=false', '-c', 'protocol.allow=never']
@@ -125,7 +129,7 @@ function eachGitLine(args: string[], cwd: string, timeout: number, onLine: (line
   try {
     const fd = openSync(join(dir, 'out'), 'wx+', 0o600)
     try {
-      execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, timeout, env: gitEnv(), stdio: ['pipe', fd, 'pipe'], maxBuffer: GIT_MAX_BUFFER })
+      try { execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, timeout, env: gitEnv(), stdio: ['pipe', fd, 'pipe'], maxBuffer: GIT_MAX_BUFFER }) } finally { beatProgressIfDue() }
       const chunk = Buffer.alloc(LINES_CHUNK)
       let rest = Buffer.alloc(0)
       for (let position = 0, read; (read = readSync(fd, chunk, 0, LINES_CHUNK, position)) > 0; position += read) {
@@ -154,7 +158,7 @@ function patchIdsOfOutput(args: string[], cwd: string, input?: string): string {
     const path = join(dir, 'out')
     const fd = openSync(path, 'wx+', 0o600)
     try {
-      execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout: GIT_TIMEOUT_MS, env: gitEnv(), stdio: ['pipe', fd, 'pipe'], maxBuffer: GIT_MAX_BUFFER })
+      try { execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout: GIT_TIMEOUT_MS, env: gitEnv(), stdio: ['pipe', fd, 'pipe'], maxBuffer: GIT_MAX_BUFFER }) } finally { beatProgressIfDue() }
       const size = fstatSync(fd).size
       // A patch over the buffer limit failed when it was held in memory; it still does.
       if (size > GIT_MAX_BUFFER) throw new Error('git output over the buffer limit')
@@ -167,6 +171,7 @@ function patchIdsOfOutput(args: string[], cwd: string, input?: string): string {
       return execFileSync('git', [...GIT_OPTIONS, 'patch-id', '--stable'], { cwd, timeout: GIT_TIMEOUT_MS, env: gitEnv(), encoding: 'utf-8', stdio: [stdin, 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
     } finally {
       closeSync(stdin)
+      beatProgressIfDue()
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })

@@ -20,7 +20,7 @@ import type { ProjectSummary, SessionSummary, ParsedApiCall, TokenUsage } from '
 import { setHome } from './setup/home.js'
 
 const { parseAllSessionsMock } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn() }))
-vi.mock('../src/parser.js', () => ({ parseAllSessions: parseAllSessionsMock }))
+vi.mock('../src/parser.js', () => ({ parseAllSessions: parseAllSessionsMock, beatProgressIfDue: () => {} }))
 
 function git(cwd: string, args: string[], env: Record<string, string> = {}): string {
   return execFileSync('git', args, { cwd, encoding: 'utf-8', env: { ...process.env, ...env } }).trim()

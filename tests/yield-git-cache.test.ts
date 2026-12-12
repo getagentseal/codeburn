@@ -41,6 +41,7 @@ vi.mock('../src/parser.js', () => ({
   filterProjectsByName: (projects: unknown[]) => projects,
   unmatchedRootedPatterns: () => [],
   isInteractiveScanUI: () => false,
+  beatProgressIfDue: () => {},
 }))
 
 const at = (iso: string) => ({ GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso })
