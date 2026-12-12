@@ -1,7 +1,9 @@
 import { createHash, randomBytes } from 'crypto'
 import { existsSync } from 'fs'
-import { appendFile, chmod, link, lstat, mkdir, open, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from 'fs/promises'
-import { basename, dirname, join } from 'path'
+import { appendFile, chmod, lstat, mkdir, open, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from 'fs/promises'
+import { basename, dirname, join, relative } from 'path'
+
+import type { ParsedProviderCall } from './providers/types.js'
 
 // The last copy of session history a cache dropped (its source is gone, or the
 // file holding it was superseded), kept until a history archive can import it.
@@ -60,21 +62,60 @@ async function sweepTemps(cacheDir: string): Promise<void> {
   }
 }
 
-// link() refuses an existing name, so of two processes rescuing the same entry
-// exactly one publishes it, and a reader never sees a partial file.
-async function writeOnce(cacheDir: string, finalPath: string, text: string): Promise<void> {
+// Each folder is made, and old temps cleared, once per process; a folder
+// removed since is made again on the first write that misses it.
+const prepared = new Set<string>()
+
+async function prepare(cacheDir: string): Promise<void> {
+  const root = rescueRoot(cacheDir)
+  if (prepared.has(root)) return
+  for (const dir of ['entries', 'ids', 'tmp']) await mkdir(join(root, dir), { recursive: true, mode: 0o700 })
+  await sweepTemps(cacheDir)
+  prepared.add(root)
+}
+
+type Held = { id: string; line: string }
+
+// One file per batch, synced once: a sync is a full device flush on macOS
+// (about 5 ms) and does not overlap, so one per entry made a large eviction
+// take seconds. Written aside, synced, then renamed into place, so a batch
+// is whole whenever it is visible.
+async function writeBatch(cacheDir: string, finalPath: string, held: Held[]): Promise<void> {
   const tempPath = tempPathIn(cacheDir)
-  const handle = await open(tempPath, 'wx', 0o600)
+  let handle
+  try {
+    handle = await open(tempPath, 'wx', 0o600)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    prepared.delete(rescueRoot(cacheDir))
+    await prepare(cacheDir)
+    handle = await open(tempPath, 'wx', 0o600)
+  }
   try {
     try {
-      await handle.writeFile(text, { encoding: 'utf-8' })
+      for (let i = 0; i < held.length; i += 256) await handle.writeFile(held.slice(i, i + 256).map(h => h.line + '\n').join(''), { encoding: 'utf-8' })
       await handle.sync()
     } finally {
       await handle.close()
     }
-    await link(tempPath, finalPath).catch((err: NodeJS.ErrnoException) => { if (err.code !== 'EEXIST') throw err })
+    await rename(tempPath, finalPath)
   } finally {
     await unlink(tempPath).catch(() => {})
+  }
+}
+
+// An identity is claimed by creating `ids/<id>` exclusively, after the batch
+// holding it is on disk: of two processes keeping the same entry exactly one
+// claim succeeds, and the other takes the entry back out of its batch. Plain
+// exclusive creates need no hard links, so this works on exFAT and network
+// shares too.
+async function claim(cacheDir: string, id: string): Promise<boolean> {
+  try {
+    await (await open(join(rescueRoot(cacheDir), 'ids', id), 'wx', 0o600)).close()
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw err
   }
 }
 
@@ -93,55 +134,111 @@ function historyId(origin: Omit<EvictedEntry, 'read'>, text: string): string {
 }
 
 type Mark = { timestamp?: string; userMessage?: string }
+export type CallView = { key: string; model: string; timestamp: string; tokens: number[] }
+/** A conversation as the continuation rule sees it: its calls, and the turns
+ *  (or calls) whose earliest one marks where it starts. */
+export type ConversationView = { calls: CallView[]; starts: Mark[] }
+
+// Tools that date some calls by their source file's modification time, so two
+// parses of the same bytes can disagree on a call's time: for them a call's
+// time is not history, and only the keys and the opening prompt are compared.
+const FILE_TIMED_TOOLS: ReadonlySet<string> = new Set(['codewhale', 'cursor', 'cursor-agent', 'kiro', 'openclaw', 'pi', 'qwen'])
 
 // Where a conversation starts: its earliest turn or call, by time and then
 // prompt, so the order a tool lists them in does not matter.
-function startOf(items: Iterable<Mark>): string | undefined {
+function startOf(items: Iterable<Mark>, timed: boolean): string | undefined {
   let start: string | undefined
   for (const item of items) {
-    const mark = `${item.timestamp ?? ''}\0${item.userMessage ?? ''}`
+    const mark = `${timed ? item.timestamp ?? '' : ''}\0${item.userMessage ?? ''}`
     if (start === undefined || mark < start) start = mark
   }
   return start
 }
 
-/// True when a re-read entry carries on from the stored one: every call it
-/// held is still there by key, and it starts with the same turn (time and
-/// prompt). Growth passes; a source replaced by another conversation does not,
-/// even when the tool's keys (an id and a position) come out the same. A call
-/// updated in place later in the conversation still counts as carrying on.
-export function continues(beforeKeys: Iterable<string>, beforeMarks: Iterable<Mark>, afterKeys: Iterable<string>, afterMarks: Iterable<Mark>): boolean {
-  const kept = new Set(afterKeys)
-  for (const key of beforeKeys) if (!kept.has(key)) return false
-  const start = startOf(beforeMarks)
-  return start === undefined || start === startOf(afterMarks)
+function sameCall(a: CallView, b: CallView): boolean {
+  return a.model === b.model && a.timestamp === b.timestamp && a.tokens.length === b.tokens.length && a.tokens.every((n, i) => n === b.tokens[i])
 }
 
-/// Keep each entry before its cache drops it. The file name is a hash of the
-/// tool, family, path and the entry's history (BOOKKEEPING left out), so the
-/// same history evicted again, by two processes, a retried save or a later
-/// run, keeps one copy. Never throws: an entry that cannot be kept is lost as
-/// before and counted in `failed.jsonl`.
+/// True when a re-read entry carries on from the stored one: it starts with
+/// the same turn (time and prompt), and every stored call is still there under
+/// its key with the same model, time and token figures, except the latest
+/// call, which a tool may still be updating. Growth passes; a source replaced
+/// by other content does not, even when the tool's keys (an id and a
+/// position) come out the same. For FILE_TIMED_TOOLS only the keys and the
+/// opening prompt are compared. Malformed input never throws: it is not a
+/// continuation, so the stored entry is kept.
+export function continues(tool: string, before: ConversationView, after: ConversationView): boolean {
+  try {
+    const timed = !FILE_TIMED_TOOLS.has(tool)
+    const now = new Map(after.calls.map(call => [call.key, call]))
+    let latest: CallView | undefined
+    for (const call of before.calls) if (!latest || call.timestamp >= latest.timestamp) latest = call
+    for (const call of before.calls) {
+      const current = now.get(call.key)
+      if (!current) return false
+      if (timed && call !== latest && !sameCall(call, current)) return false
+    }
+    const start = startOf(before.starts, timed)
+    return start === undefined || start === startOf(after.starts, timed)
+  } catch {
+    return false
+  }
+}
+
+/// The view of a results cache's calls (Codex, Antigravity).
+export function callsView(calls: ParsedProviderCall[]): ConversationView {
+  return {
+    calls: calls.map(c => ({ key: c.deduplicationKey, model: c.model, timestamp: c.timestamp, tokens: [c.inputTokens, c.outputTokens, c.cacheCreationInputTokens, c.cacheReadInputTokens, c.cachedInputTokens, c.reasoningTokens, c.webSearchRequests] })),
+    starts: calls,
+  }
+}
+
+/// Keep each entry before its cache drops it. All entries of one call go to
+/// one batch file, `entries/<time>-<rand>.jsonl`, one line each, synced once
+/// before this returns (so before the save that drops them is published). An
+/// entry's identity is a hash of the tool, family, path and its history
+/// (BOOKKEEPING left out); `ids/<id>` marks it held, so the same history
+/// evicted again, by two processes, a retried save or a later run, is kept
+/// once. Never throws: an entry that cannot be kept is lost as before and
+/// counted in `failed.jsonl`.
 export async function rescueEntries(cacheDir: string, entries: Iterable<EvictedEntry>): Promise<void> {
-  const dir = join(rescueRoot(cacheDir), 'entries')
-  let made = false
+  const ids = join(rescueRoot(cacheDir), 'ids')
+  const pending = new Map<string, { origin: Omit<EvictedEntry, 'read'>; text: string }>()
   for (const { read, ...origin } of entries) {
     try {
       const text = await read()
-      const finalPath = join(dir, `${historyId(origin, text)}.json`)
-      if (existsSync(finalPath)) continue
-      if (!made) {
-        await mkdir(dir, { recursive: true, mode: 0o700 })
-        await mkdir(join(rescueRoot(cacheDir), 'tmp'), { recursive: true, mode: 0o700 })
-        await sweepTemps(cacheDir)
-        made = true
-      }
-      const head = JSON.stringify({ ...origin, at: new Date().toISOString() })
-      await writeOnce(cacheDir, finalPath, `${head.slice(0, -1)},"entry":${text}}`)
+      const id = historyId(origin, text)
+      if (!pending.has(id) && !existsSync(join(ids, id))) pending.set(id, { origin, text })
     } catch (err) {
       await noteFailure(cacheDir, origin, err)
     }
   }
+  if (pending.size === 0) return
+  const at = new Date().toISOString()
+  const held: Held[] = [...pending].map(([id, { origin, text }]) => {
+    const head = JSON.stringify({ id, ...origin, at })
+    return { id, line: `${head.slice(0, -1)},"entry":${text}}` }
+  })
+  const batch = join(rescueRoot(cacheDir), 'entries', `${at.replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}.jsonl`)
+  try {
+    await prepare(cacheDir)
+    await writeBatch(cacheDir, batch, held)
+  } catch (err) {
+    for (const { origin } of pending.values()) await noteFailure(cacheDir, origin, err)
+    return
+  }
+  const taken = new Set<string>()
+  for (const { id } of held) {
+    try {
+      if (!await claim(cacheDir, id)) taken.add(id)
+    } catch { /* unclaimed: held in the batch, though a later eviction may keep it again */ }
+  }
+  if (taken.size === 0) return
+  const rest = held.filter(h => !taken.has(h.id))
+  try {
+    if (rest.length > 0) await writeBatch(cacheDir, batch, rest)
+    else await unlink(batch)
+  } catch { /* the batch keeps a copy another process also holds */ }
 }
 
 // A moved file keeps the mode it had in the cache; the rescue area holds
@@ -174,12 +271,15 @@ export async function rescueFiles(cacheDir: string, paths: string[], origin: Ori
     ready = false
     await noteFailure(cacheDir, origin, err)
   }
-  for (const path of paths) {
+  const names = new Set<string>()
+  for (const [i, path] of paths.entries()) {
     try {
       if (!ready) throw new Error('rescue folder unavailable')
-      await rename(path, join(target, basename(path)))
+      const name = names.has(basename(path)) ? `${i}-${basename(path)}` : basename(path)
+      names.add(name)
+      await rename(path, join(target, name))
       moved.push(path)
-      await makePrivate(join(target, basename(path)))
+      await makePrivate(join(target, name))
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT' && !existsSync(path)) continue
       if (ready) await noteFailure(cacheDir, { ...origin, path }, err)
@@ -192,8 +292,11 @@ export async function rescueFiles(cacheDir: string, paths: string[], origin: Ori
 }
 
 // The text a rescued entry can carry: the prompt (cut at 2,000 or 500
-// characters), each call's shell commands, the command of each recorded tool
-// call, and a session's title. Counts, tokens, costs, times, paths and ids stay.
+// characters) on a turn or call and Codex's prompt held for the next call
+// (`pendingUserMessage`), each call's shell commands (`bashCommands`), the
+// command of each recorded tool call (`command` beside `tool`), and a
+// session's title (`title` beside `turns`). Counts, tokens, costs, times,
+// paths, ids and tool names stay.
 function stripText(value: unknown): boolean {
   let changed = false
   if (Array.isArray(value)) {
@@ -202,7 +305,9 @@ function stripText(value: unknown): boolean {
   }
   if (!value || typeof value !== 'object') return false
   const o = value as Record<string, unknown>
-  if (typeof o['userMessage'] === 'string' && o['userMessage'] !== '') { o['userMessage'] = ''; changed = true }
+  for (const key of ['userMessage', 'pendingUserMessage']) {
+    if (typeof o[key] === 'string' && o[key] !== '') { o[key] = ''; changed = true }
+  }
   if (Array.isArray(o['bashCommands']) && o['bashCommands'].length > 0) { o['bashCommands'] = []; changed = true }
   if (typeof o['tool'] === 'string' && typeof o['command'] === 'string') { delete o['command']; changed = true }
   if (Array.isArray(o['turns']) && typeof o['title'] === 'string') { delete o['title']; changed = true }
@@ -210,30 +315,52 @@ function stripText(value: unknown): boolean {
   return changed
 }
 
-async function* jsonFiles(dir: string): AsyncGenerator<string> {
+async function* allFiles(dir: string): AsyncGenerator<string> {
   for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
     const path = join(dir, entry.name)
-    if (entry.isDirectory()) yield* jsonFiles(path)
-    else if (entry.isFile() && entry.name.endsWith('.json')) yield path
+    if (entry.isDirectory()) yield* allFiles(path)
+    else if (entry.isFile()) yield path
   }
 }
 
-/// Remove prompt and command text from everything the rescue area holds,
-/// rescued entries and moved cache files alike, for an owner who declines
-/// keeping it. Each file is rewritten atomically; one that is not JSON is left.
+function parseAll(text: string, path: string): unknown[] {
+  if (!path.endsWith('.jsonl')) return [JSON.parse(text)]
+  return text.split('\n').filter(line => line.trim()).map(line => JSON.parse(line) as unknown)
+}
+
+/// Remove prompt and command text from everything the rescue area holds, for
+/// an owner who declines keeping it. Every file is read as JSON (a `.jsonl`
+/// file line by line), stripped and rewritten atomically. A file that cannot
+/// be read that way (a partial temp, a torn write) is removed, and
+/// `stripped.jsonl` says which and why. The area's own logs and the empty
+/// identity markers hold no such text and are left as they are.
 export async function stripRescuedText(cacheDir: string): Promise<void> {
-  for await (const path of jsonFiles(rescueRoot(cacheDir))) {
+  const root = rescueRoot(cacheDir)
+  const logs = new Set([join(root, 'failed.jsonl'), join(root, 'stripped.jsonl')])
+  for await (const path of allFiles(root)) {
+    if (logs.has(path)) continue
+    let values: unknown[]
     try {
-      const value: unknown = JSON.parse(await readFile(path, 'utf-8'))
-      if (!stripText(value)) continue
-      const tempPath = tempPathIn(cacheDir)
+      const text = await readFile(path, 'utf-8')
+      if (text === '') continue
+      values = parseAll(text, path)
+    } catch {
       try {
-        await mkdir(dirname(tempPath), { recursive: true, mode: 0o700 })
-        await writeFile(tempPath, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
-        await rename(tempPath, path)
-      } finally {
-        await unlink(tempPath).catch(() => {})
-      }
-    } catch { /* not JSON, or unreadable: left as it is */ }
+        await unlink(path)
+        await appendFile(join(root, 'stripped.jsonl'), JSON.stringify({ at: new Date().toISOString(), removed: relative(root, path), why: 'not readable as JSON, so its text could not be stripped' }) + '\n', { mode: 0o600 })
+      } catch { /* left; the next run tries again */ }
+      continue
+    }
+    let changed = false
+    for (const value of values) if (stripText(value)) changed = true
+    if (!changed) continue
+    const tempPath = tempPathIn(cacheDir)
+    try {
+      await mkdir(dirname(tempPath), { recursive: true, mode: 0o700 })
+      await writeFile(tempPath, path.endsWith('.jsonl') ? values.map(v => JSON.stringify(v) + '\n').join('') : JSON.stringify(values[0]), { mode: 0o600, flag: 'wx' })
+      await rename(tempPath, path)
+    } catch { /* unwritable: left as it is */ } finally {
+      await unlink(tempPath).catch(() => {})
+    }
   }
 }
