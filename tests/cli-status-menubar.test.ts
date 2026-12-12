@@ -262,7 +262,7 @@ describe('codeburn status --format menubar-json', () => {
         delete payload.generated
         const pullRequests = payload.current.pullRequests
         delete payload.current.pullRequests
-        return { pullRequests, rest: JSON.stringify(payload) }
+        return { pullRequests, rest: JSON.stringify(payload).replace(/"idleSeconds":\d+/g, '"idleSeconds":0') }
       }
 
       const full = runCli(args, home)
