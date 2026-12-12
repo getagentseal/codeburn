@@ -5,6 +5,7 @@ import { join, resolve } from 'path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { getCodeburnCacheDir, readExistingTextFile } from './cache-dir.js'
+import { rescueEntries } from './history-rescue.js'
 import type { ParsedProviderCall } from './providers/types.js'
 import { isWslUncPath } from './wsl.js'
 
@@ -400,10 +401,12 @@ export async function writeCachedCodexResults(
 /// the resulting failure as deletion would lose a stopped distro's warm cache.
 export async function evictCachedCodexResults(filePaths: Iterable<string>): Promise<boolean> {
   try {
-    const cache = await loadCache(currentCacheDir())
+    const cacheDir = currentCacheDir()
+    const cache = await loadCache(cacheDir)
     let changed = false
     for (const filePath of filePaths) {
       if (!Object.hasOwn(cache.files, filePath)) continue
+      await rescueCodexEntry(cacheDir, filePath, cache.files[filePath]!)
       delete cache.files[filePath]
       changed = true
     }
@@ -411,6 +414,10 @@ export async function evictCachedCodexResults(filePaths: Iterable<string>): Prom
   } catch {
     return false
   }
+}
+
+function rescueCodexEntry(cacheDir: string, path: string, entry: FileEntry): Promise<void> {
+  return rescueEntries(cacheDir, [{ tool: 'codex', family: 'codex-results', version: CODEX_CACHE_VERSION, path, reason: 'source-gone', read: () => JSON.stringify(entry) }])
 }
 
 export async function flushCodexCache(): Promise<void> {
@@ -430,6 +437,7 @@ export async function flushCodexCache(): Promise<void> {
       try {
         await stat(p)
       } catch {
+        await rescueCodexEntry(cacheDir, p, memCache.files[p]!)
         delete memCache.files[p]
       }
     }

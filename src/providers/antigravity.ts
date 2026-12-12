@@ -11,6 +11,7 @@ import https from 'https'
 import { extractBashCommands, printedIds, resultCommitIds, runsGitCommit } from '../bash-utils.js'
 import { getCodeburnCacheDir, readExistingTextFile } from '../cache-dir.js'
 import { flatString } from '../content-utils.js'
+import { rescueEntries } from '../history-rescue.js'
 import { calculateCost, ownValue } from '../models.js'
 import { daemonHub } from '../quota/antigravity.js'
 import type { CachedCall, CachedFile } from '../session-cache.js'
@@ -561,6 +562,8 @@ async function flushCache(liveCascadeIds?: Set<string>, cacheDir = currentCacheD
   if (liveCascadeIds) {
     for (const id of Object.keys(memCache.cascades)) {
       if (!liveCascadeIds.has(id)) {
+        const cascade = memCache.cascades[id]
+        await rescueEntries(cacheDir, [{ tool: 'antigravity', family: 'antigravity-results', version: CACHE_VERSION, path: id, reason: 'conversation-gone', read: () => JSON.stringify(cascade) }])
         delete memCache.cascades[id]
         state.dirty = true
       }
