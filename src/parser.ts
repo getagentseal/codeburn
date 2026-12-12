@@ -3438,7 +3438,14 @@ function foldCopilotSupplementaryTurns(
       }
     }
   }
-  if (!hasSupplementary) return turns
+  // A store compaction row is a call of the prompt it ran in, not a turn: it
+  // anchors the fold as any call does, then joins its prompt with what it
+  // anchored. Without prompts it stays as it was.
+  const rows = turns.some(isCopilotPrompt) ? turns.filter(t => t.assistantCalls.length > 0 && t.assistantCalls.every(isCopilotCompactionRow)) : []
+  if (!hasSupplementary && rows.length === 0) return turns
+  return joinCopilotCompactionRows(hasSupplementary ? foldCopilotFloatingTurns(turns) : turns, rows)
+}
+function foldCopilotFloatingTurns(turns: ClassifiedTurn[]): ClassifiedTurn[] {
   const anchored: ClassifiedTurn[] = []
   const floating: ClassifiedTurn[] = []
   for (const t of turns) {
@@ -3497,6 +3504,46 @@ function foldCopilotSupplementaryTurns(
     }
   }
   return kept
+}
+const isCopilotStoreRow = (c: ParsedApiCall) => c.deduplicationKey.startsWith('copilot-store:')
+const isCopilotCompactionRow = (c: ParsedApiCall) => isCopilotStoreRow(c) && viewStampsOf(c).compactions !== undefined
+const isCopilotPrompt = (t: ClassifiedTurn) => t.assistantCalls.some(isCopilotPromptCall)
+// A prompt starts at the earlier of its send time and its first call. Store
+// rows and accounting calls count as neither: the fold may have filed another
+// prompt's here.
+const isCopilotPromptCall = (c: ParsedApiCall) => !isCopilotStoreRow(c) && !c.supplementaryAccounting
+export const copilotPromptSpan = (t: { timestamp: string; assistantCalls: ParsedApiCall[] }) => ({
+  start: Math.min(...[t.timestamp, ...t.assistantCalls.flatMap(c => [c.helperRun || !isCopilotPromptCall(c) ? '' : c.timestamp, viewStampsOf(c).promptAt ?? ''])].map(Date.parse).filter(Number.isFinite)),
+  calls: t.assistantCalls.filter(isCopilotPromptCall).map(c => Date.parse(c.timestamp)).filter(Number.isFinite),
+})
+// A compaction belongs to the prompt making the first call after it (its own
+// or its helpers'), if that prompt had started by then; else to the last
+// prompt started by then; else to the first.
+export function compactionPrompt<T extends { start: number; calls: number[] }>(prompts: readonly T[], at: number): T | undefined {
+  const next = prompts.map(p => ({ p, call: Math.min(...p.calls.filter(ts => ts > at)) })).sort((a, b) => a.call - b.call)[0]
+  if (next && next.call < Infinity && next.p.start <= at) return next.p
+  const byStart = [...prompts].sort((a, b) => a.start - b.start)
+  return [...byStart].reverse().find(p => p.start <= at) ?? byStart[0]
+}
+function joinCopilotCompactionRows(turns: ClassifiedTurn[], rows: ClassifiedTurn[]): ClassifiedTurn[] {
+  if (rows.length === 0) return turns
+  const prompts = turns.filter(isCopilotPrompt).map(turn => ({ turn, ...copilotPromptSpan(turn) }))
+  const holder = new Map(turns.flatMap(t => t.assistantCalls.map(c => [c.deduplicationKey, t] as const)))
+  const sameDay = (t: ClassifiedTurn, ts: string) => localDayKey(Date.parse(t.timestamp)) === localDayKey(Date.parse(ts))
+  const joined = new Set<ClassifiedTurn>()
+  for (const row of rows) {
+    const owner = compactionPrompt(prompts, Date.parse(row.timestamp))?.turn
+    // Same local day only, as the fold: a turn's category cost sits on its day.
+    if (!owner || !sameDay(owner, row.timestamp)) continue
+    // A paired row the compaction row anchored goes to its call's prompt.
+    for (const c of row.assistantCalls) {
+      const of = c.twinOf ? holder.get(c.twinOf) : undefined
+      const to = of && of !== row && sameDay(of, c.timestamp) ? of : owner
+      to.assistantCalls = [...to.assistantCalls, c]
+    }
+    joined.add(row)
+  }
+  return joined.size ? turns.filter(t => !joined.has(t)) : turns
 }
 
 // ── Cache-Aware Parsing Helpers ────────────────────────────────────────

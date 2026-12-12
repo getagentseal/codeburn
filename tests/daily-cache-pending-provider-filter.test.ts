@@ -342,3 +342,30 @@ describe('provider-filtered reads of a pending provider after a time-zone change
     })
   }
 })
+
+describe('copilot days after a store compaction row stopped forming its own turn', () => {
+  // The last version that counted the row as a turn: 2 coding turns where the
+  // rebuilt day has 1, with the same calls and cost.
+  const seedPreFix = async (version = 90) => {
+    const coding = (turns: number) => ({ coding: { turns, cost: 3, savingsUSD: 0, editTurns: 0, oneShotTurns: 0 } })
+    const day = cachedDay(SETTLED_DAY, { copilot: { ...slice(3, 3), categories: coding(2) }, claude: slice(2, 2) })
+    await seedOldCache(version, { days: [{ ...day, categories: coding(2) }] })
+  }
+  const codingTurns = (categories: Array<{ rawCategory?: string; turns: number }>) => categories.find(c => c.rawCategory === 'coding')?.turns
+
+  it('a report filtered to copilot, run first, serves the rebuilt turn counts with calls and cost unchanged', async () => {
+    await seedPreFix()
+    const d = await buildDurablePeriod(lifetime(), { provider: 'copilot' })
+    expect([d.data.calls, d.data.cost, codingTurns(d.data.categories)]).toEqual([3, 3, 1])
+    const payload = await buildMenubarPayloadForRange(lifetime(), { provider: 'copilot', optimize: false, timeline: false })
+    expect(payload.current.calls).toBe(3)
+    expect(codingTurns(payload.current.topActivities)).toBe(1)
+  })
+
+  it('a full report rebuilds the saved day with calls and cost unchanged', async () => {
+    await seedPreFix()
+    await buildDurablePeriod(lifetime(), { provider: 'all' })
+    const saved = JSON.parse(await readFile(dailyCachePath(), 'utf-8')).days.find((d: DailyEntry) => d.date === SETTLED_DAY)
+    expect(saved.providers.copilot).toMatchObject({ calls: 3, cost: 3, categories: { coding: { turns: 1 } } })
+  })
+})

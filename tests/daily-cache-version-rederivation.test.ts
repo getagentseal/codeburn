@@ -472,3 +472,32 @@ describe('copilot days are rebuilt when CLI calls gained their tool steps (v90)'
     expect(rebuilt.carried).toBeUndefined()
   })
 })
+
+describe('copilot days are rebuilt when a store compaction row stopped forming its own turn (v91)', () => {
+  it('replaces a settled copilot day\'s turn counts, with calls, tokens and cost unchanged', async () => {
+    const settled = toDateString(new Date(Date.now() - 10 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    const entry = (turns: number): DailyEntry => {
+      const base = day(settled, 4)
+      const categories = { coding: { turns, cost: 4, savingsUSD: 0, editTurns: 0, oneShotTurns: 0 } }
+      return { ...base, calls: 3, providers: { copilot: { ...base.providers.grok!, calls: 3, categories } }, categories } as DailyEntry
+    }
+    await writeFile(join(cacheRoot, 'daily-cache.v90.json'), JSON.stringify({
+      version: 90,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [entry(3)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+
+    const hydrated = await ensureCacheHydrated(async () => [], () => [entry(2)], 'cfg', () => true)
+
+    const rebuilt = hydrated.days.find(d => d.date === settled)!
+    expect(rebuilt.providers.copilot?.categories?.coding?.turns).toBe(2)
+    expect([rebuilt.calls, rebuilt.cost, rebuilt.inputTokens, rebuilt.outputTokens]).toEqual([3, 4, 100, 20])
+    expect(rebuilt.carried).toBeUndefined()
+    expect(hydrated.pendingRederive).toBeUndefined()
+  })
+})
