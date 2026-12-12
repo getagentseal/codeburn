@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { formatDayShort } from '../lib/format'
 import { prFilters } from '../lib/investigation'
+import { __resetPolledMemo, primePolledMemo, type Polled } from '../hooks/usePolled'
 import type { MenubarPayload } from '../lib/types'
-import { PullRequests } from './PullRequests'
+import { PullRequests, PullRequestsContent, pullRequestsMemoKey } from './PullRequests'
 
 type PrPayload = NonNullable<MenubarPayload['current']['pullRequests']>
 
@@ -360,7 +361,7 @@ describe('PullRequests', () => {
 
     expect(await screen.findByText(/No sessions in Today mentioned a pull request URL/)).toBeInTheDocument()
     expect(await screen.findByText(/Lifetime has 2 pull requests/)).toBeInTheDocument()
-    expect(getOverview).toHaveBeenCalledWith('lifetime', 'all')
+    expect(getOverview).toHaveBeenCalledWith('lifetime', 'all', undefined, undefined, undefined, undefined, true)
   })
 
   it('names the custom range, not the dormant standard period', async () => {
@@ -518,5 +519,81 @@ describe('PullRequests', () => {
       const el = await opened(3)
       expect(within(el).getByRole('region', { name: 'o/r#3 timeline' })).toHaveTextContent('No open, review or merge seen here.')
     })
+  })
+})
+
+// The App's page: the shared Overview poll runs without the list, so the page
+// asks for it itself once that poll has answered for the same selection.
+describe('PullRequestsContent', () => {
+  const overviewKey = 'overview|all|lifetime|-||local|'
+  const props = { overviewKey, period: 'lifetime' as const, provider: 'all', configSource: null, scope: 'local' as const, refreshToken: 0 }
+  const polled = (over: Partial<Polled<MenubarPayload>>): Polled<MenubarPayload> => ({
+    data: null, error: null, loading: false, switching: false, lastSuccessAt: null, refresh: () => {}, ...over,
+  })
+  const emptyNote = /mentioned a pull request URL/
+
+  beforeEach(() => {
+    getOverview.mockReset()
+    __resetPolledMemo()
+  })
+  afterEach(() => { __resetPolledMemo() })
+
+  it('waits for the overview, then requests the list itself and shows its rows', async () => {
+    getOverview.mockResolvedValue(makePayload(SAMPLE))
+    const { rerender } = render(<PullRequestsContent {...props} overview={polled({ loading: true })} />)
+    expect(getOverview).not.toHaveBeenCalled()
+
+    rerender(<PullRequestsContent {...props} overview={polled({ data: makePayload(), dataKey: overviewKey })} />)
+    expect(await screen.findByRole('link', { name: 'getagentseal/codeburn#780' })).toBeInTheDocument()
+    expect(getOverview).toHaveBeenCalledTimes(1)
+    expect(getOverview).toHaveBeenCalledWith('lifetime', 'all', undefined, null, undefined, undefined, true)
+  })
+
+  it('never shows an overview payload without the list, live or stored, as no pull requests', async () => {
+    primePolledMemo(overviewKey, makePayload())
+    getOverview.mockReturnValue(new Promise(() => {}))
+    render(<PullRequestsContent {...props} overview={polled({ data: makePayload(), dataKey: overviewKey })} />)
+
+    await waitFor(() => expect(getOverview).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText(emptyNote)).toBeNull()
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('paints a stored list for the same selection before the overview has answered', () => {
+    primePolledMemo(pullRequestsMemoKey(overviewKey), makePayload(SAMPLE))
+    getOverview.mockReturnValue(new Promise(() => {}))
+    render(<PullRequestsContent {...props} overview={polled({ loading: true })} />)
+
+    expect(screen.getByRole('link', { name: 'getagentseal/codeburn#780' })).toBeInTheDocument()
+    expect(getOverview).not.toHaveBeenCalled()
+  })
+
+  it('asks with the combined scope and with a Claude config source like the overview does', async () => {
+    getOverview.mockResolvedValue(makePayload(SAMPLE))
+    const settled = polled({ data: makePayload(), dataKey: overviewKey })
+    const { unmount } = render(<PullRequestsContent {...props} scope="combined" overview={settled} />)
+    await waitFor(() => expect(getOverview).toHaveBeenCalledWith('lifetime', 'all', undefined, undefined, undefined, 'combined', true))
+    unmount()
+
+    render(<PullRequestsContent {...props} overviewKey="overview|all|lifetime|-|claude-config:x|local|" configSource="claude-config:x" overview={settled} />)
+    await waitFor(() => expect(getOverview).toHaveBeenCalledWith('lifetime', 'all', undefined, 'claude-config:x', undefined, undefined, true))
+  })
+
+  it('refetches on the shell refresh', async () => {
+    getOverview.mockResolvedValue(makePayload(SAMPLE))
+    const settled = polled({ data: makePayload(), dataKey: overviewKey })
+    const { rerender } = render(<PullRequestsContent {...props} overview={settled} />)
+    await screen.findByRole('link', { name: 'getagentseal/codeburn#780' })
+
+    rerender(<PullRequestsContent {...props} refreshToken={1} overview={settled} />)
+    await waitFor(() => expect(getOverview).toHaveBeenCalledTimes(2))
+  })
+
+  it('shows the overview timeout instead of queueing behind it', () => {
+    render(<PullRequestsContent {...props} overview={polled({ error: { kind: 'timeout', message: 'timed out' } })} />)
+
+    expect(screen.queryByText('Scanning pull requests…')).toBeNull()
+    expect(screen.getByText(/timed out/)).toBeInTheDocument()
+    expect(getOverview).not.toHaveBeenCalled()
   })
 })

@@ -11,7 +11,7 @@ import { type Polled, usePolled } from '../hooks/usePolled'
 import { formatCount, formatDayShort, formatDuration, formatUsd } from '../lib/format'
 import { codeburn } from '../lib/ipc'
 import { PERIOD_LABELS } from '../lib/period'
-import type { CliError, DateRange, MenubarPayload, Period } from '../lib/types'
+import type { CliError, DateRange, MenubarPayload, Period, Scope } from '../lib/types'
 import { prFilters } from '../lib/investigation'
 import { rangeLabel } from '../components/TopBar'
 import type { InvestigateRequest } from './Overview'
@@ -113,37 +113,73 @@ function rowKeyDown(event: KeyboardEvent<HTMLDivElement>, toggle: () => void): v
   }
 }
 
-/** Standalone entry: self-fetches the overview payload (used in tests). The App
- *  passes its shared overview poll straight into PullRequestsContent instead. */
+/** Standalone entry: self-fetches the pull request payload (used in tests). */
 export function PullRequests({ period, provider, range = null, onInvestigate }: {
   period: Period
   provider: string
   range?: DateRange | null
   onInvestigate?: (request: InvestigateRequest) => void
 }) {
-  const overview = usePolled<MenubarPayload>(
-    () => range ? codeburn.getOverview(period, provider, range) : codeburn.getOverview(period, provider),
+  const polled = usePolled<MenubarPayload>(
+    () => codeburn.getOverview(period, provider, range ?? undefined, undefined, undefined, undefined, true),
     [period, provider, range?.from, range?.to],
   )
   // The key remounts the content on a period/provider/range switch so row state
   // (an open expansion) never survives onto the same PR rendered from new data.
-  return <PullRequestsContent key={`${period}|${provider}|${range?.from ?? ''}|${range?.to ?? ''}`} overview={overview} period={period} provider={provider} range={range} onInvestigate={onInvestigate} />
+  return <PullRequestsView key={`${period}|${provider}|${range?.from ?? ''}|${range?.to ?? ''}`} polled={polled} period={period} provider={provider} range={range} onInvestigate={onInvestigate} />
 }
 
-export function PullRequestsContent({ overview, period, provider, range = null, onInvestigate }: {
+/** The overview poll leaves the list out, so this payload has its own key: a
+ *  lean overview must never be read here as "no pull requests". */
+export function pullRequestsMemoKey(overviewKey: string): string {
+  return `pullRequests|${overviewKey}`
+}
+
+/** The App's page. It asks for the list itself, and only once the overview poll
+ *  has answered for the same selection: the CLI queue is serial, and the list
+ *  must not hold up the overview figures. */
+export function PullRequestsContent({ overview, overviewKey, period, provider, range = null, configSource, scope, refreshToken, onInvestigate }: {
   overview: Polled<MenubarPayload>
+  overviewKey: string
+  period: Period
+  provider: string
+  range?: DateRange | null
+  configSource: string | null
+  scope: Scope
+  refreshToken: number
+  onInvestigate?: (request: InvestigateRequest) => void
+}) {
+  const memoKey = pullRequestsMemoKey(overviewKey)
+  const overviewSettled = !overview.loading && (overview.data != null || (overview.error != null && overview.error.kind !== 'timeout'))
+  const [gateKey, setGateKey] = useState<string | null>(null)
+  const nextGateKey = overviewSettled || gateKey === memoKey ? memoKey : null
+  if (nextGateKey !== gateKey) setGateKey(nextGateKey)
+  const combined = scope === 'combined'
+  const polled = usePolled<MenubarPayload>(
+    () => codeburn.getOverview(period, combined ? 'all' : provider, range ?? undefined, combined ? undefined : configSource, undefined, combined ? 'combined' : undefined, true),
+    [period, provider, range?.from, range?.to, configSource, scope, refreshToken],
+    { enabled: gateKey === memoKey, memoKey },
+  )
+  // Until its own request may run, the page reports the overview's failure as
+  // it always has instead of a skeleton that never resolves.
+  const shown = polled.data || polled.error || gateKey === memoKey ? polled : { ...polled, error: overview.error }
+  return <PullRequestsView polled={shown} period={period} provider={provider} range={range} onInvestigate={onInvestigate} />
+}
+
+function PullRequestsView({ polled, period, provider, range = null, onInvestigate }: {
+  polled: Polled<MenubarPayload>
   period: Period
   provider: string
   range?: DateRange | null
   onInvestigate?: (request: InvestigateRequest) => void
 }) {
-  if (!overview.data) {
-    if (overview.error) return <CliErrorPanel error={overview.error} subject={t('pullRequests.errorSubject')} />
+  if (!polled.data) {
+    if (polled.error) return <CliErrorPanel error={polled.error} subject={t('pullRequests.errorSubject')} />
     return <SectionSkeleton label={t('pullRequests.loading')} rows={5} />
   }
   return <PullRequestsPage
-    pullRequests={overview.data.current.pullRequests}
-    staleError={overview.error}
+    pullRequests={polled.data.current.pullRequests}
+    staleError={polled.error}
     period={period}
     provider={provider}
     range={range}
@@ -180,7 +216,7 @@ function PrEmptyNote({ period, provider, range }: { period: Period; provider: st
   useEffect(() => {
     if (!canProbeWider) return
     let cancelled = false
-    void codeburn.getOverview('lifetime', provider).then(payload => {
+    void codeburn.getOverview('lifetime', provider, undefined, undefined, undefined, undefined, true).then(payload => {
       if (cancelled) return
       setWiderCount(payload.current.pullRequests?.rows.length ?? 0)
     }).catch(() => {

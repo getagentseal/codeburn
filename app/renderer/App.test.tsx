@@ -327,6 +327,9 @@ describe('App shortcuts', () => {
   it('maps the footer to the selected report instead of reusing Overview freshness', () => {
     expect(selectedReportMemoKeys('sessions', 'week', 'claude', null, 'overview-key'))
       .toEqual(['sessions|week|claude|-||'])
+    // The Overview payload leaves the list out, so the page has its own payload.
+    expect(selectedReportMemoKeys('pullRequests', 'week', 'claude', null, 'overview-key'))
+      .toEqual(['pullRequests|overview-key'])
     expect(selectedReportMemoKeys('spend', 'week', 'claude', null, 'overview-key'))
       .toEqual(['overview-key', 'spendflow|week|claude|-||'])
     expect(selectedReportMemoKeys('optimize', 'week', 'claude', null, 'overview-key'))

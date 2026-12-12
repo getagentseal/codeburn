@@ -48,7 +48,7 @@ import { OverviewContent, type InvestigateRequest } from './sections/Overview'
 import { OptimizeContent } from './sections/Optimize'
 import { Models } from './sections/Models'
 import { INITIAL_VISIBLE, Sessions, type SessionSort } from './sections/Sessions'
-import { PullRequestsContent } from './sections/PullRequests'
+import { PullRequestsContent, pullRequestsMemoKey } from './sections/PullRequests'
 import { Compare } from './sections/Compare'
 import { PeriodCompare } from './sections/PeriodCompare'
 import { Plans } from './sections/Plans'
@@ -184,7 +184,8 @@ export function selectedReportMemoKeys(
   activeOverviewKey: string,
   disabledProviders: Iterable<string> = readDisabledProviders(),
 ): string[] {
-  if (section === 'overview' || section === 'pullRequests') return [activeOverviewKey]
+  if (section === 'overview') return [activeOverviewKey]
+  if (section === 'pullRequests') return [pullRequestsMemoKey(activeOverviewKey)]
   if (section === 'sessions') return [reportMemoKey('sessions', period, provider, range)]
   if (section === 'spend') return [activeOverviewKey, reportMemoKey('spendflow', period, provider, range)]
   if (section === 'optimize') return [
@@ -1043,7 +1044,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 // was when that position was committed.
                 <Sessions period={period} provider={provider} range={customRange} refreshToken={refreshToken} detectedProviders={visibleProviderEntries} onProviderChange={onProviderSelect} ready={ready} filters={filters} onFiltersChange={next => commitNav({ filters: next, visibleCount: INITIAL_VISIBLE })} openSessionId={openSessionId} onSessionOpen={key => commitNav({ sessionId: key })} onSessionClose={() => commitNav({ sessionId: null })} sort={nav.sort as SessionSort} onSortChange={value => commitNav({ sort: value, visibleCount: INITIAL_VISIBLE })} visibleCount={nav.visibleCount} onVisibleCountChange={value => commitNav({ visibleCount: value })} />
               ) : section === 'pullRequests' ? (
-                <PullRequestsContent overview={overview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
+                <PullRequestsContent overview={overview} overviewKey={activeOverviewKey} period={period} provider={provider} range={customRange} configSource={claudeConfigSource} scope={scope} refreshToken={refreshToken} onInvestigate={investigate} />
               ) : section === 'spend' ? (
                 <SpendContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'optimize' ? (
