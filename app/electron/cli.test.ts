@@ -12,6 +12,7 @@ vi.mock('node:child_process', async importOriginal => {
 })
 
 import { spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startServe, killAll, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
+import { createBridgeHandlers } from './bridge-handlers'
 
 let dir: string
 const originalBin = process.env.CODEBURN_BIN
@@ -1894,6 +1895,51 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
     expect(resident.sent().slice(2)).toEqual(['models --queued', 'yield --queued'])
   })
 
+  it('replay: each overview after a Week, Month, 6 Months switch is sent no later than second after its click', async () => {
+    const originalFilter = process.env.CODEBURN_APP_FILTER
+    process.env.CODEBURN_APP_FILTER = ''
+    try {
+      const resident = fakeLaneResident(150)
+      startServe()
+      const handlers = createBridgeHandlers({ spawnCli, spawnCliAction, resolveCodeburnPath, getQuota: vi.fn(async () => []) })
+      const settled: Array<Promise<{ ok: boolean; error?: { kind: string } }>> = []
+      const overviewLine = (period: string) => `status --format menubar-json --period ${period} --no-timeline --no-optimize --no-pull-requests`
+
+      for (const period of ['week', 'month', 'all']) {
+        const before = resident.sent().length
+        await handlers['codeburn:setSelection']!(JSON.stringify([period, 'all', null, null]))
+        const overview = await handlers['codeburn:getOverview']!(period, 'all')
+        expect(overview.ok).toBe(true)
+        expect(resident.sent().indexOf(overviewLine(period))).toBeLessThanOrEqual(before + 1)
+
+        // What the screen asks for behind its overview: the Overview's yield,
+        // the first-click prefetch and the optimize snapshot.
+        settled.push(
+          handlers['codeburn:getYield']!(period, 'all', undefined, true),
+          handlers['codeburn:getSessions']!(period, 'all', undefined, true),
+          handlers['codeburn:getSpendFlow']!(period, 'all', undefined, true),
+          handlers['codeburn:getModels']!(period, 'all', false, undefined, true),
+          handlers['codeburn:getPlans']!(period, true),
+          handlers['codeburn:getOptimizeSnapshot']!(period, 'all'),
+        )
+        // The next click lands while that background work is under way.
+        await waitFor(() => resident.sent().length > before + 1)
+      }
+
+      const results = await Promise.all(settled)
+      const sent = resident.sent()
+      const superseded = results.filter(result => !result.ok && result.error?.kind === 'superseded')
+      expect(superseded.length).toBeGreaterThan(0)
+      // Nothing for Week or Month was sent once its selection had been left.
+      expect(sent.slice(sent.indexOf(overviewLine('month')) + 1).filter(line => line.includes('--period week'))).toEqual([])
+      expect(sent.slice(sent.indexOf(overviewLine('all')) + 1).filter(line => line.includes('--period month'))).toEqual([])
+      expect(readMaybe(resident.oneShotsFile)).toBe('')
+      expect(readMaybe(resident.startsFile)).toBe('s')
+    } finally {
+      if (originalFilter === undefined) delete process.env.CODEBURN_APP_FILTER
+      else process.env.CODEBURN_APP_FILTER = originalFilter
+    }
+  })
 })
 
 describe('killAll', () => {
