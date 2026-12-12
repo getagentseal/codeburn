@@ -57,6 +57,7 @@ import {
   markProviderComplete,
   monthScopeForRange,
   noteCacheEviction,
+  noteCacheReplacement,
   type CacheLoadScope,
   reconcileFile,
   saveCache,
@@ -2516,6 +2517,7 @@ async function scanProjectDirs(
       filesParsedFromSource++
       // Marked here, not after the re-parse: an unreadable file `continue`s out
       // below, and the deletion would otherwise live only in memory.
+      if (!append) noteCacheReplacement(diskCache, 'claude', filePath, section.files[filePath])
       delete section.files[filePath]
       markCacheDirty(diskCache, 'claude', filePath)
 
@@ -4300,6 +4302,7 @@ export async function parseProviderSources(
       // that pruned-away data is preserved for monotonic monthly totals.
       const priorEntry = section.files[source.path]
       if (!(source.durable ?? provider.durableSources) && !clearedPaths.has(source.path)) {
+        noteCacheReplacement(diskCache, providerName, source.path, priorEntry)
         delete section.files[source.path]
         markCacheDirty(diskCache, providerName, source.path)
         clearedPaths.add(source.path)

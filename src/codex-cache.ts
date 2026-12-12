@@ -5,7 +5,7 @@ import { join, resolve } from 'path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { getCodeburnCacheDir, readExistingTextFile } from './cache-dir.js'
-import { rescueEntries } from './history-rescue.js'
+import { dropsAnyKey, rescueEntries } from './history-rescue.js'
 import type { ParsedProviderCall } from './providers/types.js'
 import { isWslUncPath } from './wsl.js'
 
@@ -382,7 +382,12 @@ export async function writeCachedCodexResults(
   resume?: { offset: number; state: unknown; callCount: number },
 ): Promise<void> {
   try {
-    const cache = await loadCache(currentCacheDir())
+    const cacheDir = currentCacheDir()
+    const cache = await loadCache(cacheDir)
+    const prior = cache.files[filePath]
+    if (prior && dropsAnyKey(prior.calls.map(c => c.deduplicationKey), calls.map(c => c.deduplicationKey))) {
+      await rescueCodexEntry(cacheDir, filePath, prior, 'source-replaced')
+    }
     cache.files[filePath] = {
       dev: fingerprint.dev,
       ino: fingerprint.ino,
@@ -416,8 +421,8 @@ export async function evictCachedCodexResults(filePaths: Iterable<string>): Prom
   }
 }
 
-function rescueCodexEntry(cacheDir: string, path: string, entry: FileEntry): Promise<void> {
-  return rescueEntries(cacheDir, [{ tool: 'codex', family: 'codex-results', version: CODEX_CACHE_VERSION, path, reason: 'source-gone', read: () => JSON.stringify(entry) }])
+function rescueCodexEntry(cacheDir: string, path: string, entry: FileEntry, reason = 'source-gone'): Promise<void> {
+  return rescueEntries(cacheDir, [{ tool: 'codex', family: 'codex-results', version: CODEX_CACHE_VERSION, path, reason, read: () => JSON.stringify(entry) }])
 }
 
 export async function flushCodexCache(): Promise<void> {

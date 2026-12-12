@@ -6,7 +6,7 @@ import { StringDecoder } from 'string_decoder'
 
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
-import { rescueEntries, rescueFiles, type EvictedEntry } from './history-rescue.js'
+import { dropsAnyKey, rescueEntries, rescueFiles, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
@@ -975,8 +975,10 @@ type CacheState = {
    *  nothing was stubbed. */
   covered: { startMs: number; endMs: number } | null
   /** provider -> path -> why: entries dropped since the last save, kept by the
-   *  next save from the piece that still holds them. */
-  evicted: Map<string, Map<string, string>>
+   *  next save from the piece that still holds them. A replaced entry (its
+   *  source re-read in full) is kept only when the re-read lost a call it held;
+   *  `prior` is the entry as loaded, when it was in memory. */
+  evicted: Map<string, Map<string, { reason: string; replaced?: { prior: CachedFile | undefined } }>>
 }
 const cacheStates = new WeakMap<SessionCache, CacheState>()
 
@@ -1020,10 +1022,24 @@ export function markCacheDirty(cache: SessionCache, provider: string, filePath?:
 /** Record that `path` leaves `provider`'s cache for good (its source is gone),
  *  so the next save keeps its stored copy in the history rescue area. */
 export function noteCacheEviction(cache: SessionCache, provider: string, path: string, reason: string): void {
+  notePath(cache, provider, path, { reason })
+}
+
+/** Record that `path` is about to be re-read in full, replacing its entry
+ *  (`prior`, when held in memory). The next save keeps the stored copy when the
+ *  new entry lacks a call the old one held: the source shrank, was emptied or
+ *  was replaced. Comparing keys needs no read unless `prior` was not loaded. */
+export function noteCacheReplacement(cache: SessionCache, provider: string, path: string, prior: CachedFile | undefined): void {
+  const held = stateOf(cache).evicted.get(provider)?.get(path)
+  if (held?.replaced) return
+  notePath(cache, provider, path, { reason: 'source-replaced', replaced: { prior } })
+}
+
+function notePath(cache: SessionCache, provider: string, path: string, note: { reason: string; replaced?: { prior: CachedFile | undefined } }): void {
   const evicted = stateOf(cache).evicted
   let paths = evicted.get(provider)
   if (!paths) { paths = new Map(); evicted.set(provider, paths) }
-  paths.set(path, reason)
+  paths.set(path, note)
 }
 
 /** True when any provider section changed since the last save. */
@@ -2605,11 +2621,26 @@ async function rescueEvicted(dir: string, state: CacheState, cache: SessionCache
   for (const [provider, paths] of state.evicted) {
     const base = bases.get(provider) ?? state.base.get(provider)
     const stubs = stubsOf(state, cache, provider)
-    for (const [path, reason] of paths) {
+    for (const [path, { reason, replaced }] of paths) {
       const row = base?.rows.get(path)
       const piece = row && base!.pieces[row.day]
-      if (!row || !piece || cache.providers[provider]?.files[path] || stubs?.has(path)) continue
-      entries.push({ tool: provider, family: 'session-cache', version: CACHE_VERSION, path, reason, read: () => readMemberText(join(dir, piece), path, row) })
+      if (!row || !piece) continue
+      const current = cache.providers[provider]?.files[path]
+      let text: string | undefined
+      if (replaced) {
+        const now = current ? keysOf(current).flat() : []
+        if (replaced.prior) {
+          if (!dropsAnyKey(keysOf(replaced.prior).flat(), now)) continue
+        } else {
+          try {
+            text = await readMemberText(join(dir, piece), path, row)
+            if (!dropsAnyKey(keysOf(JSON.parse(text) as CachedFile).flat(), now)) continue
+          } catch { text = undefined }
+        }
+      } else if (current || stubs?.has(path)) {
+        continue
+      }
+      entries.push({ tool: provider, family: 'session-cache', version: CACHE_VERSION, path, reason, read: () => text ?? readMemberText(join(dir, piece), path, row) })
     }
   }
   if (entries.length > 0) await rescueEntries(dirname(dir), entries)
