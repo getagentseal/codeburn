@@ -1,5 +1,6 @@
 import { execFile } from 'child_process'
-import { existsSync } from 'fs'
+import { createRequire } from 'module'
+import { existsSync, readFileSync } from 'fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -28,6 +29,12 @@ import {
 } from '../src/session-cache.js'
 import { publishedMembers, readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
 import { setHome } from './setup/home.js'
+
+const codexHome = vi.hoisted(() => {
+  const path = `${process.env['TMPDIR'] ?? '/tmp'}/cb-rescue-codex-${process.pid}`
+  process.env['CODEX_HOME'] = path
+  return path
+})
 
 let synthSources: SessionSource[] = []
 let synthDurable = false
@@ -76,6 +83,7 @@ beforeEach(async () => {
   cacheDir = await mkdtemp(join(tmpdir(), 'cb-rescue-cache-'))
   setHome(home)
   process.env['CODEBURN_CACHE_DIR'] = cacheDir
+  process.env['CODEX_HOME'] = codexHome
   synthSources = []
   synthDurable = false
   synthYields = []
@@ -88,6 +96,7 @@ afterEach(async () => {
   vi.unstubAllEnvs()
   await rm(home, { recursive: true, force: true })
   await rm(cacheDir, { recursive: true, force: true })
+  await rm(codexHome, { recursive: true, force: true })
 })
 
 type Rescued = { tool: string; family: string; version: number; path: string; reason: string; at: string; entry: unknown }
@@ -607,5 +616,164 @@ describe('rescue area protection', () => {
     expect((await readdir(tmp)).sort()).toEqual(['fresh.tmp'])
     expect((await readdir(entries)).filter(n => n !== 'kept.json')).toHaveLength(1)
     expect(existsSync(join(entries, 'kept.json'))).toBe(true)
+  })
+})
+
+describe('a source replaced by another conversation under the same identity', () => {
+  const requireForTest = createRequire(import.meta.url)
+  const fixture = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/antigravity-standalone/gen-metadata.json'), 'utf-8')) as { rows: Array<{ idx: number; hex: string }> }
+  const conversations = () => join(home, '.gemini', 'antigravity-cli', 'conversations')
+
+  // A user_input step: payload field 19 holding the query as field 1.
+  function promptPayload(text: string): Buffer {
+    const query = Buffer.concat([Buffer.from([0x0a, Buffer.byteLength(text)]), Buffer.from(text)])
+    return Buffer.concat([Buffer.from([0x9a, 0x01, query.length]), query])
+  }
+
+  async function writeAntigravityDb(id: string, prompt: string, rows: number, at: Date): Promise<string> {
+    await mkdir(conversations(), { recursive: true })
+    const path = join(conversations(), `${id}.db`)
+    await rm(path, { force: true })
+    const { DatabaseSync } = requireForTest('node:sqlite') as { DatabaseSync: new (p: string) => { exec(sql: string): void; prepare(sql: string): { run(...a: unknown[]): void }; close(): void } }
+    const db = new DatabaseSync(path)
+    db.exec('CREATE TABLE gen_metadata (idx integer, data blob, size integer NOT NULL DEFAULT 0, PRIMARY KEY (idx))')
+    db.exec('CREATE TABLE trajectory_metadata_blob (id text DEFAULT "main", data blob, PRIMARY KEY (id))')
+    db.exec('CREATE TABLE steps (idx integer, step_type integer, step_payload blob, metadata blob, PRIMARY KEY (idx))')
+    db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run('main', Buffer.from('file:///work/app'))
+    db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)').run(0, 14, promptPayload(prompt))
+    for (const row of fixture.rows.slice(0, rows)) {
+      const data = Buffer.from(row.hex, 'hex')
+      db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(row.idx, data, data.length)
+    }
+    db.close()
+    await utimes(path, at, at)
+    return path
+  }
+
+  async function writeRollout(name: string, prompt: string, events = 1): Promise<string> {
+    const dir = join(codexHome, 'sessions', '2026', '04', '14')
+    await mkdir(dir, { recursive: true })
+    const path = join(dir, name)
+    const lines = [
+      { type: 'session_meta', timestamp: '2026-04-14T10:00:00Z', payload: { session_id: 'sess-r', model: 'gpt-5.5', cwd: '/work/app', originator: 'codex_cli_rs' } },
+      { type: 'response_item', timestamp: '2026-04-14T10:00:10Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] } },
+      ...Array.from({ length: events }, (_, i) => ({ type: 'event_msg', timestamp: `2026-04-14T10:0${i + 1}:00Z`, payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 300 + i, output_tokens: 100 }, total_token_usage: { total_tokens: 400 * (i + 1) } } } })),
+    ]
+    await writeFile(path, lines.map(l => JSON.stringify(l)).join('\n') + '\n')
+    return path
+  }
+
+  const reasons = async () => (await rescued()).map(r => [r.family, r.reason]).sort()
+
+  it('keeps an Antigravity conversation whose database is replaced at the same path', async () => {
+    const path = await writeAntigravityDb('conv', 'first conversation prompt', 2, new Date(Date.now() - 60_000))
+    await parseAllSessions(undefined, 'antigravity')
+    const stored = (await publishedMembers('antigravity'))[path]
+    const storedCascade = JSON.parse(await readFile(join(cacheDir, antigravityCacheFileName()), 'utf-8')).cascades['conv']
+    expect(stored?.turns.length).toBeGreaterThan(0)
+
+    await writeAntigravityDb('conv', 'a different conversation', 2, new Date())
+    clearSessionCache()
+    await parseAllSessions(undefined, 'antigravity')
+
+    const kept = await rescued()
+    expect(kept.map(r => [r.family, r.reason]).sort()).toEqual([['antigravity-results', 'source-replaced'], ['session-cache', 'source-replaced']])
+    expect(kept.find(r => r.family === 'session-cache')!.entry).toEqual(stored)
+    expect(kept.find(r => r.family === 'antigravity-results')!.entry).toEqual(storedCascade)
+  })
+
+  it('an Antigravity conversation that only grows keeps nothing across five runs', async () => {
+    const start = Date.now() - 600_000
+    for (let run = 0; run < 5; run++) {
+      // Runs 0-3 add a call; run 4 rewrites the last one in place.
+      await writeAntigravityDb('grow', 'the same prompt', Math.min(run + 1, 4), new Date(start + run * 60_000))
+      clearSessionCache()
+      await parseAllSessions(undefined, 'antigravity')
+    }
+    expect(existsSync(rescueRoot(cacheDir))).toBe(false)
+  })
+
+  it('keeps a Claude transcript replaced by another conversation with the same message ids', async () => {
+    const path = await writeClaudeSession('same-ids', 'the original prompt')
+    await parseAllSessions(undefined, 'claude')
+    const stored = (await publishedMembers('claude'))[path]
+    const replacement = (await readFile(path, 'utf-8')).replace('the original prompt', 'an unrelated prompt!')
+    await unlink(path)
+    await writeFile(path, replacement)
+    clearSessionCache()
+    await parseAllSessions(undefined, 'claude')
+
+    expect((await rescued()).map(r => [r.reason, r.entry])).toEqual([['source-replaced', stored]])
+  })
+
+  it('a Claude transcript that grows or updates its last call in place keeps nothing across five runs', async () => {
+    const path = await writeClaudeSession('growing', 'p')
+    for (let run = 0; run < 5; run++) {
+      const text = await readFile(path, 'utf-8')
+      if (run % 2 === 0) {
+        await writeFile(path, text + JSON.stringify({
+          type: 'assistant', sessionId: 'growing', timestamp: `2026-07-18T12:0${run + 1}:00.000Z`,
+          message: { id: `msg-growing-${run}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'more' }], usage: { input_tokens: 10, output_tokens: 1 } },
+        }) + '\n')
+      } else {
+        await writeFile(path, text.replace(/"output_tokens":(\d+)\}\}\}\n$/, (_, n) => `"output_tokens":${Number(n) + 5}}}}\n`))
+      }
+      clearSessionCache()
+      await parseAllSessions(undefined, 'claude')
+    }
+    expect(existsSync(rescueRoot(cacheDir))).toBe(false)
+  })
+
+  it('keeps a Codex rollout replaced by another conversation with the same keys', async () => {
+    const path = await writeRollout('rollout-2026-04-14T10-00-00-r.jsonl', 'the first codex prompt')
+    await parseAllSessions(undefined, 'codex')
+    const stored = (await publishedMembers('codex'))[path]
+    expect(stored?.turns.length).toBeGreaterThan(0)
+    await writeRollout('rollout-2026-04-14T10-00-00-r.jsonl', 'another codex prompt entirely')
+    clearSessionCache()
+    clearCodexMemCaches()
+    await parseAllSessions(undefined, 'codex')
+
+    expect(await reasons()).toEqual([['codex-results', 'source-replaced'], ['session-cache', 'source-replaced']])
+    expect((await rescued()).find(r => r.family === 'session-cache')!.entry).toEqual(stored)
+  })
+
+  it('a Codex rollout that only grows keeps nothing across five runs', async () => {
+    for (let run = 0; run < 5; run++) {
+      await writeRollout('rollout-2026-04-14T10-00-00-g.jsonl', 'same prompt', run + 1)
+      clearSessionCache()
+      await parseAllSessions(undefined, 'codex')
+    }
+    expect(existsSync(rescueRoot(cacheDir))).toBe(false)
+  })
+
+  it('keeps another tool\'s entry replaced by a conversation with the same keys', async () => {
+    const a = join(home, 'a.txt')
+    await writeFile(a, 'first')
+    synthSources = [{ path: a, project: 'p', provider: 'test-synthetic' }]
+    synthYields = [synthCall('k1', '2026-05-10T10:00:00Z')]
+    await parseAllSessions(undefined, 'test-synthetic')
+    const stored = (await publishedMembers('test-synthetic'))[a]
+
+    await writeFile(a, 'second, a different conversation')
+    synthYields = [{ ...synthCall('k1', '2026-05-10T10:00:00Z'), userMessage: 'a different prompt' }]
+    clearSessionCache()
+    await parseAllSessions(undefined, 'test-synthetic')
+
+    expect((await rescued()).map(r => [r.reason, r.entry])).toEqual([['source-replaced', stored]])
+  })
+
+  it('another tool\'s conversation that grows or updates its last call keeps nothing across five runs', async () => {
+    const a = join(home, 'g.txt')
+    synthSources = [{ path: a, project: 'p', provider: 'test-synthetic' }]
+    for (let run = 0; run < 5; run++) {
+      await writeFile(a, `run ${run}`)
+      const calls = Array.from({ length: Math.min(run + 1, 3) }, (_, i) => synthCall(`g${i}`, `2026-05-10T10:0${i}:00Z`))
+      calls[calls.length - 1] = { ...calls[calls.length - 1]!, outputTokens: 5 + run }
+      synthYields = calls
+      clearSessionCache()
+      await parseAllSessions(undefined, 'test-synthetic')
+    }
+    expect(existsSync(rescueRoot(cacheDir))).toBe(false)
   })
 })
