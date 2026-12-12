@@ -61,7 +61,7 @@ describe('optimize snapshot store', () => {
 
     expect(res.ok).toBe(true)
     expect(calls[0]).not.toContain('--no-optimize')
-    expect(calls[0]).toEqual(['status', '--format', 'menubar-json', '--period', 'today', '--no-timeline'])
+    expect(calls[0]).toEqual(['status', '--format', 'menubar-json', '--period', 'today', '--no-timeline', '--no-pull-requests'])
     expect(res.value.optimize.savingsUSD).toBe(12)
     expect(res.value.appVersion).toBe('1.2.3')
     // Persisted for the next launch, keyed by the argv it was computed for.
