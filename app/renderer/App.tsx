@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { isColdHydrating } from './components/CliErrorPanel'
 import { EmptyNote } from './components/EmptyState'
@@ -465,6 +465,10 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // a provider/config filter, so onScopeChange forces provider='all' and clears
   // the config scope before this poll runs. Passing scope='local' produces the
   // same flag-free argv as before, so local users are unaffected.
+  // Layout, not passive: it must reach main before any section's fetch for the
+  // new selection, and child passive effects run before this component's.
+  const selectionKey = JSON.stringify([period, provider, customRange?.from ?? null, customRange?.to ?? null])
+  useLayoutEffect(() => { void codeburn.setSelection?.(selectionKey).catch(() => {}) }, [selectionKey])
   const activeOverviewKey = overviewMemoKey(provider, period, customRange, claudeConfigSource, scope, new Date())
   // Provider membership is period/range-specific. Keep the catalog tied to the
   // exact unscoped local overview that produced it so a scoped view cannot leak
@@ -585,8 +589,11 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     void (async () => {
       let modelCategories: Map<string, string> | undefined
       try {
-        modelCategories = topCategoryByModel(await codeburn.getModels(period, 'all', false))
-      } catch { /* degrade: emit the snapshot without per-model topCategory */ }
+        modelCategories = topCategoryByModel(await codeburn.getModels(period, 'all', false, undefined, true))
+      } catch (err) {
+        if (normalizeCliError(err).kind === 'superseded') { snapshotDayRef.current = null; return }
+        /* degrade: emit the snapshot without per-model topCategory */
+      }
       trackEvent('usage_snapshot', usageSnapshotProps(payload, modelCategories))
     })()
   }, [overview.data, provider, customRange, claudeConfigSource, scope, period, transientProject])

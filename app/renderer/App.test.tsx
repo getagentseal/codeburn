@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   getProjectFilter: vi.fn<() => Promise<{ project: string[]; exclude: string[] }>>(),
   getUnfilteredProjects: vi.fn(),
   setTransientProject: vi.fn<(projectPath: string | null) => Promise<void>>(),
+  setSelection: vi.fn<(key: string) => Promise<void>>(),
   getAliases: vi.fn(),
   setCurrency: vi.fn(),
   resetCurrency: vi.fn(),
@@ -166,6 +167,7 @@ function installDefaultMocks() {
   mocks.getProjectFilter.mockResolvedValue({ project: [], exclude: [] })
   mocks.getUnfilteredProjects.mockResolvedValue({ projects: [{ name: 'site', path: '/w/site', cost: 3, sessions: 2 }] })
   mocks.setTransientProject.mockResolvedValue(undefined)
+  mocks.setSelection.mockResolvedValue(undefined)
   mocks.getSessions.mockResolvedValue([])
   mocks.getCompareModels.mockResolvedValue([])
   mocks.getQuota.mockResolvedValue([
@@ -380,10 +382,10 @@ describe('App shortcuts', () => {
     const pendingWeek = new Promise<MenubarPayload>(resolve => { resolveWeek = resolve })
     mocks.getOverview.mockImplementation((period: string) =>
       period === 'week' ? pendingWeek : Promise.resolve(overviewPayload()))
-    const weekYields = () => mocks.getYield.mock.calls.filter(call => call[0] === 'week' && call[3] !== true)
+    const weekYields = () => mocks.getYield.mock.calls.filter(call => call[0] === 'week')
 
     render(<App />)
-    await waitFor(() => expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all'))
+    await waitFor(() => expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all', undefined, true))
 
     fireEvent.click(screen.getByRole('tab', { name: '7D' }))
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('week', 'all'))
@@ -392,7 +394,7 @@ describe('App shortcuts', () => {
 
     await act(async () => { resolveWeek(overviewPayload()) })
     await waitFor(() => expect(weekYields()).toHaveLength(1))
-    expect(weekYields()[0]).toEqual(['week', 'all'])
+    expect(weekYields()[0]).toEqual(['week', 'all', undefined, true])
   })
 
   it('sends one yield for a period left and re-selected within the fresh window', async () => {
@@ -404,8 +406,8 @@ describe('App shortcuts', () => {
       if (period === 'week') return new Promise<MenubarPayload>(() => {})
       return Promise.resolve(overviewPayload()).then(value => { log.push(`Odone:${period}`); return value })
     })
-    mocks.getYield.mockImplementation((period: string, _provider: string, _range?: unknown, background?: boolean) => {
-      if (background !== true) log.push(`Y:${period}`)
+    mocks.getYield.mockImplementation((period: string) => {
+      log.push(`Y:${period}`)
       return Promise.resolve(installedYield)
     })
 
@@ -430,11 +432,24 @@ describe('App shortcuts', () => {
       : Promise.resolve(overviewPayload()))
 
     render(<App />)
-    await waitFor(() => expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all'))
+    await waitFor(() => expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all', undefined, true))
 
     fireEvent.click(screen.getByRole('tab', { name: '7D' }))
     expect(await screen.findByText("Couldn't read data")).toBeInTheDocument()
     expect(mocks.getYield.mock.calls.filter(call => call[0] === 'week')).toHaveLength(0)
+  })
+
+  it('reports the newly selected period to main before anything is fetched for it', async () => {
+    render(<App />)
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'all'))
+
+    fireEvent.click(screen.getByRole('tab', { name: '7D' }))
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('week', 'all'))
+
+    const reported = mocks.setSelection.mock.calls.findIndex(([key]) => key === JSON.stringify(['week', 'all', null, null]))
+    const fetched = mocks.getOverview.mock.calls.findIndex(([period]) => period === 'week')
+    expect(reported).toBeGreaterThanOrEqual(0)
+    expect(mocks.setSelection.mock.invocationCallOrder[reported]).toBeLessThan(mocks.getOverview.mock.invocationCallOrder[fetched]!)
   })
 
   it('applies the persisted theme on app boot before Settings mounts', async () => {
@@ -1010,6 +1025,7 @@ describe('overview idle warming', () => {
     for (const mock of Object.values(mocks)) mock.mockReset()
     mocks.getOverview.mockResolvedValue(manyProviderPayload())
     mocks.setTransientProject.mockResolvedValue(undefined)
+    mocks.setSelection.mockResolvedValue(undefined)
     mocks.getActReport.mockResolvedValue({ totals: { realizedCostUSD: 0, measuredActions: 0 } })
     mocks.getYield.mockResolvedValue({
       period: { label: 'Last 30 days', start: '', end: '' },
@@ -1460,6 +1476,17 @@ describe('usage_snapshot dispatch', () => {
       costBucket: '10-50',
     })))
     expect(mocks.getModels).toHaveBeenCalled()
+  })
+
+  it('asks for the by-model join in the background, and sends nothing for a superseded one', async () => {
+    mocks.getOverview.mockResolvedValue(overviewPayload())
+    mocks.getModels.mockRejectedValue({ kind: 'superseded', message: 'codeburn read superseded' })
+
+    render(<App />)
+
+    await waitFor(() => expect(mocks.getModels).toHaveBeenCalledWith('30days', 'all', false, undefined, true))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    expect(mocks.telemetryTrack).not.toHaveBeenCalledWith('usage_snapshot', expect.anything())
   })
 
   it('sends nothing when the snapshot field is explicitly null and the payload is empty', async () => {

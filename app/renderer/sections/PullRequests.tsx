@@ -9,7 +9,7 @@ import { SectionSkeleton } from '../components/Skeleton'
 import { StaleBanner } from '../components/StaleBanner'
 import { type Polled, usePolled } from '../hooks/usePolled'
 import { formatCount, formatDayShort, formatDuration, formatUsd } from '../lib/format'
-import { codeburn } from '../lib/ipc'
+import { codeburn, normalizeCliError } from '../lib/ipc'
 import { PERIOD_LABELS } from '../lib/period'
 import type { CliError, DateRange, MenubarPayload, Period } from '../lib/types'
 import { prFilters } from '../lib/investigation'
@@ -187,11 +187,11 @@ function PrEmptyNote({ period, provider, range }: { period: Period; provider: st
   useEffect(() => {
     if (!canProbeWider) return
     let cancelled = false
-    void codeburn.getOverview('lifetime', provider, undefined, undefined, undefined, undefined, true).then(payload => {
+    void codeburn.getOverview('lifetime', provider, undefined, undefined, true, undefined, true).then(payload => {
       if (cancelled) return
       setWiderCount(payload.current.pullRequests?.rows.length ?? 0)
-    }).catch(() => {
-      if (!cancelled) setWiderCount(null)
+    }).catch(err => {
+      if (!cancelled && normalizeCliError(err).kind !== 'superseded') setWiderCount(null)
     })
     return () => { cancelled = true }
   }, [canProbeWider, provider])

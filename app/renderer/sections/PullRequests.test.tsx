@@ -360,7 +360,7 @@ describe('PullRequests', () => {
 
     expect(await screen.findByText(/No sessions in Today mentioned a pull request URL/)).toBeInTheDocument()
     expect(await screen.findByText(/Lifetime has 2 pull requests/)).toBeInTheDocument()
-    expect(getOverview).toHaveBeenCalledWith('lifetime', 'all', undefined, undefined, undefined, undefined, true)
+    expect(getOverview).toHaveBeenCalledWith('lifetime', 'all', undefined, undefined, true, undefined, true)
   })
 
   it('names the custom range, not the dormant standard period', async () => {
