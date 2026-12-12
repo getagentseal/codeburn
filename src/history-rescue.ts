@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto'
 import { constants, existsSync, type Stats } from 'fs'
-import { chmod, lstat, mkdir, open, readdir, rename, rmdir, unlink, writeFile, type FileHandle } from 'fs/promises'
+import { chmod, lstat, mkdir, open, readdir, rename, rmdir, unlink, type FileHandle } from 'fs/promises'
 import { basename, dirname, join, relative } from 'path'
 import { createInterface } from 'readline'
 
@@ -346,15 +346,20 @@ async function makePrivate(path: string): Promise<void> {
 /// Move files or folders a cache is about to delete into the rescue area,
 /// together under one folder with a note of where they came from. A path that
 /// cannot be moved is deleted by `fallback` exactly as before, and counted.
-/// A path already gone was taken by another process, so it is skipped.
+/// A path already gone was taken by another process, so it is skipped. The
+/// note is in place before the first move, naming every path meant to move,
+/// and rewritten to name only those that moved, so a stop at any point leaves
+/// no folder, an empty one, or one whose note names at least what it holds.
 export async function rescueFiles(cacheDir: string, paths: string[], origin: Origin, fallback: (path: string) => Promise<unknown>): Promise<void> {
   if (paths.length === 0) return
   const at = new Date().toISOString()
   const target = join(rescueRoot(cacheDir), 'files', `${at.replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}`)
   const moved: string[] = []
+  const note = (from: string[]) => replaceWith(cacheDir, join(target, 'rescue.json'), async handle => { await handle.write(JSON.stringify({ ...origin, at, from }), null, 'utf-8') })
   let ready = true
   try {
     await realDir(cacheDir, 'files', basename(target))
+    await note(paths).catch(async err => { await rmdir(target).catch(() => {}); throw err })
   } catch (err) {
     ready = false
     await noteFailure(cacheDir, origin, err)
@@ -375,8 +380,12 @@ export async function rescueFiles(cacheDir: string, paths: string[], origin: Ori
     }
   }
   if (!ready) return
-  if (moved.length === 0) { await rmdir(target).catch(() => {}); return }
-  await writeFile(join(target, 'rescue.json'), JSON.stringify({ ...origin, at, from: moved }), { mode: 0o600 }).catch(() => {})
+  if (moved.length === 0) {
+    await unlink(join(target, 'rescue.json')).catch(() => {})
+    await rmdir(target).catch(() => {})
+    return
+  }
+  if (moved.length < paths.length) await note(moved).catch(() => {})
 }
 
 // The text a rescued entry can carry: the prompt (cut at 2,000 or 500

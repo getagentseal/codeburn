@@ -1146,6 +1146,19 @@ describe('the holding area is used only through real folders', () => {
     expect((await movedFolders())[0]!.names).toEqual(['session-cache.v8'])
   })
 
+  it('a moved folder holds its note before the first file arrives, so a stop at any point leaves it explained', async () => {
+    const first = join(cacheDir, 'session-cache.v7.json')
+    await writeFile(first, '{}')
+    await writeFile(join(cacheDir, 'plain'), '')
+    const unmovable = join(cacheDir, 'plain', 'child')
+    let midway: Awaited<ReturnType<typeof movedFolders>> | undefined
+
+    await rescueFiles(cacheDir, [first, unmovable], { family: 'session-cache', version: 7, reason: 'superseded' }, async () => { midway = await movedFolders() })
+
+    expect(midway).toMatchObject([{ meta: { reason: 'superseded', from: [first, unmovable] }, names: ['session-cache.v7.json'] }])
+    expect(await movedFolders()).toMatchObject([{ meta: { from: [first] }, names: ['session-cache.v7.json'] }])
+  })
+
   it.skipIf(!posix)('a pipe in place of the failure log never holds up a run', async () => {
     await mkdir(rescueRoot(cacheDir), { recursive: true })
     await promisify(execFile)('mkfifo', [join(rescueRoot(cacheDir), 'failed.jsonl')])
