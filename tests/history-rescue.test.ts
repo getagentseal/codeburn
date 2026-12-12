@@ -466,3 +466,146 @@ describe('stripRescuedText', () => {
     expect(strippedFile.files['/r'].calls[0]).toEqual({ ...call, userMessage: '', bashCommands: [] })
   })
 })
+
+describe('a source re-read with less history than the cache held', () => {
+  it('keeps a Claude transcript emptied in place', async () => {
+    const path = await writeClaudeSession('emptied', 'the prompt that must survive')
+    await parseAllSessions(undefined, 'claude')
+    const stored = (await publishedMembers('claude'))[path]
+    await writeFile(path, '')
+    clearSessionCache()
+    await parseAllSessions(undefined, 'claude')
+
+    expect((await publishedMembers('claude'))[path]?.turns ?? []).toEqual([])
+    const kept = await rescued()
+    expect(kept.map(r => [r.tool, r.path, r.reason])).toEqual([['claude', path, 'source-replaced']])
+    expect(kept[0]!.entry).toEqual(stored)
+  })
+
+  it('keeps a Claude transcript deleted and recreated with different content', async () => {
+    const path = await writeClaudeSession('swap', 'first prompt')
+    await parseAllSessions(undefined, 'claude')
+    const stored = (await publishedMembers('claude'))[path]
+    await unlink(path)
+    const other = await writeClaudeSession('other', 'second prompt')
+    await writeFile(path, await readFile(other, 'utf-8'))
+    await unlink(other)
+    clearSessionCache()
+    await parseAllSessions(undefined, 'claude')
+
+    expect((await rescued()).map(r => r.entry)).toEqual([stored])
+  })
+
+  it('keeps another tool\'s entry when its re-read loses calls', async () => {
+    const a = join(home, 'a.txt')
+    await writeFile(a, 'two calls')
+    synthSources = [{ path: a, project: 'p', provider: 'test-synthetic' }]
+    synthYields = [synthCall('one'), synthCall('two')]
+    await parseAllSessions(undefined, 'test-synthetic')
+    const stored = (await publishedMembers('test-synthetic'))[a]
+
+    await writeFile(a, 'one call, rewritten')
+    synthYields = [synthCall('one')]
+    clearSessionCache()
+    await parseAllSessions(undefined, 'test-synthetic')
+
+    const kept = await rescued()
+    expect(kept.map(r => r.reason)).toEqual(['source-replaced'])
+    expect(kept[0]!.entry).toEqual(stored)
+  })
+
+  it('keeps a Codex result entry a full re-read shrinks', async () => {
+    await withCodexCacheDirectory(cacheDir, async () => {
+      const fp = { dev: 1, ino: 2, mtimeMs: 3, sizeBytes: 4 }
+      await writeCachedCodexResults('/r.jsonl', 'p', [synthCall('x'), synthCall('y')], fp)
+      await writeCachedCodexResults('/r.jsonl', 'p', [synthCall('x'), synthCall('y'), synthCall('z')], fp)
+      expect(await rescued()).toEqual([])
+      await writeCachedCodexResults('/r.jsonl', 'p', [synthCall('z')], fp)
+      expect((await rescued()).map(r => [r.family, r.reason])).toEqual([['codex-results', 'source-replaced']])
+    })
+  })
+
+  it('an append and an unchanged re-run keep nothing', async () => {
+    const path = await writeClaudeSession('grows', 'p')
+    const a = join(home, 'a.txt')
+    await writeFile(a, 'a')
+    synthSources = [{ path: a, project: 'p', provider: 'test-synthetic' }]
+    synthYields = [synthCall('only')]
+    await parseAllSessions(undefined, 'claude')
+    await parseAllSessions(undefined, 'test-synthetic')
+    clearSessionCache()
+    await parseAllSessions(undefined, 'claude')
+    await parseAllSessions(undefined, 'test-synthetic')
+    await writeFile(path, (await readFile(path, 'utf-8')) + JSON.stringify({
+      type: 'assistant', sessionId: 'grows', timestamp: '2026-07-18T12:01:00.000Z',
+      message: { id: 'msg-grows-2', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'more' }], usage: { input_tokens: 10, output_tokens: 1 } },
+    }) + '\n')
+    clearSessionCache()
+    await parseAllSessions(undefined, 'claude')
+
+    expect(existsSync(rescueRoot(cacheDir))).toBe(false)
+  })
+})
+
+describe('the same history evicted again', () => {
+  it('keeps one copy across repeated create and delete cycles, and a new copy for different history', async () => {
+    const dir = join(home, '.claude', 'projects', 'app')
+    for (let cycle = 0; cycle < 5; cycle++) {
+      const path = await writeClaudeSession('again', 'same prompt')
+      const later = new Date(Date.now() + cycle * 60_000)
+      await utimes(path, later, later)
+      clearSessionCache()
+      await parseAllSessions(undefined, 'claude')
+      await unlink(path)
+      clearSessionCache()
+      await parseAllSessions(undefined, 'claude')
+    }
+    expect(await rescued()).toHaveLength(1)
+
+    await writeClaudeSession('again', 'a different prompt')
+    clearSessionCache()
+    await parseAllSessions(undefined, 'claude')
+    await unlink(join(dir, 'again.jsonl'))
+    clearSessionCache()
+    await parseAllSessions(undefined, 'claude')
+    expect(await rescued()).toHaveLength(2)
+  })
+})
+
+describe('rescue area protection', () => {
+  it('makes moved files 0600 and moved folders 0700, recursively', async () => {
+    const file = join(cacheDir, 'session-cache.v7.json')
+    const folder = join(cacheDir, 'session-cache.v8')
+    await writeFile(file, '{}', { mode: 0o644 })
+    await mkdir(join(folder, 'inner'), { recursive: true, mode: 0o755 })
+    await writeFile(join(folder, 'inner', 'shard.json'), '{}', { mode: 0o644 })
+    await rescueFiles(cacheDir, [file, folder], { family: 'session-cache', version: 7, reason: 'superseded' }, p => rm(p, { recursive: true }))
+
+    const files = join(rescueRoot(cacheDir), 'files')
+    const moved = join(files, (await readdir(files))[0]!)
+    const mode = async (p: string) => (await stat(p)).mode & 0o777
+    expect(await mode(join(moved, 'session-cache.v7.json'))).toBe(0o600)
+    expect(await mode(join(moved, 'session-cache.v8'))).toBe(0o700)
+    expect(await mode(join(moved, 'session-cache.v8', 'inner'))).toBe(0o700)
+    expect(await mode(join(moved, 'session-cache.v8', 'inner', 'shard.json'))).toBe(0o600)
+  })
+
+  it('clears crash leftovers older than a day when it next writes, never a kept entry', async () => {
+    const tmp = join(rescueRoot(cacheDir), 'tmp')
+    const entries = join(rescueRoot(cacheDir), 'entries')
+    await mkdir(tmp, { recursive: true })
+    await mkdir(entries, { recursive: true })
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000)
+    await writeFile(join(tmp, 'old.tmp'), 'partial')
+    await utimes(join(tmp, 'old.tmp'), old, old)
+    await writeFile(join(tmp, 'fresh.tmp'), 'in flight')
+    await writeFile(join(entries, 'kept.json'), '{"entry":{}}')
+    await utimes(join(entries, 'kept.json'), old, old)
+
+    await rescueEntries(cacheDir, [{ tool: 't', family: 'f', version: 1, path: '/p', reason: 'r', read: () => '{"a":1}' }])
+
+    expect((await readdir(tmp)).sort()).toEqual(['fresh.tmp'])
+    expect((await readdir(entries)).filter(n => n !== 'kept.json')).toHaveLength(1)
+    expect(existsSync(join(entries, 'kept.json'))).toBe(true)
+  })
+})
