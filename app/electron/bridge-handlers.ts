@@ -684,7 +684,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // and defaulting to interactive, so an older preload that omits it is unchanged.
   const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, isBackground?: boolean, scope?: string, pullRequests?: boolean) => {
     coldStartBegan ??= Date.now()
-    const lane = isBackground ? background(period === 'lifetime' && !range) : undefined
+    const lane = isBackground ? background(period === 'lifetime' && !range && pullRequests === true) : undefined
     const startedAt = Date.now()
     let args: string[] | undefined
     try {

@@ -721,6 +721,25 @@ describe('createBridgeHandlers (cold-start warmup)', () => {
     expect(hint()).toBe(true)
   })
 
+  it('drops per-tool lifetime warm-ups when the period changes, but keeps the lifetime pull request hint', async () => {
+    const opts: Array<Record<string, unknown> | undefined> = []
+    const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return { current: { cost: 1 } } })
+    const handlers = createBridgeHandlers(base({ spawnCli, emitProgress: vi.fn() }))
+    await handlers['codeburn:getOverview']!('week', 'all')
+
+    await handlers['codeburn:setSelection']!('lifetime', 'all')
+    await handlers['codeburn:getOverview']!('lifetime', 'claude', undefined, undefined, true)
+    const warmClaude = opts.at(-1)!.stale as () => boolean
+    await handlers['codeburn:getOverview']!('lifetime', 'codex', undefined, undefined, true)
+    const warmCodex = opts.at(-1)!.stale as () => boolean
+    await handlers['codeburn:getOverview']!('lifetime', 'all', undefined, undefined, true, undefined, true)
+    const hint = opts.at(-1)!.stale as () => boolean
+    expect([warmClaude(), warmCodex(), hint()]).toEqual([false, false, false])
+
+    await handlers['codeburn:setSelection']!('week', 'all')
+    expect([warmClaude(), warmCodex(), hint()]).toEqual([true, true, false])
+  })
+
   it('drops nothing for a host that never reports a selection, as the IDE host does not', async () => {
     const opts: Array<Record<string, unknown> | undefined> = []
     const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return [] })
