@@ -111,12 +111,19 @@ function gitEnv(): NodeJS.ProcessEnv {
 /** A git that hangs (a network-mounted repository, say) must not hang the report. */
 const GIT_TIMEOUT_MS = 120_000
 
+// Under the app's 5-minute yield poll; measured real runs took 80 to 146s. Past it the watchdog decides.
+const BEAT_BUDGET_MS = 240_000
+let yieldStartedAt = 0
+function beat(): void {
+  if (Date.now() - yieldStartedAt < BEAT_BUDGET_MS) beatProgressIfDue()
+}
+
 /** Throws when git fails, times out or its output overflows: for lists a verdict depends on. */
 function listGit(args: string[], cwd: string, input?: string, timeout = GIT_TIMEOUT_MS): string {
   try {
     return execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout, env: gitEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
   } finally {
-    beatProgressIfDue()
+    beat()
   }
 }
 
@@ -129,7 +136,7 @@ function eachGitLine(args: string[], cwd: string, timeout: number, onLine: (line
   try {
     const fd = openSync(join(dir, 'out'), 'wx+', 0o600)
     try {
-      try { execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, timeout, env: gitEnv(), stdio: ['pipe', fd, 'pipe'], maxBuffer: GIT_MAX_BUFFER }) } finally { beatProgressIfDue() }
+      try { execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, timeout, env: gitEnv(), stdio: ['pipe', fd, 'pipe'], maxBuffer: GIT_MAX_BUFFER }) } finally { beat() }
       const chunk = Buffer.alloc(LINES_CHUNK)
       let rest = Buffer.alloc(0)
       for (let position = 0, read; (read = readSync(fd, chunk, 0, LINES_CHUNK, position)) > 0; position += read) {
@@ -158,7 +165,7 @@ function patchIdsOfOutput(args: string[], cwd: string, input?: string): string {
     const path = join(dir, 'out')
     const fd = openSync(path, 'wx+', 0o600)
     try {
-      try { execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout: GIT_TIMEOUT_MS, env: gitEnv(), stdio: ['pipe', fd, 'pipe'], maxBuffer: GIT_MAX_BUFFER }) } finally { beatProgressIfDue() }
+      try { execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout: GIT_TIMEOUT_MS, env: gitEnv(), stdio: ['pipe', fd, 'pipe'], maxBuffer: GIT_MAX_BUFFER }) } finally { beat() }
       const size = fstatSync(fd).size
       // A patch over the buffer limit failed when it was held in memory; it still does.
       if (size > GIT_MAX_BUFFER) throw new Error('git output over the buffer limit')
@@ -171,7 +178,7 @@ function patchIdsOfOutput(args: string[], cwd: string, input?: string): string {
       return execFileSync('git', [...GIT_OPTIONS, 'patch-id', '--stable'], { cwd, timeout: GIT_TIMEOUT_MS, env: gitEnv(), encoding: 'utf-8', stdio: [stdin, 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
     } finally {
       closeSync(stdin)
-      beatProgressIfDue()
+      beat()
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -1537,6 +1544,7 @@ function familyKeys(sessions: SessionSummary[]): string[] {
 }
 
 export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[]): Promise<YieldSummary> {
+  yieldStartedAt = Date.now()
   const parsed = await parseAllSessions(range, provider)
   await reportUnmatchedProjectPatterns(parsed, projectFilter, excludeFilter, () => cachedProjectIdentitiesForRange(range))
   const projects = filterProjectsByName(parsed, projectFilter, excludeFilter)

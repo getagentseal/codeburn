@@ -13,7 +13,7 @@ import { computeYield } from '../src/yield.js'
 // Yield's git phase is a long run of synchronous calls. The keepalive timer
 // cannot fire through it, and the app's watchdog kills a child silent for 45s.
 const GIT_CALL_MS = 4_000
-const { parseAllSessionsMock, clock } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), clock: { events: [] as string[], slow: false } }))
+const { parseAllSessionsMock, clock } = vi.hoisted(() => ({ parseAllSessionsMock: vi.fn(), clock: { events: [] as string[], slow: false, callMs: 0, beatTimes: [] as number[], startedAt: 0 } }))
 
 vi.mock('child_process', async () => {
   const actual = await vi.importActual<typeof import('child_process')>('child_process')
@@ -22,7 +22,7 @@ vi.mock('child_process', async () => {
     execFileSync: (file: string, args: string[], options: object) => {
       const out = actual.execFileSync(file, args, options)
       if (clock.slow && file === 'git') {
-        vi.setSystemTime(Date.now() + GIT_CALL_MS)
+        vi.setSystemTime(Date.now() + clock.callMs)
         clock.events.push('git')
       }
       return out
@@ -81,14 +81,18 @@ afterEach(() => {
 
 /** Runs a yield whose every git call takes GIT_CALL_MS of clock, with the keepalive timer frozen, and returns git calls and beats in order. */
 let lastSummary: unknown
-async function slowYield(failWrites = false): Promise<string[]> {
+async function slowYield(failWrites = false, callMs = GIT_CALL_MS): Promise<string[]> {
   // A fresh git cache, so every run does the whole git phase.
   process.env['CODEBURN_CACHE_DIR'] = await mkdtemp(join(root, 'cache-'))
   // Date moves only when git runs; the interval never fires, so any beat came from between the calls.
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
   clock.events = []
+  clock.beatTimes = []
+  clock.callMs = callMs
+  clock.startedAt = Date.now()
   const spy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
     if (String(chunk).startsWith(PROGRESS_LINE_PREFIX)) clock.events.push(String(chunk).includes('"keepalive"') ? 'beat' : 'other')
+    if (String(chunk).includes('"keepalive"')) clock.beatTimes.push(Date.now())
     if (failWrites) throw new Error('EPIPE')
     return true
   }) as typeof process.stderr.write)
@@ -130,5 +134,18 @@ it('gives the same yield when every progress write throws as with progress off',
   process.env['CODEBURN_PROGRESS'] = '1'
   const events = await slowYield(true)
   expect(events).toContain('beat')
+  expect(lastSummary).toEqual(quiet)
+})
+
+it('stops beating once a yield run has gone on for 240s, and gives the same result', async () => {
+  delete process.env['CODEBURN_PROGRESS']
+  await slowYield(false, 30_000)
+  const quiet = lastSummary
+  stopProgressKeepalive()
+  process.env['CODEBURN_PROGRESS'] = '1'
+  const events = await slowYield(false, 30_000)
+  expect(events.filter(e => e === 'git').length * 30_000).toBeGreaterThan(300_000)
+  expect(clock.beatTimes.length).toBeGreaterThan(0)
+  expect(clock.beatTimes.every(t => t - clock.startedAt < 240_000)).toBe(true)
   expect(lastSummary).toEqual(quiet)
 })
