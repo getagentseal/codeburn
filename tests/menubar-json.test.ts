@@ -154,6 +154,9 @@ describe('buildMenubarPayload', () => {
 
     const conv = payload.current.topActivities.find(a => a.name === 'Conversation')!
     expect(conv.oneShotRate).toBeNull()
+    // The counts behind the rate travel too, so paired devices merge exactly.
+    expect(coding).toMatchObject({ editTurns: 7, oneShotTurns: 6 })
+    expect(conv).toMatchObject({ editTurns: 0, oneShotTurns: 0 })
   })
 
   it('computes aggregate oneShotRate across categories with edits', () => {
@@ -170,6 +173,7 @@ describe('buildMenubarPayload', () => {
     }
     const payload = buildMenubarPayload(period, [], null)
     expect(payload.current.oneShotRate).toBeCloseTo((8 + 6) / (10 + 10))
+    expect(payload.current).toMatchObject({ editTurns: 20, oneShotTurns: 14 })
   })
 
   it('returns null aggregate oneShotRate when no categories have editTurns', () => {

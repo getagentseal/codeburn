@@ -30,7 +30,40 @@ struct MenubarPayloadCombinedTests {
         #expect(totals.outputTokens == 500)
         #expect(totals.totalTokens == 1500)
         #expect(totals.sessions == 3)
-        #expect(SessionCountLabel.combinedText == "Session count unavailable")
+        // No basis on the combined block: the sum reads as a lower bound.
+        #expect(SessionCountLabel.text(sessions: totals.sessions, basis: totals.sessionCountBasis) == "At least 3 sessions")
+    }
+
+    @Test("combined hero takes the session basis from the combined block only")
+    func combinedHeroSessionBasis() throws {
+        func label(current: String?, combined: String?) throws -> String {
+            let json = combinedPayloadJSON(currentSessionCountBasis: current, combinedSessionCountBasis: combined)
+            let payload = try JSONDecoder().decode(MenubarPayload.self, from: json)
+            let totals = HeroTotals(payload: payload, activeScope: .combined)
+            return SessionCountLabel.text(sessions: totals.sessions, basis: totals.sessionCountBasis)
+        }
+
+        #expect(try label(current: nil, combined: "identity") == "3 sessions")
+        #expect(try label(current: nil, combined: "partial") == "At least 3 sessions")
+        // An older CLI: an exact local basis on current, none on the device sum.
+        #expect(try label(current: "identity", combined: nil) == "At least 3 sessions")
+        #expect(try label(current: "identity", combined: "partial") == "At least 3 sessions")
+    }
+
+    @Test("combined breakdown replaces the device-local current and history")
+    func combinedBreakdownReplacesLocalBlocks() throws {
+        let payload = try JSONDecoder().decode(MenubarPayload.self, from: combinedPayloadJSON(breakdownCost: 4.5))
+
+        // The root stays this device's own; the breakdown folds in every device.
+        #expect(payload.current.cost == 1.25)
+        #expect(payload.combined?.breakdown?.current.cost == 4.5)
+        #expect(payload.withCombinedBreakdown.current.cost == 4.5)
+        #expect(payload.withCombinedBreakdown.combined?.combined.cost == 4.5)
+
+        // An older CLI sends no breakdown: the payload stays as it was.
+        let legacy = try JSONDecoder().decode(MenubarPayload.self, from: combinedPayloadJSON())
+        #expect(legacy.combined?.breakdown == nil)
+        #expect(legacy.withCombinedBreakdown.current.cost == 1.25)
     }
 
     @Test("combined block is nil when absent")
@@ -63,8 +96,24 @@ struct MenubarPayloadCombinedTests {
     }
 }
 
-private func combinedPayloadJSON() -> Data {
-    Data("""
+private func combinedPayloadJSON(
+    currentSessionCountBasis: String? = nil,
+    combinedSessionCountBasis: String? = nil,
+    breakdownCost: Double? = nil
+) -> Data {
+    func basis(_ value: String?) -> String {
+        value.map { "\"sessionCountBasis\": \"\($0)\"," } ?? ""
+    }
+    let breakdown = breakdownCost.map { cost in
+        """
+        ,
+        "breakdown": {
+          "current": { "label": "Today", "cost": \(cost), "calls": 7, "sessions": 3, "inputTokens": 1000, "outputTokens": 500 },
+          "history": { "daily": [] }
+        }
+        """
+    } ?? ""
+    return Data("""
     {
       "generated": "2026-06-24T00:00:00Z",
       "current": {
@@ -72,6 +121,7 @@ private func combinedPayloadJSON() -> Data {
         "cost": 1.25,
         "calls": 2,
         "sessions": 1,
+        \(basis(currentSessionCountBasis))
         "inputTokens": 100,
         "outputTokens": 50
       },
@@ -123,9 +173,11 @@ private func combinedPayloadJSON() -> Data {
           "cacheCreateTokens": 200,
           "cacheReadTokens": 300,
           "totalTokens": 2000,
+          \(basis(combinedSessionCountBasis))
           "deviceCount": 2,
           "reachableCount": 1
         }
+        \(breakdown)
       }
     }
     """.utf8)

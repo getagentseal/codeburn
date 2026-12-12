@@ -186,6 +186,35 @@ struct ClaudeConfigOption: Codable, Identifiable, Hashable, Sendable {
 struct CombinedUsage: Codable, Sendable {
     let perDevice: [CombinedDeviceUsage]
     let combined: CombinedUsageTotals
+    /// The breakdowns behind the combined headline with every reachable device
+    /// folded in. The payload's root current/history stay this device's own.
+    /// Older CLIs omit it.
+    var breakdown: CombinedBreakdown? = nil
+}
+
+struct CombinedBreakdown: Codable, Sendable {
+    let current: CurrentBlock
+    let history: HistoryBlock
+}
+
+extension MenubarPayload {
+    /// This payload with its combined breakdown, when present, in place of the
+    /// root current/history (which a combined response keeps device-local).
+    var withCombinedBreakdown: MenubarPayload {
+        guard let breakdown = combined?.breakdown else { return self }
+        return MenubarPayload(
+            generated: generated,
+            current: breakdown.current,
+            optimize: optimize,
+            history: breakdown.history,
+            combined: combined,
+            claudeConfigs: claudeConfigs,
+            stale: stale,
+            liveSessions: liveSessions,
+            telemetrySnapshot: telemetrySnapshot,
+            cursorSync: cursorSync
+        )
+    }
 }
 
 struct CombinedDeviceUsage: Codable, Sendable {
@@ -214,6 +243,9 @@ struct CombinedUsageTotals: Codable, Sendable {
     let totalTokens: Int
     let deviceCount: Int
     let reachableCount: Int
+    /// "identity" when every reachable device counted its own sessions exactly.
+    /// Older CLIs omit it, so the sum reads as a lower bound.
+    var sessionCountBasis: String? = nil
 }
 
 struct HistoryBlock: Codable, Sendable {
@@ -541,6 +573,25 @@ enum ProviderVisibility {
         return Set(legacyProviders.compactMap { key, cost in
             cost > 0 ? key.lowercased() : nil
         })
+    }
+
+    /// A provider with a live quota source keeps its tab even without usage in
+    /// the range, so its Plan view (the 5-hour window) stays reachable. A
+    /// disconnected source (no credentials, or never activated) does not count.
+    static func showsQuotaTab(_ quota: QuotaSummary?) -> Bool {
+        guard let quota else { return false }
+        return quota.connection != .disconnected
+    }
+
+    /// Providers whose tab carries a Plan view, sourced from a live quota
+    /// endpoint rather than local sessions: Claude (Anthropic), Codex
+    /// (ChatGPT), Kimi Code, Gemini (Google Code Assist), Copilot (GitHub) and
+    /// Antigravity (local language server on 127.0.0.1).
+    static func hasPlanView(_ filter: ProviderFilter) -> Bool {
+        switch filter {
+        case .claude, .codex, .kimiCode, .gemini, .copilot, .antigravity: return true
+        default: return false
+        }
     }
 }
 

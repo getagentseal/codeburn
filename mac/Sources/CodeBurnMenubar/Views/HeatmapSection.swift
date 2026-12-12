@@ -56,14 +56,11 @@ struct HeatmapSection: View {
     }
 
     private var visibleModes: [InsightMode] {
-        // Plan sources from a provider's live quota endpoint. Currently
-        // implemented for Claude (Anthropic), Codex (ChatGPT), Kimi Code,
-        // Gemini (Google Code Assist), Copilot (GitHub), and Antigravity
-        // (local language server on 127.0.0.1). Hidden on All / Cursor /
-        // Droid, which have no quota source of their own.
+        // Plan sources from a provider's live quota endpoint; hidden on All and
+        // on providers with no quota source of their own.
         InsightMode.allCases.filter { mode in
             if mode == .plan {
-                return store.selectedProvider == .claude || store.selectedProvider == .codex || store.selectedProvider == .kimiCode || store.selectedProvider == .gemini || store.selectedProvider == .copilot || store.selectedProvider == .antigravity
+                return ProviderVisibility.hasPlanView(store.selectedProvider)
             }
             return true
         }

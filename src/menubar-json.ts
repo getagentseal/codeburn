@@ -233,7 +233,15 @@ export type CombinedUsage = {
     totalTokens: number
     deviceCount: number
     reachableCount: number
+    /// Add-only. 'identity' when every reachable device counted its own
+    /// sessions exactly, so the per-device sum is exact; otherwise a lower bound.
+    sessionCountBasis?: SessionCountBasis
   }
+  /// Add-only: the breakdowns behind the combined headline, every reachable
+  /// device folded in (see mergeDevicePayloads). The root `current`/`history`
+  /// stay this device's own, so existing consumers keep a local snapshot.
+  /// Absent on older CLIs.
+  breakdown?: Pick<MenubarPayload, 'current' | 'history'>
 }
 
 /// Optional full payloads used by clients that need to reproduce the detailed
@@ -309,6 +317,10 @@ export type MenubarPayload = {
   /// Add-only. Emitted only by `status --format menubar-json`, and only when
   /// Cursor is on this machine or has synced before; absence means "no Cursor".
   cursorSync?: CursorSyncStatus
+  /// Add-only. Set by a paired device's share server when the pull asked for a
+  /// single provider, so the puller can tell it from an older peer that sent
+  /// every provider. Absent on unfiltered and local payloads.
+  providerFilter?: string
   current: {
     label: string
     cost: number
@@ -317,6 +329,10 @@ export type MenubarPayload = {
     /// How `sessions` was derived. Omitted on older producers.
     sessionCountBasis?: SessionCountBasis
     oneShotRate: number | null
+    /// Add-only: the edit and one-shot turn totals behind `oneShotRate`, so
+    /// paired devices can be merged exactly. Absent on older producers.
+    editTurns?: number
+    oneShotTurns?: number
     inputTokens: number
     outputTokens: number
     /// Period-scoped cache token totals. Kept separate from `history.daily`
@@ -339,6 +355,10 @@ export type MenubarPayload = {
       savingsUSD: number
       turns: number
       oneShotRate: number | null
+      /// Add-only: the counts behind `oneShotRate`, so paired devices can be
+      /// merged exactly. Absent from payloads produced before the fields existed.
+      editTurns?: number
+      oneShotTurns?: number
       /// Raw TaskCategory key (additive, optional) for drill-through chips:
       /// `name` is the display label, this round-trips as the filter value.
       rawCategory?: string
@@ -563,15 +583,14 @@ function oneShotRateFor(editTurns: number, oneShotTurns: number): number | null 
   return oneShotTurns / editTurns
 }
 
-function aggregateOneShotRate(categories: PeriodData['categories']): number | null {
-  let edits = 0
-  let oneShots = 0
+function oneShotCounts(categories: PeriodData['categories']): { editTurns: number; oneShotTurns: number } {
+  let editTurns = 0
+  let oneShotTurns = 0
   for (const cat of categories) {
-    edits += cat.editTurns
-    oneShots += cat.oneShotTurns
+    editTurns += cat.editTurns
+    oneShotTurns += cat.oneShotTurns
   }
-  if (edits === 0) return null
-  return oneShots / edits
+  return { editTurns, oneShotTurns }
 }
 
 function buildTopActivities(categories: PeriodData['categories']): MenubarPayload['current']['topActivities'] {
@@ -581,6 +600,8 @@ function buildTopActivities(categories: PeriodData['categories']): MenubarPayloa
     savingsUSD: cat.savingsUSD,
     turns: cat.turns,
     oneShotRate: oneShotRateFor(cat.editTurns, cat.oneShotTurns),
+    editTurns: cat.editTurns,
+    oneShotTurns: cat.oneShotTurns,
     ...(cat.rawCategory ? { rawCategory: cat.rawCategory } : {}),
   }))
 }
@@ -820,6 +841,7 @@ export function buildMenubarPayload(
   stale?: boolean,
   hydration?: HydrationState,
 ): MenubarPayload {
+  const oneShot = oneShotCounts(current.categories)
   const payload: MenubarPayload = {
     generated: new Date().toISOString(),
     current: {
@@ -828,7 +850,8 @@ export function buildMenubarPayload(
       calls: current.calls,
       sessions: current.sessions,
       ...(current.sessionCountBasis ? { sessionCountBasis: current.sessionCountBasis } : {}),
-      oneShotRate: aggregateOneShotRate(current.categories),
+      oneShotRate: oneShotRateFor(oneShot.editTurns, oneShot.oneShotTurns),
+      ...oneShot,
       inputTokens: current.inputTokens,
       outputTokens: current.outputTokens,
       cacheReadTokens: current.cacheReadTokens,

@@ -33,7 +33,7 @@ import { runWebDashboard } from './web-dashboard.js'
 import { homedir, hostname } from 'os'
 import { assertShareHost } from './sharing/share-host.js'
 import { runShareServer } from './sharing/share-run.js'
-import { addRemote, linkRemote, pullDevices, renderDevices, summarizeDeviceUsage } from './sharing/host.js'
+import { addRemote, linkRemote, mergeDevicePayloads, pullDevices, renderDevices, summarizeDeviceUsage } from './sharing/host.js'
 import { browse } from './sharing/discovery.js'
 import { promptChoice } from './sharing/prompt.js'
 import { loadOrCreateIdentity } from './sharing/identity.js'
@@ -1317,8 +1317,8 @@ program
       process.stderr.write(`error: --claude-config-source cannot be combined with --provider ${opts.provider} (a Claude config scopes Claude usage only)\n`)
       process.exit(1)
     }
-    if (opts.scope === 'combined' && (opts.provider !== 'all' || opts.project.length > 0 || opts.exclude.length > 0)) {
-      process.stderr.write('error: --scope combined cannot be combined with --provider, --project, or --exclude (paired devices report unfiltered usage)\n')
+    if (opts.scope === 'combined' && (opts.project.length > 0 || opts.exclude.length > 0)) {
+      process.stderr.write('error: --scope combined cannot be combined with --project or --exclude (paired devices do not share project names)\n')
       process.exit(1)
     }
     await loadPricing()
@@ -1451,17 +1451,25 @@ program
         // down the base local payload: on any failure, emit local data with
         // `combined` omitted so the menubar always gets a valid response.
         try {
-          const query: UsageQuery = customRange
+          const range: UsageQuery = customRange
             ? { from: opts.from, to: opts.to }
             : daySelection
             ? { from: daySelection.day, to: daySelection.day }
             : { period: opts.period }
+          const query: UsageQuery = pf === 'all' ? range : { ...range, provider: pf }
           const localGetUsage = async (): Promise<typeof payload> => payload
           const results = await pullDevices(localGetUsage, query, hostname(), {})
-          payload.combined = summarizeDeviceUsage(results, {
-            start: toDateString(periodInfo.range.start),
-            end: toDateString(periodInfo.range.end),
-          })
+          // The breakdowns behind the combined headline (models, activities,
+          // providers, tooling, daily history) fold in every paired device.
+          // They ride in their own block so the root current/history stay this
+          // device's own for consumers that read them as a local snapshot.
+          payload.combined = {
+            ...summarizeDeviceUsage(results, {
+              start: toDateString(periodInfo.range.start),
+              end: toDateString(periodInfo.range.end),
+            }),
+            breakdown: mergeDevicePayloads(payload, results),
+          }
           if (opts.combinedDetails) {
             payload.combinedDevices = results.map((device) => {
               // The local result references `payload` itself. Strip the
