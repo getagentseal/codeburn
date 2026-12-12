@@ -6,7 +6,7 @@ import { StringDecoder } from 'string_decoder'
 
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
-import { continues, rescueEntries, rescueFiles, type EvictedEntry } from './history-rescue.js'
+import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
@@ -2478,7 +2478,7 @@ function nextOrder(base: Map<string, IndexRow>, rows: Map<string, IndexRow>, loa
 // piece, the rest come from memory. A piece whose lines all come out the same
 // keeps its published name (#1032). Returns each written row's byte span; a
 // row the published piece no longer holds has none.
-async function writePiece(dir: string, provider: string, day: string, from: string | undefined, rows: Array<[string, IndexRow]>, files: Record<string, CachedFile>, fromMemory: Map<string, IndexRow>, written: string[]): Promise<{ name: string; spans: Map<string, [number, number]> }> {
+async function writePiece(dir: string, provider: string, day: string, from: string | undefined, rows: Array<[string, IndexRow]>, files: Record<string, CachedFile>, fromMemory: Map<string, IndexRow>, written: string[], capture?: Map<string, string | undefined>): Promise<{ name: string; spans: Map<string, [number, number]> }> {
   const copied = new Map<string, IndexRow>()
   const pending = new Map<string, CachedFile>()
   for (const [path, row] of rows) {
@@ -2493,6 +2493,7 @@ async function writePiece(dir: string, provider: string, day: string, from: stri
     if (from) {
       try {
         for await (const line of shardLines(join(dir, from))) {
+          if (capture?.has(line.key)) capture.set(line.key, line.value)
           const file = pending.get(line.key)
           const row = copied.get(line.key)
           if (file) {
@@ -2541,7 +2542,7 @@ type ProviderSave = ProviderBase & { retire: string[]; lost: Set<string> }
 
 // One provider's part of a save: rows changed in memory (dirty paths) over the
 // rows of `base`, the pieces those changes touch rewritten, the rest kept.
-async function saveProvider(dir: string, state: CacheState, cache: SessionCache, provider: string, section: ProviderSection, base: ProviderBase, reset: boolean, written: string[]): Promise<ProviderSave> {
+async function saveProvider(dir: string, state: CacheState, cache: SessionCache, provider: string, section: ProviderSection, base: ProviderBase, reset: boolean, written: string[], capture?: Map<string, string | undefined>): Promise<ProviderSave> {
   const dirty = state.dirtyPaths.get(provider)
   const all = dirty?.has(ALL_PATHS) === true
   const isDirty = (path: string): boolean => all || dirty?.has(path) === true
@@ -2578,7 +2579,7 @@ async function saveProvider(dir: string, state: CacheState, cache: SessionCache,
   for (const [day, dayRows] of byDay) {
     const from = priorPieces[day]
     if (from && !touched.has(day)) { pieces[day] = from; continue }
-    const piece = await writePiece(dir, provider, day, from, dayRows, section.files, fromMemory, written)
+    const piece = await writePiece(dir, provider, day, from, dayRows, section.files, fromMemory, written, capture)
     pieces[day] = piece.name
     if (from && piece.name !== from) retire.push(from)
     for (const [path] of dayRows) {
@@ -2612,53 +2613,93 @@ async function saveProvider(dir: string, state: CacheState, cache: SessionCache,
   return { index, pieces, rows: finalRows, hash, retire, lost }
 }
 
-// The stored text of every entry noted as evicted that this save drops, read
-// from the piece the base still names, kept before the envelope that drops it
-// is published. An entry the base does not hold (another process already
-// dropped it, or it was never saved) has nothing to keep.
-async function rescueEvicted(dir: string, state: CacheState, cache: SessionCache, bases: Map<string, ProviderBase>): Promise<void> {
-  const entries: EvictedEntry[] = []
+// The entries a save must keep, by provider: every one noted as evicted that
+// is still gone, and every replaced one whose re-read does not carry on from
+// it. Decided from memory where the old entry was loaded; otherwise its stored
+// text decides, so it is wanted too. The save fills in each stored text as it
+// streams the pieces it rewrites anyway, so keeping them costs no extra read.
+function textsToKeep(state: CacheState, cache: SessionCache): Map<string, Map<string, string | undefined>> {
+  const out = new Map<string, Map<string, string | undefined>>()
   for (const [provider, paths] of state.evicted) {
-    const base = bases.get(provider) ?? state.base.get(provider)
     const stubs = stubsOf(state, cache, provider)
-    for (const [path, { reason, replaced }] of paths) {
+    const wanted = new Map<string, string | undefined>()
+    for (const [path, { replaced }] of paths) {
+      const current = cache.providers[provider]?.files[path]
+      if (replaced ? replaced.prior && entryContinues(provider, replaced.prior, current) : current || stubs?.has(path)) continue
+      wanted.set(path, undefined)
+    }
+    if (wanted.size > 0) out.set(provider, wanted)
+  }
+  return out
+}
+
+// Kept before the envelope that drops them is published. A text the save did
+// not stream (its piece was retired whole, or the section was reset) is read
+// from the piece the base names, one open per piece. An entry the base does not
+// hold (another process already dropped it, or it was never saved) has
+// nothing to keep.
+async function rescueEvicted(dir: string, cache: SessionCache, bases: Map<string, ProviderBase>, captures: Map<string, Map<string, string | undefined>>): Promise<void> {
+  const entries: EvictedEntry[] = []
+  for (const [provider, wanted] of captures) {
+    const base = bases.get(provider)
+    const state = stateOf(cache)
+    const unread = new Map<string, Array<[string, IndexRow]>>()
+    for (const [path, text] of wanted) {
       const row = base?.rows.get(path)
       const piece = row && base!.pieces[row.day]
-      if (!row || !piece) continue
-      const current = cache.providers[provider]?.files[path]
-      let text: string | undefined
-      if (replaced) {
-        if (replaced.prior) {
-          if (entryContinues(replaced.prior, current)) continue
-        } else {
-          try {
-            text = await readMemberText(join(dir, piece), path, row)
-            if (entryContinues(JSON.parse(text) as CachedFile, current)) continue
-          } catch { text = undefined }
-        }
-      } else if (current || stubs?.has(path)) {
-        continue
+      if (text === undefined && row && piece) pushTo(unread, piece, [path, row])
+    }
+    for (const [piece, rows] of unread) for (const [path, text] of await readMemberTexts(join(dir, piece), rows)) wanted.set(path, text)
+    for (const [path, text] of wanted) {
+      if (!base?.rows.has(path)) continue
+      const note = state.evicted.get(provider)?.get(path)
+      if (note?.replaced && !note.replaced.prior && text !== undefined) {
+        try {
+          if (entryContinues(provider, JSON.parse(text) as CachedFile, cache.providers[provider]?.files[path])) continue
+        } catch { /* unreadable as an entry: kept as stored */ }
       }
-      entries.push({ tool: provider, family: 'session-cache', version: CACHE_VERSION, path, reason, read: () => text ?? readMemberText(join(dir, piece), path, row) })
+      entries.push({ tool: provider, family: 'session-cache', version: CACHE_VERSION, path, reason: note?.reason ?? 'source-gone', read: () => { if (text === undefined) throw new Error('stored entry unreadable'); return text } })
     }
   }
   if (entries.length > 0) await rescueEntries(dirname(dir), entries)
 }
 
-function entryContinues(before: CachedFile, after: CachedFile | undefined): boolean {
-  return continues(keysOf(before).flat(), before.turns, after ? keysOf(after).flat() : [], after?.turns ?? [])
+async function readMemberTexts(piece: string, rows: Array<[string, IndexRow]>): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  try {
+    const handle = await open(piece, 'r')
+    try {
+      for (const [path, row] of rows) {
+        const buf = Buffer.alloc(row.length)
+        const { bytesRead } = await handle.read(buf, 0, row.length, row.offset)
+        const split = bytesRead === row.length ? splitMemberLine(buf.toString('utf-8')) : null
+        if (split && split[0] === path) out.set(path, split[1])
+      }
+    } finally {
+      await handle.close()
+    }
+  } catch { /* unreadable: each wanted entry is counted as a failed rescue */ }
+  return out
 }
 
-async function readMemberText(piece: string, path: string, row: IndexRow): Promise<string> {
-  const handle = await open(piece, 'r')
+function entryView(file: CachedFile | undefined): ConversationView {
+  const turns = file?.turns ?? []
+  return {
+    calls: turns.flatMap(turn => turn.calls.map(c => ({
+      key: c.deduplicationKey,
+      model: c.model,
+      timestamp: c.timestamp,
+      tokens: [c.usage.inputTokens, c.usage.outputTokens, c.usage.cacheCreationInputTokens, c.usage.cacheReadInputTokens, c.usage.cachedInputTokens, c.usage.reasoningTokens, c.usage.webSearchRequests, c.usage.cacheCreationOneHourTokens],
+    }))),
+    starts: turns,
+  }
+}
+
+function entryContinues(provider: string, before: CachedFile, after: CachedFile | undefined): boolean {
   try {
-    const buf = Buffer.alloc(row.length)
-    const { bytesRead } = await handle.read(buf, 0, row.length, row.offset)
-    const split = bytesRead === row.length ? splitMemberLine(buf.toString('utf-8')) : null
-    if (!split || split[0] !== path) throw new Error('member not at its indexed span')
-    return split[1]
-  } finally {
-    await handle.close()
+    return continues(provider, entryView(before), entryView(after))
+  } catch {
+    return false
   }
 }
 
@@ -2677,6 +2718,7 @@ export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Pr
       const rebased = live !== null && live.nonce !== state.nonce
       const saves = new Map<string, ProviderSave>()
       const bases = new Map<string, ProviderBase>()
+      const captures = textsToKeep(state, cache)
       for (const [provider, section] of Object.entries(cache.providers)) {
         const base = rebased
           ? await readIndex(dir, live!.providers[provider]?.index) ?? emptyBase()
@@ -2685,10 +2727,10 @@ export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Pr
         // A fingerprint change discards the section outright (see
         // getOrCreateProviderSection), so nothing is carried from the base.
         const reset = baseFingerprint !== undefined && baseFingerprint !== section.envFingerprint
-        saves.set(provider, await saveProvider(dir, state, cache, provider, section, base, reset, written))
+        saves.set(provider, await saveProvider(dir, state, cache, provider, section, base, reset, written, captures.get(provider)))
         bases.set(provider, base)
       }
-      await rescueEvicted(dir, state, cache, bases)
+      await rescueEvicted(dir, cache, bases, captures)
 
       // One optimistic retry when a publish landed while this one was being
       // built: redone from that publish. The remaining window is the envelope

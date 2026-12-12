@@ -5,7 +5,7 @@ import { join, resolve } from 'path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { getCodeburnCacheDir, readExistingTextFile } from './cache-dir.js'
-import { continues, rescueEntries } from './history-rescue.js'
+import { callsView, continues, rescueEntries } from './history-rescue.js'
 import type { ParsedProviderCall } from './providers/types.js'
 import { isWslUncPath } from './wsl.js'
 
@@ -385,8 +385,8 @@ export async function writeCachedCodexResults(
     const cacheDir = currentCacheDir()
     const cache = await loadCache(cacheDir)
     const prior = cache.files[filePath]
-    if (prior && !continues(prior.calls.map(c => c.deduplicationKey), prior.calls, calls.map(c => c.deduplicationKey), calls)) {
-      await rescueCodexEntry(cacheDir, filePath, prior, 'source-replaced')
+    if (prior && !continues('codex', callsView(prior.calls), callsView(calls))) {
+      await rescueCodexEntries(cacheDir, [[filePath, prior]], 'source-replaced')
     }
     cache.files[filePath] = {
       dev: fingerprint.dev,
@@ -408,21 +408,17 @@ export async function evictCachedCodexResults(filePaths: Iterable<string>): Prom
   try {
     const cacheDir = currentCacheDir()
     const cache = await loadCache(cacheDir)
-    let changed = false
-    for (const filePath of filePaths) {
-      if (!Object.hasOwn(cache.files, filePath)) continue
-      await rescueCodexEntry(cacheDir, filePath, cache.files[filePath]!)
-      delete cache.files[filePath]
-      changed = true
-    }
-    return changed
+    const gone = [...filePaths].filter(filePath => Object.hasOwn(cache.files, filePath))
+    await rescueCodexEntries(cacheDir, gone.map(path => [path, cache.files[path]!]))
+    for (const filePath of gone) delete cache.files[filePath]
+    return gone.length > 0
   } catch {
     return false
   }
 }
 
-function rescueCodexEntry(cacheDir: string, path: string, entry: FileEntry, reason = 'source-gone'): Promise<void> {
-  return rescueEntries(cacheDir, [{ tool: 'codex', family: 'codex-results', version: CODEX_CACHE_VERSION, path, reason, read: () => JSON.stringify(entry) }])
+function rescueCodexEntries(cacheDir: string, entries: Array<[string, FileEntry]>, reason = 'source-gone'): Promise<void> {
+  return rescueEntries(cacheDir, entries.map(([path, entry]) => ({ tool: 'codex', family: 'codex-results', version: CODEX_CACHE_VERSION, path, reason, read: () => JSON.stringify(entry) })))
 }
 
 export async function flushCodexCache(): Promise<void> {
@@ -433,6 +429,7 @@ export async function flushCodexCache(): Promise<void> {
     await cleanOrphanedTemps(cacheDir)
     // Evict entries for files that no longer exist on disk
     const paths = Object.keys(memCache.files)
+    const gone: Array<[string, FileEntry]> = []
     for (const p of paths) {
       // A stopped WSL distro makes its UNC share unavailable. Probing it here
       // can block for the OS/network timeout, and would evict the entry even
@@ -442,10 +439,11 @@ export async function flushCodexCache(): Promise<void> {
       try {
         await stat(p)
       } catch {
-        await rescueCodexEntry(cacheDir, p, memCache.files[p]!)
-        delete memCache.files[p]
+        gone.push([p, memCache.files[p]!])
       }
     }
+    await rescueCodexEntries(cacheDir, gone)
+    for (const [p] of gone) delete memCache.files[p]
 
     if (!existsSync(cacheDir)) await mkdir(cacheDir, { recursive: true })
     await writeFileAtomic(getCachePath(cacheDir), JSON.stringify(memCache))
