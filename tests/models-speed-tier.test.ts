@@ -420,3 +420,53 @@ describe('speed ids: precedence and fail-closed edges', () => {
     expect(local === null || (local.inputCostPerToken === 0 && local.outputCostPerToken === 0)).toBe(true)
   })
 })
+
+describe('speed ids: nothing goes down except to a row of its own', () => {
+  const lowerSnapshot = new Map(Object.keys(snapshot).map(k => [k.toLowerCase(), k]))
+  const MAKERS = ['xai', 'mistral', 'cohere', 'anthropic', 'openai', 'gemini', 'deepseek', 'moonshot', 'zai', 'minimax', 'ai21', 'perplexity', 'dashscope', 'meta_llama', 'xiaomi_mimo']
+
+  /** The id's own snapshot row: the same name in any letter case, without a router prefix or tags, or under its maker's prefix. */
+  function ownSnapshotRow(id: string): string | undefined {
+    const full = id.replace(/^cliproxy\//, '').replace(/@.*$/, '').replace(/-\d{8}$/, '').replace(/\[[^\]]*\]$/, '').toLowerCase()
+    const bare = full.includes('/') ? full.slice(full.indexOf('/') + 1) : full
+    return lowerSnapshot.get(full) ?? lowerSnapshot.get(bare) ?? MAKERS.map(m => lowerSnapshot.get(`${m}/${bare}`)).find(Boolean)
+  }
+
+  // Every id whose rates fell against main in the sweep of all snapshot and
+  // fallback keys and their re-cased, tagged and routed forms.
+  const WENT_DOWN = [
+    'deepinfra/qwen/qwen3-coder-480b-a35b-instruct-turbo', 'deepinfra/sao10k/l3-8b-lunaris-v1-turbo',
+    'Deepseek-Ai/DeepSeek-R1-0528-Turbo', 'deepseek-ai/DeepSeek-R1-0528-Turbo[1m]', 'Deepseek-Ai/DeepSeek-R1-Turbo', 'deepseek-ai/DeepSeek-R1-Turbo[1m]',
+    'deepinfra/meta-llama/llama-3.3-70b-instruct-turbo', 'Meta-Llama/Llama-3.3-70B-Instruct-Turbo', 'meta-llama/Llama-3.3-70B-Instruct-Turbo[1m]',
+    'Meta-Llama/Meta-Llama-3.1-70B-Instruct-Turbo', 'meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo[1m]',
+    'Meta-Llama/Meta-Llama-3-70B-Instruct-Turbo', 'meta-llama/Meta-Llama-3-70B-Instruct-Turbo[1m]',
+    'XAI/GROK-3-MINI-FAST', 'Xai/Grok-3-Mini-Fast', 'GROK-3-MINI-FAST', 'Grok-3-Mini-Fast',
+    'deepinfra/google/gemma-4-31b-it-turbo', 'google/gemma-4-31B-it-turbo[1m]', 'Z-AI/GLM-5.3-FLASH-INSTANT', 'qwen/qwen3.8-27b-instant[1m]',
+  ]
+
+  it.each(WENT_DOWN)('%s went down only by reaching its own snapshot row', (id) => {
+    const own = ownSnapshotRow(id)
+    expect(own, id).toBeDefined()
+    expectSame(rates(id), rates(own!), id)
+    expect(speedPriceIsEstimated(id, 'standard')).toBe(false)
+  })
+
+  it('grok-4-fast goes down only by its alias to its own row', () => {
+    for (const id of ['grok-4-fast', 'cliproxy/grok-4-fast', 'grok-4-fast[1m]', 'grok-4-fast-20260416']) {
+      expectSame(rates(id), rates('grok-4-fast-reasoning'), id)
+    }
+  })
+
+  it('a speed id priced from its base never bills below the base', () => {
+    const ids = [...Object.keys(snapshot), ...Object.keys(fallback)]
+      .filter(k => /[-.](fast-mode|ultrafast|fast|priority)(?=$|[-.@[])/i.test(k.slice(k.lastIndexOf('/') + 1)))
+      .flatMap(k => [k, k.toUpperCase(), `cliproxy/${k}`, `${k}[1m]`])
+    expect(ids.length).toBeGreaterThan(500)
+    for (const id of ids) {
+      const base = id.replace(/[-.](fast-mode|ultrafast|fast|priority)(?=$|[-.@[])/i, '')
+      if (!getModelCosts(id) || !getModelCosts(base) || ownSnapshotRow(id)) continue
+      const [now, floor] = [rates(id), rates(base)]
+      expect(now.every((v, i) => v >= floor[i]! * (1 - 1e-9)), id).toBe(true)
+    }
+  })
+})
