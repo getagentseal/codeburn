@@ -159,11 +159,12 @@ function v2RowsToLegacyShape(rows: V2MessageRow[], extraParts?: Map<string, Part
     // OpenCode 2.4+ writes parts to `session_part` and leaves content empty;
     // those rows come before any inline content (upstream history order).
     const parts: PartData[] = [...(extraParts?.get(row.id) ?? [])]
+    const tableKeys = new Set(parts.map(p => JSON.stringify(p)))
     const content = payload['content']
     if (Array.isArray(content)) {
       for (const item of content) {
         const part = v2ContentItemToPart(item)
-        if (part) parts.push(part)
+        if (part && !tableKeys.has(JSON.stringify(part))) parts.push(part)
       }
     }
 
