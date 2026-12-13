@@ -1406,6 +1406,10 @@ program
         // snapshot taken under the other setting would keep serving the wrong
         // headline until something unrelated moved the corpus.
         includeGatewayInTotals: gatewayIncludedInTotals(),
+        // The payload's history window, streak and today/past split all turn
+        // over at local midnight, and none of them can be rebuilt without the
+        // parse. Named periods already move their range here; custom ones don't.
+        localDay: toDateString(new Date()),
       })
       // Optimize findings (the default; see --no-optimize) depend on mutable
       // project/config/prompt/hook state: ~/.claude and project-level
