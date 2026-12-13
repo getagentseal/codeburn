@@ -1500,7 +1500,8 @@ function lookupPrice(model: string): PricedModel | null {
 // the price data publishes a multiplier for; the other words are parts of model
 // names (gpt-4-turbo, llama-3.1-8b-instant) and never carry a multiplier, so a
 // tier word wins wherever it stands. Read from the last path segment after an
-// `@...` suffix and a `:tag` suffix are cut off; the base keeps those suffixes.
+// `@...` suffix and a `:thinking`/`:cloud` suffix are cut off; the base keeps
+// them. Any other `:tag` (`:batch`) prices on its own, so such an id is left as is.
 const TIER_WORD_RE = /[-.](fast-mode|ultrafast|fast|priority)(?=$|[-.[])/i
 const NAME_WORD_RE = /[-.](turbo|highspeed|instant|lightning)(?=$|[-.[])/i
 type SpeedTier = 'standard' | 'fast' | 'ultrafast'
@@ -1514,6 +1515,7 @@ function speedWordOf(model: string): SpeedWord | null {
   const at = leaf.indexOf('@')
   let core = at < 0 ? leaf : leaf.slice(0, at)
   const tag = /:\w+$/.exec(core)
+  if (tag && !/^:(thinking|cloud)$/i.test(tag[0])) return null
   if (tag) core = core.slice(0, tag.index)
   const tail = leaf.slice(core.length)
   const match = TIER_WORD_RE.exec(core) ?? NAME_WORD_RE.exec(core)
@@ -1530,7 +1532,7 @@ function speedWordOf(model: string): SpeedWord | null {
 }
 
 const keyHasWord = (key: string, word: string) =>
-  key.slice(key.lastIndexOf('/') + 1).replace(/@.*$/, '').replace(/:\w+$/, '').toLowerCase().split(/[-.]/).includes(word)
+  key.slice(key.lastIndexOf('/') + 1).replace(/@.*$/, '').replace(/:(thinking|cloud)$/i, '').toLowerCase().split(/[-.]/).includes(word)
 
 /// A resolved price. `ownTier` is the tier an own row of a speed id already
 /// is; `idTier` and `base` are set when the id is priced from its base row at

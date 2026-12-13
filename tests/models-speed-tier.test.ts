@@ -524,3 +524,12 @@ describe('speed ids: round 2 rulings', () => {
     expectSame(rates('gpt-5.5-fast'), rates('gpt-4o'), 'aliased after a lookup')
   })
 })
+
+describe('speed ids: a priced :tag is not decoration', () => {
+  it('an id with a :tag other than :thinking or :cloud keeps its figure, word or not', () => {
+    for (const id of ['gpt-4-turbo:batch', 'morph-v3-fast:batch', 'gpt-5.5-fast:batch']) {
+      expect(speedPriceIsEstimated(id, 'standard'), id).toBe(false)
+    }
+    expectSame(rates('gpt-5.5-fast:batch'), rates('gpt-5.5'), 'no word read past a priced tag')
+  })
+})
