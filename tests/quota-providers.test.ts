@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
@@ -127,6 +127,21 @@ describe('Claude quota', () => {
       expect(result.quota.connection).toBe('transientFailure')
       expect(result.quota.footerLines).toEqual([])
       expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('says the server turned the login down on a 401 within its life, and that it asked too often on a 429', async () => {
+      const keychain = vi.fn(async () => ({ status: 'found' as const, value: stored('unchanged', now() + HOUR) }))
+      const refused = await fetchClaudeQuota({ fetch: (async () => new Response('', { status: 401 })) as unknown as typeof fetch, readFile: noFile, keychain, allowKeychain: true, now })
+      const limited = await fetchClaudeQuota({ fetch: (async () => new Response('{}', { status: 429 })) as unknown as typeof fetch, readFile: noFile, keychain, allowKeychain: true, now })
+
+      expect(toCommandProvider('claude', 'Claude', refused.quota)).toMatchObject({
+        available: false, error: 'Temporarily unavailable.', state: 'unavailable',
+        message: 'Claude turned down its login, although the login has not expired. Run this again in a minute; if it still fails, sign in to Claude again.',
+      })
+      expect(toCommandProvider('claude', 'Claude', limited.quota)).toMatchObject({
+        available: false, error: 'Temporarily unavailable.', state: 'unavailable',
+        message: 'Claude answered that CodeBurn asked too often. Wait a few minutes, then run this again.',
+      })
     })
 
     it('re-reads the file for a file-backed credential and never touches the keychain', async () => {
@@ -569,5 +584,32 @@ describe('collectQuota claudeProfiles (#1523)', () => {
       if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIRS
       else process.env.CLAUDE_CONFIG_DIRS = previous
     }
+  })
+})
+
+describe('the home folder in a no-login message', () => {
+  const realPlatform = process.platform
+  const real = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+  const setPlatform = (value: string) => Object.defineProperty(process, 'platform', { value, configurable: true })
+  afterEach(() => {
+    setPlatform(realPlatform)
+    for (const [name, value] of Object.entries(real)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+
+  it('is shortened to ~ in any letter case on Windows, and only in its own case elsewhere', () => {
+    const home = join(tmpdir(), 'codeburn-tilde-home')
+    process.env.HOME = home
+    process.env.USERPROFILE = home
+    const dir = join(home.toUpperCase(), '.claude-work')
+    const signedOut: QuotaProvider = { provider: 'claude', connection: 'disconnected', planLabel: null, footerLines: [], primary: null, details: [] }
+    setPlatform('win32')
+    expect(toCommandProvider('claude', 'Claude', signedOut, dir).message)
+      .toBe(`No Claude Code login found in ~${dir.slice(home.length)}. Sign in with Claude Code, then run this again.`)
+    setPlatform('linux')
+    expect(toCommandProvider('claude', 'Claude', signedOut, dir).message)
+      .toBe(`No Claude Code login found in ${dir}. Sign in with Claude Code, then run this again.`)
   })
 })

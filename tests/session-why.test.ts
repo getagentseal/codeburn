@@ -6,7 +6,9 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { calculateCost, getModelCosts, loadPricing } from '../src/models.js'
-import { buildSessionWhy, partsOf, errorCause, findingText, fitWhyJson, redact, renderSessionWhyText, type SessionWhy, type WhyFinding, type WhyStep } from '../src/session-why.js'
+import { buildSessionWhy, partsOf, errorCause, findingText, fitWhyJson, redact, renderSessionWhyText, runSessionWhy, type SessionWhy, type WhyFinding, type WhyStep } from '../src/session-why.js'
+import { clearSessionCache, parseAllSessions } from '../src/parser.js'
+import { readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
 import { CLEARED, REDIRECTED } from './setup/env-isolation-vars.js'
 
 const SID = '0c4f6c1e-5a7b-4e43-9d0e-2b1f7a6c9e10'
@@ -166,6 +168,36 @@ describe('session cost diagnosis: reconciliation', () => {
     // `sessions` counts the injected hand-back as its own turn; the view folds it into prompt 2.
     expect(why.turns.length).toBe(row.turns - helpers(r => r.turns) - 1)
     expect(Math.abs(why.helperCost - helpers(r => r.cost))).toBeLessThan(1e-9)
+  })
+
+  it('reads a Claude session from its transcript, whatever an older reader stored', async () => {
+    vi.stubEnv('CLAUDE_CONFIG_DIR', join(home, '.claude'))
+    vi.stubEnv('CODEBURN_CACHE_DIR', join(home, '.cache', 'codeburn-older'))
+    vi.stubEnv('HOME', home)
+    vi.stubEnv('USERPROFILE', home)
+    try {
+      clearSessionCache()
+      await parseAllSessions(undefined, 'claude')
+      clearSessionCache()
+      const disk = await readCacheOnDisk()
+      const section = disk.providers['claude']!
+      for (const file of Object.values(section.files)) for (const t of file.turns) for (const c of t.calls) c.usage.outputTokens += 1000
+      section.envFingerprint = '0000000000000000'
+      await writeCacheOnDisk(disk)
+      clearSessionCache()
+      let out = ''
+      const write = vi.spyOn(process.stdout, 'write').mockImplementation(chunk => { out += String(chunk); return true })
+      const code = await runSessionWhy(SID, 'json')
+      write.mockRestore()
+      expect(code).toBe(0)
+      const payload = JSON.parse(out) as SessionWhy
+      expect(payload.cost).toBeCloseTo(why.cost, 12)
+      expect(payload.tokens).toEqual(why.tokens)
+      expect(payload.calls).toBe(why.calls)
+    } finally {
+      clearSessionCache()
+      vi.unstubAllEnvs()
+    }
   })
 
   it('prints the same payload through `sessions --id <id> --why --format json`, and text by default', () => {

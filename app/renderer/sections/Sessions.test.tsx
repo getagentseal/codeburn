@@ -321,6 +321,17 @@ describe('Sessions', () => {
     expect(screen.queryByRole('dialog', { name: /session details/i })).not.toBeInTheDocument()
   })
 
+  it('opens a Copilot session in the session view instead of the drawer', async () => {
+    const user = userEvent.setup()
+    getSessionWhy.mockReturnValue(new Promise(() => {}))
+    getSessions.mockResolvedValue([...rows, session({ sessionId: '6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d', project: 'cop-project', provider: 'copilot', cost: 1 })])
+    render(<Sessions period="30days" provider="all" />)
+    await screen.findByText(/^7 sessions/)
+    await user.click(screen.getByRole('button', { name: /cop\/project/ }))
+    expect(getSessionWhy).toHaveBeenCalledWith('6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d')
+    expect(screen.queryByRole('dialog', { name: /session details/i })).not.toBeInTheDocument()
+  })
+
   it('folds the token tiles behind a summary line and opens them on click', async () => {
     const user = userEvent.setup()
     getSessions.mockResolvedValue(rows)

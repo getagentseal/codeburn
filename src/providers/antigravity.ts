@@ -11,6 +11,7 @@ import https from 'https'
 import { extractBashCommands, printedIds, resultCommitIds, runsGitCommit } from '../bash-utils.js'
 import { getCodeburnCacheDir, readExistingTextFile } from '../cache-dir.js'
 import { flatString } from '../content-utils.js'
+import { callsView, continues, rescueEntries } from '../history-rescue.js'
 import { calculateCost, ownValue } from '../models.js'
 import { daemonHub } from '../quota/antigravity.js'
 import type { CachedCall, CachedFile } from '../session-cache.js'
@@ -549,6 +550,15 @@ async function adoptPreviousVersionCascade(cacheDir: string, state: AntigravityC
   return adopted
 }
 
+function rescueCascades(cacheDir: string, cascades: Array<[string, CachedCascade]>, reason: string): Promise<void> {
+  return rescueEntries(cacheDir, cascades.map(([id, cascade]) => ({ tool: 'antigravity', family: 'antigravity-results', version: CACHE_VERSION, path: id, reason, read: () => JSON.stringify(cascade) })))
+}
+
+// A re-read that does not carry on from the cached conversation.
+async function keepReplacedCascade(cacheDir: string, id: string, cached: CachedCascade | undefined, calls: ParsedProviderCall[]): Promise<void> {
+  if (cached && !continues('antigravity', callsView(cached.calls), callsView(calls))) await rescueCascades(cacheDir, [[id, cached]], 'source-replaced')
+}
+
 async function flushCache(liveCascadeIds?: Set<string>, cacheDir = currentCacheDir()): Promise<void> {
   const state = cacheStates.get(cacheDir)
   if (!state) return
@@ -559,11 +569,11 @@ async function flushCache(liveCascadeIds?: Set<string>, cacheDir = currentCacheD
   // dirty writes. Mark the cache dirty when an eviction happens so the
   // file write below proceeds.
   if (liveCascadeIds) {
-    for (const id of Object.keys(memCache.cascades)) {
-      if (!liveCascadeIds.has(id)) {
-        delete memCache.cascades[id]
-        state.dirty = true
-      }
+    const gone = Object.keys(memCache.cascades).filter(id => !liveCascadeIds.has(id))
+    await rescueCascades(cacheDir, gone.map(id => [id, memCache.cascades[id]!]), 'conversation-gone')
+    for (const id of gone) {
+      delete memCache.cascades[id]
+      state.dirty = true
     }
   }
   if (!state.dirty) return
@@ -2151,6 +2161,7 @@ export async function snapshotAntigravityStatusLinePayload(input: unknown): Prom
     const userMessage = await extractAntigravityUserPrompt(cascadeId, source.path)
     const snapshotCalls = buildCallsFromGeneratorMetadata(cascadeId, metadata, modelMap, userMessage)
     assignStableTimestamps(snapshotCalls, cached?.calls, new Date(s.mtimeMs).toISOString())
+    await keepReplacedCascade(cacheDir, cascadeId, cached, snapshotCalls)
     cache.cascades[cascadeId] = {
       mtimeMs: s.mtimeMs,
       sizeBytes: s.size,
@@ -2659,6 +2670,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
           applyAntigravityProject(call, source, placed)
         }
 
+        await keepReplacedCascade(currentCacheDir(), cascadeId, cached, sqliteResults)
         cache.cascades[cascadeId] = {
           mtimeMs: s.mtimeMs,
           sizeBytes: s.size,
@@ -2716,6 +2728,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
         applyAntigravityProject(call, source, workspace)
       }
 
+      await keepReplacedCascade(currentCacheDir(), cascadeId, cached, results)
       cache.cascades[cascadeId] = {
         mtimeMs: s.mtimeMs,
         sizeBytes: s.size,

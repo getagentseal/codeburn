@@ -1285,6 +1285,7 @@ program
   .option('--days <dates>', 'Comma-separated dates (YYYY-MM-DD) for multi-day selection')
   .option('--no-optimize', 'Skip optimize findings (menubar-json only, faster)')
   .option('--no-timeline', 'Skip the granular timeline (menubar-json only, faster)')
+  .option('--no-pull-requests', 'Skip the pull request list (menubar-json only, faster)')
   .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertFormat(opts.format, ['terminal', 'menubar-json', 'json'], 'status')
@@ -1352,6 +1353,9 @@ program
         optimize: opts.optimize !== false,
         timeline: opts.timeline !== false,
         claudeConfigSourceId: opts.claudeConfigSource ?? null,
+        // Only when skipped, so the default query key (and every stored
+        // snapshot written under it) stays exactly as before the flag existed.
+        ...(opts.pullRequests === false ? { pullRequests: false } : {}),
       }
       // The selector renders source labels/options derived from ordered Claude
       // roots, including idle sources. Config order can change those labels
@@ -3198,8 +3202,8 @@ program
   .option('--by-work-unit', 'Group sessions into provider-recorded work units: one row per orchestration root with its delegated children folded beneath')
   .option('--contributions', 'JSON only: attach per-session contribution segments (day, category, branch, model, PR) to each row')
   .option('--part <i/n>', 'With --contributions: only slice i of n (0-based), as {index, row} entries in report order')
-  .option('--id <id>', 'With --why: the Claude Code or Antigravity session to explain')
-  .option('--why', 'Explain why one session cost what it did: findings, spend by prompt, steps (needs --id; Claude Code, or Antigravity from its stored data)')
+  .option('--id <id>', 'With --why: the Claude Code, Antigravity or Copilot session to explain')
+  .option('--why', 'Explain why one session cost what it did: findings, spend by prompt, steps (needs --id; Claude Code, or Antigravity and Copilot from their stored data)')
   .option('--no-pager', 'Print the complete table directly instead of opening the interactive browser')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
@@ -3508,20 +3512,21 @@ program
 
 program
   .command('claude-accounts [action] [folder] [label]')
-  .description('Claude accounts `quota` shows: listed config folders and remembered accounts. claude-accounts list, add <folder> [label], remove <folder|account>, rename <folder|account> <label>')
-  .action(async (action?: string, folder?: string, label?: string) => {
+  .description('Claude accounts `quota` shows: listed config folders and remembered accounts. The listed folders are also the ones the usage reports read. claude-accounts list, add <folder> [label], remove <folder|account> [--yes], rename <folder|account> <label>')
+  .option('--yes', 'With remove: remove the default ~/.claude or the last listed folder')
+  .action(async (action: string | undefined, folder: string | undefined, label: string | undefined, opts: { yes?: boolean }) => {
     const { addClaudeAccount, claudeAccountsListing, cleanLabel, cleanText, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
     try {
       if (!action || action === 'list') {
         console.log(`\n  Claude accounts:\n${await claudeAccountsListing()}`)
       } else if (action === 'add' && folder) {
-        console.log(`\n  Added ${cleanText(await addClaudeAccount(folder, label))}`)
+        console.log(`\n  ${await addClaudeAccount(folder, label)}`)
       } else if (action === 'remove' && folder) {
-        console.log(`\n  Removed ${cleanText(await removeClaudeAccount(folder))}`)
+        console.log(`\n  ${await removeClaudeAccount(folder, { yes: opts.yes })}`)
       } else if (action === 'rename' && folder && label) {
         console.log(`\n  ${cleanText(await renameClaudeAccount(folder, label))} is now "${cleanLabel(label)}"`)
       } else {
-        console.error('\n  Usage: codeburn claude-accounts list | add <folder> [label] | remove <folder|account> | rename <folder|account> <label>\n')
+        console.error('\n  Usage: codeburn claude-accounts list | add <folder> [label] | remove <folder|account> [--yes] | rename <folder|account> <label>\n')
         process.exitCode = 1
         return
       }

@@ -16,11 +16,11 @@ import { codeburn, normalizeCliError } from '../lib/ipc'
 import { added, at, context, formatStepDuration, type ModelStep, offset, type Request, requestsOf, span, storyMarkdown, storyOf, type StoryKind, tookOf, type ToolRef, toolName } from '../lib/story'
 import type { CliError, SessionDrillRow, SessionWhy, WhyAgent, WhyFinding, WhyParts, WhyPrWork, WhyStep, WhyTokens, WhyTurn } from '../lib/types'
 
-/** Claude Code main sessions are `<uuid>.jsonl` and Antigravity conversations `<uuid>.db`; `--why` resolves those. */
+/** Claude Code main sessions are `<uuid>.jsonl`, Antigravity conversations `<uuid>.db` and Copilot CLI sessions `<uuid>/events.jsonl`; `--why` resolves those. */
 const CLAUDE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function hasSessionView(row: SessionDrillRow): boolean {
-  return (row.provider === 'claude' || row.provider === 'antigravity') && !row.isSidechain && CLAUDE_SESSION_ID.test(row.sessionId)
+  return (row.provider === 'claude' || row.provider === 'antigravity' || row.provider === 'copilot') && !row.isSidechain && CLAUDE_SESSION_ID.test(row.sessionId)
 }
 
 const FINDINGS_SHOWN = 5

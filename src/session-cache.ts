@@ -6,6 +6,7 @@ import { StringDecoder } from 'string_decoder'
 
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
+import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
@@ -84,9 +85,15 @@ export type CachedCall = {
   // Copilot session-store rows only: the store's `initiator` label when
   // present. See ParsedProviderCall.initiator.
   initiator?: string
+  // See ParsedProviderCall.compactions and promptAt.
+  compactions?: string[]
+  promptAt?: string
   // Copilot CLI journal events only. See ParsedProviderCall.apiCallId.
   apiCallId?: string
   interactionKey?: string
+  helperRun?: string
+  // Copilot store rows, at serve time only: the served call the row pairs with.
+  twinOf?: string
   // Hermes observation-time deltas persist this so a warm read does not
   // depend on the `:obs:` key regex alone. Copilot still assigns the flag
   // at serve time and does not persist it.
@@ -574,7 +581,11 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cli-tool-steps-v1: CLI calls keep each tool request with its file or
   // command, step outcomes, times and result sizes, lines changed, the
   // session folder, each call's branch, helper types by agentId and user aborts.
-  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1-api-call-ids-v1-cli-tool-steps-v1',
+  // helper-run-v1: a CLI helper call keeps an opaque id of the run that made it.
+  // cli-call-project-v1: CLI calls keep the session's project name.
+  // cli-compactions-v1: a CLI session keeps the stamp of each compaction its
+  // journal records, and a prompt's first call the time the prompt was sent.
+  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1-api-call-ids-v1-cli-tool-steps-v1-helper-run-v1-cli-call-project-v1-cli-compactions-v1',
   // authoritative-usage-v4: persist one Grok session call from top-level
   // authoritative totals, use modelUsage only for priced attribution, clamp
   // reasoning per record, and label mixed sessions estimated.
@@ -963,6 +974,11 @@ type CacheState = {
   /** Every cached file with a call in this range is held in full; null when
    *  nothing was stubbed. */
   covered: { startMs: number; endMs: number } | null
+  /** provider -> path -> why: entries dropped since the last save, kept by the
+   *  next save from the piece that still holds them. A replaced entry (its
+   *  source re-read in full) is kept only when the re-read lost a call it held;
+   *  `prior` is the entry as loaded, when it was in memory. */
+  evicted: Map<string, Map<string, { reason: string; replaced?: { prior: CachedFile | undefined } }>>
 }
 const cacheStates = new WeakMap<SessionCache, CacheState>()
 
@@ -982,6 +998,7 @@ function stateOf(cache: SessionCache): CacheState {
       hidden: new Map(),
       seq: new WeakMap(),
       covered: null,
+      evicted: new Map(),
     }
     cacheStates.set(cache, state)
   }
@@ -1000,6 +1017,29 @@ function markPathDirty(state: CacheState, provider: string, path: string): void 
  *  file (a write, a delete or a re-parse); omitting it dirties every file. */
 export function markCacheDirty(cache: SessionCache, provider: string, filePath?: string): void {
   markPathDirty(stateOf(cache), provider, filePath ?? ALL_PATHS)
+}
+
+/** Record that `path` leaves `provider`'s cache for good (its source is gone),
+ *  so the next save keeps its stored copy in the history rescue area. */
+export function noteCacheEviction(cache: SessionCache, provider: string, path: string, reason: string): void {
+  notePath(cache, provider, path, { reason })
+}
+
+/** Record that `path` is about to be re-read in full, replacing its entry
+ *  (`prior`, when held in memory). The next save keeps the stored copy when the
+ *  new entry lacks a call the old one held: the source shrank, was emptied or
+ *  was replaced. Comparing keys needs no read unless `prior` was not loaded. */
+export function noteCacheReplacement(cache: SessionCache, provider: string, path: string, prior: CachedFile | undefined): void {
+  const held = stateOf(cache).evicted.get(provider)?.get(path)
+  if (held?.replaced) return
+  notePath(cache, provider, path, { reason: 'source-replaced', replaced: { prior } })
+}
+
+function notePath(cache: SessionCache, provider: string, path: string, note: { reason: string; replaced?: { prior: CachedFile | undefined } }): void {
+  const evicted = stateOf(cache).evicted
+  let paths = evicted.get(provider)
+  if (!paths) { paths = new Map(); evicted.set(provider, paths) }
+  paths.set(path, note)
 }
 
 /** True when any provider section changed since the last save. */
@@ -1354,8 +1394,12 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalNum(o['requestMultiplier'])
     && isOptionalString(o['compactedAt'])
     && isOptionalString(o['initiator'])
+    && (o['compactions'] === undefined || isStringArray(o['compactions']))
+    && isOptionalString(o['promptAt'])
     && isOptionalString(o['apiCallId'])
     && isOptionalString(o['interactionKey'])
+    && isOptionalString(o['helperRun'])
+    && isOptionalString(o['twinOf'])
     && isStringArray(o['tools'])
     && isStringArray(o['bashCommands'])
     && isStringArray(o['skills'])
@@ -2254,7 +2298,7 @@ async function migrateMonthShardCache(dir: string): Promise<boolean> {
     for (const name of written) await retryCacheFileMutation(() => unlink(join(dir, name)))
     return false
   }
-  await retryCacheFileMutation(() => rm(v9, { recursive: true, force: true }))
+  await retireOldLayout(v9, 9, () => rm(v9, { recursive: true, force: true }))
   return true
 }
 
@@ -2279,7 +2323,7 @@ async function migrateProviderShardCache(): Promise<SessionCache | null> {
       if (validateProviderSection(parsed)) cache.providers[provider] = parsed
     } catch { /* one unreadable v8 shard costs that provider, as it already did */ }
   }))
-  return publishRelaidCache(cache, () => rm(dir, { recursive: true, force: true }))
+  return publishRelaidCache(cache, () => retireOldLayout(dir, 8, () => rm(dir, { recursive: true, force: true })))
 }
 
 // One-time, lossless re-layout of the v7 single-file cache. v7 never wrote a
@@ -2295,8 +2339,14 @@ async function migrateSingleFileCache(): Promise<SessionCache | null> {
   if (!validateCache(parsed, 7)) return null
   return publishRelaidCache(
     { version: CACHE_VERSION, providers: parsed.providers, complete: parsed.complete === true },
-    () => unlink(v7Path),
+    () => retireOldLayout(v7Path, 7, () => unlink(v7Path)),
   )
+}
+
+// A superseded layout can hold entries the re-layout did not carry (one that
+// failed validation), so it moves to the rescue area instead of being deleted.
+function retireOldLayout(path: string, version: number, remove: () => Promise<unknown>): Promise<void> {
+  return rescueFiles(getCodeburnCacheDir(), [path], { family: 'session-cache', version, reason: 'superseded' }, () => retryCacheFileMutation(async () => { await remove() }))
 }
 
 // Every section is marked dirty so the save writes every piece; the old layout
@@ -2428,7 +2478,7 @@ function nextOrder(base: Map<string, IndexRow>, rows: Map<string, IndexRow>, loa
 // piece, the rest come from memory. A piece whose lines all come out the same
 // keeps its published name (#1032). Returns each written row's byte span; a
 // row the published piece no longer holds has none.
-async function writePiece(dir: string, provider: string, day: string, from: string | undefined, rows: Array<[string, IndexRow]>, files: Record<string, CachedFile>, fromMemory: Map<string, IndexRow>, written: string[]): Promise<{ name: string; spans: Map<string, [number, number]> }> {
+async function writePiece(dir: string, provider: string, day: string, from: string | undefined, rows: Array<[string, IndexRow]>, files: Record<string, CachedFile>, fromMemory: Map<string, IndexRow>, written: string[], capture?: Map<string, string | undefined>): Promise<{ name: string; spans: Map<string, [number, number]> }> {
   const copied = new Map<string, IndexRow>()
   const pending = new Map<string, CachedFile>()
   for (const [path, row] of rows) {
@@ -2443,6 +2493,7 @@ async function writePiece(dir: string, provider: string, day: string, from: stri
     if (from) {
       try {
         for await (const line of shardLines(join(dir, from))) {
+          if (capture?.has(line.key)) capture.set(line.key, line.value)
           const file = pending.get(line.key)
           const row = copied.get(line.key)
           if (file) {
@@ -2491,7 +2542,7 @@ type ProviderSave = ProviderBase & { retire: string[]; lost: Set<string> }
 
 // One provider's part of a save: rows changed in memory (dirty paths) over the
 // rows of `base`, the pieces those changes touch rewritten, the rest kept.
-async function saveProvider(dir: string, state: CacheState, cache: SessionCache, provider: string, section: ProviderSection, base: ProviderBase, reset: boolean, written: string[]): Promise<ProviderSave> {
+async function saveProvider(dir: string, state: CacheState, cache: SessionCache, provider: string, section: ProviderSection, base: ProviderBase, reset: boolean, written: string[], capture?: Map<string, string | undefined>): Promise<ProviderSave> {
   const dirty = state.dirtyPaths.get(provider)
   const all = dirty?.has(ALL_PATHS) === true
   const isDirty = (path: string): boolean => all || dirty?.has(path) === true
@@ -2528,7 +2579,7 @@ async function saveProvider(dir: string, state: CacheState, cache: SessionCache,
   for (const [day, dayRows] of byDay) {
     const from = priorPieces[day]
     if (from && !touched.has(day)) { pieces[day] = from; continue }
-    const piece = await writePiece(dir, provider, day, from, dayRows, section.files, fromMemory, written)
+    const piece = await writePiece(dir, provider, day, from, dayRows, section.files, fromMemory, written, capture)
     pieces[day] = piece.name
     if (from && piece.name !== from) retire.push(from)
     for (const [path] of dayRows) {
@@ -2562,6 +2613,96 @@ async function saveProvider(dir: string, state: CacheState, cache: SessionCache,
   return { index, pieces, rows: finalRows, hash, retire, lost }
 }
 
+// The entries a save must keep, by provider: every one noted as evicted that
+// is still gone, and every replaced one whose re-read does not carry on from
+// it. Decided from memory where the old entry was loaded; otherwise its stored
+// text decides, so it is wanted too. The save fills in each stored text as it
+// streams the pieces it rewrites anyway, so keeping them costs no extra read.
+function textsToKeep(state: CacheState, cache: SessionCache): Map<string, Map<string, string | undefined>> {
+  const out = new Map<string, Map<string, string | undefined>>()
+  for (const [provider, paths] of state.evicted) {
+    const stubs = stubsOf(state, cache, provider)
+    const wanted = new Map<string, string | undefined>()
+    for (const [path, { replaced }] of paths) {
+      const current = cache.providers[provider]?.files[path]
+      if (replaced ? replaced.prior && entryContinues(provider, replaced.prior, current) : current || stubs?.has(path)) continue
+      wanted.set(path, undefined)
+    }
+    if (wanted.size > 0) out.set(provider, wanted)
+  }
+  return out
+}
+
+// Kept before the envelope that drops them is published. A text the save did
+// not stream (its piece was retired whole, or the section was reset) is read
+// from the piece the base names, one open per piece. An entry the base does not
+// hold (another process already dropped it, or it was never saved) has
+// nothing to keep.
+async function rescueEvicted(dir: string, cache: SessionCache, bases: Map<string, ProviderBase>, captures: Map<string, Map<string, string | undefined>>): Promise<void> {
+  const entries: EvictedEntry[] = []
+  for (const [provider, wanted] of captures) {
+    const base = bases.get(provider)
+    const state = stateOf(cache)
+    const unread = new Map<string, Array<[string, IndexRow]>>()
+    for (const [path, text] of wanted) {
+      const row = base?.rows.get(path)
+      const piece = row && base!.pieces[row.day]
+      if (text === undefined && row && piece) pushTo(unread, piece, [path, row])
+    }
+    for (const [piece, rows] of unread) for (const [path, text] of await readMemberTexts(join(dir, piece), rows)) wanted.set(path, text)
+    for (const [path, text] of wanted) {
+      if (!base?.rows.has(path)) continue
+      const note = state.evicted.get(provider)?.get(path)
+      if (note?.replaced && !note.replaced.prior && text !== undefined) {
+        try {
+          if (entryContinues(provider, JSON.parse(text) as CachedFile, cache.providers[provider]?.files[path])) continue
+        } catch { /* unreadable as an entry: kept as stored */ }
+      }
+      entries.push({ tool: provider, family: 'session-cache', version: CACHE_VERSION, path, reason: note?.reason ?? 'source-gone', read: () => { if (text === undefined) throw new Error('stored entry unreadable'); return text } })
+    }
+  }
+  if (entries.length > 0) await rescueEntries(dirname(dir), entries)
+}
+
+async function readMemberTexts(piece: string, rows: Array<[string, IndexRow]>): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  try {
+    const handle = await open(piece, 'r')
+    try {
+      for (const [path, row] of rows) {
+        const buf = Buffer.alloc(row.length)
+        const { bytesRead } = await handle.read(buf, 0, row.length, row.offset)
+        const split = bytesRead === row.length ? splitMemberLine(buf.toString('utf-8')) : null
+        if (split && split[0] === path) out.set(path, split[1])
+      }
+    } finally {
+      await handle.close()
+    }
+  } catch { /* unreadable: each wanted entry is counted as a failed rescue */ }
+  return out
+}
+
+function entryView(file: CachedFile | undefined): ConversationView {
+  const turns = file?.turns ?? []
+  return {
+    calls: turns.flatMap(turn => turn.calls.map(c => ({
+      key: c.deduplicationKey,
+      model: c.model,
+      timestamp: c.timestamp,
+      tokens: [c.usage.inputTokens, c.usage.outputTokens, c.usage.cacheCreationInputTokens, c.usage.cacheReadInputTokens, c.usage.cachedInputTokens, c.usage.reasoningTokens, c.usage.webSearchRequests, c.usage.cacheCreationOneHourTokens],
+    }))),
+    starts: turns,
+  }
+}
+
+function entryContinues(provider: string, before: CachedFile, after: CachedFile | undefined): boolean {
+  try {
+    return continues(provider, entryView(before), entryView(after))
+  } catch {
+    return false
+  }
+}
+
 export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Promise<boolean>): Promise<boolean> {
   const dir = sessionCacheDir()
   if (!existsSync(dir)) await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -2576,6 +2717,8 @@ export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Pr
       const live = await readEnvelope(dir)
       const rebased = live !== null && live.nonce !== state.nonce
       const saves = new Map<string, ProviderSave>()
+      const bases = new Map<string, ProviderBase>()
+      const captures = textsToKeep(state, cache)
       for (const [provider, section] of Object.entries(cache.providers)) {
         const base = rebased
           ? await readIndex(dir, live!.providers[provider]?.index) ?? emptyBase()
@@ -2584,8 +2727,10 @@ export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Pr
         // A fingerprint change discards the section outright (see
         // getOrCreateProviderSection), so nothing is carried from the base.
         const reset = baseFingerprint !== undefined && baseFingerprint !== section.envFingerprint
-        saves.set(provider, await saveProvider(dir, state, cache, provider, section, base, reset, written))
+        saves.set(provider, await saveProvider(dir, state, cache, provider, section, base, reset, written, captures.get(provider)))
+        bases.set(provider, base)
       }
+      await rescueEvicted(dir, cache, bases, captures)
 
       // One optimistic retry when a publish landed while this one was being
       // built: redone from that publish. The remaining window is the envelope
@@ -2630,14 +2775,18 @@ export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Pr
       // by cleanupOrphanedTempFiles.
       const retired = new Set<string>()
       for (const save of saves.values()) for (const name of save.retire) retired.add(name)
+      // A provider no longer saved (a retired one) takes its cached sessions
+      // with it, so its files move to the rescue area rather than being deleted.
+      const dropped: string[] = []
       for (const [provider, base] of state.base) {
         if (saves.has(provider)) continue
-        if (base.index) retired.add(base.index)
-        for (const name of Object.values(base.pieces)) retired.add(name)
+        if (base.index) dropped.push(base.index)
+        for (const name of Object.values(base.pieces)) dropped.push(name, keysFileName(name))
       }
 
       state.dirty = false
       state.dirtyPaths.clear()
+      state.evicted.clear()
       state.base.clear()
       state.fingerprints.clear()
       state.nonce = envelope.nonce
@@ -2666,6 +2815,7 @@ export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Pr
         await retryCacheFileMutation(() => unlink(join(dir, name)))
         if (!name.startsWith('index.')) await retryCacheFileMutation(() => unlink(join(dir, keysFileName(name))))
       }
+      await rescueFiles(dirname(dir), dropped.map(name => join(dir, name)), { family: 'session-cache', version: CACHE_VERSION, reason: 'provider-retired' }, path => retryCacheFileMutation(() => unlink(path)))
       return true
     } catch (err) {
       for (const name of written) await retryCacheFileMutation(() => unlink(join(dir, name)))
@@ -2941,12 +3091,15 @@ export async function cleanupOrphanedTempFiles(): Promise<void> {
     // the old layout is a separate, unsynchronised step, so a crash in between
     // leaves 100MB+ of superseded cache behind forever. Age-guarded for the
     // same reason the piece sweep is: an OLD binary may still be writing there.
-    await unlinkIfOlderThan(join(getCodeburnCacheDir(), priorCacheFile(7)), UNREFERENCED_SHARD_MAX_AGE_MS, now)
-    for (const name of [PRIOR_SHARD_DIR_NAME, MONTH_SHARD_DIR_NAME]) {
+    const v7 = join(getCodeburnCacheDir(), priorCacheFile(7))
+    try {
+      if (now - (await stat(v7)).mtimeMs > UNREFERENCED_SHARD_MAX_AGE_MS) await retireOldLayout(v7, 7, () => unlink(v7))
+    } catch {}
+    for (const [name, version] of [[PRIOR_SHARD_DIR_NAME, 8], [MONTH_SHARD_DIR_NAME, 9]] as const) {
       const old = join(getCodeburnCacheDir(), name)
       try {
         const s = await stat(join(old, ENVELOPE_FILE))
-        if (now - s.mtimeMs > UNREFERENCED_SHARD_MAX_AGE_MS) await rm(old, { recursive: true, force: true })
+        if (now - s.mtimeMs > UNREFERENCED_SHARD_MAX_AGE_MS) await retireOldLayout(old, version, () => rm(old, { recursive: true, force: true }))
       } catch {}
     }
   }

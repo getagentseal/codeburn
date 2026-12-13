@@ -56,6 +56,8 @@ import {
   markCacheDirty,
   markProviderComplete,
   monthScopeForRange,
+  noteCacheEviction,
+  noteCacheReplacement,
   type CacheLoadScope,
   reconcileFile,
   saveCache,
@@ -2515,6 +2517,7 @@ async function scanProjectDirs(
       filesParsedFromSource++
       // Marked here, not after the re-parse: an unreadable file `continue`s out
       // below, and the deletion would otherwise live only in memory.
+      if (!append) noteCacheReplacement(diskCache, 'claude', filePath, section.files[filePath])
       delete section.files[filePath]
       markCacheDirty(diskCache, 'claude', filePath)
 
@@ -2734,10 +2737,12 @@ async function scanProjectDirs(
       if (wslStatus === 'not-wsl' && dirs.length === 0) continue
       delete section.files[cachedPath]
       markCacheDirty(diskCache, 'claude', cachedPath)
+      noteCacheEviction(diskCache, 'claude', cachedPath, 'source-gone')
     }
     for (const [cachedPath, stub] of stubs ?? []) {
       if (allDiscoveredFiles.has(cachedPath) || stub.hasPr || dirs.length === 0) continue
       evictCacheStub(diskCache, 'claude', cachedPath)
+      noteCacheEviction(diskCache, 'claude', cachedPath, 'source-gone')
     }
   }
 
@@ -3049,8 +3054,11 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.requestMultiplier != null ? { requestMultiplier: call.requestMultiplier } : {}),
     ...(call.compactedAt ? { compactedAt: call.compactedAt } : {}),
     ...(call.initiator ? { initiator: call.initiator } : {}),
+    ...(call.compactions ? { compactions: call.compactions } : {}),
+    ...(call.promptAt ? { promptAt: call.promptAt } : {}),
     ...(call.apiCallId ? { apiCallId: call.apiCallId } : {}),
     ...(call.interactionKey ? { interactionKey: call.interactionKey } : {}),
+    ...(call.helperRun ? { helperRun: call.helperRun } : {}),
     ...(call.supplementaryAccounting ? { supplementaryAccounting: true } : {}),
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
@@ -3187,6 +3195,13 @@ function providerCallsToCachedTurns(calls: ParsedProviderCall[]): CachedTurn[] {
   return turns
 }
 
+// Copilot stamps a served call records, for the session view only: the
+// compactions (a store compaction row its own time, a CLI journal call its
+// session's events) and when the prompt it takes was sent. They stay off the
+// call, so no output of calls carries them.
+const callStamps = new WeakMap<ParsedApiCall, { compactions?: string[]; promptAt?: string }>()
+export const viewStampsOf = (call: ParsedApiCall): { compactions?: string[]; promptAt?: string } => callStamps.get(call) ?? {}
+
 export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   const u = call.usage
   // Cache-rehydration twin of the fresh-parse pricing in
@@ -3243,6 +3258,8 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     ...(call.failure ? { failure: call.failure } : {}),
     ...(call.projectFromSteps ? { projectFromSteps: true as const } : {}),
     ...(call.generationMs !== undefined ? { generationMs: call.generationMs } : {}),
+    ...(call.helperRun ? { helperRun: call.helperRun } : {}),
+    ...(call.twinOf ? { twinOf: call.twinOf } : {}),
     ...(call.locAdded ? { locAdded: call.locAdded } : {}),
     ...(call.locRemoved ? { locRemoved: call.locRemoved } : {}),
     ...(call.interrupted ? { interrupted: true } : {}),
@@ -3268,6 +3285,8 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     apiCall.estimatedCostUSD = Math.min(apiCall.costUSD, Math.max(0, costUSD - priceAt(discounted, 0)))
   }
   if (costUSD < listCostUSD && !apiCall.isLocalSavings) apiCall.listCostUSD = listCostUSD
+  const compactions = call.initiator === 'compaction' ? [call.timestamp] : call.compactions
+  if (compactions || call.promptAt) callStamps.set(apiCall, { compactions, promptAt: call.promptAt })
   return apiCall
 }
 
@@ -3424,7 +3443,14 @@ function foldCopilotSupplementaryTurns(
       }
     }
   }
-  if (!hasSupplementary) return turns
+  // A store compaction row is a call of the prompt it ran in, not a turn: it
+  // anchors the fold as any call does, then joins its prompt with what it
+  // anchored. Without prompts it stays as it was.
+  const rows = turns.some(isCopilotPrompt) ? turns.filter(t => t.assistantCalls.length > 0 && t.assistantCalls.every(isCopilotCompactionRow)) : []
+  if (!hasSupplementary && rows.length === 0) return turns
+  return joinCopilotCompactionRows(hasSupplementary ? foldCopilotFloatingTurns(turns) : turns, rows)
+}
+function foldCopilotFloatingTurns(turns: ClassifiedTurn[]): ClassifiedTurn[] {
   const anchored: ClassifiedTurn[] = []
   const floating: ClassifiedTurn[] = []
   for (const t of turns) {
@@ -3483,6 +3509,46 @@ function foldCopilotSupplementaryTurns(
     }
   }
   return kept
+}
+const isCopilotStoreRow = (c: ParsedApiCall) => c.deduplicationKey.startsWith('copilot-store:')
+const isCopilotCompactionRow = (c: ParsedApiCall) => isCopilotStoreRow(c) && viewStampsOf(c).compactions !== undefined
+const isCopilotPrompt = (t: ClassifiedTurn) => t.assistantCalls.some(isCopilotPromptCall)
+// A prompt starts at the earlier of its send time and its first call. Store
+// rows and accounting calls count as neither: the fold may have filed another
+// prompt's here.
+const isCopilotPromptCall = (c: ParsedApiCall) => !isCopilotStoreRow(c) && !c.supplementaryAccounting
+export const copilotPromptSpan = (t: { timestamp: string; assistantCalls: ParsedApiCall[] }) => ({
+  start: Math.min(...[t.timestamp, ...t.assistantCalls.flatMap(c => [c.helperRun || !isCopilotPromptCall(c) ? '' : c.timestamp, viewStampsOf(c).promptAt ?? ''])].map(Date.parse).filter(Number.isFinite)),
+  calls: t.assistantCalls.filter(isCopilotPromptCall).map(c => Date.parse(c.timestamp)).filter(Number.isFinite),
+})
+// A compaction belongs to the prompt making the first call after it (its own
+// or its helpers'), if that prompt had started by then; else to the last
+// prompt started by then; else to the first.
+export function compactionPrompt<T extends { start: number; calls: number[] }>(prompts: readonly T[], at: number): T | undefined {
+  const next = prompts.map(p => ({ p, call: Math.min(...p.calls.filter(ts => ts > at)) })).sort((a, b) => a.call - b.call)[0]
+  if (next && next.call < Infinity && next.p.start <= at) return next.p
+  const byStart = [...prompts].sort((a, b) => a.start - b.start)
+  return [...byStart].reverse().find(p => p.start <= at) ?? byStart[0]
+}
+function joinCopilotCompactionRows(turns: ClassifiedTurn[], rows: ClassifiedTurn[]): ClassifiedTurn[] {
+  if (rows.length === 0) return turns
+  const prompts = turns.filter(isCopilotPrompt).map(turn => ({ turn, ...copilotPromptSpan(turn) }))
+  const holder = new Map(turns.flatMap(t => t.assistantCalls.map(c => [c.deduplicationKey, t] as const)))
+  const sameDay = (t: ClassifiedTurn, ts: string) => localDayKey(Date.parse(t.timestamp)) === localDayKey(Date.parse(ts))
+  const joined = new Set<ClassifiedTurn>()
+  for (const row of rows) {
+    const owner = compactionPrompt(prompts, Date.parse(row.timestamp))?.turn
+    // Same local day only, as the fold: a turn's category cost sits on its day.
+    if (!owner || !sameDay(owner, row.timestamp)) continue
+    // A paired row the compaction row anchored goes to its call's prompt.
+    for (const c of row.assistantCalls) {
+      const of = c.twinOf ? holder.get(c.twinOf) : undefined
+      const to = of && of !== row && sameDay(of, c.timestamp) ? of : owner
+      to.assistantCalls = [...to.assistantCalls, c]
+    }
+    joined.add(row)
+  }
+  return joined.size ? turns.filter(t => !joined.has(t)) : turns
 }
 
 // ── Cache-Aware Parsing Helpers ────────────────────────────────────────
@@ -3668,6 +3734,10 @@ function getOrCreateProviderSection(cache: SessionCache, provider: string): Prov
       if (!existsSync(path)) section.files[path] = file
     }
   }
+  // What the new section leaves behind of a gone source is the last copy.
+  for (const path of Object.keys(existing?.files ?? {})) {
+    if (!section.files[path] && !existsSync(path)) noteCacheEviction(cache, provider, path, 'fingerprint-change')
+  }
   cache.providers[provider] = section
   markCacheDirty(cache, provider)
   return section
@@ -3827,6 +3897,7 @@ export type ScanProgressEvent =
 
 export function emitScanProgress(event: ScanProgressEvent): void {
   if (process.env['CODEBURN_PROGRESS'] !== '1') return
+  lastProgressAt = Date.now()
   try { process.stderr.write(`${PROGRESS_LINE_PREFIX}${JSON.stringify(event)}\n`) } catch { /* stderr closed */ }
 }
 
@@ -3837,12 +3908,21 @@ export function emitScanProgress(event: ScanProgressEvent): void {
 const PROGRESS_KEEPALIVE_MS = 10_000
 let keepaliveTimer: ReturnType<typeof setInterval> | null = null
 let keepaliveDepth = 0
+let lastProgressAt = 0
 
 export function startProgressKeepalive(): void {
   keepaliveDepth += 1
   if (keepaliveTimer || process.env['CODEBURN_PROGRESS'] !== '1') return
   keepaliveTimer = setInterval(() => emitScanProgress({ kind: 'keepalive' }), PROGRESS_KEEPALIVE_MS)
   keepaliveTimer.unref?.()
+  lastProgressAt = Date.now()
+}
+
+// The timer cannot fire while synchronous work holds the event loop (yield's
+// git calls ran 76s without a beat), so such work calls this between steps.
+// Only between them: a step that hangs must still look dead to the watchdog.
+export function beatProgressIfDue(): void {
+  if (keepaliveTimer && Date.now() - lastProgressAt >= PROGRESS_KEEPALIVE_MS) emitScanProgress({ kind: 'keepalive' })
 }
 
 export function stopProgressKeepalive(): void {
@@ -4222,6 +4302,7 @@ export async function parseProviderSources(
       // that pruned-away data is preserved for monotonic monthly totals.
       const priorEntry = section.files[source.path]
       if (!(source.durable ?? provider.durableSources) && !clearedPaths.has(source.path)) {
+        noteCacheReplacement(diskCache, providerName, source.path, priorEntry)
         delete section.files[source.path]
         markCacheDirty(diskCache, providerName, source.path)
         clearedPaths.add(source.path)
@@ -4540,11 +4621,13 @@ export async function parseProviderSources(
       }
       delete section.files[cachedPath]
       markCacheDirty(diskCache, providerName, cachedPath)
+      noteCacheEviction(diskCache, providerName, cachedPath, 'source-gone')
     }
     // Never a WSL path (those always load in full).
     for (const [cachedPath] of stubs ?? []) {
       if (allDiscoveredFiles.has(cachedPath) || sources.length === 0) continue
       evictCacheStub(diskCache, providerName, cachedPath)
+      noteCacheEviction(diskCache, providerName, cachedPath, 'source-gone')
     }
   }
   if (evictedCodexResultCache && !holdWrites) await flushCodexCache()
@@ -4568,6 +4651,7 @@ export async function parseProviderSources(
       if (!allDiscoveredFiles.has(cachedPath) && newestTs > 0 && newestTs < cutoffMs) {
         delete section.files[cachedPath]
         markCacheDirty(diskCache, providerName, cachedPath)
+        noteCacheEviction(diskCache, providerName, cachedPath, 'durable-age-out')
       } else if (!allDiscoveredFiles.has(cachedPath) && !cachedFile.retainedSince && !['offline', 'disabled'].includes(classifyWslCachePath(cachedPath, wslHomesForOrphans))) {
         cachedFile.retainedSince = dateKey(new Date().toISOString())
         markCacheDirty(diskCache, providerName, cachedPath)
@@ -4619,6 +4703,7 @@ export async function parseProviderSources(
     turnOwnedOutputKeys: Set<string>
     billedTwinKeys: Set<string>
     twinGenerationMs: Map<string, number>
+    twinOfRow: Map<string, string>
     sessionProject: Map<string, string>
     storeProject: Map<string, string>
     nanRollupFallbackTs: Map<string, string>
@@ -4641,7 +4726,7 @@ export async function parseProviderSources(
     // One pairing candidate per journal API call, stamped at its first event
     // (an event without an apiCallId is a candidate of its own, as before):
     // whether any of its events carried output, and how serve time finds it.
-    type JournalCall = { ts: number; hasOutput: boolean; twinKey: string }
+    type JournalCall = { ts: number; hasOutput: boolean; twinKey: string; headKey: string }
     const perTurnTs = new Map<string, JournalCall[]>()
     const journalCalls = new Map<string, JournalCall>()
     const sessionProject = new Map<string, string>()
@@ -4751,7 +4836,7 @@ export async function parseProviderSources(
                 call.hasOutput ||= c.usage.outputTokens > 0
                 continue
               }
-              const entry = { ts, hasOutput: c.usage.outputTokens > 0, twinKey: apiKey ? `api:${apiKey}` : c.deduplicationKey }
+              const entry = { ts, hasOutput: c.usage.outputTokens > 0, twinKey: apiKey ? `api:${apiKey}` : c.deduplicationKey, headKey: c.deduplicationKey }
               if (apiKey) journalCalls.set(apiKey, entry)
               const list = perTurnTs.get(aggKey) ?? []
               list.push(entry)
@@ -4822,6 +4907,9 @@ export async function parseProviderSources(
     const billedTwinKeys = new Set<string>()
     // A paired row's request time moves to its journal call, so it counts once.
     const twinGenerationMs = new Map<string, number>()
+    // A paired row names the served call it is the record of (the session view
+    // shows the two as one request).
+    const twinOfRow = new Map<string, string>()
     for (const [aggKey, ids] of storeRowIds) {
       const callTs = perTurnTs.get(aggKey)
       if (!callTs?.length) continue
@@ -4835,6 +4923,7 @@ export async function parseProviderSources(
           supplementaryStoreKeys.add(ids[i]!.dedupKey)
           if (ids[i]!.billed) billedTwinKeys.add(callTs[j]!.twinKey)
           if (ids[i]!.generationMs !== undefined) twinGenerationMs.set(callTs[j]!.twinKey, ids[i]!.generationMs!)
+          twinOfRow.set(ids[i]!.dedupKey, callTs[j]!.headKey)
           if (callTs[j]!.hasOutput && ids[i]!.stamped.output > 0) {
             ids[i]!.stamped.output = 0
             turnOwnedOutputKeys.add(ids[i]!.dedupKey)
@@ -4848,7 +4937,7 @@ export async function parseProviderSources(
         }
       }
     }
-    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, billedTwinKeys, twinGenerationMs, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
+    copilotRecon = { storeKeys, storeCalls, rollupLegs, supplementaryStoreKeys, turnOwnedOutputKeys, billedTwinKeys, twinGenerationMs, twinOfRow, sessionProject, storeProject, nanRollupFallbackTs, sessionEarliestValidTs, agentHostUsageSessions, otelTwinKeys }
   }
   const copilotServeProject = (sessionId: string): string | undefined =>
     copilotRecon
@@ -4920,6 +5009,8 @@ export async function parseProviderSources(
           const { generationMs: _moved, ...rest } = served
           served = rest
         }
+        const twinOf = copilotRecon.twinOfRow.get(c.deduplicationKey)
+        if (twinOf) served = { ...served, twinOf }
         if (served !== c) {
           kept.push(served)
           changed = true
@@ -6921,9 +7012,14 @@ export function parseAllSessions(
 }
 
 /// One provider's sessions as the session cache stores them: no source is read
-/// and nothing is written.
+/// and nothing is written. A section stored under another environment
+/// fingerprint (an older parse version, say) is one a report re-reads, so it
+/// holds no sessions here, as it holds no snapshot a report would serve.
 export async function readStoredSessions(providerName: string): Promise<ProjectSummary[]> {
-  return runParse('', await loadCache(undefined, true, providerName), undefined, providerName, { readOnly: true, snapshotOnly: true, burstSig: '', parseStartedAt: Date.now() })
+  const cache = await loadCache(undefined, true, providerName)
+  const section = cache.providers[providerName]
+  if (section && section.envFingerprint !== computeEnvFingerprint(providerName)) return []
+  return runParse('', cache, undefined, providerName, { readOnly: true, snapshotOnly: true, burstSig: '', parseStartedAt: Date.now() })
 }
 
 /// One provider's sessions as a refresh of that provider would serve them,

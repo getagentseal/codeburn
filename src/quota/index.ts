@@ -14,7 +14,7 @@ import { getClaudeConfigDirs, type ClaudeConfigSource } from '../providers/claud
 import { buildPeriodData } from '../usage-aggregator.js'
 import { currentClaudeMarker, readIdentityLog, recordClaudePlan } from '../claude-identity.js'
 import { readConfig } from '../config.js'
-import { accountLabel, accountName, claudeAccounts, cleanLabel } from './accounts.js'
+import { accountLabel, accountName, claudeAccounts, cleanLabel, tilde } from './accounts.js'
 import { fetchAntigravityQuota } from './antigravity.js'
 import { fetchClaudeQuota } from './claude.js'
 import { fetchClinePassQuota } from './clinepass.js'
@@ -27,7 +27,7 @@ import { fetchGeminiQuota } from './gemini.js'
 import { fetchGrokQuota } from './grok.js'
 import { fetchGrokbotQuota, grokbotInstalled } from './grokbot.js'
 import { fetchKimiQuota } from './kimi.js'
-import { CLAUDE_ACCOUNT_KEY, loadLastReadings, saveLastReadings, toLastReading, type LastReading } from './last-reading.js'
+import { CLAUDE_ACCOUNT_KEY, MAX_READING_AGE_MS, loadLastReadings, saveLastReadings, toLastReading, type LastReading } from './last-reading.js'
 import { KEYCHAIN_TIMEOUT_MS, readKeychainPassword, type KeychainOutcome } from './security.js'
 import { footerHasStep, type ProviderName, type QuotaProvider } from './types.js'
 import type { DateRange } from '../types.js'
@@ -169,11 +169,6 @@ function toWindows(quota: QuotaProvider): QuotaCommandWindow[] {
   }))
 }
 
-function tilde(dir: string): string {
-  const home = os.homedir()
-  return dir === home || dir.startsWith(home + '/') || dir.startsWith(home + '\\') ? '~' + dir.slice(home.length) : dir
-}
-
 const NO_LOGIN: Partial<Record<ProviderName, string>> = {
   antigravity: 'The Antigravity CLI says you are not signed in. Run agy and sign in, then run this again.',
   codex: 'No Codex login found in ~/.codex or in the Codex app. Sign in with Codex, then run this again.',
@@ -241,7 +236,10 @@ function messageFor(state: QuotaState, id: ProviderName, name: string, quota: Qu
     case 'rejected':
       if (detail && !KEY_BASED.has(id)) return sentence(detail)
       return `${sentence(detail ?? `${name} turned the request down.`)} ${KEY_BASED.has(id) ? `Check the ${name} API key CodeBurn reads` : `Sign in to ${name} again`}, then run this again.`
-    case 'unavailable': return `${sentence(detail ?? `${name} could not be reached just now.`)} Wait a minute, then run this again.`
+    case 'unavailable':
+      if (!detail && quota.rateLimited) return `${name} answered that CodeBurn asked too often. Wait a few minutes, then run this again.`
+      if (!detail && quota.unauthorized) return `${name} turned down its login, although the login has not expired. Run this again in a minute; if it still fails, sign in to ${name} again.`
+      return `${sentence(detail ?? `${name} could not be reached just now.`)} Wait a minute, then run this again.`
   }
 }
 
@@ -506,6 +504,8 @@ async function rememberReadings(
       return { row, marker, folder: marker ? sourceId : undefined, key: marker ? CLAUDE_ACCOUNT_KEY + marker : sourceId }
     }),
   ] as { row: QuotaCommandProvider | ClaudeProfileReport; marker?: string; folder?: string; key: string }[]
+  const fresh = (key: string) => !!readings[key] && now.getTime() - Date.parse(readings[key].at) <= MAX_READING_AGE_MS
+  const liveKeys = new Set(rows.filter(({ row }) => row.available).map(({ key }) => key))
   let changed = false
   for (const { row, key, folder } of rows) {
     if (row.windows === undefined) continue
@@ -525,14 +525,18 @@ async function rememberReadings(
         readings[key] = reading
         changed = true
       }
-    } else if (readings[key]) {
+    } else if (row.state === 'noLogin' && readings[key] && !liveKeys.has(key)) {
+      delete readings[key]
+      changed = true
+    } else if (fresh(key)) {
       row.lastReading = readings[key]
       if (key.startsWith('claude-config:')) {
         row.message = `${row.message ?? ''} CodeBurn cannot tell which Claude account is signed in here; the reading below is the last one kept for this folder.`.trim()
       }
     }
   }
-  if (changed && writable) await saveLastReadings(readings)
+  // A cache folder that cannot be written loses only the new readings, not this run's account labels.
+  if (changed && writable) await saveLastReadings(readings).catch(() => {})
   if (claude.length === 0) return []
   const current = new Set([...markers.values()].filter((m): m is string => !!m))
   const everyFolderKnown = claude.every(({ row, path }) => row.windows !== undefined && markers.get(path))
@@ -547,7 +551,7 @@ async function rememberReadings(
   // A run that reads only the first folder (the piped table, the dock's poll) cannot say an account is signed
   // in to no folder: it may be signed in to one that was not read, so none is listed.
   const someFolderUnread = claude.some(({ row }) => row.windows === undefined)
-  const remembered = stored.filter(id => !someFolderUnread && !current.has(id)).filter(id => {
+  const remembered = stored.filter(id => !someFolderUnread && !current.has(id) && fresh(CLAUDE_ACCOUNT_KEY + id)).filter(id => {
     const folder = readings[CLAUDE_ACCOUNT_KEY + id]!.folder
     if (!folder || !liveUnknown.has(folder)) return true
     hidden.set(folder, (hidden.get(folder) ?? 0) + 1)

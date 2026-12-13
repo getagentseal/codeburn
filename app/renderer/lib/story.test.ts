@@ -35,8 +35,8 @@ describe('storyOf', () => {
   it('tells a model request that asked for tools and the one that wrote the answer', () => {
     const lines = storyOf(turn([model(0, 4_800, { toolCalls: 1 }), tool(4_800, 5_000, 'Read', 'a.ts', 0), model(5_000, 7_000, { answer: true })]), 60_000).lines
     expect(lines.map(l => l.kind)).toEqual(['prompt', 'model', 'tools', 'model', 'answer'])
-    expect(lines[1]!.text).toBe('Claude (Fable 5.1) read 10K tokens (90% from cache) and asked for 1 tool call in 4.8s.')
-    expect(lines[3]!.text).toBe('Claude (Fable 5.1) read 10K tokens (90% from cache) and wrote the answer in 2.0s.')
+    expect(lines[1]!.text).toBe('Fable 5.1 read 10K tokens (90% from cache) and asked for 1 tool call in 4.8s.')
+    expect(lines[3]!.text).toBe('Fable 5.1 read 10K tokens (90% from cache) and wrote the answer in 2.0s.')
     expect(lines[4]).toMatchObject({ at: 7_000, step: 2, text: 'The answer was ready after 7.0s.' })
   })
 
@@ -88,8 +88,8 @@ describe('storyOf', () => {
 
   it('tells a compaction with sizes when both sides are known, else without', () => {
     const steps = [model(0, 1_000, { toolCalls: 0 }), model(5_000, 6_000, { answer: true, tokens: { input: 0, output: 10, cacheRead: 0, cacheWrite: 3_000 } })]
-    expect(texts(turn(steps, { compactions: [iso(2_000)] }))).toContain('Claude Code compacted the conversation here, from 10K to 3K tokens.')
-    expect(texts(turn(steps, { compactions: [iso(9_000)] }))).toContain('Claude Code compacted the conversation here.')
+    expect(texts(turn(steps, { compactions: [iso(2_000)] }))).toContain('The conversation was compacted here, from 10K to 3K tokens.')
+    expect(texts(turn(steps, { compactions: [iso(9_000)] }))).toContain('The conversation was compacted here.')
   })
 
   it('tells an idle gap at or over the threshold only', () => {

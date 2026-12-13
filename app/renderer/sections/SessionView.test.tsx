@@ -371,6 +371,15 @@ describe('SessionView', () => {
     expect(hasSessionView({ ...agy, provider: 'antigravity-cli' })).toBe(false)
   })
 
+  it('opens a Copilot session under the same conditions as an Antigravity one', () => {
+    const copilot = { ...row, provider: 'copilot' }
+    expect(hasSessionView(copilot)).toBe(true)
+    expect(hasSessionView({ ...copilot, isSidechain: true })).toBe(false)
+    expect(hasSessionView({ ...copilot, sessionId: undefined as unknown as string })).toBe(false)
+    expect(hasSessionView({ ...copilot, sessionId: 'agent-a1b2c3' })).toBe(false)
+    expect(hasSessionView({ ...copilot, provider: 'copilot-chat' })).toBe(false)
+  })
+
   it('leads with the verdict, ranks findings by cost and shows the repriced option', async () => {
     getSessionWhy.mockResolvedValue(payload)
     const { container } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)

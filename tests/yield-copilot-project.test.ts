@@ -15,6 +15,7 @@ vi.mock('../src/parser.js', async importOriginal => {
     filterProjectsByName: (projects: unknown[]) => projects,
     unmatchedRootedPatterns: () => [],
     isInteractiveScanUI: () => false,
+    beatProgressIfDue: () => {},
     mergeProjectsByCrossProviderKey: actual.mergeProjectsByCrossProviderKey,
   }
 })

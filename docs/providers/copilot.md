@@ -537,6 +537,20 @@ which host answered in the Copilot connection row. `CopilotHostEndpoint`
 (macOS) and the exported helpers in `src/quota/copilot.ts` (CLI) hold the
 derivation and the host pick.
 
+## Session view
+
+`codeburn sessions --id <id> --why` and the desktop Sessions view open a Copilot session from CodeBurn's stored session data, read through `src/providers/copilot-session-why.ts`, which builds it with the same code as the Antigravity view (`src/stored-session-why.ts`). A session the cache does not hold yet is read in memory the way a refresh of Copilot serves it. Nothing is written to or deleted from the cache folder either way. Titles, prompts, tool names, file paths and shell commands pass through the same secret masking as Claude Code step labels.
+
+- **Totals** are the session's calls as the report serves them: the events of one API call are one call, the calls of one prompt one turn, and a store row paired with a call of the same prompt shows as that call, with the row's tokens and cost on it. A helper's calls are counted under the helper, so the session's cost, calls and tokens plus its helpers' equal the report's, and the same holds for each prompt.
+- **Turns** are the stored turns with their stored prompt, cut and masked as in the Antigravity view. Each call is a model step with its model, cost and tokens, running for the request time of its store row (`duration_ms`). Its tools follow it in request order under their common names, with the file a read, edit or create names, or a shell step's command shown as the Claude Code view shows one (its label and `detail.command`, masked). Tool output and error text are never shown.
+- **Times:** a tool step runs from its `tool.execution_start` for the time to its `tool.execution_complete`; a step with no recorded start or end has no length (`end = start`). A call with no readable time sits at the start of its prompt.
+- **Failed** steps are marked one by one, with `error.exitCode` the recorded exit code (or null) and `error.cause` one of `denied`, `failure` or `non-zero exit`.
+- **Result size:** a step's `resultChars` is the length of its `result.content`.
+- **Helpers:** each helper run is one helper under the prompt that started it, with its type, models, calls, cost and its own steps, drawn from its first call as in the Antigravity view. A helper call names its run by an opaque id stored on the call (a hash of the starting request's id); no helper prompt or task is stored or shown.
+- **Stopped steps:** in a call a user abort marked interrupted, a step that started and never completed is failed with `error.cause` `interrupted` and no exit code. Its other steps and other calls are unchanged.
+- **Compactions** are listed under the prompt that owns the first call after them (its own calls or its helpers'), if that prompt had started by then, else under the last prompt started by then. A prompt starts at the earlier of its `user.message` time, which its first call stores, and its first call. Sources: a store row with `initiator` `compaction`, else a `session.compaction_complete` with `success: true`; each row stands for the nearest such event within two minutes, one to one. A turn of store rows only is no prompt. The stamps reach the view only, not the served calls. A CLI session's first journal call stores the stamp of each such event; nothing else of the event is kept.
+- **Findings:** costly prompts, tool-heavy prompts, re-reading, helpers, idle gaps and slow model calls, as in the Antigravity view. Idle gaps are not produced in a prompt that ran a helper.
+
 ## Caching
 
 None for the JSONL sources. The OTel and session-store sources use the durable cache (see above).

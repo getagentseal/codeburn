@@ -60,7 +60,10 @@ const churn = vi.hoisted(() => {
   return { state, bridge }
 })
 
-vi.mock('./lib/ipc', () => ({ codeburn: churn.bridge }))
+vi.mock('./lib/ipc', async orig => {
+  const actual = await orig<typeof import('./lib/ipc')>()
+  return { ...actual, codeburn: churn.bridge }
+})
 
 vi.mock('./sections/Overview', () => ({
   // Probe component: every call is one AppMain render (App renders it inline).

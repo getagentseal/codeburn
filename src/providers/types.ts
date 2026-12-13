@@ -107,12 +107,20 @@ export type ParsedProviderCall = {
   // starts the leg's store-row subtraction interval here instead of at the
   // previous leg. Omitted when the leg contains no compaction.
   compactedAt?: string
+  // Copilot CLI: the stamp of every successful compaction the journal records,
+  // on the session's first journal call only.
+  compactions?: string[]
+  // Copilot CLI: when the prompt this call takes was sent (its user.message
+  // stamp), on the prompt's first call only.
+  promptAt?: string
   // Copilot CLI journal events only: the API call the event belongs to (one
   // call can stream several events) and the user prompt that led to it
   // (`interactionId`, told apart from a later prompt reusing it by that
   // prompt's stamp). Serve time groups events into calls and calls into turns.
   apiCallId?: string
   interactionKey?: string
+  // Copilot CLI helper calls: an opaque id of the helper run that made the call.
+  helperRun?: string
   // Copilot session-store billing metadata. total_nano_aiu is the request's
   // charged AI-credit amount in nano-AIU (1e9 nano-AIU = 1 credit = $0.01);
   // plan math sums finite nanoAiu. request_multiplier stays capture-only
