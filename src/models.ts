@@ -597,6 +597,7 @@ function setPricingCache(pricing: Map<string, ModelCosts>, tiered: Map<string, M
   lowercasePricingIndex = null
   knownNamespaces = null
   shortNameMemo.clear()
+  priceMemo.clear()
 }
 
 export async function loadPricing(): Promise<void> {
@@ -848,6 +849,7 @@ let lowercasePriceOverrideIndex: Map<string, ModelCosts> | null = null
 export function setModelAliases(aliases: Record<string, string>): void {
   userAliases = aliases
   shortNameMemo.clear()
+  priceMemo.clear()
 }
 
 function priceOverrideRatePerToken(usdPerMillion: number | undefined): number | null {
@@ -875,6 +877,7 @@ export function setPriceOverrides(overrides: Record<string, PriceOverrideRates>)
     ))
   }
   userPriceOverrides = next
+  priceMemo.clear()
   userPriceOverridesConfig = nextConfig
   sortedPriceOverrideKeys = null
   lowercasePriceOverrideIndex = null
@@ -1512,7 +1515,23 @@ const keyHasWord = (key: string, word: string) =>
 /// the id's speed; `estimated` marks a figure the source does not publish.
 type PricedModel = PriceHit & { ownTier?: SpeedTier, idTier?: SpeedTier, base?: string, estimated?: boolean }
 
+// Every cached call is re-priced on read, so a history resolves the same few
+// ids millions of times. The answer depends only on the price table, aliases
+// and overrides, which clear it when they change.
+const priceMemo = new Map<string, PricedModel | null>()
+const PRICE_MEMO_MAX = 10_000
+
 function resolvePrice(model: string): PricedModel | null {
+  let priced = priceMemo.get(model)
+  if (priced === undefined) {
+    priced = computePrice(model)
+    if (priceMemo.size >= PRICE_MEMO_MAX) priceMemo.clear()
+    priceMemo.set(model, priced)
+  }
+  return priced
+}
+
+function computePrice(model: string): PricedModel | null {
   const hit = lookupPrice(model)
   const speed = speedWordOf(model)
   if (!speed || hit?.source === 'override') return hit
