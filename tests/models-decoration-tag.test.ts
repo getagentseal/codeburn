@@ -3,15 +3,21 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import {
   calculateCost,
+  calculateLocalModelSavings,
   findUnpricedModels,
   getModelCosts,
   getShortModelName,
   isExpectedFreeModel,
+  isFlatRateModel,
   isStandInPricedAt,
   loadPricing,
   pricingModelAt,
   resolveCanonicalModelId,
+  setFlatRateModels,
+  setFlatRateRemoved,
+  setLocalModelSavings,
   setModelAliases,
+  setPriceDiscounts,
   setPriceOverrides,
   speedPriceIsEstimated,
 } from '../src/models.js'
@@ -68,6 +74,10 @@ beforeAll(async () => {
 afterEach(() => {
   setModelAliases({})
   setPriceOverrides({})
+  setPriceDiscounts({})
+  setLocalModelSavings({})
+  setFlatRateModels([])
+  setFlatRateRemoved([])
 })
 
 describe('a :thinking tag prices as the untagged id', () => {
@@ -195,5 +205,46 @@ describe('user settings for a tagged id', () => {
     setPriceOverrides({})
     setModelAliases({ 'glm-5': 'gpt-5.5' })
     expectSameAs('glm-5:thinking', 'gpt-5.5')
+  })
+
+  it('a zero-rate override on the untagged id declares the tagged id free too', () => {
+    setPriceOverrides({ 'nosuchmodel-9': { input: 0, output: 0 } })
+    for (const id of ['nosuchmodel-9', 'nosuchmodel-9:thinking']) {
+      expect(listed(id), id).toBe(false)
+      expect(isExpectedFreeModel(id), id).toBe(true)
+    }
+  })
+
+  it('a discount on the untagged id applies to the tagged id; one on the tagged id wins', () => {
+    const billed = (id: string) => calculateCost(id, M, M, 0, 0, 0, 'standard', 0, undefined, true)
+    const list = billed('glm-5')
+    setPriceDiscounts({ 'glm-5': 50 })
+    expect(billed('glm-5:thinking')).toBeCloseTo(list / 2, 9)
+    setPriceDiscounts({ 'glm-5:input': 50 })
+    expect(billed('glm-5:thinking')).toBeCloseTo(billed('glm-5'), 9)
+    setPriceDiscounts({ 'glm-5': 50, 'glm-5:thinking': 10 })
+    expect(billed('glm-5:thinking')).toBeCloseTo(list * 0.9, 9)
+  })
+
+  it('a local-savings mapping on the untagged id applies to the tagged id; one on the tagged id wins', () => {
+    const savings = (id: string) => calculateLocalModelSavings(id, M, M, 0, 0, 0)
+    setLocalModelSavings({ 'my-local-model': 'gpt-5.5' })
+    expect(savings('my-local-model:thinking')).toEqual(savings('my-local-model'))
+    expect(savings('my-local-model:thinking')?.baselineModel).toBe('gpt-5.5')
+    expect(listed('my-local-model:thinking')).toBe(false)
+    expect(isExpectedFreeModel('my-local-model:thinking')).toBe(true)
+    setLocalModelSavings({ 'my-local-model': 'gpt-5.5', 'my-local-model:thinking': 'glm-5' })
+    expect(savings('my-local-model:thinking')?.baselineModel).toBe('glm-5')
+  })
+
+  it('a flat-rate entry or opt-out on the untagged id applies to the tagged id; one on the tagged id wins', () => {
+    setFlatRateModels(['my-plan-model'])
+    expect(isFlatRateModel('my-plan-model:thinking')).toBe(true)
+    expect(listed('my-plan-model:thinking')).toBe(false)
+    setFlatRateRemoved(['my-plan-model:thinking'])
+    expect(isFlatRateModel('my-plan-model:thinking')).toBe(false)
+    setFlatRateModels([])
+    setFlatRateRemoved(['auto'])
+    expect(isFlatRateModel('auto:thinking')).toBe(isFlatRateModel('auto'))
   })
 })

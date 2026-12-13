@@ -957,6 +957,10 @@ export function hasPriceDiscounts(): boolean {
 export function discountFactors(model: string, provider: string | undefined): DiscountFactors {
   const canonicalName = getCanonicalName(model)
   const ids = [model, model.replace(/@.*$/, '').replace(/-\d{8}$/, ''), canonicalName, resolveAlias(canonicalName)]
+  const plain = stripThinkingTag(model)
+  if (plain !== model && !ids.some(id => [id, ...DISCOUNT_KINDS.map(kind => `${id}:${kind}`)].some(scope => Object.hasOwn(userDiscounts, scope)))) {
+    return discountFactors(plain, provider)
+  }
   const factor = (scopes: string[]) => {
     const hit = scopes.find(scope => Object.hasOwn(userDiscounts, scope))
     return hit === undefined ? 1 : 1 - userDiscounts[hit]! / 100
@@ -983,8 +987,9 @@ export function getLocalSavingsBaseline(rawModel: string): string | undefined {
   // exposes the prototype chain (`__proto__` would resolve to Object.prototype).
   // Use Object.hasOwn so a hostile JSONL model name cannot piggyback into
   // Object.prototype either through the alias map or here.
-  if (!Object.hasOwn(userLocalModelSavings, rawModel)) return undefined
-  return userLocalModelSavings[rawModel]
+  if (Object.hasOwn(userLocalModelSavings, rawModel)) return userLocalModelSavings[rawModel]
+  const plain = stripThinkingTag(rawModel)
+  return plain !== rawModel && Object.hasOwn(userLocalModelSavings, plain) ? userLocalModelSavings[plain] : undefined
 }
 
 /// Compute the hypothetical baseline cost for a local call. The baseline
@@ -1127,6 +1132,8 @@ export function isBuiltInFlatRateModel(model: string): boolean {
 
 export function isFlatRateModel(model: string): boolean {
   if (!model) return false
+  const plain = stripThinkingTag(model)
+  if (plain !== model && !isFlatRateRemoved(model) && !isUserFlatRateModel(model)) return isFlatRateModel(plain)
   if (isFlatRateRemoved(model)) return false
   return isUserFlatRateModel(model) || isBuiltInFlatRateModel(model)
 }
@@ -1571,11 +1578,17 @@ function stripThinkingTag(model: string): string {
   return model.replace(/:thinking(?=(@[^/]*)?$)/i, '')
 }
 
+// The id a `:thinking` id is priced from: its untagged form, unless the user
+// set a price or an alias for the tagged id itself.
+function settingsIdOf(model: string): string {
+  const plain = stripThinkingTag(model)
+  if (plain === model || ownExactPriceOverride(model) || [model, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return model
+  return plain
+}
+
 function computePrice(model: string): PricedModel | null {
-  const untagged = stripThinkingTag(model)
-  if (untagged !== model && !exactPriceOverrideFor(model) && ![model, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) {
-    return resolvePrice(untagged)
-  }
+  const priceId = settingsIdOf(model)
+  if (priceId !== model) return resolvePrice(priceId)
   const hit = lookupPrice(model)
   const speed = speedWordOf(model)
   if (!speed || hit?.source === 'override') return hit
@@ -1688,6 +1701,10 @@ function hasBillableRate(costs: ModelCosts): boolean {
 // resolve AFTER table hits and so cannot prove the $0 was intentional; a
 // zero-rate stub shadowed by one still gets flagged (the honest direction).
 function exactPriceOverrideFor(model: string): ModelCosts | null {
+  return ownExactPriceOverride(settingsIdOf(model))
+}
+
+function ownExactPriceOverride(model: string): ModelCosts | null {
   const withPrefix = model.replace(/@.*$/, '').replace(/-\d{8}$/, '')
   const canonicalName = getCanonicalName(model)
   const canonical = resolveAlias(canonicalName)
