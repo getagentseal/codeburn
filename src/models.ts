@@ -726,7 +726,9 @@ const BUILTIN_ALIASES: Record<string, string> = {
   // Cursor-hosted Grok 4.6 as Cursor's usage export names it: the same model,
   // so it takes grok-4.6's 200k-prompt tier like the local Cursor rows do.
   'grok-4.6-high':                 'grok-4.6',
+  'grok-4.6-high-fast':            'grok-4.6',
   'cursor-grok-4.6-high':          'grok-4.6',
+  'cursor-grok-4.6-high-fast':     'grok-4.6',
   'GPT-5.3 Codex (low reasoning)': 'gpt-5.3-codex',
   'GPT-5.3 Codex (medium reasoning)': 'gpt-5.3-codex',
   'GPT-5.3 Codex (high reasoning)': 'gpt-5.3-codex',
@@ -738,7 +740,9 @@ const BUILTIN_ALIASES: Record<string, string> = {
   'claude-4-6-sonnet-high':        'claude-sonnet-4-6',
   'claude-4-6-sonnet-low':         'claude-sonnet-4-6',
   'claude-4-6-sonnet-medium':      'claude-sonnet-4-6',
+  'claude-4-6-sonnet-high-fast':   'claude-sonnet-4-6',
   'claude-4-7-opus-xhigh':         'claude-opus-4-7',
+  'claude-4-7-opus-xhigh-fast':    'claude-opus-4-7',
   'qwen-auto':                     'claude-sonnet-4-5',
   // OrcaRouter fusion routes. Provenance: live OrcaRouter completion `model`
   // field, 2026-08 (community #1058 / house #1118). Re-verify if the gateway
@@ -798,6 +802,7 @@ const BUILTIN_ALIASES: Record<string, string> = {
   'claude-4.5-opus-medium':         'claude-opus-4-5',
   'claude-4.5-opus-high-thinking':  'claude-opus-4-5',
   'claude-4.6-opus':                'claude-opus-4-6',
+  'claude-4.6-opus-fast-mode':      'claude-opus-4-6',
   'claude-4.6-opus-high':           'claude-opus-4-6',
   'claude-4.6-opus-low':            'claude-opus-4-6',
   'claude-4.6-opus-medium':         'claude-opus-4-6',
@@ -810,6 +815,9 @@ const BUILTIN_ALIASES: Record<string, string> = {
   // Cursor house composer models use Cursor-published rates in
   // BUILTIN_PRICE_OVERRIDES; keep them out of this alias map so they do not
   // inherit Claude Sonnet proxy pricing.
+  // Cursor's "fast" routing variant of GPT-5 keeps GPT-5's name; its speed
+  // word prices it at GPT-5's fast rate.
+  'gpt-5-fast':                     'gpt-5',
   'gpt-4.1':                        'gpt-4.1',
   'gpt-5.2-low':                    'gpt-5',
   'gpt-5.1-codex-high':             'gpt-5.3-codex',
