@@ -567,3 +567,21 @@ describe('Windows Claude Desktop folders re-derive from a v94 cache (v95)', () =
     expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(2)
   })
 })
+
+describe('tagged model ids re-derive from a v95 cache (v96)', () => {
+  it('re-derives a settled day a v95 build priced, instead of adopting it', async () => {
+    const date = toDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    await writeFile(join(cacheRoot, 'daily-cache.v95.json'), JSON.stringify({
+      version: 95,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [day(date, 3)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => [day(date, 1)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(1)
+  })
+})
