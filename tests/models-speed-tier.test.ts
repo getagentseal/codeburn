@@ -533,3 +533,42 @@ describe('speed ids: a priced :tag is not decoration', () => {
     expectSame(rates('gpt-5.5-fast:batch'), rates('gpt-5.5'), 'no word read past a priced tag')
   })
 })
+
+describe('speed ids: a :thinking or :cloud tag never changes the price (ruling 27)', () => {
+  it('the review cases cost exactly their untagged form', () => {
+    for (const id of ['claude-opus-4-8-fast', 'claude-opus-5-5-priority', 'claude-fable-5-2-priority', 'gpt-4o-mini-transcribe-fast', 'anthropic.claude-opus-5-5-fast']) {
+      for (const tag of [':thinking', ':cloud']) {
+        expectSame(rates(id + tag), rates(id), id + tag)
+        expect(speedPriceIsEstimated(id + tag, 'standard'), id + tag).toBe(speedPriceIsEstimated(id, 'standard'))
+      }
+    }
+  })
+
+  it('every tier form of every price key costs its untagged form', () => {
+    const keys = [...new Set([...Object.keys(snapshot), ...Object.keys(fallback)])].filter(k => !k.includes(':'))
+    let checked = 0
+    for (const key of keys) {
+      for (const word of ['fast', 'priority', 'ultrafast']) {
+        const id = `${key}-${word}`
+        const plain = rates(id)
+        for (const tag of [':thinking', ':cloud']) {
+          const tagged = rates(id + tag)
+          if (!plain.every((v, i) => Math.abs(v - tagged[i]!) <= 1e-9 * Math.max(1, Math.abs(v)))) expect(tagged, id + tag).toEqual(plain)
+          checked++
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(50_000)
+  })
+})
+
+describe('speed ids: grok fast models keep the name main shows (ruling 28)', () => {
+  it.each([
+    ['grok-4-fast', 'grok-4-fast'], ['grok-4.1-fast', 'grok-4.1-fast'], ['GROK-4-FAST', 'GROK-4-FAST'],
+    ['azure_ai/grok-4-fast', 'grok-4-fast'], ['grok-4-fast-20260416', 'grok-4-fast'],
+  ])('%s is shown as %s and priced from its real row', (id, name) => {
+    expect(getShortModelName(id)).toBe(name)
+    expect(resolveCanonicalModelId(id)).toBe(name)
+    expectSame(rates(id), rates(/4\.1/.test(id) ? 'xai/grok-4.1-fast-reasoning' : 'grok-4-fast-reasoning'), id)
+  })
+})

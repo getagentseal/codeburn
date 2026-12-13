@@ -710,10 +710,6 @@ const BUILTIN_ALIASES: Record<string, string> = {
   // config model id in codex-rs/app-server/tests/suite/v2/config_rpc.rs).
   'gpt-5.3-spark':                 'gpt-5.3-codex-spark',
   'grok-build':                    'grok-build-0.1',
-  // xAI's Grok 4 Fast and Grok 4.1 Fast are models of their own, not a speed
-  // tier of Grok 4; the source prices them under their reasoning ids.
-  'grok-4-fast':                   'grok-4-fast-reasoning',
-  'grok-4.1-fast':                 'xai/grok-4.1-fast-reasoning',
   // Grok Bot's desktop app serves opaque `sand-*` aliases and records no model
   // id at all, so there is nothing truthful to price it by. It is xAI's own
   // product, so it prices at xAI's published grok-4.6 rate ($2.00/M in,
@@ -1511,6 +1507,14 @@ const TIER_RANK: Record<SpeedTier, number> = { standard: 0, fast: 1, ultrafast: 
 
 type SpeedWord = { tier: SpeedTier | null, word: string, plain: string, untagged: string, base: string }
 
+// xAI's Grok 4 Fast and Grok 4.1 Fast are models of their own, not a speed tier
+// of Grok 4; the source prices them under their reasoning ids. A price mapping
+// only: unlike an alias, it leaves their names as they are.
+const SPEED_NAMED_MODEL_ROWS: Record<string, string> = {
+  'grok-4-fast': 'grok-4-fast-reasoning',
+  'grok-4.1-fast': 'xai/grok-4.1-fast-reasoning',
+}
+
 function speedWordOf(model: string): SpeedWord | null {
   const slash = model.lastIndexOf('/')
   const leaf = model.slice(slash + 1)
@@ -1564,6 +1568,8 @@ function computePrice(model: string): PricedModel | null {
   if (!speed || hit?.source === 'override') return hit
   if ([model, speed.plain, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return hit
   if (speed.tier && speed.untagged !== model) return resolvePrice(speed.untagged)
+  const row = speed.tier ? SPEED_NAMED_MODEL_ROWS[getCanonicalName(speed.plain).toLowerCase()] : undefined
+  if (row && pricingCache.has(row)) return { costs: pricingCache.get(row)!, key: row, source: 'table', ownTier: 'fast' }
   const own = (h: PriceHit): PricedModel => ({ ...h, ownTier: speed.tier ?? 'standard' })
   // A tier id is looked up without its `:tag` and `@` suffixes; a name-word id keeps today's lookup.
   const target = speed.tier ? speed.plain : model
