@@ -11,9 +11,9 @@ import { SplashThenNudge } from './components/StarNudge'
 import { UpdateBanner } from './components/UpdateBanner'
 import { rangeLabel, TopBar } from './components/TopBar'
 import { Window } from './components/Window'
-import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
+import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoSavedAt, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
 import { readDailyBudget } from './lib/budget'
-import { formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
+import { asOfLabel, formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
 import {
   EMPTY_FILTERS,
   filtersActive,
@@ -501,8 +501,13 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     : undefined
   useEffect(() => {
     if (!withPullRequests || !polledOverview.data || polledOverview.dataKey !== overviewPollKey) return
+    // The lean copy keeps the list payload's own fetch time. A payload restored
+    // from disk has none in this run, and an older one must not replace a newer
+    // Overview answer.
+    const fetchedAt = polledMemoTimestamp(overviewPollKey)
+    if (fetchedAt == null || fetchedAt <= (polledMemoTimestamp(activeOverviewKey) ?? -Infinity)) return
     const { pullRequests: _list, ...current } = polledOverview.data.current
-    primePolledMemo(activeOverviewKey, { ...polledOverview.data, current })
+    primePolledMemo(activeOverviewKey, { ...polledOverview.data, current }, fetchedAt)
   }, [activeOverviewKey, overviewPollKey, polledOverview.data, polledOverview.dataKey, withPullRequests])
   const overview = leanForShell ? { ...polledOverview, data: leanForShell, dataKey: activeOverviewKey } : polledOverview
   const refreshOverview = overview.refresh
@@ -518,8 +523,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     // React renders once with the previous hook result before the dependency-
     // change effect clears or swaps it. Never persist that previous payload
     // beneath the newly selected period/provider key.
-    if (!overview.data || overview.dataKey !== overviewPollKey || customRange || scope !== 'local' || transientProject) return
-    writeOverviewHeadline(activeOverviewKey, overview.data, overview.lastSuccessAt ?? Date.now())
+    if (!overview.data || overview.lastSuccessAt == null || overview.dataKey !== overviewPollKey || customRange || scope !== 'local' || transientProject) return
+    writeOverviewHeadline(activeOverviewKey, overview.data, overview.lastSuccessAt)
   }, [activeOverviewKey, customRange, overview.data, overview.dataKey, overview.lastSuccessAt, overviewPollKey, scope, transientProject])
 
   useEffect(() => {
@@ -1006,6 +1011,14 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const reportLastSuccessAt = selectedReportKeys.length > 0 && selectedReportTimestamps.every((value): value is number => value != null)
     ? Math.min(...selectedReportTimestamps)
     : null
+  // Until this run has fetched every part of the page, a figure restored from
+  // storage is labelled with the time it was fetched, never as refreshed.
+  const headlineSavedAt = !overview.data && headlineSnapshot ? headlineSnapshot.capturedAt : null
+  const selectedReportTimes = selectedReportKeys.map((key, index) =>
+    selectedReportTimestamps[index] ?? polledMemoSavedAt(key) ?? (key === activeOverviewKey ? headlineSavedAt : null))
+  const selectedSavedAt = reportLastSuccessAt == null && selectedReportKeys.length > 0 && selectedReportTimes.every((value): value is number => value != null)
+    ? Math.min(...selectedReportTimes)
+    : null
   // The headline on screen is the generation's, so the clock describes the
   // generation. Without this the footer aged with whichever period's detail
   // payload happened to be oldest, which is not what the numbers came from.
@@ -1100,7 +1113,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               { k: shortcutLabel(','), label: t('shell.nav.settings') },
               { k: shortcutLabel('R'), label: t('shell.action.refresh') },
             ]}
-            right={<RefreshedAt lastSuccessAt={selectedLastSuccessAt} refreshing={refreshing} />}
+            right={<RefreshedAt lastSuccessAt={selectedLastSuccessAt} savedAt={selectedSavedAt} refreshing={refreshing} />}
           />
         )}
       </div>
@@ -1114,13 +1127,13 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
  *  for a label one row wide. Props re-renders (a new lastSuccessAt) still land
  *  immediately; the interval only repaints elapsed time. The RefreshMark it
  *  renders keeps the fixed icon and screen-reader state main's footer added. */
-function RefreshedAt({ lastSuccessAt, refreshing }: { lastSuccessAt: number | null; refreshing: boolean }) {
+function RefreshedAt({ lastSuccessAt, savedAt, refreshing }: { lastSuccessAt: number | null; savedAt: number | null; refreshing: boolean }) {
   const [, setTick] = useState(0)
   useEffect(() => {
     const id = window.setInterval(() => setTick(tick => tick + 1), 1000)
     return () => window.clearInterval(id)
   }, [])
-  return <RefreshMark refreshing={refreshing} label={refreshedLabel(lastSuccessAt, refreshing, Date.now())} />
+  return <RefreshMark refreshing={refreshing} label={asOfLabel(savedAt) ?? refreshedLabel(lastSuccessAt, refreshing, Date.now())} />
 }
 
 /** Footer refresh state. The icon is always in the DOM at a fixed 12px so the

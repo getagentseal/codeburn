@@ -170,8 +170,7 @@ function memoGet<T>(key: string): { value: T; at: number; durable?: boolean; siz
   return durable
 }
 
-function memoSet(key: string, value: unknown): void {
-  const at = Date.now()
+function memoSet(key: string, value: unknown, at = Date.now()): void {
   let json: string | undefined
   try { json = JSON.stringify(value) } catch { /* memory-only fallback */ }
   // A degraded report never displaces a complete one, in memory or on disk: the
@@ -304,8 +303,8 @@ export function clearPolledMemo(): void {
  *  standard horizons and their first-click reports for the active provider so a
  *  period or destination switch paints from memory instead of waiting on a fresh
  *  CLI spawn. Keyed identically to the corresponding usePolled `memoKey`. */
-export function primePolledMemo(key: string, value: unknown): void {
-  memoSet(key, value)
+export function primePolledMemo(key: string, value: unknown, at?: number): void {
+  memoSet(key, value, at)
 }
 
 /** The memoized result for `key`, if any. */
@@ -328,6 +327,14 @@ export function hasPolledMemo(key: string): boolean {
 export function polledMemoTimestamp(key: string): number | null {
   const entry = memoGet(key)
   return entry && !entry.durable ? entry.at : null
+}
+
+/** When the snapshot restored from disk for `key` was fetched, while no fetch of
+ * this renderer has replaced it yet. A time ahead of the clock (the clock was
+ * set back since) is not a time the figure can be dated by. */
+export function polledMemoSavedAt(key: string): number | null {
+  const entry = memoGet(key)
+  return entry?.durable && entry.at <= Date.now() + 60_000 ? entry.at : null
 }
 
 /**
@@ -426,11 +433,11 @@ export function usePolled<T>(
         // The footer's "refreshed Ns ago" must describe the payload on screen,
         // not this hook instance's last fetch of some other key. A durable entry
         // is a snapshot from an earlier app run, not a refresh this one made, so
-        // it stamps nothing: the fetch below is what sets the clock.
-        if (!cached.durable) {
-          setLastSuccessAt(cached.at)
-          lastSuccessRef.current = cached.at
-        }
+        // it carries no refresh time: the fetch below is what sets the clock.
+        // The ref keeps the last fetch's time so a visibility catch-up does not
+        // throw away the revalidation already on its way.
+        setLastSuccessAt(cached.durable ? null : cached.at)
+        if (!cached.durable) lastSuccessRef.current = cached.at
         // Still fresh, and this is a switch rather than a poll/manual refresh:
         // the painted answer is good enough, so skip the CLI spawn entirely.
         // A durable entry came from an earlier renderer lifetime. Paint it, but
