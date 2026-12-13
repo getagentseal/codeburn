@@ -106,7 +106,8 @@ export function registerActCommands(program: Command): void {
   act
     .command('set-retention <days>')
     .description('Set Claude Code transcript retention (cleanupPeriodDays) in settings.json; journaled, undo with act undo')
-    .action(async (daysArg: string) => {
+    .option('--yes', 'Apply even when retention gets shorter (Claude Code deletes older transcripts at its next start)')
+    .action(async (daysArg: string, opts: { yes?: boolean }) => {
       try {
         const { buildClaudeRetentionPlan, resolveClaudeRetentionTarget, validateRetentionDays } = await import('./claude-retention.js')
         const { runAction } = await import('./apply.js')
@@ -118,13 +119,15 @@ export function registerActCommands(program: Command): void {
           process.exitCode = 1
           return
         }
-        const plan = await buildClaudeRetentionPlan(days, target)
+        const plan = await buildClaudeRetentionPlan(days, target, opts)
         const record = await runAction(plan)
         console.log(`Set cleanupPeriodDays to ${chalk.green(String(days))} in ${target.settingsPath}`)
         for (const skipped of target.skippedPaths) {
           console.log(chalk.dim(`  Not changed (separate config dir): ${skipped}`))
         }
-        console.log(chalk.dim(`  Undo anytime: codeburn act undo ${shortId(record.id)}`))
+        console.log(chalk.dim(plan.shortenedFrom === null
+          ? `  Undo anytime: codeburn act undo ${shortId(record.id)}`
+          : `  Undo restores the setting, not transcripts already deleted: codeburn act undo ${shortId(record.id)}`))
       } catch (err) {
         console.error(err instanceof Error ? err.message : String(err))
         process.exitCode = 1
@@ -134,7 +137,8 @@ export function registerActCommands(program: Command): void {
   act
     .command('clear-retention')
     .description('Remove cleanupPeriodDays from settings.json, back to the default retention; journaled, undo with act undo')
-    .action(async () => {
+    .option('--yes', 'Apply even when retention gets shorter (Claude Code deletes older transcripts at its next start)')
+    .action(async (opts: { yes?: boolean }) => {
       try {
         const { buildClaudeRetentionPlan, resolveClaudeRetentionTarget } = await import('./claude-retention.js')
         const { runAction } = await import('./apply.js')
@@ -145,13 +149,15 @@ export function registerActCommands(program: Command): void {
           process.exitCode = 1
           return
         }
-        const plan = await buildClaudeRetentionPlan(null, target)
+        const plan = await buildClaudeRetentionPlan(null, target, opts)
         const record = await runAction(plan)
         console.log(`Removed cleanupPeriodDays from ${target.settingsPath} (default retention applies)`)
         for (const skipped of target.skippedPaths) {
           console.log(chalk.dim(`  Not changed (separate config dir): ${skipped}`))
         }
-        console.log(chalk.dim(`  Undo anytime: codeburn act undo ${shortId(record.id)}`))
+        console.log(chalk.dim(plan.shortenedFrom === null
+          ? `  Undo anytime: codeburn act undo ${shortId(record.id)}`
+          : `  Undo restores the setting, not transcripts already deleted: codeburn act undo ${shortId(record.id)}`))
       } catch (err) {
         console.error(err instanceof Error ? err.message : String(err))
         process.exitCode = 1

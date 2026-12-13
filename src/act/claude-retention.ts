@@ -2,11 +2,12 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { getClaudeConfigDirs } from '../providers/claude.js'
-import { sha256File } from './backup.js'
+import { sha256 } from './backup.js'
 import type { ActionPlan } from './types.js'
 
 export const CLAUDE_RETENTION_MIN_DAYS = 1
 export const CLAUDE_RETENTION_MAX_DAYS = 36500
+export const CLAUDE_RETENTION_DEFAULT_DAYS = 30
 
 export type ClaudeRetentionTarget = {
   settingsPath: string
@@ -19,9 +20,9 @@ function isWslUncPath(path: string): boolean {
 }
 
 async function readSettingsObject(settingsPath: string): Promise<{ settings: Record<string, unknown>; expectedHash: string | null }> {
-  let raw: string
+  let buf: Buffer
   try {
-    raw = await readFile(settingsPath, 'utf-8')
+    buf = await readFile(settingsPath)
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code
     if (code === 'ENOENT') return { settings: {}, expectedHash: null }
@@ -29,14 +30,14 @@ async function readSettingsObject(settingsPath: string): Promise<{ settings: Rec
   }
   let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
+    parsed = JSON.parse(buf.toString('utf-8'))
   } catch {
     throw new Error(`${settingsPath} is not valid JSON; refusing to overwrite it. Fix the file, then re-run.`)
   }
   if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') {
     throw new Error(`${settingsPath} does not contain a JSON object; refusing to overwrite it.`)
   }
-  return { settings: parsed as Record<string, unknown>, expectedHash: await sha256File(settingsPath) }
+  return { settings: parsed as Record<string, unknown>, expectedHash: sha256(buf) }
 }
 
 /// The settings file a retention write targets: the first config dir holding
@@ -77,12 +78,21 @@ export function validateRetentionDays(value: unknown): number {
 export async function buildClaudeRetentionPlan(
   days: number | null,
   target: ClaudeRetentionTarget,
-): Promise<ActionPlan> {
+  opts: { yes?: boolean } = {},
+): Promise<ActionPlan & { shortenedFrom: number | null }> {
   if (days !== null) validateRetentionDays(days)
   const { settings, expectedHash } = await readSettingsObject(target.settingsPath)
+  const current = settings['cleanupPeriodDays']
+  const currentDays = typeof current === 'number' ? current : CLAUDE_RETENTION_DEFAULT_DAYS
+  const nextDays = days ?? CLAUDE_RETENTION_DEFAULT_DAYS
+  const shortened = nextDays < currentDays
+  if (shortened && !opts.yes) {
+    throw new Error(`Retention would drop from ${currentDays} to ${nextDays} days. Claude Code deletes older transcripts at its next start; undo restores the setting but not deleted transcripts.\nRe-run with --yes to apply.`)
+  }
   if (days === null) delete settings['cleanupPeriodDays']
   else settings['cleanupPeriodDays'] = days
   return {
+    shortenedFrom: shortened ? currentDays : null,
     kind: 'claude-retention',
     findingId: 'claude-retention',
     description: days === null
