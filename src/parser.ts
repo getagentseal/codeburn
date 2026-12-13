@@ -288,16 +288,18 @@ async function resolveCanonicalProjectPathUncached(cwd: string): Promise<{ path:
 
 const LARGE_JSONL_LINE_BYTES = 32 * 1024
 
-export function parseJsonlLine(line: string | Buffer): JournalEntry | null {
+// `toolResults`, when given, receives a large user line as collectToolResultMeta
+// needs it: its tool_result blocks and the few result fields it reads.
+export function parseJsonlLine(line: string | Buffer, toolResults?: { entry?: JournalEntry }): JournalEntry | null {
   if (Buffer.isBuffer(line)) {
-    if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line)
+    if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line, toolResults)
     try {
       return JSON.parse(line.toString('utf-8')) as JournalEntry
     } catch {
       return null
     }
   }
-  if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line)
+  if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line, toolResults)
   try {
     return JSON.parse(line) as JournalEntry
   } catch {
@@ -626,21 +628,6 @@ function extractLargeToolUseResult(source: JsonSource, bounds: JsonValueBounds |
   return result
 }
 
-// A large user line as collectToolResultMeta needs it: its tool_result blocks
-// and the few result fields it reads, decoded from the raw line.
-export function largeToolResultEntry(line: string | Buffer, entry: JournalEntry): JournalEntry {
-  if (entry.type !== 'user' || line.length <= LARGE_JSONL_LINE_BYTES) return entry
-  const source = createJsonSource(line)
-  const rootStart = skipJsonWhitespace(source, 0)
-  const rootEnd = findJsonContainerEnd(source, rootStart, 0x7b, 0x7d)
-  if (rootEnd === -1) return entry
-  const root = extractObjectFields(source, rootStart, rootEnd + 1, ['message', 'toolUseResult'])
-  const message = root['message']
-  const results = message?.kind === 'object' ? extractLargeToolResults(source, findObjectFieldValue(source, message.start, message.end, 'content')) : []
-  if (results.length === 0) return entry
-  return { ...entry, message: { role: 'user', content: results }, toolUseResult: extractLargeToolUseResult(source, root['toolUseResult']) } as JournalEntry
-}
-
 function extractLargeAddedNames(source: JsonSource, attachmentBounds: JsonValueBounds | null): string[] {
   if (!attachmentBounds || attachmentBounds.kind !== 'object') return []
   const attachmentType = readJsonString(source, findObjectFieldValue(source, attachmentBounds.start, attachmentBounds.end, 'type'))
@@ -744,6 +731,7 @@ function extractObjectFields(
 }
 
 const LARGE_ROOT_FIELDS = ['type', 'timestamp', 'sessionId', 'cwd', 'gitBranch', 'attachment', 'message', 'isSidechain', 'promptSource', 'version', 'effort', 'perTurnEffort'] as const
+const LARGE_ROOT_FIELDS_WITH_RESULT = [...LARGE_ROOT_FIELDS, 'toolUseResult'] as const
 const LARGE_ASSISTANT_MESSAGE_FIELDS = ['model', 'usage', 'id', 'content', 'stop_reason'] as const
 
 // Claude Code before 2.1.307 never wrote the final usage of a subagent message:
@@ -790,13 +778,14 @@ function largeContentOutputChars(source: JsonSource, contentBounds: JsonValueBou
   return chars
 }
 
-function parseLargeJsonl(line: string | Buffer): JournalEntry | null {
+function parseLargeJsonl(line: string | Buffer, toolResults: { entry?: JournalEntry } | undefined): JournalEntry | null {
   const source = createJsonSource(line)
   const rootStart = skipJsonWhitespace(source, 0)
   const rootEnd = findJsonContainerEnd(source, rootStart, 0x7b, 0x7d)
   if (rootEnd === -1) return null
   const rootLimit = rootEnd + 1
-  const root = extractObjectFields(source, rootStart, rootLimit, LARGE_ROOT_FIELDS)
+  // An extra field only moves where the walk may stop, never what it captures.
+  const root: Record<string, JsonValueBounds | null> = extractObjectFields(source, rootStart, rootLimit, toolResults ? LARGE_ROOT_FIELDS_WITH_RESULT : LARGE_ROOT_FIELDS)
   const type = readJsonString(source, root['type'])
   if (!type) return null
 
@@ -838,6 +827,10 @@ function parseLargeJsonl(line: string | Buffer): JournalEntry | null {
       const content = findObjectFieldValue(source, message.start, message.end, 'content')
       const text = extractLargeUserText(source, content)
       if (text !== undefined) entry.message = { role: 'user', content: text }
+      const results = toolResults ? extractLargeToolResults(source, content) : []
+      if (toolResults && results.length > 0) {
+        toolResults.entry = { ...entry, message: { role: 'user', content: results }, toolUseResult: extractLargeToolUseResult(source, root['toolUseResult']) } as JournalEntry
+      }
     }
     return entry
   }
@@ -1553,7 +1546,7 @@ export function countStructuredPatchLoc(patch: unknown): { added: number; remove
 // compactEntry drops toolUseResult / is_error). Large tool-result lines parsed
 // as buffers lose toolUseResult (the byte scanner does not extract it) — an
 // accepted gap for oversized outputs.
-export function collectToolResultMeta(entry: JournalEntry, map: Map<string, ToolResultMeta>): void {
+export function collectToolResultMeta(entry: JournalEntry, map: Map<string, ToolResultMeta>, wantsPrinted: (toolUseId: unknown) => boolean = () => true): void {
   if (entry.type !== 'user') return
   const msg = entry.message
   const content = msg && typeof msg === 'object' ? (msg as { content?: unknown }).content : undefined
@@ -1564,9 +1557,10 @@ export function collectToolResultMeta(entry: JournalEntry, map: Map<string, Tool
   const interrupted = turObj?.['interrupted'] === true
   const userModified = turObj?.['userModified'] === true
   // Commit ids belong to one call: never spread over several results in one entry.
-  const single = content.filter(b => (b as { type?: unknown } | null)?.type === 'tool_result').length === 1
+  const results = content.filter(b => (b as { type?: unknown } | null)?.type === 'tool_result') as { tool_use_id?: unknown }[]
+  const single = results.length === 1
   const commits = single ? resultCommitIds(turObj) : []
-  const printed = single ? printedIds(turObj) : []
+  const printed = single && wantsPrinted(results[0]!.tool_use_id) ? printedIds(turObj) : []
   for (const b of content) {
     if (!b || typeof b !== 'object' || (b as { type?: unknown }).type !== 'tool_result') continue
     const id = (b as { tool_use_id?: unknown }).tool_use_id
@@ -3632,8 +3626,22 @@ async function parseClaudeEntries(
   // Rich-capture collectors, populated from the RAW entry before compaction
   // strips toolUseResult / ai-title / pr-link / isSidechain.
   collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta },
+  narrowPrinted = true,
 ): Promise<JournalEntry[] | null> {
   const entries: JournalEntry[] = []
+  const startOffset = tracker.lastCompleteLineOffset
+  // Printed ids reach a call only when it runs `git commit`, or through the
+  // append straddle check when the call is not in the appended entries. So a
+  // result whose call already appeared, never as a `git commit`, is not searched;
+  // should that id later appear as one, the file is read again in full.
+  const callRunsCommit = new Map<string, boolean>()
+  const unsearched = new Set<string>()
+  let searchAgain = false
+  const wantsPrinted = (id: unknown): boolean => {
+    if (!narrowPrinted || callRunsCommit.get(id as string) !== false) return true
+    unsearched.add(id as string)
+    return false
+  }
   let hasLines = false
   for await (const line of readSessionLines(filePath, undefined, {
     largeLineAsBuffer: true,
@@ -3641,11 +3649,32 @@ async function parseClaudeEntries(
     ...(startByteOffset !== undefined ? { startByteOffset } : {}),
   })) {
     hasLines = true
-    const entry = parseJsonlLine(line)
+    const large: { entry?: JournalEntry } = {}
+    const entry = parseJsonlLine(line, large)
     if (!entry) continue
-    if (collectors?.toolResultMeta) collectToolResultMeta(largeToolResultEntry(line, entry), collectors.toolResultMeta)
+    if (collectors?.toolResultMeta) collectToolResultMeta(large.entry ?? entry, collectors.toolResultMeta, wantsPrinted)
     if (collectors?.sessionMeta) collectSessionMeta(entry, collectors.sessionMeta)
-    entries.push(compactEntry(entry))
+    const compact = compactEntry(entry)
+    if (narrowPrinted && compact.type === 'assistant') {
+      for (const b of normalizeContentBlocks((compact.message as AssistantMessageContent | undefined)?.content)) {
+        if (b.type !== 'tool_use') continue
+        const { id, input } = b as ToolUseBlock
+        const command = (input as Record<string, unknown> | undefined)?.['command']
+        const runs = typeof command === 'string' && runsGitCommit(command)
+        if (runs && unsearched.has(id)) searchAgain = true
+        if (!callRunsCommit.get(id)) callRunsCommit.set(id, runs)
+      }
+    }
+    entries.push(compact)
+  }
+  if (searchAgain && collectors) {
+    tracker.lastCompleteLineOffset = startOffset
+    collectors.toolResultMeta?.clear()
+    if (collectors.sessionMeta) {
+      for (const key of Object.keys(collectors.sessionMeta)) delete (collectors.sessionMeta as Record<string, unknown>)[key]
+      Object.assign(collectors.sessionMeta, emptySessionMeta())
+    }
+    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, false)
   }
   if (!hasLines || entries.length === 0) return null
   return entries
