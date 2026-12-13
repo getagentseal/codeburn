@@ -308,6 +308,11 @@ export function primePolledMemo(key: string, value: unknown): void {
   memoSet(key, value)
 }
 
+/** The memoized result for `key`, if any. */
+export function readPolledMemo<T>(key: string): T | undefined {
+  return memoGet<T>(key)?.value
+}
+
 /** Whether a live result is already memoized for `key`. A durable hit is promoted
  *  into the bounded memory LRU so the prefetcher can skip work already warmed. */
 export function hasPolledMemo(key: string): boolean {
@@ -393,7 +398,9 @@ export function usePolled<T>(
   const lastKeyRef = useRef<string | undefined>(undefined)
 
   const load = useCallback(() => {
-    if (!enabled) return
+    // A gate closed under another key still counts as leaving the last key, so
+    // re-opening on it may serve a fresh memo instead of refetching.
+    if (!enabled) { if (memoKey !== lastKeyRef.current) lastKeyRef.current = undefined; return }
     const epoch = ++epochRef.current
     const loadMemoEpoch = memoEpoch
     // A switch (new memoKey) may serve a still-fresh cached payload without
@@ -482,7 +489,11 @@ export function usePolled<T>(
       })
       .catch(err => {
         if (epochRef.current !== epoch) return
-        setError(normalizeCliError(err))
+        const error = normalizeCliError(err)
+        // Dropped before it was sent, while this request is still the current
+        // one: no error, just ask again behind whatever is on screen now.
+        if (error.kind === 'superseded') { load(); return }
+        setError(error)
         setErrorKey(memoKey ?? null)
       })
       .finally(() => {

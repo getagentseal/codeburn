@@ -39,6 +39,8 @@ export type CodeburnConfig = {
   // GUI app that doesn't inherit the user's shell env) configure multi-account
   // aggregation without injecting env into every spawned subprocess.
   claudeConfigDirs?: string[]
+  // Folder (resolved path) -> the name `codeburn quota` shows for that account.
+  claudeConfigLabels?: Record<string, string>
   // Map raw local-model names (e.g. "llama3.1:8b") to the paid model we would
   // price the call against (e.g. "gpt-4o"). The local call still costs $0; we
   // track what the same tokens would have cost on the baseline so the dashboard

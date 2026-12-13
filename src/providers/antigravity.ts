@@ -1,19 +1,23 @@
-import { createReadStream, readdirSync } from 'fs'
+import { createReadStream, existsSync, readdirSync, readFileSync } from 'fs'
 import { readdir, readFile, mkdir, stat, open, rename, unlink } from 'fs/promises'
 import { createInterface } from 'readline'
 import { execFile } from 'child_process'
 import { randomBytes } from 'crypto'
-import { basename, dirname, join, resolve } from 'path'
+import { basename, dirname, join, posix, resolve, win32 } from 'path'
 import { homedir } from 'os'
 import { fileURLToPath } from 'url'
 import https from 'https'
 
-import { extractBashCommands } from '../bash-utils.js'
+import { extractBashCommands, printedIds, resultCommitIds, runsGitCommit } from '../bash-utils.js'
 import { getCodeburnCacheDir, readExistingTextFile } from '../cache-dir.js'
+import { flatString } from '../content-utils.js'
+import { callsView, continues, rescueEntries } from '../history-rescue.js'
 import { calculateCost, ownValue } from '../models.js'
 import { daemonHub } from '../quota/antigravity.js'
+import type { CachedCall, CachedFile } from '../session-cache.js'
 import { isSqliteAvailable, isSqliteBusyError, openDatabase } from '../sqlite.js'
 import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
+import { BASH_COMMAND_CAP, FILE_PATH_CAP, type CallFailure, type SessionLineage, type ToolCall, type ToolStep } from '../types.js'
 
 type AntigravityConversationRoot = {
   dir: string
@@ -68,9 +72,14 @@ function conversationRoots(): readonly AntigravityConversationRoot[] {
       project: 'antigravity-ide',
       extensions: ['.pb'],
     },
+    {
+      dir: join(home, '.gemini', 'antigravity-acp', 'conversations'),
+      project: 'antigravity-acp',
+      extensions: ['.db'],
+    },
   ]
 }
-const CACHE_VERSION = 11
+const CACHE_VERSION = 17
 export const STATUSLINE_KEY_PREFIX = 'antigravity-statusline:'
 
 export const ANTIGRAVITY_CACHE_VERSION = CACHE_VERSION
@@ -193,13 +202,33 @@ type AntigravityGenMetadataRow = {
 type AntigravityStepRow = {
   idx: number
   metadata: Uint8Array | string | null
+  status?: number | null
+  step_type?: number | null
 }
+
+const CHECKPOINT_STEP_TYPE = 23
+
+// executor_metadata: one run of the agent, #9 its execution id, #3 its last step, #1 why it ended.
+type AntigravityRun = { exec?: string; last: number; reason: number }
+const USER_INPUT_STEP_TYPE = 14
+const PLANNER_RESPONSE_STEP_TYPE = 15
+const ERROR_MESSAGE_STEP_TYPE = 17
+const USER_CANCELED_REASON = 2
+const CLIENT_CANCELED_STOP = 16
 
 type TurnTools = {
   tools: string[]
   bashCommands: string[]
   skills?: string[]
   subagentTypes?: string[]
+  toolSequence?: ToolCall[][]
+  toolErrors?: number
+  interrupted?: boolean
+  locAdded?: number
+  locRemoved?: number
+  toolSteps?: ToolStep[]
+  // The last tool step ended (status done or error) or recorded an exit code.
+  lastToolDone?: boolean
 }
 
 // Server discovery and model maps are memoized for the process lifetime, which
@@ -224,6 +253,7 @@ export function clearAntigravityCacheStates(): void {
   cachedServers.clear()
   cachedModelMaps.clear()
   previousVersionCascades.clear()
+  resetAntigravitySideData()
   for (const [dir, state] of cacheStates) {
     if (!state.dirty) cacheStates.delete(dir)
   }
@@ -449,26 +479,84 @@ async function loadCache(cacheDir: string): Promise<AntigravityCacheState> {
   return state
 }
 
+const VERSIONED_CACHE_FILE = /^antigravity-results\.v(\d+)\.json$/
+
+// Each conversation from the newest older versioned file that parses and
+// holds it, so a user who skipped a release that bumped the version still finds
+// the entries. The unsuffixed file belongs to old binaries and is never carried from.
+async function newestOlderCascades(cacheDir: string): Promise<Record<string, CachedCascade>> {
+  const versions = (await readdir(cacheDir).catch(() => [] as string[]))
+    .map(name => Number(VERSIONED_CACHE_FILE.exec(name)?.[1]))
+    .filter(version => version < CACHE_VERSION)
+    .sort((a, b) => a - b)
+  const cascades: Record<string, CachedCascade> = Object.create(null)
+  for (const version of versions) {
+    try {
+      const cache = JSON.parse(await readFile(join(cacheDir, antigravityCacheFileName(version)), 'utf-8')) as AntigravityCache
+      if (cache.version === version && cache.cascades && typeof cache.cascades === 'object') Object.assign(cascades, cache.cascades)
+    } catch { /* damaged: the other files still count */ }
+  }
+  return cascades
+}
+
+const finiteOrZero = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) ? value : 0
+
+// Only what the RPC path writes for a .pb call. Anything else an older format
+// held (tool calls, command text, branches) stays behind.
+function carriedCall(call: Partial<ParsedProviderCall>, cascadeId: string): ParsedProviderCall | null {
+  if (typeof call?.deduplicationKey !== 'string') return null
+  return {
+    provider: 'antigravity',
+    model: typeof call.model === 'string' ? call.model : 'unknown',
+    inputTokens: finiteOrZero(call.inputTokens),
+    outputTokens: finiteOrZero(call.outputTokens),
+    cacheCreationInputTokens: finiteOrZero(call.cacheCreationInputTokens),
+    cacheReadInputTokens: finiteOrZero(call.cacheReadInputTokens),
+    cachedInputTokens: finiteOrZero(call.cachedInputTokens),
+    reasoningTokens: finiteOrZero(call.reasoningTokens),
+    webSearchRequests: finiteOrZero(call.webSearchRequests),
+    costUSD: finiteOrZero(call.costUSD),
+    ...(call.costIsEstimated === true ? { costIsEstimated: true } : {}),
+    tools: [],
+    bashCommands: [],
+    timestamp: typeof call.timestamp === 'string' ? call.timestamp : '',
+    speed: call.speed === 'fast' || call.speed === 'flex' || call.speed === 'ultrafast' ? call.speed : 'standard',
+    deduplicationKey: call.deduplicationKey,
+    userMessage: typeof call.userMessage === 'string' ? call.userMessage.slice(0, MAX_USER_TEXT_LENGTH) : '',
+    sessionId: typeof call.sessionId === 'string' ? call.sessionId : cascadeId,
+    ...(typeof call.project === 'string' ? { project: call.project } : {}),
+    ...(typeof call.projectPath === 'string' ? { projectPath: call.projectPath } : {}),
+  }
+}
+
 // A cache-version bump drops every .pb cascade, and .pb files are readable
 // only through the RPC, so with Antigravity closed they would vanish until it
-// is next opened. Serve the previous version's entry meanwhile; mtimeMs -1
+// is next opened. Serve an older version's entry meanwhile; mtimeMs -1
 // makes the next run with the server up re-fetch it.
 async function adoptPreviousVersionCascade(cacheDir: string, state: AntigravityCacheState, cascadeId: string): Promise<CachedCascade | undefined> {
   let cascades = previousVersionCascades.get(cacheDir)
   if (!cascades) {
-    cascades = {}
-    try {
-      const cache = JSON.parse(await readFile(join(cacheDir, antigravityCacheFileName(CACHE_VERSION - 1)), 'utf-8')) as AntigravityCache
-      if (cache.version === CACHE_VERSION - 1 && cache.cascades && typeof cache.cascades === 'object') cascades = cache.cascades
-    } catch { /* no previous cache */ }
+    cascades = await newestOlderCascades(cacheDir)
     previousVersionCascades.set(cacheDir, cascades)
   }
   const previous = cascades[cascadeId]
-  if (!previous?.calls?.length) return undefined
-  const adopted = { mtimeMs: -1, sizeBytes: previous.sizeBytes, calls: previous.calls }
+  const calls = Array.isArray(previous?.calls)
+    ? previous.calls.flatMap(call => carriedCall(call, cascadeId) ?? [])
+    : []
+  if (calls.length === 0) return undefined
+  const adopted = { mtimeMs: -1, sizeBytes: finiteOrZero(previous!.sizeBytes), calls }
   state.cache.cascades[cascadeId] = adopted
   state.dirty = true
   return adopted
+}
+
+function rescueCascades(cacheDir: string, cascades: Array<[string, CachedCascade]>, reason: string): Promise<void> {
+  return rescueEntries(cacheDir, cascades.map(([id, cascade]) => ({ tool: 'antigravity', family: 'antigravity-results', version: CACHE_VERSION, path: id, reason, read: () => JSON.stringify(cascade) })))
+}
+
+// A re-read that does not carry on from the cached conversation.
+async function keepReplacedCascade(cacheDir: string, id: string, cached: CachedCascade | undefined, calls: ParsedProviderCall[]): Promise<void> {
+  if (cached && !continues('antigravity', callsView(cached.calls), callsView(calls))) await rescueCascades(cacheDir, [[id, cached]], 'source-replaced')
 }
 
 async function flushCache(liveCascadeIds?: Set<string>, cacheDir = currentCacheDir()): Promise<void> {
@@ -481,11 +569,11 @@ async function flushCache(liveCascadeIds?: Set<string>, cacheDir = currentCacheD
   // dirty writes. Mark the cache dirty when an eviction happens so the
   // file write below proceeds.
   if (liveCascadeIds) {
-    for (const id of Object.keys(memCache.cascades)) {
-      if (!liveCascadeIds.has(id)) {
-        delete memCache.cascades[id]
-        state.dirty = true
-      }
+    const gone = Object.keys(memCache.cascades).filter(id => !liveCascadeIds.has(id))
+    await rescueCascades(cacheDir, gone.map(id => [id, memCache.cascades[id]!]), 'conversation-gone')
+    for (const id of gone) {
+      delete memCache.cascades[id]
+      state.dirty = true
     }
   }
   if (!state.dirty) return
@@ -907,9 +995,52 @@ const SKILL_MD_PATTERN = /(?:^|[\\/])([^\\/]+)[\\/]SKILL\.md$/i
 
 const toolNameMap: Record<string, string> = {
   invoke_subagent: 'Agent',
-  manage_task: 'TodoWrite',
+  update_steps: 'TodoWrite',
   search_web: 'WebSearch',
   read_url_content: 'WebFetch',
+}
+
+// Tools that edit, write, read or run a shell command, and the argument naming
+// the file or command. `tools` lists them under the common name.
+const toolCallKinds: Record<string, { tool: string; key: string }> = {
+  edit_file: { tool: 'Edit', key: 'Path' },
+  replace_file_content: { tool: 'Edit', key: 'TargetFile' },
+  multi_replace_file_content: { tool: 'Edit', key: 'TargetFile' },
+  sed_file: { tool: 'Edit', key: 'target_file' },
+  write_file: { tool: 'Write', key: 'Path' },
+  write_to_file: { tool: 'Write', key: 'TargetFile' },
+  read_file: { tool: 'Read', key: 'Path' },
+  view_file: { tool: 'Read', key: 'AbsolutePath' },
+  run_command: { tool: 'Bash', key: 'CommandLine' },
+}
+
+// `bytes`: a file read's recorded size, else the size of the result text the generic step holds.
+type StepResult = { text?: string; exitCode?: number; timedOut?: boolean; added?: number; removed?: number; bytes?: number }
+
+const commandFailed = (read: StepResult | undefined): boolean => !!read?.exitCode || read?.timedOut === true
+
+// A shell call keeps its command line as a Claude Code one does, with the
+// folder it ran in; never its output.
+function antigravityToolCall(
+  toolName: string,
+  args: Record<string, unknown> | null,
+  result: () => StepResult | undefined,
+): { call: ToolCall; read?: StepResult } | null {
+  const kind = ownValue(toolCallKinds, toolName)
+  const value = kind ? args?.[kind.key] : undefined
+  if (!kind || typeof value !== 'string' || !value) return null
+  if (kind.tool !== 'Bash') return { call: { tool: kind.tool, file: value.slice(0, FILE_PATH_CAP) }, read: side(result) }
+  const command = value.slice(0, BASH_COMMAND_CAP)
+  const cwd = typeof args?.['Cwd'] === 'string' && args['Cwd'] ? args['Cwd'].slice(0, FILE_PATH_CAP) : undefined
+  const call: ToolCall = { tool: kind.tool, command, ...(cwd ? { cwd } : {}) }
+  const read = result()
+  if (read?.text) {
+    const commits = resultCommitIds({ stdout: read.text })
+    if (commits.length > 0) call.commits = commits
+    const printed = runsGitCommit(command) ? printedIds({ stdout: read.text }) : []
+    if (printed.length > 0) call.printed = printed
+  }
+  return { call, read }
 }
 
 /**
@@ -955,8 +1086,15 @@ export function normalizeAntigravityToolCall(toolName: string, args?: Record<str
   return toolName
 }
 
-function extractAntigravityToolFromStep(metadataBytes: Uint8Array, turn: TurnTools): void {
+function extractAntigravityToolFromStep(
+  metadataBytes: Uint8Array,
+  turn: TurnTools,
+  status?: number | null,
+  result: () => StepResult | undefined = () => undefined,
+): void {
   const fields = parseProtoFields(metadataBytes)
+  // A step's output belongs to its one tool call, never spread over several.
+  const single = fields.filter(field => field.number === 4 && field.bytes).length === 1
   for (const field of fields) {
     if (field.number !== 4 || !field.bytes) continue
 
@@ -973,52 +1111,153 @@ function extractAntigravityToolFromStep(metadataBytes: Uint8Array, turn: TurnToo
       } catch { /* ignore malformed json */ }
     }
 
+    const made = antigravityToolCall(toolName, args, single ? result : () => undefined)
+    // steps.status: 7 error, 6 canceled, 12 interrupted (9 is waiting for the user).
+    if (status === 7 || (made?.call.tool === 'Bash' && commandFailed(made.read))) turn.toolErrors = (turn.toolErrors ?? 0) + 1
+    turn.lastToolDone = status === 3 || status === 7 || (made?.call.tool === 'Bash' && made.read?.exitCode !== undefined)
+    if (made) {
+      (turn.toolSequence ??= []).push([made.call])
+      if (status === 6 || status === 12) turn.interrupted = true
+    }
+    const details = side(() => antigravitySideData.stepDetails(made?.call.tool, made?.read, status))
+    ;(turn.toolSteps ??= []).push({ ...side(() => antigravitySideData.stepTimes(fields)), ...details?.step })
+    if (details?.added) turn.locAdded = (turn.locAdded ?? 0) + details.added
+    if (details?.removed) turn.locRemoved = (turn.locRemoved ?? 0) + details.removed
+
     if (toolName === 'call_mcp_tool') {
       turn.tools.push(normalizeAntigravityToolCall(toolName, args))
       continue
     }
 
+    const kind = ownValue(toolCallKinds, toolName)
+
     if (toolName === 'run_command') {
-      turn.tools.push(toolName)
+      turn.tools.push(kind!.tool)
       const cmd = typeof args?.['CommandLine'] === 'string' ? args['CommandLine'].trim() : ''
       if (cmd) turn.bashCommands.push(...extractBashCommands(cmd))
       continue
     }
 
-    if (toolName === 'view_file') {
-      turn.tools.push(toolName)
-      const path = typeof args?.['AbsolutePath'] === 'string'
-        ? args['AbsolutePath']
-        : typeof args?.['file_path'] === 'string' ? args['file_path'] : ''
-      if (path) {
-        const match = path.match(SKILL_MD_PATTERN)
-        if (match?.[1]) {
-          if (!turn.skills) turn.skills = []
-          turn.skills.push(match[1])
-        }
-      }
+    if (kind?.tool === 'Read') {
+      turn.tools.push(kind.tool)
+      const skill = Object.values(args ?? {})
+        .map(value => typeof value === 'string' ? value.match(SKILL_MD_PATTERN)?.[1] : undefined)
+        .find(Boolean)
+      if (skill) (turn.skills ??= []).push(skill)
       continue
     }
 
     if (toolName === 'invoke_subagent') {
       turn.tools.push(toolNameMap[toolName])
-      if (Array.isArray(args?.['Subagents'])) {
-        for (const sa of args['Subagents']) {
-          if (sa && typeof sa === 'object') {
-            const typeOrRole = typeof sa['TypeName'] === 'string' && sa['TypeName']
-              ? sa['TypeName']
-              : typeof sa['Role'] === 'string' ? sa['Role'] : ''
-            if (typeOrRole) {
-              if (!turn.subagentTypes) turn.subagentTypes = []
-              turn.subagentTypes.push(typeOrRole)
-            }
+      for (const sa of Array.isArray(args?.['Subagents']) ? args['Subagents'] : [args]) {
+        if (sa && typeof sa === 'object') {
+          const typeOrRole = typeof sa['TypeName'] === 'string' && sa['TypeName']
+            ? sa['TypeName']
+            : typeof sa['Role'] === 'string' ? sa['Role'] : ''
+          if (typeOrRole) {
+            if (!turn.subagentTypes) turn.subagentTypes = []
+            turn.subagentTypes.push(typeOrRole)
           }
         }
       }
       continue
     }
 
-    turn.tools.push(ownValue(toolNameMap, toolName) ?? normalizeAntigravityToolCall(toolName, args))
+    turn.tools.push(kind?.tool ?? ownValue(toolNameMap, toolName) ?? normalizeAntigravityToolCall(toolName, args))
+  }
+}
+
+// A time that cannot be read, or lies outside what a Date holds, is missing.
+function protoTimeMs(field: ProtoField | undefined): number | undefined {
+  try {
+    const iso = protoTimestampToIso(field)
+    return iso ? Date.parse(iso) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Step metadata: #32 started, #8 completed, else #1 created as the start.
+function toolStepTimes(fields: readonly ProtoField[]): ToolStep {
+  const started = protoTimeMs(firstProtoField(fields, 32))
+  const completed = protoTimeMs(firstProtoField(fields, 8))
+  const at = started ?? protoTimeMs(firstProtoField(fields, 1))
+  return {
+    ...(at !== undefined ? { at } : {}),
+    ...(started !== undefined && completed !== undefined && completed >= started ? { ms: completed - started } : {}),
+  }
+}
+
+// From the call's start to #7 finished generating on the model's own step.
+function generationMs(timestamp: string, metadata: AntigravityStepRow['metadata'] | undefined): number | undefined {
+  const finished = metadata ? protoTimeMs(firstProtoField(parseProtoFields(genMetadataDataBytes(metadata)), 7)) : undefined
+  const start = Date.parse(timestamp)
+  return finished !== undefined && finished >= start ? finished - start : undefined
+}
+
+// A tool step's read size, the lines its edit changed, and for a failed or
+// stopped step its exit code and a fixed cause.
+function stepDetails(tool: string | undefined, read: StepResult | undefined, status: number | null | undefined): { step: ToolStep; added?: number; removed?: number } {
+  const run = tool === 'Bash' ? read : undefined
+  const cause = run?.timedOut ? 'timed out' : run?.exitCode ? 'non-zero exit'
+    : status === 7 ? 'step error' : status === 6 ? 'canceled' : status === 12 ? 'interrupted' : undefined
+  return {
+    step: {
+      ...((tool === 'Read' || tool === 'Bash') && read?.bytes ? { chars: read.bytes } : {}),
+      ...(cause ? { cause, ...(run?.exitCode !== undefined ? { exitCode: run.exitCode } : {}) } : {}),
+    },
+    added: read?.added,
+    removed: read?.removed,
+  }
+}
+
+// Side data: what a conversation records besides its calls (step times and
+// sizes, lines changed, failure labels, the title, a parent link, an ACP
+// working directory). Every reader is called through `side`, so one that throws
+// loses only its own piece, never the conversation's calls.
+// An error-message step's cause from its error details (payload #24 #3): the
+// error's name (#2) and code (#7) only, never its message.
+function stepFailure(db: ReturnType<typeof openDatabase>, idx: number): CallFailure {
+  const payload = db.query<{ step_payload: Uint8Array | string | null }>('SELECT step_payload FROM steps WHERE idx = ?', [idx])[0]?.step_payload
+  const error = parseProtoFields(protoFieldBytes(firstProtoField(parseProtoFields(protoFieldBytes(firstProtoField(parseProtoFields(genMetadataDataBytes(payload ?? '')), 24)) ?? new Uint8Array()), 3)) ?? new Uint8Array())
+  const name = protoFieldText(firstProtoField(error, 2))
+  const code = firstProtoField(error, 7)?.value
+  if (name === 'RESOURCE_EXHAUSTED' || code === 429n) return 'quota'
+  if (name === 'UNAVAILABLE' || code === 503n) return 'unavailable'
+  return 'API error'
+}
+
+function executorRuns(db: ReturnType<typeof openDatabase>): AntigravityRun[] {
+  return db.query<{ data: Uint8Array | string | null }>('SELECT data FROM executor_metadata').flatMap(row => {
+    const fields = parseProtoFields(genMetadataDataBytes(row.data ?? ''))
+    const exec = protoFieldText(firstProtoField(fields, 9))
+    const last = firstProtoField(fields, 3)?.value
+    return last !== undefined ? [{ ...(exec ? { exec } : {}), last: Number(last), reason: Number(firstProtoField(fields, 1)?.value ?? 0n) }] : []
+  })
+}
+
+// A planner response's stop reason (payload #20 #12).
+function stopReason(db: ReturnType<typeof openDatabase>, idx: number): number | undefined {
+  const payload = db.query<{ step_payload: Uint8Array | string | null }>('SELECT step_payload FROM steps WHERE idx = ?', [idx])[0]?.step_payload
+  const value = firstProtoField(parseProtoFields(protoFieldBytes(firstProtoField(parseProtoFields(genMetadataDataBytes(payload ?? '')), 20)) ?? new Uint8Array()), 12)?.value
+  return value === undefined ? undefined : Number(value)
+}
+
+export const antigravitySideData = { stepTimes: toolStepTimes, generationMs, stepDetails, summary: summaryRow, listedParent, metaCwd, folderFromSteps, failure: stepFailure, runs: executorRuns, stopReason }
+
+function side<T>(read: () => T): T | undefined {
+  try {
+    return read()
+  } catch {
+    return undefined
+  }
+}
+
+async function sideAsync<T>(read: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await read()
+  } catch {
+    return undefined
   }
 }
 
@@ -1046,6 +1285,90 @@ function reconcileOutputSplit(total: number | undefined, thinking: number, respo
   return [total - kept, kept]
 }
 
+type UsageTokens = { input: number; output: number; response: number; thinking: number; cacheWrite: number; cacheRead: number }
+
+const NO_USAGE: UsageTokens = { input: 0, output: 0, response: 0, thinking: 0, cacheWrite: 0, cacheRead: 0 }
+
+// exa.codeium_common_pb.ModelUsageStats: 1 model enum, 2 input (uncached),
+// 3 output (thinking + response), 4 cache write, 5 cache read,
+// 9 thinking output, 10 response output, 11 response id.
+function usageTokens(usageBytes: Uint8Array | undefined): UsageTokens {
+  const fields = parseProtoFields(usageBytes ?? new Uint8Array())
+  const output = protoFieldPositiveInteger(firstProtoField(fields, 3))
+  const [response, thinking] = reconcileOutputSplit(
+    firstProtoField(fields, 3)?.value !== undefined ? output : undefined,
+    protoFieldPositiveInteger(firstProtoField(fields, 9)),
+    protoFieldPositiveInteger(firstProtoField(fields, 10)),
+  )
+  return {
+    input: protoFieldPositiveInteger(firstProtoField(fields, 2)),
+    output,
+    response,
+    thinking,
+    cacheWrite: protoFieldPositiveInteger(firstProtoField(fields, 4)),
+    cacheRead: protoFieldPositiveInteger(firstProtoField(fields, 5)),
+  }
+}
+
+function usageIsEmpty(usage: UsageTokens): boolean {
+  return usage.input === 0 && usage.output === 0
+}
+
+function addUsage(a: UsageTokens, b: UsageTokens): UsageTokens {
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    response: a.response + b.response,
+    thinking: a.thinking + b.thinking,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+    cacheRead: a.cacheRead + b.cacheRead,
+  }
+}
+
+// ChatModelMetadata #17 lists every attempt (RetryInfo: #2 usage, #5 retry
+// reason). The successful one has no reason and repeats the main usage.
+function failedAttemptUsage(chatFields: readonly ProtoField[]): UsageTokens {
+  let total = NO_USAGE
+  for (const field of chatFields) {
+    if (field.number !== 17 || !field.bytes) continue
+    const retry = parseProtoFields(field.bytes)
+    if (!protoFlag(firstProtoField(retry, 5))) continue
+    total = addUsage(total, usageTokens(protoFieldBytes(firstProtoField(retry, 2))))
+  }
+  return total
+}
+
+function antigravityUsageCall(
+  cascadeId: string,
+  key: string,
+  model: string,
+  estimated: boolean,
+  usage: UsageTokens,
+  timestamp: string,
+  userMessage: string,
+): ParsedProviderCall {
+  return {
+    provider: 'antigravity',
+    model,
+    inputTokens: usage.input,
+    outputTokens: usage.response,
+    cacheCreationInputTokens: usage.cacheWrite,
+    cacheReadInputTokens: usage.cacheRead,
+    cachedInputTokens: 0,
+    reasoningTokens: usage.thinking,
+    webSearchRequests: 0,
+    costUSD: calculateCost(normalizePricingModel(model), usage.input, usage.response + usage.thinking, usage.cacheWrite, usage.cacheRead, 0, 'standard', 0, 'antigravity'),
+    ...(estimated ? { costIsEstimated: true } : {}),
+    tools: [],
+    bashCommands: [],
+    timestamp,
+    speed: 'standard',
+    deduplicationKey: `antigravity:${cascadeId}:${key}`,
+    userMessage,
+    sessionId: cascadeId,
+  }
+}
+
 function buildCallFromSqliteGenMetadataRow(
   cascadeId: string,
   row: AntigravityGenMetadataRow,
@@ -1055,51 +1378,40 @@ function buildCallFromSqliteGenMetadataRow(
   userMessage = '',
 ): ParsedProviderCall | null {
   const chatFields = parseProtoFields(protoFieldBytes(firstProtoField(rootFields, 1)) ?? new Uint8Array())
-  const usageFields = parseProtoFields(protoFieldBytes(firstProtoField(chatFields, 4)) ?? new Uint8Array())
-  if (usageFields.length === 0) return null
+  const usageBytes = protoFieldBytes(firstProtoField(chatFields, 4))
+  const main = usageTokens(usageBytes)
+  const failed = failedAttemptUsage(chatFields)
+  const usage = usageIsEmpty(main) ? failed : addUsage(main, failed)
+  if (usageIsEmpty(usage)) return null
 
-  // exa.codeium_common_pb.ModelUsageStats: 1 model enum, 2 input (uncached),
-  // 3 output (thinking + response), 4 cache write, 5 cache read,
-  // 9 thinking output, 10 response output, 11 response id.
-  const inputTokens = protoFieldPositiveInteger(firstProtoField(usageFields, 2))
-  const totalOutputTokens = protoFieldPositiveInteger(firstProtoField(usageFields, 3))
-  const cacheWriteTokens = protoFieldPositiveInteger(firstProtoField(usageFields, 4))
-  const cacheReadTokens = protoFieldPositiveInteger(firstProtoField(usageFields, 5))
-  const [responseTokens, thinkingTokens] = reconcileOutputSplit(
-    firstProtoField(usageFields, 3)?.value !== undefined ? totalOutputTokens : undefined,
-    protoFieldPositiveInteger(firstProtoField(usageFields, 9)),
-    protoFieldPositiveInteger(firstProtoField(usageFields, 10)),
-  )
-
-  if (inputTokens === 0 && totalOutputTokens === 0) return null
-
-  const responseId = antigravitySqliteResponseId(usageFields, String(row.idx))
+  const responseId = antigravitySqliteResponseId(parseProtoFields(usageBytes ?? new Uint8Array()), String(row.idx))
   const { model, estimated } = antigravitySqliteModel(chatFields)
-  const pricingModel = normalizePricingModel(model)
-  const costUSD = calculateCost(pricingModel, inputTokens, responseTokens + thinkingTokens, cacheWriteTokens, cacheReadTokens, 0, 'standard', 0, 'antigravity')
 
   return {
-    provider: 'antigravity',
-    model,
-    inputTokens,
-    outputTokens: responseTokens,
-    cacheCreationInputTokens: cacheWriteTokens,
-    cacheReadInputTokens: cacheReadTokens,
-    cachedInputTokens: 0,
-    reasoningTokens: thinkingTokens,
-    webSearchRequests: 0,
-    costUSD,
-    ...(estimated ? { costIsEstimated: true } : {}),
+    ...antigravityUsageCall(cascadeId, responseId, model, estimated, usage, antigravitySqliteCreatedAt(chatFields) || firstStepTimestamp, userMessage),
     tools: turnTools?.tools ?? [],
     bashCommands: turnTools?.bashCommands ?? [],
     ...(turnTools?.skills && turnTools.skills.length > 0 ? { skills: turnTools.skills } : {}),
     ...(turnTools?.subagentTypes && turnTools.subagentTypes.length > 0 ? { subagentTypes: turnTools.subagentTypes } : {}),
-    timestamp: antigravitySqliteCreatedAt(chatFields) || firstStepTimestamp,
-    speed: 'standard',
-    deduplicationKey: `antigravity:${cascadeId}:${responseId}`,
-    userMessage,
-    sessionId: cascadeId,
+    ...(turnTools?.toolSequence ? { toolSequence: turnTools.toolSequence } : {}),
+    ...(turnTools?.toolErrors ? { toolErrors: turnTools.toolErrors } : {}),
+    ...(turnTools?.interrupted ? { interrupted: true } : {}),
+    ...(turnTools?.locAdded ? { locAdded: turnTools.locAdded } : {}),
+    ...(turnTools?.locRemoved ? { locRemoved: turnTools.locRemoved } : {}),
+    ...(turnTools?.toolSteps ? { toolSteps: turnTools.toolSteps } : {}),
   }
+}
+
+// The model call before a compaction step, else the first after it, else the
+// last one. A generation's place is its first step (gen_metadata #2); one
+// without steps is placed by its time against the step's time.
+function compactionModelSource<T extends { at?: number; time: number }>(modelCalls: readonly T[], stepIdx: number, stepTime: number): T | undefined {
+  const before = (call: T): boolean | undefined => call.at !== undefined
+    ? call.at <= stepIdx
+    : Number.isNaN(call.time) || Number.isNaN(stepTime) ? undefined : call.time <= stepTime
+  return modelCalls.filter(call => before(call) === true).at(-1)
+    ?? modelCalls.find(call => before(call) === false)
+    ?? modelCalls.at(-1)
 }
 
 function buildCallsFromSqliteGenMetadata(
@@ -1107,9 +1419,17 @@ function buildCallsFromSqliteGenMetadata(
   rows: AntigravityGenMetadataRow[],
   stepMap: Map<number, AntigravityStepRow>,
   userMessage = '',
+  stepResult: (idx: number) => StepResult | undefined = () => undefined,
+  promptAt: (idx: number) => string = () => '',
+  failureAt: (idx: number) => CallFailure | undefined = () => undefined,
+  runs: readonly AntigravityRun[] = [],
+  stopReasonAt: (idx: number) => number | undefined = () => undefined,
 ): ParsedProviderCall[] {
   const calls: ParsedProviderCall[] = []
+  const positions: Array<number | undefined> = []
   const seenResponseIds = new Set<string>()
+  const modelCalls: Array<{ at?: number; time: number; model: string; estimated: boolean }> = []
+  const generations: Array<{ call: ParsedProviderCall; exec?: string; steps: number[]; toolDone?: boolean }> = []
 
   for (const row of rows) {
     const rootFields = parseProtoFields(genMetadataDataBytes(row.data))
@@ -1127,7 +1447,7 @@ function buildCallsFromSqliteGenMetadata(
     for (const stepIdx of stepIndices) {
       const step = stepMap.get(stepIdx)
       if (step?.metadata) {
-        extractAntigravityToolFromStep(genMetadataDataBytes(step.metadata), turnTools)
+        extractAntigravityToolFromStep(genMetadataDataBytes(step.metadata), turnTools, step.status, () => stepResult(stepIdx))
       }
     }
 
@@ -1141,10 +1461,89 @@ function buildCallsFromSqliteGenMetadata(
 
     const call = buildCallFromSqliteGenMetadataRow(cascadeId, row, rootFields, turnTools, firstStepTimestamp, userMessage)
     if (!call) continue
+    // #7 is the model's only on a model step: a tool step carries its own.
+    const spent = firstStep?.step_type === PLANNER_RESPONSE_STEP_TYPE ? side(() => antigravitySideData.generationMs(call.timestamp, firstStep.metadata)) : undefined
+    if (spent !== undefined) call.generationMs = spent
     if (seenResponseIds.has(call.deduplicationKey)) continue
     seenResponseIds.add(call.deduplicationKey)
     calls.push(call)
+    generations.push({ call, exec: protoFieldText(firstProtoField(rootFields, 4)), steps: stepIndices, toolDone: turnTools.lastToolDone })
+    positions.push(stepIndices[0])
+    modelCalls.push({ at: stepIndices[0], time: Date.parse(call.timestamp), model: call.model, estimated: call.costIsEstimated === true })
   }
+
+  // A run the user cancelled (executor_metadata #1 = 2) stopped at its last
+  // call: the last generation of its execution id, else the one holding the
+  // run's last step. A planner response that stopped as the client cancelled
+  // it (#20 #12 = 16) stopped its own call. The cancel cut the call only when
+  // it ran no tool or its last tool step neither ended nor recorded an exit code.
+  const cut = (g: (typeof generations)[number]) => { if (g.toolDone !== true) g.call.interrupted = true }
+  for (const run of runs) {
+    if (run.reason !== USER_CANCELED_REASON) continue
+    const last = (run.exec ? generations.filter(g => g.exec === run.exec).at(-1) : undefined) ?? generations.find(g => g.steps.includes(run.last))
+    if (last) cut(last)
+  }
+  for (const g of generations) {
+    if (g.steps.some(idx => stepMap.get(idx)?.step_type === PLANNER_RESPONSE_STEP_TYPE && side(() => stopReasonAt(idx)) === CLIENT_CANCELED_STOP)) cut(g)
+  }
+
+  // A context-compaction step records its summarization call only in its own
+  // metadata (#9 usage, #24 model info #8 name / #20 display name, #1 time).
+  // Every other step's #9 repeats its generation's usage, so only these count.
+  for (const step of stepMap.values()) {
+    if (step.step_type !== CHECKPOINT_STEP_TYPE || !step.metadata) continue
+    const fields = parseProtoFields(genMetadataDataBytes(step.metadata))
+    const usage = usageTokens(protoFieldBytes(firstProtoField(fields, 9)))
+    if (usageIsEmpty(usage)) continue
+    const info = parseProtoFields(protoFieldBytes(firstProtoField(fields, 24)) ?? new Uint8Array())
+    const displayName = protoFieldText(firstProtoField(info, 20))
+    const named = getCanonicalModelId(protoFieldText(firstProtoField(info, 8)) ?? displayName ?? '', displayName)
+    const timestamp = protoTimestampToIso(firstProtoField(fields, 1))
+    const source = named !== 'unknown'
+      ? { model: named, estimated: false }
+      : compactionModelSource(modelCalls, step.idx, Date.parse(timestamp))
+    if (!source) continue
+    const spent = side(() => antigravitySideData.generationMs(timestamp, step.metadata))
+    calls.push({ ...antigravityUsageCall(cascadeId, `checkpoint:${step.idx}`, source.model, source.estimated, usage, timestamp, userMessage), ...(spent !== undefined ? { generationMs: spent } : {}) })
+    positions.push(step.idx)
+  }
+
+  // A turn starts at each user-input step and holds the calls after it, placed
+  // by step, else by time; calls before the first one join its turn.
+  const prompts: Array<{ idx: number; time: number; text?: string }> = [...stepMap.values()]
+    .filter(step => step.step_type === USER_INPUT_STEP_TYPE)
+    .map(step => ({ idx: step.idx, time: Date.parse(protoTimestampToIso(firstProtoField(parseProtoFields(genMetadataDataBytes(step.metadata ?? '')), 1))) }))
+  const promptOf = (at: number | undefined, time: number) => prompts.filter(p => at !== undefined ? p.idx <= at : p.time <= time).at(-1) ?? prompts[0]
+
+  // In a conversation with calls, a prompt whose model call failed without
+  // recording tokens has none: an error-message step follows it before the next
+  // prompt. It gets one call of no tokens, priced at nothing, at the error's
+  // time, with the cause the error records, placed in the prompt's order, on
+  // the model of the nearest earlier call (the first call's when it comes first).
+  const answered = new Set(calls.map((call, i) => promptOf(positions[i], Date.parse(call.timestamp))))
+  if (calls.length > 0) prompts.forEach((prompt, i) => {
+    if (answered.has(prompt)) return
+    const next = prompts[i + 1]?.idx ?? Infinity
+    const error = [...stepMap.values()].find(step => step.step_type === ERROR_MESSAGE_STEP_TYPE && step.idx > prompt.idx && step.idx < next)
+    if (!error) return
+    const timestamp = protoTimestampToIso(firstProtoField(parseProtoFields(genMetadataDataBytes(error.metadata ?? '')), 1))
+      || (Number.isNaN(prompt.time) ? '' : new Date(prompt.time).toISOString())
+    const source = compactionModelSource(modelCalls, error.idx, Date.parse(timestamp))
+    const failure = side(() => failureAt(error.idx)) ?? 'API error'
+    const call = { ...antigravityUsageCall(cascadeId, `failed:${error.idx}`, source?.model ?? 'unknown', source?.estimated ?? false, NO_USAGE, timestamp, userMessage), failure }
+    const before = calls.findIndex((other, j) => (promptOf(positions[j], Date.parse(other.timestamp))?.idx ?? -1) > prompt.idx)
+    const at = before < 0 ? calls.length : before
+    calls.splice(at, 0, call)
+    positions.splice(at, 0, error.idx)
+  })
+
+  calls.forEach((call, i) => {
+    const at = positions[i]
+    const time = Date.parse(call.timestamp)
+    const prompt = promptOf(at, time)
+    call.turnId = prompt ? `step:${prompt.idx}` : 'start'
+    if (prompt) call.userMessage = (prompt.text ??= promptAt(prompt.idx)) || (prompt === prompts[0] ? userMessage : '')
+  })
 
   return calls
 }
@@ -1225,15 +1624,24 @@ export function extractAntigravitySqlitePrompt(db: ReturnType<typeof openDatabas
       'SELECT step_payload FROM steps WHERE idx = 0 OR step_type = 14 ORDER BY idx LIMIT 1',
     )
     if (rows.length === 0 || !rows[0]?.step_payload) return ''
-    const rootFields = parseProtoFields(rows[0].step_payload)
-    const tag19 = firstProtoField(rootFields, 19)
-    if (!tag19) return ''
-    const subFields = parseProtoFields(protoFieldBytes(tag19) ?? new Uint8Array())
-    const tag2 = firstProtoField(subFields, 2)
-    if (!tag2) return ''
-    const rawPrompt = protoFieldText(tag2) ?? ''
-    return cleanAntigravityUserPrompt(rawPrompt)
+    return userInputText(rows[0].step_payload)
   } catch {
+    return ''
+  }
+}
+
+// user_input payload #19: #2 the response text, else #1 the query.
+function userInputText(payload: Uint8Array): string {
+  const input = parseProtoFields(protoFieldBytes(firstProtoField(parseProtoFields(payload), 19)) ?? new Uint8Array())
+  return cleanAntigravityUserPrompt(protoFieldText(firstProtoField(input, 2)) || (protoFieldText(firstProtoField(input, 1)) ?? ''))
+}
+
+function antigravityPromptAt(db: ReturnType<typeof openDatabase>, idx: number): string {
+  try {
+    const payload = db.query<{ step_payload: Uint8Array | string | null }>('SELECT step_payload FROM steps WHERE idx = ?', [idx])[0]?.step_payload
+    return payload ? userInputText(genMetadataDataBytes(payload)) : ''
+  } catch (err) {
+    if (isSqliteBusyError(err)) throw err
     return ''
   }
 }
@@ -1261,6 +1669,64 @@ export async function extractAntigravityUserPrompt(
   return ''
 }
 
+function protoFlag(field: ProtoField | undefined): boolean {
+  return field?.value !== undefined && field.value !== 0n
+}
+
+// An int32 as proto writes it, a negative one in ten bytes.
+function protoInt32(field: ProtoField | undefined): number | undefined {
+  return field?.value === undefined ? undefined : Number(BigInt.asIntN(32, field.value))
+}
+
+// The older typed run_command step (#28): #6 exit code, #37 timed out.
+function typedRun(run: readonly ProtoField[]): StepResult {
+  return { exitCode: protoInt32(firstProtoField(run, 6)), timedOut: protoFlag(firstProtoField(run, 37)) }
+}
+
+// A step's output text, whether its command exited non-zero or timed out and
+// the lines its edit added and removed: from the generic step (payload #140:
+// result #2 with text #1 and, in the Any at #6, a RunCommand, a FileEdit with
+// diff stats #4 {#1 added, #2 removed}, a ReadFile with #2 its size in bytes,
+// or a whole typed Step) or the typed
+// run_command step itself (#28). Read one step at a time so no session's
+// outputs are held together.
+function antigravityStepResult(db: ReturnType<typeof openDatabase>, idx: number): StepResult | undefined {
+  try {
+    const payload = db.query<{ step_payload: Uint8Array | string | null }>('SELECT step_payload FROM steps WHERE idx = ?', [idx])[0]?.step_payload
+    if (!payload) return undefined
+    const fields = parseProtoFields(genMetadataDataBytes(payload))
+    const generic = protoFieldBytes(firstProtoField(fields, 140))
+    if (generic) {
+      const result = parseProtoFields(protoFieldBytes(firstProtoField(parseProtoFields(generic), 2)) ?? new Uint8Array())
+      const text = protoFieldBytes(firstProtoField(result, 1))
+      const any = parseProtoFields(protoFieldBytes(firstProtoField(result, 6)) ?? new Uint8Array())
+      const type = protoFieldText(firstProtoField(any, 1))?.split('.').at(-1)
+      const value = parseProtoFields(protoFieldBytes(firstProtoField(any, 2)) ?? new Uint8Array())
+      const stats = type === 'FileEdit' ? parseProtoFields(protoFieldBytes(firstProtoField(value, 4)) ?? new Uint8Array()) : []
+      return {
+        ...(text ? { text: protoTextDecoder.decode(text) } : {}),
+        ...(type === 'ReadFile' ? { bytes: protoFieldPositiveInteger(firstProtoField(value, 2)) } : text ? { bytes: text.length } : {}),
+        added: protoFieldPositiveInteger(firstProtoField(stats, 1)),
+        removed: protoFieldPositiveInteger(firstProtoField(stats, 2)),
+        ...(type === 'RunCommand' ? { exitCode: protoInt32(firstProtoField(value, 1)), timedOut: protoFlag(firstProtoField(value, 2)) } : {}),
+        ...(type === 'Step' ? typedRun(parseProtoFields(protoFieldBytes(firstProtoField(value, 28)) ?? new Uint8Array())) : {}),
+      }
+    }
+    const typed = protoFieldBytes(firstProtoField(fields, 28))
+    if (!typed) return undefined
+    const run = parseProtoFields(typed)
+    const combined = protoFieldBytes(firstProtoField(run, 21))
+    const text = (combined ? protoFieldBytes(firstProtoField(parseProtoFields(combined), 1)) : undefined) ?? protoFieldBytes(firstProtoField(run, 4))
+    return {
+      ...(text ? { text: protoTextDecoder.decode(text) } : {}),
+      ...typedRun(run),
+    }
+  } catch (err) {
+    if (isSqliteBusyError(err)) throw err
+    return undefined
+  }
+}
+
 async function parseSqliteGenMetadataCalls(filePath: string, cascadeId: string): Promise<ParsedProviderCall[]> {
   if (!filePath.toLowerCase().endsWith('.db')) return []
   if (!isSqliteAvailable()) return []
@@ -1275,7 +1741,13 @@ async function parseSqliteGenMetadataCalls(filePath: string, cascadeId: string):
 
     const stepMap = new Map<number, AntigravityStepRow>()
     try {
-      const stepRows = db.query<AntigravityStepRow>('SELECT idx, metadata FROM steps ORDER BY idx')
+      let stepRows: AntigravityStepRow[]
+      try {
+        stepRows = db.query<AntigravityStepRow>('SELECT idx, metadata, status, step_type FROM steps ORDER BY idx')
+      } catch (err) {
+        if (isSqliteBusyError(err)) throw err
+        stepRows = db.query<AntigravityStepRow>('SELECT idx, metadata FROM steps ORDER BY idx')
+      }
       for (const step of stepRows) {
         stepMap.set(step.idx, step)
       }
@@ -1283,7 +1755,7 @@ async function parseSqliteGenMetadataCalls(filePath: string, cascadeId: string):
       if (isSqliteBusyError(err)) throw err
     }
 
-    return buildCallsFromSqliteGenMetadata(cascadeId, rows, stepMap, userMessage)
+    return buildCallsFromSqliteGenMetadata(cascadeId, rows, stepMap, userMessage, idx => antigravityStepResult(db!, idx), idx => antigravityPromptAt(db!, idx), idx => antigravitySideData.failure(db!, idx), side(() => antigravitySideData.runs(db!)) ?? [], idx => antigravitySideData.stopReason(db!, idx))
   } catch (err) {
     // Let a transient lock propagate so the run retries this file on the next
     // refresh instead of treating it as empty (see parser.ts busy handling).
@@ -1689,6 +2161,7 @@ export async function snapshotAntigravityStatusLinePayload(input: unknown): Prom
     const userMessage = await extractAntigravityUserPrompt(cascadeId, source.path)
     const snapshotCalls = buildCallsFromGeneratorMetadata(cascadeId, metadata, modelMap, userMessage)
     assignStableTimestamps(snapshotCalls, cached?.calls, new Date(s.mtimeMs).toISOString())
+    await keepReplacedCascade(cacheDir, cascadeId, cached, snapshotCalls)
     cache.cascades[cascadeId] = {
       mtimeMs: s.mtimeMs,
       sizeBytes: s.size,
@@ -1702,41 +2175,416 @@ export async function snapshotAntigravityStatusLinePayload(input: unknown): Prom
   }
 }
 
-async function extractWorkspacePath(filePath: string): Promise<string | undefined> {
-  let text = ''
-  if (filePath.endsWith('.db') && isSqliteAvailable()) {
+function trajectoryMetadataRows(filePath: string): Uint8Array[] {
+  if (!filePath.endsWith('.db') || !isSqliteAvailable()) return []
+  try {
+    const db = openDatabase(filePath)
     try {
-      const db = openDatabase(filePath)
-      const rows = db.query<{ data: Uint8Array }>('SELECT data FROM trajectory_metadata_blob')
+      return db.query<{ data: Uint8Array }>('SELECT data FROM trajectory_metadata_blob').flatMap(row => row.data ? [genMetadataDataBytes(row.data)] : [])
+    } finally {
       db.close()
-      const textDecoder = new TextDecoder('utf-8', { fatal: false })
-      text = rows.map(r => textDecoder.decode(r.data)).join(' ')
-    } catch { /* ignore and fallback */ }
+    }
+  } catch {
+    return []
   }
+}
 
-  if (!text) {
+/**
+ * A file URI's path in the host's form. On Windows a URI with no drive (a
+ * conversation recorded on a POSIX system) keeps its POSIX path, which
+ * fileURLToPath would reject.
+ */
+export function antigravityFileUriPath(uri: string | undefined, windows = process.platform === 'win32'): string | undefined {
+  if (!uri?.toLowerCase().startsWith('file://')) return undefined
+  try {
+    return fileURLToPath(uri, { windows })
+  } catch {
+    if (!windows) return undefined
     try {
-      text = await readFile(filePath, 'utf-8')
+      const url = new URL(uri)
+      return url.host ? undefined : decodeURIComponent(url.pathname) || undefined
     } catch {
       return undefined
     }
   }
+}
+
+// `cwd` only when the conversation recorded the folder, never from a URI found in text.
+type AntigravityWorkspace = { path?: string; cwd?: string; branch?: string; fromSteps?: true }
+
+// Conversation metadata: #1 workspaces {#1 folder URI, #2 git root URI,
+// #4 branch}, #7 workspace URIs. Without them, an ACP conversation's .meta,
+// then the first file:// URI in the metadata or, for a .pb file, the file itself.
+async function extractWorkspace(filePath: string): Promise<AntigravityWorkspace> {
+  const rows = trajectoryMetadataRows(filePath)
+  for (const row of rows) {
+    const fields = parseProtoFields(row)
+    const workspace = parseProtoFields(protoFieldBytes(firstProtoField(fields, 1)) ?? new Uint8Array())
+    const path = antigravityFileUriPath(protoFieldText(firstProtoField(workspace, 1)))
+      ?? antigravityFileUriPath(protoFieldText(firstProtoField(workspace, 2)))
+      ?? antigravityFileUriPath(protoFieldText(firstProtoField(fields, 7)))
+    const branch = protoFieldText(firstProtoField(workspace, 4))
+    if (path) return { path, cwd: path, ...(branch ? { branch } : {}) }
+  }
+
+  const cwd = await sideAsync(() => antigravitySideData.metaCwd(filePath))
+  if (cwd) return { path: cwd, cwd }
+
+  let text = rows.map(row => protoTextDecoder.decode(row)).join(' ')
+  if (!text) {
+    try {
+      text = await readFile(filePath, 'utf-8')
+    } catch {
+      return {}
+    }
+  }
 
   const match = text.match(/file:\/\/\/[^\x00-\x1F\x7F"'\s]+/i)
-  if (!match) return undefined
+  return match ? { path: antigravityFileUriPath(match[0]) } : {}
+}
 
-  try {
-    return fileURLToPath(match[0])
-  } catch {
-    return undefined
+/**
+ * A helper conversation's link to the one that started it: metadata #5 names
+ * the parent and #8 holds the helper's spec. A fork (spec #11) or a
+ * battle-mode copy (#16) copies its parent's history and gets no link. A
+ * conversation whose file cannot be read takes the summary store's parent
+ * (not for a battle arm), else the conversation whose helper list names it.
+ */
+export function antigravityLineageForSource(filePath: string): SessionLineage | undefined {
+  const rows = trajectoryMetadataRows(filePath)
+  for (const row of rows) {
+    const fields = parseProtoFields(row)
+    const parent = protoFieldText(firstProtoField(fields, 5))
+    const spec = protoFieldBytes(firstProtoField(fields, 8))
+    if (!parent || !spec) continue
+    if (protoFlag(firstProtoField(parseProtoFields(spec), 11)) || protoFlag(firstProtoField(fields, 16))) return undefined
+    return { parentSessionId: parent, role: 'child', evidence: 'provider-recorded' }
   }
+  if (rows.length > 0) return undefined
+  const id = antigravityCascadeIdFromPath(filePath)
+  const parent = side(() => antigravitySideData.summary(filePath)?.parent) ?? side(() => antigravitySideData.listedParent(filePath, id))
+  return parent && parent !== id ? { parentSessionId: parent, role: 'child', evidence: 'provider-recorded' } : undefined
+}
+
+function antigravityTitleForSource(filePath: string): string | undefined {
+  return side(() => antigravitySideData.summary(filePath)?.title)
+}
+
+type SummaryRow = { title?: string; parent?: string }
+
+const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+const SUMMARY_COLUMNS: Record<string, string> = { title: 'title', parent_conversation_id: 'parent_conversation_id', battle_id: 'battle_id', raw_summary: 'substr(raw_summary, 1, 4096)' }
+
+// Read once per parse pass (resetAntigravitySideData): every app folder
+// discovery reads, each summary store and each helper list index.
+const sideMemo: { folders?: { home: string; list: string[] }; stores: Map<string, Map<string, SummaryRow> | null>; listed: Map<string, Map<string, string>> } = { stores: new Map(), listed: new Map() }
+
+export function resetAntigravitySideData(): void {
+  sideMemo.folders = undefined
+  sideMemo.stores.clear()
+  sideMemo.listed.clear()
+}
+
+// The conversation's own app folder first, then every other one discovery reads.
+function appFolders(filePath: string): string[] {
+  if (sideMemo.folders?.home !== homedir()) sideMemo.folders = { home: homedir(), list: conversationRoots().map(root => dirname(root.dir)) }
+  return [...new Set([dirname(dirname(filePath)), ...sideMemo.folders.list])]
+}
+
+// An app folder's summary store (conversation_summaries.db beside
+// `conversations`), one row per conversation. Only conversation_id is required;
+// a column that is missing or holds another type gives nothing. The title is
+// `title`, else the generated title in raw_summary #1, trimmed and capped like
+// a Claude Code title; the parent is kept only when it looks like a
+// conversation id and the row is no battle-mode arm. Opened read-only and never
+// copied: a store that cannot be read in place reads as absent.
+function summaryStore(folder: string): Map<string, SummaryRow> | null {
+  const path = join(folder, 'conversation_summaries.db')
+  const memo = sideMemo.stores.get(path)
+  if (memo !== undefined) return memo
+  let rows: Map<string, SummaryRow> | null = null
+  if (isSqliteAvailable() && existsSync(path)) {
+    try {
+      const db = openDatabase(path, { copy: false })
+      try {
+        const columns = db.query<{ name: unknown }>('PRAGMA table_info(conversation_summaries)')
+          .flatMap(({ name }) => typeof name === 'string' && ownValue(SUMMARY_COLUMNS, name) ? [`${SUMMARY_COLUMNS[name]} AS ${name}`] : [])
+        rows = new Map()
+        for (const row of db.query<Record<string, unknown>>(`SELECT ${['conversation_id', ...columns].join(', ')} FROM conversation_summaries`)) {
+          if (typeof row['conversation_id'] !== 'string') continue
+          const raw = row['raw_summary']
+          const title = (typeof row['title'] === 'string' ? row['title'].trim() : '')
+            || (raw instanceof Uint8Array ? protoFieldText(firstProtoField(parseProtoFields(raw), 1))?.trim() : undefined)
+          const parent = row['parent_conversation_id']
+          const battle = row['battle_id']
+          rows.set(row['conversation_id'], {
+            ...(title ? { title: flatString(title.slice(0, 200)) } : {}),
+            ...(typeof parent === 'string' && CONVERSATION_ID.test(parent) && !(typeof battle === 'string' && battle) ? { parent } : {}),
+          })
+        }
+      } finally {
+        db.close()
+      }
+    } catch {
+      rows = null
+    }
+  }
+  sideMemo.stores.set(path, rows)
+  return rows
+}
+
+// The row of the first app folder whose store holds the conversation (ids are unique across them).
+function summaryRow(filePath: string): SummaryRow | undefined {
+  const id = antigravityCascadeIdFromPath(filePath)
+  for (const folder of appFolders(filePath)) {
+    const row = summaryStore(folder)?.get(id)
+    if (row) return row
+  }
+  return undefined
+}
+
+// brain/<parent>/.system_generated/subagents/<helper>.json names the helper a
+// conversation started, in any app folder: indexed once per folder, and the
+// one file a helper's id points at is read to confirm it.
+function listedParent(filePath: string, id: string): string | undefined {
+  for (const folder of appFolders(filePath)) {
+    const brain = join(folder, 'brain')
+    let index = sideMemo.listed.get(brain)
+    if (!index) {
+      index = new Map()
+      let parents: string[] = []
+      try {
+        parents = readdirSync(brain)
+      } catch { /* no brain folder */ }
+      for (const parent of parents) {
+        if (!CONVERSATION_ID.test(parent)) continue
+        let files: string[]
+        try {
+          files = readdirSync(join(brain, parent, '.system_generated', 'subagents'))
+        } catch {
+          continue
+        }
+        for (const file of files) if (file.endsWith('.json') && !index.has(file.slice(0, -5))) index.set(file.slice(0, -5), parent)
+      }
+      sideMemo.listed.set(brain, index)
+    }
+    const parent = index.get(id)
+    if (!parent) continue
+    try {
+      const listed = JSON.parse(readFileSync(join(brain, parent, '.system_generated', 'subagents', `${id}.json`), 'utf-8')) as { conversationId?: unknown }
+      if (listed?.conversationId === id) return parent
+    } catch { /* unreadable */ }
+  }
+  return undefined
+}
+
+// An ACP conversation keeps its working directory in <id>.meta beside it.
+async function metaCwd(filePath: string): Promise<string | undefined> {
+  if (!/\.db$/i.test(filePath)) return undefined
+  const { cwd } = JSON.parse(await readFile(filePath.replace(/\.db$/i, '.meta'), 'utf-8')) as { cwd?: unknown }
+  return typeof cwd === 'string' && cwd ? cwd : undefined
+}
+
+// parent_references #5: 2 fork, 3 battle mode, 6 helper fork.
+const COPY_REFERENCE_TYPES = new Set([2, 3, 6])
+
+type CopyOrigin = { id: string; forkAt?: number }
+
+/**
+ * Conversations this one names as its parent (metadata #5) or is recorded as
+ * a fork or battle copy of (parent_references #5 type, #6 conversation id,
+ * #2 the step it was copied at).
+ */
+function antigravityCopyOrigin(filePath: string): CopyOrigin[] | undefined {
+  const origins = new Map<string, CopyOrigin>()
+  for (const row of trajectoryMetadataRows(filePath)) {
+    const parent = protoFieldText(firstProtoField(parseProtoFields(row), 5))
+    if (parent) origins.set(parent, { id: parent })
+  }
+  if (filePath.endsWith('.db') && isSqliteAvailable()) {
+    try {
+      const db = openDatabase(filePath)
+      try {
+        for (const row of db.query<{ data: Uint8Array | string | null }>('SELECT data FROM parent_references')) {
+          if (!row.data) continue
+          const fields = parseProtoFields(genMetadataDataBytes(row.data))
+          const id = protoFieldText(firstProtoField(fields, 6))
+          if (!id || !COPY_REFERENCE_TYPES.has(Number(firstProtoField(fields, 5)?.value ?? 0n))) continue
+          const forkAt = firstProtoField(fields, 2)?.value
+          if (origins.get(id)?.forkAt === undefined) origins.set(id, { id, ...(forkAt !== undefined ? { forkAt: Number(forkAt) } : {}) })
+        }
+      } finally {
+        db.close()
+      }
+    } catch { /* no parent_references table */ }
+  }
+  return origins.size > 0 ? [...origins.values()] : undefined
+}
+
+function cachedUsageSignature(usage: CachedCall['usage']): string {
+  return [usage.inputTokens, usage.outputTokens, usage.reasoningTokens, usage.cacheReadInputTokens, usage.cacheCreationInputTokens].join(':')
+}
+
+function copyOrigins(value: unknown): CopyOrigin[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((origin): origin is CopyOrigin => typeof origin?.id === 'string' && (origin.forkAt === undefined || typeof origin.forkAt === 'number'))
+}
+
+/**
+ * A fork or battle copy starts as a copy of its parent's database, so one
+ * generation can sit in several conversations under the same response id. It
+ * counts once: in the holder that names no other holder as its parent, then
+ * in the earliest record, then in the smaller conversation id. A compaction
+ * step the copy holds from before its fork point is the parent's; without a
+ * fork point, one the parent holds at the same step with the same usage is.
+ * A .pb conversation's call whose response id a database holds counts in the
+ * database: the .pb may only be served from an older cache and never re-read.
+ * Returns the keys of every copy.
+ */
+function antigravityCopiedCallKeys(files: ReadonlyArray<[string, CachedFile]>): Set<string> {
+  type Holder = { id: string; key: string; at: number; parents: Set<string> }
+  const byResponse = new Map<string, Holder[]>()
+  // Calls a conversation holds at a step of its own (compactions, failed prompts), by key suffix.
+  const compactions = new Map<string, Map<string, { step: number; usage: string }>>()
+  const conversations = files.filter(([path]) => path.toLowerCase().endsWith('.db'))
+  for (const [path, file] of conversations) {
+    const id = antigravityCascadeIdFromPath(path)
+    const prefix = `antigravity:${id}:`
+    const parents = new Set(copyOrigins(file.copyOrigin).map(origin => origin.id))
+    for (const turn of file.turns) {
+      for (const call of turn.calls) {
+        if (!call.deduplicationKey.startsWith(prefix)) continue
+        const responseId = call.deduplicationKey.slice(prefix.length)
+        const stepped = /^(?:checkpoint|failed):(\d+)$/.exec(responseId)
+        if (stepped) {
+          const steps = compactions.get(id) ?? new Map<string, { step: number; usage: string }>()
+          steps.set(responseId, { step: Number(stepped[1]), usage: cachedUsageSignature(call.usage) })
+          compactions.set(id, steps)
+          continue
+        }
+        // Without a response id the key holds the row index.
+        if (/^\d+$/.test(responseId)) continue
+        const at = Date.parse(call.timestamp)
+        const holders = byResponse.get(responseId) ?? []
+        holders.push({ id, key: call.deduplicationKey, at: Number.isNaN(at) ? Infinity : at, parents })
+        byResponse.set(responseId, holders)
+      }
+    }
+  }
+  const copies = new Set<string>()
+  for (const holders of byResponse.values()) {
+    if (new Set(holders.map(holder => holder.id)).size < 2) continue
+    const roots = holders.filter(holder => !holders.some(other => other.id !== holder.id && holder.parents.has(other.id)))
+    const winner = (roots.length > 0 ? roots : holders)
+      .sort((a, b) => (a.at === b.at ? 0 : a.at - b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0]!
+    for (const holder of holders) if (holder.id !== winner.id) copies.add(holder.key)
+  }
+  for (const [path, file] of files) {
+    if (!path.toLowerCase().endsWith('.pb')) continue
+    const id = antigravityCascadeIdFromPath(path)
+    const prefix = `antigravity:${id}:`
+    for (const turn of file.turns) {
+      for (const call of turn.calls) {
+        if (!call.deduplicationKey.startsWith(prefix)) continue
+        if (byResponse.get(call.deduplicationKey.slice(prefix.length))?.some(holder => holder.id !== id)) copies.add(call.deduplicationKey)
+      }
+    }
+  }
+  for (const [path, file] of conversations) {
+    const id = antigravityCascadeIdFromPath(path)
+    for (const [suffix, { step, usage }] of compactions.get(id) ?? []) {
+      for (const origin of copyOrigins(file.copyOrigin)) {
+        if (origin.id === id || !conversations.some(([other]) => antigravityCascadeIdFromPath(other) === origin.id)) continue
+        const inherited = origin.forkAt !== undefined ? step < origin.forkAt : compactions.get(origin.id)?.get(suffix)?.usage === usage
+        if (inherited) copies.add(`antigravity:${id}:${suffix}`)
+      }
+    }
+  }
+  return copies
 }
 
 function sanitizeProject(path: string): string {
   return basename(path.replace(/\\/g, '/'))
 }
 
-function applyAntigravityProject(call: ParsedProviderCall, source: SessionSource, projectPath: string | undefined): void {
+// A path the tool recorded, read the POSIX way when it starts with `/` and the
+// Windows way otherwise, on every host. Null when it is not absolute.
+function recordedPath(path: string): { flavour: typeof posix; parts: string[]; key: string[] } | null {
+  const flavour = path.startsWith('/') ? posix : win32
+  if (!flavour.isAbsolute(path) || (flavour === win32 && !/^([A-Za-z]:[\\/]|[\\/]{2})/.test(path))) return null
+  const parts = path.split(flavour === posix ? '/' : /[\\/]/).filter((part, i) => i === 0 || part)
+  return { flavour, parts, key: flavour === posix ? parts : parts.map(part => part.toLowerCase()) }
+}
+
+const inside = (path: NonNullable<ReturnType<typeof recordedPath>>, folder: NonNullable<ReturnType<typeof recordedPath>>) =>
+  path.flavour === folder.flavour && folder.key.every((part, i) => path.key[i] === part)
+
+/**
+ * The folder of a conversation that records none: the command folder its
+ * shell steps name most often (the first one on a tie), else the deepest
+ * folder holding every file its edit and write steps name, else every file its
+ * read steps name. Paths under the tool's own folders (~/.gemini and every app
+ * folder, which hold its brain and artifacts) are passed over, and a root, a
+ * drive or share root, the home folder or a folder above it is no project:
+ * the next most frequent command folder is taken instead, then the files.
+ */
+function folderFromSteps(calls: readonly ParsedProviderCall[], filePath: string): string | undefined {
+  const own = [join(homedir(), '.gemini'), ...appFolders(filePath)].flatMap(folder => recordedPath(folder) ?? [])
+  const usable = (path: string | undefined) => {
+    const read = path ? recordedPath(path) : null
+    return read && !own.some(folder => inside(read, folder)) ? read : null
+  }
+  const home = recordedPath(homedir())
+  type Recorded = NonNullable<ReturnType<typeof recordedPath>>
+  const project = (folder: Recorded) => {
+    const root = folder.parts.length <= 1 || (folder.flavour === win32 && folder.parts[0] === '' && folder.parts.length <= 3)
+    return !root && !(home && inside(home, folder))
+  }
+  const tools = calls.flatMap(call => (call.toolSequence ?? []).flat())
+  // Each command folder by its parts, with the first spelling seen and its count.
+  const counts = new Map<string, { path: string; n: number }>()
+  for (const tool of tools) {
+    const cwd = tool.tool === 'Bash' ? usable(tool.cwd) : null
+    if (!cwd || !project(cwd)) continue
+    const key = cwd.key.join('/')
+    const seen = counts.get(key) ?? { path: tool.cwd!, n: 0 }
+    seen.n++
+    counts.set(key, seen)
+  }
+  if (counts.size > 0) return [...counts.values()].reduce((best, next) => (next.n > best.n ? next : best)).path
+  const files = (kinds: ReadonlySet<string>) => tools.flatMap(tool => (kinds.has(tool.tool) && usable(tool.file)) || [])
+  const named = files(EDITED_TOOLS)
+  const list = named.length > 0 ? named : files(READ_TOOLS)
+  const first = list[0]
+  if (!first || list.some(path => path.flavour !== first.flavour)) return undefined
+  let depth = first.parts.length - 1
+  for (const path of list) {
+    const limit = Math.min(depth, path.parts.length - 1)
+    depth = 0
+    while (depth < limit && path.key[depth] === first.key[depth]) depth++
+  }
+  const common = { ...first, parts: first.parts.slice(0, depth), key: first.key.slice(0, depth) }
+  if (depth === 0 || !project(common)) return undefined
+  // A share path (\\server\share) keeps both of its leading separators.
+  return (first.flavour === win32 && common.parts[0] === '' ? '\\' : '') + common.parts.join(first.flavour.sep)
+}
+
+const EDITED_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write'])
+const READ_TOOLS: ReadonlySet<string> = new Set(['Read'])
+
+// A conversation that records no folder is placed by its steps (folderFromSteps).
+function placedBySteps(workspace: AntigravityWorkspace, calls: readonly ParsedProviderCall[], filePath: string): AntigravityWorkspace {
+  if (workspace.cwd) return workspace
+  const folder = side(() => antigravitySideData.folderFromSteps(calls, filePath))
+  return folder ? { ...workspace, path: folder, fromSteps: true } : workspace
+}
+
+function applyAntigravityProject(call: ParsedProviderCall, source: SessionSource, workspace: AntigravityWorkspace): void {
+  if (workspace.branch) call.gitBranch = workspace.branch
+  if (workspace.cwd) call.workingDirectory = workspace.cwd
+  if (workspace.fromSteps) call.projectFromSteps = true
+  else delete call.projectFromSteps
+  const projectPath = workspace.path
   if (projectPath) {
     call.projectPath = projectPath
     call.project = sanitizeProject(projectPath)
@@ -1799,13 +2647,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
       const s = await stat(source.path).catch(() => null)
       if (!s) return
 
-      const projectPath = await extractWorkspacePath(source.path)
+      const workspace = await extractWorkspace(source.path)
       const fallbackTimestamp = new Date(s.mtimeMs).toISOString()
 
       const cached = cache.cascades[cascadeId]
       if (cached && cached.mtimeMs === s.mtimeMs && cached.sizeBytes === s.size && cached.calls.length > 0) {
+        const placed = placedBySteps(workspace, cached.calls, source.path)
         for (const call of cached.calls) {
-          applyAntigravityProject(call, source, projectPath)
+          applyAntigravityProject(call, source, placed)
           if (seenKeys.has(call.deduplicationKey)) continue
           seenKeys.add(call.deduplicationKey)
           yield withFallbackTimestamp(call, fallbackTimestamp)
@@ -1816,10 +2665,12 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
       const sqliteResults = await parseSqliteGenMetadataCalls(source.path, cascadeId)
       if (sqliteResults.length > 0) {
         assignStableTimestamps(sqliteResults, cached?.calls, fallbackTimestamp)
+        const placed = placedBySteps(workspace, sqliteResults, source.path)
         for (const call of sqliteResults) {
-          applyAntigravityProject(call, source, projectPath)
+          applyAntigravityProject(call, source, placed)
         }
 
+        await keepReplacedCascade(currentCacheDir(), cascadeId, cached, sqliteResults)
         cache.cascades[cascadeId] = {
           mtimeMs: s.mtimeMs,
           sizeBytes: s.size,
@@ -1842,7 +2693,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
           : undefined)
         if (fallback) {
           for (const call of fallback.calls) {
-            applyAntigravityProject(call, source, projectPath)
+            applyAntigravityProject(call, source, workspace)
             if (seenKeys.has(call.deduplicationKey)) continue
             seenKeys.add(call.deduplicationKey)
             yield withFallbackTimestamp(call, fallbackTimestamp)
@@ -1861,7 +2712,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
       } catch {
         if (cached) {
           for (const call of cached.calls) {
-            applyAntigravityProject(call, source, projectPath)
+            applyAntigravityProject(call, source, workspace)
             if (seenKeys.has(call.deduplicationKey)) continue
             seenKeys.add(call.deduplicationKey)
             yield withFallbackTimestamp(call, fallbackTimestamp)
@@ -1874,9 +2725,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
       const results = buildCallsFromGeneratorMetadata(cascadeId, metadata, modelMap, userMessage)
       assignStableTimestamps(results, cached?.calls, fallbackTimestamp)
       for (const call of results) {
-        applyAntigravityProject(call, source, projectPath)
+        applyAntigravityProject(call, source, workspace)
       }
 
+      await keepReplacedCascade(currentCacheDir(), cascadeId, cached, results)
       cache.cascades[cascadeId] = {
         mtimeMs: s.mtimeMs,
         sizeBytes: s.size,
@@ -1931,8 +2783,13 @@ export function createAntigravityProvider(): Provider {
     },
 
     async probeRoots(): Promise<ProbeRoot[]> {
+      // The summary stores (and the WAL a running app writes them through) hold
+      // titles and helper links, so a change to one must count as new data.
+      // The brain folders are left out: they change far more often than links do.
+      const stores = [...new Set(conversationRoots().map(root => join(dirname(root.dir), 'conversation_summaries.db')))]
       return [
         ...conversationRoots().map(root => ({ path: root.dir, label: 'conversations' })),
+        ...stores.flatMap(store => [{ path: store, label: 'summaries' }, { path: `${store}-wal`, label: 'summaries' }]),
         { path: getAntigravityStatusLineEventsPath(), label: 'statusline' },
       ]
     },
@@ -1943,6 +2800,14 @@ export function createAntigravityProvider(): Provider {
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
       return createParser(source, seenKeys)
+    },
+
+    copyOrigin: antigravityCopyOrigin,
+    sessionTitle: antigravityTitleForSource,
+    copiedCallKeys: antigravityCopiedCallKeys,
+
+    async sessionView(session, stored) {
+      return (await import('./antigravity-session-why.js')).antigravitySessionWhy(session, stored)
     },
   }
 }

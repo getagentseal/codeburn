@@ -169,7 +169,7 @@ describe('Grok Build quota fetch', () => {
     expect(limited.quota.rateLimited).toBe(true)
     expect(limited.retryAfterSeconds).toBe(75)
     expect((await respond(503)).quota.footerLines).toEqual(['Grok quota is temporarily unavailable.'])
-    expect((await respond(404)).quota.footerLines).toEqual(['Grok returned an unrecognized quota response.'])
+    expect((await respond(404)).quota.footerLines).toEqual(['Grok answered with error 404.'])
     expect((await respond(200)).quota.footerLines).toEqual(['Grok returned an unrecognized quota response.'])
   })
 

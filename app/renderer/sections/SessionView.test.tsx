@@ -207,6 +207,30 @@ const agentsPayload: SessionWhy = {
   findings: [{ id: 'f1', kind: 'slowCall', turn: 6, step: 1, usd: null, share: null, timeMs: 66_500, model: 'Fable 5.1', outputTokens: 1_000 }],
 }
 
+describe('SessionView failed request', () => {
+  it('draws a prompt whose only request failed, with no tokens and no cost, in every tab', async () => {
+    const user = userEvent.setup()
+    const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    const failedTurn = turn(5, 0, {
+      prompt: { text: 'Out of quota', kind: 'text' }, parts: parts(0), tokens: none, calls: 1, wallMs: 0,
+      steps: [{ kind: 'model', start: 0, end: 0, model: 'Gemini 3.1 Pro', cost: 0, parts: parts(0), tokens: none, startedBy: 'prompt', cachedPct: null, toolCalls: 0, answer: true, failure: 'quota' }],
+    })
+    getSessionWhy.mockResolvedValue({ ...payload, turns: [...payload.turns, failedTurn] })
+    const { container } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)
+    await user.click(await screen.findByText(/^All \d+$/))
+    await screen.findByText('Out of quota')
+    const tr = container.querySelector('#sv-turn-5')!
+    await user.click(within(tr as HTMLElement).getByRole('button', { name: /Out of quota/ }))
+    const tabs = within(tr as HTMLElement).queryAllByRole('tab')
+    expect(tabs.map(t => t.textContent)).toContain('Story')
+    for (const tab of tabs) {
+      await user.click(tab)
+      expect(tr.textContent).not.toMatch(/NaN|Infinity|undefined/)
+    }
+    expect(container.textContent).not.toMatch(/NaN|Infinity/)
+  })
+})
+
 describe('SessionView agents', () => {
   async function openAgents() {
     const user = userEvent.setup()
@@ -336,6 +360,24 @@ describe('SessionView', () => {
     expect(hasSessionView({ ...row, provider: 'codex' })).toBe(false)
     expect(hasSessionView({ ...row, sessionId: 'agent-a1b2c3' })).toBe(false)
     expect(hasSessionView({ ...row, isSidechain: true })).toBe(false)
+  })
+
+  it('opens an Antigravity session under the same conditions as a Claude Code one', () => {
+    const agy = { ...row, provider: 'antigravity' }
+    expect(hasSessionView(agy)).toBe(true)
+    expect(hasSessionView({ ...agy, isSidechain: true })).toBe(false)
+    expect(hasSessionView({ ...agy, sessionId: undefined as unknown as string })).toBe(false)
+    expect(hasSessionView({ ...agy, sessionId: 'agent-a1b2c3' })).toBe(false)
+    expect(hasSessionView({ ...agy, provider: 'antigravity-cli' })).toBe(false)
+  })
+
+  it('opens a Copilot session under the same conditions as an Antigravity one', () => {
+    const copilot = { ...row, provider: 'copilot' }
+    expect(hasSessionView(copilot)).toBe(true)
+    expect(hasSessionView({ ...copilot, isSidechain: true })).toBe(false)
+    expect(hasSessionView({ ...copilot, sessionId: undefined as unknown as string })).toBe(false)
+    expect(hasSessionView({ ...copilot, sessionId: 'agent-a1b2c3' })).toBe(false)
+    expect(hasSessionView({ ...copilot, provider: 'copilot-chat' })).toBe(false)
   })
 
   it('leads with the verdict, ranks findings by cost and shows the repriced option', async () => {

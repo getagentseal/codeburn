@@ -5,11 +5,13 @@ import path from 'node:path'
 import { wslHomes } from '../wsl.js'
 import { fraction, quotaRequestSignal, readKeychainPassword, readSecureFile, sanitizeError } from './security.js'
 import type { KeychainOutcome } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { DamagedLogin, stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const ENDPOINT = 'https://api.anthropic.com/api/oauth/usage'
 const KEYCHAIN_SERVICE = 'Claude Code-credentials'
-const EXPIRED_FOOTER = ['Claude Code login expired. Run Claude Code once, then refresh.']
+const KEYCHAIN_LOGIN = 'login in the macOS Keychain'
+const EXPIRED_FOOTER = stepFooter(['Claude Code login expired. Run Claude Code once, then refresh.'])
+const DAMAGED_FOOTER = (where: string) => stepFooter([`The Claude Code ${where} could not be read; it may be damaged. Sign in with Claude Code again, then click Retry.`])
 const REFUSED_FOOTER = {
   denied: ['Keychain access to the Claude Code login was denied.'],
   unanswered: ['The Keychain prompt for the Claude Code login was not answered.'],
@@ -54,9 +56,11 @@ function isExpired(credential: ClaudeCredential, deps: ClaudeDeps): boolean {
   return credential.expiresAt !== undefined && credential.expiresAt <= deps.now()
 }
 
-function parseCredential(raw: string): ClaudeCredential | null {
+function parseCredential(raw: string, where = 'login file'): ClaudeCredential | null {
   const clean = raw.replace(/\r/g, '').replace(/\n[ \t]*/g, '')
-  const oauth = (JSON.parse(clean) as { claudeAiOauth?: Record<string, unknown> }).claudeAiOauth
+  let parsed: { claudeAiOauth?: Record<string, unknown> }
+  try { parsed = JSON.parse(clean) } catch { throw new DamagedLogin(where) }
+  const oauth = parsed.claudeAiOauth
   if (!oauth || typeof oauth.accessToken !== 'string' || oauth.accessToken.length === 0) return null
   return {
     accessToken: oauth.accessToken,
@@ -112,7 +116,7 @@ async function credentialFromFiles(deps: ClaudeDeps): Promise<{ credential: Clau
 async function credentialFrom(source: CredentialSource, file: string, deps: ClaudeDeps): Promise<ClaudeCredential | null> {
   if (source === 'file') return file === deps.credentialPath ? credentialAt(file, deps) : wslCredentialAt(file, deps)
   const outcome = await deps.keychain()
-  return outcome.status === 'found' ? parseCredential(outcome.value) : null
+  return outcome.status === 'found' ? parseCredential(outcome.value, KEYCHAIN_LOGIN) : null
 }
 
 export async function readClaudeKeychain(service: string): Promise<KeychainOutcome> {
@@ -218,7 +222,7 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
     if ((!credential || fileExpired) && options.allowKeychain && process.platform === 'darwin') {
       const outcome = await deps.keychain()
       if (outcome.status === 'accessDenied') return { quota: empty('accessDenied', outcome.reason ? REFUSED_FOOTER[outcome.reason] : []) }
-      const fromKeychain = outcome.status === 'found' ? parseCredential(outcome.value) : null
+      const fromKeychain = outcome.status === 'found' ? parseCredential(outcome.value, KEYCHAIN_LOGIN) : null
       if (fromKeychain) {
         credential = fromKeychain
         source = 'keychain'
@@ -234,7 +238,7 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
         // already over, so it is reported as terminal rather than as the blip its
         // consumers are meant to retry and to keep their last numbers through. A
         // token that has not expired is a real blip and keeps that backoff.
-        return { quota: isExpired(credential, deps) ? expiredLogin() : empty('transientFailure') }
+        return { quota: isExpired(credential, deps) ? expiredLogin() : { ...empty('transientFailure'), unauthorized: true } }
       }
       credential = reread
       response = await request(credential.accessToken, deps, options.signal)
@@ -246,13 +250,14 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
       let hint: unknown
       try { hint = (await response.json() as Record<string, unknown>).retry_after } catch { hint = undefined }
       const parsed = typeof hint === 'number' ? hint : typeof hint === 'string' ? Number(hint) : NaN
-      return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(parsed) ? parsed : 300, 60) }
+      return { quota: { ...empty('transientFailure'), rateLimited: true }, retryAfterSeconds: Math.max(Number.isFinite(parsed) ? parsed : 300, 60) }
     }
     if (!response.ok) return { quota: empty(response.status >= 400 && response.status < 500 ? 'terminalFailure' : 'transientFailure') }
     return { quota: decodeClaudeUsage(await response.json(), credential) }
   } catch (error) {
     // Deliberately sanitize before the only diagnostic sink. Tokens are never returned.
     console.warn(`Claude quota unavailable: ${sanitizeError(error)}`)
-    return { quota: empty('transientFailure') }
+    if (error instanceof DamagedLogin) return { quota: empty('transientFailure', DAMAGED_FOOTER(error.message)) }
+    return { quota: error instanceof SyntaxError ? { ...empty('transientFailure'), reason: 'unreadableAnswer' as const } : empty('transientFailure') }
   }
 }

@@ -15,10 +15,10 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { fraction, quotaRequestSignal, readSecureFile, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const USAGE_ENDPOINT = 'https://api.kimi.com/coding/v1/usages'
-const EXPIRED_FOOTER = ['Login expired. Run the Kimi CLI once, then refresh.']
+const EXPIRED_FOOTER = stepFooter(['Login expired. Run the Kimi CLI once, then refresh.'])
 
 const kimiHome = process.env['KIMI_CODE_HOME'] ?? path.join(os.homedir(), '.kimi-code')
 
@@ -193,7 +193,7 @@ export async function fetchKimiQuota(options: Partial<KimiDeps> & { signal?: Abo
     if (response.status === 429) {
       const raw = response.headers.get('Retry-After')
       const seconds = raw === null ? NaN : Number(raw)
-      return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
+      return { quota: { ...empty('transientFailure'), rateLimited: true }, retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
     }
     if (!response.ok) return { quota: empty(response.status >= 400 && response.status < 500 ? 'terminalFailure' : 'transientFailure') }
     // Never log the body - it carries account data.

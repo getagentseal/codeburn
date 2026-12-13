@@ -12,7 +12,7 @@ export type Scope = 'local' | 'combined'
 
 export type DateRange = { from: string; to: string }
 
-export type CliErrorKind = 'not-found' | 'nonzero' | 'bad-json' | 'timeout' | 'too-large' | 'bad-args'
+export type CliErrorKind = 'not-found' | 'nonzero' | 'bad-json' | 'timeout' | 'too-large' | 'bad-args' | 'superseded'
 
 /** Structured failure surfaced across the IPC boundary as plain data. */
 export interface CliError {
@@ -810,6 +810,7 @@ export type WhyStep =
   | {
     kind: 'model'; start: number; end: number; model: string; cost: number; basis?: 'recorded' | 'calculated' | 'estimated' | 'included' | 'unpriced'; parts: WhyParts; tokens: WhyTokens; startedBy: 'prompt' | 'tool' | 'message'
     cachedPct?: number | null; toolCalls?: number; answer?: boolean
+    failure?: 'quota' | 'unavailable' | 'API error'
   }
   | {
     kind: 'tool'; start: number; end: number; name: string; label: string; isError: boolean; error?: WhyError; helperCost?: number; detail: WhyDetail | null
@@ -850,6 +851,7 @@ export type WhyRules = {
 }
 export type SessionWhy = {
   sessionId: string
+  parentId?: string
   title: string
   project: string
   startedAt: string
@@ -1374,7 +1376,7 @@ export interface CodeburnBridge {
   // so an older preload that ignores it degrades to interactive priority.
   // `scope` selects local-device usage ('local', default) or paired-device
   // aggregate ('combined'); optional so an older preload degrades to local.
-  getOverview(period: Period, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string): Promise<MenubarPayload>
+  getOverview(period: Period, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string, pullRequests?: boolean): Promise<MenubarPayload>
   getTimeline(period: Period, provider: string, range?: DateRange): Promise<MenubarPayload>
   getPlans(period: Period, background?: boolean): Promise<StatusJson>
   getActReport(): Promise<ActReportJson>
@@ -1427,6 +1429,9 @@ export interface CodeburnBridge {
   /** Scope every report to one project path until cleared or the app restarts.
    *  Absent on the IDE host, which has its own workspace scope. */
   setTransientProject?(projectPath: string | null): Promise<void>
+  /** The period, tool and range on screen. Background reads made for another
+   *  one are dropped before they are sent. Absent on the IDE host. */
+  setSelection?(period: Period, provider: string, range?: DateRange): Promise<void>
   setPriceOverride(model: string, rates: PriceRates): Promise<ActionResult>
   removePriceOverride(model: string): Promise<ActionResult>
   setCurrency(code: string): Promise<ActionResult>

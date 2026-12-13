@@ -17,6 +17,7 @@ vi.mock('../src/parser.js', () => ({
   filterProjectsByName: (projects: unknown[]) => projects,
   unmatchedRootedPatterns: () => [],
   isInteractiveScanUI: () => false,
+  beatProgressIfDue: () => {},
 }))
 
 function git(cwd: string, args: string[], env: Record<string, string> = {}): string {
