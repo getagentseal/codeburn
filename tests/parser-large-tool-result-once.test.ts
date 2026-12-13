@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import {
   collectToolResultMeta,
@@ -215,6 +215,41 @@ describe('commit ids are searched only for results whose call may use them', () 
       for (let n = 0; n < 60; n++) lines.push(randomLine(rnd, n))
       await expectFileParity(`random-${f}`, lines)
     }
+  })
+})
+
+describe('scan facts read every line as main did', () => {
+  let dir: string
+  beforeAll(async () => { dir = await mkdtemp(join(tmpdir(), 'codeburn-scan-facts-')) })
+  afterAll(async () => {
+    vi.doUnmock('../src/parser.js')
+    vi.resetModules()
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('gives the same optimize scan facts with main\'s line parse and the new one', async () => {
+    const files: string[] = []
+    const write = async (name: string, lines: Array<string | Buffer>) => {
+      const file = join(dir, `${name}.jsonl`)
+      await writeFile(file, Buffer.concat(lines.flatMap(l => [Buffer.from(l), Buffer.from('\n')])))
+      files.push(file)
+    }
+    for (const [i, [, line]] of [...table, ...malformed].entries()) await write(`table-${i}`, [line])
+    const rnd = random(99)
+    for (let f = 0; f < 50; f++) await write(`random-${f}`, Array.from({ length: 60 }, (_, n) => randomLine(rnd, n)))
+
+    const facts = async () => {
+      const { scanJsonlFile } = await import('../src/optimize.js')
+      return Promise.all(files.map(f => scanJsonlFile(f, 'p', undefined, 0)))
+    }
+    vi.resetModules()
+    const current = await facts()
+    vi.resetModules()
+    vi.doMock('../src/parser.js', async (importOriginal) => ({ ...await importOriginal<typeof import('../src/parser.js')>(), parseJsonlLine: main.parseJsonlLine }))
+    const before = await facts()
+
+    expect(current.reduce((n, r) => n + r.calls.length, 0)).toBeGreaterThan(1_000)
+    same(current, before)
   })
 })
 
