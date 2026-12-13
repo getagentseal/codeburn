@@ -288,16 +288,18 @@ async function resolveCanonicalProjectPathUncached(cwd: string): Promise<{ path:
 
 const LARGE_JSONL_LINE_BYTES = 32 * 1024
 
-export function parseJsonlLine(line: string | Buffer): JournalEntry | null {
+// `toolResults`, when given, receives a large user line as collectToolResultMeta
+// needs it: its tool_result blocks and the few result fields it reads.
+export function parseJsonlLine(line: string | Buffer, toolResults?: { entry?: JournalEntry }): JournalEntry | null {
   if (Buffer.isBuffer(line)) {
-    if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line)
+    if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line, toolResults)
     try {
       return JSON.parse(line.toString('utf-8')) as JournalEntry
     } catch {
       return null
     }
   }
-  if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line)
+  if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line, toolResults)
   try {
     return JSON.parse(line) as JournalEntry
   } catch {
@@ -626,21 +628,6 @@ function extractLargeToolUseResult(source: JsonSource, bounds: JsonValueBounds |
   return result
 }
 
-// A large user line as collectToolResultMeta needs it: its tool_result blocks
-// and the few result fields it reads, decoded from the raw line.
-export function largeToolResultEntry(line: string | Buffer, entry: JournalEntry): JournalEntry {
-  if (entry.type !== 'user' || line.length <= LARGE_JSONL_LINE_BYTES) return entry
-  const source = createJsonSource(line)
-  const rootStart = skipJsonWhitespace(source, 0)
-  const rootEnd = findJsonContainerEnd(source, rootStart, 0x7b, 0x7d)
-  if (rootEnd === -1) return entry
-  const root = extractObjectFields(source, rootStart, rootEnd + 1, ['message', 'toolUseResult'])
-  const message = root['message']
-  const results = message?.kind === 'object' ? extractLargeToolResults(source, findObjectFieldValue(source, message.start, message.end, 'content')) : []
-  if (results.length === 0) return entry
-  return { ...entry, message: { role: 'user', content: results }, toolUseResult: extractLargeToolUseResult(source, root['toolUseResult']) } as JournalEntry
-}
-
 function extractLargeAddedNames(source: JsonSource, attachmentBounds: JsonValueBounds | null): string[] {
   if (!attachmentBounds || attachmentBounds.kind !== 'object') return []
   const attachmentType = readJsonString(source, findObjectFieldValue(source, attachmentBounds.start, attachmentBounds.end, 'type'))
@@ -744,6 +731,7 @@ function extractObjectFields(
 }
 
 const LARGE_ROOT_FIELDS = ['type', 'timestamp', 'sessionId', 'cwd', 'gitBranch', 'attachment', 'message', 'isSidechain', 'promptSource', 'version', 'effort', 'perTurnEffort'] as const
+const LARGE_ROOT_FIELDS_WITH_RESULT = [...LARGE_ROOT_FIELDS, 'toolUseResult'] as const
 const LARGE_ASSISTANT_MESSAGE_FIELDS = ['model', 'usage', 'id', 'content', 'stop_reason'] as const
 
 // Claude Code before 2.1.307 never wrote the final usage of a subagent message:
@@ -790,13 +778,14 @@ function largeContentOutputChars(source: JsonSource, contentBounds: JsonValueBou
   return chars
 }
 
-function parseLargeJsonl(line: string | Buffer): JournalEntry | null {
+function parseLargeJsonl(line: string | Buffer, toolResults: { entry?: JournalEntry } | undefined): JournalEntry | null {
   const source = createJsonSource(line)
   const rootStart = skipJsonWhitespace(source, 0)
   const rootEnd = findJsonContainerEnd(source, rootStart, 0x7b, 0x7d)
   if (rootEnd === -1) return null
   const rootLimit = rootEnd + 1
-  const root = extractObjectFields(source, rootStart, rootLimit, LARGE_ROOT_FIELDS)
+  // An extra field only moves where the walk may stop, never what it captures.
+  const root: Record<string, JsonValueBounds | null> = extractObjectFields(source, rootStart, rootLimit, toolResults ? LARGE_ROOT_FIELDS_WITH_RESULT : LARGE_ROOT_FIELDS)
   const type = readJsonString(source, root['type'])
   if (!type) return null
 
@@ -838,6 +827,10 @@ function parseLargeJsonl(line: string | Buffer): JournalEntry | null {
       const content = findObjectFieldValue(source, message.start, message.end, 'content')
       const text = extractLargeUserText(source, content)
       if (text !== undefined) entry.message = { role: 'user', content: text }
+      const results = toolResults ? extractLargeToolResults(source, content) : []
+      if (toolResults && results.length > 0) {
+        toolResults.entry = { ...entry, message: { role: 'user', content: results }, toolUseResult: extractLargeToolUseResult(source, root['toolUseResult']) } as JournalEntry
+      }
     }
     return entry
   }
@@ -3641,9 +3634,10 @@ async function parseClaudeEntries(
     ...(startByteOffset !== undefined ? { startByteOffset } : {}),
   })) {
     hasLines = true
-    const entry = parseJsonlLine(line)
+    const large: { entry?: JournalEntry } = {}
+    const entry = parseJsonlLine(line, large)
     if (!entry) continue
-    if (collectors?.toolResultMeta) collectToolResultMeta(largeToolResultEntry(line, entry), collectors.toolResultMeta)
+    if (collectors?.toolResultMeta) collectToolResultMeta(large.entry ?? entry, collectors.toolResultMeta)
     if (collectors?.sessionMeta) collectSessionMeta(entry, collectors.sessionMeta)
     entries.push(compactEntry(entry))
   }
