@@ -5902,6 +5902,7 @@ function carryLinkageFields(rebuilt: SessionSummary, original: SessionSummary): 
   if (original.lineage) rebuilt.lineage = original.lineage
   if (original.retained) rebuilt.retained = original.retained
   if (original.projectSplit) rebuilt.projectSplit = original.projectSplit
+  if (original.identity) rebuilt.identity = original.identity
 }
 
 /// Session-level views (session rows, PR attribution, subagent folds) need one
