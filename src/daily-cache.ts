@@ -432,10 +432,10 @@ import type { DateRange, ProjectSummary } from './types.js'
 // turn of its own, so turn counts and categories move. Calls and cost are
 // unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed; a
 // report filtered to copilot overlays its fresh days on equal calls.
-// v92: Goose schema-15+ sessions yield one call per usage_ledger row at the
-// row's own timestamp instead of one lump on the session's last day, with
-// cache tokens counted (#1988). Calls move between days and multiply, so
-// goose moves to 92.
+// v92: OpenCode and Kilo Code read tool calls, text and reasoning parts from the
+// session_part table that OpenCode 2.4 and later write, so tool counts and
+// categories of settled days move. Calls and cost are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
 export const DAILY_CACHE_VERSION = 92
 const MIN_SUPPORTED_VERSION = 28
 
