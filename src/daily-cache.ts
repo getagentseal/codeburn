@@ -440,7 +440,14 @@ import type { DateRange, ProjectSummary } from './types.js'
 // row's own timestamp instead of one lump on the session's last day, with
 // cache tokens counted (#1988). Calls leave the lump's day, so goose moves
 // to 93.
-export const DAILY_CACHE_VERSION = 93
+// v94: a model id with a speed word (`-fast`, `-priority`, `-ultrafast`) and no
+// price row of its own bills its base row at that speed's published
+// multiplier, finds its own row in any letter case or under its maker's
+// prefix, and is marked estimated where the source publishes no rate for it; a
+// fast call on a row without a fast multiplier is marked estimated too. Only
+// cost and the estimated share move; call counts are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 94
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
