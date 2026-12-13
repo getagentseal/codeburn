@@ -656,7 +656,7 @@ describe('resolveCanonicalModelId', () => {
     expect(resolveCanonicalModelId('cliproxy/claude-fable-5-1')).toBe('claude-fable-5-1')
     expect(resolveCanonicalModelId('cliproxy/zcode/glm-5.3-flash')).toBe('glm-5.3-flash')
     expect(resolveCanonicalModelId('GLM-5.2')).toBe('z-ai/glm-5.2')
-    expect(resolveCanonicalModelId('gpt-5-fast')).toBe('gpt-5')
+    expect(resolveCanonicalModelId('gpt-5-fast')).toBe('gpt-5-fast')
     expect(resolveCanonicalModelId('gpt-5-untracked-xyz')).toBe('gpt-5-untracked-xyz')
     expect(resolveCanonicalModelId('claude-opus-4.6')).toBe('claude-opus-4-6')
     expect(resolveCanonicalModelId('kimi-code')).toBe('kimi-k2.7-code')
