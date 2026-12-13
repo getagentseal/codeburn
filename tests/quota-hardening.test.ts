@@ -159,6 +159,38 @@ describe.skipIf(process.platform === 'win32')('where agy runs', () => {
   })
 })
 
+describe.skipIf(process.platform === 'win32')('a run leaves no stop or exit listener behind', () => {
+  const listeners = () => ['SIGTERM', 'SIGINT', 'SIGHUP', 'exit'].map(event => process.listenerCount(event))
+  const limits = { stopAfterMs: 300, killAfterMs: 100 }
+
+  it('a spawn that throws reaches the caller and leaves none', async () => {
+    vi.stubEnv('HOME', folder())
+    const before = listeners()
+    await expect(cli.runAgyUsage('agy\0', { PATH: '/usr/bin:/bin' }, limits)).rejects.toMatchObject({ code: 'ERR_INVALID_ARG_VALUE' })
+    expect(listeners()).toEqual(before)
+  })
+
+  it.each([
+    ['a missing program', () => join(folder(), 'missing'), { code: -1, timedOut: false }],
+    ['an agy that answers', () => script('echo ok'), { stdout: 'ok\n', code: 0, timedOut: false }],
+    ['an agy that times out', () => script('exec sleep 60'), { timedOut: true }],
+  ])('%s, run three times, leaves none', async (_case, program, expected) => {
+    vi.stubEnv('HOME', folder())
+    const file = program()
+    const before = listeners()
+    for (let i = 0; i < 3; i++) {
+      expect(await cli.runAgyUsage(file, { PATH: '/usr/bin:/bin' }, limits)).toMatchObject(expected)
+      expect(listeners()).toEqual(before)
+    }
+  })
+
+  function script(body: string): string {
+    const file = join(folder(), 'agy')
+    writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+    return file
+  }
+})
+
 describe('without a home folder agy is not started', () => {
   const message = 'CodeBurn did not start the Antigravity CLI: it could not find your home folder, the only folder it starts it in. Check that HOME (USERPROFILE on Windows) names a folder that exists, then run this again.'
 
