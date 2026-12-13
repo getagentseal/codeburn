@@ -330,6 +330,13 @@ export function polledMemoTimestamp(key: string): number | null {
   return entry && !entry.durable ? entry.at : null
 }
 
+/** When the snapshot restored from disk for `key` was fetched, while no fetch of
+ * this renderer has replaced it yet. */
+export function polledMemoSavedAt(key: string): number | null {
+  const entry = memoGet(key)
+  return entry?.durable ? entry.at : null
+}
+
 /**
  * Generic CLI-backed data hook: fetches on mount + whenever `deps` change, then
  * re-polls every `intervalMs`. Errors are normalized to the CliError shape so
@@ -426,11 +433,10 @@ export function usePolled<T>(
         // The footer's "refreshed Ns ago" must describe the payload on screen,
         // not this hook instance's last fetch of some other key. A durable entry
         // is a snapshot from an earlier app run, not a refresh this one made, so
-        // it stamps nothing: the fetch below is what sets the clock.
-        if (!cached.durable) {
-          setLastSuccessAt(cached.at)
-          lastSuccessRef.current = cached.at
-        }
+        // it carries no refresh time: the fetch below is what sets the clock.
+        const at = cached.durable ? null : cached.at
+        setLastSuccessAt(at)
+        lastSuccessRef.current = at
         // Still fresh, and this is a switch rather than a poll/manual refresh:
         // the painted answer is good enough, so skip the CLI spawn entirely.
         // A durable entry came from an earlier renderer lifetime. Paint it, but
