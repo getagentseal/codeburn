@@ -173,8 +173,6 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     const posix = process.platform !== 'win32'
     const cwd = agyHome()
     if (!cwd) throw new Error(NO_HOME)
-    const child = spawn(file, ['usage', '--json'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
-    if (child.pid) started?.(child.pid)
     let treeEnded = false
     const signal = (sig: NodeJS.Signals) => {
       if (!posix) {
@@ -200,17 +198,20 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     const raise = (sig: NodeJS.Signals) => {
       if (raised) return
       raised = true
+      release()
       signal('SIGKILL')
       process.kill(process.pid, sig)
     }
     function onStop(sig: NodeJS.Signals) {
-      release()
+      if (stoppedBy) { raise(sig); return }
       stoppedBy = sig
       signal('SIGTERM')
       setTimeout(() => raise(sig), limits.killAfterMs)
     }
     for (const sig of PARENT_STOP_SIGNALS) process.on(sig, onStop)
     process.on('exit', killOnExit)
+    const child = spawn(file, ['usage', '--json'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
+    if (child.pid) started?.(child.pid)
     const stop = setTimeout(() => { timedOut = true; stopThenKill() }, limits.stopAfterMs)
     const giveUp = setTimeout(() => finish(-1), limits.stopAfterMs + limits.killAfterMs + 1_000)
     const finish = (code: number) => {
