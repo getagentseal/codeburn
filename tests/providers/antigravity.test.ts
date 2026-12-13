@@ -227,6 +227,28 @@ describe('antigravity provider helpers', () => {
     )).toBeNull()
   })
 
+  it('takes the port and token of a 2.34 server from the daemon file that names its pid', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-agy-daemon-'))
+    try {
+      const line = '  4321 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub'
+        + ' --override_ide_version 2.34.0 --https_server_port 0 --app_data_dir antigravity --read_host_bridge_token_from_stdin'
+      const token = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0'
+      const hub = (pid: number) => JSON.stringify({ pid, httpsPort: 54321, httpPort: 54322, lsVersion: '2.34.0', csrfToken: token })
+      const legacy = '4321 antigravity language_server_macos_arm --app_data_dir antigravity --https_server_port 57101 --csrf_token 01234567-89ab-cdef-0123-456789abcdef'
+
+      expect(parseAntigravityServerInfoFromLine(line, home)).toBeNull()
+      await writeFile(join(home, 'hub_54322.json'), hub(9999))
+      expect(parseAntigravityServerInfoFromLine(line, home)).toBeNull()
+      await writeFile(join(home, 'hub_54322.json'), '{"pid": 4321, "csrfToken":')
+      expect(parseAntigravityServerInfoFromLine(line, home)).toBeNull()
+      await writeFile(join(home, 'hub_54322.json'), hub(4321))
+      expect(parseAntigravityServerInfoFromLine(line, home)).toEqual({ port: 54321, csrfToken: token })
+      expect(parseAntigravityServerInfoFromLine(legacy, home)).toEqual({ port: 57101, csrfToken: '01234567-89ab-cdef-0123-456789abcdef' })
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('extracts model maps from wrapped and unwrapped RPC responses', () => {
     expect(extractAntigravityModelMap({
       response: { models: { high: { model: 'MODEL_PLACEHOLDER_M7' } } },
@@ -456,6 +478,42 @@ describe('antigravity provider helpers', () => {
       for await (const call of parser.parse()) calls.push(call)
 
       expect(calls).toEqual([])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('matches RPC-covered conversation ids exactly, including ids with colons', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codeburn-antigravity-statusline-rpc-ids-'))
+    process.env['CODEBURN_CACHE_DIR'] = dir
+
+    try {
+      for (const conversationId of ['rpc:covered', 'rpc:covered-other']) {
+        expect(await recordAntigravityStatusLinePayload({
+          conversation_id: conversationId,
+          session_id: 'session-1',
+          model: 'Gemini 3.5 Flash (High)',
+          context_window: {
+            current_usage: {
+              input_tokens: 1000,
+              output_tokens: 100,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+            },
+          },
+        })).toBe(true)
+      }
+
+      const parser = createAntigravityProvider().createSessionParser({
+        path: getAntigravityStatusLineEventsPath(),
+        project: 'antigravity-cli',
+        provider: 'antigravity',
+      }, new Set(['antigravity:rpc:covered:response-1']))
+
+      const calls = []
+      for await (const call of parser.parse()) calls.push(call)
+
+      expect(calls.map(call => call.sessionId)).toEqual(['rpc:covered-other'])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -915,6 +973,34 @@ describe('antigravity provider helpers', () => {
     })
   })
 
+  it('counts a conversation once when it sits in two roots', async () => {
+    if (!isSqliteAvailable()) return
+
+    await withTempAntigravityHome('codeburn-antigravity-two-roots-', async (tempHome) => {
+      const fixture = JSON.parse(await readFile(
+        new URL('../fixtures/antigravity-cli-current/gen-metadata.json', import.meta.url),
+        'utf-8',
+      )) as CurrentCliFixture
+      const first = join(tempHome, '.gemini', 'antigravity-cli', 'conversations')
+      const second = join(tempHome, 'orca', 'agy-sessions', 'abc123', 'conversations')
+      await mkdir(first, { recursive: true })
+      await mkdir(second, { recursive: true })
+      const paths = [join(first, `${fixture.conversationId}.db`), join(second, `${fixture.conversationId}.db`)]
+      for (const path of paths) createCurrentAntigravityCliDb(path, fixture)
+
+      const seen = new Set<string>()
+      const calls: ParsedProviderCall[] = []
+      for (const path of paths) {
+        const parser = createAntigravityProvider().createSessionParser({ path, project: 'antigravity-cli', provider: 'antigravity' }, seen)
+        for await (const call of parser.parse()) calls.push(call)
+      }
+      const single = await collectAntigravityCalls({ path: paths[0]!, project: 'antigravity-cli', provider: 'antigravity' })
+
+      expect(single.length).toBeGreaterThan(0)
+      expect(calls).toHaveLength(single.length)
+    })
+  })
+
   it('stamps file mtime as fallback timestamp for SQLite-parsed calls', async () => {
     if (!isSqliteAvailable()) return
 
@@ -1087,12 +1173,12 @@ describe('antigravity provider helpers', () => {
       const firstCall = calls[0]!
 
       expect(firstCall.tools).toEqual([
-        'run_command',
+        'Bash',
         'mcp__dart-mcp-server__analyze_files',
-        'view_file',
+        'Read',
         'Agent',
         'find_by_name',
-        'write_to_file',
+        'Write',
       ])
       expect(firstCall.bashCommands).toEqual(['git'])
       expect(firstCall.skills).toEqual(['graphify'])
@@ -1165,7 +1251,7 @@ describe('antigravity provider helpers', () => {
     })
   })
 
-  it('maps manage_task, search_web, read_url_content and invoke_subagent to canonical tools that classify', async () => {
+  it('maps update_steps, search_web, read_url_content and invoke_subagent to canonical tools that classify, and keeps manage_task', async () => {
     if (!isSqliteAvailable()) return
 
     await withTempAntigravityHome('codeburn-antigravity-tool-map-', async (tempHome) => {
@@ -1215,9 +1301,12 @@ describe('antigravity provider helpers', () => {
         return calls[0]!
       }
 
-      const planning = await callWithTools('planning', ['manage_task'])
+      const planning = await callWithTools('planning', ['update_steps'])
       expect(planning.tools).toEqual(['TodoWrite'])
       expect(classifyTurn(turnFromCall(planning)).category).toBe('planning')
+
+      const tasks = await callWithTools('tasks', ['manage_task'])
+      expect(tasks.tools).toEqual(['manage_task'])
 
       const exploration = await callWithTools('exploration', ['search_web', 'read_url_content'])
       expect(exploration.tools).toEqual(['WebSearch', 'WebFetch'])
@@ -1309,7 +1398,7 @@ describe('antigravity provider helpers', () => {
       const calls = await collectAntigravityCalls({ path: dbPath, project: 'antigravity', provider: 'antigravity' })
       expect(calls.length).toBeGreaterThan(0)
       // Tool name is preserved even when args fail JSON.parse
-      expect(calls[0]!.tools).toEqual(['run_command', 'call_mcp_tool'])
+      expect(calls[0]!.tools).toEqual(['Bash', 'call_mcp_tool'])
       expect(calls[0]!.bashCommands).toEqual([])
     })
   })
@@ -1390,7 +1479,7 @@ describe('antigravity provider helpers', () => {
       expect(calls).toHaveLength(2)
 
       // Turn 0 has tools and bash command
-      expect(calls[0]!.tools).toEqual(['run_command', 'view_file'])
+      expect(calls[0]!.tools).toEqual(['Bash', 'Read'])
       expect(calls[0]!.bashCommands).toEqual(['npm'])
 
       // Turn 1 has no tools (send_message skipped) and no bash commands (did not leak from Turn 0)
@@ -1460,12 +1549,12 @@ describe('antigravity provider helpers', () => {
 
       const calls = await collectAntigravityCalls({ path: dbPath, project: 'antigravity', provider: 'antigravity' })
       expect(calls).toHaveLength(1)
-      expect(calls[0]!.tools).toEqual(['run_command', 'view_file'])
+      expect(calls[0]!.tools).toEqual(['Bash', 'Read'])
       expect(calls[0]!.bashCommands).toEqual(['git'])
     })
   })
 
-  it('stores only the basename for run_command, never the secret-bearing flags', async () => {
+  it('lists a run_command call by its command name and keeps its command line as a Claude Code one is kept', async () => {
     if (!isSqliteAvailable()) return
 
       await withTempAntigravityHome('codeburn-antigravity-secret-', async (tempHome) => {
@@ -1517,11 +1606,10 @@ describe('antigravity provider helpers', () => {
         const calls = await collectAntigravityCalls({ path: dbPath, project: 'antigravity', provider: 'antigravity' })
         expect(calls.length).toBeGreaterThan(0)
         // Tool breakdown still records the run_command call.
-        expect(calls[0]!.tools).toEqual(['run_command'])
-        // Command breakdown carries the basename only — no secret reaches disk.
+        expect(calls[0]!.tools).toEqual(['Bash'])
+        // The command breakdown carries the name; the call keeps the line, as a Claude Code shell call does.
         expect(calls[0]!.bashCommands).toEqual(['curl'])
-        expect(JSON.stringify(calls[0]!)).not.toContain('secret123')
-        expect(JSON.stringify(calls[0]!)).not.toContain('--api-key')
+        expect(calls[0]!.toolSequence).toEqual([[{ tool: 'Bash', command: 'curl --api-key=secret123 https://example.com' }]])
       })
     })
 })

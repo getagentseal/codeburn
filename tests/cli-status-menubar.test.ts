@@ -241,6 +241,50 @@ describe('codeburn status --format menubar-json', () => {
     }
   })
 
+  it('leaves out only current.pullRequests with --no-pull-requests, and never serves one shape for the other', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-pr-'))
+    try {
+      const projectDir = join(home, '.claude', 'projects', 'myapp')
+      await mkdir(projectDir, { recursive: true })
+      const base = new Date(Date.now() - 3600_000)
+      const ts = (offset: number) => new Date(base.getTime() + offset).toISOString().replace(/\.\d+Z$/, 'Z')
+      await writeFile(
+        join(projectDir, 'session.jsonl'),
+        [
+          userLine('s1', ts(0)),
+          assistantLine('s1', ts(60_000), 'msg-1'),
+          JSON.stringify({ type: 'pr-link', timestamp: ts(90_000), sessionId: 's1', prUrl: 'https://github.com/o/r/pull/7' }),
+        ].join('\n'),
+      )
+      const args = ['status', '--format', 'menubar-json', '--period', 'today', '--no-optimize', '--no-timeline']
+      const strip = (stdout: string) => {
+        const payload = JSON.parse(stdout) as { generated?: string; current: { pullRequests?: unknown } }
+        delete payload.generated
+        const pullRequests = payload.current.pullRequests
+        delete payload.current.pullRequests
+        return { pullRequests, rest: JSON.stringify(payload).replace(/"idleSeconds":\d+/g, '"idleSeconds":0') }
+      }
+
+      const full = runCli(args, home)
+      expect(full.status, `stderr: ${full.stderr}`).toBe(0)
+      const lean = runCli([...args, '--no-pull-requests'], home)
+      expect(lean.status, `stderr: ${lean.stderr}`).toBe(0)
+      // Default again, after the lean query wrote its own snapshot.
+      const fullAgain = runCli(args, home)
+      expect(fullAgain.status, `stderr: ${fullAgain.stderr}`).toBe(0)
+
+      const a = strip(full.stdout)
+      const b = strip(lean.stdout)
+      const c = strip(fullAgain.stdout)
+      expect((a.pullRequests as { rows: Array<{ url: string }> }).rows.map(row => row.url)).toEqual(['https://github.com/o/r/pull/7'])
+      expect(b.pullRequests).toBeUndefined()
+      expect(b.rest).toBe(a.rest)
+      expect(c).toEqual(a)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('filters menubar payloads to a selected review day with --day', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-day-'))
 

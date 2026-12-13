@@ -60,14 +60,20 @@ export function useOptimizeSnapshot(
     setState({ data: null, loading: true, error: null })
     // Off the critical path: yield the frame so the headline paints first. The
     // main process additionally spawns this at background CLI priority.
-    const handle = setTimeout(() => {
+    const ask = (): void => {
       fetchSnapshot(period, provider, range ?? undefined, configSource, scope, forced ? FORCE : undefined)
         .then(value => { if (!cancelled) setState({ data: value, loading: false, error: null }) })
         // A failed scan must not look like one still running: the Optimize page
         // shows the error (a manual refresh re-runs it), Overview just omits
-        // the clause.
-        .catch(err => { if (!cancelled) setState({ data: null, loading: false, error: normalizeCliError(err) }) })
-    }, 0)
+        // the clause. A superseded one was never sent, so it is asked again.
+        .catch(err => {
+          if (cancelled) return
+          const error = normalizeCliError(err)
+          if (error.kind === 'superseded') ask()
+          else setState({ data: null, loading: false, error })
+        })
+    }
+    const handle = setTimeout(ask, 0)
     return () => { cancelled = true; clearTimeout(handle) }
   }, [period, provider, range?.from, range?.to, configSource, scope, enabled, alwaysFresh, refreshToken, localDay])
 

@@ -12,6 +12,18 @@ CodeBurn uses semantic versioning (major.minor.patch). The CLI and macOS menubar
 
 ## Before Every Release
 
+Refresh the bundled price list. With no live price list (offline, a failed fetch, `CODEBURN_PRICING_SNAPSHOT_ONLY`) every price comes from `src/data/litellm-snapshot.json` and `src/data/pricing-fallback.json`, and nothing else updates them, so a model released since the last refresh costs $0 there:
+
+```bash
+npm run bundle-litellm
+```
+
+Review the diff of both files and `src/data/litellm-snapshot.meta.json` (added ids, repriced ids, carried and held rows) and land it through its own PR before the release commit. The tests below price from this snapshot.
+
+Run `npm run bundle-litellm` once, starting from main's data files. A second run on top of a fresh refresh expires the first run's holds, so to redo it, restore the three data files from main first.
+
+The acceptance gate below fails when the last commit that touched `src/data/litellm-snapshot.json` is more than 14 days old.
+
 The authoritative acceptance process lives in [`docs/release-acceptance/README.md`](docs/release-acceptance/README.md). Start a new evidence directory and run the exact candidate through the automated gate:
 
 ```bash
@@ -101,7 +113,7 @@ There is no GitHub Actions workflow for the CLI; the maintainer runs `npm publis
 npm publish
 ```
 
-The `prepublishOnly` script in `package.json` runs `npm run build` first, which bundles the litellm pricing snapshot and then runs `tsup` to emit `dist/cli.js`.
+The `prepublishOnly` script in `package.json` runs `npm run build` first, which runs `tsup` to emit `dist/cli.js` and builds the dashboard. It does not refresh the bundled price list; that is the separate `npm run bundle-litellm` step under "Before Every Release".
 
 If publishing for the first time on a new machine, run `npm login` first.
 

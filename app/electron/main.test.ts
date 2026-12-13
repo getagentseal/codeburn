@@ -17,7 +17,8 @@ vi.mock('electron', () => ({
 
 import { createApplicationMenuTemplate, createBeforeQuitHandler, createBridgeHandlers, createQuitPath, externalUrlToOpen, handOffUpdate, readProjectFilter, writeProjectFilter } from './main'
 import { createAutoUpdateChecker, type Updater } from './auto-update'
-import { CliError } from './cli'
+import { CliError, Superseded } from './cli'
+import { FORWARDED_METHODS } from '../renderer/vscode/channels'
 import { Telemetry } from './telemetry'
 
 function fakeSpawn(result: unknown = { current: { cost: 12.34 } }) {
@@ -69,6 +70,7 @@ const CHANNELS = [
   'codeburn:setProjectFilter',
   'codeburn:getUnfilteredProjects',
   'codeburn:setTransientProject',
+  'codeburn:setSelection',
   'codeburn:getLanguage',
   'codeburn:setLanguage',
   'codeburn:getCursorSync',
@@ -121,8 +123,8 @@ const CHANNELS = [
 ] as const
 
 const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = [
-  { channel: 'codeburn:getOverview', args: ['30days', 'claude'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--provider', 'claude'] },
-  { channel: 'codeburn:getOverview', args: ['30days', 'all'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize'] },
+  { channel: 'codeburn:getOverview', args: ['30days', 'claude'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--provider', 'claude'] },
+  { channel: 'codeburn:getOverview', args: ['30days', 'all'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests'] },
   { channel: 'codeburn:getTimeline', args: ['30days', 'claude'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-optimize', '--provider', 'claude'] },
   { channel: 'codeburn:getPlans', args: ['week'], argv: ['status', '--format', 'json', '--period', 'week'] },
   { channel: 'codeburn:getActReport', args: [], argv: ['act', 'report', '--json'] },
@@ -148,15 +150,18 @@ const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = 
   { channel: 'codeburn:getYield', args: ['today', 'claude'], argv: ['yield', '--format', 'json', '--period', 'today', '--provider', 'claude'] },
   { channel: 'codeburn:getSpendFlow', args: ['month', 'openai'], argv: ['spend', '--format', 'flow-json', '--period', 'month', '--provider', 'openai'] },
   { channel: 'codeburn:getOptimizeReport', args: ['month', 'openai'], argv: ['optimize', '--format', 'json', '--period', 'month', '--provider', 'openai'] },
-  { channel: 'codeburn:getOverview', args: ['30days', 'all', { from: '2026-07-01', to: '2026-07-11' }], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--from', '2026-07-01', '--to', '2026-07-11'] },
-  { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, 'claude-config:91dda17e8cf35193'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--claude-config-source', 'claude-config:91dda17e8cf35193'] },
-  { channel: 'codeburn:getOverview', args: ['month', 'claude', { from: '2026-07-01', to: '2026-07-11' }, 'claude-desktop:980e1e488a654830'], argv: ['status', '--format', 'menubar-json', '--period', 'month', '--no-timeline', '--no-optimize', '--provider', 'claude', '--from', '2026-07-01', '--to', '2026-07-11', '--claude-config-source', 'claude-desktop:980e1e488a654830'] },
+  { channel: 'codeburn:getOverview', args: ['30days', 'all', { from: '2026-07-01', to: '2026-07-11' }], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--from', '2026-07-01', '--to', '2026-07-11'] },
+  { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, 'claude-config:91dda17e8cf35193'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--claude-config-source', 'claude-config:91dda17e8cf35193'] },
+  { channel: 'codeburn:getOverview', args: ['month', 'claude', { from: '2026-07-01', to: '2026-07-11' }, 'claude-desktop:980e1e488a654830'], argv: ['status', '--format', 'menubar-json', '--period', 'month', '--no-timeline', '--no-optimize', '--no-pull-requests', '--provider', 'claude', '--from', '2026-07-01', '--to', '2026-07-11', '--claude-config-source', 'claude-desktop:980e1e488a654830'] },
   // Combined scope emits --scope combined; an explicit local scope is identical
   // to the default (no flag). The CLI rejects --scope with --provider, so a
   // provider passed alongside combined is dropped (the renderer forces 'all').
-  { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, undefined, undefined, 'combined'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--scope', 'combined'] },
-  { channel: 'codeburn:getOverview', args: ['30days', 'claude', undefined, undefined, undefined, 'combined'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--scope', 'combined'] },
-  { channel: 'codeburn:getOverview', args: ['30days', 'claude', undefined, undefined, undefined, 'local'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--provider', 'claude'] },
+  { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, undefined, undefined, 'combined'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--scope', 'combined'] },
+  { channel: 'codeburn:getOverview', args: ['30days', 'claude', undefined, undefined, undefined, 'combined'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--scope', 'combined'] },
+  { channel: 'codeburn:getOverview', args: ['30days', 'claude', undefined, undefined, undefined, 'local'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--provider', 'claude'] },
+  // Only the Pull Requests page asks for the list (the seventh argument).
+  { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, undefined, undefined, undefined, true], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize'] },
+  { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, undefined, undefined, 'combined', true], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--scope', 'combined'] },
   { channel: 'codeburn:getModels', args: ['week', 'claude', true, { from: '2026-07-01', to: '2026-07-11' }], argv: ['models', '--format', 'json', '--period', 'week', '--min-cost', '0', '--provider', 'claude', '--by-task', '--from', '2026-07-01', '--to', '2026-07-11'] },
   { channel: 'codeburn:getYield', args: ['today', 'all', { from: '2026-07-01', to: '2026-07-11' }], argv: ['yield', '--format', 'json', '--period', 'today', '--from', '2026-07-01', '--to', '2026-07-11'] },
   { channel: 'codeburn:getSpendFlow', args: ['month', 'all', { from: '2026-07-01', to: '2026-07-11' }], argv: ['spend', '--format', 'flow-json', '--period', 'month', '--from', '2026-07-01', '--to', '2026-07-11'] },
@@ -272,7 +277,7 @@ describe('createBridgeHandlers (IPC wiring)', () => {
     const { spawnCli, spawnCliAction, calls } = fakeSpawn()
     const handlers = createBridgeHandlers(withQuota({ spawnCli, spawnCliAction, resolveCodeburnPath: () => '/bin/codeburn' }))
     const res = await handlers['codeburn:getOverview']!('30days', 'all')
-    expect(calls[0]).toEqual(['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize'])
+    expect(calls[0]).toEqual(['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests'])
     expect(res).toEqual({ ok: true, value: { current: { cost: 12.34 } } })
   })
 
@@ -661,6 +666,94 @@ describe('createBridgeHandlers (cold-start warmup)', () => {
     expect(opts[2]?.priority).toBe('background')
   })
 
+  it('stamps background reads with the selection on screen, and never gives the poll a stale check', async () => {
+    const opts: Array<Record<string, unknown> | undefined> = []
+    const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return { current: { cost: 1 } } })
+    const handlers = createBridgeHandlers(base({ spawnCli, emitProgress: vi.fn() }))
+    const isStale = (o: Record<string, unknown> | undefined) => (o?.stale as () => boolean)()
+
+    await handlers['codeburn:setSelection']!('week', 'all')
+    await handlers['codeburn:getOverview']!('week', 'all')
+    await handlers['codeburn:getYield']!('week', 'all', undefined, true)
+    await handlers['codeburn:getOptimizeSnapshot']!('week', 'all')
+    await handlers['codeburn:getOverview']!('week', 'claude', undefined, null, true)
+    await handlers['codeburn:getOverview']!('week', 'all')
+    const [coldPoll, yieldRead, snapshot, prefetch, warmPoll] = opts
+    const background = [yieldRead, snapshot, prefetch]
+
+    expect(background.map(o => o?.priority)).toEqual(['background', 'background', 'background'])
+    expect(background.map(isStale)).toEqual([false, false, false])
+    expect(coldPoll?.stale).toBeUndefined()
+    expect(warmPoll?.stale).toBeUndefined()
+
+    await handlers['codeburn:setSelection']!('month', 'all')
+    expect(background.map(isStale)).toEqual([true, true, true])
+    await handlers['codeburn:setSelection']!('week', 'all')
+    expect(background.map(isStale)).toEqual([false, false, false])
+    await handlers['codeburn:setSelection']!('week', 'all', { from: '2026-07-01', to: '2026-07-11' })
+    expect(background.map(isStale)).toEqual([true, true, true])
+    await handlers['codeburn:setSelection']!('week', 'all')
+
+    // The project scope is part of the selection too.
+    await handlers['codeburn:setTransientProject']!('/work/app')
+    expect(background.map(isStale)).toEqual([true, true, true])
+  })
+
+  it('keeps the lifetime pull request hint across period and range changes, but not across a tool or project change', async () => {
+    const opts: Array<Record<string, unknown> | undefined> = []
+    const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return { current: { cost: 1 } } })
+    const handlers = createBridgeHandlers(base({ spawnCli, emitProgress: vi.fn() }))
+    await handlers['codeburn:getOverview']!('week', 'all')
+
+    await handlers['codeburn:setSelection']!('week', 'all')
+    await handlers['codeburn:getOverview']!('lifetime', 'all', undefined, undefined, true, undefined, true)
+    const hint = opts.at(-1)!.stale as () => boolean
+
+    await handlers['codeburn:setSelection']!('month', 'all')
+    expect(hint()).toBe(false)
+    await handlers['codeburn:setSelection']!('month', 'all', { from: '2026-07-01', to: '2026-07-11' })
+    expect(hint()).toBe(false)
+    await handlers['codeburn:setSelection']!('month', 'claude')
+    expect(hint()).toBe(true)
+    await handlers['codeburn:setSelection']!('week', 'all')
+    expect(hint()).toBe(false)
+    await handlers['codeburn:setTransientProject']!('/work/app')
+    expect(hint()).toBe(true)
+  })
+
+  it('drops per-tool lifetime warm-ups when the period changes, but keeps the lifetime pull request hint', async () => {
+    const opts: Array<Record<string, unknown> | undefined> = []
+    const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return { current: { cost: 1 } } })
+    const handlers = createBridgeHandlers(base({ spawnCli, emitProgress: vi.fn() }))
+    await handlers['codeburn:getOverview']!('week', 'all')
+
+    await handlers['codeburn:setSelection']!('lifetime', 'all')
+    await handlers['codeburn:getOverview']!('lifetime', 'claude', undefined, undefined, true)
+    const warmClaude = opts.at(-1)!.stale as () => boolean
+    await handlers['codeburn:getOverview']!('lifetime', 'codex', undefined, undefined, true)
+    const warmCodex = opts.at(-1)!.stale as () => boolean
+    await handlers['codeburn:getOverview']!('lifetime', 'all', undefined, undefined, true, undefined, true)
+    const hint = opts.at(-1)!.stale as () => boolean
+    expect([warmClaude(), warmCodex(), hint()]).toEqual([false, false, false])
+
+    await handlers['codeburn:setSelection']!('week', 'all')
+    expect([warmClaude(), warmCodex(), hint()]).toEqual([true, true, false])
+  })
+
+  it('drops nothing for a host that never reports a selection, as the IDE host does not', async () => {
+    const opts: Array<Record<string, unknown> | undefined> = []
+    const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return [] })
+    const handlers = createBridgeHandlers(base({ spawnCli }))
+
+    await handlers['codeburn:getYield']!('week', 'all', undefined, true)
+    await handlers['codeburn:setTransientProject']!('/work/app')
+    await handlers['codeburn:getSessions']!('week', 'all', undefined, true)
+    await handlers['codeburn:getOptimizeSnapshot']!('week', 'all')
+
+    expect(opts.map(o => o && 'stale' in o)).toEqual([false, false, false])
+    expect(FORWARDED_METHODS).not.toContain('setSelection')
+  })
+
   it('classifies every first-click report warm as background without leaking the scheduler flag into argv', async () => {
     const calls: Array<{ args: string[]; opts?: Record<string, unknown> }> = []
     const spawnCli = vi.fn(async (args: string[], opts?: Record<string, unknown>) => {
@@ -885,6 +978,17 @@ describe('createBridgeHandlers (telemetry wiring)', () => {
     expect(coldStarts[0]![1]).toMatchObject({ timedOut: true })
   })
 
+  it('answers a superseded read with its own kind, and tracks neither cli_error nor a cold start for it', async () => {
+    const telemetry = fakeTelemetry()
+    const handlers = createBridgeHandlers({ ...deps(telemetry), spawnCli: vi.fn(async () => { throw new Superseded() }) })
+    const superseded = { ok: false, error: { kind: 'superseded', message: 'codeburn read superseded' } }
+
+    expect(await handlers['codeburn:getYield']!('week', 'all', undefined, true)).toEqual(superseded)
+    expect(await handlers['codeburn:getOverview']!('week', 'claude', undefined, null, true)).toEqual(superseded)
+    expect(await handlers['codeburn:getOptimizeSnapshot']!('week', 'all')).toEqual(superseded)
+    expect(telemetry.track).not.toHaveBeenCalled()
+  })
+
   it('tracks cli_error with the failing kind and the CLI subcommand (cmd = argv[0])', async () => {
     const telemetry = fakeTelemetry()
     const failing = {
@@ -1077,7 +1181,7 @@ describe('project filter', () => {
       const handlers = createBridgeHandlers(deps({ spawnCli, spawnCliAction, resolveCodeburnPath: () => '/bin/codeburn' }))
       await handlers['codeburn:getOverview']!('30days', 'all', undefined, undefined, undefined, 'combined')
       // No --scope combined: the CLI rejects it next to --exclude.
-      expect(calls[0]).toEqual(['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--exclude=my-company'])
+      expect(calls[0]).toEqual(['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--exclude=my-company'])
     })
   })
 
@@ -1087,7 +1191,7 @@ describe('project filter', () => {
       const { spawnCli, spawnCliAction, calls } = fakeSpawn()
       const handlers = createBridgeHandlers(deps({ spawnCli, spawnCliAction, resolveCodeburnPath: () => '/bin/codeburn' }))
       await handlers['codeburn:getOverview']!('30days', 'all', undefined, undefined, undefined, 'combined')
-      expect(calls[0]).toEqual(['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--scope', 'combined'])
+      expect(calls[0]).toEqual(['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--scope', 'combined'])
     })
   })
 
@@ -1102,7 +1206,7 @@ describe('project filter', () => {
       expect(calls[0]).toEqual(['sessions', '--format', 'json', '--period', 'week', '--project==/Users/me/work/-app', '--exclude=scratch'])
       // A project pick is local data: combined is dropped like with any filter.
       await handlers['codeburn:getOverview']!('30days', 'all', undefined, undefined, undefined, 'combined')
-      expect(calls[1]).toEqual(['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--project==/Users/me/work/-app', '--exclude=scratch'])
+      expect(calls[1]).toEqual(['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--project==/Users/me/work/-app', '--exclude=scratch'])
       // Not project-scoped: plans, the Projects pane list, and exports.
       await handlers['codeburn:getPlans']!('week')
       expect(calls[2]).toEqual(['status', '--format', 'json', '--period', 'week'])

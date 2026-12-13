@@ -22,7 +22,7 @@ import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider } from './session-output.js'
 import { getDateRange } from './cli-date.js'
 import { activityStreak } from './streak.js'
-import { getDaysInRange, ensureCacheHydrated, loadDailyCache, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
+import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory } from './granular-history.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
@@ -255,6 +255,30 @@ async function hydrateCache(): Promise<DailyCache> {
   }
 }
 
+/// A provider-scoped read loads the cache as-is, except when a full report
+/// would re-derive that provider's days first: the cache still owes it a
+/// re-derive, or the zone changed since the cache was written. Then its slices
+/// are re-derived in memory from its own parse over the backfill window, the
+/// same way, and nothing is written.
+export async function loadDailyCacheForProvider(provider: string): Promise<DailyCache> {
+  const cache = await loadDailyCache()
+  const pending = cache.pendingRederive?.includes(provider) === true
+  const oldTz = cache.tzKey
+  const tzChanged = oldTz !== undefined && oldTz !== currentTzKey()
+  if (!pending && !tzChanged) return cache
+  const now = new Date()
+  const range: DateRange = {
+    start: new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS),
+    end: new Date(new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - 1),
+  }
+  const providers = pending && provider === 'cursor-agent' ? [provider, 'cursor'] : [provider]
+  const parse = async (r: DateRange) => (await Promise.all(providers.map(p => parseAllSessions(r, p, { includeAggregateOnly: true })))).flat()
+  const freshDays = daysInRange(aggregateProjectsIntoDays(await parse(range)), range)
+  if (!tzChanged) return withProviderRederived(cache, provider, freshDays, pending)
+  const daysUnderOldTz = aggregateProjectsIntoDays(await parse({ start: range.start, end: now }), (iso) => dateKeyInTz(iso, oldTz))
+  return withProviderRederived(cache, provider, freshDays, pending, { daysUnderOldTz, sameConfig: cache.savingsConfigHash === getDailyCacheConfigHash() })
+}
+
 /**
  * Finish the existing durable day cache from an already-normalized lifetime
  * session index. The parser callback is only a range projection of `projects`:
@@ -299,13 +323,16 @@ export type AggregateOpts = {
   daysSelection?: { range: DateRange; label: string; days: Set<string> } | null
   optimize?: boolean
   claudeConfigSourceId?: string | null
-  /// Resolved Claude account hash. Scopes every figure to that account's
+  /// Resolved Claude account hashes. Scopes every figure to those accounts'
   /// surviving sessions, since the day cache carries no identity.
-  identity?: string
+  identity?: string[]
   /// Build the granular per-bucket timeline (`history.timeline`). Defaults to
   /// true. The desktop app never renders it, so it passes `--no-timeline` to
   /// skip the buildGranularHistory pass on every menubar poll.
   timeline?: boolean
+  /// Build `current.pullRequests`. Defaults to true; the desktop Overview poll
+  /// passes `--no-pull-requests` and asks for the list only on its own page.
+  pullRequests?: boolean
 }
 
 type ConfigOption = { id: string; label: string; path: string }
@@ -879,6 +906,9 @@ export type DurablePeriod = {
   /// Fresh per-period parse (provider + name filtered) for detail views that
   /// still need surviving session files.
   liveProjects: ProjectSummary[]
+  /// `aggregateProjectsIntoDays(liveProjects)`, set on the provider-scoped path
+  /// only, where the daily history needs it again.
+  liveDays?: DailyEntry[]
   /// Shared durable cache. All-provider requests hydrate it; provider-scoped
   /// requests load it without triggering unrelated provider scans.
   cache: DailyCache
@@ -918,9 +948,10 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
 
   // The shared daily cache is hydrated only by an all-provider request. A
   // provider tab must not turn into a hidden all-provider scan on a cold or
-  // migrating cache; it loads the durable cache as-is and overlays the selected
+  // migrating cache; it loads the durable cache as-is (unless that provider is
+  // pending re-derive or the zone changed) and overlays the selected
   // provider's surviving source data below.
-  const cache = pf === 'all' ? await hydrateCache() : await loadDailyCache()
+  const cache = pf === 'all' ? await hydrateCache() : await loadDailyCacheForProvider(pf)
 
   // The unscoped path parses all providers. A provider-scoped path parses only
   // that provider and overlays its fresh slices onto the durable cache below.
@@ -928,6 +959,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   let liveProjects: ProjectSummary[]
   let todayAllDays: DailyEntry[]
   let freshProviderDays: DailyEntry[] = []
+  let liveDays: DailyEntry[] | undefined
   let scanRange: DateRange
   if (pf === 'all') {
     if (isTodayOnly) {
@@ -961,6 +993,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
       ? aggregateProjectsIntoDays(filterProjectsByDays(rawProv, new Set([todayStr]))).filter(d => d.date === todayStr)
       : []
     liveProjects = daysSelection && !isTodayOnly ? filterProjectsByDays(rawProv, daysSelection.days) : rawProv
+    liveDays = liveProjects === rawProv ? freshProviderDays : aggregateProjectsIntoDays(liveProjects)
     scanRange = isTodayOnly ? todayRange : periodInfo.range
   }
 
@@ -992,7 +1025,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   // The period parse above already read these dates; today is excluded because
   // the union takes it from `todayAllDays`, which re-anchors a turn straddling
   // midnight (see the todayAllDays note above) and must stay the today source.
-  const liveHistoricalDays = aggregateProjectsIntoDays(liveProjects).filter(d => d.date < todayStr)
+  const liveHistoricalDays = (liveDays ?? aggregateProjectsIntoDays(liveProjects)).filter(d => d.date < todayStr)
   // Day derivation above needed the whole corpus (the cache seals the gateway
   // slice). Everything downstream of here is a DETAIL view of the same period
   // the headline reports, so it drops the aggregate-only provider under the
@@ -1087,10 +1120,10 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
         }]
       })) as PeriodTotals
     : undefined
-  const durable = { data, days, sessionCountCacheDays, carriedCostUSD, unattributedCostUSD, excludedGateway: excludedGatewayTotals(days, pf), liveProjects, knownProjects, cache, todayAllDays, scanRange, periodTotals }
+  const durable = { data, days, sessionCountCacheDays, carriedCostUSD, unattributedCostUSD, excludedGateway: excludedGatewayTotals(days, pf), liveProjects, liveDays, knownProjects, cache, todayAllDays, scanRange, periodTotals }
   if (!opts.identity) return durable
   const scoped = filterProjectsByIdentity(await applyClaudeIdentities(liveProjects, true), opts.identity)
-  return { ...durable, data: buildPeriodData(periodInfo.label, scoped), days: aggregateProjectsIntoDays(scoped), sessionCountCacheDays: [], carriedCostUSD: 0, unattributedCostUSD: 0, excludedGateway: { costUSD: 0, calls: 0, tokens: 0 }, liveProjects: scoped, periodTotals: undefined }
+  return { ...durable, data: buildPeriodData(periodInfo.label, scoped), days: aggregateProjectsIntoDays(scoped), sessionCountCacheDays: [], carriedCostUSD: 0, unattributedCostUSD: 0, excludedGateway: { costUSD: 0, calls: 0, tokens: 0 }, liveProjects: scoped, liveDays: undefined, periodTotals: undefined }
 }
 
 type PayloadProject = NonNullable<PeriodData['projects']>[number]
@@ -1676,6 +1709,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   /// from, so carried days count even after their session files are gone.
   let cacheDaysForPeriod: DailyEntry[] | null = null
   let sessionCountCacheDays: DailyEntry[] | null = null
+  let scanDays: DailyEntry[] | undefined
   let claudeConfigs: ClaudeConfigSelector | undefined
   const requestedClaudeConfigSourceId = opts.claudeConfigSourceId?.trim() || null
   const isClaudeConfigScoped = requestedClaudeConfigSourceId !== null
@@ -1725,6 +1759,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     sessionCountCacheDays = durable.sessionCountCacheDays
     cache = durable.cache
     todayAllDays = durable.todayAllDays
+    scanDays = durable.liveDays
     durablePeriodTotals = durable.periodTotals
   }
   claudeConfigs = claudeConfigs ?? await claudeConfigSelector(scanProjects, null)
@@ -1864,7 +1899,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     const fullHistory = excludeGatewayFromDays([...allCacheDays, ...todayDays], pf)
     dailyHistory = dailyEntriesToHistory(fullHistory)
   } else {
-    const freshHistory = [...aggregateProjectsIntoDays(scanProjects), ...(todayAllDays ?? [])]
+    const freshHistory = [...(scanDays ?? aggregateProjectsIntoDays(scanProjects)), ...(todayAllDays ?? [])]
       .filter(day => day.date >= historyStartStr && day.date <= todayStr)
     dailyHistory = dailyEntriesToHistory(overlayProviderDaySlices(allCacheDays, freshHistory, pf))
   }
@@ -1923,18 +1958,20 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Claude-config-scoped path (which replaces scanProjects with one config's
   // sessions) so this stays the genuine unscoped all-provider aggregation.
   if (isAllProviders && !effectivelyScoped) {
-    // One pass yields both rows and totals, so they never disagree.
-    const { rows: prRows, totals: prTotals } = buildPrAttribution(mergeProjectSplits(scanProjects))
-    if (prRows.length > 0) {
-      currentData.pullRequests = {
-        // PRs are user-auditable spend records, so never collapse the tail into
-        // an opaque "Other" bucket. The desktop list scrolls with the page.
-        rows: prRows,
-        distinctCost: prTotals.cost,
-        distinctSessions: prTotals.sessions,
-        attributedCost: prTotals.attributedCost,
-        unattributedCost: prTotals.unattributedCost,
-        ...(prTotals.subagentSessions > 0 ? { subagentSessions: prTotals.subagentSessions } : {}),
+    if (opts.pullRequests !== false) {
+      // One pass yields both rows and totals, so they never disagree.
+      const { rows: prRows, totals: prTotals } = buildPrAttribution(mergeProjectSplits(scanProjects))
+      if (prRows.length > 0) {
+        currentData.pullRequests = {
+          // PRs are user-auditable spend records, so never collapse the tail into
+          // an opaque "Other" bucket. The desktop list scrolls with the page.
+          rows: prRows,
+          distinctCost: prTotals.cost,
+          distinctSessions: prTotals.sessions,
+          attributedCost: prTotals.attributedCost,
+          unattributedCost: prTotals.unattributedCost,
+          ...(prTotals.subagentSessions > 0 ? { subagentSessions: prTotals.subagentSessions } : {}),
+        }
       }
     }
     const branchRows = aggregateByBranch(scanProjects)

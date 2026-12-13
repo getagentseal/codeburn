@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SQLite3
 import XCTest
 @testable import CodeBurnMenubar
@@ -11,6 +12,30 @@ final class CursorQuotaTests: XCTestCase {
     private final class RequestRecorder: @unchecked Sendable {
         private(set) var requests: [URLRequest] = []
         func record(_ request: URLRequest) { requests.append(request) }
+    }
+
+    /// Counts keychain reads through the `read` seam from a @Sendable dep.
+    private final class KeychainReadRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: String?
+        private var readCount = 0
+
+        init(token: String?) { stored = token }
+
+        var calls: Int { lock.withLock { readCount } }
+
+        func read() -> String? {
+            lock.withLock {
+                readCount += 1
+                return stored
+            }
+        }
+    }
+
+    /// Lets a @Sendable seam carry a test UserDefaults suite into the
+    /// detached store read.
+    private struct DefaultsBox: @unchecked Sendable {
+        let defaults: UserDefaults
     }
 
     nonisolated private static let successBody = """
@@ -31,6 +56,30 @@ final class CursorQuotaTests: XCTestCase {
       }
     }
     """
+
+    func testSafeStorageOnlyTriesLegacyAccountAfterAMiss() {
+        let missing = Int32(UInt8(truncatingIfNeeded: errSecItemNotFound))
+        let refusals = [errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed, errSecInteractionRequired]
+        var cases: [(Int32, String, String?, [String])] = [
+            (0, "current", "current", ["Cursor Key"]),
+            (0, "", "legacy", ["Cursor Key", "Cursor"]),
+            (missing, "", "legacy", ["Cursor Key", "Cursor"]),
+            (1, "", nil, ["Cursor Key"]),
+        ]
+        for refusal in refusals {
+            cases.append((Int32(UInt8(truncatingIfNeeded: refusal)), "", nil, ["Cursor Key"]))
+        }
+        for (status, output, expected, accounts) in cases {
+            var reads: [String] = []
+            let password = CursorSafeStorage.readPassword { account in
+                reads.append(account)
+                return account == "Cursor Key" ? .init(status: status, output: output) : .password("legacy")
+            }
+            XCTAssertEqual(password, expected)
+            XCTAssertEqual(reads, accounts)
+        }
+        XCTAssertNil(CursorSafeStorage.readPassword { _ in .missing })
+    }
 
     func testLocalCursorDatabaseIsReadWithoutWritingACodeBurnCredential() throws {
         let root = FileManager.default.temporaryDirectory
@@ -53,6 +102,7 @@ final class CursorQuotaTests: XCTestCase {
         let token = Self.syntheticJWT()
         let deps = CursorSubscriptionService.Deps(
             loadAccessToken: { token },
+            loadCLIAccessToken: { _ in nil },
             fetch: { request in
                 recorder.record(request)
                 return (
@@ -85,6 +135,7 @@ final class CursorQuotaTests: XCTestCase {
     func testMissingOrExpiredCursorSessionIsTerminal() async throws {
         let missing = CursorSubscriptionService.Deps(
             loadAccessToken: { nil },
+            loadCLIAccessToken: { _ in nil },
             fetch: { request in
                 XCTFail("Network must not run without a Cursor app session")
                 return (Data(), Self.httpResponse(request, status: 500))
@@ -94,6 +145,7 @@ final class CursorQuotaTests: XCTestCase {
 
         let expired = CursorSubscriptionService.Deps(
             loadAccessToken: { Self.syntheticJWT(expiresAt: Date(timeIntervalSinceNow: -60)) },
+            loadCLIAccessToken: { _ in nil },
             fetch: { request in
                 XCTFail("Network must not run with an expired Cursor app session")
                 return (Data(), Self.httpResponse(request, status: 500))
@@ -121,10 +173,154 @@ final class CursorQuotaTests: XCTestCase {
         }
     }
 
+    /// The gate never reaches the keychain read without consent; one granted
+    /// user-initiated read is remembered, and its token is reused by every
+    /// background refresh until it expires.
+    func testCLIKeychainReadNeedsAUserGestureAndKeepsTheGrantedToken() throws {
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+
+        var stored: String? = Self.syntheticJWT()
+        var readCalls = 0
+        let read: () -> String? = {
+            readCalls += 1
+            return stored
+        }
+
+        // No consent: not connected, and the keychain is never touched.
+        XCTAssertNil(CursorCLISession.loadToken(allowPrompt: false, defaults: defaults, read: read))
+        XCTAssertEqual(readCalls, 0)
+        XCTAssertFalse(defaults.bool(forKey: CursorCLISession.consentKey))
+
+        // A user-initiated read primes the gate and remembers the consent.
+        let granted = try XCTUnwrap(CursorCLISession.loadToken(allowPrompt: true, defaults: defaults, read: read))
+        XCTAssertEqual(readCalls, 1)
+        XCTAssertTrue(defaults.bool(forKey: CursorCLISession.consentKey))
+
+        // Every background refresh reuses the granted token: one keychain call.
+        for _ in 0..<5 {
+            XCTAssertEqual(CursorCLISession.loadToken(allowPrompt: false, defaults: defaults, read: read), granted)
+        }
+        XCTAssertEqual(readCalls, 1)
+
+        // The quota request needs more than a minute of lifetime, so a token
+        // inside that margin counts as spent and is read again.
+        let insideMargin = Date(timeIntervalSinceNow: 3_600 - 30)
+        XCTAssertEqual(CursorCLISession.loadToken(allowPrompt: false, defaults: defaults, now: insideMargin, read: read), granted)
+        XCTAssertEqual(readCalls, 2)
+
+        let afterExpiry = Date(timeIntervalSinceNow: 3_600 + 61)
+        XCTAssertEqual(CursorCLISession.loadToken(allowPrompt: false, defaults: defaults, now: afterExpiry, read: read), granted)
+        XCTAssertEqual(readCalls, 3)
+
+        // A refused or empty read drops the consent and the cached token.
+        stored = nil
+        XCTAssertNil(CursorCLISession.loadToken(allowPrompt: false, defaults: defaults, now: afterExpiry, read: read))
+        XCTAssertFalse(defaults.bool(forKey: CursorCLISession.consentKey))
+        XCTAssertNil(CursorCLISession.loadToken(allowPrompt: false, defaults: defaults, now: afterExpiry, read: read))
+        XCTAssertEqual(readCalls, 4)
+
+        // An explicit disconnect forgets the token as well as the consent.
+        stored = Self.syntheticJWT()
+        _ = CursorCLISession.loadToken(allowPrompt: true, defaults: defaults, read: read)
+        XCTAssertEqual(readCalls, 5)
+        CursorCLISession.forget(defaults: defaults)
+        XCTAssertNil(CursorCLISession.loadToken(allowPrompt: false, defaults: defaults, read: read))
+        XCTAssertEqual(readCalls, 5)
+    }
+
+    /// The lookup names the service, not just the account: cursor-agent keeps
+    /// a refresh token under the same account `cursor-user`.
+    func testKeychainLookupNamesTheAccessTokenService() {
+        XCTAssertEqual(CursorCLISession.keychainArguments, [
+            "find-generic-password", "-s", "cursor-access-token", "-a", "cursor-user", "-w"
+        ])
+    }
+
+    /// Cursor selected, no app database and no consent: a background refresh
+    /// reports "not connected" instead of a keychain prompt, and never reads
+    /// the keychain to find out whether cursor-agent is installed.
+    func testBackgroundRefreshWithoutConsentOrAppSessionIsNotConnected() async throws {
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+        let box = DefaultsBox(defaults: defaults)
+        let deps = CursorSubscriptionService.Deps(
+            loadAccessToken: { nil },
+            loadCLIAccessToken: { allowPrompt in
+                CursorCLISession.loadToken(allowPrompt: allowPrompt, defaults: box.defaults) {
+                    XCTFail("a background refresh must not reach the keychain without consent")
+                    return nil
+                }
+            },
+            fetch: { request in
+                XCTFail("Network must not run without a session")
+                return (Data(), Self.httpResponse(request, status: 500))
+            }
+        )
+
+        await assertFetchError(.noCredentials, deps: deps)
+    }
+
+    /// A CLI-only install connects through the consent-gated keychain item,
+    /// and the footer says the session came from the CLI, not the app. Later
+    /// background refreshes reuse the granted token: one keychain call.
+    func testCLIOnlyInstallConnectsThroughTheKeychainAfterAUserGesture() async throws {
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+        let token = Self.syntheticJWT()
+        let box = DefaultsBox(defaults: defaults)
+        let keychain = KeychainReadRecorder(token: token)
+        let deps = CursorSubscriptionService.Deps(
+            loadAccessToken: { nil },
+            loadCLIAccessToken: { allowPrompt in
+                CursorCLISession.loadToken(allowPrompt: allowPrompt, defaults: box.defaults) { keychain.read() }
+            },
+            fetch: { request in
+                (Data(Self.successBody.utf8), Self.httpResponse(request, status: 200))
+            }
+        )
+
+        await assertFetchError(.noCredentials, deps: deps)
+        XCTAssertEqual(keychain.calls, 0)
+
+        let summary = try await CapacityDockProviderRefreshInteraction.userInitiated {
+            try await CursorSubscriptionService.refresh(deps: deps)
+        }
+        XCTAssertEqual(summary.connection, .connected)
+        XCTAssertEqual(summary.footerLines, ["Source: cursor-agent CLI"])
+        XCTAssertTrue(defaults.bool(forKey: CursorCLISession.consentKey))
+        XCTAssertEqual(keychain.calls, 1)
+
+        for _ in 0..<3 {
+            let background = try await CursorSubscriptionService.refresh(deps: deps)
+            XCTAssertEqual(background.connection, .connected)
+        }
+        XCTAssertEqual(keychain.calls, 1)
+    }
+
+    func testTheAppSessionStillSkipsTheCLIKeychainEntirely() async throws {
+        let deps = CursorSubscriptionService.Deps(
+            loadAccessToken: { Self.syntheticJWT() },
+            loadCLIAccessToken: { _ in
+                XCTFail("the CLI keychain must not be read while the app session exists")
+                return nil
+            },
+            fetch: { request in
+                (Data(Self.successBody.utf8), Self.httpResponse(request, status: 200))
+            }
+        )
+        let summary = try await CursorSubscriptionService.refresh(deps: deps)
+        XCTAssertEqual(summary.footerLines, ["Source: Cursor app"])
+    }
+
     func testUnreadableLocalStoreIsReportedHonestlyWithoutNetwork() async throws {
         struct SyntheticStoreFailure: Error {}
         let deps = CursorSubscriptionService.Deps(
             loadAccessToken: { throw SyntheticStoreFailure() },
+            loadCLIAccessToken: { _ in nil },
             fetch: { request in
                 XCTFail("Network must not run when the local store is unreadable")
                 return (Data(), Self.httpResponse(request, status: 500))
@@ -196,6 +392,7 @@ final class CursorQuotaTests: XCTestCase {
         for status in [401, 403] {
             let deps = CursorSubscriptionService.Deps(
                 loadAccessToken: { Self.syntheticJWT() },
+                loadCLIAccessToken: { _ in nil },
                 fetch: { request in (Data(), Self.httpResponse(request, status: status)) }
             )
             await assertFetchError(.authenticationRejected, deps: deps)
@@ -205,12 +402,14 @@ final class CursorQuotaTests: XCTestCase {
     func testCursorRateLimitAndMalformedPayloadRemainRetryable() async throws {
         let rateLimited = CursorSubscriptionService.Deps(
             loadAccessToken: { Self.syntheticJWT() },
+            loadCLIAccessToken: { _ in nil },
             fetch: { request in (Data(), Self.httpResponse(request, status: 429)) }
         )
         await assertFetchError(.rateLimited, deps: rateLimited)
 
         let malformed = CursorSubscriptionService.Deps(
             loadAccessToken: { Self.syntheticJWT() },
+            loadCLIAccessToken: { _ in nil },
             fetch: { request in (Data("not-json".utf8), Self.httpResponse(request, status: 200)) }
         )
         await assertFetchError(.parseFailure, deps: malformed)

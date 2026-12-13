@@ -26,6 +26,7 @@ import {
   detectIdleCompactionBlocked,
   commandNames,
   detectGhostCommands,
+  detectGhostSkills,
   detectDuplicateReads,
   detectJunkReads,
   detectLowReadEditRatio,
@@ -492,6 +493,27 @@ describe('detectGhostCommands', () => {
 
   it('names a <command-name> tag without its leading slash', () => {
     expect(commandNames('<command-name>/review</command-name>')).toEqual(['review'])
+  })
+})
+
+describe('detectGhostSkills', () => {
+  const skillsDir = join(FAKE_HOME_FOR_MOCK, '.claude', 'skills')
+  const makeSkill = (name: string) => {
+    mkdirSync(join(skillsDir, name), { recursive: true })
+    writeFileSync(join(skillsDir, name, 'SKILL.md'), '# skill\n')
+  }
+  afterEach(() => rmSync(skillsDir, { recursive: true, force: true }))
+
+  it('counts a skill run as a slash command as used', async () => {
+    makeSkill('ontology')
+    expect(await detectGhostSkills([], ['ontology'])).toBeNull()
+  })
+
+  it('still reports a skill that was never run', async () => {
+    makeSkill('ontology')
+    makeSkill('unused-one')
+    const finding = await detectGhostSkills([], ['ontology'])
+    expect(finding!.apply).toEqual({ kind: 'archive', names: ['unused-one'] })
   })
 })
 

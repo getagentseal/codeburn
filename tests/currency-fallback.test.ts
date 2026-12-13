@@ -21,6 +21,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   await switchCurrency('USD')
   await rm(dir, { recursive: true, force: true })
 })
@@ -46,8 +47,27 @@ describe('FX fallback with no fresh rate', () => {
 
   describe('when the fetch fails', () => {
     beforeEach(() => {
-      delete process.env['CODEBURN_FX_NO_FETCH']
+      vi.stubEnv('CODEBURN_FX_NO_FETCH', undefined)
       vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    })
+
+    it('loads and formats RUB using the Frankfurter v2 response', async () => {
+      const fetch = vi.fn().mockResolvedValue(Response.json({ rate: 82.2 }))
+      vi.stubGlobal('fetch', fetch)
+
+      await switchCurrency('RUB')
+
+      expect(fetch).toHaveBeenCalledWith('https://api.frankfurter.dev/v2/rate/USD/RUB', expect.any(Object))
+      expect(getCurrency()).toEqual({ code: 'RUB', rate: 82.2, symbol: '₽' })
+      expect(formatCost(2)).toBe('₽164.40')
+    })
+
+    it('shows USD when the RUB rate is invalid and no cached rate exists', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ rate: 0 })))
+
+      await switchCurrency('RUB')
+
+      expect(getCurrency()).toEqual({ code: 'USD', rate: 1, symbol: '$' })
     })
 
     it('uses the last cached rate whatever its age', async () => {

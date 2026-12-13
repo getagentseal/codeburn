@@ -61,10 +61,11 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 | `codeburn audit` | Per provider-model token source table: where every number comes from |
 | `codeburn context` | What fills a session's context window: interactive browser (Claude Code and Codex) |
 | `codeburn context <id> --json` | The same context tree, scriptable |
+| `codeburn sessions --id <id> --why` | Why one session cost what it did: findings, spend by prompt, and each prompt's model calls and tools (`--format json` for the desktop view). Claude Code sessions are read from their transcript; Antigravity and Copilot sessions from CodeBurn's stored data, or from their files when not stored yet, without writing to the cache |
 | `codeburn optimize` | Scan for waste and print copy-paste fixes (last 30 days) |
 | `codeburn optimize -p week` | Scope the waste scan to the last 7 days |
 | `codeburn compare` | Side-by-side model comparison |
-| `codeburn yield` | Productive vs reverted/abandoned spend, correlated against git |
+| `codeburn yield` | Productive vs reverted, not merged yet or no-commit spend, correlated against git |
 | `codeburn yield -p 30days` | Yield analysis for the last 30 days |
 
 **Fix & control**
@@ -75,6 +76,8 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 | `codeburn act list` | Every change CodeBurn has applied, newest first |
 | `codeburn act undo <id>` | Roll a change back (`--last` for the most recent, `--force` if files drifted) |
 | `codeburn act report` | Realized vs estimated savings for applied fixes |
+| `codeburn act set-retention <days>` | Set Claude Code transcript retention (`cleanupPeriodDays`) in `settings.json`; journaled, undo with `act undo` |
+| `codeburn act clear-retention` | Remove `cleanupPeriodDays`, back to Claude Code's default retention; journaled |
 | `codeburn guard install` | Budget-cap hooks for Claude Code (`--global`, `--statusline`) |
 | `codeburn guard status` | Show caps, install locations, and flagged projects |
 | `codeburn guard allow` | Lift the hard cap for the current session |
@@ -191,7 +194,7 @@ codeburn report --format json | jq '.projects'
 codeburn today --format json | jq '.overview.cost'
 ```
 
-For lighter output, use `status --format json` (today and month totals only), `optimize --format json` (setup health, findings, and copy-paste fixes), `yield --format json` (productive/reverted/abandoned/ambiguous spend), or file exports (`export -f json`).
+For lighter output, use `status --format json` (today and month totals only), `optimize --format json` (setup health, findings, and copy-paste fixes), `yield --format json` (spend by outcome: productive, reverted, not merged yet, no commit, ambiguous, untracked), or file exports (`export -f json`).
 
 Every dollar says where it came from. Each record in `export -f json` and `records.csv` has a `costBasis`: `recorded` is the tool's own figure, `calculated` is measured tokens at published prices, `estimated` is tokens guessed from content length, `included` is $0 a subscription already paid for, and `unpriced` is $0 for a model with no known price. Sessions and days in the JSON export, `sessions --format json` rows and their `subagents`, and the MCP `get_usage` totals carry `costBasis` as the share of cost that is `recorded`, `calculated` or `estimated`, from 0 to 1, with zero shares left out. Keys like this can be added under the same schema string, so read fields by name.
 
@@ -201,7 +204,7 @@ When a tool deletes a session's transcript, the session's spend stays in every t
 
 ## Diagnosing detection
 
-When a tool shows zero (or a number that looks wrong), `codeburn doctor` explains why. It runs fully offline and read-only, and never writes to caches or config.
+When a tool shows zero (or a number that looks wrong), `codeburn doctor` explains why. It runs fully offline and read-only, and never writes to caches or config. One exception it only reports: Claude Code deletes transcripts after `cleanupPeriodDays` (default 30 days), so doctor warns when per-session detail will age out — daily totals survive in CodeBurn's cache either way. To keep transcripts, run `codeburn act set-retention 3650`, which writes the key into Claude Code's `settings.json` as a journaled, undoable action (`codeburn act clear-retention` removes it again); doctor itself never makes that edit.
 
 ```bash
 codeburn doctor                     # every provider, human-readable table

@@ -54,7 +54,7 @@ The CLI is spawned once as a resident `codeburn serve --stdio` child rather than
 
 - Overview: daily spend, spend stats, waste summary, and expensive sessions from `menubar-json`.
 - Spend: project/activity/tool/MCP/subagent lenses plus model-to-project flow.
-- Optimize: waste findings from `menubar-json` and reverted/abandoned yield data.
+- Optimize: waste findings from `menubar-json`, and yield sessions that were reverted, not shipped, or could not be judged.
 - Models: model and task tables from `models --format json`.
 - Plans: plan pacing from `status --format json`.
 - Settings: device identity, nearby scan results, paired-device usage, and M2 visual affordances.

@@ -31,6 +31,7 @@ const USD: CurrencyState = { code: 'USD', rate: 1, symbol: '$' }
 const SYMBOL_OVERRIDES: Record<string, string> = {
   CNY: '¥',
   RON: 'lei',
+  RUB: '₽',
 }
 
 // Intl.NumberFormat throws on invalid ISO 4217 codes, so we use it as a validator
@@ -79,10 +80,11 @@ function getRateCachePath(): string {
 async function fetchRate(code: string): Promise<number> {
   // Bounded so a stalled network can't hang the daily refresh for non-USD users
   // (same wedge as the pricing fetch); callers fall back to USD / cached rate.
-  const response = await fetchWithTimeout(`${FRANKFURTER_URL}${code}`)
+  const url = code === 'RUB' ? 'https://api.frankfurter.dev/v2/rate/USD/RUB' : `${FRANKFURTER_URL}${code}`
+  const response = await fetchWithTimeout(url)
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
-  const data = await response.json() as { rates?: Record<string, unknown> }
-  const rate = data.rates?.[code]
+  const data = await response.json() as { rate?: unknown; rates?: Record<string, unknown> }
+  const rate = code === 'RUB' ? data.rate : data.rates?.[code]
   if (!isValidRate(rate)) throw new Error(`Invalid rate returned for ${code}`)
   return rate
 }

@@ -53,6 +53,7 @@ final class CurrencyState: Sendable {
         "EUR": "\u{20AC}",
         "GBP": "\u{00A3}",
         "JPY": "\u{00A5}",
+        "RUB": "₽",
         "CNY": "\u{00A5}",
         "KRW": "\u{20A9}",
         "INR": "\u{20B9}",
@@ -119,7 +120,8 @@ actor FXRateCache {
             return entry.rate
         }
 
-        guard let url = URL(string: "\(frankfurterBaseURL)\(code)") else { return entries[code]?.rate }
+        let endpoint = code == "RUB" ? "https://api.frankfurter.dev/v2/rate/USD/RUB" : "\(frankfurterBaseURL)\(code)"
+        guard let url = URL(string: endpoint) else { return entries[code]?.rate }
 
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = fxFetchTimeoutSeconds
@@ -131,9 +133,12 @@ actor FXRateCache {
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 return entries[code]?.rate
             }
-            struct Response: Decodable { let rates: [String: Double] }
+            struct Response: Decodable {
+                let rates: [String: Double]?
+                let rate: Double?
+            }
             let decoded = try JSONDecoder().decode(Response.self, from: data)
-            guard let fresh = decoded.rates[code],
+            guard let fresh = code == "RUB" ? decoded.rate : decoded.rates?[code],
                   fresh.isFinite, fresh >= minValidFXRate, fresh <= maxValidFXRate else {
                 NSLog("CodeBurn: discarding out-of-band FX rate for \(code)")
                 return entries[code]?.rate

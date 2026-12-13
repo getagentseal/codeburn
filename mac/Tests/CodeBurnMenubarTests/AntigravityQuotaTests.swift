@@ -40,10 +40,27 @@ final class AntigravityQuotaTests: XCTestCase {
         func record(_ line: String) { lines.append(line) }
     }
 
+    /// Records every `agy` spawn the CLI fallback makes.
+    private final class AgyRecorder: @unchecked Sendable {
+        private(set) var invocations: [String] = []
+        func record(_ executable: String) { invocations.append(executable) }
+    }
+
+    /// Counts `agy` spawns from concurrent tasks.
+    private final class SpawnCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func increment() { lock.lock(); count += 1; lock.unlock() }
+        var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    }
+
     private static func makeDeps(
         ps: String,
         lsof: String = "",
         psError: Error? = nil,
+        agy: (@Sendable (String) async throws -> String)? = nil,
+        agyInstalled: Bool = false,
+        agyRecorder: AgyRecorder = AgyRecorder(),
         recorder: CallRecorder,
         log: LogRecorder = LogRecorder(),
         respond: @escaping @Sendable (Int, Bool, String) -> (status: Int, text: String)?
@@ -60,6 +77,12 @@ final class AntigravityQuotaTests: XCTestCase {
                 recorder.record(port: port, tls: tls, path: path, csrf: csrf)
                 return respond(port, tls, path)
             },
+            findAgyExecutable: { agyInstalled ? "/fixture/bin/agy" : nil },
+            execAgy: { executable in
+                agyRecorder.record(executable)
+                guard let agy else { throw AntigravitySubscriptionService.FetchError.disconnected }
+                return try await agy(executable)
+            },
             now: { Self.now },
             log: { log.record($0) }
         )
@@ -73,12 +96,42 @@ final class AntigravityQuotaTests: XCTestCase {
     }
 
     func testSkipsTokenlessAndIdeServersAcceptsTokenlessCli() {
-        XCTAssertNil(AntigravitySubscriptionService.classifyProcessLine(Self.tokenlessAppLine))
+        let missing = URL(fileURLWithPath: "/nonexistent/codeburn-test-daemon")
+        XCTAssertNil(AntigravitySubscriptionService.classifyProcessLine(Self.tokenlessAppLine, daemonDirectory: missing))
         XCTAssertNil(AntigravitySubscriptionService.classifyProcessLine(Self.ideLine))
         let candidate = AntigravitySubscriptionService.classifyProcessLine(Self.cliLine)
         XCTAssertEqual(candidate?.pid, "1237")
         XCTAssertEqual(candidate?.cli, true)
         XCTAssertNil(candidate?.csrf)
+    }
+
+    func testTakesTokenFromTheDaemonFileWhenTheCommandLineHasNone() throws {
+        let line = "4321 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub"
+            + " --override_ide_version 2.34.0 --https_server_port 0 --app_data_dir antigravity --read_host_bridge_token_from_stdin"
+        let token = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codeburn-agy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func writeHub(_ name: String, _ body: String, modified: TimeInterval = 2_000_000_000) throws {
+            let url = dir.appendingPathComponent(name)
+            try body.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: modified)], ofItemAtPath: url.path)
+        }
+        func hub(_ pid: Int, _ csrf: String = token) -> String {
+            #"{"pid":\#(pid),"httpsPort":54321,"httpPort":54322,"lsVersion":"2.34.0","csrfToken":"\#(csrf)"}"#
+        }
+        let classify = { AntigravitySubscriptionService.classifyProcessLine($0, daemonDirectory: dir) }
+
+        XCTAssertNil(classify(line), "no file")
+        try writeHub("hub_54322.json", hub(9999))
+        XCTAssertNil(classify(line), "pid mismatch")
+        try writeHub("hub_54322.json", #"{"pid": 4321, "csrfToken":"#)
+        XCTAssertNil(classify(line), "malformed")
+        try writeHub("hub_59999.json", hub(4321, "stale-token"), modified: 1_900_000_000)
+        try writeHub("hub_54322.json", hub(4321))
+        XCTAssertEqual(classify(line), .init(pid: "4321", cli: false, csrf: token, extPort: nil))
+        try writeHub("hub_54323.json", hub(1234))
+        XCTAssertEqual(classify(Self.appLine)?.csrf, "tok-123", "command-line token unchanged")
     }
 
     func testIgnoresUnrelatedLanguageServersAndNonMatchingLines() {
@@ -346,6 +399,164 @@ final class AntigravityQuotaTests: XCTestCase {
         XCTAssertEqual(recorder.calls.count, 4)
         XCTAssertTrue(recorder.calls.allSatisfy { $0.port == 60555 })
     }
+
+    // MARK: - `agy -p /usage` CLI fallback (user-initiated only)
+
+    /// The cadence path must never spawn the CLI, even when it is installed
+    /// and signed in — booting its throwaway server is far too heavy for a
+    /// two-minute tick.
+    func testCadenceRefreshNeverSpawnsTheAgyCLI() async {
+        let agyRecorder = AgyRecorder()
+        let recorder = CallRecorder()
+        let deps = Self.makeDeps(
+            ps: "",
+            agy: { _ in Self.agyPayload },
+            agyInstalled: true,
+            agyRecorder: agyRecorder,
+            recorder: recorder
+        ) { _, _, _ in nil }
+        do {
+            _ = try await AntigravitySubscriptionService.refresh(deps: deps)
+            XCTFail("expected disconnected")
+        } catch let error as AntigravitySubscriptionService.FetchError {
+            guard case .disconnected = error else {
+                return XCTFail("expected disconnected, got \(error)")
+            }
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+        XCTAssertEqual(agyRecorder.invocations, [])
+    }
+
+    /// Reconnect / Try Again passes allowCLIFallback, so a signed-in CLI
+    /// answers when no language server is running.
+    func testUserInitiatedRefreshFallsBackToAgyUsage() async throws {
+        let agyRecorder = AgyRecorder()
+        let recorder = CallRecorder()
+        let deps = Self.makeDeps(
+            ps: "",
+            agy: { _ in Self.agyPayload },
+            agyInstalled: true,
+            agyRecorder: agyRecorder,
+            recorder: recorder
+        ) { _, _, _ in nil }
+
+        let usage = try await AntigravitySubscriptionService.refresh(deps: deps, allowCLIFallback: true)
+
+        XCTAssertEqual(agyRecorder.invocations.count, 1)
+        XCTAssertEqual(usage.details.map(\.label), ["Models · Claude", "Models · Gemini"])
+        XCTAssertEqual(usage.details[0].usedPercent, 60, accuracy: 0.001)
+        XCTAssertEqual(usage.details[1].usedPercent, 10, accuracy: 0.001)
+    }
+
+    /// A CLI error body (e.g. the throwaway server's 503) is a diagnostic
+    /// event only — the response text must not land in the log.
+    func testAgyResponseBodyIsNeverLogged() async {
+        let log = LogRecorder()
+        let recorder = CallRecorder()
+        let deps = Self.makeDeps(
+            ps: "",
+            agy: { _ in #"{"command":{"data":{"groups":[]},"marker":"AGY-SECRET-BODY"} }"# },
+            agyInstalled: true,
+            recorder: recorder,
+            log: log
+        ) { _, _, _ in nil }
+        do {
+            _ = try await AntigravitySubscriptionService.refresh(deps: deps, allowCLIFallback: true)
+            XCTFail("expected disconnected")
+        } catch let error as AntigravitySubscriptionService.FetchError {
+            guard case .disconnected = error else {
+                return XCTFail("expected disconnected, got \(error)")
+            }
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+        XCTAssertFalse(log.lines.joined(separator: " ").contains("AGY-SECRET-BODY"))
+    }
+
+    /// A language server that was found but failed its probe is a running
+    /// Antigravity: a click must not boot the CLI's own server next to it.
+    /// The fallback is only for "no server found at all".
+    func testFoundServerWhoseProbeFailsDoesNotSpawnTheAgyCLI() async {
+        let agyRecorder = AgyRecorder()
+        let recorder = CallRecorder()
+        let deps = Self.makeDeps(
+            ps: Self.appLine,
+            lsof: "language_ 1234 user 10u IPv4 0x0 0t0 TCP 127.0.0.1:60555 (LISTEN)",
+            agy: { _ in Self.agyPayload },
+            agyInstalled: true,
+            agyRecorder: agyRecorder,
+            recorder: recorder
+        ) { _, _, _ in nil }
+        do {
+            _ = try await AntigravitySubscriptionService.refresh(deps: deps, allowCLIFallback: true)
+            XCTFail("expected disconnected")
+        } catch let error as AntigravitySubscriptionService.FetchError {
+            guard case .disconnected = error else {
+                return XCTFail("expected disconnected, got \(error)")
+            }
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+        XCTAssertFalse(recorder.calls.isEmpty, "the found server must still be probed")
+        XCTAssertEqual(agyRecorder.invocations, [])
+    }
+
+    /// Two clicks while a run is in flight share that run: concurrent `agy`
+    /// runs make its throwaway server answer 503, so a second spawn would
+    /// make both fail.
+    func testOverlappingClicksShareOneAgyRun() async throws {
+        let spawns = SpawnCounter()
+        let recorder = CallRecorder()
+        let deps = Self.makeDeps(
+            ps: "",
+            agy: { _ in
+                spawns.increment()
+                try await Task.sleep(nanoseconds: 300_000_000)
+                return Self.agyPayload
+            },
+            agyInstalled: true,
+            recorder: recorder
+        ) { _, _, _ in nil }
+
+        async let first = AntigravitySubscriptionService.refresh(deps: deps, allowCLIFallback: true)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        async let second = AntigravitySubscriptionService.refresh(deps: deps, allowCLIFallback: true)
+        let (a, b) = try await (first, second)
+
+        XCTAssertEqual(spawns.value, 1)
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(a.details.count, 2)
+
+        // Once that run is over, the next click spawns again.
+        _ = try await AntigravitySubscriptionService.refresh(deps: deps, allowCLIFallback: true)
+        XCTAssertEqual(spawns.value, 2)
+    }
+
+    func testDecodeAgyOutputReadsSnakeCaseGroups() {
+        let windows = AntigravitySubscriptionService.decodeAgyOutput(Self.agyPayload)
+        XCTAssertEqual(windows.map(\.label), ["Models · Claude", "Models · Gemini"])
+        XCTAssertEqual(AntigravitySubscriptionService.decodeAgyOutput("not json"), [])
+        XCTAssertEqual(AntigravitySubscriptionService.decodeAgyOutput(#"{"command":{"data":{}}}"#), [])
+    }
+
+    private static let agyPayload = """
+    {
+      "command": {
+        "data": {
+          "groups": [
+            {
+              "name": "Models",
+              "buckets": [
+                { "name": "Claude", "remaining_fraction": 0.4 },
+                { "name": "Gemini", "remaining_fraction": 0.9, "reset_time": "2026-11-02T00:00:00Z" }
+              ]
+            }
+          ]
+        }
+      }
+    }
+    """
 
     func testUnexpectedPsFailureIsTransientWithSanitizedDiagnostics() async {
         let log = LogRecorder()

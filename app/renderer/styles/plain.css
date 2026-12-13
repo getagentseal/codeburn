@@ -883,6 +883,11 @@ td:first-child { font-size: var(--fs-body); font-weight: var(--fw-medium); }
   .pr-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pr-detail-grid { grid-template-columns: minmax(0, 1fr); }
 }
+/* Five tabs beside the title: the tabs drop under it when both do not fit, and wrap when they alone do not. */
+.opt-panel > .phead { flex-wrap: wrap; row-gap: var(--sp-1); }
+.opt-panel > .phead b { flex: 1 1 0; min-width: 14em; }
+.opt-panel > .phead .r { flex-shrink: 1; min-width: 0; }
+.opt-panel > .phead .seg { flex-wrap: wrap; }
 .opt-waste { min-width: 0; }
 .opt-summary { padding: 0 0 10px; color: var(--mut); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
 .opt-findings { display: grid; min-width: 0; }

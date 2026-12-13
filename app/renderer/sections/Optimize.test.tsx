@@ -215,7 +215,7 @@ describe('Optimize', () => {
     expect(screen.getByText('18.2K tokens · estimated')).toBeInTheDocument()
     expect(await screen.findByRole('tab', { name: 'Waste $94.40' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Reverts $107.00' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Abandoned $65.40' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Not shipped $65.40' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Fixes 3' })).toBeInTheDocument()
 
     const row = screen.getByRole('button', { name: /Opus is doing your small talk/ })
@@ -294,7 +294,7 @@ describe('Optimize', () => {
     expect(screen.getByText('2 commits · rev-1')).toBeInTheDocument()
     expect(screen.queryByText('sandbox-spike')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Abandoned $65.40' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $65.40' }))
     expect(screen.getByText('sandbox-spike')).toBeInTheDocument()
     expect(screen.getByText('0 commits · abn-1')).toBeInTheDocument()
     expect(screen.getByText('$65.40')).toHaveClass('val')
@@ -302,12 +302,116 @@ describe('Optimize', () => {
     expect(screen.queryByText('desktop-app')).not.toBeInTheDocument()
   })
 
+  it('labels each unshipped row not merged yet or no commit when the CLI gives the split', async () => {
+    const report = makeYield()
+    report.summary.abandoned = {
+      ...report.summary.abandoned,
+      unmerged: { costUSD: 50, sessions: 2, costPercent: 8, sessionPercent: 8 },
+      noCommit: { costUSD: 15.4, sessions: 1, costPercent: 3, sessionPercent: 4 },
+    }
+    report.details = [
+      { sessionId: 'abn-1', project: 'sandbox-spike', category: 'abandoned', commitCount: 0, costUSD: 15.4, state: 'no-commit' },
+      { sessionId: 'abn-2', project: 'open-branch', category: 'abandoned', commitCount: 1, costUSD: 50, state: 'unmerged' },
+    ]
+    getYield.mockResolvedValue(report)
+    render(<Optimize period="30days" provider="all" />)
+    await screen.findByText('Opus is doing your small talk')
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Not shipped $65.40' }))
+    expect(screen.getByText('No commit · 0 commits · abn-1')).toBeInTheDocument()
+    expect(screen.getByText('Not merged yet · 1 commit · abn-2')).toBeInTheDocument()
+  })
+
+  it('labels each row with its evidence group, the exact meaning as its title, and lists sessions that could not be judged', async () => {
+    const report = makeYield()
+    report.summary.untracked = { costUSD: 12, sessions: 2, costPercent: 2, sessionPercent: 8 }
+    report.details = [
+      { sessionId: 'rev-1', project: 'codeburn', category: 'reverted', commitCount: 2, costUSD: 55, evidence: 'recorded' },
+      { sessionId: 'rev-2', project: 'agentseal-dash', category: 'reverted', commitCount: 1, costUSD: 52, evidence: 'edited-files' },
+      { sessionId: 'abn-2', project: 'open-branch', category: 'abandoned', commitCount: 1, costUSD: 50, state: 'unmerged', evidence: 'time-window' },
+      { sessionId: 'unt-1', project: 'notes', category: 'untracked', commitCount: 0, costUSD: 7, reason: 'not-committed' },
+      { sessionId: 'unt-2', project: 'scratch', category: 'untracked', commitCount: 0, costUSD: 5 },
+    ]
+    getYield.mockResolvedValue(report)
+    render(<Optimize period="30days" provider="all" />)
+    await screen.findByText('Opus is doing your small talk')
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Reverts $107.00' }))
+    expect(screen.getByText('proven')).toHaveAttribute('title', 'The tool recorded this commit when the session made it')
+    expect(screen.getByText('proven').parentElement).toHaveTextContent(/^2 commits, proven · rev-1$/)
+    expect(screen.getByText('matched')).toHaveAttribute('title', 'It edited at least half of the files this commit changed')
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $65.40' }))
+    expect(screen.getByText('inferred').parentElement).toHaveTextContent(/^Not merged yet · 1 commit, inferred · abn-2$/)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Could not judge $12.00' }))
+    expect(screen.getByText('Edited files in a repository, never committed · unt-1')).toBeInTheDocument()
+    expect(screen.getByText('unt-2')).toBeInTheDocument()
+    expect(screen.queryByText('codeburn')).not.toBeInTheDocument()
+  })
+
+  it('shows no evidence label and no could-not-judge tab for a CLI that sends neither', async () => {
+    render(<Optimize period="30days" provider="all" />)
+    await screen.findByText('Opus is doing your small talk')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Reverts $107.00' }))
+    expect(screen.getByText('2 commits · rev-1')).toBeInTheDocument()
+    expect(screen.queryByText(/proven|matched|inferred/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /Could not judge/ })).not.toBeInTheDocument()
+  })
+
+  it('lists could-not-judge sessions without a reason when the CLI sends none', async () => {
+    const report = makeYield()
+    report.summary.untracked = { costUSD: 7, sessions: 1, costPercent: 1, sessionPercent: 4 }
+    report.details.push({ sessionId: 'unt-1', project: 'notes', category: 'untracked', commitCount: 0, costUSD: 7 })
+    getYield.mockResolvedValue(report)
+    render(<Optimize period="30days" provider="all" />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Could not judge $7.00' }))
+    expect(screen.getByText('unt-1')).toBeInTheDocument()
+  })
+
+  it('shows nothing for a reason, evidence or state value a newer CLI sends', async () => {
+    const report = makeYield()
+    report.summary.untracked = { costUSD: 7, sessions: 1, costPercent: 1, sessionPercent: 4 }
+    report.details = [
+      { sessionId: 'rev-1', project: 'codeburn', category: 'reverted', commitCount: 2, costUSD: 55, evidence: 'future-route' as never },
+      { sessionId: 'abn-1', project: 'open-branch', category: 'abandoned', commitCount: 1, costUSD: 50, state: 'future-state' as never },
+      { sessionId: 'unt-1', project: 'notes', category: 'untracked', commitCount: 0, costUSD: 7, reason: 'future-reason' as never },
+    ]
+    getYield.mockResolvedValue(report)
+    render(<Optimize period="30days" provider="all" />)
+    await screen.findByText('Opus is doing your small talk')
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Reverts $107.00' }))
+    expect(screen.getByText('2 commits · rev-1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $65.40' }))
+    expect(screen.getByText('1 commit · abn-1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Could not judge $7.00' }))
+    expect(screen.getByText('unt-1')).toBeInTheDocument()
+    expect(screen.queryByText(/undefined/)).not.toBeInTheDocument()
+  })
+
+  it('leaves the could-not-judge tab for one that exists when an older CLI\'s data loads', async () => {
+    const report = makeYield()
+    report.summary.untracked = { costUSD: 7, sessions: 1, costPercent: 1, sessionPercent: 4 }
+    report.details.push({ sessionId: 'unt-1', project: 'notes', category: 'untracked', commitCount: 0, costUSD: 7 })
+    getYield.mockReset().mockResolvedValueOnce(report).mockResolvedValue(makeYield())
+    const overview = { data: makePayload(), error: null, loading: false, switching: false, lastSuccessAt: Date.now(), refresh: vi.fn() }
+    const { rerender } = render(<OptimizeContent period="30days" overview={overview} refreshToken={0} />)
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Could not judge $7.00' }))
+    expect(screen.getByText('unt-1')).toBeInTheDocument()
+    rerender(<OptimizeContent period="30days" overview={overview} refreshToken={1} />)
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /Could not judge/ })).not.toBeInTheDocument())
+    expect(screen.getByRole('tab', { selected: true })).toHaveTextContent(/^Waste/)
+    expect(await screen.findByText('Opus is doing your small talk')).toBeInTheDocument()
+  })
+
   it('renders honest placeholders for unavailable yield totals and tab bodies', async () => {
     getYield.mockReset().mockRejectedValue(new Error('yield failed'))
     render(<Optimize period="30days" provider="all" />)
 
     expect(await screen.findByRole('tab', { name: 'Reverts —' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Abandoned —' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Not shipped —' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Reverts —' }))
     expect(screen.getByText('Yield data is unavailable right now.')).toBeInTheDocument()
   })
@@ -330,8 +434,8 @@ describe('Optimize', () => {
     expect(screen.getByText('No waste findings in this range yet.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Reverts $0.00' }))
     expect(screen.getByText('No reverted sessions in this range yet.')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: 'Abandoned $0.00' }))
-    expect(screen.getByText('No abandoned sessions in this range yet.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $0.00' }))
+    expect(screen.getByText('No unmerged or uncommitted sessions in this range yet.')).toBeInTheDocument()
   })
 
   it('labels the Fixes tab with the rendered list length, not the menubar-wide findingCount', async () => {

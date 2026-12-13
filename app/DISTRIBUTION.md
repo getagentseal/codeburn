@@ -416,7 +416,7 @@ Config (`build.linux`):
 
 - `linux.target: AppImage`, `arch: x64`.
 - `linux.category: "Development"` — the freedesktop menu category.
-- `linux.icon: build/icon.png` — reuses the same source PNG.
+- `linux.icon: build/linux-icons` — the launcher icon in standard hicolor sizes (16 to 512 px).
 - `linux.maintainer: "AgentSeal <hello@agentseal.org>"` — matches the root
   `package.json` author.
 - `linux.executableName: "codeburn"` — the binary name inside the AppImage

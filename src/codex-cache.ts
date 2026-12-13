@@ -1,10 +1,11 @@
-import { readFile, mkdir, stat, open, rename, unlink } from 'fs/promises'
+import { readFile, readdir, mkdir, stat, open, rename, unlink } from 'fs/promises'
 import { existsSync } from 'fs'
 import { randomBytes } from 'crypto'
 import { join, resolve } from 'path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { getCodeburnCacheDir, readExistingTextFile } from './cache-dir.js'
+import { callsView, continues, rescueEntries } from './history-rescue.js'
 import type { ParsedProviderCall } from './providers/types.js'
 import { isWslUncPath } from './wsl.js'
 
@@ -80,7 +81,9 @@ import { isWslUncPath } from './wsl.js'
 // a cumulative field the record omits counts as unchanged, not as zero, a
 // restart zeroes every counter and starts a new key epoch, and measured usage
 // replaces a ping estimate of the same turn.
-export const CODEX_CACHE_VERSION = 25
+// v26: the effort recorded on each turn_context rides on its calls as display
+// metadata; v25 entries hold no effort, so they must reparse to gain it.
+export const CODEX_CACHE_VERSION = 26
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`
@@ -149,6 +152,24 @@ function isCurrentCache(cache: ResultCache): boolean {
   return cache.version === CODEX_CACHE_VERSION && !!cache.files && typeof cache.files === 'object'
 }
 
+// Match the session cache's grace period: a different process (including a
+// sandboxed CLI with its own PID namespace) may still be writing a recent temp.
+const TEMP_FILE_MAX_AGE_MS = 5 * 60 * 1000
+
+async function cleanOrphanedTemps(cacheDir: string): Promise<void> {
+  const now = Date.now()
+  try {
+    for (const name of await readdir(cacheDir)) {
+      if (!/^codex-(?:results(?:\.v\d+)?|projects\.v\d+)\.json\.[a-f0-9]{16}\.tmp$/.test(name)) continue
+      try {
+        const path = join(cacheDir, name)
+        const info = await stat(path)
+        if (now - info.mtimeMs > TEMP_FILE_MAX_AGE_MS) await unlink(path)
+      } catch {}
+    }
+  } catch {}
+}
+
 // Embedded consumers can change CODEBURN_CACHE_DIR without reloading this
 // module. Keep each directory's in-memory state separate so a warm cache (or an
 // unflushed update) from A can never be read from or written into B.
@@ -199,12 +220,12 @@ async function writeFileAtomic(finalPath: string, payload: string): Promise<void
   const tempPath = `${finalPath}.${randomBytes(8).toString('hex')}.tmp`
   const handle = await open(tempPath, 'w', 0o600)
   try {
-    await handle.writeFile(payload, { encoding: 'utf-8' })
-    await handle.sync()
-  } finally {
-    await handle.close()
-  }
-  try {
+    try {
+      await handle.writeFile(payload, { encoding: 'utf-8' })
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
     await rename(tempPath, finalPath)
   } catch (err) {
     try { await unlink(tempPath) } catch {}
@@ -228,6 +249,7 @@ function loadCache(cacheDir: string): Promise<ResultCache> {
 }
 
 async function loadCacheFromDisk(cacheDir: string): Promise<ResultCache> {
+  await cleanOrphanedTemps(cacheDir)
   const empty = { version: CODEX_CACHE_VERSION, files: {} }
   const versioned = await readExistingTextFile(getCachePath(cacheDir))
   if (versioned.status === 'ok') {
@@ -362,7 +384,12 @@ export async function writeCachedCodexResults(
   resume?: { offset: number; state: unknown; callCount: number },
 ): Promise<void> {
   try {
-    const cache = await loadCache(currentCacheDir())
+    const cacheDir = currentCacheDir()
+    const cache = await loadCache(cacheDir)
+    const prior = cache.files[filePath]
+    if (prior && !continues('codex', callsView(prior.calls), callsView(calls))) {
+      await rescueCodexEntries(cacheDir, [[filePath, prior]], 'source-replaced')
+    }
     cache.files[filePath] = {
       dev: fingerprint.dev,
       ino: fingerprint.ino,
@@ -381,17 +408,19 @@ export async function writeCachedCodexResults(
 /// the resulting failure as deletion would lose a stopped distro's warm cache.
 export async function evictCachedCodexResults(filePaths: Iterable<string>): Promise<boolean> {
   try {
-    const cache = await loadCache(currentCacheDir())
-    let changed = false
-    for (const filePath of filePaths) {
-      if (!Object.hasOwn(cache.files, filePath)) continue
-      delete cache.files[filePath]
-      changed = true
-    }
-    return changed
+    const cacheDir = currentCacheDir()
+    const cache = await loadCache(cacheDir)
+    const gone = [...filePaths].filter(filePath => Object.hasOwn(cache.files, filePath))
+    await rescueCodexEntries(cacheDir, gone.map(path => [path, cache.files[path]!]))
+    for (const filePath of gone) delete cache.files[filePath]
+    return gone.length > 0
   } catch {
     return false
   }
+}
+
+function rescueCodexEntries(cacheDir: string, entries: Array<[string, FileEntry]>, reason = 'source-gone'): Promise<void> {
+  return rescueEntries(cacheDir, entries.map(([path, entry]) => ({ tool: 'codex', family: 'codex-results', version: CODEX_CACHE_VERSION, path, reason, read: () => JSON.stringify(entry) })))
 }
 
 export async function flushCodexCache(): Promise<void> {
@@ -399,8 +428,10 @@ export async function flushCodexCache(): Promise<void> {
   const memCache = memCaches.get(cacheDir)
   if (!memCache) return
   try {
+    await cleanOrphanedTemps(cacheDir)
     // Evict entries for files that no longer exist on disk
     const paths = Object.keys(memCache.files)
+    const gone: Array<[string, FileEntry]> = []
     for (const p of paths) {
       // A stopped WSL distro makes its UNC share unavailable. Probing it here
       // can block for the OS/network timeout, and would evict the entry even
@@ -410,9 +441,11 @@ export async function flushCodexCache(): Promise<void> {
       try {
         await stat(p)
       } catch {
-        delete memCache.files[p]
+        gone.push([p, memCache.files[p]!])
       }
     }
+    await rescueCodexEntries(cacheDir, gone)
+    for (const [p] of gone) delete memCache.files[p]
 
     if (!existsSync(cacheDir)) await mkdir(cacheDir, { recursive: true })
     await writeFileAtomic(getCachePath(cacheDir), JSON.stringify(memCache))

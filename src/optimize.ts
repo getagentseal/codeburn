@@ -3545,7 +3545,7 @@ export async function detectGhostAgents(calls: ToolCall[]): Promise<WasteFinding
   }
 }
 
-export async function detectGhostSkills(calls: ToolCall[]): Promise<WasteFinding | null> {
+export async function detectGhostSkills(calls: ToolCall[], commandNames: string[] = []): Promise<WasteFinding | null> {
   const defined = await listSkillDirs(join(homedir(), '.claude', 'skills'))
   if (defined.length === 0) return null
 
@@ -3555,6 +3555,7 @@ export async function detectGhostSkills(calls: ToolCall[]): Promise<WasteFinding
     const skillName = (call.input.skill as string) || (call.input.name as string)
     if (skillName) invoked.add(skillName)
   }
+  for (const name of commandNames) invoked.add(name)
 
   const ghosts = defined.filter(name => !invoked.has(name))
   if (ghosts.length === 0) return null
@@ -4587,7 +4588,7 @@ export async function scanAndDetect(
   const ghostResults = scanCoversClaude
     ? await Promise.all([
       detectGhostAgents(toolCalls),
-      detectGhostSkills(toolCalls),
+      detectGhostSkills(toolCalls, commandNames),
       detectGhostCommands(commandNames),
     ])
     : []

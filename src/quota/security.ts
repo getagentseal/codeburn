@@ -303,3 +303,21 @@ export function fraction(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null
   return Math.min(1, Math.max(0, value / 100))
 }
+
+const MAX_LABEL = 40
+
+/** Text as it may reach a terminal: no escape sequences, control or table-drawing characters. */
+export function cleanText(value: string): string {
+  return value
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)?|[@-Z\\-_])/g, '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u2500-\u257f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** A label as it may reach a terminal, at most 40 characters. */
+export function cleanLabel(value: string): string {
+  return cleanText(value).slice(0, MAX_LABEL).trim()
+}
