@@ -58,9 +58,10 @@ describe('Claude recorded effort', () => {
     expect(parseApiCall(assistant())?.effort).toBeUndefined()
   })
 
-  it('never takes the parent effort from an inline sidechain entry', () => {
-    const call = parseApiCall(assistant({ effort: 'max', isSidechain: true }))
-    expect(call?.effort).toBeUndefined()
+  it('keeps the effort of a sub-agent line through the real entry path', () => {
+    const line = JSON.stringify({ ...assistant({ effort: 'max' }), isSidechain: true })
+    const call = parseApiCall(compactEntry(parseJsonlLine(line)!))
+    expect(call?.effort).toBe('max')
   })
 
   it('does not change tokens or cost', () => {

@@ -94,6 +94,37 @@ describe('codex recorded effort', () => {
     expect(calls[0]!.effort).toBe('xhigh')
   })
 
+  it('keeps a forked session own effort when its context lands inside the replay window', async () => {
+    const filePath = await writeSession('rollout-effort-fork.jsonl', [
+      JSON.stringify({
+        type: 'session_meta',
+        timestamp: '2026-04-14T10:00:00Z',
+        payload: { cwd: '/Users/test/proj', originator: 'codex-cli', session_id: 'sess-fork', model: 'gpt-5.3-codex', forked_from_id: 'parent-1' },
+      }),
+      turnContext({ turnId: 'turn-own', effort: 'high', timestamp: '2026-04-14T10:00:00.300Z' }),
+      tokenUsageRecord({ turnId: 'turn-own', timestamp: '2026-04-14T10:01:00Z' }),
+    ])
+    const calls = await parseFile(filePath)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.effort).toBe('high')
+  })
+
+  it('prefers the fork own effort over a different replayed parent effort', async () => {
+    const filePath = await writeSession('rollout-effort-fork-replay.jsonl', [
+      JSON.stringify({
+        type: 'session_meta',
+        timestamp: '2026-04-14T10:00:00Z',
+        payload: { cwd: '/Users/test/proj', originator: 'codex-cli', session_id: 'sess-fork2', model: 'gpt-5.3-codex', forked_from_id: 'parent-1' },
+      }),
+      turnContext({ turnId: 'turn-parent', effort: 'low', timestamp: '2026-04-14T10:00:00.100Z' }),
+      turnContext({ turnId: 'turn-own', effort: 'high', timestamp: '2026-04-14T10:00:00.300Z' }),
+      tokenUsageRecord({ turnId: 'turn-own', timestamp: '2026-04-14T10:01:00Z' }),
+    ])
+    const calls = await parseFile(filePath)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.effort).toBe('high')
+  })
+
   it('binds the active context on the legacy token_count path', async () => {
     const filePath = await writeSession('rollout-effort-legacy.jsonl', [
       sessionMeta(),

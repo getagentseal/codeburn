@@ -1641,11 +1641,8 @@ const CLAUDE_EFFORT_LEVELS: ReadonlySet<string> = new Set(['low', 'medium', 'hig
 
 // The effort recorded on an assistant entry: a non-null per-turn override
 // wins, null/absent falls back to the base field, and a malformed non-null
-// override is evidence of no usable setting. Inline sidechain entries never
-// supply the parent session's effort; a standalone child transcript reads
-// its own fields (its entries are not marked sidechain in its own file).
+// override is evidence of no usable setting.
 function claudeRecordedEffort(entry: JournalEntry): string | undefined {
-  if (entry.isSidechain === true) return undefined
   const override = entry.perTurnEffort
   if (override !== undefined && override !== null) {
     return typeof override === 'string' && CLAUDE_EFFORT_LEVELS.has(override) ? override : undefined

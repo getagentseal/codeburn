@@ -1293,12 +1293,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
         if (entry.type === 'turn_context' && typeof entry.payload?.model === 'string') {
           sessionModel = entry.payload.model
-          // Record the turn's effort evidence. A replayed parent context
-          // establishes nothing for the fork's own calls, and a context with
-          // no usable level clears the active setting rather than carrying
-          // an older one forward.
+          // Record the turn's effort evidence. A context with no usable
+          // level clears the active setting rather than carrying an older
+          // one forward.
           const ctxTurnId = typeof entry.payload.turn_id === 'string' && entry.payload.turn_id && entry.payload.turn_id.length <= 512 ? entry.payload.turn_id : null
-          const ctxLevel = isForkReplay ? null : (codexRecordedEffort(entry.payload) ?? null)
+          const ctxLevel = codexRecordedEffort(entry.payload) ?? null
           effortContext = [ctxTurnId, entry.payload.model, ctxLevel]
           if (ctxTurnId) {
             effortContexts.delete(ctxTurnId)
