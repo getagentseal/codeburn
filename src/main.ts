@@ -23,7 +23,7 @@ import { behavioralCallWeight } from './behavioral-weight.js'
 import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory } from './types.js'
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
-import { buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
+import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
 import { loadStatusSnapshot, saveStatusSnapshot } from './session-cache.js'
@@ -1431,10 +1431,9 @@ program
       const useSnapshot = !queryScope.optimize && process.env[SERVE_HYDRATION_ENV] !== '1'
       const corpus = useSnapshot ? await computeCorpusFingerprint(pf) : null
       const snapshot = corpus ? await loadStatusSnapshot(corpus.hash, queryKey, STATUS_SNAPSHOT_SEMANTIC_KEY) : null
-      const payload = (snapshot ?? await buildMenubarPayloadForRange(periodInfo, {
-        ...queryScope,
-        daysSelection,
-      })) as Awaited<ReturnType<typeof buildMenubarPayloadForRange>>
+      const payload = snapshot
+        ? advancePayloadClock(snapshot as Awaited<ReturnType<typeof buildMenubarPayloadForRange>>, daysSelection?.range ?? periodInfo.range)
+        : await buildMenubarPayloadForRange(periodInfo, { ...queryScope, daysSelection })
       // A read-only parse that had to serve stale/skip real files
       // (isSessionHydrationComplete() === false) is a knowingly-degraded
       // result. Persisting it under the CURRENT (already-advanced) corpus
