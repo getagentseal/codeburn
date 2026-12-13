@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import {
   calculateCost,
+  getShortModelName,
   getModelCosts,
   isFlatRateModel,
   loadPricing,
@@ -254,9 +255,9 @@ describe('speed ids: generated family', () => {
     expectSame(rates('openrouter/openai/gpt-5.5-fast'), rates('openrouter/openai/gpt-5.5', 'fast'), 'openrouter')
   })
 
-  it('a colon tail hides the word, so the id prices as today', () => {
-    expectSame(rates('grok-4.7-fast:thinking'), rates('grok-4.7'), 'colon tail')
-    expect(speedPriceIsEstimated('grok-4.7-fast:thinking', 'standard')).toBe(false)
+  it('a colon tail is stripped, so the id prices as the id without it', () => {
+    expectSame(rates('grok-4.7-fast:thinking'), rates('grok-4.7-fast'), 'colon tail')
+    expect(speedPriceIsEstimated('grok-4.7-fast:thinking', 'standard')).toBe(true)
   })
 
   it('does not read a word joined by a colon, in a bracket tag, or as the first segment', () => {
@@ -370,9 +371,9 @@ describe('speed ids: the estimated mark', () => {
   })
 })
 
-describe('speed ids: the six removed aliases', () => {
-  // Each pointed a speed id at its base row; the rule now resolves the base and
-  // applies the speed, so each keeps its old target's rates in every tier.
+describe('speed ids: the six speed aliases', () => {
+  // Each points a speed id at its base row for its name; the rule prices it from
+  // that base, so each keeps its target's rates in every tier.
   const REMOVED: [string, string][] = [
     ['gpt-5-fast', 'gpt-5'],
     ['grok-4.6-high-fast', 'grok-4.6'],
@@ -383,7 +384,7 @@ describe('speed ids: the six removed aliases', () => {
   ]
 
   it.each(REMOVED)('%s keeps %s in every tier, plus at most its published multiplier', (id, target) => {
-    expect(resolveCanonicalModelId(id)).toBe(id)
+    expect(resolveCanonicalModelId(id)).toBe(target)
     const published = getModelCosts(target)!.fastMultiplier
     for (const prompt of [0, 250_000, 300_000]) {
       for (const provider of [undefined, 'claude', 'codex']) {
@@ -468,5 +469,58 @@ describe('speed ids: nothing goes down except to a row of its own', () => {
       const [now, floor] = [rates(id), rates(base)]
       expect(now.every((v, i) => v >= floor[i]! * (1 - 1e-9)), id).toBe(true)
     }
+  })
+})
+
+describe('speed ids: round 2 rulings', () => {
+  it('a derived id costs its base id as that plain id resolves, alias and provider prefix included (ruling 20)', () => {
+    expectSame(rates('grok-build-fast'), rates('grok-build'), 'grok-build-fast')
+    expect(speedPriceIsEstimated('grok-build-fast', 'standard')).toBe(true)
+    expectSame(rates('azure/gpt-5.6-ultrafast'), rates('azure/gpt-5.6', 'ultrafast'), 'azure/gpt-5.6-ultrafast')
+    expectSame(rates('mimo-v2.5-fast'), rates('mimo-v2.5', 'fast'), 'mimo-v2.5-fast')
+  })
+
+  it('a tier word counts when a model-name word is also present (ruling 21)', () => {
+    for (const id of ['gpt-4-turbo-priority', 'gpt-4-turbo-fast', 'azure/gpt-4-turbo-fast']) {
+      expectSame(rates(id), rates(id.replace(/-(priority|fast)$/, ''), 'fast'), id)
+      expect(speedPriceIsEstimated(id, 'standard'), id).toBe(getModelCosts(id.replace(/-(priority|fast)$/, ''))!.fastMultiplier === 1)
+    }
+    const nemotron = 'nemotron-lightning-3p5-30b-a3b'
+    expectSame(rates(`${nemotron}-fast`), rates(nemotron, 'fast'), nemotron)
+    expect(speedPriceIsEstimated(`${nemotron}-fast`, 'standard')).toBe(getModelCosts(nemotron)!.fastMultiplier === 1)
+  })
+
+  it('a :tag or @ suffix is stripped before the word is read (ruling 22)', () => {
+    expectSame(rates('gpt-5.5-fast:thinking'), rates('gpt-5.5-fast'), 'gpt-5.5-fast:thinking')
+    expectSame(rates('claude-opus-5-5-fast:thinking'), rates('claude-opus-5-5-fast'), 'own row with a tag')
+    expectSame(rates('claude-opus-4-8-fast@20260101'), rates('claude-opus-4-8'), '@ after the word')
+    expect(speedPriceIsEstimated('claude-opus-4-8-fast@20260101', 'standard')).toBe(true)
+    expectSame(rates('claude-fable-5-2@default-fast'), rates('claude-fable-5-2@default'), 'word inside the @ suffix')
+    expect(speedPriceIsEstimated('claude-fable-5-2@default-fast', 'standard')).toBe(false)
+    expectSame(rates('VERTEX_AI/MISTRAL-MEDIUM-3@001-TURBO'), rates('VERTEX_AI/MISTRAL-MEDIUM-3@001'), 'name word inside the @ suffix')
+  })
+
+  it('the six speed aliases keep their names and grouping while the rule sets the price (ruling 23)', () => {
+    const NAMES: [string, string, string][] = [
+      ['gpt-5-fast', 'GPT-5', 'gpt-5'],
+      ['grok-4.6-high-fast', 'Grok 4.6 (high, fast)', 'grok-4.6'],
+      ['cursor-grok-4.6-high-fast', 'grok-4.6', 'grok-4.6'],
+      ['claude-4.6-opus-fast-mode', 'Opus 4.6', 'claude-opus-4-6'],
+      ['claude-4-7-opus-xhigh-fast', 'Opus 4.7', 'claude-opus-4-7'],
+      ['claude-4-6-sonnet-high-fast', 'Sonnet 4.6', 'claude-sonnet-4-6'],
+    ]
+    for (const [id, short, canonical] of NAMES) {
+      expect(getShortModelName(id), id).toBe(short)
+      expect(resolveCanonicalModelId(id), id).toBe(canonical)
+    }
+    expectSame(rates('gpt-5-fast'), rates('gpt-5', 'fast'), 'gpt-5-fast')
+    expectSame(rates('claude-4.6-opus-fast-mode'), rates('claude-opus-4-6'), 'claude-4.6-opus-fast-mode')
+    expect(speedPriceIsEstimated('claude-4.6-opus-fast-mode', 'standard')).toBe(true)
+  })
+
+  it('the resolution memo clears when aliases are set (ruling 26)', () => {
+    rates('gpt-5.5-fast')
+    setModelAliases({ 'gpt-5.5-fast': 'gpt-4o' })
+    expectSame(rates('gpt-5.5-fast'), rates('gpt-4o'), 'aliased after a lookup')
   })
 })

@@ -531,3 +531,21 @@ describe('goose re-derives after per-row ledger calls (v93)', () => {
     expect(hydrated.pendingRederive).toBeUndefined()
   })
 })
+
+describe('speed id prices re-derive from a v93 cache (v94)', () => {
+  it('re-derives a settled day a v93 build priced, instead of adopting it', async () => {
+    const date = toDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    await writeFile(join(cacheRoot, 'daily-cache.v93.json'), JSON.stringify({
+      version: 93,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [day(date, 99)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => [day(date, 2)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(2)
+  })
+})
