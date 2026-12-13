@@ -400,7 +400,39 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v83: a Pi or OMP fork no longer counts the history it copied from its
 // parent (#1986). Calls leave the days that history ran on, so pi and omp
 // join PENDING_REDERIVE_PROVIDER_VERSIONS at 83.
-export const DAILY_CACHE_VERSION = 83
+// v84: Antigravity counts failed attempts and context-compaction steps, and a
+// generation a fork or battle copy holds counts once, in its parent. Calls
+// leave the days a copy held them on, so antigravity's
+// PENDING_REDERIVE_PROVIDER_VERSIONS contract moves to 84.
+// v85: Antigravity calls group into one turn per prompt and its edit, write,
+// read and shell tools classify, so turn counts, categories, edit turns and
+// one-shot counts move. Calls and cost are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v86: Copilot CLI events of one API call count as one call, a prompt's calls
+// as one turn, and a store row carrying GitHub's billed amount costs that
+// amount. Calls leave settled days, so copilot moves to 86.
+// v87: Antigravity's plan list (update_steps) classifies as TodoWrite and
+// manage_task no longer does, and failed steps of every tool count, so
+// categories and retries move. Calls and cost are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v88: Antigravity shell calls keep their command lines, so a read-shaped
+// command no longer counts as a check between edits and retries and one-shot
+// counts move. Calls and cost are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v89: an Antigravity prompt whose only model call failed counts as a turn with
+// one call of no tokens, and a conversation with no recorded folder is placed
+// by the folders its steps name, so call and turn counts and projects of
+// settled days move; antigravity moves to 89.
+// v90: Copilot CLI calls keep their tool steps, failed steps and the lines
+// they changed, and their tools take the common names, so categories, retries
+// and one-shot counts move. Every Copilot day the session cache still holds is
+// rebuilt from it with the same calls and cost, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v91: a Copilot store compaction row is a call of the prompt it ran in, not a
+// turn of its own, so turn counts and categories move. Calls and cost are
+// unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed; a
+// report filtered to copilot overlays its fresh days on equal calls.
+export const DAILY_CACHE_VERSION = 91
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -427,8 +459,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   // 56: a store row now pairs with its tokenless per-turn twin, which can
   // move one call across midnight. 75: chat sessions that also ran on the
   // agent host are no longer counted from the journal. 79: the transcript of
-  // a chat the trace database also holds is no longer an extra call.
-  copilot: 79,
+  // a chat the trace database also holds is no longer an extra call. 86: the
+  // events of one API call are one call.
+  copilot: 86,
   // Codex response records replace stale/zero token_count twins and can
   // legitimately reduce counts as well as recover missing usage. 79: a
   // turn-start rate-limit ping is no longer an estimated call. A day whose
@@ -450,8 +483,10 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   // 73: transcripts of Cursor IDE chats are left to the cursor provider.
   'cursor-agent': 73,
   // 59: standalone rows without created_at moved from the file mtime to the
-  // first step's time.
-  antigravity: 59,
+  // first step's time. 84: a generation a fork or battle copy holds counts
+  // once, in its parent. 89: a prompt whose only model call failed counts as a
+  // call of no tokens in a turn of its own.
+  antigravity: 89,
   // 65: logged sessions moved from one rollup at last activity to per-request
   // calls at request time.
   grok: 65,
@@ -1785,6 +1820,128 @@ export function daysInRange(days: DailyEntry[], range: DateRange, dateKeyFn: (da
   return days.filter(d => d.date >= first && d.date <= last)
 }
 
+/// The complete re-derive's merge of fresh days over the cache baseline.
+async function rederivedDays(
+  freshDays: DailyEntry[],
+  baseline: DailyEntry[],
+  pendingRederive: ReadonlySet<string> | undefined,
+  tzSubtraction?: ReadonlyMap<string, ReadonlyMap<string, ProviderDaySlice>>,
+  guardPartialSurvival = true,
+): Promise<DailyEntry[]> {
+  let carriedBaseline = baseline
+  const freshProviders = new Map(freshDays.map(d => [d.date, d.providers]))
+  // v73 moved Cursor IDE chat transcripts from cursor-agent to cursor. A day
+  // the fresh parse explains with a cursor slice and no cursor-agent slice
+  // is that move, not pruned history, so the old cursor-agent slice goes.
+  if (pendingRederive?.has('cursor-agent')) {
+    carriedBaseline = carriedBaseline.flatMap(day => {
+      const fresh = freshProviders.get(day.date)
+      if (!day.providers['cursor-agent'] || !fresh || fresh['cursor-agent'] || !fresh['cursor'] || !hasSliceData(fresh['cursor'])) return [day]
+      const copy = structuredClone(day)
+      subtractSliceFromDay(copy, 'cursor-agent', copy.providers['cursor-agent'])
+      return hasPositiveDayContent(copy) ? [copy] : []
+    })
+  }
+  // A pending provider's new accounting can empty a settled day outright (a
+  // Codex day of rate-limit pings, a Goose session moved across midnight,
+  // a Quick Desktop estimate its metrics replaced), and the merge would
+  // carry that slice as pruned history. Sources are pruned oldest first,
+  // so a day on or after the provider's earliest fresh day still has its
+  // sources: its missing slice goes on this one re-derive. Days before it
+  // stay carried. TRADE-OFF: a user who deleted one mid-history source
+  // file loses that day's carried slice once.
+  if (pendingRederive) {
+    const earliestFresh = new Map<string, string>()
+    for (const d of freshDays) {
+      for (const [provider, slice] of Object.entries(d.providers)) {
+        const seen = earliestFresh.get(provider)
+        if (pendingRederive.has(provider) && hasSliceData(slice) && (seen === undefined || d.date < seen)) earliestFresh.set(provider, d.date)
+      }
+    }
+    carriedBaseline = carriedBaseline.flatMap(day => {
+      const fresh = freshProviders.get(day.date)
+      const emptied = Object.keys(day.providers).filter(provider => {
+        const earliest = earliestFresh.get(provider)
+        return earliest !== undefined && day.date >= earliest && !fresh?.[provider]
+      })
+      if (emptied.length === 0) return [day]
+      const copy = structuredClone(day)
+      for (const provider of emptied) subtractSliceFromDay(copy, provider, copy.providers[provider])
+      return hasPositiveDayContent(copy) ? [copy] : []
+    })
+  }
+  return mergeDayEntries(freshDays, await withoutImportReplacedSlices(carriedBaseline), true, tzSubtraction, guardPartialSurvival, pendingRederive)
+}
+
+/// The tz-change re-derive's step over the baseline, given the fresh parse
+/// through now aggregated under the cache's OLD zone (see ensureCacheHydrated).
+function tzChangeStep(
+  baseline: DailyEntry[],
+  daysUnderOldTz: DailyEntry[],
+  sameConfig: boolean,
+): { carriedBaseline: DailyEntry[]; tzSubtraction: ReadonlyMap<string, ReadonlyMap<string, ProviderDaySlice>> | undefined } {
+  const freshUnderOldTz = buildTzSubtraction(daysUnderOldTz)
+  if (sameConfig) return { carriedBaseline: baseline, tzSubtraction: freshUnderOldTz }
+  const carriedBaseline = structuredClone(baseline)
+  for (const day of carriedBaseline) {
+    for (const [provider, slice] of Object.entries(day.providers)) {
+      const explained = freshUnderOldTz.get(day.date)?.get(provider)
+      if (explained && hasSliceData(explained)) subtractSliceFromDay(day, provider, slice)
+    }
+  }
+  return { carriedBaseline: carriedBaseline.filter(hasPositiveDayContent), tzSubtraction: undefined }
+}
+
+/// The cache as the complete re-derive would leave `provider`'s slices, built
+/// in memory from that provider's own fresh days over the backfill window (for
+/// a pending cursor-agent, cursor's days too: the re-derive reads them). Other
+/// providers' slices and the file are untouched. `pending` says the cache
+/// still owes the provider its re-derive. After a zone change, `tzChange`
+/// carries the provider's parse through now aggregated under the cache's old
+/// zone, for the same step the full re-derive applies.
+export async function withProviderRederived(
+  cache: DailyCache,
+  provider: string,
+  freshDays: DailyEntry[],
+  pending: boolean,
+  tzChange?: { daysUnderOldTz: DailyEntry[]; sameConfig: boolean },
+): Promise<DailyCache> {
+  const sliceOf = (day: DailyEntry) => Object.hasOwn(day.providers, provider) ? day.providers[provider] : undefined
+  const blank = (date: string): DailyEntry => ({
+    date, cost: 0, savingsUSD: 0, calls: 0, sessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+    editTurns: 0, oneShotTurns: 0, models: {}, categories: {}, providers: {},
+  })
+  const baseline: DailyEntry[] = []
+  const byDate = new Map<string, DailyEntry>()
+  for (const day of cache.days) {
+    const slice = sliceOf(day)
+    if (!slice) {
+      byDate.set(day.date, day)
+      continue
+    }
+    const own = blank(day.date)
+    addSliceIntoDay(own, provider, slice)
+    baseline.push(own)
+    const rest = structuredClone(day)
+    subtractSliceFromDay(rest, provider, slice)
+    byDate.set(day.date, rest)
+  }
+  const { carriedBaseline, tzSubtraction } = tzChange
+    ? tzChangeStep(baseline, tzChange.daysUnderOldTz, tzChange.sameConfig)
+    : { carriedBaseline: baseline, tzSubtraction: undefined }
+  for (const day of await rederivedDays(freshDays, carriedBaseline, pending ? new Set([provider]) : undefined, tzSubtraction, !tzChange || tzSubtraction !== undefined)) {
+    const slice = sliceOf(day)
+    if (!slice) continue
+    const target = byDate.get(day.date) ?? blank(day.date)
+    addSliceIntoDay(target, provider, slice)
+    if (day.carried) target.carried = true
+    byDate.set(day.date, target)
+  }
+  const untouched = new Set(cache.days)
+  const days = [...byDate.values()].filter(day => untouched.has(day) || hasPositiveDayContent(day))
+  return { ...cache, days: days.sort((a, b) => a.date.localeCompare(b.date)) }
+}
+
 export async function ensureCacheHydrated(
   parseSessions: (range: DateRange) => Promise<ProjectSummary[]>,
   aggregateDays: (projects: ProjectSummary[]) => DailyEntry[],
@@ -1875,7 +2032,9 @@ export async function ensureCacheHydrated(
       c = { ...c, lastComputedDate: toDateString(pulledBack) }
     }
 
-    // Three reasons to re-derive the whole retention window:
+    // Four reasons to re-derive the whole retention window (the fourth: a
+    // provider is still listed in pendingRederive, which a cache already marked
+    // complete would otherwise never spend):
     //  1. Savings config changed — cached `savingsUSD` totals are stale.
     //  2. The cache was never finalized against a COMPLETE session parse (an old
     //     pre-marker cache, an adoption from older cache files, or one frozen
@@ -1893,7 +2052,7 @@ export async function ensureCacheHydrated(
     // into permanently lost history.
     const tzKey = currentTzKey()
     const tzChanged = c.tzKey !== undefined && c.tzKey !== tzKey
-    if (c.savingsConfigHash !== savingsConfigHash || c.complete !== true || tzChanged) {
+    if (c.savingsConfigHash !== savingsConfigHash || c.complete !== true || tzChanged || (c.pendingRederive?.length ?? 0) > 0) {
       const baseline = c.days
       const priorWatermark = c.lastComputedDate
       const backfillStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS)
@@ -1942,66 +2101,13 @@ export async function ensureCacheHydrated(
         // days written to the cache stay exactly the history days and today is
         // still owned by the caller's live parse.
         const wideProjects = await parseSessions({ start: backfillStart, end: now })
-        const freshUnderOldTz = buildTzSubtraction(aggregateDaysInTz(wideProjects, c.tzKey))
-        if (c.savingsConfigHash === savingsConfigHash) {
-          tzSubtraction = freshUnderOldTz
-        } else {
-          carriedBaseline = structuredClone(baseline)
-          for (const day of carriedBaseline) {
-            for (const [provider, slice] of Object.entries(day.providers)) {
-              const explained = freshUnderOldTz.get(day.date)?.get(provider)
-              if (explained && hasSliceData(explained)) subtractSliceFromDay(day, provider, slice)
-            }
-          }
-          carriedBaseline = carriedBaseline.filter(hasPositiveDayContent)
-        }
+        ;({ carriedBaseline, tzSubtraction } = tzChangeStep(baseline, aggregateDaysInTz(wideProjects, c.tzKey), c.savingsConfigHash === savingsConfigHash))
       }
       const pendingRederive = c.pendingRederive?.length ? new Set(c.pendingRederive) : undefined
-      const freshProviders = new Map(freshDays.map(d => [d.date, d.providers]))
-      // v73 moved Cursor IDE chat transcripts from cursor-agent to cursor. A day
-      // the fresh parse explains with a cursor slice and no cursor-agent slice
-      // is that move, not pruned history, so the old cursor-agent slice goes.
-      if (parseWasComplete && pendingRederive?.has('cursor-agent')) {
-        carriedBaseline = carriedBaseline.flatMap(day => {
-          const fresh = freshProviders.get(day.date)
-          if (!day.providers['cursor-agent'] || !fresh || fresh['cursor-agent'] || !fresh['cursor'] || !hasSliceData(fresh['cursor'])) return [day]
-          const copy = structuredClone(day)
-          subtractSliceFromDay(copy, 'cursor-agent', copy.providers['cursor-agent'])
-          return hasPositiveDayContent(copy) ? [copy] : []
-        })
-      }
-      // A pending provider's new accounting can empty a settled day outright (a
-      // Codex day of rate-limit pings, a Goose session moved across midnight,
-      // a Quick Desktop estimate its metrics replaced), and the merge would
-      // carry that slice as pruned history. Sources are pruned oldest first,
-      // so a day on or after the provider's earliest fresh day still has its
-      // sources: its missing slice goes on this one re-derive. Days before it
-      // stay carried. TRADE-OFF: a user who deleted one mid-history source
-      // file loses that day's carried slice once.
-      if (parseWasComplete && pendingRederive) {
-        const earliestFresh = new Map<string, string>()
-        for (const d of freshDays) {
-          for (const [provider, slice] of Object.entries(d.providers)) {
-            const seen = earliestFresh.get(provider)
-            if (pendingRederive.has(provider) && hasSliceData(slice) && (seen === undefined || d.date < seen)) earliestFresh.set(provider, d.date)
-          }
-        }
-        carriedBaseline = carriedBaseline.flatMap(day => {
-          const fresh = freshProviders.get(day.date)
-          const emptied = Object.keys(day.providers).filter(provider => {
-            const earliest = earliestFresh.get(provider)
-            return earliest !== undefined && day.date >= earliest && !fresh?.[provider]
-          })
-          if (emptied.length === 0) return [day]
-          const copy = structuredClone(day)
-          for (const provider of emptied) subtractSliceFromDay(copy, provider, copy.providers[provider])
-          return hasPositiveDayContent(copy) ? [copy] : []
-        })
-      }
       // Without the subtraction an old-zone slice is never a partial survivor
       // of the fresh one, so the guard would swap a shifted day back in.
       const merged = parseWasComplete
-        ? mergeDayEntries(freshDays, await withoutImportReplacedSlices(carriedBaseline), true, tzSubtraction, !tzChanged || tzSubtraction !== undefined, pendingRederive)
+        ? await rederivedDays(freshDays, carriedBaseline, pendingRederive, tzSubtraction, !tzChanged || tzSubtraction !== undefined)
         : mergeDayEntries(baseline, freshDays, false)
       // Only the complete re-derive re-parses the whole window, so freshDays is
       // the authoritative record set and every non-carried merged day should be

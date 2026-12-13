@@ -73,6 +73,11 @@ function empty(connection: QuotaProvider['connection'], footerLines: string[] = 
   return { provider: 'zcode', connection, primary: null, details: [], planLabel: null, footerLines }
 }
 
+/** An answer CodeBurn could not understand: updating CodeBurn is the step, not waiting. */
+function unreadable(): QuotaProvider {
+  return { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' }
+}
+
 /** Each Local Storage string carries a one-byte flag: 0x01 marks one-byte
  *  (Latin-1) characters, 0x00 marks UTF-16LE — recorded journals show the
  *  z.ai login stored the first way, other entries the other way, so the key is
@@ -193,13 +198,13 @@ export async function fetchZcodeQuota(options: Partial<ZcodeDeps> & { signal?: A
       }
     }
     if (response.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!response.ok) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (!response.ok) return { quota: empty('transientFailure', [`Z.ai answered with error ${response.status}.`]) }
     // Never log the body - it carries account data.
     const decoded = decodeZcodeUsage(await response.json())
     if (decoded === 'rejected') return { quota: empty('terminalFailure', EXPIRED_FOOTER) }
-    return { quota: decoded ?? empty('transientFailure', PARSE_FOOTER) }
+    return { quota: decoded ?? unreadable() }
   } catch (error) {
     console.warn(`ZCode quota unavailable: ${sanitizeError(error)}`)
-    return { quota: empty('transientFailure') }
+    return { quota: error instanceof SyntaxError ? unreadable() : empty('transientFailure') }
   }
 }

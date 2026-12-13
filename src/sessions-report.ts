@@ -839,9 +839,19 @@ export function buildSubagentIndex(projects: ProjectSummary[]): Map<string, Sess
 // Read on demand rather than at parse: only folded runs and runs that push need
 // it. Keyed by mtime so a long-lived `serve` re-reads only a changed sidecar.
 const agentDescriptions = new Map<string, { mtimeMs: number; description: string }>()
-function agentDescriptionOf(session: SessionSummary): string {
+// `seen` holds what one attribution already read, so a sub-agent that both
+// folds and pushes stats its side file once.
+function agentDescriptionOf(session: SessionSummary, seen?: Map<string, string>): string {
   const path = session.agentMetaPath
   if (!path) return ''
+  const known = seen?.get(path)
+  if (known !== undefined) return known
+  const description = readAgentDescription(path)
+  seen?.set(path, description)
+  return description
+}
+
+function readAgentDescription(path: string): string {
   try {
     const { mtimeMs } = statSync(path)
     const hit = agentDescriptions.get(path)
@@ -861,7 +871,7 @@ function agentDescriptionOf(session: SessionSummary): string {
 // exactly once and a parent-link cycle terminates. A self-linking descendant is
 // skipped: it attributes standalone. `spawnAtMs` stays the TOP child's, since the
 // whole subtree resolves against the top parent.
-function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary[]>, claimed: Set<string>, ambiguous: Set<string>, scanCommands: boolean): ChildFold {
+function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary[]>, claimed: Set<string>, ambiguous: Set<string>, scanCommands: boolean, descriptions?: Map<string, string>): ChildFold {
   claimed.add(child.sessionId)
   const models = new Map<string, number>()
   const categories = new Map<string, number>()
@@ -891,7 +901,7 @@ function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary
     }
     if (turn.category) addToMap(categories, turn.category, turnCost)
   }
-  const description = agentDescriptionOf(child)
+  const description = agentDescriptionOf(child, descriptions)
   const fold: ChildFold = {
     agentId: child.agentId ?? child.sessionId,
     cost: child.totalCostUSD, calls: child.apiCalls, savingsUSD: child.totalSavingsUSD,
@@ -907,7 +917,7 @@ function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary
     // Skip a descendant whose id is ambiguous (two conflicting records share it):
     // fold neither, consistent with the parent-level rule.
     if (claimed.has(gc.sessionId) || selfLinks(gc) || ambiguous.has(providerSessionKey(gc))) continue
-    const gcf = buildChildFold(gc, index, claimed, ambiguous, scanCommands)
+    const gcf = buildChildFold(gc, index, claimed, ambiguous, scanCommands, descriptions)
     fold.cost += gcf.cost; fold.calls += gcf.calls; fold.savingsUSD += gcf.savingsUSD
     fold.foldedSessions += gcf.foldedSessions
     fold.pushed ||= gcf.pushed
@@ -1008,7 +1018,7 @@ export type SubagentAttribution = Map<string, ResolvedChild[]>
 
 /// `scanCommands: false` skips the per-call PR signals (pushed, readPrs, ...) for
 /// callers that only need each child's PR set.
-export function resolveSubagentAttribution(projects: ProjectSummary[], scanCommands = true): SubagentAttribution {
+export function resolveSubagentAttribution(projects: ProjectSummary[], scanCommands = true, descriptions?: Map<string, string>): SubagentAttribution {
   const index = buildSubagentIndex(projects)
   // A provider+sessionId key is AMBIGUOUS when it is carried by more than one
   // DISTINCT record (different fingerprint) across ALL candidate sessions and
@@ -1042,7 +1052,7 @@ export function resolveSubagentAttribution(projects: ProjectSummary[], scanComma
     const resolved: ResolvedChild[] = []
     for (const child of direct) {
       if (claimed.has(child.sessionId) || selfLinks(child) || ambiguous.has(providerSessionKey(child))) continue
-      resolved.push(resolveChild(parent, buildChildFold(child, index, claimed, ambiguous, scanCommands)))
+      resolved.push(resolveChild(parent, buildChildFold(child, index, claimed, ambiguous, scanCommands, descriptions)))
     }
     if (resolved.length) out.set(k, resolved)
   }
@@ -1161,7 +1171,8 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
     sessions: Set<string>; ownSessions: Set<string>; foldedRuns: number; firstStarted: string; lastEnded: string
     models: Map<string, number>; categories: Map<string, number>
   }>()
-  const attribution = resolveSubagentAttribution(projects)
+  const descriptions = new Map<string, string>()
+  const attribution = resolveSubagentAttribution(projects, true, descriptions)
   const signals = new Map<string, PrSignals>()
   const sig = (url: string): PrSignals => {
     let s = signals.get(url)
@@ -1283,7 +1294,7 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
     }
   }
 
-  const scan = scanPrCommands(projects)
+  const scan = scanPrCommands(projects, descriptions)
   const byNumber = new Map<number, string[]>()
   for (const url of byUrl.keys()) {
     const pr = prParts(url)
@@ -1478,7 +1489,7 @@ const STATE_EVENTS = new Set(['merge', 'close', 'ready', 'reopen'])
 // Every push and state change (merge, close, ready, reopen) in range, from every
 // session. A bare `git push` in a subagent run pushes the branch it last pushed
 // by name; a top-level session moves between checkouts too freely to assume that.
-function scanPrCommands(projects: ProjectSummary[]): PrCommandScan {
+function scanPrCommands(projects: ProjectSummary[], descriptions: Map<string, string>): PrCommandScan {
   const out: PrCommandScan = { pushes: [], events: [] }
   for (const project of projects) for (const session of project.sessions) {
     const side = !!session.isSidechain
@@ -1491,7 +1502,7 @@ function scanPrCommands(projects: ProjectSummary[]): PrCommandScan {
       if (Number.isNaN(ms)) continue
       for (const cmd of cmds) {
         for (const branches of pushes(cmd)) {
-          if (side && mentioned === undefined) mentioned = namedPrNumber(agentDescriptionOf(session))
+          if (side && mentioned === undefined) mentioned = namedPrNumber(agentDescriptionOf(session, descriptions))
           if (side && branches.length) upstream = branches.at(-1)
           out.pushes.push({ ms, branches: branches.length ? branches : upstream ? [upstream] : [], mentioned: mentioned ?? null })
         }

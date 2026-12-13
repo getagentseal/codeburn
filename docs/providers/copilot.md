@@ -48,9 +48,63 @@ names the project), and write no `assistant_usage_events` rows. Copilot CLI
 1.0.8x writes the same shape.
 
 - **No per-turn tokens.** `assistant.message` has no `outputTokens`, and
-  `assistant.turn_start` / `turn_end` carry only ids. Each `assistant.message`
-  is one model request and counts as one call with zero tokens (`apiCallId`
-  is per request; 10 messages = `requests.count` 10 on the real session).
+  `assistant.turn_start` / `turn_end` carry only ids. Each API call counts as
+  one call with zero tokens: `assistant.message` events sharing an `apiCallId`
+  are one call, carrying the tools, shell commands and skills of all its events
+  in order (10 calls = `requests.count` 10 on the real session). An event with
+  no `apiCallId` is a call of its own.
+- **One turn per prompt.** Calls sharing an `interactionId` (one per user
+  prompt; helper calls carry their parent prompt's) are one turn with that
+  prompt's text, even when its `user.message` is written after its first call.
+  A different `user.message` with the same id after calls of the first starts
+  a new turn; a resumed session replaying the same message does not. A call without one is a turn of its own. VS Code transcripts keep one call and one
+  turn per message.
+- **Grouped at serve time.** The cache holds one call per `assistant.message`
+  event with only that event's output and tools, plus its `apiCallId` and its
+  prompt (`interactionId`, with a count of reuses). Events become calls and
+  calls become turns when a report is served, so the figures do not depend on
+  how often or in what order a growing or shrinking journal was read. Under a
+  date range only the events inside it join their call, so two adjacent ranges
+  split a call's output between them and lose none. The part without the
+  call's first event keeps its tokens and cost but does not count as a call. Events cached by an older
+  parser carry no ids and serve as before until their journal is read again.
+- **Tool steps.** Each request in `assistant.message.toolRequests` is one entry
+  of the call's tools and tool sequence, in request order, under the common
+  name: `view` and `read_file` are `Read`, `edit` is `Edit`, `create` is
+  `Write`, `bash` is `Bash`, and the rest keep the names the reader already
+  gave them; calls cached under the old names serve under the common ones.
+  `view`, `edit` and `create` keep their `path`, `read_file`
+  its `filePath`, and `bash` its `command` (cut at 16,000 characters, as Claude
+  Code commands are); other tools keep only their name. The `bash` command
+  names still feed the shell command breakdown.
+- **Step outcomes.** `tool.execution_start` and `tool.execution_complete` are
+  matched to their request by `toolCallId` and read onto the request's call,
+  so a re-read of a growing journal equals a fresh read. A step started at its
+  start event and ran until its complete event. It failed when `success` is
+  false, labelled `denied` or `failure` from `error.code`, or when
+  `shellExecution.exitCode` is not 0, labelled `non-zero exit` with the code;
+  each failed step counts as a tool error. The step keeps the length of
+  `result.content`. Edit and create completions add `toolTelemetry.metrics`
+  `linesAdded` and `linesRemoved` to the call. A request with no complete event
+  has neither a length nor a failure. Neither the result text nor
+  `error.message` is stored. A malformed tool event loses only that step's
+  detail.
+- **Folder, branch and title.** The session's working directory is
+  `session.start` `context.cwd`, else `workspace.yaml` `cwd`; the project name
+  is still the folder's name. Because a CLI session carries its folder, sync
+  sends the folder's last part as the project name (`ai.project`) and checks
+  the folder against proxy paths for `ai.subscription_covered`, as it does for
+  every other tool that records a folder, and the files its edits name count
+  in the reworked-files list. Each call carries the branch in force when it
+  was made: `context.branch`, replaced by a later `session.context_changed`
+  branch. The title is the store's `sessions.summary`, else the first line of
+  `workspace.yaml` `name`, trimmed and cut to 200 characters like a Claude Code
+  title. A paired store row's `duration_ms` is its journal call's generation
+  time.
+- **Helpers and aborts.** A message with a top-level `agentId` is a helper
+  call; its type is the `agentType` of the `subagent.started` whose
+  `toolCallId` equals the message's `parentToolCallId`. An `abort` with reason
+  `user_initiated` marks the last call of the turn it names as interrupted.
 - **Exact after the session ends.** The `session.shutdown` rollup is the only
   token record. When no `assistant.message` in a leg carried `outputTokens`, the
   rollup call carries that leg's output as well as input and cache. It also
@@ -184,9 +238,13 @@ see the #927 ruling in `src/session-cache.ts`).
   loss.
 - **Behavioral weight.** Rollups and residuals are aggregate accounting: tokens
   and cost count, but never api-call / model-call / turn weight. A store row
-  pairs with its per-turn call by timestamp adjacency (2-minute window,
-  computed over the full serve set); only unpaired rows — crash-recovered,
-  store-only requests — count as calls. The same pairing decides output
+  pairs with its session-state journal call by timestamp adjacency (2-minute
+  window, in order, one to one, computed over the full serve set). A call
+  streamed as several events is one candidate, stamped at its first event.
+  VS Code chat-session requests of the same id never pair, so an agent-host
+  session with a chat-session journal serves its rows' tokens. Trace calls
+  pair as before. Only unpaired rows (crash-recovered,
+  store-only requests) count as calls. The same pairing decides output
   ownership (above). A mis-pair can count one request's output twice, which
   needs an older-CLI crash row inside another request's 2-minute window.
 - **Failure semantics.** True absence (ENOENT, no sqlite driver, `no such
@@ -213,8 +271,11 @@ see the #927 ruling in `src/session-cache.ts`).
 - **Billing metadata.** Each row's `total_nano_aiu` and `request_multiplier`
   are captured onto the cached call when the store's schema has them (older
   stores parse identically without). Plan math sums finite `nanoAiu` into
-  Copilot AI credits (`codeburn plan set copilot-pro`). Billing-grade cost
-  rewrite of every report is still upstream #890.
+  Copilot AI credits (`codeburn plan set copilot-pro`). At serve time a row
+  with `total_nano_aiu` > 0 costs that amount (credits × $0.01, as chat-session
+  requests do), and the journal call it pairs with adds no cost. A row with
+  null or 0 is priced from its tokens. This holds for cached rows whose store
+  is gone too.
 
   These CLI session-store rows, the `session.shutdown` rollup's
   `totalNanoAiu` (CLI and VS Code agent host) and `copilotCredits` on VS Code
@@ -476,6 +537,20 @@ which host answered in the Copilot connection row. `CopilotHostEndpoint`
 (macOS) and the exported helpers in `src/quota/copilot.ts` (CLI) hold the
 derivation and the host pick.
 
+## Session view
+
+`codeburn sessions --id <id> --why` and the desktop Sessions view open a Copilot session from CodeBurn's stored session data, read through `src/providers/copilot-session-why.ts`, which builds it with the same code as the Antigravity view (`src/stored-session-why.ts`). A session the cache does not hold yet is read in memory the way a refresh of Copilot serves it. Nothing is written to or deleted from the cache folder either way. Titles, prompts, tool names, file paths and shell commands pass through the same secret masking as Claude Code step labels.
+
+- **Totals** are the session's calls as the report serves them: the events of one API call are one call, the calls of one prompt one turn, and a store row paired with a call of the same prompt shows as that call, with the row's tokens and cost on it. A helper's calls are counted under the helper, so the session's cost, calls and tokens plus its helpers' equal the report's, and the same holds for each prompt.
+- **Turns** are the stored turns with their stored prompt, cut and masked as in the Antigravity view. Each call is a model step with its model, cost and tokens, running for the request time of its store row (`duration_ms`). Its tools follow it in request order under their common names, with the file a read, edit or create names, or a shell step's command shown as the Claude Code view shows one (its label and `detail.command`, masked). Tool output and error text are never shown.
+- **Times:** a tool step runs from its `tool.execution_start` for the time to its `tool.execution_complete`; a step with no recorded start or end has no length (`end = start`). A call with no readable time sits at the start of its prompt.
+- **Failed** steps are marked one by one, with `error.exitCode` the recorded exit code (or null) and `error.cause` one of `denied`, `failure` or `non-zero exit`.
+- **Result size:** a step's `resultChars` is the length of its `result.content`.
+- **Helpers:** each helper run is one helper under the prompt that started it, with its type, models, calls, cost and its own steps, drawn from its first call as in the Antigravity view. A helper call names its run by an opaque id stored on the call (a hash of the starting request's id); no helper prompt or task is stored or shown.
+- **Stopped steps:** in a call a user abort marked interrupted, a step that started and never completed is failed with `error.cause` `interrupted` and no exit code. Its other steps and other calls are unchanged.
+- **Compactions** are listed under the prompt that owns the first call after them (its own calls or its helpers'), if that prompt had started by then, else under the last prompt started by then. A prompt starts at the earlier of its `user.message` time, which its first call stores, and its first call. Sources: a store row with `initiator` `compaction`, else a `session.compaction_complete` with `success: true`; each row stands for the nearest such event within two minutes, one to one. A turn of store rows only is no prompt. The stamps reach the view only, not the served calls. A CLI session's first journal call stores the stamp of each such event; nothing else of the event is kept.
+- **Findings:** costly prompts, tool-heavy prompts, re-reading, helpers, idle gaps and slow model calls, as in the Antigravity view. Idle gaps are not produced in a prompt that ran a helper.
+
 ## Caching
 
 None for the JSONL sources. The OTel and session-store sources use the durable cache (see above).
@@ -518,6 +593,10 @@ See `copilot.ts:176-213`.
 - **Pairing is ambiguous inside the 2-minute window.** A crash-only row within
   two minutes of a request whose own row is missing can pair against it,
   under-counting `apiCalls` by one. Tokens stay exact.
+- **A session with both usage rows and trace records may count input
+  twice.** Trace calls and store rows of the same session id both serve their
+  input; this is unchanged by the call, turn and cost rules and waits on real
+  trace data to confirm.
 - **A model string that cannot match its rollup's** (the empty-model `unknown`
   key) is invisible to per-model reconciliation, so both representations serve:
   over-serve, never lose.

@@ -383,3 +383,121 @@ describe('pi and omp re-derive after forks stopped counting copied history (v83)
     expect(hydrated.pendingRederive).toBeUndefined()
   })
 })
+
+describe('copilot re-derives after the events of one API call became one call (v86)', () => {
+  it('lets a settled copilot day shrink to the fresh call count, and guards the rest', async () => {
+    const settled = toDateString(new Date(Date.now() - 10 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    const slice = (calls: number) => ({ ...day(settled, calls).providers.grok!, calls })
+    const entry = (calls: number): DailyEntry => ({
+      ...day(settled, 2 * calls),
+      calls: 2 * calls,
+      providers: { copilot: slice(calls), claude: slice(calls) },
+      models: {},
+    })
+    await writeFile(join(cacheRoot, 'daily-cache.v85.json'), JSON.stringify({
+      version: 85,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [entry(5)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+
+    const hydrated = await ensureCacheHydrated(async () => [], () => [entry(3)], 'cfg', () => true)
+
+    const settledDay = hydrated.days.find(d => d.date === settled)!
+    expect(settledDay.providers.copilot?.calls).toBe(3)
+    expect(settledDay.providers.claude?.calls).toBe(5)
+    expect(hydrated.pendingRederive).toBeUndefined()
+  })
+})
+
+describe('antigravity re-derives after failed prompts became calls and folders came from steps (v89)', () => {
+  it('lets a settled antigravity day take the fresh call count, and guards the rest', async () => {
+    const settled = toDateString(new Date(Date.now() - 10 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    const slice = (calls: number) => ({ ...day(settled, calls).providers.grok!, calls })
+    const entry = (calls: number): DailyEntry => ({
+      ...day(settled, 2 * calls),
+      calls: 2 * calls,
+      providers: { antigravity: slice(calls), claude: slice(calls) },
+      models: {},
+    })
+    await writeFile(join(cacheRoot, 'daily-cache.v88.json'), JSON.stringify({
+      version: 88,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [entry(5)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+
+    const hydrated = await ensureCacheHydrated(async () => [], () => [entry(3)], 'cfg', () => true)
+
+    const settledDay = hydrated.days.find(d => d.date === settled)!
+    expect(settledDay.providers.antigravity?.calls).toBe(3)
+    expect(settledDay.providers.claude?.calls).toBe(5)
+    expect(hydrated.pendingRederive).toBeUndefined()
+  })
+})
+
+describe('copilot days are rebuilt when CLI calls gained their tool steps (v90)', () => {
+  it('replaces a settled copilot day\'s categories and turn counts, with calls, tokens and cost unchanged', async () => {
+    const settled = toDateString(new Date(Date.now() - 10 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    const entry = (category: string, editTurns: number, oneShotTurns: number): DailyEntry => {
+      const base = day(settled, 4)
+      const slice = { ...base.providers.grok!, calls: 3, editTurns, oneShotTurns, categories: { [category]: { turns: 2, cost: 4, editTurns, oneShotTurns } } }
+      return { ...base, calls: 3, editTurns, oneShotTurns, providers: { copilot: slice }, categories: { [category]: { turns: 2, cost: 4, editTurns, oneShotTurns } } } as DailyEntry
+    }
+    await writeFile(join(cacheRoot, 'daily-cache.v89.json'), JSON.stringify({
+      version: 89,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [entry('exploration', 0, 0)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+
+    const hydrated = await ensureCacheHydrated(async () => [], () => [entry('coding', 2, 1)], 'cfg', () => true)
+
+    const rebuilt = hydrated.days.find(d => d.date === settled)!
+    expect(rebuilt.providers.copilot?.categories).toEqual({ coding: { turns: 2, cost: 4, editTurns: 2, oneShotTurns: 1 } })
+    expect([rebuilt.providers.copilot?.editTurns, rebuilt.providers.copilot?.oneShotTurns]).toEqual([2, 1])
+    expect([rebuilt.calls, rebuilt.cost, rebuilt.inputTokens, rebuilt.outputTokens]).toEqual([3, 4, 100, 20])
+    expect(rebuilt.carried).toBeUndefined()
+  })
+})
+
+describe('copilot days are rebuilt when a store compaction row stopped forming its own turn (v91)', () => {
+  it('replaces a settled copilot day\'s turn counts, with calls, tokens and cost unchanged', async () => {
+    const settled = toDateString(new Date(Date.now() - 10 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    const entry = (turns: number): DailyEntry => {
+      const base = day(settled, 4)
+      const categories = { coding: { turns, cost: 4, savingsUSD: 0, editTurns: 0, oneShotTurns: 0 } }
+      return { ...base, calls: 3, providers: { copilot: { ...base.providers.grok!, calls: 3, categories } }, categories } as DailyEntry
+    }
+    await writeFile(join(cacheRoot, 'daily-cache.v90.json'), JSON.stringify({
+      version: 90,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [entry(3)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+
+    const hydrated = await ensureCacheHydrated(async () => [], () => [entry(2)], 'cfg', () => true)
+
+    const rebuilt = hydrated.days.find(d => d.date === settled)!
+    expect(rebuilt.providers.copilot?.categories?.coding?.turns).toBe(2)
+    expect([rebuilt.calls, rebuilt.cost, rebuilt.inputTokens, rebuilt.outputTokens]).toEqual([3, 4, 100, 20])
+    expect(rebuilt.carried).toBeUndefined()
+    expect(hydrated.pendingRederive).toBeUndefined()
+  })
+})

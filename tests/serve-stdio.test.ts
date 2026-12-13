@@ -340,6 +340,12 @@ describe('codeburn serve --stdio', () => {
     }
   }, 60_000)
 
+  it('serves the desktop overview argv that leaves out the pull request list', async () => {
+    const res = await request(353, ['status', '--format', 'menubar-json', '--period', 'today', '--no-timeline', '--no-optimize', '--no-pull-requests'])
+    expect(res).toMatchObject({ ok: true })
+    expect((JSON.parse(res['output'] as string) as { current: Record<string, unknown> }).current).not.toHaveProperty('pullRequests')
+  }, 60_000)
+
   // `report` is the interactive dashboard on every format but json, and a TUI
   // inside a child whose stdout is the wire would write frames nobody can read.
   // Only its JSON form is servable; the rest is refused and falls back to a

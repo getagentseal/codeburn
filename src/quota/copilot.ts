@@ -298,7 +298,7 @@ export async function fetchCopilotQuota(options: Partial<CopilotDeps> & { signal
     if (response.status === 429) {
       const raw = response.headers.get('Retry-After')
       const seconds = raw === null ? NaN : Number(raw)
-      return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
+      return { quota: { ...empty('transientFailure'), rateLimited: true }, retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
     }
     if (!response.ok) {
       return {
@@ -311,6 +311,7 @@ export async function fetchCopilotQuota(options: Partial<CopilotDeps> & { signal
     return { quota: decodeCopilotUsage(await response.json(), apiHost) }
   } catch (error) {
     console.warn(`Copilot quota unavailable from ${apiHost}: ${sanitizeError(error)}`)
+    if (error instanceof SyntaxError) return { quota: { ...empty('transientFailure'), reason: 'unreadableAnswer' as const } }
     return { quota: empty('transientFailure', [`Could not reach ${apiHost}: ${sanitizeError(error)}`]) }
   }
 }

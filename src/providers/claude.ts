@@ -22,6 +22,10 @@ function expandHome(p: string): string {
   return p
 }
 
+export function resolveClaudeConfigDir(p: string): string {
+  return resolve(expandHome(p.trim()))
+}
+
 function dedupeResolved(paths: string[]): string[] {
   const seen = new Set<string>()
   const out: string[] = []
@@ -104,7 +108,7 @@ async function configuredClaudeConfigDirs(): Promise<string[]> {
       .split(pathDelimiter)
       .map(s => s.trim())
       .filter(s => s.length > 0)
-      .map(s => resolve(expandHome(s)))
+      .map(resolveClaudeConfigDir)
     if (dirs.length > 0) return dedupeResolved(dirs)
   }
   const single = process.env['CLAUDE_CONFIG_DIR']
@@ -117,7 +121,7 @@ async function configuredClaudeConfigDirs(): Promise<string[]> {
   if (Array.isArray(config.claudeConfigDirs)) {
     const dirs = config.claudeConfigDirs
       .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-      .map(s => resolve(expandHome(s.trim())))
+      .map(resolveClaudeConfigDir)
     if (dirs.length > 0) return dedupeResolved(dirs)
   }
 
