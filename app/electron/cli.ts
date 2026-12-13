@@ -6,7 +6,7 @@ import { delimiter, dirname, isAbsolute, join } from 'node:path'
 // Runs entirely in the Electron main process. This module must NOT import
 // `electron` so it stays unit-testable in a plain node environment.
 
-export type CliErrorKind = 'not-found' | 'nonzero' | 'bad-json' | 'timeout' | 'too-large' | 'bad-args'
+export type CliErrorKind = 'not-found' | 'nonzero' | 'bad-json' | 'timeout' | 'too-large' | 'bad-args' | 'superseded'
 export type ActionResult = { ok: boolean; stdout: string; stderr: string; code: number | null }
 
 /**
@@ -107,6 +107,11 @@ const MAX_SERVE_FRAME_BYTES = 4 * MAX_OUTPUT_BYTES
 class ServeAnswerTooLarge extends CliError {
   constructor() { super('too-large', `codeburn serve produced more than ${MAX_OUTPUT_BYTES} bytes`) }
 }
+/** A background read whose selection left the screen before it was sent. Not a
+ *  failure: nothing ran, so nothing retries, falls back or counts it. */
+export class Superseded extends CliError {
+  constructor() { super('superseded', 'codeburn read superseded') }
+}
 // A cold-cache CLI spawn costs seconds at ~120% CPU; letting every poll +
 // prefetch launch at once saturates the machine. Cap how many children run
 // concurrently — the rest queue and drain as slots free (interactive first).
@@ -114,7 +119,9 @@ const MAX_CONCURRENT_CLI = 2
 
 // Every live child so `before-quit` can reap them (Electron does not on macOS).
 const activeChildren = new Set<ChildProcess>()
-const readInflight = new Map<string, Promise<unknown>>()
+type Lane = { priority: SpawnPriority; stale?: () => boolean }
+// `join` answers false when the waiting read it would share was just dropped.
+const readInflight = new Map<string, { flight: Promise<unknown>; join?: (lane: Lane) => boolean }>()
 // Successful mutations advance the epoch before their promise resolves. A read
 // begun against older config may still settle for its original caller, but can
 // never be reused by the post-mutation refetch or delete that newer flight.
@@ -768,6 +775,19 @@ type PendingServeRequest = {
   onStderr?: (chunk: string) => void
 }
 
+type QueuedServeRequest = {
+  args: string[]
+  timeoutMs: number
+  onStderr?: (chunk: string) => void
+  /** One per background caller; the read is dropped only when all of them are stale. */
+  stales: Array<() => boolean>
+  dropped?: true
+  resolve: (v: unknown) => void
+  reject: (e: Error) => void
+}
+
+const neverStale = () => false
+
 class ServeClient {
   private child: ReturnType<typeof spawn> | null = null
   private pending = new Map<number, PendingServeRequest>()
@@ -779,7 +799,9 @@ class ServeClient {
   private bufferBytes = 0
   private warmed = false
   private destroyed = false
-  private requestTail: Promise<void> = Promise.resolve()
+  private sending = false
+  private interactive: QueuedServeRequest[] = []
+  private background: QueuedServeRequest[] = []
   private idleTimer: NodeJS.Timeout | undefined
   // The renderer stops polling while the window is hidden, so an idle resident
   // would otherwise hold its parsed cache (GBs on a large corpus) forever. After
@@ -974,14 +996,49 @@ class ServeClient {
     this.start()
   }
 
-  request(args: string[], timeoutMs: number, onStderr?: (chunk: string) => void): Promise<unknown> {
-    // The stdio server is deliberately serial. Mirror that contract client-side
-    // so queued calls do not start their timers while a cold request is still
-    // hydrating the cache in front of them.
-    const run = () => this.requestNow(args, timeoutMs, onStderr)
-    const result = this.requestTail.then(run, run)
-    this.requestTail = result.then(() => undefined, () => undefined)
-    return result
+  // The stdio server is deliberately serial. Mirror that contract client-side
+  // so queued calls do not start their timers while a cold request is still
+  // hydrating the cache in front of them. Two lanes: whenever the child frees,
+  // the oldest interactive request goes before any background one.
+  request(args: string[], timeoutMs: number, onStderr: ((chunk: string) => void) | undefined, lane: Lane): { result: Promise<unknown>; join: (lane: Lane) => boolean } {
+    let entry!: QueuedServeRequest
+    const result = new Promise<unknown>((resolve, reject) => {
+      entry = { args, timeoutMs, onStderr, stales: [lane.stale ?? neverStale], resolve, reject }
+    })
+    ;(lane.priority === 'background' ? this.background : this.interactive).push(entry)
+    this.pump()
+    return { result, join: next => this.join(entry, next) }
+  }
+
+  /** A same-argv caller joined a request. An interactive one takes a waiting
+   *  background read into its own lane; a background one adds its own
+   *  selection to the ones keeping it alive. */
+  private join(entry: QueuedServeRequest, lane: Lane): boolean {
+    if (entry.dropped) return false
+    const at = this.background.indexOf(entry)
+    if (at < 0) return true
+    if (lane.priority === 'background') entry.stales.push(lane.stale ?? neverStale)
+    else {
+      this.background.splice(at, 1)
+      this.interactive.push(entry)
+    }
+    return true
+  }
+
+  private pump(): void {
+    this.background = this.background.filter(entry => {
+      if (!entry.stales.every(stale => stale())) return true
+      entry.dropped = true
+      entry.reject(new Superseded())
+      return false
+    })
+    if (this.sending) return
+    const next = this.interactive.shift() ?? this.background.shift()
+    if (!next) return
+    this.sending = true
+    this.requestNow(next.args, next.timeoutMs, next.onStderr)
+      .then(next.resolve, next.reject)
+      .finally(() => { this.sending = false; this.pump() })
   }
 
   private requestNow(args: string[], timeoutMs: number, onStderr?: (chunk: string) => void): Promise<unknown> {
@@ -1165,7 +1222,7 @@ function isServeCompatibleEnv(extraEnv?: NodeJS.ProcessEnv): boolean {
 
 export function spawnCli(
   args: string[],
-  opts: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority } = {},
+  opts: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority; stale?: () => boolean } = {},
 ): Promise<unknown> {
   if (shuttingDown) return Promise.reject(new CliError('nonzero', 'codeburn is shutting down'))
   const target = resolveTarget()
@@ -1180,12 +1237,12 @@ export function spawnCli(
   const generation = readGeneration
   const key = JSON.stringify([generation, spec.bin, ...spec.args])
   const existing = readInflight.get(key)
+  const priority = opts.priority ?? 'interactive'
+  const lane: Lane = priority === 'background' ? { priority, stale: opts.stale } : { priority }
   // A same-cadence re-poll during a slow cold warmup coalesces onto the one
   // in-flight child (which already carries onStderr); no second cold parse.
   // Coalesced calls settle here, BEFORE queueing, so they never hold a slot.
-  if (existing) return existing
-
-  const priority = opts.priority ?? 'interactive'
+  if (existing && existing.join?.(lane) !== false) return existing.flight
 
   // Serve fast-path: the child is started once at app startup. It accepts the
   // first real query before its ready frame, making that request the single
@@ -1199,11 +1256,12 @@ export function spawnCli(
     // crashing binary from being respawned on every poll.
     if (serve && !serve.isRunning() && !serve.disabled()) serve.start()
     if (serve?.isRunning()) {
-      const flight = serve.request(args, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, opts.onStderr)
+      const { result, join } = serve.request(args, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, opts.onStderr, lane)
+      const flight = result
         .catch(err => {
           // App shutdown is terminal: never turn rejected resident requests
           // into brand-new one-shot children after killAll() has reaped them.
-          if (serve.isDestroyed() || err instanceof ServeAnswerTooLarge) throw err
+          if (serve.isDestroyed() || err instanceof ServeAnswerTooLarge || err instanceof Superseded) throw err
           return runScheduledCli(
             spec,
             args[0] ?? '',
@@ -1212,8 +1270,8 @@ export function spawnCli(
             opts.onStderr,
           )
         })
-        .finally(() => { readInflight.delete(key) })
-      readInflight.set(key, flight)
+        .finally(() => { if (readInflight.get(key)?.flight === flight) readInflight.delete(key) })
+      readInflight.set(key, { flight, join })
       return flight
     }
   }
@@ -1226,7 +1284,7 @@ export function spawnCli(
     opts.onStderr,
   )
     .finally(() => { readInflight.delete(key) })
-  readInflight.set(key, flight)
+  readInflight.set(key, { flight })
   return flight
 }
 

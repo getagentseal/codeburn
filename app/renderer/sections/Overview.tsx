@@ -1096,7 +1096,7 @@ export function OverviewContent({
   const [yieldGateKey, setYieldGateKey] = useState<string | null>(null)
   const nextYieldGateKey = overviewSettled || yieldGateKey === yieldKey ? yieldKey : null
   if (nextYieldGateKey !== yieldGateKey) setYieldGateKey(nextYieldGateKey)
-  const yieldReport = usePolled<YieldJsonReport>(() => codeburn.getYield(period, provider), [period, provider, refreshToken], { enabled: detailsReady && yieldGateKey === yieldKey, memoKey: yieldKey, cadence: { slowMs: YIELD_SLOW_MS } })
+  const yieldReport = usePolled<YieldJsonReport>(() => codeburn.getYield(period, provider, undefined, true), [period, provider, refreshToken], { enabled: detailsReady && yieldGateKey === yieldKey, memoKey: yieldKey, cadence: { slowMs: YIELD_SLOW_MS } })
   // Daily tier: the live poll runs --no-optimize, so the coach figures below
   // come from the on-disk scan for this exact scope, with their age on screen.
   const optimizeSnapshot = useOptimizeSnapshot(

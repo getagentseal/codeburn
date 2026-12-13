@@ -17,7 +17,8 @@ vi.mock('electron', () => ({
 
 import { createApplicationMenuTemplate, createBeforeQuitHandler, createBridgeHandlers, createQuitPath, externalUrlToOpen, handOffUpdate, readProjectFilter, writeProjectFilter } from './main'
 import { createAutoUpdateChecker, type Updater } from './auto-update'
-import { CliError } from './cli'
+import { CliError, Superseded } from './cli'
+import { FORWARDED_METHODS } from '../renderer/vscode/channels'
 import { Telemetry } from './telemetry'
 
 function fakeSpawn(result: unknown = { current: { cost: 12.34 } }) {
@@ -69,6 +70,7 @@ const CHANNELS = [
   'codeburn:setProjectFilter',
   'codeburn:getUnfilteredProjects',
   'codeburn:setTransientProject',
+  'codeburn:setSelection',
   'codeburn:getLanguage',
   'codeburn:setLanguage',
   'codeburn:getCursorSync',
@@ -664,6 +666,94 @@ describe('createBridgeHandlers (cold-start warmup)', () => {
     expect(opts[2]?.priority).toBe('background')
   })
 
+  it('stamps background reads with the selection on screen, and never gives the poll a stale check', async () => {
+    const opts: Array<Record<string, unknown> | undefined> = []
+    const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return { current: { cost: 1 } } })
+    const handlers = createBridgeHandlers(base({ spawnCli, emitProgress: vi.fn() }))
+    const isStale = (o: Record<string, unknown> | undefined) => (o?.stale as () => boolean)()
+
+    await handlers['codeburn:setSelection']!('week', 'all')
+    await handlers['codeburn:getOverview']!('week', 'all')
+    await handlers['codeburn:getYield']!('week', 'all', undefined, true)
+    await handlers['codeburn:getOptimizeSnapshot']!('week', 'all')
+    await handlers['codeburn:getOverview']!('week', 'claude', undefined, null, true)
+    await handlers['codeburn:getOverview']!('week', 'all')
+    const [coldPoll, yieldRead, snapshot, prefetch, warmPoll] = opts
+    const background = [yieldRead, snapshot, prefetch]
+
+    expect(background.map(o => o?.priority)).toEqual(['background', 'background', 'background'])
+    expect(background.map(isStale)).toEqual([false, false, false])
+    expect(coldPoll?.stale).toBeUndefined()
+    expect(warmPoll?.stale).toBeUndefined()
+
+    await handlers['codeburn:setSelection']!('month', 'all')
+    expect(background.map(isStale)).toEqual([true, true, true])
+    await handlers['codeburn:setSelection']!('week', 'all')
+    expect(background.map(isStale)).toEqual([false, false, false])
+    await handlers['codeburn:setSelection']!('week', 'all', { from: '2026-07-01', to: '2026-07-11' })
+    expect(background.map(isStale)).toEqual([true, true, true])
+    await handlers['codeburn:setSelection']!('week', 'all')
+
+    // The project scope is part of the selection too.
+    await handlers['codeburn:setTransientProject']!('/work/app')
+    expect(background.map(isStale)).toEqual([true, true, true])
+  })
+
+  it('keeps the lifetime pull request hint across period and range changes, but not across a tool or project change', async () => {
+    const opts: Array<Record<string, unknown> | undefined> = []
+    const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return { current: { cost: 1 } } })
+    const handlers = createBridgeHandlers(base({ spawnCli, emitProgress: vi.fn() }))
+    await handlers['codeburn:getOverview']!('week', 'all')
+
+    await handlers['codeburn:setSelection']!('week', 'all')
+    await handlers['codeburn:getOverview']!('lifetime', 'all', undefined, undefined, true, undefined, true)
+    const hint = opts.at(-1)!.stale as () => boolean
+
+    await handlers['codeburn:setSelection']!('month', 'all')
+    expect(hint()).toBe(false)
+    await handlers['codeburn:setSelection']!('month', 'all', { from: '2026-07-01', to: '2026-07-11' })
+    expect(hint()).toBe(false)
+    await handlers['codeburn:setSelection']!('month', 'claude')
+    expect(hint()).toBe(true)
+    await handlers['codeburn:setSelection']!('week', 'all')
+    expect(hint()).toBe(false)
+    await handlers['codeburn:setTransientProject']!('/work/app')
+    expect(hint()).toBe(true)
+  })
+
+  it('drops per-tool lifetime warm-ups when the period changes, but keeps the lifetime pull request hint', async () => {
+    const opts: Array<Record<string, unknown> | undefined> = []
+    const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return { current: { cost: 1 } } })
+    const handlers = createBridgeHandlers(base({ spawnCli, emitProgress: vi.fn() }))
+    await handlers['codeburn:getOverview']!('week', 'all')
+
+    await handlers['codeburn:setSelection']!('lifetime', 'all')
+    await handlers['codeburn:getOverview']!('lifetime', 'claude', undefined, undefined, true)
+    const warmClaude = opts.at(-1)!.stale as () => boolean
+    await handlers['codeburn:getOverview']!('lifetime', 'codex', undefined, undefined, true)
+    const warmCodex = opts.at(-1)!.stale as () => boolean
+    await handlers['codeburn:getOverview']!('lifetime', 'all', undefined, undefined, true, undefined, true)
+    const hint = opts.at(-1)!.stale as () => boolean
+    expect([warmClaude(), warmCodex(), hint()]).toEqual([false, false, false])
+
+    await handlers['codeburn:setSelection']!('week', 'all')
+    expect([warmClaude(), warmCodex(), hint()]).toEqual([true, true, false])
+  })
+
+  it('drops nothing for a host that never reports a selection, as the IDE host does not', async () => {
+    const opts: Array<Record<string, unknown> | undefined> = []
+    const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return [] })
+    const handlers = createBridgeHandlers(base({ spawnCli }))
+
+    await handlers['codeburn:getYield']!('week', 'all', undefined, true)
+    await handlers['codeburn:setTransientProject']!('/work/app')
+    await handlers['codeburn:getSessions']!('week', 'all', undefined, true)
+    await handlers['codeburn:getOptimizeSnapshot']!('week', 'all')
+
+    expect(opts.map(o => o && 'stale' in o)).toEqual([false, false, false])
+    expect(FORWARDED_METHODS).not.toContain('setSelection')
+  })
+
   it('classifies every first-click report warm as background without leaking the scheduler flag into argv', async () => {
     const calls: Array<{ args: string[]; opts?: Record<string, unknown> }> = []
     const spawnCli = vi.fn(async (args: string[], opts?: Record<string, unknown>) => {
@@ -886,6 +976,17 @@ describe('createBridgeHandlers (telemetry wiring)', () => {
     const coldStarts = telemetry.track.mock.calls.filter(([name]) => name === 'cold_start')
     expect(coldStarts.length).toBe(1)
     expect(coldStarts[0]![1]).toMatchObject({ timedOut: true })
+  })
+
+  it('answers a superseded read with its own kind, and tracks neither cli_error nor a cold start for it', async () => {
+    const telemetry = fakeTelemetry()
+    const handlers = createBridgeHandlers({ ...deps(telemetry), spawnCli: vi.fn(async () => { throw new Superseded() }) })
+    const superseded = { ok: false, error: { kind: 'superseded', message: 'codeburn read superseded' } }
+
+    expect(await handlers['codeburn:getYield']!('week', 'all', undefined, true)).toEqual(superseded)
+    expect(await handlers['codeburn:getOverview']!('week', 'claude', undefined, null, true)).toEqual(superseded)
+    expect(await handlers['codeburn:getOptimizeSnapshot']!('week', 'all')).toEqual(superseded)
+    expect(telemetry.track).not.toHaveBeenCalled()
   })
 
   it('tracks cli_error with the failing kind and the CLI subcommand (cmd = argv[0])', async () => {

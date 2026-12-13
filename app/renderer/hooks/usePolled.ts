@@ -489,7 +489,11 @@ export function usePolled<T>(
       })
       .catch(err => {
         if (epochRef.current !== epoch) return
-        setError(normalizeCliError(err))
+        const error = normalizeCliError(err)
+        // Dropped before it was sent, while this request is still the current
+        // one: no error, just ask again behind whatever is on screen now.
+        if (error.kind === 'superseded') { load(); return }
+        setError(error)
         setErrorKey(memoKey ?? null)
       })
       .finally(() => {

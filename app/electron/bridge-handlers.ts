@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { CliError, DESKTOP_COLD_TIMEOUT_MS, PROGRESS_LINE_PREFIX, type ActionResult, type SpawnPriority } from './cli'
+import { CliError, DESKTOP_COLD_TIMEOUT_MS, PROGRESS_LINE_PREFIX, Superseded, type ActionResult, type SpawnPriority } from './cli'
 import type { CompanionUpdateStatus } from './companion-update'
 import type { CompanionStatus, MenubarCompanion } from './menubar'
 import { NO_MAC_MENUBAR, type MacMenubar } from './mac-menubar'
@@ -424,7 +424,7 @@ function cliErrorProps(err: unknown, argv: readonly string[] | undefined, starte
 }
 
 export type Deps = {
-  spawnCli: (args: string[], opts?: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority }) => Promise<unknown>
+  spawnCli: (args: string[], opts?: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority; stale?: () => boolean }) => Promise<unknown>
   spawnCliAction: (args: string[], opts?: { timeoutMs?: number }) => Promise<ActionResult>
   resolveCodeburnPath: () => string | null
   getQuota: typeof getQuota
@@ -510,6 +510,19 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     // "=": the picked row alone, not the folders under it that are rows of their own.
     return filterArgs(transientProject ? scopeFilter([`=${transientProject}`])(filter) : filter)
   }
+  // The period, tool and range on screen, as the renderer last reported them.
+  // A host that never reports one (the IDE) never has background work dropped.
+  let selection: { period: string; provider: string; range: string } | null = null
+  let projectEpoch = 0
+  // `anyPeriod`: a read whose argv names no period or range of the screen's
+  // (the lifetime pull request hint) is not dropped when only those change.
+  const onScreen = (anyPeriod: boolean): string | null => selection === null
+    ? null
+    : JSON.stringify([projectEpoch, selection.provider, anyPeriod ? null : [selection.period, selection.range]])
+  const background = (anyPeriod = false): { priority: SpawnPriority; stale?: () => boolean } => {
+    const madeFor = onScreen(anyPeriod)
+    return madeFor === null ? { priority: 'background' } : { priority: 'background', stale: () => onScreen(anyPeriod) !== madeFor }
+  }
   const telemetry = deps.telemetry ?? null
   // The CLI lists providers it could not read on the payload; forwarded as enums only,
   // and the telemetry budget keeps it to one per provider per day.
@@ -569,17 +582,18 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     let argv: string[] | undefined
     const startedAt = Date.now()
     try {
-      const background = backgroundIndex !== undefined && args[backgroundIndex] === true
+      const isBackground = backgroundIndex !== undefined && args[backgroundIndex] === true
       // `background` is renderer scheduling metadata, not a CLI argument.
       argv = build(...(backgroundIndex === undefined ? args : args.slice(0, backgroundIndex)))
       const baseOpts = readOpts()
       return {
         ok: true,
-        value: await deps.spawnCli(argv, background
-          ? { ...(baseOpts ?? {}), priority: 'background' }
+        value: await deps.spawnCli(argv, isBackground
+          ? { ...(baseOpts ?? {}), ...background() }
           : baseOpts),
       }
     } catch (err) {
+      if (err instanceof Superseded) return { ok: false, error: toEnvelopeError(err) }
       const error = coldError(err)
       telemetry?.track('cli_error', cliErrorProps(err, argv, startedAt))
       return { ok: false, error }
@@ -649,12 +663,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     }
     const startedAt = Date.now()
     try {
-      // Background priority, which only applies to the one-shot fallback path:
-      // a serve-routed command (this one is `status`) is dispatched before
-      // priority is read, and the resident child answers strictly FIFO. So this
-      // does NOT let a click overtake it — it only keeps it out of the way when
-      // serve is unavailable.
-      const payload = await deps.spawnCli(argv, { ...(readOpts() ?? {}), priority: 'background' })
+      const payload = await deps.spawnCli(argv, { ...(readOpts() ?? {}), ...background() })
       const optimize = (payload as { optimize?: OptimizeBlock } | null)?.optimize
       if (!optimize || !Array.isArray(optimize.topFindings)) {
         return { ok: false, error: { kind: 'nonzero', message: 'No optimize findings in the payload.' } }
@@ -663,6 +672,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       if (deps.stateDir) writeOptimizeSnapshot(deps.stateDir, snapshot)
       return { ok: true, value: snapshot }
     } catch (err) {
+      if (err instanceof Superseded) return { ok: false, error: toEnvelopeError(err) }
       const error = coldError(err)
       telemetry?.track('cli_error', cliErrorProps(err, argv, startedAt))
       return { ok: false, error }
@@ -672,25 +682,26 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // `background` (renderer prefetch only) drops this fetch to background priority
   // so it yields the CLI's run slots to any interactive poll or click. Optional
   // and defaulting to interactive, so an older preload that omits it is unchanged.
-  const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string, pullRequests?: boolean) => {
+  const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, isBackground?: boolean, scope?: string, pullRequests?: boolean) => {
     coldStartBegan ??= Date.now()
-    const priority: SpawnPriority | undefined = background ? 'background' : undefined
+    const lane = isBackground ? background(period === 'lifetime' && !range && pullRequests === true) : undefined
     const startedAt = Date.now()
     let args: string[] | undefined
     try {
       args = buildOverviewArgs(period, provider, range, configSource, scope, false, pullRequests === true)
-      if (overviewWarmed) return { ok: true, value: trackProviderIssues(await deps.spawnCli(args, priority ? { priority } : undefined)) }
+      if (overviewWarmed) return { ok: true, value: trackProviderIssues(await deps.spawnCli(args, lane)) }
       const value = trackProviderIssues(await deps.spawnCli(args, {
         timeoutMs: WARMUP_TIMEOUT_MS,
         extraEnv: { CODEBURN_PROGRESS: '1' },
         onStderr: makeProgressReader(emitProgress),
-        ...(priority ? { priority } : {}),
+        ...lane,
       }))
       overviewWarmed = true
       emitProgress({ kind: 'done' })
       emitColdStart(false)
       return { ok: true, value }
     } catch (err) {
+      if (err instanceof Superseded) return { ok: false, error: toEnvelopeError(err) }
       const error = coldError(err)
       if (!overviewWarmed) emitColdStart(error.kind === 'timeout')
       telemetry?.track('cli_error', cliErrorProps(err, args ?? ['status'], startedAt))
@@ -869,9 +880,17 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
         return { ok: false, error: { kind: 'bad-args', message: 'invalid project path' } }
       }
       transientProject = projectPath
+      projectEpoch += 1
+      return { ok: true, value: undefined }
+    },
+    'codeburn:setSelection': async (period?: unknown, provider?: unknown, range?: unknown) => {
+      selection = typeof period === 'string' && typeof provider === 'string'
+        ? { period, provider, range: JSON.stringify(range ?? null) }
+        : null
       return { ok: true, value: undefined }
     },
     'codeburn:setProjectFilter': async (filter?: unknown) => {
+      projectEpoch += 1
       try { return { ok: true, value: writeProjectFilter(filter) } }
       catch (error) { return { ok: false, error: { kind: 'nonzero', message: sanitizeError(error) } } }
     },

@@ -1354,7 +1354,7 @@ describe('Overview', () => {
 
     rerender(<OverviewContent period="30days" provider="all" overview={polled(makePayload(new Date()))} ready />)
     await waitFor(() => expect(getYield).toHaveBeenCalledTimes(1))
-    expect(getYield).toHaveBeenCalledWith('30days', 'all')
+    expect(getYield).toHaveBeenCalledWith('30days', 'all', undefined, true)
   })
 })
 
