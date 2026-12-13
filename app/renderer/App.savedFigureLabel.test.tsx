@@ -205,4 +205,85 @@ describe('footer label for a figure restored from storage', () => {
     expect(screen.getAllByText('$1,015.00').length).toBeGreaterThan(0)
     expect(footerLabel()).toBe('refreshed just now')
   })
+
+  it('makes no claim for a saved report dated ahead of the clock', async () => {
+    saveReport(thirtyDays(), payload(800), new Date(2026, 11, 13, 18, 0))
+    render(<App />)
+    await settle()
+    expect(footerLabel()).toBe('refreshing…')
+  })
+})
+
+describe('requests around a figure restored from storage', () => {
+  function setVisibility(state: DocumentVisibilityState): void {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  }
+
+  async function advance(ms: number): Promise<void> {
+    for (let left = ms; left > 0; left -= 1000) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(Math.min(left, 1000)) })
+    }
+  }
+
+  afterEach(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+  })
+
+  it('keeps the revalidation of a saved period when the window is hidden and shown', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    saveReport(overviewMemoKey('all', 'week', null, null), payload(700), SAVED)
+    bridge.getOverview.mockImplementation((period: string) => new Promise(resolve =>
+      setTimeout(() => resolve(payload(period === 'week' ? 701 : 30)), period === 'week' ? 5000 : 300)))
+    render(<App />)
+    await advance(1000)
+    fireEvent.click(screen.getByRole('tab', { name: '7D' }))
+    await advance(1000)
+    expect(footerLabel()).toBe('as of 10:00 AM')
+    setVisibility('hidden')
+    await advance(1000)
+    setVisibility('visible')
+    await advance(6000)
+    expect(bridge.getOverview.mock.calls.filter(call => call[0] === 'week' && call[4] !== true)).toHaveLength(1)
+    expect(screen.getAllByText('$701.00').length).toBeGreaterThan(0)
+  })
+
+  it('never shows an older Pull requests copy as the fresh Overview', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    let calls = 0
+    let listPending = false
+    bridge.getOverview.mockImplementation((...args: unknown[]) => {
+      calls++
+      if (args[6] === true) return listPending ? new Promise(() => {}) : Promise.resolve(payload(500 + calls))
+      return Promise.resolve(payload(100 + calls))
+    })
+    const lean = () => bridge.getOverview.mock.calls.filter(call => call[6] !== true && call[4] !== true).length
+    render(<App />)
+    await advance(1000)
+    fireEvent.click(screen.getAllByText('Pull requests')[0])
+    await advance(1000)
+    fireEvent.click(screen.getAllByText('Overview')[0])
+    await advance(10 * 60_000)
+    const beforePoll = lean()
+    while (lean() === beforePoll) await advance(1000)
+    await advance(40_000)
+
+    listPending = true
+    fireEvent.click(screen.getAllByText('Pull requests')[0])
+    await advance(1000)
+    const onReturn = lean()
+    fireEvent.click(screen.getAllByText('Overview')[0])
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+
+    expect(lean() - onReturn).toBe(1)
+    expect(screen.queryByText('$502.00')).toBeNull()
+    expect(footerLabel()).toBe('refreshed just now')
+    expect(readOverviewHeadline(thirtyDays())?.cost).not.toBe(502)
+    await advance(58_000)
+    expect(lean() - onReturn).toBe(1)
+    await advance(3000)
+    expect(lean() - onReturn).toBe(2)
+  })
 })

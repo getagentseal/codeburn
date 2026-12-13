@@ -499,14 +499,16 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const leanForShell = withPullRequests && (!polledOverview.data || (polledMemoTimestamp(activeOverviewKey) ?? 0) > (polledMemoTimestamp(overviewPollKey) ?? 0))
     ? readPolledMemo<MenubarPayload>(activeOverviewKey)
     : undefined
-  // A payload restored from disk has no fetch time in this run; priming it
-  // would stamp it as fetched now.
-  const polledOverviewFetched = polledOverview.lastSuccessAt != null
   useEffect(() => {
-    if (!withPullRequests || !polledOverview.data || polledOverview.dataKey !== overviewPollKey || !polledOverviewFetched) return
+    if (!withPullRequests || !polledOverview.data || polledOverview.dataKey !== overviewPollKey) return
+    // The lean copy keeps the list payload's own fetch time. A payload restored
+    // from disk has none in this run, and an older one must not replace a newer
+    // Overview answer.
+    const fetchedAt = polledMemoTimestamp(overviewPollKey)
+    if (fetchedAt == null || fetchedAt <= (polledMemoTimestamp(activeOverviewKey) ?? -Infinity)) return
     const { pullRequests: _list, ...current } = polledOverview.data.current
-    primePolledMemo(activeOverviewKey, { ...polledOverview.data, current })
-  }, [activeOverviewKey, overviewPollKey, polledOverview.data, polledOverview.dataKey, polledOverviewFetched, withPullRequests])
+    primePolledMemo(activeOverviewKey, { ...polledOverview.data, current }, fetchedAt)
+  }, [activeOverviewKey, overviewPollKey, polledOverview.data, polledOverview.dataKey, withPullRequests])
   const overview = leanForShell ? { ...polledOverview, data: leanForShell, dataKey: activeOverviewKey } : polledOverview
   const refreshOverview = overview.refresh
   // A compact, privacy-minimized last exact headline makes a returning launch or
