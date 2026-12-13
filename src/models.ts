@@ -1500,14 +1500,16 @@ function lookupPrice(model: string): PricedModel | null {
 // the price data publishes a multiplier for; the other words are parts of model
 // names (gpt-4-turbo, llama-3.1-8b-instant) and never carry a multiplier, so a
 // tier word wins wherever it stands. Read from the last path segment after an
-// `@...` suffix and a `:thinking`/`:cloud` suffix are cut off; the base keeps
-// them. Any other `:tag` (`:batch`) prices on its own, so such an id is left as is.
+// `@...` suffix and a `:thinking`/`:cloud` suffix are cut off. No price file has
+// a `:thinking` or `:cloud` row, so a tagged id prices as its untagged form; an
+// `@` version stays on the base. Any other `:tag` (`:batch`) prices on its own,
+// so such an id is left as is.
 const TIER_WORD_RE = /[-.](fast-mode|ultrafast|fast|priority)(?=$|[-.[])/i
 const NAME_WORD_RE = /[-.](turbo|highspeed|instant|lightning)(?=$|[-.[])/i
 type SpeedTier = 'standard' | 'fast' | 'ultrafast'
 const TIER_RANK: Record<SpeedTier, number> = { standard: 0, fast: 1, ultrafast: 2 }
 
-type SpeedWord = { tier: SpeedTier | null, word: string, plain: string, base: string }
+type SpeedWord = { tier: SpeedTier | null, word: string, plain: string, untagged: string, base: string }
 
 function speedWordOf(model: string): SpeedWord | null {
   const slash = model.lastIndexOf('/')
@@ -1517,7 +1519,7 @@ function speedWordOf(model: string): SpeedWord | null {
   const tag = /:\w+$/.exec(core)
   if (tag && !/^:(thinking|cloud)$/i.test(tag[0])) return null
   if (tag) core = core.slice(0, tag.index)
-  const tail = leaf.slice(core.length)
+  const version = at < 0 ? '' : leaf.slice(at)
   const match = TIER_WORD_RE.exec(core) ?? NAME_WORD_RE.exec(core)
   if (!match) return null
   const word = match[1]!.toLowerCase()
@@ -1527,7 +1529,8 @@ function speedWordOf(model: string): SpeedWord | null {
     tier,
     word: word === 'fast-mode' ? 'fast' : word,
     plain: head + core,
-    base: head + core.slice(0, match.index) + core.slice(match.index + match[0].length) + tail,
+    untagged: head + core + version,
+    base: head + core.slice(0, match.index) + core.slice(match.index + match[0].length) + version,
   }
 }
 
@@ -1560,6 +1563,7 @@ function computePrice(model: string): PricedModel | null {
   const speed = speedWordOf(model)
   if (!speed || hit?.source === 'override') return hit
   if ([model, speed.plain, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return hit
+  if (speed.tier && speed.untagged !== model) return resolvePrice(speed.untagged)
   const own = (h: PriceHit): PricedModel => ({ ...h, ownTier: speed.tier ?? 'standard' })
   // A tier id is looked up without its `:tag` and `@` suffixes; a name-word id keeps today's lookup.
   const target = speed.tier ? speed.plain : model
