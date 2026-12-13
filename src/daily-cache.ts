@@ -436,14 +436,18 @@ import type { DateRange, ProjectSummary } from './types.js'
 // session_part table that OpenCode 2.4 and later write, so tool counts and
 // categories of settled days move. Calls and cost are unchanged, so no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-// v93: a model id with a speed word (`-fast`, `-priority`, `-ultrafast`) and no
+// v93: Goose schema-15+ sessions yield one call per usage_ledger row at the
+// row's own timestamp instead of one lump on the session's last day, with
+// cache tokens counted (#1988). Calls leave the lump's day, so goose moves
+// to 93.
+// v94: a model id with a speed word (`-fast`, `-priority`, `-ultrafast`) and no
 // price row of its own bills its base row at that speed's published
 // multiplier, finds its own row in any letter case or under its maker's
 // prefix, and is marked estimated where the source publishes no rate for it; a
 // fast call on a row without a fast multiplier is marked estimated too. Only
 // cost and the estimated share move; call counts are unchanged, so no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 93
+export const DAILY_CACHE_VERSION = 94
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -506,7 +510,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   // streams move from the database mtime to their newest bubble.
   cursor: 79,
   // 79: zoneless timestamps read as UTC, not local time.
-  goose: 79,
+  // 93: one call per usage_ledger row at its own timestamp, cache tokens
+  // counted (#1988).
+  goose: 93,
   // 79: a sessions.db estimate stops counting once the session's metrics land.
   quickdesk: 79,
   // 83: a fork's copied history is counted once, in its parent.
