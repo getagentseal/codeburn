@@ -1,6 +1,6 @@
 import { randomBytes } from 'crypto'
 import { existsSync } from 'fs'
-import { mkdir, open, readdir, readFile, rename, stat, unlink } from 'fs/promises'
+import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from 'fs/promises'
 import { join } from 'path'
 
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
@@ -931,9 +931,9 @@ export async function loadDailyCache(): Promise<DailyCache> {
       // fall through to adoption — a corrupt current file must not cost history
       // that older cache files still hold.
     }
-    return adoptOlderDailyCaches()
+    return adoptOlderDailyCaches(false)
   }
-  return adoptOlderDailyCaches()
+  return adoptOlderDailyCaches(true)
 }
 
 type AdoptableCache = { version: number; lastComputedDate?: string | null; savingsConfigHash?: string; tzKey?: string; days: Record<string, unknown>[]; complete?: boolean }
@@ -953,7 +953,7 @@ function isAdoptableCache(parsed: unknown): parsed is AdoptableCache {
 /// slices it alone still has, marked `carried`. This is what makes a schema
 /// bump lossless: the new version starts from the union of everything every
 /// previous version ever recorded, then re-derives what sources still support.
-async function adoptOlderDailyCaches(): Promise<DailyCache> {
+async function adoptOlderDailyCaches(createOnly: boolean): Promise<DailyCache> {
   const dir = getCodeburnCacheDir()
   let names: string[] = []
   try {
@@ -1046,7 +1046,10 @@ async function adoptOlderDailyCaches(): Promise<DailyCache> {
     complete: rest.length === candidates.length ? false : base.complete,
     watermarkTrusted: rest.length === candidates.length ? false : base.watermarkTrusted,
   }
-  await saveDailyCache(adopted).catch(() => {})
+  // Another process may have adopted, or already re-derived and saved, since
+  // this one found no file; writing this adoption over it would bring back the
+  // old days and the providers still owed a re-derive.
+  if (!(await saveDailyCache(adopted, createOnly).catch(() => true))) return loadDailyCache()
   return adopted
 }
 
@@ -1066,7 +1069,7 @@ function stampOrigins(days: DailyEntry[]): DailyEntry[] {
   return days
 }
 
-export async function saveDailyCache(cache: DailyCache): Promise<void> {
+export async function saveDailyCache(cache: DailyCache, createOnly = false): Promise<boolean> {
   const dir = getCodeburnCacheDir()
   if (!existsSync(dir)) await mkdir(dir, { recursive: true })
   const finalPath = getCachePath()
@@ -1080,13 +1083,28 @@ export async function saveDailyCache(cache: DailyCache): Promise<void> {
     await handle.close()
   }
   try {
-    await rename(tempPath, finalPath)
+    if (!createOnly || !(await linkIfAbsent(tempPath, finalPath))) await rename(tempPath, finalPath)
   } catch (err) {
     try { await unlink(tempPath) } catch { /* ignore */ }
+    if (createOnly && (err as NodeJS.ErrnoException).code === 'EEXIST') return false
     throw err
   }
   // Off the hot path and at most once a day: the save is already done.
   await sweepSupersededCacheFiles()
+  return true
+}
+
+/// Atomic create-if-absent. False when the filesystem has no hard links, so the
+/// caller falls back to a plain rename.
+async function linkIfAbsent(tempPath: string, finalPath: string): Promise<boolean> {
+  try {
+    await link(tempPath, finalPath)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw err
+    return false
+  }
+  await unlink(tempPath).catch(() => {})
+  return true
 }
 
 export function addNewDays(cache: DailyCache, incoming: DailyEntry[], newestDate: string): DailyCache {
