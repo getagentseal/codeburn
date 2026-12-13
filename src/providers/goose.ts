@@ -267,7 +267,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
             }
             first = false
           }
-          if (!first) return
+          if (ledger.length > 0) return
           // An empty ledger falls through to the session-total path below.
         }
 

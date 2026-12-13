@@ -229,6 +229,34 @@ sqliteDescribe('Goose usage_ledger', () => {
     expect(calls[0]!.timestamp).toBe('2026-10-02T10:00:00.000Z')
   })
 
+  it('yields nothing more when every ledger row was already seen', async () => {
+    const dbPath = join(root, 'data', 'sessions', 'sessions.db')
+    await mkdir(dirname(dbPath), { recursive: true })
+    const db = openDb(dbPath)
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, working_dir TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        accumulated_input_tokens INTEGER, accumulated_output_tokens INTEGER, provider_name TEXT, model_config_json TEXT);
+      CREATE TABLE messages (session_id TEXT, message_id TEXT, role TEXT, content_json TEXT, created_timestamp INTEGER);
+      ${LEDGER_DDL}
+      INSERT INTO sessions VALUES ('s1', 't', '/w', '2026-10-01 10:00:00', '2026-10-01 11:00:00', 100, 10, 'openai', '{"model_name":"gpt-5.4"}');
+      INSERT INTO usage_ledger (session_id, created_timestamp, model, input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens, cost, cost_source, is_compaction)
+        VALUES ('s1', 1790841600, 'gpt-5.4', 100, 10, 110, 0, 0, NULL, NULL, 0);
+    `)
+    db.close()
+
+    const provider = createGooseProvider()
+    const [source] = await provider.discoverSessions()
+    const seenKeys = new Set<string>()
+    const keys = async () => {
+      const out: string[] = []
+      for await (const call of provider.createSessionParser(source!, seenKeys).parse()) out.push(call.deduplicationKey)
+      return out
+    }
+    expect(await keys()).toEqual(['goose:s1:ledger:1'])
+    expect(await keys()).toEqual([])
+  })
+
   it('attaches tool attribution to the first ledger call only', async () => {
     const dbPath = join(root, 'data', 'sessions', 'sessions.db')
     await mkdir(dirname(dbPath), { recursive: true })
