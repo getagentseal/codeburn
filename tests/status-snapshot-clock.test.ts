@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { noonTz } from './fixtures/clock.js'
 
+// Every CLI spawn here is a real tsx start plus parse: about 3 s each on a
+// loaded Windows runner. The hook spawns 7, a comparison case 14.
 vi.setConfig({ testTimeout: 300_000 })
 
 const T0 = Math.floor(Date.now() / 1000) * 1000
@@ -108,11 +110,11 @@ beforeAll(async () => {
   await writeSession(projects, 'waiting', [T0 - 3_600_000], T0 - 300_000)
   await writeSession(projects, 'older', [T0 - 3 * 86_400_000], T0 - 3 * 86_400_000 + 60_000)
   for (const args of Object.values(queries)) runAt(T0, warmCache, args)
-})
+}, 180_000)
 
 afterAll(async () => {
-  if (home) await rm(home, { recursive: true, force: true })
-})
+  if (home) await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+}, 120_000)
 
 describe('status snapshot hit with no session file changed', () => {
   for (const [label, advanceMs] of [['5 s', 5_000], ['10 min', 600_000], ['3 h', 3 * 3_600_000]] as const) {
