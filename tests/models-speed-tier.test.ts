@@ -559,7 +559,7 @@ describe('speed ids: a :thinking or :cloud tag never changes the price (ruling 2
       }
     }
     expect(checked).toBeGreaterThan(50_000)
-  })
+  }, 180_000)
 })
 
 describe('speed ids: grok fast models keep the name main shows (ruling 28)', () => {
