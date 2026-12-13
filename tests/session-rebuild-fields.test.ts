@@ -1,17 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'fs'
 import { join } from 'path'
+import ts from 'typescript'
 
 import { filterProjectsByCall, filterProjectsByDateRange, filterProjectsByDays, mergeProjectSplits } from '../src/parser.js'
 import type { ClassifiedTurn, ProjectSummary, SessionSummary, TokenUsage } from '../src/types.js'
 
-// Every field the type declares, read from its source, so a field added later
+const TYPES_SOURCE = readFileSync(join(__dirname, '..', 'src', 'types.ts'), 'utf8')
+
+// Every field the type declares, read by the compiler, so a field added later
 // is checked without anyone remembering to list it here.
-function sessionSummaryFields(): string[] {
-  const source = readFileSync(join(__dirname, '..', 'src', 'types.ts'), 'utf8')
-  const start = source.indexOf('export type SessionSummary = {')
-  const body = source.slice(start, source.indexOf('\n}\n', start))
-  return [...body.matchAll(/^ {2}([A-Za-z]+)\??:/gm)].map(m => m[1]!)
+function sessionSummaryFields(source: string): string[] {
+  const file = ts.createSourceFile('types.ts', source, ts.ScriptTarget.Latest)
+  const alias = file.statements.find((s): s is ts.TypeAliasDeclaration => ts.isTypeAliasDeclaration(s) && s.name.text === 'SessionSummary')
+  if (!alias || !ts.isTypeLiteralNode(alias.type)) throw new Error('SessionSummary is not an object type in src/types.ts')
+  return alias.type.members.map(m => m.name!.getText(file))
 }
 
 const USAGE: TokenUsage = { inputTokens: 10, outputTokens: 5, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 }
@@ -46,10 +49,11 @@ const project = (name: string, session: SessionSummary): ProjectSummary =>
   ({ project: name, projectPath: `/tmp/${name}`, sessions: [session] }) as unknown as ProjectSummary
 
 describe('a rebuilt session keeps every field of the original', () => {
-  const fields = sessionSummaryFields()
+  const fields = sessionSummaryFields(TYPES_SOURCE)
 
   it('the fixture sets every field the type declares', () => {
     expect(fields.length).toBeGreaterThan(40)
+    expect(sessionSummaryFields(TYPES_SOURCE.replace(/\r?\n/g, '\r\n'))).toEqual(fields)
     expect(fields.filter(f => !(f in fullSession(true)))).toEqual([])
   })
 
