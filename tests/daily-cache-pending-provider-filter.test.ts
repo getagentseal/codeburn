@@ -20,6 +20,21 @@ vi.mock('../src/parser.js', async (importOriginal) => {
   }
 })
 
+const cursorImportGate = vi.hoisted(() => ({ hold: null as Promise<void> | null }))
+
+vi.mock('../src/cursor-import.js', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../src/cursor-import.js')>()
+  return {
+    ...mod,
+    loadCursorImport: vi.fn(async () => {
+      const hold = cursorImportGate.hold
+      cursorImportGate.hold = null
+      if (hold) await hold
+      return mod.loadCursorImport()
+    }),
+  }
+})
+
 const { buildDurablePeriod, buildMenubarPayloadForRange, getDailyCacheConfigHash } = await import('../src/usage-aggregator.js')
 const { buildDashboardHistoryIndex, selectDashboardHistoryIndex } = await import('../src/dashboard.js')
 const { filterProjectsByDateRange, isSessionHydrationComplete } = await import('../src/parser.js')
@@ -198,6 +213,20 @@ describe('provider-filtered reads of a provider pending re-derive', () => {
     expect(cache.version).toBe(DAILY_CACHE_VERSION)
     expect(cache.pendingRederive).toBeUndefined()
     expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
+  })
+
+  it('a filtered read that started adopting before a full report finished does not put the old days back', { timeout: 30_000 }, async () => {
+    await seedOldCache()
+    let release!: () => void
+    cursorImportGate.hold = new Promise(r => { release = r })
+    const filtered = copilotLifetime()
+    await vi.waitFor(() => expect(cursorImportGate.hold).toBeNull(), { timeout: 10_000 })
+    await buildDurablePeriod(lifetime(), { provider: 'all' })
+    const finished = await readFile(dailyCachePath(), 'utf-8')
+    expect(JSON.parse(finished).pendingRederive).toBeUndefined()
+    release()
+    expect(await filtered).toEqual({ calls: 8, cost: 7 })
+    expect(await readFile(dailyCachePath(), 'utf-8')).toBe(finished)
   })
 
   it('parses only the pending provider, never every provider', async () => {
