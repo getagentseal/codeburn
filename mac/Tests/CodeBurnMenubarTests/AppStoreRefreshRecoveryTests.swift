@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import CodeBurnMenubar
 
-private func combinedUsage(cost: Double = 12.5) -> CombinedUsage {
+private func combinedUsage(cost: Double = 12.5, breakdown: MenubarPayload? = nil) -> CombinedUsage {
     CombinedUsage(
         perDevice: [
             CombinedDeviceUsage(
@@ -31,7 +31,8 @@ private func combinedUsage(cost: Double = 12.5) -> CombinedUsage {
             totalTokens: 180,
             deviceCount: 1,
             reachableCount: 1
-        )
+        ),
+        breakdown: breakdown.map { CombinedBreakdown(current: $0.current, history: $0.history) }
     )
 }
 
@@ -465,7 +466,7 @@ struct AppStoreRefreshRecoveryTests {
             fetchedAt: Date()
         )
         store.setCachedPayloadForTesting(
-            menubarPayload(cost: 99, combined: combinedUsage(cost: 42)),
+            menubarPayload(cost: 99, combined: combinedUsage(cost: 42, breakdown: menubarPayload(cost: 42))),
             scope: .combined,
             period: .today,
             provider: .all,
@@ -477,8 +478,99 @@ struct AppStoreRefreshRecoveryTests {
 
         store.selectedScope = .combined
 
+        // The combined breakdown folds in paired devices.
+        #expect(store.payload.current.cost == 42)
+        #expect(store.payload.combined?.combined.cost == 42)
+    }
+
+    @Test("paired devices' providers open the tab strip on a Mac with no usage")
+    func combinedBreakdownProvidersCountForTabStrip() {
+        let store = AppStore()
+        store.suppressRefreshesForTesting()
+        store.setCachedPayloadForTesting(menubarPayload(cost: 0, providers: [:]), scope: .local, period: .today, provider: .all, fetchedAt: Date())
+        #expect(!store.hasAnyProvidersInCache)
+
+        store.setCachedPayloadForTesting(
+            menubarPayload(cost: 0, providers: [:], combined: combinedUsage(cost: 9, breakdown: menubarPayload(cost: 9, providers: ["claude": 9]))),
+            scope: .combined,
+            period: .today,
+            provider: .all,
+            fetchedAt: Date()
+        )
+        #expect(store.hasAnyProvidersInCache)
+    }
+
+    @Test("an older CLI's combined response keeps this Mac's breakdowns")
+    func combinedWithoutBreakdownKeepsLocalBreakdowns() {
+        let store = AppStore()
+        store.setCachedPayloadForTesting(menubarPayload(cost: 10), scope: .local, period: .today, provider: .all, fetchedAt: Date())
+        store.setCachedPayloadForTesting(
+            menubarPayload(cost: 99, combined: combinedUsage(cost: 42)),
+            scope: .combined,
+            period: .today,
+            provider: .all,
+            fetchedAt: Date()
+        )
+        store.selectedScope = .combined
+
         #expect(store.payload.current.cost == 10)
         #expect(store.payload.combined?.combined.cost == 42)
+        // No breakdown means no cross-device provider figures for the strip.
+        #expect(store.tabStripPayload?.current.cost == 10)
+    }
+
+    @Test("combined provider tab shows every device's provider slice")
+    func combinedProviderTabFoldsDevices() {
+        let store = AppStore()
+        store.setCachedPayloadForTesting(
+            menubarPayload(cost: 5),
+            scope: .local,
+            period: .today,
+            provider: .codex,
+            fetchedAt: Date()
+        )
+        store.setCachedPayloadForTesting(
+            menubarPayload(cost: 99, combined: combinedUsage(cost: 42, breakdown: menubarPayload(cost: 42))),
+            scope: .combined,
+            period: .today,
+            provider: .codex,
+            fetchedAt: Date()
+        )
+
+        store.selectedScope = .combined
+        store.selectedProvider = .codex
+
+        #expect(store.payload.current.cost == 42)
+        #expect(store.payload.combined?.combined.cost == 42)
+    }
+
+    @Test("combined tab strip reads the combined all-provider slice")
+    func combinedTabStripReadsCombinedAllSlice() {
+        let store = AppStore()
+        store.setCachedPayloadForTesting(
+            menubarPayload(cost: 10),
+            scope: .local,
+            period: .today,
+            provider: .all,
+            fetchedAt: Date()
+        )
+        store.selectedScope = .combined
+        store.selectedProvider = .codex
+
+        // Until the combined slice arrives the strip keeps this Mac's figures.
+        #expect(store.tabStripPayload?.current.cost == 10)
+
+        store.setCachedPayloadForTesting(
+            menubarPayload(cost: 10, combined: combinedUsage(cost: 99, breakdown: menubarPayload(cost: 99))),
+            scope: .combined,
+            period: .today,
+            provider: .all,
+            fetchedAt: Date()
+        )
+        #expect(store.tabStripPayload?.current.cost == 99)
+
+        store.selectedScope = .local
+        #expect(store.tabStripPayload?.current.cost == 10)
     }
 
     @Test("multi-day combined selection uses local cache path")
@@ -642,8 +734,8 @@ struct AppStoreRefreshRecoveryTests {
         #expect(store.menubarBadgeCombined == nil)
     }
 
-    @Test("switching to combined resets selected provider to all")
-    func switchingToCombinedResetsSelectedProviderToAll() {
+    @Test("switching to combined keeps the selected provider")
+    func switchingToCombinedKeepsSelectedProvider() {
         let store = AppStore()
         store.suppressRefreshesForTesting()
         store.selectedScope = .local
@@ -652,7 +744,7 @@ struct AppStoreRefreshRecoveryTests {
         store.switchTo(scope: .combined)
 
         #expect(store.selectedScope == .combined)
-        #expect(store.selectedProvider == .all)
+        #expect(store.selectedProvider == .claude)
     }
 
     @Test("selected Claude config partitions payload cache")

@@ -107,14 +107,14 @@ struct MenuBarContent: View {
         // Plan-capable providers keep their sections visible so the Plan tab
         // (live subscription quota) stays reachable even on days with no
         // local usage — the quota endpoint doesn't depend on local sessions.
-        if store.selectedProvider == .claude || store.selectedProvider == .codex || store.selectedProvider == .kimiCode || store.selectedProvider == .gemini { return false }
+        if ProviderVisibility.hasPlanView(store.selectedProvider) { return false }
         if store.payload.current.cost > 0 || store.payload.current.calls > 0 { return false }
         if providerHasUsageInAllPayload { return false }
         return true
     }
 
     private var providerHasUsageInAllPayload: Bool {
-        guard let allPayload = store.periodAllPayload else { return false }
+        guard let allPayload = store.tabStripPayload else { return false }
         let activeKeys = ProviderVisibility.activeKeys(
             providerDetails: allPayload.current.providerDetails,
             legacyProviders: allPayload.current.providers
@@ -131,6 +131,8 @@ struct MenuBarContent: View {
         // visible. Without this, the strip disappears for one frame on a period
         // switch when the new key's payload is still empty.
         if store.hasAnyProvidersInCache { return true }
+        // A connected quota keeps its tab (and Plan view) even before any usage.
+        if ProviderFilter.allCases.contains(where: { ProviderVisibility.showsQuotaTab(store.quotaSummary(for: $0)) }) { return true }
         let payload = store.todayPayload ?? (store.hasCachedData ? store.payload : .empty)
         return !payload.current.providers.isEmpty
     }
