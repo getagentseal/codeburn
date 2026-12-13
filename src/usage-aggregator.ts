@@ -9,7 +9,7 @@ type ProjectFilter = (entry: ProjectFilterTarget) => boolean
 import { findUnpricedModels, getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getShortModelName, isExpectedFreeModel, billableOutputTokens, modelRowKey, ownValue } from './models.js'
 import { getAllProviders, safeDiscoverSessions } from './providers/index.js'
 import { loadPlugins, pluginPayloadSections } from './plugins/loader.js'
-import { collectLiveSessions } from './live-sessions.js'
+import { buildLiveSessions, collectLiveSessions } from './live-sessions.js'
 import { claude, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { stat } from 'node:fs/promises'
 import { aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKeyInTz } from './day-aggregator.js'
@@ -23,7 +23,7 @@ import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessi
 import { getDateRange } from './cli-date.js'
 import { activityStreak } from './streak.js'
 import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
-import { buildGranularHistory } from './granular-history.js'
+import { buildGranularHistory, extendGranularHistory } from './granular-history.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
@@ -1657,6 +1657,27 @@ export function buildPayloadProjects(
       ...(details.length ? { sessionDetails: details } : {}),
     }
   }).sort((a, b) => b.cost - a.cost)
+}
+
+/**
+ * A payload built earlier from the same session files, with every part that
+ * depends on the clock rather than on those files recomputed for `now`. A
+ * session's activity times come from its file's mtime, so unchanged files can
+ * only drop sessions out of the live window, never add one.
+ */
+export function advancePayloadClock(payload: MenubarPayload, timelineRange: DateRange, now = new Date()): MenubarPayload {
+  payload.generated = now.toISOString()
+  if (payload.history.timeline) payload.history.timeline = extendGranularHistory(payload.history.timeline, timelineRange, now)
+  if (payload.liveSessions) {
+    const { windowSeconds, sessions } = payload.liveSessions
+    payload.liveSessions = buildLiveSessions(sessions.map(({ startedAt, lastActivityAt, idleSeconds: _idle, ...rest }) => ({
+      ...rest,
+      startedMs: Date.parse(startedAt),
+      lastActivityMs: Date.parse(lastActivityAt),
+      subagentActivityMs: [],
+    })), now.getTime(), windowSeconds)
+  }
+  return payload
 }
 
 /**
