@@ -1546,7 +1546,7 @@ export function countStructuredPatchLoc(patch: unknown): { added: number; remove
 // compactEntry drops toolUseResult / is_error). Large tool-result lines parsed
 // as buffers lose toolUseResult (the byte scanner does not extract it) — an
 // accepted gap for oversized outputs.
-export function collectToolResultMeta(entry: JournalEntry, map: Map<string, ToolResultMeta>): void {
+export function collectToolResultMeta(entry: JournalEntry, map: Map<string, ToolResultMeta>, wantsPrinted: (toolUseId: unknown) => boolean = () => true): void {
   if (entry.type !== 'user') return
   const msg = entry.message
   const content = msg && typeof msg === 'object' ? (msg as { content?: unknown }).content : undefined
@@ -1557,9 +1557,10 @@ export function collectToolResultMeta(entry: JournalEntry, map: Map<string, Tool
   const interrupted = turObj?.['interrupted'] === true
   const userModified = turObj?.['userModified'] === true
   // Commit ids belong to one call: never spread over several results in one entry.
-  const single = content.filter(b => (b as { type?: unknown } | null)?.type === 'tool_result').length === 1
+  const results = content.filter(b => (b as { type?: unknown } | null)?.type === 'tool_result') as { tool_use_id?: unknown }[]
+  const single = results.length === 1
   const commits = single ? resultCommitIds(turObj) : []
-  const printed = single ? printedIds(turObj) : []
+  const printed = single && wantsPrinted(results[0]!.tool_use_id) ? printedIds(turObj) : []
   for (const b of content) {
     if (!b || typeof b !== 'object' || (b as { type?: unknown }).type !== 'tool_result') continue
     const id = (b as { tool_use_id?: unknown }).tool_use_id
@@ -3625,8 +3626,22 @@ async function parseClaudeEntries(
   // Rich-capture collectors, populated from the RAW entry before compaction
   // strips toolUseResult / ai-title / pr-link / isSidechain.
   collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta },
+  narrowPrinted = true,
 ): Promise<JournalEntry[] | null> {
   const entries: JournalEntry[] = []
+  const startOffset = tracker.lastCompleteLineOffset
+  // Printed ids reach a call only when it runs `git commit`, or through the
+  // append straddle check when the call is not in the appended entries. So a
+  // result whose call already appeared, never as a `git commit`, is not searched;
+  // should that id later appear as one, the file is read again in full.
+  const callRunsCommit = new Map<string, boolean>()
+  const unsearched = new Set<string>()
+  let searchAgain = false
+  const wantsPrinted = (id: unknown): boolean => {
+    if (!narrowPrinted || callRunsCommit.get(id as string) !== false) return true
+    unsearched.add(id as string)
+    return false
+  }
   let hasLines = false
   for await (const line of readSessionLines(filePath, undefined, {
     largeLineAsBuffer: true,
@@ -3637,9 +3652,29 @@ async function parseClaudeEntries(
     const large: { entry?: JournalEntry } = {}
     const entry = parseJsonlLine(line, large)
     if (!entry) continue
-    if (collectors?.toolResultMeta) collectToolResultMeta(large.entry ?? entry, collectors.toolResultMeta)
+    if (collectors?.toolResultMeta) collectToolResultMeta(large.entry ?? entry, collectors.toolResultMeta, wantsPrinted)
     if (collectors?.sessionMeta) collectSessionMeta(entry, collectors.sessionMeta)
-    entries.push(compactEntry(entry))
+    const compact = compactEntry(entry)
+    if (narrowPrinted && compact.type === 'assistant') {
+      for (const b of normalizeContentBlocks((compact.message as AssistantMessageContent | undefined)?.content)) {
+        if (b.type !== 'tool_use') continue
+        const { id, input } = b as ToolUseBlock
+        const command = (input as Record<string, unknown> | undefined)?.['command']
+        const runs = typeof command === 'string' && runsGitCommit(command)
+        if (runs && unsearched.has(id)) searchAgain = true
+        if (!callRunsCommit.get(id)) callRunsCommit.set(id, runs)
+      }
+    }
+    entries.push(compact)
+  }
+  if (searchAgain && collectors) {
+    tracker.lastCompleteLineOffset = startOffset
+    collectors.toolResultMeta?.clear()
+    if (collectors.sessionMeta) {
+      for (const key of Object.keys(collectors.sessionMeta)) delete (collectors.sessionMeta as Record<string, unknown>)[key]
+      Object.assign(collectors.sessionMeta, emptySessionMeta())
+    }
+    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, false)
   }
   if (!hasLines || entries.length === 0) return null
   return entries
