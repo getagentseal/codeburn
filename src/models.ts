@@ -1490,25 +1490,39 @@ function lookupPrice(model: string): PricedModel | null {
 
 // A speed word in an id. `fast`, `ultrafast` and `priority` name a service tier
 // the price data publishes a multiplier for; the other words are parts of model
-// names (gpt-4-turbo, llama-3.1-8b-instant) and never carry a multiplier.
-// Read from the last path segment only, so a provider prefix never counts, and
-// `:` is not a separator.
-const SPEED_WORD_RE = /[-.](fast-mode|ultrafast|fast|priority|turbo|highspeed|instant|lightning)(?=$|[-.@[])/i
+// names (gpt-4-turbo, llama-3.1-8b-instant) and never carry a multiplier, so a
+// tier word wins wherever it stands. Read from the last path segment after an
+// `@...` suffix and a `:tag` suffix are cut off; the base keeps those suffixes.
+const TIER_WORD_RE = /[-.](fast-mode|ultrafast|fast|priority)(?=$|[-.[])/i
+const NAME_WORD_RE = /[-.](turbo|highspeed|instant|lightning)(?=$|[-.[])/i
 type SpeedTier = 'standard' | 'fast' | 'ultrafast'
 const TIER_RANK: Record<SpeedTier, number> = { standard: 0, fast: 1, ultrafast: 2 }
 
-function speedWordOf(model: string): { tier: SpeedTier | null, base: string, word: string } | null {
+type SpeedWord = { tier: SpeedTier | null, word: string, plain: string, base: string }
+
+function speedWordOf(model: string): SpeedWord | null {
   const slash = model.lastIndexOf('/')
   const leaf = model.slice(slash + 1)
-  const match = SPEED_WORD_RE.exec(leaf)
+  const at = leaf.indexOf('@')
+  let core = at < 0 ? leaf : leaf.slice(0, at)
+  const tag = /:\w+$/.exec(core)
+  if (tag) core = core.slice(0, tag.index)
+  const tail = leaf.slice(core.length)
+  const match = TIER_WORD_RE.exec(core) ?? NAME_WORD_RE.exec(core)
   if (!match) return null
   const word = match[1]!.toLowerCase()
   const tier = word === 'ultrafast' ? 'ultrafast' : word === 'fast' || word === 'fast-mode' || word === 'priority' ? 'fast' : null
-  return { tier, word: word === 'fast-mode' ? 'fast' : word, base: model.slice(0, slash + 1) + leaf.slice(0, match.index) + leaf.slice(match.index + match[0].length) }
+  const head = model.slice(0, slash + 1)
+  return {
+    tier,
+    word: word === 'fast-mode' ? 'fast' : word,
+    plain: head + core,
+    base: head + core.slice(0, match.index) + core.slice(match.index + match[0].length) + tail,
+  }
 }
 
 const keyHasWord = (key: string, word: string) =>
-  key.slice(key.lastIndexOf('/') + 1).toLowerCase().split(/[-.]/).includes(word)
+  key.slice(key.lastIndexOf('/') + 1).replace(/@.*$/, '').replace(/:\w+$/, '').toLowerCase().split(/[-.]/).includes(word)
 
 /// A resolved price. `ownTier` is the tier an own row of a speed id already
 /// is; `idTier` and `base` are set when the id is priced from its base row at
@@ -1535,23 +1549,17 @@ function computePrice(model: string): PricedModel | null {
   const hit = lookupPrice(model)
   const speed = speedWordOf(model)
   if (!speed || hit?.source === 'override') return hit
-  if (Object.hasOwn(userAliases, model) || Object.hasOwn(userAliases, getCanonicalName(model))) return hit
+  if ([model, speed.plain, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return hit
   const own = (h: PriceHit): PricedModel => ({ ...h, ownTier: speed.tier ?? 'standard' })
-  const hitHasWord = !!hit && (hit.source === 'table' || !speed.tier) && keyHasWord(hit.key, speed.word)
-  if (hit && hitHasWord && !hit.prefix) return own(hit)
-
-  const lowerIndex = getLowercasePricingIndex()
-  const lower = getCanonicalName(model).toLowerCase()
-  const full = model.replace(/@.*$/, '').replace(/-\d{8}$/, '').replace(/\[[^\]]*\]$/, '').toLowerCase()
-  for (const key of [full, lower]) {
-    const byCase = lowerIndex.get(key)
-    if (byCase?.source === 'table') return own(byCase)
-  }
-  for (const maker of MAKER_PREFIXES) {
-    const byMaker = lowerIndex.get(`${maker}/${lower}`)
-    if (byMaker?.source === 'table') return own(byMaker)
-  }
-  if (hit && hitHasWord) return own(hit)
+  // A tier id is looked up without its `:tag` and `@` suffixes; a name-word id keeps today's lookup.
+  const target = speed.tier ? speed.plain : model
+  const found = target === model ? hit : lookupPrice(target)
+  if (found?.source === 'override') return found
+  const foundHasWord = !!found && (found.source === 'table' || !speed.tier) && keyHasWord(found.key, speed.word)
+  if (found && foundHasWord && !found.prefix) return own(found)
+  const byCase = ownSnapshotRow(target)
+  if (byCase) return own(byCase)
+  if (found && foundHasWord) return own(found)
   // Model-name words keep today's rates; only a base row reached by prefix is marked.
   if (!speed.tier) return hit?.prefix ? { ...hit, estimated: true } : hit
 
@@ -1561,6 +1569,19 @@ function computePrice(model: string): PricedModel | null {
     return { ...base, idTier: speed.tier, base: speed.base, estimated: !published }
   }
   return hit
+}
+
+/// The id's own snapshot row in any letter case: its full name without tags,
+/// its name without a known namespace, or that name under its maker's prefix.
+function ownSnapshotRow(model: string): PriceHit | undefined {
+  const lowerIndex = getLowercasePricingIndex()
+  const lower = getCanonicalName(model).toLowerCase()
+  const full = model.replace(/@.*$/, '').replace(/-\d{8}$/, '').replace(/\[[^\]]*\]$/, '').toLowerCase()
+  for (const key of [full, lower, ...[...MAKER_PREFIXES].map(maker => `${maker}/${lower}`)]) {
+    const row = lowerIndex.get(key)
+    if (row?.source === 'table') return row
+  }
+  return undefined
 }
 
 function billedTier(priced: PricedModel, speed: string): SpeedTier {
