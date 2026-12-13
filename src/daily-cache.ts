@@ -450,7 +450,11 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v95: Claude Desktop sessions under the Windows `Claude-Data` and `Claude-3p`
 // folders are found (#1936), so days saved before can gain calls. Discovery only
 // adds calls, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 95
+// v96: a model id ending in `:thinking` costs what its untagged id costs, with
+// the same estimated mark; before, a prefix match could price it from an older
+// family's row. Only cost and the estimated share move; call
+// counts are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 96
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

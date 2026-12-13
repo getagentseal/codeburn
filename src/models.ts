@@ -210,7 +210,7 @@ export const TIERED_PRICING_PROVIDERS: ReadonlySet<string> = new Set(['codex', '
 // source published replaces its base rate; omitted slots keep the base.
 export function tieredCostsFor(model: string, baseCosts: ModelCosts, promptTokens: number, provider?: string): ModelCosts {
   if (exactPriceOverrideFor(model)) return baseCosts
-  if (resolveCanonicalModelId(model) === 'grok-4.6' && promptTokens >= GROK_4_6_PROMPT_TOKEN_THRESHOLD) {
+  if (resolveCanonicalModelId(stripThinkingTag(model)) === 'grok-4.6' && promptTokens >= GROK_4_6_PROMPT_TOKEN_THRESHOLD) {
     return GROK_4_6_HIGH_PROMPT_COSTS
   }
   const tier = provider !== undefined && TIERED_PRICING_PROVIDERS.has(provider)
@@ -957,6 +957,10 @@ export function hasPriceDiscounts(): boolean {
 export function discountFactors(model: string, provider: string | undefined): DiscountFactors {
   const canonicalName = getCanonicalName(model)
   const ids = [model, model.replace(/@.*$/, '').replace(/-\d{8}$/, ''), canonicalName, resolveAlias(canonicalName)]
+  const plain = stripThinkingTag(model)
+  if (plain !== model && !ids.some(id => [id, ...DISCOUNT_KINDS.map(kind => `${id}:${kind}`)].some(scope => Object.hasOwn(userDiscounts, scope)))) {
+    return discountFactors(plain, provider)
+  }
   const factor = (scopes: string[]) => {
     const hit = scopes.find(scope => Object.hasOwn(userDiscounts, scope))
     return hit === undefined ? 1 : 1 - userDiscounts[hit]! / 100
@@ -983,8 +987,9 @@ export function getLocalSavingsBaseline(rawModel: string): string | undefined {
   // exposes the prototype chain (`__proto__` would resolve to Object.prototype).
   // Use Object.hasOwn so a hostile JSONL model name cannot piggyback into
   // Object.prototype either through the alias map or here.
-  if (!Object.hasOwn(userLocalModelSavings, rawModel)) return undefined
-  return userLocalModelSavings[rawModel]
+  if (Object.hasOwn(userLocalModelSavings, rawModel)) return userLocalModelSavings[rawModel]
+  const plain = stripThinkingTag(rawModel)
+  return plain !== rawModel && Object.hasOwn(userLocalModelSavings, plain) ? userLocalModelSavings[plain] : undefined
 }
 
 /// Compute the hypothetical baseline cost for a local call. The baseline
@@ -1127,6 +1132,8 @@ export function isBuiltInFlatRateModel(model: string): boolean {
 
 export function isFlatRateModel(model: string): boolean {
   if (!model) return false
+  const plain = stripThinkingTag(model)
+  if (plain !== model && !isFlatRateRemoved(model) && !isUserFlatRateModel(model)) return isFlatRateModel(plain)
   if (isFlatRateRemoved(model)) return false
   return isUserFlatRateModel(model) || isBuiltInFlatRateModel(model)
 }
@@ -1384,9 +1391,10 @@ const KIMI_CODING_K2_8_FROM = Date.parse('2026-09-11T00:00:00Z')
 /// them still wins, and a missing or unparseable timestamp keeps the forward
 /// default.
 export function pricingModelAt(model: string, timestamp: string | undefined): string {
-  const id = model.toLowerCase()
+  const plain = stripThinkingTag(model)
+  const id = plain.toLowerCase()
   if (id !== 'codex-auto-review' && id !== 'kimi-for-coding' && id !== 'kimi-code') return model
-  if (Object.hasOwn(userAliases, model) || userPriceOverrides.has(model)) return model
+  if ([model, plain].some(m => Object.hasOwn(userAliases, m) || userPriceOverrides.has(m))) return model
   const at = Date.parse(timestamp ?? '')
   if (id === 'codex-auto-review') return at < AUTO_REVIEW_LUNA_FROM ? 'gpt-5.4' : model
   if (at < KIMI_CODING_K2_5_FROM) return 'kimi-k2-thinking'
@@ -1398,9 +1406,10 @@ export function pricingModelAt(model: string, timestamp: string | undefined): st
 /// Kimi Code's alias served K2.8 Preview from 11 Sep 2026, priced as K2.7 Code.
 /// A missing or unparseable timestamp gets the forward default, so it counts.
 export function isStandInPricedAt(model: string, timestamp: string | undefined): boolean {
-  const id = model.toLowerCase()
+  const plain = stripThinkingTag(model)
+  const id = plain.toLowerCase()
   if (id !== 'kimi-for-coding' && id !== 'kimi-code') return false
-  if (Object.hasOwn(userAliases, model) || userPriceOverrides.has(model)) return false
+  if ([model, plain].some(m => Object.hasOwn(userAliases, m) || userPriceOverrides.has(m))) return false
   const at = Date.parse(timestamp ?? '')
   return !(at < KIMI_CODING_K2_8_FROM)
 }
@@ -1562,7 +1571,24 @@ function resolvePrice(model: string): PricedModel | null {
   return priced
 }
 
+// A `:thinking` tag at the end of an id, or just before its `@` version. No
+// price file has such a row, so the tag carries no price. A `:cloud` id is a
+// local runner's cloud model and keeps its own lookup.
+function stripThinkingTag(model: string): string {
+  return model.replace(/:thinking(?=(@[^/]*)?$)/i, '')
+}
+
+// The id a `:thinking` id is priced from: its untagged form, unless the user
+// set a price or an alias for the tagged id itself.
+function settingsIdOf(model: string): string {
+  const plain = stripThinkingTag(model)
+  if (plain === model || ownExactPriceOverride(model) || [model, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return model
+  return plain
+}
+
 function computePrice(model: string): PricedModel | null {
+  const priceId = settingsIdOf(model)
+  if (priceId !== model) return resolvePrice(priceId)
   const hit = lookupPrice(model)
   const speed = speedWordOf(model)
   if (!speed || hit?.source === 'override') return hit
@@ -1633,7 +1659,8 @@ const warnedUnknownModels = new Set<string>()
 /// LM Studio loads, etc. are billed locally and don't have public pricing.
 /// Users still get $0 in cost reports for them (correct — local inference is
 /// effectively free); the warning was just noise.
-function looksLikeLocalModel(name: string): boolean {
+function looksLikeLocalModel(model: string): boolean {
+  const name = stripThinkingTag(model)
   // Bedrock foundation-model ids end in a `-[v]<major>:<minor>` version
   // (`anthropic.claude-haiku-4-5-20251001-v1:0`, `openai.gpt-oss-120b-1:0`).
   // That colon is a version, not an Ollama tag: such a model is metered, and
@@ -1674,6 +1701,10 @@ function hasBillableRate(costs: ModelCosts): boolean {
 // resolve AFTER table hits and so cannot prove the $0 was intentional; a
 // zero-rate stub shadowed by one still gets flagged (the honest direction).
 function exactPriceOverrideFor(model: string): ModelCosts | null {
+  return ownExactPriceOverride(settingsIdOf(model))
+}
+
+function ownExactPriceOverride(model: string): ModelCosts | null {
   const withPrefix = model.replace(/@.*$/, '').replace(/-\d{8}$/, '')
   const canonicalName = getCanonicalName(model)
   const canonical = resolveAlias(canonicalName)
