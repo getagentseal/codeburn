@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { calculateCost } from '../../src/models.js'
 import { createGooseProvider } from '../../src/providers/goose.js'
 import { isSqliteAvailable } from '../../src/sqlite.js'
 
@@ -89,7 +90,7 @@ const LEDGER_DDL = `
   );`
 
 sqliteDescribe('Goose usage_ledger', () => {
-  it('yields one call per ledger row on its own day, folds cache out of input, and keeps recorded cost', async () => {
+  it('yields one call per ledger row on its own day, folds cache out of input, and prices from tokens', async () => {
     const dbPath = join(root, 'data', 'sessions', 'sessions.db')
     await mkdir(dirname(dbPath), { recursive: true })
     const db = openDb(dbPath)
@@ -120,14 +121,12 @@ sqliteDescribe('Goose usage_ledger', () => {
       cacheReadInputTokens: 300,
       cacheCreationInputTokens: 100,
       cachedInputTokens: 300,
-      costUSD: 0.42,
-      costFromBilling: true,
+      costUSD: calculateCost('gpt-5.4', 600, 100, 100, 300, 0),
       deduplicationKey: 'goose:s1:ledger:1',
     })
-    // No recorded cost: priced from tokens, not flagged as billing-derived.
+    expect(calls[0]!.fallbackCostUSD).toBeUndefined()
     expect(calls[1]).toMatchObject({ inputTokens: 500, outputTokens: 50, deduplicationKey: 'goose:s1:ledger:2' })
-    expect(calls[1]!.costFromBilling).toBeUndefined()
-    expect(calls[1]!.costUSD).toBeGreaterThan(0)
+    expect(calls[1]!.costUSD).toBe(calculateCost('gpt-5.4', 500, 50, 0, 0, 0))
   })
 
   it('gives the carried_forward row the session model and keeps its totals', async () => {
@@ -150,9 +149,9 @@ sqliteDescribe('Goose usage_ledger', () => {
 
     const calls = await parseAll()
     expect(calls).toHaveLength(2)
-    expect(calls[0]).toMatchObject({ model: 'gpt-5.4', inputTokens: 1300, outputTokens: 150, costUSD: 0.9 })
-    expect(calls[0]!.costIsEstimated).toBeUndefined()
-    expect(calls[1]).toMatchObject({ costUSD: 0.1, costIsEstimated: true })
+    expect(calls[0]).toMatchObject({ model: 'gpt-5.4', inputTokens: 1300, outputTokens: 150, costUSD: calculateCost('gpt-5.4', 1300, 150, 0, 200, 0) })
+    expect(calls[1]!.costUSD).toBe(calculateCost('gpt-5.4', 500, 50, 0, 0, 0))
+    expect(calls.some(c => c.costIsEstimated)).toBe(false)
     // Ledger totals reconcile with the session accumulators (inclusive input).
     const totalIn = calls.reduce((s, c) => s + c.inputTokens + c.cacheReadInputTokens + c.cacheCreationInputTokens, 0)
     const totalOut = calls.reduce((s, c) => s + c.outputTokens, 0)
@@ -160,7 +159,7 @@ sqliteDescribe('Goose usage_ledger', () => {
     expect(totalOut).toBe(200)
   })
 
-  it('keeps a recorded zero cost as metered instead of repricing it', async () => {
+  it('prices a recorded zero cost at list price', async () => {
     const dbPath = join(root, 'data', 'sessions', 'sessions.db')
     await mkdir(dirname(dbPath), { recursive: true })
     const db = openDb(dbPath)
@@ -178,8 +177,36 @@ sqliteDescribe('Goose usage_ledger', () => {
 
     const calls = await parseAll()
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.costUSD).toBe(0)
-    expect(calls[0]!.costFromBilling).toBe(true)
+    expect(calls[0]!.costUSD).toBe(calculateCost('gpt-5.4', 100, 10, 0, 0, 0))
+    expect(calls[0]!.costUSD).toBeGreaterThan(0)
+    expect(calls[0]!.fallbackCostUSD).toBeUndefined()
+  })
+
+  it('keeps the recorded cost only as the fallback for a model it cannot price', async () => {
+    const dbPath = join(root, 'data', 'sessions', 'sessions.db')
+    await mkdir(dirname(dbPath), { recursive: true })
+    const db = openDb(dbPath)
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, working_dir TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        accumulated_input_tokens INTEGER, accumulated_output_tokens INTEGER, provider_name TEXT, model_config_json TEXT);
+      CREATE TABLE messages (session_id TEXT, message_id TEXT, role TEXT, content_json TEXT, created_timestamp INTEGER);
+      ${LEDGER_DDL}
+      INSERT INTO sessions VALUES ('s1', 't', '/w', '2026-10-01 10:00:00', '2026-10-01 11:00:00', 200, 20, 'custom', '{"model_name":"acme-unpriced-model-zz9"}');
+      INSERT INTO usage_ledger (session_id, created_timestamp, model, input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens, cost, cost_source, is_compaction)
+        VALUES ('s1', 1790841600, 'acme-unpriced-model-zz9', 100, 10, 110, 0, 0, 0.37, 'provider_reported', 0);
+      INSERT INTO usage_ledger (session_id, created_timestamp, model, input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens, cost, cost_source, is_compaction)
+        VALUES ('s1', 1790841700, 'acme-unpriced-model-zz9', 100, 10, 110, 0, 0, 0, 'provider_reported', 0);
+    `)
+    db.close()
+
+    expect(calculateCost('acme-unpriced-model-zz9', 100, 10, 0, 0, 0)).toBe(0)
+    const calls = await parseAll()
+    expect(calls).toHaveLength(2)
+    expect(calls[0]).toMatchObject({ costUSD: 0.37, fallbackCostUSD: 0.37 })
+    expect(calls[1]!.costUSD).toBe(0)
+    expect(calls[1]!.fallbackCostUSD).toBeUndefined()
+    expect(calls.some(c => c.costFromBilling)).toBe(false)
   })
 
   it('falls back to the session lump when the ledger is empty or absent', async () => {

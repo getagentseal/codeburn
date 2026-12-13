@@ -598,7 +598,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // sqlite-utc-timestamp-v1: zoneless SQLite timestamps are UTC, so cached
   // sessions stamped as local time re-parse.
   // usage-ledger-v1: schema-15+ databases yield one call per usage_ledger
-  // row (per-call dates, cache tokens, recorded cost) instead of one lump
+  // row (per-call dates, cache tokens) instead of one lump
   // from the session accumulators, so cached lumps must re-parse.
   goose: 'sqlite-utc-timestamp-v1-multiline-bash-v1-usage-ledger-v1',
   // v0-v4 generations, embedded attempt streams, retry accounting, and the

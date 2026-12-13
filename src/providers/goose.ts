@@ -1,7 +1,7 @@
 import { join } from 'path'
 import { homedir, platform } from 'os'
 
-import { calculateCost, getShortModelName, ownValue } from '../models.js'
+import { calculateCost, getShortModelName, ownValue, recordedCostFallback } from '../models.js'
 import { extractBashCommands } from '../bash-utils.js'
 import { isSqliteAvailable, getSqliteLoadError, openDatabase, blobToText, type SqliteDatabase } from '../sqlite.js'
 import type { ToolCall } from '../types.js'
@@ -36,7 +36,6 @@ type LedgerRow = {
   cache_read_tokens: number | null
   cache_write_tokens: number | null
   cost: number | null
-  cost_source: string | null
   is_compaction: number | null
 }
 
@@ -170,13 +169,6 @@ function tokenCount(value: number | null): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
 }
 
-// A recorded cost counts as metered only when present and non-negative; 0 is
-// a legitimate metered value (a free or fully cached call), so this is a
-// presence check, not a truthiness check.
-function isRecordedCost(value: number | null): boolean {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-}
-
 function hasLedgerTable(db: SqliteDatabase): boolean {
   try {
     db.query<{ cnt: number }>("SELECT COUNT(*) as cnt FROM usage_ledger LIMIT 1")
@@ -226,15 +218,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
 
         // Schema 15+ databases carry one ledger row per model call. Yielding
         // per row dates each call on its own day (the session lump landed
-        // whole on updated_at), counts cache tokens, and keeps the cost
-        // Goose recorded. The carried_forward row holds pre-ledger totals
+        // whole on updated_at) and counts cache tokens. The carried_forward row holds pre-ledger totals
         // with no model; it takes the session's current model, the nearest
         // available. Tool attribution rides the first call only: ledger
         // rows carry no tool data, and repeating the session inventory on
         // every call would multiply tool counts.
         if (hasLedgerTable(db)) {
           const ledger = db.query<LedgerRow>(
-            'SELECT id, created_timestamp, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost, cost_source, is_compaction FROM usage_ledger WHERE session_id = ? ORDER BY created_timestamp ASC, id ASC',
+            'SELECT id, created_timestamp, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost, is_compaction FROM usage_ledger WHERE session_id = ? ORDER BY created_timestamp ASC, id ASC',
             [sessionId],
           )
           let first = true
@@ -247,7 +238,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
             const input = Math.max(0, tokenCount(row.input_tokens) - cacheRead - cacheWrite)
             const output = tokenCount(row.output_tokens)
             const model = row.model?.trim() ? row.model : sessionModel
-            const recorded = isRecordedCost(row.cost)
+            let costUSD = calculateCost(model, input, output, cacheWrite, cacheRead, 0)
+            const fallbackCostUSD = recordedCostFallback(model, costUSD, row.cost ?? undefined)
+            if (fallbackCostUSD) costUSD = fallbackCostUSD
             const ts = new Date(row.created_timestamp * 1000)
             yield {
               provider: 'goose',
@@ -259,9 +252,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
               cachedInputTokens: cacheRead,
               reasoningTokens: 0,
               webSearchRequests: 0,
-              costUSD: recorded ? row.cost! : calculateCost(model, input, output, cacheWrite, cacheRead, 0),
-              ...(recorded ? { costFromBilling: true } : {}),
-              ...(row.cost_source === 'estimated' ? { costIsEstimated: true } : {}),
+              costUSD,
+              ...(fallbackCostUSD ? { fallbackCostUSD } : {}),
               tools: first ? tools : [],
               bashCommands: first ? bashCommands : [],
               toolSequence: first && toolSequence.length > 1 ? toolSequence : undefined,
