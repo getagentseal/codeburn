@@ -447,7 +447,10 @@ import type { DateRange, ProjectSummary } from './types.js'
 // fast call on a row without a fast multiplier is marked estimated too. Only
 // cost and the estimated share move; call counts are unchanged, so no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 94
+// v95: Claude Desktop sessions under the Windows `Claude-Data` and `Claude-3p`
+// folders are found (#1936), so days saved before can gain calls. Discovery only
+// adds calls, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 95
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
