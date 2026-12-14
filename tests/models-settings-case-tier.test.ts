@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
+import { aggregateAudit } from '../src/audit-report.js'
 import {
+  billedCostsFor,
   calculateCost,
   getModelCosts,
   loadPricing,
@@ -15,6 +17,7 @@ import {
 } from '../src/models.js'
 import { cachedCallToApiCall } from '../src/parser.js'
 import type { CachedCall } from '../src/session-cache.js'
+import type { ParsedApiCall, ProjectSummary, SessionSummary } from '../src/types.js'
 import snapshotData from '../src/data/litellm-snapshot.json' with { type: 'json' }
 import fallbackData from '../src/data/pricing-fallback.json' with { type: 'json' }
 
@@ -268,3 +271,63 @@ describe('the estimated mark follows the tier the call is billed at', () => {
     expect(checked).toBeGreaterThan(3_000)
   }, 600_000)
 })
+
+describe('every consumer that re-prices a call reads the main path\'s rates', () => {
+  function project(calls: ParsedApiCall[]): ProjectSummary {
+    const session = {
+      sessionId: 's1', project: 'p', firstTimestamp: calls[0]!.timestamp, lastTimestamp: calls[0]!.timestamp,
+      totalCostUSD: 0, totalInputTokens: 0, totalOutputTokens: 0, totalCacheReadTokens: 0, totalCacheWriteTokens: 0, apiCalls: 0,
+      turns: [{ userMessage: 't', assistantCalls: calls, timestamp: calls[0]!.timestamp, sessionId: 's1', category: 'feature', retries: 0, hasEdits: false }],
+      modelBreakdown: {}, toolBreakdown: {}, mcpBreakdown: {}, bashBreakdown: {}, categoryBreakdown: {}, skillBreakdown: {},
+    } as unknown as SessionSummary
+    return { project: 'p', projectPath: 'p', sessions: [session], totalCostUSD: 0, totalApiCalls: 0 }
+  }
+  const PROMPTS = [150_000, 250_000, 300_000]
+  function calls(model: string, provider: string): ParsedApiCall[] {
+    return PROMPTS.map((inputTokens, i) => ({
+      provider, model, costUSD: 0, speed: 'standard', timestamp: '2026-12-01T10:00:00.000Z',
+      usage: { inputTokens, outputTokens: 10_000, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 },
+      tools: [], mcpTools: [], skills: [], hasAgentSpawn: false, hasPlanMode: false, bashCommands: [], deduplicationKey: `${provider}:${model}:${i}`,
+    }) as ParsedApiCall)
+  }
+  /** The main path's cost of the same calls with the speed multiplier it billed taken out. */
+  function mainAtX1(model: string, provider: string): number {
+    return PROMPTS.reduce((sum, prompt) => {
+      const billed = billedCostsFor(model, prompt, provider)
+      const cost = calculateCost(model, prompt, 10_000, 0, 0, 0, 'standard', 0, provider)
+      if (!billed || cost === 0) return sum
+      const x1 = prompt * billed.inputCostPerToken + 10_000 * billed.outputCostPerToken
+      const multipliers = [1, billed.fastMultiplier, billed.ultrafastMultiplier ?? 1]
+      return sum + (multipliers.map(m => cost / m).find(v => close(v, x1)) ?? cost)
+    }, 0)
+  }
+
+  it('audit recomputes a call priced by an override inherited from its speed base at the override, as the main path bills it', async () => {
+    setPriceOverrides({ 'cursor-grok-4.6-high': { input: 1, output: 2 } })
+    const [row] = await aggregateAudit([project(calls('cursor-grok-4.6-high-fast', 'claude').slice(1, 2))])
+    expect(row!.cost.recomputedTotalUSD).toBeCloseTo(calculateCost('cursor-grok-4.6-high-fast', 250_000, 10_000, 0, 0, 0, 'standard', 0, 'claude'), 12)
+    expect(row!.cost.recomputedTotalUSD).toBeCloseTo(0.27, 12)
+  })
+
+  it('audit rates equal the main path for every price key, spelling and setting', async () => {
+    let checked = 0
+    for (const key of priceKeys()) {
+      const target = resolveCanonicalModelId(key) === 'gpt-5.5' ? 'claude-opus-4-8' : 'gpt-5.5'
+      const ids = [...new Set([key, key.toUpperCase(), `${key}:thinking`, `${key}-fast`, `${key}-FAST`.toUpperCase(), `${key}-ultrafast`])]
+      for (const settings of [{}, { ov: { [key.toLowerCase()]: OV } }, { ov: { [`${key}-fast`.toLowerCase()]: OV } }, { al: { [key]: target } }]) {
+        setPriceOverrides(settings.ov ?? {})
+        setModelAliases(settings.al ?? {})
+        for (const provider of ['claude', 'cursor']) {
+          const rows = await aggregateAudit([project(ids.flatMap(id => calls(id, provider)))])
+          for (const row of rows) {
+            const expected = mainAtX1(row.model, provider)
+            checked++
+            if (!close(row.cost.recomputedTotalUSD, expected)) expect(row.cost.recomputedTotalUSD, `${row.model} ${provider} ${JSON.stringify(settings)}`).toBe(expected)
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(300_000)
+  }, 900_000)
+})
+

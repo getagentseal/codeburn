@@ -1819,6 +1819,15 @@ export function cacheWriteCostPerToken(model: string, costs: ModelCosts): number
   return costs.inputCostPerToken
 }
 
+/// The rates calculateCost bills a call at before any speed multiplier: the
+/// resolved row, at the long-context tier its prompt falls in unless a user
+/// override priced it.
+export function billedCostsFor(model: string, promptTokens: number, provider?: string): ModelCosts | null {
+  const priced = resolvePrice(model)
+  if (!priced) return null
+  return priced.source === 'override' ? priced.costs : tieredCostsFor(priced.base ?? model, priced.costs, promptTokens, provider)
+}
+
 /// The prompt size that picks a call's long-context tier.
 export function promptTokensOf(inputTokens: number, cacheCreationTokens: number, cacheReadTokens: number, oneHourCacheCreationTokens = 0): number {
   const safe = (n: number) => (Number.isFinite(n) && n > 0 ? n : 0)
