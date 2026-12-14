@@ -97,3 +97,56 @@ describe('a user override on the base of a speed id', () => {
     expect(checked).toBeGreaterThan(50_000)
   }, 600_000)
 })
+
+describe('a user setting written for a :thinking id', () => {
+  it('an alias for the tagged id keeps the aliased model, also at the grok-4.6 long-prompt size', () => {
+    setModelAliases({ 'grok-4.6:thinking': 'gpt-5.5' })
+    for (const provider of [undefined, 'codex']) {
+      expect(calculateCost('grok-4.6:thinking', 200_000, 0, 0, 0, 0, 'standard', 0, provider))
+        .toBeCloseTo(calculateCost('gpt-5.5', 200_000, 0, 0, 0, 0, 'standard', 0, provider), 12)
+    }
+  })
+
+  it('an override for the tagged id wins in any letter case', () => {
+    setPriceOverrides({ 'glm-5:thinking': { input: 4, output: 8 } })
+    for (const id of ['glm-5:thinking', 'GLM-5:THINKING', 'Glm-5:Thinking']) {
+      expect(calculateCost(id, 1_000_000, 1_000_000, 0, 0, 0), id).toBeCloseTo(12, 9)
+    }
+    expect(calculateCost('GLM-5', 1_000_000, 1_000_000, 0, 0, 0)).not.toBeCloseTo(12, 9)
+  })
+
+  it('an override for a tagged dated alias id keeps it off the dated swap in any letter case', () => {
+    setPriceOverrides({ 'kimi-for-coding:thinking': OV })
+    for (const id of ['kimi-for-coding:thinking', 'KIMI-FOR-CODING:THINKING']) {
+      expect(pricingModelAt(id, '2026-03-01T00:00:00Z'), id).toBe(id)
+      expect(isOv(getModelCosts(pricingModelAt(id, '2026-03-01T00:00:00Z'))), id).toBe(true)
+    }
+  })
+
+  it('wins in every lookup for every price key: an override where the untagged override wins, an alias as its target', () => {
+    const keys = priceKeys()
+    let checked = 0
+    for (const key of keys) {
+      for (const plain of [key, `${key}-fast`]) {
+        const tagged = `${plain}:thinking`
+        const target = resolveCanonicalModelId(key) === 'gpt-5.5' ? 'claude-opus-4-8' : 'gpt-5.5'
+        setPriceOverrides({ [plain]: OV })
+        const plainWins = forms(plain).map(id => isOv(getModelCosts(id)))
+        setPriceOverrides({ [tagged]: OV })
+        forms(tagged).forEach((id, i) => {
+          if (plainWins[i] && !isOv(getModelCosts(id))) expect(getModelCosts(id), `${id} (override ${tagged})`).toEqual(getModelCosts(plain))
+        })
+        setPriceOverrides({})
+        const viaTarget = figures(target)
+        setModelAliases({ [tagged]: target })
+        const viaTagged = figures(tagged)
+        if (!viaTagged.every((v, i) => typeof v === 'number' ? close(v, viaTarget[i] as number) : v === viaTarget[i])) {
+          expect(viaTagged, `${tagged} aliased to ${target}`).toEqual(viaTarget)
+        }
+        setModelAliases({})
+        checked++
+      }
+    }
+    expect(checked).toBeGreaterThan(15_000)
+  }, 600_000)
+})

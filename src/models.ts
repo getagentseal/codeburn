@@ -210,7 +210,7 @@ export const TIERED_PRICING_PROVIDERS: ReadonlySet<string> = new Set(['codex', '
 // source published replaces its base rate; omitted slots keep the base.
 export function tieredCostsFor(model: string, baseCosts: ModelCosts, promptTokens: number, provider?: string): ModelCosts {
   if (exactPriceOverrideFor(model)) return baseCosts
-  if (resolveCanonicalModelId(stripThinkingTag(model)) === 'grok-4.6' && promptTokens >= GROK_4_6_PROMPT_TOKEN_THRESHOLD) {
+  if (resolveCanonicalModelId(settingsIdOf(model)) === 'grok-4.6' && promptTokens >= GROK_4_6_PROMPT_TOKEN_THRESHOLD) {
     return GROK_4_6_HIGH_PROMPT_COSTS
   }
   const tier = provider !== undefined && TIERED_PRICING_PROVIDERS.has(provider)
@@ -1391,7 +1391,7 @@ const KIMI_CODING_K2_8_FROM = Date.parse('2026-09-11T00:00:00Z')
 /// them still wins, and a missing or unparseable timestamp keeps the forward
 /// default.
 export function pricingModelAt(model: string, timestamp: string | undefined): string {
-  const plain = stripThinkingTag(model)
+  const plain = settingsIdOf(model)
   const id = plain.toLowerCase()
   if (id !== 'codex-auto-review' && id !== 'kimi-for-coding' && id !== 'kimi-code') return model
   if ([model, plain].some(m => Object.hasOwn(userAliases, m) || userPriceOverrides.has(m))) return model
@@ -1406,7 +1406,7 @@ export function pricingModelAt(model: string, timestamp: string | undefined): st
 /// Kimi Code's alias served K2.8 Preview from 11 Sep 2026, priced as K2.7 Code.
 /// A missing or unparseable timestamp gets the forward default, so it counts.
 export function isStandInPricedAt(model: string, timestamp: string | undefined): boolean {
-  const plain = stripThinkingTag(model)
+  const plain = settingsIdOf(model)
   const id = plain.toLowerCase()
   if (id !== 'kimi-for-coding' && id !== 'kimi-code') return false
   if ([model, plain].some(m => Object.hasOwn(userAliases, m) || userPriceOverrides.has(m))) return false
@@ -1582,13 +1582,16 @@ function stripThinkingTag(model: string): string {
 // set a price or an alias for the tagged id itself.
 function settingsIdOf(model: string): string {
   const plain = stripThinkingTag(model)
-  if (plain === model || ownExactPriceOverride(model) || [model, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return model
+  if (plain === model || ownPriceOverride(model) || [model, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return model
   return plain
 }
 
 function computePrice(model: string): PricedModel | null {
   const priceId = settingsIdOf(model)
   if (priceId !== model) return resolvePrice(priceId)
+  // No price file has a tagged row, so a table hit for a tagged id is never its own.
+  const tagged = stripThinkingTag(model) !== model ? ownPriceOverride(model) : null
+  if (tagged) return { costs: tagged, key: '', source: 'override' }
   const hit = lookupPrice(model)
   const speed = speedWordOf(model)
   if (!speed || hit?.source === 'override') return hit
@@ -1703,6 +1706,10 @@ function hasBillableRate(costs: ModelCosts): boolean {
 // zero-rate stub shadowed by one still gets flagged (the honest direction).
 function exactPriceOverrideFor(model: string): ModelCosts | null {
   return ownExactPriceOverride(settingsIdOf(model))
+}
+
+function ownPriceOverride(model: string): ModelCosts | null {
+  return ownExactPriceOverride(model) ?? getPriceOverrideCaseInsensitive(getCanonicalName(model), model.replace(/@.*$/, '').replace(/-\d{8}$/, ''))
 }
 
 function ownExactPriceOverride(model: string): ModelCosts | null {
