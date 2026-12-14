@@ -60,8 +60,9 @@ deleted.
 
 The same ledger file can sit under more than one Desktop root, for example a
 copy left behind when Desktop moves its data. A record found at the same path
-below each root, with the same session, timestamp, model, token counts and
-cost, counts once, from the first root in the order listed above.
+below each root, with the same session, timestamp, model and token counts,
+counts once, from the first root in the order listed above. As within one
+file, the recorded cost is not compared.
 
 ## Parser
 
