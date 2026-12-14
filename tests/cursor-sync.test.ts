@@ -242,7 +242,7 @@ describe.skipIf(!isSqliteAvailable())('synced history is kept', () => {
   it('a closed synced day stays in the daily cache through a failed sync and a missing store', async () => {
     const now = Date.now()
     writeToken(jwt(SUB, now + 24 * HOUR))
-    const closed = new Date(now - 3 * 24 * HOUR)
+    const closed = new Date(dayStart(now - 3 * 24 * HOUR) + 12 * HOUR)
     const rows = [{ date: closed.toISOString(), input: 500, cost: '$1.25' }, { date: new Date(closed.getTime() + MIN).toISOString(), input: 700, cost: '$0.75' }]
     const hydrate = () => {
       clearSessionCache()
