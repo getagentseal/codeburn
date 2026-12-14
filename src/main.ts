@@ -999,7 +999,7 @@ storeCommand
     assertFormat(opts.format, ['text', 'json'], 'store build')
     assertStoreProvider(opts.provider)
     await runStore(opts.format, s => s.buildStore(opts.provider, { full: opts.full === true }),
-      r => `${r.mode} build: ${r.calls} calls, ${r.days} days in ${r.seconds}s -> ${r.path}`)
+      r => `${r.mode} build: ${r.calls} calls, ${r.days} days in ${r.seconds}s, ${r.importedDays} days (${r.importedCalls} calls) imported from the daily cache -> ${r.path}`)
   })
 
 storeCommand
@@ -1031,7 +1031,7 @@ storeCommand
     assertFormat(opts.format, ['text', 'json'], 'store reprice')
     assertStoreProvider(opts.provider)
     await runStore(opts.format, s => s.repriceStore(opts.provider),
-      r => `repriced ${r.calls} calls (${r.changed} changed) in ${r.seconds}s without reading the logs`)
+      r => `repriced ${r.calls} calls (${r.changed} changed, ${r.kept} kept their recorded cost) in ${r.seconds}s without reading the logs`)
   })
 
 storeCommand

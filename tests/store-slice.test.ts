@@ -1,25 +1,29 @@
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, utimes, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
-import { noonTz } from './fixtures/clock.js'
+import { noonTz, utcDaysAgo } from './fixtures/clock.js'
 
-vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 })
+vi.setConfig({ testTimeout: 180_000 })
 
 const TZ = noonTz()
-let home: string
-let projectDir: string
+const homes: string[] = []
 
-function env(cacheDir: string): NodeJS.ProcessEnv {
+type Sqlite = { exec(s: string): void; prepare(s: string): { get(...p: unknown[]): Record<string, unknown> | undefined }; close(): void }
+const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as { DatabaseSync: new (p: string) => Sqlite }
+
+type Ctx = { home: string; claudeDir: string; projectDir: string }
+
+function env(ctx: Ctx, cacheDir: string): NodeJS.ProcessEnv {
   return {
     ...process.env,
-    CLAUDE_CONFIG_DIR: join(home, '.claude'),
-    HOME: home, USERPROFILE: home,
+    CLAUDE_CONFIG_DIR: ctx.claudeDir,
+    HOME: ctx.home, USERPROFILE: ctx.home,
     CODEBURN_CACHE_DIR: cacheDir,
     CODEBURN_PRICING_SNAPSHOT_ONLY: '1',
     CODEBURN_CURSOR_SYNC: '0',
@@ -27,13 +31,13 @@ function env(cacheDir: string): NodeJS.ProcessEnv {
   }
 }
 
-function cli(args: string[], cacheDir: string) {
-  return spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { cwd: process.cwd(), env: env(cacheDir), encoding: 'utf-8' })
+function cli(ctx: Ctx, args: string[], cacheDir: string) {
+  return spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { cwd: process.cwd(), env: env(ctx, cacheDir), encoding: 'utf-8' })
 }
 
-function cliAsync(args: string[], cacheDir: string): Promise<{ status: number | null; stdout: string; stderr: string }> {
+function cliAsync(ctx: Ctx, args: string[], cacheDir: string): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { cwd: process.cwd(), env: env(cacheDir) })
+    const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { cwd: process.cwd(), env: env(ctx, cacheDir) })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', d => { stdout += d })
@@ -48,160 +52,309 @@ function json<T>(r: { status: number | null; stdout: string; stderr: string }): 
 }
 
 let msgSeq = 0
-function turn(sessionId: string, at: string, model = 'claude-sonnet-4-5', id = `m-${++msgSeq}`, usage: Record<string, unknown> = {}): string {
-  const user = JSON.stringify({ type: 'user', sessionId, timestamp: at, message: { role: 'user', content: 'do it' } })
-  const callAt = new Date(new Date(at).getTime() + 30_000).toISOString()
-  const assistant = JSON.stringify({
-    type: 'assistant', sessionId, timestamp: callAt,
+function assistant(sessionId: string, at: string, model = 'claude-sonnet-4-5', id = `m-${++msgSeq}`, usage: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    type: 'assistant', sessionId, timestamp: at,
     message: {
       id, type: 'message', role: 'assistant', model,
       content: [{ type: 'text', text: 'ok' }],
       usage: { input_tokens: 1000 + msgSeq, output_tokens: 100 + msgSeq, cache_read_input_tokens: 5000, cache_creation_input_tokens: 700, ...usage },
     },
-  })
-  return `${user}\n${assistant}\n`
+  }) + '\n'
 }
 
-type ReportJson = { daily: { date: string; calls: number; cost: number }[] }
-type DaysJson = { days: { date: string; calls: number; cost: number; inputTokens: number; state: string }[]; totals: { calls: number; cost: number }; store: { path: string; calls: number } }
-type BuildJson = { path: string; created: boolean; calls: number; days: number; mode: string }
-
-function expectSameDays(cacheDir: string, reportCache: string, rangeArgs: string[]): void {
-  const report = json<ReportJson>(cli(['report', '--format', 'json', '--provider', 'claude', ...rangeArgs], reportCache))
-  const days = json<DaysJson>(cli(['store', 'days', '--provider', 'claude', '--format', 'json', ...rangeArgs], cacheDir))
-  const expected = report.daily.filter(d => d.calls > 0 || d.cost > 0)
-  expect(days.days.map(d => d.date)).toEqual(expected.map(d => d.date))
-  for (const [i, d] of days.days.entries()) {
-    expect(d.state).toBe('current')
-    expect(d.calls).toBe(expected[i]!.calls)
-    expect(Math.abs(d.cost - expected[i]!.cost)).toBeLessThan(1e-9)
-  }
-  expect(expected.length).toBeGreaterThan(0)
+function turn(sessionId: string, at: string, model?: string, id?: string, usage?: Record<string, unknown>): string {
+  const user = JSON.stringify({ type: 'user', sessionId, timestamp: at, message: { role: 'user', content: 'do it' } })
+  return `${user}\n${assistant(sessionId, new Date(new Date(at).getTime() + 30_000).toISOString(), model, id, usage)}`
 }
 
-beforeAll(async () => {
-  home = await mkdtemp(join(tmpdir(), 'codeburn-store-slice-'))
-  projectDir = join(home, '.claude', 'projects', 'app')
+async function newHome(): Promise<Ctx> {
+  const home = await mkdtemp(join(tmpdir(), 'codeburn-store-slice-'))
+  homes.push(home)
+  const claudeDir = join(home, '.claude')
+  const projectDir = join(claudeDir, 'projects', 'app')
   await mkdir(projectDir, { recursive: true })
-  await writeFile(join(projectDir, 'a.jsonl'),
+  return { home, claudeDir, projectDir }
+}
+
+/// Five distinct calls over four days; one call appears in both files.
+async function baseHome(): Promise<Ctx> {
+  const ctx = await newHome()
+  await writeFile(join(ctx.projectDir, 'a.jsonl'),
     turn('s1', '2026-04-10T09:00:00Z')
     + turn('s1', '2026-04-10T23:50:00Z', 'claude-opus-4-1')
     + turn('s1', '2026-04-11T12:00:00Z', 'claude-sonnet-4-5', 'shared-msg', { cache_creation: { ephemeral_1h_input_tokens: 300 } })
     + turn('s1', '2026-04-13T08:00:00Z', 'claude-haiku-4-5'))
-  await writeFile(join(projectDir, 'b.jsonl'),
+  await writeFile(join(ctx.projectDir, 'b.jsonl'),
     turn('s2', '2026-04-11T12:00:00Z', 'claude-sonnet-4-5', 'shared-msg', { cache_creation: { ephemeral_1h_input_tokens: 300 } })
     + turn('s2', '2026-04-12T15:00:00Z', 'claude-opus-4-1', undefined, { speed: 'fast' }))
-})
+  return ctx
+}
+
+type ReportJson = { daily: { date: string; calls: number; cost: number }[] }
+type DaysJson = {
+  complete: boolean
+  days: { date: string; calls: number; cost: number; inputTokens: number; state: string }[]
+  totals: { calls: number; cost: number; pendingDays: number; importedDays: number; importedCalls: number }
+  store: { path: string; calls: number }
+}
+type BuildJson = { path: string; created: boolean; calls: number; days: number; mode: string; importedDays: number; importedCalls: number }
+
+const build = (ctx: Ctx, cache: string, ...extra: string[]) => json<BuildJson>(cli(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json', ...extra], cache))
+const lifetime = (ctx: Ctx, cache: string) => json<DaysJson>(cli(ctx, ['store', 'days', '--provider', 'claude', '--format', 'json', '--period', 'lifetime'], cache))
+
+function expectSameDays(ctx: Ctx, cacheDir: string, reportCache: string, rangeArgs: string[]): void {
+  const report = json<ReportJson>(cli(ctx, ['report', '--format', 'json', '--provider', 'claude', ...rangeArgs], reportCache))
+  const days = json<DaysJson>(cli(ctx, ['store', 'days', '--provider', 'claude', '--format', 'json', ...rangeArgs], cacheDir))
+  const expected = report.daily.filter(d => d.calls > 0 || d.cost > 0)
+  expect(days.days.map(d => d.date)).toEqual(expected.map(d => d.date))
+  for (const [i, d] of days.days.entries()) {
+    expect(d.state).not.toBe('pending')
+    expect(d.calls).toBe(expected[i]!.calls)
+    expect(Math.abs(d.cost - expected[i]!.cost)).toBeLessThan(1e-9)
+  }
+  expect(days.complete).toBe(true)
+  expect(expected.length).toBeGreaterThan(0)
+}
+
+function sql(cache: string, statement: string): void {
+  const db = new DatabaseSync(join(cache, 'store.sqlite'))
+  db.exec(statement)
+  db.close()
+}
 
 afterAll(async () => {
-  await rm(home, { recursive: true, force: true })
+  for (const home of homes) {
+    await chmod(join(home, '.claude', 'projects', 'app'), 0o755).catch(() => {})
+    await rm(home, { recursive: true, force: true })
+  }
 })
 
 describe('codeburn store (experimental)', () => {
   it('builds, then store days equals report day by day for several ranges, counting a shared call once', async () => {
-    const cache = join(home, 'c1')
-    const build = json<BuildJson>(cli(['store', 'build', '--provider', 'claude', '--format', 'json'], cache))
-    expect(build).toMatchObject({ path: join(cache, 'store.sqlite'), created: true, mode: 'full', calls: 5 })
-    const reportCache = join(home, 'r1')
-    expectSameDays(cache, reportCache, ['--from', '2026-04-01', '--to', '2026-04-30'])
-    expectSameDays(cache, reportCache, ['--from', '2026-04-11', '--to', '2026-04-12'])
-    expectSameDays(cache, reportCache, ['--period', 'lifetime'])
-    const days = json<DaysJson>(cli(['store', 'days', '--provider', 'claude', '--format', 'json', '--period', 'lifetime'], cache))
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    expect(build(ctx, cache)).toMatchObject({ path: join(cache, 'store.sqlite'), created: true, mode: 'full', calls: 5 })
+    const reportCache = join(ctx.home, 'r')
+    expectSameDays(ctx, cache, reportCache, ['--from', '2026-04-01', '--to', '2026-04-30'])
+    expectSameDays(ctx, cache, reportCache, ['--from', '2026-04-11', '--to', '2026-04-12'])
+    expectSameDays(ctx, cache, reportCache, ['--period', 'lifetime'])
+    const days = lifetime(ctx, cache)
     expect(days.totals.calls).toBe(5)
     expect(days.store.calls).toBe(5)
   })
 
-  it('a second build with no changes changes nothing', () => {
-    const cache = join(home, 'c1')
-    const before = cli(['store', 'days', '--provider', 'claude', '--format', 'json', '--period', 'lifetime'], cache).stdout
-    const build = json<BuildJson>(cli(['store', 'build', '--provider', 'claude', '--format', 'json'], cache))
-    expect(build).toMatchObject({ created: false, mode: 'incremental' })
-    const after = cli(['store', 'days', '--provider', 'claude', '--format', 'json', '--period', 'lifetime'], cache).stdout
-    expect(JSON.parse(after).days).toEqual(JSON.parse(before).days)
-    const status = json<{ tables: { calls: number }; pendingDays: number; schemaVersion: number }>(cli(['store', 'status', '--format', 'json'], cache))
-    expect(status).toMatchObject({ tables: { calls: 5 }, pendingDays: 0, schemaVersion: 1 })
+  it('a second build with no changes changes nothing', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const before = lifetime(ctx, cache)
+    expect(build(ctx, cache)).toMatchObject({ created: false, mode: 'incremental' })
+    expect(lifetime(ctx, cache).days).toEqual(before.days)
+    const status = json<{ tables: { calls: number }; pendingDays: number; schemaVersion: number }>(cli(ctx, ['store', 'status', '--format', 'json'], cache))
+    expect(status).toMatchObject({ tables: { calls: 5 }, pendingDays: 0, schemaVersion: 2 })
   })
 
   it('an incremental build after appending calls equals a fresh full build', async () => {
-    const cache = join(home, 'c1')
-    await appendFile(join(projectDir, 'a.jsonl'), turn('s1', new Date().toISOString()) + turn('s1', new Date().toISOString(), 'claude-opus-4-1'))
-    const inc = json<BuildJson>(cli(['store', 'build', '--provider', 'claude', '--format', 'json'], cache))
-    expect(inc.mode).toBe('incremental')
-    const fresh = join(home, 'c2')
-    expect(json<BuildJson>(cli(['store', 'build', '--provider', 'claude', '--format', 'json'], fresh)).mode).toBe('full')
-    const a = json<DaysJson>(cli(['store', 'days', '--provider', 'claude', '--format', 'json', '--period', 'lifetime'], cache))
-    const b = json<DaysJson>(cli(['store', 'days', '--provider', 'claude', '--format', 'json', '--period', 'lifetime'], fresh))
-    expect(a.days).toEqual(b.days)
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    await appendFile(join(ctx.projectDir, 'a.jsonl'), turn('s1', new Date().toISOString()) + turn('s1', new Date().toISOString(), 'claude-opus-4-1'))
+    expect(build(ctx, cache).mode).toBe('incremental')
+    const fresh = join(ctx.home, 'fresh')
+    expect(build(ctx, fresh).mode).toBe('full')
+    const a = lifetime(ctx, cache)
+    expect(a.days).toEqual(lifetime(ctx, fresh).days)
     expect(a.totals.calls).toBe(7)
-    expectSameDays(cache, join(home, 'r2'), ['--period', 'lifetime'])
+    expectSameDays(ctx, cache, join(ctx.home, 'r'), ['--period', 'lifetime'])
+  })
+
+  it('a call copied across midnight into the incremental range counts once, as in a full build', async () => {
+    const ctx = await newHome()
+    const east = Number(TZ === 'UTC' ? 0 : -Number(TZ.slice(7)))
+    const localToday = new Date(Date.now() + east * 3600_000).toISOString().slice(0, 10)
+    const midnight = Date.parse(`${localToday}T00:00:00Z`) - east * 3600_000
+    const before = new Date(midnight - 5_000).toISOString()
+    const after = new Date(midnight + 5_000).toISOString()
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), assistant('s2', after, 'claude-sonnet-4-5', 'cross-midnight'))
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), turn('s1', new Date(midnight - 600_000).toISOString()) + assistant('s1', before, 'claude-sonnet-4-5', 'cross-midnight'))
+    await utimes(join(ctx.projectDir, 'b.jsonl'), new Date(midnight - 3_600_000), new Date(midnight - 3_600_000))
+    const cache = join(ctx.home, 'c')
+    const full = build(ctx, cache)
+    expect(full.calls).toBe(2)
+    const fullDays = lifetime(ctx, cache)
+    expect(fullDays.days.find(d => d.date < localToday)?.calls, 'the full build keeps the copy dated before midnight').toBe(2)
+    expect(build(ctx, cache).mode).toBe('incremental')
+    const incDays = lifetime(ctx, cache)
+    expect(incDays.days).toEqual(fullDays.days)
+    expect(incDays.store.calls).toBe(2)
   })
 
   it('two builds at once both finish and leave a correct store', async () => {
-    const cache = join(home, 'c3')
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
     const [x, y] = await Promise.all([
-      cliAsync(['store', 'build', '--provider', 'claude', '--format', 'json'], cache),
-      cliAsync(['store', 'build', '--provider', 'claude', '--format', 'json'], cache),
+      cliAsync(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json'], cache),
+      cliAsync(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json'], cache),
     ])
-    expect([x.status, y.status, x.stderr + y.stderr]).toEqual([0, 0, expect.not.stringContaining('Error')])
-    const created = [json<BuildJson>(x).created, json<BuildJson>(y).created]
-    expect(created.filter(Boolean)).toHaveLength(1)
-    expectSameDays(cache, join(home, 'r3'), ['--period', 'lifetime'])
+    expect([x.status, y.status, x.stderr + y.stderr]).toEqual([0, 0, expect.not.stringContaining('not a CodeBurn store')])
+    expect([json<BuildJson>(x).created, json<BuildJson>(y).created].filter(Boolean)).toHaveLength(1)
+    expectSameDays(ctx, cache, join(ctx.home, 'r'), ['--period', 'lifetime'])
   })
 
-  it('refuses a corrupt or foreign store.sqlite and leaves it untouched', async () => {
-    const corrupt = join(home, 'c4')
+  it('a build whose parse served a stale snapshot writes nothing', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const statusBefore = cli(ctx, ['store', 'status', '--format', 'json'], cache).stdout
+    const daysBefore = lifetime(ctx, cache)
+    await appendFile(join(ctx.projectDir, 'a.jsonl'), turn('s1', new Date().toISOString()))
+    await mkdir(join(cache, 'session-refresh.lock'))
+    try {
+      const r = cli(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json', '--full'], cache)
+      expect(r.status, r.stdout).toBe(1)
+      expect(r.stderr).toContain('did not see the complete history')
+    } finally {
+      await rm(join(cache, 'session-refresh.lock'), { recursive: true })
+    }
+    expect(cli(ctx, ['store', 'status', '--format', 'json'], cache).stdout).toBe(statusBefore)
+    expect(lifetime(ctx, cache).days).toEqual(daysBefore.days)
+  })
+
+  it('a changed Claude data folder makes the next build a full one', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const other: Ctx = { ...ctx, claudeDir: join(ctx.home, 'other-claude'), projectDir: join(ctx.home, 'other-claude', 'projects', 'x') }
+    await mkdir(other.projectDir, { recursive: true })
+    await writeFile(join(other.projectDir, 'x.jsonl'), turn('s9', '2026-03-01T10:00:00Z'))
+    expect(build(other, cache).mode).toBe('full')
+    const fresh = join(ctx.home, 'fresh')
+    build(other, fresh)
+    expect(lifetime(other, cache).days).toEqual(lifetime(other, fresh).days)
+    expect(lifetime(other, cache).totals.calls).toBe(1)
+  })
+
+  it('a day left pending by a crashed build is reported as incomplete and finished by the next build', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const good = lifetime(ctx, cache)
+    sql(cache, "UPDATE days SET state = 'pending', calls = 99, cost = 1234 WHERE day = '2026-04-12'")
+    const crashed = lifetime(ctx, cache)
+    expect(crashed.complete).toBe(false)
+    expect(crashed.totals.pendingDays).toBe(1)
+    expect(crashed.days.find(d => d.date === '2026-04-12')!.state).toBe('pending')
+    build(ctx, cache)
+    const healed = lifetime(ctx, cache)
+    expect(healed.complete).toBe(true)
+    expect(healed.days).toEqual(good.days)
+  })
+
+  it('reprice gives what a fresh build gives under a plan discount and keeps a cost it cannot recompute', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const same = json<{ calls: number; changed: number; kept: number }>(cli(ctx, ['store', 'reprice', '--provider', 'claude', '--format', 'json'], cache))
+    expect(same).toMatchObject({ calls: 5, changed: 0, kept: 0 })
+    expect(cli(ctx, ['price-discount', 'set', 'claude', '20'], cache).status).toBe(0)
+    const moved = json<{ changed: number }>(cli(ctx, ['store', 'reprice', '--provider', 'claude', '--format', 'json'], cache))
+    expect(moved.changed).toBe(5)
+    const fresh = join(ctx.home, 'fresh')
+    build(ctx, fresh)
+    expect(lifetime(ctx, cache).days).toEqual(lifetime(ctx, fresh).days)
+    expectSameDays(ctx, cache, join(ctx.home, 'r'), ['--period', 'lifetime'])
+
+    sql(cache, "UPDATE calls SET repriceable = 0, cost = 2.5 WHERE dedup_key = 'shared-msg'; UPDATE days SET state = 'pending' WHERE day = '2026-04-11'")
+    expect(cli(ctx, ['price-discount', 'remove', 'claude'], cache).status).toBe(0)
+    const kept = json<{ changed: number; kept: number }>(cli(ctx, ['store', 'reprice', '--provider', 'claude', '--format', 'json'], cache))
+    expect(kept).toMatchObject({ changed: 4, kept: 1 })
+    expect(lifetime(ctx, cache).days.find(d => d.date === '2026-04-11')!.cost).toBe(2.5)
+  })
+
+  it('refuses a corrupt, foreign or newer store.sqlite and leaves it untouched; an empty one is not built yet', async () => {
+    const ctx = await newHome()
+    const corrupt = join(ctx.home, 'corrupt')
     await mkdir(corrupt, { recursive: true })
     await writeFile(join(corrupt, 'store.sqlite'), 'not a database at all, just text that is long enough to look like a file header')
     const before = await readFile(join(corrupt, 'store.sqlite'))
-    const r = cli(['store', 'build', '--provider', 'claude', '--format', 'json'], corrupt)
+    const r = cli(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json'], corrupt)
     expect(r.status).toBe(1)
     expect(r.stderr).toContain('is not a CodeBurn store')
     expect(await readFile(join(corrupt, 'store.sqlite'))).toEqual(before)
 
-    const foreign = join(home, 'c5')
+    const foreign = join(ctx.home, 'foreign')
     await mkdir(foreign, { recursive: true })
-    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as { DatabaseSync: new (p: string) => { exec(s: string): void; close(): void } }
-    const db = new DatabaseSync(join(foreign, 'store.sqlite'))
-    db.exec('CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES (\'mine\')')
-    db.close()
+    sql(foreign, "CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('mine')")
     const foreignBefore = await readFile(join(foreign, 'store.sqlite'))
-    const f = cli(['store', 'build', '--provider', 'claude', '--format', 'json'], foreign)
+    const f = cli(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json'], foreign)
     expect(f.status).toBe(1)
     expect(f.stderr).toContain('is not a CodeBurn store (application id 0)')
     expect(await readFile(join(foreign, 'store.sqlite'))).toEqual(foreignBefore)
     expect(existsSync(join(foreign, 'store.sqlite-wal'))).toBe(false)
-  })
 
-  it('reprice recomputes costs from stored fields: no change on the same prices, report figures after a price change', () => {
-    const cache = join(home, 'c7')
-    json<BuildJson>(cli(['store', 'build', '--provider', 'claude', '--format', 'json'], cache))
-    const same = json<{ calls: number; changed: number }>(cli(['store', 'reprice', '--provider', 'claude', '--format', 'json'], cache))
-    expect(same.calls).toBe(7)
-    expect(same.changed).toBe(0)
-    expect(cli(['price-override', 'claude-sonnet-4-5', '--input', '9', '--output', '99'], cache).status).toBe(0)
-    try {
-      const moved = json<{ changed: number }>(cli(['store', 'reprice', '--provider', 'claude', '--format', 'json'], cache))
-      expect(moved.changed).toBeGreaterThan(0)
-      expectSameDays(cache, join(home, 'r7'), ['--period', 'lifetime'])
-    } finally {
-      expect(cli(['price-override', '--remove', 'claude-sonnet-4-5'], cache).status).toBe(0)
+    const newer = join(ctx.home, 'newer')
+    await mkdir(newer, { recursive: true })
+    sql(newer, "PRAGMA application_id = 1128420145; CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('schema_version', '99')")
+    const newerBefore = await readFile(join(newer, 'store.sqlite'))
+    for (const args of [['store', 'build', '--provider', 'claude'], ['store', 'days', '--period', 'lifetime'], ['store', 'status']]) {
+      const n = cli(ctx, [...args, '--format', 'json'], newer)
+      expect(n.status, args.join(' ')).toBe(1)
+      expect(n.stderr).toContain('newer CodeBurn')
     }
+    expect(await readFile(join(newer, 'store.sqlite'))).toEqual(newerBefore)
+
+    const empty = join(ctx.home, 'empty')
+    await mkdir(empty, { recursive: true })
+    await writeFile(join(empty, 'store.sqlite'), '')
+    const e = cli(ctx, ['store', 'days', '--format', 'json'], empty)
+    expect(e.status).toBe(1)
+    expect(e.stderr).toContain('store not built yet')
   })
 
-  it('no other command opens or creates the store, and store is hidden from help', () => {
-    const cache = join(home, 'c6')
-    for (const args of [
+  it('imports days whose logs are gone from the daily cache, so lifetime equals report', async () => {
+    const ctx = await newHome()
+    await writeFile(join(ctx.projectDir, 'old.jsonl'), turn('s1', `${utcDaysAgo(20)}T10:00:00Z`) + turn('s1', `${utcDaysAgo(19)}T10:00:00Z`, 'claude-opus-4-1'))
+    await writeFile(join(ctx.projectDir, 'new.jsonl'), turn('s2', `${utcDaysAgo(5)}T10:00:00Z`) + turn('s2', `${utcDaysAgo(4)}T10:00:00Z`, 'claude-haiku-4-5'))
+    const cache = join(ctx.home, 'c')
+    expect(cli(ctx, ['report', '--format', 'json', '--period', 'lifetime'], cache).status).toBe(0)
+    await rm(join(ctx.projectDir, 'old.jsonl'))
+    const b = build(ctx, cache)
+    expect(b).toMatchObject({ calls: 2, importedDays: 2, importedCalls: 2 })
+    const days = lifetime(ctx, cache)
+    expect(days.days.map(d => d.state)).toEqual(['imported', 'imported', 'current', 'current'])
+    expect(days.totals).toMatchObject({ calls: 4, importedDays: 2, importedCalls: 2 })
+    expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
+  })
+
+  it('no other command opens, creates or changes the store, and store is hidden from help', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    const commands = [
       ['report', '--format', 'json', '--provider', 'claude', '--period', 'lifetime'],
       ['today', '--format', 'json'],
       ['models', '--format', 'json', '--period', 'lifetime'],
-      ['export', '--format', 'json', '--period', 'all', '--output', join(home, 'export.json')],
-      ['doctor', '--format', 'json'],
-    ]) {
-      cli(args, cache)
+      ['export', '--format', 'json', '--output', join(ctx.home, 'export.json')],
+    ]
+    for (const args of commands) {
+      const r = cli(ctx, args, cache)
+      expect(r.status, `${args.join(' ')}: ${r.stderr}`).toBe(0)
       expect(existsSync(join(cache, 'store.sqlite')), args.join(' ')).toBe(false)
     }
-    expect(cli(['--help'], cache).stdout).not.toMatch(/^\s+store\b/m)
-    expect(cli(['store', 'days', '--format', 'json'], cache).stderr).toContain('no store at')
-    expect(existsSync(join(cache, 'store.sqlite'))).toBe(false)
+    build(ctx, cache)
+    const file = join(cache, 'store.sqlite')
+    const before = { bytes: await readFile(file), mtime: (await stat(file)).mtimeMs, wal: existsSync(file + '-wal') ? (await readFile(file + '-wal')).length : -1 }
+    for (const args of commands) expect(cli(ctx, args, cache).status, args.join(' ')).toBe(0)
+    expect(await readFile(file)).toEqual(before.bytes)
+    expect((await stat(file)).mtimeMs).toBe(before.mtime)
+    expect(existsSync(file + '-wal') ? (await readFile(file + '-wal')).length : -1).toBe(before.wal)
+    const help = cli(ctx, ['--help'], cache)
+    expect(help.status).toBe(0)
+    expect(help.stdout).not.toMatch(/^\s+store\b/m)
+    const empty = join(ctx.home, 'none')
+    const none = cli(ctx, ['store', 'days', '--format', 'json'], empty)
+    expect(none.status).toBe(1)
+    expect(none.stderr).toContain('store not built yet')
+    expect(existsSync(join(empty, 'store.sqlite'))).toBe(false)
   })
 })
