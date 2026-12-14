@@ -1610,6 +1610,7 @@ function computePrice(model: string): PricedModel | null {
   if (!speed.tier) return hit?.prefix ? { ...hit, estimated: true } : hit
 
   const base = lookupPrice(speed.base)
+  if (base?.source === 'override') return base
   if (base?.source === 'table' && hasBillableRate(base.costs)) {
     const published = speed.tier === 'fast' ? base.costs.fastMultiplier !== 1 : !!base.costs.ultrafastMultiplier
     return { ...base, idTier: speed.tier, base: speed.base, estimated: !published }
