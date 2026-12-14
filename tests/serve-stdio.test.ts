@@ -4,7 +4,7 @@ import { readFileSync } from 'fs'
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { classifyRootReuse, createOutputMemoEntry, fileDaySpan, outputMemoKey, scansTranscripts, servedDayRange, serveMemoryPressure, serveMemoryPressureAfterCollect } from '../src/serve.js'
+import { classifyRootReuse, createOutputMemoEntry, fileDaySpan, outputMemoKey, scansTranscripts, servedDayRange, serveMemoryPressure, serveMemoryPressureAfterCollect, startHeapFraction } from '../src/serve.js'
 import { noonTz } from './fixtures/clock.js'
 
 it('timestamps a completed output memo before parsing begins', () => {
@@ -51,6 +51,20 @@ it('sheds on heap pressure while resident size is still under its ceiling', () =
   expect(scansTranscripts(['status'])).toBe(false)
   expect(scansTranscripts(['status', '--format=menubar-json'])).toBe(true)
 })
+
+it('sheds the memos before a lifetime request that the ordinary 70% line would let start', () => {
+  const MB = 1024 ** 2
+  // Measured before the abort: 2858MB used of a 4192MB limit, after the 6-month tab.
+  const beforeAbort = { usedHeap: 2858 * MB, heapLimit: 4192 * MB, rss: 4143 * MB }
+  const lifetime = ['status', '--format', 'menubar-json', '--provider', 'all', '--period', 'lifetime', '--no-optimize']
+  expect(serveMemoryPressure(beforeAbort, 0)).toBe(null)
+  expect(serveMemoryPressure(beforeAbort, 0, startHeapFraction(lifetime))).toBe('heap')
+  expect(startHeapFraction(['report', '--format', 'json', '-p', 'lifetime'])).toBe(0.4)
+  expect(startHeapFraction(['status', '--format', 'menubar-json', '--period', 'all', '--no-optimize'])).toBe(undefined)
+  expect(startHeapFraction(['status', '--format', 'menubar-json', '--period', 'today'])).toBe(0.4)
+  const source = readFileSync(join(__dirname, '..', 'src', 'serve.ts'), 'utf-8')
+  expect(source).toContain('await shedIfPressured(startHeapFraction(request.args))')
+}, 10_000)
 
 it('collects garbage before a heap reading drops the memos', async () => {
   const GB = 1024 ** 3
