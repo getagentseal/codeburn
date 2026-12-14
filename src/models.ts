@@ -1862,7 +1862,7 @@ export function calculateCost(
   const promptTokens = tierPromptTokens ?? promptTokensOf(inputTokens, cacheCreationTokens, cacheReadTokens, oneHourCacheCreationTokens)
   const costs = priced.costs
   const tierModel = priced.base ?? model
-  const standardCosts = tieredCostsFor(tierModel, costs, promptTokens, provider)
+  const standardCosts = priced.source === 'override' ? costs : tieredCostsFor(tierModel, costs, promptTokens, provider)
   const tieredCosts = speed === 'flex' && costs.flex ? tieredCostsFor(tierModel, costs.flex, promptTokens, provider) : standardCosts
   const tier = billedTier(priced, speed)
   const multiplier = tier === 'fast' ? standardCosts.fastMultiplier : tier === 'ultrafast' ? standardCosts.ultrafastMultiplier ?? 1 : 1

@@ -107,10 +107,13 @@ describe('a user override on the base of a speed id, in every spelling', () => {
   const answer = (id: string) => {
     const c = getModelCosts(id)
     return c && [c.inputCostPerToken, c.outputCostPerToken, c.cacheReadCostPerToken,
+      calculateCost(id, 250_000, 10_000, 0, 0, 0, 'standard', 0, 'codex'), calculateCost(id, 300_000, 10_000, 0, 0, 0, 'fast', 0, 'codex'),
       speedPriceIsEstimated(id, 'standard'), speedPriceIsEstimated(id, 'fast'), speedPriceIsEstimated(id, 'fast', 300_000, 'codex')]
   }
 
   it('wins over a row found only by letter case or maker prefix', () => {
+    setPriceOverrides({ 'grok-4.6-high-fast': OV })
+    expect(calculateCost('GROK-4.6-HIGH-FAST', 250_000, 0, 0, 0, 0, 'standard', 0, 'codex')).toBe(calculateCost('grok-4.6-high-fast', 250_000, 0, 0, 0, 0, 'standard', 0, 'codex'))
     setPriceOverrides({ 'grok-3': OV, 'grok-4': OV })
     for (const id of ['grok-3-fast', 'GROK-3-FAST', 'Grok-3-Fast:Thinking', 'xai/grok-3-fast', 'XAI/GROK-3-FAST', 'GROK-4-FAST', 'xai/grok-4-fast']) {
       expect(isOv(getModelCosts(id)), id).toBe(true)
