@@ -967,6 +967,70 @@ program
     await renderDashboard(period, opts.provider, opts.refresh, opts.project, opts.exclude, customRange, customRangeLabel, daySelection?.day, autoPeriod)
   })
 
+const storeCommand = program
+  .command('store', { hidden: true })
+  .description('Experimental local store')
+
+async function runStore<T>(format: string, fn: (store: typeof import('./store.js')) => T | Promise<T>, text: (result: T) => string): Promise<void> {
+  process.stderr.write('codeburn store: experimental; the file format and commands may change\n')
+  const store = await import('./store.js')
+  try {
+    const result = await fn(store)
+    console.log(format === 'json' ? JSON.stringify(result, null, 2) : text(result))
+  } catch (err) {
+    if (!(err instanceof store.StoreError)) throw err
+    process.stderr.write(`codeburn store: ${err.message}\n`)
+    process.exit(1)
+  }
+}
+
+function assertStoreProvider(provider: string): void {
+  if (provider === 'claude') return
+  process.stderr.write('codeburn store: only --provider claude is supported\n')
+  process.exit(1)
+}
+
+storeCommand
+  .command('build')
+  .option('--provider <provider>', 'Provider to store (only claude for now)', 'claude')
+  .option('--full', 'Re-read the whole history')
+  .option('--format <format>', 'Output format: text, json', 'text')
+  .action(async (opts) => {
+    assertFormat(opts.format, ['text', 'json'], 'store build')
+    assertStoreProvider(opts.provider)
+    await runStore(opts.format, s => s.buildStore(opts.provider, { full: opts.full === true }),
+      r => `${r.mode} build: ${r.calls} calls, ${r.days} days in ${r.seconds}s -> ${r.path}`)
+  })
+
+storeCommand
+  .command('days')
+  .option('--provider <provider>', 'Provider (only claude for now)', 'claude')
+  .option('-p, --period <period>', 'today, week, 30days, month, all, lifetime', 'week')
+  .option('--from <date>', 'Start date (YYYY-MM-DD). Overrides --period when set')
+  .option('--to <date>', 'End date (YYYY-MM-DD). Overrides --period when set')
+  .option('--format <format>', 'Output format: text, json', 'text')
+  .action(async (opts) => {
+    assertFormat(opts.format, ['text', 'json'], 'store days')
+    assertStoreProvider(opts.provider)
+    let range: DateRange
+    try {
+      range = parseDateRangeFlags(opts.from, opts.to) ?? getDateRange(toPeriod(opts.period)).range
+    } catch (err) {
+      console.error(`\n  Error: ${err instanceof Error ? err.message : String(err)}\n`)
+      process.exit(1)
+    }
+    await runStore(opts.format, s => s.readDays(opts.provider, toDateString(range.start), toDateString(range.end), convertCost),
+      r => r.days.map(d => `${d.date}  ${d.state.padEnd(8)} ${String(d.calls).padStart(7)} calls  ${d.cost.toFixed(2)}`).join('\n'))
+  })
+
+storeCommand
+  .command('status')
+  .option('--format <format>', 'Output format: text, json', 'text')
+  .action(async (opts) => {
+    assertFormat(opts.format, ['text', 'json'], 'store status')
+    await runStore(opts.format, s => s.storeStatus(), r => JSON.stringify(r, null, 2))
+  })
+
 program
   .command('share [action]')
   .description("Securely share this device's usage with your other devices. Actions: status. Supports --format json for status.")
