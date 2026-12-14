@@ -229,6 +229,7 @@ describe('codex recorded effort', () => {
       ['both', { nested: { effort: 'low' }, bulk: 'x'.repeat(100_000), effort: 'high' }, 'high'],
       ['nested-only', { nested: { effort: 'low' }, bulk: 'x'.repeat(40_000) }, undefined],
       ['none', { bulk: 'x'.repeat(100_000) }, undefined],
+      ['null-then-nested', { bulk: 'x'.repeat(100_000), effort: null, nested: { effort: 'high' } }, undefined],
     ]
     for (const [name, payload, expected] of cases) {
       const filePath = await writeSession(`rollout-effort-${name}.jsonl`, [

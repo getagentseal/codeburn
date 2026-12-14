@@ -245,6 +245,23 @@ describe('Claude Desktop usage ledger under several roots', () => {
     expect(cost(projects)).toBeCloseTo(oneCallCost(), 12)
   }, TIMEOUT_MS)
 
+  it('counts an unpriced model once across roots with different recorded prices, fresh and cached', async () => {
+    const roots = winRoots()
+    const unpriced = 'acme-unpriced-model-9'
+    await writeLedger(roots.classic, [row('2099-05-10T12:00:00.000Z', 'session-1', unpriced, 0.5)])
+    await writeLedger(roots.claudeData, [row('2099-05-10T12:00:00.000Z', 'session-1', unpriced, 0.9)])
+
+    const fresh = await parseAs('win32')
+    expect(calls(fresh)).toBe(1)
+    expect(cost(fresh)).toBeCloseTo(0.5, 12)
+    expect(sessionSource(fresh, 'session-1')).toBe(roots.classic)
+
+    clearSessionCache()
+    const cached = await parseAs('win32')
+    expect(calls(cached)).toBe(1)
+    expect(cost(cached)).toBeCloseTo(0.5, 12)
+  }, TIMEOUT_MS)
+
   it.skipIf(process.platform === 'win32')('counts a ledger once when a folder above it has .ndjson: in its name', async () => {
     const { claude, claude3p } = macRoots()
     const rows = [row('2099-05-10T12:00:00.000Z', 'session-1')]

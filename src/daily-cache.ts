@@ -933,7 +933,7 @@ function migratedFrom(parsed: { version: number; lastComputedDate: string | null
   }
 }
 
-export async function loadDailyCache(): Promise<DailyCache> {
+export async function loadDailyCache(retried = false): Promise<DailyCache> {
   const path = getCachePath()
   if (existsSync(path)) {
     try {
@@ -949,7 +949,7 @@ export async function loadDailyCache(): Promise<DailyCache> {
     }
     return adoptOlderDailyCaches(false)
   }
-  return adoptOlderDailyCaches(true)
+  return adoptOlderDailyCaches(!retried)
 }
 
 type AdoptableCache = { version: number; lastComputedDate?: string | null; savingsConfigHash?: string; tzKey?: string; days: Record<string, unknown>[]; complete?: boolean }
@@ -1069,7 +1069,7 @@ async function adoptOlderDailyCaches(saveIfAbsent: boolean): Promise<DailyCache>
   // unreadable file in the way, or a folder without hard links) it is served
   // from memory, and the next full report's save replaces the file.
   if (!saveIfAbsent) return adopted
-  if (!(await saveDailyCache(adopted, true).catch(() => true))) return loadDailyCache()
+  if (!(await saveDailyCache(adopted, true).catch(() => true))) return loadDailyCache(true)
   return adopted
 }
 

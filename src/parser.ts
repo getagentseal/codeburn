@@ -6564,7 +6564,7 @@ function oneCopyPerClaudeLedgerRow(projects: ProjectSummary[], sources: SessionS
     const u = call.usage
     return {
       rank: file.rank,
-      id: [file.rel, key.slice(end), u.inputTokens, u.outputTokens, u.cacheCreationInputTokens, u.cacheReadInputTokens, u.webSearchRequests, call.costUSD].join('\0'),
+      id: [file.rel, key.slice(end), u.inputTokens, u.outputTokens, u.cacheCreationInputTokens, u.cacheReadInputTokens, u.webSearchRequests].join('\0'),
     }
   }
   const earliest = new Map<string, number>()
