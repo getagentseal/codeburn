@@ -351,12 +351,16 @@ export async function computeSessionUsage(
     // outside the top-level usage, so add their cost to the message total.
     const advisorCost = parseAdvisorCalls(entry).reduce((sum, a) => sum + a.costUSD, 0)
     const lineCost = call.costUSD + advisorCost
-    // Last-wins per message id, matching the shipped dedupeStreamingMessageIds.
+    // Prefer larger cost per message id so a zero-usage auto-compact copy
+    // does not wipe out the original record's cost; ties keep the latest copy.
     // Lines without an id (rare, and never streamed in copies) just add.
     const msgId = (entry.message as { id?: string } | undefined)?.id
     if (msgId) {
-      cache.costUSD += lineCost - (cache.perMessage[msgId] ?? 0)
-      cache.perMessage[msgId] = lineCost
+      const prevCost = cache.perMessage[msgId]
+      if (prevCost === undefined || lineCost >= prevCost) {
+        cache.costUSD += lineCost - (prevCost ?? 0)
+        cache.perMessage[msgId] = lineCost
+      }
     } else {
       cache.costUSD += lineCost
     }
