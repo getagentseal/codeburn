@@ -616,3 +616,21 @@ describe('Claude ledger rows count once across Desktop roots (v97)', () => {
     expect(hydrated.pendingRederive).toBeUndefined()
   }, 30_000)
 })
+
+describe('speed-id settings and estimated marks re-derive from a v101 cache (v102)', () => {
+  it('re-derives a settled day a v101 build priced, instead of adopting it', async () => {
+    const date = toDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    await writeFile(join(cacheRoot, 'daily-cache.v101.json'), JSON.stringify({
+      version: 101,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [day(date, 3)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => [day(date, 1)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(1)
+  })
+})
