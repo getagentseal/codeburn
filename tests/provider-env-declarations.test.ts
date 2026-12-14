@@ -37,6 +37,7 @@ const FILE_PROVIDERS: Record<string, string[]> = {
   'copilot.ts': ['copilot'],
   'droid.ts': ['droid'],
   'dsh.ts': ['dsh'],
+  'freehand.ts': ['freehand'],
   'hermes.ts': ['hermes'],
   'lingtai-tui.ts': ['lingtai-tui'],
   // Application-data roots are read by the shared editor-data-dir helper;
