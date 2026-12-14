@@ -7,6 +7,7 @@ import { readSessionFile, readSessionLines } from '../fs-utils.js'
 import { calculateCost, ownValue } from '../models.js'
 import { extractBashCommands } from '../bash-utils.js'
 import { normalizeContentBlocks } from '../content-utils.js'
+import type { CachedParentDependency, FileFingerprint } from '../session-cache.js'
 import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
 
 const toolNameMap: Record<string, string> = {
@@ -300,7 +301,7 @@ async function validParentPath(candidate: string, sessionsDir: string): Promise<
   return real && root && real.startsWith(root + sep) ? real : null
 }
 
-type ParentInfo = { headerId: string | undefined; keys: Set<string> }
+type ParentInfo = { headerId: string | undefined; keys: Set<string>; fingerprint: FileFingerprint }
 type RunState = { idIndexes: Map<string, Promise<Map<string, string>>>; parents: Map<string, Promise<ParentInfo | null>> }
 
 // Keyed on the run's dedup set: the parse loop hands every source of one run
@@ -318,9 +319,13 @@ function runState(seenKeys: Set<string>): RunState {
 }
 
 async function readParentInfo(parentPath: string): Promise<ParentInfo | null> {
-  const content = await readSessionFile(parentPath)
-  if (content === null) return null
-  const info: ParentInfo = { headerId: undefined, keys: new Set() }
+  const [content, st] = await Promise.all([readSessionFile(parentPath), stat(parentPath).catch(() => null)])
+  if (content === null || st === null) return null
+  const info: ParentInfo = {
+    headerId: undefined,
+    keys: new Set(),
+    fingerprint: { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, sizeBytes: st.size },
+  }
   for (const line of content.split('\n')) {
     if (!line.trim()) continue
     try {
@@ -337,11 +342,16 @@ async function readParentInfo(parentPath: string): Promise<ParentInfo | null> {
   return info
 }
 
+type ParentResolution = {
+  keys: Set<string>
+  dependency: CachedParentDependency | undefined
+}
+
 async function readParentEntryKeys(parentSession: string | undefined, forkPath: string,
-                                   sessionsDir: string, seenKeys: Set<string>): Promise<Set<string>> {
+                                   sessionsDir: string, seenKeys: Set<string>): Promise<ParentResolution> {
   const none = new Set<string>()
   const parent = typeof parentSession === 'string' ? parentSession.trim() : ''
-  if (!parent) return none
+  if (!parent) return { keys: none, dependency: undefined }
   const state = runState(seenKeys)
   const byId = !looksAbsolutePath(parent)
   let candidate: string | undefined = parent
@@ -353,22 +363,28 @@ async function readParentEntryKeys(parentSession: string | undefined, forkPath: 
     }
     candidate = (await index).get(parent)
   }
-  if (!candidate) return none
+  const missing: ParentResolution = { keys: none, dependency: { parentSession: parent, sessionsDir } }
+  if (!candidate) return missing
   const parentPath = await validParentPath(candidate, sessionsDir)
-  if (!parentPath || parentPath === await realpath(forkPath).catch(() => forkPath)) return none
+  if (!parentPath || parentPath === await realpath(forkPath).catch(() => forkPath)) return missing
   let info = state.parents.get(parentPath)
   if (!info) {
     info = readParentInfo(parentPath)
     state.parents.set(parentPath, info)
   }
   const parentInfo = await info
-  if (!parentInfo || (byId && parentInfo.headerId !== parent)) return none
-  return parentInfo.keys
+  if (!parentInfo || (byId && parentInfo.headerId !== parent)) return missing
+  return {
+    keys: parentInfo.keys,
+    dependency: { path: parentPath, fingerprint: parentInfo.fingerprint },
+  }
 }
 
 function createParser(source: SessionSource, seenKeys: Set<string>, sessionsDir: string): SessionParser {
+  let recordedParentDependency: CachedParentDependency | undefined
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
+      recordedParentDependency = undefined
       const content = await readSessionFile(source.path)
       if (content === null) return
       // Last-resort timestamp so a call whose entry/user/session timestamps are
@@ -405,7 +421,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, sessionsDir:
             const headerCwd = entry.cwd.trim()
             if (looksAbsolutePath(headerCwd)) sessionCwd = headerCwd
           }
-          inheritedKeys = await readParentEntryKeys(entry.parentSession, source.path, sessionsDir, seenKeys)
+          const parentResult = await readParentEntryKeys(entry.parentSession, source.path, sessionsDir, seenKeys)
+          inheritedKeys = parentResult.keys
+          recordedParentDependency = parentResult.dependency
           continue
         }
         if (typeof entry.id === 'string' && inheritedKeys.has(copyKey(entry))
@@ -533,6 +551,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, sessionsDir:
         pendingUserMessage = ''
       }
     },
+    parentDependency: () => recordedParentDependency,
   }
 }
 
