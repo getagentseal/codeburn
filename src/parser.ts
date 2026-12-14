@@ -3,7 +3,7 @@ import { existsSync } from 'fs'
 import { lstat, readFile, readdir, stat } from 'fs/promises'
 import { createHash } from 'crypto'
 import { performance } from 'node:perf_hooks'
-import { basename, dirname, join, resolve, sep } from 'path'
+import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines } from './fs-utils.js'
 import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, speedPriceIsEstimated, findUnpricedModels, hasPriceDiscounts } from './models.js'
 import { resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
@@ -6540,6 +6540,54 @@ function claudeLedgerUsageKey(call: ParsedApiCall): string {
   return `${claudeLedgerModelIdentity(call.model).base}|${u.inputTokens}|${u.outputTokens}|${u.cacheCreationInputTokens}|${u.cacheReadInputTokens}|${u.webSearchRequests}`
 }
 
+const CLAUDE_LEDGER_KEY_PREFIX = 'claude-cowork-ledger:'
+
+/// One usage ledger can sit under more than one Claude Desktop root, as a copy
+/// left behind when Desktop moves its data. Its keys carry the file's path, so
+/// each copy of a row would count again. A row counts once per path below its
+/// root, from the earliest root in discovery order that holds it. Rows that
+/// differ in any token count or cost are never merged.
+function oneCopyPerClaudeLedgerRow(projects: ProjectSummary[], sources: SessionSource[]): ProjectSummary[] {
+  const files = new Map(sources.flatMap((source, rank) =>
+    source.sourcePath ? [[source.path, { rank, rel: relative(source.sourcePath, source.path) }] as const] : []))
+  const rowOf = (call: ParsedApiCall): { rank: number; id: string } | undefined => {
+    const key = call.deduplicationKey
+    if (!key.startsWith(CLAUDE_LEDGER_KEY_PREFIX)) return undefined
+    const end = key.indexOf('.ndjson:', CLAUDE_LEDGER_KEY_PREFIX.length) + '.ndjson'.length
+    const file = files.get(key.slice(CLAUDE_LEDGER_KEY_PREFIX.length, end))
+    if (!file) return undefined
+    const u = call.usage
+    return {
+      rank: file.rank,
+      id: [file.rel, key.slice(end), u.inputTokens, u.outputTokens, u.cacheCreationInputTokens, u.cacheReadInputTokens, u.webSearchRequests, call.costUSD].join('\0'),
+    }
+  }
+  const earliest = new Map<string, number>()
+  let copies = 0
+  for (const project of projects) {
+    for (const session of project.sessions) {
+      for (const turn of session.turns) {
+        for (const call of turn.assistantCalls) {
+          const row = rowOf(call)
+          if (!row) continue
+          const rank = earliest.get(row.id)
+          if (rank !== undefined) copies++
+          if (rank === undefined || row.rank < rank) earliest.set(row.id, row.rank)
+        }
+      }
+    }
+  }
+  if (copies === 0) return projects
+  const kept = new Set<string>()
+  return filterProjectsByCall(projects, call => {
+    const row = rowOf(call)
+    if (!row) return true
+    if (earliest.get(row.id) !== row.rank || kept.has(row.id)) return false
+    kept.add(row.id)
+    return true
+  })
+}
+
 /// Claude Desktop 3p writes a usage-ledger record alongside a Claude
 /// transcript. The two records have different keys, so the normal parser
 /// deduplication cannot see that they are the same request. Keep the
@@ -7389,7 +7437,7 @@ async function runParseInner(
           saveProgress,
           readOnly,
         )
-        claudeProjects.push(...deduplicateClaudeDesktopLedger(ledgerProjects, claudeProjects))
+        claudeProjects.push(...deduplicateClaudeDesktopLedger(oneCopyPerClaudeLedgerRow(ledgerProjects, claudeLedgerSources), claudeProjects))
       }
       if (claudeSources.length > 0) emitScanProgress({ kind: 'provider', provider: 'claude', state: 'done', files: claudeSources.length })
       clearProviderIssue('claude', 'parse', 'eacces')
