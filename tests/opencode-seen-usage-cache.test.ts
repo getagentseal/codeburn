@@ -10,6 +10,7 @@ import { tmpdir } from 'os'
 
 import { isSqliteAvailable } from '../src/sqlite.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
+import { clearLoadCacheMemo } from '../src/session-cache.js'
 
 const root = join(tmpdir(), `opencode-seen-usage-${process.pid}-${Date.now()}`)
 const DATA_DIR = join(root, 'opencode')
@@ -78,9 +79,9 @@ function touchDb(): void {
   db.close()
 }
 
-async function tokensBySession(): Promise<Record<string, number>> {
+async function tokensBySession(range?: { start: Date; end: Date }): Promise<Record<string, number>> {
   const out: Record<string, number> = {}
-  for (const project of await parseAllSessions(undefined, 'opencode')) {
+  for (const project of await parseAllSessions(range, 'opencode')) {
     for (const session of project.sessions) {
       for (const turn of session.turns) {
         for (const call of turn.assistantCalls) {
@@ -110,4 +111,17 @@ it.skipIf(!isSqliteAvailable())('adds the session totals only when the counted c
   touchDb()
   clearSessionCache()
   expect(await tokensBySession()).toEqual(expected)
+}, 60_000)
+
+it.skipIf(!isSqliteAvailable())('keeps the same totals after a short-range run re-reads the database', async () => {
+  clearSessionCache()
+  clearLoadCacheMemo()
+  const cold = await tokensBySession()
+  touchDb()
+  clearSessionCache()
+  clearLoadCacheMemo()
+  expect(await tokensBySession({ start: new Date('2026-09-28T00:00:00Z'), end: new Date('2026-09-28T23:59:59Z') })).toEqual({})
+  clearSessionCache()
+  clearLoadCacheMemo()
+  expect(await tokensBySession()).toEqual(cold)
 }, 60_000)

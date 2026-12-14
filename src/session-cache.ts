@@ -387,8 +387,10 @@ export const DURABLE_PROVIDER_NAMES: ReadonlySet<string> = new Set(['copilot'])
 // cached entries no report shows. hermes seeds its ledger cursors from every
 // cached call, quickdesk has durable sources before its section is stamped
 // durable, and antigravity, devin and gemini decide a re-parse from the cached
-// entry itself (cachedFileNeedsProviderReparse in parser.ts).
-const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini'])
+// entry itself (cachedFileNeedsProviderReparse in parser.ts). opencode and
+// kilo-code decide whether a repeated turn hides the session totals from the
+// usage of the copy already cached, which a stub's bare keys do not carry.
+const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini', 'opencode', 'kilo-code'])
 
 // Estimated-cost surfacing (#639): providers that set `costIsEstimated` carry a
 // `-est-cost` suffix (or a new entry) so their already-cached sessions reparse
