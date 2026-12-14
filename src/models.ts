@@ -1715,7 +1715,9 @@ function exactPriceOverrideFor(model: string): ModelCosts | null {
 }
 
 function ownPriceOverride(model: string): ModelCosts | null {
-  return ownExactPriceOverride(model) ?? getPriceOverrideCaseInsensitive(getCanonicalName(model), model.replace(/@.*$/, '').replace(/-\d{8}$/, ''))
+  return ownExactPriceOverride(model)
+    ?? getPriceOverrideCaseInsensitive(getCanonicalName(model), model.replace(/@.*$/, '').replace(/-\d{8}$/, ''))
+    ?? getLowercasePriceOverrideIndex().get(model.toLowerCase()) ?? null
 }
 
 function ownExactPriceOverride(model: string): ModelCosts | null {

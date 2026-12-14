@@ -163,6 +163,12 @@ describe('a user setting written for a :thinking id', () => {
     expect(calculateCost('GLM-5', 1_000_000, 1_000_000, 0, 0, 0)).not.toBeCloseTo(12, 9)
   })
 
+  it('an override for a tagged id is found by its whole id in any letter case', () => {
+    const id = '@cf/aisingapore/gemma-sea-lion-v4-27b-it-fast:thinking'
+    setPriceOverrides({ [id]: OV })
+    for (const form of forms(id)) expect(isOv(getModelCosts(form)), form).toBe(true)
+  })
+
   it('an override for a tagged dated alias id keeps it off the dated swap in any letter case', () => {
     setPriceOverrides({ 'kimi-for-coding:thinking': OV })
     for (const id of ['kimi-for-coding:thinking', 'KIMI-FOR-CODING:THINKING']) {
