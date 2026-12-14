@@ -175,6 +175,13 @@ function v2RowsToLegacyShape(rows: V2MessageRow[], extraParts?: Map<string, Part
   return { messages, partsByMsg }
 }
 
+// Same token fields, in the same order of precedence, as buildAssistantCall.
+function recordsUsage(data: MessageData): boolean {
+  const t = data.tokens, u = data.usage
+  return Boolean(data.cost || (t?.input ?? u?.input_tokens) || (t?.output ?? u?.output_tokens) || t?.reasoning
+    || (t?.cache?.read ?? u?.cache_read_input_tokens) || (t?.cache?.write ?? u?.cache_creation_input_tokens))
+}
+
 function parseSessionModel(value: Uint8Array | string | undefined): { model: string; providerID: string } | undefined {
   try {
     const parsed: unknown = JSON.parse(blobToText(value))
@@ -441,7 +448,12 @@ export function createSqliteSessionParser(
           }
 
           const dedupKey = `${config.providerName}:${msg.session_id}:${msg.id}`
-          if (seenKeys.has(dedupKey)) continue
+          // A turn another source already counted still holds part of the
+          // session's usage, so it blocks the session totals just the same.
+          if (seenKeys.has(dedupKey)) {
+            if (recordsUsage(data)) usageCount++
+            continue
+          }
 
           const call = buildAssistantCall({
             providerName: config.providerName,
@@ -458,8 +470,7 @@ export function createSqliteSessionParser(
           yieldCount++
           // A call made only of parts records no usage, so it must not stand in
           // for the session's own totals.
-          if (call.inputTokens || call.outputTokens || call.reasoningTokens || call.cacheReadInputTokens
-            || call.cacheCreationInputTokens || data.cost) usageCount++
+          if (recordsUsage(data)) usageCount++
           yield call
         }
 

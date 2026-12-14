@@ -1,5 +1,5 @@
 import { mkdtemp, rm, mkdir, writeFile } from 'fs/promises'
-import { mkdirSync } from 'fs'
+import { copyFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -1771,5 +1771,86 @@ skipUnlessSqlite('opencode provider - session totals beside turns without usage'
     expect(sumTokens(all)).toBe(2200)
     const cost = await collectCalls(provider, dbPath, 'ses_cost')
     expect(cost.map((c) => [c.deduplicationKey, c.costUSD])).toEqual([['opencode:ses_cost:msg_c1', 0.05]])
+  }, 20_000)
+
+  const used = { cost: 0.01, tokens: { input: 1000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } } }
+
+  function fillOverlapSession(db: TestDb, id: string, extra: 'parts' | 'inline' | 'none'): void {
+    insertV2Session(db, id)
+    setV2Totals(db, id, 0.02, 2_000, 200)
+    db.prepare(`UPDATE session_v2 SET tokens_cache_read = 0 WHERE id = ?`).run(id)
+    insertV2Message(db, `${id}-1`, id, 'assistant', 2, 1700000000200, { model: MODEL, content: [], ...used })
+    insertV2Message(db, `${id}-2`, id, 'assistant', 3, 1700000000300, { model: MODEL, content: [], ...used })
+    if (extra === 'parts') {
+      insertV2Message(db, `${id}-3`, id, 'assistant', 4, 1700000000400, { model: MODEL, content: [] })
+      insertSessionPart(db, `${id}-p3`, `${id}-3`, id, 0, bash)
+    } else if (extra === 'inline') {
+      insertV2Message(db, `${id}-3`, id, 'assistant', 4, 1700000000400, { model: MODEL, content: [bash] })
+    }
+  }
+
+  async function writeFileStoreSession(id: string): Promise<void> {
+    const storage = join(tmpDir, 'opencode', 'storage')
+    await mkdir(join(storage, 'session', 'global'), { recursive: true })
+    await writeFile(join(storage, 'session', 'global', `${id}.json`), JSON.stringify({
+      id, directory: '/home/user/myproject', title: id, time: { created: 1700000000000, updated: 1700000000000 },
+    }))
+    await mkdir(join(storage, 'message', id), { recursive: true })
+    for (const n of [1, 2]) {
+      await writeFile(join(storage, 'message', id, `${id}-${n}.json`), JSON.stringify({
+        id: `${id}-${n}`, sessionID: id, role: 'assistant', modelID: MODEL.id, providerID: MODEL.providerID,
+        time: { created: 1700000000100 + n * 100 }, ...used,
+      }))
+    }
+  }
+
+  it('adds no session totals for turns the file store already counted', async () => {
+    const dbPath = createV2TestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      createSessionPartTable(db)
+      fillOverlapSession(db, 'ses_j1', 'parts')
+      fillOverlapSession(db, 'ses_j2', 'none')
+    })
+    const v20Path = createV2TestDb(join(tmpDir, 'v20'))
+    withTestDb(v20Path, (db) => fillOverlapSession(db, 'ses_j3', 'inline'))
+    copyFileSync(v20Path, join(tmpDir, 'opencode', 'opencode-v20.db'))
+    for (const id of ['ses_j1', 'ses_j2', 'ses_j3']) await writeFileStoreSession(id)
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const sources = await provider.discoverSessions()
+    expect(sources.findIndex((s) => s.path.endsWith('.json'))).toBe(0)
+    const seen = new Set<string>()
+    const bySession = new Map<string, ParsedProviderCall[]>()
+    for (const source of sources) {
+      for await (const call of provider.createSessionParser(source, seen).parse()) {
+        bySession.set(call.sessionId, [...(bySession.get(call.sessionId) ?? []), call])
+      }
+    }
+    for (const id of ['ses_j1', 'ses_j2', 'ses_j3']) {
+      const calls = bySession.get(id) ?? []
+      expect(calls.some((c) => c.deduplicationKey.endsWith(':session-level')), id).toBe(false)
+      expect(sumTokens(calls), id).toBe(2_200)
+    }
+    expect(bySession.get('ses_j1')!.flatMap((c) => c.tools)).toEqual(['Bash'])
+    expect(bySession.get('ses_j3')!.flatMap((c) => c.tools)).toEqual(['Bash'])
+  }, 20_000)
+
+  it.each([
+    ['opencode', () => createOpenCodeProvider(tmpDir)],
+    ['kilo-code', () => createKiloCodeProvider(tmpDir)],
+  ] as const)('%s adds no session totals when a second database repeats counted turns', async (_name, makeProvider) => {
+    const paths = ['a', 'b', 'c'].map((d) => createV2TestDb(join(tmpDir, d)))
+    withTestDb(paths[0]!, (db) => { createSessionPartTable(db); fillOverlapSession(db, 'ses_d8', 'none') })
+    withTestDb(paths[1]!, (db) => { createSessionPartTable(db); fillOverlapSession(db, 'ses_d8', 'parts') })
+    withTestDb(paths[2]!, (db) => { createSessionPartTable(db); fillOverlapSession(db, 'ses_d8', 'none') })
+
+    const provider = makeProvider()
+    const seen = new Set<string>()
+    const first = await collectCalls(provider, paths[0]!, 'ses_d8', seen)
+    const withExtraTurn = await collectCalls(provider, paths[1]!, 'ses_d8', seen)
+    const fullCopy = await collectCalls(provider, paths[2]!, 'ses_d8', seen)
+    expect(sumTokens(first)).toBe(2_200)
+    expect(withExtraTurn.map((c) => [c.tools, sumTokens([c])])).toEqual([[['Bash'], 0]])
+    expect(fullCopy).toEqual([])
   }, 20_000)
 })
