@@ -2555,6 +2555,7 @@ final class AppStore {
             return
         }
         capacityDockProviderRefreshGenerations[provider.id, default: 0] &+= 1
+        let disconnectGeneration = capacityDockProviderRefreshGenerations[provider.id, default: 0]
         // Before any await, so no refresh can start in between and use the
         // sign-in, and a failing delete cannot skip it.
         if explicit {
@@ -2575,6 +2576,13 @@ final class AppStore {
             }
             deleteError = error
         }
+        // A Save or Connect during the delete is newer than this Disconnect;
+        // its row and dock selection stand.
+        guard capacityDockProviderRefreshGenerations[provider.id, default: 0] == disconnectGeneration,
+              !explicit || ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults) else {
+            if let deleteError { throw deleteError }
+            return
+        }
         capacityDockProviderSummaries[provider.id] = nil
         capacityDockProviderErrors[provider.id] = nil
         capacityDockProviderStatusTitles[provider.id] = nil
@@ -2591,10 +2599,11 @@ final class AppStore {
     private func forgetSignIn(of provider: CapacityDockProvider) {
         switch provider.id {
         case "cursor":
+            CursorSafeStorage.forget(reader: .cursor)
             CursorSafeStorage.forget(defaults: capacityDockDefaults)
             CursorCLISession.forget(defaults: capacityDockDefaults)
         case "grokbot":
-            GrokBotSubscriptionService.forget()
+            CursorSafeStorage.forget(reader: .grokBot)
             // Grok Bot reads Cursor's Safe Storage item; Cursor's own
             // connection keeps that consent alive.
             let cursorConnected = !ProviderExplicitDisconnect.isSet("cursor", defaults: capacityDockDefaults)
@@ -2629,6 +2638,7 @@ final class AppStore {
               !((quiet || !CapacityDockProviderRefreshInteraction.isUserInitiated)
                 && ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults)) else { return }
         let generation = capacityDockProviderRefreshGenerations[provider.id, default: 0]
+        let startedWith = CursorSafeStorage.currentGenerations
         capacityDockProvidersLoading.insert(provider.id)
         defer {
             if capacityDockProviderRefreshGenerations[provider.id, default: 0] == generation {
@@ -2638,10 +2648,10 @@ final class AppStore {
 
         do {
             let credential = try await capacityDockCredentialLoader(provider.id)
-            let summary = try await capacityDockProviderQuotaService.fetch(
-                provider: provider,
-                credential: credential
-            )
+            guard capacityDockProviderRefreshGenerations[provider.id, default: 0] == generation else { return }
+            let summary = try await CapacityDockProviderRefreshInteraction.$startedWith.withValue(startedWith) {
+                try await capacityDockProviderQuotaService.fetch(provider: provider, credential: credential)
+            }
             guard capacityDockProviderRefreshGenerations[provider.id, default: 0] == generation else {
                 return
             }
