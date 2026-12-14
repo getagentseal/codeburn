@@ -17,13 +17,14 @@ Upgrade note: the first run after updating re-reads all your session history onc
 - **`codeburn yield` says how strong the proof behind each verdict is.** Each session row in the JSON carries `evidence`: `recorded` (git reported the commit from the session's own command), `confirmed` (the commit message matched and the command printed the commit's id), `commit-call` (the commit message matched), `edited-files` (the session edited at least half of the commit's files), `family` (a helper or parent session made the commits) or `time-window` (a commit landed while the session was active). The summary gains `byEvidence` totals on the productive, reverted and abandoned buckets. The text report prints shipped spend as proven, matched and inferred; the desktop app shows that split on Overview, the word on each Optimize row, and a "Could not judge" tab with the reason for each session. Shell commands are kept up to 16,000 characters so a long commit command is read whole, and Claude sessions are read again once to pick up the commit ids.
 - **`codeburn claude-accounts` lists, adds, removes and renames the Claude accounts.** `quota` shows one block per account, remembers every account it has seen, keeps the last reading when a live one fails, and says plainly why a tool has no reading. The listed folders are also the ones the usage reports read.
 - **Antigravity quota also reads `agy usage`** when no local server gives windows, at most once every five minutes. The macOS menu bar runs `agy -p /usage` only on a refresh you start yourself.
-- **`codeburn act set-retention <days>` and `clear-retention`** set how long Claude Code keeps transcripts, journaled and undoable with `act undo`.
-- **`codeburn share --host <address>`** binds the share server to one network interface.
+- **`codeburn act set-retention <days>` and `clear-retention`** set how long Claude Code keeps transcripts, journaled and undoable with `act undo`. Thanks @uttamdeb.
+- **`codeburn share --host <address>`** binds the share server to one network interface. Thanks @xc0derx.
 - **Russian ruble** as a display currency. Thanks @khosta77.
 - **Goose** reads its usage ledger for per-call dates and cache tokens. Thanks @uttamdeb.
 - **OpenCode 2.4+ tool calls** are read from the `session_part` table. Thanks @goul4rt.
 - **The reasoning effort each Claude and Codex call ran under** is recorded. Thanks @uttamdeb.
-- **Kimi Code sessions in managed workspaces** are counted. Claude Desktop sessions are found in the Windows `Claude-Data` and `Claude-3p` folders. Thanks @Enclavet.
+- **Kimi Code sessions in managed workspaces** are counted.
+- **Claude Desktop sessions are found in the Windows `Claude-Data` and `Claude-3p` folders.** Thanks @Enclavet.
 - **A new CodeBurn logo** on the desktop app, the Mac menu bar, the Windows tray, the VS Code extension, the GNOME panel and the dashboard. The Linux launcher icon ships in standard sizes.
 - **Large exports are written in pieces**, and the export format is documented.
 
@@ -32,7 +33,7 @@ Upgrade note: the first run after updating re-reads all your session history onc
 - **Antigravity shell commands are kept and shown like Claude Code ones.** A shell call now stores its command line, cut at the same length as a Claude Code command, and the folder it ran in, where only its git calls were kept before. The session view shows the command on its step, masked the same way, and `yield` reads the git calls from it with the same results as before. Output and error text are still never stored or shown. Antigravity sessions are read again once; cost and tokens are unchanged.
 - **`codeburn yield` reuses what git answered for a repository that has not changed since the last run.** The answers are kept per repository under CodeBurn's cache folder and dropped as soon as a ref, HEAD, reflog, object, config value or the git version changes, so verdicts are the same as with an empty cache.
 - **The desktop app shows overview figures before yield** and no longer stops a yield that is still working. The pull request list loads only on its own page. A saved figure is labelled with the time it was fetched.
-- **`yield` is slower on large histories** because it now judges each session where it worked.
+- **`yield` judges each session where it worked, and is slower on large histories** (about twice as slow in our measurement, 6.5 s to 13.6 s for 30 days on one large history).
 - **Claude spend is split per account** and each call is credited to the account active at its time.
 
 ### Fixed
@@ -50,28 +51,31 @@ Upgrade note: the first run after updating re-reads all your session history onc
 - **DeepSeek V4.1 Flash is priced at DeepSeek's own rate online too.** `deepseek-v4.1-flash` and `deepseek/deepseek-v4.1-flash` now price through DeepSeek's `deepseek-flash` row ($0.30 input, $1.20 output, $0.006 cache hit) with the live list as well as offline; online they took a reseller's $0.01 input rate before. Cache writes for it are now free, as DeepSeek charges nothing for them. Reseller paths (`openrouter/...`) and the `-fast` variants keep their own rates, and reports keep the name the tool logged (`deepseek-v4.1-flash`, or `DeepSeek-V4.1-Flash` from resellers).
 
 ### Fixed (money and counts)
-- **OpenCode and Kilo Code session totals.** A session whose turns hold parts but no usage keeps its totals, a repeated turn blocks the totals only when its counted copy recorded usage, and a recovered session total beside existing calls is no longer counted as a call of its own.
-- **Claude Desktop usage is counted once across folders.** A usage ledger record that appears in more than one Desktop folder counts once.
-- **Prices of speed-tier and `:thinking` ids.** A speed-tier id (such as a fast or priority variant) is priced from its own row, or its base row at that speed, and a `:thinking` id as its untagged id. A price you set in the price config now applies to these ids in every spelling.
-- **Estimated marks follow the billed tier.** The `~` on a call now matches the tier it was billed at, so some fast calls show it that did not before.
-- **Models with only a `tiered_pricing` row are priced.** MiniMax M4 reports a 1M context window from the first turn.
-- **Pull request rows.** Pull request row counts for some days change.
-- **Cursor and Antigravity shell commands are split on newlines**, and Bash parsing treats a newline as a separator.
-- **Antigravity** cached calls are repriced, and its local server is found when the token is not on the command line. Thanks @cu-min and @ibarsi.
-- **Two projects that share a picker label are told apart** in the desktop app.
+- **OpenCode and Kilo Code session totals.** A session whose turns hold parts but no usage keeps its token and cost totals. A turn that another source already counted blocks the totals only when the copy that was counted recorded usage. A recovered session total beside existing calls adds its tokens and cost but is no longer counted as a call of its own, so call counts fall for those sessions.
+- **Claude Desktop usage is counted once across folders.** A usage ledger record found under more than one Desktop folder (same session, time, model and tokens) counts once.
+- **Prices of speed-tier and `:thinking` ids.** A speed id (`-fast`, `-priority`, `-ultrafast`) is priced from its own row in any letter case or under its maker's prefix, else from its base row at that speed's published multiplier, and marked estimated where the base row publishes none. A `:thinking` id costs what its untagged id costs; before, it could be priced from an older model family's row. A price, alias or discount you set for the base id now applies to these ids in every spelling.
+- **The estimated mark on a fast call** follows the tier and long-prompt rates the cost was billed at, so which fast calls show `~` changes for some.
+- **Models with only a `tiered_pricing` row are priced.** Qwen on `dashscope/`, `qwencloud/` and `qwen_ai_platform/` and four `volcengine/doubao-seed-2-0-*` rows cost $0 before. Thanks @lumpen-mya.
+- **Pull request rows.** A sub-agent's work is listed under its own pull request, and a session keeps its Claude account, also when a period is cut to a date range or a pick of days. Pull request row counts can rise in periods where sub-agents worked on a pull request of their own; totals do not change.
+- **Cursor and Antigravity shell commands are split on newlines**, and Bash parsing treats a newline as a separator. Thanks @goranai.
+- **Cached Antigravity calls are repriced** and its local server is found when the token is not on the command line. Thanks @cu-min.
 - **A report filtered to one provider shows rebuilt days** right after an upgrade, and session history that exists only in the cache is kept.
+- **Two projects that share a picker label are told apart** in the desktop app.
+- **A saved status answer is brought up to now:** its generated time, live sessions list and today's timeline no longer stop at the time it was saved.
 - **Saved data is never written over another process's file.** An adopted daily cache is saved only when no other process saved one first.
+- **Saved days after the price list refresh.** Days that still have their session files are re-derived once at the refreshed list, so GPT-6.3 Astra and any model whose rate moved show the new cost. A settled day whose session files are gone keeps the cost it was saved with.
 
 ### Privacy
-- **After Disconnect in the menu bar, Cursor and Grok Bot read, prompt, store and send nothing.** The macOS Cursor Keychain reader stops after a Deny and unlocks only on a user action, and the menu bar reads the cursor-agent session only behind the Retry or Reconnect consent gate. Thanks @yishu-ziyu and @mvanhorn.
-- **The session view masks a secret that crosses a length cut.**
-- **Process tools are started by full system path.** `ps` and `lsof` are run from the system folders, and `agy` starts in the home or temp folder with a limited environment.
+- **After Disconnect in the menu bar, Cursor and Grok Bot read, prompt, store and send nothing,** including a sign-in read that began before Disconnect. Thanks @yishu-ziyu.
+- **A Deny on the Cursor Keychain prompt ends the read** with no second prompt. Thanks @mvanhorn. The menu bar reads the cursor-agent CLI session only behind the Retry or Reconnect consent gate, and the desktop app unlocks Cursor's stored sign-in for Grok Bot quota only on a user action. Thanks @yishu-ziyu.
+- **The session view masks a secret even when a length cut falls inside it.**
+- **`ps` and `lsof` are started by full system path,** and `agy` starts in the home or temp folder with a limited environment.
 
 ### Speed
-- **Faster:** a large Claude transcript line is read once, a status answer's time-based parts are brought up to date without a new read, click requests go before background reads, and status days are worked out once.
-- **Slower:** the first start after updating re-reads history once (see the upgrade note), and `yield` is slower on large histories.
+Measured on one large history, this release against 0.9.28: the week report 3.7 s to 2.9 s, the whole-history report 13.4 s to 11.8 s, `status` 3.0 s to 2.4 s, and desktop period switches 18 s to 10 s (6 months) and 35 s to 20 s (lifetime). The menu bar refresh is unchanged. Slower: the first start after updating re-reads history once (see the upgrade note), and `yield` takes about twice as long (6.5 s to 13.6 s for 30 days). A quadratic lookup in Antigravity status-line parsing is removed. Thanks @ibarsi.
 
 ### Fixed (other)
+- **MiniMax M4 reports a 1M context window from the first turn.**
 - **GNOME panel popup works again on GNOME Shell 51.** Thanks @oEscal.
 - **Failed Codex cache writes and expired temp files are cleaned up.** Thanks @levelupself.
 - **Retry and a new Claude login clear a stored rate-limit block**, and Kimi quota finds the per-install credential file.
