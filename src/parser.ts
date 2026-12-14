@@ -4291,8 +4291,8 @@ export async function parseProviderSources(
         parserDedup.add(call.deduplicationKey)
         if (marksUsage) {
           const u = call.usage
-          markSeenUsage(parserDedup, call.deduplicationKey, Boolean(u.inputTokens || u.outputTokens || u.reasoningTokens
-            || u.cacheReadInputTokens || u.cacheCreationInputTokens || call.costUSD))
+          markSeenUsage(parserDedup, call.deduplicationKey, Boolean(call.costUSD || call.fallbackCostUSD || u.inputTokens || u.outputTokens
+            || u.reasoningTokens || u.cacheReadInputTokens || u.cacheCreationInputTokens))
         }
       }
     }
