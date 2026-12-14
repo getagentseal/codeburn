@@ -509,7 +509,7 @@ describe('Optimize', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Work it out' }))
     expect(getYield).toHaveBeenCalledTimes(1)
     expect(getYield).toHaveBeenCalledWith('30days', 'all')
-    expect(screen.getByText('Correlating sessions with git…')).toBeInTheDocument()
+    expect(screen.getByText('Checking your sessions against git…')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
     expect(stopYield).toHaveBeenCalledTimes(1)

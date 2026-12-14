@@ -1403,7 +1403,7 @@ describe('Overview', () => {
     await askYield()
 
     const outcome = screen.getByText('Cost per outcome').closest('.ov-panel') as HTMLElement
-    expect(within(outcome).getByText('Correlating sessions with git…')).toBeInTheDocument()
+    expect(within(outcome).getByText('Checking your sessions against git…')).toBeInTheDocument()
     fireEvent.click(within(outcome).getByRole('button', { name: 'Stop' }))
     expect(stopYield).toHaveBeenCalledTimes(1)
     expect(within(outcome).getByRole('button', { name: 'Work it out' })).toBeInTheDocument()
