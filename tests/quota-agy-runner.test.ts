@@ -34,6 +34,17 @@ const [file, sig] = process.argv.slice(2)
 await runAgyUsage(file, { PATH: '/usr/bin:/bin' }, { stopAfterMs: 60_000, killAfterMs: 300 }, pid => { writeFileSync(file + '.pid', String(pid)); process.kill(process.pid, sig) })
 `
 
+// Reports the process listeners left behind when the start callback throws.
+const THROWS_AT_START = `import { writeFileSync } from 'node:fs'
+import { runAgyUsage } from './runner.mjs'
+const [file] = process.argv.slice(2)
+let message = ''
+await runAgyUsage(file, { PATH: '/usr/bin:/bin' }, { stopAfterMs: 60_000, killAfterMs: 300 }, pid => { writeFileSync(file + '.pid', String(pid)); throw new Error('recorder failed') }).catch(error => { message = error.message })
+const counts = ['SIGTERM', 'SIGINT', 'SIGHUP', 'exit'].map(name => process.listenerCount(name))
+process.stdout.write(JSON.stringify({ message, counts }))
+process.exit(0)
+`
+
 let root: string
 const started: number[] = []
 
@@ -80,6 +91,7 @@ describe.skipIf(process.platform === 'win32')('agy never outlives the run', () =
     writeFileSync(join(root, 'exits-early'), EXITS_EARLY, { mode: 0o755 })
     writeFileSync(join(root, 'parent.mjs'), PARENT)
     writeFileSync(join(root, 'stops-at-start.mjs'), STOPS_AT_START)
+    writeFileSync(join(root, 'throws-at-start.mjs'), THROWS_AT_START)
   })
 
   afterEach(() => {
@@ -124,6 +136,21 @@ describe.skipIf(process.platform === 'win32')('agy never outlives the run', () =
     expect(await exited).toBe(sig)
     const group = Number(readFileSync(join(dir, 'agy.pid'), 'utf8'))
     started.push(-group)
+    expect(await waitFor(() => !alive(-group), 5_000)).toBe(true)
+  }, 15_000)
+
+  it('a start callback that throws still ends agy and its group, and leaves no listeners', async () => {
+    const dir = join(root, 'throws-at-start')
+    mkdirSync(dir)
+    copyFileSync(join(root, 'agy'), join(dir, 'agy'))
+    const parent = spawn(process.execPath, [join(root, 'throws-at-start.mjs'), join(dir, 'agy')], { env: { ...process.env, HOME: dir }, stdio: ['ignore', 'pipe', 'inherit'] })
+    started.push(parent.pid!)
+    let stdout = ''
+    parent.stdout!.on('data', chunk => { stdout += chunk })
+    await new Promise(resolve => parent.on('exit', resolve))
+    const group = Number(readFileSync(join(dir, 'agy.pid'), 'utf8'))
+    started.push(-group)
+    expect(JSON.parse(stdout)).toEqual({ message: 'recorder failed', counts: [0, 0, 0, 0] })
     expect(await waitFor(() => !alive(-group), 5_000)).toBe(true)
   }, 15_000)
 

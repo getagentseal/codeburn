@@ -608,7 +608,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       // turn_context effort sits at payload depth 1; the type guard keeps a
       // same-name key inside another event's bulk from reading as a level.
       effort: type === 'turn_context'
-        ? getRawJsonStringField(pHead, 'effort')
+        ? getRawJsonStringField(getRawPayloadFieldWindow(line, 'effort') ?? '', 'effort')
         : undefined,
       // On mcp_tool_call_end a coincidental `duration_ms` inside the large
       // invocation.arguments object can shadow the payload-level duration, so the
