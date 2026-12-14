@@ -4,7 +4,7 @@
 
 ## 0.9.29 - 2026-12-14
 
-Upgrade note: the first run after updating re-reads all your session history once and rebuilds saved data (daily, Codex, Antigravity, price and scan-fact caches), so it takes longer than usual, then returns to normal. Past days can change because of the fixes below. First-start time on a large history: PLACEHOLDER-FIRST-START-TIME. Menu bar and desktop helper stability: PLACEHOLDER-HELPER-STABILITY.
+Upgrade note: the first run after updating re-reads all your session history once and rebuilds saved data (daily, Codex, Antigravity, price and scan-fact caches), so it takes longer than usual, then returns to normal. Past days can change because of the fixes below. On one large history that first read took about 93 s, where 0.9.28 took about 79 s to read the same history from empty.
 
 ### Added
 - **Copilot sessions open in the session view.** `codeburn sessions --id <id> --why` and a click on a Copilot session in the desktop Sessions list now show the session's totals, its prompts, each call with its cost, tokens and time, its tool steps in order with failed steps marked, each helper run with its own steps, and findings, all from stored session data and without writing to the cache.
@@ -72,9 +72,10 @@ Upgrade note: the first run after updating re-reads all your session history onc
 - **`ps` and `lsof` are started by full system path,** and `agy` starts in the home or temp folder with a limited environment.
 
 ### Speed
-Measured on one large history, this release against 0.9.28: the week report 3.7 s to 2.9 s, the whole-history report 13.4 s to 11.8 s, `status` 3.0 s to 2.4 s, and desktop period switches 18 s to 10 s (6 months) and 35 s to 20 s (lifetime). The menu bar refresh is unchanged. Slower: the first start after updating re-reads history once (see the upgrade note), and `yield` takes about twice as long (6.5 s to 13.6 s for 30 days). A quadratic lookup in Antigravity status-line parsing is removed. Thanks @ibarsi.
+Reports, `status` and the desktop app's period switches are faster than in 0.9.28 on a large history; the menu bar refresh is unchanged. Slower: the first start after updating re-reads history once (see the upgrade note), and `yield` takes about twice as long (6.5 s to 13.6 s for 30 days on one large history). A quadratic lookup in Antigravity status-line parsing is removed. Thanks @ibarsi.
 
 ### Fixed (other)
+- **The background helper no longer runs out of memory on the Lifetime tab** of a very large history after other periods were opened. The menu bar and desktop app recovered by themselves, at the cost of one slow load. (#2079)
 - **MiniMax M4 reports a 1M context window from the first turn.**
 - **GNOME panel popup works again on GNOME Shell 51.** Thanks @oEscal.
 - **Failed Codex cache writes and expired temp files are cleaned up.** Thanks @levelupself.
