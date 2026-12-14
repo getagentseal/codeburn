@@ -5,7 +5,7 @@ import { createHash } from 'crypto'
 import { performance } from 'node:perf_hooks'
 import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines } from './fs-utils.js'
-import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, speedPriceIsEstimated, findUnpricedModels, hasPriceDiscounts } from './models.js'
+import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, speedPriceIsEstimated, promptTokensOf, findUnpricedModels, hasPriceDiscounts } from './models.js'
 import { resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
 import { applyCodexSessionNames } from './codex-session-index.js'
 import { applyClaudeIdentities, identityLogPath, observeClaudeIdentities } from './claude-identity.js'
@@ -3243,17 +3243,19 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   const modelForCost = isAntigravity ? antigravityPricingModel(call.model) : call.model
   // Older Antigravity session shards stored a token-derived price alongside the usage.
   const storedCostUSD = isAntigravity ? undefined : call.costUSD
+  // A statusline call is a usage delta that can span several requests, so no per-request tier.
+  const tierPromptTokens = call.deduplicationKey.startsWith(STATUSLINE_KEY_PREFIX)
+    ? 0
+    : promptTokensOf(u.inputTokens, u.cacheCreationInputTokens, u.cacheReadInputTokens, u.cacheCreationOneHourTokens)
   const priceAt = (applyDiscount: boolean, output = outputForCost) => calculateCost(
     pricingModelAt(modelForCost, call.timestamp), u.inputTokens, output,
     u.cacheCreationInputTokens, u.cacheReadInputTokens,
-    u.webSearchRequests, call.speed, u.cacheCreationOneHourTokens, call.provider, applyDiscount,
-    // A statusline call is a usage delta that can span several requests, so no per-request tier.
-    call.deduplicationKey.startsWith(STATUSLINE_KEY_PREFIX) ? 0 : undefined,
+    u.webSearchRequests, call.speed, u.cacheCreationOneHourTokens, call.provider, applyDiscount, tierPromptTokens,
   )
   const listCostUSD = priceAt(false)
   const fallbackCostUSD = storedCostUSD === undefined ? recordedCostFallback(call.model, listCostUSD, call.fallbackCostUSD) : undefined
   const tokenPriced = storedCostUSD === undefined && fallbackCostUSD === undefined
-  const speedEstimated = tokenPriced && speedPriceIsEstimated(pricingModelAt(modelForCost, call.timestamp), call.speed)
+  const speedEstimated = tokenPriced && speedPriceIsEstimated(pricingModelAt(modelForCost, call.timestamp), call.speed, tierPromptTokens, call.provider)
   const discounted = tokenPriced && hasPriceDiscounts()
   const costUSD = discounted ? priceAt(true) : listCostUSD
   const apiCall = applyLocalModelSavings({
@@ -5416,7 +5418,7 @@ export async function parseProviderSources(
           // per leg after the equal-timestamp coalescing above.
           deduplicationKey: `copilot:${sessionId}:shutdown-residual:${model}:${leg.ts}`,
           supplementaryAccounting: true,
-          ...(speedPriceIsEstimated(model, 'standard') ? { isEstimated: true, costBasis: 'estimated' as const } : { costBasis: 'calculated' as const }),
+          ...(speedPriceIsEstimated(model, 'standard', promptTokensOf(input, cacheWrite, cacheRead), 'copilot') ? { isEstimated: true, costBasis: 'estimated' as const } : { costBasis: 'calculated' as const }),
         })
         residualsBySession.set(sessionId, calls)
       }

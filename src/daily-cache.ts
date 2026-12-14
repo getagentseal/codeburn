@@ -483,7 +483,14 @@ import type { DateRange, ProjectSummary } from './types.js'
 // were recovered beside existing calls; tokens and cost are unchanged. Recent
 // days are re-derived; older saved days are left as they are, and neither tool
 // gets a PENDING_REDERIVE_PROVIDER_VERSIONS entry, for the same reason as v98.
-export const DAILY_CACHE_VERSION = 101
+// v102: a speed id whose base, or whose lower-case spelling, a user price override
+// prices takes that override in every letter case and maker prefix; a user
+// override or alias written for a `:thinking` id wins in any letter case, also
+// over the grok-4.6 long-prompt rates and the dated Kimi Code swap; and a fast
+// or ultrafast call is marked estimated from the tier and long-context rates it
+// is billed at. Rates and estimated marks move; call counts are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 102
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

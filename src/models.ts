@@ -210,7 +210,7 @@ export const TIERED_PRICING_PROVIDERS: ReadonlySet<string> = new Set(['codex', '
 // source published replaces its base rate; omitted slots keep the base.
 export function tieredCostsFor(model: string, baseCosts: ModelCosts, promptTokens: number, provider?: string): ModelCosts {
   if (exactPriceOverrideFor(model)) return baseCosts
-  if (resolveCanonicalModelId(stripThinkingTag(model)) === 'grok-4.6' && promptTokens >= GROK_4_6_PROMPT_TOKEN_THRESHOLD) {
+  if (resolveCanonicalModelId(settingsIdOf(model)) === 'grok-4.6' && promptTokens >= GROK_4_6_PROMPT_TOKEN_THRESHOLD) {
     return GROK_4_6_HIGH_PROMPT_COSTS
   }
   const tier = provider !== undefined && TIERED_PRICING_PROVIDERS.has(provider)
@@ -1391,7 +1391,7 @@ const KIMI_CODING_K2_8_FROM = Date.parse('2026-09-11T00:00:00Z')
 /// them still wins, and a missing or unparseable timestamp keeps the forward
 /// default.
 export function pricingModelAt(model: string, timestamp: string | undefined): string {
-  const plain = stripThinkingTag(model)
+  const plain = settingsIdOf(model)
   const id = plain.toLowerCase()
   if (id !== 'codex-auto-review' && id !== 'kimi-for-coding' && id !== 'kimi-code') return model
   if ([model, plain].some(m => Object.hasOwn(userAliases, m) || userPriceOverrides.has(m))) return model
@@ -1406,7 +1406,7 @@ export function pricingModelAt(model: string, timestamp: string | undefined): st
 /// Kimi Code's alias served K2.8 Preview from 11 Sep 2026, priced as K2.7 Code.
 /// A missing or unparseable timestamp gets the forward default, so it counts.
 export function isStandInPricedAt(model: string, timestamp: string | undefined): boolean {
-  const plain = stripThinkingTag(model)
+  const plain = settingsIdOf(model)
   const id = plain.toLowerCase()
   if (id !== 'kimi-for-coding' && id !== 'kimi-code') return false
   if ([model, plain].some(m => Object.hasOwn(userAliases, m) || userPriceOverrides.has(m))) return false
@@ -1582,18 +1582,28 @@ function stripThinkingTag(model: string): string {
 // set a price or an alias for the tagged id itself.
 function settingsIdOf(model: string): string {
   const plain = stripThinkingTag(model)
-  if (plain === model || ownExactPriceOverride(model) || [model, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return model
+  if (plain === model || ownPriceOverride(model) || [model, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return model
   return plain
 }
 
 function computePrice(model: string): PricedModel | null {
   const priceId = settingsIdOf(model)
   if (priceId !== model) return resolvePrice(priceId)
+  // No price file has a tagged row, so a table hit for a tagged id is never its own.
+  const tagged = stripThinkingTag(model) !== model ? ownPriceOverride(model) : null
+  if (tagged) return { costs: tagged, key: '', source: 'override' }
   const hit = lookupPrice(model)
   const speed = speedWordOf(model)
   if (!speed || hit?.source === 'override') return hit
   if ([model, speed.plain, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return hit
   if (speed.tier && speed.untagged !== model) return resolvePrice(speed.untagged)
+  // A user override that prices the lower-case id, and then that id without its
+  // maker prefix, prices every spelling of it, ahead of a row found only by letter
+  // case or maker prefix.
+  const lowerId = model.toLowerCase()
+  const plainId = lowerId === model ? lowerId.replace(/^([^/]+)\//, (m, maker: string) => MAKER_PREFIXES.has(maker) ? '' : m) : lowerId
+  const plainPriced = speed.tier && plainId !== model ? resolvePrice(plainId) : null
+  if (plainPriced?.source === 'override') return plainPriced
   const row = speed.tier ? SPEED_NAMED_MODEL_ROWS[getCanonicalName(speed.plain).toLowerCase()] : undefined
   if (row && pricingCache.has(row)) return { costs: pricingCache.get(row)!, key: row, source: 'table', ownTier: 'fast' }
   const own = (h: PriceHit): PricedModel => ({ ...h, ownTier: speed.tier ?? 'standard' })
@@ -1610,10 +1620,8 @@ function computePrice(model: string): PricedModel | null {
   if (!speed.tier) return hit?.prefix ? { ...hit, estimated: true } : hit
 
   const base = lookupPrice(speed.base)
-  if (base?.source === 'table' && hasBillableRate(base.costs)) {
-    const published = speed.tier === 'fast' ? base.costs.fastMultiplier !== 1 : !!base.costs.ultrafastMultiplier
-    return { ...base, idTier: speed.tier, base: speed.base, estimated: !published }
-  }
+  if (base?.source === 'override') return base
+  if (base?.source === 'table' && hasBillableRate(base.costs)) return { ...base, idTier: speed.tier, base: speed.base }
   return hit
 }
 
@@ -1639,13 +1647,15 @@ function billedTier(priced: PricedModel, speed: string): SpeedTier {
 
 /// True when a call's figure rests on a rate the price source does not publish:
 /// a speed id priced from its base row with no multiplier for that speed, or a
-/// call a reader marks fast or ultrafast on a row with no multiplier for it.
-export function speedPriceIsEstimated(model: string, speed: string): boolean {
+/// call a reader marks fast or ultrafast on a row with no multiplier for it,
+/// read at the tier and long-context rates the call is billed at.
+export function speedPriceIsEstimated(model: string, speed: string, promptTokens = 0, provider?: string): boolean {
   const priced = resolvePrice(model)
   if (!priced || priced.source === 'override' || !hasBillableRate(priced.costs)) return false
   if (priced.estimated) return true
   const tier = billedTier(priced, speed)
-  return tier === 'fast' ? priced.costs.fastMultiplier === 1 : tier === 'ultrafast' && !priced.costs.ultrafastMultiplier
+  const costs = tieredCostsFor(priced.base ?? model, priced.costs, promptTokens, provider)
+  return tier === 'fast' ? costs.fastMultiplier === 1 : tier === 'ultrafast' && !costs.ultrafastMultiplier
 }
 
 // Warn at most once per unknown model name per process. Without this, a model
@@ -1702,6 +1712,12 @@ function hasBillableRate(costs: ModelCosts): boolean {
 // zero-rate stub shadowed by one still gets flagged (the honest direction).
 function exactPriceOverrideFor(model: string): ModelCosts | null {
   return ownExactPriceOverride(settingsIdOf(model))
+}
+
+function ownPriceOverride(model: string): ModelCosts | null {
+  return ownExactPriceOverride(model)
+    ?? getPriceOverrideCaseInsensitive(getCanonicalName(model), model.replace(/@.*$/, '').replace(/-\d{8}$/, ''))
+    ?? getLowercasePriceOverrideIndex().get(model.toLowerCase()) ?? null
 }
 
 function ownExactPriceOverride(model: string): ModelCosts | null {
@@ -1803,6 +1819,21 @@ export function cacheWriteCostPerToken(model: string, costs: ModelCosts): number
   return costs.inputCostPerToken
 }
 
+/// The rates calculateCost bills a call at before any speed multiplier: the
+/// resolved row, at the long-context tier its prompt falls in unless a user
+/// override priced it.
+export function billedCostsFor(model: string, promptTokens: number, provider?: string): ModelCosts | null {
+  const priced = resolvePrice(model)
+  if (!priced) return null
+  return priced.source === 'override' ? priced.costs : tieredCostsFor(priced.base ?? model, priced.costs, promptTokens, provider)
+}
+
+/// The prompt size that picks a call's long-context tier.
+export function promptTokensOf(inputTokens: number, cacheCreationTokens: number, cacheReadTokens: number, oneHourCacheCreationTokens = 0): number {
+  const safe = (n: number) => (Number.isFinite(n) && n > 0 ? n : 0)
+  return safe(inputTokens) + safe(cacheReadTokens) + Math.max(safe(cacheCreationTokens), safe(oneHourCacheCreationTokens))
+}
+
 export function calculateCost(
   model: string,
   inputTokens: number,
@@ -1837,10 +1868,10 @@ export function calculateCost(
   const safeOneHourCacheCreation = safe(oneHourCacheCreationTokens)
   const safeCacheCreation = Math.max(safe(cacheCreationTokens), safeOneHourCacheCreation)
   const safeFiveMinuteCacheCreation = Math.max(0, safeCacheCreation - safeOneHourCacheCreation)
-  const promptTokens = tierPromptTokens ?? safe(inputTokens) + safe(cacheReadTokens) + safeCacheCreation
+  const promptTokens = tierPromptTokens ?? promptTokensOf(inputTokens, cacheCreationTokens, cacheReadTokens, oneHourCacheCreationTokens)
   const costs = priced.costs
   const tierModel = priced.base ?? model
-  const standardCosts = tieredCostsFor(tierModel, costs, promptTokens, provider)
+  const standardCosts = priced.source === 'override' ? costs : tieredCostsFor(tierModel, costs, promptTokens, provider)
   const tieredCosts = speed === 'flex' && costs.flex ? tieredCostsFor(tierModel, costs.flex, promptTokens, provider) : standardCosts
   const tier = billedTier(priced, speed)
   const multiplier = tier === 'fast' ? standardCosts.fastMultiplier : tier === 'ultrafast' ? standardCosts.ultrafastMultiplier ?? 1 : 1
