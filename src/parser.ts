@@ -16,7 +16,7 @@ import { CLI_TOOL_NAMES, copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
 import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, resetAntigravitySideData, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
-import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
+import { claudeDesktopSourceId, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { kimicodeLineageForSource } from './providers/kimicode.js'
 import { isSqliteBusyError } from './sqlite.js'
 import { clearProviderIssue, recordProviderIssue } from './provider-issues.js'
@@ -6588,6 +6588,26 @@ function oneCopyPerClaudeLedgerRow(projects: ProjectSummary[], sources: SessionS
   })
 }
 
+/// A read-only parse serves cached ledger files that discovery did not return
+/// (a snapshot discovers nothing). Without this they would be served as
+/// transcript orphans, skipping the per-root and transcript-twin passes the
+/// full answer applies.
+function cachedClaudeLedgerSources(diskCache: SessionCache): SessionSource[] {
+  const roots = getDesktopSessionsDirs()
+  return cacheEntriesInLoadOrder(diskCache, 'claude').flatMap(([path, entry]) => {
+    const firstKey = isCacheStub(entry) ? entry.keys[0]?.[0] : entry.turns[0]?.calls[0]?.deduplicationKey
+    if (!firstKey?.startsWith(`${CLAUDE_LEDGER_KEY_PREFIX}${path}:`)) return []
+    const root = roots.find(candidate => path.startsWith(candidate + sep))
+    return [{
+      path,
+      project: 'Claude Cowork',
+      provider: 'claude',
+      sourceKind: 'claude-desktop-ledger' as const,
+      ...(root ? { sourceId: claudeDesktopSourceId(root), sourceLabel: 'Claude Desktop', sourcePath: root } : {}),
+    }]
+  })
+}
+
 /// Claude Desktop 3p writes a usage-ledger record alongside a Claude
 /// transcript. The two records have different keys, so the normal parser
 /// deduplication cannot see that they are the same request. Keep the
@@ -7362,7 +7382,11 @@ async function runParseInner(
   traceTiming('discovery', ` sources=${allSources.length}`)
 
   const claudeSources = allSources.filter(s => s.provider === 'claude')
-  const claudeLedgerSources = claudeSources.filter(s => s.sourceKind === 'claude-desktop-ledger')
+  const discoveredLedgerSources = claudeSources.filter(s => s.sourceKind === 'claude-desktop-ledger')
+  const discoveredLedgerPaths = new Set(discoveredLedgerSources.map(s => s.path))
+  const claudeLedgerSources = readOnly
+    ? [...discoveredLedgerSources, ...cachedClaudeLedgerSources(diskCache).filter(s => !discoveredLedgerPaths.has(s.path))]
+    : discoveredLedgerSources
   const claudeProjectSources = claudeSources.filter(s => s.sourceKind !== 'claude-desktop-ledger')
   const nonClaudeSources = allSources.filter(s => s.provider !== 'claude')
 
