@@ -953,7 +953,7 @@ function isAdoptableCache(parsed: unknown): parsed is AdoptableCache {
 /// slices it alone still has, marked `carried`. This is what makes a schema
 /// bump lossless: the new version starts from the union of everything every
 /// previous version ever recorded, then re-derives what sources still support.
-async function adoptOlderDailyCaches(createOnly: boolean): Promise<DailyCache> {
+async function adoptOlderDailyCaches(saveIfAbsent: boolean): Promise<DailyCache> {
   const dir = getCodeburnCacheDir()
   let names: string[] = []
   try {
@@ -1047,9 +1047,13 @@ async function adoptOlderDailyCaches(createOnly: boolean): Promise<DailyCache> {
     watermarkTrusted: rest.length === candidates.length ? false : base.watermarkTrusted,
   }
   // Another process may have adopted, or already re-derived and saved, since
-  // this one found no file; writing this adoption over it would bring back the
-  // old days and the providers still owed a re-derive.
-  if (!(await saveDailyCache(adopted, createOnly).catch(() => true))) return loadDailyCache()
+  // this one looked; writing this adoption over it would bring back the old
+  // days and the providers still owed a re-derive. So it is saved only where
+  // no file exists and a hard link can claim the name. Otherwise (an
+  // unreadable file in the way, or a folder without hard links) it is served
+  // from memory, and the next full report's save replaces the file.
+  if (!saveIfAbsent) return adopted
+  if (!(await saveDailyCache(adopted, true).catch(() => true))) return loadDailyCache()
   return adopted
 }
 
@@ -1083,27 +1087,16 @@ export async function saveDailyCache(cache: DailyCache, createOnly = false): Pro
     await handle.close()
   }
   try {
-    if (!createOnly || !(await linkIfAbsent(tempPath, finalPath))) await rename(tempPath, finalPath)
+    if (createOnly) await link(tempPath, finalPath)
+    else await rename(tempPath, finalPath)
   } catch (err) {
     try { await unlink(tempPath) } catch { /* ignore */ }
     if (createOnly && (err as NodeJS.ErrnoException).code === 'EEXIST') return false
     throw err
   }
+  if (createOnly) await unlink(tempPath).catch(() => {})
   // Off the hot path and at most once a day: the save is already done.
   await sweepSupersededCacheFiles()
-  return true
-}
-
-/// Atomic create-if-absent. False when the filesystem has no hard links, so the
-/// caller falls back to a plain rename.
-async function linkIfAbsent(tempPath: string, finalPath: string): Promise<boolean> {
-  try {
-    await link(tempPath, finalPath)
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw err
-    return false
-  }
-  await unlink(tempPath).catch(() => {})
   return true
 }
 
