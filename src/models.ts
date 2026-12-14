@@ -1597,6 +1597,13 @@ function computePrice(model: string): PricedModel | null {
   if (!speed || hit?.source === 'override') return hit
   if ([model, speed.plain, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return hit
   if (speed.tier && speed.untagged !== model) return resolvePrice(speed.untagged)
+  // A user override that prices the lower-case id, and then that id without its
+  // maker prefix, prices every spelling of it, ahead of a row found only by letter
+  // case or maker prefix.
+  const lowerId = model.toLowerCase()
+  const plainId = lowerId === model ? lowerId.replace(/^([^/]+)\//, (m, maker: string) => MAKER_PREFIXES.has(maker) ? '' : m) : lowerId
+  const plainPriced = speed.tier && plainId !== model ? resolvePrice(plainId) : null
+  if (plainPriced?.source === 'override') return plainPriced
   const row = speed.tier ? SPEED_NAMED_MODEL_ROWS[getCanonicalName(speed.plain).toLowerCase()] : undefined
   if (row && pricingCache.has(row)) return { costs: pricingCache.get(row)!, key: row, source: 'table', ownTier: 'fast' }
   const own = (h: PriceHit): PricedModel => ({ ...h, ownTier: speed.tier ?? 'standard' })

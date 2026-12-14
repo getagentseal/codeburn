@@ -98,6 +98,54 @@ describe('a user override on the base of a speed id', () => {
   }, 600_000)
 })
 
+describe('a user override on the base of a speed id, in every spelling', () => {
+  function makers(): string[] {
+    const src = readFileSync(new URL('../src/models.ts', import.meta.url), 'utf8')
+    const start = src.indexOf('const MAKER_PREFIXES')
+    return [...src.slice(start, src.indexOf('])', start)).matchAll(/'([^']+)'/g)].map(m => m[1]!)
+  }
+  const answer = (id: string) => {
+    const c = getModelCosts(id)
+    return c && [c.inputCostPerToken, c.outputCostPerToken, c.cacheReadCostPerToken,
+      speedPriceIsEstimated(id, 'standard'), speedPriceIsEstimated(id, 'fast'), speedPriceIsEstimated(id, 'fast', 300_000, 'codex')]
+  }
+
+  it('wins over a row found only by letter case or maker prefix', () => {
+    setPriceOverrides({ 'grok-3': OV, 'grok-4': OV })
+    for (const id of ['grok-3-fast', 'GROK-3-FAST', 'Grok-3-Fast:Thinking', 'xai/grok-3-fast', 'XAI/GROK-3-FAST', 'GROK-4-FAST', 'xai/grok-4-fast']) {
+      expect(isOv(getModelCosts(id)), id).toBe(true)
+    }
+  })
+
+  // The override is written in lower case, as tools write ids. A :cloud form is left
+  // out: its lower-case spelling takes the base override, its untagged form does not.
+  it('every spelling and maker-prefixed form that resolves gives the rates and mark of the lower-case form, for every price key', () => {
+    const lowerKeys = new Set(Object.keys(snapshotData).map(k => k.toLowerCase()))
+    const makerList = makers()
+    let checked = 0
+    for (const key of priceKeys()) {
+      setPriceOverrides({ [key.toLowerCase()]: OV })
+      for (const word of ['fast', 'priority', 'ultrafast']) {
+        for (const tag of ['', ':thinking']) {
+          const id = `${key}-${word}`
+          const lower = (id + tag).toLowerCase()
+          const ref = answer(lower)
+          if (!ref) continue
+          const made = makerList.filter(m => lowerKeys.has(`${m}/${id.toLowerCase()}`)).map(m => `${m}/${id}${tag}`)
+          for (const form of [...forms(id + tag), ...made.flatMap(forms)]) {
+            const got = answer(form)
+            // Rows that differ only by letter case, with no override involved, are not this rule.
+            if (!got || (got[0] !== OV.input / 1e6 && ref[0] !== OV.input / 1e6)) continue
+            checked++
+            if (!got.every((v, i) => v === ref[i])) expect(got, `${form} (override ${key}) vs ${lower}`).toEqual(ref)
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(100_000)
+  }, 600_000)
+})
+
 describe('a user setting written for a :thinking id', () => {
   it('an alias for the tagged id keeps the aliased model, also at the grok-4.6 long-prompt size', () => {
     setModelAliases({ 'grok-4.6:thinking': 'gpt-5.5' })
