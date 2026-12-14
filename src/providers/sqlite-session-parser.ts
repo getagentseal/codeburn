@@ -411,6 +411,7 @@ export function createSqliteSessionParser(
 
         const currentUserMessageBySession = new Map<string, string>()
         let yieldCount = 0
+        let usageCount = 0
         let parseFailCount = 0
         let roleSkipCount = 0
 
@@ -455,10 +456,14 @@ export function createSqliteSessionParser(
 
           seenKeys.add(dedupKey)
           yieldCount++
+          // A call made only of parts records no usage, so it must not stand in
+          // for the session's own totals.
+          if (call.inputTokens || call.outputTokens || call.reasoningTokens || call.cacheReadInputTokens
+            || call.cacheCreationInputTokens || data.cost) usageCount++
           yield call
         }
 
-        if (yieldCount === 0 && messages.length > 0) {
+        if (usageCount === 0 && messages.length > 0) {
           const sessionTokens = tryQuerySessionTokens(db, sessionId, gen)
           if (sessionTokens && (sessionTokens.cost > 0 || sessionTokens.input > 0 || sessionTokens.output > 0)) {
             const dedupKey = `${config.providerName}:${sessionId}:session-level`

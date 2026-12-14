@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { isSqliteAvailable } from '../../src/sqlite.js'
 import { calculateCost } from '../../src/models.js'
 import { createOpenCodeProvider } from '../../src/providers/opencode.js'
+import { createKiloCodeProvider } from '../../src/providers/kilo-code.js'
 import type { ParsedProviderCall } from '../../src/providers/types.js'
 
 type TestDb = {
@@ -1635,4 +1636,140 @@ skipUnlessSqlite('opencode provider - v2 generation (session_v2 + session_messag
     expect(calls[0]!.cacheReadInputTokens).toBe(112128)
     expect(calls[0]!.costUSD).toBeCloseTo(0.0077, 4)
   })
+})
+
+skipUnlessSqlite('opencode provider - session totals beside turns without usage', () => {
+  const MODEL = { id: 'claude-sonnet-4-20250514', providerID: 'anthropic' }
+  const bash = { type: 'tool', name: 'bash', state: { status: 'completed', input: { command: 'ls -la' } } }
+  const read = { type: 'tool', name: 'read', state: { status: 'completed', input: { path: '/x' } } }
+  const sumTokens = (calls: ParsedProviderCall[]) =>
+    calls.reduce((n, c) => n + c.inputTokens + c.outputTokens + c.cacheReadInputTokens + c.cacheCreationInputTokens + c.reasoningTokens, 0)
+
+  function createSessionPartTable(db: TestDb): void {
+    db.exec(`CREATE TABLE session_part (
+      id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+      type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL
+    )`)
+  }
+
+  function insertSessionPart(db: TestDb, id: string, messageId: string, sessionId: string, ordinal: number, part: { type: string }): void {
+    db.prepare(`INSERT INTO session_part (id, message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, NULL, 1, 1, ?)`)
+      .run(id, messageId, sessionId, ordinal, part.type, JSON.stringify(part))
+  }
+
+  function setV2Totals(db: TestDb, id: string, cost: number, input: number, output: number): void {
+    db.prepare(`UPDATE session_v2 SET cost = ?, tokens_input = ?, tokens_output = ?, tokens_cache_read = 3000, model = ? WHERE id = ?`)
+      .run(cost, input, output, JSON.stringify(MODEL), id)
+  }
+
+  it.each([
+    ['opencode', () => createOpenCodeProvider(tmpDir)],
+    ['kilo-code', () => createKiloCodeProvider(tmpDir)],
+  ] as const)('%s keeps the session_v2 totals when turns hold only session_part content', async (name, makeProvider) => {
+    const dbPath = createV2TestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      createSessionPartTable(db)
+      for (const id of ['ses_parts', 'ses_bare']) {
+        insertV2Session(db, id)
+        setV2Totals(db, id, 0.15, 50_000, 2_000)
+        insertV2Message(db, `${id}_u`, id, 'user', 1, 1700000000000, { text: 'go' })
+      }
+      insertV2Message(db, 'msg_p1', 'ses_parts', 'assistant', 2, 1700000000100, { model: MODEL, content: [] })
+      insertV2Message(db, 'msg_p2', 'ses_parts', 'assistant', 3, 1700000000200, {
+        model: MODEL, content: [], cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      })
+      insertSessionPart(db, 'p1', 'msg_p1', 'ses_parts', 0, bash)
+      insertSessionPart(db, 'p2', 'msg_p2', 'ses_parts', 0, read)
+      insertV2Message(db, 'msg_b1', 'ses_bare', 'assistant', 2, 1700000000100, { model: MODEL, content: [] })
+    })
+
+    const provider = makeProvider()
+    const calls = await collectCalls(provider, dbPath, 'ses_parts')
+    const [bare] = await collectCalls(provider, dbPath, 'ses_bare')
+    expect(calls.flatMap((c) => c.tools)).toEqual(['Bash', 'Read'])
+    const rollups = calls.filter((c) => c.deduplicationKey.endsWith(':session-level'))
+    expect(rollups).toHaveLength(1)
+    expect(rollups[0]!.deduplicationKey).toBe(`${name}:ses_parts:session-level`)
+    expect({ ...rollups[0]!, deduplicationKey: '', sessionId: '' }).toEqual({ ...bare!, deduplicationKey: '', sessionId: '' })
+    expect(sumTokens(calls)).toBe(55_000)
+    expect(calls.reduce((n, c) => n + c.costUSD, 0)).toBe(bare!.costUSD)
+    expect(bare!.costUSD).toBeGreaterThan(0)
+  }, 20_000)
+
+  it('keeps the root totals when only a forked child session holds session_part content', async () => {
+    const dbPath = createV2TestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      createSessionPartTable(db)
+      insertV2Session(db, 'ses_root')
+      setV2Totals(db, 'ses_root', 0.15, 50_000, 2_000)
+      insertV2Session(db, 'ses_child', { parentId: 'ses_root' })
+      insertV2Message(db, 'msg_c1', 'ses_child', 'assistant', 1, 1700000000100, { model: MODEL, content: [] })
+      insertSessionPart(db, 'p1', 'msg_c1', 'ses_child', 0, bash)
+    })
+
+    const calls = await collectCalls(createOpenCodeProvider(tmpDir), dbPath, 'ses_root')
+    expect(calls.map((c) => c.deduplicationKey)).toEqual(['opencode:ses_child:msg_c1', 'opencode:ses_root:session-level'])
+    expect(calls[0]!.tools).toEqual(['Bash'])
+    expect(sumTokens(calls)).toBe(55_000)
+  }, 20_000)
+
+  it('keeps the session totals beside inline content and 1.x part rows without usage', async () => {
+    const v2Path = createV2TestDb(tmpDir)
+    withTestDb(v2Path, (db) => {
+      insertV2Session(db, 'ses_inline')
+      setV2Totals(db, 'ses_inline', 0.15, 50_000, 2_000)
+      insertV2Message(db, 'msg_i1', 'ses_inline', 'assistant', 1, 1700000000100, { model: MODEL, content: [bash] })
+    })
+    const inline = await collectCalls(createOpenCodeProvider(tmpDir), v2Path, 'ses_inline')
+    expect(inline.map((c) => c.deduplicationKey)).toEqual(['opencode:ses_inline:msg_i1', 'opencode:ses_inline:session-level'])
+    expect(inline[0]!.tools).toEqual(['Bash'])
+    expect(sumTokens(inline)).toBe(55_000)
+
+    const legacyDir = join(tmpDir, 'legacy')
+    const legacyPath = createTestDb(legacyDir)
+    withTestDb(legacyPath, (db) => {
+      for (const col of ['cost REAL', 'tokens_input INTEGER', 'tokens_output INTEGER', 'tokens_reasoning INTEGER', 'tokens_cache_read INTEGER', 'tokens_cache_write INTEGER', 'model TEXT']) {
+        db.exec(`ALTER TABLE session ADD COLUMN ${col}`)
+      }
+      insertSession(db, 'sess-1')
+      db.prepare(`UPDATE session SET cost = 0.15, tokens_input = 50000, tokens_output = 2000, tokens_reasoning = 0, tokens_cache_read = 3000, tokens_cache_write = 0, model = ? WHERE id = 'sess-1'`)
+        .run(JSON.stringify(MODEL))
+      insertMessage(db, 'msg-1', 'sess-1', 1700000001000, { role: 'assistant', modelID: MODEL.id, providerID: MODEL.providerID })
+      insertPart(db, 'part-1', 'msg-1', 'sess-1', { type: 'tool', tool: 'bash', state: { status: 'completed', input: { command: 'ls' } } })
+    })
+    const legacy = await collectCalls(createOpenCodeProvider(legacyDir), legacyPath, 'sess-1')
+    expect(legacy.map((c) => c.deduplicationKey)).toEqual(['opencode:sess-1:msg-1', 'opencode:sess-1:session-level'])
+    expect(legacy[0]!.tools).toEqual(['Bash'])
+    expect(sumTokens(legacy)).toBe(55_000)
+  }, 20_000)
+
+  it('adds no session totals once any turn records usage', async () => {
+    const dbPath = createV2TestDb(tmpDir)
+    const usage = { cost: 0.01, tokens: { input: 1000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } } }
+    withTestDb(dbPath, (db) => {
+      createSessionPartTable(db)
+      for (const id of ['ses_some', 'ses_all', 'ses_cost']) {
+        insertV2Session(db, id)
+        setV2Totals(db, id, 0.15, 50_000, 2_000)
+      }
+      insertV2Message(db, 'msg_s1', 'ses_some', 'assistant', 1, 1700000000100, { model: MODEL, content: [], ...usage })
+      insertV2Message(db, 'msg_s2', 'ses_some', 'assistant', 2, 1700000000200, { model: MODEL, content: [] })
+      insertSessionPart(db, 'p1', 'msg_s2', 'ses_some', 0, bash)
+      insertV2Message(db, 'msg_a1', 'ses_all', 'assistant', 1, 1700000000100, { model: MODEL, content: [], ...usage })
+      insertV2Message(db, 'msg_a2', 'ses_all', 'assistant', 2, 1700000000200, { model: MODEL, content: [], ...usage })
+      insertSessionPart(db, 'p2', 'msg_a2', 'ses_all', 0, read)
+      insertV2Message(db, 'msg_c1', 'ses_cost', 'assistant', 1, 1700000000100, { model: MODEL, content: [], cost: 0.05 })
+      insertSessionPart(db, 'p3', 'msg_c1', 'ses_cost', 0, bash)
+    })
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const some = await collectCalls(provider, dbPath, 'ses_some')
+    expect(some.map((c) => c.deduplicationKey)).toEqual(['opencode:ses_some:msg_s1', 'opencode:ses_some:msg_s2'])
+    expect(sumTokens(some)).toBe(1100)
+    const all = await collectCalls(provider, dbPath, 'ses_all')
+    expect(all.map((c) => c.deduplicationKey)).toEqual(['opencode:ses_all:msg_a1', 'opencode:ses_all:msg_a2'])
+    expect(sumTokens(all)).toBe(2200)
+    const cost = await collectCalls(provider, dbPath, 'ses_cost')
+    expect(cost.map((c) => [c.deduplicationKey, c.costUSD])).toEqual([['opencode:ses_cost:msg_c1', 0.05]])
+  }, 20_000)
 })
