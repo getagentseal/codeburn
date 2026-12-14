@@ -2116,6 +2116,11 @@ describe('yield runs as its own process', { timeout: 30_000 }, () => {
     await waitFor(() => !alive(cli.pids()[1]!))
   })
 
+  it('gives yield the cold silence window, whatever timeout the caller passed', async () => {
+    fakeBin('slow-yield.js', 'setTimeout(() => process.stdout.write(JSON.stringify({ ok: 1 })), 600)')
+    await expect(spawnCli(['yield', '--period', 'lifetime'], { timeoutMs: 200 })).resolves.toEqual({ ok: 1 })
+  })
+
   it('joins a repeated request for the same yield instead of starting another', async () => {
     const cli = fakeYieldCli()
     const first = spawnCli(['yield', '--period', 'all', '--hang'], { timeoutMs: 5_000 })

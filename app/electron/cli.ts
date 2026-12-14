@@ -1264,7 +1264,10 @@ export function spawnCli(
     stopYield()
     const run = new AbortController()
     yieldRun = run
-    const flight: Promise<unknown> = runCli(spec, 'yield', opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, opts.onStderr, run.signal)
+    // The CLI stops beating 240s into a yield (src/yield.ts BEAT_BUDGET_MS) and a
+    // cold lifetime run measured 577s. The user asked for this one and can stop
+    // it, so it gets the cold window; MAX_RUNTIME_MS still bounds it.
+    const flight: Promise<unknown> = runCli(spec, 'yield', DESKTOP_COLD_TIMEOUT_MS, opts.onStderr, run.signal)
       .finally(() => {
         if (yieldRun === run) yieldRun = null
         if (readInflight.get(key)?.flight === flight) readInflight.delete(key)
