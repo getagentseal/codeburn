@@ -477,7 +477,13 @@ import type { DateRange, ProjectSummary } from './types.js'
 // them added on top. Recent days are re-derived; older saved days are left as
 // they are, so neither tool gets a PENDING_REDERIVE_PROVIDER_VERSIONS entry,
 // for the same reason as v98.
-export const DAILY_CACHE_VERSION = 99
+// v101 (v100 is held by a pending price change): the call that carries an
+// OpenCode or Kilo Code session's own totals no longer counts as a call when
+// the session's turns are already calls. Calls fall for sessions whose totals
+// were recovered beside existing calls; tokens and cost are unchanged. Recent
+// days are re-derived; older saved days are left as they are, and neither tool
+// gets a PENDING_REDERIVE_PROVIDER_VERSIONS entry, for the same reason as v98.
+export const DAILY_CACHE_VERSION = 101
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

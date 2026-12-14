@@ -1690,10 +1690,13 @@ skipUnlessSqlite('opencode provider - session totals beside turns without usage'
     const rollups = calls.filter((c) => c.deduplicationKey.endsWith(':session-level'))
     expect(rollups).toHaveLength(1)
     expect(rollups[0]!.deduplicationKey).toBe(`${name}:ses_parts:session-level`)
-    expect({ ...rollups[0]!, deduplicationKey: '', sessionId: '' }).toEqual({ ...bare!, deduplicationKey: '', sessionId: '' })
+    expect({ ...rollups[0]!, deduplicationKey: '', sessionId: '', supplementaryAccounting: undefined }).toEqual({ ...bare!, deduplicationKey: '', sessionId: '' })
     expect(sumTokens(calls)).toBe(55_000)
     expect(calls.reduce((n, c) => n + c.costUSD, 0)).toBe(bare!.costUSD)
     expect(bare!.costUSD).toBeGreaterThan(0)
+    expect(calls.filter((c) => !c.supplementaryAccounting)).toHaveLength(2)
+    expect(rollups[0]!.supplementaryAccounting).toBe(true)
+    expect(bare!.supplementaryAccounting).toBeUndefined()
   }, 20_000)
 
   it('keeps the root totals when only a forked child session holds session_part content', async () => {
@@ -1711,6 +1714,7 @@ skipUnlessSqlite('opencode provider - session totals beside turns without usage'
     expect(calls.map((c) => c.deduplicationKey)).toEqual(['opencode:ses_child:msg_c1', 'opencode:ses_root:session-level'])
     expect(calls[0]!.tools).toEqual(['Bash'])
     expect(sumTokens(calls)).toBe(55_000)
+    expect(calls.map((c) => c.supplementaryAccounting ?? false)).toEqual([false, true])
   }, 20_000)
 
   it('keeps the session totals beside inline content and 1.x part rows without usage', async () => {
@@ -1724,6 +1728,7 @@ skipUnlessSqlite('opencode provider - session totals beside turns without usage'
     expect(inline.map((c) => c.deduplicationKey)).toEqual(['opencode:ses_inline:msg_i1', 'opencode:ses_inline:session-level'])
     expect(inline[0]!.tools).toEqual(['Bash'])
     expect(sumTokens(inline)).toBe(55_000)
+    expect(inline.map((c) => c.supplementaryAccounting ?? false)).toEqual([false, true])
 
     const legacyDir = join(tmpDir, 'legacy')
     const legacyPath = createTestDb(legacyDir)
@@ -1741,6 +1746,7 @@ skipUnlessSqlite('opencode provider - session totals beside turns without usage'
     expect(legacy.map((c) => c.deduplicationKey)).toEqual(['opencode:sess-1:msg-1', 'opencode:sess-1:session-level'])
     expect(legacy[0]!.tools).toEqual(['Bash'])
     expect(sumTokens(legacy)).toBe(55_000)
+    expect(legacy.map((c) => c.supplementaryAccounting ?? false)).toEqual([false, true])
   }, 20_000)
 
   it('adds no session totals once any turn records usage', async () => {
@@ -1882,6 +1888,7 @@ skipUnlessSqlite('opencode provider - session totals beside turns without usage'
       const calls = [...await collectCalls(provider, paths[0]!, id, seen), ...await collectCalls(provider, paths[1]!, id, seen)]
       expect(sumTokens(calls), id).toBe(1_100)
       expect(calls.filter((c) => c.deduplicationKey.endsWith(':session-level')).length, id).toBe(id === 'ses_first_usage' || id === 'ses_both' ? 0 : 1)
+      expect(calls.filter((c) => !c.supplementaryAccounting).length, id).toBe(1)
     }
   }, 20_000)
 })

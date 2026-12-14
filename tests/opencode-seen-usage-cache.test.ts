@@ -24,6 +24,7 @@ const CASES: Record<string, [object, object]> = {
   ses_file_usage: [USED, {}],
   ses_both: [USED, USED],
   ses_neither: [{}, {}],
+  ses_file_cost: [{ cost: 0.05 }, {}],
 }
 
 function write(path: string, value: unknown): void {
@@ -79,6 +80,14 @@ function touchDb(): void {
   db.close()
 }
 
+async function callsBySession(): Promise<Record<string, number>> {
+  const out: Record<string, number> = {}
+  for (const project of await parseAllSessions(undefined, 'opencode')) {
+    for (const session of project.sessions) out[session.sessionId] = session.apiCalls
+  }
+  return out
+}
+
 async function tokensBySession(range?: { start: Date; end: Date }): Promise<Record<string, number>> {
   const out: Record<string, number> = {}
   for (const project of await parseAllSessions(range, 'opencode')) {
@@ -105,12 +114,17 @@ beforeEach(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 it.skipIf(!isSqliteAvailable())('adds the session totals only when the counted copy recorded no usage, cold and warm', async () => {
-  const expected = { ses_file_parts: 1100, ses_file_usage: 1100, ses_both: 1100, ses_neither: 1100 }
+  const expected = { ses_file_parts: 1100, ses_file_usage: 1100, ses_both: 1100, ses_neither: 1100, ses_file_cost: 0 }
+  const oneCallEach = { ses_file_parts: 1, ses_file_usage: 1, ses_both: 1, ses_neither: 1, ses_file_cost: 1 }
   clearSessionCache()
   expect(await tokensBySession()).toEqual(expected)
+  clearSessionCache()
+  expect(await callsBySession()).toEqual(oneCallEach)
   touchDb()
   clearSessionCache()
   expect(await tokensBySession()).toEqual(expected)
+  clearSessionCache()
+  expect(await callsBySession()).toEqual(oneCallEach)
 }, 60_000)
 
 it.skipIf(!isSqliteAvailable())('keeps the same totals after a short-range run re-reads the database', async () => {

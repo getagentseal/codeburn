@@ -411,6 +411,7 @@ export function createSqliteSessionParser(
 
         const currentUserMessageBySession = new Map<string, string>()
         let yieldCount = 0
+        let seenCount = 0
         let usageCount = 0
         let parseFailCount = 0
         let roleSkipCount = 0
@@ -444,6 +445,7 @@ export function createSqliteSessionParser(
           // A turn another source already counted blocks the session totals
           // when the copy counted there recorded usage.
           if (seenKeys.has(dedupKey)) {
+            seenCount++
             if (seenUsage(seenKeys, dedupKey) ?? recordsUsage(data)) usageCount++
             continue
           }
@@ -498,6 +500,9 @@ export function createSqliteSessionParser(
                 webSearchRequests: 0,
                 costUSD,
                 ...(fallbackCostUSD ? { fallbackCostUSD } : {}),
+                // The session's turns are already calls; the totals only add
+                // their tokens and cost.
+                ...(yieldCount + seenCount > 0 ? { supplementaryAccounting: true } : {}),
                 tools: [],
                 bashCommands: [],
                 timestamp: parseTimestamp(messages[0]!.time_created),
