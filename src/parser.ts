@@ -6546,15 +6546,20 @@ const CLAUDE_LEDGER_KEY_PREFIX = 'claude-cowork-ledger:'
 /// left behind when Desktop moves its data. Its keys carry the file's path, so
 /// each copy of a row would count again. A row counts once per path below its
 /// root, from the earliest root in discovery order that holds it. Rows that
-/// differ in any token count or cost are never merged.
+/// differ in any token count are never merged; the recorded cost is not
+/// compared, as one file already keeps one row per session, time and model.
 function oneCopyPerClaudeLedgerRow(projects: ProjectSummary[], sources: SessionSource[]): ProjectSummary[] {
   const files = new Map(sources.flatMap((source, rank) =>
     source.sourcePath ? [[source.path, { rank, rel: relative(source.sourcePath, source.path) }] as const] : []))
   const rowOf = (call: ParsedApiCall): { rank: number; id: string } | undefined => {
     const key = call.deduplicationKey
     if (!key.startsWith(CLAUDE_LEDGER_KEY_PREFIX)) return undefined
-    const end = key.indexOf('.ndjson:', CLAUDE_LEDGER_KEY_PREFIX.length) + '.ndjson'.length
-    const file = files.get(key.slice(CLAUDE_LEDGER_KEY_PREFIX.length, end))
+    let end = -1
+    let file: { rank: number; rel: string } | undefined
+    for (let at = key.indexOf('.ndjson:', CLAUDE_LEDGER_KEY_PREFIX.length); at >= 0 && !file; at = key.indexOf('.ndjson:', at + 1)) {
+      end = at + '.ndjson'.length
+      file = files.get(key.slice(CLAUDE_LEDGER_KEY_PREFIX.length, end))
+    }
     if (!file) return undefined
     const u = call.usage
     return {
@@ -6606,6 +6611,17 @@ function cachedClaudeLedgerSources(diskCache: SessionCache): SessionSource[] {
       ...(root ? { sourceId: claudeDesktopSourceId(root), sourceLabel: 'Claude Desktop', sourcePath: root } : {}),
     }]
   })
+}
+
+/// Cached ledger files come in cache order; the full parse ranks roots in
+/// discovery order, so a read-only parse must too.
+function inDesktopRootOrder(sources: SessionSource[]): SessionSource[] {
+  const roots = getDesktopSessionsDirs()
+  const rank = (source: SessionSource) => {
+    const index = roots.indexOf(source.sourcePath ?? '')
+    return index < 0 ? roots.length : index
+  }
+  return [...sources].sort((a, b) => rank(a) - rank(b))
 }
 
 /// Claude Desktop 3p writes a usage-ledger record alongside a Claude
@@ -7385,7 +7401,7 @@ async function runParseInner(
   const discoveredLedgerSources = claudeSources.filter(s => s.sourceKind === 'claude-desktop-ledger')
   const discoveredLedgerPaths = new Set(discoveredLedgerSources.map(s => s.path))
   const claudeLedgerSources = readOnly
-    ? [...discoveredLedgerSources, ...cachedClaudeLedgerSources(diskCache).filter(s => !discoveredLedgerPaths.has(s.path))]
+    ? inDesktopRootOrder([...discoveredLedgerSources, ...cachedClaudeLedgerSources(diskCache).filter(s => !discoveredLedgerPaths.has(s.path))])
     : discoveredLedgerSources
   const claudeProjectSources = claudeSources.filter(s => s.sourceKind !== 'claude-desktop-ledger')
   const nonClaudeSources = allSources.filter(s => s.provider !== 'claude')

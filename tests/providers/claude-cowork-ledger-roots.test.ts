@@ -73,7 +73,7 @@ const winRoots = () => ({
   roaming3p: join(root, 'roaming', 'Claude-3p', 'local-agent-mode-sessions'),
 })
 
-function row(ts: string, sessionId: string, model = MODEL): string {
+function row(ts: string, sessionId: string, model = MODEL, recordedUsd = 0.5): string {
   return JSON.stringify({
     ts: Date.parse(ts),
     surface: 'cowork',
@@ -86,14 +86,14 @@ function row(ts: string, sessionId: string, model = MODEL): string {
         cacheReadTokens: 30,
         cacheWriteTokens: 40,
         webSearchRequests: 0,
-        cost: { usd: 0.5, basis: 'list' },
+        cost: { usd: recordedUsd, basis: 'list' },
       },
     },
   })
 }
 
-async function writeLedger(desktopRoot: string, rows: string[]): Promise<void> {
-  const dir = join(desktopRoot, 'app', 'workspace', 'usage-ledger')
+async function writeLedger(desktopRoot: string, rows: string[], workspace = 'workspace'): Promise<void> {
+  const dir = join(desktopRoot, 'app', workspace, 'usage-ledger')
   await mkdir(dir, { recursive: true })
   const path = join(dir, '2099-05-10.ndjson')
   await writeFile(path, rows.map(line => `${line}\n`).join(''))
@@ -229,5 +229,30 @@ describe('Claude Desktop usage ledger under several roots', () => {
     expect(cost(projects)).toBeCloseTo(3 * oneCallCost(), 12)
     expect(sessionSource(projects, 'session-1')).toBe(roots.classic)
     expect(sessionSource(projects, 'session-3')).toBe(roots.claudeData)
+  }, TIMEOUT_MS)
+
+  it('merges rows that differ only in recorded cost, across roots as within one file', async () => {
+    const roots = winRoots()
+    await writeLedger(roots.classic, [row('2099-05-10T12:00:00.000Z', 'session-1', MODEL, 0.5), row('2099-05-10T12:00:00.000Z', 'session-1', MODEL, 0.9)])
+    expect(calls(await parseAs('win32'))).toBe(1)
+
+    clearSessionCache()
+    await rm(join(root, 'cache'), { recursive: true, force: true })
+    await writeLedger(roots.classic, [row('2099-05-10T12:00:00.000Z', 'session-1', MODEL, 0.5)])
+    await writeLedger(roots.claudeData, [row('2099-05-10T12:00:00.000Z', 'session-1', MODEL, 0.9)])
+    const projects = await parseAs('win32')
+    expect(calls(projects)).toBe(1)
+    expect(cost(projects)).toBeCloseTo(oneCallCost(), 12)
+  }, TIMEOUT_MS)
+
+  it.skipIf(process.platform === 'win32')('counts a ledger once when a folder above it has .ndjson: in its name', async () => {
+    const { claude, claude3p } = macRoots()
+    const rows = [row('2099-05-10T12:00:00.000Z', 'session-1')]
+    await writeLedger(claude, rows, 'archive.ndjson:old')
+    await writeLedger(claude3p, rows, 'archive.ndjson:old')
+
+    const projects = await parseAs('darwin')
+    expect(calls(projects)).toBe(1)
+    expect(sessionSource(projects, 'session-1')).toBe(claude)
   }, TIMEOUT_MS)
 })

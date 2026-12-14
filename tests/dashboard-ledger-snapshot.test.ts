@@ -136,4 +136,21 @@ describe('dashboard cached first paint with Claude Desktop ledger rows', () => {
     expect(day(afterFirstPaint)?.calls).toBe(day(cold)?.calls)
     expect(day(afterFirstPaint)?.cost).toBe(day(cold)?.cost)
   }, TIMEOUT_MS)
+
+  it('credits a ledger to the same root in the first paint as in the full answer', async () => {
+    await writeLedger(desktopRoot('Claude-3p'))
+    const source = (projects: ProjectSummary[]) =>
+      projects.flatMap(project => project.sessions).find(session => session.sessionId === 'session-cowork')?.source?.path
+    const { paint, full } = await onDarwin(async () => {
+      await parseAllSessions(undefined, 'all')
+      clearSessionCache()
+      await writeLedger(desktopRoot('Claude'))
+      const paintIndex = await firstPaint()
+      clearSessionCache()
+      const fullIndex = await buildDashboardHistoryIndex('all', undefined, undefined)
+      return { paint: source(paintIndex.normalizedProjects), full: source(fullIndex.normalizedProjects) }
+    })
+    expect(full).toBe(desktopRoot('Claude'))
+    expect(paint).toBe(full)
+  }, TIMEOUT_MS)
 })
