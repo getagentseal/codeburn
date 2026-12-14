@@ -102,7 +102,7 @@ final class CursorQuotaTests: XCTestCase {
         let token = Self.syntheticJWT()
         let deps = CursorSubscriptionService.Deps(
             loadAccessToken: { token },
-            loadCLIAccessToken: { _ in nil },
+            loadCLIAccessToken: { _, _ in nil },
             fetch: { request in
                 recorder.record(request)
                 return (
@@ -135,7 +135,7 @@ final class CursorQuotaTests: XCTestCase {
     func testMissingOrExpiredCursorSessionIsTerminal() async throws {
         let missing = CursorSubscriptionService.Deps(
             loadAccessToken: { nil },
-            loadCLIAccessToken: { _ in nil },
+            loadCLIAccessToken: { _, _ in nil },
             fetch: { request in
                 XCTFail("Network must not run without a Cursor app session")
                 return (Data(), Self.httpResponse(request, status: 500))
@@ -145,7 +145,7 @@ final class CursorQuotaTests: XCTestCase {
 
         let expired = CursorSubscriptionService.Deps(
             loadAccessToken: { Self.syntheticJWT(expiresAt: Date(timeIntervalSinceNow: -60)) },
-            loadCLIAccessToken: { _ in nil },
+            loadCLIAccessToken: { _, _ in nil },
             fetch: { request in
                 XCTFail("Network must not run with an expired Cursor app session")
                 return (Data(), Self.httpResponse(request, status: 500))
@@ -238,6 +238,266 @@ final class CursorQuotaTests: XCTestCase {
         ])
     }
 
+    /// A keychain read that stays open until the test releases it.
+    private final class HeldRead: @unchecked Sendable {
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let answer: String?
+
+        init(answer: String?) { self.answer = answer }
+
+        func read() -> String? {
+            entered.signal()
+            release.wait()
+            return answer
+        }
+    }
+
+    private final class Box<Value>: @unchecked Sendable {
+        var value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
+    /// Starts a user-initiated CLI read on a background thread and returns
+    /// once it is inside the keychain call. The returned closure releases the
+    /// read and hands back what it returned.
+    private func startHeldCLIRead(_ held: HeldRead, defaults: UserDefaults) -> () -> String? {
+        let box = DefaultsBox(defaults: defaults)
+        let result = Box<String?>(nil)
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            result.value = CursorCLISession.loadToken(allowPrompt: true, defaults: box.defaults, read: held.read)
+            done.signal()
+        }
+        XCTAssertEqual(held.entered.wait(timeout: .now() + 5), .success)
+        return {
+            held.release.signal()
+            XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+            return result.value
+        }
+    }
+
+    nonisolated private static func waitOffMain(_ semaphore: DispatchSemaphore) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: semaphore.wait(timeout: .now() + 5) == .success)
+            }
+        }
+    }
+
+    private func assertNothingHeld(_ defaults: UserDefaults, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(defaults.bool(forKey: CursorCLISession.consentKey), file: file, line: line)
+        XCTAssertNil(CursorCLISession.loadToken(allowPrompt: false, defaults: defaults) {
+            XCTFail("no keychain read without consent", file: file, line: line)
+            return nil
+        }, file: file, line: line)
+    }
+
+    func testCLIReadThatFinishesAfterDisconnectStoresNothing() {
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+
+        let granted = startHeldCLIRead(HeldRead(answer: Self.syntheticJWT()), defaults: defaults)
+        CursorCLISession.forget(defaults: defaults)
+        XCTAssertNil(granted())
+        assertNothingHeld(defaults)
+
+        let refused = startHeldCLIRead(HeldRead(answer: nil), defaults: defaults)
+        CursorCLISession.forget(defaults: defaults)
+        XCTAssertNil(refused())
+        assertNothingHeld(defaults)
+    }
+
+    func testEveryCLIReadPendingAtDisconnectStoresNothing() {
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+
+        let first = startHeldCLIRead(HeldRead(answer: Self.syntheticJWT()), defaults: defaults)
+        let second = startHeldCLIRead(HeldRead(answer: Self.syntheticJWT(expiresAt: Date(timeIntervalSinceNow: 7_200))), defaults: defaults)
+        CursorCLISession.forget(defaults: defaults)
+        XCTAssertNil(second())
+        XCTAssertNil(first())
+        assertNothingHeld(defaults)
+    }
+
+    /// Disconnect then connect again while a read from before the disconnect
+    /// is still open: the old read neither replaces nor drops the new grant.
+    func testCLIReadFromBeforeADisconnectNeverAnswersForTheNextConnect() throws {
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+        let newToken = Self.syntheticJWT(expiresAt: Date(timeIntervalSinceNow: 7_200))
+
+        for oldAnswer in [Self.syntheticJWT(), nil] {
+            let old = startHeldCLIRead(HeldRead(answer: oldAnswer), defaults: defaults)
+            CursorCLISession.forget(defaults: defaults)
+            XCTAssertEqual(CursorCLISession.loadToken(allowPrompt: true, defaults: defaults) { newToken }, newToken)
+
+            XCTAssertNil(old())
+            XCTAssertTrue(defaults.bool(forKey: CursorCLISession.consentKey))
+            XCTAssertEqual(CursorCLISession.loadToken(allowPrompt: false, defaults: defaults) {
+                XCTFail("the new grant is still cached")
+                return nil
+            }, newToken)
+            CursorCLISession.forget(defaults: defaults)
+        }
+    }
+
+    func testCLIRefreshPendingAtDisconnectSendsNoRequest() async throws {
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+        let box = DefaultsBox(defaults: defaults)
+        let held = HeldRead(answer: Self.syntheticJWT())
+        let recorder = RequestRecorder()
+        let deps = CursorSubscriptionService.Deps(
+            loadAccessToken: { nil },
+            loadCLIAccessToken: { allowPrompt, since in
+                CursorCLISession.loadToken(allowPrompt: allowPrompt, since: since, defaults: box.defaults, read: held.read)
+            },
+            fetch: { request in
+                recorder.record(request)
+                return (Data(Self.successBody.utf8), Self.httpResponse(request, status: 200))
+            }
+        )
+
+        let refresh = Task { @MainActor in
+            try await CapacityDockProviderRefreshInteraction.userInitiated {
+                try await CursorSubscriptionService.refresh(deps: deps)
+            }
+        }
+        let entered = await Self.waitOffMain(held.entered)
+        XCTAssertTrue(entered)
+        CursorCLISession.forget(defaults: defaults)
+        held.release.signal()
+
+        do {
+            _ = try await refresh.value
+            XCTFail("a read from before the disconnect must not connect")
+        } catch {
+            XCTAssertEqual(error as? CursorSubscriptionService.FetchError, .noCredentials)
+        }
+        XCTAssertTrue(recorder.requests.isEmpty)
+        assertNothingHeld(defaults)
+    }
+
+    /// The read finished before the disconnect, but the refresh resumes on the
+    /// main actor after it: the token still never reaches a request.
+    func testCLIRefreshResumingAfterDisconnectSendsNoRequest() async throws {
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+        let box = DefaultsBox(defaults: defaults)
+        let token = Self.syntheticJWT()
+        let returned = DispatchSemaphore(value: 0)
+        let proceed = DispatchSemaphore(value: 0)
+        let recorder = RequestRecorder()
+        let deps = CursorSubscriptionService.Deps(
+            loadAccessToken: { nil },
+            loadCLIAccessToken: { allowPrompt, since in
+                let loaded = CursorCLISession.loadToken(allowPrompt: allowPrompt, since: since, defaults: box.defaults) { token }
+                returned.signal()
+                proceed.wait()
+                return loaded
+            },
+            fetch: { request in
+                recorder.record(request)
+                return (Data(Self.successBody.utf8), Self.httpResponse(request, status: 200))
+            }
+        )
+
+        let refresh = Task { @MainActor in
+            try await CapacityDockProviderRefreshInteraction.userInitiated {
+                try await CursorSubscriptionService.refresh(deps: deps)
+            }
+        }
+        let didReturn = await Self.waitOffMain(returned)
+        XCTAssertTrue(didReturn)
+        CursorCLISession.forget(defaults: defaults)
+        proceed.signal()
+
+        do {
+            _ = try await refresh.value
+            XCTFail("a token read before the disconnect must not be used after it")
+        } catch {
+            XCTAssertEqual(error as? CursorSubscriptionService.FetchError, .noCredentials)
+        }
+        XCTAssertTrue(recorder.requests.isEmpty)
+        assertNothingHeld(defaults)
+    }
+
+    /// A Retry that is still reading the app database when the user
+    /// disconnects never goes on to read the CLI keychain item.
+    func testCLIRefreshStartedBeforeDisconnectNeverReadsAfterIt() async throws {
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+        let box = DefaultsBox(defaults: defaults)
+        let appDatabase = HeldRead(answer: nil)
+        let recorder = RequestRecorder()
+        let deps = CursorSubscriptionService.Deps(
+            loadAccessToken: { appDatabase.read() },
+            loadCLIAccessToken: { allowPrompt, since in
+                CursorCLISession.loadToken(allowPrompt: allowPrompt, since: since, defaults: box.defaults) {
+                    XCTFail("no keychain read after the disconnect")
+                    return Self.syntheticJWT()
+                }
+            },
+            fetch: { request in
+                recorder.record(request)
+                return (Data(Self.successBody.utf8), Self.httpResponse(request, status: 200))
+            }
+        )
+
+        let refresh = Task { @MainActor in
+            try await CapacityDockProviderRefreshInteraction.userInitiated {
+                try await CursorSubscriptionService.refresh(deps: deps)
+            }
+        }
+        let entered = await Self.waitOffMain(appDatabase.entered)
+        XCTAssertTrue(entered)
+        CursorCLISession.forget(defaults: defaults)
+        appDatabase.release.signal()
+
+        do {
+            _ = try await refresh.value
+            XCTFail("a refresh from before the disconnect must not connect")
+        } catch {
+            XCTAssertEqual(error as? CursorSubscriptionService.FetchError, .noCredentials)
+        }
+        XCTAssertTrue(recorder.requests.isEmpty)
+        assertNothingHeld(defaults)
+    }
+
+    func testSafeStorageReadThatFinishesAfterDisconnectStoresNothing() {
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorSafeStorage.forget(defaults: defaults)
+        defaults.set(true, forKey: CursorSafeStorage.consentKey)
+        let stored = "cursor-safe-storage:v1:djEwaLx01xXA5BrTaEen3asJGsszpUzl3kjapkdjjClgeE4="
+        let held = HeldRead(answer: "cursor-key-not-a-secret")
+        let box = DefaultsBox(defaults: defaults)
+        let opened = Box<String?>(nil)
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            opened.value = try? CursorSafeStorage.unlock(stored, allowPrompt: false, defaults: box.defaults, keychain: held.read)
+            done.signal()
+        }
+        XCTAssertEqual(held.entered.wait(timeout: .now() + 5), .success)
+        CursorSafeStorage.forget(defaults: defaults)
+        held.release.signal()
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+
+        XCTAssertNil(opened.value)
+        XCTAssertFalse(defaults.bool(forKey: CursorSafeStorage.consentKey))
+        XCTAssertThrowsError(try CursorSafeStorage.unlock(stored, allowPrompt: false, defaults: defaults) {
+            XCTFail("no keychain read without consent")
+            return nil
+        })
+    }
+
     /// Cursor selected, no app database and no consent: a background refresh
     /// reports "not connected" instead of a keychain prompt, and never reads
     /// the keychain to find out whether cursor-agent is installed.
@@ -248,8 +508,8 @@ final class CursorQuotaTests: XCTestCase {
         let box = DefaultsBox(defaults: defaults)
         let deps = CursorSubscriptionService.Deps(
             loadAccessToken: { nil },
-            loadCLIAccessToken: { allowPrompt in
-                CursorCLISession.loadToken(allowPrompt: allowPrompt, defaults: box.defaults) {
+            loadCLIAccessToken: { allowPrompt, since in
+                CursorCLISession.loadToken(allowPrompt: allowPrompt, since: since, defaults: box.defaults) {
                     XCTFail("a background refresh must not reach the keychain without consent")
                     return nil
                 }
@@ -275,8 +535,8 @@ final class CursorQuotaTests: XCTestCase {
         let keychain = KeychainReadRecorder(token: token)
         let deps = CursorSubscriptionService.Deps(
             loadAccessToken: { nil },
-            loadCLIAccessToken: { allowPrompt in
-                CursorCLISession.loadToken(allowPrompt: allowPrompt, defaults: box.defaults) { keychain.read() }
+            loadCLIAccessToken: { allowPrompt, since in
+                CursorCLISession.loadToken(allowPrompt: allowPrompt, since: since, defaults: box.defaults) { keychain.read() }
             },
             fetch: { request in
                 (Data(Self.successBody.utf8), Self.httpResponse(request, status: 200))
@@ -304,7 +564,7 @@ final class CursorQuotaTests: XCTestCase {
     func testTheAppSessionStillSkipsTheCLIKeychainEntirely() async throws {
         let deps = CursorSubscriptionService.Deps(
             loadAccessToken: { Self.syntheticJWT() },
-            loadCLIAccessToken: { _ in
+            loadCLIAccessToken: { _, _ in
                 XCTFail("the CLI keychain must not be read while the app session exists")
                 return nil
             },
@@ -320,7 +580,7 @@ final class CursorQuotaTests: XCTestCase {
         struct SyntheticStoreFailure: Error {}
         let deps = CursorSubscriptionService.Deps(
             loadAccessToken: { throw SyntheticStoreFailure() },
-            loadCLIAccessToken: { _ in nil },
+            loadCLIAccessToken: { _, _ in nil },
             fetch: { request in
                 XCTFail("Network must not run when the local store is unreadable")
                 return (Data(), Self.httpResponse(request, status: 500))
@@ -392,7 +652,7 @@ final class CursorQuotaTests: XCTestCase {
         for status in [401, 403] {
             let deps = CursorSubscriptionService.Deps(
                 loadAccessToken: { Self.syntheticJWT() },
-                loadCLIAccessToken: { _ in nil },
+                loadCLIAccessToken: { _, _ in nil },
                 fetch: { request in (Data(), Self.httpResponse(request, status: status)) }
             )
             await assertFetchError(.authenticationRejected, deps: deps)
@@ -402,14 +662,14 @@ final class CursorQuotaTests: XCTestCase {
     func testCursorRateLimitAndMalformedPayloadRemainRetryable() async throws {
         let rateLimited = CursorSubscriptionService.Deps(
             loadAccessToken: { Self.syntheticJWT() },
-            loadCLIAccessToken: { _ in nil },
+            loadCLIAccessToken: { _, _ in nil },
             fetch: { request in (Data(), Self.httpResponse(request, status: 429)) }
         )
         await assertFetchError(.rateLimited, deps: rateLimited)
 
         let malformed = CursorSubscriptionService.Deps(
             loadAccessToken: { Self.syntheticJWT() },
-            loadCLIAccessToken: { _ in nil },
+            loadCLIAccessToken: { _, _ in nil },
             fetch: { request in (Data("not-json".utf8), Self.httpResponse(request, status: 200)) }
         )
         await assertFetchError(.parseFailure, deps: malformed)

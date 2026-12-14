@@ -67,16 +67,17 @@ enum CursorSubscriptionService {
         var loadAccessToken: @Sendable () throws -> String?
         /// Reads the cursor-agent CLI's keychain session through
         /// CursorCLISession's consent gate. `allowPrompt` is true only inside
-        /// a user-initiated Retry/Reconnect.
-        var loadCLIAccessToken: @Sendable (_ allowPrompt: Bool) throws -> String?
+        /// a user-initiated Retry/Reconnect; `since` is the disconnect
+        /// generation the refresh started under.
+        var loadCLIAccessToken: @Sendable (_ allowPrompt: Bool, _ since: UInt64) throws -> String?
         var fetch: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
         static let live = Deps(
             loadAccessToken: {
                 try CursorAppSessionStore().loadAccessToken()
             },
-            loadCLIAccessToken: { allowPrompt in
-                CursorCLISession.loadToken(allowPrompt: allowPrompt)
+            loadCLIAccessToken: { allowPrompt, since in
+                CursorCLISession.loadToken(allowPrompt: allowPrompt, since: since)
             },
             fetch: { request in
                 let configuration = URLSessionConfiguration.ephemeral
@@ -117,18 +118,24 @@ enum CursorSubscriptionService {
             let loadAccessToken = deps.loadAccessToken
             let loadCLIAccessToken = deps.loadCLIAccessToken
             let allowPrompt = CapacityDockProviderRefreshInteraction.isUserInitiated
+            let storageSince = CursorSafeStorage.currentGeneration
+            let cliSince = CursorCLISession.currentGeneration
             let raw = try await Task.detached { () throws -> (String, SessionSource)? in
                 if let loaded = try loadAccessToken()?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !loaded.isEmpty {
-                    return (try CursorSafeStorage.unlock(loaded, allowPrompt: allowPrompt), .appDatabase)
+                    return (try CursorSafeStorage.unlock(loaded, allowPrompt: allowPrompt, since: storageSince), .appDatabase)
                 }
-                guard let cli = try loadCLIAccessToken(allowPrompt)?
+                guard let cli = try loadCLIAccessToken(allowPrompt, cliSince)?
                     .trimmingCharacters(in: .whitespacesAndNewlines), !cli.isEmpty else {
                     return nil
                 }
                 return (cli, .cliKeychain)
             }.value
-            guard let loaded = raw else { throw FetchError.noCredentials }
+            // An explicit disconnect while the read was off the main actor
+            // means the token must not reach a request.
+            guard let loaded = raw,
+                  CursorSafeStorage.currentGeneration == storageSince,
+                  CursorCLISession.currentGeneration == cliSince else { throw FetchError.noCredentials }
             accessToken = loaded.0
             sessionSource = loaded.1
         } catch let error as FetchError {
