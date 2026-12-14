@@ -34,7 +34,7 @@ const metaPath = join(dataDir, 'litellm-snapshot.meta.json')
 const MODELS_DEV_FIRST_PARTY = new Set([
   'openai', 'anthropic', 'google', 'google-vertex', 'mistral', 'deepseek',
   'xai', 'minimax', 'minimax-cn', 'moonshotai', 'zhipuai', 'alibaba',
-  'alibaba-cn', 'cohere', 'perplexity', 'inception', 'morph',
+  'alibaba-cn', 'cohere', 'perplexity', 'inception', 'morph', 'nodecode',
 ])
 
 const MANUAL_ENTRIES = {
@@ -296,6 +296,7 @@ const entryNames = new Set(Object.keys(data))
 const MAKER_PREFIXES = new Set([
   'xai', 'mistral', 'cohere', 'anthropic', 'openai', 'gemini', 'deepseek', 'moonshot',
   'zai', 'minimax', 'ai21', 'perplexity', 'dashscope', 'meta_llama', 'xiaomi_mimo',
+  'nodecode',
 ])
 // Two segments only: `perplexity/openai/gpt-5.6-sol` is Perplexity reselling.
 const isMaker = (name) => name.split('/').length === 2 && MAKER_PREFIXES.has(name.split('/')[0])

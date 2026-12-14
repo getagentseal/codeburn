@@ -625,6 +625,7 @@ it('gap-fills a key from its maker\'s models.dev listing before another provider
     } },
     minimax: { models: { 'MiniMax-M9': listing(0.8, 3.1, 0.05, 'minimax/MiniMax-M9') } },
     morph: { models: { 'morph-glm9': listing(1.68, 5.28, 0.312, 'zhipuai/glm-9') } },
+    nodecode: { models: { 'nodecode-cyber-v1': listing(0.33, 1.32, 0.009, 'deepseek/deepseek-v4.1-flash-1017') } },
   }
   const openrouter = [{ id: 'morph/morph-glm9', architecture: { tokenizer: 'Other' }, pricing: { prompt: '0.00000119', completion: '0.000006' } }]
   const { fallback } = bundle({}, {}, modelsDev, openrouter)
@@ -633,6 +634,7 @@ it('gap-fills a key from its maker\'s models.dev listing before another provider
   expect(fallback['qwen9-max']).toEqual(perToken(1.4, 4.2, 0.07))
   // No maker lists it: the resale listing still prices it, ahead of OpenRouter.
   expect(fallback['morph-glm9']).toEqual(perToken(1.68, 5.28, 0.312))
+  expect(fallback['nodecode-cyber-v1']).toEqual(perToken(0.33, 1.32, 0.009))
 })
 
 it('picks the median reseller quote by cache rate as a number, not as text', () => {
