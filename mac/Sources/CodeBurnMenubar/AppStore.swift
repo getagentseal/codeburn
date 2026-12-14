@@ -2555,14 +2555,25 @@ final class AppStore {
             return
         }
         capacityDockProviderRefreshGenerations[provider.id, default: 0] &+= 1
+        // Before any await, so no refresh can start in between and use the
+        // sign-in, and a failing delete cannot skip it.
+        if explicit {
+            ProviderExplicitDisconnect.mark(provider.id, defaults: capacityDockDefaults)
+            forgetSignIn(of: provider)
+        }
+        var deleteError: Error?
         do {
             try await capacityDockCredentialRemover(provider.id)
         } catch {
             // The generation invalidates any read that began before the user's
-            // disconnect. If deletion itself fails, keep the last-known summary
-            // and credential, but never leave the row permanently loading.
-            capacityDockProvidersLoading.remove(provider.id)
-            throw error
+            // disconnect. If deletion itself fails, clearing an override keeps
+            // the last-known summary and credential, but never leaves the row
+            // permanently loading. An explicit Disconnect still empties the row.
+            guard explicit else {
+                capacityDockProvidersLoading.remove(provider.id)
+                throw error
+            }
+            deleteError = error
         }
         capacityDockProviderSummaries[provider.id] = nil
         capacityDockProviderErrors[provider.id] = nil
@@ -2574,10 +2585,25 @@ final class AppStore {
         // silently reconnected by the next scheduled refresh, undoing the
         // user's explicit disconnect.
         capacityDockProviderDeselector(provider)
-        if explicit { ProviderExplicitDisconnect.mark(provider.id, defaults: capacityDockDefaults) }
-        if explicit, provider.id == "cursor" {
+        if let deleteError { throw deleteError }
+    }
+
+    private func forgetSignIn(of provider: CapacityDockProvider) {
+        switch provider.id {
+        case "cursor":
             CursorSafeStorage.forget(defaults: capacityDockDefaults)
             CursorCLISession.forget(defaults: capacityDockDefaults)
+        case "grokbot":
+            GrokBotSubscriptionService.forget()
+            // Grok Bot reads Cursor's Safe Storage item; Cursor's own
+            // connection keeps that consent alive.
+            let cursorConnected = !ProviderExplicitDisconnect.isSet("cursor", defaults: capacityDockDefaults)
+                && (CapacityDockProvider(rawValue: "cursor").map(capacityDockProviderIsConnected) ?? false)
+            if !cursorConnected {
+                CursorSafeStorage.forget(defaults: capacityDockDefaults)
+            }
+        default:
+            break
         }
     }
 
@@ -2600,7 +2626,8 @@ final class AppStore {
         guard provider.legacyFilter == nil,
               provider.catalogEntry.hasLiveCodeBurnQuotaAdapter,
               !capacityDockProvidersLoading.contains(provider.id),
-              !(quiet && ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults)) else { return }
+              !((quiet || !CapacityDockProviderRefreshInteraction.isUserInitiated)
+                && ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults)) else { return }
         let generation = capacityDockProviderRefreshGenerations[provider.id, default: 0]
         capacityDockProvidersLoading.insert(provider.id)
         defer {

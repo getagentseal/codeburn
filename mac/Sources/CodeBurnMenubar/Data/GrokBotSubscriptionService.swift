@@ -89,8 +89,8 @@ enum GrokBotSubscriptionService {
         var isInstalled: @Sendable () -> Bool
         var loadAccessToken: @Sendable () throws -> String?
         var fetch: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
-        var unlock: @Sendable (String, Bool) throws -> String = {
-            try CursorSafeStorage.unlock($0, allowPrompt: $1)
+        var unlock: @Sendable (String, Bool, UInt64) throws -> String = {
+            try CursorSafeStorage.unlock($0, allowPrompt: $1, since: $2)
         }
 
         static let live = Deps(
@@ -113,9 +113,19 @@ enum GrokBotSubscriptionService {
         )
     }
 
+    // Bumped by an explicit Grok Bot Disconnect: a refresh that began before
+    // it sends no request.
+    @MainActor private static var generation: UInt64 = 0
+
+    @MainActor
+    static func forget() {
+        generation &+= 1
+    }
+
     @MainActor
     static func refresh(deps: Deps = .live) async throws -> QuotaSummary {
         guard deps.isInstalled() else { throw FetchError.notInstalled }
+        let since = generation
 
         let accessToken: String
         do {
@@ -124,12 +134,13 @@ enum GrokBotSubscriptionService {
             let loadAccessToken = deps.loadAccessToken
             let unlock = deps.unlock
             let allowPrompt = CapacityDockProviderRefreshInteraction.isUserInitiated
+            let storageSince = CursorSafeStorage.currentGeneration
             let raw = try await Task.detached {
                 let loaded = try loadAccessToken()?.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let loaded, !loaded.isEmpty else { return nil as String? }
-                return try unlock(loaded, allowPrompt)
+                return try unlock(loaded, allowPrompt, storageSince)
             }.value
-            guard let loaded = raw else { throw FetchError.noCredentials }
+            guard let loaded = raw, generation == since else { throw FetchError.noCredentials }
             accessToken = loaded
         } catch let error as FetchError {
             throw error

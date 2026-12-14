@@ -219,10 +219,11 @@ struct GrokBotSafeStorageTests {
                 )!
                 return (Data(#"{"usagePercent":30,"hasNonZeroIncludedLimit":true}"#.utf8), response)
             },
-            unlock: { token, allowPrompt in
+            unlock: { token, allowPrompt, since in
                 try CursorSafeStorage.unlock(
                     token,
                     allowPrompt: allowPrompt,
+                    since: since,
                     defaults: TestDefaults.open(suiteName),
                     keychain: keychain.read
                 )
