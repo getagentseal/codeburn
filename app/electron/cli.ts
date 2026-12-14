@@ -631,7 +631,7 @@ function withoutProgressLines(stderr: string): string {
   return stderr.split('\n').filter(line => !line.startsWith(PROGRESS_LINE_PREFIX)).join('\n').trim()
 }
 
-function runCli(spec: SpawnSpec, cmdLabel: string, timeoutMs: number, onStderr?: (chunk: string) => void): Promise<unknown> {
+function runCli(spec: SpawnSpec, cmdLabel: string, timeoutMs: number, onStderr?: (chunk: string) => void, signal?: AbortSignal): Promise<unknown> {
   return new Promise<unknown>((resolve, reject) => {
     const child = spawn(spec.bin, spec.args, { stdio: ['ignore', 'pipe', 'pipe'], ...spawnOptionsFor(spec) })
     activeChildren.add(child)
@@ -645,9 +645,15 @@ function runCli(spec: SpawnSpec, cmdLabel: string, timeoutMs: number, onStderr?:
       settled = true
       clearTimeout(idleTimer)
       clearTimeout(ceiling)
+      signal?.removeEventListener('abort', stop)
       activeChildren.delete(child)
       fn()
     }
+    const stop = () => finish(() => {
+      killGracefully(child)
+      reject(new Superseded())
+    })
+    signal?.addEventListener('abort', stop, { once: true })
 
     const expire = (message: string) => {
       finish(() => {
@@ -760,7 +766,7 @@ async function runScheduledCli(
 //  - any serve failure falls back to a normal spawn for that call;
 //  - three child deaths (watchdog kills included) with no answer between them
 //    disable serve for this app run; any answer resets that count.
-const SERVE_ROUTED = new Set(['status', 'models', 'sessions', 'compare', 'yield', 'spend', 'optimize', 'audit', 'report'])
+const SERVE_ROUTED = new Set(['status', 'models', 'sessions', 'compare', 'spend', 'optimize', 'audit', 'report'])
 const SERVE_MAX_RESTARTS = 3
 
 type PendingServeRequest = {
@@ -1197,6 +1203,16 @@ export function reapOrphanServe(pidFile: string): void {
   try { process.kill(pid, 'SIGTERM') } catch { /* already gone */ }
 }
 
+// `yield` asks git about every session and can run for minutes, so it never
+// waits in or holds the serve queue or a run slot: it runs as its own process,
+// one at a time, and a newer request or stopYield() ends the one before.
+let yieldRun: AbortController | null = null
+
+export function stopYield(): void {
+  yieldRun?.abort()
+  yieldRun = null
+}
+
 function restartServeAfterMutation(): void {
   // CLI-only consumers never started serve, so do not create a surprise daemon
   // for them. In Electron, replace the resident child immediately so its parser
@@ -1243,6 +1259,19 @@ export function spawnCli(
   // in-flight child (which already carries onStderr); no second cold parse.
   // Coalesced calls settle here, BEFORE queueing, so they never hold a slot.
   if (existing && existing.join?.(lane) !== false) return existing.flight
+
+  if (args[0] === 'yield') {
+    stopYield()
+    const run = new AbortController()
+    yieldRun = run
+    const flight: Promise<unknown> = runCli(spec, 'yield', opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, opts.onStderr, run.signal)
+      .finally(() => {
+        if (yieldRun === run) yieldRun = null
+        if (readInflight.get(key)?.flight === flight) readInflight.delete(key)
+      })
+    readInflight.set(key, { flight })
+    return flight
+  }
 
   // Serve fast-path: the child is started once at app startup. It accepts the
   // first real query before its ready frame, making that request the single

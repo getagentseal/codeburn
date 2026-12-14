@@ -11,7 +11,7 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...actual, spawn: vi.fn(actual.spawn) }
 })
 
-import { spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startServe, killAll, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
+import { spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startServe, stopYield, killAll, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
 import { createBridgeHandlers } from './bridge-handlers'
 
 let dir: string
@@ -1718,9 +1718,9 @@ describe('resident serve idle retire', { timeout: 30_000 }, () => {
 })
 
 /** A resident that logs every request it is sent, in order, and holds any
- * request carrying `--hold <tag>` until the test releases that tag. `yield`
- * answers after `yieldMs`, so a replay can model a slow background read. */
-function fakeLaneResident(yieldMs = 0): {
+ * request carrying `--hold <tag>` until the test releases that tag. `sessions`
+ * answers after `slowMs`, so a replay can model a slow background read. */
+function fakeLaneResident(slowMs = 0): {
   sent: () => string[]
   release: (tag: string) => void
   startsFile: string
@@ -1748,7 +1748,7 @@ function fakeLaneResident(yieldMs = 0): {
              const release = ${JSON.stringify(join(dir, 'release-'))} + request.args[hold + 1];
              while (!fs.existsSync(release)) await new Promise(resolve => setTimeout(resolve, 5));
            }
-           if (request.args[0] === 'yield') await new Promise(resolve => setTimeout(resolve, ${yieldMs}));
+           if (request.args[0] === 'sessions') await new Promise(resolve => setTimeout(resolve, ${slowMs}));
            process.stdout.write(JSON.stringify({ id: request.id, ok: true, output: JSON.stringify({ via: 'serve', generation, args: request.args }) }) + '\\n');
          }
        })();
@@ -1783,7 +1783,7 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
     const resident = fakeLaneResident()
     const { running } = await occupied(resident)
     const waiting = [
-      spawnCli(['yield', '--bg', '1'], { timeoutMs: 5_000, priority: 'background' }),
+      spawnCli(['compare', '--bg', '1'], { timeoutMs: 5_000, priority: 'background' }),
       spawnCli(['sessions', '--bg', '2'], { timeoutMs: 5_000, priority: 'background' }),
       spawnCli(['models', '--bg', '3'], { timeoutMs: 5_000, priority: 'background' }),
     ]
@@ -1792,7 +1792,7 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
     resident.release('running')
     await Promise.all([running, click, ...waiting])
 
-    expect(resident.sent().slice(2)).toEqual(['status --click', 'yield --bg 1', 'sessions --bg 2', 'models --bg 3'])
+    expect(resident.sent().slice(2)).toEqual(['status --click', 'compare --bg 1', 'sessions --bg 2', 'models --bg 3'])
   })
 
   it('never sends background reads of a selection that left the screen, and their callers see superseded', async () => {
@@ -1800,14 +1800,14 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
     let onScreen = 'week'
     const madeForWeek = () => onScreen !== 'week'
     const { running } = await occupied(resident)
-    const yieldWeek = spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: madeForWeek })
+    const compareWeek = spawnCli(['compare', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: madeForWeek })
     const plansWeek = spawnCli(['status', '--format', 'json', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: madeForWeek })
 
     onScreen = 'month'
     const click = spawnCli(['status', '--period', 'month'], { timeoutMs: 5_000 })
     resident.release('running')
 
-    await expect(yieldWeek).rejects.toBeInstanceOf(Superseded)
+    await expect(compareWeek).rejects.toBeInstanceOf(Superseded)
     await expect(plansWeek).rejects.toMatchObject({ kind: 'superseded' })
     await expect(click).resolves.toMatchObject({ via: 'serve' })
     await running
@@ -1815,7 +1815,7 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
 
     // Returning to the selection asks again, normally.
     onScreen = 'week'
-    await expect(spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: madeForWeek }))
+    await expect(spawnCli(['compare', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: madeForWeek }))
       .resolves.toMatchObject({ via: 'serve' })
   })
 
@@ -1824,8 +1824,8 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
     let onScreen = 'week'
     const { running } = await occupied(resident)
     const other = spawnCli(['sessions', '--period', 'week'], { timeoutMs: 5_000, priority: 'background' })
-    const background = spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'week' })
-    const click = spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000 })
+    const background = spawnCli(['compare', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'week' })
+    const click = spawnCli(['compare', '--period', 'week'], { timeoutMs: 5_000 })
     // Interactive now: leaving the selection no longer drops it.
     onScreen = 'month'
 
@@ -1833,16 +1833,16 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
     const [fromBackground, fromClick] = await Promise.all([background, click, other, running])
 
     expect(fromClick).toBe(fromBackground)
-    expect(resident.sent().slice(2)).toEqual(['yield --period week', 'sessions --period week'])
+    expect(resident.sent().slice(2)).toEqual(['compare --period week', 'sessions --period week'])
   })
 
   it('a newer background caller of the same argv keeps a waiting read alive for its own selection', async () => {
     const resident = fakeLaneResident()
     let onScreen = 'week'
     const { running } = await occupied(resident)
-    const first = spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'week' })
+    const first = spawnCli(['compare', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'week' })
     onScreen = 'week-again'
-    const second = spawnCli(['yield', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'week-again' })
+    const second = spawnCli(['compare', '--period', 'week'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'week-again' })
 
     resident.release('running')
     await running
@@ -1855,9 +1855,9 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
     const resident = fakeLaneResident()
     let onScreen = 'S1'
     const { running } = await occupied(resident)
-    const forS1 = spawnCli(['yield', '--shared'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'S1' })
+    const forS1 = spawnCli(['compare', '--shared'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'S1' })
     onScreen = 'S2'
-    const forS2 = spawnCli(['yield', '--shared'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'S2' })
+    const forS2 = spawnCli(['compare', '--shared'], { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== 'S2' })
     onScreen = 'S1'
 
     resident.release('running')
@@ -1865,23 +1865,23 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
 
     await expect(forS1).resolves.toMatchObject({ via: 'serve' })
     await expect(forS2).resolves.toMatchObject({ via: 'serve' })
-    expect(resident.sent()).toContain('yield --shared')
+    expect(resident.sent()).toContain('compare --shared')
   })
 
   it('answers an interactive caller that asks for a read in the same tick it is dropped, never with superseded', async () => {
     const resident = fakeLaneResident()
     let gone = false
     const { running } = await occupied(resident)
-    const background = spawnCli(['yield', '--same-tick'], { timeoutMs: 5_000, priority: 'background', stale: () => gone })
+    const background = spawnCli(['compare', '--same-tick'], { timeoutMs: 5_000, priority: 'background', stale: () => gone })
     gone = true
     // A new request pumps the lanes, which drops the background read synchronously.
     const other = spawnCli(['status', '--other'], { timeoutMs: 5_000 })
-    const click = spawnCli(['yield', '--same-tick'], { timeoutMs: 5_000 })
+    const click = spawnCli(['compare', '--same-tick'], { timeoutMs: 5_000 })
 
     resident.release('running')
 
     await expect(background).rejects.toBeInstanceOf(Superseded)
-    await expect(click).resolves.toMatchObject({ via: 'serve', args: ['yield', '--same-tick'] })
+    await expect(click).resolves.toMatchObject({ via: 'serve', args: ['compare', '--same-tick'] })
     await Promise.all([running, other])
   })
 
@@ -1921,7 +1921,7 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
       for (let op = 0; op < 8; op++) {
         if (random() < 0.3) { onScreen = pick(['S1', 'S2', 'S3']); continue }
         const interactive = random() < 0.4
-        const argv = [pick(['yield', 'models', 'sessions']), '--seq', tag]
+        const argv = [pick(['compare', 'models', 'sessions']), '--seq', tag]
         const madeFor = onScreen
         let flight = flights.find(f => !f.dropped && f.argv === argv.join(' '))
         if (flight) {
@@ -1997,7 +1997,7 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
   it('runs a mutation at once beside waiting reads, and the reads queued before it go to the replacement child', async () => {
     const resident = fakeLaneResident()
     const { running } = await occupied(resident)
-    const background = spawnCli(['yield', '--queued'], { timeoutMs: 5_000, priority: 'background' })
+    const background = spawnCli(['compare', '--queued'], { timeoutMs: 5_000, priority: 'background' })
     const interactive = spawnCli(['models', '--queued'], { timeoutMs: 5_000 })
 
     // Actions never wait on the resident's queue; a success replaces the child.
@@ -2008,7 +2008,7 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
     await expect(running).resolves.toMatchObject({ via: 'spawn' })
     await expect(interactive).resolves.toMatchObject({ via: 'serve', generation: 2 })
     await expect(background).resolves.toMatchObject({ via: 'serve', generation: 2 })
-    expect(resident.sent().slice(2)).toEqual(['models --queued', 'yield --queued'])
+    expect(resident.sent().slice(2)).toEqual(['models --queued', 'compare --queued'])
   })
 
   it('replay: each overview after a Week, Month, 6 Months switch is sent no later than second after its click', async () => {
@@ -2028,10 +2028,9 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
         expect(overview.ok).toBe(true)
         expect(resident.sent().indexOf(overviewLine(period))).toBeLessThanOrEqual(before + 1)
 
-        // What the screen asks for behind its overview: the Overview's yield,
-        // the first-click prefetch and the optimize snapshot.
+        // What the screen asks for behind its overview: the first-click
+        // prefetch and the optimize snapshot.
         settled.push(
-          handlers['codeburn:getYield']!(period, 'all', undefined, true),
           handlers['codeburn:getSessions']!(period, 'all', undefined, true),
           handlers['codeburn:getSpendFlow']!(period, 'all', undefined, true),
           handlers['codeburn:getModels']!(period, 'all', false, undefined, true),
@@ -2055,6 +2054,77 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
       if (originalFilter === undefined) delete process.env.CODEBURN_APP_FILTER
       else process.env.CODEBURN_APP_FILTER = originalFilter
     }
+  })
+})
+
+describe('yield runs as its own process', { timeout: 30_000 }, () => {
+  /** serve answers at once; a one-shot `yield` records its pid and hangs with
+   *  `--hang`, or answers. */
+  function fakeYieldCli(): { sent: () => string[]; pids: () => number[] } {
+    const sentFile = join(dir, 'sent')
+    const pidsFile = join(dir, 'yield-pids')
+    fakeBin(
+      'yield-cli.js',
+      `const fs = require('node:fs'); const readline = require('node:readline');
+       const args = process.argv.slice(2);
+       if (args[0] === 'serve') {
+         const rl = readline.createInterface({ input: process.stdin });
+         rl.on('line', line => {
+           const request = JSON.parse(line);
+           fs.appendFileSync(${JSON.stringify(sentFile)}, request.args.join(' ') + '\\n');
+           process.stdout.write(JSON.stringify({ id: request.id, ok: true, output: JSON.stringify({ via: 'serve', args: request.args }) }) + '\\n');
+         });
+       } else if (args[0] === 'yield') {
+         fs.appendFileSync(${JSON.stringify(pidsFile)}, process.pid + '\\n');
+         if (args.includes('--hang')) setInterval(() => {}, 1000);
+         else process.stdout.write(JSON.stringify({ via: 'spawn', args }));
+       } else {
+         process.stdout.write(JSON.stringify({ via: 'spawn', args }));
+       }`,
+    )
+    return {
+      sent: () => readMaybe(sentFile).split('\n').filter(Boolean),
+      pids: () => readMaybe(pidsFile).split('\n').filter(Boolean).map(Number),
+    }
+  }
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+
+  it('never sends yield to the serve child, and a running yield does not hold up a serve read', async () => {
+    const cli = fakeYieldCli()
+    startServe()
+    await spawnCli(['status', '--warm'], { timeoutMs: 5_000 })
+    const running = spawnCli(['yield', '--period', 'all', '--hang'], { timeoutMs: 5_000 })
+    running.catch(() => {})
+    await waitFor(() => cli.pids().length === 1)
+
+    await expect(spawnCli(['status', '--period', 'week'], { timeoutMs: 5_000 })).resolves.toMatchObject({ via: 'serve' })
+    await expect(spawnCli(['yield', '--period', 'today'], { timeoutMs: 5_000 })).resolves.toMatchObject({ via: 'spawn' })
+    expect(cli.sent().filter(line => line.startsWith('yield'))).toEqual([])
+  })
+
+  posixOnly('stopYield ends the process, and a newer yield ends the one before', async () => {
+    const cli = fakeYieldCli()
+    const first = spawnCli(['yield', '--period', 'all', '--hang'], { timeoutMs: 5_000 })
+    await waitFor(() => cli.pids().length === 1)
+    const second = spawnCli(['yield', '--period', 'week', '--hang'], { timeoutMs: 5_000 })
+    await expect(first).rejects.toBeInstanceOf(Superseded)
+    await waitFor(() => cli.pids().length === 2)
+    await waitFor(() => !alive(cli.pids()[0]!))
+
+    stopYield()
+    await expect(second).rejects.toBeInstanceOf(Superseded)
+    await waitFor(() => !alive(cli.pids()[1]!))
+  })
+
+  it('joins a repeated request for the same yield instead of starting another', async () => {
+    const cli = fakeYieldCli()
+    const first = spawnCli(['yield', '--period', 'all', '--hang'], { timeoutMs: 5_000 })
+    await waitFor(() => cli.pids().length === 1)
+    const again = spawnCli(['yield', '--period', 'all', '--hang'], { timeoutMs: 5_000 })
+    expect(again).toBe(first)
+    stopYield()
+    await expect(first).rejects.toBeInstanceOf(Superseded)
+    expect(cli.pids()).toHaveLength(1)
   })
 })
 
