@@ -2561,14 +2561,19 @@ final class AppStore {
             ProviderExplicitDisconnect.mark(provider.id, defaults: capacityDockDefaults)
             forgetSignIn(of: provider)
         }
+        var deleteError: Error?
         do {
             try await capacityDockCredentialRemover(provider.id)
         } catch {
             // The generation invalidates any read that began before the user's
-            // disconnect. If deletion itself fails, keep the last-known summary
-            // and credential, but never leave the row permanently loading.
-            capacityDockProvidersLoading.remove(provider.id)
-            throw error
+            // disconnect. If deletion itself fails, clearing an override keeps
+            // the last-known summary and credential, but never leaves the row
+            // permanently loading. An explicit Disconnect still empties the row.
+            guard explicit else {
+                capacityDockProvidersLoading.remove(provider.id)
+                throw error
+            }
+            deleteError = error
         }
         capacityDockProviderSummaries[provider.id] = nil
         capacityDockProviderErrors[provider.id] = nil
@@ -2580,6 +2585,7 @@ final class AppStore {
         // silently reconnected by the next scheduled refresh, undoing the
         // user's explicit disconnect.
         capacityDockProviderDeselector(provider)
+        if let deleteError { throw deleteError }
     }
 
     private func forgetSignIn(of provider: CapacityDockProvider) {
@@ -2591,7 +2597,8 @@ final class AppStore {
             GrokBotSubscriptionService.forget()
             // Grok Bot reads Cursor's Safe Storage item; Cursor's own
             // connection keeps that consent alive.
-            let cursorConnected = CapacityDockProvider(rawValue: "cursor").map(capacityDockProviderIsConnected) ?? false
+            let cursorConnected = !ProviderExplicitDisconnect.isSet("cursor", defaults: capacityDockDefaults)
+                && (CapacityDockProvider(rawValue: "cursor").map(capacityDockProviderIsConnected) ?? false)
             if !cursorConnected {
                 CursorSafeStorage.forget(defaults: capacityDockDefaults)
             }

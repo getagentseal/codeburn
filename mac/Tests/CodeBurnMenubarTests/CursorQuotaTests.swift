@@ -639,6 +639,69 @@ final class CursorQuotaTests: XCTestCase {
         XCTAssertTrue(ProviderExplicitDisconnect.isSet("cursor", defaults: defaults))
     }
 
+    /// A Disconnect whose delete fails still leaves the row empty and not
+    /// connected, and the delete can be run again.
+    func testCursorDisconnectClearsTheRowEvenWhenTheDeleteFails() async throws {
+        struct DeleteFailed: Error {}
+        let cursor = try XCTUnwrap(CapacityDockProvider(rawValue: "cursor"))
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        let store = makeDockStore(defaults: defaults)
+        store.capacityDockProviderSummaries["cursor"] = try CursorSubscriptionService.decode(Data(Self.successBody.utf8))
+        let deletes = Box(0)
+        let deleteFails = Box(true)
+        store.capacityDockCredentialRemover = { _ in
+            deletes.value += 1
+            if deleteFails.value { throw DeleteFailed() }
+        }
+        let deselected = Box(false)
+        store.capacityDockProviderDeselector = { _ in deselected.value = true }
+
+        do {
+            try await store.disconnectCapacityDockProvider(cursor, explicit: true)
+            XCTFail("the delete failure is still reported")
+        } catch {}
+
+        XCTAssertNil(store.capacityDockQuotaSummary(for: cursor))
+        XCTAssertFalse(store.capacityDockProviderIsConnected(cursor))
+        XCTAssertTrue(deselected.value)
+
+        deleteFails.value = false
+        try await store.disconnectCapacityDockProvider(cursor)
+        XCTAssertEqual(deletes.value, 2)
+    }
+
+    /// A Cursor Disconnect whose delete failed still counts as disconnected,
+    /// so a later Grok Bot Disconnect forgets the shared Safe Storage grant.
+    func testGrokBotDisconnectForgetsSharedConsentAfterAFailedCursorDisconnect() async throws {
+        struct DeleteFailed: Error {}
+        let cursor = try XCTUnwrap(CapacityDockProvider(rawValue: "cursor"))
+        let grokBot = try XCTUnwrap(CapacityDockProvider(rawValue: "grokbot"))
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorSafeStorage.forget(defaults: defaults)
+        let store = makeDockStore(defaults: defaults)
+        store.capacityDockProviderSummaries["cursor"] = try CursorSubscriptionService.decode(Data(Self.successBody.utf8))
+        store.capacityDockCredentialRemover = { id in
+            if id == "cursor" { throw DeleteFailed() }
+        }
+        do {
+            try await store.disconnectCapacityDockProvider(cursor, explicit: true)
+        } catch {}
+
+        XCTAssertEqual(
+            try CursorSafeStorage.unlock(Self.grokBotStored, allowPrompt: true, defaults: defaults) { "cursor-key-not-a-secret" },
+            "grokbot.unlock.signature"
+        )
+        try await store.disconnectCapacityDockProvider(grokBot, explicit: true)
+
+        XCTAssertFalse(defaults.bool(forKey: CursorSafeStorage.consentKey))
+        XCTAssertThrowsError(try CursorSafeStorage.unlock(Self.grokBotStored, allowPrompt: false, defaults: defaults) {
+            XCTFail("no keychain read without consent")
+            return nil
+        })
+    }
+
     /// A timer tick that still lists Cursor after Disconnect neither sends a
     /// request (even with a plain app token) nor writes an error row.
     func testTimerRefreshSkipsAnExplicitlyDisconnectedCursor() async throws {
