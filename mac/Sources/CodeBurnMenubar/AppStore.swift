@@ -2580,6 +2580,7 @@ final class AppStore {
         // its row and dock selection stand.
         guard capacityDockProviderRefreshGenerations[provider.id, default: 0] == disconnectGeneration,
               !explicit || ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults) else {
+            capacityDockProvidersLoading.remove(provider.id)
             if let deleteError { throw deleteError }
             return
         }
