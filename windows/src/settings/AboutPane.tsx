@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { openUrl } from '@tauri-apps/plugin-opener'
 
 import { Group, Note, Pane, Row } from './controls'
-import { ArrowUpRight, FLAME_PATH } from '../components/Icons'
+import { ArrowUpRight, MARK_PATH } from '../components/Icons'
 import { describeCliUpdate } from '../lib/cliUpdate'
 import { relativePast } from '../lib/dates'
 import { t, useI18nRevision } from '../lib/i18n'
@@ -55,15 +55,15 @@ export function AboutPane({ anchor }: Props) {
     <Pane>
       <div className="stg-hero">
         <div className="stg-hero-mark" aria-hidden="true">
-          <svg width="56" height="56" viewBox="0 0 16 16">
-            <path fill="url(#about-flame)" d={FLAME_PATH} />
+          <svg width="56" height="56" viewBox="60 40 880 920">
             <defs>
-              <linearGradient id="about-flame" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--ember-glow)" />
-                <stop offset="55%" stopColor="var(--brand-accent)" />
-                <stop offset="100%" stopColor="var(--ember-deep)" />
+              <linearGradient id="about-flame" gradientUnits="userSpaceOnUse" x1="300" y1="70" x2="620" y2="930">
+                <stop stopColor="#ffc23d" />
+                <stop offset=".5" stopColor="#ff7a1a" />
+                <stop offset="1" stopColor="#e8452a" />
               </linearGradient>
             </defs>
+            <path fill="url(#about-flame)" fillRule="evenodd" d={MARK_PATH} />
           </svg>
         </div>
         <div className="stg-hero-name">CodeBurn</div>

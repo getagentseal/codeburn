@@ -1,7 +1,8 @@
-import { FLAME_PATH } from './Icons'
+import { MARK_PATH } from './Icons'
 
-/// The macOS BurnLoadingOverlay: a blurred sheet over the scroll area with a flame that
-/// fills bottom-to-top on a 1.4s loop while a soft glow pulses behind it.
+/// The macOS BurnLoadingOverlay: a blurred sheet over the scroll area with the brand flame in
+/// the middle, its light pulsing. The website's ember shader is not used here: at 64 and 44 px
+/// its dots fall under 3 device px, and it washes out on the light sheet.
 
 type Props = { periodLabel: string }
 
@@ -19,25 +20,15 @@ export function LoadingOverlay({ periodLabel }: Props) {
 export function BurnFlame({ size = 64 }: { size?: number }) {
   return (
     <div className="burn-flame" style={{ width: size, height: size }}>
-      <svg className="burn-flame-glow" viewBox="0 0 16 16" width={size} height={size} aria-hidden="true">
-        <path d={FLAME_PATH} />
-      </svg>
-      <svg className="burn-flame-outline" viewBox="0 0 16 16" width={size} height={size} aria-hidden="true">
-        <path d={FLAME_PATH} />
-      </svg>
-      <svg className="burn-flame-fill" viewBox="0 0 16 16" width={size} height={size} aria-hidden="true">
+      <svg className="burn-flame-mark" viewBox="60 40 880 920" width={size} height={size} aria-hidden="true">
         <defs>
-          <linearGradient id="burn-gradient" x1="0" y1="1" x2="0" y2="0">
-            <stop offset="0%" stopColor="#F0A070" />
-            <stop offset="33.33%" stopColor="#E8774A" />
-            <stop offset="66.66%" stopColor="#C9521D" />
-            <stop offset="100%" stopColor="#8B3E13" />
+          <linearGradient id="burn-flame" gradientUnits="userSpaceOnUse" x1="300" y1="70" x2="620" y2="930">
+            <stop stopColor="#ffc23d" />
+            <stop offset=".5" stopColor="#ff7a1a" />
+            <stop offset="1" stopColor="#e8452a" />
           </linearGradient>
-          <clipPath id="burn-clip">
-            <rect className="burn-clip-rect" x="0" y="0" width="16" height="16" />
-          </clipPath>
         </defs>
-        <path d={FLAME_PATH} fill="url(#burn-gradient)" clipPath="url(#burn-clip)" />
+        <path fill="url(#burn-flame)" fillRule="evenodd" d={MARK_PATH} />
       </svg>
     </div>
   )

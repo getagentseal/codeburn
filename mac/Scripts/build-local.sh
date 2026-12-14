@@ -35,6 +35,7 @@ MIN_MACOS="14.0"
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 MAC_DIR="${ROOT}/mac"
 ICON_SOURCE="${ROOT}/assets/menubar-logo.png"
+ICON_SMALL_SOURCE="${ROOT}/assets/menubar-logo-small.png"
 SCRATCH="$(mktemp -d /tmp/codeburn-local-build.XXXXXX)"
 APPS="${HOME}/Applications"
 BUNDLE="${APPS}/${EXE}.app"
@@ -125,7 +126,8 @@ fi
 ICONSET="${SCRATCH}/AppIcon.iconset"; mkdir -p "${ICONSET}"
 for spec in "16:16x16" "32:16x16@2x" "32:32x32" "64:32x32@2x" "128:128x128" \
             "256:128x128@2x" "256:256x256" "512:256x256@2x" "512:512x512"; do
-  sips -z "${spec%%:*}" "${spec%%:*}" "${ICON_SOURCE}" --out "${ICONSET}/icon_${spec##*:}.png" >/dev/null
+  src="${ICON_SOURCE}"; [ "${spec%%:*}" -lt 128 ] && src="${ICON_SMALL_SOURCE}"
+  sips -z "${spec%%:*}" "${spec%%:*}" "${src}" --out "${ICONSET}/icon_${spec##*:}.png" >/dev/null
 done
 cp "${ICON_SOURCE}" "${ICONSET}/icon_512x512@2x.png"
 iconutil -c icns "${ICONSET}" -o "${BUNDLE}/Contents/Resources/AppIcon.icns"

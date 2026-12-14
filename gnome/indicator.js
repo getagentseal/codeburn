@@ -311,10 +311,10 @@ class CodeBurnIndicator extends PanelMenu.Button {
 
   _buildPanelButton() {
     const box = new St.BoxLayout({ style_class: 'panel-status-menu-box codeburn-panel' });
-    this._panelIcon = new St.Label({
-      text: '🔥',
+    this._panelIcon = new St.Icon({
+      gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/codeburn-symbolic.svg`),
       y_align: Clutter.ActorAlign.CENTER,
-      style_class: 'codeburn-flame',
+      style_class: 'system-status-icon',
     });
     this._panelLabel = new St.Label({
       text: '...',
