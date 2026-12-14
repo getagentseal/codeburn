@@ -1614,10 +1614,7 @@ function computePrice(model: string): PricedModel | null {
 
   const base = lookupPrice(speed.base)
   if (base?.source === 'override') return base
-  if (base?.source === 'table' && hasBillableRate(base.costs)) {
-    const published = speed.tier === 'fast' ? base.costs.fastMultiplier !== 1 : !!base.costs.ultrafastMultiplier
-    return { ...base, idTier: speed.tier, base: speed.base, estimated: !published }
-  }
+  if (base?.source === 'table' && hasBillableRate(base.costs)) return { ...base, idTier: speed.tier, base: speed.base }
   return hit
 }
 
@@ -1643,13 +1640,15 @@ function billedTier(priced: PricedModel, speed: string): SpeedTier {
 
 /// True when a call's figure rests on a rate the price source does not publish:
 /// a speed id priced from its base row with no multiplier for that speed, or a
-/// call a reader marks fast or ultrafast on a row with no multiplier for it.
-export function speedPriceIsEstimated(model: string, speed: string): boolean {
+/// call a reader marks fast or ultrafast on a row with no multiplier for it,
+/// read at the tier and long-context rates the call is billed at.
+export function speedPriceIsEstimated(model: string, speed: string, promptTokens = 0, provider?: string): boolean {
   const priced = resolvePrice(model)
   if (!priced || priced.source === 'override' || !hasBillableRate(priced.costs)) return false
   if (priced.estimated) return true
   const tier = billedTier(priced, speed)
-  return tier === 'fast' ? priced.costs.fastMultiplier === 1 : tier === 'ultrafast' && !priced.costs.ultrafastMultiplier
+  const costs = tieredCostsFor(priced.base ?? model, priced.costs, promptTokens, provider)
+  return tier === 'fast' ? costs.fastMultiplier === 1 : tier === 'ultrafast' && !costs.ultrafastMultiplier
 }
 
 // Warn at most once per unknown model name per process. Without this, a model
@@ -1811,6 +1810,12 @@ export function cacheWriteCostPerToken(model: string, costs: ModelCosts): number
   return costs.inputCostPerToken
 }
 
+/// The prompt size that picks a call's long-context tier.
+export function promptTokensOf(inputTokens: number, cacheCreationTokens: number, cacheReadTokens: number, oneHourCacheCreationTokens = 0): number {
+  const safe = (n: number) => (Number.isFinite(n) && n > 0 ? n : 0)
+  return safe(inputTokens) + safe(cacheReadTokens) + Math.max(safe(cacheCreationTokens), safe(oneHourCacheCreationTokens))
+}
+
 export function calculateCost(
   model: string,
   inputTokens: number,
@@ -1845,7 +1850,7 @@ export function calculateCost(
   const safeOneHourCacheCreation = safe(oneHourCacheCreationTokens)
   const safeCacheCreation = Math.max(safe(cacheCreationTokens), safeOneHourCacheCreation)
   const safeFiveMinuteCacheCreation = Math.max(0, safeCacheCreation - safeOneHourCacheCreation)
-  const promptTokens = tierPromptTokens ?? safe(inputTokens) + safe(cacheReadTokens) + safeCacheCreation
+  const promptTokens = tierPromptTokens ?? promptTokensOf(inputTokens, cacheCreationTokens, cacheReadTokens, oneHourCacheCreationTokens)
   const costs = priced.costs
   const tierModel = priced.base ?? model
   const standardCosts = tieredCostsFor(tierModel, costs, promptTokens, provider)

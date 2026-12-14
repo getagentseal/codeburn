@@ -150,3 +150,64 @@ describe('a user setting written for a :thinking id', () => {
     expect(checked).toBeGreaterThan(15_000)
   }, 600_000)
 })
+
+describe('the estimated mark follows the tier the call is billed at', () => {
+  function call(model: string, provider: string, speed: CachedCall['speed'], inputTokens: number): CachedCall {
+    return {
+      provider, model, speed,
+      usage: { inputTokens, outputTokens: 1000, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0, cacheCreationOneHourTokens: 0 },
+      timestamp: '2026-12-01T10:00:00Z', tools: [], bashCommands: [], skills: [], subagentTypes: [], deduplicationKey: `${provider}:${model}:${speed}:${inputTokens}`,
+    }
+  }
+
+  it('a fast call above a long-context threshold with no published Fast rate is estimated', () => {
+    const tier = getModelCosts('gpt-5.5')!.longContextTier!
+    expect(tier.fastMultiplier).toBe(1)
+    const at = (model: string, speed: 'standard' | 'fast', prompt: number) => calculateCost(model, prompt, 1_000, 0, 0, 0, speed, 0, 'codex')
+    expect(at('gpt-5.5-fast', 'standard', 300_000)).toBeCloseTo(at('gpt-5.5', 'standard', 300_000), 9)
+    for (const [model, speed] of [['gpt-5.5-fast', 'standard'], ['gpt-5.5', 'fast']] as const) {
+      expect(speedPriceIsEstimated(model, speed, tier.thresholdTokens, 'codex'), model).toBe(false)
+      expect(speedPriceIsEstimated(model, speed, tier.thresholdTokens + 1, 'codex'), model).toBe(true)
+      expect(speedPriceIsEstimated(model, speed, 300_000, 'cursor'), model).toBe(false)
+      expect(cachedCallToApiCall(call(model, 'codex', speed, 100_000)).costBasis, model).toBe('calculated')
+      expect(cachedCallToApiCall(call(model, 'codex', speed, 300_000)).costBasis, model).toBe('estimated')
+    }
+    expect(cachedCallToApiCall(call('gpt-5.5', 'codex', 'standard', 300_000)).costBasis).toBe('calculated')
+  })
+
+  it('a fast id on an ultrafast call is read at the ultrafast multiplier it is billed at', () => {
+    const base = 'us.openai.gpt-6-astra'
+    expect(getModelCosts(base)!.fastMultiplier).toBe(1)
+    expect(getModelCosts(base)!.ultrafastMultiplier).toBeGreaterThan(1)
+    expect(calculateCost(`${base}-fast`, 1_000, 1_000, 0, 0, 0, 'ultrafast')).toBeCloseTo(calculateCost(base, 1_000, 1_000, 0, 0, 0, 'ultrafast'), 12)
+    expect(speedPriceIsEstimated(`${base}-fast`, 'ultrafast')).toBe(false)
+    expect(speedPriceIsEstimated(`${base}-fast`, 'standard')).toBe(true)
+  })
+
+  it('is set exactly where the billed multiplier is one, either side of every long-context threshold', () => {
+    const snapshot = snapshotData as unknown as Record<string, unknown[]>
+    const keys = Object.keys(snapshot).filter(k => snapshot[k]![5] && !/[-.](fast|ultrafast|priority)(?=$|[-.[@:])/i.test(k))
+    let checked = 0
+    for (const key of keys) {
+      for (const id of [key, `${key}-fast`, `${key}-priority`, `${key}-ultrafast`]) {
+        const costs = getModelCosts(id)
+        const threshold = costs?.longContextTier?.thresholdTokens
+        if (!costs || !threshold || (costs.inputCostPerToken === 0 && costs.outputCostPerToken === 0)) continue
+        for (const speed of ['standard', 'fast', 'ultrafast'] as const) {
+          const unit = (prompt: number) => {
+            const r = tieredCostsFor(id, costs, prompt, 'codex')
+            return prompt * r.inputCostPerToken + 1_000 * r.outputCostPerToken
+          }
+          const applied = (prompt: number) => calculateCost(id, prompt, 1_000, 0, 0, 0, speed, 0, 'codex') / unit(prompt)
+          const below = speedPriceIsEstimated(id, speed, threshold, 'codex')
+          const billedAtTier = below || !close(applied(threshold), 1)
+          const above = speedPriceIsEstimated(id, speed, threshold + 1, 'codex')
+          const expected = billedAtTier && close(applied(threshold + 1), 1)
+          if (above !== expected) expect(above, `${id} ${speed} above ${threshold}`).toBe(expected)
+          checked++
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(3_000)
+  }, 600_000)
+})
