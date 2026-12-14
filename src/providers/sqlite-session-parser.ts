@@ -12,7 +12,7 @@ import {
   warnSqliteReadonlyOnce,
   type SqliteDatabase,
 } from '../sqlite.js'
-import { buildAssistantCall, parseTimestamp, sanitize, type MessageData, type PartData } from './session-message.js'
+import { buildAssistantCall, markSeenUsage, parseTimestamp, recordsUsage, sanitize, seenUsage, type MessageData, type PartData } from './session-message.js'
 import type {
   SessionSource,
   SessionParser,
@@ -173,13 +173,6 @@ function v2RowsToLegacyShape(rows: V2MessageRow[], extraParts?: Map<string, Part
   }
 
   return { messages, partsByMsg }
-}
-
-// Same token fields, in the same order of precedence, as buildAssistantCall.
-function recordsUsage(data: MessageData): boolean {
-  const t = data.tokens, u = data.usage
-  return Boolean(data.cost || (t?.input ?? u?.input_tokens) || (t?.output ?? u?.output_tokens) || t?.reasoning
-    || (t?.cache?.read ?? u?.cache_read_input_tokens) || (t?.cache?.write ?? u?.cache_creation_input_tokens))
 }
 
 function parseSessionModel(value: Uint8Array | string | undefined): { model: string; providerID: string } | undefined {
@@ -448,10 +441,10 @@ export function createSqliteSessionParser(
           }
 
           const dedupKey = `${config.providerName}:${msg.session_id}:${msg.id}`
-          // A turn another source already counted still holds part of the
-          // session's usage, so it blocks the session totals just the same.
+          // A turn another source already counted blocks the session totals
+          // when the copy counted there recorded usage.
           if (seenKeys.has(dedupKey)) {
-            if (recordsUsage(data)) usageCount++
+            if (seenUsage(seenKeys, dedupKey) ?? recordsUsage(data)) usageCount++
             continue
           }
 
@@ -467,6 +460,7 @@ export function createSqliteSessionParser(
           if (!call) continue
 
           seenKeys.add(dedupKey)
+          markSeenUsage(seenKeys, dedupKey, recordsUsage(data))
           yieldCount++
           // A call made only of parts records no usage, so it must not stand in
           // for the session's own totals.
