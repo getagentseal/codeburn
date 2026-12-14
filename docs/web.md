@@ -50,3 +50,5 @@ codeburn devices rm <name>      # forget a device
 
 Pairing is PIN-authorized and stays on your local network. You can also discover and pair devices straight from the browser dashboard.
 
+Usage requests allow 60 seconds for a cold scan. On the machine running `codeburn devices`, set `CODEBURN_PEER_TIMEOUT_MS` to a positive number of milliseconds to increase or decrease that limit; other peer requests keep their existing timeouts.
+

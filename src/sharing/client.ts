@@ -11,6 +11,12 @@ import type { UsageQuery } from './share-server.js'
 // the socket connects, so the TLS handshake and the read/approval timeouts
 // (req.setTimeout) are unaffected even over a slow VPN link.
 const CONNECT_TIMEOUT_MS = 3000
+export const DEFAULT_USAGE_TIMEOUT_MS = 60_000
+
+export function usageTimeoutMs(raw: string | undefined): number {
+  const parsed = Number(raw)
+  return raw && Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_USAGE_TIMEOUT_MS
+}
 
 export type PeerEndpoint = {
   identity: Identity // our own identity (we present our cert so the peer can bind a token to us)
@@ -99,7 +105,14 @@ export function fetchUsage(ep: PeerEndpoint, token: string, query: UsageQuery = 
   const params = new URLSearchParams()
   for (const [k, v] of Object.entries(query)) if (v) params.set(k, v)
   const qs = params.toString()
-  return call(ep, 'GET', `/api/usage${qs ? `?${qs}` : ''}`, { authorization: `Bearer ${token}` })
+  return call(
+    ep,
+    'GET',
+    `/api/usage${qs ? `?${qs}` : ''}`,
+    { authorization: `Bearer ${token}` },
+    undefined,
+    usageTimeoutMs(process.env.CODEBURN_PEER_TIMEOUT_MS),
+  )
 }
 
 function safeJson(s: string): unknown {
