@@ -462,7 +462,15 @@ import type { DateRange, ProjectSummary } from './types.js'
 // new Windows roots (v95) never reached a release before this, so no released
 // build saved a doubled day from them; an identical ledger under both macOS
 // roots keeps its older saved days as they were.
-export const DAILY_CACHE_VERSION = 97
+// v98: an OpenCode or Kilo Code session whose turns hold parts but no usage
+// keeps its own token totals, and a session whose turns another source (the
+// file store or a second database file) already counted no longer gets its
+// totals added again. Recent days are re-derived; older saved days are left as
+// they are. Calls rise for sessions that had lost their totals and fall for the
+// repeated ones, but neither tool gets a PENDING_REDERIVE_PROVIDER_VERSIONS
+// entry: one would let settled days whose sources are gone shrink to what
+// survives.
+export const DAILY_CACHE_VERSION = 98
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

@@ -707,11 +707,13 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cannot price rides on the cached call as `fallbackCostUSD`, the session-level
   // rollup uses the bare model id, and `google-vertex`/`google-vertex-anthropic`
   // ride as the `vertex` route. Cached calls hold none of these.
+  // part-totals-v1: turns that hold parts but no usage no longer hide the
+  // session's own token totals, so cached parses that dropped them re-parse.
   // cached-prompt-v1: promptTokenCount includes the cached tokens, which
   // were billed again as fresh input.
   // output-thoughts-v1: thoughts already inside candidates are not added again.
   qwen: 'cached-prompt-v1-output-thoughts-v1-multiline-bash-v1',
-  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1-session-part-v1',
+  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1',
   // snapshot-db-v1: sessions.db estimates are replaced on re-parse, so an
   // estimate superseded by metrics no longer stays cached beside them.
   quickdesk: 'emf-sqlite-v2-est-cost-snapshot-db-v1',
@@ -733,7 +735,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   kimi: 'subagent-session-id-v1-multiline-bash-v1',
   // archived-subtree-v1: KiloCode shares the SQLite parser and the same schema.
   // billing-routes-v2: its warm cache must move with both shared route fields.
-  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-reported-cost-v1-multiline-bash-v1-session-part-v1',
+  // part-totals-v1: same shared parser change as opencode.
+  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-reported-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1',
   // billing-cost-v1: Warp's own billing record (total_provider_cost_in_cents,
   // total_charged_usage, credits_spent) now rides on each call as
   // `costFromBilling` and is preserved by providerCallToCachedCall. Entries
