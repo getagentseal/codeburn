@@ -1364,14 +1364,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         pointSize: CGFloat = menubarTitleFontSize
     ) -> NSImage? {
         let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
+        // The SF flame only measures the box, so the brand mark keeps the size and
+        // baseline the status item has always laid out against.
         guard let symbol = NSImage(systemSymbolName: "flame.fill", accessibilityDescription: "CodeBurn")?
-            .withSymbolConfiguration(config) else { return nil }
+            .withSymbolConfiguration(config),
+              let mark = MenubarMarkImage.load() else { return nil }
+        let glyph = MenubarMarkImage.glyph(mark, in: symbol.size)
         guard let tint else {
-            symbol.isTemplate = true
-            return symbol
+            glyph.isTemplate = true
+            return glyph
         }
-        let recolored = NSImage(size: symbol.size, flipped: false) { rect in
-            symbol.draw(in: rect)
+        let recolored = NSImage(size: glyph.size, flipped: false) { rect in
+            glyph.draw(in: rect)
             tint.set()
             rect.fill(using: .sourceAtop)
             return true
@@ -1980,5 +1984,38 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         guard response.notification.request.identifier
             .hasPrefix(UpdateChecker.notificationIdentifierPrefix) else { return }
         await MainActor.run { self.updateChecker.performFullUpdate() }
+    }
+}
+
+/// The brand flame drawn as the status item's one-colour glyph.
+@MainActor
+enum MenubarMarkImage {
+    private static var cached: NSImage?
+
+    static func load() -> NSImage? {
+        if let cached { return cached }
+        for subdirectory in ["Resources/ProviderIcons", "ProviderIcons", nil] {
+            if let url = Bundle.module.url(forResource: "codeburn-mark", withExtension: "svg", subdirectory: subdirectory),
+               let image = NSImage(contentsOf: url) {
+                cached = image
+                return image
+            }
+        }
+        return nil
+    }
+
+    /// The mark's ink fills 14/16 of the box height, centred, as the SF flame's ink did.
+    static func glyph(_ mark: NSImage, in size: NSSize) -> NSImage {
+        let height = size.height * 14 / 16
+        let width = height * mark.size.width / mark.size.height
+        return NSImage(size: size, flipped: false) { rect in
+            mark.draw(in: NSRect(
+                x: (rect.width - width) / 2,
+                y: (rect.height - height) / 2,
+                width: width,
+                height: height
+            ))
+            return true
+        }
     }
 }
