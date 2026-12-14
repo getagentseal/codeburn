@@ -42,7 +42,7 @@ enum CursorSafeStorage {
         let password: () -> String? = keychain ?? readPassword
         let jwt: String?
         if allowPrompt {
-            jwt = promptedRead(stored, password: password)
+            jwt = promptedRead(stored, since: since, password: password)
         } else if defaults.bool(forKey: consentKey) {
             jwt = password().flatMap { decrypt(stored, password: $0) }
         } else {
@@ -69,13 +69,15 @@ enum CursorSafeStorage {
         promptLock.withLock { prompted = nil }
     }
 
-    private static func promptedRead(_ stored: String, password: () -> String?) -> String? {
+    private static func promptedRead(_ stored: String, since: UInt64, password: () -> String?) -> String? {
         promptLock.withLock { () -> String? in
+            guard currentGeneration == since else { return nil }
             if let last = prompted, last.stored == stored,
                Date().timeIntervalSince(last.at) < promptReuseSeconds {
                 return last.jwt
             }
             let jwt = password().flatMap { decrypt(stored, password: $0) }
+            guard currentGeneration == since else { return nil }
             prompted = (stored: stored, jwt: jwt, at: Date())
             return jwt
         }

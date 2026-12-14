@@ -2555,6 +2555,12 @@ final class AppStore {
             return
         }
         capacityDockProviderRefreshGenerations[provider.id, default: 0] &+= 1
+        // Before any await, so no refresh can start in between and use the
+        // sign-in, and a failing delete cannot skip it.
+        if explicit {
+            ProviderExplicitDisconnect.mark(provider.id, defaults: capacityDockDefaults)
+            forgetSignIn(of: provider)
+        }
         do {
             try await capacityDockCredentialRemover(provider.id)
         } catch {
@@ -2574,10 +2580,23 @@ final class AppStore {
         // silently reconnected by the next scheduled refresh, undoing the
         // user's explicit disconnect.
         capacityDockProviderDeselector(provider)
-        if explicit { ProviderExplicitDisconnect.mark(provider.id, defaults: capacityDockDefaults) }
-        if explicit, provider.id == "cursor" {
+    }
+
+    private func forgetSignIn(of provider: CapacityDockProvider) {
+        switch provider.id {
+        case "cursor":
             CursorSafeStorage.forget(defaults: capacityDockDefaults)
             CursorCLISession.forget(defaults: capacityDockDefaults)
+        case "grokbot":
+            GrokBotSubscriptionService.forget()
+            // Grok Bot reads Cursor's Safe Storage item; Cursor's own
+            // connection keeps that consent alive.
+            let cursorConnected = CapacityDockProvider(rawValue: "cursor").map(capacityDockProviderIsConnected) ?? false
+            if !cursorConnected {
+                CursorSafeStorage.forget(defaults: capacityDockDefaults)
+            }
+        default:
+            break
         }
     }
 
@@ -2600,7 +2619,8 @@ final class AppStore {
         guard provider.legacyFilter == nil,
               provider.catalogEntry.hasLiveCodeBurnQuotaAdapter,
               !capacityDockProvidersLoading.contains(provider.id),
-              !(quiet && ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults)) else { return }
+              !((quiet || !CapacityDockProviderRefreshInteraction.isUserInitiated)
+                && ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults)) else { return }
         let generation = capacityDockProviderRefreshGenerations[provider.id, default: 0]
         capacityDockProvidersLoading.insert(provider.id)
         defer {

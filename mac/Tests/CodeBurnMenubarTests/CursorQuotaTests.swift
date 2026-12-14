@@ -498,6 +498,259 @@ final class CursorQuotaTests: XCTestCase {
         })
     }
 
+    nonisolated private static func pause() {
+        _ = DispatchSemaphore(value: 0).wait(timeout: .now() + 0.2)
+    }
+
+    /// Two user-started Safe Storage reads overlap and Disconnect lands while
+    /// the second waits for the first: the second opens no dialog and nothing
+    /// either read returned is reused afterwards.
+    func testSafeStoragePromptWaitingBehindDisconnectOpensNoDialog() {
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorSafeStorage.forget(defaults: defaults)
+        let first = "cursor-safe-storage:v1:djEwaLx01xXA5BrTaEen3asJGsszpUzl3kjapkdjjClgeE4="
+        let second = "cursor-safe-storage:v1:djEwWOtCQ9RSqI/bp3Cb+ehqZNzuvUmlpYA4EqgJuLmz/UY="
+        let held = HeldRead(answer: "cursor-key-not-a-secret")
+        let secondReads = KeychainReadRecorder(token: "cursor-key-not-a-secret")
+        let box = DefaultsBox(defaults: defaults)
+        let group = DispatchGroup()
+
+        DispatchQueue.global().async(group: group) {
+            _ = try? CursorSafeStorage.unlock(first, allowPrompt: true, defaults: box.defaults, keychain: held.read)
+        }
+        XCTAssertEqual(held.entered.wait(timeout: .now() + 5), .success)
+        DispatchQueue.global().async(group: group) {
+            _ = try? CursorSafeStorage.unlock(second, allowPrompt: true, defaults: box.defaults, keychain: secondReads.read)
+        }
+        Self.pause()
+        DispatchQueue.global().async(group: group) {
+            CursorSafeStorage.forget(defaults: box.defaults)
+        }
+        Self.pause()
+        held.release.signal()
+        XCTAssertEqual(group.wait(timeout: .now() + 5), .success)
+
+        XCTAssertEqual(secondReads.calls, 0)
+        XCTAssertFalse(defaults.bool(forKey: CursorSafeStorage.consentKey))
+        let later = KeychainReadRecorder(token: nil)
+        XCTAssertThrowsError(try CursorSafeStorage.unlock(second, allowPrompt: true, defaults: defaults, keychain: later.read))
+        XCTAssertEqual(later.calls, 1)
+    }
+
+    private func makeDockStore(
+        defaults: UserDefaults,
+        cursor: @escaping @Sendable () async throws -> QuotaSummary = { throw CancellationError() },
+        grokBot: @escaping @Sendable () async throws -> QuotaSummary = { throw CancellationError() }
+    ) -> AppStore {
+        let store = AppStore(copilotQuotaRuntime: CopilotQuotaRuntime(
+            hasCredential: { false },
+            refresh: { throw CancellationError() },
+            disconnectService: {},
+            defaults: defaults
+        ))
+        store.capacityDockDefaults = defaults
+        store.capacityDockCredentialLoader = { _ in CapacityDockProviderCredential() }
+        store.capacityDockCredentialRemover = { _ in }
+        store.capacityDockProviderDeselector = { _ in }
+        store.capacityDockProviderQuotaService = CapacityDockProviderQuotaService(dependencies: .init(
+            refreshClinePass: { _ in throw CancellationError() },
+            refreshCommandCode: { throw CancellationError() },
+            refreshCursor: cursor,
+            refreshDevin: { throw CancellationError() },
+            refreshGrok: { throw CancellationError() },
+            refreshGrokBot: grokBot,
+            refreshZai: { _ in throw CancellationError() },
+            refreshZcode: { throw CancellationError() }
+        ))
+        return store
+    }
+
+    private func cliOnlyDeps(_ box: DefaultsBox, recorder: RequestRecorder) -> CursorSubscriptionService.Deps {
+        CursorSubscriptionService.Deps(
+            loadAccessToken: { nil },
+            loadCLIAccessToken: { allowPrompt, since in
+                CursorCLISession.loadToken(allowPrompt: allowPrompt, since: since, defaults: box.defaults) {
+                    XCTFail("no keychain read expected")
+                    return nil
+                }
+            },
+            fetch: { request in
+                recorder.record(request)
+                return (Data(Self.successBody.utf8), Self.httpResponse(request, status: 200))
+            }
+        )
+    }
+
+    /// A timer refresh that starts while Disconnect is still deleting the
+    /// stored item sends nothing: the sign-in is forgotten before that wait.
+    func testCursorDisconnectStopsATimerRefreshThatStartsDuringIt() async throws {
+        let cursor = try XCTUnwrap(CapacityDockProvider(rawValue: "cursor"))
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+        CursorSafeStorage.forget(defaults: defaults)
+        let token = Self.syntheticJWT()
+        XCTAssertEqual(CursorCLISession.loadToken(allowPrompt: true, defaults: defaults) { token }, token)
+        let recorder = RequestRecorder()
+        let deps = cliOnlyDeps(DefaultsBox(defaults: defaults), recorder: recorder)
+        let store = makeDockStore(defaults: defaults) { try await CursorSubscriptionService.refresh(deps: deps) }
+        let removerEntered = DispatchSemaphore(value: 0)
+        let removerRelease = DispatchSemaphore(value: 0)
+        store.capacityDockCredentialRemover = { _ in
+            removerEntered.signal()
+            _ = await Self.waitOffMain(removerRelease)
+        }
+
+        let disconnect = Task { @MainActor in
+            try await store.disconnectCapacityDockProvider(cursor, explicit: true)
+        }
+        let inRemover = await Self.waitOffMain(removerEntered)
+        XCTAssertTrue(inRemover)
+        await store.refreshCapacityDockProvider(cursor)
+        removerRelease.signal()
+        try await disconnect.value
+
+        XCTAssertTrue(recorder.requests.isEmpty)
+        XCTAssertNil(store.capacityDockProviderSummaries["cursor"])
+        XCTAssertNil(store.capacityDockProviderErrors["cursor"])
+        assertNothingHeld(defaults)
+    }
+
+    func testCursorDisconnectForgetsTheSignInEvenWhenTheDeleteFails() async throws {
+        struct DeleteFailed: Error {}
+        let cursor = try XCTUnwrap(CapacityDockProvider(rawValue: "cursor"))
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+        CursorSafeStorage.forget(defaults: defaults)
+        _ = CursorCLISession.loadToken(allowPrompt: true, defaults: defaults) { Self.syntheticJWT() }
+        defaults.set(true, forKey: CursorSafeStorage.consentKey)
+        let store = makeDockStore(defaults: defaults)
+        store.capacityDockCredentialRemover = { _ in throw DeleteFailed() }
+
+        do {
+            try await store.disconnectCapacityDockProvider(cursor, explicit: true)
+            XCTFail("the delete failure is still reported")
+        } catch {}
+
+        assertNothingHeld(defaults)
+        XCTAssertFalse(defaults.bool(forKey: CursorSafeStorage.consentKey))
+        XCTAssertTrue(ProviderExplicitDisconnect.isSet("cursor", defaults: defaults))
+    }
+
+    /// A timer tick that still lists Cursor after Disconnect neither sends a
+    /// request (even with a plain app token) nor writes an error row.
+    func testTimerRefreshSkipsAnExplicitlyDisconnectedCursor() async throws {
+        let cursor = try XCTUnwrap(CapacityDockProvider(rawValue: "cursor"))
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorCLISession.forget(defaults: defaults)
+        CursorSafeStorage.forget(defaults: defaults)
+        let appToken = Box<String?>(Self.syntheticJWT())
+        let recorder = RequestRecorder()
+        let deps = CursorSubscriptionService.Deps(
+            loadAccessToken: { appToken.value },
+            loadCLIAccessToken: { _, _ in nil },
+            fetch: { request in
+                recorder.record(request)
+                return (Data(Self.successBody.utf8), Self.httpResponse(request, status: 200))
+            }
+        )
+        let store = makeDockStore(defaults: defaults) { try await CursorSubscriptionService.refresh(deps: deps) }
+        try await store.disconnectCapacityDockProvider(cursor, explicit: true)
+
+        await store.refreshCapacityDockProvider(cursor)
+        appToken.value = nil
+        await store.refreshCapacityDockProvider(cursor)
+
+        XCTAssertTrue(recorder.requests.isEmpty)
+        XCTAssertNil(store.capacityDockProviderSummaries["cursor"])
+        XCTAssertNil(store.capacityDockProviderErrors["cursor"])
+        XCTAssertNil(store.capacityDockProviderStatusTitles["cursor"])
+    }
+
+    private func grokBotDeps(
+        _ box: DefaultsBox,
+        appSession: HeldRead,
+        recorder: RequestRecorder
+    ) -> GrokBotSubscriptionService.Deps {
+        GrokBotSubscriptionService.Deps(
+            isInstalled: { true },
+            loadAccessToken: { appSession.read() },
+            fetch: { request in
+                recorder.record(request)
+                return (Data(#"{"usagePercent":30,"hasNonZeroIncludedLimit":true}"#.utf8), Self.httpResponse(request, status: 200))
+            },
+            unlock: { token, allowPrompt, since in
+                try CursorSafeStorage.unlock(token, allowPrompt: allowPrompt, since: since, defaults: box.defaults) {
+                    "cursor-key-not-a-secret"
+                }
+            }
+        )
+    }
+
+    nonisolated private static let grokBotStored = "cursor-safe-storage:v1:djEwWOtCQ9RSqI/bp3Cb+ehqZNzuvUmlpYA4EqgJuLmz/UY="
+
+    /// Grok Bot shares Cursor's Safe Storage consent. With Cursor not
+    /// connected, Grok Bot's Disconnect forgets it, and its own read that was
+    /// open at the time sends nothing.
+    func testGrokBotDisconnectStopsItsReadAndForgetsSharedConsentWhenCursorIsNotConnected() async throws {
+        let grokBot = try XCTUnwrap(CapacityDockProvider(rawValue: "grokbot"))
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorSafeStorage.forget(defaults: defaults)
+        defaults.set(true, forKey: CursorSafeStorage.consentKey)
+        let appSession = HeldRead(answer: Self.grokBotStored)
+        let recorder = RequestRecorder()
+        let deps = grokBotDeps(DefaultsBox(defaults: defaults), appSession: appSession, recorder: recorder)
+        let store = makeDockStore(defaults: defaults, grokBot: { try await GrokBotSubscriptionService.refresh(deps: deps) })
+
+        let tick = Task { @MainActor in await store.refreshCapacityDockProvider(grokBot) }
+        let entered = await Self.waitOffMain(appSession.entered)
+        XCTAssertTrue(entered)
+        try await store.disconnectCapacityDockProvider(grokBot, explicit: true)
+        appSession.release.signal()
+        await tick.value
+
+        XCTAssertTrue(recorder.requests.isEmpty)
+        XCTAssertNil(store.capacityDockProviderSummaries["grokbot"])
+        XCTAssertFalse(defaults.bool(forKey: CursorSafeStorage.consentKey))
+        XCTAssertThrowsError(try CursorSafeStorage.unlock(Self.grokBotStored, allowPrompt: false, defaults: defaults) {
+            XCTFail("no keychain read without consent")
+            return nil
+        })
+    }
+
+    /// While Cursor stays connected, Grok Bot's Disconnect leaves the shared
+    /// consent in place but still stops its own open read before the request.
+    func testGrokBotDisconnectKeepsSharedConsentWhileCursorIsConnected() async throws {
+        let grokBot = try XCTUnwrap(CapacityDockProvider(rawValue: "grokbot"))
+        let (defaults, suiteName) = TestDefaults.make("CodeBurnMenubarTests.CursorQuota.\(#function)")
+        defer { TestDefaults.forget(suiteName) }
+        CursorSafeStorage.forget(defaults: defaults)
+        defaults.set(true, forKey: CursorSafeStorage.consentKey)
+        let appSession = HeldRead(answer: Self.grokBotStored)
+        let recorder = RequestRecorder()
+        let deps = grokBotDeps(DefaultsBox(defaults: defaults), appSession: appSession, recorder: recorder)
+        let store = makeDockStore(defaults: defaults, grokBot: { try await GrokBotSubscriptionService.refresh(deps: deps) })
+        let cursorSummary = try CursorSubscriptionService.decode(Data(Self.successBody.utf8))
+        store.capacityDockProviderSummaries["cursor"] = cursorSummary
+
+        let tick = Task { @MainActor in await store.refreshCapacityDockProvider(grokBot) }
+        let entered = await Self.waitOffMain(appSession.entered)
+        XCTAssertTrue(entered)
+        try await store.disconnectCapacityDockProvider(grokBot, explicit: true)
+        appSession.release.signal()
+        await tick.value
+
+        XCTAssertTrue(recorder.requests.isEmpty)
+        XCTAssertNil(store.capacityDockProviderSummaries["grokbot"])
+        XCTAssertTrue(defaults.bool(forKey: CursorSafeStorage.consentKey))
+        XCTAssertNotNil(store.capacityDockProviderSummaries["cursor"])
+        CursorSafeStorage.forget(defaults: defaults)
+    }
+
     /// Cursor selected, no app database and no consent: a background refresh
     /// reports "not connected" instead of a keychain prompt, and never reads
     /// the keychain to find out whether cursor-agent is installed.
