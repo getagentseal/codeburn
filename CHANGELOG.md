@@ -4,7 +4,7 @@
 
 ## 0.9.29 - 2026-12-14
 
-Upgrade note: the first run after updating re-reads all your session history once and rebuilds saved data (daily, Codex, Antigravity, price and scan-fact caches), so it takes longer than usual, then returns to normal. Past days can change because of the fixes below. On one large history that first read took about 93 s, where 0.9.28 took about 79 s to read the same history from empty.
+Upgrade note: the first run after updating re-reads all your session history once and rebuilds saved data (daily, Codex, Antigravity, price and scan-fact caches), so it takes longer than usual, then returns to normal. Past days can change because of the fixes below. On one large history that first start took about 80 s on every surface, and nothing is shown until it finishes.
 
 ### Added
 - **Copilot sessions open in the session view.** `codeburn sessions --id <id> --why` and a click on a Copilot session in the desktop Sessions list now show the session's totals, its prompts, each call with its cost, tokens and time, its tool steps in order with failed steps marked, each helper run with its own steps, and findings, all from stored session data and without writing to the cache.
@@ -33,7 +33,7 @@ Upgrade note: the first run after updating re-reads all your session history onc
 - **Antigravity shell commands are kept and shown like Claude Code ones.** A shell call now stores its command line, cut at the same length as a Claude Code command, and the folder it ran in, where only its git calls were kept before. The session view shows the command on its step, masked the same way, and `yield` reads the git calls from it with the same results as before. Output and error text are still never stored or shown. Antigravity sessions are read again once; cost and tokens are unchanged.
 - **`codeburn yield` reuses what git answered for a repository that has not changed since the last run.** The answers are kept per repository under CodeBurn's cache folder and dropped as soon as a ref, HEAD, reflog, object, config value or the git version changes, so verdicts are the same as with an empty cache.
 - **The desktop app shows overview figures before yield** and no longer stops a yield that is still working. The pull request list loads only on its own page. A saved figure is labelled with the time it was fetched.
-- **`yield` judges each session where it worked, and is slower on large histories** (about twice as slow in our measurement, 6.5 s to 13.6 s for 30 days on one large history).
+- **`yield` judges each session where it worked, and is slower on large histories** (about twice as slow in our measurement, 5.5 s to 11.9 s for 30 days on one large history).
 - **Claude spend is split per account** and each call is credited to the account active at its time.
 
 ### Fixed
@@ -72,7 +72,7 @@ Upgrade note: the first run after updating re-reads all your session history onc
 - **`ps` and `lsof` are started by full system path,** and `agy` starts in the home or temp folder with a limited environment.
 
 ### Speed
-Reports, `status` and the desktop app's period switches are faster than in 0.9.28 on a large history; the menu bar refresh is unchanged. Slower: the first start after updating re-reads history once (see the upgrade note), and `yield` takes about twice as long (6.5 s to 13.6 s for 30 days on one large history). A quadratic lookup in Antigravity status-line parsing is removed. Thanks @ibarsi.
+Measured on one large history, this release against 0.9.28: the week report 3.3 s to 2.6 s, the whole-history report 12.6 s to 11.4 s, `status` 2.7 s to 2.3 s, and desktop period switches 17.5 s to 9.6 s (6 months) and 33.5 s to 19.9 s (lifetime). The menu bar refresh is unchanged. Slower: the first start after updating (see the upgrade note); reading a history from empty, 79 s to 93 s; and `yield`, about twice as long (5.5 s to 11.9 s for 30 days), which also makes the desktop yield panel arrive later. A quadratic lookup in Antigravity status-line parsing is removed. Thanks @ibarsi.
 
 ### Fixed (other)
 - **The background helper no longer runs out of memory on the Lifetime tab** of a very large history after other periods were opened. The menu bar and desktop app recovered by themselves, at the cost of one slow load. (#2079)
