@@ -1853,4 +1853,35 @@ skipUnlessSqlite('opencode provider - session totals beside turns without usage'
     expect(withExtraTurn.map((c) => [c.tools, sumTokens([c])])).toEqual([[['Bash'], 0]])
     expect(fullCopy).toEqual([])
   }, 20_000)
+
+  it.each([
+    ['opencode', () => createOpenCodeProvider(tmpDir)],
+    ['kilo-code', () => createKiloCodeProvider(tmpDir)],
+  ] as const)('%s adds the session totals once only when the copy counted first recorded no usage', async (_name, makeProvider) => {
+    const copies: Record<string, [object, object]> = {
+      ses_first_usage: [used, {}],
+      ses_second_usage: [{}, used],
+      ses_both: [used, used],
+      ses_neither: [{}, {}],
+    }
+    const paths = ['a', 'b'].map((d) => createV2TestDb(join(tmpDir, d)))
+    paths.forEach((path, i) => withTestDb(path, (db) => {
+      createSessionPartTable(db)
+      for (const [id, pair] of Object.entries(copies)) {
+        insertV2Session(db, id)
+        setV2Totals(db, id, 0.01, 1_000, 100)
+        db.prepare(`UPDATE session_v2 SET tokens_cache_read = 0 WHERE id = ?`).run(id)
+        insertV2Message(db, `${id}-1`, id, 'assistant', 1, 1700000000100, { model: MODEL, content: [], ...pair[i]! })
+        insertSessionPart(db, `${id}-p`, `${id}-1`, id, 0, bash)
+      }
+    }))
+
+    const provider = makeProvider()
+    const seen = new Set<string>()
+    for (const id of Object.keys(copies)) {
+      const calls = [...await collectCalls(provider, paths[0]!, id, seen), ...await collectCalls(provider, paths[1]!, id, seen)]
+      expect(sumTokens(calls), id).toBe(1_100)
+      expect(calls.filter((c) => c.deduplicationKey.endsWith(':session-level')).length, id).toBe(id === 'ses_first_usage' || id === 'ses_both' ? 0 : 1)
+    }
+  }, 20_000)
 })

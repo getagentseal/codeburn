@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 
-import { buildAssistantCall, sanitize, type MessageData, type PartData } from './session-message.js'
+import { buildAssistantCall, markSeenUsage, recordsUsage, sanitize, type MessageData, type PartData } from './session-message.js'
 import type { SessionSource, SessionParser, ParsedProviderCall } from './types.js'
 
 // OpenCode 1.1+ stores sessions as file-based JSON instead of a SQLite DB:
@@ -147,6 +147,7 @@ export function createOpenCodeFileSessionParser(
         if (!call) continue
 
         seenKeys.add(dedupKey)
+        markSeenUsage(seenKeys, dedupKey, recordsUsage(data))
         yield call
       }
     },

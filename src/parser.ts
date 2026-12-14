@@ -16,6 +16,7 @@ import { CLI_TOOL_NAMES, copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
 import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, resetAntigravitySideData, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
+import { markSeenUsage } from './providers/session-message.js'
 import { claudeDesktopSourceId, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { kimicodeLineageForSource } from './providers/kimicode.js'
 import { isSqliteBusyError } from './sqlite.js'
@@ -4283,10 +4284,16 @@ export async function parseProviderSources(
   // Parser dedup: cross-provider keys + cached file keys.
   // Separate from seenKeys so parsing doesn't suppress query-time output.
   const parserDedup = new Set(seenKeys)
+  const marksUsage = providerName === 'opencode' || providerName === 'kilo-code'
   for (const { cached } of unchangedSources) {
     for (const turn of cached.turns) {
       for (const call of turn.calls) {
         parserDedup.add(call.deduplicationKey)
+        if (marksUsage) {
+          const u = call.usage
+          markSeenUsage(parserDedup, call.deduplicationKey, Boolean(u.inputTokens || u.outputTokens || u.reasoningTokens
+            || u.cacheReadInputTokens || u.cacheCreationInputTokens || call.costUSD))
+        }
       }
     }
   }

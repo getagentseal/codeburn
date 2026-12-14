@@ -470,7 +470,14 @@ import type { DateRange, ProjectSummary } from './types.js'
 // repeated ones, but neither tool gets a PENDING_REDERIVE_PROVIDER_VERSIONS
 // entry: one would let settled days whose sources are gone shrink to what
 // survives.
-export const DAILY_CACHE_VERSION = 98
+// v99: a turn held both in the OpenCode file store (or another database file)
+// and in an OpenCode or Kilo Code database blocks the session's totals only
+// when the copy counted first recorded usage. A session whose counted copy had
+// none gets its totals back; one whose database copy had none no longer gets
+// them added on top. Recent days are re-derived; older saved days are left as
+// they are, so neither tool gets a PENDING_REDERIVE_PROVIDER_VERSIONS entry,
+// for the same reason as v98.
+export const DAILY_CACHE_VERSION = 99
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
