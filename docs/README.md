@@ -51,6 +51,7 @@ One line per file in this directory, recursively.
 - [providers/droid.md](providers/droid.md) — Factory's Droid CLI.
 - [providers/dsh.md](providers/dsh.md) — DeepSeek's open-source agent harness (`dsh`, npm `@deepseek-ai/dsh`).
 - [providers/forge.md](providers/forge.md) — Forge agent CLI.
+- [providers/freehand.md](providers/freehand.md) — Microsoft's Freehand agent harness (PyPI `freehand-ai`).
 - [providers/gemini.md](providers/gemini.md) — Google Gemini CLI.
 - [providers/goose.md](providers/goose.md) — Block's Goose CLI.
 - [providers/grok.md](providers/grok.md) — Grok Build, xAI's coding CLI.

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- **Freehand sessions are counted.** Usage is read per model call from `~/.freehand/sessions/<id>/log/journal.jsonl` (or `$FREEHAND_HOME`), with the session's folder, title and bash commands. A forked session's copied calls count once. Costs are priced from tokens; Freehand's own figure is used only for a model CodeBurn cannot price.
+
 ## 0.9.29 - 2026-12-14
 
 Upgrade note: the first run after updating re-reads all your session history once and rebuilds saved data (daily, Codex, Antigravity, price and scan-fact caches), so it takes longer than usual, then returns to normal. Past days can change because of the fixes below. On one large history that first start took about 80 s on every surface, and nothing is shown until it finishes.
