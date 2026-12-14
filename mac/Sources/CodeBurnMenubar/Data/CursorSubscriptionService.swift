@@ -109,6 +109,7 @@ enum CursorSubscriptionService {
 
     @MainActor
     static func refresh(deps: Deps = .live) async throws -> QuotaSummary {
+        let since = CapacityDockProviderRefreshInteraction.startedWith ?? CursorSafeStorage.currentGenerations
         let accessToken: String
         let sessionSource: SessionSource
         do {
@@ -118,24 +119,27 @@ enum CursorSubscriptionService {
             let loadAccessToken = deps.loadAccessToken
             let loadCLIAccessToken = deps.loadCLIAccessToken
             let allowPrompt = CapacityDockProviderRefreshInteraction.isUserInitiated
-            let storageSince = CursorSafeStorage.currentGeneration
-            let cliSince = CursorCLISession.currentGeneration
-            let raw = try await Task.detached { () throws -> (String, SessionSource)? in
+            let raw = try await Task.detached { () throws -> (String, SessionSource, unlocked: Bool)? in
                 if let loaded = try loadAccessToken()?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !loaded.isEmpty {
-                    return (try CursorSafeStorage.unlock(loaded, allowPrompt: allowPrompt, since: storageSince), .appDatabase)
+                    let token = try CursorSafeStorage.unlock(loaded, allowPrompt: allowPrompt, for: .cursor, since: since)
+                    return (token, .appDatabase, loaded.hasPrefix(CursorSafeStorage.prefix))
                 }
-                guard let cli = try loadCLIAccessToken(allowPrompt, cliSince)?
+                guard let cli = try loadCLIAccessToken(allowPrompt, since.cli)?
                     .trimmingCharacters(in: .whitespacesAndNewlines), !cli.isEmpty else {
                     return nil
                 }
-                return (cli, .cliKeychain)
+                return (cli, .cliKeychain, false)
             }.value
-            // An explicit disconnect while the read was off the main actor
-            // means the token must not reach a request.
+            // Cursor's own Disconnect while the read was off the main actor
+            // means the token must not reach a request. Grok Bot's Disconnect
+            // can drop the shared Safe Storage consent, which only matters for
+            // a token that consent unlocked.
+            let now = CursorSafeStorage.currentGenerations
             guard let loaded = raw,
-                  CursorSafeStorage.currentGeneration == storageSince,
-                  CursorCLISession.currentGeneration == cliSince else { throw FetchError.noCredentials }
+                  now.cursor == since.cursor,
+                  loaded.1 != .cliKeychain || now.cli == since.cli,
+                  !loaded.unlocked || now.shared == since.shared else { throw FetchError.noCredentials }
             accessToken = loaded.0
             sessionSource = loaded.1
         } catch let error as FetchError {

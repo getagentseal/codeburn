@@ -223,6 +223,7 @@ struct GrokBotSafeStorageTests {
                 try CursorSafeStorage.unlock(
                     token,
                     allowPrompt: allowPrompt,
+                    for: .grokBot,
                     since: since,
                     defaults: TestDefaults.open(suiteName),
                     keychain: keychain.read
