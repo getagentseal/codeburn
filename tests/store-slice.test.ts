@@ -172,6 +172,22 @@ describe('codeburn store (experimental)', () => {
     expect(existsSync(join(foreign, 'store.sqlite-wal'))).toBe(false)
   })
 
+  it('reprice recomputes costs from stored fields: no change on the same prices, report figures after a price change', () => {
+    const cache = join(home, 'c7')
+    json<BuildJson>(cli(['store', 'build', '--provider', 'claude', '--format', 'json'], cache))
+    const same = json<{ calls: number; changed: number }>(cli(['store', 'reprice', '--provider', 'claude', '--format', 'json'], cache))
+    expect(same.calls).toBe(7)
+    expect(same.changed).toBe(0)
+    expect(cli(['price-override', 'claude-sonnet-4-5', '--input', '9', '--output', '99'], cache).status).toBe(0)
+    try {
+      const moved = json<{ changed: number }>(cli(['store', 'reprice', '--provider', 'claude', '--format', 'json'], cache))
+      expect(moved.changed).toBeGreaterThan(0)
+      expectSameDays(cache, join(home, 'r7'), ['--period', 'lifetime'])
+    } finally {
+      expect(cli(['price-override', '--remove', 'claude-sonnet-4-5'], cache).status).toBe(0)
+    }
+  })
+
   it('no other command opens or creates the store, and store is hidden from help', () => {
     const cache = join(home, 'c6')
     for (const args of [

@@ -1024,6 +1024,17 @@ storeCommand
   })
 
 storeCommand
+  .command('reprice')
+  .option('--provider <provider>', 'Provider (only claude for now)', 'claude')
+  .option('--format <format>', 'Output format: text, json', 'text')
+  .action(async (opts) => {
+    assertFormat(opts.format, ['text', 'json'], 'store reprice')
+    assertStoreProvider(opts.provider)
+    await runStore(opts.format, s => s.repriceStore(opts.provider),
+      r => `repriced ${r.calls} calls (${r.changed} changed) in ${r.seconds}s without reading the logs`)
+  })
+
+storeCommand
   .command('status')
   .option('--format <format>', 'Output format: text, json', 'text')
   .action(async (opts) => {

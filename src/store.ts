@@ -7,7 +7,8 @@ import { getSqliteLoadError, isSqliteAvailable } from './sqlite.js'
 import { parseAllSessions } from './parser.js'
 import { dateKey } from './day-aggregator.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
-import { billableOutputTokens, getPricingGenerationKey, loadPricing } from './models.js'
+import { billableOutputTokens, calculateCost, calculateLocalModelSavings, getPricingGenerationKey, loadPricing } from './models.js'
+import type { Speed } from './types.js'
 import { getDailyCacheConfigHash } from './usage-aggregator.js'
 import { toDateString } from './daily-cache.js'
 import type { DateRange } from './types.js'
@@ -256,6 +257,41 @@ function resumDays(db: Db): void {
       GROUP BY c.provider, c.day`)
     db.exec("DELETE FROM days WHERE state = 'pending'")
   })
+}
+
+/// Recomputes every call's cost from its stored fields with the price list now
+/// loaded, the way the Claude reader prices a call, then re-sums the days. The
+/// logs are not read.
+export async function repriceStore(provider: string) {
+  const started = performance.now()
+  const path = storePath()
+  if (!existsSync(path)) throw new StoreError(`no store at ${path}; run \`codeburn store build --provider ${provider}\` first`)
+  await loadPricing()
+  const { db } = openForWrite(path)
+  try {
+    const priceKey = getPricingGenerationKey()
+    const fromPriceKey = readMeta(db)['price_key'] ?? null
+    const rows = db.prepare(`SELECT id, model, speed, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+      cache_write_1h_tokens, web_search_requests, cost FROM calls WHERE provider = ?`).all(provider)
+    const changes: [number, number][] = []
+    for (const r of rows) {
+      const args = [String(r['model']), Number(r['input_tokens']), Number(r['output_tokens']), Number(r['cache_write_tokens']),
+        Number(r['cache_read_tokens']), Number(r['web_search_requests']), String(r['speed']) as Speed, Number(r['cache_write_1h_tokens'])] as const
+      const cost = calculateLocalModelSavings(...args) ? 0 : calculateCost(...args, provider)
+      if (cost !== Number(r['cost'])) changes.push([Number(r['id']), cost])
+    }
+    inWrite(db, () => {
+      const update = db.prepare('UPDATE calls SET cost = ? WHERE id = ?')
+      for (const [id, cost] of changes) update.run(cost, id)
+      db.prepare('UPDATE calls SET price_key = ? WHERE provider = ?').run(priceKey, provider)
+      db.prepare("UPDATE days SET state = 'pending' WHERE provider = ? AND state = 'current'").run(provider)
+      setMeta(db, { price_key: priceKey, settings_key: getDailyCacheConfigHash() })
+    })
+    resumDays(db)
+    return { path, calls: rows.length, changed: changes.length, fromPriceKey, toPriceKey: priceKey, seconds: Math.round((performance.now() - started) / 10) / 100 }
+  } finally {
+    db.close()
+  }
 }
 
 type DayRow = { date: string; calls: number; cost: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; state: string }
