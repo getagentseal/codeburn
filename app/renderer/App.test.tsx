@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   getPlans: vi.fn(),
   getActReport: vi.fn(),
   getYield: vi.fn(),
+  stopYield: vi.fn(),
   getDevices: vi.fn(),
   getDevicesScan: vi.fn(),
   getIdentity: vi.fn(),
@@ -335,7 +336,7 @@ describe('App shortcuts', () => {
     expect(selectedReportMemoKeys('spend', 'week', 'claude', null, 'overview-key'))
       .toEqual(['overview-key', 'spendflow|week|claude|-||'])
     expect(selectedReportMemoKeys('optimize', 'week', 'claude', null, 'overview-key'))
-      .toEqual(['overview-key', 'optimize|week|claude|-||', 'yield|week|claude|-||'])
+      .toEqual(['overview-key', 'optimize|week|claude|-||'])
     expect(selectedReportMemoKeys('models', 'week', 'claude', null, 'overview-key'))
       .toEqual(['models|week|claude|-|false|'])
     expect(selectedReportMemoKeys('compare', 'week', 'claude', null, 'overview-key'))
@@ -376,67 +377,52 @@ describe('App shortcuts', () => {
     expect(mocks.getYield).not.toHaveBeenCalled()
   })
 
-  it('holds yield for a newly selected period until that period overview resolves', async () => {
+  it('never asks for yield by itself, on boot, a period switch or a tool switch', async () => {
     __resetPolledMemo()
-    let resolveWeek!: (value: MenubarPayload) => void
-    const pendingWeek = new Promise<MenubarPayload>(resolve => { resolveWeek = resolve })
-    mocks.getOverview.mockImplementation((period: string) =>
-      period === 'week' ? pendingWeek : Promise.resolve(overviewPayload()))
-    const weekYields = () => mocks.getYield.mock.calls.filter(call => call[0] === 'week')
-
     render(<App />)
-    await waitFor(() => expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all', undefined, true))
+    expect(await screen.findByRole('button', { name: 'Work it out' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('tab', { name: '7D' }))
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('week', 'all'))
-    await act(async () => { await Promise.resolve() })
-    expect(weekYields()).toHaveLength(0)
+    fireEvent.click(screen.getByText('All providers'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Claude' }))
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('week', 'claude'))
+    // Past the prefetch start, which used to warm yield for the new period.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1_700)) })
 
-    await act(async () => { resolveWeek(overviewPayload()) })
-    await waitFor(() => expect(weekYields()).toHaveLength(1))
-    expect(weekYields()[0]).toEqual(['week', 'all', undefined, true])
+    expect(mocks.getYield).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Work it out' })).toBeInTheDocument()
   })
 
-  it('sends one yield for a period left and re-selected within the fresh window', async () => {
+  it('ends a running yield when the period or tool changes, and holds a finished one for its scope', async () => {
     __resetPolledMemo()
-    const installedYield: unknown = await mocks.getYield()
-    const log: string[] = []
-    mocks.getOverview.mockImplementation((period: string) => {
-      log.push(`O:${period}`)
-      if (period === 'week') return new Promise<MenubarPayload>(() => {})
-      return Promise.resolve(overviewPayload()).then(value => { log.push(`Odone:${period}`); return value })
-    })
-    mocks.getYield.mockImplementation((period: string) => {
-      log.push(`Y:${period}`)
-      return Promise.resolve(installedYield)
-    })
-
+    mocks.stopYield.mockResolvedValue(undefined)
+    const answer: unknown = await mocks.getYield()
+    mocks.getYield.mockReset().mockImplementation(() => new Promise(() => {}))
     render(<App />)
-    await waitFor(() => expect(log).toContain('Y:30days'))
-    await act(async () => { await Promise.resolve() })
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Work it out' }))
+    expect(mocks.getYield).toHaveBeenCalledTimes(1)
+    expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all')
     fireEvent.click(screen.getByRole('tab', { name: '7D' }))
-    await waitFor(() => expect(log).toContain('O:week'))
+    await waitFor(() => expect(mocks.stopYield).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('button', { name: 'Work it out' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Work it out' }))
+    expect(mocks.getYield).toHaveBeenLastCalledWith('week', 'all')
+    fireEvent.click(screen.getByText('All providers'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Claude' }))
+    await waitFor(() => expect(mocks.stopYield).toHaveBeenCalledTimes(2))
+
+    mocks.getYield.mockResolvedValue(answer)
+    fireEvent.click(await screen.findByRole('button', { name: 'Work it out' }))
+    expect(await screen.findByRole('button', { name: 'Work it out again' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: '30D' }))
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
-
-    expect(log.filter(entry => entry === 'Y:30days')).toHaveLength(1)
-    expect(log).not.toContain('Y:week')
-    expect(log.indexOf('Odone:30days')).toBeLessThan(log.indexOf('Y:30days'))
-  })
-
-  it('never asks for yield for a newly selected period whose overview timed out', async () => {
-    __resetPolledMemo()
-    mocks.getOverview.mockImplementation((period: string) => period === 'week'
-      ? Promise.reject({ kind: 'timeout', message: 'no output for 600000ms' })
-      : Promise.resolve(overviewPayload()))
-
-    render(<App />)
-    await waitFor(() => expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all', undefined, true))
-
+    expect(await screen.findByRole('button', { name: 'Work it out' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: '7D' }))
-    expect(await screen.findByText("Couldn't read data")).toBeInTheDocument()
-    expect(mocks.getYield.mock.calls.filter(call => call[0] === 'week')).toHaveLength(0)
+    expect(await screen.findByRole('button', { name: 'Work it out again' })).toBeInTheDocument()
+    expect(mocks.getYield).toHaveBeenCalledTimes(3)
+    expect(mocks.stopYield).toHaveBeenCalledTimes(2)
   })
 
   it('reports the newly selected period to main before anything is fetched for it', async () => {
@@ -1082,9 +1068,8 @@ describe('overview idle warming', () => {
       expect(mocks.getSpendFlow.mock.calls.some(call => call[0] === '30days' && call[3] === true)).toBe(true)
       expect(mocks.getModels.mock.calls.some(call => call[0] === '30days' && call[4] === true)).toBe(true)
       expect(mocks.getPlans.mock.calls.some(call => call[0] === '30days' && call[1] === true)).toBe(true)
-      // Yield is polled by the visible Overview itself, so the sweep finds it
-      // already in the memo and skips it — warm either way.
-      expect(hasPolledMemo(reportMemoKey('yield', '30days', 'all'))).toBe(true)
+      // Yield runs only when the user asks for it, never in the sweep.
+      expect(mocks.getYield).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }
@@ -1302,13 +1287,12 @@ describe('freshness: hidden-window polling', () => {
       expect(mocks.getOverview.mock.calls.length).toBe(atHideOverview)
 
       // Back to visible after well over one cadence hidden: an immediate catch-up
-      // refresh fires so the returning view is never stale. The slow yield tier
-      // came due while hidden, so it catches up exactly ONCE, not once per
-      // missed slow interval.
+      // refresh fires so the returning view is never stale. Yield is never on a
+      // timer, so it does not catch up.
       setVisibility('visible')
       await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
       await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-      expect(mocks.getYield.mock.calls.length).toBe(atHideYield + 1)
+      expect(mocks.getYield.mock.calls.length).toBe(atHideYield)
       expect(mocks.getOverview.mock.calls.length).toBeGreaterThan(atHideOverview)
 
       // The resumed timer is single: one cadence adds exactly the baseline count,

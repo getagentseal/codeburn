@@ -267,9 +267,17 @@ export function usePolledInFlight(): boolean {
   return useSyncExternalStore(subscribeInFlight, () => inFlight > 0, () => false)
 }
 
+const clearListeners = new Set<() => void>()
+
+/** Run `listener` whenever the memo is emptied, for results held outside it. */
+export function onPolledMemoClear(listener: () => void): void {
+  clearListeners.add(listener)
+}
+
 /** Test-only: clear the module-level memo between renders so cached results from
  *  one test never bleed into the next. */
 export function __resetPolledMemo(): void {
+  for (const listener of clearListeners) listener()
   memoStore.clear()
   memoSizeChars = 0
   memoEpoch++
@@ -281,6 +289,7 @@ export function __resetPolledMemo(): void {
  *  a later provider/period switch must never paint a payload cached under the OLD
  *  config, which is what stuck the display on the previous currency. */
 export function clearPolledMemo(): void {
+  for (const listener of clearListeners) listener()
   memoStore.clear()
   memoSizeChars = 0
   memoEpoch++

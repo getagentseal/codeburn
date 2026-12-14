@@ -5,11 +5,13 @@ import { CliErrorPanel } from '../components/CliErrorPanel'
 import { ActivityHeatmap } from '../components/ActivityHeatmap'
 import { ChartTip } from '../components/ChartTip'
 import { EmptyNote } from '../components/EmptyState'
+import { YieldAgain, YieldAsk } from '../components/YieldAsk'
 import { ListRow } from '../components/ListRow'
 import { SectionSkeleton } from '../components/Skeleton'
 import { StaleBanner } from '../components/StaleBanner'
 import { DUR, motionEnabled, useBarGrowIn } from '../lib/motion'
 import { useOptimizeSnapshot } from '../hooks/useOptimizeSnapshot'
+import { type YieldOnRequest, useYieldOnRequest } from '../hooks/useYieldOnRequest'
 import { type Polled, usePolled } from '../hooks/usePolled'
 import { asOfLabel, estimatedPortion, formatCompact, formatCount, formatUsd, formatUsdWithCurrency, isEstimatedCost } from '../lib/format'
 import { Usd, sumTokens, tokensOf, useUsdPop } from '../components/Usd'
@@ -22,8 +24,7 @@ import {
   type InvestigationFilters,
 } from '../lib/investigation'
 import { contiguousDailyWindow, dataStartKey, formatChartDate, localDateKey, sliceDailyToPeriod, sliceDailyToRange } from '../lib/period'
-import { ACT_SLOW_MS, YIELD_SLOW_MS } from '../lib/refreshCadence'
-import { reportMemoKey } from '../lib/reportMemoKey'
+import { ACT_SLOW_MS } from '../lib/refreshCadence'
 import { barBucketDays, barLayout, formatAxisMoney, niceTicks, ticksClearOfPeak } from '../lib/chartAxis'
 import { generationHeadline, generationModels, rememberGeneration } from '../lib/generation'
 import { rememberStreak } from '../lib/streak'
@@ -37,7 +38,6 @@ import type {
   OptimizeBlock,
   Period,
   Scope,
-  YieldJsonReport,
 } from '../lib/types'
 import type { OverviewHeadlineSnapshot } from '../lib/overviewSnapshot'
 import { formatCombinedSessionCount, formatSessionCount, sessionCountIsExact, combinedSessionCountHelp, sessionCountHelp } from '../lib/session-count-label'
@@ -190,12 +190,12 @@ function wholeShares(percents: number[]): number[] {
   return whole
 }
 
-function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
-  const report = outcome.data
+function CostPerOutcome({ outcome }: { outcome: YieldOnRequest }) {
+  const report = outcome.running ? null : outcome.report
   let body: React.ReactNode
 
   if (!report) {
-    body = <EmptyNote>{outcome.error ? t('overview.outcome.yieldUnavailable') : t('overview.outcome.correlating')}</EmptyNote>
+    body = <YieldAsk state={outcome} unavailable={t('overview.outcome.yieldUnavailable')} />
   } else if (report.summary.total.sessions === 0 && report.details.length === 0) {
     body = <EmptyNote>{t('overview.outcome.noOutcomes')}</EmptyNote>
   } else {
@@ -235,10 +235,11 @@ function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
 
   return (
     <div className="ov-card ov-panel">
-      <div className="ov-panel-head"><Icon name="scale" /><h3>{t('overview.outcome.title')}</h3><span className="r">{asOfLabel(outcome.lastSuccessAt) ?? t('overview.outcome.yieldChip')}</span></div>
+      <div className="ov-panel-head"><Icon name="scale" /><h3>{t('overview.outcome.title')}</h3><span className="r">{(report && asOfLabel(outcome.at)) ?? t('overview.outcome.yieldChip')}</span></div>
       <div className="ov-panel-body">
         {body}
         <p className="ov-widget-caption">{t('overview.outcome.caption')}</p>
+        {report ? <YieldAgain state={outcome} /> : null}
       </div>
     </div>
   )
@@ -1090,13 +1091,7 @@ export function OverviewContent({
   }, [overview.data, overview.error?.kind])
   const detailsReady = ready && !timeoutBlocked && overview.error?.kind !== 'timeout'
   const actReport = usePolled<ActReportJson>(() => codeburn.getActReport(), [refreshToken], { enabled: detailsReady, memoKey: 'overview-act', cadence: { slowMs: ACT_SLOW_MS } })
-  // The CLI queue is serial and yield can take minutes, so it must never enter ahead of this period and tool's overview.
-  const yieldKey = reportMemoKey('yield', period, provider)
-  const overviewSettled = !overview.loading && (overview.data != null || (overview.error != null && overview.error.kind !== 'timeout'))
-  const [yieldGateKey, setYieldGateKey] = useState<string | null>(null)
-  const nextYieldGateKey = overviewSettled || yieldGateKey === yieldKey ? yieldKey : null
-  if (nextYieldGateKey !== yieldGateKey) setYieldGateKey(nextYieldGateKey)
-  const yieldReport = usePolled<YieldJsonReport>(() => codeburn.getYield(period, provider, undefined, true), [period, provider, refreshToken], { enabled: detailsReady && yieldGateKey === yieldKey, memoKey: yieldKey, cadence: { slowMs: YIELD_SLOW_MS } })
+  const yieldState = useYieldOnRequest(period, provider)
   // Daily tier: the live poll runs --no-optimize, so the coach figures below
   // come from the on-disk scan for this exact scope, with their age on screen.
   const optimizeSnapshot = useOptimizeSnapshot(
@@ -1361,7 +1356,7 @@ export function OverviewContent({
       <SignalsCard signals={signals} />
 
       <div className="ov-analytics-row">
-        <CostPerOutcome outcome={yieldReport} />
+        <CostPerOutcome outcome={yieldState} />
         <RoutingWhatIf routing={data.current.routingWaste} onNavigate={onNavigate} />
       </div>
 

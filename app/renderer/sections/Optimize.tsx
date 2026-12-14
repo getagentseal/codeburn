@@ -2,15 +2,16 @@ import { Fragment, useState } from 'react'
 
 import { CliErrorPanel } from '../components/CliErrorPanel'
 import { EmptyNote } from '../components/EmptyState'
+import { YieldAgain, YieldAsk } from '../components/YieldAsk'
 import { Panel } from '../components/Panel'
 import { SectionSkeleton } from '../components/Skeleton'
 import { SegTabs } from '../components/SegTabs'
 import { StaleBanner } from '../components/StaleBanner'
 import { useOptimizeSnapshot } from '../hooks/useOptimizeSnapshot'
+import { type YieldOnRequest, useYieldOnRequest } from '../hooks/useYieldOnRequest'
 import { type Polled, usePolled } from '../hooks/usePolled'
 import { asOfLabel, formatCompact, formatCount, formatUsd } from '../lib/format'
 import { codeburn } from '../lib/ipc'
-import { YIELD_SLOW_MS } from '../lib/refreshCadence'
 import { reportMemoKey } from '../lib/reportMemoKey'
 import { trackEvent } from '../lib/track'
 import type { CliError, DateRange, FindingClass, MenubarPayload, OptimizeBlock, OptimizeJsonReport, Period, SessionYieldJson, UntrackedReason, WasteAction, YieldEvidence, YieldJsonReport } from '../lib/types'
@@ -73,11 +74,7 @@ export function OptimizeContent({
     [period, provider, range?.from, range?.to, refreshToken],
     { enabled: ready, memoKey: reportMemoKey('optimize', period, provider, range) },
   )
-  const yieldReport = usePolled<YieldJsonReport>(
-    () => range ? codeburn.getYield(period, provider, range) : codeburn.getYield(period, provider),
-    [period, provider, range?.from, range?.to, refreshToken],
-    { enabled: ready, memoKey: reportMemoKey('yield', period, provider, range), cadence: { slowMs: YIELD_SLOW_MS } },
-  )
+  const yieldState = useYieldOnRequest(period, provider, range)
   // This page is the one place the scan is always recomputed on open, so it
   // behaves exactly as it did when the overview poll still carried the block —
   // and its result is what the Overview page's daily figures then read.
@@ -87,7 +84,8 @@ export function OptimizeContent({
   )
   const optimizeBlock: OptimizeBlock | null = optimizeSnapshot.data?.optimize ?? null
   const optimizeAge = asOfLabel(optimizeSnapshot.data?.computedAt ?? null)
-  const yieldAge = asOfLabel(yieldReport.lastSuccessAt)
+  const yieldData = yieldState.running ? null : yieldState.report
+  const yieldAge = yieldData ? asOfLabel(yieldState.at) : null
   const [selectedTab, setTab] = useState<OptimizeTab>('waste')
 
   if (!overview.data) {
@@ -95,7 +93,6 @@ export function OptimizeContent({
     return <SectionSkeleton label={t('spend.optimize.loading.scanning')} rows={5} />
   }
 
-  const yieldData = yieldReport.error ? null : yieldReport.data
   const revertedTotal = yieldData ? formatUsd(yieldData.summary.reverted.costUSD) : '—'
   const abandonedTotal = yieldData ? formatUsd(yieldData.summary.abandoned.costUSD) : '—'
   const options = [
@@ -119,11 +116,11 @@ export function OptimizeContent({
         {tab === 'waste' ? (
           <WasteRows report={optimizeReport} />
         ) : tab === 'reverts' ? (
-          <YieldRows report={yieldReport} category="reverted" empty={t('spend.optimize.reverts.empty')} />
+          <YieldRows state={yieldState} report={yieldData} category="reverted" empty={t('spend.optimize.reverts.empty')} />
         ) : tab === 'abandoned' ? (
-          <YieldRows report={yieldReport} category="abandoned" empty={t('spend.optimize.abandoned.empty')} />
+          <YieldRows state={yieldState} report={yieldData} category="abandoned" empty={t('spend.optimize.abandoned.empty')} />
         ) : tab === 'untracked' ? (
-          <YieldRows report={yieldReport} category="untracked" empty={t('spend.optimize.untracked.empty')} />
+          <YieldRows state={yieldState} report={yieldData} category="untracked" empty={t('spend.optimize.untracked.empty')} />
         ) : (
           <FixesRows block={optimizeBlock} error={optimizeSnapshot.error} />
         )}
@@ -363,18 +360,20 @@ function reasonText(reason: UntrackedReason): string | undefined {
 }
 
 function YieldRows({
+  state,
   report,
   category,
   empty,
 }: {
-  report: Polled<YieldJsonReport>
+  state: YieldOnRequest
+  report: YieldJsonReport | null
   category: SessionYieldJson['category']
   empty: string
 }) {
-  if (report.error || !report.data) return <EmptyNote>{t('spend.optimize.yield.unavailable')}</EmptyNote>
+  if (!report) return <YieldAsk state={state} unavailable={t('spend.optimize.yield.unavailable')} />
 
-  const rows = report.data.details.filter(row => row.category === category)
-  if (!rows.length) return <EmptyNote>{empty}</EmptyNote>
+  const rows = report.details.filter(row => row.category === category)
+  if (!rows.length) return <><EmptyNote>{empty}</EmptyNote><YieldAgain state={state} /></>
 
   return (
     <>
@@ -403,6 +402,7 @@ function YieldRows({
           </div>
         )
       })}
+      <YieldAgain state={state} />
     </>
   )
 }

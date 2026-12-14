@@ -946,6 +946,8 @@ td:first-child { font-size: var(--fs-body); font-weight: var(--fw-medium); }
 .ov-outcome-metrics span { color: var(--mut); font-size: var(--fs-label); line-height: 1.25; }
 .ov-outcome-metrics strong { overflow: hidden; color: var(--ink); font-family: var(--mono); font-size: var(--fs-kpi); font-weight: var(--fw-kpi); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .ov-outcome-split { margin-top: 9px; color: var(--mut); font-size: var(--fs-label); font-variant-numeric: tabular-nums; line-height: 1.4; }
+.yield-ask { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-3); }
+.yield-again { margin-top: var(--sp-3); }
 .ov-priced-chip { flex: 0 0 auto; margin-left: auto; display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 8px; background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); font-size: var(--fs-label); font-weight: var(--fw-kpi); font-variant-numeric: tabular-nums; line-height: 1.4; }
 .ov-workflow-rework { margin-top: 10px; color: var(--mut); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; line-height: 1.4; }
 .ov-workflow-rework strong { color: var(--ink); font-family: var(--mono); font-weight: 600; }
