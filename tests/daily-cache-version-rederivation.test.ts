@@ -585,3 +585,34 @@ describe('tagged model ids re-derive from a v95 cache (v96)', () => {
     expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(1)
   })
 })
+
+describe('Claude ledger rows count once across Desktop roots (v97)', () => {
+  const claudeDay = (date: string, calls: number): DailyEntry => {
+    const base = day(date, calls)
+    return { ...base, calls, providers: { claude: { ...base.providers.grok!, calls } }, models: {} }
+  }
+  const writeV96 = async (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v96.json'), JSON.stringify({
+    version: 96,
+    savingsConfigHash: 'cfg',
+    tzKey: currentTzKey(),
+    lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    days,
+    complete: true,
+    watermarkTrusted: true,
+  }))
+
+  it('re-derives a recent day a v96 build saved with a doubled ledger row', async () => {
+    const recent = toDateString(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000))
+    await writeV96([claudeDay(recent, 2)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [claudeDay(recent, 1)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === recent)?.providers.claude?.calls).toBe(1)
+  }, 30_000)
+
+  it('keeps every call of a settled day whose transcripts are gone', async () => {
+    const settled = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+    await writeV96([claudeDay(settled, 5)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [claudeDay(settled, 3)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === settled)?.providers.claude?.calls).toBe(5)
+    expect(hydrated.pendingRederive).toBeUndefined()
+  }, 30_000)
+})

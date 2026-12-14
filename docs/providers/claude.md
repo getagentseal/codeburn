@@ -4,7 +4,7 @@ Anthropic Claude Code CLI and Claude Desktop's local agent mode.
 
 - **Source:** `src/providers/claude.ts`
 - **Loading:** eager (`src/providers/index.ts:1`)
-- **Test:** `tests/providers/claude-cowork-ledger.test.ts` and `tests/providers/claude-cowork-ledger-readonly.test.ts`, plus `tests/parser-claude-cwd.test.ts`, `tests/parser-filter.test.ts`, and `tests/parser-mcp-inventory.test.ts`.
+- **Test:** `tests/providers/claude-cowork-ledger.test.ts`, `tests/providers/claude-cowork-ledger-readonly.test.ts` and `tests/providers/claude-cowork-ledger-roots.test.ts`, plus `tests/parser-claude-cwd.test.ts`, `tests/parser-filter.test.ts`, and `tests/parser-mcp-inventory.test.ts`.
 
 ## Where it reads from
 
@@ -57,6 +57,12 @@ classification, and a ledger call is dropped only when its model, token
 counts, and timestamp match a transcript call within 30 seconds. This keeps
 the request counted once while retaining it when the transcript is later
 deleted.
+
+The same ledger file can sit under more than one Desktop root, for example a
+copy left behind when Desktop moves its data. A record found at the same path
+below each root, with the same session, timestamp, model and token counts,
+counts once, from the first root in the order listed above. As within one
+file, the recorded cost is not compared.
 
 ## Parser
 

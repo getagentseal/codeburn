@@ -454,7 +454,15 @@ import type { DateRange, ProjectSummary } from './types.js'
 // the same estimated mark; before, a prefix match could price it from an older
 // family's row. Only cost and the estimated share move; call
 // counts are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 96
+// v97: a Claude Desktop usage-ledger row found under more than one Desktop root
+// counts once instead of once per root. Recent days are re-derived with one
+// count per row; older saved days are left as they are. Calls fall, but claude
+// gets no PENDING_REDERIVE_PROVIDER_VERSIONS entry: one would let a single-root
+// user's settled days whose transcripts are gone shrink to what survives. The
+// new Windows roots (v95) never reached a release before this, so no released
+// build saved a doubled day from them; an identical ledger under both macOS
+// roots keeps its older saved days as they were.
+export const DAILY_CACHE_VERSION = 97
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
