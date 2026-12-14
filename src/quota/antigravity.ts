@@ -218,7 +218,16 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
       release()
       throw error
     }
-    if (child.pid) started?.(child.pid)
+    if (child.pid) {
+      try {
+        started?.(child.pid)
+      } catch (error) {
+        release()
+        signal('SIGKILL')
+        child.stdout?.destroy(); child.stderr?.destroy()
+        throw error
+      }
+    }
     const stop = setTimeout(() => { timedOut = true; stopThenKill() }, limits.stopAfterMs)
     const giveUp = setTimeout(() => finish(-1), limits.stopAfterMs + limits.killAfterMs + 1_000)
     const finish = (code: number) => {
