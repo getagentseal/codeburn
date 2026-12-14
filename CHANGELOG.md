@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.29 - 2026-12-14
+
+Upgrade note: the first run after updating re-reads all your session history once and rebuilds saved data (daily, Codex, Antigravity, price and scan-fact caches), so it takes longer than usual, then returns to normal. Past days can change because of the fixes below. On one large history that first start took about 80 s on every surface, and nothing is shown until it finishes.
+
 ### Added
 - **Copilot sessions open in the session view.** `codeburn sessions --id <id> --why` and a click on a Copilot session in the desktop Sessions list now show the session's totals, its prompts, each call with its cost, tokens and time, its tool steps in order with failed steps marked, each helper run with its own steps, and findings, all from stored session data and without writing to the cache.
 - **Copilot CLI sessions carry their tool steps, folder, branch and title.** CLI tools take the common names (`view` is `Read`, `edit` is `Edit`, `create` is `Write`), so the tool breakdown shows those names. Each tool request is kept in order with the file `view`, `edit`, `create` and `read_file` name or the command `bash` runs, as Claude Code's are. Each step keeps when it started, how long it ran, the length of its result and, when it failed, a fixed label (`denied`, `failure`, `non-zero exit` with the exit code); edits and creates add the lines they changed. Sessions take their working directory and each call its git branch from the journal, a title from the store summary or the workspace name, and a call its request time from its store row. A helper call is one whose message names its agent, typed by the run that started it, and a call the user aborted reads as interrupted. Result text and error messages are never stored. `codeburn yield` now judges Copilot CLI sessions by their folder and `git commit` calls, where it left them untracked before. Sync now sends the last part of a Copilot CLI session's folder as its project name, as it does for other tools that record a folder, and Copilot edits count in the reworked-files list. Calls, tokens, cost and plan credits are unchanged; categories, retries and one-shot counts move, and saved days are recalculated once.
@@ -11,11 +15,26 @@
 - **Antigravity sessions carry a title, a working directory and more step detail.** The title comes from Antigravity's conversation summary store (its title, else the generated summary title), cut to 200 characters like a Claude Code title. The working directory is the workspace folder the conversation recorded. Edits and writes count the lines they added and removed. In the session view each model and tool step shows how long it ran, a file read shows the size its result recorded, a failed or stopped step shows its exit code and a fixed cause (`non-zero exit`, `timed out`, `step error`, `canceled`, `interrupted`), and idle gaps and slow model calls are found. Only numbers and fixed labels are stored; tool output and error text are not.
 - **Antigravity sessions started through Orca are counted on macOS.** Orca keeps them in `~/Library/Application Support/orca/antigravity-chat/antigravity-acp` and `~/Library/Application Support/orca/agy-sessions/<session-hash>`, outside `~/.gemini`, so their usage was missing from every report. A conversation present in more than one folder is still counted once.
 - **`codeburn yield` says how strong the proof behind each verdict is.** Each session row in the JSON carries `evidence`: `recorded` (git reported the commit from the session's own command), `confirmed` (the commit message matched and the command printed the commit's id), `commit-call` (the commit message matched), `edited-files` (the session edited at least half of the commit's files), `family` (a helper or parent session made the commits) or `time-window` (a commit landed while the session was active). The summary gains `byEvidence` totals on the productive, reverted and abandoned buckets. The text report prints shipped spend as proven, matched and inferred; the desktop app shows that split on Overview, the word on each Optimize row, and a "Could not judge" tab with the reason for each session. Shell commands are kept up to 16,000 characters so a long commit command is read whole, and Claude sessions are read again once to pick up the commit ids.
+- **`codeburn claude-accounts` lists, adds, removes and renames the Claude accounts.** `quota` shows one block per account, remembers every account it has seen, keeps the last reading when a live one fails, and says plainly why a tool has no reading. The listed folders are also the ones the usage reports read.
+- **Antigravity quota also reads `agy usage`** when no local server gives windows, at most once every five minutes. The macOS menu bar runs `agy -p /usage` only on a refresh you start yourself.
+- **`codeburn act set-retention <days>` and `clear-retention`** set how long Claude Code keeps transcripts, journaled and undoable with `act undo`. Thanks @uttamdeb.
+- **`codeburn share --host <address>`** binds the share server to one network interface. Thanks @xc0derx.
+- **Russian ruble** as a display currency. Thanks @khosta77.
+- **Goose** reads its usage ledger for per-call dates and cache tokens. Thanks @uttamdeb.
+- **OpenCode 2.4+ tool calls** are read from the `session_part` table. Thanks @goul4rt.
+- **The reasoning effort each Claude and Codex call ran under** is recorded. Thanks @uttamdeb.
+- **Kimi Code sessions in managed workspaces** are counted.
+- **Claude Desktop sessions are found in the Windows `Claude-Data` and `Claude-3p` folders.** Thanks @Enclavet.
+- **A new CodeBurn logo** on the desktop app, the Mac menu bar, the Windows tray, the VS Code extension, the GNOME panel and the dashboard. The Linux launcher icon ships in standard sizes.
+- **Large exports are written in pieces**, and the export format is documented.
 
 ### Changed
 - **Antigravity reads more of each conversation.** A conversation with no recorded folder is placed in the folder its commands ran in most often, else the folder holding the files it edited, wrote or read. A prompt whose only model call failed (quota or service unavailable) now counts as a turn with one call of no tokens and no cost, labelled with the error's kind. The last call of a run you cancelled is marked interrupted, and a command step in the session view shows the size of its result. Cost and tokens are unchanged; call and turn counts of past days are recalculated once.
 - **Antigravity shell commands are kept and shown like Claude Code ones.** A shell call now stores its command line, cut at the same length as a Claude Code command, and the folder it ran in, where only its git calls were kept before. The session view shows the command on its step, masked the same way, and `yield` reads the git calls from it with the same results as before. Output and error text are still never stored or shown. Antigravity sessions are read again once; cost and tokens are unchanged.
 - **`codeburn yield` reuses what git answered for a repository that has not changed since the last run.** The answers are kept per repository under CodeBurn's cache folder and dropped as soon as a ref, HEAD, reflog, object, config value or the git version changes, so verdicts are the same as with an empty cache.
+- **The desktop app shows overview figures before yield** and no longer stops a yield that is still working. The pull request list loads only on its own page. A saved figure is labelled with the time it was fetched.
+- **`yield` judges each session where it worked, and is slower on large histories** (about twice as slow in our measurement, 5.5 s to 11.9 s for 30 days on one large history).
+- **Claude spend is split per account** and each call is credited to the account active at its time.
 
 ### Fixed
 - **Antigravity marks failed steps of every tool and links helpers it cannot read.** A step that ended in error now counts as failed for any tool, not only edits, writes, reads and shell commands, and a shell command's non-zero exit code is read also when its result wraps the older typed step. The plan list (`update_steps`) now classifies as a plan list and background tasks (`manage_task`) no longer do. A helper conversation that can only be read while Antigravity is open is linked to its parent through the summary store or the parent's helper list. Cost, tokens and call counts are unchanged; Antigravity sessions are read again once and saved days are recalculated once.
@@ -30,6 +49,41 @@
 - **Antigravity sessions get real turns and edit turns.** A turn now starts at each prompt and holds every call after it, labelled with that prompt, instead of one turn per model call all labelled with the conversation's first prompt, so turn counts, activity types and cost per activity are right. Edit, write, read and shell tools count under their common names, so edit turns, retries and one-shot rate are filled. Skills loaded through either file-read tool are counted whichever argument holds the path, and so are helpers started without a `Subagents` list. Models, cost, tokens and call counts are unchanged. Antigravity sessions are read again once and saved days are recalculated once.
 - **Antigravity counts failed attempts and context compactions.** Tokens spent on attempts that failed and were retried now add to their call, and each context-compaction summary counts as a call of its own, so Antigravity totals rise. A generation or compaction that a forked or battle-mode copy of a conversation inherited counts once, in the parent; if the parent is gone, the copy keeps it. Saved days are recalculated once.
 - **DeepSeek V4.1 Flash is priced at DeepSeek's own rate online too.** `deepseek-v4.1-flash` and `deepseek/deepseek-v4.1-flash` now price through DeepSeek's `deepseek-flash` row ($0.30 input, $1.20 output, $0.006 cache hit) with the live list as well as offline; online they took a reseller's $0.01 input rate before. Cache writes for it are now free, as DeepSeek charges nothing for them. Reseller paths (`openrouter/...`) and the `-fast` variants keep their own rates, and reports keep the name the tool logged (`deepseek-v4.1-flash`, or `DeepSeek-V4.1-Flash` from resellers).
+
+### Fixed (money and counts)
+- **OpenCode and Kilo Code session totals.** A session whose turns hold parts but no usage keeps its token and cost totals. A turn that another source already counted blocks the totals only when the copy that was counted recorded usage. A recovered session total beside existing calls adds its tokens and cost but is no longer counted as a call of its own, so call counts fall for those sessions.
+- **Claude Desktop usage is counted once across folders.** A usage ledger record found under more than one Desktop folder (same session, time, model and tokens) counts once.
+- **Prices of speed-tier and `:thinking` ids.** A speed id (`-fast`, `-priority`, `-ultrafast`) is priced from its own row in any letter case or under its maker's prefix, else from its base row at that speed's published multiplier, and marked estimated where the base row publishes none. A `:thinking` id costs what its untagged id costs; before, it could be priced from an older model family's row. A price, alias or discount you set for the base id now applies to these ids in every spelling.
+- **The estimated mark on a fast call** follows the tier and long-prompt rates the cost was billed at, so which fast calls show `~` changes for some.
+- **Models with only a `tiered_pricing` row are priced.** Qwen on `dashscope/`, `qwencloud/` and `qwen_ai_platform/` and four `volcengine/doubao-seed-2-0-*` rows cost $0 before. Thanks @lumpen-mya.
+- **Pull request rows.** A sub-agent's work is listed under its own pull request, and a session keeps its Claude account, also when a period is cut to a date range or a pick of days. Pull request row counts can rise in periods where sub-agents worked on a pull request of their own; totals do not change.
+- **Cursor and Antigravity shell commands are split on newlines**, and Bash parsing treats a newline as a separator. Thanks @goranai.
+- **Cached Antigravity calls are repriced** and its local server is found when the token is not on the command line. Thanks @cu-min.
+- **A report filtered to one provider shows rebuilt days** right after an upgrade, and session history that exists only in the cache is kept.
+- **Two projects that share a picker label are told apart** in the desktop app.
+- **A saved status answer is brought up to now:** its generated time, live sessions list and today's timeline no longer stop at the time it was saved.
+- **Saved data is never written over another process's file.** An adopted daily cache is saved only when no other process saved one first.
+- **Saved days after the price list refresh.** Days that still have their session files are re-derived once at the refreshed list, so GPT-6.3 Astra and any model whose rate moved show the new cost. A settled day whose session files are gone keeps the cost it was saved with.
+
+### Privacy
+- **After Disconnect in the menu bar, Cursor and Grok Bot read, prompt, store and send nothing,** including a sign-in read that began before Disconnect. Thanks @yishu-ziyu.
+- **A Deny on the Cursor Keychain prompt ends the read** with no second prompt. Thanks @mvanhorn. The menu bar reads the cursor-agent CLI session only behind the Retry or Reconnect consent gate, and the desktop app unlocks Cursor's stored sign-in for Grok Bot quota only on a user action. Thanks @yishu-ziyu.
+- **The session view masks a secret even when a length cut falls inside it.**
+- **`ps` and `lsof` are started by full system path,** and `agy` starts in the home or temp folder with a limited environment.
+
+### Speed
+Measured on one large history, this release against 0.9.28: the week report 3.3 s to 2.6 s, the whole-history report 12.6 s to 11.4 s, `status` 2.7 s to 2.3 s, and desktop period switches 17.5 s to 9.6 s (6 months) and 33.5 s to 19.9 s (lifetime). The menu bar refresh is unchanged. Slower: the first start after updating (see the upgrade note); reading a history from empty, 79 s to 93 s; and `yield`, about twice as long (5.5 s to 11.9 s for 30 days), which also makes the desktop yield panel arrive later. A quadratic lookup in Antigravity status-line parsing is removed. Thanks @ibarsi.
+
+### Fixed (other)
+- **The background helper no longer runs out of memory on the Lifetime tab** of a very large history after other periods were opened. The menu bar and desktop app recovered by themselves, at the cost of one slow load. (#2079)
+- **MiniMax M4 reports a 1M context window from the first turn.**
+- **GNOME panel popup works again on GNOME Shell 51.** Thanks @oEscal.
+- **Failed Codex cache writes and expired temp files are cleaned up.** Thanks @levelupself.
+- **Retry and a new Claude login clear a stored rate-limit block**, and Kimi quota finds the per-install credential file.
+
+### Thanks
+Merged contributions from @uttamdeb, @goul4rt, @yishu-ziyu, @pratyushdeosingh, @lumpen-mya, @xc0derx, @levelupself, @oEscal, @ibarsi, @khosta77, @cu-min, @goranai, @mvanhorn and @Enclavet. Dependabot bumped ws, cross-spawn, hono, cookie and other packages.
+
 
 ## 0.9.28 - 2026-11-07
 

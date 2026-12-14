@@ -634,3 +634,29 @@ describe('speed-id settings and estimated marks re-derive from a v101 cache (v10
     expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(1)
   })
 })
+
+describe('a refreshed price list re-derives from a v102 cache (v103)', () => {
+  const writeV102 = async (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v102.json'), JSON.stringify({
+    version: 102,
+    savingsConfigHash: 'cfg',
+    tzKey: currentTzKey(),
+    lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    days,
+    complete: true,
+    watermarkTrusted: true,
+  }))
+
+  it('re-derives a settled day a v102 build priced, instead of adopting it', async () => {
+    const date = toDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
+    await writeV102([day(date, 3)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [day(date, 1)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(1)
+  })
+
+  it('keeps the saved cost of a settled day whose transcripts are gone', async () => {
+    const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+    await writeV102([day(date, 3)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(3)
+  })
+})
