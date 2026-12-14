@@ -426,6 +426,8 @@ function cliErrorProps(err: unknown, argv: readonly string[] | undefined, starte
 export type Deps = {
   spawnCli: (args: string[], opts?: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority; stale?: () => boolean }) => Promise<unknown>
   spawnCliAction: (args: string[], opts?: { timeoutMs?: number }) => Promise<ActionResult>
+  /** End the running `yield` process, if any. */
+  stopYield?: () => void
   resolveCodeburnPath: () => string | null
   getQuota: typeof getQuota
   /** Forward cold-start scan-progress events to the renderer splash. */
@@ -836,6 +838,10 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       ...projectArgs(),
       ...rangeArgs(vRange(range)),
     ], 3),
+    'codeburn:stopYield': async () => {
+      deps.stopYield?.()
+      return { ok: true, value: null }
+    },
     'codeburn:getSpendFlow': run((period: string, provider: string, range?: DateRange) => [
       'spend', '--format', 'flow-json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),

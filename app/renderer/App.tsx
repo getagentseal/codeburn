@@ -11,6 +11,7 @@ import { SplashThenNudge } from './components/StarNudge'
 import { UpdateBanner } from './components/UpdateBanner'
 import { rangeLabel, TopBar } from './components/TopBar'
 import { Window } from './components/Window'
+import { stopYield } from './hooks/useYieldOnRequest'
 import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoSavedAt, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
 import { readDailyBudget } from './lib/budget'
 import { asOfLabel, formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
@@ -191,7 +192,6 @@ export function selectedReportMemoKeys(
   if (section === 'optimize') return [
     activeOverviewKey,
     reportMemoKey('optimize', period, provider, range),
-    reportMemoKey('yield', period, provider, range),
   ]
   if (section === 'models') return [reportMemoKey('models', period, provider, range, 'false')]
   if (section === 'compare') return [reportMemoKey('comparemodels', period, provider, range)]
@@ -472,6 +472,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   useLayoutEffect(() => {
     void codeburn.setSelection?.(period, provider, rangeFrom && rangeTo ? { from: rangeFrom, to: rangeTo } : undefined).catch(() => {})
   }, [period, provider, rangeFrom, rangeTo])
+  useEffect(() => stopYield, [period, provider, rangeFrom, rangeTo])
   const activeOverviewKey = overviewMemoKey(provider, period, customRange, claudeConfigSource, scope, new Date())
   // Provider membership is period/range-specific. Keep the catalog tied to the
   // exact unscoped local overview that produced it so a scoped view cannot leak
@@ -729,10 +730,6 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         {
           key: reportMemoKey('models', targetPeriod, provider, null, 'false'),
           load: () => codeburn.getModels(targetPeriod, provider, false, undefined, true),
-        },
-        {
-          key: reportMemoKey('yield', targetPeriod, provider),
-          load: () => codeburn.getYield(targetPeriod, provider, undefined, true),
         },
         {
           key: reportMemoKey('plans', targetPeriod),
