@@ -30,7 +30,7 @@ const FILE_PROVIDERS: Record<string, string[]> = {
   'amp.ts': ['amp'],
   'claude.ts': ['claude'],
   'cline-cli.ts': ['cline-cli'],
-  'codebuff.ts': ['codebuff'],
+  'codebuff.ts': ['codebuff', 'freebuff'],
   'command-code.ts': ['command-code'],
   'codewhale.ts': ['codewhale'],
   'codex.ts': ['codex'],
