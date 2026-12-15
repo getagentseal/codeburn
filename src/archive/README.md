@@ -1,5 +1,39 @@
 # Archive internals
 
+## Consumer inventory
+
+`status --format menubar-json` emits the `MenubarPayload` in
+`src/menubar-json.ts`. The Electron menu bar and Windows tray consume the
+headline and compact breakdowns below; the desktop renderer consumes the same
+payload through `/api/usage` (and `/api/devices` for combined scope), but asks
+for a period/provider/range independently and uses the additional detail rows.
+The level is the lowest archive fact needed to produce the value.
+
+| Payload field(s) | Menu bar | Desktop main views / request | Level; tools included | Claude archive coverage |
+| --- | --- | --- | --- | --- |
+| `generated`, `current.label`, `currency` | Display stamp, period and currency | Overview hero; `/api/usage?period=&provider=&from=&to=` | request/display | Can today (metadata; currency is outside the log). |
+| `current.cost`, `calls`, `sessions`, `sessionCountBasis`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `cacheHitPercent`, `codexCredits`, `estimatedCostUSD`, `costBasis` | Headline card | Overview hero and token cards; same request with optional `combined` device totals | call; all discovered tools, Claude rows exact | Can today for Claude calls and usage; credits and estimate/basis are provider/accounting additions, not Claude log facts. |
+| `periodTotals`, `streak`, `history.daily[]` (`date`, `cost`, `savingsUSD`, `calls`, token fields, `topModels[]`) | Trend, streak and period switching where supported | Overview chart, heatmap and period headline; period totals prevent mixed generations | day/call; all tools in the selected query | Can today for Claude `days` and calls; savings is a pricing/config derivation. |
+| `current.providers`, `providerDetails[]` (id/label/cost/calls/usage/exclusion/tokens/sessions) | Provider picker and split | Overview provider filter and provider cards; request changes `provider` | call/session; all tools, grouped by provider | Can today for Claude; other tools require their adapter. |
+| `current.topModels[]` (cost, calls, savings, optional token counts) | Model glance | Overview Models table (all rows; period/provider request) | call | Can today for Claude model and usage; savings baseline is a small addition to translator/pricing inputs. |
+| `current.topActivities[]`, `oneShotRate`, `modelEfficiency[]`, `workflow`, `topReworkedFiles[]` | Compact activity/efficiency hints | Overview activity, workflow and rework cards; same `/api/usage` request | turn/call; Claude and all providers with parser support | Can today for Claude turns, edit tools and calls; correction timing is a small addition (persist turn-to-turn timestamps). |
+| `current.topProjects[]` and nested `sessionDetails[]`, `current.topSessions[]` | Top-project/session glance | Overview/Spend project and session drill-down | session/call/day | Can today for Claude cwd/session/date and calls; project checkout identity is a small addition to source metadata. |
+| `current.tools[]`, `skills[]`, `subagents[]`, `mcpServers[]` | Tooling summary | Spend tooling tables and desktop breakdowns | tool use/turn | Can today for Claude tool-use names and paths. Skills, subagents and MCP attribution need a small addition: retain their source metadata as typed tool-use attributes. |
+| `current.localModelSavings`, `retryTax`, `routingWaste`, `unpricedModels`, `pricingCoverage` | Savings/quality hints | Overview efficiency, routing and pricing warnings | call/turn/model | Cannot be recovered from Claude archive alone: requires current pricing/config and classifier/retry derivations; archive can supply the underlying calls. |
+| `current.pullRequests`, `byBranch`, `identities` | Optional badges/splits | Overview PR, branch and account panels; same request, PRs can be disabled | turn/session/call | Cannot today: Claude lines may contain evidence, but no archive query facts or stable translator output exists for these. Small addition: typed attribution rows keyed to the archived line. |
+| `optimize` (`findingCount`, `savingsUSD`, `topFindings[]`) and `plugins` | Findings badge | Optimize view; plugins are rendered only by known clients | session/project/request | Cannot today: findings depend on live config/files and plugin output, not transcript facts. |
+| `liveSessions`, `stale`, `hydration` | Live/progress freshness indicators | Overview freshness banner and live-session display | request/session | Cannot today from a completed archive: these are live filesystem/serve state. |
+| `cursorSync`, `claudeConfigs` | Provider/config controls | Settings/provider controls | request/device | Cannot today: machine configuration, not Claude transcript content. |
+| `history.timeline`, `combined`, `combinedDevices`, `telemetrySnapshot` | Not used | Timeline chart; combined device cards/details; telemetry event | turn/day/device/request | Cannot today from Claude archive alone: timeline can be derived as a small addition from turn timestamps, while device and telemetry values are external aggregation. |
+
+Archive facts currently translated for Claude are: session id and cwd,
+prompt-line turn number, assistant message/call id, model and token usage,
+tool-use id/name/path, edit classification, errors, timestamp and day. Every
+kept JSONL line remains available for `show`, so prompt/reply text and metadata
+are archived even when no compact database column exists. The archive has no
+Claude-specific fact today for PR/branch/identity attribution or the
+optimization/plugin/configuration surfaces.
+
 An archive consists of `archive.sqlite` and `archive.sqlite.frames` in the
 archive cache directory. Keep them together. The SQLite database holds the
 frame index, shared blobs, source checkpoints and query tables. Each nonempty
