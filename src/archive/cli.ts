@@ -4,7 +4,7 @@ import type { Writable } from 'node:stream'
 import { getDateRange, parseDateRangeFlags, PERIODS } from '../cli-date.js'
 import { readConfig } from '../config.js'
 import { toDateString } from '../daily-cache.js'
-import { setFlatRateModels, setFlatRateRemoved, setLocalModelSavings, setModelAliases, setPriceDiscounts, setPriceOverrides, setProxyPaths } from '../models.js'
+import { loadPricing, setFlatRateModels, setFlatRateRemoved, setLocalModelSavings, setModelAliases, setPriceDiscounts, setPriceOverrides, setProxyPaths } from '../models.js'
 import { shadowSettings } from '../shadow/capture.js'
 import { readShadowStatus } from '../shadow/stats.js'
 import { isSqliteBusyError } from '../sqlite.js'
@@ -49,6 +49,7 @@ export async function run(command: string, args: string[], output: Writable = pr
   }
   if (command === 'build' || command === 'verify') {
     const config = await readConfig()
+    await loadPricing({ localOnly: true })
     setModelAliases(config.modelAliases ?? {})
     setPriceOverrides(config.priceOverrides ?? {})
     setPriceDiscounts(config.discounts ?? {})

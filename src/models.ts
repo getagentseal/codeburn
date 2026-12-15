@@ -600,7 +600,7 @@ function setPricingCache(pricing: Map<string, ModelCosts>, tiered: Map<string, M
   priceMemo.clear()
 }
 
-export async function loadPricing(): Promise<void> {
+export async function loadPricing(options?: { localOnly?: boolean }): Promise<void> {
   const cached = await loadCachedPricing()
   if (cached) {
     setPricingCache(mergeSnapshotFallbacks(cached.pricing), cached.tiered)
@@ -610,7 +610,7 @@ export async function loadPricing(): Promise<void> {
   // Test-only escape hatch, set for the whole suite in
   // tests/setup/env-isolation.ts: skip the live LiteLLM fetch and price purely
   // off the bundled snapshot, so an upstream reprice can't turn tests red.
-  if (process.env['CODEBURN_PRICING_SNAPSHOT_ONLY']) {
+  if (options?.localOnly || process.env['CODEBURN_PRICING_SNAPSHOT_ONLY']) {
     livePricingTimestamp = null
     setPricingCache(mergeSnapshotFallbacks(new Map()), new Map())
     return

@@ -4,7 +4,7 @@ import type { ArchiveProgress } from '../archive/plan.js'
 import { readConfig } from '../config.js'
 import { availableParallelism, constants, setPriority } from 'node:os'
 import {
-  setFlatRateModels, setFlatRateRemoved, setLocalModelSavings, setModelAliases,
+  loadPricing, setFlatRateModels, setFlatRateRemoved, setLocalModelSavings, setModelAliases,
   setPriceDiscounts, setPriceOverrides, setProxyPaths,
 } from '../models.js'
 import { isSqliteBusyError } from '../sqlite.js'
@@ -56,6 +56,7 @@ async function main() {
     Intl.DateTimeFormat(undefined, { timeZone: process.env.CODEBURN_TZ })
     process.env.TZ = process.env.CODEBURN_TZ
   }
+  await loadPricing({ localOnly: true })
   setModelAliases(config.modelAliases ?? {})
   setPriceOverrides(config.priceOverrides ?? {})
   setPriceDiscounts(config.discounts ?? {})
