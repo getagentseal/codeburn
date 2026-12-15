@@ -9,9 +9,10 @@ import {
 import { openWriter } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
 import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
-import { derivedTables, factTables, tables, type FrameInput, type SourceRow } from './schema.js'
+import { derivedTables, factTables, tables, type FrameInput, type KnownSource, type SourceRow } from './schema.js'
 import { prepareSql } from './commit-sql.js'
 import { Indexer } from './indexer.js'
+import { olderFormat } from './queries.js'
 import { replayFrames } from './replay.js'
 
 export function derivationKey(adapter: ArchiveAdapter = defaultAdapter) {
@@ -23,7 +24,7 @@ export function derivationKey(adapter: ArchiveAdapter = defaultAdapter) {
 }
 
 export class ArchiveWriter {
-  readonly sources = new Map<string, SourceRow>()
+  readonly sources = new Map<string, KnownSource>()
   readonly rowsWritten = Object.fromEntries(tables.map(table => [table, 0]))
   private readonly file: FrameWriter
   private readonly db: DatabaseSync
@@ -47,6 +48,9 @@ export class ArchiveWriter {
         this.sources.set(String(row.path), row as SourceRow)
         missingState ||= row.translator_state === null
       }
+      const older = db.prepare(`SELECT DISTINCT s.path FROM frames f JOIN sources s ON s.id=f.source_id
+        WHERE s.provider=$provider AND f.superseded=0 AND f.filter_version<$version`)
+      for (const row of older.iterate({ provider: adapter.provider, version: adapter.filterVersion })) this.sources.get(String(row.path))!.older = true
       this.replay = missingState || this.sources.size > 0 && state?.derivation_key !== this.key
       this.fresh = this.replay || !this.sources.size
       if (!this.fresh) trackChanges(this.db)
@@ -185,6 +189,10 @@ export class ArchiveWriter {
     this.file.flush()
     this.db.exec('COMMIT')
     return gone
+  }
+
+  olderFormat() {
+    return olderFormat(this.db, this.adapter)
   }
 
   close() {

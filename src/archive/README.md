@@ -122,6 +122,10 @@ key includes provider, both versions, pricing configuration and time zone.
 A changed key or missing checkpoint rebuilds the selected provider's
 derived tables and translator states from active frames **before** planning
 new tails, including for vanished sources. Replay uses the stored filtered
-records without filtering them again. Verification also decodes superseded
+records without filtering them again. A build then reads every source whose
+active frames an older filter version wrote again from the start, newest
+first, and reports `sourcesReread`. A vanished source keeps its older frames;
+`build`, `stats` and `days` report them as `olderFormat`, and `verify` counts
+older frames whose source still exists in `olderFramesWithLogs`. Verification also decodes superseded
 frames and compares reconstructed checkpoints, pointers and facts with the
 read snapshot.
