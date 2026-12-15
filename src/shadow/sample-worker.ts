@@ -23,6 +23,7 @@ if (await moved()) parentPort!.postMessage('skippedMoved')
 else {
   const loader = cli.endsWith('.ts') ? ['--import', 'tsx'] : []
   const child = execFile(process.execPath, [...loader, cli, ...args], {
+    env: { ...process.env, CODEBURN_SAMPLE_LIVE_AT: JSON.parse(output).generated },
     timeout: 120_000, maxBuffer: 64 * 1024 * 1024,
   }, async (error, stdout) => {
     if (await moved()) return parentPort!.postMessage('skippedMoved')

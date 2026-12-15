@@ -2245,7 +2245,10 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Add-only live-session block. Its own disk pass is independent of the
   // aggregation above, so a failure here must leave the rest of the payload
   // intact rather than blank the menubar.
-  const liveSessions = await collectLiveSessions(undefined, undefined, currentArchiveLive()).catch(() => null)
+  const archive = currentArchiveLive()
+  // An older copy can expire between probes and change which transcript supplies a session's identity.
+  const liveAt = archive ? payload.generated : process.env[SERVE_HYDRATION_ENV] === '1' && process.env.CODEBURN_SAMPLE_LIVE_AT
+  const liveSessions = await collectLiveSessions(liveAt ? Date.parse(liveAt) : undefined, undefined, archive).catch(() => null)
   if (liveSessions) payload.liveSessions = liveSessions
   return payload
 }

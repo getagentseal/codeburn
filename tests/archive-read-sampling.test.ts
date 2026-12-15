@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, it, vi } from 'vitest'
 import { archivePath, openSqlite } from '../src/archive/database.js'
 import { getConfigFilePath } from '../src/config.js'
+import { collectLiveSessions } from '../src/live-sessions.js'
 import { shadowDirectory } from '../src/shadow/diagnostics.js'
 import { comparePayload } from '../src/shadow/sample.js'
 import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
@@ -55,6 +56,50 @@ it('distinguishes private strings of equal length without recording their text o
   expect(JSON.stringify(diff)).not.toMatch(/private|alpha|bravo/)
 })
 
+async function firstReply(preload: string) {
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'serve', '--stdio'], {
+    env: { ...process.env, NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(preload) },
+  })
+  const exit = once(child, 'exit')
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const next = async () => JSON.parse((await lines.next()).value!)
+  try {
+    expect(await next()).toMatchObject({ ready: true })
+    child.stdin.write(jsonl({ id: 1, args: ['status', '--provider', 'claude', '--format', 'menubar-json', '--no-optimize'] }))
+    let frame
+    do { frame = await next() } while ('progress' in frame)
+    return JSON.parse(frame.output)
+  } finally {
+    child.stdin.end()
+    await exit
+  }
+}
+
+it('compares the same live session when an older copy expires between probes', async () => {
+  const date = new Date()
+  date.setHours(12, 0, 0, 0)
+  const now = date.toISOString()
+  for (const name of ['a', 'b']) {
+    writeFileSync(file(name), jsonl(prompt(name, now), reply(name, 10, now)))
+    const touched = new Date(date.getTime() - (name === 'a' ? 1000 : 599000))
+    utimesSync(file(name), touched, touched)
+  }
+  configure(true)
+  archive('build', '--provider', 'claude')
+  recordBuild({ time: now, seconds: 0, filesRead: 2, complete: true })
+  const clock = `
+    const now = ${date.getTime()} + (process.argv[2] === 'status' ? 2000 : 0)
+    globalThis.Date = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [now])) }
+      static now() { return now }
+    }
+  `
+  expect((await collectLiveSessions(date.getTime() + 2000)).sessions[0]?.project).toBe('a')
+  const payload = await firstReply(clock)
+  expect(payload.liveSessions.sessions[0].project).toBe('b')
+  expect(archive('shadow').read).toMatchObject({ answered: 1, sampled: 1, skippedMoved: 0, mismatches: 0, failed: 0 })
+})
+
 it.each(['before', 'during', 'archive'])('skips a sample when inputs move (%s)', async when => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('m', 10, now)))
@@ -79,22 +124,7 @@ it.each(['before', 'during', 'archive'])('skips a sample when inputs move (%s)',
       db.close()
     }
   `
-  const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'serve', '--stdio'], {
-    env: { ...process.env, NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(grow) },
-  })
-  const exit = once(child, 'exit')
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
-  const next = async () => JSON.parse((await lines.next()).value!)
-  try {
-    expect(await next()).toMatchObject({ ready: true })
-    child.stdin.write(jsonl({ id: 1, args: ['status', '--provider', 'claude', '--format', 'menubar-json', '--no-optimize'] }))
-    let frame
-    do { frame = await next() } while ('progress' in frame)
-    expect(JSON.parse(frame.output).current.calls).toBe(1)
-  } finally {
-    child.stdin.end()
-    await exit
-  }
+  expect((await firstReply(grow)).current.calls).toBe(1)
   expect(archive('shadow').read).toMatchObject({ answered: 1, sampled: 0, skippedMoved: 1, mismatches: 0, failed: 0 })
 })
 
