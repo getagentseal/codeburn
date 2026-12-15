@@ -218,3 +218,35 @@ it('advances the archive change number when an idle background scan crosses midn
     expect(change()).toBeGreaterThan(first!)
   } finally { vi.useRealTimers() }
 })
+
+it('reuses the converged background fill during fallback and counts only delivered replies', async () => {
+  vi.stubEnv('CODEBURN_SERVE_PROGRESSIVE', '1')
+  vi.stubEnv('CODEBURN_SERVE_FILL_DELAY_MS', '10')
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+  const now = new Date().toISOString()
+  const old = new Date(Date.now() - 200 * 86400_000)
+  writeFileSync(file('old'), jsonl(reply('old', 5, old.toISOString())))
+  utimesSync(file('old'), old, old)
+  writeFileSync(file(), jsonl(reply('today', 10, now)))
+  recordBuild({ time: now, seconds: 0, filesRead: 0, complete: true })
+  const renders = join(process.env.HOME!, 'renders')
+  const helper = startHelper(`
+    fs.watch = () => ({ on() {}, close() {} })
+    const log = console.log
+    console.log = value => {
+      appendFileSync(${JSON.stringify(renders)}, JSON.parse(value).hydration ? 'partial ' : 'complete ')
+      log(value)
+    }
+  `)
+  try {
+    expect(await helper.next()).toMatchObject({ ready: true })
+    expect((await helper.request()).calls).toBe(1)
+    await vi.waitFor(() => expect(readFileSync(renders, 'utf8').trim()).toBe('partial complete'), { timeout: 5000 })
+    expect((await helper.request()).calls).toBe(1)
+    expect(readFileSync(renders, 'utf8').trim()).toBe('partial complete')
+    expect(helper.queries()).toBe('')
+  } finally { await helper.close() }
+  expect(readShadowStatus().read).toMatchObject({ answered: 0, sampled: 0, fallbacksByReason: { 'archive-missing': 2 } })
+})

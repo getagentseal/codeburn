@@ -784,6 +784,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     return buildProgram(shadow)
   }
   const refreshShadow = (sample?: ShadowSample): void => {
+    if (shadow.readFallback) scheduleArchiveReadiness()
     if (shadow.enabled && !closing) {
       if (!scheduleBuild()) shadow.enabled = false
     }
@@ -994,8 +995,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             const fingerprint = await getConfigFingerprint()
             // Memoized so the poll that follows the fill answers instantly with
             // the converged payload instead of re-deriving it.
-            if (!shadow.read && code === 0 && fingerprint !== null) {
-              outputMemo.set(outputMemoKey(args), createOutputMemoEntry(startedAt, Date.now(), output, fingerprint, { n: ++generationCounter, at: new Date().toISOString() }, shadow.sample))
+            if ((!shadow.read || 'reason' in shadow.read) && code === 0 && fingerprint !== null) {
+              const generation = { n: ++generationCounter, at: new Date().toISOString() }
+              const entry = createOutputMemoEntry(startedAt, Date.now(), output, fingerprint, generation, shadow.sample)
+              entry.fallback = shadow.read
+              outputMemo.set(outputMemoKey(args), entry)
             }
           } catch {
             // Best effort. A failed fill leaves the cache incomplete, which is
@@ -1052,6 +1056,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       clearTimeout(startupShadowTimer)
       const configFingerprint = await getConfigFingerprint()
       if (configFingerprint === null || configFingerprint !== observedConfigFingerprint) {
+        const wasReading = shadow.readEnabled
         Object.assign(shadow, shadowSettings(await readConfig()))
         outputMemo.clear()
         checkedChange = null
@@ -1059,7 +1064,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
           shadow.readFallback = undefined
           poller.stop()
         } else {
-          shadow.readFallback ??= existsSync(archivePath()) ? 'archive-unavailable' : 'archive-missing'
+          if (!wasReading) shadow.readFallback = existsSync(archivePath()) ? 'archive-unavailable' : 'archive-missing'
           scheduleArchiveReadiness()
         }
       }
@@ -1169,7 +1174,6 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
           reply(request, output, generation, shadow.read)
           shadow.read = undefined
           servedSample = shadow.sample
-          if (shadow.readFallback) scheduleArchiveReadiness()
           if (deferredFiles > 0) scheduleBackgroundFill(request.args)
         }
         else write({ id: request.id, ok: false, error: `exit ${code}`, output })
