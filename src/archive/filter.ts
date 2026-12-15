@@ -1,14 +1,14 @@
 import { hash } from 'node:crypto'
 import { compactEntry, parseJsonlLine } from '../parser.js'
 import type { AssistantMessageContent, JournalEntry } from '../types.js'
-import { redact } from './secrets.js'
+import { redact, redactEmails } from './secrets.js'
 import { image, stubBinaryRuns } from './images.js'
 import type { FilteredLine, RuleDelta } from './schema.js'
 
-export const FILTER_VERSION = 5
+export const FILTER_VERSION = 6
 export const FILTER_RULES = [
   'drop-request-dumps', 'stub-images', 'drop-signatures', 'share-boilerplate',
-  'stub-file-reads', 'trim-long-output', 'redact-secrets',
+  'stub-file-reads', 'trim-long-output', 'redact-secrets', 'redact-emails',
 ] as const
 export type FilterRule = typeof FILTER_RULES[number]
 type Fields = Record<string, unknown>
@@ -135,7 +135,9 @@ export function filterLine(raw: Buffer, readPaths: ReadonlyMap<string, string>):
   function clean(value: string, key: string) {
     const result = redact(value, key, line.redactions)
     if (result !== value) replace('redact-secrets', value, result)
-    return result
+    const masked = redactEmails(result, line.redactions)
+    if (masked !== result) replace('redact-emails', result, masked)
+    return masked
   }
 
   function text(value: string, key: string, output: boolean, path?: string) {

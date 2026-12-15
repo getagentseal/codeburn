@@ -122,3 +122,13 @@ export function redact(value: string, key: string, counts: Counts): string {
   }
   return value
 }
+
+const email = /(?<![\w.%+-])(?!git@)[\w.%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}(?![\w-])/gi
+
+export function redactEmails(value: string, counts: Counts): string {
+  if (!value.includes('@')) return value
+  return value.replace(email, () => {
+    counts.email = (counts.email ?? 0) + 1
+    return '[redacted:email]'
+  })
+}
