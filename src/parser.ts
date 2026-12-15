@@ -7266,9 +7266,17 @@ type ArchiveRead = {
 const archiveReads = new AsyncLocalStorage<ArchiveRead>()
 
 export async function withArchiveRead<T>(fn: () => Promise<T>): Promise<{ reason: string } | { version: string; value: T }> {
+  const prepared = await prepareArchiveRead().catch(() => ({ reason: 'archive-unavailable' }))
+  if ('reason' in prepared) return prepared
+  const value = await archiveReads.run(prepared, fn)
+  return { version: prepared.version, value }
+}
+
+async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
   const discovery = await discoverAllSessionsWithFailures('claude')
   if (discovery.failedProviders.length) return { reason: 'discovery-failed' }
-  const dirs = claudeProjectDirs(discovery.sources.filter(s => s.sourceKind !== 'claude-desktop-ledger'))
+  if (discovery.sources.some(s => s.sourceKind === 'claude-desktop-ledger')) return { reason: 'desktop-ledger' }
+  const dirs = claudeProjectDirs(discovery.sources)
   const files = (await mapWithConcurrency(dirs, FS_SCAN_CONCURRENCY, async dir =>
     (await collectJsonlFiles(dir.path)).map(filePath => ({ filePath, dirName: dir.name, source: dir.source }))
   )).flat()
@@ -7285,11 +7293,7 @@ export async function withArchiveRead<T>(fn: () => Promise<T>): Promise<{ reason
     const parsed = result.files.get(filePath)
     if (parsed) section.files[filePath] = await claudeCachedFile(filePath, dirName, parsed.fingerprint, parsed)
   }
-  const others = (await getAllProviders()).filter(p => p.name !== 'claude')
-  const snapshots = await Promise.all(others.map(p => loadCache(undefined, true, p.name)))
-  for (const snapshot of snapshots) Object.assign(cache.providers, snapshot.providers)
-  const value = await archiveReads.run({ files, paths, cache }, fn)
-  return { version: result.version, value }
+  return { version: result.version, files, paths, cache }
 }
 
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
@@ -7322,7 +7326,13 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   // newer than the resulting memo instead of being blessed retroactively.
   const parseStartedAt = Date.now()
   const archive = archiveReads.getStore()
-  if (archive) return runParse('', archive.cache, dateRange, providerFilter, { archive, burstSig: '', parseStartedAt })
+  if (archive) {
+    const providers = providerFilter && providerFilter !== 'all' ? [providerFilter] : (await getAllProviders()).map(p => p.name)
+    const missing = providers.filter(name => !archive.cache.providers[name])
+    const snapshots = await Promise.all(missing.map(name => loadCache(undefined, true, name)))
+    for (const snapshot of snapshots) Object.assign(archive.cache.providers, snapshot.providers)
+    return runParse('', archive.cache, dateRange, providerFilter, { archive, burstSig: '', parseStartedAt })
+  }
   const claudeDiscoveryRoots = await getClaudeConfigDirs()
   const key = cacheKey(dateRange, providerFilter, claudeDiscoveryRoots)
   const cached = sessionCache.get(key)
