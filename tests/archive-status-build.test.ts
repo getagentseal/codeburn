@@ -123,3 +123,41 @@ it('replays a streaming correction to a closed turn and supersedes a replaced so
   await buildArchive(Infinity, helper)
   expect((await status()).days).toMatchObject([{ calls: 1, outputTokens: 14 }])
 })
+
+it('retains the first timestamp of a stream repeated across prompts on different days', async () => {
+  const prior = '2026-03-16T17:00:00Z'
+  const later = '2026-04-04T17:00:00Z'
+  writeFileSync(file(), jsonl(prompt('a', prior), reply('a', 2, prior), prompt('b', later), reply('a', 3, later)))
+  await buildArchive()
+  appendFileSync(file(), jsonl(reply('b', 8, later)))
+  await buildArchive()
+  const incremental = await status()
+  expect(incremental.days).toMatchObject([{ calls: 1, outputTokens: 3 }, { calls: 1, outputTokens: 8 }])
+  process.env.CODEBURN_CACHE_DIR += '-fresh'
+  await buildArchive()
+  expect(incremental).toEqual(await status())
+})
+
+it('advances past discarded requests and title changes without rewriting historical facts', async () => {
+  writeFileSync(file(), jsonl(prompt('a'), reply('a')))
+  await buildArchive()
+  appendFileSync(file(), jsonl({ type: 'api-request' }, { type: 'ai-title', aiTitle: 'updated' }))
+  expect((await buildArchive()).rowsWritten).toMatchObject({ status_turns: 0, status_days: 0 })
+  appendFileSync(file(), jsonl(reply('b')))
+  await buildArchive()
+  expect(await status()).toMatchObject({ days: [{ calls: 2 }], file: { title: 'updated' } })
+})
+
+it('updates every resumed copy when a replacement changes the owner of a call', async () => {
+  const paths = [file('a'), file('b'), file('c')]
+  const adapter = { ...defaultAdapter, discover: async () => paths }
+  for (const path of paths) writeFileSync(path, jsonl(prompt('same'), reply('same')))
+  await buildArchive(Infinity, adapter)
+  writeFileSync(paths[0], jsonl(reply('new')))
+  await buildArchive(Infinity, adapter)
+  const remaining = await openArchiveStatus(paths.slice(1))
+  if ('reason' in remaining) throw new Error(remaining.reason)
+  try {
+    expect(remaining.days()).toMatchObject([{ calls: 1, outputTokens: 80 }])
+  } finally { remaining.close() }
+})

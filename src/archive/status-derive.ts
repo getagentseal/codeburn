@@ -1,7 +1,7 @@
 import { dirname, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import {
-  archiveSourceProjects, buildSpawnPrSets, cachedTurnToClassified, claudePrompt, getMessageId, projectClaudeFile,
+  archiveSourceProjects, buildSpawnPrSets, cachedTurnToClassified, claudePrompt, dedupeStreamingMessageIds, getMessageId, projectClaudeFile,
   type ClaudeCarry, type ToolResultMeta, type ClaudeFileParse, type TurnContinuation,
 } from '../parser.js'
 import type { CachedTurn } from '../session-cache.js'
@@ -63,14 +63,24 @@ function toolIds(entries: JournalEntry[]) {
   return ids
 }
 
+function affectsTurn(entry: JournalEntry) {
+  return entry.type === 'assistant' || entry.type === 'pr-link' || !!claudePrompt(entry)
+}
+
 // A streamed message or a late tool result can change how the parser interprets
 // earlier blocks. Keep only the compact inputs of the unfinished exchange.
 function openInputs(entries: JournalEntry[], results: Map<string, ToolResultMeta>) {
   let start = entries.length - 1
   while (start > 0 && !claudePrompt(entries[start]!)) start--
-  const tail = entries.slice(start).filter(entry => entry.type === 'assistant' || entry.type === 'pr-link' || claudePrompt(entry))
-  const resume: Resume = { entries: tail, results: [] }
-  for (const id of toolIds(tail)) if (results.has(id)) resume.results.push([id, results.get(id)!])
+  const tail = entries.slice(start).filter(affectsTurn)
+  const ids = new Set(tail.map(getMessageId))
+  const earlier: JournalEntry[] = []
+  for (let i = 0; i < start; i++) {
+    const id = getMessageId(entries[i]!)
+    if (id && ids.has(id)) earlier.push(entries[i]!)
+  }
+  const resume: Resume = { entries: earlier.length ? dedupeStreamingMessageIds(earlier.concat(tail)) : tail, results: [] }
+  for (const id of toolIds(resume.entries)) if (results.has(id)) resume.results.push([id, results.get(id)!])
   return encode(resume)
 }
 
@@ -84,9 +94,11 @@ export function statusProjector(db: DatabaseSync) {
     let entries = input.entries
     let first = previous?.closed ?? 0
     let carry = previous?.after
+    let metadataOnly = false
     if (previous) {
-      const leading = entries.find(entry => entry.type === 'assistant' || entry.type === 'pr-link' || claudePrompt(entry))
-      if (!groups.length && !tools.length && leading && claudePrompt(leading)) {
+      const leading = entries.find(affectsTurn)
+      if (!groups.length && !tools.length && (!leading || claudePrompt(leading))) {
+        metadataOnly = !leading
         if (previous.open) first++
       } else {
         const prior = decodeDetail<Resume>(resume.get({ id })!.resume as string | Uint8Array)
@@ -113,7 +125,7 @@ export function statusProjector(db: DatabaseSync) {
       file.workingDirectory = previous.file.workingDirectory ?? file.workingDirectory
       file.mcpInventory = [...new Set([...previous.file.mcpInventory, ...file.mcpInventory])].sort()
     }
-    return { first, carry, entries, file, turns, continuation, copies }
+    return { first, carry, entries, file, turns, continuation, copies, metadataOnly }
   }
 }
 
@@ -128,6 +140,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
     AND source_id NOT IN (SELECT id FROM changed_owners)`)
   const save = db.prepare(`INSERT OR REPLACE INTO status_sources (source_id, metadata, resume)
     VALUES ($id, $metadata, $resume)`)
+  const updateMeta = db.prepare('UPDATE status_sources SET metadata=$metadata WHERE source_id=$id')
   const detail = db.prepare(`INSERT INTO status_turns (source_id, first_day, last_day, ordinal, data)
     VALUES ($id, $first, $last, $ordinal, $data)`)
   const writeDays = dayWriter(db)
@@ -148,6 +161,10 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
     const projected = projectTail(id, offset, previous, input, groups, tools)
     if ('reason' in projected) return project(id, offset)
     const { first, carry, entries, file, turns, continuation, copies } = projected
+    if (previous && projected.metadataOnly) {
+      const metadata = { ...previous, file, hasEntries: previous.hasEntries || !!entries.length }
+      return { metadata, turns, first, carry, resume: null }
+    }
     const open = !!continuation.current?.assistantCalls.length
     const closed = first + turns.length - Number(open)
     const metadata: SourceStatus = {
@@ -169,10 +186,14 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
     const offset = parseCursor(String(row.cursor))?.offset ?? -1
     if (stored && (!previous || previous.file.lastCompleteLineOffset === offset)) continue
     const result = project(id, offset, previous)
+    counts.status_sources++
+    if (result && result.resume === null) {
+      updateMeta.run({ id, metadata: JSON.stringify(result.metadata) })
+      continue
+    }
     const first = result?.first ?? 0
     clearDays.run({ id, first })
     clearTurns.run({ id, first })
-    counts.status_sources++
     if (!result) {
       save.run({ id, metadata: null, resume: null })
       continue

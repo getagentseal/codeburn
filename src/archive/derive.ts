@@ -50,6 +50,10 @@ export function trackChanges(db: DatabaseSync) {
     CREATE TEMP TABLE changed_owners (id INTEGER PRIMARY KEY);
     CREATE TEMP TRIGGER owner_changed AFTER UPDATE OF counted ON calls BEGIN
       INSERT OR IGNORE INTO changed_owners VALUES (NEW.source_id);
+      -- A losing copy also names its winner, even if its own count stayed zero.
+      INSERT OR IGNORE INTO changed_owners
+        SELECT source_id FROM calls WHERE provider=NEW.provider AND group_id=NEW.group_id
+          AND NEW.frame_id <= (SELECT last FROM prior_frames);
     END;
     CREATE TEMP TABLE changed_days (provider TEXT, date TEXT, PRIMARY KEY (provider, date)) WITHOUT ROWID;
     CREATE TEMP TABLE changed_events (
