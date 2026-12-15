@@ -5,6 +5,7 @@ import { droppedKind, FILTER_RULES, FILTER_VERSION, filterLine } from './filter.
 import { ClaudeTranslator, TRANSLATOR_VERSION, translateLine } from './translate.js'
 import { planFiles, validFileCursor, type Source } from './plan.js'
 import type { Coverage } from './coverage.js'
+import { servedAdapters } from './served.js'
 import type { FilteredLine, FrameInput, IndexedLine, KnownSource, SourceRow } from './schema.js'
 
 export type ReplaceCalls = (group: string) => string | null
@@ -92,7 +93,7 @@ export const defaultAdapter: JsonlAdapter = {
   needsContext: (translator, ids) => ids.some(id => (translator as ClaudeTranslator).reads.has(id)),
 }
 
-export const adapters: readonly ArchiveAdapter[] = [defaultAdapter]
+export const adapters: readonly ArchiveAdapter[] = [defaultAdapter, ...servedAdapters()]
 
 export function getAdapter(provider: string): ArchiveAdapter {
   const adapter = adapters.find(candidate => candidate.provider === provider)
