@@ -1,28 +1,25 @@
 import { createRequire } from 'node:module'
+import { availableParallelism } from 'node:os'
+import { Worker } from 'node:worker_threads'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
-import { join, sep } from 'node:path'
+import { join } from 'node:path'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
 import { getSqliteLoadError, isSqliteAvailable } from './sqlite.js'
-import { cachedCallToApiCall, collectJsonlFiles, parseClaudeFileFull } from './parser.js'
+import { collectJsonlFiles } from './parser.js'
 import { dateKey } from './day-aggregator.js'
-import { behavioralCallWeight } from './behavioral-weight.js'
-import { billableOutputTokens, calculateCost, calculateLocalModelSavings, getModelCosts, getPricingGenerationKey, hasPriceDiscounts, loadPricing, pricingModelAt } from './models.js'
+import { getPricingGenerationKey, loadPricing, snapshotPricingState } from './models.js'
 import type { Speed } from './types.js'
 import { getDailyCacheConfigHash } from './usage-aggregator.js'
 import { DAILY_CACHE_VERSION, dailyCachePath, toDateString, type DailyEntry } from './daily-cache.js'
 import { claude, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { readConfig } from './config.js'
-import { classifyTurn } from './classifier.js'
-import { matchesCorrection } from './workflow-insights.js'
 import { identityId, readIdentityLog } from './claude-identity.js'
-import type { ParsedApiCall } from './types.js'
-import {
-  BASH_TOOLS, FIELDS_VERSION, cleanCommit, cleanName, commandWord, fileExt, isUserChosen, newCapture, prOf, projectOf,
-  cleanId, type Capture, type NameKind, type Prompt,
-} from './store-snapshot.js'
+import { CLASSIFIER_VERSION, COLUMN_GRAMMAR, FIELDS_VERSION, cleanName, configRootName, isUserChosen, textOk } from './store-snapshot.js'
+import { workerBootstrap } from './parse-workers.js'
+import { NameRef, readSnapshot, snapshotFromJson, tokenPrice, type FileContext, type Snapshot } from './store-read.js'
 
 const APPLICATION_ID = 1128420145
 const LOCK_APPLICATION_ID = 1128420146
@@ -220,6 +217,7 @@ CREATE TABLE legacy_days (
 const UPGRADE_8 = `
 ALTER TABLE files ADD COLUMN fields_version INTEGER;
 ALTER TABLE files ADD COLUMN change_no INTEGER;
+ALTER TABLE files ADD COLUMN classifier_version INTEGER;
 ALTER TABLE calls ADD COLUMN ord INTEGER;
 ALTER TABLE calls ADD COLUMN turn_no INTEGER;
 ALTER TABLE calls ADD COLUMN counted INTEGER NOT NULL DEFAULT 0;
@@ -262,6 +260,7 @@ CREATE TABLE turns (
   PRIMARY KEY (file_id, turn_no)
 ) WITHOUT ROWID;
 CREATE INDEX turns_owner ON turns (uuid, file_id) WHERE uuid IS NOT NULL;
+CREATE INDEX turns_idless ON turns (file_id) WHERE uuid IS NULL;
 CREATE INDEX turns_day ON turns (day);
 CREATE TABLE tool_uses (
   file_id INTEGER NOT NULL, call_ord INTEGER NOT NULL, seq INTEGER NOT NULL, tool_use_id TEXT, counted INTEGER NOT NULL,
@@ -269,12 +268,13 @@ CREATE TABLE tool_uses (
   PRIMARY KEY (file_id, call_ord, seq)
 ) WITHOUT ROWID;
 CREATE INDEX tool_uses_owner ON tool_uses (tool_use_id, file_id) WHERE tool_use_id IS NOT NULL;
+CREATE INDEX tool_uses_idless ON tool_uses (file_id) WHERE tool_use_id IS NULL;
 CREATE TABLE tool_use_commits (
   file_id INTEGER NOT NULL, call_ord INTEGER NOT NULL, seq INTEGER NOT NULL, commit_id TEXT NOT NULL, kind TEXT NOT NULL,
   PRIMARY KEY (file_id, call_ord, seq, commit_id, kind)
 ) WITHOUT ROWID;
 CREATE TABLE turn_prs (
-  file_id INTEGER NOT NULL, turn_no INTEGER NOT NULL, host INTEGER NOT NULL, repo INTEGER NOT NULL, number INTEGER NOT NULL, how TEXT NOT NULL,
+  file_id INTEGER NOT NULL, turn_no INTEGER NOT NULL, host INTEGER NOT NULL, repo INTEGER NOT NULL, number INTEGER NOT NULL, how TEXT NOT NULL, share REAL NOT NULL,
   PRIMARY KEY (file_id, turn_no, host, repo, number)
 ) WITHOUT ROWID;
 CREATE TABLE events (
@@ -283,10 +283,12 @@ CREATE TABLE events (
   PRIMARY KEY (file_id, ord)
 ) WITHOUT ROWID;
 CREATE INDEX events_owner ON events (uuid, file_id) WHERE uuid IS NOT NULL;
+CREATE INDEX events_idless ON events (file_id) WHERE uuid IS NULL;
 CREATE TABLE identity_marks (
   ord INTEGER PRIMARY KEY, config_root INTEGER NOT NULL, account TEXT NOT NULL, label TEXT, plan TEXT, observed_at TEXT NOT NULL, observed_ms INTEGER NOT NULL,
   UNIQUE (config_root, observed_at, account, plan)
 );
+CREATE INDEX identity_marks_root ON identity_marks (config_root, observed_ms, ord);
 CREATE TABLE day_facts (
   provider TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
   uses INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, turns INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0,
@@ -300,15 +302,19 @@ UPDATE days SET state = 'pending';
 const CALL_COLUMNS = ['file_id', 'provider', 'dedup_key', 'claim_key', 'idless', 'day', 'ts', 'model', 'speed', 'input_tokens', 'output_tokens',
   'reasoning_tokens', 'cache_read_tokens', 'cache_write_tokens', 'cache_write_1h_tokens', 'web_search_requests', 'weight', 'cost', 'cost_basis', 'repriceable',
   'ord', 'turn_no', 'entrypoint', 'stop_reason', 'effort', 'service_tier', 'geo', 'requested_model', 'web_fetch_requests', 'attr_skill', 'attr_mcp', 'attr_agent',
-  'attr_plugin', 'thinking_ms', 'api_error', 'active_ms', 'wait_ms', 'loc_added', 'loc_removed', 'estimated', 'savings', 'project'] as const
+  'attr_plugin', 'thinking_ms', 'api_error', 'active_ms', 'wait_ms', 'loc_added', 'loc_removed', 'estimated', 'savings', 'project', 'counted'] as const
 const INSERT_CALL = `INSERT INTO calls (${CALL_COLUMNS.join(', ')}) VALUES (${CALL_COLUMNS.map(() => '?').join(', ')})`
 
 /// A message belongs to the file with the lowest id among the files holding
 /// its id, and every row that file has for it counts (advisor calls included).
 /// A call without a message id always counts.
 const COUNTED = '(c.counted = 1)'
-const OWNED_CALL = `(calls.idless = 1 OR calls.file_id = (SELECT min(m.file_id) FROM calls m WHERE m.provider = calls.provider AND m.claim_key = calls.claim_key))`
-const owned = (table: string, id: string) => `(${table}.${id} IS NULL OR ${table}.file_id = (SELECT min(m.file_id) FROM ${table} m WHERE m.${id} = ${table}.${id}))`
+/// The copy that counts is the best captured: from the file read at the highest
+/// fields level, ties to the lowest file id. A row without an id always counts.
+const OWNED_CALL = `(calls.idless = 1 OR calls.file_id = (SELECT m.file_id FROM calls m INDEXED BY calls_claims JOIN files mf ON mf.id = m.file_id
+  WHERE m.provider = calls.provider AND m.claim_key = calls.claim_key ORDER BY coalesce(mf.fields_version, 0) DESC, m.file_id LIMIT 1))`
+const owned = (table: string, id: string) => `(${table}.${id} IS NULL OR ${table}.file_id = (SELECT m.file_id FROM ${table} m INDEXED BY ${table}_owner JOIN files mf ON mf.id = m.file_id
+  WHERE m.${id} = ${table}.${id} ORDER BY coalesce(mf.fields_version, 0) DESC, m.file_id LIMIT 1))`
 
 const SAME = (a: string, b: string) => `${a}.day = ${b}.day AND ${a}.input_tokens = ${b}.input_tokens AND ${a}.output_tokens = ${b}.output_tokens
   AND ${a}.reasoning_tokens = ${b}.reasoning_tokens AND ${a}.cache_read_tokens = ${b}.cache_read_tokens AND ${a}.cache_write_tokens = ${b}.cache_write_tokens
@@ -321,20 +327,22 @@ const DISPUTED = `(c.idless = 0 AND EXISTS (SELECT 1 FROM calls d WHERE d.provid
     OR NOT EXISTS (SELECT 1 FROM calls e WHERE e.file_id = d.file_id AND e.dedup_key = c.dedup_key AND ${SAME('e', 'c')}))))`
 
 const UNREAD = `gone_at IS NULL AND (read_at IS NULL OR failed_at IS NOT NULL OR seen_ino IS NULL OR read_mtime IS NULL
-  OR read_dev IS NOT seen_dev OR read_ino IS NOT seen_ino OR read_mtime IS NOT seen_mtime OR read_size IS NOT seen_size OR fields_version IS NOT ${FIELDS_VERSION})`
+  OR read_dev IS NOT seen_dev OR read_ino IS NOT seen_ino OR read_mtime IS NOT seen_mtime OR read_size IS NOT seen_size OR fields_version IS NOT ${FIELDS_VERSION} OR classifier_version IS NOT ${CLASSIFIER_VERSION})`
 
 const FACT_COLUMNS = 'provider, day, kind, key, uses, calls, turns, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens'
 const TOKENS = 'sum(c.input_tokens), sum(c.output_tokens), sum(c.cache_read_tokens), sum(c.cache_write_tokens)'
 const nameOf = (col: string) => `(SELECT n.name FROM names n WHERE n.id = ${col})`
 /// Counted calls of the target days, grouped by a key: calls, cost and tokens.
-const callFacts = (kind: string, key: string) => `INSERT INTO day_facts (${FACT_COLUMNS})
+const callFacts = (kind: string, key: string, upsert = false) => `INSERT INTO day_facts (${FACT_COLUMNS})
   SELECT :p, c.day, '${kind}', ${key} AS k, 0, sum(c.weight), 0, sum(c.cost), ${TOKENS}
   FROM temp.target_days t CROSS JOIN calls c INDEXED BY calls_provider_day LEFT JOIN sessions s ON s.file_id = c.file_id
-  WHERE c.provider = :p AND c.day = t.day AND c.counted = 1 GROUP BY c.day, k`
+  WHERE c.provider = :p AND c.day = t.day AND c.counted = 1 AND k IS NOT NULL GROUP BY c.day, k${upsert ? `
+  ON CONFLICT (provider, day, kind, key) DO UPDATE SET calls = excluded.calls, cost = excluded.cost, input_tokens = excluded.input_tokens,
+    output_tokens = excluded.output_tokens, cache_read_tokens = excluded.cache_read_tokens, cache_write_tokens = excluded.cache_write_tokens` : ''}`
 /// Counted tool uses of the target days by a name column; cost (subagents only)
 /// is the counted call of the use's message, once per use.
 const useFacts = (kind: string, col: string, withCost: boolean) => `INSERT INTO day_facts (${FACT_COLUMNS})
-  SELECT :p, c.day, '${kind}', ${nameOf(`u.${col}`)} AS k, count(*), count(DISTINCT c.claim_key), 0,
+  SELECT :p, c.day, '${kind}', ${nameOf(`u.${col}`)} AS k, count(*), 0, 0,
     ${withCost ? `sum(coalesce((SELECT o.cost FROM calls o INDEXED BY calls_claims WHERE o.provider = c.provider AND o.claim_key = c.claim_key AND o.counted = 1), 0))` : '0'}, 0, 0, 0, 0
   FROM temp.target_days t CROSS JOIN calls c INDEXED BY calls_provider_day CROSS JOIN tool_uses u ON u.file_id = c.file_id AND u.call_ord = c.ord
   WHERE c.provider = :p AND c.day = t.day AND u.counted = 1 AND u.${col} IS NOT NULL GROUP BY c.day, k`
@@ -353,8 +361,18 @@ const turnCallFacts = (kind: string, key: string, from = '') => `INSERT INTO day
     output_tokens = excluded.output_tokens, cache_read_tokens = excluded.cache_read_tokens, cache_write_tokens = excluded.cache_write_tokens`
 const PR_FROM = 'CROSS JOIN turn_prs tp ON tp.file_id = tu.file_id AND tp.turn_no = tu.turn_no'
 const PR_KEY = `${nameOf('tp.host')} || '/' || ${nameOf('tp.repo')} || '#' || tp.number`
+/// Each turn's calls split evenly across the PRs it is attributed to, as
+/// attributeSessionPrSpend splits them, so the PRs of a day never add up to
+/// more than the day.
+const PR_COST = `INSERT INTO day_facts (${FACT_COLUMNS})
+  SELECT :p, c.day, 'pr', ${PR_KEY} AS k, 0, sum(c.weight * tp.share), 0, sum(c.cost * tp.share), sum(c.input_tokens * tp.share), sum(c.output_tokens * tp.share),
+    sum(c.cache_read_tokens * tp.share), sum(c.cache_write_tokens * tp.share)
+  FROM temp.target_days t CROSS JOIN calls c INDEXED BY calls_provider_day CROSS JOIN turns tu ON tu.file_id = c.file_id AND tu.turn_no = c.turn_no ${PR_FROM}
+  WHERE c.provider = :p AND c.day = t.day AND c.counted = 1 GROUP BY c.day, k
+  ON CONFLICT (provider, day, kind, key) DO UPDATE SET calls = excluded.calls, cost = excluded.cost, input_tokens = excluded.input_tokens,
+    output_tokens = excluded.output_tokens, cache_read_tokens = excluded.cache_read_tokens, cache_write_tokens = excluded.cache_write_tokens`
 const ACCOUNT = `coalesce((SELECT im.account FROM identity_marks im WHERE im.config_root = s.config_root
-  AND im.observed_ms <= CAST(round(unixepoch(c.ts, 'subsec') * 1000) AS INTEGER) ORDER BY im.ord DESC LIMIT 1), 'unattributed')`
+  AND im.observed_ms <= CAST(round(unixepoch(c.ts, 'subsec') * 1000) AS INTEGER) ORDER BY im.observed_ms DESC, im.ord DESC LIMIT 1), 'unattributed')`
 
 export const FACT_KINDS = ['tool', 'mcp', 'skill', 'subagent', 'model', 'project', 'account', 'entrypoint', 'category', 'pr', 'config'] as const
 export type FactKind = typeof FACT_KINDS[number]
@@ -380,10 +398,9 @@ export const STORE_SQL = {
       seen_mtime = excluded.seen_mtime, seen_size = excluded.seen_size`,
   markAllUnread: 'UPDATE files SET read_mtime = NULL WHERE gone_at IS NULL',
   fileRead: `UPDATE files SET read_dev = ?, read_ino = ?, read_mtime = ?, read_size = ?, seen_dev = ?, seen_ino = ?, seen_mtime = ?, seen_size = ?,
-    read_at = ?, failed_at = NULL, fields_version = ?, change_no = ? WHERE id = ?`,
+    read_at = ?, failed_at = NULL, fields_version = ?, classifier_version = ?, change_no = ? WHERE id = ?`,
   unreadCount: `SELECT count(*) AS n FROM files WHERE ${UNREAD}`,
   clearKeys: 'DELETE FROM temp.touched_keys',
-  addKey: 'INSERT OR IGNORE INTO temp.touched_keys (key) VALUES (?)',
   fileKeys: 'INSERT OR IGNORE INTO temp.touched_keys SELECT claim_key FROM calls WHERE file_id = ?',
   markCopies: `INSERT INTO days (provider, day, state) SELECT DISTINCT :p, c.day, 'pending'
     FROM temp.touched_keys k CROSS JOIN calls c INDEXED BY calls_claims WHERE c.provider = :p AND c.claim_key = k.key
@@ -391,7 +408,18 @@ export const STORE_SQL = {
   deleteFile: 'DELETE FROM calls WHERE file_id = ?',
   insertCall: INSERT_CALL,
   clearIds: 'DELETE FROM temp.touched_ids',
-  addId: 'INSERT OR IGNORE INTO temp.touched_ids (kind, key) VALUES (?, ?)',
+  addKeys: 'INSERT OR IGNORE INTO temp.touched_keys SELECT value FROM json_each(?)',
+  addIds: "INSERT OR IGNORE INTO temp.touched_ids SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each(?)",
+  sharedKeys: `DELETE FROM temp.touched_keys WHERE NOT EXISTS (SELECT 1 FROM calls c INDEXED BY calls_claims
+    WHERE c.provider = :p AND c.claim_key = touched_keys.key AND c.file_id != :f)`,
+  sharedTools: `DELETE FROM temp.touched_ids WHERE kind = 'tool' AND :p IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tool_uses u INDEXED BY tool_uses_owner
+    WHERE u.tool_use_id = touched_ids.key AND u.file_id != :f)`,
+  sharedTurns: `DELETE FROM temp.touched_ids WHERE kind = 'turn' AND :p IS NOT NULL AND NOT EXISTS (SELECT 1 FROM turns tu INDEXED BY turns_owner
+    WHERE tu.uuid = touched_ids.key AND tu.file_id != :f)`,
+  sharedEvents: `DELETE FROM temp.touched_ids WHERE kind = 'event' AND :p IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events e INDEXED BY events_owner
+    WHERE e.uuid = touched_ids.key AND e.file_id != :f)`,
+  markFileCallDays: `INSERT INTO days (provider, day, state) SELECT DISTINCT :p, day, 'pending' FROM calls INDEXED BY calls_file_key WHERE file_id = :f AND provider = :p AND :f IS NOT NULL
+    ON CONFLICT (provider, day) DO UPDATE SET state = 'pending'`,
   fileToolIds: "INSERT OR IGNORE INTO temp.touched_ids SELECT 'tool', tool_use_id FROM tool_uses WHERE file_id = ? AND tool_use_id IS NOT NULL",
   fileTurnIds: "INSERT OR IGNORE INTO temp.touched_ids SELECT 'turn', uuid FROM turns WHERE file_id = ? AND uuid IS NOT NULL",
   fileEventIds: "INSERT OR IGNORE INTO temp.touched_ids SELECT 'event', uuid FROM events WHERE file_id = ? AND uuid IS NOT NULL",
@@ -404,6 +432,15 @@ export const STORE_SQL = {
     ON CONFLICT (provider, day) DO UPDATE SET state = 'pending'`,
   markFileTurnDays: `INSERT INTO days (provider, day, state) SELECT DISTINCT :p, day, 'pending' FROM turns WHERE file_id = :f AND day IS NOT NULL
     ON CONFLICT (provider, day) DO UPDATE SET state = 'pending'`,
+  stampShared: `UPDATE files SET change_no = :c WHERE id IN (
+    SELECT c.file_id FROM temp.touched_keys k CROSS JOIN calls c INDEXED BY calls_claims WHERE c.provider = :p AND c.claim_key = k.key
+    UNION SELECT u.file_id FROM temp.touched_ids k CROSS JOIN tool_uses u INDEXED BY tool_uses_owner WHERE k.kind = 'tool' AND u.tool_use_id = k.key
+    UNION SELECT tu.file_id FROM temp.touched_ids k CROSS JOIN turns tu INDEXED BY turns_owner WHERE k.kind = 'turn' AND tu.uuid = k.key
+    UNION SELECT e.file_id FROM temp.touched_ids k CROSS JOIN events e INDEXED BY events_owner WHERE k.kind = 'event' AND e.uuid = k.key)`,
+  idlessCounts: `SELECT (SELECT count(*) FROM calls c INDEXED BY calls_idless WHERE c.idless = 1) AS calls,
+    (SELECT count(*) FROM tool_uses u INDEXED BY tool_uses_idless WHERE u.tool_use_id IS NULL) AS toolUses,
+    (SELECT count(*) FROM turns tu INDEXED BY turns_idless WHERE tu.uuid IS NULL) AS turns,
+    (SELECT count(*) FROM events e INDEXED BY events_idless WHERE e.uuid IS NULL) AS events`,
   ownCalls: `UPDATE calls SET counted = ${OWNED_CALL} WHERE provider = :p AND claim_key IN (SELECT key FROM temp.touched_keys)`,
   ownTools: `UPDATE tool_uses SET counted = ${owned('tool_uses', 'tool_use_id')} WHERE tool_use_id IN (SELECT key FROM temp.touched_ids WHERE kind = 'tool')`,
   ownTurns: `UPDATE turns SET counted = ${owned('turns', 'uuid')} WHERE uuid IN (SELECT key FROM temp.touched_ids WHERE kind = 'turn')`,
@@ -418,7 +455,7 @@ export const STORE_SQL = {
   insertCommit: 'INSERT OR IGNORE INTO tool_use_commits (file_id, call_ord, seq, commit_id, kind) VALUES (?, ?, ?, ?, ?)',
   insertTurn: `INSERT INTO turns (file_id, turn_no, uuid, counted, ts, day, calls, category, retries, edits, correction, prompt_source, permission_mode,
     prompt_bytes, images, duration_ms, compacted, branch, skill, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  insertTurnPr: 'INSERT OR IGNORE INTO turn_prs (file_id, turn_no, host, repo, number, how) VALUES (?, ?, ?, ?, ?, ?)',
+  insertTurnPr: 'INSERT OR IGNORE INTO turn_prs (file_id, turn_no, host, repo, number, how, share) VALUES (?, ?, ?, ?, ?, ?, ?)',
   insertEvent: 'INSERT INTO events (file_id, ord, uuid, counted, ts, day, kind, turn_no, n1, n2, label) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   upsertSession: `INSERT OR REPLACE INTO sessions (file_id, session_id, agent_id, parent_session_id, agent_type, version, source_kind, config_root, project,
     project_digest, first_ts, last_ts, turns, calls, tool_uses, events, sidechain) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -439,12 +476,13 @@ export const STORE_SQL = {
   factsTool: useFacts('tool', 'tool', false),
   factsMcp: useFacts('mcp', 'mcp', false),
   factsSkillUses: useFacts('skill', 'skill', false),
-  factsSubagent: useFacts('subagent', 'subagent', true),
+  factsSubagent: useFacts('subagent', 'subagent', false),
+  factsSubagentCost: callFacts('subagent', nameOf('s.agent_type'), true),
   factsSkillTurns: turnFacts('skill', nameOf('tu.skill')),
   factsSkillCost: turnCallFacts('skill', nameOf('tu.skill')),
   factsCategoryCost: turnCallFacts('category', nameOf('tu.category')),
   factsCategoryTurns: turnFacts('category', nameOf('tu.category')),
-  factsPrCost: turnCallFacts('pr', PR_KEY, PR_FROM),
+  factsPrCost: PR_COST,
   factsPrTurns: turnFacts('pr', PR_KEY, PR_FROM),
   readFacts: `SELECT key, sum(uses) AS uses, sum(calls) AS calls, sum(turns) AS turns, sum(cost) AS cost, sum(input_tokens) AS input_tokens,
     sum(output_tokens) AS output_tokens, sum(cache_read_tokens) AS cache_read_tokens, sum(cache_write_tokens) AS cache_write_tokens
@@ -452,6 +490,10 @@ export const STORE_SQL = {
   readFactsByDay: `SELECT day, key, uses, calls, turns, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
     FROM day_facts WHERE provider = ? AND day >= ? AND day <= ? AND kind = ? ORDER BY day, cost DESC, uses DESC, calls DESC, key`,
   importedInRange: "SELECT count(*) AS n FROM days WHERE provider = ? AND day >= ? AND day <= ? AND state = 'imported'",
+  coverage: `SELECT (SELECT coalesce(sum(calls), 0) FROM days WHERE provider = :p AND day >= :from AND day <= :to) AS dayCalls,
+    (SELECT coalesce(sum(cost), 0) FROM days WHERE provider = :p AND day >= :from AND day <= :to) AS dayCost,
+    (SELECT coalesce(sum(calls), 0) FROM day_facts WHERE provider = :p AND day >= :from AND day <= :to AND kind = 'model') AS factCalls,
+    (SELECT coalesce(sum(cost), 0) FROM day_facts WHERE provider = :p AND day >= :from AND day <= :to AND kind = 'model') AS factCost`,
   namesByKind: 'SELECT kind, count(*) AS n, sum(user_chosen) AS user_chosen FROM names GROUP BY kind ORDER BY kind',
   marksCount: 'SELECT count(*) AS n FROM identity_marks',
   sessionsCount: 'SELECT count(*) AS n FROM sessions',
@@ -561,18 +603,6 @@ function releaseLock(lock: Db): void {
   lock.close()
 }
 
-type PriceInputs = { model: string; ts: string; input: number; output: number; cacheWrite: number; cacheRead: number; cacheWrite1h: number; webSearch: number; speed: Speed; provider: string }
-
-/// The token price the session cache serves for a call (cachedCallToApiCall):
-/// dated pricing model, plan discount, then local-model savings at $0. Null
-/// when the price list does not price the model.
-function tokenPrice(c: PriceInputs): number | null {
-  if (calculateLocalModelSavings(c.model, c.input, c.output, c.cacheWrite, c.cacheRead, c.webSearch, c.speed, c.cacheWrite1h)) return 0
-  const model = pricingModelAt(c.model, c.ts)
-  if (!getModelCosts(model)) return null
-  return calculateCost(model, c.input, c.output, c.cacheWrite, c.cacheRead, c.webSearch, c.speed, c.cacheWrite1h, c.provider, hasPriceDiscounts())
-}
-
 /// Re-derives every pending day's figure. Its facts follow at once, or, during
 /// a fill (`facts` false), stay pending in `facts_pending` until the fill's last
 /// derive, so a stop or kill leaves them pending, never stale.
@@ -590,10 +620,25 @@ function deriveDays(db: Db, facts = true): number {
   prep(db, STORE_SQL.clearTargets).run()
   prep(db, STORE_SQL.factTargets).run({ p: PROVIDER })
   prep(db, STORE_SQL.clearFacts).run({ p: PROVIDER })
-  for (const sql of FACT_STATEMENTS.map(k => STORE_SQL[k])) prep(db, sql).run({ p: PROVIDER })
+  for (const key of FACT_STATEMENTS) timed(`day_facts ${key}`, () => prep(db, STORE_SQL[key]).run({ p: PROVIDER }))
   prep(db, STORE_SQL.clearFactsPending).run({ p: PROVIDER })
   return n
 }
+
+const TIMING = process.env['CODEBURN_STORE_TIMING'] === '1'
+const phases: Record<string, number> = {}
+const counters: Record<string, number> = {}
+function timed<T>(key: string, fn: () => T): T {
+  if (!TIMING) return fn()
+  const t = performance.now()
+  try { return fn() } finally { phases[key] = (phases[key] ?? 0) + (performance.now() - t) / 1000 }
+}
+async function timedAsync<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  if (!TIMING) return fn()
+  const t = performance.now()
+  try { return await fn() } finally { phases[key] = (phases[key] ?? 0) + (performance.now() - t) / 1000 }
+}
+const count = (key: string, n = 1) => { if (TIMING) counters[key] = (counters[key] ?? 0) + n }
 
 const statements = new WeakMap<Db, Map<string, Statement>>()
 /// Each statement compiled once per connection.
@@ -605,7 +650,7 @@ function prep(db: Db, sql: string): Statement {
   return stmt
 }
 
-const FACT_STATEMENTS = ['factsModel', 'factsProject', 'factsEntrypoint', 'factsConfig', 'factsAccount', 'factsTool', 'factsMcp', 'factsSkillUses', 'factsSubagent',
+const FACT_STATEMENTS = ['factsModel', 'factsProject', 'factsEntrypoint', 'factsConfig', 'factsAccount', 'factsTool', 'factsMcp', 'factsSkillUses', 'factsSubagent', 'factsSubagentCost',
   'factsSkillTurns', 'factsSkillCost', 'factsCategoryCost', 'factsCategoryTurns', 'factsPrCost', 'factsPrTurns'] as const
 
 type Fp = { dev: number; ino: number; mtime: number; size: number; regular: boolean }
@@ -684,195 +729,46 @@ async function settingsKeyNow(): Promise<string> {
   return `${getDailyCacheConfigHash()}\u0002discounts=${JSON.stringify(Object.entries(discounts).sort())}`
 }
 
-class NameRef {
-  constructor(readonly kind: NameKind, readonly name: string | null) {}
-}
-const ref = ([kind, name]: [NameKind, string | null]) => new NameRef(kind, name)
-const nm = (kind: NameKind, name: string | null | undefined) => name == null ? null : new NameRef(kind, name)
-
-type Snapshot = {
-  session: unknown[]
-  calls: unknown[][]
-  claims: string[]
-  uses: unknown[][]
-  commits: unknown[][]
-  turns: unknown[][]
-  turnPrs: unknown[][]
-  events: unknown[][]
-  ids: [kind: 'tool' | 'turn' | 'event', key: string][]
-}
-
-type FileContext = { secret: string; configDirs: string[] }
-
-function sourceOf(path: string, configDirs: string[]): { kind: string; root: string | null } {
-  for (const dir of configDirs) if (path.startsWith(join(dir, 'projects') + sep)) return { kind: 'config', root: dir }
-  return { kind: path.includes(`${sep}.claude${sep}projects${sep}`) && path.includes(`${sep}local_`) ? 'desktop-agent' : 'desktop', root: null }
-}
-
-const msMs = (ts: string) => { const t = Date.parse(ts); return Number.isFinite(t) ? t : NaN }
-
-/// One file's snapshot: its calls as `report` prices and dates them, and every
-/// fact the privacy rule keeps, or null when the read did not reach the end of
-/// the file. The message id is the claim; a key repeated inside the file gets a
-/// `#n` ordinal on its own key only.
-async function readSnapshot(path: string, fileId: number, ctx: FileContext): Promise<Snapshot | null> {
-  const testMax = process.env['CODEBURN_STORE_TEST_MAX_BYTES']
-  const read = { whole: false, ...(testMax ? { maxBytes: Number(testMax) } : {}) }
-  const cap: Capture = newCapture()
-  const parsed = await parseClaudeFileFull(path, new Set(), read, cap.collector)
-  if (!read.whole) return null
-  const out: Snapshot = { session: [], calls: [], claims: [], uses: [], commits: [], turns: [], turnPrs: [], events: [], ids: [] }
-
-  type TurnDraft = { prompt: Prompt | null; ts: string; day: string; calls: number; branch: NameRef | null; category?: string; retries?: number; edits?: boolean
-    correction?: boolean; skill?: string; prs: string[]; durationMs: number | null; compacted: boolean }
-  const turns: TurnDraft[] = cap.prompts.map(p => ({ prompt: p, ts: p.ts, day: p.ts ? dateKey(p.ts) : '', calls: 0, branch: ref(p.branch), prs: [], durationMs: null, compacted: false }))
-  const byStart = new Map<string, number[]>()
-  turns.forEach((t, i) => { const k = `${t.prompt!.sessionId}\u0000${t.ts}`; byStart.set(k, [...byStart.get(k) ?? [], i]) })
-
-  const seen = new Map<string, number>()
-  let ord = 0
-  let branch: string | undefined
-  let cwd: string | undefined
-  let firstPromptTurn = true
-  for (const turn of parsed?.turns ?? []) {
-    if (turn.gitBranch) branch = turn.gitBranch
-    if (turn.calls.length === 0) continue
-    const turnDay = dateKey(turn.timestamp || turn.calls[0]!.timestamp)
-    const claimed = byStart.get(`${turn.sessionId}\u0000${turn.timestamp}`)?.shift()
-    const turnNo = claimed ?? turns.push({ prompt: null, ts: turn.timestamp || turn.calls[0]!.timestamp, day: turnDay, calls: 0, branch: nm('branch', branch), prs: [], durationMs: null, compacted: false }) - 1
-    const draft = turns[turnNo]!
-    const apiCalls: ParsedApiCall[] = []
-    for (const cached of turn.calls) {
-      const call = cachedCallToApiCall(cached)
-      if (call.provider !== PROVIDER) continue
-      apiCalls.push(call)
-      const day = Number.isNaN(new Date(call.timestamp).getTime()) ? turnDay : dateKey(call.timestamp)
-      const raw = call.deduplicationKey
-      const repeat = seen.get(raw) ?? 0
-      seen.set(raw, repeat + 1)
-      const key = repeat === 0 ? raw : `${raw}#${repeat}`
-      const idless = raw.startsWith('claude:')
-      const claim = idless ? key : raw.replace(/:advisor:\d+$/, '')
-      const msg = cap.msgs.get(raw.replace(/:advisor:\d+$/, ''))
-      if (msg?.cwd) cwd = msg.cwd
-      const u = call.usage
-      const inputs: PriceInputs = {
-        model: call.model, ts: call.timestamp, input: u.inputTokens,
-        output: billableOutputTokens(call.provider, u.outputTokens, u.reasoningTokens),
-        cacheWrite: u.cacheCreationInputTokens, cacheRead: u.cacheReadInputTokens,
-        cacheWrite1h: call.cacheCreationOneHourTokens ?? 0, webSearch: u.webSearchRequests, speed: call.speed, provider: call.provider,
-      }
-      const recorded = call.costBasis === 'recorded' || call.costBasis === 'included'
-      const price = recorded ? undefined : tokenPrice(inputs)
-      const repriceable = !recorded && (price === null || price === call.costUSD) ? 1 : 0
-      const callOrd = ord++
-      out.claims.push(claim)
-      out.calls.push([
-        fileId, call.provider, key, claim, idless ? 1 : 0, day, call.timestamp, call.model, call.speed,
-        inputs.input, inputs.output, u.reasoningTokens, inputs.cacheRead, inputs.cacheWrite, inputs.cacheWrite1h, inputs.webSearch,
-        behavioralCallWeight(call), call.costUSD, call.costBasis ?? null, repriceable,
-        callOrd, turnNo, msg?.entrypoint ? ref(msg.entrypoint) : null, msg?.stop ? ref(msg.stop) : null, nm('effort', call.effort),
-        msg?.tier ? ref(msg.tier) : null, msg?.geo ? ref(msg.geo) : null, msg?.requested ? ref(msg.requested) : null, msg?.webFetch ?? null,
-        msg?.attrSkill ? ref(msg.attrSkill) : null, msg?.attrMcp ? ref(msg.attrMcp) : null, msg?.attrAgent ? ref(msg.attrAgent) : null,
-        msg?.attrPlugin ? ref(msg.attrPlugin) : null, msg?.thinking ?? null, msg?.apiError ?? null, call.activeDurationMs ?? null, call.toolWaitMs ?? null,
-        call.locAdded ?? null, call.locRemoved ?? null, call.isEstimated ? 1 : 0, call.savingsUSD ?? null, nm('project', projectOf(cwd, ctx.secret).leaf),
-      ])
-      draft.calls++
-      const skills = [...call.skills]
-      const subagents = [...call.subagentTypes]
-      for (const [seq, tc] of (call.toolSequence ?? []).flat().entries()) {
-        const id = msg?.toolIds.get(tc.tool)?.shift() ?? null
-        const result = id ? cap.results.get(id) : undefined
-        if (id) out.ids.push(['tool', id])
-        out.uses.push([
-          fileId, callOrd, seq, id, id ? 0 : 1, nm('tool', tc.tool), tc.tool.startsWith('mcp__') ? nm('mcp', tc.tool.split('__')[1] ?? null) : null,
-          tc.tool === 'Skill' ? nm('skill', skills.shift()) : null, tc.tool === 'Agent' || tc.tool === 'Task' ? nm('subagent', subagents.shift()) : null,
-          !result ? null : result.interrupted ? 'interrupted' : result.error || result.failed ? 'error' : 'ok', result?.ms ?? null, result?.bytes ?? null,
-          tc.file ? nm('ext', fileExt(tc.file)) : null, tc.command !== undefined && BASH_TOOLS.has(tc.tool) ? nm('command', commandWord(tc.command)) : null,
-        ])
-        for (const [list, kind] of [[tc.commits, 'made'], [tc.printed, 'printed']] as const) {
-          for (const c of list ?? []) { const commit = cleanCommit(c); if (commit) out.commits.push([fileId, callOrd, seq, commit, kind]) }
-        }
-      }
-    }
-    if (apiCalls.length === 0) continue
-    const classified = classifyTurn({ userMessage: turn.userMessage, assistantCalls: apiCalls, timestamp: turn.timestamp, sessionId: turn.sessionId })
-    draft.category = classified.category
-    draft.retries = classified.retries
-    draft.edits = classified.hasEdits
-    draft.skill = classified.subCategory
-    draft.correction = !firstPromptTurn && !!turn.userMessage.trim() && matchesCorrection(turn.userMessage)
-    if (turn.userMessage.trim()) firstPromptTurn = false
-    draft.prs = turn.prRefs ?? []
-  }
-
-  const starts = turns.map((t, i) => [msMs(t.ts), i] as const).filter(([t]) => Number.isFinite(t)).sort((a, b) => a[0] - b[0])
-  const turnAt = (ts: string): number | null => {
-    const at = msMs(ts)
-    let hit: number | null = null
-    for (const [t, i] of starts) { if (t <= at) hit = i; else break }
-    return hit
-  }
-  for (const [i, e] of cap.events.entries()) {
-    const turnNo = e.ts ? turnAt(e.ts) : null
-    const t = turnNo === null ? undefined : turns[turnNo]
-    if (t && e.kind === 'turn_duration' && t.durationMs === null) t.durationMs = e.n1
-    if (t && e.kind === 'compaction') t.compacted = true
-    if (e.uuid) out.ids.push(['event', e.uuid])
-    out.events.push([fileId, i, e.uuid, e.uuid ? 0 : 1, e.ts || null, e.ts ? dateKey(e.ts) : null, e.kind, turnNo, e.n1, e.n2, e.label ? ref(e.label) : null])
-  }
-  for (const [i, t] of turns.entries()) {
-    const uuid = t.prompt?.uuid ?? null
-    if (uuid) out.ids.push(['turn', uuid])
-    out.turns.push([
-      fileId, i, uuid, uuid ? 0 : 1, t.ts || null, t.day || null, t.calls, nm('category', t.category), t.retries ?? null, t.edits === undefined ? null : t.edits ? 1 : 0,
-      t.correction === undefined ? null : t.correction ? 1 : 0, t.prompt ? ref(t.prompt.source) : null, t.prompt ? ref(t.prompt.permission) : null,
-      t.prompt?.bytes ?? null, t.prompt?.images ?? null, t.durationMs, t.compacted ? 1 : 0, t.branch, nm('skill', t.skill), t.prompt ? (t.prompt.meta ? 1 : 0) : null,
-    ])
-    for (const url of t.prs) {
-      const pr = prOf(url)
-      if (pr) out.turnPrs.push([fileId, i, nm('host', pr.host), nm('repo', pr.repo), pr.number, cap.prLinks.has(url) ? 'link' : 'prompt'])
-    }
-  }
-  const source = sourceOf(path, ctx.configDirs)
-  const project = projectOf(parsed?.workingDirectory, ctx.secret)
-  const times = [...out.calls.map(c => String(c[6])), ...turns.map(t => t.ts)].filter(Boolean).sort()
-  out.session = [
-    fileId, cap.sessionId ?? cleanId(parsed?.turns[0]?.sessionId), cap.agentId, cleanId(parsed?.parentSessionId), nm('agent_type', parsed?.agentType), nm('version', cap.version),
-    source.kind, nm('config_root', source.root), nm('project', project.leaf), project.digest, times[0] ?? null, times.at(-1) ?? null,
-    out.turns.length, out.calls.length, out.uses.length, out.events.length, parsed?.isSidechain ? 1 : 0,
-  ]
-  return out
-}
-
 /// The one place a file's rows are written: inside the file's transaction,
 /// replaces every row the file had in every table, recomputes which copy counts
 /// for each natural id the file holds now or held before, and marks the days
 /// those copies sit on for re-derive.
-function writeSnapshot(db: Db, fileId: number, snap: Snapshot, nameId: (v: unknown) => unknown) {
+function writeSnapshot(db: Db, fileId: number, snap: Snapshot, nameId: (v: unknown) => unknown, change: number) {
   const p = { p: PROVIDER }
-  prep(db, STORE_SQL.clearKeys).run()
-  prep(db, STORE_SQL.clearIds).run()
-  prep(db, STORE_SQL.fileKeys).run(fileId)
-  prep(db, STORE_SQL.fileToolIds).run(fileId)
-  prep(db, STORE_SQL.fileTurnIds).run(fileId)
-  prep(db, STORE_SQL.fileEventIds).run(fileId)
-  const addKey = prep(db, STORE_SQL.addKey)
-  for (const claim of snap.claims) addKey.run(claim)
-  const addId = prep(db, STORE_SQL.addId)
-  for (const [kind, key] of snap.ids) addId.run(kind, key)
-  const markAll = () => {
+  const pf = { p: PROVIDER, f: fileId }
+  timed('collect ids', () => {
+    prep(db, STORE_SQL.clearKeys).run()
+    prep(db, STORE_SQL.clearIds).run()
+    prep(db, STORE_SQL.fileKeys).run(fileId)
+    prep(db, STORE_SQL.fileToolIds).run(fileId)
+    prep(db, STORE_SQL.fileTurnIds).run(fileId)
+    prep(db, STORE_SQL.fileEventIds).run(fileId)
+    prep(db, STORE_SQL.addKeys).run(JSON.stringify(snap.claims))
+    prep(db, STORE_SQL.addIds).run(JSON.stringify(snap.ids))
+  })
+  // Only an id another file also holds can move who counts; every other row of
+  // this file counts, and its days are this file's own.
+  timed('keep shared ids', () => {
+    prep(db, STORE_SQL.sharedKeys).run(pf)
+    for (const sql of [STORE_SQL.sharedTools, STORE_SQL.sharedTurns, STORE_SQL.sharedEvents]) prep(db, sql).run(pf)
+  })
+  const markAll = () => timed('mark days', () => {
+    prep(db, STORE_SQL.markFileCallDays).run(pf)
+    prep(db, STORE_SQL.markFileTurnDays).run(pf)
     prep(db, STORE_SQL.markCopies).run(p)
     prep(db, STORE_SQL.markToolDays).run(p)
     prep(db, STORE_SQL.markTurnDays).run(p)
-    prep(db, STORE_SQL.markFileTurnDays).run({ p: PROVIDER, f: fileId })
-  }
+  })
   markAll()
-  for (const sql of (['deleteUses', 'deleteCommits', 'deleteTurns', 'deleteTurnPrs', 'deleteEvents', 'deleteFile'] as const).map(k => STORE_SQL[k])) prep(db, sql).run(fileId)
+  timed('deletes', () => { for (const sql of (['deleteUses', 'deleteCommits', 'deleteTurns', 'deleteTurnPrs', 'deleteEvents', 'deleteFile'] as const).map(k => STORE_SQL[k])) prep(db, sql).run(fileId) })
   const insert = (key: keyof typeof STORE_SQL, rows: unknown[][]) => {
     const sql = STORE_SQL[key]
     const stmt = prep(db, sql)
-    for (const row of rows) stmt.run(...row.map(nameId))
+    const [table, columns] = insertTarget(sql)
+    timed(key, () => {
+      for (const row of rows) stmt.run(...row.map((v, i) => { const x = nameId(v); return typeof x === 'string' && !textOk(table, columns[i]!, x) ? null : x }))
+    })
+    count(key, rows.length)
   }
   insert('insertCall', snap.calls)
   insert('insertUse', snap.uses)
@@ -881,11 +777,25 @@ function writeSnapshot(db: Db, fileId: number, snap: Snapshot, nameId: (v: unkno
   insert('insertTurnPr', snap.turnPrs)
   insert('insertEvent', snap.events)
   insert('upsertSession', [snap.session])
-  prep(db, STORE_SQL.ownCalls).run(p)
-  prep(db, STORE_SQL.ownTools).run()
-  prep(db, STORE_SQL.ownTurns).run()
-  prep(db, STORE_SQL.ownEvents).run()
+  timed('counted', () => {
+    prep(db, STORE_SQL.ownCalls).run(p)
+    prep(db, STORE_SQL.ownTools).run()
+    prep(db, STORE_SQL.ownTurns).run()
+    prep(db, STORE_SQL.ownEvents).run()
+    prep(db, STORE_SQL.stampShared).run({ p: PROVIDER, c: change })
+  })
   markAll()
+}
+
+const targets = new Map<string, [string, string[]]>()
+/// The table and columns an insert writes, read from its own text.
+function insertTarget(sql: string): [string, string[]] {
+  let t = targets.get(sql)
+  if (!t) {
+    const m = /INSERT (?:OR \w+ )?INTO (\w+) \(([^)]+)\)/.exec(sql)!
+    targets.set(sql, t = [m[1]!, m[2]!.split(',').map(c => c.trim())])
+  }
+  return t
 }
 
 /// Name ids for one build, written into `names` the first time a name is seen.
@@ -909,11 +819,88 @@ function nameIds(db: Db): (v: unknown) => unknown {
   }
 }
 
+/// Reads files on worker threads so parsing runs beside the writes; each read
+/// is the same readSnapshot the main thread would run. A failed worker read
+/// falls back to reading on the main thread.
+class SnapshotReaders {
+  private idle: Worker[] = []
+  private all: Worker[] = []
+  private queue: { job: { path: string; fileId: number; ctx: FileContext }; resolve: (s: Snapshot | null) => void }[] = []
+
+  constructor(private readonly size: number) {
+    this.spawn()
+  }
+
+  private spawn(): void {
+    const ext = import.meta.url.endsWith('.ts') ? '.ts' : '.js'
+    const boot = workerBootstrap(new URL(`./store-worker${ext}`, import.meta.url).href)
+    for (let i = 0; i < this.size; i++) {
+      const w = new Worker(boot.source, { eval: boot.eval, workerData: { pricing: snapshotPricingState() } })
+      w.unref()
+      this.all.push(w)
+      this.idle.push(w)
+    }
+  }
+
+  /// Stops the threads, giving back the memory their reads left behind, while
+  /// the main thread reads a very large file alone; the next read starts new ones.
+  async pause(): Promise<void> {
+    await this.close()
+    this.all = []
+    this.idle = []
+  }
+
+  read(path: string, fileId: number, ctx: FileContext): Promise<Snapshot | null> {
+    if (this.all.length === 0) this.spawn()
+    return new Promise(resolve => { this.queue.push({ job: { path, fileId, ctx }, resolve }); this.pump() })
+  }
+
+  private pump(): void {
+    while (this.idle.length > 0 && this.queue.length > 0) {
+      const w = this.idle.pop()!
+      const task = this.queue.shift()!
+      const done = (msg: { json?: string; error?: string }) => {
+        w.off('message', done)
+        w.off('error', failed)
+        this.idle.push(w)
+        if (msg.json !== undefined) task.resolve(snapshotFromJson(msg.json))
+        else readSnapshot(task.job.path, task.job.fileId, task.job.ctx).then(task.resolve, () => task.resolve(null))
+        this.pump()
+      }
+      const failed = (err: Error) => {
+        w.off('message', done)
+        this.all = this.all.filter(x => x !== w)
+        readSnapshot(task.job.path, task.job.fileId, task.job.ctx).then(task.resolve, () => task.resolve(null))
+        void err
+      }
+      w.on('message', done)
+      w.once('error', failed)
+      w.postMessage(task.job)
+    }
+  }
+
+  async close(): Promise<void> {
+    await Promise.all(this.all.map(w => w.terminate()))
+  }
+}
+
+const READ_AHEAD_BYTES = 48 * 1024 * 1024
+/// A file this large is read alone on the main thread, so at most one very
+/// large read is in memory at a time.
+const SOLO_BYTES = 128 * 1024 * 1024
+
+/// Worker threads for a large first fill; small builds read on the main thread.
+function readerCount(pendingBytes: number): number {
+  const forced = process.env['CODEBURN_STORE_WORKERS']
+  if (forced !== undefined) return Math.max(0, Math.floor(Number(forced)) || 0)
+  return pendingBytes < 64 * 1024 * 1024 ? 0 : Math.max(0, Math.min(2, availableParallelism() - 2))
+}
+
 export type BuildResult = {
   path: string; created: boolean; mode: 'full' | 'incremental'
   filesFound: number; filesRead: number; filesSkipped: number; filesGone: number; filesUnreadable: number; filesChangedWhileRead: number
   unlistableFolders: number; unreadFiles: number; stopped: boolean; secondsOverLimit: number; storedCopiesWritten: number; daysDerived: number; legacyDays: number; repriced: boolean
-  upgradedFrom: number | null; seconds: number
+  upgradedFrom: number | null; bytesRead: number; seconds: number
 }
 
 async function testPause(): Promise<void> {
@@ -988,6 +975,10 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
       db.exec('PRAGMA auto_vacuum = INCREMENTAL')
       db.exec('PRAGMA journal_mode = WAL')
     }
+    // In WAL mode a kill keeps every committed file and never corrupts; only a
+    // power loss can drop the last commits, which the next build re-reads.
+    db.exec('PRAGMA synchronous = NORMAL')
+    db.exec('PRAGMA wal_autocheckpoint = 16384')
     db.exec('CREATE TEMP TABLE IF NOT EXISTS touched_keys (key TEXT PRIMARY KEY)')
     db.exec('CREATE TEMP TABLE IF NOT EXISTS touched_ids (kind TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (kind, key))')
     const nowIso = () => new Date().toISOString()
@@ -1025,7 +1016,7 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
       for (const e of identityLog?.entries ?? []) {
         const ms = Date.parse(e.observedAt)
         if (!Number.isFinite(ms)) continue
-        addMark.run(nameId(new NameRef('config_root', e.configDir)), identityId(e), e.label || null, e.plan ?? '', e.observedAt, ms)
+        addMark.run(nameId(new NameRef('config_root', configRootName(e.configDir, readMeta(db)['path_secret']!))), identityId(e), e.label || null, e.plan ?? '', e.observedAt, ms)
       }
       if (Number(prep(db, STORE_SQL.readMarks).get()?.['ord'] ?? 0) !== lastMark) prep(db, STORE_SQL.pendAllDays).run(PROVIDER)
       const markGone = prep(db, STORE_SQL.markGonePath)
@@ -1039,7 +1030,7 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
         repriceRows(db)
         setMeta(db, { price_key: priceKey, settings_key: settingsKey })
       }
-      setMeta(db, { unlistable_folders: String(unlistable) })
+      setMeta(db, { unlistable_folders: String(unlistable), fields_version: String(FIELDS_VERSION), classifier_version: String(CLASSIFIER_VERSION) })
       deriveDays(db)
       const files = prep(db, STORE_SQL.allFiles).all()
       const live = files.filter(r => r['gone_at'] == null)
@@ -1049,18 +1040,19 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
         live: live.map(r => ({
           id: Number(r['id']), path: String(r['path']), seen: rowFp(r, 'seen'), read: rowFp(r, 'read'), failed: r['failed_at'] != null,
           fieldsVersion: r['fields_version'] == null ? null : Number(r['fields_version']),
+          classifierVersion: r['classifier_version'] == null ? null : Number(r['classifier_version']),
         })),
       }
     })
 
     const toRead = plan.live
-      .filter(f => f.failed || f.seen === null || !sameFp(f.seen, f.read) || f.fieldsVersion !== FIELDS_VERSION)
+      .filter(f => f.failed || f.seen === null || !sameFp(f.seen, f.read) || f.fieldsVersion !== FIELDS_VERSION || f.classifierVersion !== CLASSIFIER_VERSION)
       .sort((a, b) => (b.seen?.mtime ?? Infinity) - (a.seen?.mtime ?? Infinity))
     const result: BuildResult = {
       path, created: plan.created, mode: opts.full ? 'full' : 'incremental',
       filesFound: discovered.length, filesRead: 0, filesSkipped: plan.live.length - toRead.length, filesGone: plan.filesGone, filesUnreadable: 0, filesChangedWhileRead: 0,
       unlistableFolders: unlistable, unreadFiles: toRead.length, stopped: false, secondsOverLimit: 0, storedCopiesWritten: 0, daysDerived: 0,
-      legacyDays: plan.legacyDays, repriced: plan.repriced, upgradedFrom: plan.upgradedFrom, seconds: 0,
+      legacyDays: plan.legacyDays, repriced: plan.repriced, upgradedFrom: plan.upgradedFrom, bytesRead: 0, seconds: 0,
     }
 
     const stopAfter = Number(process.env['CODEBURN_STORE_TEST_STOP_AFTER'] ?? Infinity)
@@ -1076,43 +1068,85 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
     }
     const markGone = (id: number) => { result.filesGone++; inWrite(db, () => prep(db, STORE_SQL.markGoneId).run(nowIso(), id)) }
     const markFailed = (id: number) => { result.filesUnreadable++; inWrite(db, () => prep(db, STORE_SQL.markFailed).run(nowIso(), id)) }
-    for (const f of toRead) {
-      if (opts.maxSeconds !== undefined && elapsed() >= opts.maxSeconds) {
-        result.stopped = true
-        result.secondsOverLimit = Math.round((elapsed() - opts.maxSeconds) * 100) / 100
-        break
+    // Reads run ahead of the writes, within a byte window; the stat before a
+    // read is taken when the read starts and the stat after once it ends, so a
+    // file is still stamped read only from a read it did not change under.
+    const readers = readerCount(toRead.reduce((n, f) => n + (f.seen?.size ?? 0), 0))
+    const pool = readers > 0 ? new SnapshotReaders(readers) : null
+    type Ahead = Promise<{ before: Fp | 'gone' | null; snap: Snapshot | null }>
+    const ahead = new Map<number, Ahead>()
+    let next = 0
+    let inFlight = 0
+    const startRead = (i: number): Ahead => {
+      const f = toRead[i]!
+      const bytes = f.seen?.size ?? 0
+      inFlight += bytes
+      return (async () => {
+        const solo = bytes > SOLO_BYTES
+        if (solo) await pool?.pause()
+        const before = await statFp(f.path)
+        const snap = before === 'gone' || before === null || !before.regular ? null : pool && !solo ? await pool.read(f.path, f.id, ctx) : await readSnapshot(f.path, f.id, ctx)
+        inFlight -= bytes
+        return { before, snap }
+      })()
+    }
+    const fillAhead = (from: number) => {
+      if (!pool) return
+      next = Math.max(next, from)
+      while (next < toRead.length && next - from < readers * 2 && (inFlight === 0 || inFlight + (toRead[next]!.seen?.size ?? 0) <= READ_AHEAD_BYTES)) {
+        const solo = (toRead[next]!.seen?.size ?? 0) > SOLO_BYTES
+        if (next >= stopAfter || (solo && next !== from)) break
+        ahead.set(next, startRead(next))
+        next++
+        if (solo) break
       }
-      if (done >= stopAfter) { result.stopped = true; break }
-      done++
-      const before = await statFp(f.path)
-      if (before === 'gone') { markGone(f.id); continue }
-      if (before === null || !before.regular) { markFailed(f.id); continue }
-      let snap = await readSnapshot(f.path, f.id, ctx)
-      await testPause()
-      const after = await statFp(f.path)
-      if (after === 'gone') { markGone(f.id); continue }
-      if (snap === null || after === null) { markFailed(f.id); continue }
-      // Stamped read only from a read the file did not change under. Grown in
-      // place, the rows hold everything it had before, so they are written but
-      // the file stays unread; replaced or shortened, nothing is written.
-      const steady = sameFp(before, after)
-      if (!steady) result.filesChangedWhileRead++
-      if (!after.regular || after.dev !== before.dev || after.ino !== before.ino || after.size < before.size) continue
-      inWrite(db, () => {
-        writeSnapshot(db, f.id, snap!, nameId)
-        const change = Number(prep(db, STORE_SQL.nextChange).get()?.['n'])
-        setMeta(db, { change_no: String(change) })
-        prep(db, STORE_SQL.fileRead).run(before.dev, before.ino, before.mtime, before.size, after.dev, after.ino, after.mtime, after.size, nowIso(), FIELDS_VERSION, change, f.id)
-      })
-      result.filesRead++
-      result.storedCopiesWritten += snap.calls.length
-      snap = null
-      if (done >= killAfter) process.kill(process.pid, 'SIGKILL')
-      if (performance.now() - lastDerive >= DERIVE_EVERY_MS) {
-        result.daysDerived += inWrite(db, () => deriveDays(db, false))
-        lastDerive = performance.now()
-        progress()
+    }
+    try {
+      for (const [index, f] of toRead.entries()) {
+        if (opts.maxSeconds !== undefined && elapsed() >= opts.maxSeconds) {
+          result.stopped = true
+          result.secondsOverLimit = Math.round((elapsed() - opts.maxSeconds) * 100) / 100
+          break
+        }
+        if (done >= stopAfter) { result.stopped = true; break }
+        done++
+        fillAhead(index)
+        const read = await timedAsync('read (wait)', () => ahead.get(index) ?? startRead(index))
+        ahead.delete(index)
+        fillAhead(index + 1)
+        const before = read.before
+        if (before === 'gone') { markGone(f.id); continue }
+        if (before === null || !before.regular) { markFailed(f.id); continue }
+        let snap = read.snap
+        await testPause()
+        const after = await statFp(f.path)
+        if (after === 'gone') { markGone(f.id); continue }
+        if (snap === null || after === null) { markFailed(f.id); continue }
+        // Stamped read only from a read the file did not change under. Grown in
+        // place, the rows hold everything it had before, so they are written but
+        // the file stays unread; replaced or shortened, nothing is written.
+        const steady = sameFp(before, after)
+        if (!steady) result.filesChangedWhileRead++
+        if (!after.regular || after.dev !== before.dev || after.ino !== before.ino || after.size < before.size) continue
+        timed('file transaction', () => inWrite(db, () => {
+          const change = Number(prep(db, STORE_SQL.nextChange).get()?.['n'])
+          setMeta(db, { change_no: String(change) })
+          prep(db, STORE_SQL.fileRead).run(before.dev, before.ino, before.mtime, before.size, after.dev, after.ino, after.mtime, after.size, nowIso(), FIELDS_VERSION, CLASSIFIER_VERSION, change, f.id)
+          writeSnapshot(db, f.id, snap!, nameId, change)
+        }))
+        result.filesRead++
+        result.bytesRead += after.size
+        result.storedCopiesWritten += snap.calls.length
+        snap = null
+        if (done >= killAfter) process.kill(process.pid, 'SIGKILL')
+        if (performance.now() - lastDerive >= DERIVE_EVERY_MS) {
+          result.daysDerived += timed('periodic derive', () => inWrite(db, () => deriveDays(db, false)))
+          lastDerive = performance.now()
+          progress()
+        }
       }
+    } finally {
+      await pool?.close()
     }
     if (done > 0 && elapsed() >= DERIVE_EVERY_MS / 1000) progress()
 
@@ -1122,6 +1156,7 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
       result.unreadFiles = Number(prep(db, STORE_SQL.unreadCount).get()?.['n'])
     })
     result.seconds = Math.round(elapsed() * 100) / 100
+    if (TIMING) Object.assign(result, { timing: Object.fromEntries(Object.entries(phases).map(([k, v]) => [k, Math.round(v * 10) / 10])), rows: counters })
     return result
   } finally {
     db.close()
@@ -1318,6 +1353,7 @@ export function storeStatus() {
         storedCopiesOnDays: count(STORE_SQL.copiesOnDays),
         goneFiles: count(STORE_SQL.goneCount),
         idLessRows: count(STORE_SQL.idlessRows),
+        idLessByTable: Object.fromEntries(Object.entries(prep(db, STORE_SQL.idlessCounts).get() ?? {}).map(([k, v]) => [k, Number(v)])),
         disputedDays: count(STORE_SQL.disputedCount),
         ...fill,
       }
@@ -1348,31 +1384,85 @@ export function readFacts(provider: string, by: FactKind, fromDay: string, toDay
       const facts = byDay
         ? prep(db, STORE_SQL.readFactsByDay).all(provider, fromDay, toDay, by).map(r => ({ date: String(r['day']), key: String(r['key']), ...FACT_FIELDS(r, convert) }))
         : prep(db, STORE_SQL.readFacts).all(provider, fromDay, toDay, by).map(r => ({ key: String(r['key']), ...FACT_FIELDS(r, convert) }))
-      return { by, ...fill, complete: fill.complete && fill.pendingFactDays === 0, importedDays, facts }
+      const cov = prep(db, STORE_SQL.coverage).get({ p: provider, from: fromDay, to: toDay })!
+      // Facts come from stored calls only; an imported day's total is a legacy figure they cannot split.
+      const coverage = { callsInDayTotals: Number(cov['dayCalls']), callsCoveredByFacts: Number(cov['factCalls']), costInDayTotals: convert(Number(cov['dayCost'])), costCoveredByFacts: convert(Number(cov['factCost'])) }
+      return { by, ...fill, complete: fill.complete && fill.pendingFactDays === 0, importedDays, coverage, facts }
     })
   } finally {
     db.close()
   }
 }
 
-/// The ownership rule recomputed over the whole store, compared with each
-/// table's stored flag, and every pending-free day's facts compared with a
-/// fresh derive. For tests and checks: it reads every row.
+/// Every check the store's rules allow, over the whole store, one count of
+/// violations each: the counted flag of every table against the ownership
+/// rule; each current day's calls, cost and tokens against its counted calls;
+/// day_facts against a fresh derive from the base tables; rows without their
+/// parent; files read without a change number; text values outside their
+/// column's grammar. It reads every row.
 export function verifyStore() {
   const path = storePath()
   const db = openBuilt(path)
   try {
-    return inRead(db, () => {
-      const wrong = (sql: string) => Number(prep(db, sql).get()?.['n'])
-      return {
-        calls: wrong(`SELECT count(*) AS n FROM calls WHERE counted IS NOT ${OWNED_CALL}`),
-        toolUses: wrong(`SELECT count(*) AS n FROM tool_uses WHERE counted IS NOT ${owned('tool_uses', 'tool_use_id')}`),
-        turns: wrong(`SELECT count(*) AS n FROM turns WHERE counted IS NOT ${owned('turns', 'uuid')}`),
-        events: wrong(`SELECT count(*) AS n FROM events WHERE counted IS NOT ${owned('events', 'uuid')}`),
-        dayTotals: wrong(`SELECT count(*) AS n FROM days d WHERE d.state = 'current' AND d.calls IS NOT (SELECT coalesce(sum(c.weight), 0) FROM calls c WHERE c.provider = d.provider AND c.day = d.day AND ${OWNED_CALL.replaceAll('calls.', 'c.')})`),
+    const n = (sql: string) => Number(prep(db, sql).get()?.['n'])
+    const out: Record<string, number> = {
+      calls: n(`SELECT count(*) AS n FROM calls WHERE counted IS NOT ${OWNED_CALL}`),
+      toolUses: n(`SELECT count(*) AS n FROM tool_uses WHERE counted IS NOT ${owned('tool_uses', 'tool_use_id')}`),
+      turns: n(`SELECT count(*) AS n FROM turns WHERE counted IS NOT ${owned('turns', 'uuid')}`),
+      events: n(`SELECT count(*) AS n FROM events WHERE counted IS NOT ${owned('events', 'uuid')}`),
+      dayTotals: n(`SELECT count(*) AS n FROM days d LEFT JOIN (SELECT day, sum(weight) AS w, sum(cost) AS c, sum(input_tokens) AS i, sum(output_tokens) AS o,
+        sum(cache_read_tokens) AS r, sum(cache_write_tokens) AS cw FROM calls WHERE provider = '${PROVIDER}' AND counted = 1 GROUP BY day) x ON x.day = d.day
+        WHERE d.state = 'current' AND (d.calls IS NOT coalesce(x.w, 0) OR abs(d.cost - coalesce(x.c, 0)) > 1e-9 OR d.input_tokens IS NOT coalesce(x.i, 0)
+          OR d.output_tokens IS NOT coalesce(x.o, 0) OR d.cache_read_tokens IS NOT coalesce(x.r, 0) OR d.cache_write_tokens IS NOT coalesce(x.cw, 0))`),
+      daysMissing: n(`SELECT count(DISTINCT day) AS n FROM calls WHERE counted = 1 AND day NOT IN (SELECT day FROM days)`),
+      useWithoutCall: n('SELECT count(*) AS n FROM tool_uses u WHERE NOT EXISTS (SELECT 1 FROM calls c WHERE c.file_id = u.file_id AND c.ord = u.call_ord)'),
+      commitWithoutUse: n('SELECT count(*) AS n FROM tool_use_commits m WHERE NOT EXISTS (SELECT 1 FROM tool_uses u WHERE u.file_id = m.file_id AND u.call_ord = m.call_ord AND u.seq = m.seq)'),
+      callWithoutTurn: n('SELECT count(*) AS n FROM calls c WHERE c.turn_no IS NOT NULL AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.file_id = c.file_id AND t.turn_no = c.turn_no)'),
+      prWithoutTurn: n('SELECT count(*) AS n FROM turn_prs p WHERE NOT EXISTS (SELECT 1 FROM turns t WHERE t.file_id = p.file_id AND t.turn_no = p.turn_no)'),
+      eventWithoutTurn: n('SELECT count(*) AS n FROM events e WHERE e.turn_no IS NOT NULL AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.file_id = e.file_id AND t.turn_no = e.turn_no)'),
+      rowWithoutFile: n(`SELECT (SELECT count(*) FROM calls WHERE file_id NOT IN (SELECT id FROM files)) + (SELECT count(*) FROM tool_uses WHERE file_id NOT IN (SELECT id FROM files))
+        + (SELECT count(*) FROM turns WHERE file_id NOT IN (SELECT id FROM files)) + (SELECT count(*) FROM events WHERE file_id NOT IN (SELECT id FROM files))
+        + (SELECT count(*) FROM sessions WHERE file_id NOT IN (SELECT id FROM files)) AS n`),
+      readWithoutChange: n('SELECT count(*) AS n FROM files WHERE read_at IS NOT NULL AND fields_version IS NOT NULL AND change_no IS NULL'),
+    }
+    db.exec(`CREATE TEMP TABLE IF NOT EXISTS target_days (day TEXT PRIMARY KEY);
+      CREATE TEMP TABLE day_facts (provider TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+        uses INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, turns INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0,
+        input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (provider, day, kind, key)) WITHOUT ROWID;
+      DELETE FROM temp.target_days;
+      INSERT INTO temp.target_days SELECT day FROM main.days WHERE provider = '${PROVIDER}' AND day NOT IN (SELECT day FROM main.facts_pending)`)
+    for (const key of FACT_STATEMENTS) prep(db, STORE_SQL[key]).run({ p: PROVIDER })
+    const cols = 'uses, calls, turns, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens'
+    const same = cols.split(', ').map(c => c === 'cost' ? 'abs(a.cost - b.cost) < 1e-9' : `a.${c} IS b.${c}`).join(' AND ')
+    const factsIn = (a: string, b: string) => `SELECT count(*) AS n FROM ${a} a WHERE a.day IN (SELECT day FROM temp.target_days)
+      AND NOT EXISTS (SELECT 1 FROM ${b} b WHERE b.provider = a.provider AND b.day = a.day AND b.kind = a.kind AND b.key = a.key AND ${same})`
+    out['dayFacts'] = n(factsIn('main.day_facts', 'temp.day_facts')) + n(factsIn('temp.day_facts', 'main.day_facts'))
+    db.exec('DROP TABLE temp.day_facts')
+    let badText = 0
+    for (const [table, columns] of Object.entries(COLUMN_GRAMMAR)) {
+      for (const column of Object.keys(columns)) {
+        const kindCol = table === 'names' && column === 'name' ? ', kind' : ''
+        for (const r of prep(db, `SELECT ${column} AS v${kindCol} FROM ${table} WHERE typeof(${column}) = 'text'`).all()) {
+          if (!textOk(table, column, String(r['v']), r['kind'] === undefined ? undefined : String(r['kind']))) badText++
+        }
       }
-    })
+    }
+    out['textOutsideGrammar'] = badText
+    out['textColumnsWithoutGrammar'] = undeclaredTextColumns(db).length
+    return out
   } finally {
     db.close()
   }
+}
+
+/// Text columns of the store that the privacy registry does not declare.
+function undeclaredTextColumns(db: Db): string[] {
+  const out: string[] = []
+  for (const t of prep(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map(r => String(r['name']))) {
+    for (const c of prep(db, `SELECT name, type FROM pragma_table_info('${t}')`).all()) {
+      if (String(c['type']).toUpperCase() === 'TEXT' && COLUMN_GRAMMAR[t]?.[String(c['name'])] === undefined) out.push(`${t}.${c['name']}`)
+    }
+  }
+  return out
 }

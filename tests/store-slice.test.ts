@@ -10,6 +10,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { noonTz, utcDaysAgo } from './fixtures/clock.js'
 import { STORE_SQL } from '../src/store.js'
 import { getShortModelName } from '../src/models.js'
+import { COLUMN_GRAMMAR } from '../src/store-snapshot.js'
 
 vi.setConfig({ testTimeout: 180_000 })
 
@@ -118,8 +119,11 @@ type DaysJson = {
 }
 type BuildJson = { path: string; created: boolean; filesFound: number; filesRead: number; filesSkipped: number; filesGone: number; unlistableFolders: number; filesUnreadable: number; unreadFiles: number; stopped: boolean; storedCopiesWritten: number; legacyDays: number }
 
-const verify = (ctx: Ctx, cache: string) => expect(json<Record<string, number>>(cli(ctx, ['store', 'verify', '--format', 'json'], cache)), 'stored counted flags and day totals follow the rule')
-  .toEqual({ calls: 0, toolUses: 0, turns: 0, events: 0, dayTotals: 0 })
+const verify = (ctx: Ctx, cache: string) => {
+  const r = json<Record<string, number>>(cli(ctx, ['store', 'verify', '--format', 'json'], cache))
+  expect(Object.keys(r).length).toBeGreaterThan(12)
+  expect(Object.entries(r).filter(([, v]) => v !== 0), 'every store verify check is clean').toEqual([])
+}
 const build = (ctx: Ctx, cache: string, ...extra: string[]) => {
   const r = json<BuildJson>(cli(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json', ...extra], cache))
   verify(ctx, cache)
@@ -164,13 +168,15 @@ const facts = (ctx: Ctx, cache: string, by: string) =>
   json<{ facts: Fact[] }>(cli(ctx, ['store', 'facts', '--by', by, '--period', 'lifetime', '--format', 'json'], cache)).facts
 
 const MARK = 'zqmk'
+/// Digests are keyed by each store's own secret, so two stores differ there by design.
+const unkeyed = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, typeof v === 'string' ? v.replace(/d_[0-9a-f]{16}/g, 'd_*') : v]))
 let recSeq = 0
 const line = (o: Record<string, unknown>) => JSON.stringify({ uuid: `r-${++recSeq}`, entrypoint: 'cli', version: '2.1.0', cwd: '/work/app', gitBranch: 'main', ...o }) + '\n'
 const ask = (sessionId: string, at: string, text: string, uuid: string, extra: Record<string, unknown> = {}) =>
   line({ type: 'user', uuid, sessionId, timestamp: at, permissionMode: 'default', promptSource: 'typed', message: { role: 'user', content: text }, ...extra })
 const answer = (sessionId: string, at: string, id: string, blocks: Record<string, unknown>[], extra: Record<string, unknown> = {}, model = 'claude-sonnet-4-5') =>
   line({ type: 'assistant', sessionId, timestamp: at, requestId: `req-${id}`, ...extra, message: { id, type: 'message', role: 'assistant', model, stop_reason: blocks.some(b => b['type'] === 'tool_use') ? 'tool_use' : 'end_turn',
-    content: blocks, usage: { input_tokens: 1200, output_tokens: 150, cache_read_input_tokens: 4000, cache_creation_input_tokens: 600, service_tier: 'standard', inference_geo: 'us' } } })
+    content: blocks, usage: { input_tokens: 1200, output_tokens: 150, cache_read_input_tokens: 4000, cache_creation_input_tokens: 600, service_tier: 'standard', inference_geo: 'us', output_tokens_details: { thinking_tokens: 77 } } } })
 const use = (id: string, name: string, input: Record<string, unknown>) => ({ type: 'tool_use', id, name, input })
 const result = (sessionId: string, at: string, id: string, output: string, tur: Record<string, unknown> = {}) =>
   line({ type: 'user', sessionId, timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: output, is_error: false }] }, toolUseResult: { stdout: output, durationMs: 120, ...tur } })
@@ -182,7 +188,7 @@ const rich = {
   first: (sid: string, padReply = 0, padResult = 0) =>
     ask(sid, '2026-04-10T09:00:00Z', 'fix the failing test', 'p-1')
     + answer(sid, '2026-04-10T09:00:20Z', 'msg-a', [{ type: 'text', text: 'x'.repeat(padReply) }, use('tu-1', 'Bash', { command: 'git status' }), use('tu-2', 'mcp__github__get_pr', { number: 7 })])
-    + result(sid, '2026-04-10T09:00:25Z', 'tu-1', 'clean', { pad: 'y'.repeat(padResult) })
+    + result(sid, '2026-04-10T09:00:25Z', 'tu-1', 'clean', { pad: 'y'.repeat(padResult), structuredPatch: [{ lines: ['+a', '+b', '-c', ' d'] }] })
     + result(sid, '2026-04-10T09:00:26Z', 'tu-2', '{}')
     + answer(sid, '2026-04-10T09:00:40Z', 'msg-b', [use('tu-3', 'Skill', { skill: 'review' })])
     + event(sid, '2026-04-10T09:00:50Z', 'turn_duration', { durationMs: 50000, messageCount: 6 }),
@@ -818,7 +824,7 @@ describe('codeburn store (experimental)', () => {
       for (const m of statement.matchAll(/\b(?:calls|tool_uses|turns|events)\s+(?:AS\s+)?(?!WHERE\b|INDEXED\b|ORDER\b|GROUP\b|ON\b|SET\b|LIMIT\b|CROSS\b|LEFT\b|JOIN\b)([a-z]\w*)/gi)) aliases.add(m[1]!)
       return db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all().map(r => r.detail).filter(line => {
         const m = /^(SCAN|SEARCH) (\w+)\b/.exec(line)
-        return !!m && aliases.has(m[2]!) && !/ INDEX calls_idless\b/.test(line) && (m[1] === 'SCAN' || /\(provider=\?\)$/.test(line))
+        return !!m && aliases.has(m[2]!) && !/ INDEX \w+_idless\b/.test(line) && (m[1] === 'SCAN' || /\(provider=\?\)$/.test(line))
       })
     }
     try {
@@ -876,9 +882,12 @@ describe('codeburn store (experimental)', () => {
     expect(cli(ctx, ['store', 'days', '--format', 'json'], cache).stderr).toContain('run `codeburn store build` to upgrade it in place')
     await rm(join(ctx.projectDir, 'a.jsonl'))
     expect(build(ctx, cache)).toMatchObject({ upgradedFrom: 7, filesRead: 1, filesGone: 1, unreadFiles: 0 })
-    expect(query(cache, 'SELECT day, calls, cost, copies, disputed FROM days ORDER BY day')).toEqual(v7Days)
-    const files = query(cache, "SELECT f.gone_at IS NOT NULL AS gone, f.fields_version AS v, s.session_id AS sid, (SELECT count(*) FROM calls c WHERE c.file_id = f.id) AS calls FROM files f JOIN sessions s ON s.file_id = f.id ORDER BY f.id")
-    expect(files).toEqual([{ gone: 1, v: null, sid: 's1', calls: 2 }, { gone: 0, v: 1, sid: 's2', calls: 2 }])
+    const after = query(cache, 'SELECT day, calls, cost, copies, disputed FROM days ORDER BY day')
+    expect(after.map(d => d['day'])).toEqual(v7Days.map(d => d['day']))
+    for (const [i, d] of after.entries()) if (!d['disputed']) expect(d, 'a day moves only when its copies disagree').toEqual(v7Days[i])
+    expect(query(cache, "SELECT count(*) AS n FROM calls c JOIN files f ON f.id = c.file_id WHERE c.counted = 1 AND c.claim_key = 'msg-a' AND f.gone_at IS NULL")[0]!['n'], 'the live copy read at the new level owns the message').toBe(1)
+    const files = query(cache, "SELECT f.gone_at IS NOT NULL AS gone, f.fields_version AS v, f.classifier_version AS cv, s.session_id AS sid, (SELECT count(*) FROM calls c WHERE c.file_id = f.id) AS calls FROM files f JOIN sessions s ON s.file_id = f.id ORDER BY f.id")
+    expect(files).toEqual([{ gone: 1, v: null, cv: null, sid: 's1', calls: 2 }, { gone: 0, v: 1, cv: 1, sid: 's2', calls: 2 }])
     const tools = facts(ctx, cache, 'tool')
     expect(Object.fromEntries(tools.map(f => [f.key, f.uses])), 'the tool use only the gone file had was never captured').toEqual({ Bash: 1, Read: 1, mcp__github__get_pr: 1 })
     expect(json<{ schemaVersion: number }>(cli(ctx, ['store', 'status', '--format', 'json'], cache)).schemaVersion).toBe(8)
@@ -907,10 +916,13 @@ describe('codeburn store (experimental)', () => {
     const other = join(ctx.claudeDir, 'projects', 'other')
     await mkdir(other, { recursive: true })
     await writeFile(join(other, 'c.jsonl'), rich.other('s3'))
+    await mkdir(join(other, 's3', 'subagents'), { recursive: true })
+    await writeFile(join(other, 's3', 'subagents', 'agent-x1.jsonl'), answer('s3', '2026-04-12T09:00:25Z', 'msg-sub', [use('tu-sub', 'Grep', { pattern: 'x' })], { isSidechain: true, agentId: 'x1' }))
+    await writeFile(join(other, 's3', 'subagents', 'agent-x1.meta.json'), JSON.stringify({ agentType: 'Explore' }))
     const cache = join(ctx.home, 'c')
     build(ctx, cache)
     type Named = { name: string; calls: number; cost: number; turns: number }
-    const report = json<{ tools: Named[]; mcpServers: Named[]; skills: Named[]; subagents: Named[]; models: (Named & { inputTokens: number; outputTokens: number })[]; projects: Named[]; activities: (Named & { rawCategory: string })[] }>(
+    const report = json<{ claudeAgentTypes: Named[]; tools: Named[]; mcpServers: Named[]; skills: Named[]; subagents: Named[]; models: (Named & { inputTokens: number; outputTokens: number })[]; projects: Named[]; activities: (Named & { rawCategory: string })[] }>(
       cli(ctx, ['report', '--format', 'json', '--provider', 'claude', '--period', 'lifetime'], join(ctx.home, 'cold')))
     const close = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(1e-9)
     const map = <T>(rows: T[], key: (r: T) => string) => new Map(rows.map(r => [key(r), r]))
@@ -922,7 +934,7 @@ describe('codeburn store (experimental)', () => {
     for (const s of report.skills) { expect(skills.get(s.name)?.turns, s.name).toBe(s.turns); close(skills.get(s.name)!.cost, s.cost) }
     const subagents = map(facts(ctx, cache, 'subagent'), f => f.key)
     expect(report.subagents.length).toBeGreaterThan(1)
-    for (const s of report.subagents) { expect(subagents.get(s.name)?.uses, s.name).toBe(s.calls); close(subagents.get(s.name)!.cost, s.cost) }
+    for (const s of report.subagents) expect(subagents.get(s.name)?.uses, s.name).toBe(s.calls)
     const models = facts(ctx, cache, 'model')
     expect(models.map(m => getShortModelName(m.key)).sort()).toEqual(report.models.map(m => m.name).sort())
     for (const m of models) {
@@ -940,6 +952,19 @@ describe('codeburn store (experimental)', () => {
     expect(byDay.facts.map(f => [f.date, f.key, f.uses])).toEqual([['2026-04-10', 'review', 1], ['2026-04-12', 'deploy', 1]])
     const prs = facts(ctx, cache, 'pr')
     expect(prs.map(p => [p.key, p.turns])).toEqual([['github.com/acme/app#7', 1]])
+    const days = lifetime(ctx, cache).totals
+    for (const by of ['tool', 'mcp', 'skill', 'subagent', 'model', 'project', 'account', 'entrypoint', 'category', 'pr', 'config']) {
+      const all = json<{ facts: Fact[]; coverage: { callsInDayTotals: number; callsCoveredByFacts: number } }>(cli(ctx, ['store', 'facts', '--by', by, '--period', 'lifetime', '--format', 'json'], cache))
+      expect(all.coverage.callsCoveredByFacts).toBe(all.coverage.callsInDayTotals)
+      const calls = all.facts.reduce((n, f) => n + f.calls, 0)
+      const cost = all.facts.reduce((n, f) => n + f.cost, 0)
+      expect(calls, by).toBeLessThanOrEqual(days.calls + 1e-9)
+      expect(cost, by).toBeLessThanOrEqual(days.cost + 1e-9)
+      if (['model', 'project', 'account', 'entrypoint', 'category', 'config'].includes(by)) { expect(calls, by).toBeCloseTo(days.calls, 9); expect(cost, by).toBeCloseTo(days.cost, 9) }
+    }
+    const agentTypes = facts(ctx, cache, 'subagent').filter(f => f.calls > 0)
+    expect(report.claudeAgentTypes.length).toBe(1)
+    for (const a of report.claudeAgentTypes) { const f = agentTypes.find(x => x.key === a.name)!; expect(f.calls).toBe(a.calls); close(f.cost, a.cost) }
     expect(facts(ctx, cache, 'entrypoint').map(e => e.key)).toEqual(['cli'])
   })
 
@@ -954,6 +979,16 @@ describe('codeburn store (experimental)', () => {
     build(ctx, cache)
     const accounts = () => Object.fromEntries(facts(ctx, cache, 'account').map(f => [f.key, f.calls]))
     expect(accounts()).toEqual({ aaaaaaaaaaaa: 2, bbbbbbbbbbbb: 1 })
+    const early = await newHome()
+    await writeFile(join(early.projectDir, 'a.jsonl'), rich.first('s1') + rich.other('s3'))
+    await mkdir(join(early.home, '.config', 'codeburn'), { recursive: true })
+    const at = (accountHash: string, observedAt: string) => ({ accountHash, label: 'Org', observedAt, configDir: early.claudeDir })
+    await writeFile(join(early.home, '.config', 'codeburn', 'identity-log.v1.json'),
+      JSON.stringify({ version: 1, entries: [at('dddddddddddd', '2026-04-12T00:00:00Z'), at('eeeeeeeeeeee', '2026-04-11T00:00:00Z')], labels: {} }))
+    const earlyCache = join(early.home, 'c')
+    build(early, earlyCache)
+    expect(Object.fromEntries(facts(early, earlyCache, 'account').map(f => [f.key, f.calls])), 'by observed time, not ingestion order; before the first mark is unattributed')
+      .toEqual({ unattributed: 2, dddddddddddd: 1 })
     await writeFile(log, JSON.stringify({ version: 1, entries: [mark('aaaaaaaaaaaa', '2026-01-01T00:00:00Z'), mark('bbbbbbbbbbbb', '2026-04-11T00:00:00Z'), mark('cccccccccccc', '2026-12-01T00:00:00Z')], labels: {} }))
     expect(build(ctx, cache)).toMatchObject({ filesRead: 0 })
     expect(accounts()).toEqual({ aaaaaaaaaaaa: 2, bbbbbbbbbbbb: 1 })
@@ -973,10 +1008,18 @@ describe('codeburn store (experimental)', () => {
       const cache = join(ctx.home, `c-${target}`)
       build(ctx, cache)
       rows.push(Object.fromEntries(['calls', 'tool_uses', 'tool_use_commits', 'turns', 'turn_prs', 'events', 'sessions', 'names', 'day_facts']
-        .map(t => [t, query(cache, `SELECT * FROM ${t}`).map(r => { const { id: _id, project_digest: _keyedPerStore, ...rest } = r; return rest })])))
+        .map(t => [t, query(cache, `SELECT * FROM ${t}`).map(r => { const { id: _id, project_digest: _keyedPerStore, ...rest } = r; return unkeyed(rest) })])))
     }
     expect(rows[1]).toEqual(rows[0])
     expect((rows[0] as { tool_uses: unknown[] }).tool_uses.length).toBe(3)
+    expect((rows[0] as { calls: Record<string, unknown>[] }).calls[0]).toMatchObject({ loc_added: 2, loc_removed: 1, reasoning_tokens: 77 })
+    for (const text of ['short é prompt', 'é'.repeat(20 * 1024)]) {
+      const home = await newHome()
+      await writeFile(join(home.projectDir, 'p.jsonl'), ask('sp', '2026-04-10T09:00:00Z', text, 'p-size') + answer('sp', '2026-04-10T09:00:20Z', 'msg-size', []))
+      const cache = join(home.home, 'c')
+      build(home, cache)
+      expect(query(cache, 'SELECT prompt_bytes FROM turns')[0]!['prompt_bytes'], 'prompt size is its encoded bytes on both paths').toBe(Buffer.byteLength(JSON.stringify(text)) - 2)
+    }
   })
 
   it('stores no prompt, reply, thinking, command, argument, output, path or title text in any table', async () => {
@@ -1023,6 +1066,129 @@ describe('codeburn store (experimental)', () => {
     }
     for (const args of [['report', '--format', 'json', '--period', 'lifetime'], ['sessions', '--format', 'json', '--period', 'lifetime'], ['models', '--format', 'json', '--period', 'lifetime'], ['status', '--format', 'menubar-json']]) {
       expect(run(process.cwd(), args, join(ctx.home, `new-${args[0]}`)), args.join(' ')).toBe(run(old, args, join(ctx.home, `old-${args[0]}`)))
+    }
+  })
+  it('no malformed line stops or hangs a build: truncated, wrong roots, deep nesting, unbalanced fields, huge and empty values', async () => {
+    const ctx = await newHome()
+    let seed = 7
+    const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }
+    const good = (i: number) => ask('sf', `2026-04-10T${String(9 + (i % 10)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00Z`, `prompt ${i}`, `p-good-${i}`)
+      + answer('sf', `2026-04-10T${String(9 + (i % 10)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:30Z`, `msg-good-${i}`, [use(`tu-good-${i}`, 'Bash', { command: 'ls' })])
+    const big = 'z'.repeat(40 * 1024)
+    const bad = [
+      '[1,2,3]', '5', '"text"', 'null', 'true', '{}', '{"type":""}', '{"type":"user"', '{"type":"assistant","message":',
+      '{"type":"system","subtype":"stop_hook_summary","hookErrors":[}],"timestamp":"2026-04-10T09:00:00Z"}',
+      `{"type":"system","subtype":"stop_hook_summary","hookErrors":[}],"pad":"${big}"}`,
+      '{"type":"assistant","message":{"id":"m-x","model":"claude-sonnet-4-5","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":{},"name":[]}]}}',
+      `{"type":"assistant","message":{"id":"m-y","model":"claude-sonnet-4-5","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"tu-y","name":"Bash","input":{"command":"${big}"}}]`,
+      `{"type":"user","message":{"content":${'['.repeat(3000)}${']'.repeat(3000)}}}`,
+      `{"type":"user","uuid":"${big}","sessionId":"sf","timestamp":"2026-04-10T09:00:00Z","message":{"role":"user","content":"hi"}}`,
+      `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-good-1","content":"${big}"]},"toolUseResult":{"durationMs":"x"`,
+      '{"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":{}}}',
+      `{"type":"system","subtype":"compact_boundary","compactMetadata":[],"uuid":${'{'.repeat(50)}}`,
+    ]
+    const lines: string[] = []
+    for (let i = 0; i < 3000; i++) {
+      if (i % 30 === 0) { lines.push(good(i / 30).trimEnd()); continue }
+      const b = bad[rnd(bad.length)]!
+      lines.push(rnd(4) === 0 ? b.slice(0, rnd(b.length)) : b)
+    }
+    await writeFile(join(ctx.projectDir, 'f.jsonl'), lines.join('\n') + '\n')
+    const cache = join(ctx.home, 'c')
+    const started = Date.now()
+    const r = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'store', 'build', '--format', 'json'], { cwd: process.cwd(), env: env(ctx, cache), encoding: 'utf-8', timeout: 60_000 })
+    expect(r.status, r.stderr).toBe(0)
+    expect(Date.now() - started).toBeLessThan(60_000)
+    expect(JSON.parse(r.stdout)).toMatchObject({ filesRead: 1, unreadFiles: 0, filesUnreadable: 0 })
+    verify(ctx, cache)
+    expect(query(cache, "SELECT count(*) AS n FROM turns WHERE uuid LIKE 'p-good-%'")[0]!['n']).toBe(100)
+    expect(query(cache, "SELECT count(*) AS n FROM tool_uses WHERE tool_use_id LIKE 'tu-good-%'")[0]!['n']).toBe(100)
+  })
+
+  it('reads on worker threads give the same rows as reads on the main thread', async () => {
+    const ctx = await newHome()
+    recSeq = 0
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), rich.first('s1'))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), rich.resumed('s2'))
+    await writeFile(join(ctx.projectDir, 'c.jsonl'), rich.other('s3'))
+    const rows = []
+    for (const workers of ['0', '2']) {
+      const cache = join(ctx.home, `w${workers}`)
+      json<BuildJson>(cli(ctx, ['store', 'build', '--format', 'json'], cache, { CODEBURN_STORE_WORKERS: workers }))
+      verify(ctx, cache)
+      rows.push(Object.fromEntries(['calls', 'tool_uses', 'turns', 'turn_prs', 'events', 'sessions', 'names', 'day_facts', 'days']
+        .map(t => [t, query(cache, `SELECT * FROM ${t}`).map(r => { const { id: _id, project_digest: _keyedPerStore, ...rest } = r; return unkeyed(rest) })])))
+    }
+    expect(rows[1]).toEqual(rows[0])
+  })
+  it('every string field of every record kind: values that fit a grammar appear only where names and ids are kept, values that do not appear nowhere', async () => {
+    const ctx = await newHome()
+    const rec = (ok: boolean, n: number) => {
+      const m = ok ? 'zqok' : 'zqbad'
+      const v = (good: string, bad: string) => ok ? good : bad
+      const sid = v(`zqok-session-${n}`, `zqbad session ${n}`)
+      const base = { sessionId: sid, entrypoint: v('zqok', 'ZQBAD X'), version: v('1.2.3-zqok', 'zqbad'), gitBranch: v('zqok/feature', 'zqbad..x'), cwd: `/work/app${n}` }
+      return [
+        { ...base, type: 'user', uuid: v(`zqok-u-${n}`, `zqbad u ${n}`), timestamp: `2026-04-1${n}T09:00:00Z`, permissionMode: m, promptSource: v('zqok', 'ZQBAD X'), message: { role: 'user', content: 'go https://github.com/a/b/pull/1' } },
+        { ...base, type: 'assistant', uuid: v(`zqok-a-${n}`, `zqbad a ${n}`), timestamp: `2026-04-1${n}T09:00:20Z`, requestedModel: v('zqok-model2', 'zqbad model'),
+          attributionSkill: v('zqok-attr', 'zqbad attr'), attributionMcpServer: v('zqok-mcp', 'zqbad mcp'), attributionPlugin: v('zqok-plugin', 'zqbad plugin'),
+          attributionAgent: v('zqok-agent', 'zqbad agent'), apiErrorStatus: m, error: m, isApiErrorMessage: false,
+          message: { id: v(`zqok_msg_${n}`, `zqbad msg ${n}`), type: 'message', role: 'assistant', model: v('zqok-model', 'zqbad model!'), stop_reason: m,
+            usage: { input_tokens: 10, output_tokens: 5, service_tier: m, inference_geo: v('zqok', 'ZQBAD X') },
+            content: [
+              { type: 'tool_use', id: v(`zqok-t1-${n}`, `zqbad t1 ${n}`), name: v('zqok_tool', 'zqbad tool'), input: {} },
+              { type: 'tool_use', id: v(`zqok-t2-${n}`, `zqbad t2 ${n}`), name: 'Skill', input: { skill: v('zqok-skill', 'zqbad skill') } },
+              { type: 'tool_use', id: v(`zqok-t3-${n}`, `zqbad t3 ${n}`), name: 'Agent', input: { subagent_type: v('zqok-sub', 'zqbad sub') } },
+              { type: 'tool_use', id: v(`zqok-t4-${n}`, `zqbad t4 ${n}`), name: v('mcp__zqok-srv__zqok-tool', 'mcp__zqbad srv__x'), input: {} },
+            ] } },
+        { ...base, type: 'user', uuid: v(`zqok-r-${n}`, `zqbad r ${n}`), timestamp: `2026-04-1${n}T09:00:25Z`,
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: v(`zqok-t1-${n}`, `zqbad t1 ${n}`), content: m, is_error: m }] },
+          toolUseResult: { agentId: v(`zqok-agent-${n}`, `zqbad agent ${n}`), durationMs: m, success: m } },
+        { ...base, type: 'system', subtype: m, uuid: v(`zqok-s-${n}`, `zqbad s ${n}`), timestamp: `2026-04-1${n}T09:00:30Z`, level: m, hookErrors: [m], compactMetadata: { trigger: m } },
+        { ...base, type: 'system', subtype: 'compact_boundary', uuid: v(`zqok-c-${n}`, `zqbad c ${n}`), timestamp: `2026-04-1${n}T09:00:31Z`, compactMetadata: { trigger: m, preTokens: m } },
+        { ...base, type: 'permission-mode', permissionMode: m },
+        { ...base, type: 'pr-link', timestamp: `2026-04-1${n}T09:00:40Z`, prUrl: `https://zqbad:pw@github.com/${v('zqok-org/zqok-repo', 'zqbad org/x')}/pull/9?zqbad=1#zqbad` },
+        { ...base, type: 'attachment', timestamp: `2026-04-1${n}T09:00:41Z`, attachment: { type: m, commandMode: m } },
+      ].map(o => JSON.stringify(o)).join('\n') + '\n'
+    }
+    await writeFile(join(ctx.projectDir, 'g.jsonl'), rec(true, 1) + rec(false, 2))
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const allowed = new Set(['names.name', 'calls.dedup_key', 'calls.claim_key', 'calls.model', 'tool_uses.tool_use_id', 'turns.uuid', 'events.uuid',
+      'sessions.session_id', 'sessions.agent_id', 'sessions.parent_session_id', 'day_facts.key'])
+    const db = new DatabaseSync(join(cache, 'store.sqlite'))
+    const hits: Record<string, string[]> = { zqok: [], zqbad: [] }
+    try {
+      for (const t of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => String(r['name']))) {
+        for (const c of db.prepare(`PRAGMA table_info(${t})`).all().map(r => String(r['name']))) {
+          for (const m of ['zqok', 'zqbad']) {
+            if (Number(db.prepare(`SELECT count(*) AS n FROM ${t} WHERE typeof(${c}) = 'text' AND instr(lower(${c}), '${m}') > 0`).get()!['n']) > 0) hits[m]!.push(`${t}.${c}`)
+          }
+        }
+      }
+    } finally {
+      db.close()
+    }
+    expect(hits['zqbad']).toEqual([])
+    expect(hits['zqok']!.filter(c => !allowed.has(c))).toEqual([])
+    expect(hits['zqok']).toEqual(expect.arrayContaining(['names.name', 'calls.claim_key', 'tool_uses.tool_use_id', 'turns.uuid']))
+    expect(query(cache, "SELECT count(*) AS n FROM calls WHERE claim_key LIKE 'd\\_%' ESCAPE '\\'")[0]!['n'], 'an id outside the id form is kept as its digest').toBe(1)
+    const status = json<{ idLessByTable: Record<string, number> }>(cli(ctx, ['store', 'status', '--format', 'json'], cache))
+    expect(Object.keys(status.idLessByTable).sort()).toEqual(['calls', 'events', 'toolUses', 'turns'])
+  })
+
+  it('every text column in every table has a declared grammar', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    expect(json<{ textColumnsWithoutGrammar: number }>(cli(ctx, ['store', 'verify', '--format', 'json'], cache)).textColumnsWithoutGrammar).toBe(0)
+    const db = new DatabaseSync(join(cache, 'store.sqlite'))
+    try {
+      const text = db.prepare("SELECT m.name AS t, p.name AS c FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type = 'table' AND upper(p.type) = 'TEXT'").all()
+      expect(text.length).toBeGreaterThan(40)
+      for (const r of text) expect(COLUMN_GRAMMAR[String(r['t'])]?.[String(r['c'])], `${r['t']}.${r['c']}`).toBeDefined()
+    } finally {
+      db.close()
     }
   })
 })

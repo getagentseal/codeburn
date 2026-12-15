@@ -90,7 +90,7 @@ export function decideParseWorkers(
 // worker thread inherits none of the parent's loader hooks — so register tsx's
 // inside the thread before importing. tsx is a devDependency, which is exactly
 // the only situation where the entry can be a .ts file at all.
-function workerBootstrap(entryUrl: string): { source: string | URL; eval: boolean } {
+export function workerBootstrap(entryUrl: string): { source: string | URL; eval: boolean } {
   if (!entryUrl.endsWith('.ts')) return { source: new URL(entryUrl), eval: false }
   return {
     eval: true,

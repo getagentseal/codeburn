@@ -3658,7 +3658,7 @@ async function parseClaudeEntries(
     if (!entry) continue
     if (collectors?.toolResultMeta) collectToolResultMeta(large.entry ?? entry, collectors.toolResultMeta, wantsPrinted)
     if (collectors?.sessionMeta) collectSessionMeta(entry, collectors.sessionMeta)
-    if (collectors?.raw) collectors.raw.line(line.length > LARGE_JSONL_LINE_BYTES ? pickFields(line, collectors.raw.spec) : pruneFields(entry, collectors.raw.spec) as Record<string, unknown>)
+    if (collectors?.raw) collectors.raw.line(line.length > LARGE_JSONL_LINE_BYTES ? pickFields(line, collectors.raw.spec) : (pruneFields(entry, collectors.raw.spec) ?? {}) as Record<string, unknown>)
     const compact = compactEntry(entry)
     if (narrowPrinted && compact.type === 'assistant') {
       for (const b of normalizeContentBlocks((compact.message as AssistantMessageContent | undefined)?.content)) {
@@ -3727,9 +3727,9 @@ function claudeLineageForParse(
 }
 
 /// Named fields of a record: `true` keeps a scalar, `'size'` the byte length of
-/// the encoded value, an object descends, a one-element array maps each element
-/// (a string in an array's place gives its size).
-export type FieldSpec = true | 'size' | { [key: string]: FieldSpec } | [FieldSpec]
+/// the encoded value, `'first'` a string's first character, an object descends,
+/// a one-element array maps each element (a string in an array's place gives its size).
+export type FieldSpec = true | 'size' | 'first' | { [key: string]: FieldSpec } | [FieldSpec]
 
 /// Sees the fields `spec` names of every line of a file, in order, read the same
 /// way whatever the line's size; reset when the file is read again from the start.
@@ -3738,6 +3738,7 @@ export type RawLineCollector = { spec: Record<string, FieldSpec>; line(fields: R
 export function pruneFields(value: unknown, spec: FieldSpec): unknown {
   if (value === undefined) return undefined
   if (spec === 'size') return Buffer.byteLength(JSON.stringify(value))
+  if (spec === 'first') return typeof value === 'string' ? firstChar(value) : undefined
   if (spec === true) return value === null || typeof value !== 'object' ? value : undefined
   if (Array.isArray(spec)) {
     if (typeof value === 'string') return Buffer.byteLength(JSON.stringify(value))
@@ -3753,46 +3754,69 @@ export function pruneFields(value: unknown, spec: FieldSpec): unknown {
   return out
 }
 
-/// pruneFields of a raw line, without parsing what the spec does not name.
+/// pruneFields of a raw line in one pass: what the spec names is read while the
+/// walk moves through it, and everything else is stepped over unparsed.
 export function pickFields(line: string | Buffer, spec: Record<string, FieldSpec>): Record<string, unknown> {
   const source = createJsonSource(line)
-  const start = skipJsonWhitespace(source, 0)
-  return (pickBounds(source, { start, end: source.length, kind: 'object' }, spec) ?? {}) as Record<string, unknown>
+  const value = walkFields(source, skipJsonWhitespace(source, 0), source.length, spec).value
+  return (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>
 }
+
+function walkFields(source: JsonSource, start: number, limit: number, spec: FieldSpec): { value: unknown; end: number } {
+  const ch = jsonCharCodeAt(source, start)
+  const objectSpec = typeof spec === 'object' && !Array.isArray(spec)
+  if ((objectSpec && ch === 0x7b) || (Array.isArray(spec) && ch === 0x5b)) {
+    const out: Record<string, unknown> | unknown[] = objectSpec ? {} : []
+    let i = start + 1
+    while (i < limit) {
+      i = skipJsonWhitespace(source, i, limit)
+      const c = jsonCharCodeAt(source, i)
+      if (c === 0x2c) { i++; continue }
+      if (c === 0x7d || c === 0x5d) return { value: out, end: i + 1 }
+      let sub: FieldSpec | undefined = Array.isArray(spec) ? spec[0] : undefined
+      let key: string | undefined
+      if (objectSpec) {
+        if (c !== 0x22) return { value: out, end: limit }
+        const keyEnd = findJsonStringEnd(source, i, limit)
+        if (keyEnd === -1) return { value: out, end: limit }
+        const raw = source.slice(i + 1, keyEnd)
+        try { key = raw.includes('\\') ? JSON.parse(`"${raw}"`) as string : raw } catch { key = undefined }
+        i = skipJsonWhitespace(source, keyEnd + 1, limit)
+        if (jsonCharCodeAt(source, i) !== 0x3a) return { value: out, end: limit }
+        i = skipJsonWhitespace(source, i + 1, limit)
+        sub = key !== undefined && Object.hasOwn(spec, key) && !Object.hasOwn(out, key) ? (spec as Record<string, FieldSpec>)[key] : undefined
+      }
+      if (sub === undefined) {
+        const skipped = findJsonValueBounds(source, i, limit)
+        if (!skipped || skipped.end <= i) return { value: out, end: limit }
+        i = skipped.end
+        continue
+      }
+      const r = walkFields(source, i, limit, sub)
+      if (Array.isArray(out)) out.push(r.value ?? null)
+      else if (r.value !== undefined) out[key!] = r.value
+      if (r.end <= i) return { value: out, end: limit }
+      i = r.end
+    }
+    return { value: out, end: limit }
+  }
+  const b = findJsonValueBounds(source, start, limit)
+  if (!b || b.end <= start) return { value: undefined, end: limit }
+  return { value: pickBounds(source, b, spec), end: b.end }
+}
+
+/// The first character, with any escaped one reported as a backslash on both paths.
+const firstChar = (v: string) => v.length === 0 ? '' : /[\\\x00-\x1f"]/.test(v[0]!) ? '\\' : v[0]!
 
 function pickBounds(source: JsonSource, b: JsonValueBounds, spec: FieldSpec): unknown {
   const size = () => typeof source.raw === 'string' ? Buffer.byteLength(source.raw.slice(b.start, b.end)) : b.end - b.start
   if (spec === 'size') return size()
+  if (spec === 'first') return b.kind === 'string' ? firstChar(source.slice(b.start + 1, Math.min(b.end - 1, b.start + 2))) : undefined
   if (spec === true) {
     if (b.kind === 'object' || b.kind === 'array') return undefined
     try { return JSON.parse(source.slice(b.start, b.end)) } catch { return undefined }
   }
-  if (Array.isArray(spec)) {
-    if (b.kind === 'string') return size()
-    if (b.kind !== 'array') return undefined
-    const out: unknown[] = []
-    let i = b.start + 1
-    while (i < b.end - 1) {
-      i = skipJsonWhitespace(source, i, b.end)
-      const ch = jsonCharCodeAt(source, i)
-      if (ch === 0x2c) { i++; continue }
-      if (ch === 0x5d) break
-      const v = findJsonValueBounds(source, i, b.end)
-      if (!v) break
-      out.push(pickBounds(source, v, spec[0]) ?? null)
-      i = v.end
-    }
-    return out
-  }
-  if (b.kind !== 'object') return undefined
-  const fields = extractObjectFields(source, b.start, b.end, Object.keys(spec))
-  const out: Record<string, unknown> = {}
-  for (const [key, bounds] of Object.entries(fields)) {
-    if (!bounds) continue
-    const v = pickBounds(source, bounds, spec[key]!)
-    if (v !== undefined) out[key] = v
-  }
-  return out
+  return Array.isArray(spec) && b.kind === 'string' ? size() : undefined
 }
 
 export async function parseClaudeFileFull(

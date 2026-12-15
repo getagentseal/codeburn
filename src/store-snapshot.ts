@@ -1,4 +1,6 @@
 import { createHmac } from 'node:crypto'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 
 import type { FieldSpec, RawLineCollector } from './parser.js'
 import { BASH_TOOLS } from './classifier.js'
@@ -6,6 +8,10 @@ import { BASH_TOOLS } from './classifier.js'
 /// Raising it makes every build re-read live files, newest first, without a
 /// schema change. A file row records the level it was last read at.
 export const FIELDS_VERSION = 1
+
+/// The activity classifier's version: raising it re-reads live files so their
+/// categories are derived again.
+export const CLASSIFIER_VERSION = 1
 
 /// The fields captured from each record, the same way whatever the record's size.
 export const RECORD_SPEC: Record<string, FieldSpec> = {
@@ -18,10 +24,10 @@ export const RECORD_SPEC: Record<string, FieldSpec> = {
   attachment: { type: true, commandMode: true, isMeta: true, origin: { kind: true }, prompt: ['size'] },
   message: {
     id: true, model: true, stop_reason: true,
-    usage: { service_tier: true, inference_geo: true, server_tool_use: { web_fetch_requests: true } },
+    usage: { service_tier: true, inference_geo: true, server_tool_use: { web_fetch_requests: true }, output_tokens_details: { thinking_tokens: true } },
     content: [{ type: true, id: true, name: true, tool_use_id: true, is_error: true, content: 'size', text: 'size' }],
   },
-  toolUseResult: { durationMs: true, durationSeconds: true, success: true, interrupted: true, agentId: true },
+  toolUseResult: { durationMs: true, durationSeconds: true, success: true, interrupted: true, agentId: true, structuredPatch: [{ lines: ['first'] }] },
 }
 
 // ── Privacy: the only place a value from a log becomes a stored string ──────
@@ -37,7 +43,7 @@ export type NameKind =
   | 'category' | 'trigger' | 'agent_id'
 
 /// Kinds a person chose themselves: never sent anywhere by default.
-export const USER_CHOSEN: ReadonlySet<NameKind> = new Set(['branch', 'project', 'skill', 'mcp', 'plugin', 'agent_type', 'subagent'])
+export const USER_CHOSEN: ReadonlySet<NameKind> = new Set(['branch', 'project', 'skill', 'mcp', 'plugin', 'agent_type', 'subagent', 'config_root', 'host', 'repo'])
 export const isUserChosen = (kind: NameKind, name: string) => USER_CHOSEN.has(kind) || (kind === 'tool' && name.startsWith('mcp__'))
 
 const CLOSED: Partial<Record<NameKind, ReadonlySet<string>>> = {
@@ -46,6 +52,8 @@ const CLOSED: Partial<Record<NameKind, ReadonlySet<string>>> = {
   effort: new Set(['low', 'medium', 'high', 'xhigh', 'max']),
   permission: new Set(['default', 'acceptEdits', 'plan', 'bypassPermissions', 'auto', 'dontAsk']),
   trigger: new Set(['auto', 'manual']),
+  category: new Set(['coding', 'debugging', 'feature', 'refactoring', 'testing', 'exploration', 'planning', 'delegation', 'git', 'build/deploy', 'conversation',
+    'brainstorming', 'general']),
 }
 
 const PATTERN: Partial<Record<NameKind, RegExp>> = {
@@ -54,7 +62,20 @@ const PATTERN: Partial<Record<NameKind, RegExp>> = {
   prompt_source: /^[a-z][a-z0-9_-]{0,31}$/,
   version: /^\d+(?:\.\d+){1,3}(?:[-+][\w.]{1,20})?$/,
   model: /^[\w.:@/[\]-]{1,100}$/,
-  agent_id: /^[\w-]{1,64}$/,
+  agent_id: /^[\w-]{1,80}$/,
+  tool: /^[\w.:@+-]{1,100}$/,
+  mcp: /^[\w.:@+-]{1,100}$/,
+  skill: /^[\w.:@+-]{1,100}$/,
+  subagent: /^[\w.:@+-]{1,100}$/,
+  plugin: /^[\w.:@+-]{1,100}$/,
+  agent_type: /^[\w.:@+-]{1,100}$/,
+  branch: /^(?!.*\.\.)[\w.+/-]{1,120}$/,
+  project: /^[^\x00-\x1f\x7f/\\]{1,100}$/,
+  host: /^[a-z0-9.-]{1,100}$/,
+  repo: /^[\w.-]{1,100}\/[\w.-]{1,100}$/,
+  config_root: /^(?:default|custom):d_[0-9a-f]{16}$/,
+  command: /^[\w.-]{1,32}$/,
+  ext: /^[a-z0-9]{1,16}$/,
 }
 
 const COMMANDS: ReadonlySet<string> = new Set(`
@@ -95,9 +116,7 @@ export function cleanName(kind: NameKind, raw: unknown): string | null {
   if (!v) return null
   const closed = CLOSED[kind]
   if (closed) return closed.has(v) ? v : 'other'
-  const pattern = PATTERN[kind]
-  if (pattern) return pattern.test(v) ? v : 'other'
-  return v.length <= 200 && !/[\x00-\x1f\x7f]/.test(v) ? v : null
+  return PATTERN[kind]!.test(v) ? v : 'other'
 }
 
 /// The first word of a shell command, when it is a common command name.
@@ -114,21 +133,78 @@ export function fileExt(path: string): string {
   return EXTENSIONS.has(ext) ? ext : 'other'
 }
 
-const cleanId = (v: unknown): string | null => typeof v === 'string' && /^[\w-]{1,80}$/.test(v) ? v : null
-const cleanCommit = (v: unknown): string | null => typeof v === 'string' && /^[0-9a-f]{7,40}$/i.test(v) ? v.slice(0, 12).toLowerCase() : null
+const ID = /^[\w-]{1,80}$/
+const digest = (secret: string, v: string) => createHmac('sha256', secret).update(v).digest('hex').slice(0, 16)
+
+/// An id as stored: itself when it fits the id form, else a digest under the
+/// store's secret, so copies still match while no raw text is kept. Empty or
+/// not a string: no id.
+export function idOf(v: unknown, secret: string): string | null {
+  if (typeof v !== 'string' || !v) return null
+  return ID.test(v) ? v : `d_${digest(secret, v)}`
+}
+
+/// A Claude config folder as stored: whether it is the default one, and a
+/// digest of its path under the store's secret; never the path.
+export function configRootName(dir: string, secret: string): string {
+  return `${resolve(dir) === resolve(join(homedir(), '.claude')) ? 'default' : 'custom'}:d_${digest(secret, resolve(dir))}`
+}
+
+const cleanCommit = (v: unknown): string | null => typeof v === 'string' && /^[0-9a-f]{7,40}$/i.test(v) ? v.toLowerCase() : null
 const num = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null
 
 /// The project folder's leaf name as sync names it, and a keyed digest of the path.
 export function projectOf(cwd: string | undefined, secret: string): { leaf: string | null; digest: string | null } {
   if (!cwd) return { leaf: null, digest: null }
   const normalized = cwd.trim().replace(/\\/g, '/').replace(/\/+$/, '')
-  return { leaf: cleanName('project', normalized.split('/').filter(Boolean).pop()), digest: createHmac('sha256', secret).update(normalized).digest('hex').slice(0, 16) }
+  return { leaf: cleanName('project', normalized.split('/').filter(Boolean).pop()), digest: digest(secret, normalized) }
 }
 
-const PR_URL = /^https?:\/\/([a-z0-9.-]{1,100})\/([\w.-]{1,100}\/[\w.-]{1,100})\/pull\/(\d{1,9})(?:[/?#].*)?$/i
+const PR_URL = /^https?:\/\/(?:[^@/?#\s]*@)?([a-z0-9.-]{1,100})(?::\d{1,5})?\/([\w.-]{1,100}\/[\w.-]{1,100})\/pull\/(\d{1,9})(?:[/?#].*)?$/i
 export function prOf(url: string): { host: string; repo: string; number: number } | null {
   const m = PR_URL.exec(url.trim())
   return m ? { host: m[1]!.toLowerCase(), repo: m[2]!, number: Number(m[3]) } : null
+}
+
+const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:?\d\d)?$/
+const DAY = /^\d{4}-\d\d-\d\d$/
+const KEY = /^(?:[\w-]{1,80}|claude:[\dT:.+Z-]{10,40})(?::advisor:\d+)?(?:#\d+)?$/
+const PRINTABLE = (max: number) => new RegExp(`^[^\\x00-\\x1f\\x7f]{0,${max}}$`)
+const set = (...v: string[]) => new Set(v)
+const NAME_KINDS = set('tool', 'mcp', 'skill', 'subagent', 'plugin', 'agent_type', 'branch', 'project', 'config_root', 'host', 'repo', 'command', 'ext', 'entrypoint',
+  'stop', 'effort', 'tier', 'geo', 'model', 'version', 'permission', 'prompt_source', 'category', 'trigger', 'agent_id')
+type Grammar = RegExp | ReadonlySet<string> | 'internal' | 'name'
+
+/// Every text column of every table and the only values it may hold. A value
+/// that does not fit never reaches the column.
+export const COLUMN_GRAMMAR: Record<string, Record<string, Grammar>> = {
+  meta: { key: 'internal', value: 'internal' },
+  files: { path: 'internal', read_at: ISO, failed_at: ISO, gone_at: ISO },
+  calls: { provider: set('claude'), dedup_key: KEY, claim_key: KEY, day: DAY, ts: ISO, model: /^[\w.:@/[\]-]{1,100}$/, speed: set('standard', 'fast'),
+    cost_basis: set('recorded', 'included', 'estimated', 'unpriced', 'calculated') },
+  days: { provider: set('claude'), day: DAY, state: set('current', 'pending', 'imported') },
+  legacy_days: { provider: set('claude'), day: DAY },
+  facts_pending: { provider: set('claude'), day: DAY },
+  names: { kind: NAME_KINDS, name: 'name' },
+  sessions: { session_id: ID, agent_id: ID, parent_session_id: ID, source_kind: set('config', 'desktop', 'desktop-agent'), project_digest: /^[0-9a-f]{16}$/, first_ts: ISO, last_ts: ISO },
+  turns: { uuid: ID, ts: ISO, day: DAY },
+  tool_uses: { tool_use_id: ID, status: set('ok', 'error', 'interrupted') },
+  tool_use_commits: { commit_id: /^[0-9a-f]{7,40}$/, kind: set('made', 'printed') },
+  turn_prs: { how: set('link', 'prompt', 'carried') },
+  events: { uuid: ID, ts: ISO, day: DAY, kind: set('compaction', 'turn_duration', 'hook_summary', 'hook_error', 'api_error', 'permission_mode', 'version_change',
+    'local_command', 'subagent_result', 'queued', 'system_other') },
+  identity_marks: { account: /^[0-9a-f]{12}$/, label: PRINTABLE(256), plan: PRINTABLE(256), observed_at: ISO },
+  day_facts: { provider: set('claude'), day: DAY, kind: set('tool', 'mcp', 'skill', 'subagent', 'model', 'project', 'account', 'entrypoint', 'category', 'pr', 'config'),
+    key: PRINTABLE(300) },
+}
+
+/// Whether a text value may sit in a column; `kind` is the name's kind for `names.name`.
+export function textOk(table: string, column: string, value: string, kind?: string): boolean {
+  const g = COLUMN_GRAMMAR[table]?.[column]
+  if (g === undefined) return false
+  if (g === 'internal') return true
+  if (g === 'name') return !!kind && NAME_KINDS.has(kind) && cleanName(kind as NameKind, value) === value
+  return g instanceof RegExp ? g.test(value) : g.has(value)
 }
 
 // ── Capture ──────────────────────────────────────────────────────────────
@@ -141,9 +217,10 @@ export type Prompt = { uuid: string | null; ts: string; sessionId: string; permi
 export type MsgFacts = {
   entrypoint?: Name; stop?: Name; tier?: Name; geo?: Name; requested?: Name; webFetch?: number | null
   attrSkill?: Name; attrMcp?: Name; attrAgent?: Name; attrPlugin?: Name; thinking?: number | null; apiError?: number | null; cwd?: string
+  thinkingTokens?: number
   toolIds: Map<string, string[]>
 }
-export type ResultFacts = { error: boolean; bytes: number | null; ms: number | null; interrupted: boolean; failed: boolean }
+export type ResultFacts = { error: boolean; bytes: number | null; ms: number | null; interrupted: boolean; failed: boolean; added: number; removed: number }
 export type Event = { uuid: string | null; ts: string; kind: EventKind; n1: number | null; n2: number | null; label: Name | null }
 
 export type Capture = {
@@ -160,9 +237,10 @@ export type Capture = {
 
 const isTrue = (v: unknown) => v === true
 const str = (v: unknown) => typeof v === 'string' ? v : undefined
-const cleanTs = (v: unknown) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:?\d\d)?$/.test(v) ? v : ''
+export const cleanTs = (v: unknown) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:?\d\d)?$/.test(v) ? v : ''
 
-export function newCapture(): Capture {
+export function newCapture(secret: string): Capture {
+  const cleanId = (v: unknown) => idOf(v, secret)
   let permission: string | undefined
   const cap: Capture = {
     collector: { spec: RECORD_SPEC, line: f => take(f), reset: () => clear() },
@@ -204,11 +282,13 @@ export function newCapture(): Capture {
       set('attrPlugin', ['plugin', cleanName('plugin', f['attributionPlugin'])])
       set('thinking', num(f['thinkingDurationMs']) ?? undefined)
       set('apiError', num(f['apiErrorStatus']) ?? undefined)
+      set('thinkingTokens', num((usage['output_tokens_details'] as Record<string, unknown> | undefined)?.['thinking_tokens']) ?? undefined)
       if (typeof f['cwd'] === 'string' && f['cwd']) m.cwd = f['cwd']
       for (const b of content ?? []) {
-        if (b?.['type'] !== 'tool_use' || typeof b['id'] !== 'string' || typeof b['name'] !== 'string') continue
+        const id = cleanId(b?.['id'])
+        if (b?.['type'] !== 'tool_use' || !id || typeof b['name'] !== 'string') continue
         const ids = m.toolIds.get(b['name']) ?? []
-        if (!ids.includes(b['id'])) ids.push(b['id'])
+        if (!ids.includes(id)) ids.push(id)
         m.toolIds.set(b['name'], ids)
       }
       cap.msgs.set(key, m)
@@ -217,14 +297,20 @@ export function newCapture(): Capture {
     }
     if (type === 'user') {
       const tur = (f['toolUseResult'] ?? null) as Record<string, unknown> | null
-      const results = (content ?? []).filter(b => b?.['type'] === 'tool_result' && typeof b['tool_use_id'] === 'string')
+      const results = (content ?? []).filter(b => b?.['type'] === 'tool_result' && !!cleanId(b['tool_use_id']))
       const single = results.length === 1
+      let added = 0
+      let removed = 0
+      for (const hunk of Array.isArray(tur?.['structuredPatch']) ? tur['structuredPatch'] as unknown[] : []) {
+        const lines = (hunk as Record<string, unknown> | null)?.['lines']
+        for (const c of Array.isArray(lines) ? lines : []) { if (c === '+') added++; else if (c === '-') removed++ }
+      }
       for (const b of results) {
         const seconds = num(tur?.['durationSeconds'])
-        cap.results.set(b['tool_use_id'] as string, {
+        cap.results.set(cleanId(b['tool_use_id'])!, {
           error: isTrue(b['is_error']), bytes: num(b['content']),
           ms: single ? num(tur?.['durationMs']) ?? (seconds === null ? null : seconds * 1000) : null,
-          interrupted: single && isTrue(tur?.['interrupted']), failed: single && tur?.['success'] === false,
+          interrupted: single && isTrue(tur?.['interrupted']), failed: single && tur?.['success'] === false, added, removed,
         })
       }
       if (single && typeof tur?.['agentId'] === 'string') event(f, 'subagent_result', null, null, ['agent_id', cleanName('agent_id', tur['agentId'])])
@@ -275,4 +361,4 @@ export function newCapture(): Capture {
   return cap
 }
 
-export { BASH_TOOLS, cleanId, cleanCommit, num }
+export { BASH_TOOLS, cleanCommit, num }
