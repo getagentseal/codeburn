@@ -23,7 +23,7 @@ import { behavioralCallWeight } from './behavioral-weight.js'
 import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory } from './types.js'
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
-import { buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
+import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
 import { loadStatusSnapshot, saveStatusSnapshot } from './session-cache.js'
@@ -31,6 +31,7 @@ import { renderDashboard } from './dashboard.js'
 import { renderOverview } from './overview.js'
 import { runWebDashboard } from './web-dashboard.js'
 import { homedir, hostname } from 'os'
+import { assertShareHost } from './sharing/share-host.js'
 import { runShareServer } from './sharing/share-run.js'
 import { addRemote, linkRemote, pullDevices, renderDevices, summarizeDeviceUsage } from './sharing/host.js'
 import { browse } from './sharing/discovery.js'
@@ -970,19 +971,26 @@ program
   .command('share [action]')
   .description("Securely share this device's usage with your other devices. Actions: status. Supports --format json for status.")
   .option('--port <number>', 'Port to listen on', parseInteger, 7777)
+  .option('--host <address>', 'Host to listen on', '0.0.0.0')
   .option('--pair', 'Open a pairing window and print a PIN to add a new device')
   .option('--always', 'Keep sharing until stopped (default stops after 10 min idle)')
   .option('--format <format>', 'Output format: text, json', 'text')
   .action(async (action: string | undefined, opts) => {
     assertFormat(opts.format, ['text', 'json'], 'share')
+    try {
+      opts.host = assertShareHost(opts.host)
+    } catch (e) {
+      process.stderr.write(`codeburn share: ${(e as Error).message}\n`)
+      process.exit(1)
+    }
     if (action === 'status') {
-      const share = new ShareController(async () => ({}), opts.port)
+      const share = new ShareController(async () => ({}), opts.port, opts.host)
       const status = await share.status()
       if (opts.format === 'json') {
         console.log(JSON.stringify(status))
         return
       }
-      console.log(`\n  Sharing: ${status.sharing ? 'on' : 'off'}\n  Name: ${status.name}\n  Port: ${status.port}\n  Paired peers: ${status.peers}\n`)
+      console.log(`\n  Sharing: ${status.sharing ? 'on' : 'off'}\n  Name: ${status.name}\n  Host: ${status.host}\n  Port: ${status.port}\n  Paired peers: ${status.peers}\n`)
       return
     }
     if (action !== undefined) {
@@ -993,7 +1001,7 @@ program
       process.stderr.write('codeburn share: --format json is only supported for `share status`.\n')
       process.exit(1)
     }
-    await runShareServer({ port: opts.port, pair: !!opts.pair, always: !!opts.always })
+    await runShareServer({ port: opts.port, host: opts.host, pair: !!opts.pair, always: !!opts.always })
   })
 
 program
@@ -1277,6 +1285,7 @@ program
   .option('--days <dates>', 'Comma-separated dates (YYYY-MM-DD) for multi-day selection')
   .option('--no-optimize', 'Skip optimize findings (menubar-json only, faster)')
   .option('--no-timeline', 'Skip the granular timeline (menubar-json only, faster)')
+  .option('--no-pull-requests', 'Skip the pull request list (menubar-json only, faster)')
   .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertFormat(opts.format, ['terminal', 'menubar-json', 'json'], 'status')
@@ -1344,6 +1353,9 @@ program
         optimize: opts.optimize !== false,
         timeline: opts.timeline !== false,
         claudeConfigSourceId: opts.claudeConfigSource ?? null,
+        // Only when skipped, so the default query key (and every stored
+        // snapshot written under it) stays exactly as before the flag existed.
+        ...(opts.pullRequests === false ? { pullRequests: false } : {}),
       }
       // The selector renders source labels/options derived from ordered Claude
       // roots, including idle sources. Config order can change those labels
@@ -1394,6 +1406,10 @@ program
         // snapshot taken under the other setting would keep serving the wrong
         // headline until something unrelated moved the corpus.
         includeGatewayInTotals: gatewayIncludedInTotals(),
+        // The payload's history window, streak and today/past split all turn
+        // over at local midnight, and none of them can be rebuilt without the
+        // parse. Named periods already move their range here; custom ones don't.
+        localDay: toDateString(new Date()),
       })
       // Optimize findings (the default; see --no-optimize) depend on mutable
       // project/config/prompt/hook state: ~/.claude and project-level
@@ -1419,10 +1435,9 @@ program
       const useSnapshot = !queryScope.optimize && process.env[SERVE_HYDRATION_ENV] !== '1'
       const corpus = useSnapshot ? await computeCorpusFingerprint(pf) : null
       const snapshot = corpus ? await loadStatusSnapshot(corpus.hash, queryKey, STATUS_SNAPSHOT_SEMANTIC_KEY) : null
-      const payload = (snapshot ?? await buildMenubarPayloadForRange(periodInfo, {
-        ...queryScope,
-        daysSelection,
-      })) as Awaited<ReturnType<typeof buildMenubarPayloadForRange>>
+      const payload = snapshot
+        ? advancePayloadClock(snapshot as Awaited<ReturnType<typeof buildMenubarPayloadForRange>>, daysSelection?.range ?? periodInfo.range)
+        : await buildMenubarPayloadForRange(periodInfo, { ...queryScope, daysSelection })
       // A read-only parse that had to serve stale/skip real files
       // (isSessionHydrationComplete() === false) is a knowingly-degraded
       // result. Persisting it under the CURRENT (already-advanced) corpus
@@ -3190,8 +3205,8 @@ program
   .option('--by-work-unit', 'Group sessions into provider-recorded work units: one row per orchestration root with its delegated children folded beneath')
   .option('--contributions', 'JSON only: attach per-session contribution segments (day, category, branch, model, PR) to each row')
   .option('--part <i/n>', 'With --contributions: only slice i of n (0-based), as {index, row} entries in report order')
-  .option('--id <id>', 'With --why: the Claude Code session to explain')
-  .option('--why', 'Explain why one session cost what it did: findings, spend by prompt, steps (needs --id; Claude Code only)')
+  .option('--id <id>', 'With --why: the Claude Code, Antigravity or Copilot session to explain')
+  .option('--why', 'Explain why one session cost what it did: findings, spend by prompt, steps (needs --id; Claude Code, or Antigravity and Copilot from their stored data)')
   .option('--no-pager', 'Print the complete table directly instead of opening the interactive browser')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
@@ -3336,7 +3351,7 @@ program
 
 program
   .command('yield')
-  .description('Track which AI spend shipped to main vs reverted/abandoned (experimental)')
+  .description('Track which AI spend shipped to main vs reverted, not merged yet or with no commit (experimental)')
   .option('-p, --period <period>', 'Analysis period: today, week, 30days, month, all, lifetime', 'week')
   .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, cursor)', 'all')
   .option('--format <format>', 'Output format: text, json', 'text')
@@ -3351,7 +3366,7 @@ program
     if (opts.format !== 'json') {
       console.log(`\n  Analyzing yield for ${label}...\n`)
     }
-    const summary = await computeYield(range, process.cwd(), opts.provider, opts.project, opts.exclude)
+    const summary = await computeYield(range, opts.provider, opts.project, opts.exclude)
     if (opts.format === 'json') {
       console.log(JSON.stringify(buildYieldJsonReport(summary, label, range), null, 2))
       return
@@ -3472,13 +3487,15 @@ program
   .description('Live provider capacity: quota windows for each signed-in coding tool on this machine')
   .option('--format <format>', 'Output format: table, json', 'table')
   .option('--claude-profiles', 'Read each Claude config directory\'s own quota (windows-dock separate mode); without it the payload lists profiles without reading them')
+  .addHelpText('after', '\nIn a terminal, the table reads the login of every listed Claude folder and shows one block per account.')
   .option('--no-color', 'Disable ANSI colors')
   .action(async (opts) => {
-    const { collectQuota, renderQuotaTable } = await import('./quota/index.js')
+    const { collectQuota, quotaCommandOptions, renderQuotaTable } = await import('./quota/index.js')
     const { awaitCredentialWrites } = await import('./quota/security.js')
     try {
-      const report = await collectQuota({ claudeProfileDetail: opts.claudeProfiles && opts.format === 'json' ? 'full' : 'list' })
-      const out = opts.format === 'json'
+      const json = opts.format === 'json'
+      const report = await collectQuota(quotaCommandOptions({ json, claudeProfiles: opts.claudeProfiles, tty: process.stdout.isTTY === true }))
+      const out = json
         ? JSON.stringify(report, null, 2) + '\n'
         : renderQuotaTable(report, { color: opts.color }) + '\n'
       await new Promise<void>(resolve => { process.stdout.write(out, () => resolve()) })
@@ -3494,6 +3511,36 @@ program
     // timeout keeps its child alive long past the output, so leave on purpose
     // once the output has flushed and nothing is mid-rotation.
     process.exit(0)
+  })
+
+program
+  .command('claude-accounts [action] [folder] [label]')
+  .description('Claude accounts `quota` shows: listed config folders and remembered accounts. The listed folders are also the ones the usage reports read. claude-accounts list, add <folder> [label], remove <folder|account> [--yes], rename <folder|account> <label>')
+  .option('--yes', 'With remove: remove the default ~/.claude or the last listed folder')
+  .action(async (action: string | undefined, folder: string | undefined, label: string | undefined, opts: { yes?: boolean }) => {
+    const { addClaudeAccount, claudeAccountsListing, cleanLabel, cleanText, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
+    try {
+      if (!action || action === 'list') {
+        console.log(`\n  Claude accounts:\n${await claudeAccountsListing()}`)
+      } else if (action === 'add' && folder) {
+        console.log(`\n  ${await addClaudeAccount(folder, label)}`)
+      } else if (action === 'remove' && folder) {
+        console.log(`\n  ${await removeClaudeAccount(folder, { yes: opts.yes })}`)
+      } else if (action === 'rename' && folder && label) {
+        console.log(`\n  ${cleanText(await renameClaudeAccount(folder, label))} is now "${cleanLabel(label)}"`)
+      } else {
+        console.error('\n  Usage: codeburn claude-accounts list | add <folder> [label] | remove <folder|account> [--yes] | rename <folder|account> <label>\n')
+        process.exitCode = 1
+        return
+      }
+    } catch (err) {
+      console.error(`\n  ${(err as Error).message}\n`)
+      process.exitCode = 1
+      return
+    }
+    const env = ['CLAUDE_CONFIG_DIRS', 'CLAUDE_CONFIG_DIR'].find(name => process.env[name])
+    if (env) console.log(`  ${env} is set in this shell and takes the place of this list.`)
+    console.log(`  Config: ${getConfigFilePath()}\n`)
   })
 
 registerActCommands(program)

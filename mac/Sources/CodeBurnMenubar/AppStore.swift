@@ -2056,14 +2056,15 @@ final class AppStore {
 
     /// No credential dance at all: discovery is `ps` + loopback probes of the
     /// local language server, so the first refresh tick activates dormant
-    /// state, like Kimi/Gemini/Copilot.
-    func bootstrapAntigravity() async {
+    /// state, like Kimi/Gemini/Copilot. `userInitiated` marks a Reconnect /
+    /// Try Again click, which alone may fall back to spawning `agy -p /usage`.
+    func bootstrapAntigravity(userInitiated: Bool) async {
         // Capture the generation before the await so a disconnect that lands
         // mid-fetch cannot be resurrected into .loaded when the fetch returns.
         let gen = antigravityRefreshGen
         antigravityLoadState = .bootstrapping
         do {
-            let usage = try await AntigravitySubscriptionService.refresh()
+            let usage = try await AntigravitySubscriptionService.refresh(allowCLIFallback: userInitiated)
             guard gen == antigravityRefreshGen else { return }
             antigravityUsage = usage
             antigravityError = nil
@@ -2078,23 +2079,28 @@ final class AppStore {
         }
     }
 
+    /// The Refresh/Retry button path: a user click, so the `agy` CLI fallback
+    /// is allowed.
     func refreshAntigravity() async {
-        _ = await refreshAntigravityReportingSuccess()
+        _ = await refreshAntigravityReportingSuccess(userInitiated: true)
     }
 
     @discardableResult
-    func refreshAntigravityReportingSuccess() async -> Bool {
+    func refreshAntigravityReportingSuccess(userInitiated: Bool = false) async -> Bool {
         if case .dormant = antigravityLoadState {
-            await bootstrapAntigravity()
+            await bootstrapAntigravity(userInitiated: userInitiated)
             return antigravityLoadState == .loaded
         }
         // Only an explicit Disconnect stops the cadence probe; there is no
         // credential file to poll for, the probe IS the availability check.
         if case .notBootstrapped = antigravityLoadState { return false }
         let gen = antigravityRefreshGen
-        if antigravityUsage == nil { antigravityLoadState = .loading }
+        // A click shows progress even over a cached snapshot: its CLI
+        // fallback can take up to a minute. The cadence keeps the cached
+        // bars on screen while it refreshes quietly.
+        if antigravityUsage == nil || userInitiated { antigravityLoadState = .loading }
         do {
-            let usage = try await AntigravitySubscriptionService.refresh()
+            let usage = try await AntigravitySubscriptionService.refresh(allowCLIFallback: userInitiated)
             guard gen == antigravityRefreshGen else { return false }
             antigravityUsage = usage
             antigravityError = nil
@@ -2549,14 +2555,34 @@ final class AppStore {
             return
         }
         capacityDockProviderRefreshGenerations[provider.id, default: 0] &+= 1
+        let disconnectGeneration = capacityDockProviderRefreshGenerations[provider.id, default: 0]
+        // Before any await, so no refresh can start in between and use the
+        // sign-in, and a failing delete cannot skip it.
+        if explicit {
+            ProviderExplicitDisconnect.mark(provider.id, defaults: capacityDockDefaults)
+            forgetSignIn(of: provider)
+        }
+        var deleteError: Error?
         do {
             try await capacityDockCredentialRemover(provider.id)
         } catch {
             // The generation invalidates any read that began before the user's
-            // disconnect. If deletion itself fails, keep the last-known summary
-            // and credential, but never leave the row permanently loading.
+            // disconnect. If deletion itself fails, clearing an override keeps
+            // the last-known summary and credential, but never leaves the row
+            // permanently loading. An explicit Disconnect still empties the row.
+            guard explicit else {
+                capacityDockProvidersLoading.remove(provider.id)
+                throw error
+            }
+            deleteError = error
+        }
+        // A Save or Connect during the delete is newer than this Disconnect;
+        // its row and dock selection stand.
+        guard capacityDockProviderRefreshGenerations[provider.id, default: 0] == disconnectGeneration,
+              !explicit || ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults) else {
             capacityDockProvidersLoading.remove(provider.id)
-            throw error
+            if let deleteError { throw deleteError }
+            return
         }
         capacityDockProviderSummaries[provider.id] = nil
         capacityDockProviderErrors[provider.id] = nil
@@ -2568,8 +2594,27 @@ final class AppStore {
         // silently reconnected by the next scheduled refresh, undoing the
         // user's explicit disconnect.
         capacityDockProviderDeselector(provider)
-        if explicit { ProviderExplicitDisconnect.mark(provider.id, defaults: capacityDockDefaults) }
-        if explicit, provider.id == "cursor" { CursorSafeStorage.forget(defaults: capacityDockDefaults) }
+        if let deleteError { throw deleteError }
+    }
+
+    private func forgetSignIn(of provider: CapacityDockProvider) {
+        switch provider.id {
+        case "cursor":
+            CursorSafeStorage.forget(reader: .cursor)
+            CursorSafeStorage.forget(defaults: capacityDockDefaults)
+            CursorCLISession.forget(defaults: capacityDockDefaults)
+        case "grokbot":
+            CursorSafeStorage.forget(reader: .grokBot)
+            // Grok Bot reads Cursor's Safe Storage item; Cursor's own
+            // connection keeps that consent alive.
+            let cursorConnected = !ProviderExplicitDisconnect.isSet("cursor", defaults: capacityDockDefaults)
+                && (CapacityDockProvider(rawValue: "cursor").map(capacityDockProviderIsConnected) ?? false)
+            if !cursorConnected {
+                CursorSafeStorage.forget(defaults: capacityDockDefaults)
+            }
+        default:
+            break
+        }
     }
 
     func connectCapacityDockProvider(_ provider: CapacityDockProvider) async {
@@ -2591,8 +2636,10 @@ final class AppStore {
         guard provider.legacyFilter == nil,
               provider.catalogEntry.hasLiveCodeBurnQuotaAdapter,
               !capacityDockProvidersLoading.contains(provider.id),
-              !(quiet && ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults)) else { return }
+              !((quiet || !CapacityDockProviderRefreshInteraction.isUserInitiated)
+                && ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults)) else { return }
         let generation = capacityDockProviderRefreshGenerations[provider.id, default: 0]
+        let startedWith = CursorSafeStorage.currentGenerations
         capacityDockProvidersLoading.insert(provider.id)
         defer {
             if capacityDockProviderRefreshGenerations[provider.id, default: 0] == generation {
@@ -2602,10 +2649,10 @@ final class AppStore {
 
         do {
             let credential = try await capacityDockCredentialLoader(provider.id)
-            let summary = try await capacityDockProviderQuotaService.fetch(
-                provider: provider,
-                credential: credential
-            )
+            guard capacityDockProviderRefreshGenerations[provider.id, default: 0] == generation else { return }
+            let summary = try await CapacityDockProviderRefreshInteraction.$startedWith.withValue(startedWith) {
+                try await capacityDockProviderQuotaService.fetch(provider: provider, credential: credential)
+            }
             guard capacityDockProviderRefreshGenerations[provider.id, default: 0] == generation else {
                 return
             }
@@ -2656,7 +2703,7 @@ final class AppStore {
         case .kimiCode: await bootstrapKimi()
         case .gemini: await bootstrapGemini()
         case .copilot: await connectCopilot()
-        case .antigravity: await bootstrapAntigravity()
+        case .antigravity: await bootstrapAntigravity(userInitiated: true)
         default: break
         }
     }

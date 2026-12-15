@@ -6,7 +6,7 @@ export type ActionKind =
   | 'archive-skill' | 'archive-agent' | 'archive-command'
   | 'claude-md-rule' | 'shell-config'
   | 'guard-install' | 'guard-uninstall'
-  | 'model-default'
+  | 'model-default' | 'claude-retention'
 
 export type FileChange = {
   path: string            // absolute path modified
@@ -24,7 +24,7 @@ export type FileChange = {
 //   archive-skill|agent|command:    item name   -> definition tokens per session
 //   claude-md-rule (read/edit rule): { reads, edits }
 //   shell-config (bash cap):         { calls }
-//   guard-install:                   { abandonedPct, avgSessionCostUSD }
+//   guard-install:                   { abandonedPct, avgSessionCostUSD, yieldRules }
 // estimatedTokens is the finding's estimate at apply time (0 for guard, which
 // is a correlation signal, not a token estimate). sessions is the affected-scope
 // session count over the window, kept out of `metrics` so it can never collide

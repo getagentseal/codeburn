@@ -191,7 +191,7 @@ describe('computeAttributionRecords', () => {
         { project: 'app', projectPath: repoDir, sessions: [session] } as ProjectSummary,
       ]
 
-      const records = computeAttributionRecords(projects, range, repoDir)
+      const records = computeAttributionRecords(projects, range)
 
       expect(records).toHaveLength(1)
       const record = records[0]!
@@ -225,14 +225,14 @@ describe('computeAttributionRecords', () => {
         { project: 'app', projectPath: repoDir, sessions: [session] } as ProjectSummary,
       ]
 
-      expect(computeAttributionRecords(projects, range, repoDir)).toEqual([])
+      expect(computeAttributionRecords(projects, range)).toEqual([])
 
       // …and therefore nothing can be sent, even with prior ledger state for
       // this session (simulating an earlier wider---since push).
       const { writeLedger } = await import('../src/sync/ledger.js')
       writeLedger([{ key: 'attr:s:sess-idle:0123456789abcdef', ts: '2026-01-01T10:00:00.000Z' }])
       const { collectUnsentAttribution } = await import('../src/sync/push.js')
-      expect(collectUnsentAttribution(computeAttributionRecords(projects, range, repoDir)).unsent).toEqual([])
+      expect(collectUnsentAttribution(computeAttributionRecords(projects, range)).unsent).toEqual([])
     } finally {
       await rm(repoDir, { recursive: true, force: true })
     }
@@ -257,7 +257,7 @@ describe('computeAttributionRecords', () => {
         { project: 'app', projectPath: repoDir, sessions: [tight, broadLoser] } as ProjectSummary,
       ]
 
-      const records = computeAttributionRecords(projects, range, repoDir)
+      const records = computeAttributionRecords(projects, range)
       const loser = records.find(r => r.sessionId === 'sess-broad-loser')!
       // The loser IS emitted (retraction candidate: lostCandidacy) with zero
       // commits — the sync layer decides whether a prior state warrants
@@ -265,6 +265,33 @@ describe('computeAttributionRecords', () => {
       expect(loser).toBeDefined()
       expect(loser.commits).toEqual([])
       expect(loser.repo).toBe('github.com/acme/widget')
+    } finally {
+      await rm(repoDir, { recursive: true, force: true })
+    }
+  })
+
+  it('sends only commits a ref reaches: a reflog-only commit yields no record and no retraction', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'codeburn-attr-reflog-'))
+    try {
+      initRepo(repoDir)
+      git(repoDir, ['remote', 'add', 'origin', 'git@github.com:acme/widget.git'])
+      await writeFile(join(repoDir, 'base.txt'), 'base\n')
+      commitAt(repoDir, 'chore: base', '2025-06-01T10:00:00Z')
+      git(repoDir, ['switch', '-q', '-c', 'scratch'])
+      await writeFile(join(repoDir, 'file.txt'), 'hello\n')
+      commitAt(repoDir, 'feat: thrown away', '2026-01-01T10:30:00Z')
+      git(repoDir, ['switch', '-q', 'main'])
+      git(repoDir, ['branch', '-q', '-D', 'scratch'])
+
+      const tight = makeSession({
+        sessionId: 'sess-tight',
+        workingDirectory: repoDir,
+        firstTimestamp: '2026-01-01T10:15:00.000Z',
+        lastTimestamp: '2026-01-01T10:45:00.000Z',
+      })
+      const broad = makeSession({ sessionId: 'sess-broad', workingDirectory: repoDir })
+      const records = computeAttributionRecords([{ project: 'app', projectPath: repoDir, sessions: [tight, broad] } as ProjectSummary], range)
+      expect(records).toEqual([])
     } finally {
       await rm(repoDir, { recursive: true, force: true })
     }
@@ -289,7 +316,7 @@ describe('computeAttributionRecords', () => {
         { project: 'app', projectPath: repoDir, sessions: [withPr, withoutPr] } as ProjectSummary,
       ]
 
-      const records = computeAttributionRecords(projects, range, repoDir)
+      const records = computeAttributionRecords(projects, range)
 
       // sess-pr wins the commit window but has no repo identity, so commits
       // are dropped; the PR link alone justifies the record. sess-nopr has
@@ -333,7 +360,7 @@ describe('computeAttributionRecords', () => {
         { project: 'real', projectPath: cwdRepo, sessions: [genuine] },
       ] as ProjectSummary[]
 
-      const records = computeAttributionRecords(projects, range, cwdRepo)
+      const records = computeAttributionRecords(projects, range)
 
       // orphan-nopr: nothing joinable -> no record at all
       expect(records.find(r => r.sessionId === 'orphan-nopr')).toBeUndefined()
@@ -350,6 +377,31 @@ describe('computeAttributionRecords', () => {
       expect(leaked).toEqual([])
     } finally {
       await rm(cwdRepo, { recursive: true, force: true })
+    }
+  })
+
+  it('sends nothing for a session yield judges where it worked (R6 is yield only)', async () => {
+    const target = await mkdtemp(join(tmpdir(), 'codeburn-attr-r6-target-'))
+    const start = await mkdtemp(join(tmpdir(), 'codeburn-attr-r6-start-'))
+    try {
+      initRepo(target)
+      initRepo(start)
+      git(target, ['remote', 'add', 'origin', 'git@github.com:acme/worked-here.git'])
+      await writeFile(join(target, 'file.txt'), 'x\n')
+      commitAt(target, 'feat: made elsewhere', '2026-01-01T10:31:00Z')
+      const redirected = makeSession({
+        sessionId: 'redirected', workingDirectory: start,
+        firstTimestamp: '2026-01-01T10:00:00.000Z', lastTimestamp: '2026-01-01T11:00:00.000Z',
+        turns: [{
+          userMessage: 'work', timestamp: '2026-01-01T10:30:30.000Z', sessionId: 'redirected', category: 'coding', retries: 0, hasEdits: true,
+          assistantCalls: [{ provider: 'claude', timestamp: '2026-01-01T10:30:30.000Z', toolSequence: [[{ tool: 'Bash', command: `git -C ${target} commit -m "feat: made elsewhere"` }]] }],
+        }] as unknown as SessionSummary['turns'],
+      })
+      const records = computeAttributionRecords([{ project: 'start', projectPath: start, sessions: [redirected] }] as ProjectSummary[], range)
+      expect(records).toEqual([])
+    } finally {
+      await rm(target, { recursive: true, force: true })
+      await rm(start, { recursive: true, force: true })
     }
   })
 
@@ -376,7 +428,7 @@ describe('computeAttributionRecords', () => {
         { project: 'real', projectPath: cwdRepo, sessions: [genuineBroad] },
       ] as ProjectSummary[]
 
-      const records = computeAttributionRecords(projects, range, cwdRepo)
+      const records = computeAttributionRecords(projects, range)
 
       expect(records.find(r => r.sessionId === 'fallback-tight')!.commits).toEqual([])
       expect(records.find(r => r.sessionId === 'genuine-broad')!.commits).toHaveLength(1)
@@ -404,7 +456,7 @@ describe('computeAttributionRecords', () => {
         { project: 'app', projectPath: repoDir, sessions: [tight, broad] } as ProjectSummary,
       ]
 
-      const records = computeAttributionRecords(projects, range, repoDir)
+      const records = computeAttributionRecords(projects, range)
 
       // Both sessions get records (the loser is a retraction candidate),
       // but the commit is awarded exactly once — to the tighter window.
@@ -431,7 +483,7 @@ describe('computeAttributionRecords', () => {
       })
       const projects = [{ project: 'profile', projectPath: repoDir, sessions: [session] }] as ProjectSummary[]
 
-      const records = computeAttributionRecords(projects, range, repoDir)
+      const records = computeAttributionRecords(projects, range)
       expect(records).toHaveLength(1)
       expect(records[0]).toMatchObject({ repo: null, commits: [] })
       expect(JSON.stringify(records)).not.toContain('secret-org')
@@ -452,7 +504,7 @@ describe('computeAttributionRecords', () => {
       })
       const projects = [{ project: 'local-label', projectPath: repoDir, sessions: [session] }] as ProjectSummary[]
 
-      const records = computeAttributionRecords(projects, range, repoDir)
+      const records = computeAttributionRecords(projects, range)
       expect(records).toHaveLength(1)
       expect(records[0]).toMatchObject({ repo: null, commits: [] })
       expect(JSON.stringify(records)).not.toContain('secret-org')

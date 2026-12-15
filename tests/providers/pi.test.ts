@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm, stat } from 'fs/promises'
+import { mkdtemp, mkdir, writeFile, rm, stat, symlink } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -51,13 +51,14 @@ afterEach(async () => {
   await rm(tmpDir, { recursive: true, force: true })
 })
 
-function sessionMeta(opts: { id?: string; cwd?: string } = {}) {
+function sessionMeta(opts: { id?: string; cwd?: string; parentSession?: string } = {}) {
   return JSON.stringify({
     type: 'session',
     version: 3,
     id: opts.id ?? 'sess-001',
     timestamp: '2026-04-14T10:00:00.000Z',
     cwd: opts.cwd ?? '/Users/test/myproject',
+    ...(opts.parentSession !== undefined ? { parentSession: opts.parentSession } : {}),
   })
 }
 
@@ -636,6 +637,123 @@ describe('pi provider - JSONL parsing', () => {
       calls.push(call)
     }
     expect(calls).toHaveLength(0)
+  })
+})
+
+// Forking or branching a session writes a new file: a header naming the parent
+// in `parentSession`, then the parent's entries copied with the same ids (#1986).
+describe('pi provider - forked sessions', () => {
+  const parentTurns = [
+    userMessage('first question'),
+    assistantMessage({ id: 'msg-asst-1', responseId: 'resp-1', timestamp: '2026-04-14T10:00:30.000Z', input: 500, output: 100 }),
+    userMessage('second question'),
+    assistantMessage({ id: 'msg-asst-2', responseId: 'resp-2', timestamp: '2026-04-14T10:01:00.000Z', input: 600, output: 120 }),
+  ]
+  const forkTurn = assistantMessage({ id: 'msg-asst-3', responseId: 'resp-3', timestamp: '2026-04-14T11:00:00.000Z', input: 700, output: 140 })
+
+  async function parseAll(paths: string[], seenKeys = new Set<string>()): Promise<ParsedProviderCall[][]> {
+    const provider = createPiProvider(tmpDir)
+    const results: ParsedProviderCall[][] = []
+    for (const path of paths) {
+      const calls: ParsedProviderCall[] = []
+      for await (const call of provider.createSessionParser({ path, project: 'myproject', provider: 'pi' }, seenKeys).parse()) {
+        calls.push(call)
+      }
+      results.push(calls)
+    }
+    return results
+  }
+
+  async function writeParentAndFork(): Promise<{ parentPath: string; forkPath: string }> {
+    const projectDir = join(tmpDir, '--Users-test-myproject--')
+    const parentPath = await writeSession(projectDir, 'parent.jsonl', [sessionMeta({ id: 'sess-parent' }), ...parentTurns])
+    const forkPath = await writeSession(projectDir, 'fork.jsonl', [
+      sessionMeta({ id: 'sess-fork', parentSession: parentPath }),
+      ...parentTurns,
+      userMessage('a new question in the fork'),
+      forkTurn,
+    ])
+    return { parentPath, forkPath }
+  }
+
+  it('counts the history a fork copied from its parent once', async () => {
+    const { parentPath, forkPath } = await writeParentAndFork()
+
+    const [parentCalls, forkCalls] = await parseAll([parentPath, forkPath])
+
+    expect(parentCalls!.map(c => c.inputTokens)).toEqual([500, 600])
+    expect(forkCalls!.map(c => c.inputTokens)).toEqual([700])
+    expect(forkCalls![0]!.sessionId).toBe('sess-fork')
+    expect(forkCalls![0]!.userMessage).toBe('a new question in the fork')
+    const total = [...parentCalls!, ...forkCalls!].reduce((sum, c) => sum + c.inputTokens, 0)
+    expect(total).toBe(500 + 600 + 700)
+  })
+
+  it('does not depend on whether the fork or the parent is parsed first', async () => {
+    const { parentPath, forkPath } = await writeParentAndFork()
+
+    const [forkCalls, parentCalls] = await parseAll([forkPath, parentPath])
+
+    expect(forkCalls!.map(c => c.inputTokens)).toEqual([700])
+    expect(parentCalls!.map(c => c.inputTokens)).toEqual([500, 600])
+  })
+
+  it('keeps counting the copied history when the parent file is gone', async () => {
+    const projectDir = join(tmpDir, '--Users-test-myproject--')
+    const forkPath = await writeSession(projectDir, 'fork.jsonl', [
+      sessionMeta({ id: 'sess-fork', parentSession: join(projectDir, 'deleted-parent.jsonl') }),
+      ...parentTurns,
+      forkTurn,
+    ])
+
+    const [forkCalls] = await parseAll([forkPath])
+
+    expect(forkCalls!.map(c => c.inputTokens)).toEqual([500, 600, 700])
+  })
+  // `parentSession` is read from inside a file, so the parent is followed only
+  // to a regular `.jsonl` file inside the provider's own sessions root.
+  describe('a parent the parser must not read', () => {
+    const root = () => join(tmpDir, 'root')
+    const projectDir = () => join(root(), '--Users-test-myproject--')
+    const parentLines = [sessionMeta({ id: 'sess-parent' }), ...parentTurns]
+
+    async function forkCallsNaming(parentPath: string): Promise<number[]> {
+      const forkPath = await writeSession(projectDir(), 'fork.jsonl', [
+        sessionMeta({ id: 'sess-fork', parentSession: parentPath }),
+        ...parentTurns,
+        forkTurn,
+      ])
+      const provider = createPiProvider(root())
+      const tokens: number[] = []
+      for await (const call of provider.createSessionParser({ path: forkPath, project: 'myproject', provider: 'pi' }, new Set()).parse()) {
+        tokens.push(call.inputTokens)
+      }
+      return tokens
+    }
+
+    it('counts everything when the parent is not a .jsonl file', async () => {
+      const parentPath = await writeSession(projectDir(), 'parent.txt', parentLines)
+      expect(await forkCallsNaming(parentPath)).toEqual([500, 600, 700])
+    })
+
+    it('counts everything when the parent lies outside the sessions root', async () => {
+      const parentPath = await writeSession(join(tmpDir, 'outside'), 'parent.jsonl', parentLines)
+      expect(await forkCallsNaming(parentPath)).toEqual([500, 600, 700])
+    })
+
+    it('counts everything when the parent is a symlink to a file outside the root', async () => {
+      const target = await writeSession(join(tmpDir, 'outside'), 'parent.jsonl', parentLines)
+      await mkdir(projectDir(), { recursive: true })
+      const link = join(projectDir(), 'parent.jsonl')
+      await symlink(target, link)
+      expect(await forkCallsNaming(link)).toEqual([500, 600, 700])
+    })
+
+    it('counts everything when the parent is a directory', async () => {
+      const dir = join(projectDir(), 'parent.jsonl')
+      await mkdir(dir, { recursive: true })
+      expect(await forkCallsNaming(dir)).toEqual([500, 600, 700])
+    })
   })
 })
 

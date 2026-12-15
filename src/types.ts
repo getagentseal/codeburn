@@ -89,6 +89,12 @@ export type JournalEntry = {
   promptId?: string
   message?: AssistantMessageContent | { role: 'user'; content: string | ContentBlock[] }
   isSidechain?: boolean
+  /// Claude Code: reasoning effort recorded on this assistant entry (root
+  /// level, not inside `message`). `perTurnEffort` is the turn override: a
+  /// non-null value wins, null/absent falls back to `effort`. Raw values are
+  /// carried through compaction and validated at call construction.
+  effort?: unknown
+  perTurnEffort?: unknown
   [key: string]: unknown
 }
 
@@ -173,6 +179,19 @@ export type ParsedApiCall = {
   activeDurationMs?: number
   activeGeneratedTokens?: number
   toolWaitMs?: number
+  /// Antigravity: see ToolStep, and ms from `timestamp` to the end of the
+  /// model's generation.
+  toolSteps?: ToolStep[]
+  /// Antigravity: the model call failed and recorded no tokens; why, one of CALL_FAILURES.
+  failure?: CallFailure
+  /// Antigravity: the project was taken from the folders the steps name, not
+  /// recorded; it groups the report, and yield leaves it out.
+  projectFromSteps?: true
+  generationMs?: number
+  /// Copilot CLI: an opaque id of the helper run that made this call.
+  helperRun?: string
+  /// Copilot store rows: the key of the served call this row is the record of.
+  twinOf?: string
   /// Supplementary accounting: this call's tokens/cost are real but the call is
   /// not a distinct behavioral request (copilot shutdown rollups and store rows
   /// that pair with an already-counted per-turn call; Hermes observation-time
@@ -196,12 +215,44 @@ export type ParsedApiCall = {
   /// effective route's default; absent here means the provider stated no
   /// fact, never that the call is unbilled.
   billing?: BillingMode
+  /// Reasoning effort the provider recorded for this call (see
+  /// ParsedProviderCall.effort). Display metadata only; absent means the
+  /// log recorded no usable level for this call.
+  effort?: string
 }
+
+/// Antigravity and Copilot CLI: what the conversation recorded about one entry of a call's
+/// `tools`, in the same order. `at`: when the step started (epoch ms); `ms`:
+/// how long it ran, only when both its start and its end were recorded;
+/// `chars`: the size in bytes a file read recorded (Copilot CLI: the length of
+/// any step's result); `cause`: why the step
+/// failed or stopped, one of TOOL_STEP_CAUSES, with the exit code it recorded.
+export type ToolStep = { at?: number; ms?: number; chars?: number; exitCode?: number; cause?: ToolStepCause }
+export const TOOL_STEP_CAUSES = ['non-zero exit', 'timed out', 'step error', 'canceled', 'interrupted', 'denied', 'failure'] as const
+export type ToolStepCause = typeof TOOL_STEP_CAUSES[number]
+export const CALL_FAILURES = ['quota', 'unavailable', 'API error'] as const
+export type CallFailure = typeof CALL_FAILURES[number]
+
+/// A commit id as git prints it, and how many one shell call may carry.
+export const COMMIT_ID = /^[0-9a-f]{7,64}$/
+export const MAX_CALL_COMMITS = 12
+/// A short hex id a `git commit` call printed (with a letter), and how many one call may carry.
+export const PRINTED_ID = /^(?=[0-9]*[a-f])[0-9a-f]{7,12}$/
+export const MAX_CALL_PRINTED = 16
+/// How much of a shell command and of a file path one tool call keeps.
+export const BASH_COMMAND_CAP = 16_000
+export const FILE_PATH_CAP = 2000
 
 export type ToolCall = {
   tool: string
   file?: string
   command?: string
+  /// Antigravity shell calls: the folder the command ran in, as recorded.
+  cwd?: string
+  /// Claude shell calls: commit ids the result recorded (at most 12, ids only).
+  commits?: string[]
+  /// Claude `git commit` calls: short hex ids printed to stdout (at most 16, ids only).
+  printed?: string[]
 }
 
 export type TaskCategory =

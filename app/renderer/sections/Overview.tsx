@@ -5,11 +5,13 @@ import { CliErrorPanel } from '../components/CliErrorPanel'
 import { ActivityHeatmap } from '../components/ActivityHeatmap'
 import { ChartTip } from '../components/ChartTip'
 import { EmptyNote } from '../components/EmptyState'
+import { YieldAgain, YieldAsk } from '../components/YieldAsk'
 import { ListRow } from '../components/ListRow'
 import { SectionSkeleton } from '../components/Skeleton'
 import { StaleBanner } from '../components/StaleBanner'
 import { DUR, motionEnabled, useBarGrowIn } from '../lib/motion'
 import { useOptimizeSnapshot } from '../hooks/useOptimizeSnapshot'
+import { type YieldOnRequest, useYieldOnRequest } from '../hooks/useYieldOnRequest'
 import { type Polled, usePolled } from '../hooks/usePolled'
 import { asOfLabel, estimatedPortion, formatCompact, formatCount, formatUsd, formatUsdWithCurrency, isEstimatedCost } from '../lib/format'
 import { Usd, sumTokens, tokensOf, useUsdPop } from '../components/Usd'
@@ -22,8 +24,7 @@ import {
   type InvestigationFilters,
 } from '../lib/investigation'
 import { contiguousDailyWindow, dataStartKey, formatChartDate, localDateKey, sliceDailyToPeriod, sliceDailyToRange } from '../lib/period'
-import { ACT_SLOW_MS, YIELD_SLOW_MS } from '../lib/refreshCadence'
-import { reportMemoKey } from '../lib/reportMemoKey'
+import { ACT_SLOW_MS } from '../lib/refreshCadence'
 import { barBucketDays, barLayout, formatAxisMoney, niceTicks, ticksClearOfPeak } from '../lib/chartAxis'
 import { generationHeadline, generationModels, rememberGeneration } from '../lib/generation'
 import { rememberStreak } from '../lib/streak'
@@ -37,7 +38,6 @@ import type {
   OptimizeBlock,
   Period,
   Scope,
-  YieldJsonReport,
 } from '../lib/types'
 import type { OverviewHeadlineSnapshot } from '../lib/overviewSnapshot'
 import { formatCombinedSessionCount, formatSessionCount, sessionCountIsExact, combinedSessionCountHelp, sessionCountHelp } from '../lib/session-count-label'
@@ -178,19 +178,43 @@ function EfficiencyScorecard({ current, bare = false }: { current: MenubarPayloa
   )
 }
 
-function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
-  const report = outcome.data
+/** Rounds each share to a whole percent so the shown shares keep the sum the CLI's one-decimal shares round to. */
+function wholeShares(percents: number[]): number[] {
+  const whole = percents.map(Math.floor)
+  let left = Math.round(percents.reduce((sum, p) => sum + p, 0)) - whole.reduce((sum, p) => sum + p, 0)
+  for (const i of percents.map((_, i) => i).sort((a, b) => (percents[b]! - whole[b]!) - (percents[a]! - whole[a]!))) {
+    if (left <= 0) break
+    whole[i] = whole[i]! + 1
+    left -= 1
+  }
+  return whole
+}
+
+function CostPerOutcome({ outcome }: { outcome: YieldOnRequest }) {
+  const report = outcome.running ? null : outcome.report
   let body: React.ReactNode
 
   if (!report) {
-    body = <EmptyNote>{outcome.error ? t('overview.outcome.yieldUnavailable') : t('overview.outcome.correlating')}</EmptyNote>
+    body = <YieldAsk state={outcome} unavailable={t('overview.outcome.yieldUnavailable')} />
   } else if (report.summary.total.sessions === 0 && report.details.length === 0) {
     body = <EmptyNote>{t('overview.outcome.noOutcomes')}</EmptyNote>
   } else {
     const commits = report.details.reduce((sum, detail) => sum + detail.commitCount, 0)
     const costPerCommit = commits > 0 ? report.summary.total.costUSD / commits : null
     const productive = report.summary.productive
+    const untracked = report.summary.untracked
+    const { abandoned } = report.summary
+    const ambiguous = report.summary.ambiguous
     const costPerProductiveSession = productive.sessions > 0 ? productive.costUSD / productive.sessions : null
+    const split: Array<[string, number]> = [[t('overview.outcome.productive'), productive.costPercent], [t('overview.outcome.reverted'), report.summary.reverted.costPercent]]
+    if (abandoned.unmerged && abandoned.noCommit) split.push([t('overview.outcome.unmerged'), abandoned.unmerged.costPercent], [t('overview.outcome.noCommit'), abandoned.noCommit.costPercent])
+    else split.push([t('overview.outcome.abandoned'), abandoned.costPercent])
+    if (ambiguous && ambiguous.sessions > 0) split.push([t('overview.outcome.ambiguous'), ambiguous.costPercent])
+    if (untracked && untracked.sessions > 0) split.push([t('overview.outcome.untracked'), untracked.costPercent])
+    const shares = wholeShares(split.map(([, percent]) => percent))
+    const byEvidence = productive.byEvidence
+    const proven = byEvidence?.recorded?.costUSD ?? 0
+    const matched = (byEvidence?.confirmed?.costUSD ?? 0) + (byEvidence?.['commit-call']?.costUSD ?? 0) + (byEvidence?.['edited-files']?.costUSD ?? 0)
     body = (
       <>
         <div className="ov-outcome-metrics">
@@ -198,18 +222,24 @@ function CostPerOutcome({ outcome }: { outcome: Polled<YieldJsonReport> }) {
           <div><span>{t('overview.outcome.costPerProductiveSession')}</span><strong>{costPerProductiveSession === null ? '—' : formatUsd(costPerProductiveSession)}</strong></div>
         </div>
         <div className="ov-outcome-split">
-          {t('overview.outcome.productive')} {Math.round(productive.costPercent)}% · {t('overview.outcome.reverted')} {Math.round(report.summary.reverted.costPercent)}% · {t('overview.outcome.abandoned')} {Math.round(report.summary.abandoned.costPercent)}%
+          {split.map(([label], i) => `${label} ${shares[i]}%`).join(' · ')}
         </div>
+        {byEvidence && productive.sessions > 0 ? (
+          <div className="ov-outcome-split">
+            {t('overview.outcome.shippedSplit', { proven: formatUsd(proven), matched: formatUsd(matched), inferred: formatUsd(Math.max(0, productive.costUSD - proven - matched)) })}
+          </div>
+        ) : null}
       </>
     )
   }
 
   return (
     <div className="ov-card ov-panel">
-      <div className="ov-panel-head"><Icon name="scale" /><h3>{t('overview.outcome.title')}</h3><span className="r">{asOfLabel(outcome.lastSuccessAt) ?? t('overview.outcome.yieldChip')}</span></div>
+      <div className="ov-panel-head"><Icon name="scale" /><h3>{t('overview.outcome.title')}</h3><span className="r">{(report && asOfLabel(outcome.at)) ?? t('overview.outcome.yieldChip')}</span></div>
       <div className="ov-panel-body">
         {body}
         <p className="ov-widget-caption">{t('overview.outcome.caption')}</p>
+        {report ? <YieldAgain state={outcome} /> : null}
       </div>
     </div>
   )
@@ -1061,7 +1091,7 @@ export function OverviewContent({
   }, [overview.data, overview.error?.kind])
   const detailsReady = ready && !timeoutBlocked && overview.error?.kind !== 'timeout'
   const actReport = usePolled<ActReportJson>(() => codeburn.getActReport(), [refreshToken], { enabled: detailsReady, memoKey: 'overview-act', cadence: { slowMs: ACT_SLOW_MS } })
-  const yieldReport = usePolled<YieldJsonReport>(() => codeburn.getYield(period, provider), [period, provider, refreshToken], { enabled: detailsReady, memoKey: reportMemoKey('yield', period, provider), cadence: { slowMs: YIELD_SLOW_MS } })
+  const yieldState = useYieldOnRequest(period, provider)
   // Daily tier: the live poll runs --no-optimize, so the coach figures below
   // come from the on-disk scan for this exact scope, with their age on screen.
   const optimizeSnapshot = useOptimizeSnapshot(
@@ -1326,7 +1356,7 @@ export function OverviewContent({
       <SignalsCard signals={signals} />
 
       <div className="ov-analytics-row">
-        <CostPerOutcome outcome={yieldReport} />
+        <CostPerOutcome outcome={yieldState} />
         <RoutingWhatIf routing={data.current.routingWaste} onNavigate={onNavigate} />
       </div>
 

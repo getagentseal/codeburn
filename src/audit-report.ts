@@ -1,5 +1,5 @@
 import { behavioralCallWeight } from './behavioral-weight.js'
-import { billableOutputTokens, cacheWriteCostPerToken, fallbackRawModelDisplayName, getModelCosts, getShortModelName, pricingModelAt, sanitizeModelForDisplay, tieredCostsFor, type ModelCosts } from './models.js'
+import { billableOutputTokens, billedCostsFor, cacheWriteCostPerToken, fallbackRawModelDisplayName, getModelCosts, getShortModelName, pricingModelAt, sanitizeModelForDisplay, type ModelCosts } from './models.js'
 import { getProvider } from './providers/index.js'
 import { formatCost, formatTokens } from './format.js'
 import { renderTable, type TableColumn } from './text-table.js'
@@ -120,7 +120,7 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
           const rates = pricingModel === bucket.model ? bucket.rates : getModelCosts(pricingModel)
           if (rates) {
             const promptTokens = u.inputTokens + cacheReadForCall + u.cacheCreationInputTokens
-            const tiered = tieredCostsFor(pricingModel, rates, promptTokens, bucket.provider)
+            const tiered = billedCostsFor(pricingModel, promptTokens, bucket.provider) ?? rates
             const outputForCall = billableOutputTokens(bucket.provider, u.outputTokens, u.reasoningTokens)
             bucket.recomputed.input += u.inputTokens * tiered.inputCostPerToken
             bucket.recomputed.output += outputForCall * tiered.outputCostPerToken

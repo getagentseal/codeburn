@@ -92,6 +92,10 @@ async function main() {
 
   const dirtyBefore = await capture('git', ['status', '--porcelain=v1'], root)
   if (dirtyBefore) throw new Error('Release acceptance requires a clean worktree before execution.')
+  const pricesCommittedAt = Number(await capture('git', ['log', '-1', '--format=%ct', '--', 'src/data/litellm-snapshot.json'], root))
+  if (Date.now() / 1000 - pricesCommittedAt > 14 * 24 * 60 * 60) {
+    throw new Error('The bundled price list was last committed more than 14 days ago. Run npm run bundle-litellm (see RELEASING.md).')
+  }
 
   const packageJson = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
   const sha = await capture('git', ['rev-parse', 'HEAD'], root)

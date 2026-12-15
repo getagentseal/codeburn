@@ -326,12 +326,11 @@ private struct FetchErrorOverlay: View {
 }
 
 /// Translucent overlay that blurs whatever's behind it (the previous tab/period content)
-/// and centers an animated burning flame -- the brand mark filling up bottom-to-top in
-/// yellow→orange→red, looping.
+/// and centers the brand's honeycomb flame, its light easing up and down while data loads.
 private struct BurnLoadingOverlay: View {
     let periodLabel: String
     @Environment(AppStore.self) private var store
-    @State private var fillProgress: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var glowing: Bool = false
 
     private let flameSize: CGFloat = 64
@@ -343,15 +342,15 @@ private struct BurnLoadingOverlay: View {
                 .fill(.ultraThinMaterial)
 
             VStack(spacing: 14) {
-                BurnFlame(size: flameSize, fillProgress: fillProgress, glowing: glowing)
+                BurnFlame(size: flameSize, glowing: glowing)
                 Text(L("Loading %@…", periodLabel))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
             }
         }
-        .onAppear { setPulsing(store.menuPopoverVisible) }
+        .onAppear { setPulsing(store.menuPopoverVisible && !reduceMotion) }
         .onChange(of: store.menuPopoverVisible) { _, visible in
-            setPulsing(visible)
+            setPulsing(visible && !reduceMotion)
         }
     }
 
@@ -360,60 +359,31 @@ private struct BurnLoadingOverlay: View {
             var stop = Transaction()
             stop.disablesAnimations = true
             withTransaction(stop) {
-                fillProgress = 0
                 glowing = false
             }
             return
         }
-        withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-            fillProgress = 1.0
-        }
-        withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+        // Half the website's 9 s light sweep each way.
+        withAnimation(.easeInOut(duration: 4.5).repeatForever(autoreverses: true)) {
             glowing = true
         }
     }
 }
 
+/// The website's ember flame, held still as the brand's honeycomb mark. Its light moves
+/// between the site's idle and lit gains (0.72 and 1.0).
 private struct BurnFlame: View {
     let size: CGFloat
-    let fillProgress: CGFloat
     let glowing: Bool
 
     var body: some View {
-        ZStack {
-            // Soft outer glow that pulses, matching the brand terracotta palette.
-            Image(systemName: "flame.fill")
-                .font(.system(size: size, weight: .regular))
-                .foregroundStyle(Theme.brandAccentGlow.opacity(glowing ? 0.55 : 0.20))
-                .blur(radius: glowing ? 14 : 6)
-
-            // Empty (cool) flame as base
-            Image(systemName: "flame")
-                .font(.system(size: size, weight: .regular))
-                .foregroundStyle(Theme.brandAccent.opacity(0.25))
-
-            // Burning gradient (brand orange) masked by an animated bottom-up rectangle
-            Image(systemName: "flame.fill")
-                .font(.system(size: size, weight: .regular))
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [
-                            Theme.brandAccentGlow,
-                            Theme.brandAccentLight,
-                            Theme.brandAccent,
-                            Theme.brandAccentDeep
-                        ],
-                        startPoint: .bottom,
-                        endPoint: .top
-                    )
-                )
-                .mask(
-                    GeometryReader { geo in
-                        Rectangle()
-                            .frame(height: geo.size.height * fillProgress)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                    }
-                )
+        Group {
+            if let flame = AboutFlameImage.load() {
+                Image(nsImage: flame)
+                    .resizable()
+                    .scaledToFit()
+                    .colorMultiply(Color(white: glowing ? 1.0 : 0.72))
+            }
         }
         .frame(width: size, height: size)
     }

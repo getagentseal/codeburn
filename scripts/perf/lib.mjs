@@ -193,8 +193,9 @@ export function fixtureBytes(root) {
 }
 
 export class ServeClient {
-  constructor(env, extraArgs = []) {
+  constructor(env, extraArgs = [], entry = cliEntry()) {
     this.env = env
+    this.entry = entry
     this.extraArgs = extraArgs
     this.child = null
     this.buffer = ''
@@ -206,7 +207,7 @@ export class ServeClient {
   }
 
   start() {
-    const entry = cliEntry()
+    const entry = this.entry
     this.child = spawn(entry.cmd, [...entry.args, 'serve', '--stdio', ...this.extraArgs], {
       cwd: REPO,
       env: this.env,

@@ -70,6 +70,26 @@ export function parseTimestamp(raw: number): string {
   return new Date(ms).toISOString()
 }
 
+// Same token fields, in the same order of precedence, as buildAssistantCall.
+export function recordsUsage(data: MessageData): boolean {
+  const t = data.tokens, u = data.usage
+  return Boolean(data.cost || (t?.input ?? u?.input_tokens) || (t?.output ?? u?.output_tokens) || t?.reasoning
+    || (t?.cache?.read ?? u?.cache_read_input_tokens) || (t?.cache?.write ?? u?.cache_creation_input_tokens))
+}
+
+// Beside a dedup key, whether the copy counted under it recorded usage, so a
+// later source holding the same message knows if the session totals are still
+// needed. Undefined when the key came from somewhere that did not say.
+export function markSeenUsage(seenKeys: Set<string>, dedupKey: string, usage: boolean): void {
+  seenKeys.add(`${dedupKey}\0usage:${usage ? 1 : 0}`)
+}
+
+export function seenUsage(seenKeys: ReadonlySet<string>, dedupKey: string): boolean | undefined {
+  if (seenKeys.has(`${dedupKey}\0usage:1`)) return true
+  if (seenKeys.has(`${dedupKey}\0usage:0`)) return false
+  return undefined
+}
+
 // Build a ParsedProviderCall from one assistant message and its parts. Returns
 // null when the message has no tokens, no cost, and no substantive parts (an
 // empty or errored turn worth skipping). Shared by the SQLite and file-based

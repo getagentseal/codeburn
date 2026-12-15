@@ -28,6 +28,7 @@ ROOT=$(repo_root)
 MAC_DIR="${ROOT}/mac"
 DIST_DIR="${MAC_DIR}/.build/dist"
 ICON_SOURCE="${ROOT}/assets/menubar-logo.png"
+ICON_SMALL_SOURCE="${ROOT}/assets/menubar-logo-small.png"
 
 cd "${MAC_DIR}"
 
@@ -64,10 +65,10 @@ fi
 ICONSET="${DIST_DIR}/AppIcon.iconset"
 rm -rf "${ICONSET}"
 mkdir -p "${ICONSET}"
-sips -z 16 16 "${ICON_SOURCE}" --out "${ICONSET}/icon_16x16.png" >/dev/null
-sips -z 32 32 "${ICON_SOURCE}" --out "${ICONSET}/icon_16x16@2x.png" >/dev/null
-sips -z 32 32 "${ICON_SOURCE}" --out "${ICONSET}/icon_32x32.png" >/dev/null
-sips -z 64 64 "${ICON_SOURCE}" --out "${ICONSET}/icon_32x32@2x.png" >/dev/null
+sips -z 16 16 "${ICON_SMALL_SOURCE}" --out "${ICONSET}/icon_16x16.png" >/dev/null
+sips -z 32 32 "${ICON_SMALL_SOURCE}" --out "${ICONSET}/icon_16x16@2x.png" >/dev/null
+sips -z 32 32 "${ICON_SMALL_SOURCE}" --out "${ICONSET}/icon_32x32.png" >/dev/null
+sips -z 64 64 "${ICON_SMALL_SOURCE}" --out "${ICONSET}/icon_32x32@2x.png" >/dev/null
 sips -z 128 128 "${ICON_SOURCE}" --out "${ICONSET}/icon_128x128.png" >/dev/null
 sips -z 256 256 "${ICON_SOURCE}" --out "${ICONSET}/icon_128x128@2x.png" >/dev/null
 sips -z 256 256 "${ICON_SOURCE}" --out "${ICONSET}/icon_256x256.png" >/dev/null

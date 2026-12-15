@@ -108,9 +108,9 @@ describe('cursor first-seen sidecar', () => {
     })
   })
 
-  it('retires v8 results: one agentKv value that was not valid JSON emptied the agent stream, and ids past the lookup cap were stored unresolved', () => {
-    expect(CURSOR_CACHE_VERSION).toBe(9)
-    expect(cursorCacheFileName()).toBe('cursor-results.v9.json')
+  it('retires v9 results: shell commands split on newlines now, and stored calls hold the old command names', () => {
+    expect(CURSOR_CACHE_VERSION).toBe(10)
+    expect(cursorCacheFileName()).toBe('cursor-results.v10.json')
   })
 
   it('re-parses session caches whose agent stream was emptied by a value that was not valid JSON', async () => {

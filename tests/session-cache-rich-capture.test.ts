@@ -41,6 +41,7 @@ function richCall(): CachedCall {
     userModified: true,
     toolErrors: 2,
     editFailed: 1,
+    toolSequence: [[{ tool: 'Bash', command: 'git commit -m x', commits: ['0f1e2d3'] }]],
   }
 }
 
@@ -89,11 +90,12 @@ describe('session cache round-trip for rich-capture fields', () => {
     expect(call.userModified).toBe(true)
     expect(call.toolErrors).toBe(2)
     expect(call.editFailed).toBe(1)
+    expect(call.toolSequence![0]![0]!.commits).toEqual(['0f1e2d3'])
   })
 
   it('still loads an old cache written without any rich-capture fields', async () => {
     const oldCall = { ...richCall() }
-    for (const k of ['locAdded', 'locRemoved', 'interrupted', 'userModified', 'toolErrors', 'editFailed'] as const) {
+    for (const k of ['locAdded', 'locRemoved', 'interrupted', 'userModified', 'toolErrors', 'editFailed', 'toolSequence'] as const) {
       delete (oldCall as Record<string, unknown>)[k]
     }
     const oldCache: SessionCache = {
@@ -121,5 +123,40 @@ describe('session cache round-trip for rich-capture fields', () => {
     expect(call.locAdded).toBeUndefined()
     expect(call.editFailed).toBeUndefined()
     expect(loaded.providers['claude']!.files['/x/old.jsonl']!.title).toBeUndefined()
+  })
+
+  it('loads a call only when its commit ids are at most 12 lowercase hex ids of 7 to 64 characters', async () => {
+    const withCommits = (commits: string[]): CachedFile => {
+      const file = richFile()
+      file.turns[0]!.calls[0]!.toolSequence = [[{ tool: 'Bash', command: 'git commit -m x', commits }]]
+      return file
+    }
+    const ids = Array.from({ length: 13 }, (_, i) => `abcdef${String(i).padStart(2, '0')}`)
+    if (!existsSync(TMP_DIR)) await mkdir(TMP_DIR, { recursive: true })
+    const loads = async (commits: string[]) => {
+      await writeCacheOnDisk({ version: CACHE_VERSION, complete: true, providers: { claude: { envFingerprint: 'fp', files: { '/x/s.jsonl': withCommits(commits) } } } })
+      return '/x/s.jsonl' in ((await loadCache()).providers['claude']?.files ?? {})
+    }
+
+    expect(await loads(ids.slice(0, 12))).toBe(true)
+    expect(await loads(['a1b2c3d4'.repeat(8)])).toBe(true)
+    for (const bad of [[''], ['0f1e2d3\n9e8d7c6'], ['0F1E2D3'], ['a1b2c3d4'.repeat(8) + 'a'], ids]) expect(await loads(bad)).toBe(false)
+  })
+
+  it('loads a call only when its printed ids are at most 16 lowercase hex ids of 7 to 12 characters', async () => {
+    const withPrinted = (printed: string[]): CachedFile => {
+      const file = richFile()
+      file.turns[0]!.calls[0]!.toolSequence = [[{ tool: 'Bash', command: 'git commit -m x', printed }]]
+      return file
+    }
+    const ids = Array.from({ length: 17 }, (_, i) => `abcdef${String(i).padStart(2, '0')}`)
+    if (!existsSync(TMP_DIR)) await mkdir(TMP_DIR, { recursive: true })
+    const loads = async (printed: string[]) => {
+      await writeCacheOnDisk({ version: CACHE_VERSION, complete: true, providers: { claude: { envFingerprint: 'fp', files: { '/x/s.jsonl': withPrinted(printed) } } } })
+      return '/x/s.jsonl' in ((await loadCache()).providers['claude']?.files ?? {})
+    }
+
+    expect(await loads(ids.slice(0, 16))).toBe(true)
+    for (const bad of [['0f1e2d3 x'], ['0F1E2D3'], ['1234567'], ['0f1e2d'], ['0f1e2d3a4b5c6'], [7 as unknown as string], ids]) expect(await loads(bad)).toBe(false)
   })
 })

@@ -12,7 +12,7 @@ export type Scope = 'local' | 'combined'
 
 export type DateRange = { from: string; to: string }
 
-export type CliErrorKind = 'not-found' | 'nonzero' | 'bad-json' | 'timeout' | 'too-large' | 'bad-args'
+export type CliErrorKind = 'not-found' | 'nonzero' | 'bad-json' | 'timeout' | 'too-large' | 'bad-args' | 'superseded'
 
 /** Structured failure surfaced across the IPC boundary as plain data. */
 export interface CliError {
@@ -455,7 +455,7 @@ export type ModelReportRow = {
 
 // ————— src/yield.ts —————
 
-export type YieldCategory = 'productive' | 'reverted' | 'abandoned'
+export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
 export type YieldBucketJson = {
   costUSD: number
@@ -464,12 +464,24 @@ export type YieldBucketJson = {
   sessionPercent: number
 }
 
+export type UntrackedReason = 'unreadable' | 'no-folder' | 'commit-not-found' | 'commit-unreachable' | 'not-committed' | 'folder-gone' | 'outside-git' | 'no-edits'
+
+export type YieldEvidence = 'recorded' | 'confirmed' | 'commit-call' | 'edited-files' | 'time-window' | 'family'
+
+// `none`: the verdict rests on no credited commit.
+export type YieldByEvidence = Record<YieldEvidence | 'none', YieldBucketJson>
+
+// The optional fields are absent from CLIs released before each existed.
 export type SessionYieldJson = {
   sessionId: string
   project: string
   category: YieldCategory
   commitCount: number
   costUSD: number
+  basis?: 'own' | 'family'
+  reason?: UntrackedReason
+  state?: 'unmerged' | 'no-commit'
+  evidence?: YieldEvidence
 }
 
 export type YieldJsonReport = {
@@ -479,9 +491,13 @@ export type YieldJsonReport = {
     end: string
   }
   summary: {
-    productive: YieldBucketJson
-    reverted: YieldBucketJson
-    abandoned: YieldBucketJson
+    productive: YieldBucketJson & { byFamily?: YieldBucketJson; byEvidence?: YieldByEvidence }
+    reverted: YieldBucketJson & { byFamily?: YieldBucketJson; byEvidence?: YieldByEvidence }
+    // The split is absent from CLIs released before it existed.
+    abandoned: YieldBucketJson & { byFamily?: YieldBucketJson; byEvidence?: YieldByEvidence; unmerged?: YieldBucketJson; noCommit?: YieldBucketJson }
+    // Absent from CLIs released before the category existed.
+    ambiguous?: YieldBucketJson
+    untracked?: YieldBucketJson & { reasons?: Record<UntrackedReason, YieldBucketJson> }
     total: { costUSD: number; sessions: number }
     productiveToRevertedCostRatio: number | null
   }
@@ -794,6 +810,7 @@ export type WhyStep =
   | {
     kind: 'model'; start: number; end: number; model: string; cost: number; basis?: 'recorded' | 'calculated' | 'estimated' | 'included' | 'unpriced'; parts: WhyParts; tokens: WhyTokens; startedBy: 'prompt' | 'tool' | 'message'
     cachedPct?: number | null; toolCalls?: number; answer?: boolean
+    failure?: 'quota' | 'unavailable' | 'API error'
   }
   | {
     kind: 'tool'; start: number; end: number; name: string; label: string; isError: boolean; error?: WhyError; helperCost?: number; detail: WhyDetail | null
@@ -834,6 +851,7 @@ export type WhyRules = {
 }
 export type SessionWhy = {
   sessionId: string
+  parentId?: string
   title: string
   project: string
   startedAt: string
@@ -1358,7 +1376,7 @@ export interface CodeburnBridge {
   // so an older preload that ignores it degrades to interactive priority.
   // `scope` selects local-device usage ('local', default) or paired-device
   // aggregate ('combined'); optional so an older preload degrades to local.
-  getOverview(period: Period, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string): Promise<MenubarPayload>
+  getOverview(period: Period, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string, pullRequests?: boolean): Promise<MenubarPayload>
   getTimeline(period: Period, provider: string, range?: DateRange): Promise<MenubarPayload>
   getPlans(period: Period, background?: boolean): Promise<StatusJson>
   getActReport(): Promise<ActReportJson>
@@ -1384,6 +1402,8 @@ export interface CodeburnBridge {
   /** Sessions behind one project/model contribution, joined across A and B. */
   getPeriodCompareSessions(rangeA: DateRange, rangeB: DateRange, provider: string, dimension: 'project' | 'model', key: string): Promise<PeriodSessionDiff>
   getYield(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<YieldJsonReport>
+  /** End the running `getYield` process, if any. */
+  stopYield(): Promise<void>
   getSpendFlow(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SpendFlow>
   /** Spend per canonical project × branch (`spend --format branch-json`). */
   getBranchSpend(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<BranchSpendReport>
@@ -1411,6 +1431,9 @@ export interface CodeburnBridge {
   /** Scope every report to one project path until cleared or the app restarts.
    *  Absent on the IDE host, which has its own workspace scope. */
   setTransientProject?(projectPath: string | null): Promise<void>
+  /** The period, tool and range on screen. Background reads made for another
+   *  one are dropped before they are sent. Absent on the IDE host. */
+  setSelection?(period: Period, provider: string, range?: DateRange): Promise<void>
   setPriceOverride(model: string, rates: PriceRates): Promise<ActionResult>
   removePriceOverride(model: string): Promise<ActionResult>
   setCurrency(code: string): Promise<ActionResult>

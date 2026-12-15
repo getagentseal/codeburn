@@ -4,6 +4,7 @@ import { join } from 'path'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { sweepSupersededCacheFiles } from '../src/cache-sweep.js'
+import { rescueRoot } from '../src/history-rescue.js'
 import { CACHE_VERSION } from '../src/session-cache.js'
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -23,7 +24,7 @@ describe('sweepSupersededCacheFiles', () => {
     process.env['CODEBURN_CACHE_DIR'] = dir
   })
 
-  it('deletes only superseded cache files that have gone stale', async () => {
+  it('moves only superseded cache files that have gone stale to the rescue area', async () => {
     await seed('session-cache.v5.json', 30)
     await seed('session-cache.json', 30)
     await seed('session-cache.json.v7.bak', 30)
@@ -47,10 +48,14 @@ describe('sweepSupersededCacheFiles', () => {
       'daily-cache.json.v7.bak',
       'daily-cache.v1.json',
       'hermes-session-ledger.v1.json',
+      'history-rescue',
       'menubar-status.json',
       'session-cache.v8',
       `session-cache.v${CACHE_VERSION}.json`,
     ].sort())
+    const files = join(rescueRoot(dir), 'files')
+    const moved = await Promise.all((await readdir(files)).map(async name => (await readdir(join(files, name))).filter(n => n !== 'rescue.json')))
+    expect(moved.flat().sort()).toEqual(['session-cache.json', 'session-cache.json.v7.bak', 'session-cache.v5.json'])
   })
 
   it('runs at most once a day', async () => {

@@ -76,6 +76,15 @@ export function scansTranscripts(args: string[]): boolean {
   return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json' && !args.includes('--no-optimize')
 }
 
+/// The heap share this request may start on, or undefined for the ordinary 70%.
+/// A lifetime answer needs the scan's room too: measured, a menubar Lifetime
+/// tab that started at 68% of the limit, right after the 6-month tab, aborted
+/// the child near the limit, while the same request in a fresh child finished.
+export function startHeapFraction(args: string[]): number | undefined {
+  const period = readServeOption(args, '--period') ?? readServeOption(args, '-p')
+  return scansTranscripts(args) || period === 'lifetime' ? SERVE_SCAN_START_FRACTION : undefined
+}
+
 export type ServeMemoryReading = { usedHeap: number; heapLimit: number; rss: number }
 
 /// Why the memos should be dropped now, or null. The heap check has no
@@ -283,7 +292,7 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
     '--format': 'value', '--scope': 'value', '--provider': 'value', '--project': 'value',
     '--exclude': 'value', '--period': 'value', '--day': 'value', '--from': 'value',
     '--to': 'value', '--days': 'value', '--no-optimize': 'flag', '--no-timeline': 'flag',
-    '--claude-config-source': 'value',
+    '--no-pull-requests': 'flag', '--claude-config-source': 'value',
   },
   overview: {
     '-p': 'value', '--period': 'value', '--from': 'value', '--to': 'value',
@@ -986,7 +995,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
       // at one seam, and runCaptured routes the beats out as progress frames.
       // Checked before the work as well as after it: what the last request
       // left behind plus what this one allocates is what has to fit.
-      await shedIfPressured(scansTranscripts(request.args) ? SERVE_SCAN_START_FRACTION : undefined)
+      await shedIfPressured(startHeapFraction(request.args))
       const { startProgressKeepalive, stopProgressKeepalive, withColdFirstPaintFloor } = await import('./parser.js')
       startProgressKeepalive()
       try {

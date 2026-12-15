@@ -4,7 +4,7 @@ Anthropic Claude Code CLI and Claude Desktop's local agent mode.
 
 - **Source:** `src/providers/claude.ts`
 - **Loading:** eager (`src/providers/index.ts:1`)
-- **Test:** `tests/providers/claude-cowork-ledger.test.ts` and `tests/providers/claude-cowork-ledger-readonly.test.ts`, plus `tests/parser-claude-cwd.test.ts`, `tests/parser-filter.test.ts`, and `tests/parser-mcp-inventory.test.ts`.
+- **Test:** `tests/providers/claude-cowork-ledger.test.ts`, `tests/providers/claude-cowork-ledger-readonly.test.ts` and `tests/providers/claude-cowork-ledger-roots.test.ts`, plus `tests/parser-claude-cwd.test.ts`, `tests/parser-filter.test.ts`, and `tests/parser-mcp-inventory.test.ts`.
 
 ## Where it reads from
 
@@ -15,6 +15,8 @@ Anthropic Claude Code CLI and Claude Desktop's local agent mode.
 | Claude Desktop (macOS, 3p/Cowork) | `~/Library/Application Support/Claude-3p/local-agent-mode-sessions/` |
 | Claude Desktop (Windows, classic) | `%APPDATA%/Claude/local-agent-mode-sessions/` |
 | Claude Desktop (Windows, MSIX) | `%LOCALAPPDATA%/Packages/<Claude package>/LocalCache/Roaming/Claude/local-agent-mode-sessions/` |
+| Claude Desktop (Windows, 3.1623.0 and later) | `%LOCALAPPDATA%/Claude-Data/claude_<hash>/local-agent-mode-sessions/` or `%LOCALAPPDATA%/Claude-Data/<publisher>.claude_<hash>/local-agent-mode-sessions/` |
+| Claude Desktop (Windows, 3p/Cowork) | `%LOCALAPPDATA%/Claude-3p/local-agent-mode-sessions/`, and `%APPDATA%/Claude-3p/local-agent-mode-sessions/` before 1.5186.0 |
 | Claude Desktop (Linux) | `~/.config/Claude/local-agent-mode-sessions/` |
 
 From October 6, 2026, new Claude Cowork tasks on Pro and Max plans run in Anthropic's cloud instead of on your computer, so they no longer write local session files and CodeBurn can't price them. Tasks started on your computer before then are still read. Plan limits are unaffected: the Claude quota windows come from Anthropic's own usage figures, which include cloud Cowork. Claude Code runs locally and is tracked as before.
@@ -29,11 +31,17 @@ Desktop session roots are resolved in this order:
 3. Windows always includes the classic path first. It then scans
    `%LOCALAPPDATA%/Packages` for package directories whose names start with
    `Claude_` or contain `.Claude_`, sorted by package name, and includes only
-   packages whose full MSIX sessions path exists as a directory.
+   packages whose full MSIX sessions path exists as a directory. Next it scans
+   `%LOCALAPPDATA%/Claude-Data` for directories whose names start with
+   `claude_` or contain `.claude_` (case-insensitive), sorted by name, where
+   Claude Desktop 3.1623.0 and later keeps its data. Last come the `Claude-3p` roots under `%LOCALAPPDATA%` and then
+   `%APPDATA%`. Each of these is included only when its
+   `local-agent-mode-sessions` directory exists. An unset `APPDATA` or
+   `LOCALAPPDATA` falls back to `~/AppData/Roaming` or `~/AppData/Local`.
 4. Other platforms use the single Linux path shown above.
 
 All returned roots are absolute, resolved, and deduplicated. Missing or
-unreadable Windows package directories are ignored.
+unreadable Windows package and `Claude-Data` directories are ignored.
 
 ## Storage format
 
@@ -49,6 +57,12 @@ classification, and a ledger call is dropped only when its model, token
 counts, and timestamp match a transcript call within 30 seconds. This keeps
 the request counted once while retaining it when the transcript is later
 deleted.
+
+The same ledger file can sit under more than one Desktop root, for example a
+copy left behind when Desktop moves its data. A record found at the same path
+below each root, with the same session, timestamp, model and token counts,
+counts once, from the first root in the order listed above. As within one
+file, the recorded cost is not compared.
 
 ## Parser
 
@@ -68,6 +82,16 @@ are ignored, as are peer and agent-message queued commands
 prompt the user typed. Turns represent API usage, so a queued prompt with no following
 assistant API call is omitted, just like an ordinary user message with no
 assistant call.
+
+Assistant entries also record the reasoning effort selected for the
+request at the entry's root level: `effort`, with `perTurnEffort` as the
+turn override (a non-null override wins, null falls back to `effort`).
+The parser validates the level (`low`, `medium`, `high`, `xhigh`, `max`)
+and carries it on the call as display metadata shown by
+`codeburn sessions`; it never changes tokens, calls, or cost. Inline
+sidechain entries never supply the parent session's effort, while a
+standalone subagent transcript reads its own fields. Older logs without
+these fields simply read as unrecorded.
 
 ## Pricing
 

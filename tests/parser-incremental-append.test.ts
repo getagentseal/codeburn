@@ -336,6 +336,141 @@ describe('incremental append parsing', () => {
   })
 })
 
+describe('recorded commit ids across the append boundary', () => {
+  const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+  const commitBlock = (id: string) => ({ type: 'tool_use', id, name: 'Bash', input: { command: 'git commit -m "feat: x"' } })
+  const resultLine = (ts: string, toolUseId: string, toolUseResult: Record<string, unknown>) => JSON.stringify({
+    type: 'user', sessionId: 'sess-1', timestamp: ts, cwd: CWD,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'done' }] },
+    toolUseResult,
+  })
+  const commitsOf = (ps: ProjectSummary[]) => ps[0]!.sessions[0]!.turns.flatMap(t => t.assistantCalls.flatMap(c => (c.toolSequence ?? []).flat().map(tool => tool.commits)))
+
+  it('re-reads the whole file when a result with commit ids lands after its cached call, and reads the rest incrementally', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-commits-'))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_c1')]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:03.000Z', 'toolu_c1', { gitOperation: { commit: { sha } }, stdout: '[main 0f1e2d3] feat: x' }) + '\n')
+
+      readLineCalls.length = 0
+      const warm = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).some(o => o === undefined || o === 0)).toBe(true)
+      expect(warm).toEqual(await coldFullReparse())
+      expect(commitsOf(warm)).toEqual([[sha, '0f1e2d3']])
+
+      await appendFile(sessionPath,
+        userLine('2026-05-01T10:05:00.000Z', 'again') + '\n' +
+        asstLine('msg-b', '2026-05-01T10:05:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_c2')]) + '\n' +
+        resultLine('2026-05-01T10:05:03.000Z', 'toolu_c2', { stdout: '[main 9e8d7c6] feat: x' }) + '\n')
+      readLineCalls.length = 0
+      const next = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).every(o => o !== undefined && o > 0)).toBe(true)
+      expect(commitsOf(next)).toEqual([[sha, '0f1e2d3'], ['9e8d7c6']])
+      expect(JSON.stringify(await readCacheOnDisk())).not.toContain('[main')
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('reads incrementally when a cached non-commit command prints hex, and re-reads for a cached git commit that printed its id', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-commits-hex-'))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'show the log') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [{ type: 'tool_use', id: 'toolu_l1', name: 'Bash', input: { command: 'git log --oneline' } }]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:03.000Z', 'toolu_l1', { stdout: '0f1e2d3 feat: x\n9e8d7c6 fix: y' }) + '\n')
+      readLineCalls.length = 0
+      const warm = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).every(o => o !== undefined && o > 0)).toBe(true)
+      expect(warm).toEqual(await coldFullReparse())
+
+      await appendFile(sessionPath,
+        userLine('2026-05-01T10:05:00.000Z', 'commit it') + '\n' +
+        asstLine('msg-b', '2026-05-01T10:05:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_c3')]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:05:03.000Z', 'toolu_c3', { stdout: '[main 5a4b3c2] feat: x' }) + '\n')
+      readLineCalls.length = 0
+      const next = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).some(o => o === undefined || o === 0)).toBe(true)
+      expect(next).toEqual(await coldFullReparse())
+      expect(commitsOf(next)).toEqual([undefined, ['5a4b3c2']])
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('re-reads for a cached git commit that is not the last call of the cached turn, as after an advisor iteration', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-printed-advisor-'))
+    const printedOf = (ps: ProjectSummary[]) => ps[0]!.sessions[0]!.turns.flatMap(t => t.assistantCalls.flatMap(c => (c.toolSequence ?? []).flat().map(tool => tool.printed)))
+    const usage = { input_tokens: 100, output_tokens: 20, iterations: [{ type: 'advisor_message', model: 'claude-opus-4-1', input_tokens: 50, output_tokens: 5 }] } as unknown as Record<string, number>
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', usage, [commitBlock('toolu_a1')]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:03.000Z', 'toolu_a1', { stdout: '5a4b3c2 printed output' }) + '\n')
+      readLineCalls.length = 0
+      const warm = await parseWith(cacheDir)
+      expect(warm).toEqual(await coldFullReparse())
+      expect(printedOf(warm)).toContainEqual(['5a4b3c2'])
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('reads incrementally when a later call of the same turn prints hex after a quiet git commit', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-printed-turn-'))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit and test') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [{ type: 'tool_use', id: 'toolu_q1', name: 'Bash', input: { command: 'git commit -q -m "feat: x"' } }]) + '\n' +
+        resultLine('2026-05-01T10:00:03.000Z', 'toolu_q1', { stdout: '' }) + '\n' +
+        asstLine('msg-b', '2026-05-01T10:00:04.000Z', { input_tokens: 100, output_tokens: 20 }, [{ type: 'tool_use', id: 'toolu_t1', name: 'Bash', input: { command: 'npm test' } }]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:05.000Z', 'toolu_t1', { stdout: 'built main.1f3e2d1c.js' }) + '\n')
+      readLineCalls.length = 0
+      const warm = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).every(o => o !== undefined && o > 0)).toBe(true)
+      expect(warm).toEqual(await coldFullReparse())
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('re-reads for a cached git commit whose appended result only prints ids, and reads a later printing call incrementally', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-printed-'))
+    const printedOf = (ps: ProjectSummary[]) => ps[0]!.sessions[0]!.turns.flatMap(t => t.assistantCalls.flatMap(c => (c.toolSequence ?? []).flat().map(tool => tool.printed)))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_p1')]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:03.000Z', 'toolu_p1', { stdout: '5a4b3c2 printed output' }) + '\n')
+      readLineCalls.length = 0
+      const warm = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).some(o => o === undefined || o === 0)).toBe(true)
+      expect(warm).toEqual(await coldFullReparse())
+      expect(printedOf(warm)).toEqual([['5a4b3c2']])
+
+      await appendFile(sessionPath,
+        userLine('2026-05-01T10:05:00.000Z', 'again') + '\n' +
+        asstLine('msg-b', '2026-05-01T10:05:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_p2')]) + '\n' +
+        resultLine('2026-05-01T10:05:03.000Z', 'toolu_p2', { stdout: '9e8d7c6 printed output' }) + '\n')
+      readLineCalls.length = 0
+      const next = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).every(o => o !== undefined && o > 0)).toBe(true)
+      expect(printedOf(next)).toEqual([['5a4b3c2'], ['9e8d7c6']])
+      expect(JSON.stringify(await readCacheOnDisk())).not.toContain('printed output')
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('straddle guard (streamed id restated across the append boundary)', () => {
   // A streamed assistant id whose first emission sits in the committed prefix
   // (and NOT in the last cached turn) can be restated in the appended region.
@@ -371,6 +506,75 @@ describe('straddle guard (streamed id restated across the append boundary)', () 
       // The guard must have re-read the file from byte 0, not the append offset.
       const offsets = offsetsFor(sessionPath)
       expect(offsets.some(o => o === undefined || o === 0)).toBe(true)
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('failed and interrupted calls through the real reader', () => {
+  const commitBlock = (id: string) => ({ type: 'tool_use', id, name: 'Bash', input: { command: 'git commit -m "feat: x"' } })
+  const resultLine = (ts: string, toolUseId: string, isError: boolean, toolUseResult: Record<string, unknown> = {}) => JSON.stringify({
+    type: 'user', sessionId: 'sess-1', timestamp: ts, cwd: CWD,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, is_error: isError, content: 'x' }] },
+    toolUseResult,
+  })
+  const flagsOf = (ps: ProjectSummary[]) => ps[0]!.sessions[0]!.turns.flatMap(t => t.assistantCalls.map(c => ({ toolErrors: c.toolErrors, interrupted: c.interrupted })))
+
+  it('keeps the error and interrupt flags when the session is read back from the cache', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-flags-'))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_e1')]) + '\n' +
+        resultLine('2026-05-01T10:00:03.000Z', 'toolu_e1', true) + '\n' +
+        asstLine('msg-b', '2026-05-01T10:00:04.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_i1')]) + '\n' +
+        resultLine('2026-05-01T10:00:05.000Z', 'toolu_i1', false, { interrupted: true }) + '\n')
+      const cold = await parseWith(cacheDir)
+      const warm = await parseWith(cacheDir)
+      const expected = [{ toolErrors: 1, interrupted: undefined }, { toolErrors: undefined, interrupted: true }]
+      expect(flagsOf(cold)).toEqual(expected)
+      expect(flagsOf(warm)).toEqual(expected)
+      expect(warm).toEqual(cold)
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('picks up an error result appended after its call was cached, and reads an ordinary append incrementally', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-late-error-'))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_e1')]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:03.000Z', 'toolu_e1', true) + '\n')
+      const warm = await parseWith(cacheDir)
+      expect(flagsOf(warm)).toEqual([{ toolErrors: 1, interrupted: undefined }])
+      expect(warm).toEqual(await coldFullReparse())
+
+      await appendFile(sessionPath,
+        asstLine('msg-b', '2026-05-01T10:00:04.000Z', { input_tokens: 100, output_tokens: 20 }, [bashBlock('ls')]) + '\n')
+      await parseWith(cacheDir)
+      await appendFile(sessionPath, resultLine('2026-05-01T10:00:05.000Z', 'toolu_x', false) + '\n')
+      readLineCalls.length = 0
+      const next = await parseWith(cacheDir)
+      expect(offsetsFor(sessionPath).every(o => o !== undefined && o > 0)).toBe(true)
+      expect(next).toEqual(await coldFullReparse())
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the commit ids of a result line longer than 32 KB', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'incr-large-result-'))
+    try {
+      await writeFile(sessionPath,
+        userLine('2026-05-01T10:00:01.000Z', 'commit it') + '\n' +
+        asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 100, output_tokens: 20 }, [commitBlock('toolu_l1')]) + '\n' +
+        resultLine('2026-05-01T10:00:03.000Z', 'toolu_l1', false, { stdout: 'x'.repeat(40_000) + '\n[main 0f1e2d3] feat: x' }) + '\n')
+      const parsed = await parseWith(cacheDir)
+      expect(parsed[0]!.sessions[0]!.turns[0]!.assistantCalls[0]!.toolSequence![0]![0]!.commits).toEqual(['0f1e2d3'])
     } finally {
       await rm(cacheDir, { recursive: true, force: true })
     }

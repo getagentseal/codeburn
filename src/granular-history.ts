@@ -308,6 +308,29 @@ function projectSeries(
   return { series, values }
 }
 
+function timelineEnd(range: DateRange, now: Date): Date {
+  return range.end.getTime() < now.getTime() ? range.end : now
+}
+
+/**
+ * Brings a timeline built earlier up to `now` for the same calls: the buckets
+ * that have elapsed since are empty, exactly as a fresh build would emit them.
+ */
+export function extendGranularHistory(history: GranularHistory, range: DateRange, now = new Date()): GranularHistory {
+  const last = history.points.at(-1)
+  if (!last) return history
+  const end = timelineEnd(range, now).getTime()
+  const points = [...history.points]
+  for (
+    let cursor = nextBucket(new Date(last.timestamp), history.bucketMinutes);
+    cursor.getTime() <= end;
+    cursor = nextBucket(cursor, history.bucketMinutes)
+  ) {
+    points.push({ timestamp: cursor.toISOString(), cost: 0, tokens: 0, models: [], sessions: [] })
+  }
+  return { ...history, points }
+}
+
 /**
  * Build a selected-period timeline from real call timestamps. The result is
  * bounded to the top six cost series plus the top six token series for each
@@ -319,7 +342,7 @@ export function buildGranularHistory(
   now = new Date(),
 ): GranularHistory {
   const bucketMinutes = granularBucketMinutes(range)
-  const effectiveEnd = range.end.getTime() < now.getTime() ? range.end : now
+  const effectiveEnd = timelineEnd(range, now)
   if (range.start.getTime() > effectiveEnd.getTime()) {
     return { bucketMinutes, modelSeries: [], sessionSeries: [], points: [] }
   }

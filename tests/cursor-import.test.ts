@@ -297,7 +297,8 @@ describe('Cursor import through the report pipeline', () => {
       'claude-opus-5-thinking-high': false,
       'grok-4.6-high': false,
       'grok-bot-automation': true,
-      'composer-2.5-fast': false,
+      // No published Fast rate: priced at composer-2.5's rate and marked.
+      'composer-2.5-fast': true,
     })
   })
 

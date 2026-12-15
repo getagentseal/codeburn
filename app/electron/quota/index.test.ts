@@ -1,3 +1,4 @@
+import { createCipheriv, pbkdf2Sync } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -13,6 +14,23 @@ vi.mock('./security', async importOriginal => ({
   readKeychainPassword: vi.fn(),
   forgetKeychainRefusals: vi.fn(),
 }))
+
+// The real Grok Bot reader runs behind index.ts's own wiring; only its Cursor
+// session, Keychain and network are faked.
+const grokbotFakes = vi.hoisted(() => ({ stored: null as string | null, readKeychain: vi.fn(), fetch: vi.fn() }))
+vi.mock('./grokbot', async importOriginal => {
+  const actual = await importOriginal<typeof import('./grokbot')>()
+  return {
+    ...actual,
+    fetchGrokbotQuota: (options: Parameters<typeof actual.fetchGrokbotQuota>[0] = {}) => actual.fetchGrokbotQuota({
+      ...options,
+      platform: 'darwin',
+      loadAccessToken: async () => grokbotFakes.stored,
+      readKeychain: grokbotFakes.readKeychain,
+      fetch: grokbotFakes.fetch as unknown as typeof fetch,
+    }),
+  }
+})
 
 const quota = (provider: ProviderName): QuotaProvider => ({
   provider, connection: 'connected', primary: null, details: [], planLabel: null, footerLines: [],
@@ -382,5 +400,53 @@ describe('QuotaService', () => {
     expect(await first).toEqual(await second)
     expect(fetchers.claude).toHaveBeenCalledTimes(1)
   })
-})
 
+  describe('Grok Bot with a wrapped Cursor session', () => {
+    const wrap = (jwt: string, password: string) => {
+      const cipher = createCipheriv('aes-128-cbc', pbkdf2Sync(password, 'saltysalt', 1003, 16, 'sha1'), Buffer.alloc(16, 0x20))
+      return `cursor-safe-storage:v1:${Buffer.concat([Buffer.from('v10'), cipher.update(jwt, 'utf8'), cipher.final()]).toString('base64')}`
+    }
+    const usage = (percent: number) => async () => new Response(JSON.stringify({ usagePercent: percent, hasNonZeroIncludedLimit: true }), { status: 200 })
+    const sentBearer = () => (grokbotFakes.fetch.mock.calls.at(-1) as [string, { headers: Record<string, string> }])[1].headers.Authorization
+    function service(clock: { now: number }) {
+      const { grokbot: _grokbot, ...others } = noopFetchers()
+      return new QuotaService({
+        ...others, grokbotInstalled: () => true, now: () => clock.now,
+        readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined),
+      })
+    }
+    const grokbotRow = (rows: QuotaProvider[]) => rows.find(row => row.provider === 'grokbot')
+
+    it('hands the forced refresh\'s Keychain permission to the Grok Bot reader, and a poll none', async () => {
+      const clock = { now: 1000 }
+      const svc = service(clock)
+      grokbotFakes.stored = wrap('forward.header.signature', 'pw-forward')
+      grokbotFakes.readKeychain.mockReset().mockResolvedValue({ status: 'found', value: 'pw-forward\n' })
+      grokbotFakes.fetch.mockReset().mockImplementation(usage(25))
+      expect(grokbotRow(await svc.getQuota({}))?.connection).toBe('keychainUnchecked')
+      expect(grokbotFakes.readKeychain).not.toHaveBeenCalled()
+      expect(grokbotRow(await svc.getQuota({ force: true, allowKeychain: true }))?.connection).toBe('connected')
+      expect(grokbotFakes.readKeychain).toHaveBeenCalledTimes(1)
+    })
+
+    it('shows the renewed session\'s reading on the next poll without reading the Keychain', async () => {
+      const clock = { now: 1000 }
+      const svc = service(clock)
+      grokbotFakes.stored = wrap('first.header.signature', 'pw-renewal')
+      grokbotFakes.readKeychain.mockReset().mockResolvedValue({ status: 'found', value: 'pw-renewal\n' })
+      grokbotFakes.fetch.mockReset().mockImplementation(usage(40))
+      expect(grokbotRow(await svc.getQuota({ force: true, allowKeychain: true }))?.primary?.percent).toBeCloseTo(0.4)
+      expect(sentBearer()).toBe('Bearer first.header.signature')
+
+      grokbotFakes.stored = wrap('renewed.header.signature', 'pw-renewal')
+      grokbotFakes.readKeychain.mockClear()
+      grokbotFakes.fetch.mockImplementation(usage(70))
+      clock.now += 10 * 60_000
+      const row = grokbotRow(await svc.getQuota({}))
+      expect(row?.connection).toBe('connected')
+      expect(row?.primary?.percent).toBeCloseTo(0.7)
+      expect(sentBearer()).toBe('Bearer renewed.header.signature')
+      expect(grokbotFakes.readKeychain).not.toHaveBeenCalled()
+    })
+  })
+})

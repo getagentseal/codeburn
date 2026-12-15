@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import * as vscode from 'vscode'
 
 import { createBridgeHandlers, type Handler } from '../../app/electron/bridge-handlers'
-import { reapOrphanServe, resolveCodeburnPath, restartServe, shutdownAll, spawnCli, spawnCliAction, startServe } from '../../app/electron/cli'
+import { reapOrphanServe, resolveCodeburnPath, restartServe, shutdownAll, spawnCli, spawnCliAction, startServe, stopYield } from '../../app/electron/cli'
 import { getQuota } from '../../app/electron/quota'
 import { resolveSystemLocale, setCurrentLocale, t } from '../../app/renderer/i18n'
 import type { MenubarPayload, QuotaProvider } from '../../app/renderer/lib/types'
@@ -95,6 +95,7 @@ class Controller {
     const base = {
       spawnCli,
       spawnCliAction,
+      stopYield,
       resolveCodeburnPath,
       getQuota,
       emitProgress: (event: unknown) => this.postDashboard({ type: 'progress', event }),
@@ -321,7 +322,11 @@ class Controller {
         void this.refresh()
       }
     })
-    panel.onDidDispose(() => { if (this.dashboard === panel) this.dashboard = null })
+    panel.onDidDispose(() => {
+      if (this.dashboard !== panel) return
+      this.dashboard = null
+      stopYield()
+    })
     this.loadDashboard(wantWorkspace, command)
   }
 

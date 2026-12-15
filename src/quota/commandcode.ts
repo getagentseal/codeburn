@@ -14,13 +14,14 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { fraction, quotaRequestSignal, readSecureFile, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { DamagedLogin, stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const API_BASE = 'https://api.commandcode.ai/alpha/billing'
-const EXPIRED_FOOTER = ['Command Code session expired. Sign in with the Command Code CLI again.']
+const EXPIRED_FOOTER = stepFooter(['Command Code session expired. Sign in with the Command Code CLI again.'])
 const RATE_LIMITED_FOOTER = ['Command Code rate-limited the quota request.']
 const UNAVAILABLE_FOOTER = ['Command Code is temporarily unavailable.']
 const PARSE_FOOTER = ['Command Code quota response was malformed.']
+const DAMAGED_FOOTER = stepFooter(['The Command Code login file could not be read; it may be damaged. Sign in with the Command Code CLI again, then click Retry.'])
 // Command Code's API gives no monthly cap, so the plan price comes from this table.
 const PLAN_MONTHLY_USD: Record<string, number> = {
   'individual-go': 10, 'individual-go-v1': 10, 'individual-goat': 70, 'individual-pro': 30, 'individual-pro-v1': 80,
@@ -40,6 +41,11 @@ function defaultDeps(): CommandCodeDeps {
 
 function empty(connection: QuotaProvider['connection'], footerLines: string[] = []): QuotaProvider {
   return { provider: 'commandcode', connection, primary: null, details: [], planLabel: null, footerLines }
+}
+
+/** An answer CodeBurn could not understand: updating CodeBurn is the step, not waiting. */
+function unreadable(): QuotaProvider {
+  return { ...empty('transientFailure', PARSE_FOOTER), reason: 'unreadableAnswer' }
 }
 
 function num(value: unknown): number | null {
@@ -122,7 +128,9 @@ export function decodeCommandCodeCredits(body: unknown, subscription: CommandCod
 async function readApiKey(deps: CommandCodeDeps): Promise<string | null> {
   const raw = await deps.readFile(deps.authPath, 64 * 1024)
   if (!raw) return null
-  const key = (JSON.parse(raw) as Record<string, unknown>)['apiKey']
+  let parsed: Record<string, unknown>
+  try { parsed = JSON.parse(raw) as Record<string, unknown> } catch { throw new DamagedLogin() }
+  const key = parsed['apiKey']
   return typeof key === 'string' && key.trim() ? key.trim() : null
 }
 
@@ -150,15 +158,16 @@ export async function fetchCommandCodeQuota(options: Partial<CommandCodeDeps> & 
       }
     }
     if (credits.status >= 500) return { quota: empty('transientFailure', UNAVAILABLE_FOOTER) }
-    if (!credits.ok) return { quota: empty('transientFailure', PARSE_FOOTER) }
+    if (!credits.ok) return { quota: empty('transientFailure', [`Command Code answered with error ${credits.status}.`]) }
     // Never log either body - they carry account data.
     const plan = subscription?.ok
       ? await subscription.json().then(body => (body as { data?: CommandCodeSubscription })?.data, () => undefined)
       : undefined
     const quota = decodeCommandCodeCredits(await credits.json(), plan && typeof plan === 'object' ? plan : {})
-    return { quota: quota ?? empty('transientFailure', PARSE_FOOTER) }
+    return { quota: quota ?? unreadable() }
   } catch (error) {
     console.warn(`Command Code quota unavailable: ${sanitizeError(error)}`)
-    return { quota: empty('transientFailure') }
+    if (error instanceof DamagedLogin) return { quota: empty('transientFailure', DAMAGED_FOOTER) }
+    return { quota: error instanceof SyntaxError ? unreadable() : empty('transientFailure') }
   }
 }

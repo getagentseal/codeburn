@@ -5,6 +5,7 @@ import { dirname, join } from 'path'
 import { Chalk } from 'chalk'
 
 import { getClaudeConfigDirs } from './providers/claude.js'
+import { resolveClaudeRetentionTarget } from './act/claude-retention.js'
 import { getAllProviders } from './providers/index.js'
 import type { Provider } from './providers/types.js'
 import { dailyCachePath, isTurnResidueOnly, type DailyEntry } from './daily-cache.js'
@@ -72,6 +73,9 @@ export type ClaudeRetentionNote = {
   /// True when cleanupPeriodDays is explicitly set in settings.json.
   configured: boolean
   settingsPath: string
+  /// False when `codeburn act set-retention` would not edit settingsPath (a
+  /// WSL home, or another config dir holding the first settings file).
+  actWritesSettings: boolean
 }
 
 export type DoctorSessionCacheIssue = {
@@ -436,7 +440,9 @@ function collectSessionCacheIssues(cache: SessionCache): DoctorSessionCacheIssue
 }
 
 async function collectClaudeRetention(): Promise<ClaudeRetentionNote | undefined> {
-  for (const dir of await getClaudeConfigDirs()) {
+  const dirs = await getClaudeConfigDirs()
+  const actTarget = (await resolveClaudeRetentionTarget(dirs))?.settingsPath
+  for (const dir of dirs) {
     const settingsPath = join(dir, 'settings.json')
     let raw: string
     try {
@@ -448,12 +454,12 @@ async function collectClaudeRetention(): Promise<ClaudeRetentionNote | undefined
       const parsed: unknown = JSON.parse(raw)
       const days = (parsed as Record<string, unknown> | null)?.['cleanupPeriodDays']
       if (typeof days === 'number' && Number.isFinite(days)) {
-        return { effectiveDays: days, configured: true, settingsPath }
+        return { effectiveDays: days, configured: true, settingsPath, actWritesSettings: settingsPath === actTarget }
       }
-      return { effectiveDays: CLAUDE_DEFAULT_CLEANUP_DAYS, configured: false, settingsPath }
+      return { effectiveDays: CLAUDE_DEFAULT_CLEANUP_DAYS, configured: false, settingsPath, actWritesSettings: settingsPath === actTarget }
     } catch {
       // Unparseable settings: report the default; Claude Code would apply it too.
-      return { effectiveDays: CLAUDE_DEFAULT_CLEANUP_DAYS, configured: false, settingsPath }
+      return { effectiveDays: CLAUDE_DEFAULT_CLEANUP_DAYS, configured: false, settingsPath, actWritesSettings: settingsPath === actTarget }
     }
   }
   return undefined
@@ -550,7 +556,7 @@ export function renderDoctorTable(
     for (const issue of report.cacheHealth.sessionCacheIssues) {
       out.push(
         '  ' + c.dim(`${issue.provider}  `) + issue.path +
-        c.dim(issue.reason === 'failed' ? '  (cached parse failure)' : '  (cached with 0 turns)'),
+        c.dim(issue.reason === 'failed' ? '  (cached parse failure)' : '  (no turns of its own; any usage is counted under the parent session)'),
       )
     }
   }
@@ -569,7 +575,9 @@ export function renderDoctorTable(
       out.push(
         c.yellow(line) + ' ' +
         `Daily totals survive in CodeBurn's cache, but per-session detail older than that is gone for good. ` +
-        `To keep it, set "cleanupPeriodDays": 3650 in ${r.settingsPath}.`,
+        (r.actWritesSettings
+          ? `To keep it, run: codeburn act set-retention 3650 (writes "cleanupPeriodDays": 3650 in ${r.settingsPath}, undo with codeburn act undo).`
+          : `To keep it, set "cleanupPeriodDays": 3650 in ${r.settingsPath} by hand; codeburn act set-retention does not edit that file.`),
       )
     } else {
       out.push(c.dim(line + ' Long transcript retention: per-session detail is preserved.'))

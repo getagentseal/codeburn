@@ -1176,3 +1176,36 @@ describe('autoRevertNoEffect', () => {
     expect(revertedIds.size).toBe(0)
   })
 })
+
+describe('guard install yield baseline', () => {
+  const yieldNow = async () => {
+    const bucket = (cost: number, sessions: number) => ({ cost, sessions })
+    return {
+      productive: bucket(30, 3), reverted: bucket(0, 0), abandoned: bucket(10, 1), ambiguous: bucket(0, 0), untracked: bucket(60, 6),
+      total: bucket(100, 10), details: [],
+    }
+  }
+  const guardRecord = (metrics: Record<string, number>): ActionRecord => ({
+    id: 'g1', at: daysAgo(10), kind: 'guard-install', findingId: 'guard-install',
+    description: 'Install the guard', changes: [], status: 'applied',
+    baseline: { windowDays: 14, capturedAt: daysAgo(10), estimatedTokens: 0, sessions: 40, metrics },
+  })
+
+  it('does not compare against a baseline measured under older yield rules', async () => {
+    const actionsDir = await writeJournal([guardRecord({ abandonedPct: 98, avgSessionCostUSD: 4 })])
+    const report = await computeActReport({ actionsDir, now: NOW, loadProjects: load([projectOf(sessionsAt(20, daysAgo(5)))]), computeYield: yieldNow })
+    expect(report.rows[0]!.status).toBe('not-measurable')
+    expect(report.rows[0]!.note).toBe('not measurable: the baseline was measured under older yield rules; to start a new one, run codeburn act undo g1, then codeburn guard install again')
+    expect(report.rows[0]!.correlation).toBeUndefined()
+  })
+
+  it('compares against a baseline measured under the current rules', async () => {
+    const { captureGuardBaseline } = await import('../src/act/report.js')
+    const baseline = (await captureGuardBaseline({ now: new Date(NOW.getTime() - 10 * 86_400_000), computeYield: yieldNow }))!
+    expect(baseline.metrics['abandonedPct']).toBe(10)
+    const actionsDir = await writeJournal([guardRecord(baseline.metrics)])
+    const report = await computeActReport({ actionsDir, now: NOW, loadProjects: load([projectOf(sessionsAt(20, daysAgo(5)))]), computeYield: yieldNow })
+    expect(report.rows[0]!.status).toBe('measured')
+    expect(report.rows[0]!.correlation).toMatchObject({ abandonedPctThen: 10, abandonedPctNow: 10 })
+  })
+})
