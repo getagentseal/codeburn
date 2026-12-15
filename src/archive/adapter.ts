@@ -1,0 +1,101 @@
+import { FS_SCAN_CONCURRENCY, mapWithConcurrency } from '../fs-utils.js'
+import { collectJsonlFiles } from '../parser.js'
+import { claude } from '../providers/claude.js'
+import { droppedKind, FILTER_RULES, FILTER_VERSION, filterLine } from './filter.js'
+import { ClaudeTranslator, TRANSLATOR_VERSION, translateLine } from './translate.js'
+import { planFiles, validFileCursor } from './plan.js'
+import type { FilteredLine, FrameInput, IndexedLine, KnownSource, SourceRow } from './schema.js'
+
+export type ReplaceCalls = (group: string) => string | null
+export interface ArchiveTranslator {
+  translate(events: unknown[], replace: ReplaceCalls): Iterable<IndexedLine>
+  serialize(): string
+}
+
+export type Change = {
+  path: string
+  ordinal: number
+  first: boolean
+  last: boolean
+  reset: boolean
+  older?: boolean
+  bytes: number
+  translator: ArchiveTranslator
+} & ({ error: string } | {
+  cursor: string
+  frame: FrameInput | null
+  skipped?: { offset: number; bytes: number }
+})
+
+export interface ArchiveAdapter {
+  provider: string
+  filterVersion: number
+  translatorVersion: number
+  filterRules: readonly string[]
+  plan(sources: ReadonlyMap<string, KnownSource>): Promise<{
+    paths: string[]
+    skipped: number
+    errors: string[]
+    changes: AsyncIterable<Change>
+  }>
+  validCursor(cursor: string, end: number): boolean
+  extract(parsed: unknown): unknown
+  createTranslator(path: string, state?: string | null): ArchiveTranslator
+}
+
+export interface JsonlAdapter extends ArchiveAdapter {
+  discover(): Promise<string[]>
+  droppedKind(raw: Buffer): { kind: string; rule: string } | undefined
+  createFilter(translator?: ArchiveTranslator): {
+    filter(raw: Buffer): Omit<FilteredLine, 'reads' | 'unresolved'>
+    dependencies: string[]
+  }
+  needsContext(translator: ArchiveTranslator, dependencies: string[]): boolean
+}
+
+async function discoverClaude(): Promise<string[]> {
+  const dirs = (await claude.discoverSessions()).filter(dir => dir.sourceKind !== 'claude-desktop-ledger')
+  const files = await mapWithConcurrency(dirs, FS_SCAN_CONCURRENCY, dir => collectJsonlFiles(dir.path))
+  return [...new Set(files.flat())]
+}
+
+export const defaultAdapter: JsonlAdapter = {
+  provider: 'claude',
+  discover: discoverClaude,
+  filterVersion: FILTER_VERSION,
+  translatorVersion: TRANSLATOR_VERSION,
+  filterRules: FILTER_RULES,
+  plan: planFiles,
+  validCursor: validFileCursor,
+  droppedKind,
+  extract: translateLine,
+  createTranslator: (path, state) => new ClaudeTranslator(path, state),
+  createFilter(translator) {
+    const reads = new Map((translator as ClaudeTranslator | undefined)?.reads)
+    const dependencies: string[] = []
+    return {
+      dependencies,
+      filter(raw) {
+        const line = filterLine(raw, reads)
+        for (const [id, value] of line.reads) reads.set(id, value)
+        if (line.unresolved) dependencies.push(...line.unresolved)
+        return line
+      },
+    }
+  },
+  needsContext: (translator, ids) => ids.some(id => (translator as ClaudeTranslator).reads.has(id)),
+}
+
+export const adapters: readonly ArchiveAdapter[] = [defaultAdapter]
+
+export function getAdapter(provider: string): ArchiveAdapter {
+  const adapter = adapters.find(candidate => candidate.provider === provider)
+  if (adapter) return adapter
+  throw new Error(`Unsupported archive provider: ${provider}`)
+}
+
+export function getJsonlAdapter(provider: string): JsonlAdapter {
+  const adapter = getAdapter(provider)
+  if ('createFilter' in adapter) return adapter as JsonlAdapter
+  throw new Error(`Not a JSONL provider: ${provider}`)
+}

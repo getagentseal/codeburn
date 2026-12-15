@@ -1,0 +1,202 @@
+import { FrameReader, FrameWriter } from './frame-file.js'
+import { hash } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { currentTzKey } from '../daily-cache.js'
+import {
+  getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash,
+  getPriceOverridesConfigHash, getPricingGenerationKey, getProxyPathsConfigHash,
+} from '../models.js'
+import { openWriter } from './database.js'
+import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
+import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
+import { derivedTables, factTables, tables, type FrameInput, type KnownSource, type SourceRow } from './schema.js'
+import { prepareSql } from './commit-sql.js'
+import { Indexer } from './indexer.js'
+import { olderFormat } from './queries.js'
+import { replayFrames } from './replay.js'
+
+export function derivationKey(adapter: ArchiveAdapter = defaultAdapter) {
+  return hash('sha256', JSON.stringify([
+    adapter.provider, adapter.filterVersion, adapter.translatorVersion,
+    currentTzKey(), getPricingGenerationKey(), getPriceOverridesConfigHash(), getModelAliasesConfigHash(),
+    getLocalModelSavingsConfigHash(), getFlatRateModelsConfigHash(), getProxyPathsConfigHash(),
+  ]))
+}
+
+export class ArchiveWriter {
+  readonly sources = new Map<string, KnownSource>()
+  readonly rowsWritten = Object.fromEntries(tables.map(table => [table, 0]))
+  private readonly file: FrameWriter
+  private readonly db: DatabaseSync
+  readonly adapter: ArchiveAdapter
+  private readonly key: string
+  private readonly replay: boolean
+  private readonly indexer: Indexer
+  private readonly fresh: boolean
+  private readonly sql: ReturnType<typeof prepareSql>
+
+  constructor(path: string, adapter: ArchiveAdapter = defaultAdapter) {
+    this.adapter = adapter
+    const { db, created } = openWriter(path)
+    this.db = db
+    try {
+      this.key = derivationKey(adapter)
+      this.rowsWritten.state = Number(created)
+      const state = db.prepare('SELECT derivation_key FROM state WHERE provider=$provider').get({ provider: adapter.provider })
+      let missingState = false
+      for (const row of this.db.prepare('SELECT * FROM sources WHERE provider=$provider').iterate({ provider: adapter.provider })) {
+        this.sources.set(String(row.path), row as SourceRow)
+        missingState ||= row.translator_state === null
+      }
+      const older = db.prepare(`SELECT DISTINCT s.path FROM frames f JOIN sources s ON s.id=f.source_id
+        WHERE s.provider=$provider AND f.superseded=0 AND f.filter_version<$version`)
+      for (const row of older.iterate({ provider: adapter.provider, version: adapter.filterVersion })) this.sources.get(String(row.path))!.older = true
+      this.replay = missingState || this.sources.size > 0 && state?.derivation_key !== this.key
+      this.fresh = this.replay || !this.sources.size
+      if (!this.fresh) trackChanges(this.db)
+      this.sql = prepareSql(this.db, this.rowsWritten)
+      const claims = this.sources.size ? undefined : new DiscoveryClaims()
+      this.indexer = new Indexer(this.sql, this.rowsWritten, adapter.translatorVersion, this.replay ? 0 : undefined, claims)
+      this.file = new FrameWriter(path, db)
+    } catch (error) {
+      db.close()
+      throw error
+    }
+    if (this.replay) {
+      const reader = new FrameReader(path)
+      try {
+        this.reindex(reader)
+      } catch (error) {
+        this.close()
+        throw error
+      } finally {
+        reader.close()
+      }
+    }
+  }
+
+  beginSource(path: string, translator: ArchiveTranslator) {
+    const previous = this.sources.get(path)
+    const end = this.file.end
+    const counts = { ...this.rowsWritten }
+    this.db.exec('SAVEPOINT source')
+    return (ok: boolean) => {
+      if (!ok) {
+        this.db.exec('ROLLBACK TO source')
+        this.indexer.claims = undefined
+        this.file.truncate(end)
+        if (previous) this.sources.set(path, previous)
+        else this.sources.delete(path)
+        Object.assign(this.rowsWritten, counts)
+      }
+      if (ok) this.checkpoint(this.sources.get(path)!, translator)
+      this.db.exec('RELEASE source')
+    }
+  }
+
+  private supersede(source_id: number) {
+    for (const table of [...factTables, 'sessions']) {
+      const removed = this.db.prepare(`DELETE FROM ${table} WHERE source_id=$source_id`).run({ source_id })
+      if (this.replay) this.rowsWritten[table] -= Number(removed.changes)
+    }
+    const ranges = this.db.prepare(`
+      DELETE FROM line_ranges WHERE provider=$provider AND frame_id IN (
+        SELECT id FROM frames WHERE source_id=$source_id AND superseded=0
+      )
+    `).run({ source_id, provider: this.adapter.provider })
+    if (this.replay) {
+      this.rowsWritten.line_ranges -= Number(ranges.changes)
+      this.db.prepare('DELETE FROM written_sessions WHERE source_id=$source_id').run({ source_id })
+    }
+    this.db.prepare('UPDATE frames SET superseded=1 WHERE source_id=$source_id AND superseded=0').run({ source_id })
+  }
+
+  commit(input: Exclude<Change, { error: string }>) {
+    const { path, ordinal, cursor, frame, reset, translator } = input
+    const previous = this.sources.get(path)
+    if (input.first) this.indexer.claims?.startSource()
+    if (previous && reset) this.supersede(previous.id)
+    if (frame && !reset && previous && !this.adapter.validCursor(previous.cursor, frame.start)) {
+      throw new Error(`Non-contiguous frame for ${path}`)
+    }
+    const source = this.sql.source.get({ provider: this.adapter.provider, path, ordinal, cursor,
+      translator_state: null }) as SourceRow
+    this.sources.set(path, source)
+    this.rowsWritten.sources += Number(this.sql.writtenSource.run({ source_id: source.id }).changes)
+    if (frame) this.append(source, frame, translator)
+    if (input.first && input.last) this.checkpoint(source, translator)
+  }
+
+  private checkpoint(source: SourceRow, translator: ArchiveTranslator) {
+    source.translator_state = translator.serialize()
+    this.sql.checkpoint.run({ id: source.id, state: source.translator_state })
+  }
+
+  private append(source: SourceRow, frame: FrameInput, translator: ArchiveTranslator) {
+    for (const [hash, data] of frame.blobs) {
+      this.rowsWritten.blobs += Number(this.sql.blob.run({ hash, data }).changes)
+    }
+    const result = this.sql.frame.run({
+      source_id: source.id, start: frame.start, end: frame.end, filter_version: this.adapter.filterVersion,
+      line_count: frame.lines.length, compression: frame.compression, metrics: JSON.stringify(frame.metrics), ...this.file.append(frame.data),
+    })
+    this.rowsWritten.frames++
+    this.indexer.write(source, Number(result.lastInsertRowid), this.adapter.filterVersion, translator, frame.lines)
+  }
+
+  private reindex(reader: FrameReader) {
+    for (const table of derivedTables) {
+      this.db.prepare(`DELETE FROM ${table} WHERE provider=$provider`).run({ provider: this.adapter.provider })
+      this.rowsWritten[table] = 0
+    }
+    const sources = new Map(Array.from(this.sources.values(), source => [source.id, source]))
+    replayFrames(this.db, this.indexer, sources, this.adapter, reader)
+    for (const source of sources.values()) {
+      this.sql.checkpoint.run({ id: source.id, state: source.translator_state })
+    }
+  }
+
+  finish(complete: boolean, discoveryOrder?: string[]) {
+    let reordered = false
+    const rank = this.db.prepare('UPDATE sources SET ordinal=$ordinal WHERE id=$id')
+    const paths = new Set(discoveryOrder)
+    const reserved = new Set<number>()
+    let gone = 0
+    for (const source of this.sources.values()) {
+      if (paths.has(source.path)) continue
+      reserved.add(source.ordinal)
+      gone++
+    }
+    let ordinal = 0
+    for (const path of paths) {
+      while (reserved.has(ordinal)) ordinal++
+      const source = this.sources.get(path)
+      if (source && source.ordinal !== ordinal) { rank.run({ ordinal, id: source.id }); reordered = true }
+      ordinal++
+    }
+    if (this.replay || this.rowsWritten.frames || this.rowsWritten.sources || reordered) {
+      this.rowsWritten.days = this.indexer.claims && !reordered
+        ? updateDays(this.db, true, this.adapter.provider)
+        : derive(this.db, this.fresh, reordered, this.adapter.provider)
+    }
+    const result = this.db.prepare(`
+      INSERT INTO state (provider, complete, derivation_key)
+      VALUES ($provider, $value, $key)
+      ON CONFLICT(provider) DO UPDATE SET complete=$value, derivation_key=$key
+      WHERE complete<>$value OR derivation_key IS NOT $key
+    `).run({ provider: this.adapter.provider, value: +complete, key: this.key })
+    this.rowsWritten.state = Number(result.changes)
+    this.file.flush()
+    this.db.exec('COMMIT')
+    return gone
+  }
+
+  olderFormat() {
+    return olderFormat(this.db, this.adapter)
+  }
+
+  close() {
+    this.file.close()
+    this.db.close()
+  }
+}

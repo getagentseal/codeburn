@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsup'
 
 export default defineConfig({
-  entry: ['src/main.ts', 'src/parse-worker.ts'],
+  entry: ['src/main.ts', 'src/parse-worker.ts', 'src/archive/cli.ts', 'src/archive/worker.ts'],
   format: ['esm'],
   target: 'node20',
   outDir: 'dist',
