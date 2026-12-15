@@ -6,10 +6,11 @@ import { getDesktopSessionsDirs } from '../providers/claude.js'
 import { billableOutputTokens } from '../models.js'
 import { apiCallToCachedCall, cachedCallToApiCall, compactEntry, parseAdvisorCalls, parseApiCall } from '../parser.js'
 import type { ApiUsageIteration, AssistantMessageContent, JournalEntry, ParsedApiCall } from '../types.js'
-import type { Call, Tool, IndexedLine } from './schema.js'
+import type { Call, DetailTable, IndexedLine, Row, Tool, Update } from './schema.js'
 import type { ArchiveTranslator, ReplaceCalls } from './adapter.js'
 import { readTools } from './filter.js'
 import { billingOf } from './origin.js'
+import { lineDetail, toolDetail, type LineDetail } from './claude-details.js'
 
 type TranslatedLine = Omit<IndexedLine, 'sessionId' | 'turn' | 'anchor'> & {
   sessionId: string | null
@@ -17,13 +18,14 @@ type TranslatedLine = Omit<IndexedLine, 'sessionId' | 'turn' | 'anchor'> & {
   estimate?: JournalEntry
   entrypoint?: string | null
   serviceTier?: string | null
+  detail?: LineDetail
 }
 
-export const TRANSLATOR_VERSION = 5
+export const TRANSLATOR_VERSION = 6
 
 const surfaces: Record<string, string> = {
   cli: 'claude-code-cli', 'claude-desktop': 'claude-code-desktop', 'local-agent': 'claude-desktop-agent',
-  'sdk-ts': 'sdk', 'sdk-cli': 'sdk', 'sdk-py': 'sdk',
+  'sdk-ts': 'sdk', 'sdk-cli': 'sdk', 'sdk-py': 'sdk', clonk: 'clonk',
 }
 
 export function claudeSurface(entrypoint: string | null | undefined, desktopAgent: boolean): string {
@@ -94,7 +96,10 @@ export function translateLine(raw: unknown): TranslatedLine {
   const cwd = text(entry.cwd)?.trim()
   if (cwd) line.cwd = cwd
   const uuid = text(entry.uuid)
-  if (isPrompt(entry)) line.promptId = uuid
+  const prompt = isPrompt(entry)
+  if (prompt) line.promptId = uuid
+  const detail = lineDetail(entry as unknown as Record<string, unknown>, prompt)
+  if (detail) line.detail = detail
 
   if (entry.type === 'assistant') {
     const message = entry.message as AssistantMessageContent | undefined
@@ -126,10 +131,12 @@ export function translateLine(raw: unknown): TranslatedLine {
     for (const block of content) {
       if (block?.type === 'tool_use') {
         const input = block.input as Record<string, unknown> | undefined
+        const name = text(block.name)
         const tool = {
           event_id: text(block.id),
-          name: text(block.name),
+          name,
           path: text(input?.file_path) ?? text(input?.path) ?? text(input?.filePath) ?? text(input?.notebook_path),
+          ...toolDetail(name, input),
         }
         line.tools ??= []
         line.tools.push(tool)
@@ -151,19 +158,28 @@ export function isEdit(tool: Tool): boolean {
   return tool.name !== null && (EDIT_TOOLS.has(tool.name) || tool.name === 'MultiEdit')
 }
 
-type SessionState = { turn: number; anchor: string | null }
+type SessionState = {
+  turn: number
+  anchor: string | null
+  mode?: string
+  owner?: string
+  subscription?: true
+  meta?: Record<string, string>
+}
 type SavedState = {
   sessionId: string | null
   cwd: string | null
   sessions: [string, SessionState][]
   reads: [string, string][]
   estimates?: [string, number][]
+  names?: string[]
 }
 
 export class ClaudeTranslator implements ArchiveTranslator {
   readonly reads: Map<string, string>
   private readonly sessions: Map<string, SessionState>
   private readonly estimates: Map<string, number>
+  private readonly names: Set<string>
   private sessionId: string | null
   private cwd: string | null
   private readonly desktopAgent: boolean
@@ -179,6 +195,7 @@ export class ClaudeTranslator implements ArchiveTranslator {
     this.reads = new Map(saved?.reads)
     this.sessions = new Map(saved?.sessions)
     this.estimates = new Map(saved?.estimates)
+    this.names = new Set(saved?.names)
     this.sessionId = saved?.sessionId ?? null
     this.cwd = saved?.cwd ?? null
   }
@@ -187,13 +204,14 @@ export class ClaudeTranslator implements ArchiveTranslator {
     return JSON.stringify({
       sessionId: this.sessionId, cwd: this.cwd, sessions: [...this.sessions], reads: [...this.reads],
       ...(this.estimates.size ? { estimates: [...this.estimates] } : {}),
+      ...(this.names.size ? { names: [...this.names] } : {}),
     } satisfies SavedState)
   }
 
   *translate(lines: TranslatedLine[], replace: ReplaceCalls): Iterable<IndexedLine> {
     if (!lines.length) return
     this.sessionId ??= lines.find(line => line.sessionId)?.sessionId ?? basename(this.path, '.jsonl')
-    for (const { estimate, entrypoint, serviceTier, ...line } of lines) {
+    for (const { estimate, entrypoint, serviceTier, detail, ...line } of lines) {
       this.sessionId = line.sessionId ?? this.sessionId
       this.cwd = line.cwd ?? this.cwd
       let session = this.sessions.get(this.sessionId)
@@ -201,10 +219,42 @@ export class ClaudeTranslator implements ArchiveTranslator {
         session = { turn: 0, anchor: null }
         this.sessions.set(this.sessionId, session)
       }
+      const sessionId = this.sessionId
+      const updates: Update[] = []
+      const facts: NonNullable<IndexedLine['facts']> = {}
+      const add = (table: DetailTable, rows: Row[]) => { if (rows.length) (facts[table] ??= []).push(...rows) }
+      if (detail?.permissionMode) session.mode = detail.permissionMode
+      if (detail?.owner) session.owner = detail.owner
+      if (detail?.interrupt && session.turn > 0) {
+        updates.push({ table: 'turns', where: { session_id: sessionId, turn_number: session.turn }, set: { interrupted: 1 } })
+      }
+      let turnFacts: Record<string, unknown> | undefined
       if (line.promptId !== undefined) {
         session.turn++
         session.anchor = line.timestamp
+        turnFacts = { ...detail?.prompt, permission_mode: detail?.prompt?.permission_mode ?? session.mode ?? null }
       }
+      if (detail?.turnEnd && session.turn > 0) updates.push({ table: 'turns', where: { session_id: sessionId, turn_number: session.turn }, set: detail.turnEnd })
+      if (detail?.rateLimit && !session.subscription) {
+        session.subscription = true
+        updates.push({ table: 'calls', where: { session_id: sessionId, billing: 'unknown' }, set: { billing: 'subscription', billing_evidence: 'rate-limit-window' } })
+      }
+      for (const { hash, name } of detail?.names ?? []) {
+        if (this.names.has(hash)) continue
+        this.names.add(hash)
+        add('local_names', [{ event_id: `git-branch:${hash}`, kind: 'git-branch', hash, name, user_chosen: 1 }])
+      }
+      for (const { key, value, event } of detail?.meta ?? []) {
+        session.meta ??= {}
+        if (!event && session.meta[key] === value) continue
+        if (!event) session.meta[key] = value
+        add('session_meta', [{ event_id: null, key, value }])
+      }
+      for (const result of detail?.results ?? []) {
+        updates.push({ table: 'tool_uses', where: { event_id: result.id }, set: result.tool })
+        if (result.edit) updates.push({ table: 'edits', where: { event_id: result.id }, set: result.edit })
+      }
+      for (const [table, rows] of Object.entries(detail?.facts ?? {}) as [DetailTable, Row[]][]) add(table, rows)
       for (const tool of line.tools ?? []) {
         // Copied results can refer to an already completed read.
         if (tool.event_id && tool.name && tool.path && readTools.has(tool.name)) this.reads.set(tool.event_id, tool.path)
@@ -226,14 +276,24 @@ export class ClaudeTranslator implements ArchiveTranslator {
           }
         }
         const surface = claudeSurface(entrypoint, this.desktopAgent)
-        const hash = timestamp && this.account?.(this.configDir, timestamp).hash
-        const account = hash && hash !== UNATTRIBUTED ? hash : null
-        line.calls = line.calls.map(call => ({
-          ...call, surface, entrypoint: entrypoint ?? null, service_tier: serviceTier ?? null, ...billingOf(call), account,
-        }))
+        const hash = !session.owner && timestamp ? this.account?.(this.configDir, timestamp).hash : undefined
+        const marked = hash && hash !== UNATTRIBUTED ? hash : null
+        const account = session.owner ?? marked
+        const account_source = session.owner ? 'session-owner' : marked ? 'identity-mark' : null
+        line.calls = line.calls.map(call => {
+          const billing = billingOf(call)
+          const paid = billing.billing === 'unknown' && session.subscription
+            ? { billing: 'subscription' as const, billing_evidence: 'rate-limit-window' } : billing
+          return {
+            ...call, ...detail?.call, surface, entrypoint: entrypoint ?? null, service_tier: serviceTier ?? null, ...paid, account, account_source,
+          }
+        })
       }
       yield {
         ...line, sessionId: this.sessionId, turn: session.turn, anchor: session.anchor,
+        ...(turnFacts ? { turn_facts: turnFacts } : {}),
+        ...(updates.length ? { updates } : {}),
+        ...(Object.keys(facts).length ? { facts } : {}),
         timestamp, cwd: this.cwd, groupId: line.messageId, edits: line.tools?.filter(isEdit),
       }
     }
