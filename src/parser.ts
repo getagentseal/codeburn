@@ -1171,6 +1171,18 @@ export function shouldSkipLine(line: string, threshold: string): boolean {
   return ts < threshold
 }
 
+// Claude Code's record of each raw API request, often a third of a log's bytes.
+// No reader acts on these kinds: by type only user, assistant, attachment and
+// pr-link lines count, and these lines never carry the fields read from any
+// line (cwd, attachment, isSidechain, toolUseResult). Claude Code writes a
+// line's own type as its first key, so only that exact start is skipped; an
+// assistant line's first "type" belongs to its inner message and is not one.
+const API_REQUEST_LINE_STARTS = ['{"type":"api-request",', '{"type":"api-request-blob",', '{"type":"api-request-shape",']
+
+export function isApiRequestLine(head: string): boolean {
+  return API_REQUEST_LINE_STARTS.some(start => head.startsWith(start))
+}
+
 const USER_TEXT_CAP = 2000
 // A notebook edit names its file `notebook_path`.
 const FILE_PATH_KEYS = ['file_path', 'notebook_path'] as const
@@ -3626,6 +3638,7 @@ async function parseClaudeEntries(
   // strips toolUseResult / ai-title / pr-link / isSidechain.
   collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta },
   narrowPrinted = true,
+  skipRequests = true,
 ): Promise<JournalEntry[] | null> {
   const entries: JournalEntry[] = []
   const startOffset = tracker.lastCompleteLineOffset
@@ -3642,7 +3655,15 @@ async function parseClaudeEntries(
     return false
   }
   let hasLines = false
-  for await (const line of readSessionLines(filePath, undefined, {
+  let skippedRequests = false
+  const skipRequest = skipRequests
+    ? (head: string): boolean => {
+      if (!isApiRequestLine(head)) return false
+      skippedRequests = true
+      return true
+    }
+    : undefined
+  for await (const line of readSessionLines(filePath, skipRequest, {
     largeLineAsBuffer: true,
     byteOffsetTracker: tracker,
     ...(startByteOffset !== undefined ? { startByteOffset } : {}),
@@ -3673,7 +3694,13 @@ async function parseClaudeEntries(
       for (const key of Object.keys(collectors.sessionMeta)) delete (collectors.sessionMeta as Record<string, unknown>)[key]
       Object.assign(collectors.sessionMeta, emptySessionMeta())
     }
-    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, false)
+    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, false, skipRequests)
+  }
+  // Whether a skipped line would have parsed decides null against an empty
+  // list, so a file with nothing else is read again in full.
+  if (entries.length === 0 && skippedRequests) {
+    tracker.lastCompleteLineOffset = startOffset
+    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, narrowPrinted, false)
   }
   if (!hasLines || entries.length === 0) return null
   return entries
