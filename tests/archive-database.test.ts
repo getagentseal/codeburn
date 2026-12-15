@@ -1,11 +1,12 @@
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
 import { archivePath, openSnapshot, openWriter } from '../src/archive/database.js'
 import { days } from '../src/archive/queries.js'
-import { ARCHIVE_APPLICATION_ID } from '../src/archive/schema.js'
+import { ARCHIVE_APPLICATION_ID, SCHEMA_VERSION } from '../src/archive/schema.js'
+import { buildArchive } from '../src/archive/build.js'
 import { verify } from '../src/archive/verify.js'
-import { archiveFixture, downgradeFrames, downgradeSources } from './fixtures/archive.js'
+import { archiveFixture, downgradeFrames, downgradeSources, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
@@ -55,7 +56,7 @@ it.each([1, 2])('migrates a real v%d archive while preserving frames and provide
   expect(() => openSnapshot(path)).toThrow('Run archive build to update the old archive schema')
   expect(() => verify(path)).toThrow('Run archive build to update the old archive schema')
   const { db } = openWriter(path)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: SCHEMA_VERSION })
   expect(db.prepare('PRAGMA application_id').get()).toEqual({ application_id: ARCHIVE_APPLICATION_ID })
   expect(db.prepare('SELECT provider, complete, derivation_key FROM state').all()).toEqual([{ provider: 'claude', complete: 1, derivation_key: version === 2 ? 'key' : null }])
   expect(db.prepare('SELECT count(*) AS n FROM frames').get()).toEqual({ n: 1 })
@@ -106,4 +107,20 @@ it('does not create a missing database during verify', () => {
   const path = file('missing')
   expect(() => verify(path)).toThrow()
   expect(existsSync(path)).toBe(false)
+})
+
+it('adds call weights to a v5 archive in place, keeping every stored call at one request', async () => {
+  writeFileSync(file(), jsonl(prompt('p'), reply('m1', 10), reply('m2', 20, '2026-04-11T09:00:00Z')))
+  await buildArchive()
+  const before = days(archivePath())
+  const db = new DatabaseSync(archivePath())
+  db.exec('ALTER TABLE calls DROP COLUMN weight; PRAGMA user_version=5')
+  db.close()
+  const result = await buildArchive()
+  expect(result.rowsWritten).toMatchObject({ frames: 0, calls: 0, days: 0 })
+  expect(days(archivePath())).toEqual(before)
+  const check = new DatabaseSync(archivePath(), { readOnly: true })
+  expect(check.prepare('SELECT DISTINCT weight FROM calls').all()).toEqual([{ weight: 1 }])
+  check.close()
+  expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
 })

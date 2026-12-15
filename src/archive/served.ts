@@ -115,10 +115,8 @@ export class ServedTranslator implements ArchiveTranslator {
           event_id: key, model: record.model, cost,
           input_tokens: u.inputTokens, output_tokens: billableOutputTokens(record.provider, u.outputTokens, u.reasoningTokens),
           cache_read_tokens: u.cacheReadInputTokens, cache_write_tokens: u.cacheCreationInputTokens,
-        }, ...Array.from({ length: behavioralCallWeight(record) - 1 }, (_, i) => ({
-          event_id: `${key}:request:${i + 1}`, model: record.model, cost: 0,
-          input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null,
-        }))],
+          weight: behavioralCallWeight(record),
+        }],
         tools: record.tools.map((name, i) => ({ event_id: `${key}:tool:${i}`, name, path: null })),
         errors: [
           ...Array.from({ length: record.toolErrors ?? 0 }, (_, i) => ({ event_id: `${key}:tool-error:${i}`, kind: 'tool_error' })),
