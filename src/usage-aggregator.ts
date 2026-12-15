@@ -3,7 +3,7 @@ import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCat
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { type PeriodData, type ProviderCost, type BreakdownArrays, type MenubarPayload, type ClaudeConfigSelector, type HydrationState, buildMenubarPayload } from './menubar-json.js'
 import { type SessionCountBasis } from './session-count-label.js'
-import { currentArchiveDays, withArchiveDaysOnly, parseAllSessions, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
+import { currentArchiveDays, currentArchiveLive, withArchiveDaysOnly, parseAllSessions, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
 type ProjectFilter = (entry: ProjectFilterTarget) => boolean
 
 import { findUnpricedModels, getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getShortModelName, isExpectedFreeModel, billableOutputTokens, modelRowKey, ownValue } from './models.js'
@@ -2245,7 +2245,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Add-only live-session block. Its own disk pass is independent of the
   // aggregation above, so a failure here must leave the rest of the payload
   // intact rather than blank the menubar.
-  const liveSessions = await collectLiveSessions().catch(() => null)
+  const liveSessions = await collectLiveSessions(undefined, undefined, currentArchiveLive()).catch(() => null)
   if (liveSessions) payload.liveSessions = liveSessions
   return payload
 }

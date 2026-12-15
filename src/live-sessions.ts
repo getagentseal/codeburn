@@ -3,7 +3,7 @@
 /// the optional `liveSessions` block of the menubar payload; the app renders
 /// only what it finds here.
 import { open, readdir, stat } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { getClaudeConfigDirs, getDesktopSessionsDirs, claudeConfigSourceId, claudeDesktopSourceId } from './providers/claude.js'
 import { kimicodeHomes, projectFromWorkDir, readState as readKimicodeState } from './providers/kimicode.js'
 import { reportedContextWindow } from './context-tree.js'
@@ -93,10 +93,10 @@ export function buildLiveSessions(
   return { windowSeconds, sessions }
 }
 
-async function readTail(filePath: string, maxBytes: number): Promise<string> {
+async function readTail(filePath: string, maxBytes: number, end?: number): Promise<string> {
   const handle = await open(filePath, 'r')
   try {
-    const { size } = await handle.stat()
+    const size = end ?? (await handle.stat()).size
     const start = size > maxBytes ? size - maxBytes : 0
     const buffer = Buffer.alloc(size - start)
     if (buffer.length === 0) return ''
@@ -136,10 +136,38 @@ type ScannedFile = {
   contextWindow: number | null
 }
 
+type LiveLine = Pick<JournalEntry, 'sessionId' | 'cwd' | 'gitBranch' | 'isSidechain'> & {
+  start: number
+  model?: string
+  context: number
+}
+
+function liveLine(line: string | Buffer, start: number): LiveLine | undefined {
+  let entry: JournalEntry
+  try { entry = JSON.parse(line.toString()) } catch { return }
+  if (!entry) return
+  const { sessionId, cwd, gitBranch, isSidechain } = entry
+  const assistant = assistantMessage(entry)
+  if (!sessionId && !cwd && !gitBranch && !isSidechain && !assistant) return
+  return { start, sessionId, cwd, gitBranch, isSidechain, model: assistant?.model, context: assistant ? contextOf(assistant.usage) : 0 }
+}
+
+const MAX_LIVE_PREFIXES = 64
+export type LivePrefixes = Map<string, LiveLine[]>
+export type TranscriptTail = { size: number; offset: number; added: LiveLine[]; prefixes: LivePrefixes }
+export type LiveIndex = { inactive: ReadonlyMap<string, { mtimeMs: number }>; transcripts: Map<string, TranscriptTail> }
+
+export function addLiveLine(tail: TranscriptTail, line: string | Buffer, end: number) {
+  const start = end - Buffer.byteLength(line) - 1
+  if (tail.size > TAIL_BYTES && start <= tail.size - TAIL_BYTES) return
+  const entry = liveLine(line, start)
+  if (entry) tail.added.push(entry)
+}
+
 /// Reads one live transcript tail and walks it backwards, stopping at the last
 /// assistant turn. Never throws: an unreadable or unexpected file yields a bare
 /// record rather than taking the payload down.
-export async function scanTranscript(filePath: string): Promise<ScannedFile> {
+export async function scanTranscript(filePath: string, tail?: TranscriptTail): Promise<ScannedFile> {
   const result: ScannedFile = {
     sessionId: basename(filePath).replace(/\.jsonl$/, ''),
     cwd: '',
@@ -149,27 +177,9 @@ export async function scanTranscript(filePath: string): Promise<ScannedFile> {
     contextTokens: null,
     contextWindow: null,
   }
-  let text = ''
-  try {
-    text = await readTail(filePath, TAIL_BYTES)
-  } catch {
-    return result
-  }
-  const lines = text.split('\n')
   let needsIdentity = true
   let needsUsage = true
-  // Backwards: the newest turn wins for every field, so the first hit going up
-  // is the answer and there is no reason to parse the rest of the tail.
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    if (!needsIdentity && !needsUsage) break
-    const line = lines[index]
-    if (!line || !line.trim()) continue
-    let entry: JournalEntry
-    try {
-      entry = JSON.parse(line) as JournalEntry
-    } catch {
-      continue
-    }
+  function visit(entry: LiveLine) {
     if (needsIdentity) {
       if (typeof entry.sessionId === 'string' && entry.sessionId) result.sessionId = entry.sessionId
       if (typeof entry.cwd === 'string' && entry.cwd) result.cwd = entry.cwd
@@ -179,13 +189,10 @@ export async function scanTranscript(filePath: string): Promise<ScannedFile> {
       // entry carrying them settles identity.
       if (result.cwd && result.branch) needsIdentity = false
     }
-    if (!needsUsage) continue
-    const assistant = assistantMessage(entry)
-    if (!assistant) continue
-    const context = contextOf(assistant.usage)
-    if (context <= 0) continue
+    const { context } = entry
+    if (!needsUsage || context <= 0) return
     result.contextTokens = context
-    const rawModel = typeof assistant.model === 'string' ? assistant.model : ''
+    const rawModel = typeof entry.model === 'string' ? entry.model : ''
     if (rawModel) result.model = modelRowKey(rawModel)
     // ponytail: the window comes from this one turn, so a session that compacted
     // below 220k on a 1M model reads as 200k until its next big turn. Track a
@@ -193,6 +200,42 @@ export async function scanTranscript(filePath: string): Promise<ScannedFile> {
     result.contextWindow = reportedContextWindow(rawModel, context)
     needsUsage = false
   }
+
+  // The byte window moves on each append. Keep only the identity and usage
+  // fields of the stored prefix, and only while its archive snapshot is valid.
+  const cutoff = tail && tail.size > TAIL_BYTES ? tail.size - TAIL_BYTES : -1
+  if (tail) {
+    for (let i = tail.added.length - 1; i >= 0; i--) {
+      visit(tail.added[i]!)
+      if (!needsIdentity && !needsUsage) return result
+    }
+    if (!tail.offset || tail.offset <= cutoff) return result
+    const prefix = tail.prefixes.get(filePath)
+    if (prefix) {
+      for (const entry of prefix) {
+        if (entry.start <= cutoff || (!needsIdentity && !needsUsage)) break
+        visit(entry)
+      }
+      return result
+    }
+  }
+
+  let text: string
+  try { text = await readTail(filePath, TAIL_BYTES, tail?.offset) } catch { return result }
+  const lines = text.split('\n')
+  const prefix: LiveLine[] = []
+  let position = tail?.offset ?? 0
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!tail && !needsIdentity && !needsUsage) break
+    const line = lines[i]!
+    if (tail) position -= Buffer.byteLength(line) + 1
+    if (!line || !line.trim()) continue
+    const entry = liveLine(line, position + 1)
+    if (!entry) continue
+    if (tail) prefix.push(entry)
+    if (!tail || entry.start > cutoff) visit(entry)
+  }
+  if (tail && tail.prefixes.size < MAX_LIVE_PREFIXES) tail.prefixes.set(filePath, prefix)
   return result
 }
 
@@ -222,12 +265,14 @@ async function transcriptRoots(): Promise<Array<{ root: string; sourceId: string
 
 /// Every transcript touched inside the window. One recursive listing per root,
 /// then a stat per file: nothing is opened until it is known to be live.
-async function liveTranscripts(nowMs: number, windowMs: number): Promise<FileTimes[]> {
+async function liveTranscripts(nowMs: number, windowMs: number, index?: LiveIndex): Promise<FileTimes[]> {
   const paths: Array<{ path: string; sourceId: string }> = []
   for (const { root, sourceId } of await transcriptRoots()) {
     const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
+      const known = index?.inactive.get(entry.parentPath + sep + entry.name)
+      if (known && nowMs - known.mtimeMs > windowMs) continue
       paths.push({ path: join(entry.parentPath, entry.name), sourceId })
     }
   }
@@ -246,6 +291,7 @@ async function liveTranscripts(nowMs: number, windowMs: number): Promise<FileTim
 export async function collectLiveSessionInputs(
   nowMs: number,
   windowSeconds: number,
+  index?: LiveIndex,
 ): Promise<LiveSessionInput[]> {
   const windowMs = windowSeconds * 1000
   const inputs = new Map<string, LiveSessionInput>()
@@ -275,7 +321,7 @@ export async function collectLiveSessionInputs(
     if (!parentPath) return null
     const info = await stat(parentPath).catch(() => null)
     if (!info?.isFile()) return null
-    const scan = await scanTranscript(parentPath)
+    const scan = await scanTranscript(parentPath, index?.transcripts.get(parentPath))
     return toInput(
       scan,
       { path: parentPath, mtimeMs: info.mtimeMs, birthtimeMs: info.birthtimeMs || info.mtimeMs, sourceId: sidechain.sourceId },
@@ -283,8 +329,8 @@ export async function collectLiveSessionInputs(
     )
   }
 
-  for (const file of await liveTranscripts(nowMs, windowMs)) {
-    const scan = await scanTranscript(file.path)
+  for (const file of await liveTranscripts(nowMs, windowMs, index)) {
+    const scan = await scanTranscript(file.path, index?.transcripts.get(file.path))
     if (scan.isSidechain) {
       pendingSidechains.push({ sessionId: scan.sessionId, mtimeMs: file.mtimeMs, path: file.path, sourceId: file.sourceId })
       continue
@@ -412,7 +458,8 @@ export async function collectKimicodeInputs(
 export async function collectLiveSessions(
   nowMs: number = Date.now(),
   windowSeconds: number = LIVE_WINDOW_SECONDS,
+  index?: LiveIndex,
 ): Promise<LiveSessionsBlock> {
-  const inputs = await collectLiveSessionInputs(nowMs, windowSeconds)
+  const inputs = await collectLiveSessionInputs(nowMs, windowSeconds, index)
   return buildLiveSessions(inputs, nowMs, windowSeconds)
 }

@@ -4,6 +4,7 @@ import { expect, it } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, openSqlite, openWriter, readSnapshot } from '../src/archive/database.js'
 import { openArchiveStatus, readArchiveStatus } from '../src/archive/status.js'
+import { scanTranscript, TAIL_BYTES } from '../src/live-sessions.js'
 import { CACHE_SCHEMA_VERSION, getPricingGenerationKey, loadPricing } from '../src/models.js'
 import { currentArchiveDays, parseAllSessions, parseClaudeFileFull, withArchiveRead } from '../src/parser.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
@@ -168,6 +169,22 @@ it('answers today from a new prompt without decoding historical turns, day facts
   if ('reason' in result) throw new Error(result.reason)
   expect(result.value.projects).toEqual(expected)
   expect(result.value.days).toMatchObject([{ sessions: 1, calls: 1, outputTokens: 35 }])
+})
+
+it('keeps the live session byte window exact when an append displaces earlier identity and usage', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl({ ...prompt('a', now), cwd: process.env.HOME, gitBranch: 'feature' }, reply('a', 8, now)))
+  await buildArchive()
+  for (const suffix of ['', jsonl(reply('b', 42, now)), jsonl({ ...prompt('c', now), padding: 'é'.repeat(TAIL_BYTES / 2) })]) {
+    if (suffix) appendFileSync(file(), suffix)
+    const result = await openArchiveStatus([file()])
+    if ('reason' in result) throw new Error(result.reason)
+    try {
+      const live = result.live.transcripts.get(file())
+      expect(live).toBeDefined()
+      expect(await scanTranscript(file(), live)).toEqual(await scanTranscript(file()))
+    } finally { result.close() }
+  }
 })
 
 it('carries branch, project and pull request context into a date slice and its tail', async () => {

@@ -72,6 +72,7 @@ import { decideParseWorkers, parseFilesInOrder, ParseWorkerPool, type ClaudeWork
 import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import type { StatusDay } from './archive/status-days.js'
+import type { LiveIndex } from './live-sessions.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
 import { creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from './copilot-aiu.js'
@@ -3688,7 +3689,7 @@ export async function parseClaudeEntries(
   startByteOffset?: number,
   // Rich-capture collectors, populated from the RAW entry before compaction
   // strips toolUseResult / ai-title / pr-link / isSidechain.
-  collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta },
+  collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta; onLine?: (line: string | Buffer) => void },
   narrowPrinted = true,
   skipRequests = true,
 ): Promise<JournalEntry[] | null> {
@@ -3721,6 +3722,7 @@ export async function parseClaudeEntries(
     ...(startByteOffset !== undefined ? { startByteOffset } : {}),
   })) {
     hasLines = true
+    collectors?.onLine?.(line)
     const large: { entry?: JournalEntry } = {}
     const entry = parseJsonlLine(line, large)
     if (!entry) continue
@@ -7292,6 +7294,7 @@ export type ArchiveInputs = {
 }
 
 type ArchiveRead = ArchiveInputs & {
+  live: LiveIndex
   daysOnly?: boolean
   days: (range?: DateRange) => StatusDay[] | undefined
   details: (range?: DateRange) => {
@@ -7307,6 +7310,10 @@ type ArchiveRead = ArchiveInputs & {
 
 const archiveReads = new AsyncLocalStorage<ArchiveRead>()
 const invalidArchiveData = new Error('Invalid archive data')
+
+export function currentArchiveLive(): LiveIndex | undefined {
+  return archiveReads.getStore()?.live
+}
 
 export function currentArchiveDays(range?: DateRange): StatusDay[] | undefined {
   try { return archiveReads.getStore()?.days(range) }

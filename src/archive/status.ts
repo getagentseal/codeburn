@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { toDateString } from '../daily-cache.js'
 import { getPricingGenerationKey } from '../models.js'
 import { MAX_STREAM_SESSION_FILE_BYTES } from '../fs-utils.js'
+import { addLiveLine, type LivePrefixes, type TranscriptTail } from '../live-sessions.js'
 import {
   getMessageId, parseClaudeEntries, readAgentType, type ClaudeCarry, type ClaudeFileParse,
 } from '../parser.js'
@@ -77,10 +78,10 @@ export function archiveReadiness(db: DatabaseSync, pricing = false): { version: 
 
 type StoredSource = { id: number; cursor?: Cursor; metadata?: SourceStatus; recent: boolean }
 const archiveChange = archiveChangeNumber()
-let sourceIndex: { change: number; sources: Map<string, StoredSource> } | undefined
+let sourceIndex: { change: number; sources: Map<string, StoredSource>; prefixes: LivePrefixes } | undefined
 
 function storedSources(db: DatabaseSync, today: string, change?: number) {
-  if (sourceIndex && sourceIndex.change === change) return new Map(sourceIndex.sources)
+  if (sourceIndex && sourceIndex.change === change) return sourceIndex
   const sources = new Map<string, StoredSource>()
   for (const row of db.prepare(`SELECT id, path, cursor, metadata FROM sources
     LEFT JOIN status_sources ON source_id=id WHERE provider='claude'`).iterate()) {
@@ -90,8 +91,9 @@ function storedSources(db: DatabaseSync, today: string, change?: number) {
       recent: dateOf(cursor?.mtimeMs) === today || dateOf(cursor?.lastStoredAt) === today,
     })
   }
-  if (change !== undefined) sourceIndex = { change, sources: new Map(sources) }
-  return sources
+  const index = { change, sources, prefixes: new Map() }
+  if (change !== undefined) sourceIndex = { ...index, change }
+  return index
 }
 
 async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number) {
@@ -99,7 +101,9 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   if ('reason' in readiness) return readiness
   const { version, today } = readiness
 
-  const sources = storedSources(db, today, change)
+  const stored = storedSources(db, today, change)
+  const sources = new Map(stored.sources)
+  const transcripts = new Map<string, TranscriptTail>()
   const projectTail = statusProjector(db)
   const archivedTool = db.prepare("SELECT 1 FROM tool_uses WHERE provider='claude' AND source_id=$id AND event_id=$tool LIMIT 1")
   const owner = db.prepare("SELECT source_id FROM calls WHERE provider='claude' AND group_id=$group AND counted=1 LIMIT 1")
@@ -129,6 +133,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     if (size > offset) tails.set(path, fingerprint)
     else if (source?.recent) recent.set(path, fingerprint)
     else inactive.set(path, fingerprint)
+    if (size > offset || source?.recent) transcripts.set(path, { offset, size, added: [], prefixes: stored.prefixes })
     const file: File = {
       lastCompleteLineOffset: size, mcpInventory: [], ...meta?.file, fingerprint, turns: [],
       agentType: path.includes('subagents') ? await readAgentType(path) : undefined,
@@ -139,7 +144,11 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     if (size > offset) {
       const input = new StatusInputs(meta?.file)
       const tracker = { lastCompleteLineOffset: offset }
-      const tail = await parseClaudeEntries(path, tracker, offset, input, false)
+      const transcript = transcripts.get(path)!
+      const tail = await parseClaudeEntries(path, tracker, offset, {
+        sessionMeta: input.sessionMeta, toolResultMeta: input.toolResultMeta,
+        onLine: line => addLiveLine(transcript, line, tracker.lastCompleteLineOffset),
+      }, false)
       if (!tail || tracker.lastCompleteLineOffset !== size) return { reason: 'partial-tail' }
       if (tail.some(entry => dateOf(entry.timestamp) !== today)) return { reason: 'historical-tail' }
       const after = statSync(path)
@@ -177,7 +186,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   }
   const ids = new Set(active.keys())
   return {
-    version, tails, recent, inactive,
+    version, tails, recent, inactive, live: { inactive, transcripts },
     details: (range?: DateRange) => details(db, active, range),
     days(range?: DateRange) {
       const { from, to } = bounds(range)

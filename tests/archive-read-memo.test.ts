@@ -81,7 +81,18 @@ it('reuses the resident answer without archive queries until an append or derive
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+  const reads = join(process.env.HOME!, 'reads')
   const helper = startHelper(`
+    const stream = fs.createReadStream
+    const open = fs.promises.open
+    fs.createReadStream = (path, opts) => {
+      if (path === ${JSON.stringify(file())}) appendFileSync(${JSON.stringify(reads)}, String(opts?.start ?? 0))
+      return stream(path, opts)
+    }
+    fs.promises.open = (path, ...args) => {
+      if (path === ${JSON.stringify(file())}) appendFileSync(${JSON.stringify(reads)}, 'open')
+      return open(path, ...args)
+    }
     fs.watch = () => {
       const watcher = Object.assign(new EventEmitter(), { close() {} })
       queueMicrotask(() => watcher.emit('error', new Error('watch unavailable')))
@@ -101,11 +112,15 @@ it('reuses the resident answer without archive queries until an append or derive
     await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 10_000 })
     await new Promise(resolve => setTimeout(resolve, 5100))
     expect(await request()).toEqual({ generation: first.generation, calls: 1, queries: '' })
+    expect(readFileSync(reads, 'utf8')).toBe('open')
+    writeFileSync(reads, '')
+    const offset = readFileSync(file()).length
     appendFileSync(file(), jsonl(reply('second', 2, now)))
     const second = await request()
     expect(second.calls).toBe(2)
     expect(second.queries.length).toBeGreaterThan(0)
     expect(second.queries).not.toContain('s')
+    expect(readFileSync(reads, 'utf8')).toBe(String(offset))
     appendFileSync(file(), jsonl(reply('third', 3, now)))
     expect((await request()).calls).toBe(3)
     await buildArchive()
