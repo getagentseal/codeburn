@@ -7,8 +7,9 @@ import {
   getMessageId, parseClaudeEntries, readAgentType, type ClaudeCarry, type ClaudeFileParse,
 } from '../parser.js'
 import type { CachedTurn, FileFingerprint } from '../session-cache.js'
+import { archiveChangeNumber } from '../shadow/memo.js'
 import type { ClassifiedTurn, DateRange } from '../types.js'
-import { dateOf, parseCursor, readRanges } from './coverage.js'
+import { dateOf, parseCursor, readRanges, type Cursor } from './coverage.js'
 import { archivePath, openSnapshot } from './database.js'
 import { StatusInputs } from './projection.js'
 import { readStep } from './shadow.js'
@@ -74,18 +75,31 @@ export function archiveReadiness(db: DatabaseSync, pricing = false): { version: 
   return { version: state.key, today }
 }
 
-async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
+type StoredSource = { id: number; cursor?: Cursor; metadata?: SourceStatus; recent: boolean }
+const archiveChange = archiveChangeNumber()
+let sourceIndex: { change: number; sources: Map<string, StoredSource> } | undefined
+
+function storedSources(db: DatabaseSync, today: string, change?: number) {
+  if (sourceIndex && sourceIndex.change === change) return new Map(sourceIndex.sources)
+  const sources = new Map<string, StoredSource>()
+  for (const row of db.prepare(`SELECT id, path, cursor, metadata FROM sources
+    LEFT JOIN status_sources ON source_id=id WHERE provider='claude'`).iterate()) {
+    const cursor = parseCursor(String(row.cursor))
+    sources.set(String(row.path), {
+      id: Number(row.id), cursor, metadata: row.metadata ? JSON.parse(String(row.metadata)) : undefined,
+      recent: dateOf(cursor?.mtimeMs) === today || dateOf(cursor?.lastStoredAt) === today,
+    })
+  }
+  if (change !== undefined) sourceIndex = { change, sources: new Map(sources) }
+  return sources
+}
+
+async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number) {
   const readiness = archiveReadiness(db, pricing)
   if ('reason' in readiness) return readiness
   const { version, today } = readiness
 
-  const sources = new Map<string, { id: number; cursor: string; metadata?: SourceStatus }>()
-  for (const row of db.prepare(`SELECT id, path, cursor, metadata FROM sources
-    LEFT JOIN status_sources ON source_id=id WHERE provider='claude'`).iterate()) {
-    sources.set(String(row.path), {
-      id: Number(row.id), cursor: String(row.cursor), metadata: row.metadata ? JSON.parse(String(row.metadata)) : undefined,
-    })
-  }
+  const sources = storedSources(db, today, change)
   const projectTail = statusProjector(db)
   const archivedTool = db.prepare("SELECT 1 FROM tool_uses WHERE provider='claude' AND source_id=$id AND event_id=$tool LIMIT 1")
   const owner = db.prepare("SELECT source_id FROM calls WHERE provider='claude' AND group_id=$group AND counted=1 LIMIT 1")
@@ -99,23 +113,25 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
   for (const path of paths) {
     const source = sources.get(path)
     sources.delete(path)
-    const cursor = parseCursor(source?.cursor)
+    const cursor = source?.cursor
     if (source && !cursor) return { reason: 'invalid-cursor' }
     const { dev, ino, mtimeMs, size } = statSync(path)
     if (size > MAX_STREAM_SESSION_FILE_BYTES) return { reason: 'oversized-source' }
     if (cursor && (cursor.inode !== `${dev}:${ino}` || size < cursor.size || cursor.offset > cursor.size
       || (size === cursor.size && mtimeMs !== cursor.mtimeMs))) return { reason: 'source-changed' }
     const offset = cursor?.offset ?? 0
-    const meta = source?.metadata
+    // The parser adds links and child agents to session metadata in place.
+    const meta = size > offset ? structuredClone(source?.metadata) : source?.metadata
     if (source && !meta) return { reason: 'unsupported-field' }
     if (meta?.owners?.some(owner => !active.has(owner))) return { reason: 'resumed-owner' }
     const id = source?.id ?? --next
     const fingerprint = { dev, ino, mtimeMs, sizeBytes: size }
     if (size > offset) tails.set(path, fingerprint)
-    else if (dateOf(mtimeMs) === today || dateOf(cursor?.lastStoredAt) === today) recent.set(path, fingerprint)
+    else if (source?.recent) recent.set(path, fingerprint)
     else inactive.set(path, fingerprint)
     const file: File = {
-      lastCompleteLineOffset: size, mcpInventory: [], ...meta?.file, fingerprint, turns: [], agentType: await readAgentType(path),
+      lastCompleteLineOffset: size, mcpInventory: [], ...meta?.file, fingerprint, turns: [],
+      agentType: path.includes('subagents') ? await readAgentType(path) : undefined,
     }
     const closed = meta?.closed ?? 0
     const carry: ClaudeCarry = { spawnPrSets: meta?.spawnPrSets, everHadBranch: !!meta?.after?.branch }
@@ -176,8 +192,10 @@ export async function openArchiveStatus(paths: string[], pricing = true) {
   if (!existsSync(path)) return { reason: 'archive-missing' }
   let db: DatabaseSync | undefined
   try {
+    const before = archiveChange()
     db = openSnapshot(path, 0)
-    const result = await readFiles(db, paths, pricing)
+    // A concurrent commit while pinning the snapshot makes its generation ambiguous.
+    const result = await readFiles(db, paths, pricing, before === archiveChange() ? before : undefined)
     if ('reason' in result) db.close()
     return result
   } catch {

@@ -53,7 +53,7 @@ it('reuses the resident answer without archive queries until an append or derive
         for (const method of ['prepare', 'exec']) {
           const run = this[method].bind(this)
           this[method] = (...args) => {
-            appendFileSync(${JSON.stringify(trace)}, 'q')
+            appendFileSync(${JSON.stringify(trace)}, args[0].includes('FROM sources') ? 's' : 'q')
             return run(...args)
           }
         }
@@ -84,6 +84,7 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(await next()).toMatchObject({ ready: true })
     const first = await request()
     expect(first.queries).toBeGreaterThan(0)
+    expect(readFileSync(trace, 'utf8')).toContain('s')
     await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete, log).toBe(true), { timeout: 10_000 })
     await new Promise(resolve => setTimeout(resolve, 5100))
     expect(await request()).toEqual({ generation: first.generation, calls: 1, queries: 0 })
@@ -91,11 +92,13 @@ it('reuses the resident answer without archive queries until an append or derive
     const second = await request()
     expect(second.calls).toBe(2)
     expect(second.queries).toBeGreaterThan(0)
+    expect(readFileSync(trace, 'utf8')).not.toContain('s')
     appendFileSync(file(), jsonl(reply('third', 3, now)))
     expect((await request()).calls).toBe(3)
     await buildArchive()
     const committed = await request()
     expect(committed.calls).toBe(3)
+    expect(readFileSync(trace, 'utf8')).toContain('s')
     expect(await request()).toEqual({ ...committed, queries: 0 })
     const db = openSqlite(archivePath(), false)
     try { db.exec("UPDATE state SET derivation_key='stale'") } finally { db.close() }
