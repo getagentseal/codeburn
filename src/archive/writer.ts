@@ -14,7 +14,7 @@ import { prepareSql } from './commit-sql.js'
 import { Indexer } from './indexer.js'
 import { olderFormat } from './queries.js'
 import { replayFrames } from './replay.js'
-import type { Coverage } from './coverage.js'
+import { dateOf, readRanges, type Coverage } from './coverage.js'
 
 export function derivationKey(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingGenerationKey()) {
   return hash('sha256', JSON.stringify([
@@ -181,6 +181,15 @@ export class ArchiveWriter {
       this.rowsWritten.days = this.indexer.claims && !reordered
         ? updateDays(this.db, true, this.adapter.provider)
         : derive(this.db, this.fresh, reordered, this.adapter.provider)
+    } else if (this.adapter.newestFirst && complete && !pending.size) {
+      // A background poll within the same moving day must not invalidate resident answers.
+      const provider = this.adapter.provider
+      const state = this.db.prepare('SELECT * FROM state WHERE provider=$provider').get({ provider })
+      if (state?.complete && state.derivation_key === this.key && dateOf(String(state.step_started_at)) === dateOf(this.stepStartedAt)
+        && !readRanges(this.db, provider).length) {
+        this.db.exec('COMMIT')
+        return gone
+      }
     }
     const result = this.db.prepare(`
       INSERT INTO state (provider, complete, derivation_key)
