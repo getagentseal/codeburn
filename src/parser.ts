@@ -922,33 +922,29 @@ function findJsonValueBoundsString(source: string, start: number, limit = source
   return { start: i, end, kind: 'scalar' }
 }
 
-function findJsonStringEndBuffer(source: Buffer, start: number, limit = source.length): number {
-  for (let i = start + 1; i < limit; i++) {
-    const ch = source[i]
-    if (ch === 0x5c) {
-      i++
-      continue
-    }
-    if (ch === 0x22) return i
+// A quote ends the string unless an odd run of backslashes precedes it, so the
+// scan jumps from quote to quote with the native indexOf instead of stepping
+// through every byte of a long value.
+export function findJsonStringEndBuffer(source: Buffer, start: number, limit = source.length): number {
+  let from = start + 1
+  while (from < limit) {
+    const quote = source.indexOf(0x22, from)
+    if (quote === -1 || quote >= limit) return -1
+    let b = quote - 1
+    while (b > start && source[b] === 0x5c) b--
+    if ((quote - 1 - b) % 2 === 0) return quote
+    from = quote + 1
   }
   return -1
 }
 
-function findJsonContainerEndBuffer(source: Buffer, start: number, open: number, close: number, limit = source.length): number {
+export function findJsonContainerEndBuffer(source: Buffer, start: number, open: number, close: number, limit = source.length): number {
   let depth = 0
-  let inString = false
   for (let i = start; i < limit; i++) {
     const ch = source[i]
-    if (inString) {
-      if (ch === 0x5c) {
-        i++
-      } else if (ch === 0x22) {
-        inString = false
-      }
-      continue
-    }
     if (ch === 0x22) {
-      inString = true
+      i = findJsonStringEndBuffer(source, i, limit)
+      if (i === -1) return -1
     } else if (ch === open) {
       depth++
     } else if (ch === close) {
