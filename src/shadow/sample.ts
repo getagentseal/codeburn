@@ -1,13 +1,14 @@
 import { setImmediate } from 'node:timers/promises'
 import { Worker } from 'node:worker_threads'
 import type { ShadowMismatch } from './compare.js'
+import type { ArchiveAnswer } from './memo.js'
 import { recordRead } from './stats.js'
 
 export { comparePayload } from './payload.js'
 
-type Sample = { args: string[]; output: string; version: string; repliedAt: string }
+type Sample = { args: string[]; output: string; version: string; change?: number; fingerprint: string; repliedAt: string }
 
-function compare(sample: Sample, signal: AbortSignal): Promise<ShadowMismatch | undefined> {
+function compare(sample: Sample, signal: AbortSignal): Promise<ShadowMismatch | 'skippedMoved' | undefined> {
   const workerData = { cli: process.argv[1], ...sample }
   const source = new URL('./sample-worker.ts', import.meta.url)
   const worker = import.meta.url.endsWith('.ts')
@@ -27,7 +28,7 @@ function compare(sample: Sample, signal: AbortSignal): Promise<ShadowMismatch | 
   })
 }
 
-export function readSampler() {
+export function readSampler(archiveChange: () => number | undefined) {
   let answered = 0
   let active: Promise<void> | undefined
   let pending: Sample | undefined
@@ -39,8 +40,10 @@ export function readSampler() {
       controller.signal.throwIfAborted()
       const startedAt = new Date().toISOString()
       const start = performance.now()
-      const mismatch = await compare(sample, controller.signal)
-      recordRead('sampled', mismatch, { repliedAt: sample.repliedAt, startedAt, milliseconds: performance.now() - start })
+      const mismatch = sample.change === undefined || archiveChange() !== sample.change
+        ? 'skippedMoved' : await compare(sample, controller.signal)
+      if (mismatch === 'skippedMoved' || archiveChange() !== sample.change) recordRead('skippedMoved')
+      else recordRead('sampled', mismatch, { repliedAt: sample.repliedAt, startedAt, milliseconds: performance.now() - start })
     } catch {
       recordRead('failed')
     }
@@ -51,11 +54,11 @@ export function readSampler() {
   }
 
   return {
-    afterReply(read: { version: string } | { reason: string }, args: string[], output: string) {
+    afterReply(read: ArchiveAnswer | { reason: string }, args: string[], output: string, change?: number) {
       if ('reason' in read) return recordRead(read)
       recordRead('answered')
       if (++answered !== 1 && answered % 10 !== 0) return
-      const sample = { args, output, version: read.version, repliedAt: new Date().toISOString() }
+      const sample = { args, output, change, fingerprint: read.fingerprint, version: read.version, repliedAt: new Date().toISOString() }
       if (!active) active = run(sample)
       else if (!pending) pending = sample
       else recordRead('failed')

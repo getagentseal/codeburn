@@ -7288,6 +7288,7 @@ export async function readSessionsInMemory(providerName: string): Promise<Projec
 }
 
 export type ArchiveInputs = {
+  fingerprint: string
   tails: Map<string, FileFingerprint>
   recent: Map<string, FileFingerprint>
   inactive: Map<string, FileFingerprint>
@@ -7330,8 +7331,8 @@ export async function withArchiveRead<T>(fn: () => Promise<T>): Promise<{ reason
   if ('reason' in prepared) return prepared
   try {
     const value = await archiveReads.run(prepared, fn)
-    const { version, tails, recent, inactive } = prepared
-    return { version, tails, recent, inactive, value }
+    const { version, fingerprint, tails, recent, inactive } = prepared
+    return { version, fingerprint, tails, recent, inactive, value }
   } catch (error) {
     if (error === invalidArchiveData) return { reason: 'archive-unavailable' }
     throw error

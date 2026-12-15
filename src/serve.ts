@@ -736,8 +736,8 @@ async function startRootWatchers(): Promise<RootWatcherState | null> {
 export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Command): Promise<void> {
   const config = await readConfig()
   const shadow: ShadowCapture = shadowSettings(config)
-  const sampler = readSampler()
   const archiveChange = archiveChangeNumber()
+  const sampler = readSampler(archiveChange)
   let closing = false
   let queue: Promise<void> = Promise.resolve()
   const fallback = fallbackMaintenance(shadow, run => { queue = queue.then(run) })
@@ -876,13 +876,13 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const protocolWrite = process.stdout.write.bind(process.stdout)
   const write = (value: unknown): void => { protocolWrite(JSON.stringify(value) + '\n') }
   let lastReply: Promise<void> | undefined
-  const reply = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ArchiveAnswer | { reason: string }) => {
+  const reply = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ArchiveAnswer | { reason: string }, change?: number) => {
     const frame = { id: request.id, ok: true, output, generation, usage: serveUsage() }
     if (!read) return write(frame)
     lastReply = new Promise(resolve => {
       protocolWrite(JSON.stringify(frame) + '\n', error => {
         if (!error) {
-          sampler.afterReply(read, request.args, output)
+          sampler.afterReply(read, request.args, output, change)
           if ('reason' in read && !closing) fallback.schedule()
         }
         resolve()
@@ -1088,7 +1088,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         && (!shadow.readFallback || !memoHit.archive)
         && (!reading || (memoHit.archive && memoHit.archive.change === change && unchangedTails(memoHit.archive.read)))
       ) {
-        reply(request, memoHit.output, memoHit.generation, memoHit.fallback ?? memoHit.archive?.read)
+        reply(request, memoHit.output, memoHit.generation, memoHit.fallback ?? memoHit.archive?.read, memoHit.archive?.change)
         refreshShadow(memoHit.shadowSample)
         return
       }
@@ -1162,11 +1162,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             const entry = createOutputMemoEntry(parseStartedAt, Date.now(), output, configFingerprint, generation, shadow.sample)
             if (change !== undefined && shadow.read && 'version' in shadow.read) {
               const watcher = watcherLifecycle.state
-              const { version, tails, inactive } = shadow.read
-              if (watcher?.healthy()) entry.archive = { change, read: { version, tails } }
+              const { version, fingerprint, tails, inactive } = shadow.read
+              if (watcher?.healthy()) entry.archive = { change, read: { version, fingerprint, tails } }
               else if (watcher && (watcher.roots.length === watcher.claudeRoots.length || readServeOption(request.args, '--provider') === 'claude')
                 && pollInputs(shadow.read, watcher.claudeRoots, parseStartedAt)) {
-                entry.archive = { change, read: { version, tails }, poll: poller.track(inactive) }
+                entry.archive = { change, read: { version, fingerprint, tails }, poll: poller.track(inactive) }
               }
             }
             if (shadow.read && 'reason' in shadow.read) entry.fallback = shadow.read
@@ -1176,7 +1176,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
             if (oldest) outputMemo.delete(oldest[0])
           }
-          reply(request, output, generation, shadow.read)
+          reply(request, output, generation, shadow.read, change)
           shadow.read = undefined
           servedSample = shadow.sample
           if (deferredFiles > 0) scheduleBackgroundFill(request.args)

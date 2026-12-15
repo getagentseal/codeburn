@@ -8,7 +8,7 @@ import {
   getMessageId, parseClaudeEntries, readAgentType, type ClaudeCarry, type ClaudeFileParse,
 } from '../parser.js'
 import type { CachedTurn, FileFingerprint } from '../session-cache.js'
-import { archiveChangeNumber } from '../shadow/memo.js'
+import { archiveChangeNumber, sourceFingerprint } from '../shadow/memo.js'
 import type { ClassifiedTurn, DateRange } from '../types.js'
 import { dateOf, parseCursor, readRanges, type Cursor } from './coverage.js'
 import { archivePath, openSnapshot } from './database.js'
@@ -108,6 +108,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   const archivedTool = db.prepare("SELECT 1 FROM tool_uses WHERE provider='claude' AND source_id=$id AND event_id=$tool LIMIT 1")
   const owner = db.prepare("SELECT source_id FROM calls WHERE provider='claude' AND group_id=$group AND counted=1 LIMIT 1")
   const active = new Map<number, Source>()
+  const inputs = sourceFingerprint()
   const tails = new Map<string, FileFingerprint>()
   const recent = new Map<string, FileFingerprint>()
   const inactive = new Map<string, FileFingerprint>()
@@ -119,7 +120,9 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     sources.delete(path)
     const cursor = source?.cursor
     if (source && !cursor) return { reason: 'invalid-cursor' }
-    const { dev, ino, mtimeMs, size } = statSync(path)
+    const info = statSync(path)
+    inputs.add(path, info)
+    const { dev, ino, mtimeMs, size } = info
     if (size > MAX_STREAM_SESSION_FILE_BYTES) return { reason: 'oversized-source' }
     if (cursor && (cursor.inode !== `${dev}:${ino}` || size < cursor.size || cursor.offset > cursor.size
       || (size === cursor.size && mtimeMs !== cursor.mtimeMs))) return { reason: 'source-changed' }
@@ -186,7 +189,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   }
   const ids = new Set(active.keys())
   return {
-    version, tails, recent, inactive, live: { inactive, transcripts },
+    version, fingerprint: inputs.digest(), tails, recent, inactive, live: { inactive, transcripts },
     details: (range?: DateRange) => details(db, active, range),
     days(range?: DateRange) {
       const { from, to } = bounds(range)

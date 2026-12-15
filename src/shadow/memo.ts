@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { statSync, type Stats } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { dirname, sep } from 'node:path'
@@ -7,8 +8,18 @@ import type { ArchiveInputs } from '../parser.js'
 import type { FileFingerprint } from '../session-cache.js'
 
 type Files = Map<string, FileFingerprint>
-export type ArchiveAnswer = { version: string; tails: Files }
+export type ArchiveAnswer = Pick<ArchiveInputs, 'tails' | 'fingerprint'> & { version: string }
 const POLL_ALL_LIMIT = 128
+
+export function sourceFingerprint() {
+  const hash = createHash('sha256')
+  return {
+    add(path: string, { dev, ino, mtimeMs, size }: Stats) {
+      hash.update(`${path}\0${dev}:${ino}:${mtimeMs}:${size}\0`)
+    },
+    digest: () => hash.digest('hex'),
+  }
+}
 
 export function archiveChangeNumber() {
   let previous: string | undefined

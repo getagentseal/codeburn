@@ -8,7 +8,7 @@ import { archivePath, openSqlite } from '../src/archive/database.js'
 import { getConfigFilePath } from '../src/config.js'
 import { shadowDirectory } from '../src/shadow/diagnostics.js'
 import { comparePayload } from '../src/shadow/sample.js'
-import { readShadowStatus } from '../src/shadow/stats.js'
+import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
 import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
@@ -53,6 +53,49 @@ it('distinguishes private strings of equal length without recording their text o
   expect(diff.product).toMatch(/^string\(14, [a-f0-9]{8}\)$/)
   expect(diff.archive).not.toEqual(diff.product)
   expect(JSON.stringify(diff)).not.toMatch(/private|alpha|bravo/)
+})
+
+it.each(['before', 'during', 'archive'])('skips a sample when inputs move (%s)', async when => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('m', 10, now)))
+  configure(true)
+  archive('build', '--provider', 'claude')
+  recordBuild({ time: now, seconds: 0, filesRead: 1, complete: true })
+  const grow = `
+    import { appendFileSync } from 'node:fs'
+    import { DatabaseSync } from 'node:sqlite'
+    const append = () => appendFileSync(${JSON.stringify(file())}, ${JSON.stringify(jsonl(reply('new', 20, now)))})
+    if (process.argv[2] === 'serve' && '${when}' === 'before') {
+      const write = process.stdout.write.bind(process.stdout)
+      process.stdout.write = (chunk, ...rest) => {
+        if (String(chunk).includes('"ok":true')) append()
+        return write(chunk, ...rest)
+      }
+    }
+    if (process.argv[2] === 'status' && '${when}' === 'during') append()
+    if (process.argv[2] === 'status' && '${when}' === 'archive') {
+      const db = new DatabaseSync(${JSON.stringify(archivePath())})
+      db.exec("UPDATE state SET step_started_at='2001-01-01T00:00:00Z' WHERE provider='claude'")
+      db.close()
+    }
+  `
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'serve', '--stdio'], {
+    env: { ...process.env, NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(grow) },
+  })
+  const exit = once(child, 'exit')
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const next = async () => JSON.parse((await lines.next()).value!)
+  try {
+    expect(await next()).toMatchObject({ ready: true })
+    child.stdin.write(jsonl({ id: 1, args: ['status', '--provider', 'claude', '--format', 'menubar-json', '--no-optimize'] }))
+    let frame
+    do { frame = await next() } while ('progress' in frame)
+    expect(JSON.parse(frame.output).current.calls).toBe(1)
+  } finally {
+    child.stdin.end()
+    await exit
+  }
+  expect(archive('shadow').read).toMatchObject({ answered: 1, sampled: 0, skippedMoved: 1, mismatches: 0, failed: 0 })
 })
 
 it('hot reloads read mode, builds after fallback, then samples the first and tenth archive replies', async () => {
@@ -101,6 +144,7 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
       const current = await request('claude', ['--no-optimize', flag, tomorrow])
       expect(current.calls).toBe(flag === '--to' ? 1 : 0)
     }
+    await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(2), { timeout: 10_000 })
     const db = openSqlite(archivePath(), false)
     try {
       db.exec("UPDATE state SET step_started_at='2001-01-01T00:00:00Z' WHERE provider='claude'")
