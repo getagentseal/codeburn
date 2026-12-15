@@ -1,4 +1,4 @@
-import { statSync, watch, type FSWatcher } from 'fs'
+import { existsSync, statSync, watch, type FSWatcher } from 'fs'
 import { readFile, stat } from 'fs/promises'
 import { join } from 'path'
 import { createHash } from 'crypto'
@@ -9,6 +9,9 @@ import type { Command } from 'commander'
 import { getDateRange, parseDayFlag, periodInfoFromQuery } from './cli-date.js'
 import { getConfigFilePath, readConfig } from './config.js'
 import type { ParseReuseValidation } from './parser.js'
+import { archivePath, openSnapshot } from './archive/database.js'
+import { archiveReadiness } from './archive/status.js'
+import { loadPricing } from './models.js'
 import { SERVE_HYDRATION_ENV } from './usage-aggregator.js'
 import { suppressProjectFilterWarnings } from './project-filter-warnings.js'
 import { isPathBlocked } from './sqlite.js'
@@ -734,6 +737,42 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const shadow: ShadowCapture = shadowSettings(config)
   const sampler = readSampler()
   const archiveChange = archiveChangeNumber()
+  let archiveReadinessChange: number | undefined
+  let archiveReadinessChecked = false
+  let archiveReadinessTimer: ReturnType<typeof setTimeout> | undefined
+
+  const checkArchiveReadiness = (force = false): void => {
+    if (!shadow.readEnabled) return
+    const change = archiveChange()
+    if (!force && archiveReadinessChecked && archiveReadinessChange === change) return
+    const wasFallback = !!shadow.readFallback
+    try {
+      if (!existsSync(archivePath())) shadow.readFallback = 'archive-missing'
+      else {
+        const db = openSnapshot(archivePath(), 0)
+        try {
+          const result = archiveReadiness(db, true)
+          shadow.readFallback = 'reason' in result ? result.reason : undefined
+        } finally { db.close() }
+      }
+      archiveReadinessChange = change
+      archiveReadinessChecked = true
+      if (wasFallback && !shadow.readFallback) outputMemo.clear()
+    } catch {
+      shadow.readFallback ??= 'archive-unavailable'
+      archiveReadinessChange = undefined
+    }
+  }
+
+  const scheduleArchiveReadiness = (): void => {
+    if (archiveReadinessTimer || !shadow.readEnabled || closing) return
+    archiveReadinessTimer = setTimeout(() => {
+      archiveReadinessTimer = undefined
+      checkArchiveReadiness()
+      if (shadow.readEnabled && shadow.readFallback) scheduleArchiveReadiness()
+    }, 250)
+    archiveReadinessTimer.unref?.()
+  }
   let closing = false
   const freshProgram = (): Command => {
     shadow.sample = undefined
@@ -840,7 +879,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       })
     })
   }
+  observedConfigFingerprint = await getConfigFingerprint()
+  if (shadow.readEnabled) await loadPricing({ localOnly: true })
+  checkArchiveReadiness(true)
   write({ ready: true, pid: process.pid })
+  if (shadow.readFallback) scheduleArchiveReadiness()
   const startupShadowTimer = shadow.enabled ? setTimeout(() => refreshShadow(), 100).unref() : undefined
 
   // What this resident child costs, riding along on the answers it already
@@ -1009,11 +1052,17 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       if (configFingerprint === null || configFingerprint !== observedConfigFingerprint) {
         Object.assign(shadow, shadowSettings(await readConfig()))
         outputMemo.clear()
+        archiveReadinessChange = undefined
+        archiveReadinessChecked = false
+        if (shadow.readEnabled) {
+          shadow.readFallback ??= existsSync(archivePath()) ? 'archive-unavailable' : 'archive-missing'
+          scheduleArchiveReadiness()
+        }
       }
       observedConfigFingerprint = configFingerprint
 
       const memoKey = outputMemoKey(request.args)
-      const reading = shadow.readEnabled && request.args[0] === 'status'
+      const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback
       if (reading) await watcherSetup
       const change = reading ? archiveChange() : undefined
       const memoHit = outputMemo.get(memoKey)
@@ -1022,9 +1071,13 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         && memoHit?.configFingerprint === configFingerprint
         && Date.now() - memoHit.createdAt < OUTPUT_MEMO_CAP_MS
         && (memoHit.archive?.poll === poller.current() || rootReuseValidation?.(memoHit.validatedFrom) === 'clean')
+        && (!shadow.readFallback || !memoHit.archive)
         && (!reading || (memoHit.archive && memoHit.archive.change === change && unchangedTails(memoHit.archive.read)))
       ) {
-        reply(request, memoHit.output, memoHit.generation, memoHit.archive?.read)
+        const fallbackRead = shadow.readEnabled && request.args[0] === 'status' && shadow.readFallback
+          ? { reason: shadow.readFallback }
+          : undefined
+        reply(request, memoHit.output, memoHit.generation, fallbackRead ?? memoHit.archive?.read)
         refreshShadow(memoHit.shadowSample)
         return
       }
@@ -1100,7 +1153,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
                 entry.archive = { change, read: { version, tails }, poll: poller.track(inactive) }
               }
             }
-            if (!shadow.read || entry.archive) outputMemo.set(memoKey, entry)
+            if (!shadow.read || !reading || entry.archive) outputMemo.set(memoKey, entry)
           }
           if (outputMemo.size > 32) {
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
@@ -1109,6 +1162,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
           reply(request, output, generation, shadow.read)
           shadow.read = undefined
           servedSample = shadow.sample
+          if (shadow.readFallback) scheduleArchiveReadiness()
           if (deferredFiles > 0) scheduleBackgroundFill(request.args)
         }
         else write({ id: request.id, ok: false, error: `exit ${code}`, output })
@@ -1136,6 +1190,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     await transportClosed
   } finally {
     closing = true
+    clearTimeout(archiveReadinessTimer)
+    archiveReadinessTimer = undefined
     clearTimeout(startupShadowTimer)
     stopBuild()
     rl.close()

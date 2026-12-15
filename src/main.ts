@@ -1326,7 +1326,8 @@ program
     }
     await loadPricing()
     if (!shadow?.readEnabled) return renderStatus(opts, shadow)
-    if (opts.provider !== 'all' && opts.provider !== 'claude') shadow.read = { reason: 'unsupported-provider' }
+    if (shadow.readFallback) shadow.read = { reason: shadow.readFallback }
+    else if (opts.provider !== 'all' && opts.provider !== 'claude') shadow.read = { reason: 'unsupported-provider' }
     else if (opts.scope === 'combined') shadow.read = { reason: 'combined' }
     else if (opts.format === 'terminal') shadow.read = { reason: 'terminal' }
     else if (opts.format === 'menubar-json' && opts.optimize !== false) shadow.read = { reason: 'optimize' }
@@ -1336,6 +1337,7 @@ program
       const result = await withArchiveRead(() => renderStatus(opts))
       shadow.read = result
       if ('version' in result) return
+      shadow.readFallback = result.reason
     }
     await renderStatus(opts)
   })

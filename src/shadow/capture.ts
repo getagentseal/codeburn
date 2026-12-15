@@ -8,6 +8,7 @@ export type ShadowCapture = {
   enabled: boolean
   sample?: ShadowSample
   readEnabled?: boolean
+  readFallback?: string
   read?: ArchiveInputs & { version: string } | { reason: string }
 }
 

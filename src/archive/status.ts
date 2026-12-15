@@ -59,7 +59,7 @@ function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRang
   return { files, derived, context }
 }
 
-async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
+export function archiveReadiness(db: DatabaseSync, pricing = false): { version: string; today: string } | { reason: string } {
   const state = readStep(db)
   if (!state) return { reason: 'archive-incomplete' }
   const today = dateOf(Date.now())!
@@ -71,6 +71,13 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
   if ((!state.complete && !ranges.length) || ranges.some(range => range.reason !== 'unread' || range.affectedFrom !== today)) {
     return { reason: 'archive-incomplete' }
   }
+  return { version: state.key, today }
+}
+
+async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
+  const readiness = archiveReadiness(db, pricing)
+  if ('reason' in readiness) return readiness
+  const { version, today } = readiness
 
   const sources = new Map<string, { id: number; cursor: string; metadata?: SourceStatus }>()
   for (const row of db.prepare(`SELECT id, path, cursor, metadata FROM sources
@@ -170,7 +177,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
   }
   const ids = new Set(active.keys())
   return {
-    version: state.key, tails, recent, inactive,
+    version, tails, recent, inactive,
     details: (range?: DateRange) => details(db, active, range),
     days(range?: DateRange) {
       const { from, to } = bounds(range)
@@ -187,7 +194,7 @@ export async function openArchiveStatus(paths: string[], pricing = true) {
   try {
     db = openSnapshot(path, 0)
     const result = await readFiles(db, paths, pricing)
-    if (result.reason) db.close()
+    if ('reason' in result) db.close()
     return result
   } catch {
     db?.close()
