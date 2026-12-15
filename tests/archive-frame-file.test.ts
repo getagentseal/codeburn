@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
+import fs, { appendFileSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
@@ -18,8 +19,11 @@ function killAt(point: string) {
     import { syncBuiltinESMExports } from 'node:module'
     import { DatabaseSync } from 'node:sqlite'
     const point = process.argv[1]
-    const kill = () => process.kill(process.pid, 'SIGKILL')
     const { openSync, writeSync, fsyncSync, ftruncateSync } = fs
+    const kill = () => {
+      writeSync(1, 'killed')
+      process.kill(process.pid, 'SIGKILL')
+    }
     let payload
     fs.openSync = (path, ...args) => {
       const fd = openSync(path, ...args)
@@ -59,7 +63,29 @@ function killAt(point: string) {
   const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script, point], {
     encoding: 'utf8', timeout: 15_000,
   })
-  expect(child.signal, child.stderr).toBe('SIGKILL')
+  // Windows reports a self-kill as exit code 1 without a signal.
+  expect(child.error).toBeUndefined()
+  expect(child.stdout, child.stderr).toBe('killed')
+  expect(child.status).not.toBe(0)
+}
+
+function withAppendHandlesUntruncatable(run: () => Promise<unknown>) {
+  const { openSync, ftruncateSync } = fs
+  const appending = new Set<number>()
+  fs.openSync = (path, flags, mode) => {
+    const fd = openSync(path, flags, mode)
+    if (typeof flags === 'string' ? flags.includes('a') : Number(flags) & fs.constants.O_APPEND) appending.add(fd)
+    return fd
+  }
+  fs.ftruncateSync = (fd, end) => {
+    if (appending.has(fd)) throw Object.assign(new Error('EPERM: operation not permitted, ftruncate'), { code: 'EPERM' })
+    ftruncateSync(fd, end)
+  }
+  syncBuiltinESMExports()
+  return run().finally(() => {
+    Object.assign(fs, { openSync, ftruncateSync })
+    syncBuiltinESMExports()
+  })
 }
 
 function expectHealthy(lines: unknown[]) {
@@ -90,6 +116,15 @@ it.each(['partial', 'append', 'before flush', 'flush', 'before commit', 'commit'
     expectNoTail()
   },
 )
+
+it('truncates a partial first frame where append handles cannot be truncated', async () => {
+  await buildArchive()
+  appendFileSync(archivePath() + '.frames', 'partial')
+  writeFileSync(file(), jsonl(first))
+  await withAppendHandlesUntruncatable(() => buildArchive())
+  expectHealthy([first])
+  expectNoTail()
+})
 
 it('cannot truncate an active writer’s uncommitted bytes', async () => {
   writeFileSync(file(), jsonl(first))
@@ -135,7 +170,7 @@ it.each(['partial', 'flush'])('retries interrupted v4 migration at %s', async po
   const recovered = new DatabaseSync(path)
   expect(recovered.prepare('PRAGMA user_version').get()!.user_version).toBe(4)
   recovered.close()
-  await buildArchive()
+  await withAppendHandlesUntruncatable(() => buildArchive())
   expectHealthy([first])
   expectNoTail()
 })
