@@ -998,7 +998,7 @@ storeCommand
     assertFormat(opts.format, ['text', 'json'], 'store build')
     assertStoreProvider(opts.provider)
     await runStore(opts.format, s => s.buildStore(opts.provider, { full: opts.full === true }),
-      r => `${r.mode} build: ${r.calls} calls, ${r.days} days in ${r.seconds}s, ${r.importedDays} days (${r.importedCalls} calls) imported from the daily cache -> ${r.path}`)
+      r => `${r.mode} build: ${r.calls} calls, ${r.days} days in ${r.seconds}s, ${r.importedDays} days (${r.importedCalls} calls) taken from the daily cache, ${r.importedWithStoredCalls} of them with some calls stored, ${r.currentAboveSaved} days above their saved figure -> ${r.path}`)
   })
 
 storeCommand

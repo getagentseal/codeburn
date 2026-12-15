@@ -14,7 +14,7 @@ import { DAILY_CACHE_VERSION, dailyCachePath, toDateString, type DailyEntry } fr
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 
 const APPLICATION_ID = 1128420145
-const SCHEMA_VERSION = 3
+const SCHEMA_VERSION = 4
 const BUSY_TIMEOUT_MS = 120_000
 
 type Row = Record<string, unknown>
@@ -158,11 +158,22 @@ CREATE TABLE days (
   day TEXT NOT NULL,
   calls INTEGER NOT NULL DEFAULT 0,
   cost REAL NOT NULL DEFAULT 0,
-  input_tokens INTEGER NOT NULL DEFAULT 0,
-  output_tokens INTEGER NOT NULL DEFAULT 0,
-  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cache_read_tokens INTEGER,
+  cache_write_tokens INTEGER,
   state TEXT NOT NULL CHECK (state IN ('current', 'pending', 'imported')),
+  PRIMARY KEY (provider, day)
+) WITHOUT ROWID;
+CREATE TABLE saved_days (
+  provider TEXT NOT NULL,
+  day TEXT NOT NULL,
+  calls INTEGER NOT NULL,
+  cost REAL NOT NULL,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cache_read_tokens INTEGER,
+  cache_write_tokens INTEGER,
   PRIMARY KEY (provider, day)
 ) WITHOUT ROWID;
 `
@@ -209,18 +220,64 @@ async function sourceRoots(): Promise<string> {
   return JSON.stringify({ config: await getClaudeConfigDirs(), desktop: getDesktopSessionsDirs() })
 }
 
-/// Same-day re-sum of pending days from the calls the store holds.
-function resumPending(db: Db): void {
-  db.exec(`INSERT OR REPLACE INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state)
-    SELECT c.provider, c.day, SUM(c.weight), SUM(c.cost), SUM(c.input_tokens), SUM(c.output_tokens), SUM(c.cache_read_tokens), SUM(c.cache_write_tokens), 'current'
-    FROM calls c JOIN days d ON d.provider = c.provider AND d.day = c.day AND d.state = 'pending'
-    GROUP BY c.provider, c.day`)
-  db.exec("DELETE FROM days WHERE state = 'pending'")
+const SETTLE_DAYS = 7
+
+/// Day rows from the stored calls and the daily cache's saved Claude figures,
+/// by the rule `report` applies when it merges the two: a past day takes the
+/// saved figure when no call of it is stored, or when fewer calls are stored
+/// than were saved and the day is older than the settle window; otherwise the
+/// stored calls make the day. Every `pending` day and every day in [from, to]
+/// is rebuilt.
+function deriveDays(db: Db, provider: string, from: string, to: string): void {
+  const now = new Date()
+  const today = toDateString(now)
+  const cutoff = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - SETTLE_DAYS))
+  const target = `SELECT day FROM days WHERE provider = :p AND (state = 'pending' OR day BETWEEN :from AND :to)
+    UNION SELECT day FROM calls WHERE provider = :p AND day BETWEEN :from AND :to
+    UNION SELECT day FROM saved_days WHERE provider = :p AND day BETWEEN :from AND :to`
+  db.prepare(`CREATE TEMP TABLE IF NOT EXISTS target_days (day TEXT PRIMARY KEY)`).run()
+  db.prepare('DELETE FROM temp.target_days').run()
+  db.prepare(`INSERT INTO temp.target_days ${target}`).run({ p: provider, from, to })
+  db.prepare('DELETE FROM days WHERE provider = :p AND day IN (SELECT day FROM temp.target_days)').run({ p: provider })
+  db.prepare(`INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state)
+    SELECT :p, t.day,
+      CASE WHEN imp THEN s.calls ELSE c.calls END, CASE WHEN imp THEN s.cost ELSE c.cost END,
+      CASE WHEN imp THEN s.input_tokens ELSE c.input_tokens END, CASE WHEN imp THEN s.output_tokens ELSE c.output_tokens END,
+      CASE WHEN imp THEN s.cache_read_tokens ELSE c.cache_read_tokens END, CASE WHEN imp THEN s.cache_write_tokens ELSE c.cache_write_tokens END,
+      CASE WHEN imp THEN 'imported' ELSE 'current' END
+    FROM (
+      SELECT t.day AS day, s.day IS NOT NULL AND t.day < :today AND (c.day IS NULL OR (c.calls < s.calls AND t.day < :cutoff)) AS imp
+      FROM temp.target_days t
+      LEFT JOIN saved_days s ON s.provider = :p AND s.day = t.day
+      LEFT JOIN (SELECT day, SUM(weight) AS calls FROM calls WHERE provider = :p GROUP BY day) c ON c.day = t.day
+    ) t
+    LEFT JOIN saved_days s ON s.provider = :p AND s.day = t.day
+    LEFT JOIN (SELECT day, SUM(weight) AS calls, SUM(cost) AS cost, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+      SUM(cache_read_tokens) AS cache_read_tokens, SUM(cache_write_tokens) AS cache_write_tokens FROM calls WHERE provider = :p GROUP BY day) c ON c.day = t.day
+    WHERE imp OR c.day IS NOT NULL`).run({ p: provider, today, cutoff })
+}
+
+function finishPending(db: Db): void {
+  for (const row of db.prepare("SELECT DISTINCT provider FROM days WHERE state = 'pending'").all()) deriveDays(db, String(row['provider']), '', '')
 }
 
 export type BuildResult = {
   path: string; created: boolean; filesRead: number; calls: number; days: number; seconds: number; mode: 'full' | 'incremental'
-  importedDays: number; importedCalls: number
+} & ImportCounts
+
+type ImportCounts = { importedDays: number; importedCalls: number; importedWithStoredCalls: number; currentAboveSaved: number }
+
+function importCounts(db: Db, provider: string): ImportCounts {
+  const r = db.prepare(`SELECT
+      count(*) FILTER (WHERE d.state = 'imported') AS imported,
+      coalesce(sum(d.calls) FILTER (WHERE d.state = 'imported'), 0) AS importedCalls,
+      count(*) FILTER (WHERE d.state = 'imported' AND c.calls > 0) AS partial,
+      count(*) FILTER (WHERE d.state = 'current' AND s.calls IS NOT NULL AND d.calls > s.calls) AS above
+    FROM days d
+    LEFT JOIN saved_days s ON s.provider = d.provider AND s.day = d.day
+    LEFT JOIN (SELECT day, SUM(weight) AS calls FROM calls WHERE provider = :p GROUP BY day) c ON c.day = d.day
+    WHERE d.provider = :p`).get({ p: provider })
+  return { importedDays: Number(r?.['imported']), importedCalls: Number(r?.['importedCalls']), importedWithStoredCalls: Number(r?.['partial']), currentAboveSaved: Number(r?.['above']) }
 }
 
 const MAX_INCREMENTAL_GAP_DAYS = 7
@@ -273,7 +330,7 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
     throw new StoreError('the parse did not see the complete history (a source was skipped or another CodeBurn holds the session cache); nothing was written, run again')
   }
   const { rows, movable, sessions } = collectRows(projects, provider, fromDay, priceKey)
-  const imported = fromDay ? [] : importableDays(provider, tz)
+  const saved = fromDay ? [] : savedDays(provider, tz)
 
   const db = openRaw(path, false)
   try {
@@ -294,21 +351,20 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
         db.exec(`PRAGMA application_id = ${APPLICATION_ID}`)
         setMeta(db, { schema_version: String(SCHEMA_VERSION) })
       }
-      resumPending(db)
+      finishPending(db)
       if (fromDay) {
         replaceFrom(db, provider, fromDay, rows, movable)
-        resumPending(db)
+        deriveDays(db, provider, fromDay, '9999-12-31')
       } else {
         db.prepare('DELETE FROM calls WHERE provider = ?').run(provider)
         db.prepare('DELETE FROM days WHERE provider = ?').run(provider)
+        db.prepare('DELETE FROM saved_days WHERE provider = ?').run(provider)
         const insert = db.prepare(INSERT_CALL)
         for (const r of rows) insert.run(...r)
-        db.prepare(`INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state)
-          SELECT provider, day, SUM(weight), SUM(cost), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens), 'current'
-          FROM calls WHERE provider = ? GROUP BY provider, day`).run(provider)
-        const imp = db.prepare(`INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'imported') ON CONFLICT (provider, day) DO NOTHING`)
-        for (const d of imported) imp.run(provider, d.day, d.calls, d.cost, d.inputTokens, d.outputTokens, d.cacheReadTokens, d.cacheWriteTokens)
+        const save = db.prepare(`INSERT INTO saved_days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        for (const d of saved) save.run(provider, d.day, d.calls, d.cost, d.inputTokens, d.outputTokens, d.cacheReadTokens, d.cacheWriteTokens)
+        deriveDays(db, provider, '', '9999-12-31')
       }
       setMeta(db, {
         generation: String(Number(nowFound.kind === 'ours' ? nowFound.generation : 0) + 1),
@@ -321,8 +377,7 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
     })
     const result = inRead(db, () => {
       const days = Number(db.prepare("SELECT count(*) AS n FROM days WHERE provider = ? AND state != 'imported' AND (? IS NULL OR day >= ?)").get(provider, fromDay, fromDay)?.['n'])
-      const imp = db.prepare("SELECT count(*) AS n, coalesce(sum(calls), 0) AS c FROM days WHERE provider = ? AND state = 'imported'").get(provider)
-      return { days, importedDays: Number(imp?.['n']), importedCalls: Number(imp?.['c']) }
+      return { days, ...importCounts(db, provider) }
     })
     return {
       path, created: found.kind !== 'ours', filesRead: sessions, calls: rows.length,
@@ -384,9 +439,8 @@ function collectRows(projects: Awaited<ReturnType<typeof parseAllSessions>>, pro
 
 function replaceFrom(db: Db, provider: string, fromDay: string, rows: unknown[][], movable: boolean[]): void {
   db.prepare('DELETE FROM calls WHERE provider = ? AND day >= ?').run(provider, fromDay)
-  db.prepare("UPDATE days SET state = 'pending' WHERE provider = ? AND day >= ? AND state = 'current'").run(provider, fromDay)
   const earlier = db.prepare('SELECT day FROM calls WHERE provider = ? AND dedup_key = ? AND day < ?')
-  const markPending = db.prepare("UPDATE days SET state = 'pending' WHERE provider = ? AND day = ? AND state = 'current'")
+  const markPending = db.prepare("UPDATE days SET state = 'pending' WHERE provider = ? AND day = ?")
   const insert = db.prepare(INSERT_CALL)
   const remove = db.prepare('DELETE FROM calls WHERE provider = ? AND dedup_key = ? AND day = ?')
   // A call the parse places once, inside the replaced days, wins over a copy
@@ -400,16 +454,15 @@ function replaceFrom(db: Db, provider: string, fromDay: string, rows: unknown[][
     }
     insert.run(...r)
   }
-  db.prepare(`INSERT INTO days (provider, day, state) SELECT DISTINCT provider, day, 'pending' FROM calls WHERE provider = ? AND day >= ?
-    ON CONFLICT (provider, day) DO UPDATE SET state = 'pending' WHERE state IN ('current', 'imported')`).run(provider, fromDay)
 }
 
-type ImportDay = { day: string; calls: number; cost: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }
+type SavedDay = { day: string; calls: number; cost: number; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null }
 
-/// Days the daily cache remembers, read straight from the current-version file
-/// (never written). The cache must name the same time zone, and only a provider
-/// slice with its token breakdown can be split off the day exactly.
-function importableDays(provider: string, tz: string): ImportDay[] {
+/// The provider's saved figure for each day the daily cache remembers, read
+/// straight from the current-version file (never written), which must name the
+/// same time zone. Slices adopted from caches older than v14 hold calls and cost
+/// but no token counts; those stay null.
+function savedDays(provider: string, tz: string): SavedDay[] {
   let cache: { version?: unknown; tzKey?: unknown; days?: unknown }
   try {
     cache = JSON.parse(readFileSync(dailyCachePath(), 'utf-8')) as typeof cache
@@ -417,13 +470,15 @@ function importableDays(provider: string, tz: string): ImportDay[] {
     return []
   }
   if (cache.version !== DAILY_CACHE_VERSION || cache.tzKey !== tz || !Array.isArray(cache.days)) return []
-  const out: ImportDay[] = []
+  const out: SavedDay[] = []
   for (const day of cache.days as DailyEntry[]) {
     const s = day?.providers && Object.hasOwn(day.providers, provider) ? day.providers[provider] : undefined
-    if (!s || typeof day.date !== 'string' || s.inputTokens === undefined || s.outputTokens === undefined
-      || s.cacheReadTokens === undefined || s.cacheWriteTokens === undefined) continue
+    if (!s || typeof day.date !== 'string' || typeof s.calls !== 'number' || typeof s.cost !== 'number') continue
     if (s.calls === 0 && s.cost === 0) continue
-    out.push({ day: day.date, calls: s.calls, cost: s.cost, inputTokens: s.inputTokens, outputTokens: s.outputTokens, cacheReadTokens: s.cacheReadTokens, cacheWriteTokens: s.cacheWriteTokens })
+    out.push({
+      day: day.date, calls: s.calls, cost: s.cost,
+      inputTokens: s.inputTokens ?? null, outputTokens: s.outputTokens ?? null, cacheReadTokens: s.cacheReadTokens ?? null, cacheWriteTokens: s.cacheWriteTokens ?? null,
+    })
   }
   return out
 }
@@ -460,8 +515,7 @@ export async function repriceStore(provider: string) {
         if (cost !== Number(r['cost'])) changed++
         update.run(cost, priceKey, r['id'])
       }
-      db.prepare(`UPDATE days SET state = 'pending' WHERE provider = ? AND state = 'current'`).run(provider)
-      resumPending(db)
+      deriveDays(db, provider, '', '9999-12-31')
       setMeta(db, { generation: String(Number(meta['generation'] ?? 0) + 1), price_key: priceKey, settings_key: getDailyCacheConfigHash() })
       return { calls: rows.length, changed, kept, fromPriceKey: meta['price_key'] ?? null }
     })
@@ -471,7 +525,9 @@ export async function repriceStore(provider: string) {
   }
 }
 
-type DayRow = { date: string; calls: number; cost: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; state: string }
+type DayRow = { date: string; calls: number; cost: number; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null; state: string }
+
+const tokens = (v: unknown): number | null => v == null ? null : Number(v)
 
 export function readDays(provider: string, fromDay: string, toDay: string, convert: (usd: number) => number) {
   const path = storePath()
@@ -488,20 +544,21 @@ export function readDays(provider: string, fromDay: string, toDay: string, conve
         date: String(r['day']),
         calls: Number(r['calls']),
         cost: convert(Number(r['cost'])),
-        inputTokens: Number(r['input_tokens']),
-        outputTokens: Number(r['output_tokens']),
-        cacheReadTokens: Number(r['cache_read_tokens']),
-        cacheWriteTokens: Number(r['cache_write_tokens']),
+        inputTokens: tokens(r['input_tokens']),
+        outputTokens: tokens(r['output_tokens']),
+        cacheReadTokens: tokens(r['cache_read_tokens']),
+        cacheWriteTokens: tokens(r['cache_write_tokens']),
         state: String(r['state']),
       }))
-      const totals = { calls: 0, cost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, pendingDays: 0, importedDays: 0, importedCalls: 0 }
+      const totals = { calls: 0, cost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, pendingDays: 0, importedDays: 0, importedCalls: 0, daysWithoutTokens: 0 }
       for (const d of days) {
         totals.calls += d.calls
         totals.cost += d.cost
-        totals.inputTokens += d.inputTokens
-        totals.outputTokens += d.outputTokens
-        totals.cacheReadTokens += d.cacheReadTokens
-        totals.cacheWriteTokens += d.cacheWriteTokens
+        totals.inputTokens += d.inputTokens ?? 0
+        totals.outputTokens += d.outputTokens ?? 0
+        totals.cacheReadTokens += d.cacheReadTokens ?? 0
+        totals.cacheWriteTokens += d.cacheWriteTokens ?? 0
+        if (d.inputTokens === null) totals.daysWithoutTokens++
         if (d.state === 'pending') totals.pendingDays++
         if (d.state === 'imported') { totals.importedDays++; totals.importedCalls += d.calls }
       }
@@ -532,7 +589,6 @@ export function storeStatus() {
           seconds: meta[`last_build_seconds:${p}`] !== undefined ? Number(meta[`last_build_seconds:${p}`]) : null,
         }
       }
-      const imp = db.prepare("SELECT count(*) AS n, coalesce(sum(calls), 0) AS c FROM days WHERE state = 'imported'").get()
       return {
         path,
         bytes: fileBytes(path),
@@ -543,8 +599,7 @@ export function storeStatus() {
         tables: { meta: count('meta'), calls: count('calls'), days: count('days') },
         lastBuild,
         pendingDays: Number(db.prepare("SELECT count(*) AS n FROM days WHERE state = 'pending'").get()?.['n']),
-        importedDays: Number(imp?.['n']),
-        importedCalls: Number(imp?.['c']),
+        imports: Object.fromEntries(Object.keys(lastBuild).map(p => [p, importCounts(db, p)])),
       }
     })
   } finally {

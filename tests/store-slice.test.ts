@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdir, utimes, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, readdir, utimes, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -94,11 +94,11 @@ async function baseHome(): Promise<Ctx> {
 type ReportJson = { daily: { date: string; calls: number; cost: number }[] }
 type DaysJson = {
   complete: boolean
-  days: { date: string; calls: number; cost: number; inputTokens: number; state: string }[]
-  totals: { calls: number; cost: number; pendingDays: number; importedDays: number; importedCalls: number }
+  days: { date: string; calls: number; cost: number; inputTokens: number | null; state: string }[]
+  totals: { calls: number; cost: number; pendingDays: number; importedDays: number; importedCalls: number; daysWithoutTokens: number }
   store: { path: string; calls: number }
 }
-type BuildJson = { path: string; created: boolean; calls: number; days: number; mode: string; importedDays: number; importedCalls: number }
+type BuildJson = { path: string; created: boolean; calls: number; days: number; mode: string; importedDays: number; importedCalls: number; importedWithStoredCalls: number; currentAboveSaved: number }
 
 const build = (ctx: Ctx, cache: string, ...extra: string[]) => json<BuildJson>(cli(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json', ...extra], cache))
 const lifetime = (ctx: Ctx, cache: string) => json<DaysJson>(cli(ctx, ['store', 'days', '--provider', 'claude', '--format', 'json', '--period', 'lifetime'], cache))
@@ -152,7 +152,7 @@ describe('codeburn store (experimental)', () => {
     expect(build(ctx, cache)).toMatchObject({ created: false, mode: 'incremental' })
     expect(lifetime(ctx, cache).days).toEqual(before.days)
     const status = json<{ tables: { calls: number }; pendingDays: number; schemaVersion: number }>(cli(ctx, ['store', 'status', '--format', 'json'], cache))
-    expect(status).toMatchObject({ tables: { calls: 5 }, pendingDays: 0, schemaVersion: 3, generation: 2 })
+    expect(status).toMatchObject({ tables: { calls: 5 }, pendingDays: 0, schemaVersion: 4, generation: 2 })
   })
 
   it('an incremental build after appending calls equals a fresh full build', async () => {
@@ -530,6 +530,56 @@ describe('codeburn store (experimental)', () => {
     expect(after.days.map(d => d.state)).toEqual(['imported', 'imported', 'current'])
     expect(after.days.map(d => [d.date, d.calls, d.inputTokens])).toEqual(before.days.map(d => [d.date, d.calls, d.inputTokens]))
     for (const [i, d] of after.days.entries()) expect(Math.abs(d.cost - before.days[i]!.cost)).toBeLessThan(1e-9)
+    expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
+  })
+
+  it('a saved day without token counts is imported with its calls and cost and null tokens', async () => {
+    const ctx = await newHome()
+    await writeFile(join(ctx.projectDir, 'old.jsonl'), turn('s1', `${utcDaysAgo(20)}T10:00:00Z`))
+    await writeFile(join(ctx.projectDir, 'new.jsonl'), turn('s2', `${utcDaysAgo(5)}T10:00:00Z`))
+    const cache = join(ctx.home, 'c')
+    expect(cli(ctx, ['report', '--format', 'json', '--period', 'lifetime'], cache).status).toBe(0)
+    await rm(join(ctx.projectDir, 'old.jsonl'))
+    const file = join(cache, (await readdir(cache)).filter(n => /^daily-cache\.v\d+\.json$/.test(n)).sort().at(-1)!)
+    const saved = JSON.parse(await readFile(file, 'utf-8')) as { days: { providers: Record<string, Record<string, unknown>> }[] }
+    for (const day of saved.days) {
+      const slice = day.providers['claude']
+      if (slice) for (const k of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'models', 'categories']) delete slice[k]
+    }
+    await writeFile(file, JSON.stringify(saved))
+    expect(build(ctx, cache)).toMatchObject({ importedDays: 1, importedCalls: 1 })
+    const days = lifetime(ctx, cache)
+    expect(days.days[0]).toMatchObject({ state: 'imported', calls: 1, inputTokens: null })
+    expect(days.totals.daysWithoutTokens).toBe(1)
+    expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
+  })
+
+  it('a settled day whose logs are partly gone keeps its saved total until its calls are back', async () => {
+    const ctx = await newHome()
+    const east = Number(TZ === 'UTC' ? 0 : -Number(TZ.slice(7)))
+    const localToday = new Date(Date.now() + east * 3600_000).toISOString().slice(0, 10)
+    const localNoon = (offsetDays: number) => new Date(Date.parse(`${localToday}T12:00:00Z`) + offsetDays * 86_400_000 - east * 3600_000).toISOString()
+    const day = new Date(Date.parse(`${localToday}T00:00:00Z`) - 8 * 86_400_000).toISOString().slice(0, 10)
+    const partB = turn('s2', localNoon(-8), 'claude-opus-4-1')
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), turn('s1', localNoon(-8)) + turn('s1', localNoon(0)))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), partB)
+    const cache = join(ctx.home, 'c')
+    expect(cli(ctx, ['report', '--format', 'json', '--period', 'lifetime'], cache).status).toBe(0)
+    await rm(join(ctx.projectDir, 'b.jsonl'))
+    expect(build(ctx, cache)).toMatchObject({ importedDays: 1, importedCalls: 2, importedWithStoredCalls: 1 })
+    const saved = lifetime(ctx, cache).days.find(d => d.date === day)!
+    expect(saved).toMatchObject({ state: 'imported', calls: 2 })
+    expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
+
+    const setBack = () => sql(cache, `UPDATE meta SET value = '${new Date(Date.parse(`${localToday}T00:00:00Z`) - 7 * 86_400_000).toISOString().slice(0, 10)}' WHERE key = 'last_build_day:claude'`)
+    setBack()
+    expect(build(ctx, cache).mode).toBe('incremental')
+    expect(lifetime(ctx, cache).days.find(d => d.date === day)).toEqual(saved)
+
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), partB)
+    setBack()
+    expect(build(ctx, cache).mode).toBe('incremental')
+    expect(lifetime(ctx, cache).days.find(d => d.date === day)).toMatchObject({ state: 'current', calls: 2 })
     expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
   })
 
