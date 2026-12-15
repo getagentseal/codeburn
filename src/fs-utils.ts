@@ -127,6 +127,8 @@ type ReadSessionLinesOptions = {
   // yet, just before it is yielded.
   byteOffsetTracker?: { lastCompleteLineOffset: number; unterminatedLineEnd?: number }
   maxBytes?: number
+  // whole is set true only once the file was read to its end without error.
+  completion?: { whole: boolean }
 }
 
 export function readSessionLines(
@@ -144,6 +146,7 @@ export async function* readSessionLines(
   shouldSkipHead?: (head: string) => boolean,
   options: ReadSessionLinesOptions = {},
 ): AsyncGenerator<SessionLine> {
+  if (options.completion) options.completion.whole = false
   let size: number
   try {
     size = (await stat(filePath)).size
@@ -264,6 +267,7 @@ export async function* readSessionLines(
         yield formatLine(buf, lineLen)
       }
     }
+    if (options.completion) options.completion.whole = true
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code ?? 'unknown'
     // A truncated .zst decodes up to the damage and would pass for a whole session.

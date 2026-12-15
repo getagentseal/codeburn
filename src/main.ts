@@ -999,7 +999,7 @@ storeCommand
     assertFormat(opts.format, ['text', 'json'], 'store build')
     assertStoreProvider(opts.provider)
     const maxSeconds = opts.maxSeconds === undefined ? undefined : Number(opts.maxSeconds)
-    if (maxSeconds !== undefined && !(maxSeconds >= 0)) {
+    if (maxSeconds !== undefined && (String(opts.maxSeconds).trim() === '' || !Number.isFinite(maxSeconds) || maxSeconds < 0)) {
       process.stderr.write('codeburn store: --max-seconds must be a number of seconds\n')
       process.exit(1)
     }

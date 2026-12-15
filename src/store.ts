@@ -1,7 +1,6 @@
 import { createRequire } from 'node:module'
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
-import { open, stat } from 'node:fs/promises'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
@@ -13,15 +12,15 @@ import { billableOutputTokens, calculateCost, calculateLocalModelSavings, getMod
 import type { Speed } from './types.js'
 import { getDailyCacheConfigHash } from './usage-aggregator.js'
 import { DAILY_CACHE_VERSION, dailyCachePath, toDateString, type DailyEntry } from './daily-cache.js'
-import { claude } from './providers/claude.js'
+import { claude, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { readConfig } from './config.js'
 
 const APPLICATION_ID = 1128420145
-const SCHEMA_VERSION = 5
+const SCHEMA_VERSION = 6
 const BUSY_TIMEOUT_MS = 120_000
 const PROVIDER = 'claude'
 const DERIVE_EVERY_MS = 2_000
-const HEAD_BYTES = 4096
+const REPRICE_BATCH = 5_000
 
 type Row = Record<string, unknown>
 type Statement = { run(...params: unknown[]): unknown; all(...params: unknown[]): Row[]; get(...params: unknown[]): Row | undefined }
@@ -134,15 +133,15 @@ const SCHEMA = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE files (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  path TEXT NOT NULL UNIQUE,
+  path TEXT NOT NULL,
+  root TEXT NOT NULL,
   seen_dev INTEGER, seen_ino INTEGER, seen_mtime REAL, seen_size INTEGER,
   read_dev INTEGER, read_ino INTEGER, read_mtime REAL, read_size INTEGER,
-  head TEXT,
   read_at TEXT,
   failed_at TEXT,
-  gone_at TEXT,
-  renamed_from TEXT
+  gone_at TEXT
 );
+CREATE UNIQUE INDEX files_live_path ON files (path) WHERE gone_at IS NULL;
 CREATE TABLE calls (
   id INTEGER PRIMARY KEY,
   file_id INTEGER NOT NULL,
@@ -171,6 +170,7 @@ CREATE TABLE calls (
 CREATE UNIQUE INDEX calls_file_key ON calls (file_id, dedup_key);
 CREATE INDEX calls_claims ON calls (provider, claim_key, file_id);
 CREATE INDEX calls_provider_day ON calls (provider, day);
+CREATE INDEX calls_idless ON calls (file_id) WHERE idless = 1;
 CREATE TABLE days (
   provider TEXT NOT NULL,
   day TEXT NOT NULL,
@@ -180,6 +180,7 @@ CREATE TABLE days (
   output_tokens INTEGER,
   cache_read_tokens INTEGER,
   cache_write_tokens INTEGER,
+  copies INTEGER NOT NULL DEFAULT 0,
   disputed INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL CHECK (state IN ('current', 'pending', 'imported')),
   PRIMARY KEY (provider, day)
@@ -203,16 +204,25 @@ const INSERT_CALL = `INSERT INTO calls (file_id, provider, dedup_key, claim_key,
 
 /// A message belongs to the file with the lowest id among the files holding
 /// its id, and every row that file has for it counts (advisor calls included).
-/// An id-less call always counts, unless a gone file with a lower id holds the
-/// same key with the same tokens: then it is a restored copy of that call.
-const COUNTED = `(CASE WHEN c.idless = 1
-  THEN NOT EXISTS (SELECT 1 FROM calls g JOIN files gf ON gf.id = g.file_id WHERE g.provider = c.provider AND g.claim_key = c.claim_key
-    AND g.file_id < c.file_id AND gf.gone_at IS NOT NULL AND g.input_tokens = c.input_tokens AND g.output_tokens = c.output_tokens
-    AND g.cache_read_tokens = c.cache_read_tokens AND g.cache_write_tokens = c.cache_write_tokens)
-  ELSE c.file_id = (SELECT min(m.file_id) FROM calls m WHERE m.provider = c.provider AND m.claim_key = c.claim_key) END)`
+/// A call without a message id always counts.
+const COUNTED = `(c.idless = 1 OR c.file_id = (SELECT min(m.file_id) FROM calls m WHERE m.provider = c.provider AND m.claim_key = c.claim_key))`
 
-/// Every statement the per-file write and the day derive run against `calls`;
-/// each reaches rows through an index on the file, keys or days it names.
+const SAME = (a: string, b: string) => `${a}.input_tokens = ${b}.input_tokens AND ${a}.output_tokens = ${b}.output_tokens AND ${a}.reasoning_tokens = ${b}.reasoning_tokens
+  AND ${a}.cache_read_tokens = ${b}.cache_read_tokens AND ${a}.cache_write_tokens = ${b}.cache_write_tokens
+  AND ${a}.cache_write_1h_tokens = ${b}.cache_write_1h_tokens AND ${a}.web_search_requests = ${b}.web_search_requests AND ${a}.cost = ${b}.cost`
+
+/// A counted row whose message another file holds differently: a row of the
+/// other copy has no equal row here, or this row has no equal row there.
+const DISPUTED = `(c.idless = 0 AND EXISTS (SELECT 1 FROM calls d WHERE d.provider = c.provider AND d.claim_key = c.claim_key AND d.file_id != c.file_id
+  AND (NOT EXISTS (SELECT 1 FROM calls e WHERE e.file_id = c.file_id AND e.dedup_key = d.dedup_key AND ${SAME('e', 'd')})
+    OR NOT EXISTS (SELECT 1 FROM calls e WHERE e.file_id = d.file_id AND e.dedup_key = c.dedup_key AND ${SAME('e', 'c')}))))`
+
+const UNREAD = `gone_at IS NULL AND (read_at IS NULL OR failed_at IS NOT NULL OR seen_ino IS NULL OR read_mtime IS NULL
+  OR read_dev IS NOT seen_dev OR read_ino IS NOT seen_ino OR read_mtime IS NOT seen_mtime OR read_size IS NOT seen_size)`
+
+/// Every statement the per-file write, the day derive, reprice and the readers
+/// run against `calls`; each reaches rows through an index on the file, keys or
+/// days it names, never a scan of the table.
 export const STORE_SQL = {
   fileKeys: 'INSERT OR IGNORE INTO temp.touched_keys SELECT claim_key FROM calls WHERE file_id = ?',
   markCopies: `INSERT INTO days (provider, day, state) SELECT DISTINCT :p, c.day, 'pending'
@@ -221,28 +231,28 @@ export const STORE_SQL = {
   deleteFile: 'DELETE FROM calls WHERE file_id = ?',
   targetDays: "INSERT INTO temp.target_days SELECT day FROM days WHERE provider = :p AND state = 'pending'",
   clearDays: 'DELETE FROM days WHERE provider = :p AND day IN (SELECT day FROM temp.target_days)',
-  deriveDays: `INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, disputed, state)
+  deriveDays: `INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, copies, disputed, state)
     SELECT :p, day,
       CASE WHEN imp THEN l_calls ELSE c_calls END, CASE WHEN imp THEN l_cost ELSE c_cost END,
       CASE WHEN imp THEN l_input ELSE c_input END, CASE WHEN imp THEN l_output ELSE c_output END,
       CASE WHEN imp THEN l_read ELSE c_read END, CASE WHEN imp THEN l_write ELSE c_write END,
-      coalesce(disputed, 0), CASE WHEN imp THEN 'imported' ELSE 'current' END
+      coalesce(copies, 0), coalesce(disputed, 0), CASE WHEN imp THEN 'imported' ELSE 'current' END
     FROM (
-      SELECT t.day AS day, c.day AS c_day, c.disputed AS disputed,
+      SELECT t.day AS day, c.day AS c_day, c.disputed AS disputed, n.copies AS copies,
         l.calls AS l_calls, l.cost AS l_cost, l.input_tokens AS l_input, l.output_tokens AS l_output, l.cache_read_tokens AS l_read, l.cache_write_tokens AS l_write,
         c.calls AS c_calls, c.cost AS c_cost, c.input_tokens AS c_input, c.output_tokens AS c_output, c.cache_read_tokens AS c_read, c.cache_write_tokens AS c_write,
         l.day IS NOT NULL AND t.day <= :firstDay AND l.calls > coalesce(c.calls, 0) AS imp
       FROM temp.target_days t
       LEFT JOIN legacy_days l ON l.provider = :p AND l.day = t.day
       LEFT JOIN (SELECT c.day AS day, SUM(c.weight) AS calls, SUM(c.cost) AS cost, SUM(c.input_tokens) AS input_tokens, SUM(c.output_tokens) AS output_tokens,
-        SUM(c.cache_read_tokens) AS cache_read_tokens, SUM(c.cache_write_tokens) AS cache_write_tokens,
-        MAX(EXISTS (SELECT 1 FROM calls d WHERE d.provider = c.provider AND d.claim_key = c.claim_key AND d.dedup_key = c.dedup_key AND d.id != c.id
-          AND (d.input_tokens != c.input_tokens OR d.output_tokens != c.output_tokens OR d.reasoning_tokens != c.reasoning_tokens
-            OR d.cache_read_tokens != c.cache_read_tokens OR d.cache_write_tokens != c.cache_write_tokens
-            OR d.cache_write_1h_tokens != c.cache_write_1h_tokens OR d.web_search_requests != c.web_search_requests OR d.cost != c.cost))) AS disputed
+        SUM(c.cache_read_tokens) AS cache_read_tokens, SUM(c.cache_write_tokens) AS cache_write_tokens, MAX(${DISPUTED}) AS disputed
         FROM calls c WHERE c.provider = :p AND c.day IN (SELECT day FROM temp.target_days) AND ${COUNTED} GROUP BY c.day) c ON c.day = t.day
+      LEFT JOIN (SELECT c.day AS day, count(*) AS copies FROM calls c WHERE c.provider = :p AND c.day IN (SELECT day FROM temp.target_days) GROUP BY c.day) n ON n.day = t.day
     )
     WHERE imp OR c_day IS NOT NULL`,
+  repriceBatch: `SELECT c.id, c.model, c.ts, c.speed, c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_write_tokens,
+    c.cache_write_1h_tokens, c.web_search_requests, c.cost, c.repriceable FROM calls c WHERE c.id > ? ORDER BY c.id LIMIT ${REPRICE_BATCH}`,
+  idlessRows: 'SELECT count(*) AS n FROM calls c INDEXED BY calls_idless WHERE c.idless = 1',
 }
 
 function assertTimeZone(meta: Record<string, string>, provider: string): void {
@@ -270,7 +280,7 @@ type PriceInputs = { model: string; ts: string; input: number; output: number; c
 
 /// The token price the session cache serves for a call (cachedCallToApiCall):
 /// dated pricing model, plan discount, then local-model savings at $0. Null
-/// when the price list no longer prices the model.
+/// when the price list does not price the model.
 function tokenPrice(c: PriceInputs): number | null {
   if (calculateLocalModelSavings(c.model, c.input, c.output, c.cacheWrite, c.cacheRead, c.webSearch, c.speed, c.cacheWrite1h)) return 0
   const model = pricingModelAt(c.model, c.ts)
@@ -301,73 +311,42 @@ async function statFp(path: string): Promise<Fp | 'gone' | null> {
   }
 }
 
-const rowFp = (r: Row, prefix: 'seen' | 'read'): Fp | null => r[`${prefix}_ino`] == null ? null : {
+const FP_COLUMNS = ['dev', 'ino', 'mtime', 'size'] as const
+const rowFp = (r: Row, prefix: 'seen' | 'read'): Fp | null => FP_COLUMNS.some(k => r[`${prefix}_${k}`] == null) ? null : {
   dev: Number(r[`${prefix}_dev`]), ino: Number(r[`${prefix}_ino`]), mtime: Number(r[`${prefix}_mtime`]), size: Number(r[`${prefix}_size`]),
 }
 
+async function listable(dir: string, missingIsFine: boolean): Promise<boolean> {
+  try {
+    await readdir(dir)
+    return true
+  } catch (err) {
+    return missingIsFine && (err as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+}
+
+type Discovered = { path: string; root: string; fp: Fp | null }
+
 /// Discovery exactly as `report` walks Claude transcripts: config and Desktop
 /// project folders in provider order, each folder's files in collection order.
-async function discoverFiles(): Promise<string[]> {
+/// The walk reads a folder it cannot list as empty, so every root and project
+/// folder is listed once more here and the failures are counted.
+async function discoverFiles(): Promise<{ files: { path: string; root: string }[]; roots: Set<string>; unlistable: number }> {
   const sources = await claude.discoverSessions()
   if (sources.some(s => s.sourceKind === 'claude-desktop-ledger')) {
     throw new StoreError('Claude Desktop usage ledger files were found; ledger sources are not supported by the experimental store yet, nothing was written')
   }
-  const out: string[] = []
-  for (const s of sources) out.push(...await collectJsonlFiles(s.path))
-  return out
-}
-
-type FileParse = { rows: unknown[][]; head: string }
-
-async function readHead(path: string, length = HEAD_BYTES): Promise<string> {
-  const fh = await open(path, 'r')
-  try {
-    const buf = Buffer.alloc(length)
-    const { bytesRead } = await fh.read(buf, 0, length, 0)
-    return `${bytesRead}:${createHash('sha1').update(buf.subarray(0, bytesRead)).digest('hex')}`
-  } finally {
-    await fh.close()
+  const configDirs = await getClaudeConfigDirs()
+  const roots = new Set([...configDirs, ...getDesktopSessionsDirs(), ...sources.map(s => s.sourcePath ?? '')].filter(Boolean))
+  let unlistable = 0
+  for (const dir of configDirs) if (!await listable(join(dir, 'projects'), true)) unlistable++
+  for (const dir of getDesktopSessionsDirs()) if (!await listable(dir, true)) unlistable++
+  const files: { path: string; root: string }[] = []
+  for (const s of sources) {
+    if (!await listable(s.path, false)) unlistable++
+    for (const p of await collectJsonlFiles(s.path)) files.push({ path: p, root: s.sourcePath ?? '' })
   }
-}
-
-/// Squares discovery with what the store knows. A known file discovery did
-/// not return is gone only when its own stat says so; any other answer keeps it
-/// live (unreadable when the stat fails), since a failed folder listing reads
-/// as an empty one. A new path whose device and inode belong to a stored file
-/// now missing at its old path is that file renamed or moved: it keeps its id
-/// and rows. When its size or time changed, its first bytes must match too, so
-/// a reused inode is never taken for the old file.
-async function reconcileKnown(path: string, discovered: { path: string; fp: Fp | null }[]) {
-  const reader = openRaw(path, true)
-  let rows: Row[]
-  try {
-    rows = inRead(reader, () => reader.prepare('SELECT id, path, gone_at, read_at, read_dev, read_ino, read_mtime, read_size, head FROM files').all())
-  } finally {
-    reader.close()
-  }
-  const here = new Set(discovered.map(f => f.path))
-  const gone: string[] = []
-  for (const r of rows) {
-    const p = String(r['path'])
-    if (r['gone_at'] != null || here.has(p)) continue
-    const fp = await statFp(p)
-    if (fp === 'gone') { gone.push(p); continue }
-    discovered.push({ path: p, fp })
-    here.add(p)
-  }
-  const known = new Set(rows.map(r => String(r['path'])))
-  const missing = new Map<string, Row>()
-  for (const r of rows) if (r['read_at'] != null && !here.has(String(r['path']))) missing.set(`${r['read_dev']}:${r['read_ino']}`, r)
-  const renames: { id: number; from: string; to: string }[] = []
-  for (const f of discovered) {
-    if (!f.fp || known.has(f.path)) continue
-    const r = missing.get(`${f.fp.dev}:${f.fp.ino}`)
-    if (!r) continue
-    if (!sameFp(rowFp(r, 'read'), f.fp) && await readHead(f.path, Number(String(r['head']).split(':')[0])).catch(() => null) !== r['head']) continue
-    missing.delete(`${f.fp.dev}:${f.fp.ino}`)
-    renames.push({ id: Number(r['id']), from: String(r['path']), to: f.path })
-  }
-  return { renames, gone }
+  return { files, roots, unlistable }
 }
 
 /// Plan discounts change every stored price but live outside the price list key.
@@ -376,11 +355,16 @@ async function settingsKeyNow(): Promise<string> {
   return `${getDailyCacheConfigHash()}\u0002discounts=${JSON.stringify(Object.entries(discounts).sort())}`
 }
 
-/// One file's calls as `report` prices and dates them, keyed by message id;
-/// a key repeated inside the file gets a `#n` ordinal.
-async function parseFile(path: string, fileId: number, priceKey: string): Promise<FileParse> {
-  const head = await readHead(path)
-  const parsed = await parseClaudeFileFull(path, new Set())
+class PartialRead extends Error {}
+
+/// One file's calls as `report` prices and dates them. The message id is the
+/// claim; a key repeated inside the file gets a `#n` ordinal on its own key
+/// only. A read that did not reach the end of the file is refused.
+async function parseFile(path: string, fileId: number, priceKey: string): Promise<unknown[][]> {
+  const testMax = process.env['CODEBURN_STORE_TEST_MAX_BYTES']
+  const read = { whole: false, ...(testMax ? { maxBytes: Number(testMax) } : {}) }
+  const parsed = await parseClaudeFileFull(path, new Set(), read)
+  if (!read.whole) throw new PartialRead()
   const rows: unknown[][] = []
   const seen = new Map<string, number>()
   for (const turn of parsed?.turns ?? []) {
@@ -390,8 +374,11 @@ async function parseFile(path: string, fileId: number, priceKey: string): Promis
       const call = cachedCallToApiCall(cached)
       if (call.provider !== PROVIDER) continue
       const day = Number.isNaN(new Date(call.timestamp).getTime()) ? turnDay : dateKey(call.timestamp)
-      const repeat = seen.get(call.deduplicationKey) ?? 0
-      seen.set(call.deduplicationKey, repeat + 1)
+      const raw = call.deduplicationKey
+      const repeat = seen.get(raw) ?? 0
+      seen.set(raw, repeat + 1)
+      const key = repeat === 0 ? raw : `${raw}#${repeat}`
+      const idless = raw.startsWith('claude:')
       const u = call.usage
       const inputs: PriceInputs = {
         model: call.model, ts: call.timestamp, input: u.inputTokens,
@@ -400,31 +387,41 @@ async function parseFile(path: string, fileId: number, priceKey: string): Promis
         cacheWrite1h: call.cacheCreationOneHourTokens ?? 0, webSearch: u.webSearchRequests, speed: call.speed, provider: call.provider,
       }
       const recorded = call.costBasis === 'recorded' || call.costBasis === 'included'
-      const repriceable = !recorded && tokenPrice(inputs) === call.costUSD ? 1 : 0
-      const key = repeat === 0 ? call.deduplicationKey : `${call.deduplicationKey}#${repeat}`
-      const idless = key.startsWith('claude:')
+      const price = recorded ? undefined : tokenPrice(inputs)
+      const repriceable = !recorded && (price === null || price === call.costUSD) ? 1 : 0
       rows.push([
-        fileId, call.provider, key, idless ? key : key.replace(/:advisor:\d+$/, ''), idless ? 1 : 0, turn.sessionId ?? '', day, call.timestamp, call.model, call.speed,
+        fileId, call.provider, key, idless ? key : raw.replace(/:advisor:\d+$/, ''), idless ? 1 : 0, turn.sessionId ?? '', day, call.timestamp, call.model, call.speed,
         inputs.input, inputs.output, u.reasoningTokens, inputs.cacheRead, inputs.cacheWrite, inputs.cacheWrite1h, inputs.webSearch,
         behavioralCallWeight(call), call.costUSD, call.costBasis ?? null, repriceable, priceKey,
       ])
     }
   }
-  return { rows, head }
+  return rows
 }
 
 export type BuildResult = {
   path: string; created: boolean; mode: 'full' | 'incremental'
-  filesFound: number; filesRead: number; filesSkipped: number; filesGone: number; filesMoved: number; filesUnreadable: number
-  unreadFiles: number; stopped: boolean; secondsOverLimit: number; calls: number; daysDerived: number; legacyDays: number; repriced: boolean; seconds: number
+  filesFound: number; filesRead: number; filesSkipped: number; filesGone: number; filesUnreadable: number; filesTakenByAnotherBuild: number
+  unlistableFolders: number; unreadFiles: number; stopped: boolean; secondsOverLimit: number; calls: number; daysDerived: number; legacyDays: number; repriced: boolean; seconds: number
+}
+
+const changedUnderneath = () => new StoreError('prices or settings changed while building; nothing more was written, run again')
+
+async function testPause(): Promise<void> {
+  const dir = process.env['CODEBURN_STORE_TEST_PAUSE']
+  if (!dir) return
+  writeFileSync(join(dir, `parsed-${process.pid}`), '')
+  while (!existsSync(join(dir, `go-${process.pid}`))) await new Promise(r => setTimeout(r, 25))
 }
 
 /// Fills the store file by file. Discovery hands every new path an id in
 /// discovery order before anything is read; files are then read newest first,
 /// each parsed with no lock held and written in its own short transaction that
-/// replaces exactly that file's rows. Days touched are marked pending and
-/// re-derived every few seconds and at every stop. Vanished files keep their
-/// rows. A stop, a kill or a crash leaves the unread files for the next build.
+/// replaces exactly that file's rows, and only if the file's row still holds
+/// what the plan saw (otherwise another build handled it). Days touched are
+/// marked pending and re-derived every few seconds and at every stop. Vanished
+/// files keep their rows. A stop, a kill or a crash leaves the unread files for
+/// the next build.
 export async function buildStore(provider: string, opts: { full?: boolean; maxSeconds?: number } = {}): Promise<BuildResult> {
   const started = performance.now()
   const elapsed = () => (performance.now() - started) / 1000
@@ -432,19 +429,40 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
   await loadPricing()
   const found = inspectPath(path)
   refuseOtherVersion(found, path)
-  if (found.kind === 'ours') {
-    const reader = openRaw(path, true)
-    try { assertTimeZone(inRead(reader, () => readMeta(reader)), provider) } finally { reader.close() }
-  }
   const tz = timeZoneKey()
   const priceKey = getPricingGenerationKey()
   const settingsKey = await settingsKeyNow()
 
-  const paths = await discoverFiles()
-  const fps = await Promise.all(paths.map(statFp))
-  const discovered = paths.flatMap((p, i) => fps[i] === 'gone' ? [] : [{ path: p, fp: fps[i] as Fp | null }])
+  const { files: listed, roots, unlistable } = await discoverFiles()
+  const fps = await Promise.all(listed.map(f => statFp(f.path)))
+  const discovered: Discovered[] = listed.flatMap((f, i) => fps[i] === 'gone' ? [] : [{ ...f, fp: fps[i] as Fp | null }])
 
-  const { renames, gone } = found.kind === 'ours' ? await reconcileKnown(path, discovered) : { renames: [], gone: [] }
+  const gone: string[] = []
+  if (found.kind === 'ours') {
+    const reader = openRaw(path, true)
+    let known: Row[]
+    try {
+      known = inRead(reader, () => {
+        assertTimeZone(readMeta(reader), provider)
+        return reader.prepare('SELECT path, root FROM files WHERE gone_at IS NULL').all()
+      })
+    } finally {
+      reader.close()
+    }
+    const lost = [...new Set(known.map(r => String(r['root'])))].filter(r => !roots.has(r))
+    if (lost.length > 0) {
+      throw new StoreError(`the store holds files from ${lost.join(', ')}, which is no longer a Claude data folder here (CLAUDE_CONFIG_DIR changed?); the experimental store keeps one set of folders, move store.sqlite away to start another`)
+    }
+    // A failed listing reads as an empty folder: only a file's own stat says it is gone.
+    const here = new Set(discovered.map(f => f.path))
+    for (const r of known) {
+      const p = String(r['path'])
+      if (here.has(p)) continue
+      const fp = await statFp(p)
+      if (fp === 'gone') gone.push(p)
+      else discovered.push({ path: p, root: String(r['root']), fp })
+    }
+  }
 
   mkdirSync(getCodeburnCacheDir(), { recursive: true })
   const db = openRaw(path, false)
@@ -455,7 +473,6 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
       db.exec('PRAGMA journal_mode = WAL')
     }
     db.exec('CREATE TEMP TABLE IF NOT EXISTS touched_keys (key TEXT PRIMARY KEY)')
-    db.exec('CREATE TEMP TABLE IF NOT EXISTS found_paths (path TEXT PRIMARY KEY)')
     const nowIso = () => new Date().toISOString()
 
     const plan = inWrite(db, () => {
@@ -478,49 +495,37 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
       } else {
         assertTimeZone(readMeta(db), provider)
       }
-      const at = nowIso()
-      let filesMoved = 0
-      const rename = db.prepare('UPDATE files SET path = ?, renamed_from = path WHERE id = ? AND path = ? AND NOT EXISTS (SELECT 1 FROM files WHERE path = ?)')
-      for (const r of renames) filesMoved += Number((rename.run(r.to, r.id, r.from, r.to) as { changes: number }).changes)
-      db.prepare('DELETE FROM temp.found_paths').run()
-      const mark = db.prepare('INSERT OR IGNORE INTO temp.found_paths (path) VALUES (?)')
-      for (const f of discovered) mark.run(f.path)
-      const flipped = db.prepare('SELECT id FROM files WHERE gone_at IS NOT NULL AND path IN (SELECT path FROM temp.found_paths)').all()
-      const upsert = db.prepare(`INSERT INTO files (path, seen_dev, seen_ino, seen_mtime, seen_size) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (path) DO UPDATE SET seen_dev = excluded.seen_dev, seen_ino = excluded.seen_ino, seen_mtime = excluded.seen_mtime,
-          seen_size = excluded.seen_size, gone_at = NULL`)
-      for (const f of discovered) upsert.run(f.path, f.fp?.dev ?? null, f.fp?.ino ?? null, f.fp?.mtime ?? null, f.fp?.size ?? null)
-      const markGone = db.prepare('UPDATE files SET gone_at = ? WHERE gone_at IS NULL AND path = ? RETURNING id')
-      for (const g of gone) flipped.push(...markGone.all(at, g))
+      const markGone = db.prepare('UPDATE files SET gone_at = ? WHERE gone_at IS NULL AND path = ?')
+      for (const g of gone) markGone.run(nowIso(), g)
+      const upsert = db.prepare(`INSERT INTO files (path, root, seen_dev, seen_ino, seen_mtime, seen_size) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (path) WHERE gone_at IS NULL DO UPDATE SET seen_dev = excluded.seen_dev, seen_ino = excluded.seen_ino,
+          seen_mtime = excluded.seen_mtime, seen_size = excluded.seen_size`)
+      for (const f of discovered) upsert.run(f.path, f.root, f.fp?.dev ?? null, f.fp?.ino ?? null, f.fp?.mtime ?? null, f.fp?.size ?? null)
       if (opts.full) db.prepare('UPDATE files SET read_mtime = NULL WHERE gone_at IS NULL').run()
-      // Whether a file is gone decides whether an id-less copy elsewhere counts.
-      db.prepare('DELETE FROM temp.touched_keys').run()
-      const ownKeys = db.prepare(STORE_SQL.fileKeys)
-      for (const r of flipped) ownKeys.run(r['id'])
-      if (flipped.length > 0) db.prepare(STORE_SQL.markCopies).run({ p: PROVIDER })
       const meta = readMeta(db)
       const repriced = meta['price_key'] !== priceKey || meta['settings_key'] !== settingsKey
       if (repriced) {
         repriceRows(db, priceKey)
         setMeta(db, { price_key: priceKey, settings_key: settingsKey })
       }
+      setMeta(db, { unlistable_folders: String(unlistable) })
       deriveDays(db)
       const files = db.prepare('SELECT * FROM files').all()
       const live = files.filter(r => r['gone_at'] == null)
       return {
-        created, legacyDays, filesMoved, repriced,
+        created, legacyDays, repriced,
         filesGone: files.length - live.length,
-        live: live.map(r => ({ id: Number(r['id']), path: String(r['path']), seen: rowFp(r, 'seen'), read: rowFp(r, 'read'), failed: r['failed_at'] != null })),
+        live: live.map(r => ({ id: Number(r['id']), path: String(r['path']), seen: rowFp(r, 'seen'), read: rowFp(r, 'read'), row: r })),
       }
     })
 
     const toRead = plan.live
-      .filter(f => f.failed || f.seen === null || !sameFp(f.seen, f.read))
+      .filter(f => f.row['failed_at'] != null || f.seen === null || !sameFp(f.seen, f.read))
       .sort((a, b) => (b.seen?.mtime ?? Infinity) - (a.seen?.mtime ?? Infinity))
     const result: BuildResult = {
       path, created: plan.created, mode: opts.full ? 'full' : 'incremental',
-      filesFound: discovered.length, filesRead: 0, filesSkipped: plan.live.length - toRead.length, filesGone: plan.filesGone, filesMoved: plan.filesMoved, filesUnreadable: 0,
-      unreadFiles: toRead.length, stopped: false, secondsOverLimit: 0, calls: 0, daysDerived: 0, legacyDays: plan.legacyDays, repriced: plan.repriced, seconds: 0,
+      filesFound: discovered.length, filesRead: 0, filesSkipped: plan.live.length - toRead.length, filesGone: plan.filesGone, filesUnreadable: 0, filesTakenByAnotherBuild: 0,
+      unlistableFolders: unlistable, unreadFiles: toRead.length, stopped: false, secondsOverLimit: 0, calls: 0, daysDerived: 0, legacyDays: plan.legacyDays, repriced: plan.repriced, seconds: 0,
     }
 
     const stopAfter = Number(process.env['CODEBURN_STORE_TEST_STOP_AFTER'] ?? Infinity)
@@ -529,9 +534,18 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
     let lastDerive = performance.now()
     let done = 0
     const progress = () => {
-      const next = toRead[done]?.seen?.mtime
-      const hint = next === undefined ? 'no file left to read' : `days from ${nextDay(dateKey(new Date(next).toISOString()))} estimated read`
+      const next = toRead[done]
+      const hint = !next ? 'no file left to read' : next.seen ? `days from ${nextDay(dateKey(new Date(next.seen.mtime).toISOString()))} estimated read` : 'no day estimated read yet'
       process.stderr.write(`codeburn store: read ${done} of ${toRead.length} files in ${elapsed().toFixed(1)}s, ${hint}\n`)
+    }
+    // The write goes ahead only while the row holds what the plan saw, and the
+    // calls were priced under the store's current price and settings identity.
+    const unchanged = (f: typeof toRead[number]) => {
+      const r = db.prepare('SELECT * FROM files WHERE id = ?').get(f.id)
+      const meta = readMeta(db)
+      if (meta['price_key'] !== priceKey || meta['settings_key'] !== settingsKey) throw changedUnderneath()
+      return !!r && r['gone_at'] == null && r['path'] === f.path
+        && ['read_dev', 'read_ino', 'read_mtime', 'read_size', 'read_at', 'failed_at'].every(k => r[k] === f.row[k])
     }
     for (const f of toRead) {
       if (opts.maxSeconds !== undefined && elapsed() >= opts.maxSeconds) {
@@ -540,39 +554,40 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
         break
       }
       if (done >= stopAfter) { result.stopped = true; break }
+      done++
       const before = await statFp(f.path)
-      if (before === 'gone') { done++; continue }
-      let parsed: FileParse | null = null
-      try {
-        if (before === null) throw new Error('unreadable')
-        parsed = await parseFile(f.path, f.id, priceKey)
-      } catch {
-        inWrite(db, () => db.prepare('UPDATE files SET failed_at = ? WHERE id = ?').run(nowIso(), f.id))
-        result.filesUnreadable++
-        done++
+      if (before === 'gone') {
+        inWrite(db, () => { if (unchanged(f)) db.prepare('UPDATE files SET gone_at = ? WHERE id = ?').run(nowIso(), f.id) })
         continue
       }
+      let rows: unknown[][] | null = null
+      try {
+        if (before === null) throw new PartialRead()
+        rows = await parseFile(f.path, f.id, priceKey)
+      } catch (err) {
+        if (!(err instanceof PartialRead)) throw err
+        inWrite(db, () => { if (unchanged(f)) db.prepare('UPDATE files SET failed_at = ? WHERE id = ?').run(nowIso(), f.id) })
+        result.filesUnreadable++
+        continue
+      }
+      await testPause()
       const wrote = inWrite(db, () => {
-        const r = db.prepare('SELECT * FROM files WHERE id = ?').get(f.id)!
-        if (r['failed_at'] == null && sameFp(rowFp(r, 'read'), before)) return 'same'
+        if (!unchanged(f)) return false
         db.prepare('DELETE FROM temp.touched_keys').run()
         db.prepare(STORE_SQL.fileKeys).run(f.id)
         const addKey = db.prepare('INSERT OR IGNORE INTO temp.touched_keys (key) VALUES (?)')
-        for (const row of parsed!.rows) addKey.run(row[3])
-        const markCopies = db.prepare(STORE_SQL.markCopies)
-        markCopies.run({ p: PROVIDER })
+        for (const row of rows!) addKey.run(row[3])
+        db.prepare(STORE_SQL.markCopies).run({ p: PROVIDER })
         db.prepare(STORE_SQL.deleteFile).run(f.id)
-        for (const row of parsed!.rows) insert.run(...row)
-        markCopies.run({ p: PROVIDER })
+        for (const row of rows!) insert.run(...row)
+        db.prepare(STORE_SQL.markCopies).run({ p: PROVIDER })
         db.prepare(`UPDATE files SET read_dev = ?, read_ino = ?, read_mtime = ?, read_size = ?, seen_dev = ?, seen_ino = ?, seen_mtime = ?, seen_size = ?,
-          head = ?, read_at = ?, failed_at = NULL WHERE id = ?`)
-          .run(before.dev, before.ino, before.mtime, before.size, before.dev, before.ino, before.mtime, before.size, parsed!.head, nowIso(), f.id)
-        return 'written'
+          read_at = ?, failed_at = NULL WHERE id = ?`)
+          .run(before.dev, before.ino, before.mtime, before.size, before.dev, before.ino, before.mtime, before.size, nowIso(), f.id)
+        return true
       })
-      done++
-      if (wrote === 'written') { result.filesRead++; result.calls += parsed.rows.length }
-      if (wrote === 'same') result.filesSkipped++
-      parsed = null
+      if (wrote) { result.filesRead++; result.calls += rows.length } else result.filesTakenByAnotherBuild++
+      rows = null
       if (done >= killAfter) process.kill(process.pid, 'SIGKILL')
       if (performance.now() - lastDerive >= DERIVE_EVERY_MS) {
         result.daysDerived += inWrite(db, () => deriveDays(db))
@@ -593,9 +608,6 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
     db.close()
   }
 }
-
-const UNREAD = `gone_at IS NULL AND (read_at IS NULL OR failed_at IS NOT NULL OR seen_ino IS NULL
-  OR read_dev IS NOT seen_dev OR read_ino IS NOT seen_ino OR read_mtime IS NOT seen_mtime OR read_size IS NOT seen_size)`
 
 type LegacyDay = { day: string; calls: number; cost: number; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null }
 
@@ -625,27 +637,33 @@ function legacyFigures(provider: string, tz: string): LegacyDay[] {
 }
 
 /// Recomputes each call's token price from its stored fields with the price
-/// list now loaded and marks every day for re-derive. A call whose cost was not
-/// reproducible from its fields at read time, or whose model the list no
-/// longer prices, keeps its cost.
+/// list now loaded, in batches, and marks every day for re-derive. A call whose
+/// cost was not reproducible from its fields at read time, or whose model the
+/// list does not price, keeps its cost.
 function repriceRows(db: Db, priceKey: string) {
-  const rows = db.prepare(`SELECT id, model, ts, speed, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-    cache_write_1h_tokens, web_search_requests, cost, repriceable FROM calls WHERE provider = ?`).all(PROVIDER)
+  const batch = db.prepare(STORE_SQL.repriceBatch)
   const update = db.prepare('UPDATE calls SET cost = ?, price_key = ? WHERE id = ?')
+  let calls = 0
   let changed = 0
   let kept = 0
-  for (const r of rows) {
-    const cost = Number(r['repriceable']) !== 1 ? null : tokenPrice({
-      model: String(r['model']), ts: String(r['ts']), input: Number(r['input_tokens']), output: Number(r['output_tokens']),
-      cacheWrite: Number(r['cache_write_tokens']), cacheRead: Number(r['cache_read_tokens']), cacheWrite1h: Number(r['cache_write_1h_tokens']),
-      webSearch: Number(r['web_search_requests']), speed: String(r['speed']) as Speed, provider: PROVIDER,
-    })
-    if (cost === null) { kept++; continue }
-    if (cost !== Number(r['cost'])) changed++
-    update.run(cost, priceKey, r['id'])
+  for (let after = 0; ;) {
+    const rows = batch.all(after)
+    if (rows.length === 0) break
+    for (const r of rows) {
+      calls++
+      const cost = Number(r['repriceable']) !== 1 ? null : tokenPrice({
+        model: String(r['model']), ts: String(r['ts']), input: Number(r['input_tokens']), output: Number(r['output_tokens']),
+        cacheWrite: Number(r['cache_write_tokens']), cacheRead: Number(r['cache_read_tokens']), cacheWrite1h: Number(r['cache_write_1h_tokens']),
+        webSearch: Number(r['web_search_requests']), speed: String(r['speed']) as Speed, provider: PROVIDER,
+      })
+      if (cost === null) { kept++; continue }
+      if (cost !== Number(r['cost'])) changed++
+      update.run(cost, priceKey, r['id'])
+    }
+    after = Number(rows.at(-1)!['id'])
   }
   db.prepare("UPDATE days SET state = 'pending' WHERE provider = ?").run(PROVIDER)
-  return { calls: rows.length, changed, kept }
+  return { calls, changed, kept }
 }
 
 /// Reprices every stored call and re-derives every day in one transaction,
@@ -676,20 +694,29 @@ export async function repriceStore(provider: string) {
   }
 }
 
-type DayRow = { date: string; calls: number; cost: number; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null; state: string; disputed: boolean; stillFillingHint: boolean }
+type DayRow = { date: string; calls: number; cost: number; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null; storedCopies: number; state: string; disputed: boolean; stillFillingHint: boolean }
 
 const tokens = (v: unknown): number | null => v == null ? null : Number(v)
 
 /// Files still to read: live files never read, changed since read, or
-/// unreadable. Modification times only give a hint: a file last modified
-/// before local day D should hold no call on D or later, so days after the
-/// newest unread file's day are probably read. Nothing is final while any file
-/// is unread: an older copy of a message can still move it.
+/// unreadable, plus folders the last build could not list. Modification times
+/// only give a hint: a file last modified before local day D should hold no
+/// call on D or later, so days after the newest unread file's day are probably
+/// read; a file without a time counts as newest. Nothing is final while any
+/// file is unread: an older copy of a message can still move it.
 function fillState(db: Db) {
-  const r = db.prepare(`SELECT count(*) AS n, count(*) FILTER (WHERE failed_at IS NOT NULL OR seen_ino IS NULL) AS failed, max(seen_mtime) AS newest FROM files WHERE ${UNREAD}`).get()
+  const r = db.prepare(`SELECT count(*) AS n, count(*) FILTER (WHERE failed_at IS NOT NULL OR seen_ino IS NULL) AS failed,
+    count(*) FILTER (WHERE seen_mtime IS NULL) AS untimed, max(seen_mtime) AS newest FROM files WHERE ${UNREAD}`).get()
   const unreadFiles = Number(r?.['n'])
-  const hintThrough = r?.['newest'] == null ? null : dateKey(new Date(Number(r['newest'])).toISOString())
-  return { unreadFiles, unreadableFiles: Number(r?.['failed']), hintThrough }
+  const unlistableFolders = Number(readMeta(db)['unlistable_folders'] ?? 0)
+  const everything = Number(r?.['untimed']) > 0 || r?.['newest'] == null
+  const hintThrough = everything ? null : dateKey(new Date(Number(r!['newest'])).toISOString())
+  const pendingDays = Number(db.prepare("SELECT count(*) AS n FROM days WHERE state = 'pending'").get()?.['n'])
+  const filling = unreadFiles > 0 || unlistableFolders > 0
+  return {
+    complete: pendingDays === 0 && !filling, filling, unreadFiles, unreadableFiles: Number(r?.['failed']), unlistableFolders, pendingDays,
+    estimatedReadFromHint: !filling || hintThrough === null ? null : nextDay(hintThrough), hintThrough,
+  }
 }
 
 const nextDay = (day: string) => {
@@ -704,11 +731,10 @@ export function readDays(provider: string, fromDay: string, toDay: string, conve
     return inRead(db, () => {
       const meta = readMeta(db)
       assertTimeZone(meta, provider)
-      const fill = fillState(db)
-      const days: DayRow[] = db.prepare(`SELECT day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, disputed, state
+      const { hintThrough, filling, ...fill } = fillState(db)
+      const days: DayRow[] = db.prepare(`SELECT day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, copies, disputed, state
         FROM days WHERE provider = ? AND day >= ? AND day <= ? ORDER BY day`).all(provider, fromDay, toDay).map(r => {
         const day = String(r['day'])
-        const state = String(r['state'])
         return {
           date: day,
           calls: Number(r['calls']),
@@ -717,12 +743,13 @@ export function readDays(provider: string, fromDay: string, toDay: string, conve
           outputTokens: tokens(r['output_tokens']),
           cacheReadTokens: tokens(r['cache_read_tokens']),
           cacheWriteTokens: tokens(r['cache_write_tokens']),
-          state,
+          storedCopies: Number(r['copies']),
+          state: String(r['state']),
           disputed: Number(r['disputed']) === 1,
-          stillFillingHint: fill.unreadFiles > 0 && (fill.hintThrough === null || day <= fill.hintThrough),
+          stillFillingHint: filling && (hintThrough === null || day <= hintThrough),
         }
       })
-      const totals = { calls: 0, cost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, pendingDays: 0, stillFillingHintDays: 0, importedDays: 0, importedCalls: 0, disputedDays: 0, daysWithoutTokens: 0 }
+      const totals = { calls: 0, cost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, storedCopies: 0, pendingDays: 0, stillFillingHintDays: 0, importedDays: 0, importedCalls: 0, disputedDays: 0, daysWithoutTokens: 0 }
       for (const d of days) {
         totals.calls += d.calls
         totals.cost += d.cost
@@ -730,21 +757,14 @@ export function readDays(provider: string, fromDay: string, toDay: string, conve
         totals.outputTokens += d.outputTokens ?? 0
         totals.cacheReadTokens += d.cacheReadTokens ?? 0
         totals.cacheWriteTokens += d.cacheWriteTokens ?? 0
+        totals.storedCopies += d.storedCopies
         if (d.inputTokens === null) totals.daysWithoutTokens++
         if (d.state === 'pending') totals.pendingDays++
         if (d.stillFillingHint) totals.stillFillingHintDays++
         if (d.state === 'imported') { totals.importedDays++; totals.importedCalls += d.calls }
         if (d.disputed) totals.disputedDays++
       }
-      const calls = Number(db.prepare('SELECT count(*) AS n FROM calls WHERE provider = ?').get(provider)?.['n'])
-      return {
-        complete: totals.pendingDays === 0 && fill.unreadFiles === 0,
-        unreadFiles: fill.unreadFiles,
-        unreadableFiles: fill.unreadableFiles,
-        estimatedReadFromHint: fill.unreadFiles === 0 || fill.hintThrough === null ? null : nextDay(fill.hintThrough),
-        days, totals,
-        store: { path, builtAt: meta['last_build_at'] ?? null, calls, bytes: fileBytes(path) },
-      }
+      return { ...fill, days, totals, store: { path, builtAt: meta['last_build_at'] ?? null, bytes: fileBytes(path) } }
     })
   } finally {
     db.close()
@@ -758,6 +778,7 @@ export function storeStatus() {
     return inRead(db, () => {
       const meta = readMeta(db)
       const count = (sql: string) => Number(db.prepare(sql).get()?.['n'])
+      const { hintThrough: _h, filling: _f, ...fill } = fillState(db)
       return {
         path,
         bytes: fileBytes(path),
@@ -767,16 +788,12 @@ export function storeStatus() {
         firstFillDay: meta['first_fill_day'] ?? null,
         lastBuildAt: meta['last_build_at'] ?? null,
         lastBuildSeconds: meta['last_build_seconds'] !== undefined ? Number(meta['last_build_seconds']) : null,
-        tables: {
-          files: count('SELECT count(*) AS n FROM files'), calls: count('SELECT count(*) AS n FROM calls'),
-          days: count('SELECT count(*) AS n FROM days'), legacyDays: count('SELECT count(*) AS n FROM legacy_days'),
-        },
+        tables: { files: count('SELECT count(*) AS n FROM files'), days: count('SELECT count(*) AS n FROM days'), legacyDays: count('SELECT count(*) AS n FROM legacy_days') },
+        storedCopiesOnDays: count('SELECT coalesce(sum(copies), 0) AS n FROM days'),
         goneFiles: count('SELECT count(*) AS n FROM files WHERE gone_at IS NOT NULL'),
-        renamedFiles: count('SELECT count(*) AS n FROM files WHERE renamed_from IS NOT NULL'),
-        idLessCalls: count("SELECT count(*) AS n FROM calls WHERE substr(dedup_key, 1, 7) = 'claude:'"),
-        pendingDays: count("SELECT count(*) AS n FROM days WHERE state = 'pending'"),
+        idLessRows: count(STORE_SQL.idlessRows),
         disputedDays: count('SELECT count(*) AS n FROM days WHERE disputed = 1'),
-        ...fillState(db),
+        ...fill,
       }
     })
   } finally {

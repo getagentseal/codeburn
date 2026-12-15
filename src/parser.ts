@@ -3628,7 +3628,7 @@ async function parseClaudeEntries(
   startByteOffset?: number,
   // Rich-capture collectors, populated from the RAW entry before compaction
   // strips toolUseResult / ai-title / pr-link / isSidechain.
-  collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta },
+  collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta; read?: { maxBytes?: number; whole: boolean } },
   narrowPrinted = true,
 ): Promise<JournalEntry[] | null> {
   const entries: JournalEntry[] = []
@@ -3650,6 +3650,7 @@ async function parseClaudeEntries(
     largeLineAsBuffer: true,
     byteOffsetTracker: tracker,
     ...(startByteOffset !== undefined ? { startByteOffset } : {}),
+    ...(collectors?.read ? { completion: collectors.read, ...(collectors.read.maxBytes !== undefined ? { maxBytes: collectors.read.maxBytes } : {}) } : {}),
   })) {
     hasLines = true
     const large: { entry?: JournalEntry } = {}
@@ -3726,11 +3727,12 @@ function claudeLineageForParse(
 export async function parseClaudeFileFull(
   filePath: string,
   seenMsgIds: Set<string>,
+  read?: { maxBytes?: number; whole: boolean },
 ): Promise<ClaudeFileParse | null> {
   const tracker = { lastCompleteLineOffset: 0 }
   const toolResultMeta = new Map<string, ToolResultMeta>()
   const sessionMeta = emptySessionMeta()
-  const entries = await parseClaudeEntries(filePath, tracker, undefined, { toolResultMeta, sessionMeta })
+  const entries = await parseClaudeEntries(filePath, tracker, undefined, { toolResultMeta, sessionMeta, ...(read ? { read } : {}) })
   if (!entries) return null
 
   const turns = groupIntoTurns(dedupeStreamingMessageIds(entries), seenMsgIds, toolResultMeta)

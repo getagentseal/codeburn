@@ -37,9 +37,9 @@ function cli(ctx: Ctx, args: string[], cacheDir: string, extra?: NodeJS.ProcessE
   return spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { cwd: process.cwd(), env: env(ctx, cacheDir, extra), encoding: 'utf-8' })
 }
 
-function cliAsync(ctx: Ctx, args: string[], cacheDir: string): Promise<{ status: number | null; stdout: string; stderr: string }> {
+function cliAsync(ctx: Ctx, args: string[], cacheDir: string, extra?: NodeJS.ProcessEnv): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { cwd: process.cwd(), env: env(ctx, cacheDir) })
+    const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { cwd: process.cwd(), env: env(ctx, cacheDir, extra) })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', d => { stdout += d })
@@ -110,10 +110,11 @@ type Day = { date: string; calls: number; cost: number; inputTokens: number | nu
 type DaysJson = {
   complete: boolean; estimatedReadFromHint: string | null; unreadFiles: number; unreadableFiles: number
   days: Day[]
-  totals: { calls: number; cost: number; pendingDays: number; stillFillingHintDays: number; importedDays: number; importedCalls: number; disputedDays: number; daysWithoutTokens: number }
-  store: { path: string; calls: number }
+  totals: { calls: number; cost: number; storedCopies: number; pendingDays: number; stillFillingHintDays: number; importedDays: number; importedCalls: number; disputedDays: number; daysWithoutTokens: number }
+  unlistableFolders: number
+  store: { path: string }
 }
-type BuildJson = { path: string; created: boolean; filesFound: number; filesRead: number; filesSkipped: number; filesGone: number; filesMoved: number; filesUnreadable: number; unreadFiles: number; stopped: boolean; calls: number; legacyDays: number }
+type BuildJson = { path: string; created: boolean; filesFound: number; filesRead: number; filesSkipped: number; filesGone: number; filesTakenByAnotherBuild: number; unlistableFolders: number; filesUnreadable: number; unreadFiles: number; stopped: boolean; calls: number; legacyDays: number }
 
 const build = (ctx: Ctx, cache: string, ...extra: string[]) => json<BuildJson>(cli(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json', ...extra], cache))
 const lifetime = (ctx: Ctx, cache: string) => json<DaysJson>(cli(ctx, ['store', 'days', '--provider', 'claude', '--format', 'json', '--period', 'lifetime'], cache))
@@ -163,7 +164,7 @@ describe('codeburn store (experimental)', () => {
     expectSameDays(ctx, cache, ['--from', '2026-04-11', '--to', '2026-04-12'])
     const days = lifetime(ctx, cache)
     expect(days.totals.calls).toBe(6)
-    expect(days.store.calls).toBe(8)
+    expect(days.totals.storedCopies).toBe(8)
     expect(days.days.filter(d => d.disputed).map(d => d.date)).toEqual(['2026-04-11'])
     expect(days.totals.disputedDays).toBe(1)
   })
@@ -175,8 +176,8 @@ describe('codeburn store (experimental)', () => {
     const before = lifetime(ctx, cache)
     expect(build(ctx, cache)).toMatchObject({ created: false, filesFound: 2, filesRead: 0, filesSkipped: 2, calls: 0 })
     expect(lifetime(ctx, cache).days).toEqual(before.days)
-    const status = json<{ tables: { calls: number; files: number }; pendingDays: number; schemaVersion: number }>(cli(ctx, ['store', 'status', '--format', 'json'], cache))
-    expect(status).toMatchObject({ tables: { calls: 8, files: 2 }, pendingDays: 0, schemaVersion: 5 })
+    const status = json<{ tables: { files: number }; storedCopiesOnDays: number; idLessRows: number; pendingDays: number; schemaVersion: number }>(cli(ctx, ['store', 'status', '--format', 'json'], cache))
+    expect(status).toMatchObject({ tables: { files: 2 }, storedCopiesOnDays: 8, idLessRows: 0, pendingDays: 0, schemaVersion: 6 })
   })
 
   it('an appended file replaces only its own rows and equals a fresh fill and a cold report', async () => {
@@ -205,7 +206,7 @@ describe('codeburn store (experimental)', () => {
     expect(coldReport(ctx).reduce((n, d) => n + d.calls, 0)).toBe(before.totals.calls - 1)
   })
 
-  it('deleting the winning file keeps the total; rewriting it without the call lets the other copy count', async () => {
+  it('deleting the winning file keeps the total; rewriting it in place without the call lets the other copy count', async () => {
     const ctx = await baseHome()
     const cache = join(ctx.home, 'c')
     build(ctx, cache)
@@ -215,13 +216,16 @@ describe('codeburn store (experimental)', () => {
     build(ctx, cache)
     expect(lifetime(ctx, cache).days).toEqual(before.days)
 
+    const again = await baseHome()
+    const againCache = join(again.home, 'c')
+    build(again, againCache)
     const without = aText.split('\n').filter(l => !l.includes('"shared-msg"') && !l.includes('"differs-msg"')).join('\n')
-    await writeFile(join(ctx.projectDir, 'a.jsonl'), without)
-    expect(build(ctx, cache)).toMatchObject({ filesRead: 1 })
-    const after = lifetime(ctx, cache)
+    await writeFile(join(again.projectDir, 'a.jsonl'), without)
+    expect(build(again, againCache)).toMatchObject({ filesRead: 1 })
+    const after = lifetime(again, againCache)
     expect(after.totals.calls).toBe(before.totals.calls)
     expect(after.days.find(d => d.date === '2026-04-11')?.disputed).toBe(false)
-    expectSameDays(ctx, cache)
+    expectSameDays(again, againCache)
   })
 
   it('a fill killed after one file is finished by the next fill and then equals a clean fill', async () => {
@@ -247,7 +251,7 @@ describe('codeburn store (experimental)', () => {
       const results = await Promise.all([0, 1].map(() => cliAsync(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json', ...args], cache)))
       for (const r of results) expect(r.status, r.stderr).toBe(0)
       expectSameDays(ctx, cache)
-      expect(lifetime(ctx, cache).store.calls).toBe(8)
+      expect(lifetime(ctx, cache).totals.storedCopies).toBe(8)
     }
   })
 
@@ -304,7 +308,9 @@ describe('codeburn store (experimental)', () => {
     build(ctx, cache)
     expect(query(cache, "SELECT count(*) AS n FROM calls WHERE claim_key = 'owned-msg'")[0]!['n']).toBe(3)
     expectSameDays(ctx, cache)
-    expect(lifetime(ctx, cache).totals.calls).toBe(2)
+    const days = lifetime(ctx, cache)
+    expect(days.totals.calls).toBe(2)
+    expect(days.days[0]!.disputed, 'the later copy holds a call the owning copy lacks').toBe(true)
   })
 
   it('an interrupted --full resumes on the next build, and a discount change reprices on the next build', async () => {
@@ -331,8 +337,11 @@ describe('codeburn store (experimental)', () => {
       expect(build(ctx, cache)).toMatchObject({ filesGone: 0, filesUnreadable: 2 })
       expect(query(cache, 'SELECT count(*) AS n FROM files WHERE gone_at IS NOT NULL')[0]!['n']).toBe(0)
       const days = lifetime(ctx, cache)
-      expect(days).toMatchObject({ complete: false, unreadableFiles: 2 })
+      expect(days).toMatchObject({ complete: false, unreadableFiles: 2, unlistableFolders: 1 })
       expect(days.days.map(d => [d.date, d.calls, d.cost])).toEqual(before.days.map(d => [d.date, d.calls, d.cost]))
+      const fresh = join(ctx.home, 'fresh')
+      expect(build(ctx, fresh)).toMatchObject({ filesFound: 0, unlistableFolders: 1 })
+      expect(lifetime(ctx, fresh)).toMatchObject({ complete: false, unreadFiles: 0, unlistableFolders: 1 })
     } finally {
       await chmod(ctx.projectDir, 0o755)
     }
@@ -369,33 +378,135 @@ describe('codeburn store (experimental)', () => {
     expect(await readFile(file, 'utf-8')).toBe(bytes)
   })
 
-  it('a renamed or moved file keeps its id and rows; a copy whose original is gone does not count its id-less calls twice', async () => {
+  it('a moved file is a new file: its messages count once, its id-less calls count again and are shown; a new file at a gone path gets its own id', async () => {
     const ctx = await newHome()
     await writeFile(join(ctx.projectDir, 'a.jsonl'), turn('s1', '2026-04-10T09:00:00Z') + noId('s1', '2026-04-10T10:00:00.000Z', 7))
-    await writeFile(join(ctx.projectDir, 'b.jsonl'), turn('s2', '2026-04-11T09:00:00Z') + noId('s2', '2026-04-11T10:00:00.000Z', 8))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), turn('s2', '2026-04-11T09:00:00Z'))
     const cache = join(ctx.home, 'c')
     build(ctx, cache)
     const before = lifetime(ctx, cache)
-    const ids = () => query(cache, 'SELECT id, path, gone_at FROM files ORDER BY id')
-    const idsBefore = ids()
     const other = join(ctx.claudeDir, 'projects', 'other')
     await mkdir(other, { recursive: true })
     await rename(join(ctx.projectDir, 'a.jsonl'), join(other, 'a.jsonl'))
-    await rename(join(ctx.projectDir, 'b.jsonl'), join(ctx.projectDir, 'b2.jsonl'))
-    await appendFile(join(ctx.projectDir, 'b2.jsonl'), turn('s2', '2026-04-12T09:00:00Z'))
-    expect(build(ctx, cache)).toMatchObject({ filesMoved: 2, filesRead: 1, filesGone: 0, filesSkipped: 1 })
-    expect(ids().map(r => r['id'])).toEqual(idsBefore.map(r => r['id']))
-    expect(ids().map(r => r['path'])).toEqual([join(other, 'a.jsonl'), join(ctx.projectDir, 'b2.jsonl')])
-    expect(query(cache, 'SELECT count(*) AS n FROM calls')[0]!['n']).toBe(5)
-    expectSameDays(ctx, cache)
-    expect(lifetime(ctx, cache).days.slice(0, 2)).toEqual(before.days)
+    expect(build(ctx, cache)).toMatchObject({ filesRead: 1, filesGone: 1 })
+    const moved = lifetime(ctx, cache)
+    expect(moved.totals.calls, 'the message counts once, the id-less call twice (known limit)').toBe(before.totals.calls + 1)
+    expect(json<{ idLessRows: number }>(cli(ctx, ['store', 'status', '--format', 'json'], cache)).idLessRows).toBe(2)
 
-    const copy = join(ctx.projectDir, 'restored.jsonl')
-    await writeFile(copy, await readFile(join(other, 'a.jsonl')))
-    await rm(join(other, 'a.jsonl'))
-    expect(build(ctx, cache)).toMatchObject({ filesMoved: 0, filesRead: 1, filesGone: 1 })
-    expect(lifetime(ctx, cache).days.slice(0, 2)).toEqual(before.days)
-    expectSameDays(ctx, cache)
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), turn('s3', '2026-04-12T09:00:00Z'))
+    expect(build(ctx, cache)).toMatchObject({ filesRead: 1 })
+    const rows = query(cache, "SELECT f.id, f.gone_at IS NOT NULL AS gone, count(c.id) AS n FROM files f LEFT JOIN calls c ON c.file_id = f.id WHERE f.path LIKE '%app/a.jsonl' GROUP BY f.id ORDER BY f.id")
+    expect(rows.map(r => [r['gone'], r['n']])).toEqual([[1, 2], [0, 1]])
+    expect(lifetime(ctx, cache).totals.calls).toBe(moved.totals.calls + 1)
+  })
+
+  it('a read that does not reach the end of the file keeps the old rows and leaves the store incomplete', async () => {
+    for (const how of ['read error', 'size limit'] as const) {
+      const ctx = await baseHome()
+      const cache = join(ctx.home, 'c')
+      build(ctx, cache)
+      const before = lifetime(ctx, cache)
+      const b = join(ctx.projectDir, 'b.jsonl')
+      let extra: NodeJS.ProcessEnv = {}
+      if (how === 'read error') {
+        await rm(b)
+        await mkdir(b)
+      } else {
+        await appendFile(b, turn('s2', '2026-04-16T10:00:00Z'))
+        extra = { CODEBURN_STORE_TEST_MAX_BYTES: '200' }
+      }
+      const r = json<BuildJson>(cli(ctx, ['store', 'build', '--format', 'json'], cache, extra))
+      expect(r, how).toMatchObject({ filesUnreadable: 1, filesRead: 0, unreadFiles: 1 })
+      const days = lifetime(ctx, cache)
+      expect(days, how).toMatchObject({ complete: false, unreadableFiles: 1 })
+      expect(days.days.map(d => [d.date, d.calls, d.cost]), how).toEqual(before.days.map(d => [d.date, d.calls, d.cost]))
+    }
+  })
+
+  it('two fills interleaved: a fill that parsed an older state never replaces a newer one, in either order', async () => {
+    const waitFor = async (dir: string, prefix: string) => {
+      for (;;) {
+        const hit = (await readdir(dir)).find(n => n.startsWith(prefix))
+        if (hit) return hit.slice(prefix.length)
+        await new Promise(r => setTimeout(r, 25))
+      }
+    }
+    for (const order of ['stale last', 'stale first'] as const) {
+      const ctx = await newHome()
+      const file = join(ctx.projectDir, 'a.jsonl')
+      await writeFile(file, turn('s1', '2026-04-10T09:00:00Z'))
+      const cache = join(ctx.home, 'c')
+      build(ctx, cache)
+      await appendFile(file, turn('s1', '2026-04-11T09:00:00Z'))
+      const pauseA = join(ctx.home, 'pause-a')
+      await mkdir(pauseA)
+      const a = cliAsync(ctx, ['store', 'build', '--format', 'json'], cache, { CODEBURN_STORE_TEST_PAUSE: pauseA })
+      const pidA = await waitFor(pauseA, 'parsed-')
+      await appendFile(file, turn('s1', '2026-04-12T09:00:00Z'))
+      if (order === 'stale last') {
+        expect(build(ctx, cache)).toMatchObject({ filesRead: 1 })
+        await writeFile(join(pauseA, `go-${pidA}`), '')
+        expect(json<BuildJson>(await a)).toMatchObject({ filesRead: 0, filesTakenByAnotherBuild: 1 })
+      } else {
+        const pauseB = join(ctx.home, 'pause-b')
+        await mkdir(pauseB)
+        const b = cliAsync(ctx, ['store', 'build', '--format', 'json'], cache, { CODEBURN_STORE_TEST_PAUSE: pauseB })
+        const pidB = await waitFor(pauseB, 'parsed-')
+        await writeFile(join(pauseA, `go-${pidA}`), '')
+        expect(json<BuildJson>(await a)).toMatchObject({ filesRead: 1 })
+        await writeFile(join(pauseB, `go-${pidB}`), '')
+        expect(json<BuildJson>(await b)).toMatchObject({ filesRead: 0, filesTakenByAnotherBuild: 1 })
+        expect(build(ctx, cache), 'the next build sees the newer file').toMatchObject({ filesRead: 1 })
+      }
+      const fresh = join(ctx.home, 'fresh')
+      build(ctx, fresh)
+      expect(lifetime(ctx, cache).days, order).toEqual(lifetime(ctx, fresh).days)
+      expect(lifetime(ctx, cache).totals.calls).toBe(3)
+    }
+
+    const ctx = await newHome()
+    const file = join(ctx.projectDir, 'a.jsonl')
+    await writeFile(file, turn('s1', '2026-04-10T09:00:00Z'))
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    await appendFile(file, turn('s1', '2026-04-11T09:00:00Z'))
+    const pause = join(ctx.home, 'pause')
+    await mkdir(pause)
+    const a = cliAsync(ctx, ['store', 'build', '--format', 'json'], cache, { CODEBURN_STORE_TEST_PAUSE: pause })
+    const pid = await waitFor(pause, 'parsed-')
+    expect(cli(ctx, ['price-discount', 'set', 'claude', '20'], cache).status).toBe(0)
+    expect(cli(ctx, ['store', 'reprice', '--format', 'json'], cache).status).toBe(0)
+    await writeFile(join(pause, `go-${pid}`), '')
+    const r = await a
+    expect(r.status).toBe(1)
+    expect(r.stderr).toMatch(/^codeburn store: prices or settings changed while building; .*run again$/m)
+  })
+
+  it('a store refuses to merge another Claude data folder', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const other: Ctx = { ...ctx, claudeDir: join(ctx.home, 'other-claude'), projectDir: join(ctx.home, 'other-claude', 'projects', 'x') }
+    await mkdir(other.projectDir, { recursive: true })
+    await writeFile(join(other.projectDir, 'x.jsonl'), turn('s9', '2026-03-01T10:00:00Z'))
+    const r = cli(other, ['store', 'build', '--format', 'json'], cache)
+    expect(r.status).toBe(1)
+    expect(r.stderr.trim().split('\n')).toHaveLength(1)
+    expect(r.stderr).toContain('which is no longer a Claude data folder here')
+  })
+
+  it('a call stored without a price is repriced once a price exists', async () => {
+    const ctx = await newHome()
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), turn('s1', '2026-04-10T09:00:00Z', 'claude-mystery-2'))
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    expect(lifetime(ctx, cache).totals.cost).toBe(0)
+    expect(cli(ctx, ['price-override', 'claude-mystery-2', '--input', '9', '--output', '99'], cache).status).toBe(0)
+    expect(json<{ changed: number }>(cli(ctx, ['store', 'reprice', '--format', 'json'], cache)).changed).toBe(1)
+    const fresh = join(ctx.home, 'fresh')
+    build(ctx, fresh)
+    expect(lifetime(ctx, cache).days).toEqual(lifetime(ctx, fresh).days)
+    expect(lifetime(ctx, cache).totals.cost).toBeGreaterThan(0)
   })
 
   it('an unreadable file keeps its rows, is reported, and leaves the store incomplete', async () => {
@@ -608,21 +719,25 @@ describe('codeburn store (experimental)', () => {
     expect(existsSync(join(empty, 'store.sqlite-wal'))).toBe(false)
   })
 
-  it('no statement on the per-file or derive path scans calls', async () => {
+  it('no statement on the per-file, derive, reprice or read path scans calls, under any alias', async () => {
     const ctx = await baseHome()
     const cache = join(ctx.home, 'c')
     build(ctx, cache)
     const db = new DatabaseSync(join(cache, 'store.sqlite')) as unknown as { exec(s: string): void; prepare(s: string): { all(): { detail: string }[] }; close(): void }
+    const scans = (statement: string): string[] => {
+      const aliases = new Set(['calls'])
+      for (const m of statement.matchAll(/\bcalls\s+(?:AS\s+)?(?!WHERE\b|INDEXED\b|ORDER\b|GROUP\b|ON\b|SET\b|LIMIT\b)([a-z]\w*)/gi)) aliases.add(m[1]!)
+      return db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all().map(r => r.detail).filter(line => {
+        const m = /^(SCAN|SEARCH) (\w+)\b/.exec(line)
+        return !!m && aliases.has(m[2]!) && !/ INDEX calls_idless\b/.test(line) && (m[1] === 'SCAN' || /\(provider=\?\)$/.test(line))
+      })
+    }
     try {
       db.exec('CREATE TEMP TABLE target_days (day TEXT PRIMARY KEY); CREATE TEMP TABLE touched_keys (key TEXT PRIMARY KEY)')
-      for (const [name, statement] of Object.entries(STORE_SQL)) {
-        const plan = db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all().map(r => r.detail)
-        for (const line of plan.filter(d => /\bcalls\b/.test(d))) {
-          expect(line, name).not.toMatch(/^SCAN (calls|c|m|d|g)\b/)
-          expect(line, name).toMatch(/USING (COVERING )?INDEX|PRIMARY KEY/)
-          expect(line, name).not.toMatch(/\(provider=\?\)$/)
-        }
-      }
+      expect(scans("SELECT * FROM calls c WHERE c.provider = 'claude'")).toHaveLength(1)
+      expect(scans('SELECT count(*) AS n FROM calls')).toHaveLength(1)
+      expect(scans("SELECT 1 FROM days d JOIN calls x ON x.day = d.day WHERE d.provider = 'claude'").length).toBeGreaterThan(0)
+      for (const [name, statement] of Object.entries(STORE_SQL)) expect(scans(statement), name).toEqual([])
     } finally {
       db.close()
     }
