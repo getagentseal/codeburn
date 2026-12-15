@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
 import { filterLine } from '../src/archive/filter.js'
@@ -88,6 +88,30 @@ it('reports stored codecs for empty, single and mixed archives', async () => {
     expect(stats(path).compression).toBe('mixed')
   } finally {
     db.close()
+  }
+})
+
+it('sizes the whole database and reports table sizes as unavailable without dbstat', async () => {
+  writeFileSync(file(), jsonl(prompt('p'), reply('m')))
+  await buildArchive()
+  const path = archivePath()
+  const exact = stats(path)
+  expect(exact.tables.frames).toEqual({ rows: 1, bytes: expect.any(Number) })
+  expect(exact.tables.frames.bytes).toBeGreaterThan(0)
+  expect(exact.databaseBytes).toBeGreaterThan(0)
+  expect(exact.tableSizes).toContain('exact')
+  const prepare = DatabaseSync.prototype.prepare
+  vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+    if (sql.includes('dbstat')) throw new Error('no such table: dbstat')
+    return prepare.call(this, sql)
+  })
+  try {
+    const approximate = stats(path)
+    expect(approximate.tables.frames).toEqual({ rows: 1, bytes: null })
+    expect(approximate.tableSizes).toContain('unavailable')
+    expect({ ...approximate, tables: undefined, tableSizes: undefined }).toEqual({ ...exact, tables: undefined, tableSizes: undefined })
+  } finally {
+    vi.restoreAllMocks()
   }
 })
 

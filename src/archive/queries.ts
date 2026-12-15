@@ -76,15 +76,25 @@ export function* show(path: string, session: string, turn?: number, provider?: s
 }
 
 function tableStats(db: DatabaseSync) {
-  const sizes = db.prepare(`
-    SELECT s.tbl_name, sum(d.pgsize) AS bytes FROM dbstat d
-    JOIN sqlite_schema s ON s.name=d.name GROUP BY s.tbl_name
-  `).all()
-  const byName = new Map(sizes.map(row => [row.tbl_name, row.bytes]))
-  return Object.fromEntries(tables.map(table => {
-    const rows = Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n)
-    return [table, { rows, bytes: Number(byName.get(table) ?? 0) }]
-  }))
+  let sizes: Map<unknown, unknown> | undefined
+  try {
+    sizes = new Map(db.prepare(`
+      SELECT s.tbl_name, sum(d.pgsize) AS bytes FROM dbstat d
+      JOIN sqlite_schema s ON s.name=d.name GROUP BY s.tbl_name
+    `).all().map(row => [row.tbl_name, row.bytes]))
+  } catch (error) {
+    // SQLite builds without the dbstat table, such as Node 22.15's, size only the whole database.
+    if (!/dbstat/.test((error as Error).message)) throw error
+  }
+  const pragma = (name: string) => Number(db.prepare(`PRAGMA ${name}`).get()![name])
+  return {
+    tables: Object.fromEntries(tables.map(table => {
+      const rows = Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n)
+      return [table, { rows, bytes: sizes ? Number(sizes.get(table) ?? 0) : null }]
+    })),
+    databaseBytes: pragma('page_count') * pragma('page_size'),
+    tableSizes: sizes ? 'Table sizes are exact.' : 'Table sizes are unavailable in this SQLite build. databaseBytes covers all tables.',
+  }
 }
 
 function empty() {
@@ -134,7 +144,7 @@ export function stats(path: string) {
     const blobs = db.prepare('SELECT count(*) AS count, total(length(CAST(data AS BLOB))) AS bytes FROM blobs').get()!
     return {
       compression: codecs.size > 1 ? 'mixed' : [...codecs][0] ?? null,
-      kinds, rules, redactions, blobs, tables: tableStats(db), totals, olderFormat: olderFormat(db),
+      kinds, rules, redactions, blobs, ...tableStats(db), totals, olderFormat: olderFormat(db),
       compressionRatio: totals.compressedBytes ? totals.bytesIn / totals.compressedBytes : null,
       compressedByteAttribution: 'Kind and rule sizes are estimates based on kept bytes. Totals are exact.',
       unattributedCompressedBytes,
