@@ -100,7 +100,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -122,9 +122,11 @@ const detailTables = Object.keys(detailColumns) as DetailTable[]
 export const factTables = ['turns', 'calls', 'tool_uses', 'edits', 'errors', ...detailTables] as const
 export type FactTable = typeof factTables[number]
 export const derivedTables = ['sessions', 'line_ranges', ...factTables, 'days'] as const
-export const tables = ['state', 'sources', 'source_coverage', 'frames', 'blobs', ...derivedTables] as const
+export const statusTables = ['status_sources', 'status_days', 'status_turns'] as const
+export const tables = ['state', 'sources', 'source_coverage', 'frames', 'blobs', ...derivedTables, ...statusTables] as const
 export const tablesBefore = (version: number) => tables.filter(table => (version >= 6 || table !== 'source_coverage')
-  && (version >= 10 || !(detailTables as string[]).includes(table)))
+  && (version >= 10 || !(detailTables as string[]).includes(table))
+  && (version >= 13 || !(statusTables as readonly string[]).includes(table)))
 
 export const turnColumns = `origin TEXT, human INTEGER, queued INTEGER, prompt_chars INTEGER, images INTEGER,
   permission_mode TEXT, slash_command TEXT, duration_ms INTEGER, message_count INTEGER, interrupted INTEGER`
@@ -283,6 +285,31 @@ export const migrateV11 = `
   PRAGMA user_version = 12;
 `
 
+export const migrateV12 = `
+  CREATE TABLE IF NOT EXISTS status_sources (
+    source_id INTEGER PRIMARY KEY REFERENCES sources,
+    metadata TEXT
+  );
+  CREATE TABLE IF NOT EXISTS status_days (
+    date TEXT NOT NULL,
+    source_id INTEGER NOT NULL REFERENCES sources,
+    open INTEGER NOT NULL,
+    facts TEXT NOT NULL,
+    PRIMARY KEY (date, source_id, open)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS status_days_source ON status_days(source_id);
+  CREATE TABLE IF NOT EXISTS status_turns (
+    source_id INTEGER NOT NULL REFERENCES sources,
+    first_day TEXT NOT NULL,
+    last_day TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (source_id, ordinal)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS status_turns_date ON status_turns(last_day, first_day);
+  PRAGMA user_version = 13;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -379,5 +406,5 @@ export const schema = `
     cacheWriteTokens INTEGER NOT NULL,
     PRIMARY KEY (provider, date)
   ) WITHOUT ROWID;${accountsTable}
-  PRAGMA user_version = ${SCHEMA_VERSION};
+  ${migrateV12}
 `
