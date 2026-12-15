@@ -117,6 +117,25 @@ export function countUnifiedDiffLoc(diff: unknown): { added: number; removed: nu
   return { added, removed }
 }
 
+// One file of an `item_completed` FileChange: `update` carries a unified diff,
+// `add` and `delete` carry the whole file as `content`.
+function fileChangeLoc(change: unknown): { added: number; removed: number } {
+  if (!change || typeof change !== 'object') return { added: 0, removed: 0 }
+  const c = change as Record<string, unknown>
+  if (c['type'] === 'update') return countUnifiedDiffLoc(c['unified_diff'])
+  const content = c['content']
+  const lines = typeof content === 'string' && content ? content.split('\n').length - (content.endsWith('\n') ? 1 : 0) : 0
+  if (c['type'] === 'add') return { added: lines, removed: 0 }
+  if (c['type'] === 'delete') return { added: 0, removed: lines }
+  return { added: 0, removed: 0 }
+}
+
+// The server of an MCP `function_call`, whose `namespace` is `mcp__<server>__`
+// or `mcp__<server>`; empty for any other tool.
+function mcpServerFromNamespace(namespace: unknown): string {
+  return typeof namespace === 'string' && namespace.startsWith('mcp__') ? namespace.slice(5).replace(/__$/, '') : ''
+}
+
 type CodexEntry = {
   type: string
   timestamp?: string
@@ -143,6 +162,7 @@ type CodexEntry = {
     source?: { subagent?: { thread_spawn?: { parent_thread_id?: string } } }
     model?: string
     name?: string
+    namespace?: string
     /// event_msg/thread_settings_applied: the thread's service tier, flattened
     /// out of `thread_settings.service_tier` (#1616) so both the full-JSON and
     /// the compact-head decoders surface it at payload depth 1.
@@ -219,6 +239,7 @@ type CodexTokenUsage = {
 
 const RAW_HEAD_BYTES = 64 * 1024
 const LARGE_TEXT_CAP = 2000
+const FULL_ITEM_LINE_CAP = 16 * 1024 * 1024
 
 function getCodexDir(override?: string): string {
   return override ?? process.env['CODEX_HOME'] ?? join(homedir(), '.codex')
@@ -549,6 +570,12 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
     ? getRawPayloadItemFieldWindow(line, 'type')
     : undefined
   const compactItemType = itemTypeWindow ? getRawJsonStringField(itemTypeWindow, 'type') : undefined
+  // A FileChange's diffs and an McpToolCall's server and tool are past the
+  // compact head. Few of these lines are large, so they decode whole; one over
+  // the cap keeps only its type and adds no lines or MCP name.
+  if ((compactItemType === 'FileChange' || compactItemType === 'McpToolCall') && line.length <= FULL_ITEM_LINE_CAP) {
+    try { return JSON.parse(line.toString('utf-8')) as CodexEntry } catch { /* compact decode below */ }
+  }
   const isSearchItem = compactItemType === 'WebSearch' || compactItemType === 'Extension'
   const itemIdWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'id') : undefined
   const itemKindWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'kind') : undefined
@@ -561,9 +588,14 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
     payloadType === 'web_search_call' || payloadType === 'tool_search_call' || payloadType === 'image_generation_call'
   )
   const nativeIdWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'id') : undefined
-  const nativeCallIdWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'call_id') : undefined
+  // An MCP call's arguments can hold their own `call_id`, so its call_id is read at payload depth.
+  const compactNamespace = type === 'response_item' && payloadType === 'function_call'
+    ? getRawJsonStringField(getRawPayloadFieldWindow(line, 'namespace') ?? '', 'namespace')
+    : undefined
+  const isMcpCall = mcpServerFromNamespace(compactNamespace) !== ''
+  const nativeCallIdWindow = isNativeResponseTool || isMcpCall ? getRawPayloadFieldWindow(line, 'call_id') : undefined
   const compactId = nativeIdWindow ? getRawJsonStringField(nativeIdWindow, 'id') : undefined
-  const compactCallId = isNativeResponseTool
+  const compactCallId = isNativeResponseTool || isMcpCall
     ? nativeCallIdWindow ? getRawJsonStringField(nativeCallIdWindow, 'call_id') : undefined
     : getRawJsonStringField(pHead, 'call_id')
   const compactInfo = compactModel || compactModelName || compactLastUsage || compactTotalUsage
@@ -589,6 +621,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
         : undefined,
       model: compactModel,
       name: payloadString('name'),
+      ...(compactNamespace ? { namespace: compactNamespace } : {}),
       item: compactItem,
       invocation,
       call_id: compactCallId,
@@ -1009,6 +1042,12 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // it), so the item side only ever cancels an attribution, never adds a
       // duplicate.
       const itemDedup = new Map<string, number>()
+      // Call ids already named as MCP, or whose edit lines are already counted,
+      // so an item model record repeating an older event or a `function_call`
+      // adds nothing. A call and its records share one task, and a resume
+      // always restarts at a task boundary, so these need not be saved.
+      const mcpCallIds = new Set<string>()
+      const locCallIds = new Set<string>()
 
       /// The single classification pipeline every Codex shell-command shape
       /// feeds (#478): `function_call` arguments, the `exec` custom tool's JS
@@ -1432,7 +1471,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
         if (entry.type === 'response_item' && (entry.payload?.type === 'function_call' || entry.payload?.type === 'custom_tool_call')) {
           const rawName = entry.payload.name ?? ''
-          const mapped = ownValue(toolNameMap, rawName) ?? rawName
+          const mcpServer = mcpServerFromNamespace(entry.payload.namespace)
+          const mapped = mcpServer && rawName ? `mcp__${mcpServer}__${rawName}` : ownValue(toolNameMap, rawName) ?? rawName
+          if (mcpServer && rawName && entry.payload.call_id) mcpCallIds.add(entry.payload.call_id)
           pendingTools.push(mapped)
           const call: ToolCall = { tool: mapped }
           const rawArgs = (entry.payload as Record<string, unknown>)['arguments']
@@ -1525,9 +1566,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const changes = p['changes']
           const changesObj = typeof changes === 'object' && changes ? changes as Record<string, unknown> : {}
           const filePaths = Object.keys(changesObj)
+          const callId = entry.payload.call_id
+          const countLoc = !callId || !locCallIds.has(callId)
+          if (callId) locCallIds.add(callId)
           if (filePaths.length > 0) {
             for (const fp of filePaths) {
               pendingToolSequence.push([{ tool: 'Edit', file: fp }])
+              if (!countLoc) continue
               const diff = (changesObj[fp] as Record<string, unknown> | undefined)?.['unified_diff']
               const loc = countUnifiedDiffLoc(diff)
               pendingLocAdded += loc.added
@@ -1537,7 +1582,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             pendingToolSequence.push([{ tool: 'Edit' }])
           }
           // Only an explicit failure counts; a missing `success` is treated as ok.
-          if (p['success'] === false) pendingEditFailed++
+          if (p['success'] === false && countLoc) pendingEditFailed++
           continue
         }
 
@@ -1554,7 +1599,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const inv = (entry.payload as Record<string, unknown>)['invocation'] as Record<string, unknown> | undefined
           const server = typeof inv?.['server'] === 'string' ? inv['server'] as string : ''
           const tool = typeof inv?.['tool'] === 'string' ? inv['tool'] as string : ''
-          if (server && tool) {
+          const callId = entry.payload.call_id
+          if (server && tool && !(callId && mcpCallIds.has(callId))) {
+            if (callId) mcpCallIds.add(callId)
             const name = `mcp__${server}__${tool}`
             pendingTools.push(name)
             pendingToolSequence.push([{ tool: name }])
@@ -1571,8 +1618,35 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         // as `exec_command_end` is left alone for the classic transport.
         if (entry.type === 'event_msg' && entry.payload?.type === 'item_completed') {
           const item = (entry.payload as Record<string, unknown>)['item'] as Record<string, unknown> | undefined
+          const itemId = typeof item?.['id'] === 'string' ? item['id'] : ''
           if (item && item['type'] === 'CommandExecution') {
             attributeShellCommand(shellCommandText(item['command']), true)
+          }
+          // The edit's tool use is already counted by its `apply_patch` call (or
+          // as Bash when the `exec` tool made it); the item adds only its lines.
+          if (item && item['type'] === 'FileChange' && !(itemId && locCallIds.has(itemId))) {
+            if (itemId) locCallIds.add(itemId)
+            if (item['status'] === 'failed') pendingEditFailed++
+            else {
+              const changes = item['changes']
+              for (const change of typeof changes === 'object' && changes ? Object.values(changes) : []) {
+                const loc = fileChangeLoc(change)
+                pendingLocAdded += loc.added
+                pendingLocRemoved += loc.removed
+              }
+            }
+          }
+          // Named already when its `function_call` carried the MCP namespace;
+          // an MCP tool the `exec` tool ran has no call record of its own.
+          if (item && item['type'] === 'McpToolCall' && !(itemId && mcpCallIds.has(itemId))) {
+            const server = item['server']
+            const tool = item['tool']
+            if (typeof server === 'string' && server && typeof tool === 'string' && tool) {
+              if (itemId) mcpCallIds.add(itemId)
+              const name = `mcp__${server}__${tool}`
+              pendingTools.push(name)
+              pendingToolSequence.push([{ tool: name }])
+            }
           }
           continue
         }
