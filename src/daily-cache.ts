@@ -1189,7 +1189,7 @@ function isOpaqueDay(day: DailyEntry): boolean {
   return (day.cost > 0 || day.calls > 0) && Object.keys(day.providers).length === 0
 }
 
-function emptyModelStats(): ModelDayStats {
+export function emptyModelStats(): ModelDayStats {
   return { calls: 0, cost: 0, savingsUSD: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
 }
 
@@ -1295,7 +1295,7 @@ function addSliceIntoDay(day: DailyEntry, provider: string, slice: ProviderDaySl
   }
 }
 
-function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
+export function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
   for (const key of ['calls', 'cost', 'savingsUSD', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'editTurns', 'oneShotTurns'] as const) {
     target[key] = (target[key] ?? 0) + (add[key] ?? 0)
   }

@@ -5,7 +5,7 @@ import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
 import { projectOriginKey } from './git-origin.js'
 import { billableOutputTokens, modelRowKey, ownValue } from './models.js'
 
-function emptyEntry(date: string): DailyEntry {
+export function emptyEntry(date: string): DailyEntry {
   return {
     date,
     cost: 0,
@@ -46,7 +46,7 @@ export function dateKeyInTz(iso: string, tz: string): string {
   return `${year}-${month}-${day}`
 }
 
-function emptySlice(): ProviderDaySlice {
+export function emptySlice(): ProviderDaySlice {
   return {
     calls: 0, cost: 0, savingsUSD: 0,
     sessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
