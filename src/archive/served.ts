@@ -132,14 +132,14 @@ export class ServedTranslator implements ArchiveTranslator {
 type Cursor = { end: number; hash: string }
 
 async function servedSessions(provider: string) {
-  const sessions = new Map<string, { first: string; records: ServedRecord[] }>()
+  const sessions = new Map<string, { first: string; records: ServedRecord[]; seen: Map<string, number> }>()
   for (const project of await readStoredSessions(provider)) {
     for (const session of project.sessions) {
       const path = `${provider}:session:${session.sessionId}`
       let entry = sessions.get(path)
-      if (!entry) sessions.set(path, entry = { first: session.firstTimestamp ?? '', records: [] })
+      if (!entry) sessions.set(path, entry = { first: session.firstTimestamp ?? '', records: [], seen: new Map() })
       if ((session.firstTimestamp ?? '') < entry.first) entry.first = session.firstTimestamp
-      const seen = new Map<string, number>()
+      const { seen } = entry
       for (const turn of session.turns) {
         const calls = turn.assistantCalls
         calls.forEach((call, i) => {
