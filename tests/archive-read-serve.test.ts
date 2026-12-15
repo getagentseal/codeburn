@@ -120,3 +120,40 @@ it('retains the durable historical day when its only source has disappeared', as
   expect(readShadowStatus().read.answered).toBe(1)
   expect(actual.outputs).toEqual(normal.outputs)
 }, 30_000)
+
+it('matches project, tool, category and model breakdowns on both sides of midnight', async () => {
+  const clock = Date.now()
+  const midnight = new Date(clock)
+  midnight.setHours(0, 0, 0, 0)
+  const before = new Date(midnight.getTime() - 1).toISOString()
+  const after = midnight.toISOString()
+  const other = join(dirname(dirname(file())), 'second')
+  mkdirSync(other, { recursive: true })
+  const edit = { type: 'tool_use', name: 'Edit', id: 'edit', input: { file_path: 'file.ts' } }
+  const read = { type: 'tool_use', name: 'Read', id: 'read', input: { file_path: 'file.ts' } }
+  writeFileSync(file(), jsonl(
+    { ...prompt('a', before), cwd: dirname(file()) },
+    reply('old', 10, before, [edit]),
+    reply('new', 20, after, [read]),
+  ))
+  const task = reply('other', 100, after, [{ ...edit, id: 'second-edit' }])
+  task.message.model = 'claude-opus-4-5'
+  writeFileSync(join(other, 'other.jsonl'), jsonl(
+    { ...prompt('b', after), sessionId: 'other', cwd: other, message: { role: 'user', content: 'Fix broken tests' } },
+    { ...task, sessionId: 'other' },
+  ))
+  expect((await buildArchive()).complete).toBe(true)
+  const queries = [
+    ['--period', 'today'], ['--day', toDateString(new Date(before))],
+    ['--period', 'week'], ['--period', 'lifetime', '--provider', 'claude'],
+    ['--period', 'week', '--project', 'second'],
+  ]
+  const normal = await requests(false, queries, clock)
+  const actual = await requests(true, queries, clock)
+  expect(readShadowStatus().read).toMatchObject({ answered: queries.length, fallbacksByReason: {} })
+  expect(JSON.parse(normal.outputs[0]).current.calls).toBe(2)
+  expect(JSON.parse(normal.outputs[1]).current.calls).toBe(1)
+  for (const [i, output] of actual.outputs.entries()) {
+    expect(JSON.parse(output), queries[i].join(' ')).toEqual(JSON.parse(normal.outputs[i]))
+  }
+}, 30_000)
