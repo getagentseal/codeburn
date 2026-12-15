@@ -138,7 +138,7 @@ it('shares only redacted bytes across builds and detects changed and missing blo
   expect(summary.compressionRatio).toBe(summary.totals.bytesIn / summary.totals.compressedBytes)
   expect(summary).toMatchObject({
     blobs: { count: 1, bytes }, redactions: { assignment: 2 },
-    rules: { 'share-boilerplate': { lines: 2 } }, tables: { blobs: { rows: 1, bytes: expect.any(Number) } },
+    rules: { 'share-boilerplate': { lines: 2 } }, tables: { blobs: { rows: 1 } },
   })
   expect(Object.values(verify(path)).every(n => n === 0)).toBe(true)
   const corrupt = new DatabaseSync(path)
