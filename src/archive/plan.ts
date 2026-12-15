@@ -1,8 +1,9 @@
 import { statSync } from 'node:fs'
-import type { ArchiveTranslator, Change, JsonlAdapter } from './adapter.js'
+import type { ArchivePlanOptions, ArchiveTranslator, Change, JsonlAdapter } from './adapter.js'
 import { pipeline } from './pipeline.js'
 import { readFrame } from './read.js'
 import type { KnownSource } from './schema.js'
+import { dateOf, parseCursor, type Coverage, type Cursor } from './coverage.js'
 
 export type Source = {
   path: string
@@ -13,24 +14,56 @@ export type Source = {
   reset: boolean
   older: boolean
   modified: number
+  lastStoredAt: string | null
 }
 
-type FileCursor = Pick<Source, 'inode' | 'offset' | 'size'>
+export type ArchiveProgress = {
+  filesRead: number
+  bytesRead: number
+  filesRemaining: number
+  bytesRemaining: number
+  oldestAffectedDay: string | null
+}
 
-export function validFileCursor(cursor: string, end: number) {
-  try {
-    const file: FileCursor = JSON.parse(cursor)
-    return typeof file.inode === 'string' && file.offset === end && file.size >= end
-  } catch {
-    return false
+export function archiveProgress(sources: readonly Source[], committed: ReadonlyMap<string, { cursor: string; older?: boolean }>): ArchiveProgress {
+  let bytesRead = 0
+  let bytesRemaining = 0
+  let filesRemaining = 0
+  let oldestAffectedDay: string | null = null
+  for (const source of sources) {
+    const stored = committed.get(source.path)
+    const cursor = stored ? parseCursor(stored.cursor) : undefined
+    const staleReset = source.reset && (!cursor || stored?.older || cursor.inode !== source.inode || cursor.size > source.size)
+    const offset = Math.min(source.size, staleReset ? 0 : Math.max(source.offset, cursor?.offset ?? source.offset))
+    const remaining = source.size - offset
+    bytesRead += offset
+    if (!remaining) continue
+    filesRemaining++
+    bytesRemaining += remaining
+    const day = dateOf(source.lastStoredAt ?? source.modified)
+    if (day && (oldestAffectedDay === null || day < oldestAffectedDay)) oldestAffectedDay = day
+  }
+  return {
+    filesRead: sources.length - filesRemaining,
+    bytesRead,
+    filesRemaining,
+    bytesRemaining,
+    oldestAffectedDay,
   }
 }
 
-export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string, KnownSource>) {
+export function validFileCursor(cursor: string, end: number) {
+  const file = parseCursor(cursor)
+  return !!file && file.offset === end && file.size >= end
+}
+
+export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string, KnownSource>, options?: ArchivePlanOptions) {
   const adapter = this
   const paths = await adapter.discover()
   const errors: string[] = []
   const changed: Source[] = []
+  const plannedSources: Source[] = []
+  const pending = new Map<string, Coverage>()
   let skipped = 0
   let bytes = 0
   for (const [ordinal, path] of paths.entries()) {
@@ -39,27 +72,47 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
       if (!file.isFile()) throw new Error(`Not a regular file: ${path}`)
       const inode = `${file.dev}:${file.ino}`
       const stored = sources.get(path)
-      const previous: FileCursor | undefined = stored && JSON.parse(stored.cursor)
+      const previous: Cursor | undefined = stored && parseCursor(stored.cursor)
       const older = !!stored?.older
       const reset = !!previous && (previous.inode !== inode || file.size < previous.size || older)
+      const source: Source = {
+        path, ordinal, inode, size: file.size, reset, older,
+        offset: reset ? 0 : previous?.offset ?? 0,
+        modified: file.mtimeMs, lastStoredAt: reset ? null : previous?.lastStoredAt ?? null,
+      }
+      plannedSources.push(source)
       if (!reset && previous?.size === file.size) {
+        if (previous.offset < file.size) pending.set(path, {
+          affectedFrom: previous.lastStoredAt ? dateOf(previous.lastStoredAt) : null,
+          affectedThrough: null, reason: 'unread',
+        })
         skipped++
         continue
       }
-      const offset = reset ? 0 : previous?.offset ?? 0
+      const offset = source.offset
       bytes += file.size - offset
-      changed.push({ path, ordinal, inode, size: file.size, reset, offset, older, modified: file.mtimeMs })
+      const lastStoredAt = source.lastStoredAt
+      pending.set(path, {
+        affectedFrom: !reset && lastStoredAt ? dateOf(lastStoredAt) : null,
+        affectedThrough: !stored ? dateOf(file.mtimeMs) : null,
+        reason: reset ? 'changed' : 'unread',
+      })
+      changed.push(source)
     } catch (error) {
+      const previous = sources.get(path) && parseCursor(sources.get(path)!.cursor)
+      pending.set(path, { affectedFrom: previous?.lastStoredAt ? dateOf(previous.lastStoredAt) : null,
+        affectedThrough: null, reason: 'failed' })
       errors.push((error as Error).message)
     }
   }
   // Sources written by an older filter are read again last, newest first, so a time limit keeps new data and recent days.
-  changed.sort((a, b) => Number(a.older) - Number(b.older) || (a.older ? b.modified - a.modified : 0))
+  const newestFirst = options?.newestFirst ?? adapter.newestFirst
+  changed.sort((a, b) => Number(a.older) - Number(b.older) || (a.older || newestFirst ? b.modified - a.modified : 0))
   async function* readChanges(): AsyncGenerator<Change> {
     let translator: ArchiveTranslator
     let offset = 0
     let failed: string | undefined
-    for await (const { window, result } of pipeline(changed, bytes, adapter)) {
+    for await (const { window, result } of pipeline(changed, bytes, adapter, options?.maxWorkers)) {
       const { source, start, end } = window
       const { path, ordinal, inode } = source
       if (failed === path) continue
@@ -78,13 +131,38 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
         yield { ...change, error: input.error }
         continue
       }
+      for (let index = input.frame?.lines.length ?? 0; index > 0; index--) {
+        const line = input.frame?.lines[index - 1] as { timestamp?: unknown } | null | undefined
+        const timestamp = line?.timestamp
+        if (typeof timestamp === 'string' && Number.isFinite(Date.parse(timestamp))) {
+          source.lastStoredAt = timestamp
+          break
+        }
+      }
       offset = input.frame?.end ?? offset
+      let statStable = true
+      let appendOnly = false
+      if (last) {
+        try {
+          const current = statSync(path)
+          const sameFile = `${current.dev}:${current.ino}` === inode
+          appendOnly = sameFile && current.size > source.size
+          statStable = sameFile && current.size === source.size && current.mtimeMs === source.modified
+        } catch {
+          statStable = false
+        }
+      }
       // An interrupted build must resume even if the stat size never changes.
-      const cursor = JSON.stringify({ inode, offset, size: last ? source.size : offset })
-      yield { ...change, cursor, frame: input.frame, skipped: input.skipped }
+      const cursor = JSON.stringify({ inode, offset, size: last ? source.size : offset, lastStoredAt: source.lastStoredAt })
+      const remaining = last && statStable && offset >= source.size ? undefined : {
+        affectedFrom: (statStable || appendOnly) && source.lastStoredAt ? dateOf(source.lastStoredAt) : null,
+        affectedThrough: null,
+        reason: statStable ? 'unread' : 'changed',
+      }
+      yield { ...change, cursor, frame: input.frame, skipped: input.skipped, remaining }
     }
   }
-  return { paths, skipped, errors, changes: readChanges() }
+  return { paths, skipped, errors, pending, sources: plannedSources, changes: readChanges() }
 }
 
 export type Window = { source: Source; start: number; end: number }

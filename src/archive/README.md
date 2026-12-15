@@ -94,6 +94,7 @@ totals are exact.
 
 SQLite WAL readers use snapshots. The writer holds `BEGIN IMMEDIATE` while
 planning and writing. A new archive first publishes its empty schema.
+Build completeness describes the whole build; individual days can remain incomparable while a build is complete when unread tails are bounded to those days.
 Multi-window sources use a savepoint. A read or JSON error rolls back that
 source and truncates its uncommitted frame bytes. A timed stop checkpoints
 the complete prefix and marks the build incomplete. A worker or database
@@ -113,7 +114,8 @@ for that provider.
 `schema.ts` defines SQLite's user version. Only builds migrate old archives.
 Version 4 moves file fields into cursors and adds translator checkpoints.
 Version 5 moves compressed bytes into the frame file. A layout migration
-alone need not change derived data.
+alone need not change derived data. Version 6 adds `source_coverage` with
+aggregated incomplete intervals.
 
 Bump the adapter's filter version for filtering changes and translator
 version for changed facts or checkpoint formats. Each frame retains its
@@ -129,3 +131,59 @@ first, and reports `sourcesReread`. A vanished source keeps its older frames;
 older frames whose source still exists in `olderFramesWithLogs`. Verification also decodes superseded
 frames and compares reconstructed checkpoints, pointers and facts with the
 read snapshot.
+
+## Coverage and archive days
+
+`archive days` stays comparable when coverage is incomplete. Its JSON keeps
+`complete` for the whole result. Each day carries `comparable` and affected
+days carry `skipReason`. `oldestAffectedDay` is the earliest affected day
+inside the query or null when none is affected.
+
+Coverage begins on the local day of the latest valid stored timestamp,
+including non-call records. Unknown bounds are unbounded in either direction.
+A never-read source uses its mtime as an inclusive upper bound only assuming
+mtime is not backdated and no future-dated entries exist.
+
+## Shadow comparisons
+
+Set `"experimentalArchiveShadow": true` in `~/.config/codeburn/config.json`
+to opt in for `serve --stdio`. The hidden `codeburn archive shadow --format json`
+reads the setting, cumulative counters, recent mismatches and last build result.
+Turning the setting off stops collection and keeps the existing diagnostics.
+
+Startup and refreshes schedule a child process with a 256 MiB old-space limit
+and below-normal priority. Helpers share a 60-second cooldown. Incomplete
+steps continue after a 250ms pause, using a five-second catch-up budget and a
+two-second keeping-up budget. Archive workers use at most half the available
+cores and are capped at three. Each step reads newer files first and preserves
+discovery ranks. `lastBuild.progress` reports cumulative files and bytes
+remaining, the oldest affected day, and the current byte-rate estimate. A
+missing child or worker disables shadow once.
+The offline `scripts/check-cli-artifacts.mjs` checks staged CLI artifacts.
+
+The helper saves the Claude slice of each durable day before rolling days
+into the status headline. It uses the requested range and day selection
+independently of the 365-day history window. Compact status uses the current
+month. After replying, even on a memo hit, the helper compares the saved
+figures with a fresh SQLite snapshot without waiting for the archive writer.
+
+Only dates present on at least one side count. A missing day contributes
+zero. Calls and available token totals must match exactly. Older cache
+slices may omit individual token fields. Cost differences through 1e-9
+are accepted. Comparisons start after the first committed step. `archive shadow`
+reports when the last step finished (`lastCompletedStepTime`) and the local day
+it started (`movingFromDay`). On or after that day, a difference counts once
+per day as moving. Shadow skips are grouped
+by reason and mixed days preserve both compared and skipped counts. Reasons
+include filtered views, other providers, partial hydration, missing or
+unreadable archives and incomplete builds.
+
+Under the archive directory, `shadow.sqlite` stores counters, exact
+`firstComparedTime` and `lastComparedTime` fields, the latest ten lines and
+build state. Each line in
+`shadow/mismatches.jsonl` contains only the time, local date, field, two
+values, archive derivation key and product version. The file retains ten
+lines. Counts are marked incomplete when diagnostic writes fail or when
+`droppedRecords` is nonzero. Abandoned detail rows are bounded to the
+ten-line tail and aggregate details spill to an atomic pending file for
+graceful recovery on the next successful write.

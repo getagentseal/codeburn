@@ -1,0 +1,108 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { recordBuild } from './stats.js'
+
+export const BUILD_INTERVAL_MS = 60_000
+export const CATCH_UP_PAUSE_MS = 250
+const BUSY_RETRY_LIMIT = 4
+let child: ChildProcess | undefined
+let timer: ReturnType<typeof setTimeout> | undefined
+let pending = false
+let nextStep = 0
+let disabled = false
+let checked = false
+let entries: { child: URL; worker: URL } | undefined
+let busyRetries = 0
+type StepResult = 'done' | 'catching-up' | 'busy' | 'failed'
+
+function disable(reason: string) {
+  if (disabled) return
+  disabled = true
+  process.stderr.write(`codeburn: archive shadow disabled: ${reason.replace(/[\r\n]+/g, ' ')}\n`)
+}
+
+function runtimeEntries() {
+  if (!entries) {
+    const source = import.meta.url.endsWith('.ts')
+    entries = {
+      child: new URL(source ? './build-child.ts' : './shadow/build-child.js', import.meta.url),
+      worker: new URL(source ? '../archive/worker.ts' : './archive/worker.js', import.meta.url),
+    }
+  }
+  return entries
+}
+
+function checkEntries(): boolean {
+  if (checked) return !disabled
+  checked = true
+  const paths = [
+    { label: 'shadow child', path: runtimeEntries().child },
+    { label: 'archive worker', path: runtimeEntries().worker },
+  ]
+  const missing = paths.find(entry => !existsSync(fileURLToPath(entry.path)))
+  if (missing) {
+    disable(`missing ${missing.label} entry`)
+    return false
+  }
+  return true
+}
+
+function finish(result: StepResult) {
+  child = undefined
+  const retry = result === 'busy' && busyRetries < BUSY_RETRY_LIMIT
+  if (retry) busyRetries++
+  else if (result !== 'busy') busyRetries = 0
+  nextStep = Date.now() + (result === 'catching-up' || retry ? CATCH_UP_PAUSE_MS : BUILD_INTERVAL_MS)
+  if (result === 'failed') recordBuild({ time: new Date().toISOString(), seconds: 0, filesRead: 0, complete: false, error: 'archive child failed' })
+  if (result === 'catching-up' || retry || pending) scheduleBuild()
+}
+
+function launch() {
+  timer = undefined
+  pending = false
+  try {
+    // tsup bundles this module into main.js, keeping the child in shadow/.
+    const entryPath = fileURLToPath(runtimeEntries().child)
+    const execArgv = ['--max-old-space-size=256']
+    if (import.meta.url.endsWith('.ts')) execArgv.push('--import', 'tsx')
+    const running = spawn(process.execPath, [...execArgv, entryPath], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] }) as ChildProcess
+    child = running
+    let result: StepResult = 'done'
+    running.on('message', (message: unknown) => {
+      if (message === 'catching-up' || message === 'busy') result = message
+    })
+    running.unref()
+    running.once('error', () => {
+      if (running !== child) return
+      disable('unable to start shadow child')
+      finish('failed')
+    })
+    running.once('close', (code: number | null) => {
+      if (running !== child) return
+      if (code !== 0) disable('shadow child exited unexpectedly')
+      finish(code === 0 ? result : 'failed')
+    })
+  } catch {
+    disable('unable to start shadow child')
+    finish('failed')
+  }
+}
+
+export function scheduleBuild(): boolean {
+  if (!checkEntries()) return false
+  pending = true
+  if (!child && !timer) timer = setTimeout(launch, Math.max(0, nextStep - Date.now())).unref()
+  return true
+}
+
+export function stopBuild(): void {
+  pending = false
+  clearTimeout(timer)
+  timer = undefined
+  nextStep = 0
+  busyRetries = 0
+  const running = child
+  child = undefined
+  running?.kill()
+}

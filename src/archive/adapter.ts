@@ -3,10 +3,12 @@ import { collectJsonlFiles } from '../parser.js'
 import { claude } from '../providers/claude.js'
 import { droppedKind, FILTER_RULES, FILTER_VERSION, filterLine } from './filter.js'
 import { ClaudeTranslator, TRANSLATOR_VERSION, translateLine } from './translate.js'
-import { planFiles, validFileCursor } from './plan.js'
+import { planFiles, validFileCursor, type Source } from './plan.js'
+import type { Coverage } from './coverage.js'
 import type { FilteredLine, FrameInput, IndexedLine, KnownSource, SourceRow } from './schema.js'
 
 export type ReplaceCalls = (group: string) => string | null
+export type ArchivePlanOptions = { newestFirst?: boolean; maxWorkers?: number }
 export interface ArchiveTranslator {
   translate(events: unknown[], replace: ReplaceCalls): Iterable<IndexedLine>
   serialize(): string
@@ -25,17 +27,21 @@ export type Change = {
   cursor: string
   frame: FrameInput | null
   skipped?: { offset: number; bytes: number }
+  remaining?: Coverage
 })
 
 export interface ArchiveAdapter {
   provider: string
+  newestFirst?: boolean
   filterVersion: number
   translatorVersion: number
   filterRules: readonly string[]
-  plan(sources: ReadonlyMap<string, KnownSource>): Promise<{
+  plan(sources: ReadonlyMap<string, KnownSource>, options?: ArchivePlanOptions): Promise<{
     paths: string[]
     skipped: number
     errors: string[]
+    sources?: readonly Source[]
+    pending?: Map<string, Coverage>
     changes: AsyncIterable<Change>
   }>
   validCursor(cursor: string, end: number): boolean

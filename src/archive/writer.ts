@@ -14,6 +14,7 @@ import { prepareSql } from './commit-sql.js'
 import { Indexer } from './indexer.js'
 import { olderFormat } from './queries.js'
 import { replayFrames } from './replay.js'
+import type { Coverage } from './coverage.js'
 
 export function derivationKey(adapter: ArchiveAdapter = defaultAdapter) {
   return hash('sha256', JSON.stringify([
@@ -24,6 +25,7 @@ export function derivationKey(adapter: ArchiveAdapter = defaultAdapter) {
 }
 
 export class ArchiveWriter {
+  private readonly stepStartedAt = new Date().toISOString()
   readonly sources = new Map<string, KnownSource>()
   readonly rowsWritten = Object.fromEntries(tables.map(table => [table, 0]))
   private readonly file: FrameWriter
@@ -55,7 +57,8 @@ export class ArchiveWriter {
       this.fresh = this.replay || !this.sources.size
       if (!this.fresh) trackChanges(this.db)
       this.sql = prepareSql(this.db, this.rowsWritten)
-      const claims = this.sources.size ? undefined : new DiscoveryClaims()
+      // Out-of-order reads need SQL to resolve duplicates by discovery rank.
+      const claims = this.sources.size || adapter.newestFirst ? undefined : new DiscoveryClaims()
       this.indexer = new Indexer(this.sql, this.rowsWritten, adapter.translatorVersion, this.replay ? 0 : undefined, claims)
       this.file = new FrameWriter(path, db)
     } catch (error) {
@@ -156,7 +159,7 @@ export class ArchiveWriter {
     }
   }
 
-  finish(complete: boolean, discoveryOrder?: string[]) {
+  finish(complete: boolean, discoveryOrder?: string[], pending = new Map<string, Coverage>()) {
     let reordered = false
     const rank = this.db.prepare('UPDATE sources SET ordinal=$ordinal WHERE id=$id')
     const paths = new Set(discoveryOrder)
@@ -185,8 +188,29 @@ export class ArchiveWriter {
       ON CONFLICT(provider) DO UPDATE SET complete=$value, derivation_key=$key
       WHERE complete<>$value OR derivation_key IS NOT $key
     `).run({ provider: this.adapter.provider, value: +complete, key: this.key })
+    this.db.prepare('DELETE FROM source_coverage WHERE provider=$provider').run({ provider: this.adapter.provider })
+    const compact = new Map<string, Coverage>()
+    for (const value of pending.values()) {
+      const direction = value.affectedFrom ? 'from' : value.affectedThrough ? 'through' : 'unknown'
+      const key = `${value.reason}:${direction}`
+      const previous = compact.get(key)
+      if (!previous) compact.set(key, { ...value })
+      else if (direction === 'from') previous.affectedFrom = [previous.affectedFrom!, value.affectedFrom!].sort()[0]!
+      else if (direction === 'through') previous.affectedThrough = [previous.affectedThrough!, value.affectedThrough!].sort().at(-1)!
+    }
+    const coverage = this.db.prepare(`INSERT INTO source_coverage
+      (provider, affected_from, affected_through, reason)
+      VALUES ($provider, $from, $through, $reason)`)
+    for (const value of compact.values()) coverage.run({ provider: this.adapter.provider,
+      from: value.affectedFrom, through: value.affectedThrough, reason: value.reason })
+    this.rowsWritten.source_coverage = compact.size
     this.rowsWritten.state = Number(result.changes)
     this.file.flush()
+    // Even an unchanged scan advances the shadow boundary without changing logical row counts.
+    this.db.prepare(`UPDATE state SET step_started_at=$started, step_completed_at=$completed
+      WHERE provider=$provider`).run({
+      provider: this.adapter.provider, started: this.stepStartedAt, completed: new Date().toISOString(),
+    })
     this.db.exec('COMMIT')
     return gone
   }

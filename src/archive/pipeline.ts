@@ -19,7 +19,7 @@ function startWorker(provider: string): Worker {
       eval: true, ...options,
     })
   }
-  return new Worker(new URL('./worker.js', import.meta.url), options)
+  return new Worker(new URL('../archive/worker.js', import.meta.url), options)
 }
 
 function monitor(worker: Worker): WorkerState {
@@ -66,12 +66,14 @@ function submit(state: WorkerState, batch: Window[]): Promise<WorkerReply | Erro
   })
 }
 
-export async function* pipeline(files: Source[], bytes: number, adapter: JsonlAdapter = defaultAdapter): AsyncGenerator<{ window: Window; result: ReadResult }> {
+export async function* pipeline(files: Source[], bytes: number, adapter: JsonlAdapter = defaultAdapter,
+  workerLimit?: number): AsyncGenerator<{ window: Window; result: ReadResult }> {
   const memoryLimit = Math.floor(process.availableMemory() / (256 * 1024 * 1024))
   // Reserve the maximum wire size before dispatch. Oversized responses are
   // rebuilt synchronously at the head instead of waiting in the reorder queue.
   const queueBytes = 64 * 1024 * 1024
-  const count = Math.min(Math.floor(queueBytes / RESULT_BYTES), availableParallelism() - 1, memoryLimit, Math.floor(bytes / (8 * 1024 * 1024)))
+  const count = Math.min(Math.floor(queueBytes / RESULT_BYTES), workerLimit ?? availableParallelism() - 1,
+    memoryLimit, Math.floor(bytes / (8 * 1024 * 1024)))
   const work = batches(files)
   if (count < 2 || !adapters.includes(adapter)) {
     for (const batch of work) {

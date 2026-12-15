@@ -23,6 +23,7 @@ import { behavioralCallWeight } from './behavioral-weight.js'
 import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory } from './types.js'
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
+import type { ShadowCapture } from './shadow/capture.js'
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
@@ -547,7 +548,7 @@ async function runIdentityList(): Promise<void> {
 // parses: `codeburn serve` executes many requests in one process and must
 // build a FRESH program per request or one request's --period would leak
 // into the next one's defaults. The normal CLI path builds it exactly once.
-function buildProgram(): Command {
+function buildProgram(shadow?: ShadowCapture): Command {
 
 async function runJsonReport(period: Period, provider: string, project: string[], exclude: string[], identity?: string[]): Promise<void> {
   await loadPricing()
@@ -612,6 +613,7 @@ program.hook('preAction', async (thisCommand) => {
   setProxyPaths(config.proxyPaths ?? [])
   setProjectLinks(config.projectLinks)
   setIncludeGatewayInTotals(config.includeGatewayInTotals === true)
+  if (shadow) shadow.enabled = config.experimentalArchiveShadow === true
   if (thisCommand.opts<{ verbose?: boolean }>().verbose) {
     process.env['CODEBURN_VERBOSE'] = '1'
   }
@@ -1437,7 +1439,7 @@ program
       const snapshot = corpus ? await loadStatusSnapshot(corpus.hash, queryKey, STATUS_SNAPSHOT_SEMANTIC_KEY) : null
       const payload = snapshot
         ? advancePayloadClock(snapshot as Awaited<ReturnType<typeof buildMenubarPayloadForRange>>, daysSelection?.range ?? periodInfo.range)
-        : await buildMenubarPayloadForRange(periodInfo, { ...queryScope, daysSelection })
+        : await buildMenubarPayloadForRange(periodInfo, { ...queryScope, daysSelection, shadow })
       // A read-only parse that had to serve stale/skip real files
       // (isSessionHydrationComplete() === false) is a knowingly-degraded
       // result. Persisting it under the CURRENT (already-advanced) corpus
@@ -1510,7 +1512,7 @@ program
       // Durable totals so the compact status matches the menubar / report.
       const [todayDurable, monthDurable] = await withLoadWindow(getDateRange('month').range, async () => [
         await buildDurablePeriod(getDateRange('today'), { provider: pf, project: opts.project, exclude: opts.exclude }),
-        await buildDurablePeriod(getDateRange('month'), { provider: pf, project: opts.project, exclude: opts.exclude }),
+        await buildDurablePeriod(getDateRange('month'), { provider: pf, project: opts.project, exclude: opts.exclude, shadow }),
       ] as const)
       const todayData = todayDurable.data
       const todayProjects = todayDurable.liveProjects
@@ -1549,7 +1551,7 @@ program
 
     const [todayDurable, monthDurable] = await withLoadWindow(getDateRange('month').range, async () => [
       await buildDurablePeriod(getDateRange('today'), { provider: pf, project: opts.project, exclude: opts.exclude }),
-      await buildDurablePeriod(getDateRange('month'), { provider: pf, project: opts.project, exclude: opts.exclude }),
+      await buildDurablePeriod(getDateRange('month'), { provider: pf, project: opts.project, exclude: opts.exclude, shadow }),
     ] as const)
     await reportUnmatchedProjectPatterns([...todayDurable.knownProjects, ...monthDurable.knownProjects], opts.project, opts.exclude)
     console.log(renderStatusBar([], {

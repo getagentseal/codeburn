@@ -1,0 +1,111 @@
+import { EventEmitter } from 'node:events'
+import { beforeEach, afterEach, expect, it, vi } from 'vitest'
+import { archiveFixture } from './fixtures/archive.js'
+
+const { children, spawnMock } = vi.hoisted(() => ({
+  children: [] as FakeChild[],
+  spawnMock: vi.fn(() => {
+    const child = Object.assign(new EventEmitter(), {
+      pid: 1000 + children.length, unref: vi.fn(), kill: vi.fn(),
+    })
+    children.push(child)
+    return child
+  }),
+}))
+
+vi.mock('node:child_process', async () => ({
+  ...(await vi.importActual<typeof import('node:child_process')>('node:child_process')),
+  spawn: spawnMock,
+}))
+
+type FakeChild = InstanceType<typeof EventEmitter> & {
+  pid: number
+  unref: ReturnType<typeof vi.fn>
+  kill: ReturnType<typeof vi.fn>
+}
+
+const file = archiveFixture()
+let scheduleBuild: typeof import('../src/shadow/build.js').scheduleBuild
+let stopBuild: typeof import('../src/shadow/build.js').stopBuild
+let recordBuild: typeof import('../src/shadow/stats.js').recordBuild
+
+beforeEach(async () => {
+  vi.useFakeTimers()
+  children.length = 0
+  spawnMock.mockClear()
+  const shadow = await import('../src/shadow/build.js')
+  const stats = await import('../src/shadow/stats.js')
+  scheduleBuild = shadow.scheduleBuild
+  stopBuild = shadow.stopBuild
+  recordBuild = stats.recordBuild
+  file()
+})
+
+afterEach(() => {
+  stopBuild()
+  vi.useRealTimers()
+})
+
+function closeBuild(complete: boolean, error?: string) {
+  recordBuild({ time: new Date().toISOString(), seconds: 1, filesRead: 1, complete, error })
+  if (complete === false && !error) children.at(-1)?.emit('message', 'catching-up')
+  children.at(-1)?.emit('close', 0)
+}
+
+it('continues catch-up back to back, then stops when caught up', async () => {
+  scheduleBuild()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(children).toHaveLength(1)
+
+  closeBuild(false)
+  expect(children).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(249)
+  expect(children).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(children).toHaveLength(2)
+
+  closeBuild(true)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(children).toHaveLength(2)
+})
+
+it('does not spin after a cooldown no-op or after stopping', async () => {
+  scheduleBuild()
+  await vi.advanceTimersByTimeAsync(0)
+  closeBuild(true)
+  scheduleBuild()
+  await vi.advanceTimersByTimeAsync(59_999)
+  expect(children).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(children).toHaveLength(2)
+  children.at(-1)?.emit('close', 0)
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(children).toHaveLength(2)
+  stopBuild()
+})
+
+it('restarts after a catch-up child is killed', async () => {
+  scheduleBuild()
+  await vi.advanceTimersByTimeAsync(0)
+  children[0]?.emit('message', 'catching-up')
+  stopBuild()
+
+  scheduleBuild()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(children).toHaveLength(2)
+  closeBuild(true)
+  expect(children[0]?.kill).toHaveBeenCalledTimes(1)
+})
+
+it('bounds busy-child retries', async () => {
+  scheduleBuild()
+  await vi.advanceTimersByTimeAsync(0)
+  for (let attempt = 0; attempt < 5; attempt++) {
+    children.at(-1)?.emit('message', 'busy')
+    children.at(-1)?.emit('close', 0)
+    await vi.advanceTimersByTimeAsync(250)
+  }
+  expect(children).toHaveLength(5)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(children).toHaveLength(5)
+})
