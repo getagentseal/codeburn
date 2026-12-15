@@ -79,20 +79,22 @@ export function prepareSql(db: DatabaseSync, counts: Record<string, number>) {
     detail: Object.fromEntries(Object.keys(detailColumns).map(table => [table, insertFact(db, counts, table as DetailTable)])) as
       { [T in DetailTable]: ReturnType<typeof insertFact<T>> },
     update: updater(db),
+    sessionOwner: db.prepare(`SELECT account FROM calls
+      WHERE provider=$provider AND session_id=$session_id AND account_source='session-owner' LIMIT 1`),
   }
 }
 
 function updater(db: DatabaseSync) {
   const statements = new Map<string, ReturnType<DatabaseSync['prepare']>>()
-  return (provider: string, source_id: number, { table, where, set }: Update) => {
+  return (provider: string, source_id: number, { table, where, set, anySource }: Update) => {
     const fields = Object.keys(set)
     const keys = Object.keys(where)
     const sql = `UPDATE ${table} SET ${fields.map(field => `${field}=$set_${field}`).join(', ')}
-      WHERE provider=$provider AND source_id=$source_id${keys.map(key => ` AND ${key}=$where_${key}`).join('')}`
+      WHERE provider=$provider${anySource ? '' : ' AND source_id=$source_id'}${keys.map(key => ` AND ${key}=$where_${key}`).join('')}`
     let statement = statements.get(sql)
     if (!statement) statements.set(sql, statement = db.prepare(sql))
     statement.run({
-      provider, source_id,
+      provider, ...(anySource ? {} : { source_id }),
       ...Object.fromEntries(fields.map(field => ['set_' + field, set[field] as SQLInputValue])),
       ...Object.fromEntries(keys.map(key => ['where_' + key, where[key]])),
     })
