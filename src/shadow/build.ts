@@ -7,6 +7,8 @@ import { flushComparisons, recordBuild } from './stats.js'
 export const BUILD_INTERVAL_MS = 60_000
 export const CATCH_UP_PAUSE_MS = 250
 const BUSY_RETRY_LIMIT = 4
+type Enqueue = (run: () => void) => void
+let enqueueLaunch: Enqueue | undefined
 let child: ChildProcess | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
 let pending = false
@@ -100,15 +102,24 @@ export function scheduleBuild(betweenRequests = false): boolean {
   if (!child && !timer) {
     const delay = Math.max(0, nextStep - Date.now())
     if (betweenRequests && !delay) launch()
-    else timer = setTimeout(launch, delay).unref()
+    else {
+      const scheduled = setTimeout(() => {
+        if (!enqueueLaunch) return launch()
+        enqueueLaunch(() => {
+          if (timer === scheduled) launch()
+        })
+      }, delay).unref()
+      timer = scheduled
+    }
   }
   return true
 }
 
-export function fallbackMaintenance(shadow: ShadowCapture, enqueue: (run: () => void) => void) {
+export function fallbackMaintenance(shadow: ShadowCapture, enqueue: Enqueue) {
   let timeout: ReturnType<typeof setTimeout> | undefined
   return {
     schedule() {
+      if (shadow.readFallback) enqueueLaunch = enqueue
       if (timeout) return
       // The next panel can still be parsing when the burst delay expires.
       timeout = setTimeout(() => enqueue(() => {
@@ -126,6 +137,7 @@ export function fallbackMaintenance(shadow: ShadowCapture, enqueue: (run: () => 
 }
 
 export function stopBuild(): void {
+  enqueueLaunch = undefined
   pending = false
   clearTimeout(timer)
   timer = undefined

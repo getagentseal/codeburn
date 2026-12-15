@@ -99,6 +99,30 @@ it('gives a fallback burst time to finish before writing counters or launching a
   expect(buildingArchive()).toBe(false)
 })
 
+it('queues catch-up and cooldown launches between requests and cancels queued work on stop', async () => {
+  const { fallbackMaintenance } = await import('../src/shadow/build.js')
+  const queue: (() => void)[] = []
+  const shadow = { enabled: true, readFallback: 'archive-incomplete' }
+  const fallback = fallbackMaintenance(shadow, run => queue.push(run))
+  fallback.schedule()
+  await vi.advanceTimersByTimeAsync(250)
+  queue.shift()!()
+  closeBuild(false)
+  await vi.advanceTimersByTimeAsync(250)
+  expect(children).toHaveLength(1)
+  queue.shift()!()
+  expect(children).toHaveLength(2)
+  closeBuild(true)
+  fallback.schedule()
+  await vi.advanceTimersByTimeAsync(250)
+  queue.shift()!()
+  await vi.advanceTimersByTimeAsync(59_750)
+  expect(children).toHaveLength(2)
+  stopBuild()
+  queue.shift()!()
+  expect(children).toHaveLength(2)
+})
+
 it('does not spin after a cooldown no-op or after stopping', async () => {
   scheduleBuild()
   await vi.advanceTimersByTimeAsync(0)
