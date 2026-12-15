@@ -4,7 +4,7 @@ import { toDateString } from '../daily-cache.js'
 import { getPricingGenerationKey } from '../models.js'
 import { MAX_STREAM_SESSION_FILE_BYTES } from '../fs-utils.js'
 import {
-  getMessageId, parseClaudeEntries, projectClaudeFile, readAgentType, type ClaudeFileParse, type TurnContinuation,
+  claudePrompt, getMessageId, parseClaudeEntries, projectClaudeFile, readAgentType, type ClaudeFileParse, type TurnContinuation,
 } from '../parser.js'
 import type { CachedTurn, FileFingerprint } from '../session-cache.js'
 import type { ClassifiedTurn, DateRange } from '../types.js'
@@ -78,7 +78,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
   const owner = db.prepare("SELECT source_id FROM calls WHERE provider='claude' AND group_id=$group AND counted=1 LIMIT 1")
   const active = new Map<number, Source>()
   const tails = new Map<string, FileFingerprint>()
-  const additions = new Map<number, StatusDay[]>()
+  const additions = new Map<number, { days: StatusDay[]; replacesOpen: boolean }>()
   const seen = new Set<string>()
   let next = 0
   for (const path of paths) {
@@ -115,7 +115,9 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
         return { reason: 'source-changed' }
       }
       const continuation: TurnContinuation = { current: meta?.pending }
-      if (meta?.open) {
+      const replacesOpen = !!meta?.open && !claudePrompt(tail[0]!)
+      if (meta?.open && !replacesOpen) live.closed++
+      if (replacesOpen) {
         const row = openTurn.get({ id, ordinal: closed })!
         const { classified, turn } = decodeDetail(row.data as string | Uint8Array)
         continuation.current = { ...classified, gitBranch: turn.gitBranch }
@@ -137,8 +139,9 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
       const mcpInventory = [...new Set([...file.mcpInventory, ...parsed.mcpInventory])].sort()
       const { turns, ...fields } = parsed
       Object.assign(file, fields, { workingDirectory: file.workingDirectory ?? parsed.workingDirectory, mcpInventory })
-      live.tail = classify(turns, meta?.branch)
-      additions.set(id, await sourceDays(path, { ...file, turns }, live.tail, !!closed))
+      live.tail = classify(turns, replacesOpen ? meta?.branch : meta?.lastBranch)
+      const days = await sourceDays(path, { ...file, turns }, live.tail, !!live.closed)
+      additions.set(id, { days, replacesOpen })
     }
     if (meta?.hasEntries || live.tail) active.set(id, live)
   }

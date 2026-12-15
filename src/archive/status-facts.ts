@@ -26,7 +26,7 @@ export function dayWriter(db: DatabaseSync) {
 }
 
 export function readStatusDays(
-  db: DatabaseSync, active: Set<number>, tails: Map<number, StatusDay[]>, from: string, to: string,
+  db: DatabaseSync, active: Set<number>, tails: Map<number, { days: StatusDay[]; replacesOpen: boolean }>, from: string, to: string,
 ) {
   const sources = new Map<number, StatusDay[]>()
   const rows = db.prepare(`SELECT * FROM status_days WHERE date BETWEEN $from AND $to
@@ -34,7 +34,7 @@ export function readStatusDays(
   let day: StatusDay
   for (const row of rows.iterate({ from, to })) {
     const id = Number(row.source_id)
-    if (!active.has(id) || (row.open && tails.has(id))) continue
+    if (!active.has(id) || (row.open && tails.get(id)?.replacesOpen)) continue
     const value = JSON.parse(String(row.facts))
     if (row.dimension === '') {
       const { provider, ...totals } = value
@@ -54,7 +54,7 @@ export function readStatusDays(
   for (const id of active) {
     const group = sources.get(id) ?? []
     const tail = tails.get(id)
-    if (tail) group.push(...structuredClone(tail.filter(day => day.date >= from && day.date <= to)))
+    if (tail) group.push(...structuredClone(tail.days.filter(day => day.date >= from && day.date <= to)))
     // The full session's first day may precede the selected range.
     if (!group.some(day => day.sessions)) {
       const first = group.find(day => day.calls)

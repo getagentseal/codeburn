@@ -1,4 +1,4 @@
-import { basename, dirname, sep } from 'node:path'
+import { dirname, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   archiveSourceProjects, cachedTurnToClassified, projectClaudeFile, type ClaudeFileParse, type TurnContinuation,
@@ -19,6 +19,7 @@ export type SourceStatus = {
   open: boolean
   pending?: ParsedTurn
   branch?: string
+  lastBranch?: string
   hasEntries: boolean
 }
 export type Detail = { turn: CachedTurn; classified: ClassifiedTurn }
@@ -97,6 +98,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
       detail.run({ id, ordinal, first: dates[0]!, last: dates.at(-1)!, data })
       counts.status_turns++
       if (ordinal < closed && turn.gitBranch) metadata.branch = turn.gitBranch
+      metadata.lastBranch = classified.gitBranch
     }
     for (const open of [0, 1]) {
       const subset = open ? turns.slice(closed) : turns.slice(0, closed)

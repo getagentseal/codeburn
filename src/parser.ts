@@ -1910,6 +1910,13 @@ function withEarlierToolUses(entries: JournalEntry[], idxs: number[]): Assistant
   return { ...last, content: [...missing, ...lastContent] }
 }
 
+export function claudePrompt(entry: JournalEntry): string | undefined {
+  if (entry.type === 'attachment') return queuedHumanPromptText(entry)
+  if (entry.type !== 'user') return
+  const text = getUserMessageText(entry)
+  return text.trim() ? text : undefined
+}
+
 export type TurnContinuation = { current?: ParsedTurn }
 
 export function groupIntoTurns(
@@ -1952,30 +1959,16 @@ export function groupIntoTurns(
 
   for (const entry of entries) {
     const entryBranch = typeof entry.gitBranch === 'string' && entry.gitBranch ? entry.gitBranch : undefined
-    if (entry.type === 'user') {
-      const text = getUserMessageText(entry)
-      if (text.trim()) {
-        pushCurrentTurn()
-        currentUserMessage = text
-        currentCalls = []
-        currentTimestamp = entry.timestamp ?? ''
-        currentSessionId = entry.sessionId ?? ''
-        currentBranch = entryBranch
-        currentPrRefs = extractPrUrlsFromText(text)
-        currentSpawnIds = []
-      }
-    } else if (entry.type === 'attachment') {
-      const queuedPrompt = queuedHumanPromptText(entry)
-      if (queuedPrompt) {
-        pushCurrentTurn()
-        currentUserMessage = queuedPrompt
-        currentCalls = []
-        currentTimestamp = entry.timestamp ?? ''
-        currentSessionId = entry.sessionId ?? ''
-        currentBranch = entryBranch
-        currentPrRefs = extractPrUrlsFromText(queuedPrompt)
-        currentSpawnIds = []
-      }
+    const prompt = claudePrompt(entry)
+    if (prompt) {
+      pushCurrentTurn()
+      currentUserMessage = prompt
+      currentCalls = []
+      currentTimestamp = entry.timestamp ?? ''
+      currentSessionId = entry.sessionId ?? ''
+      currentBranch = entryBranch
+      currentPrRefs = extractPrUrlsFromText(prompt)
+      currentSpawnIds = []
     } else if (entry.type === 'assistant') {
       if (entryBranch && !currentBranch) currentBranch = entryBranch
       const msgId = getMessageId(entry)

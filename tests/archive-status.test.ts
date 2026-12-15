@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, openSqlite, openWriter, readSnapshot } from '../src/archive/database.js'
-import { readArchiveStatus } from '../src/archive/status.js'
+import { openArchiveStatus, readArchiveStatus } from '../src/archive/status.js'
 import { CACHE_SCHEMA_VERSION, getPricingGenerationKey, loadPricing } from '../src/models.js'
-import { parseClaudeFileFull } from '../src/parser.js'
+import { currentArchiveDays, parseAllSessions, parseClaudeFileFull, withArchiveRead } from '../src/parser.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
@@ -109,6 +109,11 @@ it('reprices a bundled-price archive with a locally cached pricing generation', 
     await loadPricing()
     expect(getPricingGenerationKey()).not.toBe(getPricingGenerationKey('bundled'))
     expect(await readArchiveStatus([file()])).toHaveProperty('version')
+    expect(await openArchiveStatus([file()])).toEqual({ reason: 'stale-derivation' })
+    expect((await buildArchive()).bytesRead).toBe(0)
+    const result = await openArchiveStatus([file()])
+    if ('reason' in result) throw new Error(result.reason)
+    result.close()
   } finally {
     rmSync(path)
     await loadPricing()
@@ -127,4 +132,40 @@ it('retains shared tool inventory and declines a discarded record that could set
   writeFileSync(file(), jsonl(dump, reply('a')))
   await buildArchive()
   expect(await readArchiveStatus([file()])).toEqual({ reason: 'unsupported-field' })
+})
+
+it('backfills v8 status facts from archived inputs without reopening logs', async () => {
+  writeFileSync(file(), jsonl(prompt('first'), reply('first')))
+  await buildArchive()
+  alter('DROP TABLE status_sources; DROP TABLE status_days; DROP TABLE status_turns; PRAGMA user_version=8')
+  expect(await readArchiveStatus([file()])).toEqual({ reason: 'archive-unavailable' })
+  expect(await buildArchive()).toMatchObject({
+    filesRead: 0, bytesRead: 0, rowsWritten: { status_sources: 1, status_turns: 1 },
+  })
+  const result = await openArchiveStatus([file()])
+  if ('reason' in result) throw new Error(result.reason)
+  try {
+    expect(result.days()).toMatchObject([{ calls: 1, outputTokens: 80 }])
+  } finally { result.close() }
+})
+
+it('answers today from a new prompt without decoding historical turns, day facts or frame inputs', async () => {
+  const end = new Date()
+  const now = end.toISOString()
+  const old = new Date(end.getTime() - 3 * 86400_000).toISOString()
+  const older = new Date(end.getTime() - 9 * 86400_000).toISOString()
+  const start = new Date(end)
+  start.setHours(0, 0, 0, 0)
+  writeFileSync(file(), jsonl(prompt('a', older), reply('a', 8, older), prompt('b', old), reply('b', 9, old)))
+  await buildArchive()
+  alter("UPDATE status_turns SET data='unreadable'; UPDATE status_days SET facts='unreadable'; UPDATE frames SET status=NULL")
+  appendFileSync(file(), jsonl(prompt('c', now), reply('c', 35, now)))
+  const today = { start, end }
+  const expected = await parseAllSessions(today, 'claude')
+  const result = await withArchiveRead(async () => ({
+    projects: await parseAllSessions(today, 'claude'), days: currentArchiveDays(today),
+  }))
+  if ('reason' in result) throw new Error(result.reason)
+  expect(result.value.projects).toEqual(expected)
+  expect(result.value.days).toMatchObject([{ sessions: 1, calls: 1, outputTokens: 35 }])
 })
