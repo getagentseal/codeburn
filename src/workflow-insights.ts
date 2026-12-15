@@ -30,7 +30,7 @@ export const USER_CORRECTION_PATTERNS: RegExp[] = [
   /\bstill (?:wrong|broken|failing|not working)\b/i,
 ]
 
-function matchesCorrection(text: string): boolean {
+export function matchesCorrection(text: string): boolean {
   return USER_CORRECTION_PATTERNS.some(p => p.test(text))
 }
 

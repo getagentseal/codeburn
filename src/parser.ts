@@ -3628,7 +3628,7 @@ async function parseClaudeEntries(
   startByteOffset?: number,
   // Rich-capture collectors, populated from the RAW entry before compaction
   // strips toolUseResult / ai-title / pr-link / isSidechain.
-  collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta; read?: { maxBytes?: number; whole: boolean } },
+  collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta; read?: { maxBytes?: number; whole: boolean }; raw?: RawLineCollector },
   narrowPrinted = true,
 ): Promise<JournalEntry[] | null> {
   const entries: JournalEntry[] = []
@@ -3658,6 +3658,7 @@ async function parseClaudeEntries(
     if (!entry) continue
     if (collectors?.toolResultMeta) collectToolResultMeta(large.entry ?? entry, collectors.toolResultMeta, wantsPrinted)
     if (collectors?.sessionMeta) collectSessionMeta(entry, collectors.sessionMeta)
+    if (collectors?.raw) collectors.raw.line(line.length > LARGE_JSONL_LINE_BYTES ? pickFields(line, collectors.raw.spec) : pruneFields(entry, collectors.raw.spec) as Record<string, unknown>)
     const compact = compactEntry(entry)
     if (narrowPrinted && compact.type === 'assistant') {
       for (const b of normalizeContentBlocks((compact.message as AssistantMessageContent | undefined)?.content)) {
@@ -3674,6 +3675,7 @@ async function parseClaudeEntries(
   if (searchAgain && collectors) {
     tracker.lastCompleteLineOffset = startOffset
     collectors.toolResultMeta?.clear()
+    collectors.raw?.reset()
     if (collectors.sessionMeta) {
       for (const key of Object.keys(collectors.sessionMeta)) delete (collectors.sessionMeta as Record<string, unknown>)[key]
       Object.assign(collectors.sessionMeta, emptySessionMeta())
@@ -3724,15 +3726,87 @@ function claudeLineageForParse(
   return undefined
 }
 
+/// Named fields of a record: `true` keeps a scalar, `'size'` the byte length of
+/// the encoded value, an object descends, a one-element array maps each element
+/// (a string in an array's place gives its size).
+export type FieldSpec = true | 'size' | { [key: string]: FieldSpec } | [FieldSpec]
+
+/// Sees the fields `spec` names of every line of a file, in order, read the same
+/// way whatever the line's size; reset when the file is read again from the start.
+export type RawLineCollector = { spec: Record<string, FieldSpec>; line(fields: Record<string, unknown>): void; reset(): void }
+
+export function pruneFields(value: unknown, spec: FieldSpec): unknown {
+  if (value === undefined) return undefined
+  if (spec === 'size') return Buffer.byteLength(JSON.stringify(value))
+  if (spec === true) return value === null || typeof value !== 'object' ? value : undefined
+  if (Array.isArray(spec)) {
+    if (typeof value === 'string') return Buffer.byteLength(JSON.stringify(value))
+    return Array.isArray(value) ? value.map(v => pruneFields(v, spec[0]) ?? null) : undefined
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(spec)) {
+    if (!Object.hasOwn(value, key)) continue
+    const v = pruneFields((value as Record<string, unknown>)[key], spec[key]!)
+    if (v !== undefined) out[key] = v
+  }
+  return out
+}
+
+/// pruneFields of a raw line, without parsing what the spec does not name.
+export function pickFields(line: string | Buffer, spec: Record<string, FieldSpec>): Record<string, unknown> {
+  const source = createJsonSource(line)
+  const start = skipJsonWhitespace(source, 0)
+  const end = findJsonContainerEnd(source, start, 0x7b, 0x7d)
+  if (end === -1) return {}
+  return (pickBounds(source, { start, end: end + 1, kind: 'object' }, spec) ?? {}) as Record<string, unknown>
+}
+
+function pickBounds(source: JsonSource, b: JsonValueBounds, spec: FieldSpec): unknown {
+  const size = () => typeof source.raw === 'string' ? Buffer.byteLength(source.raw.slice(b.start, b.end)) : b.end - b.start
+  if (spec === 'size') return size()
+  if (spec === true) {
+    if (b.kind === 'object' || b.kind === 'array') return undefined
+    try { return JSON.parse(source.slice(b.start, b.end)) } catch { return undefined }
+  }
+  if (Array.isArray(spec)) {
+    if (b.kind === 'string') return size()
+    if (b.kind !== 'array') return undefined
+    const out: unknown[] = []
+    let i = b.start + 1
+    while (i < b.end - 1) {
+      i = skipJsonWhitespace(source, i, b.end)
+      const ch = jsonCharCodeAt(source, i)
+      if (ch === 0x2c) { i++; continue }
+      if (ch === 0x5d) break
+      const v = findJsonValueBounds(source, i, b.end)
+      if (!v) break
+      out.push(pickBounds(source, v, spec[0]) ?? null)
+      i = v.end
+    }
+    return out
+  }
+  if (b.kind !== 'object') return undefined
+  const fields = extractObjectFields(source, b.start, b.end, Object.keys(spec))
+  const out: Record<string, unknown> = {}
+  for (const [key, bounds] of Object.entries(fields)) {
+    if (!bounds) continue
+    const v = pickBounds(source, bounds, spec[key]!)
+    if (v !== undefined) out[key] = v
+  }
+  return out
+}
+
 export async function parseClaudeFileFull(
   filePath: string,
   seenMsgIds: Set<string>,
   read?: { maxBytes?: number; whole: boolean },
+  raw?: RawLineCollector,
 ): Promise<ClaudeFileParse | null> {
   const tracker = { lastCompleteLineOffset: 0 }
   const toolResultMeta = new Map<string, ToolResultMeta>()
   const sessionMeta = emptySessionMeta()
-  const entries = await parseClaudeEntries(filePath, tracker, undefined, { toolResultMeta, sessionMeta, ...(read ? { read } : {}) })
+  const entries = await parseClaudeEntries(filePath, tracker, undefined, { toolResultMeta, sessionMeta, ...(read ? { read } : {}), ...(raw ? { raw } : {}) })
   if (!entries) return null
 
   const turns = groupIntoTurns(dedupeStreamingMessageIds(entries), seenMsgIds, toolResultMeta)
