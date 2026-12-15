@@ -992,13 +992,19 @@ function assertStoreProvider(provider: string): void {
 storeCommand
   .command('build')
   .option('--provider <provider>', 'Provider to store (only claude for now)', 'claude')
-  .option('--full', 'Re-read the whole history')
+  .option('--full', 'Re-read every file')
+  .option('--max-seconds <seconds>', 'Stop after the file in progress once this many seconds have passed')
   .option('--format <format>', 'Output format: text, json', 'text')
   .action(async (opts) => {
     assertFormat(opts.format, ['text', 'json'], 'store build')
     assertStoreProvider(opts.provider)
-    await runStore(opts.format, s => s.buildStore(opts.provider, { full: opts.full === true }),
-      r => `${r.mode} build: ${r.calls} calls, ${r.days} days in ${r.seconds}s, ${r.importedDays} days (${r.importedCalls} calls) taken from the daily cache, ${r.importedWithStoredCalls} of them with some calls stored, ${r.currentAboveSaved} days above their saved figure -> ${r.path}`)
+    const maxSeconds = opts.maxSeconds === undefined ? undefined : Number(opts.maxSeconds)
+    if (maxSeconds !== undefined && !(maxSeconds >= 0)) {
+      process.stderr.write('codeburn store: --max-seconds must be a number of seconds\n')
+      process.exit(1)
+    }
+    await runStore(opts.format, s => s.buildStore(opts.provider, { full: opts.full === true, maxSeconds }),
+      r => `${r.mode} build: read ${r.filesRead} of ${r.filesFound} files (${r.filesSkipped} unchanged, ${r.filesGone} gone, ${r.filesUnreadable} unreadable), ${r.calls} calls in ${r.seconds}s, ${r.remainingFiles} files left -> ${r.path}`)
   })
 
 storeCommand
