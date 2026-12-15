@@ -88,6 +88,27 @@ it('records a failed source without leaking its contents or its path', async () 
   })
 })
 
+it('keeps a same-size rewrite pending when the build expires before reading it', async () => {
+  const original = jsonl(reply('old'))
+  const rewritten = jsonl(reply('new'))
+  expect(rewritten.length).toBe(original.length)
+  writeFileSync(file(), original)
+  utimesSync(file(), 1, 1)
+  await buildArchive()
+  writeFileSync(file(), rewritten)
+  const expired = await buildArchive(0, defaultAdapter, (progress, remained) => {
+    expect(remained).toBe(true)
+    expect(progress).toMatchObject({ filesRemaining: 1, bytesRemaining: Buffer.byteLength(rewritten) })
+  })
+  expect(expired).toMatchObject({ complete: false, filesRead: 0 })
+  const next = await buildArchive(Infinity, defaultAdapter, (progress, remained) => {
+    expect(remained).toBe(false)
+    expect(progress.filesRemaining).toBe(0)
+  })
+  expect(next).toMatchObject({ complete: true, filesRead: 1 })
+  expect(readSnapshot(archivePath(), db => db.prepare('SELECT event_id FROM calls').all())).toEqual([{ event_id: 'new' }])
+})
+
 it('keeps catch-up mode when an error leaves healthy work pending', async () => {
   let workRemained: boolean | undefined
   const adapter = {

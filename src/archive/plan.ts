@@ -33,7 +33,8 @@ export function archiveProgress(sources: readonly Source[], committed: ReadonlyM
   for (const source of sources) {
     const stored = committed.get(source.path)
     const cursor = stored ? parseCursor(stored.cursor) : undefined
-    const staleReset = source.reset && (!cursor || stored?.older || cursor.inode !== source.inode || cursor.size > source.size)
+    const staleReset = source.reset && (!cursor || stored?.older || cursor.inode !== source.inode
+      || cursor.size > source.size || (cursor.size === source.size && cursor.mtimeMs !== source.modified))
     const offset = Math.min(source.size, staleReset ? 0 : Math.max(source.offset, cursor?.offset ?? source.offset))
     const remaining = source.size - offset
     bytesRead += offset
