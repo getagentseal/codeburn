@@ -113,7 +113,8 @@ for that provider.
 `schema.ts` defines SQLite's user version. Only builds migrate old archives.
 Version 4 moves file fields into cursors and adds translator checkpoints.
 Version 5 moves compressed bytes into the frame file. Version 6 adds call
-weights in place; existing calls weigh one. A layout migration
+weights in place; existing calls weigh one. Version 7 adds the origin
+columns below in place, empty until a replay fills them. A layout migration
 alone need not change derived data.
 
 Bump the adapter's filter version for filtering changes and translator
@@ -168,6 +169,26 @@ captured: `captures` says so and `stats` prints "not captured".
 | Whole JSON files | Cline, Kilo Code, IBM Bob, Gemini chats, Mistral Vibe, Lingtai, Open Design | tokens per request, tools |
 | Databases | OpenCode, Crush, Goose, Forge, Hermes, Warp, Zed, ZCode, Devin, Cursor, Copilot store | tokens or recorded cost, request counts |
 | Live or remote | Antigravity, Vercel AI Gateway, Cursor sync | what the cache already holds; the build never calls them |
+
+## Call origin
+
+Each call records where it came from and who paid, as far as the log says.
+`archive origin` sums counted calls and cost per month by surface, billing
+and account.
+
+| Column | Claude | Other tools |
+| --- | --- | --- |
+| `surface` | `claude-code-cli`, `claude-code-desktop` (the Desktop app's Code tab), `claude-desktop-agent` (the agent-mode folder), `sdk`, `unknown` | the tool name |
+| `entrypoint` | the line's raw `entrypoint` word | null |
+| `service_tier` | raw `usage.service_tier`; the API reports it for every credential, so it says nothing about billing | null |
+| `billing`, `billing_evidence` | `api` with `model-id` for a Bedrock-shaped model, else `unknown` | `subscription` or `api` from the call's recorded `billing` or `route`, else `unknown` |
+| `account` | the identity id of the last identity mark for the call's config folder at or before its time, as `claude-identity.ts` resolves it; null when unattributed | null |
+
+A Claude log line does not say whether a subscription or API credits paid
+for it, and calls made before the first identity mark have no account.
+Claude Code on the web, claude.ai chat and programs calling the API directly
+leave no local log. Account labels are not stored here; the identity log
+holds them.
 
 ## Saved history
 
