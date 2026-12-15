@@ -27,7 +27,9 @@ it('compares nested payload fields, preserving meaningful session activity times
   const a = payload(0, 'start')
   expect(comparePayload(a, payload(20, 'start'), 'key')).toBeUndefined()
   expect(comparePayload(a, payload(20, 'end'), 'key')?.field).toBe('payload.liveSessions')
-  expect(comparePayload(a, a.replace('"cost":1', '"cost":2'), 'key')?.field).toBe('payload.history.daily')
+  expect(comparePayload(a, a.replace('"cost":1', '"cost":2'), 'key')).toMatchObject({
+    field: 'payload.history.daily', archive: 1, product: 2,
+  })
 })
 
 it('hot reloads read mode, builds after fallback, then samples the first and tenth archive replies', async () => {

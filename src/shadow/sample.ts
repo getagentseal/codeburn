@@ -28,13 +28,22 @@ export function comparePayload(stored: string, normal: string, archiveVersion: s
     const a = archive[key]
     const b = product[key]
     if (isDeepStrictEqual(a, b)) continue
-    const sub = ['current', 'history', 'today', 'month'].includes(key) && a && b
-      ? [...Object.keys(a), ...Object.keys(b)].find(k => !isDeepStrictEqual(a[k], b[k])) : undefined
+    let left = a
+    let right = b
+    let field: ShadowMismatch['field'] = `payload.${key}`
+    let fixed = ['current', 'history', 'today', 'month'].includes(key)
+    while (left && right && typeof left === 'object' && typeof right === 'object') {
+      const sub = [...Object.keys(left), ...Object.keys(right)].find(k => !isDeepStrictEqual(left[k], right[k]))
+      if (!sub) break
+      if (fixed) field = `${field}.${sub}`
+      fixed = false
+      left = left[sub]
+      right = right[sub]
+    }
     const now = new Date()
     return {
-      time: now.toISOString(), date: toDateString(now),
-      field: sub ? `payload.${key}.${sub}` : `payload.${key}`,
-      archive: diagnostic(sub ? a[sub] : a), product: diagnostic(sub ? b[sub] : b),
+      time: now.toISOString(), date: toDateString(now), field,
+      archive: diagnostic(left), product: diagnostic(right),
       archiveVersion, productVersion: pkg.version,
     }
   }
