@@ -7,6 +7,7 @@ import { computeEnvFingerprint, loadCache, type CachedCall } from '../session-ca
 import { compress, compression } from './codec.js'
 import { filterLine } from './filter.js'
 import { MAX_RECORD_BYTES } from './window.js'
+import { billingOf } from './origin.js'
 import type { ArchiveAdapter, ArchiveTranslator, Change, ReplaceCalls } from './adapter.js'
 import type { FilterMetrics, IndexedLine, KnownSource, RuleDelta } from './schema.js'
 
@@ -15,7 +16,7 @@ export type ServedAdapter = ArchiveAdapter & { captures: Captures }
 
 export const SERVED_RULES = ['stub-images', 'trim-long-output', 'redact-secrets', 'limit-line-size'] as const
 const SERVED_FILTER_VERSION = 1
-const SERVED_TRANSLATOR_VERSION = 1
+const SERVED_TRANSLATOR_VERSION = 2
 const TRIM_LIMIT = 16 * 1024
 const TRIM_END = 8 * 1024
 
@@ -116,6 +117,7 @@ export class ServedTranslator implements ArchiveTranslator {
           input_tokens: u.inputTokens, output_tokens: billableOutputTokens(record.provider, u.outputTokens, u.reasoningTokens),
           cache_read_tokens: u.cacheReadInputTokens, cache_write_tokens: u.cacheCreationInputTokens,
           weight: behavioralCallWeight(record),
+          surface: record.provider, ...billingOf(record),
         }],
         tools: record.tools.map((name, i) => ({ event_id: `${key}:tool:${i}`, name, path: null })),
         errors: [

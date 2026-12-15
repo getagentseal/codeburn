@@ -1,19 +1,57 @@
-import { basename } from 'node:path'
+import { readFileSync, statSync } from 'node:fs'
+import { basename, resolve, sep } from 'node:path'
 import { EDIT_TOOLS } from '../classifier.js'
+import { identityLogPath, identityResolver, UNATTRIBUTED, type IdentityLog } from '../claude-identity.js'
+import { getDesktopSessionsDirs } from '../providers/claude.js'
 import { billableOutputTokens } from '../models.js'
 import { apiCallToCachedCall, cachedCallToApiCall, compactEntry, parseAdvisorCalls, parseApiCall } from '../parser.js'
 import type { ApiUsageIteration, AssistantMessageContent, JournalEntry, ParsedApiCall } from '../types.js'
 import type { Call, Tool, IndexedLine } from './schema.js'
 import type { ArchiveTranslator, ReplaceCalls } from './adapter.js'
 import { readTools } from './filter.js'
+import { billingOf } from './origin.js'
 
 type TranslatedLine = Omit<IndexedLine, 'sessionId' | 'turn' | 'anchor'> & {
   sessionId: string | null
   messageId?: string | null
   estimate?: JournalEntry
+  entrypoint?: string | null
+  serviceTier?: string | null
 }
 
-export const TRANSLATOR_VERSION = 4
+export const TRANSLATOR_VERSION = 5
+
+const surfaces: Record<string, string> = {
+  cli: 'claude-code-cli', 'claude-desktop': 'claude-code-desktop', 'local-agent': 'claude-desktop-agent',
+  'sdk-ts': 'sdk', 'sdk-cli': 'sdk', 'sdk-py': 'sdk',
+}
+
+export function claudeSurface(entrypoint: string | null | undefined, desktopAgent: boolean): string {
+  if (desktopAgent) return 'claude-desktop-agent'
+  return (entrypoint && Object.hasOwn(surfaces, entrypoint) && surfaces[entrypoint]) || 'unknown'
+}
+
+let identities: { key: string; resolve?: ReturnType<typeof identityResolver> } | undefined
+
+function accountResolver() {
+  const path = identityLogPath()
+  let key = '-'
+  try {
+    const stat = statSync(path)
+    key = `${stat.mtimeMs}:${stat.size}`
+  } catch {}
+  if (identities?.key !== key) {
+    let log: IdentityLog | undefined
+    try { log = JSON.parse(readFileSync(path, 'utf8')) } catch {}
+    identities = { key, resolve: log?.version === 1 && Array.isArray(log.entries) ? identityResolver({ ...log, labels: log.labels ?? {} }) : undefined }
+  }
+  return identities.resolve
+}
+
+function configDirOf(path: string): string | undefined {
+  const at = path.lastIndexOf(`${sep}projects${sep}`)
+  return at > 0 ? path.slice(0, at) : undefined
+}
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value.length ? value : null
@@ -65,6 +103,8 @@ export function translateLine(raw: unknown): TranslatedLine {
       const main = parseApiCall(compact)
       const id = text(message.id)
       line.messageId = id
+      line.entrypoint = text(entry.entrypoint)
+      line.serviceTier = text((message.usage as { service_tier?: unknown }).service_tier)
       line.calls = main ? [usageRow(main, message.usage, !!id)] : []
       const { usage, estimatedOutputChars } = compact.message as AssistantMessageContent
       if (main && id && estimatedOutputChars !== undefined) {
@@ -126,8 +166,15 @@ export class ClaudeTranslator implements ArchiveTranslator {
   private readonly estimates: Map<string, number>
   private sessionId: string | null
   private cwd: string | null
+  private readonly desktopAgent: boolean
+  private readonly configDir: string | undefined
+  private readonly account: ReturnType<typeof identityResolver> | undefined
 
   constructor(private readonly path: string, state?: string | null) {
+    const full = resolve(path)
+    this.desktopAgent = getDesktopSessionsDirs().some(dir => full.startsWith(resolve(dir) + sep))
+    this.configDir = this.desktopAgent ? undefined : configDirOf(path)
+    this.account = accountResolver()
     const saved: SavedState | undefined = state ? JSON.parse(state) : undefined
     this.reads = new Map(saved?.reads)
     this.sessions = new Map(saved?.sessions)
@@ -146,7 +193,7 @@ export class ClaudeTranslator implements ArchiveTranslator {
   *translate(lines: TranslatedLine[], replace: ReplaceCalls): Iterable<IndexedLine> {
     if (!lines.length) return
     this.sessionId ??= lines.find(line => line.sessionId)?.sessionId ?? basename(this.path, '.jsonl')
-    for (const { estimate, ...line } of lines) {
+    for (const { estimate, entrypoint, serviceTier, ...line } of lines) {
       this.sessionId = line.sessionId ?? this.sessionId
       this.cwd = line.cwd ?? this.cwd
       let session = this.sessions.get(this.sessionId)
@@ -178,6 +225,12 @@ export class ClaudeTranslator implements ArchiveTranslator {
             line.calls[0] = usageRow(call, message.usage!, true)
           }
         }
+        const surface = claudeSurface(entrypoint, this.desktopAgent)
+        const hash = timestamp && this.account?.(this.configDir, timestamp).hash
+        const account = hash && hash !== UNATTRIBUTED ? hash : null
+        line.calls = line.calls.map(call => ({
+          ...call, surface, entrypoint: entrypoint ?? null, service_tier: serviceTier ?? null, ...billingOf(call), account,
+        }))
       }
       yield {
         ...line, sessionId: this.sessionId, turn: session.turn, anchor: session.anchor,
