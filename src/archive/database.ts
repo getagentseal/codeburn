@@ -1,0 +1,105 @@
+import { mkdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { getCodeburnCacheDir } from '../cache-dir.js'
+import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
+import { FrameWriter } from './frame-file.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, SCHEMA_VERSION, schema, tables } from './schema.js'
+
+function open(path: string, readOnly: boolean) {
+  if (!isSqliteAvailable()) throw new Error('SQLite is unavailable in this Node version')
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
+  return new DatabaseSync(path, { readOnly })
+}
+
+export function archivePath(): string {
+  return join(getCodeburnCacheDir(), 'archive', 'archive.sqlite')
+}
+
+export function validate(db: DatabaseSync, path: string, schemaName: 'main' | 'stored' = 'main') {
+  const version = Number(db.prepare(`PRAGMA ${schemaName}.user_version`).get()!.user_version)
+  if (version > SCHEMA_VERSION) throw new Error(`Archive schema is newer than this CodeBurn version: ${version}`)
+  const application = Number(db.prepare(`PRAGMA ${schemaName}.application_id`).get()!.application_id)
+  if ((version === SCHEMA_VERSION && application !== ARCHIVE_APPLICATION_ID) ||
+      (version !== SCHEMA_VERSION && application !== 0 && application !== ARCHIVE_APPLICATION_ID)) {
+    throw new Error(`Not a CodeBurn archive: ${path}`)
+  }
+  const names = new Set(db.prepare(`SELECT name FROM ${schemaName}.sqlite_schema WHERE type='table'`).all().map(row => String(row.name)))
+  const tableCount = names.size
+  if (version === 0 && tableCount > 0) throw new Error(`Not a CodeBurn archive: ${path}`)
+  if (version > 0 && tables.some(name => !names.has(name))) throw new Error(`Not a CodeBurn archive: ${path}`)
+  return version
+}
+
+export function validateSnapshot(db: DatabaseSync, path: string, schemaName: 'main' | 'stored' = 'main') {
+  const version = validate(db, path, schemaName)
+  if (version === 0) throw new Error(`Not a CodeBurn archive: ${path}`)
+  if (version < SCHEMA_VERSION) throw new Error('Run archive build to update the old archive schema')
+  return version
+}
+
+function configure(db: DatabaseSync, readOnly: boolean) {
+  db.exec(`PRAGMA foreign_keys = ON${readOnly ? '; PRAGMA busy_timeout = 5000' : ''}`)
+}
+
+export function openWriter(path: string) {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const db = open(path, false)
+  try {
+    configure(db, false)
+    validate(db, path)
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA temp_store = FILE; BEGIN IMMEDIATE')
+    const version = validate(db, path)
+    const created = version === 0
+    if (created) {
+      // Publish an empty snapshot first so readers can query during the first import.
+      db.exec(schema)
+      db.exec('COMMIT; BEGIN IMMEDIATE')
+    } else {
+      if (version === 1) db.exec(migrateV1)
+      if (version <= 2) db.exec(migrateV2)
+      if (version <= 3) db.exec(migrateV3)
+      if (version <= 4) {
+        const file = new FrameWriter(path, null)
+        try {
+          for (const row of db.prepare('SELECT data FROM frames ORDER BY id').iterate()) file.append(row.data as Uint8Array)
+          file.flush()
+          db.exec(migrateV4)
+        } finally {
+          file.close()
+        }
+      }
+      if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
+        db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
+      }
+    }
+    return { db, created }
+  } catch (error) {
+    db.close()
+    if (isSqliteBusyError(error)) throw new Error('Another archive build is already running')
+    throw error
+  }
+}
+
+export function openSnapshot(path: string) {
+  const db = open(path, true)
+  try {
+    configure(db, true)
+    db.exec('BEGIN')
+    validateSnapshot(db, path)
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+export function readSnapshot<T>(path: string, query: (db: DatabaseSync) => T): T {
+  const db = openSnapshot(path)
+  try {
+    return query(db)
+  } finally {
+    db.close()
+  }
+}

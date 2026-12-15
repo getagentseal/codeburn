@@ -1,0 +1,101 @@
+import { pipeline } from 'node:stream/promises'
+import { parseArgs } from 'node:util'
+import type { Writable } from 'node:stream'
+import { getDateRange, parseDateRangeFlags, PERIODS } from '../cli-date.js'
+import { readConfig } from '../config.js'
+import { toDateString } from '../daily-cache.js'
+import { setFlatRateModels, setFlatRateRemoved, setLocalModelSavings, setModelAliases, setPriceDiscounts, setPriceOverrides, setProxyPaths } from '../models.js'
+import { isSqliteBusyError } from '../sqlite.js'
+import { getAdapter } from './adapter.js'
+import { buildArchive } from './build.js'
+import { archivePath } from './database.js'
+import { days, show, stats } from './queries.js'
+import { verify } from './verify.js'
+
+function* jsonArray(lines: Iterable<unknown>) {
+  let prefix = '['
+  for (const line of lines) {
+    yield prefix
+    yield JSON.stringify(line)
+    prefix = ','
+  }
+  yield prefix === '[' ? '[]\n' : ']\n'
+}
+
+export async function run(command: string, args: string[], output: Writable = process.stdout) {
+  const flags: Record<string, string[]> = {
+    build: ['provider', 'max-seconds'],
+    stats: [],
+    days: ['provider', 'period', 'from', 'to'],
+    show: ['provider', 'session', 'turn'],
+    verify: [],
+  }
+  if (!Object.hasOwn(flags, command)) throw new Error('Expected build, stats, days, show or verify')
+  const options = Object.fromEntries([...flags[command], 'format'].map(key => [key, { type: 'string' as const }]))
+  const { values } = parseArgs({ args, options })
+  if (values.format !== undefined && values.format !== 'json') throw new Error('Expected --format json')
+  const adapter = values.provider === undefined ? undefined : getAdapter(values.provider)
+  if (process.env.CODEBURN_TZ) {
+    Intl.DateTimeFormat(undefined, { timeZone: process.env.CODEBURN_TZ })
+    process.env.TZ = process.env.CODEBURN_TZ
+  }
+  if (command === 'build' || command === 'verify') {
+    const config = await readConfig()
+    setModelAliases(config.modelAliases ?? {})
+    setPriceOverrides(config.priceOverrides ?? {})
+    setPriceDiscounts(config.discounts ?? {})
+    setLocalModelSavings(config.localModelSavings ?? {})
+    setFlatRateModels(config.flatRateModels ?? [])
+    setFlatRateRemoved(config.flatRateModelsRemoved ?? [])
+    setProxyPaths(config.proxyPaths ?? [])
+  }
+
+  const db = archivePath()
+  switch (command) {
+    case 'build': {
+      if (!adapter) throw new Error('Expected --provider')
+      const seconds = values['max-seconds'] === undefined ? undefined : Number(values['max-seconds'])
+      if (seconds !== undefined && (!Number.isFinite(seconds) || seconds < 0)) {
+        throw new Error('Expected a non-negative --max-seconds')
+      }
+      return buildArchive(seconds, adapter)
+    }
+    case 'days': {
+      if (!adapter) throw new Error('Expected --provider')
+      const { period, from, to } = values
+      if (period !== undefined && from === undefined && to === undefined) {
+        const periods = PERIODS.filter(value => value !== 'lifetime')
+        const valid = periods.find(value => value === period)
+        if (!valid) throw new Error(`Invalid --period "${period}". Expected ${periods.join(', ')}`)
+        const { start, end } = getDateRange(valid).range
+        return days(db, toDateString(start), toDateString(end), adapter.provider)
+      }
+      if (period !== undefined || !from || !to) throw new Error('Expected --period or both --from and --to')
+      parseDateRangeFlags(from, to)
+      return days(db, from, to, adapter.provider)
+    }
+    case 'stats': return stats(db)
+    case 'verify': return verify(db)
+    case 'show': {
+      if (!values.session) throw new Error('Expected --session')
+      const turn = values.turn === undefined ? undefined : Number(values.turn)
+      if (turn !== undefined && (!Number.isSafeInteger(turn) || turn < 1)) throw new Error('Expected a positive --turn')
+      return pipeline(jsonArray(show(db, values.session, turn, adapter?.provider)), output, { end: false })
+    }
+  }
+}
+
+export async function main(args = process.argv.slice(3), output: Writable = process.stdout, errorOutput: Writable = process.stderr): Promise<number> {
+  const command = args[0]
+  try {
+    const data = await run(command, args.slice(1), output)
+    errorOutput.write('codeburn archive is experimental.\n')
+    if (data !== undefined) output.write(JSON.stringify(data) + '\n')
+    return 0
+  } catch (error) {
+    const message = command === 'build' && isSqliteBusyError(error)
+      ? 'another archive build is running' : (error as Error).message
+    errorOutput.write(`codeburn archive (experimental): ${message.replace(/[\r\n]+/g, ' ')}\n`)
+    return 1
+  }
+}
