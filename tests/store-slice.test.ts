@@ -313,18 +313,32 @@ describe('codeburn store (experimental)', () => {
     expect(await readFile(file, 'utf-8')).toBe(bytes)
   })
 
-  it('a moved file gets a new id, takes over its old rows and counts nothing twice, id-less calls included', async () => {
+  it('a renamed or moved file keeps its id and rows; a copy whose original is gone does not count its id-less calls twice', async () => {
     const ctx = await newHome()
     await writeFile(join(ctx.projectDir, 'a.jsonl'), turn('s1', '2026-04-10T09:00:00Z') + noId('s1', '2026-04-10T10:00:00.000Z', 7))
-    await writeFile(join(ctx.projectDir, 'b.jsonl'), turn('s2', '2026-04-11T09:00:00Z'))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), turn('s2', '2026-04-11T09:00:00Z') + noId('s2', '2026-04-11T10:00:00.000Z', 8))
     const cache = join(ctx.home, 'c')
     build(ctx, cache)
     const before = lifetime(ctx, cache)
-    await rename(join(ctx.projectDir, 'a.jsonl'), join(ctx.projectDir, 'z.jsonl'))
-    expect(build(ctx, cache)).toMatchObject({ filesMoved: 1, filesRead: 1, filesGone: 1 })
-    expect(lifetime(ctx, cache).days).toEqual(before.days)
-    expect(query(cache, 'SELECT count(*) AS n FROM calls')[0]!['n']).toBe(3)
-    expect(query(cache, "SELECT max(c.file_id) = (SELECT id FROM files WHERE path LIKE '%z.jsonl') AS moved FROM calls c WHERE c.day = '2026-04-10'")[0]!['moved']).toBe(1)
+    const ids = () => query(cache, 'SELECT id, path, gone_at FROM files ORDER BY id')
+    const idsBefore = ids()
+    const other = join(ctx.claudeDir, 'projects', 'other')
+    await mkdir(other, { recursive: true })
+    await rename(join(ctx.projectDir, 'a.jsonl'), join(other, 'a.jsonl'))
+    await rename(join(ctx.projectDir, 'b.jsonl'), join(ctx.projectDir, 'b2.jsonl'))
+    await appendFile(join(ctx.projectDir, 'b2.jsonl'), turn('s2', '2026-04-12T09:00:00Z'))
+    expect(build(ctx, cache)).toMatchObject({ filesMoved: 2, filesRead: 1, filesGone: 0, filesSkipped: 1 })
+    expect(ids().map(r => r['id'])).toEqual(idsBefore.map(r => r['id']))
+    expect(ids().map(r => r['path'])).toEqual([join(other, 'a.jsonl'), join(ctx.projectDir, 'b2.jsonl')])
+    expect(query(cache, 'SELECT count(*) AS n FROM calls')[0]!['n']).toBe(5)
+    expectSameDays(ctx, cache)
+    expect(lifetime(ctx, cache).days.slice(0, 2)).toEqual(before.days)
+
+    const copy = join(ctx.projectDir, 'restored.jsonl')
+    await writeFile(copy, await readFile(join(other, 'a.jsonl')))
+    await rm(join(other, 'a.jsonl'))
+    expect(build(ctx, cache)).toMatchObject({ filesMoved: 0, filesRead: 1, filesGone: 1 })
+    expect(lifetime(ctx, cache).days.slice(0, 2)).toEqual(before.days)
     expectSameDays(ctx, cache)
   })
 
@@ -548,7 +562,7 @@ describe('codeburn store (experimental)', () => {
       for (const [name, statement] of Object.entries(STORE_SQL)) {
         const plan = db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all().map(r => r.detail)
         for (const line of plan.filter(d => /\bcalls\b/.test(d))) {
-          expect(line, name).not.toMatch(/^SCAN (calls|c|m|d)\b/)
+          expect(line, name).not.toMatch(/^SCAN (calls|c|m|d|g)\b/)
           expect(line, name).toMatch(/USING (COVERING )?INDEX|PRIMARY KEY/)
           expect(line, name).not.toMatch(/\(provider=\?\)$/)
         }

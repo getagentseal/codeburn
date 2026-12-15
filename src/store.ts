@@ -140,7 +140,7 @@ CREATE TABLE files (
   read_at TEXT,
   failed_at TEXT,
   gone_at TEXT,
-  moved_to INTEGER
+  renamed_from TEXT
 );
 CREATE TABLE calls (
   id INTEGER PRIMARY KEY,
@@ -198,8 +198,11 @@ const INSERT_CALL = `INSERT INTO calls (file_id, provider, dedup_key, session_id
   reasoning_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, web_search_requests, weight, cost, cost_basis, repriceable, price_key)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-const COUNTED = `(substr(c.dedup_key, 1, 7) = 'claude:'
-  OR c.file_id = (SELECT min(m.file_id) FROM calls m WHERE m.provider = c.provider AND m.dedup_key = c.dedup_key))`
+const COUNTED = `(CASE WHEN substr(c.dedup_key, 1, 7) = 'claude:'
+  THEN NOT EXISTS (SELECT 1 FROM calls g JOIN files gf ON gf.id = g.file_id WHERE g.provider = c.provider AND g.dedup_key = c.dedup_key
+    AND g.file_id < c.file_id AND gf.gone_at IS NOT NULL AND g.input_tokens = c.input_tokens AND g.output_tokens = c.output_tokens
+    AND g.cache_read_tokens = c.cache_read_tokens AND g.cache_write_tokens = c.cache_write_tokens)
+  ELSE c.file_id = (SELECT min(m.file_id) FROM calls m WHERE m.provider = c.provider AND m.dedup_key = c.dedup_key) END)`
 
 /// Every statement the per-file write and the day derive run against `calls`;
 /// each reaches rows through an index on the file, keys or days it names.
@@ -309,15 +312,43 @@ async function discoverFiles(): Promise<string[]> {
 
 type FileParse = { rows: unknown[][]; head: string }
 
-async function readHead(path: string): Promise<string> {
+async function readHead(path: string, length = HEAD_BYTES): Promise<string> {
   const fh = await open(path, 'r')
   try {
-    const buf = Buffer.alloc(HEAD_BYTES)
-    const { bytesRead } = await fh.read(buf, 0, HEAD_BYTES, 0)
-    return createHash('sha1').update(buf.subarray(0, bytesRead)).digest('hex')
+    const buf = Buffer.alloc(length)
+    const { bytesRead } = await fh.read(buf, 0, length, 0)
+    return `${bytesRead}:${createHash('sha1').update(buf.subarray(0, bytesRead)).digest('hex')}`
   } finally {
     await fh.close()
   }
+}
+
+/// A new path whose device and inode belong to a stored file missing at its
+/// old path is that file renamed or moved: it keeps its id and rows. When its
+/// size or time changed, the first bytes must match too, so a reused inode is
+/// never taken for the old file.
+async function findRenames(path: string, discovered: { path: string; fp: Fp | null }[]): Promise<{ id: number; from: string; to: string }[]> {
+  const reader = openRaw(path, true)
+  let rows: Row[]
+  try {
+    rows = inRead(reader, () => reader.prepare('SELECT id, path, read_dev, read_ino, read_mtime, read_size, head FROM files WHERE read_at IS NOT NULL').all())
+  } finally {
+    reader.close()
+  }
+  const here = new Set(discovered.map(f => f.path))
+  const known = new Set(rows.map(r => String(r['path'])))
+  const missing = new Map<string, Row>()
+  for (const r of rows) if (!here.has(String(r['path']))) missing.set(`${r['read_dev']}:${r['read_ino']}`, r)
+  const out: { id: number; from: string; to: string }[] = []
+  for (const f of discovered) {
+    if (!f.fp || known.has(f.path)) continue
+    const r = missing.get(`${f.fp.dev}:${f.fp.ino}`)
+    if (!r) continue
+    if (!sameFp(rowFp(r, 'read'), f.fp) && await readHead(f.path, Number(String(r['head']).split(':')[0])).catch(() => null) !== r['head']) continue
+    missing.delete(`${f.fp.dev}:${f.fp.ino}`)
+    out.push({ id: Number(r['id']), from: String(r['path']), to: f.path })
+  }
+  return out
 }
 
 /// One file's calls as `report` prices and dates them, keyed by message id;
@@ -385,6 +416,8 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
   const fps = await Promise.all(paths.map(statFp))
   const discovered = paths.flatMap((p, i) => fps[i] === 'gone' ? [] : [{ path: p, fp: fps[i] as Fp | null }])
 
+  const renames = found.kind === 'ours' ? await findRenames(path, discovered) : []
+
   mkdirSync(getCodeburnCacheDir(), { recursive: true })
   const db = openRaw(path, false)
   try {
@@ -418,28 +451,30 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
         assertTimeZone(readMeta(db), provider)
       }
       const at = nowIso()
+      let filesMoved = 0
+      const rename = db.prepare('UPDATE files SET path = ?, renamed_from = path WHERE id = ? AND path = ? AND NOT EXISTS (SELECT 1 FROM files WHERE path = ?)')
+      for (const r of renames) filesMoved += Number((rename.run(r.to, r.id, r.from, r.to) as { changes: number }).changes)
       db.prepare('DELETE FROM temp.found_paths').run()
       const mark = db.prepare('INSERT OR IGNORE INTO temp.found_paths (path) VALUES (?)')
+      for (const f of discovered) mark.run(f.path)
+      const flipped = db.prepare(`SELECT id FROM files WHERE (gone_at IS NULL) = (path NOT IN (SELECT path FROM temp.found_paths))`).all()
       const upsert = db.prepare(`INSERT INTO files (path, seen_dev, seen_ino, seen_mtime, seen_size) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT (path) DO UPDATE SET seen_dev = excluded.seen_dev, seen_ino = excluded.seen_ino, seen_mtime = excluded.seen_mtime,
-          seen_size = excluded.seen_size, gone_at = NULL, moved_to = NULL`)
-      for (const f of discovered) {
-        mark.run(f.path)
-        upsert.run(f.path, f.fp?.dev ?? null, f.fp?.ino ?? null, f.fp?.mtime ?? null, f.fp?.size ?? null)
-      }
+          seen_size = excluded.seen_size, gone_at = NULL`)
+      for (const f of discovered) upsert.run(f.path, f.fp?.dev ?? null, f.fp?.ino ?? null, f.fp?.mtime ?? null, f.fp?.size ?? null)
       db.prepare('UPDATE files SET gone_at = ? WHERE gone_at IS NULL AND path NOT IN (SELECT path FROM temp.found_paths)').run(at)
+      // Whether a file is gone decides whether an id-less copy elsewhere counts.
+      db.prepare('DELETE FROM temp.touched_keys').run()
+      const ownKeys = db.prepare(STORE_SQL.fileKeys)
+      for (const r of flipped) ownKeys.run(r['id'])
+      if (flipped.length > 0) db.prepare(STORE_SQL.markCopies).run({ p: PROVIDER })
       deriveDays(db)
       const files = db.prepare('SELECT * FROM files').all()
-      const goneByInode = new Map<string, Row>()
-      for (const r of files) if (r['gone_at'] != null && r['read_at'] != null && r['moved_to'] == null) goneByInode.set(`${r['read_dev']}:${r['read_ino']}`, r)
       const live = files.filter(r => r['gone_at'] == null)
       return {
-        created, legacyDays,
+        created, legacyDays, filesMoved,
         filesGone: files.length - live.length,
-        live: live.map(r => ({
-          id: Number(r['id']), path: String(r['path']), seen: rowFp(r, 'seen'), read: rowFp(r, 'read'), failed: r['failed_at'] != null,
-          movedFrom: r['read_at'] == null ? goneByInode.get(`${r['seen_dev']}:${r['seen_ino']}`) : undefined,
-        })),
+        live: live.map(r => ({ id: Number(r['id']), path: String(r['path']), seen: rowFp(r, 'seen'), read: rowFp(r, 'read'), failed: r['failed_at'] != null })),
       }
     })
 
@@ -448,7 +483,7 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
       .sort((a, b) => (b.seen?.mtime ?? Infinity) - (a.seen?.mtime ?? Infinity))
     const result: BuildResult = {
       path, created: plan.created, mode: opts.full ? 'full' : 'incremental',
-      filesFound: discovered.length, filesRead: 0, filesSkipped: plan.live.length - toRead.length, filesGone: plan.filesGone, filesMoved: 0, filesUnreadable: 0,
+      filesFound: discovered.length, filesRead: 0, filesSkipped: plan.live.length - toRead.length, filesGone: plan.filesGone, filesMoved: plan.filesMoved, filesUnreadable: 0,
       remainingFiles: toRead.length, stopped: false, calls: 0, daysDerived: 0, legacyDays: plan.legacyDays, repriced: false, seconds: 0,
     }
 
@@ -457,7 +492,11 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
     const insert = db.prepare(INSERT_CALL)
     let lastDerive = performance.now()
     let done = 0
-    const progress = () => process.stderr.write(`codeburn store: read ${done} of ${toRead.length} files in ${elapsed().toFixed(1)}s\n`)
+    const progress = () => {
+      const next = toRead[done]?.seen?.mtime
+      const from = next === undefined ? 'every day' : `days from ${nextDay(dateKey(new Date(next).toISOString()))}`
+      process.stderr.write(`codeburn store: read ${done} of ${toRead.length} files in ${elapsed().toFixed(1)}s, ${from} fully read\n`)
+    }
     for (const f of toRead) {
       if ((opts.maxSeconds !== undefined && elapsed() >= opts.maxSeconds) || done >= stopAfter) { result.stopped = true; break }
       let parsed: FileParse | null = null
@@ -475,31 +514,21 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
         if (now === 'gone' || now === null || !sameFp(now, f.seen)) return 'changed'
         const r = db.prepare('SELECT * FROM files WHERE id = ?').get(f.id)!
         if (!opts.full && r['failed_at'] == null && sameFp(rowFp(r, 'read'), f.seen)) return 'same'
-        const moved = f.movedFrom && f.movedFrom['head'] === parsed!.head
-          && db.prepare('SELECT 1 FROM files WHERE id = ? AND gone_at IS NOT NULL AND moved_to IS NULL').get(f.movedFrom['id'])
-          ? Number(f.movedFrom['id']) : null
         db.prepare('DELETE FROM temp.touched_keys').run()
-        const ownKeys = db.prepare(STORE_SQL.fileKeys)
-        ownKeys.run(f.id)
-        if (moved !== null) ownKeys.run(moved)
+        db.prepare(STORE_SQL.fileKeys).run(f.id)
         const addKey = db.prepare('INSERT OR IGNORE INTO temp.touched_keys (key) VALUES (?)')
         for (const row of parsed!.rows) addKey.run(row[2])
         const markCopies = db.prepare(STORE_SQL.markCopies)
         markCopies.run({ p: PROVIDER })
         db.prepare(STORE_SQL.deleteFile).run(f.id)
-        if (moved !== null) {
-          db.prepare(STORE_SQL.deleteFile).run(moved)
-          db.prepare('UPDATE files SET moved_to = ? WHERE id = ?').run(f.id, moved)
-        }
         for (const row of parsed!.rows) insert.run(...row)
         markCopies.run({ p: PROVIDER })
         db.prepare(`UPDATE files SET read_dev = ?, read_ino = ?, read_mtime = ?, read_size = ?, head = ?, read_at = ?, failed_at = NULL WHERE id = ?`)
           .run(f.seen!.dev, f.seen!.ino, f.seen!.mtime, f.seen!.size, parsed!.head, nowIso(), f.id)
-        return moved !== null ? 'moved' : 'written'
+        return 'written'
       })
       done++
-      if (wrote === 'written' || wrote === 'moved') { result.filesRead++; result.calls += parsed.rows.length }
-      if (wrote === 'moved') result.filesMoved++
+      if (wrote === 'written') { result.filesRead++; result.calls += parsed.rows.length }
       if (wrote === 'same') result.filesSkipped++
       parsed = null
       if (done >= killAfter) process.kill(process.pid, 'SIGKILL')
@@ -702,7 +731,8 @@ export function storeStatus() {
           days: count('SELECT count(*) AS n FROM days'), legacyDays: count('SELECT count(*) AS n FROM legacy_days'),
         },
         goneFiles: count('SELECT count(*) AS n FROM files WHERE gone_at IS NOT NULL'),
-        movedFiles: count('SELECT count(*) AS n FROM files WHERE moved_to IS NOT NULL'),
+        renamedFiles: count('SELECT count(*) AS n FROM files WHERE renamed_from IS NOT NULL'),
+        idLessCalls: count("SELECT count(*) AS n FROM calls WHERE substr(dedup_key, 1, 7) = 'claude:'"),
         pendingDays: count("SELECT count(*) AS n FROM days WHERE state = 'pending'"),
         disputedDays: count('SELECT count(*) AS n FROM days WHERE disputed = 1'),
         ...fillState(db),
