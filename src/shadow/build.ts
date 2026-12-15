@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { recordBuild } from './stats.js'
+import type { ShadowCapture } from './capture.js'
+import { flushComparisons, recordBuild } from './stats.js'
 
 export const BUILD_INTERVAL_MS = 60_000
 export const CATCH_UP_PAUSE_MS = 250
@@ -93,15 +94,35 @@ export function buildingArchive(): boolean {
   return !!child
 }
 
-export function scheduleBuild(inFallback = false): boolean {
+export function scheduleBuild(betweenRequests = false): boolean {
   if (!checkEntries()) return false
   pending = true
   if (!child && !timer) {
-    // Let the first panel burst finish before competing with the normal parser.
-    const delay = inFallback && !nextStep ? CATCH_UP_PAUSE_MS : Math.max(0, nextStep - Date.now())
-    timer = setTimeout(launch, delay).unref()
+    const delay = Math.max(0, nextStep - Date.now())
+    if (betweenRequests && !delay) launch()
+    else timer = setTimeout(launch, delay).unref()
   }
   return true
+}
+
+export function fallbackMaintenance(shadow: ShadowCapture, enqueue: (run: () => void) => void) {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  return {
+    schedule() {
+      if (timeout) return
+      // The next panel can still be parsing when the burst delay expires.
+      timeout = setTimeout(() => enqueue(() => {
+        if (!timeout) return
+        timeout = undefined
+        flushComparisons()
+        if (shadow.enabled && shadow.readFallback) shadow.enabled = scheduleBuild(true)
+      }), CATCH_UP_PAUSE_MS).unref()
+    },
+    stop() {
+      clearTimeout(timeout)
+      timeout = undefined
+    },
+  }
 }
 
 export function stopBuild(): void {

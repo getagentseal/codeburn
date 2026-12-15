@@ -146,9 +146,9 @@ function spillPending(): boolean {
   return true
 }
 
-function scheduleFlush(fallback = false): void {
+function scheduleFlush(): void {
   if (flushTimer || !hasPending(pending)) return
-  const delay = fallback ? 250 : RETRY_DELAYS_MS[Math.min(failedFlushes, RETRY_DELAYS_MS.length - 1)]!
+  const delay = RETRY_DELAYS_MS[Math.min(failedFlushes, RETRY_DELAYS_MS.length - 1)]!
   flushTimer = setTimeout(() => {
     flushTimer = undefined
     flushComparisons()
@@ -290,7 +290,7 @@ export function recordRead(result: 'answered' | 'sampled' | 'failed' | { reason:
     pending.firstMismatchTime ??= mismatch.time
     pending.lastMismatchTime = mismatch.time
   }
-  scheduleFlush(typeof result !== 'string')
+  if (typeof result === 'string') scheduleFlush()
 }
 
 export function recordBuild(build: ShadowBuild): void {

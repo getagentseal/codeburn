@@ -17,7 +17,7 @@ import { suppressProjectFilterWarnings } from './project-filter-warnings.js'
 import { isPathBlocked, isSqliteBusyError } from './sqlite.js'
 import { codexSessionIndexFingerprint } from './codex-session-index.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
-import { buildingArchive, scheduleBuild, stopBuild } from './shadow/build.js'
+import { buildingArchive, fallbackMaintenance, scheduleBuild, stopBuild } from './shadow/build.js'
 import { compareStatus, type ShadowSample } from './shadow/compare.js'
 import { archiveChangeNumber, inactivePoller, pollInputs, unchangedTails, type ArchiveAnswer } from './shadow/memo.js'
 import { readSampler } from './shadow/sample.js'
@@ -740,6 +740,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const archiveChange = archiveChangeNumber()
   let closing = false
   let queue: Promise<void> = Promise.resolve()
+  const fallback = fallbackMaintenance(shadow, run => { queue = queue.then(run) })
   let checkedChange: number | undefined | null = null
   let archiveReadinessTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -786,7 +787,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const refreshShadow = (sample?: ShadowSample): void => {
     if (shadow.readFallback) scheduleArchiveReadiness()
     if (shadow.enabled && !closing) {
-      if (!scheduleBuild(!!shadow.readFallback)) shadow.enabled = false
+      if (shadow.readFallback) fallback.schedule()
+      else if (!scheduleBuild()) shadow.enabled = false
     }
     if (!shadow.enabled || closing) stopBuild()
     if (shadow.enabled && sample) {
@@ -879,7 +881,10 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     if (!read) return write(frame)
     lastReply = new Promise(resolve => {
       protocolWrite(JSON.stringify(frame) + '\n', error => {
-        if (!error) sampler.afterReply(read, request.args, output)
+        if (!error) {
+          sampler.afterReply(read, request.args, output)
+          if ('reason' in read && !closing) fallback.schedule()
+        }
         resolve()
       })
     })
@@ -1204,6 +1209,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     clearTimeout(archiveReadinessTimer)
     archiveReadinessTimer = undefined
     clearTimeout(startupShadowTimer)
+    fallback.stop()
     stopBuild()
     rl.close()
     // Drain the in-flight request BEFORE returning. The caller exits the process
