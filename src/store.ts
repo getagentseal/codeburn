@@ -228,33 +228,53 @@ const SETTLE_DAYS = 7
 /// than were saved and the day is older than the settle window; otherwise the
 /// stored calls make the day. Every `pending` day and every day in [from, to]
 /// is rebuilt.
+/// The statements an incremental build runs against `calls`; each must reach
+/// rows through an index on the days or keys it names, never a scan of the store.
+export const STORE_SQL = {
+  targetDays: `INSERT INTO temp.target_days SELECT day FROM days WHERE provider = :p AND (state = 'pending' OR day BETWEEN :from AND :to)
+    UNION SELECT day FROM calls WHERE provider = :p AND day BETWEEN :from AND :to
+    UNION SELECT day FROM saved_days WHERE provider = :p AND day BETWEEN :from AND :to`,
+  clearDays: 'DELETE FROM days WHERE provider = :p AND day IN (SELECT day FROM temp.target_days)',
+  deriveDays: `INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state)
+    SELECT :p, day,
+      CASE WHEN imp THEN s_calls ELSE c_calls END, CASE WHEN imp THEN s_cost ELSE c_cost END,
+      CASE WHEN imp THEN s_input ELSE c_input END, CASE WHEN imp THEN s_output ELSE c_output END,
+      CASE WHEN imp THEN s_read ELSE c_read END, CASE WHEN imp THEN s_write ELSE c_write END,
+      CASE WHEN imp THEN 'imported' ELSE 'current' END
+    FROM (
+      SELECT t.day AS day, c.day AS c_day,
+        s.calls AS s_calls, s.cost AS s_cost, s.input_tokens AS s_input, s.output_tokens AS s_output, s.cache_read_tokens AS s_read, s.cache_write_tokens AS s_write,
+        c.calls AS c_calls, c.cost AS c_cost, c.input_tokens AS c_input, c.output_tokens AS c_output, c.cache_read_tokens AS c_read, c.cache_write_tokens AS c_write,
+        s.day IS NOT NULL AND t.day < :today AND (c.day IS NULL OR (c.calls < s.calls AND t.day < :cutoff)) AS imp
+      FROM temp.target_days t
+      LEFT JOIN saved_days s ON s.provider = :p AND s.day = t.day
+      LEFT JOIN (SELECT day, SUM(weight) AS calls, SUM(cost) AS cost, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+        SUM(cache_read_tokens) AS cache_read_tokens, SUM(cache_write_tokens) AS cache_write_tokens
+        FROM calls WHERE provider = :p AND day IN (SELECT day FROM temp.target_days) GROUP BY day) c ON c.day = t.day
+    )
+    WHERE imp OR c_day IS NOT NULL`,
+  deleteFrom: 'DELETE FROM calls WHERE provider = ? AND day >= ?',
+  earlierCopies: 'SELECT day FROM calls INDEXED BY calls_dedup_key WHERE provider = ? AND dedup_key = ? AND day < ?',
+  removeCopy: 'DELETE FROM calls WHERE provider = ? AND dedup_key = ? AND day = ?',
+  markPending: "UPDATE days SET state = 'pending' WHERE provider = ? AND day = ?",
+  importCounts: `SELECT
+      count(*) FILTER (WHERE d.state = 'imported') AS imported,
+      coalesce(sum(d.calls) FILTER (WHERE d.state = 'imported'), 0) AS importedCalls,
+      count(*) FILTER (WHERE d.state = 'imported' AND EXISTS (SELECT 1 FROM calls c WHERE c.provider = :p AND c.day = d.day)) AS partial,
+      count(*) FILTER (WHERE d.state = 'current' AND s.calls IS NOT NULL AND d.calls > s.calls) AS above
+    FROM days d LEFT JOIN saved_days s ON s.provider = d.provider AND s.day = d.day
+    WHERE d.provider = :p`,
+}
+
 function deriveDays(db: Db, provider: string, from: string, to: string): void {
   const now = new Date()
   const today = toDateString(now)
   const cutoff = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - SETTLE_DAYS))
-  const target = `SELECT day FROM days WHERE provider = :p AND (state = 'pending' OR day BETWEEN :from AND :to)
-    UNION SELECT day FROM calls WHERE provider = :p AND day BETWEEN :from AND :to
-    UNION SELECT day FROM saved_days WHERE provider = :p AND day BETWEEN :from AND :to`
-  db.prepare(`CREATE TEMP TABLE IF NOT EXISTS target_days (day TEXT PRIMARY KEY)`).run()
+  db.prepare('CREATE TEMP TABLE IF NOT EXISTS target_days (day TEXT PRIMARY KEY)').run()
   db.prepare('DELETE FROM temp.target_days').run()
-  db.prepare(`INSERT INTO temp.target_days ${target}`).run({ p: provider, from, to })
-  db.prepare('DELETE FROM days WHERE provider = :p AND day IN (SELECT day FROM temp.target_days)').run({ p: provider })
-  db.prepare(`INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state)
-    SELECT :p, t.day,
-      CASE WHEN imp THEN s.calls ELSE c.calls END, CASE WHEN imp THEN s.cost ELSE c.cost END,
-      CASE WHEN imp THEN s.input_tokens ELSE c.input_tokens END, CASE WHEN imp THEN s.output_tokens ELSE c.output_tokens END,
-      CASE WHEN imp THEN s.cache_read_tokens ELSE c.cache_read_tokens END, CASE WHEN imp THEN s.cache_write_tokens ELSE c.cache_write_tokens END,
-      CASE WHEN imp THEN 'imported' ELSE 'current' END
-    FROM (
-      SELECT t.day AS day, s.day IS NOT NULL AND t.day < :today AND (c.day IS NULL OR (c.calls < s.calls AND t.day < :cutoff)) AS imp
-      FROM temp.target_days t
-      LEFT JOIN saved_days s ON s.provider = :p AND s.day = t.day
-      LEFT JOIN (SELECT day, SUM(weight) AS calls FROM calls WHERE provider = :p GROUP BY day) c ON c.day = t.day
-    ) t
-    LEFT JOIN saved_days s ON s.provider = :p AND s.day = t.day
-    LEFT JOIN (SELECT day, SUM(weight) AS calls, SUM(cost) AS cost, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
-      SUM(cache_read_tokens) AS cache_read_tokens, SUM(cache_write_tokens) AS cache_write_tokens FROM calls WHERE provider = :p GROUP BY day) c ON c.day = t.day
-    WHERE imp OR c.day IS NOT NULL`).run({ p: provider, today, cutoff })
+  db.prepare(STORE_SQL.targetDays).run({ p: provider, from, to })
+  db.prepare(STORE_SQL.clearDays).run({ p: provider })
+  db.prepare(STORE_SQL.deriveDays).run({ p: provider, today, cutoff })
 }
 
 function finishPending(db: Db): void {
@@ -268,15 +288,7 @@ export type BuildResult = {
 type ImportCounts = { importedDays: number; importedCalls: number; importedWithStoredCalls: number; currentAboveSaved: number }
 
 function importCounts(db: Db, provider: string): ImportCounts {
-  const r = db.prepare(`SELECT
-      count(*) FILTER (WHERE d.state = 'imported') AS imported,
-      coalesce(sum(d.calls) FILTER (WHERE d.state = 'imported'), 0) AS importedCalls,
-      count(*) FILTER (WHERE d.state = 'imported' AND c.calls > 0) AS partial,
-      count(*) FILTER (WHERE d.state = 'current' AND s.calls IS NOT NULL AND d.calls > s.calls) AS above
-    FROM days d
-    LEFT JOIN saved_days s ON s.provider = d.provider AND s.day = d.day
-    LEFT JOIN (SELECT day, SUM(weight) AS calls FROM calls WHERE provider = :p GROUP BY day) c ON c.day = d.day
-    WHERE d.provider = :p`).get({ p: provider })
+  const r = db.prepare(STORE_SQL.importCounts).get({ p: provider })
   return { importedDays: Number(r?.['imported']), importedCalls: Number(r?.['importedCalls']), importedWithStoredCalls: Number(r?.['partial']), currentAboveSaved: Number(r?.['above']) }
 }
 
@@ -438,11 +450,11 @@ function collectRows(projects: Awaited<ReturnType<typeof parseAllSessions>>, pro
 }
 
 function replaceFrom(db: Db, provider: string, fromDay: string, rows: unknown[][], movable: boolean[]): void {
-  db.prepare('DELETE FROM calls WHERE provider = ? AND day >= ?').run(provider, fromDay)
-  const earlier = db.prepare('SELECT day FROM calls WHERE provider = ? AND dedup_key = ? AND day < ?')
-  const markPending = db.prepare("UPDATE days SET state = 'pending' WHERE provider = ? AND day = ?")
+  db.prepare(STORE_SQL.deleteFrom).run(provider, fromDay)
+  const earlier = db.prepare(STORE_SQL.earlierCopies)
+  const markPending = db.prepare(STORE_SQL.markPending)
   const insert = db.prepare(INSERT_CALL)
-  const remove = db.prepare('DELETE FROM calls WHERE provider = ? AND dedup_key = ? AND day = ?')
+  const remove = db.prepare(STORE_SQL.removeCopy)
   // A call the parse places once, inside the replaced days, wins over a copy
   // of it stored on an earlier day.
   for (const [i, r] of rows.entries()) {

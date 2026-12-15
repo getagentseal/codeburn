@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import { noonTz, utcDaysAgo } from './fixtures/clock.js'
+import { STORE_SQL } from '../src/store.js'
 
 vi.setConfig({ testTimeout: 180_000 })
 
@@ -581,6 +582,26 @@ describe('codeburn store (experimental)', () => {
     expect(build(ctx, cache).mode).toBe('incremental')
     expect(lifetime(ctx, cache).days.find(d => d.date === day)).toMatchObject({ state: 'current', calls: 2 })
     expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
+  })
+
+  it('no statement on the incremental path reads calls beyond the days or keys it names', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const db = new DatabaseSync(join(cache, 'store.sqlite')) as unknown as { exec(s: string): void; prepare(s: string): { all(): { detail: string }[] }; close(): void }
+    try {
+      db.exec('CREATE TEMP TABLE target_days (day TEXT PRIMARY KEY)')
+      for (const [name, statement] of Object.entries(STORE_SQL)) {
+        const plan = db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all().map(r => r.detail).filter(d => / calls\b/.test(d))
+        for (const line of plan) {
+          expect(line, name).not.toMatch(/^SCAN calls/)
+          expect(line, name).not.toMatch(/\(provider=\?\)$/)
+          expect(line, name).not.toMatch(/\(provider=\?( AND dedup_key=\?)? AND day<\?\)/)
+        }
+      }
+    } finally {
+      db.close()
+    }
   })
 
   it('no other command opens, creates or changes the store, and store is hidden from help', async () => {
