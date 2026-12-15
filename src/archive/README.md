@@ -112,7 +112,8 @@ for that provider.
 
 `schema.ts` defines SQLite's user version. Only builds migrate old archives.
 Version 4 moves file fields into cursors and adds translator checkpoints.
-Version 5 moves compressed bytes into the frame file. A layout migration
+Version 5 moves compressed bytes into the frame file. Version 6 adds call
+weights in place; existing calls weigh one. A layout migration
 alone need not change derived data.
 
 Bump the adapter's filter version for filtering changes and translator
@@ -129,3 +130,62 @@ first, and reports `sourcesReread`. A vanished source keeps its older frames;
 older frames whose source still exists in `olderFramesWithLogs`. Verification also decodes superseded
 frames and compares reconstructed checkpoints, pointers and facts with the
 read snapshot.
+
+## Served facts for other tools
+
+`served.ts` registers one adapter per provider other than Claude. It reads
+`readStoredSessions(provider)`: the sessions exactly as the report serves them,
+from the session cache only, after every report-time cleanup (copied calls,
+Copilot reconciliation, metered-over-estimate, Cursor import coverage,
+first-seen turn de-duplication). A build never discovers sources, runs a
+provider parser, reads live data, starts a process, opens the network or the
+keychain. Run a report for the tool first; a stored section from another parse
+version serves nothing, so the build counts as incomplete and changes nothing.
+
+Each served session is a list-backed source `<provider>:session:<id>`. Each
+record is one served call as a `CachedCall` JSON line keyed by its
+deduplication key, plus the session, the key of its turn's first call, a
+content hash and the turn's PR links. Records pass through redaction, image and
+binary stubs and a 16 KiB string trim; a line over 64 MiB loses its tool lists.
+The cursor holds the record count and a hash of every key and content. A new
+key is appended. A changed call is appended and replaces the earlier row. A
+key that disappears while its session is still served gets a tombstone line.
+A session no longer served keeps its rows.
+
+The translator stores calls with their day, cost, tokens and the report's
+request weight: the requests a call stands for, and none for a supplementary
+accounting row such as Copilot's reconciled rollup. Day totals sum weights.
+A replaced call also replaces its tool and error rows.
+Costs priced from tokens replay through `cachedCallToApiCall`; a served cost
+that differs from that (billing records, reconciled rows) is kept on the
+record. Turns follow the report's grouping, tool uses carry `mcp__` names,
+errors come from `toolErrors` and `failure`. Edits and raw log lines are not
+captured: `captures` says so and `stats` prints "not captured".
+
+| Family | Tools | What a call brings |
+| --- | --- | --- |
+| Line files | Codex, Kimi Code, Kimi, Gemini CLI, Qwen, Droid, Pi, OMP, OpenClaw, Grok, Mux, DSH, Copilot CLI | tokens, model, time, tools, shell commands, errors where logged |
+| Whole JSON files | Cline, Kilo Code, IBM Bob, Gemini chats, Mistral Vibe, Lingtai, Open Design | tokens per request, tools |
+| Databases | OpenCode, Crush, Goose, Forge, Hermes, Warp, Zed, ZCode, Devin, Cursor, Copilot store | tokens or recorded cost, request counts |
+| Live or remote | Antigravity, Vercel AI Gateway, Cursor sync | what the cache already holds; the build never calls them |
+
+## Saved history
+
+`imports.ts` runs after each `archive build`. It reads, never writes,
+`daily-cache.v*.json` and `history-rescue/v1/entries`, and records each file's
+size and time so an unchanged file is skipped. `imported_days` holds every
+tool's day slice with all its fields and the day's `carried` flag; a slice
+missing from a later file stays, marked `stale`. `imported_calls` holds every
+call in rescued entries, redacted, as browsable detail: it never counts toward
+a day and has no frames, so it cannot be opened as lines.
+
+`archive days --include-imported` gives per tool and day the figure the report
+shows: inside the last 7 days the archive wins; on older days the archive wins
+if it holds at least as many calls as the saved slice, otherwise the saved
+slice is used and the day reads `source: "imported"`, `carried: true`. The
+default `days` is unchanged.
+
+Lost for good: the text, tools and turns of days that only the daily cache
+remembers (it keeps totals, models, categories and projects), rescued moved
+files under `history-rescue/v1/files`, and anything a cache dropped before
+the rescue area existed.

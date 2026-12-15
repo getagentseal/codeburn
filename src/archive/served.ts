@@ -1,0 +1,246 @@
+import { hash } from 'node:crypto'
+import { behavioralCallWeight } from '../behavioral-weight.js'
+import { billableOutputTokens } from '../models.js'
+import { apiCallToCachedCall, cachedCallToApiCall, readStoredSessions } from '../parser.js'
+import { allProviderNames } from '../providers/index.js'
+import { computeEnvFingerprint, loadCache, type CachedCall } from '../session-cache.js'
+import { compress, compression } from './codec.js'
+import { filterLine } from './filter.js'
+import { MAX_RECORD_BYTES } from './window.js'
+import type { ArchiveAdapter, ArchiveTranslator, Change, ReplaceCalls } from './adapter.js'
+import type { FilterMetrics, IndexedLine, KnownSource, RuleDelta } from './schema.js'
+
+export type Captures = Record<'sessions' | 'turns' | 'calls' | 'tool_uses' | 'edits' | 'errors' | 'lines', boolean>
+export type ServedAdapter = ArchiveAdapter & { captures: Captures }
+
+export const SERVED_RULES = ['stub-images', 'trim-long-output', 'redact-secrets', 'limit-line-size'] as const
+const SERVED_FILTER_VERSION = 1
+const SERVED_TRANSLATOR_VERSION = 1
+const TRIM_LIMIT = 16 * 1024
+const TRIM_END = 8 * 1024
+
+export type ServedRecord = CachedCall & {
+  session: string
+  turn: string
+  served: string
+  prRefs?: string[]
+}
+type Tombstone = { deduplicationKey: string; session: string; tombstone: true }
+type State = { keys: [string, string][]; turns: [string, number][]; anchor: string | null }
+
+const sha = (text: string) => hash('sha256', text).slice(0, 16)
+
+function trimStrings(value: unknown, deltas: Record<string, RuleDelta>): unknown {
+  if (typeof value === 'string') {
+    if (value.length <= TRIM_LIMIT) return value
+    const trimmed = `${value.slice(0, TRIM_END)}\n[trimmed bytes=${Buffer.byteLength(value)} sha256=${hash('sha256', value)}]\n${value.slice(-TRIM_END)}`
+    const delta = deltas['trim-long-output'] ??= { lines: 1, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
+    delta.bytesIn += Buffer.byteLength(value)
+    delta.bytesKept += Buffer.byteLength(trimmed)
+    delta.bytesDropped = delta.bytesIn - delta.bytesKept
+    return trimmed
+  }
+  if (Array.isArray(value)) {
+    const items = value.map(item => trimStrings(item, deltas))
+    return items.some((item, i) => item !== value[i]) ? items : value
+  }
+  if (!value || typeof value !== 'object') return value
+  let copy: Record<string, unknown> | undefined
+  for (const [key, child] of Object.entries(value)) {
+    const next = trimStrings(child, deltas)
+    if (next !== child) (copy ??= { ...value as Record<string, unknown> })[key] = next
+  }
+  return copy ?? value
+}
+
+// Redaction and binary stubs come from the shared line filter; none of its log-shape rules match a served call.
+export function filterRecord(record: object) {
+  const raw = Buffer.from(JSON.stringify(record))
+  const line = filterLine(raw, new Map())
+  const ruleDeltas = line.ruleDeltas as Record<string, RuleDelta>
+  let parsed = trimStrings(line.parsed, ruleDeltas) as Record<string, unknown>
+  let serialized = parsed === line.parsed ? line.serialized! : JSON.stringify(parsed)
+  if (Buffer.byteLength(serialized) + 1 > MAX_RECORD_BYTES) {
+    const before = Buffer.byteLength(serialized)
+    parsed = { ...parsed, tools: [], bashCommands: [], skills: [], subagentTypes: [], toolSequence: undefined, toolSteps: undefined, limited: before }
+    serialized = JSON.stringify(parsed)
+    ruleDeltas['limit-line-size'] = { lines: 1, bytesIn: before, bytesKept: Buffer.byteLength(serialized), bytesDropped: before - Buffer.byteLength(serialized) }
+  }
+  return { parsed, serialized, bytesIn: raw.length + 1, ruleDeltas, redactions: line.redactions }
+}
+
+export class ServedTranslator implements ArchiveTranslator {
+  readonly keys: Map<string, string>
+  private readonly turns: Map<string, number>
+  private anchor: string | null
+
+  constructor(state?: string | null) {
+    const saved: State | undefined = state ? JSON.parse(state) : undefined
+    this.keys = new Map(saved?.keys)
+    this.turns = new Map(saved?.turns)
+    this.anchor = saved?.anchor ?? null
+  }
+
+  serialize() {
+    return JSON.stringify({ keys: [...this.keys], turns: [...this.turns], anchor: this.anchor } satisfies State)
+  }
+
+  *translate(records: (ServedRecord | Tombstone)[], replace: ReplaceCalls): Iterable<IndexedLine> {
+    for (const record of records) {
+      const key = record.deduplicationKey
+      const sessionId = record.session
+      if ('tombstone' in record) {
+        replace(key)
+        this.keys.delete(key)
+        yield { sessionId, turn: this.turns.size, anchor: this.anchor, timestamp: null, groupId: key }
+        continue
+      }
+      if (this.keys.has(key)) replace(key)
+      this.keys.set(key, record.served)
+      let turn = this.turns.get(record.turn)
+      const opens = turn === undefined
+      if (turn === undefined) {
+        turn = this.turns.size + 1
+        this.turns.set(record.turn, turn)
+      }
+      this.anchor ??= record.timestamp
+      const u = record.usage
+      const cost = record.costUSD ?? cachedCallToApiCall(record).costUSD
+      const failed = record.failure ? [{ event_id: `${key}:failure`, kind: String(record.failure) }] : []
+      yield {
+        sessionId, turn, anchor: this.anchor, timestamp: record.timestamp, groupId: key,
+        ...(opens ? { promptId: record.turn } : {}),
+        cwd: record.cwd ?? record.workingDirectory ?? null,
+        calls: [{
+          event_id: key, model: record.model, cost,
+          input_tokens: u.inputTokens, output_tokens: billableOutputTokens(record.provider, u.outputTokens, u.reasoningTokens),
+          cache_read_tokens: u.cacheReadInputTokens, cache_write_tokens: u.cacheCreationInputTokens,
+          weight: behavioralCallWeight(record),
+        }],
+        tools: record.tools.map((name, i) => ({ event_id: `${key}:tool:${i}`, name, path: null })),
+        errors: [
+          ...Array.from({ length: record.toolErrors ?? 0 }, (_, i) => ({ event_id: `${key}:tool-error:${i}`, kind: 'tool_error' })),
+          ...failed,
+        ],
+      }
+    }
+  }
+}
+
+type Cursor = { end: number; hash: string }
+
+async function servedSessions(provider: string) {
+  const sessions = new Map<string, { first: string; records: ServedRecord[]; seen: Map<string, number> }>()
+  for (const project of await readStoredSessions(provider)) {
+    for (const session of project.sessions) {
+      const path = `${provider}:session:${session.sessionId}`
+      let entry = sessions.get(path)
+      if (!entry) sessions.set(path, entry = { first: session.firstTimestamp ?? '', records: [], seen: new Map() })
+      if ((session.firstTimestamp ?? '') < entry.first) entry.first = session.firstTimestamp
+      const { seen } = entry
+      for (const turn of session.turns) {
+        const calls = turn.assistantCalls
+        calls.forEach((call, i) => {
+          const cached: CachedCall = apiCallToCachedCall(call)
+          const n = seen.get(call.deduplicationKey) ?? 0
+          seen.set(call.deduplicationKey, n + 1)
+          if (n) cached.deduplicationKey = `${call.deduplicationKey}#${n}`
+          if (cachedCallToApiCall(cached).costUSD !== call.costUSD) cached.costUSD = call.costUSD
+          if (call.failure) cached.failure = call.failure
+          if (call.requestCount != null) cached.requestCount = call.requestCount
+          if (call.supplementaryAccounting) cached.supplementaryAccounting = true
+          if (call.cwd) cached.cwd = call.cwd
+          cached.project = session.project
+          const record = {
+            ...cached, session: session.sessionId, turn: calls[0]!.deduplicationKey,
+            ...(i === 0 && turn.prRefs?.length ? { prRefs: turn.prRefs } : {}),
+          } as Omit<ServedRecord, 'served'>
+          entry.records.push({ ...record, served: sha(JSON.stringify(record)) })
+        })
+      }
+    }
+  }
+  return [...sessions].sort(([a, x], [b, y]) => x.first.localeCompare(y.first) || a.localeCompare(b))
+}
+
+async function isStale(provider: string, known: number) {
+  const section = (await loadCache(undefined, false, provider)).providers[provider]
+  return section ? section.envFingerprint !== computeEnvFingerprint(provider) : known > 0
+}
+
+export function servedAdapter(provider: string): ServedAdapter {
+  const adapter: ServedAdapter = {
+    provider,
+    filterVersion: SERVED_FILTER_VERSION,
+    translatorVersion: SERVED_TRANSLATOR_VERSION,
+    filterRules: SERVED_RULES,
+    captures: { sessions: true, turns: true, calls: true, tool_uses: true, errors: true, edits: false, lines: false },
+    validCursor: (cursor, end) => (JSON.parse(cursor) as Cursor).end === end,
+    extract: parsed => parsed,
+    createTranslator: (path, state) => new ServedTranslator(state),
+    async plan(sources: ReadonlyMap<string, KnownSource>) {
+      const served = await servedSessions(provider)
+      if (!served.length && await isStale(provider, sources.size)) {
+        const paths = [...sources.values()].sort((a, b) => a.ordinal - b.ordinal).map(source => source.path)
+        return { paths, skipped: 0, errors: [`${provider}: stored sessions are out of date; run a report for this provider first`], changes: (async function* () {})() }
+      }
+      let skipped = 0
+      const pending: Change[] = []
+      served.forEach(([path, { records }], ordinal) => {
+        const source = sources.get(path)
+        const reset = !!source?.older
+        const translator = new ServedTranslator(reset ? null : source?.translator_state)
+        const digest = sha(records.map(record => record.deduplicationKey + '\0' + record.served).join('\n'))
+        const previous: Cursor | undefined = source && !reset ? JSON.parse(source.cursor) : undefined
+        if (previous?.hash === digest) {
+          skipped++
+          return
+        }
+        const present = new Set(records.map(record => record.deduplicationKey))
+        const changed: (ServedRecord | Tombstone)[] = records.filter(record => translator.keys.get(record.deduplicationKey) !== record.served)
+        const session = records[0]!.session
+        for (const key of translator.keys.keys()) if (!present.has(key)) changed.push({ deduplicationKey: key, session, tombstone: true })
+        const start = previous?.end ?? 0
+        const end = start + changed.length
+        const cursor = JSON.stringify({ end, hash: digest } satisfies Cursor)
+        const base = { path, ordinal, first: true, last: true, reset, older: reset, translator, cursor }
+        if (!changed.length) {
+          pending.push({ ...base, bytes: 0, frame: null })
+          return
+        }
+        const metrics: FilterMetrics = { kinds: {}, rules: {}, redactions: {} }
+        const lines: unknown[] = []
+        const text: string[] = []
+        let bytes = 0
+        for (const record of changed) {
+          const kind = 'tombstone' in record ? 'tombstone' : 'served-call'
+          const line = filterRecord(record)
+          lines.push(line.parsed)
+          text.push(line.serialized)
+          bytes += line.bytesIn
+          const total = metrics.kinds[kind] ??= { lines: 0, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
+          total.lines++
+          total.bytesIn += line.bytesIn
+          total.bytesKept += Buffer.byteLength(line.serialized) + 1
+          total.bytesDropped = Math.max(0, total.bytesIn - total.bytesKept)
+          for (const [rule, delta] of Object.entries(line.ruleDeltas)) {
+            const sum = metrics.rules[rule] ??= { lines: 0, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
+            sum.lines += delta.lines
+            sum.bytesIn += delta.bytesIn
+            sum.bytesKept += delta.bytesKept
+            sum.bytesDropped += delta.bytesDropped
+          }
+          for (const [name, count] of Object.entries(line.redactions)) metrics.redactions[name] = (metrics.redactions[name] ?? 0) + count
+        }
+        const data = compress(Buffer.from(text.join('\n') + '\n'))
+        pending.push({ ...base, bytes, frame: { start, end, compression, data, metrics, blobs: new Map(), lines } })
+      })
+      async function* changes() { yield* pending }
+      return { paths: served.map(([path]) => path), skipped, errors: [], changes: changes() }
+    },
+  }
+  return adapter
+}
+
+export const servedAdapters = (): ServedAdapter[] =>
+  allProviderNames().filter(name => name !== 'claude').map(servedAdapter)

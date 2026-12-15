@@ -98,7 +98,7 @@ export function updateDays(db: DatabaseSync, fresh: boolean, provider?: string) 
   if (!fresh) db.prepare('DELETE FROM days WHERE (provider, date) IN (SELECT provider, date FROM changed_days) AND ($provider IS NULL OR provider=$provider)').run({ provider: provider ?? null })
   const result = db.prepare(`
     INSERT INTO days (provider, date, calls, cost, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
-    SELECT provider, date, count(*), sum(cost), total(input_tokens), total(output_tokens),
+    SELECT provider, date, sum(weight), sum(cost), total(input_tokens), total(output_tokens),
            total(cache_read_tokens), total(cache_write_tokens)
     FROM calls WHERE counted = 1 AND ($provider IS NULL OR provider=$provider)
       AND ${fresh ? 'date IS NOT NULL' : '(provider, date) IN (SELECT provider, date FROM changed_days)'} GROUP BY date, provider
