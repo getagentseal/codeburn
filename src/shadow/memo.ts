@@ -37,18 +37,25 @@ export function unchangedTails({ tails }: ArchiveAnswer): boolean {
   }
 }
 
-// Without events, also guard the directories where discovery can find new sessions.
-export function watchDirectories(read: ArchiveAnswer, roots: string[], started: number): boolean {
-  const directories = new Set(roots)
+// A large archive cannot afford a full stat sweep per poll. Bound the blind
+// interval for a previously inactive session that receives its first append.
+export const POLL_CAP_MS = 5_000
+const POLL_ALL_LIMIT = 128
+
+export function pollInputs(read: ArchiveAnswer, roots: string[], started: number): boolean {
+  const inputs = new Set(roots)
   for (const path of read.paths) {
     if (!roots.some(root => path.startsWith(root + sep))) return false
-    for (let dir = dirname(path); !directories.has(dir); dir = dirname(dir)) directories.add(dir)
+    for (let dir = dirname(path); !inputs.has(dir); dir = dirname(dir)) inputs.add(dir)
+  }
+  if (read.paths.size <= POLL_ALL_LIMIT) {
+    for (const path of read.paths) if (!read.tails.has(path)) inputs.add(path)
   }
   try {
-    for (const dir of directories) {
-      const { dev, ino, mtimeMs, size } = statSync(dir)
+    for (const path of inputs) {
+      const { dev, ino, mtimeMs, size } = statSync(path)
       if (mtimeMs >= started) return false
-      read.tails.set(dir, { dev, ino, mtimeMs, sizeBytes: size })
+      read.tails.set(path, { dev, ino, mtimeMs, sizeBytes: size })
     }
     return true
   } catch {

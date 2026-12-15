@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, it, vi } from 'vitest'
@@ -17,6 +17,9 @@ const file = archiveFixture()
 it('reuses the resident answer without archive queries until an append or derive', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
+  const old = new Date(Date.now() - 3 * 86400_000)
+  writeFileSync(file('old'), jsonl(reply('old', 1, old.toISOString())))
+  utimesSync(file('old'), old, old)
   await buildArchive()
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
@@ -25,7 +28,15 @@ it('reuses the resident answer without archive queries until an append or derive
   writeFileSync(trace, '')
   const probe = `
     import sqlite from 'node:sqlite'
-    import { appendFileSync } from 'node:fs'
+    import fs, { appendFileSync } from 'node:fs'
+    import { EventEmitter } from 'node:events'
+    import { syncBuiltinESMExports } from 'node:module'
+    fs.watch = () => {
+      const watcher = Object.assign(new EventEmitter(), { close() {} })
+      queueMicrotask(() => watcher.emit('error', new Error('watch unavailable')))
+      return watcher
+    }
+    syncBuiltinESMExports()
     sqlite.DatabaseSync = class extends sqlite.DatabaseSync {
       constructor(path, options) {
         super(path, options)
@@ -64,7 +75,7 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(await next()).toMatchObject({ ready: true })
     const first = await request()
     expect(first.queries).toBeGreaterThan(0)
-    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 10_000 })
+    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete, log).toBe(true), { timeout: 10_000 })
     expect(await request()).toEqual({ generation: first.generation, calls: 1, queries: 0 })
     appendFileSync(file(), jsonl(reply('second', 2, now)))
     const second = await request()
@@ -83,6 +94,8 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(derived.queries).toBeGreaterThan(0)
     expect(derived.generation).toBeGreaterThan(committed.generation)
     expect(derived.calls).toBe(3)
+    appendFileSync(file('old'), jsonl(reply('resumed', 4, now)))
+    expect((await request()).calls).toBe(4)
   } finally {
     child.stdin.end()
     await exit

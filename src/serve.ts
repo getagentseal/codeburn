@@ -16,7 +16,7 @@ import { codexSessionIndexFingerprint } from './codex-session-index.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
 import { scheduleBuild, stopBuild } from './shadow/build.js'
 import { compareStatus, type ShadowSample } from './shadow/compare.js'
-import { archiveChangeNumber, unchangedTails, watchDirectories, type ArchiveAnswer } from './shadow/memo.js'
+import { archiveChangeNumber, POLL_CAP_MS, pollInputs, unchangedTails, type ArchiveAnswer } from './shadow/memo.js'
 import { readSampler } from './shadow/sample.js'
 import { flushComparisonsUntil } from './shadow/stats.js'
 
@@ -1014,7 +1014,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       if (
         configFingerprint !== null
         && memoHit?.configFingerprint === configFingerprint
-        && Date.now() - memoHit.createdAt < OUTPUT_MEMO_CAP_MS
+        && Date.now() - memoHit.createdAt < (memoHit.archive?.polled ? POLL_CAP_MS : OUTPUT_MEMO_CAP_MS)
         && (memoHit.archive?.polled || rootReuseValidation?.(memoHit.validatedFrom) === 'clean')
         && (!reading || (memoHit.archive && memoHit.archive.change === change && unchangedTails(memoHit.archive.read)))
       ) {
@@ -1089,7 +1089,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
               const watcher = watcherLifecycle.state
               if (watcher?.healthy()) entry.archive = { change, read: shadow.read, polled: false }
               else if (watcher && (watcher.roots.length === watcher.claudeRoots.length || readServeOption(request.args, '--provider') === 'claude')
-                && watchDirectories(shadow.read, watcher.claudeRoots, parseStartedAt)) {
+                && pollInputs(shadow.read, watcher.claudeRoots, parseStartedAt)) {
                 entry.archive = { change, read: shadow.read, polled: true }
               }
             }
