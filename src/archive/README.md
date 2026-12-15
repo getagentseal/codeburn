@@ -115,7 +115,8 @@ for that provider.
 Version 4 moves file fields into cursors and adds translator checkpoints.
 Version 5 moves compressed bytes into the frame file. A layout migration
 alone need not change derived data. Version 6 adds `source_coverage` with
-aggregated incomplete intervals.
+aggregated incomplete intervals. Version 8 adds call weights in place;
+existing calls weigh one.
 
 Bump the adapter's filter version for filtering changes and translator
 version for changed facts or checkpoint formats. Each frame retains its
@@ -208,8 +209,10 @@ key is appended. A changed call is appended and replaces the earlier row. A
 key that disappears while its session is still served gets a tombstone line.
 A session no longer served keeps its rows.
 
-The translator stores calls with their day, cost and tokens. A call that
-stands for several requests adds zero-cost rows so the day's count matches.
+The translator stores calls with their day, cost, tokens and the report's
+request weight: the requests a call stands for, and none for a supplementary
+accounting row such as Copilot's reconciled rollup. Day totals sum weights.
+A replaced call also replaces its tool and error rows.
 Costs priced from tokens replay through `cachedCallToApiCall`; a served cost
 that differs from that (billing records, reconciled rows) is kept on the
 record. Turns follow the report's grouping, tool uses carry `mcp__` names,
@@ -222,10 +225,6 @@ captured: `captures` says so and `stats` prints "not captured".
 | Whole JSON files | Cline, Kilo Code, IBM Bob, Gemini chats, Mistral Vibe, Lingtai, Open Design | tokens per request, tools |
 | Databases | OpenCode, Crush, Goose, Forge, Hermes, Warp, Zed, ZCode, Devin, Cursor, Copilot store | tokens or recorded cost, request counts |
 | Live or remote | Antigravity, Vercel AI Gateway, Cursor sync | what the cache already holds; the build never calls them |
-
-Copilot's reconciled rollup rows count no request in the report but carry
-cost. The days table counts rows, so Copilot days can show more calls than the
-report until the call count takes a weight.
 
 ## Saved history
 

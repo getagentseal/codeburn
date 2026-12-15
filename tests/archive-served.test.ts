@@ -96,12 +96,23 @@ it('appends new calls, replaces a changed one, tombstones a vanished key and kee
   expect(days(archivePath(), '', '9999', 'kimicode').totals).toMatchObject({ calls: 4, cost: 0.1 + 0.5 + 0.3 + 0.05 })
   expect([...show(archivePath(), 's1', undefined, 'kimicode')].map(line => (line as { deduplicationKey: string }).deduplicationKey))
     .toEqual(['a1', 'a2', 'a2', 'a3'])
+  const stored = (table: string) => readSnapshot(archivePath(), db =>
+    Number(db.prepare(`SELECT count(*) AS n FROM ${table} WHERE provider='kimicode'`).get()!.n))
+  expect([stored('tool_uses'), counted('tool_uses'), stored('errors')]).toEqual([8, 8, 3])
 
   result = await build({ s1: [[a1], [a3]] })
   const totals = days(archivePath(), '', '9999', 'kimicode').totals
   expect(totals).toMatchObject({ calls: 3 })
   expect(totals.cost).toBeCloseTo(0.1 + 0.3 + 0.05, 12)
   expect(counted('turns')).toBe(3)
+  expect([stored('tool_uses'), counted('tool_uses')]).toEqual([6, 6])
+})
+
+it('counts a call by its request weight: requests it stands for, none for supplementary accounting', async () => {
+  await build({ s1: [[call('a1', 100), call('a2', 200, undefined, { requestCount: 3 }), call('a3', 50, undefined, { supplementaryAccounting: true })]] })
+  const [day] = days(archivePath(), '', '9999', 'kimicode').days
+  expect(day).toMatchObject({ calls: 4, outputTokens: 350 })
+  expect(day!.cost).toBeCloseTo(0.35, 12)
 })
 
 it('counts a build incomplete and writes nothing when the stored section is out of date', async () => {

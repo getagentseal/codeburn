@@ -22,6 +22,9 @@ export class Indexer {
       if (this.claims && !this.claims.replace(group_id)) return null
       const removed = sql.replaceCalls.all({ provider, source_id, group_id })
       for (const row of removed) if (Number(row.frame_id) > previousFrame) counts.calls--
+      for (const [table, facts] of sql.replaceFacts) {
+        for (const row of facts.all({ provider, source_id, from: group_id + ':', to: group_id + ';' })) if (Number(row.frame_id) > previousFrame) counts[table]--
+      }
       return removed[0]?.timestamp as string | null
     })
     let start = 0
