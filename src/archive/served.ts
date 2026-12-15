@@ -15,7 +15,7 @@ export type Captures = Record<'sessions' | 'turns' | 'calls' | 'tool_uses' | 'ed
 export type ServedAdapter = ArchiveAdapter & { captures: Captures }
 
 export const SERVED_RULES = ['stub-images', 'trim-long-output', 'redact-secrets', 'limit-line-size'] as const
-const SERVED_FILTER_VERSION = 1
+const SERVED_FILTER_VERSION = 2
 const SERVED_TRANSLATOR_VERSION = 2
 const TRIM_LIMIT = 16 * 1024
 const TRIM_END = 8 * 1024
