@@ -1,4 +1,5 @@
-import { rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, vi } from 'vitest'
 import { shortHash } from '../src/claude-identity.js'
@@ -185,6 +186,25 @@ it('falls back to identity marks without a session owner and maps the clonk entr
   expect(query('SELECT surface, account, account_source, billing FROM calls')).toEqual([
     { surface: 'clonk', account: null, account_source: null, billing: 'unknown' },
   ])
+})
+
+it('applies a session owner to earlier calls and to the session in other files', async () => {
+  writeFileSync(file(), jsonl(user(0, 'u1', 'hello'), call(1, 'm1'), { type: 'session-owner', sessionId: 'session', accountUuid: ACCOUNT }))
+  const agent = join(dirname(file()), 'session', 'subagents', 'agent-a.jsonl')
+  mkdirSync(dirname(agent), { recursive: true })
+  writeFileSync(agent, jsonl({ ...call(2, 'm2'), isSidechain: true }))
+  await buildArchive()
+  const expected = [
+    { group_id: 'm1', account: shortHash(ACCOUNT), account_source: 'session-owner' },
+    { group_id: 'm2', account: shortHash(ACCOUNT), account_source: 'session-owner' },
+  ]
+  expect(query('SELECT group_id, account, account_source FROM calls ORDER BY group_id')).toEqual(expected)
+  const db = new DatabaseSync(archivePath())
+  db.exec("UPDATE state SET derivation_key='previous translator'")
+  db.close()
+  await buildArchive()
+  expect(query('SELECT group_id, account, account_source FROM calls ORDER BY group_id')).toEqual(expected)
+  expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
 })
 
 it('redacts email addresses in archived lines and counts them', () => {

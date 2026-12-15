@@ -53,7 +53,7 @@ export type Fact = Pointer & {
 }
 export type Tool = { event_id: string | null; name: string | null; path: string | null } & Record<string, unknown>
 export type Row = { event_id: string | null } & Record<string, unknown>
-export type Update = { table: FactTable; where: Record<string, string | number>; set: Record<string, unknown> }
+export type Update = { table: FactTable; where: Record<string, string | number>; set: Record<string, unknown>; anySource?: true }
 export type Call = {
   event_id: string | null
   model: string
@@ -238,6 +238,7 @@ export const migrateV7 = `
   ${addColumns('tool_uses', toolColumns)}
   ${addColumns('edits', editColumns)}
   ${detailTables.map(table => `CREATE TABLE ${table} (${factColumns}, ${detailColumns[table]});${indexes(table)}`).join('\n')}
+  CREATE INDEX calls_session ON calls(provider, session_id);
   PRAGMA user_version = 8;
 `
 
@@ -321,6 +322,7 @@ export const schema = `
   CREATE TABLE errors (${factColumns}, kind TEXT);
   ${detailTables.map(table => `CREATE TABLE ${table} (${factColumns}, ${detailColumns[table]});`).join('\n')}
   ${factTables.map(indexes).join('')}
+  CREATE INDEX calls_session ON calls(provider, session_id);
   CREATE TABLE days (
     provider TEXT NOT NULL,
     date TEXT NOT NULL,

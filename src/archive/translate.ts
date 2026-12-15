@@ -224,7 +224,10 @@ export class ClaudeTranslator implements ArchiveTranslator {
       const facts: NonNullable<IndexedLine['facts']> = {}
       const add = (table: DetailTable, rows: Row[]) => { if (rows.length) (facts[table] ??= []).push(...rows) }
       if (detail?.permissionMode) session.mode = detail.permissionMode
-      if (detail?.owner) session.owner = detail.owner
+      if (detail?.owner && session.owner !== detail.owner) {
+        session.owner = detail.owner
+        updates.push({ table: 'calls', anySource: true, where: { session_id: sessionId }, set: { account: detail.owner, account_source: 'session-owner' } })
+      }
       if (detail?.interrupt && session.turn > 0) {
         updates.push({ table: 'turns', where: { session_id: sessionId, turn_number: session.turn }, set: { interrupted: 1 } })
       }
