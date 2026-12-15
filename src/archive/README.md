@@ -72,6 +72,7 @@ frame occupies one independently compressed range of the second file.
 | `codec`, `frame-file` | Compress, append, locate and decode frame bytes. |
 | `schema`, `database` | Define typed rows, run migrations, acquire the writer lock and open read snapshots. |
 | `writer`, `commit-sql`, `indexer`, `derive` | Commit checkpoints, write facts and pointers, assign ownership and maintain daily totals. |
+| `projection`, `status` | Store compact parser inputs and assemble active transcripts with current-day tails. |
 | `queries`, `replay`, `verify` | Query snapshots, rebuild derived tables and check stored rows against an independent replay. |
 
 ## Adding a tool
@@ -170,11 +171,14 @@ for that provider.
 Version 4 moves file fields into cursors and adds translator checkpoints.
 Version 5 moves compressed bytes into the frame file. A layout migration
 alone need not change derived data. Version 6 adds `source_coverage` with
-aggregated incomplete intervals. Version 8 adds call weights in place;
-existing calls weigh one. Version 9 adds the origin columns below in place,
-empty until a replay fills them. Version 10 adds the detail tables and
-columns below the same way. Version 11 adds `accounts`, filled by the next
-build without reading logs again.
+aggregated incomplete intervals. Version 7 records step boundaries. Version 8
+adds call weights in place; existing calls weigh one. Version 9 adds the
+origin columns below in place, empty until a replay fills them. Version 10
+adds the detail tables and columns below the same way. Version 11 adds
+`accounts`, filled by the next build without reading logs again. Version 12
+adds `frames.status`. Claude filter version 7 triggers a one-time reread
+because old filtered frames lack the information to check whether filtering
+changed a status input. Bump that version when changing the stored projection.
 
 Bump the adapter's filter version for filtering changes and translator
 version for changed facts or checkpoint formats. Each frame retains its
@@ -202,6 +206,32 @@ Coverage begins on the local day of the latest valid stored timestamp,
 including non-call records. Unknown bounds are unbounded in either direction.
 A never-read source uses its mtime as an inclusive upper bound only assuming
 mtime is not backdated and no future-dated entries exist.
+
+## Reading status
+
+Workers save compact entries and tool and session metadata alongside each
+frame. Small projections are JSON text. Larger projections use the frame
+codec. Only filtered values are stored. If filtering changes a parser input
+or a record was skipped for size, that frame cannot answer status requests.
+A reader combines the active frames in source order using a zero-timeout
+snapshot, checks the pricing and time zone key, then passes compact entries
+to the same turn grouping and pricing functions as a cold parse.
+
+Even a narrow request can include a year of history, and an older file can
+own a message copied into a recent session. Reads conservatively require
+a build step started today and no outstanding historical coverage gaps.
+The reader checks source identity, size and modification time against the
+cursor. As in the builder, growth on the same inode means append only.
+For today the reader parses just the suffix from the last complete newline,
+including new files, and checks for complete lines, today's timestamps and
+stable file stats. Combining the suffix before grouping keeps a streamed
+message or tool result together with its earlier entries. Incomplete,
+historical or ambiguous tails fall back to the ordinary path.
+
+Discovery excludes vanished transcripts from the live session list.
+Existing durable daily history still follows the standard reconciliation
+rules. A vanished transcript with PR links triggers fallback because the
+ordinary cache may retain that session for attribution.
 
 ## Shadow comparisons
 

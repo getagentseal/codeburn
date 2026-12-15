@@ -18,7 +18,7 @@ async function readFiles(db: DatabaseSync, paths: string[]): Promise<Result> {
   const state = readStep(db)
   if (!state) return { reason: 'archive-incomplete' }
   const today = dateOf(Date.now())!
-  // Even a one-day status includes history and lifetime figures.
+  // History spans periods, and even older records can own a resumed message ID.
   if (state.boundary.movingFromDay !== today) return { reason: 'moving-day' }
   if (state.key !== derivationKey()) return { reason: 'stale-derivation' }
   const ranges = readRanges(db, 'claude')
