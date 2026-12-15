@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, it, vi } from 'vitest'
@@ -13,7 +13,7 @@ import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
-async function requests(enabled: boolean, queries: string[][]) {
+async function requests(enabled: boolean, queries: string[][], clock: number) {
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: enabled }))
@@ -22,6 +22,11 @@ async function requests(enabled: boolean, queries: string[][]) {
   const probe = `
     import fs from 'node:fs'
     import { syncBuiltinESMExports } from 'node:module'
+    const now = ${clock}
+    globalThis.Date = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [now])) }
+      static now() { return now }
+    }
     const stream = fs.createReadStream
     fs.createReadStream = (path, opts) => {
       if (String(path).startsWith(${JSON.stringify(dirname(file()))})) fs.appendFileSync(${JSON.stringify(trace)}, 'source-offset=' + (opts?.start ?? 0) + '\\n')
@@ -43,11 +48,11 @@ async function requests(enabled: boolean, queries: string[][]) {
     expect(await next()).toMatchObject({ ready: true })
     for (const [index, args] of queries.entries()) {
       const id = index + 1
-      child.stdin.write(jsonl({ id, args: ['status', '--format', 'menubar-json', '--no-optimize', ...args] }))
+      child.stdin.write(jsonl({ id, args: ['status', '--format', ...(args[0] === 'json' ? args : ['menubar-json', '--no-optimize', ...args])] }))
       let frame
       do { frame = await next() } while ('progress' in frame)
       expect(frame, log).toMatchObject({ ok: true, id })
-      outputs.push(frame.output.replace(/"generated":"[^"]+"/g, '"generated":""'))
+      outputs.push(frame.output)
     }
   } finally {
     child.stdin.end()
@@ -80,7 +85,9 @@ it('matches every menu period and desktop overview from the first request while 
   appendFileSync(file('b'), jsonl(reply('live', 77, now)))
   const queries = ['today', 'week', '30days', 'month', 'all', 'lifetime'].map(period => ['--provider', 'all', '--period', period])
   queries.push(['--provider', 'claude', '--day', day], ['--period', 'week', '--no-timeline', '--no-pull-requests'])
-  const normal = await requests(false, queries)
+  queries.push(['--days', day + ',' + toDateString(new Date())], ['json'])
+  const clock = Date.now()
+  const normal = await requests(false, queries, clock)
   expect(normal.offsets).toContain(0)
   expect(JSON.parse(normal.outputs[0]).current.calls).toBe(2)
   expect(JSON.parse(normal.outputs[2]).current.calls).toBe(4)
@@ -88,10 +95,28 @@ it('matches every menu period and desktop overview from the first request while 
   // Keep the background build from swallowing the tail before the first request.
   const { db } = openWriter(archivePath())
   try {
-    const actual = await requests(true, queries)
+    const actual = await requests(true, queries, clock)
     await vi.waitFor(() => expect(readShadowStatus().read).toMatchObject({ answered: queries.length, fallbacksByReason: {} }))
     expect(actual.offsets[0]).toBe(offset)
     expect(actual.offsets).not.toContain(0)
     for (const [i, output] of actual.outputs.entries()) expect(output, queries[i].join(' ')).toBe(normal.outputs[i])
   } finally { db.close() }
+}, 30_000)
+
+it('retains the durable historical day when its only source has disappeared', async () => {
+  const clock = Date.now()
+  const old = new Date(clock - 95 * 86400_000).toISOString()
+  writeFileSync(file('gone'), jsonl(prompt('gone', old), reply('gone', 25, old)))
+  writeFileSync(file(), jsonl(reply('live', 7, new Date(clock).toISOString())))
+  const queries = [['--period', 'lifetime']]
+  const seed = await requests(false, queries, clock)
+  expect(JSON.parse(seed.outputs[0]).current.calls).toBe(2)
+  cpSync(join(process.env.HOME!, 'normal'), process.env.CODEBURN_CACHE_DIR!, { recursive: true })
+  expect((await buildArchive()).complete).toBe(true)
+  rmSync(file('gone'))
+  const normal = await requests(false, queries, clock)
+  expect(JSON.parse(normal.outputs[0]).current.calls).toBe(2)
+  const actual = await requests(true, queries, clock)
+  expect(readShadowStatus().read.answered).toBe(1)
+  expect(actual.outputs).toEqual(normal.outputs)
 }, 30_000)
