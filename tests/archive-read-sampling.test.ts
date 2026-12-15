@@ -71,6 +71,11 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
     await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 10_000 })
     for (let i = 2; i <= 10; i++) expect((await request()).calls).toBe(1)
     expect((await request('claude', [])).calls).toBe(1)
+    const tomorrow = new Date(Date.now() + 86400_000).toISOString().slice(0, 10)
+    for (const flag of ['--day', '--days', '--to']) {
+      const current = await request('claude', ['--no-optimize', flag, tomorrow])
+      expect(current.calls).toBe(flag === '--to' ? 1 : 0)
+    }
     const db = openSqlite(archivePath(), false)
     try {
       db.exec("UPDATE state SET step_started_at='2001-01-01T00:00:00Z' WHERE provider='claude'")
@@ -87,7 +92,7 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
     enabled: false, readEnabled: false,
     read: {
       answered: 10, sampled: 2, mismatches: 2, failed: 0,
-      fallbacksByReason: { 'archive-missing': 1, 'unsupported-provider': 1, optimize: 1, 'moving-day': 1 },
+      fallbacksByReason: { 'archive-missing': 1, 'unsupported-provider': 1, optimize: 1, 'moving-day': 4 },
     },
   })
   expect(status.lastTenLines.map((row: { field: string }) => row.field)).toEqual(['payload.current.topModels', 'payload.current.topModels'])

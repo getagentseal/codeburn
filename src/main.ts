@@ -1330,7 +1330,9 @@ program
     else if (opts.scope === 'combined') shadow.read = { reason: 'combined' }
     else if (opts.format === 'terminal') shadow.read = { reason: 'terminal' }
     else if (opts.format === 'menubar-json' && opts.optimize !== false) shadow.read = { reason: 'optimize' }
-    else {
+    else if (opts.format === 'menubar-json' && statusSelection(opts).periodInfo.range.end > getDateRange('today').range.end) {
+      shadow.read = { reason: 'moving-day' }
+    } else {
       const result = await withArchiveRead(() => renderStatus(opts))
       shadow.read = result
       if ('version' in result) return
@@ -1338,19 +1340,24 @@ program
     await renderStatus(opts)
   })
 
+function statusSelection(opts: OptionValues) {
+  const daysSelection = parseDaysFlag(opts.days)
+  const customRange = daysSelection ? null : parseDateRangeFlags(opts.from, opts.to)
+  const daySelection = parseDayFlag(opts.day)
+  const periodInfo = daysSelection
+    ? { range: daysSelection.range, label: daysSelection.label }
+    : customRange
+    ? { range: customRange, label: formatDateRangeLabel(opts.from, opts.to) }
+    : daySelection ?? getDateRange(opts.period)
+  return { daysSelection, customRange, daySelection, periodInfo }
+}
+
 async function renderStatus(opts: OptionValues, shadow?: ShadowCapture) {
     const pf = opts.provider
     const fp = (p: ProjectSummary[]) => filterProjectsByName(p, opts.project, opts.exclude)
     if (opts.format === 'menubar-json') {
       await syncCursor(pf, true)
-      const daysSelection = parseDaysFlag(opts.days)
-      const customRange = daysSelection ? null : parseDateRangeFlags(opts.from, opts.to)
-      const daySelection = parseDayFlag(opts.day)
-      const periodInfo = daysSelection
-        ? { range: daysSelection.range, label: daysSelection.label }
-        : customRange
-        ? { range: customRange, label: formatDateRangeLabel(opts.from, opts.to) }
-        : daySelection ?? getDateRange(opts.period)
+      const { daysSelection, customRange, daySelection, periodInfo } = statusSelection(opts)
       // Fast path: the menubar app spawns this exact command fresh on every
       // poll tick, so nothing in-process (parser.ts's TTL/burst caches,
       // session-cache.ts's cacheMemo) ever survives between polls. A cheap

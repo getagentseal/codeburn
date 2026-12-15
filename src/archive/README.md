@@ -221,7 +221,8 @@ Project and config filters use the ordinary aggregation functions.
 Read mode bypasses the served output memo and progressive first paint
 so every status checks the current snapshot and returns a full answer.
 Optimization scans need the original transcripts. Those requests, combined
-scope, terminal output and other provider selections take the normal path.
+scope, terminal output, future dates and other provider selections take the
+normal path.
 
 Workers save compact entries and tool and session metadata alongside each
 frame. Small projections are JSON text. Larger projections use the frame
