@@ -973,13 +973,11 @@ const storeCommand = program
 
 async function runStore<T>(format: string, fn: (store: typeof import('./store.js')) => T | Promise<T>, text: (result: T) => string): Promise<void> {
   process.stderr.write('codeburn store: experimental; the file format and commands may change\n')
-  const store = await import('./store.js')
   try {
-    const result = await fn(store)
+    const result = await fn(await import('./store.js'))
     console.log(format === 'json' ? JSON.stringify(result, null, 2) : text(result))
   } catch (err) {
-    if (!(err instanceof store.StoreError)) throw err
-    process.stderr.write(`codeburn store: ${err.message}\n`)
+    process.stderr.write(`codeburn store: ${(err instanceof Error ? err.message : String(err)).replace(/\s+/g, ' ').trim()}\n`)
     process.exit(1)
   }
 }

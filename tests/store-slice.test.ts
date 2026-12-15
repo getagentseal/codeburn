@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdir, readdir, utimes, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, utimes, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -204,15 +204,16 @@ describe('codeburn store (experimental)', () => {
       expect(status().generation).toBe(generation)
       expectSameDays(ctx, cache, join(ctx.home, 'r'), ['--period', 'lifetime'])
     }
-    expect((await readdir(cache)).filter(n => n.includes('.build-'))).toEqual([])
   })
 
   it('a build whose parse served a stale snapshot writes nothing', async () => {
     const ctx = await baseHome()
     const cache = join(ctx.home, 'c')
     build(ctx, cache)
+    sql(cache, "UPDATE days SET state = 'pending', calls = 99 WHERE day = (SELECT max(day) FROM days)")
     const statusBefore = cli(ctx, ['store', 'status', '--format', 'json'], cache).stdout
     const daysBefore = lifetime(ctx, cache)
+    expect(daysBefore.totals.pendingDays).toBe(1)
     const bytesBefore = await readFile(join(cache, 'store.sqlite'))
     await appendFile(join(ctx.projectDir, 'a.jsonl'), turn('s1', new Date().toISOString()))
     await mkdir(join(cache, 'session-refresh.lock'))
@@ -224,9 +225,82 @@ describe('codeburn store (experimental)', () => {
       await rm(join(cache, 'session-refresh.lock'), { recursive: true })
     }
     expect(await readFile(join(cache, 'store.sqlite'))).toEqual(bytesBefore)
-    expect((await readdir(cache)).filter(n => n.includes('.build-'))).toEqual([])
     expect(cli(ctx, ['store', 'status', '--format', 'json'], cache).stdout).toBe(statusBefore)
     expect(lifetime(ctx, cache).days).toEqual(daysBefore.days)
+  })
+
+  it('a reader keeps its snapshot while a full build commits', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const reader = new DatabaseSync(join(cache, 'store.sqlite'))
+    const total = () => reader.prepare('SELECT sum(calls) AS n FROM days').get()!['n']
+    try {
+      reader.exec('BEGIN')
+      expect(total()).toBe(5)
+      await appendFile(join(ctx.projectDir, 'a.jsonl'), turn('s1', '2026-04-14T10:00:00Z'))
+      expect(build(ctx, cache, '--full').calls).toBe(6)
+      expect(total()).toBe(5)
+      reader.exec('COMMIT')
+      expect(total()).toBe(6)
+    } finally {
+      reader.close()
+    }
+  })
+
+  it('a build more than seven days after the last one is a full one', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    expect(build(ctx, cache).mode).toBe('incremental')
+    sql(cache, "UPDATE meta SET value = '2026-01-01' WHERE key = 'last_build_day:claude'")
+    expect(build(ctx, cache).mode).toBe('full')
+  })
+
+  it('a database error ends as one plain line, not a stack trace', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    await chmod(join(cache, 'store.sqlite'), 0o444)
+    try {
+      const r = cli(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json', '--full'], cache)
+      expect(r.status).toBe(1)
+      expect(r.stderr).toMatch(/^codeburn store: .*readonly/m)
+      expect(r.stderr).not.toMatch(/^\s+at /m)
+    } finally {
+      await chmod(join(cache, 'store.sqlite'), 0o644)
+    }
+  })
+
+  it('a repeated key is stored alike by a full and an incremental build', async () => {
+    const ctx = await newHome()
+    const east = Number(TZ === 'UTC' ? 0 : -Number(TZ.slice(7)))
+    const localToday = new Date(Date.now() + east * 3600_000).toISOString().slice(0, 10)
+    const localAt = (offsetDays: number, hour: number) => new Date(Date.parse(`${localToday}T${String(hour).padStart(2, '0')}:00:00Z`) + offsetDays * 86_400_000 - east * 3600_000).toISOString()
+    const noId = (sessionId: string, at: string | undefined, input: number) => JSON.stringify({
+      type: 'assistant', sessionId, ...(at ? { timestamp: at } : {}),
+      message: { type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: sessionId }], usage: { input_tokens: input, output_tokens: 5 } },
+    }) + '\n'
+    const user = (sessionId: string, at: string) => JSON.stringify({ type: 'user', sessionId, timestamp: at, message: { role: 'user', content: 'go' } }) + '\n'
+    const sameDay = localAt(0, 9)
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), user('s1', localAt(-5, 9)) + noId('s1', undefined, 11) + noId('s1', sameDay, 12))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), user('s2', localAt(0, 8)) + noId('s2', undefined, 13) + noId('s2', sameDay, 14))
+    const cache = join(ctx.home, 'c')
+    const fresh = join(ctx.home, 'fresh')
+    build(ctx, cache)
+    const keys = (dir: string) => {
+      const db = new DatabaseSync(join(dir, 'store.sqlite'))
+      const rows = (db as unknown as { prepare(s: string): { all(): unknown[] } }).prepare('SELECT day, dedup_key, input_tokens FROM calls ORDER BY day, dedup_key, input_tokens').all()
+      db.close()
+      return rows
+    }
+    const full = keys(cache)
+    expect(full, 'calls without a timestamp are dropped by the parser, so an id-less key cannot span two days').toHaveLength(2)
+    expect(build(ctx, cache).mode).toBe('incremental')
+    expect(keys(cache)).toEqual(full)
+    build(ctx, fresh, '--full')
+    expect(keys(fresh)).toEqual(full)
+    expectSameDays(ctx, cache, join(ctx.home, 'r'), ['--period', 'lifetime'])
   })
 
   it('a changed Claude data folder makes the next build a full one', async () => {

@@ -1,6 +1,5 @@
 import { createRequire } from 'node:module'
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
@@ -69,18 +68,19 @@ function inWrite<T>(db: Db, fn: () => T): T {
 
 type Found = { kind: 'absent' } | { kind: 'empty' } | { kind: 'ours'; version: number; generation: string }
 
+function readFound(db: Db, path: string): Found {
+  const appId = Number(db.prepare('PRAGMA application_id').get()?.['application_id'])
+  const objects = Number(db.prepare('SELECT count(*) AS n FROM sqlite_master').get()?.['n'])
+  if (appId === 0 && objects === 0) return { kind: 'empty' }
+  if (appId !== APPLICATION_ID) throw new StoreError(`${path} is not a CodeBurn store (application id ${appId}); move it away and run \`codeburn store build\` again`)
+  const meta = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() ? readMeta(db) : {}
+  return { kind: 'ours', version: Number(meta['schema_version'] ?? 0), generation: meta['generation'] ?? '' }
+}
+
 /// Reads only, in one snapshot, so a foreign or corrupt file is never touched.
 function inspect(db: Db, path: string): Found {
   try {
-    return inRead(db, () => {
-      const appId = Number(db.prepare('PRAGMA application_id').get()?.['application_id'])
-      const objects = Number(db.prepare('SELECT count(*) AS n FROM sqlite_master').get()?.['n'])
-      if (appId === 0 && objects === 0) return { kind: 'empty' as const }
-      if (appId !== APPLICATION_ID) throw new StoreError(`${path} is not a CodeBurn store (application id ${appId}); move it away and run \`codeburn store build\` again`)
-      const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() !== undefined
-      const meta = hasMeta ? readMeta(db) : {}
-      return { kind: 'ours' as const, version: Number(meta['schema_version'] ?? 0), generation: meta['generation'] ?? '' }
-    })
+    return inRead(db, () => readFound(db, path))
   } catch (err) {
     if (err instanceof StoreError) throw err
     const code = (err as { errcode?: number }).errcode
@@ -111,7 +111,7 @@ function refuseOtherVersion(found: Found, path: string): void {
 }
 
 /// A built store of this schema, or a plain error. Never creates or changes a file.
-function openBuilt(path: string, readOnly: boolean): { db: Db; ino: number } {
+function openBuilt(path: string, readOnly: boolean): Db {
   const notBuilt = new StoreError(`store not built yet at ${path}; run \`codeburn store build --provider claude\``)
   if (!existsSync(path)) throw notBuilt
   const db = openRaw(path, readOnly)
@@ -119,17 +119,11 @@ function openBuilt(path: string, readOnly: boolean): { db: Db; ino: number } {
     const found = inspect(db, path)
     refuseOtherVersion(found, path)
     if (found.kind !== 'ours') throw notBuilt
-    return { db, ino: statSync(path).ino }
+    return db
   } catch (err) {
     db.close()
     throw err
   }
-}
-
-function assertSameFile(path: string, ino: number): void {
-  let now: number
-  try { now = statSync(path).ino } catch { throw changedWhileBuilding() }
-  if (now !== ino) throw changedWhileBuilding()
 }
 
 const SCHEMA = `
@@ -156,7 +150,8 @@ CREATE TABLE calls (
   repriceable INTEGER NOT NULL,
   price_key TEXT NOT NULL
 );
-CREATE UNIQUE INDEX calls_key ON calls (provider, dedup_key);
+CREATE UNIQUE INDEX calls_key ON calls (provider, day, dedup_key);
+CREATE INDEX calls_dedup_key ON calls (provider, dedup_key);
 CREATE INDEX calls_provider_day ON calls (provider, day);
 CREATE TABLE days (
   provider TEXT NOT NULL,
@@ -228,16 +223,18 @@ export type BuildResult = {
   importedDays: number; importedCalls: number
 }
 
-type Plan = { generation: string; ino: number | null; fromDay: string | null; replacing: Found }
+const MAX_INCREMENTAL_GAP_DAYS = 7
 
-/// A full build writes a new file beside the store and swaps it in with one
-/// rename; the old store is never changed in place. An incremental build
-/// replaces every local day from the day before the last build's day to today
-/// inside one transaction of the existing store, so a ledger copy stored just
-/// before that build's midnight is replaced together with its later transcript
-/// twin. Its parse starts one day earlier still, so the parser's cross-file and
-/// ledger matching sees what a full build sees; calls on that day are not written. Either kind writes nothing when another build
-/// committed since it started planning.
+/// Parses with no lock held, then writes everything in one transaction on
+/// store.sqlite, so a failure or a crash leaves the previous store as it was.
+/// A full build replaces the provider's calls and builds its day rows from
+/// scratch (an older schema is dropped and recreated in that transaction). An
+/// incremental build replaces every local day from the day before the last
+/// build's day to today, so a ledger copy stored just before that build's
+/// midnight is replaced together with its later transcript twin; its parse
+/// starts one day earlier still so the parser's cross-file and ledger matching
+/// sees what a full build sees. Either kind writes nothing when another build
+/// committed since it planned.
 export async function buildStore(provider: string, opts: { full?: boolean } = {}): Promise<BuildResult> {
   const started = performance.now()
   const path = storePath()
@@ -254,57 +251,88 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
   const now = new Date()
   const today = toDateString(now)
 
-  let db: Db | null = null
-  let plan: Plan = { generation: '', ino: null, fromDay: null, replacing: found }
-  try {
-    if (found.kind === 'ours' && found.version === SCHEMA_VERSION) {
-      const opened = openBuilt(path, false)
-      db = opened.db
-      inWrite(db, () => resumPending(db!))
-      const meta = inRead(db, () => readMeta(db!))
+  let fromDay: string | null = null
+  if (found.kind === 'ours' && found.version === SCHEMA_VERSION && !opts.full) {
+    const reader = openRaw(path, true)
+    try {
+      const meta = inRead(reader, () => readMeta(reader))
       const lastDay = meta[`last_build_day:${provider}`]
-      const incremental = !opts.full && lastDay !== undefined && lastDay <= today
+      const incremental = lastDay !== undefined && lastDay <= today
+        && lastDay >= toDateString(localMidnight(today, -MAX_INCREMENTAL_GAP_DAYS))
         && meta['tz'] === tz && meta['price_key'] === priceKey && meta['settings_key'] === settings && meta[`roots:${provider}`] === roots
-      plan = { generation: meta['generation'] ?? '', ino: opened.ino, fromDay: incremental ? toDateString(localMidnight(lastDay, -1)) : null, replacing: found }
+      if (incremental) fromDay = toDateString(localMidnight(lastDay, -1))
+    } finally {
+      reader.close()
     }
-    const range: DateRange = {
-      start: plan.fromDay ? localMidnight(plan.fromDay, -1) : new Date(1970, 0, 1),
-      end: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999),
+  }
+  const range: DateRange = {
+    start: fromDay ? localMidnight(fromDay, -1) : new Date(1970, 0, 1),
+    end: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999),
+  }
+  const projects = await parseAllSessions(range, provider)
+  if (!isSessionHydrationComplete()) {
+    throw new StoreError('the parse did not see the complete history (a source was skipped or another CodeBurn holds the session cache); nothing was written, run again')
+  }
+  const { rows, movable, sessions } = collectRows(projects, provider, fromDay, priceKey)
+  const imported = fromDay ? [] : importableDays(provider, tz)
+
+  const db = openRaw(path, false)
+  try {
+    if (found.kind !== 'ours') {
+      db.exec('PRAGMA page_size = 4096')
+      db.exec('PRAGMA auto_vacuum = INCREMENTAL')
     }
-    const projects = await parseAllSessions(range, provider)
-    if (!isSessionHydrationComplete()) {
-      throw new StoreError('the parse did not see the complete history (a source was skipped or another CodeBurn holds the session cache); nothing was written, run again')
-    }
-    const { rows, sessions } = collectRows(projects, provider, plan.fromDay, priceKey)
-    const metaOut = (generation: number): Record<string, string> => ({
-      generation: String(generation), tz, price_key: priceKey, settings_key: settings,
-      [`roots:${provider}`]: roots, [`last_build_day:${provider}`]: today,
-      [`last_build_at:${provider}`]: now.toISOString(),
-      [`last_build_mode:${provider}`]: plan.fromDay ? 'incremental' : 'full',
-      [`last_build_seconds:${provider}`]: String(Math.round((performance.now() - started) / 10) / 100),
-    })
-    if (plan.fromDay) {
-      const fromDay = plan.fromDay
-      inWrite(db!, () => {
-        assertSameFile(path, plan.ino!)
-        const meta = readMeta(db!)
-        if ((meta['generation'] ?? '') !== plan.generation) throw changedWhileBuilding()
-        replaceFrom(db!, provider, fromDay, rows)
-        resumPending(db!)
-        setMeta(db!, metaOut(Number(plan.generation || 0) + 1))
+    db.exec('PRAGMA journal_mode = WAL')
+    inWrite(db, () => {
+      const nowFound = readFound(db, path)
+      const unchanged = nowFound.kind === 'ours'
+        ? found.kind === 'ours' && nowFound.version === found.version && nowFound.generation === found.generation
+        : found.kind !== 'ours'
+      if (!unchanged) throw changedWhileBuilding()
+      if (nowFound.kind !== 'ours' || nowFound.version !== SCHEMA_VERSION) {
+        for (const row of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()) {
+          db.exec(`DROP TABLE "${String(row['name']).replace(/"/g, '""')}"`)
+        }
+        db.exec(SCHEMA)
+        db.exec(`PRAGMA application_id = ${APPLICATION_ID}`)
+        setMeta(db, { schema_version: String(SCHEMA_VERSION) })
+      }
+      resumPending(db)
+      if (fromDay) {
+        replaceFrom(db, provider, fromDay, rows, movable)
+        resumPending(db)
+      } else {
+        db.prepare('DELETE FROM calls WHERE provider = ?').run(provider)
+        db.prepare('DELETE FROM days WHERE provider = ?').run(provider)
+        const insert = db.prepare(INSERT_CALL)
+        for (const r of rows) insert.run(...r)
+        db.prepare(`INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state)
+          SELECT provider, day, SUM(weight), SUM(cost), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens), 'current'
+          FROM calls WHERE provider = ? GROUP BY provider, day`).run(provider)
+        const imp = db.prepare(`INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'imported') ON CONFLICT (provider, day) DO NOTHING`)
+        for (const d of imported) imp.run(provider, d.day, d.calls, d.cost, d.inputTokens, d.outputTokens, d.cacheReadTokens, d.cacheWriteTokens)
+      }
+      setMeta(db, {
+        generation: String(Number(nowFound.kind === 'ours' ? nowFound.generation || 0 : 0) + 1),
+        tz, price_key: priceKey, settings_key: settings,
+        [`roots:${provider}`]: roots, [`last_build_day:${provider}`]: today,
+        [`last_build_at:${provider}`]: now.toISOString(),
+        [`last_build_mode:${provider}`]: fromDay ? 'incremental' : 'full',
+        [`last_build_seconds:${provider}`]: String(Math.round((performance.now() - started) / 10) / 100),
       })
-    } else {
-      db?.close()
-      db = null
-      fullBuild(path, provider, rows, tz, plan, metaOut)
-    }
-    const result = summary(path, provider, plan.fromDay)
+    })
+    const result = inRead(db, () => {
+      const days = Number(db.prepare("SELECT count(*) AS n FROM days WHERE provider = ? AND state != 'imported' AND (? IS NULL OR day >= ?)").get(provider, fromDay, fromDay)?.['n'])
+      const imp = db.prepare("SELECT count(*) AS n, coalesce(sum(calls), 0) AS c FROM days WHERE provider = ? AND state = 'imported'").get(provider)
+      return { days, importedDays: Number(imp?.['n']), importedCalls: Number(imp?.['c']) }
+    })
     return {
       path, created: found.kind !== 'ours' || found.version !== SCHEMA_VERSION, filesRead: sessions, calls: rows.length,
-      seconds: Math.round((performance.now() - started) / 10) / 100, mode: plan.fromDay ? 'incremental' : 'full', ...result,
+      seconds: Math.round((performance.now() - started) / 10) / 100, mode: fromDay ? 'incremental' : 'full', ...result,
     }
   } finally {
-    db?.close()
+    db.close()
   }
 }
 
@@ -312,6 +340,8 @@ function collectRows(projects: Awaited<ReturnType<typeof parseAllSessions>>, pro
   const rows: unknown[][] = []
   const sessions = new Set<string>()
   const seenKeys = new Map<string, number>()
+  const keyDays = new Map<string, Set<string>>()
+  const repeats: number[] = []
   for (const project of projects) {
     for (const session of project.sessions) {
       for (const turn of session.turns) {
@@ -319,12 +349,17 @@ function collectRows(projects: Awaited<ReturnType<typeof parseAllSessions>>, pro
         const turnDay = dateKey(turn.timestamp || turn.assistantCalls[0]!.timestamp)
         for (const call of turn.assistantCalls) {
           if (call.provider !== provider) continue
-          // A key the parser repeats (calls without a message id share
-          // `claude:<timestamp>`) is two calls to the parser, so two rows here.
-          const repeat = seenKeys.get(call.deduplicationKey) ?? 0
-          seenKeys.set(call.deduplicationKey, repeat + 1)
           const day = Number.isNaN(new Date(call.timestamp).getTime()) ? turnDay : dateKey(call.timestamp)
+          // A key the parser repeats (calls without a message id share
+          // `claude:<timestamp>`) is two calls to it, so two rows here. Counted
+          // per local day, so a build that replaces the day numbers it alike.
+          const seen = `${day}\0${call.deduplicationKey}`
+          const repeat = seenKeys.get(seen) ?? 0
+          seenKeys.set(seen, repeat + 1)
+          const days = keyDays.get(call.deduplicationKey) ?? new Set<string>()
+          keyDays.set(call.deduplicationKey, days.add(day))
           if (fromDay && day < fromDay) continue
+          repeats.push(repeat)
           sessions.add(`${project.projectPath}\0${session.sessionId}`)
           const u = call.usage
           const inputs: PriceInputs = {
@@ -344,114 +379,30 @@ function collectRows(projects: Awaited<ReturnType<typeof parseAllSessions>>, pro
       }
     }
   }
-  return { rows, sessions: sessions.size }
+  const movable = rows.map((r, i) => repeats[i] === 0 && keyDays.get(String(r[1]))?.size === 1)
+  return { rows, movable, sessions: sessions.size }
 }
 
-function replaceFrom(db: Db, provider: string, fromDay: string, rows: unknown[][]): void {
+function replaceFrom(db: Db, provider: string, fromDay: string, rows: unknown[][], movable: boolean[]): void {
   db.prepare('DELETE FROM calls WHERE provider = ? AND day >= ?').run(provider, fromDay)
   db.prepare("UPDATE days SET state = 'pending' WHERE provider = ? AND day >= ? AND state = 'current'").run(provider, fromDay)
-  const existingDay = db.prepare('SELECT day FROM calls WHERE provider = ? AND dedup_key = ?')
+  const earlier = db.prepare('SELECT day FROM calls WHERE provider = ? AND dedup_key = ? AND day < ?')
   const markPending = db.prepare("UPDATE days SET state = 'pending' WHERE provider = ? AND day = ? AND state = 'current'")
   const insert = db.prepare(INSERT_CALL)
-  const remove = db.prepare('DELETE FROM calls WHERE provider = ? AND dedup_key = ?')
-  // The parse's copy of a call wins over one stored outside the replaced days.
-  for (const r of rows) {
-    const old = existingDay.get(r[0], r[1])
-    if (old) {
-      markPending.run(r[0], old['day'])
-      remove.run(r[0], r[1])
+  const remove = db.prepare('DELETE FROM calls WHERE provider = ? AND dedup_key = ? AND day = ?')
+  // A call the parse places once, inside the replaced days, wins over a copy
+  // of it stored on an earlier day.
+  for (const [i, r] of rows.entries()) {
+    if (movable[i]) {
+      for (const old of earlier.all(r[0], r[1], fromDay)) {
+        markPending.run(r[0], old['day'])
+        remove.run(r[0], r[1], old['day'])
+      }
     }
     insert.run(...r)
   }
   db.prepare(`INSERT INTO days (provider, day, state) SELECT DISTINCT provider, day, 'pending' FROM calls WHERE provider = ? AND day >= ?
     ON CONFLICT (provider, day) DO UPDATE SET state = 'pending' WHERE state IN ('current', 'imported')`).run(provider, fromDay)
-}
-
-function fullBuild(path: string, provider: string, rows: unknown[][], tz: string, plan: Plan, metaOut: (generation: number) => Record<string, string>): void {
-  const temp = `${path}.build-${process.pid}-${randomBytes(6).toString('hex')}`
-  const dropTemp = () => { for (const p of [temp, temp + '-wal', temp + '-shm']) { try { unlinkSync(p) } catch { /* not there */ } } }
-  try {
-    const db = openRaw(temp, false)
-    try {
-      db.exec('PRAGMA page_size = 4096')
-      db.exec('PRAGMA auto_vacuum = INCREMENTAL')
-      db.exec('PRAGMA journal_mode = WAL')
-      inWrite(db, () => {
-        db.exec(SCHEMA)
-        db.exec(`PRAGMA application_id = ${APPLICATION_ID}`)
-        const insert = db.prepare(INSERT_CALL)
-        for (const r of rows) insert.run(...r)
-        db.exec(`INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state)
-          SELECT provider, day, SUM(weight), SUM(cost), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens), 'current'
-          FROM calls GROUP BY provider, day`)
-        const imp = db.prepare(`INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'imported') ON CONFLICT (provider, day) DO NOTHING`)
-        for (const d of importableDays(provider, tz)) imp.run(provider, d.day, d.calls, d.cost, d.inputTokens, d.outputTokens, d.cacheReadTokens, d.cacheWriteTokens)
-        setMeta(db, { schema_version: String(SCHEMA_VERSION), ...metaOut(Number(plan.generation || 0) + 1) })
-      })
-      const check = db.prepare('PRAGMA quick_check').get()?.['quick_check']
-      const stored = Number(db.prepare('SELECT count(*) AS n FROM calls').get()?.['n'])
-      if (check !== 'ok' || stored !== rows.length) throw new StoreError(`the new store failed its check (${String(check)}, ${stored} of ${rows.length} calls); the old store is unchanged`)
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    } finally {
-      db.close()
-    }
-    swapIn(temp, path, plan)
-  } finally {
-    dropTemp()
-  }
-}
-
-/// Replaces the store with the finished file in one rename, only while holding
-/// the old store's write lock, with its WAL empty and its generation (or, for
-/// a store of another schema, its file identity) unchanged since planning.
-function swapIn(temp: string, path: string, plan: Plan): void {
-  if (plan.replacing.kind === 'absent') {
-    try {
-      linkSync(temp, path)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw changedWhileBuilding()
-      throw err
-    }
-    return
-  }
-  const old = openRaw(path, false)
-  try {
-    old.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    inWrite(old, () => {
-      const now = inspectInTransaction(old, path)
-      const same = plan.replacing.kind === 'ours' && plan.replacing.version === SCHEMA_VERSION
-        ? now.kind === 'ours' && now.generation === plan.generation && plan.ino === statSync(path).ino
-        : now.kind === plan.replacing.kind && (now.kind !== 'ours' || (plan.replacing.kind === 'ours' && now.version === plan.replacing.version))
-      if (!same) throw changedWhileBuilding()
-      if (existsSync(path + '-wal') && statSync(path + '-wal').size > 0) throw new StoreError('the store is being read by another CodeBurn; nothing was replaced, run again')
-      renameSync(temp, path)
-    })
-  } finally {
-    old.close()
-  }
-}
-
-function inspectInTransaction(db: Db, path: string): Found {
-  const appId = Number(db.prepare('PRAGMA application_id').get()?.['application_id'])
-  const objects = Number(db.prepare('SELECT count(*) AS n FROM sqlite_master').get()?.['n'])
-  if (appId === 0 && objects === 0) return { kind: 'empty' }
-  if (appId !== APPLICATION_ID) throw new StoreError(`${path} is not a CodeBurn store (application id ${appId}); move it away and run \`codeburn store build\` again`)
-  const meta = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() ? readMeta(db) : {}
-  return { kind: 'ours', version: Number(meta['schema_version'] ?? 0), generation: meta['generation'] ?? '' }
-}
-
-function summary(path: string, provider: string, fromDay: string | null) {
-  const { db } = openBuilt(path, true)
-  try {
-    return inRead(db, () => {
-      const days = Number(db.prepare("SELECT count(*) AS n FROM days WHERE provider = ? AND state != 'imported' AND (? IS NULL OR day >= ?)").get(provider, fromDay, fromDay)?.['n'])
-      const imp = db.prepare("SELECT count(*) AS n, coalesce(sum(calls), 0) AS c FROM days WHERE provider = ? AND state = 'imported'").get(provider)
-      return { days, importedDays: Number(imp?.['n']), importedCalls: Number(imp?.['c']) }
-    })
-  } finally {
-    db.close()
-  }
 }
 
 type ImportDay = { day: string; calls: number; cost: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }
@@ -486,11 +437,10 @@ export async function repriceStore(provider: string) {
   const started = performance.now()
   const path = storePath()
   await loadPricing()
-  const { db, ino } = openBuilt(path, false)
+  const db = openBuilt(path, false)
   try {
     const priceKey = getPricingGenerationKey()
     const result = inWrite(db, () => {
-      assertSameFile(path, ino)
       const meta = readMeta(db)
       if (meta[`last_build_day:${provider}`] === undefined) throw new StoreError(`store not built yet at ${path}; run \`codeburn store build --provider ${provider}\``)
       const rows = db.prepare(`SELECT id, model, ts, speed, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
@@ -523,7 +473,7 @@ type DayRow = { date: string; calls: number; cost: number; inputTokens: number; 
 
 export function readDays(provider: string, fromDay: string, toDay: string, convert: (usd: number) => number) {
   const path = storePath()
-  const { db } = openBuilt(path, true)
+  const db = openBuilt(path, true)
   try {
     return inRead(db, () => {
       const meta = readMeta(db)
@@ -563,7 +513,7 @@ export function readDays(provider: string, fromDay: string, toDay: string, conve
 
 export function storeStatus() {
   const path = storePath()
-  const { db } = openBuilt(path, true)
+  const db = openBuilt(path, true)
   try {
     return inRead(db, () => {
       const meta = readMeta(db)
