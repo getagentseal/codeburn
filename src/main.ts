@@ -1004,7 +1004,7 @@ storeCommand
       process.exit(1)
     }
     await runStore(opts.format, s => s.buildStore(opts.provider, { full: opts.full === true, maxSeconds }),
-      r => `${r.mode} build: read ${r.filesRead} of ${r.filesFound} files (${r.filesSkipped} unchanged, ${r.filesGone} gone, ${r.filesUnreadable} unreadable), ${r.calls} calls in ${r.seconds}s, ${r.unreadFiles} files unread${r.stopped ? ` (stopped after the file in progress, ${r.secondsOverLimit}s past the limit)` : ''} -> ${r.path}`)
+      r => `${r.mode} build: read ${r.filesRead} of ${r.filesFound} files (${r.filesSkipped} unchanged, ${r.filesGone} gone, ${r.filesUnreadable} unreadable), ${r.storedCopiesWritten} stored copies written in ${r.seconds}s, ${r.unreadFiles} files unread${r.stopped ? ` (stopped after the file in progress, ${r.secondsOverLimit}s past the limit)` : ''} -> ${r.path}`)
   })
 
 storeCommand
@@ -1021,7 +1021,7 @@ storeCommand
       const range = parseDateRangeFlags(opts.from, opts.to) ?? getDateRange(parsePeriodOrThrow(opts.period)).range
       return s.readDays(opts.provider, toDateString(range.start), toDateString(range.end), convertCost)
     },
-      r => r.days.map(d => `${d.date}  ${d.state.padEnd(8)} ${String(d.calls).padStart(7)} calls  ${d.cost.toFixed(2)}`).join('\n'))
+      r => r.days.map(d => `${d.date}  ${d.state.padEnd(8)} ${String(d.calls).padStart(7)} counted calls ${String(d.storedCopies).padStart(7)} stored copies  ${d.cost.toFixed(2)}`).join('\n'))
   })
 
 storeCommand
