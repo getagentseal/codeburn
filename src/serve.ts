@@ -827,11 +827,15 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   // dynamic lookup here would swallow progress frames into the final payload.
   const protocolWrite = process.stdout.write.bind(process.stdout)
   const write = (value: unknown): void => { protocolWrite(JSON.stringify(value) + '\n') }
+  let lastReply: Promise<void> | undefined
   const reply = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ShadowCapture['read']) => {
     const frame = { id: request.id, ok: true, output, generation, usage: serveUsage() }
     if (!read) return write(frame)
-    protocolWrite(JSON.stringify(frame) + '\n', error => {
-      if (!error) sampler.afterReply(read, request.args, output)
+    lastReply = new Promise(resolve => {
+      protocolWrite(JSON.stringify(frame) + '\n', error => {
+        if (!error) sampler.afterReply(read, request.args, output)
+        resolve()
+      })
     })
   }
   write({ ready: true, pid: process.pid })
@@ -1144,7 +1148,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     // only a signal can end that process.
     const drainMs = Number(process.env['CODEBURN_SERVE_DRAIN_MS']) || DEFAULT_DRAIN_MS
     let drainTimer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([queue, new Promise<void>(resolve => { drainTimer = setTimeout(resolve, drainMs) })])
+    await Promise.race([queue.then(() => lastReply), new Promise<void>(resolve => { drainTimer = setTimeout(resolve, drainMs) })])
     clearTimeout(drainTimer)
     await sampler.drain(drainMs)
     await flushComparisonsUntil(performance.now() + drainMs)

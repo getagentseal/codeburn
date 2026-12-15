@@ -37,6 +37,11 @@ it('reuses the resident answer without archive queries until an append or derive
       return watcher
     }
     syncBuiltinESMExports()
+    const write = process.stdout.write.bind(process.stdout)
+    process.stdout.write = (chunk, ...rest) => {
+      if (typeof rest[0] !== 'function' || !String(chunk).includes('"ok":true')) return write(chunk, ...rest)
+      return write(chunk, error => setTimeout(() => rest[0](error), 250))
+    }
     sqlite.DatabaseSync = class extends sqlite.DatabaseSync {
       constructor(path, options) {
         super(path, options)
@@ -94,12 +99,14 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(derived.queries).toBeGreaterThan(0)
     expect(derived.generation).toBeGreaterThan(committed.generation)
     expect(derived.calls).toBe(3)
+    await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 10_000 })
     appendFileSync(file('old'), jsonl(reply('resumed', 4, now)))
     expect((await request()).calls).toBe(4)
   } finally {
     child.stdin.end()
     await exit
   }
+  expect(readShadowStatus().read.answered).toBe(id)
 })
 
 it('advances the archive change number when an idle background scan crosses midnight', async () => {
