@@ -1,13 +1,14 @@
 import type { CodeburnConfig } from '../config.js'
 import type { DailyEntry } from '../daily-cache.js'
 import type { AggregateOpts } from '../usage-aggregator.js'
+import type { ArchiveAnswer } from './memo.js'
 import type { ShadowDay, ShadowSample } from './compare.js'
 
 export type ShadowCapture = {
   enabled: boolean
   sample?: ShadowSample
   readEnabled?: boolean
-  read?: { version: string } | { reason: string }
+  read?: ArchiveAnswer | { reason: string }
 }
 
 export function shadowSettings(config: CodeburnConfig) {

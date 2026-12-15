@@ -16,6 +16,7 @@ import { codexSessionIndexFingerprint } from './codex-session-index.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
 import { scheduleBuild, stopBuild } from './shadow/build.js'
 import { compareStatus, type ShadowSample } from './shadow/compare.js'
+import { archiveChangeNumber, unchangedTails, watchDirectories, type ArchiveAnswer } from './shadow/memo.js'
 import { readSampler } from './shadow/sample.js'
 import { flushComparisonsUntil } from './shadow/stats.js'
 
@@ -212,6 +213,7 @@ type OutputMemoEntry = {
   configFingerprint: string
   generation: ServeGeneration
   shadowSample?: ShadowSample
+  archive?: { change: number; read: ArchiveAnswer; polled: boolean }
 }
 
 /// Which derivation a response came from: a counter that advances once per
@@ -536,6 +538,7 @@ async function getConfigFingerprint(): Promise<string | null> {
 /// a watch failure for an existing root disables event-driven reuse for this
 /// generation; a root absent at setup is rechecked by the parser's hard cap.
 type RootWatcherState = {
+  claudeRoots: string[]
   startedAt: number
   /// The roots actually armed. A path outside them has no event source, so the
   /// incremental sweep must not trust anything it remembered about it.
@@ -626,6 +629,7 @@ async function startRootWatchers(): Promise<RootWatcherState | null> {
   let closed = false
   const watchers: FSWatcher[] = []
   const armedRoots: string[] = []
+  const claudeRoots = new Set<string>()
   // Changed paths, newest write per path, for day-scoped invalidation. An event
   // that arrives without a filename, or one past the tracking bound, leaves
   // `unscopedAt` behind: from then on nothing older than it can be day-scoped.
@@ -663,7 +667,10 @@ async function startRootWatchers(): Promise<RootWatcherState | null> {
     for (const provider of providers) {
       if (!provider.probeRoots) continue
       try {
-        for (const root of await provider.probeRoots()) roots.add(root.path)
+        for (const root of await provider.probeRoots()) {
+          roots.add(root.path)
+          if (provider.name === 'claude') claudeRoots.add(root.path)
+        }
       } catch {
         // An unknown probe result could hide an existing input root, so no
         // global all-roots-quiet claim is safe for this watcher generation.
@@ -710,6 +717,7 @@ async function startRootWatchers(): Promise<RootWatcherState | null> {
   return {
     startedAt,
     roots: armedRoots,
+    claudeRoots: armedRoots.filter(root => claudeRoots.has(root)),
     lastEventAt: () => lastEventAt,
     changedSince,
     healthy: () => healthy && !closed,
@@ -725,6 +733,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const config = await readConfig()
   const shadow: ShadowCapture = shadowSettings(config)
   const sampler = readSampler()
+  const archiveChange = archiveChangeNumber()
   let closing = false
   const freshProgram = (): Command => {
     shadow.sample = undefined
@@ -999,14 +1008,17 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
 
       const memoKey = outputMemoKey(request.args)
       const reading = shadow.readEnabled && request.args[0] === 'status'
-      const memoHit = reading ? undefined : outputMemo.get(memoKey)
+      if (reading) await watcherSetup
+      const change = reading ? archiveChange() : undefined
+      const memoHit = outputMemo.get(memoKey)
       if (
         configFingerprint !== null
         && memoHit?.configFingerprint === configFingerprint
         && Date.now() - memoHit.createdAt < OUTPUT_MEMO_CAP_MS
-        && rootReuseValidation?.(memoHit.validatedFrom) === 'clean'
+        && (memoHit.archive?.polled || rootReuseValidation?.(memoHit.validatedFrom) === 'clean')
+        && (!reading || (memoHit.archive && memoHit.archive.change === change && unchangedTails(memoHit.archive.read)))
       ) {
-        write({ id: request.id, ok: true, output: memoHit.output, generation: memoHit.generation, usage: serveUsage() })
+        reply(request, memoHit.output, memoHit.generation, memoHit.archive?.read)
         refreshShadow(memoHit.shadowSample)
         return
       }
@@ -1071,8 +1083,17 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
           // remaining deferral is the cold first paint, counted right here.
           // Any future debounce must either be bypassed in serve too or
           // surface a count like `deferredFiles` for this gate.
-          if (!shadow.read && configFingerprint !== null && deferredFiles === 0) {
-            outputMemo.set(memoKey, createOutputMemoEntry(parseStartedAt, Date.now(), output, configFingerprint, generation, shadow.sample))
+          if (configFingerprint !== null && deferredFiles === 0) {
+            const entry = createOutputMemoEntry(parseStartedAt, Date.now(), output, configFingerprint, generation, shadow.sample)
+            if (change !== undefined && shadow.read && 'version' in shadow.read) {
+              const watcher = watcherLifecycle.state
+              if (watcher?.healthy()) entry.archive = { change, read: shadow.read, polled: false }
+              else if (watcher && (watcher.roots.length === watcher.claudeRoots.length || readServeOption(request.args, '--provider') === 'claude')
+                && watchDirectories(shadow.read, watcher.claudeRoots, parseStartedAt)) {
+                entry.archive = { change, read: shadow.read, polled: true }
+              }
+            }
+            if (!shadow.read || entry.archive) outputMemo.set(memoKey, entry)
           }
           if (outputMemo.size > 32) {
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
