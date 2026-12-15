@@ -83,5 +83,5 @@ export function downgradeFrames(db: DatabaseSync, path: string) {
     }
     unlinkSync(path + '.frames')
   }
-  db.exec('ALTER TABLE frames DROP COLUMN file_offset; ALTER TABLE frames DROP COLUMN file_bytes; PRAGMA user_version=4')
+  db.exec('ALTER TABLE frames DROP COLUMN file_offset; ALTER TABLE frames DROP COLUMN file_bytes; ALTER TABLE calls DROP COLUMN weight; PRAGMA user_version=4')
 }

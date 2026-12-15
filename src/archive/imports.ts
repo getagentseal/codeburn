@@ -225,7 +225,7 @@ export function toolStats(path: string) {
       } : { days: 0, staleDays: 0, calls: 0 }
       if (!sources && !imported.days && !imported.staleDays && !imported.calls) return null
       const facts = Object.fromEntries((['calls', 'turns', 'tool_uses', 'edits', 'errors'] as const).map(table => [table,
-        captures[table] ? count(`SELECT count(*) AS n FROM ${table} WHERE provider=$provider AND counted=1`, provider) : 'not captured']))
+        captures[table] ? count(`SELECT ${table === 'calls' ? 'total(weight)' : 'count(*)'} AS n FROM ${table} WHERE provider=$provider AND counted=1`, provider) : 'not captured']))
       return [provider, { sources, ...facts, captured: captures, imported }]
     }).filter(entry => entry !== null) as [string, unknown][])
   })

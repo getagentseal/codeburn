@@ -17,7 +17,7 @@ for (const provider of allProviderNames().filter(name => name !== 'claude' && (!
     try {
       const env = isolated(home, fixtures[provider]!(home) ?? {})
       const report = run(env, 'report', '--provider', provider, ...range, '--format', 'json')
-      const daily = (report.daily as { date: string; calls: number; cost: number }[]).filter(day => day.calls > 0)
+      const daily = (report.daily as { date: string; calls: number; cost: number }[]).filter(day => day.calls > 0 || day.cost > 0)
       expect(daily.length, 'fixture produced no calls').toBeGreaterThan(0)
       const build = run(env, 'archive', 'build', '--provider', provider, '--format', 'json')
       expect(build.complete, JSON.stringify(build.errors)).toBe(true)

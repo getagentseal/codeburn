@@ -14,7 +14,7 @@ function insertFact<T extends FactTable>(db: DatabaseSync, counts: Record<string
     'frame_id', 'position', 'filter_version', 'translator_version', 'counted'] as const
   const extra: Record<FactTable, readonly string[]> = {
     turns: [],
-    calls: ['group_id', 'cwd', 'date', 'model', 'cost', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens'],
+    calls: ['group_id', 'cwd', 'date', 'model', 'cost', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'weight'],
     tool_uses: ['name', 'path'],
     edits: ['path'],
     errors: ['kind'],
@@ -22,7 +22,7 @@ function insertFact<T extends FactTable>(db: DatabaseSync, counts: Record<string
   const keys = [...base, ...extra[table]]
   const insert = db.prepare(`INSERT INTO ${table} (${keys.join(', ')}) VALUES (${keys.map(key => '$' + key).join(', ')})`)
   return (row: Facts[T], counted = 1) => {
-    insert.run({ ...row, counted })
+    insert.run({ ...(table === 'calls' ? { weight: 1 } : {}), ...row, counted })
     counts[table]++
   }
 }
@@ -54,6 +54,9 @@ export function prepareSql(db: DatabaseSync, counts: Record<string, number>) {
       ON CONFLICT(source_id, session_id) DO UPDATE SET turn_number=$turn_number, anchor=$anchor`),
     range: db.prepare('INSERT INTO line_ranges (provider, frame_id, position, length, session_id, turn_number) VALUES ($provider, $frame_id, $position, $length, $session_id, $turn_number)'),
     replaceCalls: db.prepare('DELETE FROM calls WHERE provider=$provider AND source_id=$source_id AND group_id=$group_id RETURNING timestamp, frame_id'),
+    // A replaced group also drops facts whose IDs it prefixes as `<group>:`.
+    replaceFacts: (['tool_uses', 'errors'] as const).map(table => [table, db.prepare(`DELETE FROM ${table}
+      WHERE provider=$provider AND source_id=$source_id AND event_id >= $from AND event_id < $to RETURNING frame_id`)] as const),
     turn: insertFact(db, counts, 'turns'),
     call: insertFact(db, counts, 'calls'),
     tool: insertFact(db, counts, 'tool_uses'),

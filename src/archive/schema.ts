@@ -60,6 +60,7 @@ export type Call = {
   cache_read_tokens: number | null
   cache_write_tokens: number | null
   cost: number
+  weight?: number
 }
 export type IndexedLine = {
   sessionId: string
@@ -86,7 +87,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 export const factTables = ['turns', 'calls', 'tool_uses', 'edits', 'errors'] as const
 export type FactTable = typeof factTables[number]
@@ -190,6 +191,11 @@ export const migrateV6 = `
   PRAGMA user_version = 7;
 `
 
+export const migrateV7 = `
+  ALTER TABLE calls ADD COLUMN weight INTEGER NOT NULL DEFAULT 1;
+  PRAGMA user_version = 8;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -256,7 +262,8 @@ export const schema = `
     cache_read_tokens INTEGER,
     cache_write_tokens INTEGER,
     cost REAL NOT NULL,
-    cwd TEXT
+    cwd TEXT,
+    weight INTEGER NOT NULL DEFAULT 1
   );
   CREATE INDEX call_groups ON calls(source_id, group_id);
   CREATE INDEX daily_calls ON calls(provider, date) WHERE counted = 1;
