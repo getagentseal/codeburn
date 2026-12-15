@@ -1,3 +1,4 @@
+import { StatusProjection } from './projection.js'
 import { FS_SCAN_CONCURRENCY, mapWithConcurrency } from '../fs-utils.js'
 import { collectJsonlFiles } from '../parser.js'
 import { claude } from '../providers/claude.js'
@@ -56,6 +57,7 @@ export interface JsonlAdapter extends ArchiveAdapter {
   createFilter(translator?: ArchiveTranslator): {
     filter(raw: Buffer): Omit<FilteredLine, 'reads' | 'unresolved'>
     dependencies: string[]
+    status?: () => FrameInput['status']
   }
   needsContext(translator: ArchiveTranslator, dependencies: string[]): boolean
 }
@@ -80,10 +82,13 @@ export const defaultAdapter: JsonlAdapter = {
   createFilter(translator) {
     const reads = new Map((translator as ClaudeTranslator | undefined)?.reads)
     const dependencies: string[] = []
+    const projection = new StatusProjection()
     return {
       dependencies,
+      status: () => projection.finish(),
       filter(raw) {
         const line = filterLine(raw, reads)
+        projection.add(raw, line)
         for (const [id, value] of line.reads) reads.set(id, value)
         if (line.unresolved) dependencies.push(...line.unresolved)
         return line

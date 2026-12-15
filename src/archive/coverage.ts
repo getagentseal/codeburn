@@ -5,6 +5,7 @@ export type Cursor = {
   inode: string
   offset: number
   size: number
+  mtimeMs?: number
   lastStoredAt?: string | null
 }
 

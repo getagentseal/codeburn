@@ -34,7 +34,7 @@ export function readFrame(window: Window, parallel = false, adapter: JsonlAdapte
   } catch (error) {
     return { error: `${window.source.path}: ${(error as Error).message}` }
   }
-  const { filter, dependencies } = adapter.createFilter(translator)
+  const { filter, dependencies, status } = adapter.createFilter(translator)
   if (input && 'kind' in input) return input
   if (!input || (!input.body.length && !input.dropped && !input.skipped)) return { frame: null, dependencies }
   const { start, body } = input
@@ -80,6 +80,7 @@ export function readFrame(window: Window, parallel = false, adapter: JsonlAdapte
       data,
       compression,
       metrics,
+      status: input.skipped ? null : status?.(),
       blobs,
       lines,
     },

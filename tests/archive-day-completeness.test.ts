@@ -109,7 +109,7 @@ it('backfills the last stored timestamp when upgrading a v5 archive', async () =
   await buildArchive(Infinity, adapter)
   const db = openSqlite(archivePath(), false)
   db.exec(`BEGIN IMMEDIATE;
-    ALTER TABLE state DROP COLUMN step_started_at;
+    ALTER TABLE frames DROP COLUMN status; ALTER TABLE state DROP COLUMN step_started_at;
     ALTER TABLE state DROP COLUMN step_completed_at;
     DROP TABLE source_coverage;
     ALTER TABLE calls DROP COLUMN weight; ${dropDetail} ${dropOrigin}

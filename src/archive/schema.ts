@@ -28,6 +28,7 @@ export type FrameInput = {
   metrics: FilterMetrics
   blobs: Map<string, string>
   lines: unknown[]
+  status?: string | Uint8Array | null
 }
 export type FrameRow = Pick<FrameInput, 'start' | 'end' | 'compression'> & {
   file_offset: number
@@ -99,7 +100,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -277,6 +278,11 @@ export const migrateV10 = `${accountsTable}
   PRAGMA user_version = 11;
 `
 
+export const migrateV11 = `
+  ALTER TABLE frames ADD COLUMN status BLOB;
+  PRAGMA user_version = 12;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -307,7 +313,8 @@ export const schema = `
     metrics TEXT NOT NULL,
     superseded INTEGER NOT NULL DEFAULT 0,
     file_offset INTEGER NOT NULL,
-    file_bytes INTEGER NOT NULL
+    file_bytes INTEGER NOT NULL,
+    status BLOB
   );
   CREATE INDEX source_frames ON frames(source_id, superseded, start);
   CREATE TABLE blobs (

@@ -74,7 +74,8 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
       const stored = sources.get(path)
       const previous: Cursor | undefined = stored && parseCursor(stored.cursor)
       const older = !!stored?.older
-      const reset = !!previous && (previous.inode !== inode || file.size < previous.size || older)
+      const rewritten = previous?.size === file.size && previous.mtimeMs !== undefined && previous.mtimeMs !== file.mtimeMs
+      const reset = !!previous && (previous.inode !== inode || file.size < previous.size || rewritten || older)
       const source: Source = {
         path, ordinal, inode, size: file.size, reset, older,
         offset: reset ? 0 : previous?.offset ?? 0,
@@ -153,7 +154,7 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
         }
       }
       // An interrupted build must resume even if the stat size never changes.
-      const cursor = JSON.stringify({ inode, offset, size: last ? source.size : offset, lastStoredAt: source.lastStoredAt })
+      const cursor = JSON.stringify({ inode, offset, size: last ? source.size : offset, mtimeMs: source.modified, lastStoredAt: source.lastStoredAt })
       const remaining = last && statStable && offset >= source.size ? undefined : {
         affectedFrom: (statStable || appendOnly) && source.lastStoredAt ? dateOf(source.lastStoredAt) : null,
         affectedThrough: null,

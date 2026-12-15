@@ -59,8 +59,8 @@ export function prepareSql(db: DatabaseSync, counts: Record<string, number>) {
       RETURNING *
     `),
     frame: db.prepare(`
-      INSERT INTO frames (source_id, start, end, filter_version, line_count, compression, metrics, file_offset, file_bytes)
-      VALUES ($source_id, $start, $end, $filter_version, $line_count, $compression, $metrics, $file_offset, $file_bytes)
+      INSERT INTO frames (source_id, start, end, filter_version, line_count, compression, metrics, file_offset, file_bytes, status)
+      VALUES ($source_id, $start, $end, $filter_version, $line_count, $compression, $metrics, $file_offset, $file_bytes, $status)
     `),
     blob: db.prepare('INSERT OR IGNORE INTO blobs (hash, data) VALUES ($hash, $data)'),
     session: db.prepare(`INSERT INTO sessions (source_id, provider, session_id, turn_number, anchor)

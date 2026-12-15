@@ -141,7 +141,7 @@ export class ArchiveWriter {
     }
     const result = this.sql.frame.run({
       source_id: source.id, start: frame.start, end: frame.end, filter_version: this.adapter.filterVersion,
-      line_count: frame.lines.length, compression: frame.compression, metrics: JSON.stringify(frame.metrics), ...this.file.append(frame.data),
+      status: frame.status ?? null, line_count: frame.lines.length, compression: frame.compression, metrics: JSON.stringify(frame.metrics), ...this.file.append(frame.data),
     })
     this.rowsWritten.frames++
     this.indexer.write(source, Number(result.lastInsertRowid), this.adapter.filterVersion, translator, frame.lines)
