@@ -2,37 +2,58 @@
 
 ## Consumer inventory
 
-`status --format menubar-json` emits the `MenubarPayload` in
-`src/menubar-json.ts`. The Electron menu bar and Windows tray consume the
-headline and compact breakdowns below; the desktop renderer consumes the same
-payload through `/api/usage` (and `/api/devices` for combined scope), but asks
-for a period/provider/range independently and uses the additional detail rows.
-The level is the lowest archive fact needed to produce the value.
+The Mac menu bar (`DataClient.statusSubcommand` and `MenubarPayload.swift`)
+requests `status --format menubar-json` with provider and period, day or
+multiple days. Regular refreshes pass `--no-optimize` and leave timeline and
+PRs enabled. A local query can select one Claude config. Combined scope
+uses all providers and multiple days force local scope.
 
-| Payload field(s) | Menu bar | Desktop main views / request | Level; tools included | Claude archive coverage |
-| --- | --- | --- | --- | --- |
-| `generated`, `current.label`, `currency` | Display stamp, period and currency | Overview hero; `/api/usage?period=&provider=&from=&to=` | request/display | Can today (metadata; currency is outside the log). |
-| `current.cost`, `calls`, `sessions`, `sessionCountBasis`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `cacheHitPercent`, `codexCredits`, `estimatedCostUSD`, `costBasis` | Headline card | Overview hero and token cards; same request with optional `combined` device totals | call; all discovered tools, Claude rows exact | Can today for Claude calls and usage; credits and estimate/basis are provider/accounting additions, not Claude log facts. |
-| `periodTotals`, `streak`, `history.daily[]` (`date`, `cost`, `savingsUSD`, `calls`, token fields, `topModels[]`) | Trend, streak and period switching where supported | Overview chart, heatmap and period headline; period totals prevent mixed generations | day/call; all tools in the selected query | Can today for Claude `days` and calls; savings is a pricing/config derivation. |
-| `current.providers`, `providerDetails[]` (id/label/cost/calls/usage/exclusion/tokens/sessions) | Provider picker and split | Overview provider filter and provider cards; request changes `provider` | call/session; all tools, grouped by provider | Can today for Claude; other tools require their adapter. |
-| `current.topModels[]` (cost, calls, savings, optional token counts) | Model glance | Overview Models table (all rows; period/provider request) | call | Can today for Claude model and usage; savings baseline is a small addition to translator/pricing inputs. |
-| `current.topActivities[]`, `oneShotRate`, `modelEfficiency[]`, `workflow`, `topReworkedFiles[]` | Compact activity/efficiency hints | Overview activity, workflow and rework cards; same `/api/usage` request | turn/call; Claude and all providers with parser support | Can today for Claude turns, edit tools and calls; correction timing is a small addition (persist turn-to-turn timestamps). |
-| `current.topProjects[]` and nested `sessionDetails[]`, `current.topSessions[]` | Top-project/session glance | Overview/Spend project and session drill-down | session/call/day | Can today for Claude cwd/session/date and calls; project checkout identity is a small addition to source metadata. |
-| `current.tools[]`, `skills[]`, `subagents[]`, `mcpServers[]` | Tooling summary | Spend tooling tables and desktop breakdowns | tool use/turn | Can today for Claude tool-use names and paths. Skills, subagents and MCP attribution need a small addition: retain their source metadata as typed tool-use attributes. |
-| `current.localModelSavings`, `retryTax`, `routingWaste`, `unpricedModels`, `pricingCoverage` | Savings/quality hints | Overview efficiency, routing and pricing warnings | call/turn/model | Cannot be recovered from Claude archive alone: requires current pricing/config and classifier/retry derivations; archive can supply the underlying calls. |
-| `current.pullRequests`, `byBranch`, `identities` | Optional badges/splits | Overview PR, branch and account panels; same request, PRs can be disabled | turn/session/call | Cannot today: Claude lines may contain evidence, but no archive query facts or stable translator output exists for these. Small addition: typed attribution rows keyed to the archived line. |
-| `optimize` (`findingCount`, `savingsUSD`, `topFindings[]`) and `plugins` | Findings badge | Optimize view; plugins are rendered only by known clients | session/project/request | Cannot today: findings depend on live config/files and plugin output, not transcript facts. |
-| `liveSessions`, `stale`, `hydration` | Live/progress freshness indicators | Overview freshness banner and live-session display | request/session | Cannot today from a completed archive: these are live filesystem/serve state. |
-| `cursorSync`, `claudeConfigs` | Provider/config controls | Settings/provider controls | request/device | Cannot today: machine configuration, not Claude transcript content. |
-| `history.timeline`, `combined`, `combinedDevices`, `telemetrySnapshot` | Not used | Timeline chart; combined device cards/details; telemetry event | turn/day/device/request | Cannot today from Claude archive alone: timeline can be derived as a small addition from turn timestamps, while device and telemetry values are external aggregation. |
+Desktop (`app/electron/bridge-handlers.ts`, `app/renderer/sections`) uses
+the same CLI through IPC. Overview and Spend use `getOverview` with
+`--period --no-timeline --no-optimize --no-pull-requests`, optional
+provider, project/exclusion, range and config filters or combined scope.
+Pull Requests opts into PRs. Spend's `getTimeline` keeps timeline and PRs
+enabled and skips optimize. The daily optimize snapshot enables optimize
+on an overview request. Plans asks for unfiltered `status --format json`
+(today/month cost, savings, calls, local savings and configured plan
+summaries, regardless of selected period). The web dashboard is separate.
 
-Archive facts currently translated for Claude are: session id and cwd,
-prompt-line turn number, assistant message/call id, model and token usage,
-tool-use id/name/path, edit classification, errors, timestamp and day. Every
-kept JSONL line remains available for `show`, so prompt/reply text and metadata
-are archived even when no compact database column exists. The archive has no
-Claude-specific fact today for PR/branch/identity attribution or the
-optimization/plugin/configuration surfaces.
+The table groups the emitted fields from `src/menubar-json.ts` and
+`src/main.ts`. Unqualified fields in the middle rows are under `current`.
+Mac denotes the Swift decoding contract. Desktop names uses in the
+renderer or bridge. Coverage is for Claude before the read experiment.
+“All” means the selected tools after normal exclusions. Other providers
+still supply their own rows. “Add” means a small addition to the compact
+per-file parser projection, followed by existing pricing, classification
+and aggregation. “External” cannot come from archived log facts.
+
+| Fields | Mac / desktop | Level and tools | Coverage |
+| --- | --- | --- | --- |
+| `generated`, `current.label`, `currency` | Mac timestamp and label / desktop snapshots and display | request | External clock, query, display config |
+| `cost`, `calls`, `inputTokens`, `outputTokens`, `cacheHitPercent`, `cacheReadTokens`, `cacheWriteTokens` | Both headline and tokens, Mac omits current cache token counts | day/call, all | Can sum days or counted calls |
+| `sessions`, `sessionCountBasis` | Both headline | session/day, all | Add surviving source identities and use normal durable day reconciliation |
+| `codexCredits`, `estimatedCostUSD`, `costBasis` | Mac credits / desktop estimate labels | call, provider-specific | External non-Claude accounting |
+| `providers`, `providerDetails` including usage, cost, exclusion, tokens and sessions | Both provider picker and split | call/session, per tool | Can group costs and usage, add session identity, external installed provider list and exclusion config |
+| `periodTotals`, `streak`, `history.daily` including model rows, `history.timeline` | Mac daily / desktop Overview windows and streak, Spend timeline | day/call/turn, all, streak machine-wide | Can aggregate day/model usage, add turn timing and savings inputs |
+| `topModels`, `unpricedModels`, `pricingCoverage`, `localModelSavings` | Both models and savings, Mac unpriced rows, desktop coverage | call/model, all | Can group model usage, add raw pricing inputs for savings, external active prices |
+| `topProjects` including checkouts and session details, `topSessions` | Both project and session rows | session/call, all | Can join sessions and calls, add project path and session metadata, external checkout grouping |
+| `topActivities`, `oneShotRate`, `modelEfficiency`, `workflow`, `topReworkedFiles`, `retryTax`, `routingWaste` | Mac decodes all / desktop Overview and Spend, including activity drill-down | turn/call/edit, tools with turn data | Can count edit paths, add classification inputs, turn boundaries, correction and retry signals |
+| `tools`, `skills`, `subagents`, `mcpServers` | Mac / desktop Spend | tool/turn, tools recording invocations | Can count tool names, add invocation metadata and parentage |
+| `pullRequests`, `byBranch`, `identities` | Mac PRs and identities / desktop Pull Requests, project groups and identity split | turn/session, tools with attribution | Add branch, PR evidence and source identity, external account mappings |
+| `optimize`, `plugins` | Mac optimize / desktop optimize snapshot | request/project | External scan of live files, settings and plugin output |
+| `liveSessions`, `stale`, `hydration`, `providerIssues` | Mac live and stale / desktop freshness, bridge issues | request/session, all | External file activity, parse and provider state |
+| `cursorSync`, `claudeConfigs` | Both sync and source controls | device, Cursor or Claude | External sync and config roots |
+| `combined`, `combinedDevices`, `telemetrySnapshot` | Both combined totals and telemetry, neither requests combined details here | device/day, all | External device pulls, local aggregate feeds telemetry |
+| compact JSON `today`, `month`, `localModelSavings`, `currency`, `plan`, `plans` | Desktop Plans | day/call, all | Can sum days, add savings inputs, external budget and currency |
+
+Other desktop reads stay on their own CLI paths. Models uses `models`
+(call/model and optional activity). Sessions uses `sessions` with separate
+contribution and why requests (session/turn). Compare uses `compare` and
+`compare-periods` (model, cohort, day and session). Spend also uses
+`spend` flow and branch reports (call/session). These need the selected
+providers and the same classification and attribution additions as above.
+The unfiltered project picker asks for a lifetime `report`. Optimize and
+audit require live state, as do quota, device and sharing reads.
 
 An archive consists of `archive.sqlite` and `archive.sqlite.frames` in the
 archive cache directory. Keep them together. The SQLite database holds the
