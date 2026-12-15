@@ -96,10 +96,10 @@ it('sizes the whole database and reports table sizes as unavailable without dbst
   await buildArchive()
   const path = archivePath()
   const exact = stats(path)
-  expect(exact.tables.frames).toEqual({ rows: 1, bytes: expect.any(Number) })
-  expect(exact.tables.frames.bytes).toBeGreaterThan(0)
   expect(exact.databaseBytes).toBeGreaterThan(0)
-  expect(exact.tableSizes).toContain('exact')
+  // Node 22.15's bundled SQLite has no dbstat, so only the forced case below is portable.
+  if (exact.tableSizes.includes('exact')) expect(exact.tables.frames.bytes).toBeGreaterThan(0)
+  else expect(exact.tables.frames).toEqual({ rows: 1, bytes: null })
   const prepare = DatabaseSync.prototype.prepare
   vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
     if (sql.includes('dbstat')) throw new Error('no such table: dbstat')
