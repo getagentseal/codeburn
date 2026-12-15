@@ -71,6 +71,7 @@ import { classifyWslCachePath, isWslUncPath, refreshWslHomes, wslMode } from './
 import { decideParseWorkers, parseFilesInOrder, ParseWorkerPool, type ClaudeWorkerParse, type ParseJob } from './parse-workers.js'
 import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
+import type { StatusDay } from './archive/status-days.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
 import { creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from './copilot-aiu.js'
@@ -7282,6 +7283,14 @@ export async function readSessionsInMemory(providerName: string): Promise<Projec
 }
 
 type ArchiveRead = {
+  daysOnly?: boolean
+  days: (range?: DateRange) => StatusDay[] | undefined
+  details: (range?: DateRange) => {
+    files: Map<string, ClaudeFileParse & { fingerprint: FileFingerprint }>
+    derived: Map<CachedTurn, ClassifiedTurn>
+  }
+  close: () => void
+  tails: Map<string, FileFingerprint>
   files: ClaudeProjectFile[]
   paths: Set<string>
   cache: SessionCache
@@ -7289,11 +7298,22 @@ type ArchiveRead = {
 
 const archiveReads = new AsyncLocalStorage<ArchiveRead>()
 
-export async function withArchiveRead<T>(fn: () => Promise<T>): Promise<{ reason: string } | { version: string; value: T }> {
+export function currentArchiveDays(range?: DateRange): StatusDay[] | undefined {
+  return archiveReads.getStore()?.days?.(range)
+}
+
+export function withArchiveDaysOnly<T>(fn: () => Promise<T>): Promise<T> {
+  const scope = archiveReads.getStore()
+  return scope ? archiveReads.run({ ...scope, daysOnly: true }, fn) : fn()
+}
+
+export async function withArchiveRead<T>(fn: () => Promise<T>): Promise<{ reason: string } | { version: string; paths: Set<string>; tails: Map<string, FileFingerprint>; value: T }> {
   const prepared = await prepareArchiveRead().catch(() => ({ reason: 'archive-unavailable' }))
   if ('reason' in prepared) return prepared
-  const value = await archiveReads.run(prepared, fn)
-  return { version: prepared.version, value }
+  try {
+    const value = await archiveReads.run(prepared, fn)
+    return { version: prepared.version, paths: prepared.paths, tails: prepared.tails, value }
+  } finally { prepared.close() }
 }
 
 async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
@@ -7305,19 +7325,22 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
     (await collectJsonlFiles(dir.path)).map(filePath => ({ filePath, dirName: dir.name, source: dir.source }))
   )).flat()
   const paths = new Set(files.map(f => f.filePath))
-  const { readArchiveStatus } = await import('./archive/status.js')
-  const result = await readArchiveStatus([...paths])
-  if ('reason' in result) return result
-
-  // Keep the projection and any refreshed provider sections private to this
-  // request. A later fallback must reconcile against the ordinary cache.
+  const { openArchiveStatus } = await import('./archive/status.js')
+  const result = await openArchiveStatus([...paths])
+  if ('reason' in result) return { reason: result.reason! }
   const cache = emptyCache()
-  const section = getOrCreateProviderSection(cache, 'claude')
-  for (const { filePath, dirName } of files) {
-    const parsed = result.files.get(filePath)
+  getOrCreateProviderSection(cache, 'claude')
+  return { ...result, files, paths, cache }
+}
+
+async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
+  const { files, derived } = archive.details(dateRange)
+  const section = getOrCreateProviderSection(emptyCache(), 'claude')
+  for (const { filePath, dirName } of archive.files) {
+    const parsed = files.get(filePath)
     if (parsed) section.files[filePath] = await claudeCachedFile(filePath, dirName, parsed.fingerprint, parsed)
   }
-  return { version: result.version, files, paths, cache }
+  return groupClaudeProjects(archive.files, section, archive.paths, dateRange, derived)
 }
 
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
@@ -7595,10 +7618,10 @@ async function runParseInner(
   const claudeInScope = !providerFilter || providerFilter === 'all' || providerFilter === 'claude'
   if (claudeSources.length > 0) emitScanProgress({ kind: 'provider', provider: 'claude', state: 'start' })
   let claudeProjects: ProjectSummary[] = []
-  if (claudeInScope) {
+  if (claudeInScope && !archive?.daysOnly) {
     try {
       claudeProjects = archive
-        ? await groupClaudeProjects(archive.files, diskCache.providers.claude!, archive.paths, dateRange)
+        ? await archiveProjects(archive, dateRange)
         : await scanProjectDirs(claudeDirs, seenMsgIds, diskCache, dateRange, saveProgress, readOnly, claudeLedgerSources.map(source => source.path))
       if (claudeLedgerSources.length > 0) {
         const ledgerProjects = await parseProviderSources(

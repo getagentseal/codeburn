@@ -1,28 +1,65 @@
 import { existsSync, statSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
-import { MAX_STREAM_SESSION_FILE_BYTES } from '../fs-utils.js'
+import { toDateString } from '../daily-cache.js'
 import { getPricingGenerationKey } from '../models.js'
-import { finishClaudeFile, parseClaudeEntries, type ClaudeFileParse } from '../parser.js'
-import type { FileFingerprint } from '../session-cache.js'
+import { MAX_STREAM_SESSION_FILE_BYTES } from '../fs-utils.js'
+import {
+  getMessageId, parseClaudeEntries, projectClaudeFile, readAgentType, type ClaudeFileParse, type TurnContinuation,
+} from '../parser.js'
+import type { CachedTurn, FileFingerprint } from '../session-cache.js'
+import type { ClassifiedTurn, DateRange } from '../types.js'
 import { dateOf, parseCursor, readRanges } from './coverage.js'
 import { archivePath, openSnapshot } from './database.js'
-import { FILTER_VERSION } from './filter.js'
 import { StatusInputs } from './projection.js'
-import type { FrameInput } from './schema.js'
 import { readStep } from './shadow.js'
+import type { StatusDay } from './status-days.js'
+import { classify, decodeDetail, sourceDays, type SourceStatus } from './status-derive.js'
+import { readStatusDays } from './status-facts.js'
 import { derivationKey } from './writer.js'
 
-type File = (ClaudeFileParse & { fingerprint: FileFingerprint }) | null
-type Result = { reason: string } | { version: string; files: Map<string, File> }
+type File = ClaudeFileParse & { fingerprint: FileFingerprint }
+type Source = { path: string; file: File; closed: number; tail?: Map<CachedTurn, ClassifiedTurn> }
 
-async function readFiles(db: DatabaseSync, paths: string[]): Promise<Result> {
+function bounds(range?: DateRange) {
+  return range ? { from: toDateString(range.start), to: toDateString(range.end) } : { from: '', to: '9999-12-31' }
+}
+
+function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRange) {
+  const files = new Map<string, File>()
+  const derived = new Map<CachedTurn, ClassifiedTurn>()
+  const rows = db.prepare(`SELECT source_id, ordinal, data FROM status_turns
+    WHERE first_day BETWEEN $from AND $to
+    UNION ALL SELECT source_id, ordinal, data FROM status_turns INDEXED BY status_turns_span
+    WHERE first_day<>last_day AND first_day < $from AND last_day >= $from
+    ORDER BY source_id, ordinal`)
+  for (const row of rows.iterate(bounds(range))) {
+    const source = active.get(Number(row.source_id))
+    if (!source || (source.tail && Number(row.ordinal) >= source.closed)) continue
+    const { turn, classified } = decodeDetail(row.data as string | Uint8Array)
+    const file = files.get(source.path) ?? { ...source.file, turns: [] }
+    files.set(source.path, file)
+    file.turns.push(turn)
+    derived.set(turn, classified)
+  }
+  for (const { path, file, tail } of active.values()) {
+    if (!range || tail) {
+      const parsed = files.get(path) ?? { ...file, turns: [] }
+      for (const [turn, classified] of tail ?? []) {
+        parsed.turns.push(turn)
+        derived.set(turn, classified)
+      }
+      files.set(path, parsed)
+    }
+  }
+  return { files, derived }
+}
+
+async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
   const state = readStep(db)
   if (!state) return { reason: 'archive-incomplete' }
   const today = dateOf(Date.now())!
-  // History spans periods, and even older records can own a resumed message ID.
   if (state.boundary.movingFromDay !== today) return { reason: 'moving-day' }
-  // Builders can use bundled prices. The projection is repriced on every read.
-  if (state.key !== derivationKey() && state.key !== derivationKey(undefined, getPricingGenerationKey('bundled'))) {
+  if (state.key !== derivationKey() && (pricing || state.key !== derivationKey(undefined, getPricingGenerationKey('bundled')))) {
     return { reason: 'stale-derivation' }
   }
   const ranges = readRanges(db, 'claude')
@@ -30,25 +67,20 @@ async function readFiles(db: DatabaseSync, paths: string[]): Promise<Result> {
     return { reason: 'archive-incomplete' }
   }
 
-  const sources = new Map<string, { id: number; cursor: string }>()
-  for (const row of db.prepare("SELECT id, path, cursor FROM sources WHERE provider='claude'").iterate()) {
-    sources.set(String(row.path), { id: Number(row.id), cursor: String(row.cursor) })
+  const sources = new Map<string, { id: number; cursor: string; metadata?: SourceStatus }>()
+  for (const row of db.prepare(`SELECT id, path, cursor, metadata FROM sources
+    LEFT JOIN status_sources ON source_id=id WHERE provider='claude'`).iterate()) {
+    sources.set(String(row.path), {
+      id: Number(row.id), cursor: String(row.cursor), metadata: row.metadata ? JSON.parse(String(row.metadata)) : undefined,
+    })
   }
-  const frames = db.prepare(`SELECT status, compression, start, end, filter_version FROM frames
-    WHERE source_id=$id AND superseded=0 ORDER BY start`)
-  function prefix(id: number, offset: number) {
-    const input = new StatusInputs()
-    let position = 0
-    for (const frame of frames.iterate({ id })) {
-      if (frame.filter_version !== FILTER_VERSION || frame.start !== position || frame.status === null) return
-      if (!input.append(frame.status as string | Uint8Array, frame.compression as FrameInput['compression'])) return
-      position = Number(frame.end)
-    }
-    return position === offset ? input : undefined
-  }
-
-  const files = new Map<string, File>()
+  const openTurn = db.prepare('SELECT data FROM status_turns WHERE source_id=$id AND ordinal=$ordinal')
+  const owner = db.prepare("SELECT source_id FROM calls WHERE provider='claude' AND group_id=$group AND counted=1 LIMIT 1")
+  const active = new Map<number, Source>()
+  const tails = new Map<string, FileFingerprint>()
+  const additions = new Map<number, StatusDay[]>()
   const seen = new Set<string>()
+  let next = 0
   for (const path of paths) {
     const source = sources.get(path)
     sources.delete(path)
@@ -59,10 +91,21 @@ async function readFiles(db: DatabaseSync, paths: string[]): Promise<Result> {
     if (cursor && (cursor.inode !== `${dev}:${ino}` || size < cursor.size || cursor.offset > cursor.size
       || (size === cursor.size && mtimeMs !== cursor.mtimeMs))) return { reason: 'source-changed' }
     const offset = cursor?.offset ?? 0
-    const input = source ? prefix(source.id, offset) : new StatusInputs()
-    if (!input) return { reason: 'unsupported-field' }
-
+    const meta = source?.metadata
+    if (source && !meta) return { reason: 'unsupported-field' }
+    const id = source?.id ?? --next
+    const fingerprint = { dev, ino, mtimeMs, sizeBytes: size }
+    if (size > offset || dateOf(mtimeMs) === today || dateOf(cursor?.lastStoredAt) === today) tails.set(path, fingerprint)
+    const file: File = {
+      lastCompleteLineOffset: size, mcpInventory: [], ...meta?.file, fingerprint, turns: [], agentType: await readAgentType(path),
+    }
+    const closed = meta?.closed ?? 0
+    const live: Source = { path, file, closed }
     if (size > offset) {
+      const input = new StatusInputs()
+      for (const key of Object.keys(input.sessionMeta) as (keyof typeof input.sessionMeta)[]) {
+        if (file[key] !== undefined) Object.assign(input.sessionMeta, { [key]: file[key] })
+      }
       const tracker = { lastCompleteLineOffset: offset }
       const tail = await parseClaudeEntries(path, tracker, offset, input, false)
       if (!tail || tracker.lastCompleteLineOffset !== size) return { reason: 'partial-tail' }
@@ -71,33 +114,71 @@ async function readFiles(db: DatabaseSync, paths: string[]): Promise<Result> {
       if (after.dev !== dev || after.ino !== ino || after.size !== size || after.mtimeMs !== mtimeMs) {
         return { reason: 'source-changed' }
       }
-      for (const entry of tail) input.entries.push(entry)
+      const continuation: TurnContinuation = { current: meta?.pending }
+      if (meta?.open) {
+        const row = openTurn.get({ id, ordinal: closed })!
+        const { classified, turn } = decodeDetail(row.data as string | Uint8Array)
+        continuation.current = { ...classified, gitBranch: turn.gitBranch }
+        for (const [i, call] of turn.calls.entries()) if (call.cwd) classified.assistantCalls[i]!.cwd = call.cwd
+      }
+      for (const entry of tail) {
+        const group = getMessageId(entry)
+        if (!group) continue
+        const prior = owner.get({ group })
+        if (!prior) continue
+        if (prior.source_id !== id) return { reason: 'resumed-tail' }
+        const calls = continuation.current?.assistantCalls
+        const index = calls?.findIndex(call => call.deduplicationKey === group) ?? -1
+        if (!calls || index < 0 || calls[index]!.tools.length) return { reason: 'streaming-conflict' }
+        entry.timestamp = calls[index]!.timestamp
+        calls.splice(index, 1)
+      }
+      const parsed = projectClaudeFile(seen, size, tail, input.toolResultMeta, input.sessionMeta, continuation)
+      const mcpInventory = [...new Set([...file.mcpInventory, ...parsed.mcpInventory])].sort()
+      const { turns, ...fields } = parsed
+      Object.assign(file, fields, { workingDirectory: file.workingDirectory ?? parsed.workingDirectory, mcpInventory })
+      live.tail = classify(turns, meta?.branch)
+      additions.set(id, await sourceDays(path, { ...file, turns }, live.tail, !!closed))
     }
-    const parsed = input.entries.length
-      ? await finishClaudeFile(path, seen, size, input.entries, input.toolResultMeta, input.sessionMeta)
-      : null
-    files.set(path, parsed && { ...parsed, fingerprint: { dev, ino, mtimeMs, sizeBytes: size } })
+    if (meta?.hasEntries || live.tail) active.set(id, live)
   }
 
-  // The ordinary cache can retain vanished sessions linked to pull requests.
   const links = db.prepare(`SELECT 1 FROM frames WHERE source_id=$id AND superseded=0
     AND json_extract(metrics, '$.kinds."pr-link".lines')>0 LIMIT 1`)
   for (const { id } of sources.values()) {
     if (links.get({ id })) return { reason: 'retained-session' }
   }
-  return { version: state.key, files }
+  const ids = new Set(active.keys())
+  return {
+    version: state.key, tails,
+    details: (range?: DateRange) => details(db, active, range),
+    days(range?: DateRange) {
+      const { from, to } = bounds(range)
+      return readStatusDays(db, ids, additions, from, to)
+    },
+    close: () => db.close(),
+  }
 }
 
-export async function readArchiveStatus(paths: string[]): Promise<Result> {
+export async function openArchiveStatus(paths: string[], pricing = true) {
   const path = archivePath()
   if (!existsSync(path)) return { reason: 'archive-missing' }
   let db: DatabaseSync | undefined
   try {
     db = openSnapshot(path, 0)
-    return await readFiles(db, paths)
+    const result = await readFiles(db, paths, pricing)
+    if (result.reason) db.close()
+    return result
   } catch {
-    return { reason: 'archive-unavailable' }
-  } finally {
     db?.close()
+    return { reason: 'archive-unavailable' }
   }
+}
+
+export async function readArchiveStatus(paths: string[]) {
+  const result = await openArchiveStatus(paths, false)
+  if ('reason' in result) return { reason: result.reason! }
+  try {
+    return { version: result.version, files: result.details().files }
+  } finally { result.close() }
 }

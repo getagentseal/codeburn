@@ -5,14 +5,14 @@ const dimensions = ['models', 'categories', 'projects', 'byProject', 'byCategory
 type Dimension = typeof dimensions[number]
 
 export function dayWriter(db: DatabaseSync) {
-  const write = db.prepare(`INSERT INTO status_days (date, source_id, open, dimension, name, facts)
-    VALUES ($date, $source_id, $open, $dimension, $name, $facts)`)
+  const write = db.prepare(`INSERT INTO status_days (date, source_id, open, dimension, name, position, facts)
+    VALUES ($date, $source_id, $open, $dimension, $name, $position, $facts)`)
   return (source_id: number, open: number, days: StatusDay[]) => {
     let count = 0
     for (const day of days) {
       const { date, providers, ...base } = day
       const put = (dimension: string, name: string, value: unknown) => {
-        write.run({ date, source_id, open, dimension, name, facts: JSON.stringify(value) })
+        write.run({ date, source_id, open, dimension, name, position: count, facts: JSON.stringify(value) })
         count++
       }
       for (const key of dimensions) {
@@ -28,34 +28,51 @@ export function dayWriter(db: DatabaseSync) {
 export function readStatusDays(
   db: DatabaseSync, active: Set<number>, tails: Map<number, StatusDay[]>, from: string, to: string,
 ) {
-  const days: StatusDay[] = []
-  const sources = new Map<number, StatusDay>()
-  let current = ''
+  const sources = new Map<number, StatusDay[]>()
   const rows = db.prepare(`SELECT * FROM status_days WHERE date BETWEEN $from AND $to
-    ORDER BY date, dimension, name, source_id, open`)
+    ORDER BY date, source_id, open, dimension, position`)
+  let day: StatusDay
   for (const row of rows.iterate({ from, to })) {
     const id = Number(row.source_id)
     if (!active.has(id) || (row.open && tails.has(id))) continue
-    const date = String(row.date)
-    if (date !== current) { sources.clear(); current = date }
-    const key = id * 2 + Number(row.open)
     const value = JSON.parse(String(row.facts))
     if (row.dimension === '') {
       const { provider, ...totals } = value
       const slice = { ...totals, models: Object.create(null), categories: {}, projects: {} }
-      const day: StatusDay = {
-        date, ...slice, providers: provider ? { claude: slice } : {},
+      day = {
+        date: String(row.date), ...slice, providers: provider ? { claude: slice } : {},
         byProject: Object.create(null), byCategory: Object.create(null), byTool: Object.create(null),
       }
-      sources.set(key, day)
-      days.push(day)
+      const group = sources.get(id) ?? []
+      group.push(day)
+      sources.set(id, group)
     } else {
-      const day = sources.get(key)!
-      Object.defineProperty(day[row.dimension as Dimension], String(row.name), { enumerable: true, value })
+      Object.defineProperty(day![row.dimension as Dimension], String(row.name), { enumerable: true, value })
     }
   }
-  for (const tail of tails.values()) for (const day of tail) {
-    if (day.date >= from && day.date <= to) days.push(day)
+  const days: StatusDay[] = []
+  for (const id of active) {
+    const group = sources.get(id) ?? []
+    const tail = tails.get(id)
+    if (tail) group.push(...structuredClone(tail.filter(day => day.date >= from && day.date <= to)))
+    // The full session's first day may precede the selected range.
+    if (!group.some(day => day.sessions)) {
+      const first = group.find(day => day.calls)
+      if (first) {
+        first.sessions = 1
+        first.providers.claude!.sessions = 1
+      }
+    }
+    const seen = new Set<string>()
+    for (const day of group) {
+      for (const [name, project] of Object.entries(day.projects ?? {})) {
+        if (seen.has(name)) continue
+        seen.add(name)
+        project.sessions = 1
+        day.providers.claude!.projects![name]!.sessions = 1
+      }
+      days.push(day)
+    }
   }
-  return mergeStatusDays(days)
+  return mergeStatusDays(days, from, to)
 }

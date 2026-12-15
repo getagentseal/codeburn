@@ -296,6 +296,7 @@ export const migrateV12 = `
     open INTEGER NOT NULL,
     dimension TEXT NOT NULL,
     name TEXT NOT NULL,
+    position INTEGER NOT NULL,
     facts TEXT NOT NULL,
     PRIMARY KEY (date, dimension, name, source_id, open)
   ) WITHOUT ROWID;
@@ -308,7 +309,8 @@ export const migrateV12 = `
     data BLOB NOT NULL,
     PRIMARY KEY (source_id, ordinal)
   ) WITHOUT ROWID;
-  CREATE INDEX IF NOT EXISTS status_turns_date ON status_turns(last_day, first_day);
+  CREATE INDEX IF NOT EXISTS status_turns_date ON status_turns(first_day);
+  CREATE INDEX IF NOT EXISTS status_turns_span ON status_turns(last_day) WHERE first_day<>last_day;
   PRAGMA user_version = 13;
 `
 
