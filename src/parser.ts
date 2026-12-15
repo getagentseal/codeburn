@@ -783,7 +783,7 @@ function largeContentOutputChars(source: JsonSource, contentBounds: JsonValueBou
   return chars
 }
 
-function parseLargeJsonl(line: string | Buffer, toolResults: { entry?: JournalEntry } | undefined): JournalEntry | null {
+export function parseLargeJsonl(line: string | Buffer, toolResults: { entry?: JournalEntry } | undefined): JournalEntry | null {
   const source = createJsonSource(line)
   const rootStart = skipJsonWhitespace(source, 0)
   const rootEnd = findJsonContainerEnd(source, rootStart, 0x7b, 0x7d)
@@ -2348,8 +2348,45 @@ export async function readAgentType(filePath: string): Promise<string | undefine
   return /[\\/]subagents[\\/]workflows[\\/]/.test(filePath) ? 'workflow-subagent' : undefined
 }
 
+type ClaudeProjectFile = { filePath: string; dirName: string; source?: SessionSourceMetadata }
+type ClaudeProjectDir = { path: string; name: string; source?: SessionSourceMetadata }
+
+function claudeProjectDirs(sources: SessionSource[]): ClaudeProjectDir[] {
+  return sources.map(s => ({
+    path: s.path,
+    name: s.project,
+    source: s.sourceId && s.sourceLabel && s.sourcePath && s.sourceKind
+      ? { id: s.sourceId, label: s.sourceLabel, path: s.sourcePath, kind: s.sourceKind }
+      : undefined,
+  }))
+}
+
+async function claudeCachedFile(filePath: string, dirName: string, fingerprint: FileFingerprint, parsed: ClaudeFileParse): Promise<CachedFile> {
+  const cwd = parsed.workingDirectory
+  const trustedCwd = cwd && !isCoworkSession(cwd, filePath) ? cwd : undefined
+  const canonical = trustedCwd ? await resolveCanonicalProjectPath(trustedCwd) : undefined
+  const lineage = claudeLineageForParse(parsed.parentSessionId, parsed.agentSpawnLinks)
+  return {
+    fingerprint,
+    lastCompleteLineOffset: parsed.lastCompleteLineOffset,
+    canonicalCwd: canonical?.path,
+    ...(trustedCwd ? { workingDirectory: trustedCwd } : {}),
+    canonicalProjectName: canonical?.isWorktree ? projectNameFromPath(canonical.path, dirName) : undefined,
+    mcpInventory: parsed.mcpInventory,
+    turns: parsed.turns,
+    agentType: parsed.agentType,
+    ...(parsed.title ? { title: parsed.title } : {}),
+    ...(parsed.prLinks?.length ? { prLinks: parsed.prLinks } : {}),
+    ...(parsed.isSidechain ? { isSidechain: true } : {}),
+    ...(parsed.parentSessionId ? { parentSessionId: parsed.parentSessionId } : {}),
+    ...(Object.keys(parsed.agentSpawnLinks ?? {}).length > 0 ? { agentSpawnLinks: parsed.agentSpawnLinks } : {}),
+    ...(parsed.ambiguousSpawnAgentIds?.length ? { ambiguousSpawnAgentIds: parsed.ambiguousSpawnAgentIds } : {}),
+    ...(lineage ? { lineage } : {}),
+  }
+}
+
 async function scanProjectDirs(
-  dirs: Array<{ path: string; name: string; source?: SessionSourceMetadata }>,
+  dirs: ClaudeProjectDir[],
   seenMsgIds: Set<string>,
   diskCache: SessionCache,
   dateRange?: DateRange,
@@ -2384,7 +2421,7 @@ async function scanProjectDirs(
     await discoverProgress.tick(dirsDone)
     return jsonlFiles
   })
-  const discovered: Array<{ filePath: string; dirName: string; source?: SessionSourceMetadata }> = []
+  const discovered: ClaudeProjectFile[] = []
   for (let i = 0; i < dirs.length; i++) {
     const { name: dirName, source } = dirs[i]!
     for (const filePath of walked[i]!) discovered.push({ filePath, dirName, source })
@@ -2530,31 +2567,6 @@ async function scanProjectDirs(
   // count means the corpus is full of resumed sessions and the pool is doing
   // double work.
   let workerDiscards = 0
-
-  const installClaudeFile = async (filePath: string, info: FileInfo, parsed: ClaudeFileParse): Promise<void> => {
-    const cwd = parsed.workingDirectory
-    const trustedCwd = cwd && !isCoworkSession(cwd, filePath) ? cwd : undefined
-    const canonical = trustedCwd ? await resolveCanonicalProjectPath(trustedCwd) : undefined
-    const lineage = claudeLineageForParse(parsed.parentSessionId, parsed.agentSpawnLinks)
-    section.files[filePath] = {
-      fingerprint: info.fp,
-      lastCompleteLineOffset: parsed.lastCompleteLineOffset,
-      canonicalCwd: canonical?.path,
-      ...(trustedCwd ? { workingDirectory: trustedCwd } : {}),
-      canonicalProjectName: canonical?.isWorktree ? projectNameFromPath(canonical.path, info.dirName) : undefined,
-      mcpInventory: parsed.mcpInventory,
-      turns: parsed.turns,
-      agentType: parsed.agentType,
-      ...(parsed.title ? { title: parsed.title } : {}),
-      ...(parsed.prLinks?.length ? { prLinks: parsed.prLinks } : {}),
-      ...(parsed.isSidechain ? { isSidechain: true } : {}),
-      ...(parsed.parentSessionId ? { parentSessionId: parsed.parentSessionId } : {}),
-      ...(Object.keys(parsed.agentSpawnLinks ?? {}).length > 0 ? { agentSpawnLinks: parsed.agentSpawnLinks } : {}),
-      ...(parsed.ambiguousSpawnAgentIds?.length ? { ambiguousSpawnAgentIds: parsed.ambiguousSpawnAgentIds } : {}),
-      ...(lineage ? { lineage } : {}),
-    }
-    markCacheDirty(diskCache, 'claude', filePath)
-  }
 
   try {
     for (const { filePath, info, append } of changedFiles) {
@@ -2737,7 +2749,8 @@ async function scanProjectDirs(
         if (parsed === undefined) parsed = await parseClaudeFileFull(filePath, seenMsgIds)
         if (!parsed) { filesDone++; await parseProgress.tick(filesDone); continue }
 
-        await installClaudeFile(filePath, info, parsed)
+        section.files[filePath] = await claudeCachedFile(filePath, info.dirName, info.fp, parsed)
+        markCacheDirty(diskCache, 'claude', filePath)
       } catch (err) {
         // A single malformed Claude session file must not abort the whole run — that
         // would empty the daily-cache backfill and wipe the trend/history (issue #441,
@@ -2790,12 +2803,20 @@ async function scanProjectDirs(
     }
   }
 
-  const projectMap = new Map<string, { project: string; projectPath: string; sessions: SessionSummary[]; anchors: SessionSummary[]; dirNames: Set<string> }>()
-
   const allFiles = [
     ...unchangedFiles.map(f => ({ filePath: f.filePath, dirName: f.dirName, source: f.source })),
     ...changedFiles.map(f => ({ filePath: f.filePath, dirName: f.info.dirName, source: f.info.source })),
   ]
+  return groupClaudeProjects(allFiles, section, allDiscoveredFiles, dateRange)
+}
+
+async function groupClaudeProjects(
+  allFiles: ClaudeProjectFile[],
+  section: ProviderSection,
+  allDiscoveredFiles: Set<string>,
+  dateRange?: DateRange,
+): Promise<ProjectSummary[]> {
+  const projectMap = new Map<string, { project: string; projectPath: string; sessions: SessionSummary[]; anchors: SessionSummary[]; dirNames: Set<string> }>()
 
   for (const { filePath, dirName, source } of allFiles) {
     const cachedFile = section.files[filePath]
@@ -7488,13 +7509,7 @@ async function runParseInner(
     ...providerGroups.keys(),
   ] })
 
-  const claudeDirs = claudeProjectSources.map(s => ({
-    path: s.path,
-    name: s.project,
-    source: s.sourceId && s.sourceLabel && s.sourcePath && s.sourceKind
-      ? { id: s.sourceId, label: s.sourceLabel, path: s.sourcePath, kind: s.sourceKind }
-      : undefined,
-  }))
+  const claudeDirs = claudeProjectDirs(claudeProjectSources)
   // Claude is scanned through scanProjectDirs rather than parseProviderSources, so
   // it needs the same provider-filter guard the durable-orphan loop below applies at
   // its own level. Without it a --provider <other> run still enters scanProjectDirs
