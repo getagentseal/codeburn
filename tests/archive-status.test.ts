@@ -1,0 +1,97 @@
+import { appendFileSync, renameSync, writeFileSync } from 'node:fs'
+import { expect, it } from 'vitest'
+import { buildArchive } from '../src/archive/build.js'
+import { archivePath, openSqlite, openWriter, readSnapshot } from '../src/archive/database.js'
+import { readArchiveStatus } from '../src/archive/status.js'
+import { parseClaudeFileFull } from '../src/parser.js'
+import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+
+const file = archiveFixture()
+
+function alter(sql: string) {
+  const db = openSqlite(archivePath(), false)
+  try { db.exec(sql) } finally { db.close() }
+}
+
+it('assembles rich turns across frames and a streaming update from today while a writer holds its lock', async () => {
+  const now = new Date().toISOString()
+  const tool = { type: 'tool_use', name: 'Edit', id: 'tool', input: { file_path: '/demo.ts' } }
+  writeFileSync(file(), jsonl(
+    { type: 'ai-title', aiTitle: 'first' },
+    prompt('a', now), reply('a', 1, now, [tool]),
+    { ...prompt('b', now), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'ok' }] },
+      toolUseResult: { structuredPatch: [{ lines: ['+yes', '-no'] }] } },
+  ))
+  await buildArchive()
+  appendFileSync(file(), jsonl(
+    { type: 'ai-title', aiTitle: 'final' },
+    { type: 'pr-link', prUrl: 'https://github.com/example/demo/pull/42' },
+    { ...prompt('c', now), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'other', content: 'x'.repeat(90_000) }] } },
+    ...Array.from({ length: 10 }, (_, i) => reply('b' + i, 3, now)),
+  ))
+  await buildArchive()
+  appendFileSync(file(), jsonl(reply('b9', 90, now)))
+  const { db } = openWriter(archivePath())
+  try {
+    const result = await readArchiveStatus([file()])
+    if ('reason' in result) throw new Error(result.reason)
+    const { fingerprint, ...actual } = result.files.get(file())!
+    expect(fingerprint.sizeBytes).toBeGreaterThan(0)
+    expect(actual).toEqual(await parseClaudeFileFull(file(), new Set()))
+    expect(await readArchiveStatus([])).toEqual({ reason: 'retained-session' })
+  } finally { db.close() }
+})
+
+it('declines redacted parser inputs without storing the original or blocking unrelated redactions', async () => {
+  const text = 'password=secret-example-1234'
+  writeFileSync(file(), jsonl(prompt('a'), reply('a', 10, undefined, [{ type: 'text', text }])))
+  await buildArchive()
+  expect(await readArchiveStatus([file()])).toHaveProperty('version')
+  appendFileSync(file(), jsonl({ ...prompt('b'), message: { role: 'user', content: text } }))
+  await buildArchive()
+  expect(await readArchiveStatus([file()])).toEqual({ reason: 'unsupported-field' })
+  expect(readSnapshot(archivePath(), db => db.prepare('SELECT status FROM frames ORDER BY id DESC').get()?.status)).toBeNull()
+})
+
+it('rejects historical tails, partial writes, replacements, stale derivations and a moving prior day', async () => {
+  const path = file()
+  expect(await readArchiveStatus([path])).toEqual({ reason: 'archive-missing' })
+  writeFileSync(path, jsonl(prompt('a'), reply('a')))
+  await buildArchive()
+  appendFileSync(path, jsonl(reply('b', 5, '2000-01-01T00:00:00Z')))
+  expect(await readArchiveStatus([path])).toEqual({ reason: 'historical-tail' })
+  await buildArchive()
+  appendFileSync(path, '{')
+  expect(await readArchiveStatus([path])).toEqual({ reason: 'partial-tail' })
+  await buildArchive()
+  expect(await readArchiveStatus([path])).toEqual({ reason: 'archive-incomplete' })
+  renameSync(path, path + '.old')
+  writeFileSync(path, jsonl(reply('new')))
+  await buildArchive()
+  renameSync(path, path + '.new')
+  writeFileSync(path, jsonl(reply('replacement')))
+  expect(await readArchiveStatus([path])).toEqual({ reason: 'source-changed' })
+  alter("UPDATE state SET derivation_key='stale'")
+  expect(await readArchiveStatus([path])).toEqual({ reason: 'stale-derivation' })
+  alter("UPDATE state SET step_started_at='2000-01-01T00:00:00Z'")
+  expect(await readArchiveStatus([path])).toEqual({ reason: 'moving-day' })
+})
+
+it('reimports old filtered frames when upgrading a v7 archive', async () => {
+  writeFileSync(file(), jsonl(prompt('a'), reply('a')))
+  await buildArchive()
+  alter('ALTER TABLE frames DROP COLUMN status; UPDATE frames SET filter_version=5; PRAGMA user_version=7')
+  expect(await readArchiveStatus([file()])).toEqual({ reason: 'archive-unavailable' })
+  expect((await buildArchive()).sourcesReread).toBe(1)
+  expect(await readArchiveStatus([file()])).toHaveProperty('version')
+})
+
+it('finishes an unread current-day suffix after the writer left a partial line', async () => {
+  const now = new Date().toISOString()
+  const tail = jsonl(reply('a', 10, now))
+  writeFileSync(file(), jsonl(prompt('a', now)) + tail.slice(0, 20))
+  await buildArchive()
+  expect(await readArchiveStatus([file()])).toEqual({ reason: 'partial-tail' })
+  appendFileSync(file(), tail.slice(20))
+  expect(await readArchiveStatus([file()])).toHaveProperty('version')
+})
