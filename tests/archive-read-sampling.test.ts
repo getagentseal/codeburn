@@ -97,6 +97,9 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
       fallbacksByReason: { 'archive-missing': 1, 'unsupported-provider': 1, optimize: 1, 'moving-day': 4 },
     },
   })
+  const { repliedAt, startedAt, milliseconds } = status.read.lastSample
+  expect(Date.parse(startedAt)).toBeGreaterThanOrEqual(Date.parse(repliedAt))
+  expect(milliseconds).toBeGreaterThan(0)
   expect(status.lastTenLines.map((row: { field: string }) => row.field)).toEqual(['payload.current.topModels', 'payload.current.topModels'])
   expect(readFileSync(join(shadowDirectory(), 'mismatches.jsonl'), 'utf8')).not.toContain('private text')
 })

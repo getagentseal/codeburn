@@ -1,55 +1,32 @@
-import { execFile } from 'node:child_process'
-import { constants, setPriority } from 'node:os'
-import { isDeepStrictEqual } from 'node:util'
-import pkg from '../../package.json' with { type: 'json' }
-import { toDateString } from '../daily-cache.js'
+import { setImmediate } from 'node:timers/promises'
+import { Worker } from 'node:worker_threads'
 import type { ShadowCapture } from './capture.js'
 import type { ShadowMismatch } from './compare.js'
 import { recordRead } from './stats.js'
 
-function comparable(output: string) {
-  const { generated, cursorSync, providerIssues, ...payload } = JSON.parse(output)
-  for (const session of payload.liveSessions?.sessions ?? []) delete session.idleSeconds
-  return payload
-}
+export { comparePayload } from './payload.js'
 
-function diagnostic(value: unknown): string | number {
-  if (typeof value === 'number') return value
-  if (Array.isArray(value)) return `array(${value.length})`
-  return value === null ? 'null' : typeof value
-}
+type Sample = { args: string[]; output: string; version: string; repliedAt: string }
 
-export function comparePayload(stored: string, normal: string, archiveVersion: string): ShadowMismatch | undefined {
-  const archive = comparable(stored)
-  const product = comparable(normal)
-  // Descend only through fixed schema keys. Deeper maps can be keyed by
-  // project names, paths and other private identifiers.
-  for (const key of new Set([...Object.keys(archive), ...Object.keys(product)])) {
-    const a = archive[key]
-    const b = product[key]
-    if (isDeepStrictEqual(a, b)) continue
-    let left = a
-    let right = b
-    let field: ShadowMismatch['field'] = `payload.${key}`
-    let fixed = ['current', 'history', 'today', 'month'].includes(key)
-    while (left && right && typeof left === 'object' && typeof right === 'object') {
-      const sub = [...Object.keys(left), ...Object.keys(right)].find(k => !isDeepStrictEqual(left[k], right[k]))
-      if (!sub) break
-      if (fixed) field = `${field}.${sub}`
-      fixed = false
-      left = left[sub]
-      right = right[sub]
-    }
-    const now = new Date()
-    return {
-      time: now.toISOString(), date: toDateString(now), field,
-      archive: diagnostic(left), product: diagnostic(right),
-      archiveVersion, productVersion: pkg.version,
-    }
-  }
+function compare(sample: Sample, signal: AbortSignal): Promise<ShadowMismatch | undefined> {
+  const workerData = { cli: process.argv[1], ...sample }
+  const source = new URL('./sample-worker.ts', import.meta.url)
+  const worker = import.meta.url.endsWith('.ts')
+    ? new Worker(`import('tsx/esm/api').then(tsx => tsx.tsImport(${JSON.stringify(source.href)}, ${JSON.stringify(import.meta.url)}))`, {
+      eval: true, workerData,
+    })
+    : new Worker(new URL('./shadow/sample-worker.js', import.meta.url), { workerData })
+  const abort = () => worker.postMessage('abort')
+  signal.addEventListener('abort', abort)
+  return new Promise((resolve, reject) => {
+    worker.once('message', resolve)
+    worker.once('error', reject)
+    worker.once('exit', () => {
+      signal.removeEventListener('abort', abort)
+      reject(new Error('Comparison ended without a result'))
+    })
+  })
 }
-
-type Sample = { args: string[]; output: string; version: string }
 
 export function readSampler() {
   let answered = 0
@@ -57,29 +34,21 @@ export function readSampler() {
   let pending: Sample | undefined
   const controller = new AbortController()
 
-  function run({ args, output, version }: Sample): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      // A one-shot inherits serve hydration (bypassing snapshots), but has
-      // no serve capture, so the normal parse cannot recurse or warm this heap.
-      const loader = import.meta.url.endsWith('.ts') ? ['--import', 'tsx'] : []
-      const child = execFile(process.execPath, [...loader, process.argv[1], ...args], {
-        timeout: 120_000, maxBuffer: 64 * 1024 * 1024, signal: controller.signal,
-      }, (error, stdout) => {
-        if (error) return reject(error)
-        try {
-          recordRead('sampled', comparePayload(output, stdout, version))
-          resolve()
-        } catch (error) { reject(error) }
-      })
-      if (child.pid) {
-        try { setPriority(child.pid, constants.priority.PRIORITY_LOW) } catch { /* unsupported */ }
-      }
-    }).catch(() => recordRead('failed')).then(() => {
-      const next = pending
-      pending = undefined
-      if (next) return run(next)
-      active = undefined
-    })
+  async function run(sample: Sample): Promise<void> {
+    await setImmediate()
+    try {
+      controller.signal.throwIfAborted()
+      const startedAt = new Date().toISOString()
+      const start = performance.now()
+      const mismatch = await compare(sample, controller.signal)
+      recordRead('sampled', mismatch, { repliedAt: sample.repliedAt, startedAt, milliseconds: performance.now() - start })
+    } catch {
+      recordRead('failed')
+    }
+    const next = pending
+    pending = undefined
+    if (next) return run(next)
+    active = undefined
   }
 
   return {
@@ -87,7 +56,7 @@ export function readSampler() {
       if ('reason' in read) return recordRead(read)
       recordRead('answered')
       if (++answered !== 1 && answered % 10 !== 0) return
-      const sample = { args, output, version: read.version }
+      const sample = { args, output, version: read.version, repliedAt: new Date().toISOString() }
       if (!active) active = run(sample)
       else if (!pending) pending = sample
       else recordRead('failed')

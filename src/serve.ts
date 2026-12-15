@@ -818,6 +818,13 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   // dynamic lookup here would swallow progress frames into the final payload.
   const protocolWrite = process.stdout.write.bind(process.stdout)
   const write = (value: unknown): void => { protocolWrite(JSON.stringify(value) + '\n') }
+  const reply = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ShadowCapture['read']) => {
+    const frame = { id: request.id, ok: true, output, generation, usage: serveUsage() }
+    if (!read) return write(frame)
+    protocolWrite(JSON.stringify(frame) + '\n', error => {
+      if (!error) sampler.afterReply(read, request.args, output)
+    })
+  }
   write({ ready: true, pid: process.pid })
   const startupShadowTimer = shadow.enabled ? setTimeout(() => refreshShadow(), 100).unref() : undefined
 
@@ -1071,8 +1078,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
             if (oldest) outputMemo.delete(oldest[0])
           }
-          write({ id: request.id, ok: true, output, generation, usage: serveUsage() })
-          if (shadow.read) sampler.afterReply(shadow.read, request.args, output)
+          reply(request, output, generation, shadow.read)
           servedSample = shadow.sample
           if (deferredFiles > 0) scheduleBackgroundFill(request.args)
         }

@@ -9,12 +9,14 @@ export const CLI_STAGE_ENTRIES = [
   'archive/cli.js',
   'archive/worker.js',
   'shadow/build-child.js',
+  'shadow/sample-worker.js',
 ]
 
 const BUNDLE_REFERENCES = [
   { file: 'archive/cli.js', text: '../archive/worker.js' },
   { file: 'shadow/build-child.js', text: '../archive/worker.js' },
   { file: 'main.js', text: './shadow/build-child.js' },
+  { file: 'main.js', text: './shadow/sample-worker.js' },
   { file: 'main.js', text: './archive/worker.js' },
 ]
 

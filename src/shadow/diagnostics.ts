@@ -8,6 +8,7 @@ export type ReadCounters = {
   answered: number
   fallbacksByReason: Record<string, number>
   sampled: number
+  lastSample?: { repliedAt: string; startedAt: string; milliseconds: number }
   mismatches: number
   failed: number
 }

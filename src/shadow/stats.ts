@@ -85,6 +85,8 @@ function tail(lines: readonly ShadowMismatch[]): ShadowMismatch[] {
 
 function addDelta(target: ShadowDelta, source: ShadowDelta): void {
   for (const key of ['answered', 'sampled', 'mismatches', 'failed'] as const) target.read[key] += source.read[key]
+  const timing = source.read.lastSample
+  if (timing && timing.startedAt >= (target.read.lastSample?.startedAt ?? '')) target.read.lastSample = timing
   const reasons = target.read.fallbacksByReason
   for (const [reason, count] of Object.entries(source.read.fallbacksByReason)) reasons[reason] = (reasons[reason] ?? 0) + count
   target.requestsCompared += source.requestsCompared
@@ -275,7 +277,8 @@ export function recordComparison(
   scheduleFlush()
 }
 
-export function recordRead(result: 'answered' | 'sampled' | 'failed' | { reason: string }, mismatch?: ShadowMismatch): void {
+export function recordRead(result: 'answered' | 'sampled' | 'failed' | { reason: string }, mismatch?: ShadowMismatch, timing?: ShadowDelta['read']['lastSample']): void {
+  if (timing) pending.read.lastSample = timing
   if (typeof result === 'string') pending.read[result]++
   else {
     const reasons = pending.read.fallbacksByReason
