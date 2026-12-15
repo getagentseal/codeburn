@@ -3,7 +3,7 @@ import { Command, Option, type OptionValues } from 'commander'
 import { installMenubarApp, uninstallMenubarApp } from './menubar-installer.js'
 import { COMPONENTS, defaultUpdateDeps, runUpdate, type Component } from './update.js'
 import { exportCsv, exportJson, type PeriodExport } from './export.js'
-import { findUnpricedModels, modelRowKey, loadPricing, ownValue, sanitizeModelForDisplay, setModelAliases, setPriceOverrides, setPriceDiscounts, isValidDiscountPercent, DISCOUNT_KINDS, getModelCosts, setLocalModelSavings, setFlatRateModels, setFlatRateRemoved, setProxyPaths, normalizeProxyPath, unpricedModelHint, isBuiltInFlatRateModel, isSameFlatRateModel, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, getFlatRateModelsConfigHash, getPricingGenerationKey } from './models.js'
+import { findUnpricedModels, modelRowKey, loadPricing, ownValue, sanitizeModelForDisplay, applyPricingConfig, isValidDiscountPercent, DISCOUNT_KINDS, getModelCosts, normalizeProxyPath, unpricedModelHint, isBuiltInFlatRateModel, isSameFlatRateModel, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, getFlatRateModelsConfigHash, getPricingGenerationKey } from './models.js'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { getVercelGatewayApiKey } from './providers/vercel-gateway.js'
@@ -604,13 +604,7 @@ program.hook('preAction', async (thisCommand) => {
     process.env.TZ = tz
   }
   const config = await readConfig()
-  setModelAliases(config.modelAliases ?? {})
-  setPriceOverrides(config.priceOverrides ?? {})
-  setPriceDiscounts(config.discounts ?? {})
-  setLocalModelSavings(config.localModelSavings ?? {})
-  setFlatRateModels(config.flatRateModels ?? [])
-  setFlatRateRemoved(config.flatRateModelsRemoved ?? [])
-  setProxyPaths(config.proxyPaths ?? [])
+  applyPricingConfig(config)
   setProjectLinks(config.projectLinks)
   setIncludeGatewayInTotals(config.includeGatewayInTotals === true)
   if (shadow) Object.assign(shadow, shadowSettings(config))
@@ -1324,7 +1318,9 @@ program
       process.stderr.write('error: --scope combined cannot be combined with --provider, --project, or --exclude (paired devices report unfiltered usage)\n')
       process.exit(1)
     }
-    await loadPricing()
+    // Archive builds and their post-reply comparison process both use local prices.
+    const localOnly = shadow ? shadow.readEnabled && !shadow.readFallback : process.env[SERVE_HYDRATION_ENV] === '1'
+    await loadPricing({ localOnly })
     if (!shadow?.readEnabled) return renderStatus(opts, shadow)
     if (shadow.readFallback) shadow.read = { reason: shadow.readFallback }
     else if (opts.provider !== 'all' && opts.provider !== 'claude') shadow.read = { reason: 'unsupported-provider' }

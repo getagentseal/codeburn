@@ -8,15 +8,16 @@ import { buildArchive } from '../src/archive/build.js'
 import { archivePath, openWriter } from '../src/archive/database.js'
 import { getConfigFilePath } from '../src/config.js'
 import { toDateString } from '../src/daily-cache.js'
+import { CACHE_SCHEMA_VERSION } from '../src/models.js'
 import { readShadowStatus } from '../src/shadow/stats.js'
-import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
-async function requests(enabled: boolean, queries: string[][], clock: number) {
+async function requests(enabled: boolean, queries: string[][], clock: number, configOverrides = {}) {
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
-  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: enabled }))
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: enabled, ...configOverrides }))
   const trace = join(process.env.HOME!, enabled ? 'read.log' : 'normal.log')
   writeFileSync(trace, '')
   const probe = `
@@ -42,7 +43,11 @@ async function requests(enabled: boolean, queries: string[][], clock: number) {
   let log = ''
   child.stderr.on('data', chunk => { log += chunk })
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
-  const next = async () => JSON.parse((await lines.next()).value!)
+  const next = async () => {
+    const line = await lines.next()
+    expect(line.done, log).toBe(false)
+    return JSON.parse(line.value!)
+  }
   const outputs: string[] = []
   try {
     expect(await next()).toMatchObject({ ready: true })
@@ -56,7 +61,7 @@ async function requests(enabled: boolean, queries: string[][], clock: number) {
     }
   } finally {
     child.stdin.end()
-    await exit
+    expect((await exit)[0], log).toBe(0)
   }
   return { outputs, offsets: [...readFileSync(trace, 'utf8').matchAll(/source-offset=(\d+)/g)].map(match => Number(match[1])) }
 }
@@ -157,3 +162,38 @@ it('matches project, tool, category and model breakdowns on both sides of midnig
     expect(JSON.parse(output), queries[i].join(' ')).toEqual(JSON.parse(normal.outputs[i]))
   }
 }, 30_000)
+
+it.each(['bundled', 'configured'])('answers the first request after a CLI build with %s prices', async mode => {
+  const clock = Date.now()
+  const now = new Date(clock).toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('m', 10, now)))
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  const overrides = mode === 'configured' ? { modelAliases: { custom: 'claude-sonnet-4-5' } } : {}
+  writeFileSync(config, JSON.stringify(overrides))
+  if (mode === 'configured') {
+    vi.stubEnv('CODEBURN_TZ', 'Asia/Tokyo')
+    mkdirSync(process.env.CODEBURN_CACHE_DIR!, { recursive: true })
+    writeFileSync(join(process.env.CODEBURN_CACHE_DIR!, 'litellm-pricing.json'), JSON.stringify({
+      version: CACHE_SCHEMA_VERSION, timestamp: clock, data: {},
+    }))
+  }
+  const fetch = `
+    const fetch = globalThis.fetch
+    globalThis.fetch = async url => {
+      if (String(url).startsWith('data:')) return fetch(url)
+      if (!String(url).includes('litellm')) throw new Error('offline')
+      return Response.json({
+        'claude-sonnet-4-5': { input_cost_per_token: 0.001, output_cost_per_token: 0.003 }
+      })
+    }
+  `
+  vi.stubEnv('NODE_OPTIONS', '--import=data:text/javascript,' + encodeURIComponent(fetch))
+  vi.stubEnv('CODEBURN_PRICING_SNAPSHOT_ONLY', '')
+  expect(archive('build', '--provider', 'claude').complete).toBe(true)
+  const { outputs } = await requests(true, [['--provider', 'claude']], clock, overrides)
+  expect(JSON.parse(outputs[0]).current.calls).toBe(1)
+  const { read } = readShadowStatus()
+  expect(read.fallbacksByReason).toEqual({})
+  expect(read).toMatchObject({ answered: 1, sampled: 1, failed: 0, mismatches: 0 })
+})

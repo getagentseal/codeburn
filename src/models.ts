@@ -2,6 +2,7 @@ import { readFile, writeFile, mkdir } from 'fs/promises'
 import { join } from 'path'
 import { createHash } from 'crypto'
 
+import type { CodeburnConfig } from './config.js'
 import { getCodeburnCacheDir } from './cache-dir.js'
 import snapshotData from './data/litellm-snapshot.json' with { type: 'json' }
 import fallbackData from './data/pricing-fallback.json' with { type: 'json' }
@@ -598,6 +599,16 @@ function setPricingCache(pricing: Map<string, ModelCosts>, tiered: Map<string, M
   knownNamespaces = null
   shortNameMemo.clear()
   priceMemo.clear()
+}
+
+export function applyPricingConfig(config: CodeburnConfig): void {
+  setModelAliases(config.modelAliases ?? {})
+  setPriceOverrides(config.priceOverrides ?? {})
+  setPriceDiscounts(config.discounts ?? {})
+  setLocalModelSavings(config.localModelSavings ?? {})
+  setFlatRateModels(config.flatRateModels ?? [])
+  setFlatRateRemoved(config.flatRateModelsRemoved ?? [])
+  setProxyPaths(config.proxyPaths ?? [])
 }
 
 export async function loadPricing(options?: { localOnly?: boolean }): Promise<void> {

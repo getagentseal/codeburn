@@ -3,10 +3,7 @@ import { defaultAdapter, type JsonlAdapter } from '../archive/adapter.js'
 import type { ArchiveProgress } from '../archive/plan.js'
 import { readConfig } from '../config.js'
 import { availableParallelism, constants, setPriority } from 'node:os'
-import {
-  loadPricing, setFlatRateModels, setFlatRateRemoved, setLocalModelSavings, setModelAliases,
-  setPriceDiscounts, setPriceOverrides, setProxyPaths,
-} from '../models.js'
+import { applyPricingConfig, loadPricing } from '../models.js'
 import { isSqliteBusyError } from '../sqlite.js'
 import { shadowSettings } from './capture.js'
 import { BUILD_INTERVAL_MS } from './build.js'
@@ -57,13 +54,7 @@ async function main() {
     process.env.TZ = process.env.CODEBURN_TZ
   }
   await loadPricing({ localOnly: true })
-  setModelAliases(config.modelAliases ?? {})
-  setPriceOverrides(config.priceOverrides ?? {})
-  setPriceDiscounts(config.discounts ?? {})
-  setLocalModelSavings(config.localModelSavings ?? {})
-  setFlatRateModels(config.flatRateModels ?? [])
-  setFlatRateRemoved(config.flatRateModelsRemoved ?? [])
-  setProxyPaths(config.proxyPaths ?? [])
+  applyPricingConfig(config)
   try { setPriority(constants.priority.PRIORITY_LOW) } catch { /* not supported on every platform */ }
   let progressSnapshot: ArchiveProgress | undefined
   let workRemained = false

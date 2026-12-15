@@ -11,7 +11,7 @@ import { getConfigFilePath, readConfig } from './config.js'
 import type { ParseReuseValidation } from './parser.js'
 import { archivePath, openSnapshot } from './archive/database.js'
 import { archiveReadiness } from './archive/status.js'
-import { loadPricing } from './models.js'
+import { applyPricingConfig, loadPricing } from './models.js'
 import { SERVE_HYDRATION_ENV } from './usage-aggregator.js'
 import { suppressProjectFilterWarnings } from './project-filter-warnings.js'
 import { isPathBlocked } from './sqlite.js'
@@ -880,7 +880,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     })
   }
   observedConfigFingerprint = await getConfigFingerprint()
-  if (shadow.readEnabled) await loadPricing({ localOnly: true })
+  if (shadow.readEnabled) {
+    if (process.env.CODEBURN_TZ) process.env.TZ = process.env.CODEBURN_TZ
+    await loadPricing({ localOnly: true })
+    applyPricingConfig(config)
+  }
   checkArchiveReadiness(true)
   write({ ready: true, pid: process.pid })
   if (shadow.readFallback) scheduleArchiveReadiness()
