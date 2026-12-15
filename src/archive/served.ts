@@ -1,4 +1,5 @@
 import { hash } from 'node:crypto'
+import { behavioralCallWeight } from '../behavioral-weight.js'
 import { billableOutputTokens } from '../models.js'
 import { apiCallToCachedCall, cachedCallToApiCall, readStoredSessions } from '../parser.js'
 import { allProviderNames } from '../providers/index.js'
@@ -114,7 +115,10 @@ export class ServedTranslator implements ArchiveTranslator {
           event_id: key, model: record.model, cost,
           input_tokens: u.inputTokens, output_tokens: billableOutputTokens(record.provider, u.outputTokens, u.reasoningTokens),
           cache_read_tokens: u.cacheReadInputTokens, cache_write_tokens: u.cacheCreationInputTokens,
-        }],
+        }, ...Array.from({ length: behavioralCallWeight(record) - 1 }, (_, i) => ({
+          event_id: `${key}:request:${i + 1}`, model: record.model, cost: 0,
+          input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null,
+        }))],
         tools: record.tools.map((name, i) => ({ event_id: `${key}:tool:${i}`, name, path: null })),
         errors: [
           ...Array.from({ length: record.toolErrors ?? 0 }, (_, i) => ({ event_id: `${key}:tool-error:${i}`, kind: 'tool_error' })),
@@ -145,6 +149,8 @@ async function servedSessions(provider: string) {
           if (n) cached.deduplicationKey = `${call.deduplicationKey}#${n}`
           if (cachedCallToApiCall(cached).costUSD !== call.costUSD) cached.costUSD = call.costUSD
           if (call.failure) cached.failure = call.failure
+          if (call.requestCount != null) cached.requestCount = call.requestCount
+          if (call.supplementaryAccounting) cached.supplementaryAccounting = true
           if (call.cwd) cached.cwd = call.cwd
           cached.project = session.project
           const record = {
