@@ -1402,7 +1402,7 @@ function extractSubagentTypes(content: ContentBlock[]): string[] {
     .filter(name => name.length > 0)
 }
 
-function extractCoreTools(tools: string[]): string[] {
+export function extractCoreTools(tools: string[]): string[] {
   return tools.filter(t => !t.startsWith('mcp__'))
 }
 
@@ -1428,7 +1428,7 @@ function getUserMessageText(entry: JournalEntry): string {
   return ''
 }
 
-function getMessageId(entry: JournalEntry): string | null {
+export function getMessageId(entry: JournalEntry): string | null {
   if (entry.type !== 'assistant') return null
   const msg = entry.message as AssistantMessageContent | undefined
   return msg?.id ?? null
@@ -1909,29 +1909,34 @@ function withEarlierToolUses(entries: JournalEntry[], idxs: number[]): Assistant
   return { ...last, content: [...missing, ...lastContent] }
 }
 
-export function groupIntoTurns(entries: JournalEntry[], seenMsgIds: Set<string>, toolResultMeta?: Map<string, ToolResultMeta>): ParsedTurn[] {
+export type TurnContinuation = { current?: ParsedTurn }
+
+export function groupIntoTurns(
+  entries: JournalEntry[], seenMsgIds: Set<string>, toolResultMeta?: Map<string, ToolResultMeta>, continuation?: TurnContinuation,
+): ParsedTurn[] {
+  const seed = continuation?.current
   const turns: ParsedTurn[] = []
-  let currentUserMessage = ''
-  let currentCalls: ParsedApiCall[] = []
-  let currentTimestamp = ''
-  let currentSessionId = ''
+  let currentUserMessage = seed?.userMessage ?? ''
+  let currentCalls: ParsedApiCall[] = seed?.assistantCalls.slice() ?? []
+  let currentTimestamp = seed?.timestamp ?? ''
+  let currentSessionId = seed?.sessionId ?? ''
   // Git branch of the turn currently being accumulated. Captured at turn start
   // from the user entry (gitBranch is on every user/assistant entry); a
   // continuation turn with no leading user text falls back to its first call.
-  let currentBranch: string | undefined
+  let currentBranch = seed?.gitBranch
   // GitHub PR URLs referenced within the turn currently being accumulated. A
   // `pr-link` entry is emitted after the assistant creates/references a PR, so it
   // lands inside the same turn (before the next user message) and attaches here.
-  let currentPrRefs: string[] = []
+  let currentPrRefs = seed?.prRefs?.slice() ?? []
   // Subagent-spawn `tool_use` ids emitted within the current turn (deduped),
   // carried from each call's `spawnToolUseIds`.
-  let currentSpawnIds: string[] = []
+  let currentSpawnIds = seed?.spawnToolUseIds?.slice() ?? []
 
   const pushCurrentTurn = (): void => {
     // Report turns only when they contain assistant API usage. An ordinary
     // user-only entry and a queued prompt with no response are omitted alike.
-    if (currentCalls.length === 0) return
-    turns.push({
+    if (!continuation && currentCalls.length === 0) return
+    const turn = {
       userMessage: currentUserMessage,
       assistantCalls: currentCalls,
       timestamp: currentTimestamp,
@@ -1939,7 +1944,9 @@ export function groupIntoTurns(entries: JournalEntry[], seenMsgIds: Set<string>,
       ...(currentBranch ? { gitBranch: currentBranch } : {}),
       ...(currentPrRefs.length > 0 ? { prRefs: [...currentPrRefs].sort() } : {}),
       ...(currentSpawnIds.length > 0 ? { spawnToolUseIds: currentSpawnIds } : {}),
-    })
+    }
+    if (continuation) continuation.current = turn
+    if (currentCalls.length) turns.push(turn)
   }
 
   for (const entry of entries) {
@@ -2812,11 +2819,21 @@ async function scanProjectDirs(
   return groupClaudeProjects(allFiles, section, allDiscoveredFiles, dateRange)
 }
 
+export async function archiveSourceProjects(
+  filePath: string, dirName: string, parsed: ClaudeFileParse, derived: Map<CachedTurn, ClassifiedTurn>,
+) {
+  const section = getOrCreateProviderSection(emptyCache(), 'claude')
+  section.files[filePath] = await claudeCachedFile(filePath, dirName,
+    { dev: 0, ino: 0, sizeBytes: parsed.lastCompleteLineOffset, mtimeMs: 0 }, parsed)
+  return groupClaudeProjects([{ filePath, dirName }], section, new Set([filePath]), undefined, derived)
+}
+
 async function groupClaudeProjects(
   allFiles: ClaudeProjectFile[],
   section: ProviderSection,
   allDiscoveredFiles: Set<string>,
   dateRange?: DateRange,
+  derived?: Map<CachedTurn, ClassifiedTurn>,
 ): Promise<ProjectSummary[]> {
   const projectMap = new Map<string, { project: string; projectPath: string; sessions: SessionSummary[]; anchors: SessionSummary[]; dirNames: Set<string> }>()
 
@@ -2858,7 +2875,7 @@ async function groupClaudeProjects(
       }
       if (turn.prRefs?.length) carriedPrRefs = turn.prRefs
       if (dateRange && !callsInRange(turn.calls, dateRange)) continue
-      const classified = cachedTurnToClassified(turn, carriedBranch)
+      const classified = derived?.get(turn) ?? cachedTurnToClassified(turn, carriedBranch)
       if (cachedFile.canonicalCwd) {
         classified.assistantCalls.forEach((call, i) => {
           const cwd = turnCwds[i]
@@ -3381,7 +3398,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
 // turns in order carry the last stored value forward and pass it here, so each
 // reconstructed turn regains the "branch active for this turn" the cache elided —
 // and downstream date/day filtering can slice turns without losing the anchor.
-function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string): ClassifiedTurn {
+export function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string): ClassifiedTurn {
   const branch = turn.gitBranch ?? resolvedBranch
   const prRefs = turn.prRefs?.length ? turn.prRefs : extractPrUrlsFromText(turn.userMessage)
   const parsed: ParsedTurn = {
@@ -3797,14 +3814,21 @@ export async function finishClaudeFile(
   toolResultMeta: Map<string, ToolResultMeta>,
   sessionMeta: SessionMeta,
 ): Promise<ClaudeFileParse> {
-  const turns = groupIntoTurns(dedupeStreamingMessageIds(entries), seenMsgIds, toolResultMeta)
+  const parsed = projectClaudeFile(seenMsgIds, lastCompleteLineOffset, entries, toolResultMeta, sessionMeta)
+  return { ...parsed, agentType: await readAgentType(filePath) }
+}
+
+export function projectClaudeFile(
+  seenMsgIds: Set<string>, lastCompleteLineOffset: number, entries: JournalEntry[],
+  toolResultMeta: Map<string, ToolResultMeta>, sessionMeta: SessionMeta, continuation?: TurnContinuation,
+): ClaudeFileParse {
+  const turns = groupIntoTurns(dedupeStreamingMessageIds(entries), seenMsgIds, toolResultMeta, continuation)
   const cwd = extractCanonicalCwd(entries)
   return {
     lastCompleteLineOffset,
     ...(cwd ? { workingDirectory: cwd } : {}),
     mcpInventory: extractMcpInventory(entries),
     turns: parsedTurnsToCachedTurns(turns),
-    agentType: await readAgentType(filePath),
     ...(sessionMeta.title ? { title: sessionMeta.title } : {}),
     ...(sessionMeta.prLinks.length > 0 ? { prLinks: sessionMeta.prLinks } : {}),
     ...(sessionMeta.isSidechain ? { isSidechain: true } : {}),
