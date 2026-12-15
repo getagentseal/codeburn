@@ -786,7 +786,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const refreshShadow = (sample?: ShadowSample): void => {
     if (shadow.readFallback) scheduleArchiveReadiness()
     if (shadow.enabled && !closing) {
-      if (!scheduleBuild()) shadow.enabled = false
+      if (!scheduleBuild(!!shadow.readFallback)) shadow.enabled = false
     }
     if (!shadow.enabled || closing) stopBuild()
     if (shadow.enabled && sample) {

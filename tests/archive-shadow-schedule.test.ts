@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { archiveFixture } from './fixtures/archive.js'
 
@@ -67,6 +69,21 @@ it('continues catch-up back to back, then stops when caught up', async () => {
   closeBuild(true)
   await vi.advanceTimersByTimeAsync(60_000)
   expect(children).toHaveLength(2)
+})
+
+it('gives a fallback burst time to finish before writing counters or launching a build', async () => {
+  const { recordRead } = await import('../src/shadow/stats.js')
+  const counters = join(process.env.CODEBURN_CACHE_DIR!, 'archive', 'shadow.sqlite')
+  recordRead({ reason: 'stale-derivation' })
+  scheduleBuild(true)
+  await vi.advanceTimersByTimeAsync(249)
+  recordRead({ reason: 'stale-derivation' })
+  scheduleBuild(true)
+  expect(children).toHaveLength(0)
+  expect(existsSync(counters)).toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(children).toHaveLength(1)
+  expect(existsSync(counters)).toBe(true)
 })
 
 it('does not spin after a cooldown no-op or after stopping', async () => {

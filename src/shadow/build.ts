@@ -89,10 +89,14 @@ function launch() {
   }
 }
 
-export function scheduleBuild(): boolean {
+export function scheduleBuild(inFallback = false): boolean {
   if (!checkEntries()) return false
   pending = true
-  if (!child && !timer) timer = setTimeout(launch, Math.max(0, nextStep - Date.now())).unref()
+  if (!child && !timer) {
+    // Let the first panel burst finish before competing with the normal parser.
+    const delay = inFallback && !nextStep ? CATCH_UP_PAUSE_MS : Math.max(0, nextStep - Date.now())
+    timer = setTimeout(launch, delay).unref()
+  }
   return true
 }
 
