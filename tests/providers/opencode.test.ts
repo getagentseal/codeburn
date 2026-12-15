@@ -212,6 +212,44 @@ skipUnlessSqlite('opencode provider - session discovery', () => {
     expect(session!.sourceVersion).toBe(1700000000000)
   })
 
+  it('versions a top-level session by its newest descendant, not its own row', async () => {
+    const dbPath = createTestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      insertSession(db, 'sess-parent', { timeCreated: 1700000000000, timeUpdated: 1700000100000 })
+      insertSession(db, 'sess-child', { parentId: 'sess-parent', timeCreated: 1700000000000, timeUpdated: 1700000200000 })
+      insertSession(db, 'sess-grandchild', { parentId: 'sess-child', timeCreated: 1700000000000, timeUpdated: 1700000900000 })
+    })
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const sessions = await provider.discoverSessions()
+
+    // Child sessions are folded into the parent, never listed as sources.
+    expect(sessions.map((s) => s.path)).toEqual([`${dbPath}:sess-parent`])
+    expect(sessions[0]!.sourceVersion).toBe(1700000900000)
+  })
+
+  it('moves the parent version when only a child session is updated', async () => {
+    const dbPath = createTestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      insertSession(db, 'sess-parent', { timeCreated: 1700000000000, timeUpdated: 1700000100000 })
+      insertSession(db, 'sess-child', { parentId: 'sess-parent', timeCreated: 1700000000000, timeUpdated: 1700000200000 })
+    })
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const [before] = await provider.discoverSessions()
+    expect(before!.sourceVersion).toBe(1700000200000)
+
+    // A subagent write touches only the child row; the parent row is unchanged.
+    withTestDb(dbPath, (db) => {
+      db.prepare(`UPDATE session SET time_updated = ? WHERE id = ?`).run(1700000700000, 'sess-child')
+    })
+
+    const [after] = await provider.discoverSessions()
+    expect(after!.path).toBe(before!.path)
+    expect(after!.sourceVersion).not.toBe(before!.sourceVersion)
+    expect(after!.sourceVersion).toBe(1700000700000)
+  })
+
   it('discovers archived sessions (#1362: the archive is organizational, the rows stay)', async () => {
     const dbPath = createTestDb(tmpDir)
     withTestDb(dbPath, (db) => {
@@ -1191,6 +1229,24 @@ function insertV2Message(db: TestDb, id: string, sessionId: string, type: string
 }
 
 skipUnlessSqlite('opencode provider - v2 generation (session_v2 + session_message)', () => {
+  it('versions a v2 top-level session by its newest descendant', async () => {
+    const dbPath = createV2TestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      insertV2Session(db, 'ses_v2_parent')
+      insertV2Session(db, 'ses_v2_child', { parentId: 'ses_v2_parent' })
+      insertV2Session(db, 'ses_v2_grandchild', { parentId: 'ses_v2_child' })
+      // insertV2Session stamps every row with the same time_updated; only the
+      // grandchild moves, as when a nested subagent writes a step.
+      db.prepare(`UPDATE session_v2 SET time_updated = ? WHERE id = ?`).run(1700000900000, 'ses_v2_grandchild')
+    })
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const sessions = await provider.discoverSessions()
+
+    expect(sessions.map((s) => s.path)).toEqual([`${dbPath}:ses_v2_parent`])
+    expect(sessions[0]!.sourceVersion).toBe(1700000900000)
+  })
+
   it('discovers and parses v2 sessions with tokens, cost, model, tools and user attribution', async () => {
     const dbPath = createV2TestDb(tmpDir)
     withTestDb(dbPath, (db) => {
