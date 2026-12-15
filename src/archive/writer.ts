@@ -8,6 +8,7 @@ import {
 } from '../models.js'
 import { openWriter, rows } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
+import { deriveStatus } from './status-derive.js'
 import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
 import { derivedTables, factTables, tables, type FrameInput, type KnownSource, type SourceRow } from './schema.js'
 import { prepareSql } from './commit-sql.js'
@@ -159,7 +160,7 @@ export class ArchiveWriter {
     }
   }
 
-  finish(complete: boolean, discoveryOrder?: string[], pending = new Map<string, Coverage>(), emails = new Map<string, string>()) {
+  async finish(complete: boolean, discoveryOrder?: string[], pending = new Map<string, Coverage>(), emails = new Map<string, string>()) {
     let reordered = false
     const rank = this.db.prepare('UPDATE sources SET ordinal=$ordinal WHERE id=$id')
     const paths = new Set(discoveryOrder)
@@ -177,10 +178,13 @@ export class ArchiveWriter {
       if (source && source.ordinal !== ordinal) { rank.run({ ordinal, id: source.id }); reordered = true }
       ordinal++
     }
-    if (this.replay || this.rowsWritten.frames || this.rowsWritten.sources || reordered) {
+    const backfill = this.adapter.provider === 'claude' && this.db.prepare(`SELECT 1 FROM sources
+      WHERE provider='claude' AND id NOT IN (SELECT source_id FROM status_sources) LIMIT 1`).get()
+    if (this.replay || this.rowsWritten.frames || this.rowsWritten.sources || reordered || backfill) {
       this.rowsWritten.days = this.indexer.claims && !reordered
         ? updateDays(this.db, true, this.adapter.provider)
         : derive(this.db, this.fresh, reordered, this.adapter.provider)
+      if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh)
     } else if (this.adapter.newestFirst && complete && !pending.size) {
       // A background poll within the same moving day must not invalidate resident answers.
       const provider = this.adapter.provider

@@ -102,7 +102,7 @@ export async function buildArchive(
     }
     const workRemained = !result.complete && [...pending.values()].some(value => value.reason !== 'failed')
     result.complete &&= !errors.length
-    result.filesGone = writer.finish(result.complete, paths, pending, emails)
+    result.filesGone = await writer.finish(result.complete, paths, pending, emails)
     result.olderFormat = writer.olderFormat()
     result.seconds = (performance.now() - started) / 1000
     onProgress?.(archiveProgress(plannedSources, writer.sources), workRemained)

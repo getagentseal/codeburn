@@ -39,6 +39,10 @@ function identity(table: FactTable) {
 
 export function trackChanges(db: DatabaseSync) {
   db.exec(`
+    CREATE TEMP TABLE changed_owners (id INTEGER PRIMARY KEY);
+    CREATE TEMP TRIGGER owner_changed AFTER UPDATE OF counted ON calls BEGIN
+      INSERT OR IGNORE INTO changed_owners VALUES (NEW.source_id);
+    END;
     CREATE TEMP TABLE changed_days (provider TEXT, date TEXT, PRIMARY KEY (provider, date)) WITHOUT ROWID;
     CREATE TEMP TABLE changed_events (
       kind TEXT, provider TEXT, event_id TEXT,

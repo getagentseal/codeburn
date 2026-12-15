@@ -294,8 +294,10 @@ export const migrateV12 = `
     date TEXT NOT NULL,
     source_id INTEGER NOT NULL REFERENCES sources,
     open INTEGER NOT NULL,
+    dimension TEXT NOT NULL,
+    name TEXT NOT NULL,
     facts TEXT NOT NULL,
-    PRIMARY KEY (date, source_id, open)
+    PRIMARY KEY (date, dimension, name, source_id, open)
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS status_days_source ON status_days(source_id);
   CREATE TABLE IF NOT EXISTS status_turns (
