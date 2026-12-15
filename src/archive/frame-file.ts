@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { closeSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, writeSync } from 'node:fs'
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, writeSync } from 'node:fs'
 import { decode } from './codec.js'
 import type { FrameInput } from './schema.js'
 
@@ -47,7 +47,8 @@ export class FrameWriter {
     const last = db?.prepare('SELECT file_offset + file_bytes AS end FROM frames ORDER BY id DESC LIMIT 1').get()
     const committed = Number(last?.end ?? 0)
     this.committed = this.end = committed
-    this.fd = openSync(path + '.frames', committed ? 'r+' : 'a+', 0o600)
+    // Windows refuses to truncate a handle opened for appending.
+    this.fd = openSync(path + '.frames', committed ? 'r+' : constants.O_RDWR | constants.O_CREAT, 0o600)
     try {
       const size = fstatSync(this.fd).size
       if (size < committed) throw new Error('Archive file is shorter than its committed length')
