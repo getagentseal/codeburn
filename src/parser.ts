@@ -288,6 +288,10 @@ async function resolveCanonicalProjectPathUncached(cwd: string): Promise<{ path:
 }
 
 const LARGE_JSONL_LINE_BYTES = 32 * 1024
+// Source bytes of worker parses that may run ahead of the install order. A parse
+// result is a few percent of its file, so this keeps the results waiting to be
+// installed to a few hundred MB.
+const CLAUDE_MAX_HELD_SOURCE_BYTES = 4 * 1024 * 1024 * 1024
 
 // `toolResults`, when given, receives a large user line as collectToolResultMeta
 // needs it: its tool_result blocks and the few result fields it reads.
@@ -2498,7 +2502,8 @@ async function scanProjectDirs(
 
   // Only whole-file re-parses go off-thread. Appends are the warm path: they read
   // a few KB past the cached offset, so a thread hop would cost more than it saves.
-  const fullReparsePaths = changedFiles.filter(f => !f.append).map(f => f.filePath)
+  const fullReparses = changedFiles.filter(f => !f.append)
+  const fullReparsePaths = fullReparses.map(f => f.filePath)
   const pendingBytes = changedFiles.reduce((n, f) => f.append ? n : n + f.info.fp.sizeBytes, 0)
   const decision = decideParseWorkers({ files: fullReparsePaths.length, bytes: pendingBytes })
   if (process.env['CODEBURN_VERBOSE'] === '1') {
@@ -2515,7 +2520,10 @@ async function scanProjectDirs(
     }
   }
   const offThread = pool
-    ? parseFilesInOrder<ClaudeWorkerParse>(pool, fullReparsePaths.map(filePath => ({ kind: 'claude', filePath })))
+    ? parseFilesInOrder<ClaudeWorkerParse>(pool, fullReparsePaths.map(filePath => ({ kind: 'claude', filePath })), {
+      sizes: fullReparses.map(f => f.info.fp.sizeBytes),
+      maxHeldBytes: CLAUDE_MAX_HELD_SOURCE_BYTES,
+    })
     : null
   // Files whose worker result had to be thrown away because an earlier file had
   // already claimed one of its message ids. Expected to stay near zero; a large
