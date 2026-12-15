@@ -317,17 +317,22 @@ function fileBytes(path: string): number {
 /// One store build or reprice at a time: each holds a write transaction on a
 /// small file beside the store for its whole run. The operating system drops
 /// the lock with the process, so a killed run leaves nothing to clean up.
+const anotherRun = () => new StoreError('another store build or reprice is running; run again when it has finished')
+
 function takeLock(): Db {
+  mkdirSync(getCodeburnCacheDir(), { recursive: true })
   const path = join(getCodeburnCacheDir(), 'store.lock.sqlite')
   const notOurs = (appId: number) => new StoreError(`${path} is not a CodeBurn store lock (application id ${appId}); move it away and run again`)
   if (existsSync(path)) {
     const reader = openRaw(path, true)
     try {
+      reader.exec('PRAGMA busy_timeout = 0')
       const appId = Number(reader.prepare(STORE_SQL.appId).get()?.['application_id'])
       const objects = Number(reader.prepare(STORE_SQL.objects).get()?.['n'])
       if (appId !== LOCK_APPLICATION_ID && !(appId === 0 && objects === 0)) throw notOurs(appId)
     } catch (err) {
       if (err instanceof StoreError) throw err
+      if (((err as { errcode?: number }).errcode ?? 0) % 256 === 5) throw anotherRun()
       throw new StoreError(`${path} is not a CodeBurn store lock (${err instanceof Error ? err.message : String(err)}); move it away and run again`)
     } finally {
       reader.close()
@@ -341,7 +346,7 @@ function takeLock(): Db {
     return db
   } catch (err) {
     db.close()
-    if (((err as { errcode?: number }).errcode ?? 0) % 256 === 5) throw new StoreError('another store build or reprice is running; run again when it has finished')
+    if (((err as { errcode?: number }).errcode ?? 0) % 256 === 5) throw anotherRun()
     throw err
   }
 }
@@ -414,10 +419,34 @@ async function discoverFiles(configDirs: string[]): Promise<{ paths: string[]; u
   for (const dir of getDesktopSessionsDirs()) if (!await listable(dir, true)) unlistable++
   const paths: string[] = []
   for (const s of sources) {
-    if (!await listable(s.path, false)) unlistable++
+    unlistable += await unlistableIn(s.path)
     paths.push(...await collectJsonlFiles(s.path))
   }
   return { paths, unlistable }
+}
+
+/// Folders under a project folder that cannot be listed, walking the same tree
+/// collectJsonlFiles walks (it reads such a folder as empty): the folder, its
+/// subagents tree, and the subagents tree of every entry that is not a file.
+async function unlistableIn(dir: string): Promise<number> {
+  let failures = 0
+  const list = async (d: string, missingIsFine: boolean) => {
+    try {
+      return await readdir(d, { withFileTypes: true })
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (!(missingIsFine && (code === 'ENOENT' || code === 'ENOTDIR'))) failures++
+      return null
+    }
+  }
+  const walk = async (d: string, missingIsFine: boolean): Promise<void> => {
+    for (const e of await list(d, missingIsFine) ?? []) if (e.isDirectory()) await walk(join(d, e.name), false)
+  }
+  const top = await list(dir, false)
+  if (!top) return failures
+  await walk(join(dir, 'subagents'), true)
+  for (const e of top) if (!e.name.endsWith('.jsonl') && !e.isFile()) await walk(join(dir, e.name, 'subagents'), true)
+  return failures
 }
 
 /// Plan discounts change every stored price but live outside the price list key.
@@ -470,7 +499,7 @@ async function parseFile(path: string, fileId: number, priceKey: string): Promis
 
 export type BuildResult = {
   path: string; created: boolean; mode: 'full' | 'incremental'
-  filesFound: number; filesRead: number; filesSkipped: number; filesGone: number; filesUnreadable: number; filesShrankWhileRead: number
+  filesFound: number; filesRead: number; filesSkipped: number; filesGone: number; filesUnreadable: number; filesChangedWhileRead: number
   unlistableFolders: number; unreadFiles: number; stopped: boolean; secondsOverLimit: number; storedCopiesWritten: number; daysDerived: number; legacyDays: number; repriced: boolean; seconds: number
 }
 
@@ -491,12 +520,11 @@ export async function buildStore(provider: string, opts: { full?: boolean; maxSe
   const started = performance.now()
   const elapsed = () => (performance.now() - started) / 1000
   const path = storePath()
-  await loadPricing()
-  const found = inspectPath(path)
-  refuseOtherVersion(found, path)
-  mkdirSync(getCodeburnCacheDir(), { recursive: true })
   const lock = takeLock()
   try {
+    const found = inspectPath(path)
+    refuseOtherVersion(found, path)
+    await loadPricing()
     return await fill(path, found, provider, opts, elapsed)
   } finally {
     releaseLock(lock)
@@ -597,7 +625,7 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
       .sort((a, b) => (b.seen?.mtime ?? Infinity) - (a.seen?.mtime ?? Infinity))
     const result: BuildResult = {
       path, created: plan.created, mode: opts.full ? 'full' : 'incremental',
-      filesFound: discovered.length, filesRead: 0, filesSkipped: plan.live.length - toRead.length, filesGone: plan.filesGone, filesUnreadable: 0, filesShrankWhileRead: 0,
+      filesFound: discovered.length, filesRead: 0, filesSkipped: plan.live.length - toRead.length, filesGone: plan.filesGone, filesUnreadable: 0, filesChangedWhileRead: 0,
       unlistableFolders: unlistable, unreadFiles: toRead.length, stopped: false, secondsOverLimit: 0, storedCopiesWritten: 0, daysDerived: 0,
       legacyDays: plan.legacyDays, repriced: plan.repriced, seconds: 0,
     }
@@ -626,11 +654,16 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
       if (before === 'gone') { markGone(f.id); continue }
       if (before === null || !before.regular) { markFailed(f.id); continue }
       let rows = await parseFile(f.path, f.id, priceKey)
+      await testPause()
       const after = await statFp(f.path)
       if (after === 'gone') { markGone(f.id); continue }
       if (rows === null || after === null) { markFailed(f.id); continue }
-      if (after.size < before.size) { result.filesShrankWhileRead++; continue }
-      await testPause()
+      // Stamped read only from a read the file did not change under. Grown in
+      // place, the rows hold everything it had before, so they are written but
+      // the file stays unread; replaced or shortened, nothing is written.
+      const steady = sameFp(before, after)
+      if (!steady) result.filesChangedWhileRead++
+      if (!after.regular || after.dev !== before.dev || after.ino !== before.ino || after.size < before.size) continue
       inWrite(db, () => {
         db.prepare(STORE_SQL.clearKeys).run()
         db.prepare(STORE_SQL.fileKeys).run(f.id)
@@ -640,7 +673,7 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
         db.prepare(STORE_SQL.deleteFile).run(f.id)
         for (const row of rows!) insert.run(...row)
         db.prepare(STORE_SQL.markCopies).run({ p: PROVIDER })
-        db.prepare(STORE_SQL.fileRead).run(before.dev, before.ino, before.mtime, before.size, before.dev, before.ino, before.mtime, before.size, nowIso(), f.id)
+        db.prepare(STORE_SQL.fileRead).run(before.dev, before.ino, before.mtime, before.size, after.dev, after.ino, after.mtime, after.size, nowIso(), f.id)
       })
       result.filesRead++
       result.storedCopiesWritten += rows.length
@@ -728,27 +761,28 @@ function repriceRows(db: Db, priceKey: string) {
 export async function repriceStore(provider: string) {
   const started = performance.now()
   const path = storePath()
-  await loadPricing()
-  openBuilt(path).close()
   const lock = takeLock()
-  const db = openRaw(path, false)
+  let db: Db | undefined
   try {
+    openBuilt(path).close()
+    await loadPricing()
+    db = openRaw(path, false)
     const priceKey = getPricingGenerationKey()
     const settingsKey = await settingsKeyNow()
     const result = inWrite(db, () => {
-      const found = readFound(db, path)
+      const found = readFound(db!, path)
       refuseOtherVersion(found, path)
       if (found.kind !== 'ours') throw new StoreError(`store not built yet at ${path}; run \`codeburn store build --provider ${provider}\``)
-      const meta = readMeta(db)
+      const meta = readMeta(db!)
       assertTimeZone(meta, provider)
-      const out = repriceRows(db, priceKey)
-      deriveDays(db)
-      setMeta(db, { price_key: priceKey, settings_key: settingsKey })
+      const out = repriceRows(db!, priceKey)
+      deriveDays(db!)
+      setMeta(db!, { price_key: priceKey, settings_key: settingsKey })
       return { ...out, fromPriceKey: meta['price_key'] ?? null }
     })
     return { path, ...result, toPriceKey: priceKey, seconds: Math.round((performance.now() - started) / 10) / 100 }
   } finally {
-    db.close()
+    db?.close()
     releaseLock(lock)
   }
 }

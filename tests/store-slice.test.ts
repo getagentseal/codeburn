@@ -107,7 +107,7 @@ async function baseHome(): Promise<Ctx> {
 }
 
 type ReportJson = { daily: { date: string; calls: number; cost: number }[] }
-type Day = { date: string; calls: number; cost: number; inputTokens: number | null; state: string; disputed: boolean; stillFillingHint: boolean }
+type Day = { date: string; calls: number; cost: number; inputTokens: number | null; storedCopies: number; state: string; disputed: boolean; stillFillingHint: boolean }
 type DaysJson = {
   complete: boolean; estimatedReadFromHint: string | null; unreadFiles: number; unreadableFiles: number
   days: Day[]
@@ -371,6 +371,55 @@ describe('codeburn store (experimental)', () => {
     }
     expect(build(ctx, cache)).toMatchObject({ filesRead: 2, unreadFiles: 0 })
     expectSameDays(ctx, cache)
+
+    const sub = join(ctx.projectDir, 's9', 'subagents')
+    await mkdir(sub, { recursive: true })
+    await writeFile(join(sub, 'agent-a.jsonl'), turn('s9', '2026-04-17T10:00:00Z'))
+    await chmod(sub, 0o000)
+    try {
+      expect(build(ctx, cache)).toMatchObject({ filesFound: 2, unlistableFolders: 1 })
+      expect(lifetime(ctx, cache)).toMatchObject({ complete: false, unreadFiles: 0, unlistableFolders: 1 })
+    } finally {
+      await chmod(sub, 0o755)
+    }
+    expect(build(ctx, cache)).toMatchObject({ filesRead: 1, unlistableFolders: 0 })
+    expectSameDays(ctx, cache)
+  })
+
+  it('a file is stamped read only from a read it did not change under', async () => {
+    for (const change of ['grows', 'shrinks', 'is replaced'] as const) {
+      const ctx = await newHome()
+      const file = join(ctx.projectDir, 'a.jsonl')
+      const first = turn('s1', '2026-04-10T09:00:00Z') + turn('s1', '2026-04-10T10:00:00Z')
+      await writeFile(file, first)
+      const cache = join(ctx.home, 'c')
+      build(ctx, cache)
+      await appendFile(file, turn('s1', '2026-04-11T09:00:00Z'))
+      const before = lifetime(ctx, cache)
+      const pause = join(ctx.home, 'pause')
+      await mkdir(pause)
+      const running = cliAsync(ctx, ['store', 'build', '--format', 'json'], cache, { CODEBURN_STORE_TEST_PAUSE: pause })
+      let pid = ''
+      while (!pid) {
+        pid = (await readdir(pause)).find(n => n.startsWith('parsed-'))?.slice('parsed-'.length) ?? ''
+        await new Promise(r => setTimeout(r, 25))
+      }
+      if (change === 'grows') await appendFile(file, turn('s1', '2026-04-12T09:00:00Z'))
+      else if (change === 'shrinks') await writeFile(file, first)
+      else {
+        await writeFile(join(ctx.home, 'swap.jsonl'), await readFile(file, 'utf-8') + turn('s1', '2026-04-12T09:00:00Z'))
+        await rename(join(ctx.home, 'swap.jsonl'), file)
+      }
+      await writeFile(join(pause, `go-${pid}`), '')
+      const r = json<BuildJson & { filesChangedWhileRead: number }>(await running)
+      expect(r, change).toMatchObject({ filesChangedWhileRead: 1, unreadFiles: 1 })
+      const mid = lifetime(ctx, cache)
+      expect(mid, change).toMatchObject({ complete: false, unreadFiles: 1 })
+      if (change === 'grows') expect(mid.totals.calls, 'the rows of the read are written').toBe(3)
+      else expect(mid.days.map(d => [d.date, d.calls, d.cost, d.storedCopies]), `${change}: nothing written`).toEqual(before.days.map(d => [d.date, d.calls, d.cost, d.storedCopies]))
+      expect(build(ctx, cache), change).toMatchObject({ filesRead: 1, unreadFiles: 0 })
+      expectSameDays(ctx, cache)
+    }
   })
 
   it('imports the daily cache once before reading any file and never changes it afterwards', async () => {
