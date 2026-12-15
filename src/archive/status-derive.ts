@@ -1,10 +1,11 @@
 import { dirname, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import {
-  archiveSourceProjects, buildSpawnPrSets, cachedTurnToClassified, projectClaudeFile, type ClaudeCarry, type ClaudeFileParse, type TurnContinuation,
+  archiveSourceProjects, buildSpawnPrSets, cachedTurnToClassified, claudePrompt, getMessageId, projectClaudeFile,
+  type ClaudeCarry, type ToolResultMeta, type ClaudeFileParse, type TurnContinuation,
 } from '../parser.js'
 import type { CachedTurn } from '../session-cache.js'
-import type { ClassifiedTurn, ParsedTurn } from '../types.js'
+import type { ClassifiedTurn, JournalEntry } from '../types.js'
 import { compress, decompress } from './codec.js'
 import { dateOf, parseCursor } from './coverage.js'
 import { FILTER_VERSION } from './filter.js'
@@ -17,7 +18,6 @@ export type SourceStatus = {
   file: Omit<ClaudeFileParse, 'turns'>
   closed: number
   open: boolean
-  pending?: ParsedTurn
   before?: ClaudeCarry
   after?: ClaudeCarry
   owners?: number[]
@@ -26,7 +26,12 @@ export type SourceStatus = {
 }
 export type Detail = { turn: CachedTurn; classified: ClassifiedTurn; carry: ClaudeCarry }
 
-export function decodeDetail(data: string | Uint8Array): Detail {
+function encode(value: unknown) {
+  const text = JSON.stringify(value)
+  return text.length < 2048 ? text : compress(Buffer.from(text))
+}
+
+export function decodeDetail<T = Detail>(data: string | Uint8Array): T {
   return JSON.parse(typeof data === 'string' ? data : decompress(data, data[0] === 31 ? 'gzip' : 'zstd').toString('utf8'))
 }
 
@@ -46,63 +51,141 @@ export async function sourceDays(path: string, file: ClaudeFileParse, derived: M
   return buildStatusDays(await archiveSourceProjects(path, dirName, file, derived, carry), continuation)
 }
 
-export async function deriveStatus(db: DatabaseSync, counts: Record<string, number>, fresh: boolean) {
-  const frames = db.prepare(`SELECT status, compression, start, end, filter_version FROM frames
-    WHERE source_id=$id AND superseded=0 ORDER BY start`)
+type Resume = { entries: JournalEntry[]; results: [string, ToolResultMeta][] }
+
+function toolIds(entries: JournalEntry[]) {
+  const ids = new Set<string>()
+  for (const entry of entries) {
+    const content = entry.message?.content
+    if (!Array.isArray(content)) continue
+    for (const block of content) if (block.type === 'tool_use' && typeof block.id === 'string') ids.add(block.id)
+  }
+  return ids
+}
+
+// A streamed message or a late tool result can change how the parser interprets
+// earlier blocks. Keep only the compact inputs of the unfinished exchange.
+function openInputs(entries: JournalEntry[], results: Map<string, ToolResultMeta>) {
+  let start = entries.length - 1
+  while (start > 0 && !claudePrompt(entries[start]!)) start--
+  const tail = entries.slice(start).filter(entry => entry.type === 'assistant' || entry.type === 'pr-link' || claudePrompt(entry))
+  const resume: Resume = { entries: tail, results: [] }
+  for (const id of toolIds(tail)) if (results.has(id)) resume.results.push([id, results.get(id)!])
+  return encode(resume)
+}
+
+export function statusProjector(db: DatabaseSync) {
+  const resume = db.prepare('SELECT resume FROM status_sources WHERE source_id=$id')
   const unowned = db.prepare(`SELECT DISTINCT copy.group_id, owner.source_id FROM calls copy JOIN calls owner
     ON owner.provider=copy.provider AND owner.group_id=copy.group_id AND owner.counted=1
     WHERE copy.source_id=$id AND copy.counted=0`)
-  const save = db.prepare('INSERT OR REPLACE INTO status_sources (source_id, metadata) VALUES ($id, $metadata)')
+  return (id: number, offset: number, previous: SourceStatus | undefined, input: StatusInputs,
+    groups: string[], tools: string[], seen = new Set<string>()) => {
+    let entries = input.entries
+    let first = previous?.closed ?? 0
+    let carry = previous?.after
+    if (previous) {
+      const leading = entries.find(entry => entry.type === 'assistant' || entry.type === 'pr-link' || claudePrompt(entry))
+      if (!groups.length && !tools.length && leading && claudePrompt(leading)) {
+        if (previous.open) first++
+      } else {
+        const prior = decodeDetail<Resume>(resume.get({ id })!.resume as string | Uint8Array)
+        if (groups.length) {
+          const ids = new Set(prior.entries.map(getMessageId))
+          if (groups.some(group => !ids.has(group))) return { reason: 'streaming-conflict' }
+        }
+        if (tools.length) {
+          const uses = toolIds(prior.entries)
+          if (tools.some(tool => !uses.has(tool))) return { reason: 'tool-result-tail' }
+        }
+        entries = prior.entries.concat(entries)
+        for (const [tool, value] of prior.results) if (!input.toolResultMeta.has(tool)) input.toolResultMeta.set(tool, value)
+        if (previous.open) carry = previous.before
+      }
+    }
+    const copies = previous && !previous.owners ? [] : unowned.all({ id })
+    for (const copy of copies) seen.add(String(copy.group_id))
+    const continuation: TurnContinuation = {}
+    const parsed = projectClaudeFile(seen, offset, entries, input.toolResultMeta, input.sessionMeta, continuation)
+    const { turns, ...file } = parsed
+    if (previous) {
+      if (!previous.file.workingDirectory && file.workingDirectory && first) return { reason: 'project-changed' }
+      file.workingDirectory = previous.file.workingDirectory ?? file.workingDirectory
+      file.mcpInventory = [...new Set([...previous.file.mcpInventory, ...file.mcpInventory])].sort()
+    }
+    return { first, carry, entries, file, turns, continuation, copies }
+  }
+}
+
+export async function deriveStatus(db: DatabaseSync, counts: Record<string, number>, fresh: boolean) {
+  const frames = db.prepare(`SELECT status, compression, start, end, filter_version FROM frames
+    WHERE source_id=$id AND superseded=0 AND start >= $start ORDER BY start`)
+  const projectTail = statusProjector(db)
+  const replaced = !fresh && db.prepare('SELECT group_id FROM replaced_groups WHERE source_id=$id')
+  const oldTool = !fresh && db.prepare(`SELECT 1 FROM tool_uses INDEXED BY tool_uses_events
+    WHERE provider='claude' AND event_id=$tool AND source_id=$id AND frame_id <= (SELECT last FROM prior_frames) LIMIT 1`)
+  const checkpoint = !fresh && db.prepare(`SELECT metadata FROM status_sources WHERE source_id=$id
+    AND source_id NOT IN (SELECT id FROM changed_owners)`)
+  const save = db.prepare(`INSERT OR REPLACE INTO status_sources (source_id, metadata, resume)
+    VALUES ($id, $metadata, $resume)`)
   const detail = db.prepare(`INSERT INTO status_turns (source_id, first_day, last_day, ordinal, data)
     VALUES ($id, $first, $last, $ordinal, $data)`)
   const writeDays = dayWriter(db)
-  const clearDays = db.prepare('DELETE FROM status_days WHERE source_id=$id')
-  const clearTurns = db.prepare('DELETE FROM status_turns WHERE source_id=$id')
-  function project(id: number, offset: number) {
-    const input = new StatusInputs()
-    let position = 0
-    for (const frame of frames.iterate({ id })) {
+  const clearDays = db.prepare('DELETE FROM status_days WHERE source_id=$id AND first_turn >= $first')
+  const clearTurns = db.prepare('DELETE FROM status_turns WHERE source_id=$id AND ordinal >= $first')
+
+  function project(id: number, offset: number, previous?: SourceStatus) {
+    const input = new StatusInputs(previous?.file)
+    let position = previous?.file.lastCompleteLineOffset ?? 0
+    for (const frame of frames.iterate({ id, start: position })) {
       if (frame.filter_version !== FILTER_VERSION || frame.start !== position || frame.status === null) return
       if (!input.append(frame.status as string | Uint8Array, frame.compression as FrameInput['compression'])) return
       position = Number(frame.end)
     }
     if (position !== offset) return
-    const copies = unowned.all({ id })
-    const seen = new Set(copies.map(row => String(row.group_id)))
-    const continuation: TurnContinuation = {}
-    const parsed = projectClaudeFile(seen, offset, input.entries, input.toolResultMeta, input.sessionMeta, continuation)
-    const { turns, ...file } = parsed
+    const groups = previous && replaced ? replaced.all({ id }).map(row => String(row.group_id)) : []
+    const tools = previous && oldTool ? [...input.toolResultMeta.keys()].filter(tool => oldTool.get({ id, tool })) : []
+    const projected = projectTail(id, offset, previous, input, groups, tools)
+    if ('reason' in projected) return project(id, offset)
+    const { first, carry, entries, file, turns, continuation, copies } = projected
     const open = !!continuation.current?.assistantCalls.length
-    const closed = turns.length - Number(open)
+    const closed = first + turns.length - Number(open)
     const metadata: SourceStatus = {
-      file, closed, open, pending: open ? undefined : continuation.current, hasEntries: !!input.entries.length,
+      file, closed, open, hasEntries: !!previous?.hasEntries || !!entries.length,
     }
     if (copies.length) metadata.owners = [...new Set(copies.map(row => Number(row.source_id)))]
-    if (file.prLinks?.length && turns.some(turn => turn.spawnToolUseIds?.length)) metadata.spawnPrSets = buildSpawnPrSets(turns)
-    return { metadata, turns }
+    if (turns.some(turn => turn.spawnToolUseIds?.length)) {
+      metadata.spawnPrSets = { ...previous?.spawnPrSets, ...buildSpawnPrSets([{ prRefs: carry?.prRefs }, ...turns]) }
+    } else metadata.spawnPrSets = previous?.spawnPrSets
+    return { metadata, turns, first, carry, resume: openInputs(entries, input.toolResultMeta) }
   }
 
   const changed = fresh ? '' : `AND (id IN (SELECT id FROM written_sources)
     OR id IN (SELECT id FROM changed_owners) OR id NOT IN (SELECT source_id FROM status_sources))`
   for (const row of db.prepare(`SELECT id, path, cursor FROM sources WHERE provider='claude' ${changed}`).all()) {
     const id = Number(row.id)
-    clearDays.run({ id })
-    clearTurns.run({ id })
-    const result = project(id, parseCursor(String(row.cursor))?.offset ?? -1)
+    const stored = checkpoint && checkpoint.get({ id })
+    const previous: SourceStatus | undefined = stored && stored.metadata ? JSON.parse(String(stored.metadata)) : undefined
+    const offset = parseCursor(String(row.cursor))?.offset ?? -1
+    if (stored && (!previous || previous.file.lastCompleteLineOffset === offset)) continue
+    const result = project(id, offset, previous)
+    const first = result?.first ?? 0
+    clearDays.run({ id, first })
+    clearTurns.run({ id, first })
     counts.status_sources++
     if (!result) {
-      save.run({ id, metadata: null })
+      save.run({ id, metadata: null, resume: null })
       continue
     }
     const { metadata, turns } = result
     const { file, closed } = metadata
-    const derived = classify(turns)
-    const carry: ClaudeCarry = {}
-    for (const [ordinal, turn] of turns.entries()) {
+    const carry = { ...result.carry }
+    const derived = classify(turns, carry.branch)
+    for (const [index, turn] of turns.entries()) {
+      const ordinal = first + index
       const classified = derived.get(turn)!
       const dates = turn.calls.map(call => dateOf(call.timestamp) ?? dateOf(turn.timestamp) ?? '').sort()
-      const text = JSON.stringify({ turn, classified, carry })
-      const data = text.length < 2048 ? text : compress(Buffer.from(text))
+      const data = encode({ turn, classified, carry })
       detail.run({ id, ordinal, first: dates[0]!, last: dates.at(-1)!, data })
       counts.status_turns++
       if (ordinal === closed) metadata.before = { ...carry }
@@ -111,12 +194,13 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
       for (const call of turn.calls) if (call.cwd) carry.cwd = call.cwd
     }
     metadata.after = carry
-    for (const open of [0, 1]) {
-      const subset = open ? turns.slice(closed) : turns.slice(0, closed)
+    for (const open of [false, true]) {
+      const subset = open ? turns.slice(closed - first) : turns.slice(0, closed - first)
       if (!subset.length) continue
-      const days = await sourceDays(String(row.path), { ...file, turns: subset }, derived, !!open && !!closed, open ? metadata.before : undefined)
-      counts.status_days += writeDays(id, open ? closed : 0, days)
+      const start = open ? closed : first
+      const days = await sourceDays(String(row.path), { ...file, turns: subset }, derived, !!start, open ? metadata.before : result.carry)
+      counts.status_days += writeDays(id, start, days)
     }
-    save.run({ id, metadata: JSON.stringify(metadata) })
+    save.run({ id, metadata: JSON.stringify(metadata), resume: result.resume })
   }
 }

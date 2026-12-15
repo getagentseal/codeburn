@@ -1,7 +1,7 @@
 import { LARGE_STREAM_LINE_BYTES } from '../fs-utils.js'
 import {
   collectSessionMeta, collectToolResultMeta, compactEntry, emptySessionMeta, parseJsonlLine, parseLargeJsonl,
-  type SessionMeta, type ToolResultMeta,
+  type ClaudeFileParse, type SessionMeta, type ToolResultMeta,
 } from '../parser.js'
 import type { JournalEntry } from '../types.js'
 import { compress, decompress } from './codec.js'
@@ -74,15 +74,24 @@ export class StatusProjection {
 }
 
 export class StatusInputs {
-  readonly entries: JournalEntry[] = []
+  entries: JournalEntry[] = []
   readonly sessionMeta = emptySessionMeta()
   readonly toolResultMeta = new Map<string, ToolResultMeta>()
+
+  constructor(private readonly previous?: Omit<ClaudeFileParse, 'turns'>) {
+    if (!previous) return
+    this.sessionMeta = {
+      title: previous.title, isSidechain: !!previous.isSidechain, parentSessionId: previous.parentSessionId,
+      prLinks: previous.prLinks ?? [], agentSpawnLinks: previous.agentSpawnLinks ?? {},
+      ambiguousSpawnAgentIds: previous.ambiguousSpawnAgentIds ?? [],
+    }
+  }
 
   append(data: string | Uint8Array, codec: FrameInput['compression']) {
     const text = typeof data === 'string' ? data : decompress(data, codec).toString('utf8')
     for (const record of JSON.parse(text) as (RecordInput | null)[]) {
       if (!record) {
-        if (!this.entries.some(entry => typeof entry.cwd === 'string' && entry.cwd.trim())) return false
+        if (!this.previous?.workingDirectory && !this.entries.some(entry => typeof entry.cwd === 'string' && entry.cwd.trim())) return false
         continue
       }
       const { entry, results, session } = record

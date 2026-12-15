@@ -99,6 +99,7 @@ export class ArchiveWriter {
   }
 
   private supersede(source_id: number) {
+    this.db.prepare('DELETE FROM status_sources WHERE source_id=$source_id').run({ source_id })
     for (const table of [...factTables, 'sessions']) {
       const removed = this.db.prepare(`DELETE FROM ${table} WHERE source_id=$source_id`).run({ source_id })
       if (this.replay) this.rowsWritten[table] -= Number(removed.changes)

@@ -39,6 +39,14 @@ function identity(table: FactTable) {
 
 export function trackChanges(db: DatabaseSync) {
   db.exec(`
+    CREATE TEMP TABLE prior_frames AS SELECT max(id) AS last FROM frames;
+    CREATE TEMP TABLE replaced_groups (
+      source_id INTEGER, group_id TEXT, PRIMARY KEY (source_id, group_id)
+    ) WITHOUT ROWID;
+    CREATE TEMP TRIGGER stream_replaced AFTER DELETE ON calls
+    WHEN OLD.group_id IS NOT NULL AND OLD.frame_id <= (SELECT last FROM prior_frames) BEGIN
+      INSERT OR IGNORE INTO replaced_groups VALUES (OLD.source_id, OLD.group_id);
+    END;
     CREATE TEMP TABLE changed_owners (id INTEGER PRIMARY KEY);
     CREATE TEMP TRIGGER owner_changed AFTER UPDATE OF counted ON calls BEGIN
       INSERT OR IGNORE INTO changed_owners VALUES (NEW.source_id);

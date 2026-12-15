@@ -4,7 +4,7 @@ import { toDateString } from '../daily-cache.js'
 import { getPricingGenerationKey } from '../models.js'
 import { MAX_STREAM_SESSION_FILE_BYTES } from '../fs-utils.js'
 import {
-  claudePrompt, getMessageId, parseClaudeEntries, projectClaudeFile, readAgentType, type ClaudeCarry, type ClaudeFileParse, type TurnContinuation,
+  getMessageId, parseClaudeEntries, readAgentType, type ClaudeCarry, type ClaudeFileParse,
 } from '../parser.js'
 import type { CachedTurn, FileFingerprint } from '../session-cache.js'
 import type { ClassifiedTurn, DateRange } from '../types.js'
@@ -13,7 +13,7 @@ import { archivePath, openSnapshot } from './database.js'
 import { StatusInputs } from './projection.js'
 import { readStep } from './shadow.js'
 import type { StatusDay } from './status-days.js'
-import { classify, decodeDetail, sourceDays, type SourceStatus } from './status-derive.js'
+import { classify, decodeDetail, sourceDays, statusProjector, type SourceStatus } from './status-derive.js'
 import { readStatusDays } from './status-facts.js'
 import { derivationKey } from './writer.js'
 
@@ -86,7 +86,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
       id: Number(row.id), cursor: String(row.cursor), metadata: row.metadata ? JSON.parse(String(row.metadata)) : undefined,
     })
   }
-  const openTurn = db.prepare('SELECT data FROM status_turns WHERE source_id=$id AND ordinal=$ordinal')
+  const projectTail = statusProjector(db)
   const archivedTool = db.prepare("SELECT 1 FROM tool_uses WHERE provider='claude' AND source_id=$id AND event_id=$tool LIMIT 1")
   const owner = db.prepare("SELECT source_id FROM calls WHERE provider='claude' AND group_id=$group AND counted=1 LIMIT 1")
   const active = new Map<number, Source>()
@@ -121,10 +121,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
     const carry: ClaudeCarry = { spawnPrSets: meta?.spawnPrSets, everHadBranch: !!meta?.after?.branch }
     const live: Source = { path, file, closed, carry }
     if (size > offset) {
-      const input = new StatusInputs()
-      for (const key of Object.keys(input.sessionMeta) as (keyof typeof input.sessionMeta)[]) {
-        if (file[key] !== undefined) Object.assign(input.sessionMeta, { [key]: file[key] })
-      }
+      const input = new StatusInputs(meta?.file)
       const tracker = { lastCompleteLineOffset: offset }
       const tail = await parseClaudeEntries(path, tracker, offset, input, false)
       if (!tail || tracker.lastCompleteLineOffset !== size) return { reason: 'partial-tail' }
@@ -133,39 +130,26 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
       if (after.dev !== dev || after.ino !== ino || after.size !== size || after.mtimeMs !== mtimeMs) {
         return { reason: 'source-changed' }
       }
-      for (const [tool, result] of input.toolResultMeta) {
-        if (Object.values(result).some(Boolean) && archivedTool.get({ id, tool })) return { reason: 'tool-result-tail' }
-      }
-      const continuation: TurnContinuation = { current: meta?.pending }
-      const replacesOpen = !!meta?.open && !claudePrompt(tail[0]!)
-      if (meta?.open && !replacesOpen) live.closed++
-      if (replacesOpen) {
-        const row = openTurn.get({ id, ordinal: closed })!
-        const { classified, turn } = decodeDetail(row.data as string | Uint8Array)
-        continuation.current = { ...classified, gitBranch: turn.gitBranch }
-        for (const [i, call] of turn.calls.entries()) if (call.cwd) classified.assistantCalls[i]!.cwd = call.cwd
-      }
+      const tools = [...input.toolResultMeta.keys()].filter(tool => archivedTool.get({ id, tool }))
+      const groups: string[] = []
       for (const entry of tail) {
         const group = getMessageId(entry)
         if (!group) continue
         const prior = owner.get({ group })
         if (!prior) continue
         if (prior.source_id !== id) return { reason: 'resumed-tail' }
-        const calls = continuation.current?.assistantCalls
-        const index = calls?.findIndex(call => call.deduplicationKey === group) ?? -1
-        if (!calls || index < 0 || calls[index]!.tools.length || calls[index]!.isEstimated
-          || calls[index + 1]?.deduplicationKey.startsWith(group + ':advisor:')) return { reason: 'streaming-conflict' }
-        entry.timestamp = calls[index]!.timestamp
-        calls.splice(index, 1)
+        groups.push(group)
       }
-      const parsed = projectClaudeFile(seen, size, tail, input.toolResultMeta, input.sessionMeta, continuation)
-      const mcpInventory = [...new Set([...file.mcpInventory, ...parsed.mcpInventory])].sort()
-      const { turns, ...fields } = parsed
-      Object.assign(file, fields, { workingDirectory: file.workingDirectory ?? parsed.workingDirectory, mcpInventory })
-      Object.assign(carry, replacesOpen ? meta?.before : meta?.after)
+      input.entries = tail
+      const projected = projectTail(id, size, meta, input, groups, tools, seen)
+      if ('reason' in projected) return { reason: projected.reason! }
+      const { first, turns } = projected
+      live.closed = first
+      Object.assign(file, projected.file)
+      Object.assign(carry, projected.carry)
       live.tail = classify(turns, carry.branch)
-      const days = await sourceDays(path, { ...file, turns }, live.tail, !!live.closed, carry)
-      additions.set(id, { days, replaceFrom: replacesOpen ? closed : undefined })
+      const days = await sourceDays(path, { ...file, turns }, live.tail, !!first, carry)
+      additions.set(id, { days, replaceFrom: first })
     }
     if (meta?.hasEntries || live.tail) active.set(id, live)
   }
