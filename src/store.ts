@@ -232,10 +232,11 @@ type Plan = { generation: string; ino: number | null; fromDay: string | null; re
 
 /// A full build writes a new file beside the store and swaps it in with one
 /// rename; the old store is never changed in place. An incremental build
-/// replaces every local day from the last build's day to today inside one
-/// transaction of the existing store. Its parse starts a day earlier so the
-/// parser's cross-file and ledger matching sees what a full build sees; calls on
-/// that day are not written. Either kind writes nothing when another build
+/// replaces every local day from the day before the last build's day to today
+/// inside one transaction of the existing store, so a ledger copy stored just
+/// before that build's midnight is replaced together with its later transcript
+/// twin. Its parse starts one day earlier still, so the parser's cross-file and
+/// ledger matching sees what a full build sees; calls on that day are not written. Either kind writes nothing when another build
 /// committed since it started planning.
 export async function buildStore(provider: string, opts: { full?: boolean } = {}): Promise<BuildResult> {
   const started = performance.now()
@@ -264,7 +265,7 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
       const lastDay = meta[`last_build_day:${provider}`]
       const incremental = !opts.full && lastDay !== undefined && lastDay <= today
         && meta['tz'] === tz && meta['price_key'] === priceKey && meta['settings_key'] === settings && meta[`roots:${provider}`] === roots
-      plan = { generation: meta['generation'] ?? '', ino: opened.ino, fromDay: incremental ? lastDay : null, replacing: found }
+      plan = { generation: meta['generation'] ?? '', ino: opened.ino, fromDay: incremental ? toDateString(localMidnight(lastDay, -1)) : null, replacing: found }
     }
     const range: DateRange = {
       start: plan.fromDay ? localMidnight(plan.fromDay, -1) : new Date(1970, 0, 1),

@@ -384,6 +384,26 @@ describe('codeburn store (experimental)', () => {
     expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
   })
 
+  it('an imported day directly before the last build day survives an incremental build', async () => {
+    const ctx = await newHome()
+    const east = Number(TZ === 'UTC' ? 0 : -Number(TZ.slice(7)))
+    const localToday = new Date(Date.now() + east * 3600_000).toISOString().slice(0, 10)
+    const localNoon = (offsetDays: number) => new Date(Date.parse(`${localToday}T12:00:00Z`) + offsetDays * 86_400_000 - east * 3600_000).toISOString()
+    await writeFile(join(ctx.projectDir, 'old.jsonl'), turn('s1', localNoon(-1)))
+    await writeFile(join(ctx.projectDir, 'new.jsonl'), turn('s2', localNoon(-5)))
+    const cache = join(ctx.home, 'c')
+    expect(cli(ctx, ['report', '--format', 'json', '--period', 'lifetime'], cache).status).toBe(0)
+    await rm(join(ctx.projectDir, 'old.jsonl'))
+    expect(build(ctx, cache)).toMatchObject({ mode: 'full', importedDays: 1 })
+    const before = lifetime(ctx, cache)
+    expect(before.days.at(-1)!.state).toBe('imported')
+    expect(build(ctx, cache).mode).toBe('incremental')
+    const after = lifetime(ctx, cache)
+    expect(after.days).toEqual(before.days)
+    expect(after.complete).toBe(true)
+    expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
+  })
+
   it('a current day whose logs are deleted comes back as imported on the next full build', async () => {
     const ctx = await newHome()
     await writeFile(join(ctx.projectDir, 'old.jsonl'), turn('s1', `${utcDaysAgo(20)}T10:00:00Z`) + turn('s1', `${utcDaysAgo(19)}T10:00:00Z`, 'claude-opus-4-1'))
