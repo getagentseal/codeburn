@@ -2,13 +2,19 @@ import { ArchiveWriter } from './writer.js'
 import { compression } from './codec.js'
 import { archivePath } from './database.js'
 import { defaultAdapter, type ArchiveAdapter } from './adapter.js'
+import { archiveProgress, type ArchiveProgress } from './plan.js'
 
-export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapter = defaultAdapter) {
+export async function buildArchive(
+  maxSeconds = Infinity,
+  adapter: ArchiveAdapter = defaultAdapter,
+  onProgress?: (progress: ArchiveProgress, workRemained: boolean) => void,
+) {
   const started = performance.now()
   const expired = () => performance.now() - started >= maxSeconds * 1000
   const writer = new ArchiveWriter(archivePath(), adapter)
   try {
-    const { paths, changes, skipped, errors } = await adapter.plan(writer.sources)
+    const { paths, changes, skipped, errors, pending: planned, sources: plannedSources = [] } = await adapter.plan(writer.sources)
+    const pending = new Map(planned ?? [])
     const result = {
       filesFound: paths.length,
       filesRead: 0,
@@ -40,6 +46,8 @@ export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapte
         if ('error' in input) {
           endSource?.(false)
           endSource = undefined
+          const previous = planned?.get(path)
+          if (previous) pending.set(path, { ...previous, reason: 'failed' })
           errors.push(input.error)
           continue
         }
@@ -68,9 +76,13 @@ export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapte
         result.bytesRead += input.bytes
         const { frame } = input
         if (frame || last || first) writer.commit(input)
+        if (input.remaining) {
+          if (last || !planned?.get(path)?.affectedThrough) pending.set(path, input.remaining)
+        } else pending.delete(path)
+        if (last && input.remaining?.reason === 'changed') result.complete = false
         if (last && input.older) result.sourcesReread++
-        if (last && endSource) {
-          endSource(true)
+        if (last) {
+          endSource?.(true)
           endSource = undefined
         }
         if (!frame) continue
@@ -86,10 +98,12 @@ export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapte
         }
       }
     }
+    const workRemained = !result.complete && [...pending.values()].some(value => value.reason !== 'failed')
     result.complete &&= !errors.length
-    result.filesGone = writer.finish(result.complete, paths)
+    result.filesGone = writer.finish(result.complete, paths, pending)
     result.olderFormat = writer.olderFormat()
     result.seconds = (performance.now() - started) / 1000
+    onProgress?.(archiveProgress(plannedSources, writer.sources), workRemained)
     return result
   } finally {
     writer.close()

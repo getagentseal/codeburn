@@ -5,11 +5,13 @@ import { getDateRange, parseDateRangeFlags, PERIODS } from '../cli-date.js'
 import { readConfig } from '../config.js'
 import { toDateString } from '../daily-cache.js'
 import { setFlatRateModels, setFlatRateRemoved, setLocalModelSavings, setModelAliases, setPriceDiscounts, setPriceOverrides, setProxyPaths } from '../models.js'
+import { readShadowStatus } from '../shadow/stats.js'
 import { isSqliteBusyError } from '../sqlite.js'
 import { getAdapter } from './adapter.js'
 import { buildArchive } from './build.js'
 import { archivePath } from './database.js'
 import { days, show, stats } from './queries.js'
+import { shadowBoundary } from './shadow.js'
 import { verify } from './verify.js'
 
 function* jsonArray(lines: Iterable<unknown>) {
@@ -29,6 +31,7 @@ export async function run(command: string, args: string[], output: Writable = pr
     days: ['provider', 'period', 'from', 'to'],
     show: ['provider', 'session', 'turn'],
     verify: [],
+    shadow: [],
   }
   if (!Object.hasOwn(flags, command)) throw new Error('Expected build, stats, days, show or verify')
   const options = Object.fromEntries([...flags[command], 'format'].map(key => [key, { type: 'string' as const }]))
@@ -75,6 +78,10 @@ export async function run(command: string, args: string[], output: Writable = pr
       return days(db, from, to, adapter.provider)
     }
     case 'stats': return stats(db)
+    case 'shadow': {
+      const config = await readConfig()
+      return { enabled: config.experimentalArchiveShadow === true, ...readShadowStatus(), ...shadowBoundary() }
+    }
     case 'verify': return verify(db)
     case 'show': {
       if (!values.session) throw new Error('Expected --session')

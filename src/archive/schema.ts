@@ -86,12 +86,12 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 7
 
 export const factTables = ['turns', 'calls', 'tool_uses', 'edits', 'errors'] as const
 export type FactTable = typeof factTables[number]
 export const derivedTables = ['sessions', 'line_ranges', ...factTables, 'days'] as const
-export const tables = ['state', 'sources', 'frames', 'blobs', ...derivedTables] as const
+export const tables = ['state', 'sources', 'source_coverage', 'frames', 'blobs', ...derivedTables] as const
 
 const factColumns = `
   provider TEXT NOT NULL,
@@ -170,12 +170,34 @@ export const migrateV4 = `
   PRAGMA user_version = 5;
 `
 
+const sourceCoverageColumns = `(
+    id INTEGER PRIMARY KEY,
+    provider TEXT NOT NULL,
+    affected_from TEXT,
+    affected_through TEXT,
+    reason TEXT NOT NULL
+  )`
+
+export const migrateV5 = `
+  CREATE TABLE IF NOT EXISTS source_coverage ${sourceCoverageColumns};
+
+  PRAGMA user_version = 6;
+`
+
+export const migrateV6 = `
+  ALTER TABLE state ADD COLUMN step_started_at TEXT;
+  ALTER TABLE state ADD COLUMN step_completed_at TEXT;
+  PRAGMA user_version = 7;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
     provider TEXT PRIMARY KEY,
     complete INTEGER NOT NULL,
-    derivation_key TEXT
+    derivation_key TEXT,
+    step_started_at TEXT,
+    step_completed_at TEXT
   ) WITHOUT ROWID;
   CREATE TABLE sources (
     id INTEGER PRIMARY KEY,
@@ -186,6 +208,7 @@ export const schema = `
     translator_state TEXT,
     UNIQUE (provider, path)
   );
+  CREATE TABLE source_coverage ${sourceCoverageColumns};
   CREATE TABLE frames (
     id INTEGER PRIMARY KEY,
     source_id INTEGER NOT NULL REFERENCES sources,

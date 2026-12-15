@@ -7,12 +7,16 @@ import { getHeapStatistics } from 'v8'
 
 import type { Command } from 'commander'
 import { getDateRange, parseDayFlag, periodInfoFromQuery } from './cli-date.js'
-import { getConfigFilePath } from './config.js'
+import { getConfigFilePath, readConfig } from './config.js'
 import type { ParseReuseValidation } from './parser.js'
 import { SERVE_HYDRATION_ENV } from './usage-aggregator.js'
 import { suppressProjectFilterWarnings } from './project-filter-warnings.js'
 import { isPathBlocked } from './sqlite.js'
 import { codexSessionIndexFingerprint } from './codex-session-index.js'
+import type { ShadowCapture } from './shadow/capture.js'
+import { scheduleBuild, stopBuild } from './shadow/build.js'
+import { compareStatus, type ShadowSample } from './shadow/compare.js'
+import { flushComparisonsUntil } from './shadow/stats.js'
 
 // ---------------------------------------------------------------------------
 // codeburn serve --stdio: a resident query server for the desktop app.
@@ -206,6 +210,7 @@ type OutputMemoEntry = {
   output: string
   configFingerprint: string
   generation: ServeGeneration
+  shadowSample?: ShadowSample
 }
 
 /// Which derivation a response came from: a counter that advances once per
@@ -230,8 +235,9 @@ export function createOutputMemoEntry(
   output: string,
   configFingerprint: string,
   generation: ServeGeneration = { n: 0, at: new Date(0).toISOString() },
+  shadowSample?: ShadowSample,
 ): OutputMemoEntry {
-  return { createdAt: parseCompletedAt, validatedFrom: parseStartedAt, output, configFingerprint, generation }
+  return { createdAt: parseCompletedAt, validatedFrom: parseStartedAt, output, configFingerprint, generation, shadowSample }
 }
 
 /// Today's date in the local zone, `YYYY-MM-DD`.
@@ -714,7 +720,27 @@ async function startRootWatchers(): Promise<RootWatcherState | null> {
   }
 }
 
-export async function runStdioServe(buildProgram: () => Command): Promise<void> {
+export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Command): Promise<void> {
+  const config = await readConfig()
+  const shadow: ShadowCapture = { enabled: config?.experimentalArchiveShadow === true }
+  let closing = false
+  const freshProgram = (): Command => {
+    shadow.sample = undefined
+    return buildProgram(shadow)
+  }
+  const refreshShadow = (sample?: ShadowSample): void => {
+    if (shadow.enabled && !closing) {
+      if (!scheduleBuild()) shadow.enabled = false
+    }
+    if (!shadow.enabled || closing) stopBuild()
+    if (shadow.enabled && sample) {
+      try {
+        compareStatus(sample)
+      } catch {
+        // The reply is already on the wire. Diagnostics must never send a second frame.
+      }
+    }
+  }
   // Every stderr write becomes a progress frame below, so the project-filter
   // warning has to stay quiet for the life of this process.
   suppressProjectFilterWarnings()
@@ -790,6 +816,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
   const protocolWrite = process.stdout.write.bind(process.stdout)
   const write = (value: unknown): void => { protocolWrite(JSON.stringify(value) + '\n') }
   write({ ready: true, pid: process.pid })
+  const startupShadowTimer = shadow.enabled ? setTimeout(() => refreshShadow(), 100).unref() : undefined
 
   // What this resident child costs, riding along on the answers it already
   // sends. The desktop app cannot measure it: serve is a plain CLI child, so it
@@ -893,18 +920,19 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
           startProgressKeepalive()
           const startedAt = Date.now()
           try {
-            const { output, code } = await runCaptured(buildProgram, args, beat)
+            const { output, code } = await runCaptured(freshProgram, args, beat)
             const fingerprint = await getConfigFingerprint()
             // Memoized so the poll that follows the fill answers instantly with
             // the converged payload instead of re-deriving it.
             if (code === 0 && fingerprint !== null) {
-              outputMemo.set(outputMemoKey(args), createOutputMemoEntry(startedAt, Date.now(), output, fingerprint, { n: ++generationCounter, at: new Date().toISOString() }))
+              outputMemo.set(outputMemoKey(args), createOutputMemoEntry(startedAt, Date.now(), output, fingerprint, { n: ++generationCounter, at: new Date().toISOString() }, shadow.sample))
             }
           } catch {
             // Best effort. A failed fill leaves the cache incomplete, which is
             // exactly the state the next cold start knows how to resume from.
           } finally {
             stopProgressKeepalive()
+            refreshShadow()
           }
         }
         // The cold start's whole product is on disk: the daily cache holds the
@@ -951,6 +979,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         write({ id: request.id, ok: false, refused: true, error: 'command not served' })
         return
       }
+      clearTimeout(startupShadowTimer)
       const configFingerprint = await getConfigFingerprint()
       if (observedConfigFingerprint !== undefined && configFingerprint !== observedConfigFingerprint) {
         outputMemo.clear()
@@ -969,6 +998,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         && rootReuseValidation?.(memoHit.validatedFrom) === 'clean'
       ) {
         write({ id: request.id, ok: true, output: memoHit.output, generation: memoHit.generation, usage: serveUsage() })
+        refreshShadow(memoHit.shadowSample)
         return
       }
       // Progressive cold start (#1110): on a cold cache the menubar payload is
@@ -998,10 +1028,11 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
       await shedIfPressured(startHeapFraction(request.args))
       const { startProgressKeepalive, stopProgressKeepalive, withColdFirstPaintFloor } = await import('./parser.js')
       startProgressKeepalive()
+      let servedSample: ShadowSample | undefined
       try {
         const parseStartedAt = Date.now()
         const run = () => runCaptured(
-          buildProgram,
+          freshProgram,
           request.args,
           progress => write({ id: request.id, progress }),
         )
@@ -1032,13 +1063,14 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
           // Any future debounce must either be bypassed in serve too or
           // surface a count like `deferredFiles` for this gate.
           if (configFingerprint !== null && deferredFiles === 0) {
-            outputMemo.set(memoKey, createOutputMemoEntry(parseStartedAt, Date.now(), output, configFingerprint, generation))
+            outputMemo.set(memoKey, createOutputMemoEntry(parseStartedAt, Date.now(), output, configFingerprint, generation, shadow.sample))
           }
           if (outputMemo.size > 32) {
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
             if (oldest) outputMemo.delete(oldest[0])
           }
           write({ id: request.id, ok: true, output, generation, usage: serveUsage() })
+          servedSample = shadow.sample
           if (deferredFiles > 0) scheduleBackgroundFill(request.args)
         }
         else write({ id: request.id, ok: false, error: `exit ${code}`, output })
@@ -1046,6 +1078,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         write({ id: request.id, ok: false, error: err instanceof Error ? err.message : String(err) })
       } finally {
         stopProgressKeepalive()
+        refreshShadow(servedSample)
       }
       await shedIfPressured()
     }).finally(() => {
@@ -1064,6 +1097,9 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
   try {
     await transportClosed
   } finally {
+    closing = true
+    clearTimeout(startupShadowTimer)
+    stopBuild()
     rl.close()
     // Drain the in-flight request BEFORE returning. The caller exits the process
     // once this resolves, and runCaptured() has process.exit monkeypatched into
@@ -1080,6 +1116,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
     let drainTimer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([queue, new Promise<void>(resolve => { drainTimer = setTimeout(resolve, drainMs) })])
     clearTimeout(drainTimer)
+    await flushComparisonsUntil(performance.now() + drainMs)
     // Publish whatever the coalescing window still holds. Bounded for the same
     // reason the drain is, and non-fatal: an unpublished window costs the next
     // start a re-parse of those appends, never a wrong number.

@@ -71,6 +71,8 @@ export const downgradeSources = `
 `
 
 export function downgradeFrames(db: DatabaseSync, path: string) {
+  db.exec('ALTER TABLE state DROP COLUMN step_started_at; ALTER TABLE state DROP COLUMN step_completed_at')
+  db.exec('DROP TABLE IF EXISTS source_coverage')
   db.exec('ALTER TABLE frames ADD COLUMN data BLOB')
   const rows = db.prepare('SELECT id, file_offset, file_bytes FROM frames').all()
   if (rows.length) {

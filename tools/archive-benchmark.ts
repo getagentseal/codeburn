@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
 import { availableParallelism } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { CLEARED, REDIRECTED } from '../tests/setup/env-isolation-vars.js'
 
 const cache = resolve('.cache')
+const cli = resolve('dist/cli.js')
+const quietWatch = process.argv.includes('--quiet-watch')
 mkdirSync(cache, { recursive: true })
 const corpus = process.argv[2] === '--measure' ? JSON.parse(process.argv[3]) : undefined
 const root = corpus?.root ?? mkdtempSync(join(cache, 'archive-bench-'))
+const stateRoot = join(dirname(root), basename(root) + '-shadow-state')
 for (const name of CLEARED) delete process.env[name]
 for (const name of REDIRECTED) process.env[name] = root
 Object.assign(process.env, {
@@ -96,7 +100,8 @@ function prepare() {
   generate('large-a', 64_000_000)
   generate('large-b', 32_000_000)
   for (let i = 3; i < 10_000; i++) appendFileSync(join(project, i + '.jsonl'), session(String(i), false))
-  return { root, mainBytes, lines, serial, dumps, dumpBytes }
+  const bytes = readdirSync(project).reduce((sum, name) => sum + statSync(join(project, name)).size, 0)
+  return { root, mainBytes, bytes, lines, serial, dumps, dumpBytes }
 }
 
 async function run(input: ReturnType<typeof prepare>) {
@@ -143,12 +148,151 @@ async function run(input: ReturnType<typeof prepare>) {
   console.log({ unchangedSeconds: warm.seconds, appendSeconds: append.seconds, daysSeconds, calls: result.totals.calls })
 }
 
+const statusArgs = ['status', '--provider', 'claude', '--format', 'menubar-json', '--period', '30days']
+const helperProbe = (path: string) => `
+  import { appendFileSync } from 'node:fs'
+  import fs from 'node:fs'
+  import { syncBuiltinESMExports } from 'node:module'
+  import { isMainThread } from 'node:worker_threads'
+  if (${quietWatch}) {
+    fs.watch = () => ({ on() {}, close() {} })
+    syncBuiltinESMExports()
+  }
+  const file = ${JSON.stringify(path)}
+  const script = process.argv[1] ?? ''
+  const kind = script.endsWith('/build-child.js') ? 'helper' : process.env.CODEBURN_BENCHMARK_PROCESS === 'cli' && script.endsWith('/cli.js') ? 'cli' : undefined
+  const started = performance.now()
+  const startedAt = Date.now()
+  if (isMainThread && kind) process.on('exit', () => appendFileSync(file, JSON.stringify({ kind, seconds: (performance.now() - started) / 1000, startedAt, endedAt: Date.now(), cpuSeconds: (process.resourceUsage().userCPUTime + process.resourceUsage().systemCPUTime) / 1e6, peakRssMiB: process.resourceUsage().maxRSS / 1024 }) + '\\n'))
+`
+
+async function coldServe(env: NodeJS.ProcessEnv) {
+  const child = spawn(process.execPath, [cli, 'serve', '--stdio'], { env, stdio: ['pipe', 'pipe', 'inherit'] })
+  const exited = once(child, 'exit')
+  const lines = (await import('node:readline')).createInterface({ input: child.stdout! })[Symbol.asyncIterator]()
+  try {
+    assert(JSON.parse((await lines.next()).value!).ready)
+    const started = performance.now()
+    child.stdin!.write(JSON.stringify({ id: 1, args: statusArgs }) + '\n')
+    let reply: any
+    do { reply = JSON.parse((await lines.next()).value!) } while ('progress' in reply)
+    assert(reply.ok && reply.id === 1)
+    return performance.now() - started
+  } finally {
+    child.stdin!.end()
+    await exited
+  }
+}
+
+async function background(input: ReturnType<typeof prepare>) {
+  const config = join(root, '.config', 'codeburn')
+  const probeFile = join(root, 'benchmark-processes.jsonl')
+  mkdirSync(config, { recursive: true })
+  const probe = 'data:text/javascript,' + encodeURIComponent(helperProbe(probeFile))
+  writeFileSync(join(config, 'config.json'), JSON.stringify({ experimentalArchiveShadow: false }))
+  const cacheDir = join(stateRoot, 'cache-on')
+  const preload = [process.env.NODE_OPTIONS, '--import=' + probe].filter(Boolean).join(' ')
+  const coldNoShadowMs = await coldServe({ ...process.env, CODEBURN_CACHE_DIR: cacheDir, NODE_OPTIONS: preload })
+  assert(!existsSync(join(cacheDir, 'archive')), 'cold status unexpectedly created an archive')
+  writeFileSync(join(config, 'config.json'), JSON.stringify({ experimentalArchiveShadow: true }))
+  const coldShadowMs = await coldServe({ ...process.env, CODEBURN_CACHE_DIR: join(stateRoot, 'cache-cold-shadow'), NODE_OPTIONS: preload })
+  process.env.CODEBURN_CACHE_DIR = cacheDir
+  const { readShadowStatus } = await import('../src/shadow/stats.js')
+  const env = { ...process.env, CODEBURN_CACHE_DIR: cacheDir, CODEBURN_BENCHMARK_PROCESS: 'serve', NODE_OPTIONS: preload }
+  const fillStartedAt = Date.now()
+  const child = spawn(process.execPath, [cli, 'serve', '--stdio'], { env, stdio: ['pipe', 'pipe', 'inherit'] })
+  const exited = once(child, 'exit')
+  const lines = (await import('node:readline')).createInterface({ input: child.stdout! })[Symbol.asyncIterator]()
+  const request = async (id: number) => {
+    const started = performance.now()
+    child.stdin!.write(JSON.stringify({ id, args: statusArgs }) + '\n')
+    let reply: any
+    do { reply = JSON.parse((await lines.next()).value!) } while ('progress' in reply)
+    assert(reply.ok && reply.id === id)
+    return { reply, ms: performance.now() - started }
+  }
+  try {
+    assert(JSON.parse((await lines.next()).value!).ready)
+    const cold = await request(1)
+    let generation = cold.reply.generation.n
+    let id = 2
+    const memoized: number[] = []
+    let stats = readShadowStatus()
+    while (!stats.lastBuild?.complete) {
+      const current = await request(id++)
+      if (current.reply.generation.n === generation) memoized.push(current.ms)
+      else generation = current.reply.generation.n
+      await new Promise(resolve => setTimeout(resolve, 20))
+      stats = readShadowStatus()
+      assert(Date.now() - fillStartedAt < 300_000, 'background archive build timed out')
+    }
+    const readProcesses = () => {
+      try {
+        return readFileSync(probeFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+      } catch {
+        return []
+      }
+    }
+    let processes = readProcesses()
+    const deadline = Date.now() + 1000
+    const lastBuildAt = Date.parse(stats.lastBuild.time)
+    while (!processes.some(process => process.kind === 'helper'
+      && process.startedAt >= fillStartedAt && process.endedAt >= lastBuildAt) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      processes = readProcesses()
+    }
+    const timedProcesses = processes.filter(process => process.startedAt >= fillStartedAt)
+    const lastHelper = timedProcesses.filter(process => process.kind === 'helper').at(-1)
+    assert(lastHelper, 'background helper did not report an exit')
+    return {
+      coldNoShadowMs, coldShadowMs, fillMs: lastHelper.endedAt - fillStartedAt,
+      worstMemoizedMs: memoized.length ? Math.max(...memoized) : null,
+      memoizedSamples: memoized.length, helper: stats.lastBuild, processes: timedProcesses,
+      corpus: { bytes: input.bytes, lines: input.lines },
+    }
+  } finally {
+    child.stdin!.end()
+    await exited
+  }
+}
+
+async function cliBuild() {
+  const probeFile = join(root, 'benchmark-cli.jsonl')
+  const probe = 'data:text/javascript,' + encodeURIComponent(helperProbe(probeFile))
+  const env = {
+    ...process.env, CODEBURN_CACHE_DIR: join(stateRoot, 'cache-cli'),
+    CODEBURN_BENCHMARK_PROCESS: 'cli',
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + probe].filter(Boolean).join(' '),
+  }
+  const started = performance.now()
+  const child = spawn(process.execPath, [cli, 'archive', 'build', '--provider', 'claude', '--format', 'json'], { env, stdio: ['ignore', 'ignore', 'inherit'] })
+  const [code] = await once(child, 'exit') as [number | null]
+  assert.equal(code, 0)
+  const processes = readFileSync(probeFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  return { ...processes[0], seconds: (performance.now() - started) / 1000 }
+}
+
 if (corpus) {
-  await run(corpus)
+  if (process.argv.includes('--background')) {
+    try {
+      const helper = await background(corpus)
+      const cli = await cliBuild()
+      console.log(JSON.stringify({ background: helper, cli }))
+    } finally {
+      rmSync(stateRoot, { force: true, recursive: true })
+    }
+  } else {
+    await run(corpus)
+  }
 } else {
   try {
     // Keep the generator's heap and RSS high-water mark out of the builder measurement.
-    execFileSync(process.execPath, [...process.execArgv, process.argv[1], '--measure', JSON.stringify(prepare())], { stdio: 'inherit' })
+    const childArgs = [
+      ...process.execArgv, process.argv[1], '--measure', JSON.stringify(prepare()),
+      ...(process.argv.includes('--background') ? ['--background'] : []),
+      ...(quietWatch ? ['--quiet-watch'] : []),
+    ]
+    execFileSync(process.execPath, childArgs, { stdio: 'inherit' })
   } finally {
     rmSync(root, { force: true, recursive: true })
   }

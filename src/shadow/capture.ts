@@ -1,0 +1,23 @@
+import type { DailyEntry } from '../daily-cache.js'
+import type { AggregateOpts } from '../usage-aggregator.js'
+import type { ShadowDay, ShadowSample } from './compare.js'
+
+export type ShadowCapture = { enabled: boolean; sample?: ShadowSample }
+
+export function captureDays(
+  days: readonly DailyEntry[], from: string, to: string, opts: AggregateOpts, complete: boolean,
+): ShadowSample {
+  let skipReason: string | undefined
+  if (opts.claudeConfigSourceId) skipReason = 'source-filter'
+  else if (opts.provider && opts.provider !== 'all' && opts.provider !== 'claude') skipReason = 'unsupported-provider'
+  else if (opts.project?.length || opts.exclude?.length) skipReason = 'project-filter'
+  else if (!complete) skipReason = 'product-incomplete'
+
+  const productDays: ShadowDay[] = []
+  for (const { date, providers } of days) {
+    if (!providers.claude) continue
+    const { calls, cost, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = providers.claude
+    productDays.push({ date, calls, cost, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens })
+  }
+  return { productDays, from, to, selected: opts.daysSelection?.days, skipReason }
+}
