@@ -18,7 +18,12 @@ if (major < 22 || (major === 22 && minor < 15)) {
 // imported because React reads NODE_ENV at module load.
 if (!process.env.NODE_ENV) process.env.NODE_ENV = 'production'
 
-import('./main.js').catch((err) => {
+const entry = process.argv[2] === 'archive'
+  ? import('./archive/cli.js').then(({ main }) => main(process.argv.slice(3)).then(status => {
+      if (status) process.exitCode = status
+    }))
+  : import('./main.js')
+entry.catch((err) => {
   process.stderr.write(String(err?.message ?? err) + '\n')
   process.exit(1)
 })

@@ -1,0 +1,72 @@
+import { dateKey } from '../day-aggregator.js'
+import type { DiscoveryClaims } from './derive.js'
+import type { ArchiveTranslator } from './adapter.js'
+import type { SourceRow, Fact, Session } from './schema.js'
+import type { prepareSql } from './commit-sql.js'
+
+export class Indexer {
+  constructor(
+    private readonly sql: ReturnType<typeof prepareSql>,
+    private readonly counts: Record<string, number>,
+    private readonly version: number,
+    private previousFrame: number | undefined,
+    public claims?: DiscoveryClaims,
+  ) {}
+
+  write(source: SourceRow, frameId: number, filterVersion: number, translator: ArchiveTranslator, events: unknown[]) {
+    const previousFrame = this.previousFrame ??= frameId - 1
+    const { sql, counts } = this
+    const { provider, id: source_id } = source
+    const sessions = new Map<string, Session>()
+    const lines = translator.translate(events, group_id => {
+      if (this.claims && !this.claims.replace(group_id)) return null
+      const removed = sql.replaceCalls.all({ provider, source_id, group_id })
+      for (const row of removed) if (Number(row.frame_id) > previousFrame) counts.calls--
+      return removed[0]?.timestamp as string | null
+    })
+    let start = 0
+    let position = 0
+    let current: Session | undefined
+    function flushRange() {
+      if (!current) return
+      sql.range.run({ provider, frame_id: frameId, position: start, length: position - start,
+        session_id: current.session_id, turn_number: current.turn_number })
+      counts.line_ranges++
+      start = position
+    }
+    for (const line of lines) {
+      const { sessionId: session_id, turn: turn_number, timestamp } = line
+      if (current?.session_id !== session_id || current.turn_number !== turn_number) {
+        flushRange()
+        current = { source_id, session_id, turn_number, anchor: line.anchor }
+        sessions.set(session_id, current)
+      }
+      current.anchor = line.anchor
+      const fact: Fact = { provider, source_id, session_id, turn_number, frame_id: frameId, position,
+        filter_version: filterVersion, translator_version: this.version, timestamp, event_id: null }
+      if (line.promptId !== undefined) sql.turn({ ...fact, event_id: line.promptId }, this.claims?.claim('turns', line.promptId))
+      if (line.calls?.length) {
+        const anchor = timestamp && Number.isFinite(Date.parse(timestamp)) ? timestamp : line.anchor
+        const date = anchor && Number.isFinite(Date.parse(anchor)) ? dateKey(anchor) : null
+        const groups = this.claims && line.calls.length > 1 ? new Map<string, number>() : undefined
+        for (const call of line.calls) {
+          const group_id = line.groupId ?? call.event_id
+          const counted = group_id === null ? 1 : groups?.get(group_id) ?? this.claims?.claim('calls', group_id)
+          if (groups && group_id !== null) groups.set(group_id, counted!)
+          sql.call({ ...fact, ...call, group_id, cwd: line.cwd ?? null, date }, counted)
+        }
+      }
+      for (const tool of line.tools ?? []) sql.tool({ ...fact, ...tool }, this.claims?.claim('tool_uses', tool.event_id))
+      for (const edit of line.edits ?? []) sql.edit({ ...fact, event_id: edit.event_id, path: edit.path }, this.claims?.claim('edits', edit.event_id))
+      for (const error of line.errors ?? []) sql.error({ ...fact, ...error }, this.claims?.claim('errors', error.event_id))
+      if (this.claims?.exhausted) this.claims = undefined
+      position++
+    }
+    if (position !== events.length) throw new Error('Expected one translation per archived line')
+    flushRange()
+    for (const session of sessions.values()) {
+      sql.session.run({ ...session, provider })
+      counts.sessions += Number(sql.writtenSession.run({ source_id, session_id: session.session_id }).changes)
+    }
+  }
+}

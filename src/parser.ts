@@ -3131,7 +3131,7 @@ async function canonicalizeProviderCallProject(call: ParsedProviderCall): Promis
   }
 }
 
-function apiCallToCachedCall(call: ParsedApiCall): CachedCall {
+export function apiCallToCachedCall(call: ParsedApiCall): CachedCall {
   return {
     provider: call.provider,
     model: call.model,

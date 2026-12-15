@@ -1,0 +1,127 @@
+# Archive internals
+
+An archive consists of `archive.sqlite` and `archive.sqlite.frames` in the
+archive cache directory. Keep them together. The SQLite database holds the
+frame index, shared blobs, source checkpoints and query tables. Each nonempty
+frame occupies one independently compressed range of the second file.
+
+## Module map
+
+| Modules | Responsibility |
+| --- | --- |
+| `cli`, `build` | Parse experimental commands, run a build and report progress and errors. |
+| `adapter`, `translate` | Register tools, extract compact events and translate them in source order. |
+| `plan`, `window`, `read` | Discover changed JSONL tails, split reads at newlines and assemble frames. |
+| `pipeline`, `worker` | Dispatch bounded batches and deliver results in discovery order. |
+| `filter`, `images`, `secrets` | Drop request dumps, stub images and file reads, trim output, remove signatures, share boilerplate and redact secrets. |
+| `codec`, `frame-file` | Compress, append, locate and decode frame bytes. |
+| `schema`, `database` | Define typed rows, run migrations, acquire the writer lock and open read snapshots. |
+| `writer`, `commit-sql`, `indexer`, `derive` | Commit checkpoints, write facts and pointers, assign ownership and maintain daily totals. |
+| `queries`, `replay`, `verify` | Query snapshots, rebuild derived tables and check stored rows against an independent replay. |
+
+## Adding a tool
+
+Implement `ArchiveAdapter` and register it in `adapters`. Give the tool a
+stable provider name, version numbers and filter rule names. The provider
+scopes source identities, event ownership, totals and derivation state.
+
+1. `plan` receives this provider's saved sources. Return discovery order,
+   skipped count, errors and an ordered stream of changes. Keep each source's
+   changes contiguous. Mark its first and last changes and set `reset` on
+   the first if previous frames should be superseded. Report a read failure
+   as an error change so the build can discard that source's partial writes.
+2. Encode the resume position as an opaque string. The adapter decides how
+   to read after it. Frame ranges are contiguous logical positions starting
+   at zero. Implement `validCursor` to check a checkpoint against a range end.
+   A list can encode its next integer index. For JSONL, reuse `planFiles`
+   and `validFileCursor`. The file cursor holds a device/inode fingerprint,
+   the last complete newline offset and observed size. A change of identity
+   or a smaller size resets the source. An unchanged partial line waits for
+   growth without reopening the log. Vanished sources keep their existing
+   rows and discovery ranks.
+3. Produce filtered JSON records, metrics, blob references and one compact
+   event per kept record. `extract` runs on the filtered object during both
+   import and replay. A `JsonlAdapter` supplies discovery, fast drop detection,
+   a window-local filter and a test for dependencies on earlier windows.
+   A filter may set `unchanged` when the original UTF-8 bytes are safe to
+   archive verbatim. The encoder then uses them directly. Otherwise supply
+   `serialized` for kept records or omit both fields to drop the record.
+4. Create one translator per source, restoring its serialized state unless
+   resetting. Pass that same translator with every change for the source.
+   Its `translate` method consumes compact events in order and yields one
+   `IndexedLine` per archived record. Preserve unknown facts as null. Use
+   `serialize` to save deterministic state sufficient to resume at the next
+   record. Claude saves the current session, per-session turn and time anchor,
+   carried working directory and read paths. A copied result can refer to an
+   already completed read.
+5. Call IDs default to the event ID. A translator can specify a common
+   `groupId` for several calls on one line. Same-key calls at the same
+   pointer share ownership. To correct a group, invoke `replace` before
+   yielding the replacement. It removes that source's previous group and
+   returns its timestamp. Claude uses this to preserve the first date of
+   a streamed message and to replace advisor usage alongside its parent.
+
+See `tests/archive-adapters.test.ts` for a JSONL tool that records models
+and usage separately and a list-backed tool that uses integer positions.
+
+## Workers and second reads
+
+The JSONL planner batches up to 32 windows or 2 MiB of nominal input.
+A window may extend through the next newline. Workers filter, extract compact
+events and compress independently. The main thread reduces results in order.
+The pool reserves one core for the main thread and budgets one worker per
+8 MiB of input and 256 MiB of available memory. Fewer than two workers
+means a local read. At eight workers, reusable input buffers take about
+8 × 3 MiB and queued replies at most 8 × 8 MiB. The pool requests a 2 MiB
+young generation per worker. The active reply and its decoded objects,
+other heap allocations, compression buffers and SQLite add to that budget.
+
+The reader checks the preceding byte at a window boundary and scans ahead
+for the end of a split record. It may read that tail again to assemble the
+record. A split record over 1 MiB that cannot be dropped cheaply runs locally
+when its turn arrives. Records over 64 MiB including the newline are skipped
+and reported in `oversizedLines` and `bytesSkipped` unless dropped by a rule.
+A batch whose serialized reply exceeds its slot is read again locally.
+If a speculative filter lacked a dependency that an earlier window supplied,
+the adapter requests a second read with the source translator's context.
+This lets a tool result resolve a file read from an earlier build.
+
+Frames without kept lines occupy zero bytes. Statistics estimate compressed
+bytes by kind and rule from each group's share of retained bytes. Frame
+totals are exact.
+
+## Commit, ownership and recovery
+
+SQLite WAL readers use snapshots. The writer holds `BEGIN IMMEDIATE` while
+planning and writing. A new archive first publishes its empty schema.
+Multi-window sources use a savepoint. A read or JSON error rolls back that
+source and truncates its uncommitted frame bytes. A timed stop checkpoints
+the complete prefix and marks the build incomplete. A worker or database
+failure aborts the transaction. The writer flushes frame bytes before
+committing their locations, cursors and translator states together. The next
+writer discards any uncommitted tail left by an interrupted build.
+
+The earliest source in discovery order owns an ID. Missing IDs always count.
+On first import the writer tracks claims in memory. It charges 128 bytes
+plus two bytes per ID character against a 64 MiB budget. After exhaustion
+or source rollback, SQL resolves ownership from surviving rows. Later builds
+track changed identities and days. A discovery reorder reranks all identities
+for that provider.
+
+## Versions and replay
+
+`schema.ts` defines SQLite's user version. Only builds migrate old archives.
+Version 4 moves file fields into cursors and adds translator checkpoints.
+Version 5 moves compressed bytes into the frame file. A layout migration
+alone need not change derived data.
+
+Bump the adapter's filter version for filtering changes and translator
+version for changed facts or checkpoint formats. Each frame retains its
+original filter version. Each fact carries both versions. The derivation
+key includes provider, both versions, pricing configuration and time zone.
+A changed key or missing checkpoint rebuilds the selected provider's
+derived tables and translator states from active frames **before** planning
+new tails, including for vanished sources. Replay uses the stored filtered
+records without filtering them again. Verification also decodes superseded
+frames and compares reconstructed checkpoints, pointers and facts with the
+read snapshot.
