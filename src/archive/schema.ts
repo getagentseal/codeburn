@@ -100,7 +100,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 13
+export const SCHEMA_VERSION = 14
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -285,22 +285,23 @@ export const migrateV11 = `
   PRAGMA user_version = 12;
 `
 
-export const migrateV12 = `
+export const migrateV13 = `
   CREATE TABLE IF NOT EXISTS status_sources (
     source_id INTEGER PRIMARY KEY REFERENCES sources,
-    metadata TEXT
+    metadata TEXT,
+    resume BLOB
   );
   CREATE TABLE IF NOT EXISTS status_days (
     date TEXT NOT NULL,
     source_id INTEGER NOT NULL REFERENCES sources,
-    open INTEGER NOT NULL,
+    first_turn INTEGER NOT NULL,
     dimension TEXT NOT NULL,
     name TEXT NOT NULL,
     position INTEGER NOT NULL,
     facts TEXT NOT NULL,
-    PRIMARY KEY (date, dimension, name, source_id, open)
+    PRIMARY KEY (date, dimension, name, source_id, first_turn)
   ) WITHOUT ROWID;
-  CREATE INDEX IF NOT EXISTS status_days_source ON status_days(source_id);
+  CREATE INDEX IF NOT EXISTS status_days_source ON status_days(source_id, first_turn);
   CREATE TABLE IF NOT EXISTS status_turns (
     source_id INTEGER NOT NULL REFERENCES sources,
     first_day TEXT NOT NULL,
@@ -311,7 +312,7 @@ export const migrateV12 = `
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS status_turns_date ON status_turns(first_day);
   CREATE INDEX IF NOT EXISTS status_turns_span ON status_turns(last_day) WHERE first_day<>last_day;
-  PRAGMA user_version = 13;
+  PRAGMA user_version = 14;
 `
 
 export const schema = `
@@ -410,5 +411,5 @@ export const schema = `
     cacheWriteTokens INTEGER NOT NULL,
     PRIMARY KEY (provider, date)
   ) WITHOUT ROWID;${accountsTable}
-  ${migrateV12}
+  ${migrateV13}
 `

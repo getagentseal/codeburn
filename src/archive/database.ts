@@ -5,7 +5,7 @@ import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameReader, FrameWriter } from './frame-file.js'
-import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV12, SCHEMA_VERSION, schema, tablesBefore, type FrameRow } from './schema.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, statusTables, SCHEMA_VERSION, schema, tablesBefore, type FrameRow } from './schema.js'
 
 function backfillLastStoredAt(db: DatabaseSync, path: string) {
   const reader = new FrameReader(path)
@@ -116,7 +116,11 @@ export function openWriter(path: string) {
       if (version <= 9) db.exec(migrateV9)
       if (version <= 10) db.exec(migrateV10)
       if (version <= 11) db.exec(migrateV11)
-      if (version <= 12) db.exec(migrateV12)
+      if (version <= 13) {
+        // Only the status projection changed. Keep the translated facts and immutable frame inputs.
+        for (const table of statusTables) db.exec(`DROP TABLE IF EXISTS ${table}`)
+        db.exec(migrateV13)
+      }
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
       }

@@ -86,7 +86,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
   const tails = new Map<string, FileFingerprint>()
   const recent = new Map<string, FileFingerprint>()
   const inactive = new Map<string, FileFingerprint>()
-  const additions = new Map<number, { days: StatusDay[]; replacesOpen: boolean }>()
+  const additions = new Map<number, { days: StatusDay[]; replaceFrom?: number }>()
   const seen = new Set<string>()
   let next = 0
   for (const path of paths) {
@@ -158,7 +158,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
       Object.assign(carry, replacesOpen ? meta?.before : meta?.after)
       live.tail = classify(turns, carry.branch)
       const days = await sourceDays(path, { ...file, turns }, live.tail, !!live.closed, carry)
-      additions.set(id, { days, replacesOpen })
+      additions.set(id, { days, replaceFrom: replacesOpen ? closed : undefined })
     }
     if (meta?.hasEntries || live.tail) active.set(id, live)
   }

@@ -5,14 +5,14 @@ const dimensions = ['models', 'categories', 'projects', 'byProject', 'byCategory
 type Dimension = typeof dimensions[number]
 
 export function dayWriter(db: DatabaseSync) {
-  const write = db.prepare(`INSERT INTO status_days (date, source_id, open, dimension, name, position, facts)
-    VALUES ($date, $source_id, $open, $dimension, $name, $position, $facts)`)
-  return (source_id: number, open: number, days: StatusDay[]) => {
+  const write = db.prepare(`INSERT INTO status_days (date, source_id, first_turn, dimension, name, position, facts)
+    VALUES ($date, $source_id, $first_turn, $dimension, $name, $position, $facts)`)
+  return (source_id: number, first_turn: number, days: StatusDay[]) => {
     let count = 0
     for (const day of days) {
       const { date, providers, ...base } = day
       const put = (dimension: string, name: string, value: unknown) => {
-        write.run({ date, source_id, open, dimension, name, position: count, facts: JSON.stringify(value) })
+        write.run({ date, source_id, first_turn, dimension, name, position: count, facts: JSON.stringify(value) })
         count++
       }
       for (const key of dimensions) {
@@ -26,15 +26,15 @@ export function dayWriter(db: DatabaseSync) {
 }
 
 export function readStatusDays(
-  db: DatabaseSync, active: Set<number>, tails: Map<number, { days: StatusDay[]; replacesOpen: boolean }>, from: string, to: string,
+  db: DatabaseSync, active: Set<number>, tails: Map<number, { days: StatusDay[]; replaceFrom?: number }>, from: string, to: string,
 ) {
   const sources = new Map<number, StatusDay[]>()
   const rows = db.prepare(`SELECT * FROM status_days WHERE date BETWEEN $from AND $to
-    ORDER BY date, source_id, open, dimension, position`)
+    ORDER BY date, source_id, first_turn, dimension, position`)
   let day: StatusDay
   for (const row of rows.iterate({ from, to })) {
     const id = Number(row.source_id)
-    if (!active.has(id) || (row.open && tails.get(id)?.replacesOpen)) continue
+    if (!active.has(id) || Number(row.first_turn) >= (tails.get(id)?.replaceFrom ?? Infinity)) continue
     const value = JSON.parse(String(row.facts))
     if (row.dimension === '') {
       const { provider, ...totals } = value

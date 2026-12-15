@@ -115,7 +115,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
       const subset = open ? turns.slice(closed) : turns.slice(0, closed)
       if (!subset.length) continue
       const days = await sourceDays(String(row.path), { ...file, turns: subset }, derived, !!open && !!closed, open ? metadata.before : undefined)
-      counts.status_days += writeDays(id, open, days)
+      counts.status_days += writeDays(id, open ? closed : 0, days)
     }
     save.run({ id, metadata: JSON.stringify(metadata) })
   }
