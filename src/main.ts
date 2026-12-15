@@ -1,5 +1,5 @@
 import { isAbsolute, resolve as resolvePath } from 'path'
-import { Command, Option } from 'commander'
+import { Command, Option, type OptionValues } from 'commander'
 import { installMenubarApp, uninstallMenubarApp } from './menubar-installer.js'
 import { COMPONENTS, defaultUpdateDeps, runUpdate, type Component } from './update.js'
 import { exportCsv, exportJson, type PeriodExport } from './export.js'
@@ -8,7 +8,7 @@ import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { getVercelGatewayApiKey } from './providers/vercel-gateway.js'
 import { BILLING_FILTER_VALUES, ROUTE_FILTER_VALUES, filterProjectsByBillingRoute } from './billing-filter.js'
-import { AGGREGATE_ONLY_PROVIDER, aggregateOnlyCostUSD, excludesAggregateOnlyProviders, parseAllSessions, filterProjectsByIdentity, filterProjectsByName, filterProjectsByDateRange, mergeProjectSplits, clearSessionCache, setInteractiveScanUI, computeCorpusFingerprint, isSessionHydrationComplete, startProgressKeepalive, stopProgressKeepalive, withLoadWindow, setExactProjectPaths } from './parser.js'
+import { AGGREGATE_ONLY_PROVIDER, aggregateOnlyCostUSD, excludesAggregateOnlyProviders, parseAllSessions, filterProjectsByIdentity, filterProjectsByName, filterProjectsByDateRange, mergeProjectSplits, clearSessionCache, setInteractiveScanUI, computeCorpusFingerprint, isSessionHydrationComplete, startProgressKeepalive, stopProgressKeepalive, withLoadWindow, withArchiveRead, setExactProjectPaths } from './parser.js'
 import { allProviderNames, getAllProviders, safeDiscoverSessions } from './providers/index.js'
 import { getProvider } from './providers/index.js'
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
@@ -23,7 +23,7 @@ import { behavioralCallWeight } from './behavioral-weight.js'
 import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory } from './types.js'
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
-import type { ShadowCapture } from './shadow/capture.js'
+import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
@@ -613,7 +613,7 @@ program.hook('preAction', async (thisCommand) => {
   setProxyPaths(config.proxyPaths ?? [])
   setProjectLinks(config.projectLinks)
   setIncludeGatewayInTotals(config.includeGatewayInTotals === true)
-  if (shadow) shadow.enabled = config.experimentalArchiveShadow === true
+  if (shadow) Object.assign(shadow, shadowSettings(config))
   if (thisCommand.opts<{ verbose?: boolean }>().verbose) {
     process.env['CODEBURN_VERBOSE'] = '1'
   }
@@ -1325,6 +1325,20 @@ program
       process.exit(1)
     }
     await loadPricing()
+    if (!shadow?.readEnabled) return renderStatus(opts, shadow)
+    if (opts.provider !== 'all' && opts.provider !== 'claude') shadow.read = { reason: 'unsupported-provider' }
+    else if (opts.scope === 'combined') shadow.read = { reason: 'combined' }
+    else if (opts.format === 'terminal') shadow.read = { reason: 'terminal' }
+    else if (opts.format === 'menubar-json' && opts.optimize !== false) shadow.read = { reason: 'optimize' }
+    else {
+      const result = await withArchiveRead(() => renderStatus(opts))
+      shadow.read = result
+      if ('version' in result) return
+    }
+    await renderStatus(opts)
+  })
+
+async function renderStatus(opts: OptionValues, shadow?: ShadowCapture) {
     const pf = opts.provider
     const fp = (p: ProjectSummary[]) => filterProjectsByName(p, opts.project, opts.exclude)
     if (opts.format === 'menubar-json') {
@@ -1558,7 +1572,7 @@ program
       today: { cost: todayDurable.data.cost, calls: todayDurable.data.calls },
       month: { cost: monthDurable.data.cost, calls: monthDurable.data.calls },
     }))
-  })
+}
 
 program
   .command('today')

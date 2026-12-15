@@ -1,0 +1,85 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { expect, it, vi } from 'vitest'
+import { getConfigFilePath } from '../src/config.js'
+import { shadowDirectory } from '../src/shadow/diagnostics.js'
+import { comparePayload } from '../src/shadow/sample.js'
+import { readShadowStatus } from '../src/shadow/stats.js'
+import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+
+const file = archiveFixture()
+
+function configure(read: boolean) {
+  const path = getConfigFilePath()
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, JSON.stringify({ experimentalArchiveRead: read, experimentalArchiveShadow: false }))
+}
+
+it('compares nested payload fields, preserving meaningful session activity times', () => {
+  const payload = (generated: number, lastActivityAt: string) => JSON.stringify({
+    generated, liveSessions: { sessions: [{ idleSeconds: generated, lastActivityAt }] },
+    history: { daily: [{ date: '2026-04-10', topModels: [{ cost: 1 }] }] },
+  })
+  const a = payload(0, 'start')
+  expect(comparePayload(a, payload(20, 'start'), 'key')).toBeUndefined()
+  expect(comparePayload(a, payload(20, 'end'), 'key')?.field).toBe('payload.liveSessions')
+  expect(comparePayload(a, a.replace('"cost":1', '"cost":2'), 'key')?.field).toBe('payload.history.daily')
+})
+
+it('hot reloads read mode, builds after fallback, then samples the first and tenth archive replies', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('m', 10, now)))
+  const tamper = `
+    if (process.argv[2] === 'status') {
+      const log = console.log
+      console.log = value => {
+        const payload = JSON.parse(value)
+        payload.current.topModels[0].name = 'private text'
+        log(JSON.stringify(payload))
+      }
+    }
+  `
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'serve', '--stdio'], {
+    env: { ...process.env, NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(tamper) },
+  })
+  const exit = once(child, 'exit')
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const next = async () => JSON.parse((await lines.next()).value!)
+  let id = 0
+  async function request(provider = 'claude') {
+    child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', provider, '--format', 'menubar-json', '--no-optimize'] }))
+    let frame
+    do { frame = await next() } while ('progress' in frame)
+    expect(frame).toMatchObject({ ok: true, id })
+    return JSON.parse(frame.output).current
+  }
+  try {
+    expect(await next()).toMatchObject({ ready: true })
+    expect((await request()).calls).toBe(1)
+    configure(true)
+    expect((await request()).calls).toBe(1)
+    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 10_000 })
+    expect(archive('shadow')).toMatchObject({
+      enabled: true, readEnabled: true, read: { answered: 0, fallbacksByReason: { 'archive-missing': 1 } },
+    })
+    await request('codex')
+    expect((await request()).calls).toBe(1)
+    await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 10_000 })
+    for (let i = 2; i <= 10; i++) expect((await request()).calls).toBe(1)
+    configure(false)
+    expect((await request()).calls).toBe(1)
+  } finally {
+    child.stdin.end()
+    await exit
+  }
+  const status = archive('shadow')
+  expect(status).toMatchObject({
+    enabled: false, readEnabled: false,
+    read: { answered: 10, fallbacksByReason: { 'archive-missing': 1, 'unsupported-provider': 1 }, sampled: 2, mismatches: 2, failed: 0 },
+  })
+  expect(status.lastTenLines.map((row: { field: string }) => row.field)).toEqual(['payload.current.topModels', 'payload.current.topModels'])
+  expect(readFileSync(join(shadowDirectory(), 'mismatches.jsonl'), 'utf8')).not.toContain('private text')
+})

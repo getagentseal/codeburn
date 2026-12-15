@@ -8,6 +8,7 @@ import {
   setPriceDiscounts, setPriceOverrides, setProxyPaths,
 } from '../models.js'
 import { isSqliteBusyError } from '../sqlite.js'
+import { shadowSettings } from './capture.js'
 import { BUILD_INTERVAL_MS } from './build.js'
 import { readShadowStatus, recordBuild, tryStartBuild, type ShadowBuild } from './stats.js'
 
@@ -47,7 +48,7 @@ process.channel?.unref()
 
 async function main() {
   const config = await readConfig()
-  if (config.experimentalArchiveShadow !== true && config.experimentalArchiveRead !== true) return
+  if (!shadowSettings(config).enabled) return
   const last = readShadowStatus().lastBuild
   if (inCooldown(last)) return
   const catchingUp = shouldCatchUp(last)

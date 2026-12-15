@@ -5,6 +5,7 @@ import { getDateRange, parseDateRangeFlags, PERIODS } from '../cli-date.js'
 import { readConfig } from '../config.js'
 import { toDateString } from '../daily-cache.js'
 import { setFlatRateModels, setFlatRateRemoved, setLocalModelSavings, setModelAliases, setPriceDiscounts, setPriceOverrides, setProxyPaths } from '../models.js'
+import { shadowSettings } from '../shadow/capture.js'
 import { readShadowStatus } from '../shadow/stats.js'
 import { isSqliteBusyError } from '../sqlite.js'
 import { getAdapter } from './adapter.js'
@@ -87,8 +88,7 @@ export async function run(command: string, args: string[], output: Writable = pr
     case 'shadow': {
       const config = await readConfig()
       const { read, ...status } = readShadowStatus()
-      const readEnabled = config.experimentalArchiveRead === true
-      const enabled = readEnabled || config.experimentalArchiveShadow === true
+      const { enabled, readEnabled } = shadowSettings(config)
       const showRead = readEnabled || read.answered > 0 || Object.keys(read.fallbacksByReason).length > 0
       return { enabled, ...status, ...shadowBoundary(), ...(showRead ? { readEnabled, read } : {}) }
     }

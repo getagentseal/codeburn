@@ -13,9 +13,10 @@ import { SERVE_HYDRATION_ENV } from './usage-aggregator.js'
 import { suppressProjectFilterWarnings } from './project-filter-warnings.js'
 import { isPathBlocked } from './sqlite.js'
 import { codexSessionIndexFingerprint } from './codex-session-index.js'
-import type { ShadowCapture } from './shadow/capture.js'
+import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
 import { scheduleBuild, stopBuild } from './shadow/build.js'
 import { compareStatus, type ShadowSample } from './shadow/compare.js'
+import { readSampler } from './shadow/sample.js'
 import { flushComparisonsUntil } from './shadow/stats.js'
 
 // ---------------------------------------------------------------------------
@@ -722,10 +723,12 @@ async function startRootWatchers(): Promise<RootWatcherState | null> {
 
 export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Command): Promise<void> {
   const config = await readConfig()
-  const shadow: ShadowCapture = { enabled: config?.experimentalArchiveShadow === true }
+  const shadow: ShadowCapture = shadowSettings(config)
+  const sampler = readSampler()
   let closing = false
   const freshProgram = (): Command => {
     shadow.sample = undefined
+    shadow.read = undefined
     return buildProgram(shadow)
   }
   const refreshShadow = (sample?: ShadowSample): void => {
@@ -924,7 +927,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             const fingerprint = await getConfigFingerprint()
             // Memoized so the poll that follows the fill answers instantly with
             // the converged payload instead of re-deriving it.
-            if (code === 0 && fingerprint !== null) {
+            if (!shadow.read && code === 0 && fingerprint !== null) {
               outputMemo.set(outputMemoKey(args), createOutputMemoEntry(startedAt, Date.now(), output, fingerprint, { n: ++generationCounter, at: new Date().toISOString() }, shadow.sample))
             }
           } catch {
@@ -981,16 +984,15 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       }
       clearTimeout(startupShadowTimer)
       const configFingerprint = await getConfigFingerprint()
-      if (observedConfigFingerprint !== undefined && configFingerprint !== observedConfigFingerprint) {
+      if (configFingerprint === null || configFingerprint !== observedConfigFingerprint) {
+        Object.assign(shadow, shadowSettings(await readConfig()))
         outputMemo.clear()
       }
       observedConfigFingerprint = configFingerprint
-      // A permission or transient read failure must shorten reuse, never make
-      // an old result look current.
-      if (configFingerprint === null) outputMemo.clear()
 
       const memoKey = outputMemoKey(request.args)
-      const memoHit = outputMemo.get(memoKey)
+      const reading = shadow.readEnabled && request.args[0] === 'status'
+      const memoHit = reading ? undefined : outputMemo.get(memoKey)
       if (
         configFingerprint !== null
         && memoHit?.configFingerprint === configFingerprint
@@ -1006,7 +1008,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       // rest are indexed behind it. Same cold test as the TUI (session-cache
       // envelope missing or complete !== true), same floor, and the answer says
       // so in-band via `hydration.complete: false`.
-      const paintFrom = firstPaintSettled ? null : coldFirstPaintRangeStart(request.args, getDateRange)
+      const paintFrom = reading || firstPaintSettled ? null : coldFirstPaintRangeStart(request.args, getDateRange)
       let floor: Date | null = null
       if (paintFrom) {
         const { isColdCacheOnDisk } = await import('./session-cache.js')
@@ -1062,7 +1064,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
           // remaining deferral is the cold first paint, counted right here.
           // Any future debounce must either be bypassed in serve too or
           // surface a count like `deferredFiles` for this gate.
-          if (configFingerprint !== null && deferredFiles === 0) {
+          if (!shadow.read && configFingerprint !== null && deferredFiles === 0) {
             outputMemo.set(memoKey, createOutputMemoEntry(parseStartedAt, Date.now(), output, configFingerprint, generation, shadow.sample))
           }
           if (outputMemo.size > 32) {
@@ -1070,6 +1072,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             if (oldest) outputMemo.delete(oldest[0])
           }
           write({ id: request.id, ok: true, output, generation, usage: serveUsage() })
+          if (shadow.read) sampler.afterReply(shadow.read, request.args, output)
           servedSample = shadow.sample
           if (deferredFiles > 0) scheduleBackgroundFill(request.args)
         }
@@ -1116,6 +1119,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     let drainTimer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([queue, new Promise<void>(resolve => { drainTimer = setTimeout(resolve, drainMs) })])
     clearTimeout(drainTimer)
+    await sampler.drain(drainMs)
     await flushComparisonsUntil(performance.now() + drainMs)
     // Publish whatever the coalescing window still holds. Bounded for the same
     // reason the drain is, and non-fatal: an unpublished window costs the next
