@@ -88,7 +88,7 @@ export type ParsedProviderCall = {
   speed: 'standard' | 'fast' | 'flex' | 'ultrafast'
   deduplicationKey: string
   // Lines added/removed by this call's edits, counted from the provider's diff
-  // records (Codex: `patch_apply_end.changes[*].unified_diff`). Numbers only;
+  // records (Codex: `patch_apply_end` or item_completed FileChange). Numbers only;
   // omitted when zero. `editFailed` counts patches with `success === false`.
   // Rich-session-capture (capture-only; no report yet).
   locAdded?: number
