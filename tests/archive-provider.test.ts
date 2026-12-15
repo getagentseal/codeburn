@@ -1,14 +1,15 @@
 import { DatabaseSync } from 'node:sqlite'
-import { unlinkSync, writeFileSync } from 'node:fs'
+import { rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import * as adapterModule from '../src/archive/adapter.js'
 import { defaultAdapter } from '../src/archive/adapter.js'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
-import { days, show } from '../src/archive/queries.js'
+import { days, show, stats } from '../src/archive/queries.js'
 import { translateLine } from '../src/archive/translate.js'
 import { verify } from '../src/archive/verify.js'
-import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+import { archiveFixture, cli, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
@@ -59,11 +60,42 @@ it('translates each line once on a second provider’s first build', async () =>
   expect(extract).toHaveBeenCalledTimes(1)
 })
 
-it.each(['translatorVersion', 'filterVersion'] as const)('replays unchanged frames when %s changes', async version => {
+it('replays unchanged frames when translatorVersion changes', async () => {
   writeFileSync(file(), jsonl(reply('m')))
   await buildArchive()
-  const result = await buildArchive(Infinity, { ...defaultAdapter, [version]: defaultAdapter[version] + 1 })
+  const result = await buildArchive(Infinity, { ...defaultAdapter, translatorVersion: defaultAdapter.translatorVersion + 1 })
   expect(result).toMatchObject({ bytesRead: 0, rowsWritten: { calls: 1, state: 1 } })
+})
+
+it('reads sources written by an older filter again and reports those whose logs are gone', async () => {
+  const later = '2026-04-11T09:30:00Z'
+  writeFileSync(file(), jsonl(prompt('p1'), reply('m1', 40)))
+  writeFileSync(file('second'), jsonl(prompt('p2', later), reply('m2', 70, later)))
+  await buildArchive(Infinity, { ...defaultAdapter, filterVersion: defaultAdapter.filterVersion - 1 })
+  expect(verify(archivePath()).olderFramesWithLogs).toBe(2)
+  expect(stats(archivePath()).olderFormat).toEqual({ sources: 2, frames: 2 })
+  unlinkSync(file('second'))
+
+  const result = await buildArchive()
+  expect(result).toMatchObject({ complete: true, filesRead: 1, sourcesReread: 1, olderFormat: { sources: 1, frames: 1 } })
+  expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
+  expect(stats(archivePath()).olderFormat).toEqual({ sources: 1, frames: 1 })
+  const { days: stored, totals } = days(archivePath(), '', '9999-12-31', 'claude')
+  expect(stored.map(day => [day.date, day.calls, day.olderFormat])).toEqual([['2026-04-10', 1, false], ['2026-04-11', 1, true]])
+  expect(totals.olderFormatDays).toBe(1)
+  expect(await buildArchive()).toMatchObject({ filesRead: 0, sourcesReread: 0 })
+
+  const report = cli('report', '--provider', 'claude', '--from', '2026-04-10', '--to', '2026-04-11', '--format', 'json')
+  expect(report.status, report.stderr).toBe(0)
+  const [expected] = JSON.parse(report.stdout).daily
+  rmSync(dirname(archivePath()), { recursive: true })
+  await buildArchive()
+  const [fresh] = days(archivePath(), '', '9999-12-31', 'claude').days
+  for (const day of [fresh, expected]) {
+    expect(day.date).toBe(stored[0].date)
+    expect(day.calls).toBe(stored[0].calls)
+    expect(Math.abs(day.cost - stored[0].cost)).toBeLessThan(1e-9)
+  }
 })
 
 it('detects a stale derivation key even with unchanged facts', async () => {

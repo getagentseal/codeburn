@@ -3,6 +3,23 @@ import { FrameReader } from './frame-file.js'
 import { adapters } from './adapter.js'
 import { openSnapshot, readSnapshot } from './database.js'
 import { tables, type Day, type FilterMetrics, type FrameRow, type RuleDelta } from './schema.js'
+import type { ArchiveAdapter } from './adapter.js'
+
+const currentFilter = (provider: string) =>
+  `(CASE ${provider} ${adapters.map(adapter => `WHEN '${adapter.provider}' THEN ${adapter.filterVersion}`).join(' ')} END)`
+
+// Active frames written by an older filter version, optionally only those whose source still exists.
+export function olderFormat(db: DatabaseSync, adapter?: Pick<ArchiveAdapter, 'provider' | 'filterVersion'>,
+  schema = 'main', present?: (path: string) => boolean) {
+  const rows = db.prepare(`
+    SELECT s.path, count(*) AS frames FROM ${schema}.frames f JOIN ${schema}.sources s ON s.id=f.source_id
+    WHERE f.superseded=0 AND ($provider IS NULL OR s.provider=$provider)
+      AND f.filter_version < coalesce($version, ${currentFilter('s.provider')})
+    GROUP BY s.id
+  `).all({ provider: adapter?.provider ?? null, version: adapter?.filterVersion ?? null })
+  const held = present ? rows.filter(row => present(String(row.path))) : rows
+  return { sources: held.length, frames: held.reduce((sum, row) => sum + Number(row.frames), 0) }
+}
 
 export function days(path: string, from = '', to = '9999-12-31', provider?: string) {
   return readSnapshot(path, db => {
@@ -13,6 +30,10 @@ export function days(path: string, from = '', to = '9999-12-31', provider?: stri
       FROM days WHERE ($provider IS NULL OR provider=$provider) AND date BETWEEN $from AND $to
       GROUP BY date ORDER BY date
     `).all({ from, to, provider: provider ?? null }) as Day[]
+    const older = new Set(db.prepare(`
+      SELECT DISTINCT date FROM calls WHERE counted=1 AND ($provider IS NULL OR provider=$provider)
+        AND date BETWEEN $from AND $to AND filter_version < ${currentFilter('provider')}
+    `).all({ from, to, provider: provider ?? null }).map(row => row.date))
     const totals = { calls: 0, cost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
     for (const day of days) {
       for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] += day[key]
@@ -20,7 +41,10 @@ export function days(path: string, from = '', to = '9999-12-31', provider?: stri
     const complete = provider === undefined
       ? [...db.prepare('SELECT complete FROM state').iterate()].every(row => row.complete)
       : !!db.prepare('SELECT complete FROM state WHERE provider=$provider').get({ provider })?.complete
-    return { days, totals, complete }
+    return {
+      days: days.map(day => ({ ...day, olderFormat: older.has(day.date) })),
+      totals: { ...totals, olderFormatDays: older.size }, complete,
+    }
   })
 }
 
@@ -110,7 +134,7 @@ export function stats(path: string) {
     const blobs = db.prepare('SELECT count(*) AS count, total(length(CAST(data AS BLOB))) AS bytes FROM blobs').get()!
     return {
       compression: codecs.size > 1 ? 'mixed' : [...codecs][0] ?? null,
-      kinds, rules, redactions, blobs, tables: tableStats(db), totals,
+      kinds, rules, redactions, blobs, tables: tableStats(db), totals, olderFormat: olderFormat(db),
       compressionRatio: totals.compressedBytes ? totals.bytesIn / totals.compressedBytes : null,
       compressedByteAttribution: 'Kind and rule sizes are estimates based on kept bytes. Totals are exact.',
       unattributedCompressedBytes,

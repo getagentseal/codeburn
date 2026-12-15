@@ -14,6 +14,7 @@ export type FilteredLine = {
 
 export type SourceInput = { path: string; ordinal: number; cursor: string; translator_state: string | null }
 export type SourceRow = SourceInput & { id: number; provider: string }
+export type KnownSource = SourceRow & { older?: boolean }
 export type FilterMetrics = {
   kinds: Record<string, RuleDelta>
   rules: Record<string, RuleDelta>

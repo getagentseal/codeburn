@@ -4,7 +4,7 @@ import { claude } from '../providers/claude.js'
 import { droppedKind, FILTER_RULES, FILTER_VERSION, filterLine } from './filter.js'
 import { ClaudeTranslator, TRANSLATOR_VERSION, translateLine } from './translate.js'
 import { planFiles, validFileCursor } from './plan.js'
-import type { FilteredLine, FrameInput, IndexedLine, SourceRow } from './schema.js'
+import type { FilteredLine, FrameInput, IndexedLine, KnownSource, SourceRow } from './schema.js'
 
 export type ReplaceCalls = (group: string) => string | null
 export interface ArchiveTranslator {
@@ -18,6 +18,7 @@ export type Change = {
   first: boolean
   last: boolean
   reset: boolean
+  older?: boolean
   bytes: number
   translator: ArchiveTranslator
 } & ({ error: string } | {
@@ -31,7 +32,7 @@ export interface ArchiveAdapter {
   filterVersion: number
   translatorVersion: number
   filterRules: readonly string[]
-  plan(sources: ReadonlyMap<string, SourceRow>): Promise<{
+  plan(sources: ReadonlyMap<string, KnownSource>): Promise<{
     paths: string[]
     skipped: number
     errors: string[]

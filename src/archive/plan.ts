@@ -2,7 +2,7 @@ import { statSync } from 'node:fs'
 import type { ArchiveTranslator, Change, JsonlAdapter } from './adapter.js'
 import { pipeline } from './pipeline.js'
 import { readFrame } from './read.js'
-import type { SourceRow } from './schema.js'
+import type { KnownSource } from './schema.js'
 
 export type Source = {
   path: string
@@ -11,6 +11,8 @@ export type Source = {
   size: number
   offset: number
   reset: boolean
+  older: boolean
+  modified: number
 }
 
 type FileCursor = Pick<Source, 'inode' | 'offset' | 'size'>
@@ -24,7 +26,7 @@ export function validFileCursor(cursor: string, end: number) {
   }
 }
 
-export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string, SourceRow>) {
+export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string, KnownSource>) {
   const adapter = this
   const paths = await adapter.discover()
   const errors: string[] = []
@@ -38,18 +40,21 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
       const inode = `${file.dev}:${file.ino}`
       const stored = sources.get(path)
       const previous: FileCursor | undefined = stored && JSON.parse(stored.cursor)
-      const reset = !!previous && (previous.inode !== inode || file.size < previous.size)
+      const older = !!stored?.older
+      const reset = !!previous && (previous.inode !== inode || file.size < previous.size || older)
       if (!reset && previous?.size === file.size) {
         skipped++
         continue
       }
       const offset = reset ? 0 : previous?.offset ?? 0
       bytes += file.size - offset
-      changed.push({ path, ordinal, inode, size: file.size, reset, offset })
+      changed.push({ path, ordinal, inode, size: file.size, reset, offset, older, modified: file.mtimeMs })
     } catch (error) {
       errors.push((error as Error).message)
     }
   }
+  // Sources written by an older filter are read again last, newest first, so a time limit keeps new data and recent days.
+  changed.sort((a, b) => Number(a.older) - Number(b.older) || (a.older ? b.modified - a.modified : 0))
   async function* readChanges(): AsyncGenerator<Change> {
     let translator: ArchiveTranslator
     let offset = 0
@@ -64,7 +69,7 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
         translator = adapter.createTranslator(path, source.reset ? null : sources.get(path)?.translator_state)
         offset = source.offset
       }
-      const change = { path, ordinal, first, last, reset: first && source.reset, bytes: end - start, translator: translator! }
+      const change = { path, ordinal, first, last, reset: first && source.reset, older: source.older, bytes: end - start, translator: translator! }
       // Only a dependency on an earlier window invalidates speculative filtering.
       const input = !('error' in result) && result.dependencies.length && adapter.needsContext(translator!, result.dependencies)
         ? readFrame(window, false, adapter, translator!) : result

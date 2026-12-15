@@ -1,5 +1,6 @@
 import { FrameReader, invalidLocations } from './frame-file.js'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import type { DatabaseSync } from 'node:sqlite'
 import { openWriter, validateSnapshot } from './database.js'
@@ -10,6 +11,7 @@ import { prepareSql } from './commit-sql.js'
 import { replayFrames } from './replay.js'
 import { derivationKey } from './writer.js'
 import { Indexer } from './indexer.js'
+import { olderFormat } from './queries.js'
 
 function difference(db: DatabaseSync, table: string) {
   // Equal rows may occur more than once for tools without an ID on the same line.
@@ -45,7 +47,7 @@ export function verify(path: string, resolve = getAdapter) {
   const sql = prepareSql(db, rowsWritten)
   const checks: Record<string, number> = {
     invalidJson: 0, invalidFrames: 0, invalidBlobs: 0, missingBlobs: 0, invalidOffsets: 0, invalidStates: 0, invalidPointers: 0,
-    staleDerivationKeys: 0,
+    staleDerivationKeys: 0, olderFramesWithLogs: 0,
   }
   try {
     db.prepare('ATTACH DATABASE $uri AS stored').run({ uri: pathToFileURL(path).href + '?mode=ro' })
@@ -70,6 +72,7 @@ export function verify(path: string, resolve = getAdapter) {
       const adapter = resolve(provider)
       const state = db.prepare('SELECT derivation_key FROM stored.state WHERE provider=$provider').get({ provider })
       if (state?.derivation_key !== derivationKey(adapter)) checks.staleDerivationKeys++
+      checks.olderFramesWithLogs += olderFormat(db, adapter, 'stored', existsSync).frames
       const providerSources = new Map([...sources].filter(([, source]) => source.provider === provider))
       const indexer = new Indexer(sql, rowsWritten, adapter.translatorVersion, 0)
       replayFrames(db, indexer, providerSources, adapter, file, diagnostics)

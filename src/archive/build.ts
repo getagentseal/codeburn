@@ -21,6 +21,8 @@ export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapte
       bytesDropped: Object.assign(Object.create(null), Object.fromEntries(adapter.filterRules.map(rule => [rule, 0]))) as Record<string, number>,
       bytesWrittenCompressed: 0,
       compression,
+      sourcesReread: 0,
+      olderFormat: { sources: 0, frames: 0 },
       rowsWritten: writer.rowsWritten,
       seconds: 0,
       complete: paths.length === skipped || !expired(),
@@ -66,6 +68,7 @@ export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapte
         result.bytesRead += input.bytes
         const { frame } = input
         if (frame || last || first) writer.commit(input)
+        if (last && input.older) result.sourcesReread++
         if (last && endSource) {
           endSource(true)
           endSource = undefined
@@ -85,6 +88,7 @@ export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapte
     }
     result.complete &&= !errors.length
     result.filesGone = writer.finish(result.complete, paths)
+    result.olderFormat = writer.olderFormat()
     result.seconds = (performance.now() - started) / 1000
     return result
   } finally {
