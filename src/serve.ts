@@ -16,7 +16,7 @@ import { codexSessionIndexFingerprint } from './codex-session-index.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
 import { scheduleBuild, stopBuild } from './shadow/build.js'
 import { compareStatus, type ShadowSample } from './shadow/compare.js'
-import { archiveChangeNumber, POLL_CAP_MS, pollInputs, unchangedTails, type ArchiveAnswer } from './shadow/memo.js'
+import { archiveChangeNumber, inactivePoller, pollInputs, unchangedTails, type ArchiveAnswer } from './shadow/memo.js'
 import { readSampler } from './shadow/sample.js'
 import { flushComparisonsUntil } from './shadow/stats.js'
 
@@ -213,7 +213,7 @@ type OutputMemoEntry = {
   configFingerprint: string
   generation: ServeGeneration
   shadowSample?: ShadowSample
-  archive?: { change: number; read: ArchiveAnswer; polled: boolean }
+  archive?: { change: number; read: ArchiveAnswer; poll?: number }
 }
 
 /// Which derivation a response came from: a counter that advances once per
@@ -815,6 +815,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   // change rendering without touching a provider root.
   const OUTPUT_MEMO_CAP_MS = 5 * 60 * 1000
   const outputMemo = new Map<string, OutputMemoEntry>()
+  const poller = inactivePoller(() => [...outputMemo.values()].some(entry =>
+    entry.archive?.poll !== undefined && Date.now() - entry.createdAt < OUTPUT_MEMO_CAP_MS))
   // Advances once per answer this process derives; a memo hit re-serves the
   // stamp its output was derived under.
   let generationCounter = 0
@@ -828,7 +830,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const protocolWrite = process.stdout.write.bind(process.stdout)
   const write = (value: unknown): void => { protocolWrite(JSON.stringify(value) + '\n') }
   let lastReply: Promise<void> | undefined
-  const reply = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ShadowCapture['read']) => {
+  const reply = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ArchiveAnswer | { reason: string }) => {
     const frame = { id: request.id, ok: true, output, generation, usage: serveUsage() }
     if (!read) return write(frame)
     lastReply = new Promise(resolve => {
@@ -1018,8 +1020,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       if (
         configFingerprint !== null
         && memoHit?.configFingerprint === configFingerprint
-        && Date.now() - memoHit.createdAt < (memoHit.archive?.polled ? POLL_CAP_MS : OUTPUT_MEMO_CAP_MS)
-        && (memoHit.archive?.polled || rootReuseValidation?.(memoHit.validatedFrom) === 'clean')
+        && Date.now() - memoHit.createdAt < OUTPUT_MEMO_CAP_MS
+        && (memoHit.archive?.poll === poller.current() || rootReuseValidation?.(memoHit.validatedFrom) === 'clean')
         && (!reading || (memoHit.archive && memoHit.archive.change === change && unchangedTails(memoHit.archive.read)))
       ) {
         reply(request, memoHit.output, memoHit.generation, memoHit.archive?.read)
@@ -1091,10 +1093,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             const entry = createOutputMemoEntry(parseStartedAt, Date.now(), output, configFingerprint, generation, shadow.sample)
             if (change !== undefined && shadow.read && 'version' in shadow.read) {
               const watcher = watcherLifecycle.state
-              if (watcher?.healthy()) entry.archive = { change, read: shadow.read, polled: false }
+              const { version, tails, inactive } = shadow.read
+              if (watcher?.healthy()) entry.archive = { change, read: { version, tails } }
               else if (watcher && (watcher.roots.length === watcher.claudeRoots.length || readServeOption(request.args, '--provider') === 'claude')
                 && pollInputs(shadow.read, watcher.claudeRoots, parseStartedAt)) {
-                entry.archive = { change, read: shadow.read, polled: true }
+                entry.archive = { change, read: { version, tails }, poll: poller.track(inactive) }
               }
             }
             if (!shadow.read || entry.archive) outputMemo.set(memoKey, entry)
@@ -1104,6 +1107,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             if (oldest) outputMemo.delete(oldest[0])
           }
           reply(request, output, generation, shadow.read)
+          shadow.read = undefined
           servedSample = shadow.sample
           if (deferredFiles > 0) scheduleBackgroundFill(request.args)
         }
@@ -1150,6 +1154,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     let drainTimer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([queue.then(() => lastReply), new Promise<void>(resolve => { drainTimer = setTimeout(resolve, drainMs) })])
     clearTimeout(drainTimer)
+    poller.stop()
     await sampler.drain(drainMs)
     await flushComparisonsUntil(performance.now() + drainMs)
     // Publish whatever the coalescing window still holds. Bounded for the same

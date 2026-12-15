@@ -7285,7 +7285,13 @@ export async function readSessionsInMemory(providerName: string): Promise<Projec
   return parseProviderSources(providerName, sources, new Set(), await loadCache(undefined, true, providerName), undefined, undefined, false, true)
 }
 
-type ArchiveRead = {
+export type ArchiveInputs = {
+  tails: Map<string, FileFingerprint>
+  recent: Map<string, FileFingerprint>
+  inactive: Map<string, FileFingerprint>
+}
+
+type ArchiveRead = ArchiveInputs & {
   daysOnly?: boolean
   days: (range?: DateRange) => StatusDay[] | undefined
   details: (range?: DateRange) => {
@@ -7294,7 +7300,6 @@ type ArchiveRead = {
     context: Map<string, ClaudeCarry>
   }
   close: () => void
-  tails: Map<string, FileFingerprint>
   files: ClaudeProjectFile[]
   paths: Set<string>
   cache: SessionCache
@@ -7313,12 +7318,13 @@ export function withArchiveDaysOnly<T>(fn: () => Promise<T>): Promise<T> {
   return scope ? archiveReads.run({ ...scope, daysOnly: true }, fn) : fn()
 }
 
-export async function withArchiveRead<T>(fn: () => Promise<T>): Promise<{ reason: string } | { version: string; paths: Set<string>; tails: Map<string, FileFingerprint>; value: T }> {
+export async function withArchiveRead<T>(fn: () => Promise<T>): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T }> {
   const prepared = await prepareArchiveRead().catch(() => ({ reason: 'archive-unavailable' }))
   if ('reason' in prepared) return prepared
   try {
     const value = await archiveReads.run(prepared, fn)
-    return { version: prepared.version, paths: prepared.paths, tails: prepared.tails, value }
+    const { version, tails, recent, inactive } = prepared
+    return { version, tails, recent, inactive, value }
   } catch (error) {
     if (error === invalidArchiveData) return { reason: 'archive-unavailable' }
     throw error

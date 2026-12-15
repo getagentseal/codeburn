@@ -20,6 +20,10 @@ it('reuses the resident answer without archive queries until an append or derive
   const old = new Date(Date.now() - 3 * 86400_000)
   writeFileSync(file('old'), jsonl(reply('old', 1, old.toISOString())))
   utimesSync(file('old'), old, old)
+  for (let i = 0; i < 128; i++) {
+    writeFileSync(file(String(i)), jsonl(prompt(String(i), old.toISOString())))
+    utimesSync(file(String(i)), old, old)
+  }
   await buildArchive()
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
@@ -81,6 +85,7 @@ it('reuses the resident answer without archive queries until an append or derive
     const first = await request()
     expect(first.queries).toBeGreaterThan(0)
     await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete, log).toBe(true), { timeout: 10_000 })
+    await new Promise(resolve => setTimeout(resolve, 5100))
     expect(await request()).toEqual({ generation: first.generation, calls: 1, queries: 0 })
     appendFileSync(file(), jsonl(reply('second', 2, now)))
     const second = await request()
@@ -101,6 +106,7 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(derived.calls).toBe(3)
     await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 10_000 })
     appendFileSync(file('old'), jsonl(reply('resumed', 4, now)))
+    await new Promise(resolve => setTimeout(resolve, 5100))
     expect((await request()).calls).toBe(4)
   } finally {
     child.stdin.end()

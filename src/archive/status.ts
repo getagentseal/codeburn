@@ -84,6 +84,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
   const owner = db.prepare("SELECT source_id FROM calls WHERE provider='claude' AND group_id=$group AND counted=1 LIMIT 1")
   const active = new Map<number, Source>()
   const tails = new Map<string, FileFingerprint>()
+  const recent = new Map<string, FileFingerprint>()
+  const inactive = new Map<string, FileFingerprint>()
   const additions = new Map<number, { days: StatusDay[]; replacesOpen: boolean }>()
   const seen = new Set<string>()
   let next = 0
@@ -102,7 +104,9 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
     if (meta?.owners?.some(owner => !active.has(owner))) return { reason: 'resumed-owner' }
     const id = source?.id ?? --next
     const fingerprint = { dev, ino, mtimeMs, sizeBytes: size }
-    if (size > offset || dateOf(mtimeMs) === today || dateOf(cursor?.lastStoredAt) === today) tails.set(path, fingerprint)
+    if (size > offset) tails.set(path, fingerprint)
+    else if (dateOf(mtimeMs) === today || dateOf(cursor?.lastStoredAt) === today) recent.set(path, fingerprint)
+    else inactive.set(path, fingerprint)
     const file: File = {
       lastCompleteLineOffset: size, mcpInventory: [], ...meta?.file, fingerprint, turns: [], agentType: await readAgentType(path),
     }
@@ -166,7 +170,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
   }
   const ids = new Set(active.keys())
   return {
-    version: state.key, tails,
+    version: state.key, tails, recent, inactive,
     details: (range?: DateRange) => details(db, active, range),
     days(range?: DateRange) {
       const { from, to } = bounds(range)

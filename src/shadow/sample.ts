@@ -1,6 +1,5 @@
 import { setImmediate } from 'node:timers/promises'
 import { Worker } from 'node:worker_threads'
-import type { ShadowCapture } from './capture.js'
 import type { ShadowMismatch } from './compare.js'
 import { recordRead } from './stats.js'
 
@@ -52,7 +51,7 @@ export function readSampler() {
   }
 
   return {
-    afterReply(read: NonNullable<ShadowCapture['read']>, args: string[], output: string) {
+    afterReply(read: { version: string } | { reason: string }, args: string[], output: string) {
       if ('reason' in read) return recordRead(read)
       recordRead('answered')
       if (++answered !== 1 && answered % 10 !== 0) return

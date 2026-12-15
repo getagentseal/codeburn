@@ -1,9 +1,14 @@
-import { statSync } from 'node:fs'
+import { statSync, type Stats } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { dirname, sep } from 'node:path'
 import { archivePath } from '../archive/database.js'
+import { mapWithConcurrency } from '../fs-utils.js'
+import type { ArchiveInputs } from '../parser.js'
 import type { FileFingerprint } from '../session-cache.js'
 
-export type ArchiveAnswer = { version: string; paths: Set<string>; tails: Map<string, FileFingerprint> }
+type Files = Map<string, FileFingerprint>
+export type ArchiveAnswer = { version: string; tails: Files }
+const POLL_ALL_LIMIT = 128
 
 export function archiveChangeNumber() {
   let previous: string | undefined
@@ -25,11 +30,14 @@ export function archiveChangeNumber() {
   }
 }
 
+function unchanged(saved: FileFingerprint, { dev, ino, mtimeMs, size }: Stats) {
+  return dev === saved.dev && ino === saved.ino && size === saved.sizeBytes && mtimeMs === saved.mtimeMs
+}
+
 export function unchangedTails({ tails }: ArchiveAnswer): boolean {
   try {
     for (const [path, saved] of tails) {
-      const { dev, ino, size, mtimeMs } = statSync(path)
-      if (dev !== saved.dev || ino !== saved.ino || size !== saved.sizeBytes || mtimeMs !== saved.mtimeMs) return false
+      if (!unchanged(saved, statSync(path))) return false
     }
     return true
   } catch {
@@ -37,22 +45,21 @@ export function unchangedTails({ tails }: ArchiveAnswer): boolean {
   }
 }
 
-// A large archive cannot afford a full stat sweep per poll. Bound the blind
-// interval for a previously inactive session that receives its first append.
-export const POLL_CAP_MS = 5_000
-const POLL_ALL_LIMIT = 128
-
-export function pollInputs(read: ArchiveAnswer, roots: string[], started: number): boolean {
-  const inputs = new Set(roots)
-  for (const path of read.paths) {
-    if (!roots.some(root => path.startsWith(root + sep))) return false
-    for (let dir = dirname(path); !inputs.has(dir); dir = dirname(dir)) inputs.add(dir)
+export function pollInputs(read: ArchiveInputs, roots: string[], started: number): boolean {
+  if (!roots.length) return false
+  const dirs = new Set(roots)
+  for (const [path, saved] of read.recent) read.tails.set(path, saved)
+  for (const files of [read.tails, read.inactive]) {
+    for (const path of files.keys()) {
+      if (!roots.some(root => path.startsWith(root + sep))) return false
+      for (let dir = dirname(path); !dirs.has(dir); dir = dirname(dir)) dirs.add(dir)
+    }
   }
-  if (read.paths.size <= POLL_ALL_LIMIT) {
-    for (const path of read.paths) if (!read.tails.has(path)) inputs.add(path)
+  if (read.inactive.size <= POLL_ALL_LIMIT) {
+    for (const [path, saved] of read.inactive) read.tails.set(path, saved)
   }
   try {
-    for (const path of inputs) {
+    for (const path of dirs) {
       const { dev, ino, mtimeMs, size } = statSync(path)
       if (mtimeMs >= started) return false
       read.tails.set(path, { dev, ino, mtimeMs, sizeBytes: size })
@@ -60,5 +67,48 @@ export function pollInputs(read: ArchiveAnswer, roots: string[], started: number
     return true
   } catch {
     return false
+  }
+}
+
+// All resident periods share one scan. When a cold session resumes, older
+// periods must also lose any cached history or lifetime totals.
+export function inactivePoller(live: () => boolean) {
+  let files: Files | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let revision = 0
+
+  function stop() {
+    clearTimeout(timer)
+    timer = undefined
+    files = undefined
+    revision++
+  }
+
+  async function sweep() {
+    const current = files
+    if (!current || !live()) return stop()
+    try {
+      await mapWithConcurrency([...current], 16, async ([path, saved]) => {
+        if (files !== current) return
+        const info = await stat(path)
+        if (files === current && !unchanged(saved, info)) stop()
+      })
+    } catch {
+      if (files === current) stop()
+    }
+    if (files === current) timer = setTimeout(sweep, 4000).unref()
+  }
+
+  return {
+    stop,
+    current: () => revision,
+    track(inactive: Files) {
+      if (files && (files.size !== inactive.size || [...inactive.keys()].some(path => !files!.has(path)))) stop()
+      if (!files && inactive.size > POLL_ALL_LIMIT) {
+        files = inactive
+        timer = setTimeout(sweep, 4000).unref()
+      }
+      return revision
+    },
   }
 }
