@@ -223,7 +223,7 @@ export function toolStats(path: string) {
         staleDays: count('SELECT count(*) AS n FROM imported_days WHERE provider=$provider AND stale=1', provider),
         calls: count('SELECT count(*) AS n FROM imported_calls WHERE tool=$provider', provider),
       } : { days: 0, staleDays: 0, calls: 0 }
-      if (!sources && !imported.days && !imported.calls) return null
+      if (!sources && !imported.days && !imported.staleDays && !imported.calls) return null
       const facts = Object.fromEntries((['calls', 'turns', 'tool_uses', 'edits', 'errors'] as const).map(table => [table,
         captures[table] ? count(`SELECT count(*) AS n FROM ${table} WHERE provider=$provider AND counted=1`, provider) : 'not captured']))
       return [provider, { sources, ...facts, captured: captures, imported }]
