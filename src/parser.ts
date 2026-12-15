@@ -3638,7 +3638,7 @@ function mergeBoundaryCalls(cachedCalls: CachedCall[], newCalls: CachedCall[]): 
   return result
 }
 
-async function parseClaudeEntries(
+export async function parseClaudeEntries(
   filePath: string,
   tracker: { lastCompleteLineOffset: number },
   startByteOffset?: number,
@@ -3763,11 +3763,21 @@ export async function parseClaudeFileFull(
   const sessionMeta = emptySessionMeta()
   const entries = await parseClaudeEntries(filePath, tracker, undefined, { toolResultMeta, sessionMeta })
   if (!entries) return null
+  return finishClaudeFile(filePath, seenMsgIds, tracker.lastCompleteLineOffset, entries, toolResultMeta, sessionMeta)
+}
 
+export async function finishClaudeFile(
+  filePath: string,
+  seenMsgIds: Set<string>,
+  lastCompleteLineOffset: number,
+  entries: JournalEntry[],
+  toolResultMeta: Map<string, ToolResultMeta>,
+  sessionMeta: SessionMeta,
+): Promise<ClaudeFileParse> {
   const turns = groupIntoTurns(dedupeStreamingMessageIds(entries), seenMsgIds, toolResultMeta)
   const cwd = extractCanonicalCwd(entries)
   return {
-    lastCompleteLineOffset: tracker.lastCompleteLineOffset,
+    lastCompleteLineOffset,
     ...(cwd ? { workingDirectory: cwd } : {}),
     mcpInventory: extractMcpInventory(entries),
     turns: parsedTurnsToCachedTurns(turns),
