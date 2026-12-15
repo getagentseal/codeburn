@@ -2813,13 +2813,21 @@ async function scanProjectDirs(
   return groupClaudeProjects(allFiles, section, allDiscoveredFiles, dateRange)
 }
 
+export type ClaudeCarry = {
+  branch?: string
+  cwd?: string
+  prRefs?: string[]
+  spawnPrSets?: Record<string, string[]>
+  everHadBranch?: boolean
+}
+
 export async function archiveSourceProjects(
-  filePath: string, dirName: string, parsed: ClaudeFileParse, derived: Map<CachedTurn, ClassifiedTurn>,
+  filePath: string, dirName: string, parsed: ClaudeFileParse, derived: Map<CachedTurn, ClassifiedTurn>, carry?: ClaudeCarry,
 ) {
   const section = getOrCreateProviderSection(emptyCache(), 'claude')
   section.files[filePath] = await claudeCachedFile(filePath, dirName,
     { dev: 0, ino: 0, sizeBytes: parsed.lastCompleteLineOffset, mtimeMs: 0 }, parsed)
-  return groupClaudeProjects([{ filePath, dirName }], section, new Set([filePath]), undefined, derived)
+  return groupClaudeProjects([{ filePath, dirName }], section, new Set([filePath]), undefined, derived, carry && new Map([[filePath, carry]]))
 }
 
 async function groupClaudeProjects(
@@ -2828,23 +2836,25 @@ async function groupClaudeProjects(
   allDiscoveredFiles: Set<string>,
   dateRange?: DateRange,
   derived?: Map<CachedTurn, ClassifiedTurn>,
+  context?: Map<string, ClaudeCarry>,
 ): Promise<ProjectSummary[]> {
   const projectMap = new Map<string, { project: string; projectPath: string; sessions: SessionSummary[]; anchors: SessionSummary[]; dirNames: Set<string> }>()
 
   for (const { filePath, dirName, source } of allFiles) {
     const cachedFile = section.files[filePath]
-    if (!cachedFile || cachedFile.turns.length === 0) continue
+    const carry = context?.get(filePath)
+    if (!cachedFile || (!cachedFile.turns.length && !carry?.spawnPrSets)) continue
 
     // Carry the git branch forward BEFORE the date filter below: the cache
     // stores a turn's branch only when it changes, so resolving here (over the
     // full ordered turn list) means a later date slice can drop the anchor turn
     // without the surviving turns losing their branch.
-    let carriedBranch: string | undefined
+    let carriedBranch = carry?.branch
     // The PR set active going into the report range: carried across the FULL turn
     // list, frozen the moment the first in-range turn is reached. Lets per-turn PR
     // attribution seed from a reference made before the window (see
     // attributeSessionPrSpend); the branch carry above solves the same problem.
-    let carriedPrRefs: string[] | undefined
+    let carriedPrRefs = carry?.prRefs
     let prRefsAtRangeStart: string[] | undefined
     let frozePrRefs = !dateRange
     // The keep/drop decision is taken on the RAW turn, before classifying it:
@@ -2855,7 +2865,7 @@ async function groupClaudeProjects(
     const classifiedTurns: ClassifiedTurn[] = []
     // Each call's own cwd, carried forward over the full turn list like the
     // branch (the cache stores it only when it changes).
-    let carriedCwd = cachedFile.workingDirectory
+    let carriedCwd = carry?.cwd ?? cachedFile.workingDirectory
     const callCwds = new Map<ParsedApiCall, string>()
     for (const turn of cachedFile.turns) {
       if (turn.gitBranch) carriedBranch = turn.gitBranch
@@ -2885,13 +2895,13 @@ async function groupClaudeProjects(
     // Captured from the FULL turn list, which the date slice above can strip of
     // the turn a branch was first seen on. Lets the by-branch report keep this
     // session's in-range unbranched spend as `null` instead of discarding it.
-    const everHadBranch = carriedBranch !== undefined
+    const everHadBranch = !!carry?.everHadBranch || carriedBranch !== undefined
 
     // Built from the FULL (pre-slice) turn list: each subagent-spawn tool_use id ->
     // the PR set active at the turn that emitted it. Lets a subagent fold into the
     // right PR even when its launching turn is later sliced out of range. Only for
     // sessions that both spawned subagents and referenced a PR.
-    const spawnPrSets = cachedFile.prLinks?.length ? buildSpawnPrSets(cachedFile.turns) : {}
+    const spawnPrSets = cachedFile.prLinks?.length ? { ...carry?.spawnPrSets, ...buildSpawnPrSets(cachedFile.turns) } : {}
 
     // A PR-linked parent that spawned subagents is kept even when its OWN turns all
     // fall out of range, as a 0-cost fold ANCHOR: an in-range child (an async agent
@@ -7281,6 +7291,7 @@ type ArchiveRead = {
   details: (range?: DateRange) => {
     files: Map<string, ClaudeFileParse & { fingerprint: FileFingerprint }>
     derived: Map<CachedTurn, ClassifiedTurn>
+    context: Map<string, ClaudeCarry>
   }
   close: () => void
   tails: Map<string, FileFingerprint>
@@ -7290,9 +7301,11 @@ type ArchiveRead = {
 }
 
 const archiveReads = new AsyncLocalStorage<ArchiveRead>()
+const invalidArchiveData = new Error('Invalid archive data')
 
 export function currentArchiveDays(range?: DateRange): StatusDay[] | undefined {
-  return archiveReads.getStore()?.days?.(range)
+  try { return archiveReads.getStore()?.days(range) }
+  catch { throw invalidArchiveData }
 }
 
 export function withArchiveDaysOnly<T>(fn: () => Promise<T>): Promise<T> {
@@ -7306,6 +7319,9 @@ export async function withArchiveRead<T>(fn: () => Promise<T>): Promise<{ reason
   try {
     const value = await archiveReads.run(prepared, fn)
     return { version: prepared.version, paths: prepared.paths, tails: prepared.tails, value }
+  } catch (error) {
+    if (error === invalidArchiveData) return { reason: 'archive-unavailable' }
+    throw error
   } finally { prepared.close() }
 }
 
@@ -7327,13 +7343,16 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
 }
 
 async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
-  const { files, derived } = archive.details(dateRange)
+  let details: ReturnType<ArchiveRead['details']>
+  try { details = archive.details(dateRange) }
+  catch { throw invalidArchiveData }
+  const { files, derived, context } = details
   const section = getOrCreateProviderSection(emptyCache(), 'claude')
   for (const { filePath, dirName } of archive.files) {
     const parsed = files.get(filePath)
     if (parsed) section.files[filePath] = await claudeCachedFile(filePath, dirName, parsed.fingerprint, parsed)
   }
-  return groupClaudeProjects(archive.files, section, archive.paths, dateRange, derived)
+  return groupClaudeProjects(archive.files, section, archive.paths, dateRange, derived, context)
 }
 
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {

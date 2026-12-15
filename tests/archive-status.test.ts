@@ -169,3 +169,48 @@ it('answers today from a new prompt without decoding historical turns, day facts
   expect(result.value.projects).toEqual(expected)
   expect(result.value.days).toMatchObject([{ sessions: 1, calls: 1, outputTokens: 35 }])
 })
+
+it('carries branch, project and pull request context into a date slice and its tail', async () => {
+  const end = new Date()
+  const start = new Date(end)
+  start.setHours(0, 0, 0, 0)
+  const now = end.toISOString()
+  const old = new Date(start.getTime() - 10_000).toISOString()
+  const prUrl = 'https://github.com/example/demo/pull/42'
+  const first = join(process.env.HOME!, 'first')
+  const second = join(process.env.HOME!, 'second')
+  writeFileSync(file(), jsonl(
+    { ...prompt('a', old), cwd: first, gitBranch: 'feature' },
+    { ...reply('a', 8, old), cwd: second }, { type: 'pr-link', prUrl },
+    prompt('b', now), reply('b', 9, now),
+  ))
+  await buildArchive()
+  appendFileSync(file(), jsonl(prompt('c', now), reply('c', 35, now)))
+  const expected = await parseAllSessions({ start, end }, 'claude')
+  const result = await withArchiveRead(() => parseAllSessions({ start, end }, 'claude'))
+  if ('reason' in result) throw new Error(result.reason)
+  expect(result.value).toEqual(expected)
+  expect(result.value[0]?.sessions[0]).toMatchObject({
+    apiCalls: 2, prRefsAtRangeStart: [prUrl], turns: [{ gitBranch: 'feature' }, { gitBranch: 'feature' }],
+  })
+})
+
+it('declines a resumed source when its earlier owner is no longer present', async () => {
+  const content = jsonl(prompt('first'), reply('first'))
+  writeFileSync(file('a'), content)
+  writeFileSync(file('b'), content)
+  await buildArchive()
+  const owner = readSnapshot(archivePath(), db =>
+    db.prepare('SELECT path FROM sources JOIN calls ON sources.id=calls.source_id WHERE counted=1').get()!.path)
+  const survivor = owner === file('a') ? file('b') : file('a')
+  expect(await readArchiveStatus([survivor])).toEqual({ reason: 'resumed-owner' })
+})
+
+it('declines a corrupt lazy query without swallowing renderer failures', async () => {
+  writeFileSync(file(), jsonl(prompt('first'), reply('first')))
+  await buildArchive()
+  alter("UPDATE status_turns SET data='unreadable'; UPDATE status_days SET facts='unreadable'")
+  expect(await withArchiveRead(async () => currentArchiveDays())).toEqual({ reason: 'archive-unavailable' })
+  expect(await withArchiveRead(() => parseAllSessions(undefined, 'claude'))).toEqual({ reason: 'archive-unavailable' })
+  await expect(withArchiveRead(async () => { throw new Error('renderer') })).rejects.toThrow('renderer')
+})

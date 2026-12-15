@@ -4,7 +4,7 @@ import { toDateString } from '../daily-cache.js'
 import { getPricingGenerationKey } from '../models.js'
 import { MAX_STREAM_SESSION_FILE_BYTES } from '../fs-utils.js'
 import {
-  claudePrompt, getMessageId, parseClaudeEntries, projectClaudeFile, readAgentType, type ClaudeFileParse, type TurnContinuation,
+  claudePrompt, getMessageId, parseClaudeEntries, projectClaudeFile, readAgentType, type ClaudeCarry, type ClaudeFileParse, type TurnContinuation,
 } from '../parser.js'
 import type { CachedTurn, FileFingerprint } from '../session-cache.js'
 import type { ClassifiedTurn, DateRange } from '../types.js'
@@ -18,7 +18,7 @@ import { readStatusDays } from './status-facts.js'
 import { derivationKey } from './writer.js'
 
 type File = ClaudeFileParse & { fingerprint: FileFingerprint }
-type Source = { path: string; file: File; closed: number; tail?: Map<CachedTurn, ClassifiedTurn> }
+type Source = { path: string; file: File; carry?: ClaudeCarry; closed: number; tail?: Map<CachedTurn, ClassifiedTurn> }
 
 function bounds(range?: DateRange) {
   return range ? { from: toDateString(range.start), to: toDateString(range.end) } : { from: '', to: '9999-12-31' }
@@ -26,6 +26,7 @@ function bounds(range?: DateRange) {
 
 function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRange) {
   const files = new Map<string, File>()
+  const context = new Map<string, ClaudeCarry>()
   const derived = new Map<CachedTurn, ClassifiedTurn>()
   const rows = db.prepare(`SELECT source_id, ordinal, data FROM status_turns
     WHERE first_day BETWEEN $from AND $to
@@ -35,14 +36,18 @@ function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRang
   for (const row of rows.iterate(bounds(range))) {
     const source = active.get(Number(row.source_id))
     if (!source || (source.tail && Number(row.ordinal) >= source.closed)) continue
-    const { turn, classified } = decodeDetail(row.data as string | Uint8Array)
+    const { turn, classified, carry } = decodeDetail(row.data as string | Uint8Array)
+    if (!context.has(source.path)) context.set(source.path, {
+      spawnPrSets: source.carry?.spawnPrSets, everHadBranch: source.carry?.everHadBranch, ...carry,
+    })
     const file = files.get(source.path) ?? { ...source.file, turns: [] }
     files.set(source.path, file)
     file.turns.push(turn)
     derived.set(turn, classified)
   }
-  for (const { path, file, tail } of active.values()) {
-    if (!range || tail) {
+  for (const { path, file, tail, carry } of active.values()) {
+    if (!range || tail || carry?.spawnPrSets) {
+      if (carry && !context.has(path)) context.set(path, carry)
       const parsed = files.get(path) ?? { ...file, turns: [] }
       for (const [turn, classified] of tail ?? []) {
         parsed.turns.push(turn)
@@ -51,7 +56,7 @@ function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRang
       files.set(path, parsed)
     }
   }
-  return { files, derived }
+  return { files, derived, context }
 }
 
 async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
@@ -75,6 +80,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
     })
   }
   const openTurn = db.prepare('SELECT data FROM status_turns WHERE source_id=$id AND ordinal=$ordinal')
+  const archivedTool = db.prepare("SELECT 1 FROM tool_uses WHERE provider='claude' AND source_id=$id AND event_id=$tool LIMIT 1")
   const owner = db.prepare("SELECT source_id FROM calls WHERE provider='claude' AND group_id=$group AND counted=1 LIMIT 1")
   const active = new Map<number, Source>()
   const tails = new Map<string, FileFingerprint>()
@@ -93,6 +99,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
     const offset = cursor?.offset ?? 0
     const meta = source?.metadata
     if (source && !meta) return { reason: 'unsupported-field' }
+    if (meta?.owners?.some(owner => !active.has(owner))) return { reason: 'resumed-owner' }
     const id = source?.id ?? --next
     const fingerprint = { dev, ino, mtimeMs, sizeBytes: size }
     if (size > offset || dateOf(mtimeMs) === today || dateOf(cursor?.lastStoredAt) === today) tails.set(path, fingerprint)
@@ -100,7 +107,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
       lastCompleteLineOffset: size, mcpInventory: [], ...meta?.file, fingerprint, turns: [], agentType: await readAgentType(path),
     }
     const closed = meta?.closed ?? 0
-    const live: Source = { path, file, closed }
+    const carry: ClaudeCarry = { spawnPrSets: meta?.spawnPrSets, everHadBranch: !!meta?.after?.branch }
+    const live: Source = { path, file, closed, carry }
     if (size > offset) {
       const input = new StatusInputs()
       for (const key of Object.keys(input.sessionMeta) as (keyof typeof input.sessionMeta)[]) {
@@ -113,6 +121,9 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
       const after = statSync(path)
       if (after.dev !== dev || after.ino !== ino || after.size !== size || after.mtimeMs !== mtimeMs) {
         return { reason: 'source-changed' }
+      }
+      for (const [tool, result] of input.toolResultMeta) {
+        if (Object.values(result).some(Boolean) && archivedTool.get({ id, tool })) return { reason: 'tool-result-tail' }
       }
       const continuation: TurnContinuation = { current: meta?.pending }
       const replacesOpen = !!meta?.open && !claudePrompt(tail[0]!)
@@ -131,7 +142,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
         if (prior.source_id !== id) return { reason: 'resumed-tail' }
         const calls = continuation.current?.assistantCalls
         const index = calls?.findIndex(call => call.deduplicationKey === group) ?? -1
-        if (!calls || index < 0 || calls[index]!.tools.length) return { reason: 'streaming-conflict' }
+        if (!calls || index < 0 || calls[index]!.tools.length || calls[index]!.isEstimated
+          || calls[index + 1]?.deduplicationKey.startsWith(group + ':advisor:')) return { reason: 'streaming-conflict' }
         entry.timestamp = calls[index]!.timestamp
         calls.splice(index, 1)
       }
@@ -139,8 +151,9 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean) {
       const mcpInventory = [...new Set([...file.mcpInventory, ...parsed.mcpInventory])].sort()
       const { turns, ...fields } = parsed
       Object.assign(file, fields, { workingDirectory: file.workingDirectory ?? parsed.workingDirectory, mcpInventory })
-      live.tail = classify(turns, replacesOpen ? meta?.branch : meta?.lastBranch)
-      const days = await sourceDays(path, { ...file, turns }, live.tail, !!live.closed)
+      Object.assign(carry, replacesOpen ? meta?.before : meta?.after)
+      live.tail = classify(turns, carry.branch)
+      const days = await sourceDays(path, { ...file, turns }, live.tail, !!live.closed, carry)
       additions.set(id, { days, replacesOpen })
     }
     if (meta?.hasEntries || live.tail) active.set(id, live)
