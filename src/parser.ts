@@ -3757,9 +3757,7 @@ export function pruneFields(value: unknown, spec: FieldSpec): unknown {
 export function pickFields(line: string | Buffer, spec: Record<string, FieldSpec>): Record<string, unknown> {
   const source = createJsonSource(line)
   const start = skipJsonWhitespace(source, 0)
-  const end = findJsonContainerEnd(source, start, 0x7b, 0x7d)
-  if (end === -1) return {}
-  return (pickBounds(source, { start, end: end + 1, kind: 'object' }, spec) ?? {}) as Record<string, unknown>
+  return (pickBounds(source, { start, end: source.length, kind: 'object' }, spec) ?? {}) as Record<string, unknown>
 }
 
 function pickBounds(source: JsonSource, b: JsonValueBounds, spec: FieldSpec): unknown {

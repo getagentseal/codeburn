@@ -160,6 +160,7 @@ export type Capture = {
 
 const isTrue = (v: unknown) => v === true
 const str = (v: unknown) => typeof v === 'string' ? v : undefined
+const cleanTs = (v: unknown) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:?\d\d)?$/.test(v) ? v : ''
 
 export function newCapture(): Capture {
   let permission: string | undefined
@@ -173,10 +174,10 @@ export function newCapture(): Capture {
     cap.sessionId = null; cap.agentId = null; cap.version = null
   }
   const event = (f: Record<string, unknown>, kind: EventKind, n1: unknown = null, n2: unknown = null, label: Name | null = null) =>
-    cap.events.push({ uuid: cleanId(f['uuid']), ts: str(f['timestamp']) ?? '', kind, n1: num(n1), n2: num(n2), label })
+    cap.events.push({ uuid: cleanId(f['uuid']), ts: cleanTs(f['timestamp']), kind, n1: num(n1), n2: num(n2), label })
   const take = (f: Record<string, unknown>) => {
     const type = f['type']
-    const ts = str(f['timestamp']) ?? ''
+    const ts = cleanTs(f['timestamp'])
     cap.sessionId ??= cleanId(f['sessionId'])
     cap.agentId ??= cleanId(f['agentId'])
     const version = cleanName('version', f['version'])

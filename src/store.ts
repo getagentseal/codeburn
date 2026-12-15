@@ -83,11 +83,11 @@ function inWrite<T>(db: Db, fn: () => T): T {
 type Found = { kind: 'absent' } | { kind: 'empty' } | { kind: 'ours'; version: number }
 
 function readFound(db: Db, path: string): Found {
-  const appId = Number(db.prepare(STORE_SQL.appId).get()?.['application_id'])
-  const objects = Number(db.prepare(STORE_SQL.objects).get()?.['n'])
+  const appId = Number(prep(db, STORE_SQL.appId).get()?.['application_id'])
+  const objects = Number(prep(db, STORE_SQL.objects).get()?.['n'])
   if (appId === 0 && objects === 0) return { kind: 'empty' }
   if (appId !== APPLICATION_ID) throw new StoreError(`${path} is not a CodeBurn store (application id ${appId}); move it away and run \`codeburn store build\` again`)
-  const meta = db.prepare(STORE_SQL.hasMeta).get() ? readMeta(db) : {}
+  const meta = prep(db, STORE_SQL.hasMeta).get() ? readMeta(db) : {}
   return { kind: 'ours', version: Number(meta['schema_version'] ?? 0) }
 }
 
@@ -293,6 +293,7 @@ CREATE TABLE day_facts (
   input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (provider, day, kind, key)
 ) WITHOUT ROWID;
+CREATE TABLE facts_pending (provider TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (provider, day)) WITHOUT ROWID;
 UPDATE days SET state = 'pending';
 `
 
@@ -426,6 +427,10 @@ export const STORE_SQL = {
   insertMark: `INSERT OR IGNORE INTO identity_marks (config_root, account, label, plan, observed_at, observed_ms) VALUES (?, ?, ?, ?, ?, ?)`,
   readMarks: 'SELECT ord FROM identity_marks ORDER BY ord DESC LIMIT 1',
   clearFacts: 'DELETE FROM day_facts WHERE provider = :p AND day IN (SELECT day FROM temp.target_days)',
+  pendFacts: 'INSERT OR IGNORE INTO facts_pending (provider, day) SELECT :p, day FROM temp.target_days',
+  factTargets: 'INSERT INTO temp.target_days SELECT day FROM facts_pending WHERE provider = :p',
+  clearFactsPending: 'DELETE FROM facts_pending WHERE provider = :p',
+  factsPendingCount: 'SELECT count(*) AS n FROM facts_pending',
   factsModel: callFacts('model', 'c.model'),
   factsProject: callFacts('project', `coalesce(${nameOf('c.project')}, ${nameOf('s.project')}, 'unknown')`),
   factsEntrypoint: callFacts('entrypoint', `coalesce(${nameOf('c.entrypoint')}, 'unknown')`),
@@ -500,12 +505,12 @@ function assertTimeZone(meta: Record<string, string>, provider: string): void {
 
 function readMeta(db: Db): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const row of db.prepare(STORE_SQL.readMeta).all()) out[String(row['key'])] = String(row['value'])
+  for (const row of prep(db, STORE_SQL.readMeta).all()) out[String(row['key'])] = String(row['value'])
   return out
 }
 
 function setMeta(db: Db, values: Record<string, string>): void {
-  const stmt = db.prepare(STORE_SQL.setMeta)
+  const stmt = prep(db, STORE_SQL.setMeta)
   for (const [k, v] of Object.entries(values)) stmt.run(k, v)
 }
 
@@ -541,7 +546,7 @@ function takeLock(): Db {
   const db = openRaw(path, false)
   try {
     db.exec('PRAGMA busy_timeout = 0')
-    if (Number(db.prepare(STORE_SQL.appId).get()?.['application_id']) !== LOCK_APPLICATION_ID) db.exec(`PRAGMA application_id = ${LOCK_APPLICATION_ID}`)
+    if (Number(prep(db, STORE_SQL.appId).get()?.['application_id']) !== LOCK_APPLICATION_ID) db.exec(`PRAGMA application_id = ${LOCK_APPLICATION_ID}`)
     db.exec('BEGIN IMMEDIATE')
     return db
   } catch (err) {
@@ -568,17 +573,36 @@ function tokenPrice(c: PriceInputs): number | null {
   return calculateCost(model, c.input, c.output, c.cacheWrite, c.cacheRead, c.webSearch, c.speed, c.cacheWrite1h, c.provider, hasPriceDiscounts())
 }
 
-function deriveDays(db: Db): number {
+/// Re-derives every pending day's figure. Its facts follow at once, or, during
+/// a fill (`facts` false), stay pending in `facts_pending` until the fill's last
+/// derive, so a stop or kill leaves them pending, never stale.
+function deriveDays(db: Db, facts = true): number {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS target_days (day TEXT PRIMARY KEY)')
-  db.prepare(STORE_SQL.clearTargets).run()
-  db.prepare(STORE_SQL.targetDays).run({ p: PROVIDER })
-  const n = Number(db.prepare(STORE_SQL.targetCount).get()?.['n'])
-  if (n === 0) return 0
-  db.prepare(STORE_SQL.clearDays).run({ p: PROVIDER })
-  db.prepare(STORE_SQL.deriveDays).run({ p: PROVIDER, firstDay: readMeta(db)['first_fill_day'] ?? '' })
-  db.prepare(STORE_SQL.clearFacts).run({ p: PROVIDER })
-  for (const sql of FACT_STATEMENTS.map(k => STORE_SQL[k])) db.prepare(sql).run({ p: PROVIDER })
+  prep(db, STORE_SQL.clearTargets).run()
+  prep(db, STORE_SQL.targetDays).run({ p: PROVIDER })
+  const n = Number(prep(db, STORE_SQL.targetCount).get()?.['n'])
+  if (n > 0) {
+    prep(db, STORE_SQL.clearDays).run({ p: PROVIDER })
+    prep(db, STORE_SQL.deriveDays).run({ p: PROVIDER, firstDay: readMeta(db)['first_fill_day'] ?? '' })
+    prep(db, STORE_SQL.pendFacts).run({ p: PROVIDER })
+  }
+  if (!facts) return n
+  prep(db, STORE_SQL.clearTargets).run()
+  prep(db, STORE_SQL.factTargets).run({ p: PROVIDER })
+  prep(db, STORE_SQL.clearFacts).run({ p: PROVIDER })
+  for (const sql of FACT_STATEMENTS.map(k => STORE_SQL[k])) prep(db, sql).run({ p: PROVIDER })
+  prep(db, STORE_SQL.clearFactsPending).run({ p: PROVIDER })
   return n
+}
+
+const statements = new WeakMap<Db, Map<string, Statement>>()
+/// Each statement compiled once per connection.
+function prep(db: Db, sql: string): Statement {
+  let byDb = statements.get(db)
+  if (!byDb) statements.set(db, byDb = new Map())
+  let stmt = byDb.get(sql)
+  if (!stmt) byDb.set(sql, stmt = db.prepare(sql))
+  return stmt
 }
 
 const FACT_STATEMENTS = ['factsModel', 'factsProject', 'factsEntrypoint', 'factsConfig', 'factsAccount', 'factsTool', 'factsMcp', 'factsSkillUses', 'factsSubagent',
@@ -827,27 +851,27 @@ async function readSnapshot(path: string, fileId: number, ctx: FileContext): Pro
 /// those copies sit on for re-derive.
 function writeSnapshot(db: Db, fileId: number, snap: Snapshot, nameId: (v: unknown) => unknown) {
   const p = { p: PROVIDER }
-  db.prepare(STORE_SQL.clearKeys).run()
-  db.prepare(STORE_SQL.clearIds).run()
-  db.prepare(STORE_SQL.fileKeys).run(fileId)
-  db.prepare(STORE_SQL.fileToolIds).run(fileId)
-  db.prepare(STORE_SQL.fileTurnIds).run(fileId)
-  db.prepare(STORE_SQL.fileEventIds).run(fileId)
-  const addKey = db.prepare(STORE_SQL.addKey)
+  prep(db, STORE_SQL.clearKeys).run()
+  prep(db, STORE_SQL.clearIds).run()
+  prep(db, STORE_SQL.fileKeys).run(fileId)
+  prep(db, STORE_SQL.fileToolIds).run(fileId)
+  prep(db, STORE_SQL.fileTurnIds).run(fileId)
+  prep(db, STORE_SQL.fileEventIds).run(fileId)
+  const addKey = prep(db, STORE_SQL.addKey)
   for (const claim of snap.claims) addKey.run(claim)
-  const addId = db.prepare(STORE_SQL.addId)
+  const addId = prep(db, STORE_SQL.addId)
   for (const [kind, key] of snap.ids) addId.run(kind, key)
   const markAll = () => {
-    db.prepare(STORE_SQL.markCopies).run(p)
-    db.prepare(STORE_SQL.markToolDays).run(p)
-    db.prepare(STORE_SQL.markTurnDays).run(p)
-    db.prepare(STORE_SQL.markFileTurnDays).run({ p: PROVIDER, f: fileId })
+    prep(db, STORE_SQL.markCopies).run(p)
+    prep(db, STORE_SQL.markToolDays).run(p)
+    prep(db, STORE_SQL.markTurnDays).run(p)
+    prep(db, STORE_SQL.markFileTurnDays).run({ p: PROVIDER, f: fileId })
   }
   markAll()
-  for (const sql of (['deleteUses', 'deleteCommits', 'deleteTurns', 'deleteTurnPrs', 'deleteEvents', 'deleteFile'] as const).map(k => STORE_SQL[k])) db.prepare(sql).run(fileId)
+  for (const sql of (['deleteUses', 'deleteCommits', 'deleteTurns', 'deleteTurnPrs', 'deleteEvents', 'deleteFile'] as const).map(k => STORE_SQL[k])) prep(db, sql).run(fileId)
   const insert = (key: keyof typeof STORE_SQL, rows: unknown[][]) => {
     const sql = STORE_SQL[key]
-    const stmt = db.prepare(sql)
+    const stmt = prep(db, sql)
     for (const row of rows) stmt.run(...row.map(nameId))
   }
   insert('insertCall', snap.calls)
@@ -857,10 +881,10 @@ function writeSnapshot(db: Db, fileId: number, snap: Snapshot, nameId: (v: unkno
   insert('insertTurnPr', snap.turnPrs)
   insert('insertEvent', snap.events)
   insert('upsertSession', [snap.session])
-  db.prepare(STORE_SQL.ownCalls).run(p)
-  db.prepare(STORE_SQL.ownTools).run()
-  db.prepare(STORE_SQL.ownTurns).run()
-  db.prepare(STORE_SQL.ownEvents).run()
+  prep(db, STORE_SQL.ownCalls).run(p)
+  prep(db, STORE_SQL.ownTools).run()
+  prep(db, STORE_SQL.ownTurns).run()
+  prep(db, STORE_SQL.ownEvents).run()
   markAll()
 }
 
@@ -868,8 +892,8 @@ function writeSnapshot(db: Db, fileId: number, snap: Snapshot, nameId: (v: unkno
 /// Every name passes cleanName here; nothing else writes `names`.
 function nameIds(db: Db): (v: unknown) => unknown {
   const cache = new Map<string, number | null>()
-  const find = db.prepare(STORE_SQL.findName)
-  const add = db.prepare(STORE_SQL.insertName)
+  const find = prep(db, STORE_SQL.findName)
+  const add = prep(db, STORE_SQL.insertName)
   return v => {
     if (!(v instanceof NameRef)) return v
     const name = cleanName(v.kind, v.name)
@@ -981,8 +1005,8 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
           schema_version: String(SCHEMA_VERSION), tz, first_fill_day: toDateString(new Date()), created_at: nowIso(),
           price_key: priceKey, settings_key: settingsKey, config_roots: JSON.stringify(configDirs),
         })
-        const save = db.prepare(STORE_SQL.insertLegacy)
-        const pend = db.prepare(STORE_SQL.pendDay)
+        const save = prep(db, STORE_SQL.insertLegacy)
+        const pend = prep(db, STORE_SQL.pendDay)
         for (const d of legacyFigures(PROVIDER, tz)) {
           save.run(PROVIDER, d.day, d.calls, d.cost, d.inputTokens, d.outputTokens, d.cacheReadTokens, d.cacheWriteTokens)
           pend.run(PROVIDER, d.day)
@@ -996,19 +1020,19 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
         if (!created) { upgradedFrom = UPGRADES_FROM; setMeta(db, { upgraded_from: String(UPGRADES_FROM), upgraded_at: nowIso() }) }
       }
       const nameId = nameIds(db)
-      const lastMark = Number(db.prepare(STORE_SQL.readMarks).get()?.['ord'] ?? 0)
-      const addMark = db.prepare(STORE_SQL.insertMark)
+      const lastMark = Number(prep(db, STORE_SQL.readMarks).get()?.['ord'] ?? 0)
+      const addMark = prep(db, STORE_SQL.insertMark)
       for (const e of identityLog?.entries ?? []) {
         const ms = Date.parse(e.observedAt)
         if (!Number.isFinite(ms)) continue
         addMark.run(nameId(new NameRef('config_root', e.configDir)), identityId(e), e.label || null, e.plan ?? '', e.observedAt, ms)
       }
-      if (Number(db.prepare(STORE_SQL.readMarks).get()?.['ord'] ?? 0) !== lastMark) db.prepare(STORE_SQL.pendAllDays).run(PROVIDER)
-      const markGone = db.prepare(STORE_SQL.markGonePath)
+      if (Number(prep(db, STORE_SQL.readMarks).get()?.['ord'] ?? 0) !== lastMark) prep(db, STORE_SQL.pendAllDays).run(PROVIDER)
+      const markGone = prep(db, STORE_SQL.markGonePath)
       for (const g of gone) markGone.run(nowIso(), g)
-      const upsert = db.prepare(STORE_SQL.upsertFile)
+      const upsert = prep(db, STORE_SQL.upsertFile)
       for (const f of discovered) upsert.run(f.path, f.fp?.dev ?? null, f.fp?.ino ?? null, f.fp?.mtime ?? null, f.fp?.size ?? null)
-      if (opts.full) db.prepare(STORE_SQL.markAllUnread).run()
+      if (opts.full) prep(db, STORE_SQL.markAllUnread).run()
       const meta = readMeta(db)
       const repriced = meta['price_key'] !== priceKey || meta['settings_key'] !== settingsKey
       if (repriced) {
@@ -1017,7 +1041,7 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
       }
       setMeta(db, { unlistable_folders: String(unlistable) })
       deriveDays(db)
-      const files = db.prepare(STORE_SQL.allFiles).all()
+      const files = prep(db, STORE_SQL.allFiles).all()
       const live = files.filter(r => r['gone_at'] == null)
       return {
         created, legacyDays, repriced, upgradedFrom, secret: readMeta(db)['path_secret']!,
@@ -1050,8 +1074,8 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
       const hint = !next ? 'no file left to read' : next.seen ? `days from ${nextDay(dateKey(new Date(next.seen.mtime).toISOString()))} estimated read` : 'no day estimated read yet'
       process.stderr.write(`codeburn store: read ${done} of ${toRead.length} files in ${elapsed().toFixed(1)}s, ${hint}\n`)
     }
-    const markGone = (id: number) => { result.filesGone++; inWrite(db, () => db.prepare(STORE_SQL.markGoneId).run(nowIso(), id)) }
-    const markFailed = (id: number) => { result.filesUnreadable++; inWrite(db, () => db.prepare(STORE_SQL.markFailed).run(nowIso(), id)) }
+    const markGone = (id: number) => { result.filesGone++; inWrite(db, () => prep(db, STORE_SQL.markGoneId).run(nowIso(), id)) }
+    const markFailed = (id: number) => { result.filesUnreadable++; inWrite(db, () => prep(db, STORE_SQL.markFailed).run(nowIso(), id)) }
     for (const f of toRead) {
       if (opts.maxSeconds !== undefined && elapsed() >= opts.maxSeconds) {
         result.stopped = true
@@ -1076,16 +1100,16 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
       if (!after.regular || after.dev !== before.dev || after.ino !== before.ino || after.size < before.size) continue
       inWrite(db, () => {
         writeSnapshot(db, f.id, snap!, nameId)
-        const change = Number(db.prepare(STORE_SQL.nextChange).get()?.['n'])
+        const change = Number(prep(db, STORE_SQL.nextChange).get()?.['n'])
         setMeta(db, { change_no: String(change) })
-        db.prepare(STORE_SQL.fileRead).run(before.dev, before.ino, before.mtime, before.size, after.dev, after.ino, after.mtime, after.size, nowIso(), FIELDS_VERSION, change, f.id)
+        prep(db, STORE_SQL.fileRead).run(before.dev, before.ino, before.mtime, before.size, after.dev, after.ino, after.mtime, after.size, nowIso(), FIELDS_VERSION, change, f.id)
       })
       result.filesRead++
       result.storedCopiesWritten += snap.calls.length
       snap = null
       if (done >= killAfter) process.kill(process.pid, 'SIGKILL')
       if (performance.now() - lastDerive >= DERIVE_EVERY_MS) {
-        result.daysDerived += inWrite(db, () => deriveDays(db))
+        result.daysDerived += inWrite(db, () => deriveDays(db, false))
         lastDerive = performance.now()
         progress()
       }
@@ -1095,7 +1119,7 @@ async function fill(path: string, found: Found, provider: string, opts: { full?:
     inWrite(db, () => {
       result.daysDerived += deriveDays(db)
       setMeta(db, { last_build_at: nowIso(), last_build_seconds: String(Math.round(elapsed() * 100) / 100) })
-      result.unreadFiles = Number(db.prepare(STORE_SQL.unreadCount).get()?.['n'])
+      result.unreadFiles = Number(prep(db, STORE_SQL.unreadCount).get()?.['n'])
     })
     result.seconds = Math.round(elapsed() * 100) / 100
     return result
@@ -1136,8 +1160,8 @@ function legacyFigures(provider: string, tz: string): LegacyDay[] {
 /// cost was not reproducible from its fields at read time, or whose model the
 /// list does not price, keeps its cost.
 function repriceRows(db: Db) {
-  const batch = db.prepare(STORE_SQL.repriceBatch)
-  const update = db.prepare(STORE_SQL.repriceCall)
+  const batch = prep(db, STORE_SQL.repriceBatch)
+  const update = prep(db, STORE_SQL.repriceCall)
   let calls = 0
   let changed = 0
   let kept = 0
@@ -1157,7 +1181,7 @@ function repriceRows(db: Db) {
     }
     after = Number(rows.at(-1)!['id'])
   }
-  db.prepare(STORE_SQL.pendAllDays).run(PROVIDER)
+  prep(db, STORE_SQL.pendAllDays).run(PROVIDER)
   return { calls, changed, kept }
 }
 
@@ -1204,15 +1228,16 @@ const tokens = (v: unknown): number | null => v == null ? null : Number(v)
 /// candidate. Nothing is final while anything is unread: an older copy of a
 /// message can still move it.
 function fillState(db: Db) {
-  const r = db.prepare(STORE_SQL.fillState).get()
+  const r = prep(db, STORE_SQL.fillState).get()
   const unreadFiles = Number(r?.['n'])
   const unlistableFolders = Number(readMeta(db)['unlistable_folders'] ?? 0)
   const everything = unlistableFolders > 0 || Number(r?.['untimed']) > 0 || r?.['newest'] == null
   const hintThrough = everything ? null : dateKey(new Date(Number(r!['newest'])).toISOString())
-  const pendingDays = Number(db.prepare(STORE_SQL.pendingCount).get()?.['n'])
+  const pendingDays = Number(prep(db, STORE_SQL.pendingCount).get()?.['n'])
+  const pendingFactDays = Number(prep(db, STORE_SQL.factsPendingCount).get()?.['n'])
   const filling = unreadFiles > 0 || unlistableFolders > 0
   return {
-    complete: pendingDays === 0 && !filling, filling, unreadFiles, unreadableFiles: Number(r?.['failed']), unlistableFolders, pendingDays,
+    complete: pendingDays === 0 && !filling, filling, pendingFactDays, unreadFiles, unreadableFiles: Number(r?.['failed']), unlistableFolders, pendingDays,
     estimatedReadFromHint: !filling || hintThrough === null ? null : nextDay(hintThrough), hintThrough,
   }
 }
@@ -1230,7 +1255,7 @@ export function readDays(provider: string, fromDay: string, toDay: string, conve
       const meta = readMeta(db)
       assertTimeZone(meta, provider)
       const { hintThrough, filling, ...fill } = fillState(db)
-      const days: DayRow[] = db.prepare(STORE_SQL.readDays).all(provider, fromDay, toDay).map(r => {
+      const days: DayRow[] = prep(db, STORE_SQL.readDays).all(provider, fromDay, toDay).map(r => {
         const day = String(r['day'])
         return {
           date: day,
@@ -1274,7 +1299,7 @@ export function storeStatus() {
   try {
     return inRead(db, () => {
       const meta = readMeta(db)
-      const count = (sql: string) => Number(db.prepare(sql).get()?.['n'])
+      const count = (sql: string) => Number(prep(db, sql).get()?.['n'])
       const { hintThrough: _h, filling: _f, ...fill } = fillState(db)
       return {
         path,
@@ -1287,7 +1312,7 @@ export function storeStatus() {
         lastBuildAt: meta['last_build_at'] ?? null,
         lastBuildSeconds: meta['last_build_seconds'] !== undefined ? Number(meta['last_build_seconds']) : null,
         tables: { files: count(STORE_SQL.filesCount), days: count(STORE_SQL.daysCount), legacyDays: count(STORE_SQL.legacyCount), sessions: count(STORE_SQL.sessionsCount), identityMarks: count(STORE_SQL.marksCount) },
-        names: db.prepare(STORE_SQL.namesByKind).all().map(r => ({ kind: String(r['kind']), count: Number(r['n']), userChosen: Number(r['user_chosen']) })),
+        names: prep(db, STORE_SQL.namesByKind).all().map(r => ({ kind: String(r['kind']), count: Number(r['n']), userChosen: Number(r['user_chosen']) })),
         fieldsVersion: FIELDS_VERSION,
         changeNo: Number(meta['change_no'] ?? 0),
         storedCopiesOnDays: count(STORE_SQL.copiesOnDays),
@@ -1319,11 +1344,11 @@ export function readFacts(provider: string, by: FactKind, fromDay: string, toDay
       const meta = readMeta(db)
       assertTimeZone(meta, provider)
       const { hintThrough: _h, filling: _f, ...fill } = fillState(db)
-      const importedDays = Number(db.prepare(STORE_SQL.importedInRange).get(provider, fromDay, toDay)?.['n'])
+      const importedDays = Number(prep(db, STORE_SQL.importedInRange).get(provider, fromDay, toDay)?.['n'])
       const facts = byDay
-        ? db.prepare(STORE_SQL.readFactsByDay).all(provider, fromDay, toDay, by).map(r => ({ date: String(r['day']), key: String(r['key']), ...FACT_FIELDS(r, convert) }))
-        : db.prepare(STORE_SQL.readFacts).all(provider, fromDay, toDay, by).map(r => ({ key: String(r['key']), ...FACT_FIELDS(r, convert) }))
-      return { by, ...fill, importedDays, facts }
+        ? prep(db, STORE_SQL.readFactsByDay).all(provider, fromDay, toDay, by).map(r => ({ date: String(r['day']), key: String(r['key']), ...FACT_FIELDS(r, convert) }))
+        : prep(db, STORE_SQL.readFacts).all(provider, fromDay, toDay, by).map(r => ({ key: String(r['key']), ...FACT_FIELDS(r, convert) }))
+      return { by, ...fill, complete: fill.complete && fill.pendingFactDays === 0, importedDays, facts }
     })
   } finally {
     db.close()
@@ -1338,7 +1363,7 @@ export function verifyStore() {
   const db = openBuilt(path)
   try {
     return inRead(db, () => {
-      const wrong = (sql: string) => Number(db.prepare(sql).get()?.['n'])
+      const wrong = (sql: string) => Number(prep(db, sql).get()?.['n'])
       return {
         calls: wrong(`SELECT count(*) AS n FROM calls WHERE counted IS NOT ${OWNED_CALL}`),
         toolUses: wrong(`SELECT count(*) AS n FROM tool_uses WHERE counted IS NOT ${owned('tool_uses', 'tool_use_id')}`),
