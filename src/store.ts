@@ -271,6 +271,8 @@ export const STORE_SQL = {
   earlierCopies: 'SELECT day FROM calls INDEXED BY calls_dedup_key WHERE provider = ? AND dedup_key = ? AND day < ?',
   removeCopy: 'DELETE FROM calls WHERE provider = ? AND dedup_key = ? AND day = ?',
   markPending: "UPDATE days SET state = 'pending' WHERE provider = ? AND day = ?",
+  unsettled: `SELECT count(*) AS n FROM days d JOIN saved_days s ON s.provider = d.provider AND s.day = d.day
+    WHERE d.provider = :p AND d.state = 'current' AND d.day < :cutoff AND d.calls < s.calls`,
   importCounts: `SELECT
       count(*) FILTER (WHERE d.state = 'imported') AS imported,
       coalesce(sum(d.calls) FILTER (WHERE d.state = 'imported'), 0) AS importedCalls,
@@ -282,13 +284,23 @@ export const STORE_SQL = {
 
 function deriveDays(db: Db, provider: string, from: string, to: string, now: Date): void {
   const today = toDateString(now)
-  const cutoff = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - SETTLE_DAYS))
+  const cutoff = settleCutoff(now)
   db.prepare('CREATE TEMP TABLE IF NOT EXISTS target_days (day TEXT PRIMARY KEY)').run()
   db.prepare('DELETE FROM temp.target_days').run()
   db.prepare(STORE_SQL.targetDays).run({ p: provider, from, to })
   db.prepare(STORE_SQL.clearDays).run({ p: provider })
   db.prepare(STORE_SQL.deriveDays).run({ p: provider, today, cutoff })
   db.prepare(STORE_SQL.raiseSaved).run({ p: provider })
+}
+
+function settleCutoff(now: Date): string {
+  return toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - SETTLE_DAYS))
+}
+
+/// Current days past the settle window holding fewer calls than their saved
+/// figure: the next build turns them imported without any new input.
+function unsettledCount(db: Db, provider: string): number {
+  return Number(db.prepare(STORE_SQL.unsettled).get({ p: provider, cutoff: settleCutoff(new Date()) })?.['n'])
 }
 
 function finishPending(db: Db, now: Date): void {
@@ -311,13 +323,13 @@ const MAX_INCREMENTAL_GAP_DAYS = 7
 /// Parses with no lock held, then writes everything in one transaction on
 /// store.sqlite, so a failure or a crash leaves the previous store as it was.
 /// A full build replaces the provider's calls and builds its day rows from
-/// scratch (an older schema is dropped and recreated in that transaction). An
-/// incremental build replaces every local day from the day before the last
-/// build's day to today, so a ledger copy stored just before that build's
-/// midnight is replaced together with its later transcript twin; its parse
-/// starts one day earlier still so the parser's cross-file and ledger matching
-/// sees what a full build sees. Either kind writes nothing when another build
-/// committed since it planned.
+/// scratch. An incremental build replaces every local day from the start of
+/// the settle window (or the day before the last build's day, if earlier) to
+/// today: those are the days whose figure still follows their logs, and a
+/// ledger copy stored just before the last build's midnight is replaced with its
+/// later transcript twin. Its parse starts one day earlier still so the parser's
+/// cross-file and ledger matching sees what a full build sees. Either kind
+/// writes nothing when another build committed since it planned.
 export async function buildStore(provider: string, opts: { full?: boolean } = {}): Promise<BuildResult> {
   const started = performance.now()
   const path = storePath()
@@ -342,7 +354,11 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
       const incremental = lastDay !== undefined && lastDay <= today
         && lastDay >= toDateString(localMidnight(today, -MAX_INCREMENTAL_GAP_DAYS))
         && meta['tz'] === tz && meta['price_key'] === priceKey && meta['settings_key'] === settings && meta[`roots:${provider}`] === roots
-      if (incremental) fromDay = toDateString(localMidnight(lastDay, -1))
+      if (incremental) {
+        const lastBuildEdge = toDateString(localMidnight(lastDay, -1))
+        const settleStart = toDateString(localMidnight(today, -SETTLE_DAYS))
+        fromDay = settleStart < lastBuildEdge ? settleStart : lastBuildEdge
+      }
     } finally {
       reader.close()
     }
@@ -387,8 +403,9 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
       } else {
         db.prepare('DELETE FROM calls WHERE provider = ?').run(provider)
         db.prepare('DELETE FROM days WHERE provider = ?').run(provider)
-        // The store's own record describes the sources it was read from.
-        if (readMeta(db)[`roots:${provider}`] !== roots) db.prepare('DELETE FROM saved_days WHERE provider = ?').run(provider)
+        // The store's own record describes the sources and the zone it was read with.
+        const before = readMeta(db)
+        if (before[`roots:${provider}`] !== roots || before['tz'] !== tz) db.prepare('DELETE FROM saved_days WHERE provider = ?').run(provider)
         const insert = db.prepare(INSERT_CALL)
         for (const r of rows) insert.run(...r)
         const save = db.prepare(`INSERT INTO saved_days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
@@ -596,7 +613,8 @@ export function readDays(provider: string, fromDay: string, toDay: string, conve
         if (d.state === 'imported') { totals.importedDays++; totals.importedCalls += d.calls }
       }
       const calls = Number(db.prepare('SELECT count(*) AS n FROM calls WHERE provider = ?').get(provider)?.['n'])
-      return { complete: totals.pendingDays === 0, days, totals, store: { path, builtAt: meta[`last_build_at:${provider}`] ?? null, calls, bytes: fileBytes(path) } }
+      const unsettledDays = unsettledCount(db, provider)
+      return { complete: totals.pendingDays === 0 && unsettledDays === 0, days, totals: { ...totals, unsettledDays }, store: { path, builtAt: meta[`last_build_at:${provider}`] ?? null, calls, bytes: fileBytes(path) } }
     })
   } finally {
     db.close()
@@ -632,6 +650,7 @@ export function storeStatus() {
         tables: { meta: count('meta'), calls: count('calls'), days: count('days') },
         lastBuild,
         pendingDays: Number(db.prepare("SELECT count(*) AS n FROM days WHERE state = 'pending'").get()?.['n']),
+        unsettledDays: Object.keys(lastBuild).reduce((n, p) => n + unsettledCount(db, p), 0),
         imports: Object.fromEntries(Object.keys(lastBuild).map(p => [p, importCounts(db, p)])),
       }
     })

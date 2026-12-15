@@ -99,7 +99,7 @@ type ReportJson = { daily: { date: string; calls: number; cost: number }[] }
 type DaysJson = {
   complete: boolean
   days: { date: string; calls: number; cost: number; inputTokens: number | null; state: string }[]
-  totals: { calls: number; cost: number; pendingDays: number; importedDays: number; importedCalls: number; daysWithoutTokens: number }
+  totals: { calls: number; cost: number; pendingDays: number; importedDays: number; importedCalls: number; daysWithoutTokens: number; unsettledDays: number }
   store: { path: string; calls: number }
 }
 type BuildJson = { path: string; created: boolean; calls: number; days: number; mode: string; importedDays: number; importedCalls: number; importedWithStoredCalls: number; currentAboveSaved: number }
@@ -623,6 +623,10 @@ describe('codeburn store (experimental)', () => {
     expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
     shiftDays = 6
     try {
+      const waiting = lifetime(ctx, cache)
+      expect(waiting.complete).toBe(false)
+      expect(waiting.totals.unsettledDays).toBe(1)
+      expect(json<{ unsettledDays: number }>(cli(ctx, ['store', 'status', '--format', 'json'], cache)).unsettledDays).toBe(1)
       expect(build(ctx, cache).mode).toBe('incremental')
       expect(lifetime(ctx, cache).days.find(d => d.date === day)).toMatchObject({ state: 'imported', calls: 2 })
       expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
@@ -648,6 +652,15 @@ describe('codeburn store (experimental)', () => {
     expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
   })
 
+  it('a full build under another time zone starts the saved record afresh', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    sql(cache, "INSERT INTO saved_days (provider, day, calls, cost) VALUES ('claude', '2020-01-01', 5, 1.0); UPDATE meta SET value = 'Pacific/Chatham' WHERE key = 'tz'")
+    expect(build(ctx, cache).mode).toBe('full')
+    expect(lifetime(ctx, cache).days.find(d => d.date === '2020-01-01')).toBeUndefined()
+  })
+
   it('reprice refuses a store built for another time zone', async () => {
     const ctx = await baseHome()
     const cache = join(ctx.home, 'c')
@@ -656,6 +669,60 @@ describe('codeburn store (experimental)', () => {
     const r = cli(ctx, ['store', 'reprice', '--format', 'json'], cache)
     expect(r.status).toBe(1)
     expect(r.stderr).toContain('built for time zone Pacific/Chatham')
+  })
+
+  it('a day follows report through deletions and late calls, inside and past the settle window', async () => {
+    const east = Number(TZ === 'UTC' ? 0 : -Number(TZ.slice(7)))
+    const localToday = new Date(Date.now() + east * 3600_000).toISOString().slice(0, 10)
+    const localNoon = (offsetDays: number, minute = 0) => new Date(Date.parse(`${localToday}T12:${String(minute).padStart(2, '0')}:00Z`) + offsetDays * 86_400_000 - east * 3600_000).toISOString()
+    const day = new Date(Date.parse(`${localToday}T00:00:00Z`) - 3 * 86_400_000).toISOString().slice(0, 10)
+    type Change = (ctx: Ctx) => Promise<void>
+    const dropPart: Change = ctx => rm(join(ctx.projectDir, 'd2.jsonl'))
+    const dropAll: Change = async ctx => { await rm(join(ctx.projectDir, 'd1.jsonl')); await rm(join(ctx.projectDir, 'd2.jsonl')) }
+    const addLate: Change = ctx => writeFile(join(ctx.projectDir, 'd3.jsonl'), turn('s4', localNoon(-3, 30)))
+    const cases: [string, Change, 'inside' | 'after'][] = [
+      ['i part deleted inside', dropPart, 'inside'],
+      ['ii part deleted after', dropPart, 'after'],
+      ['iii added late inside', addLate, 'inside'],
+      ['iv all deleted inside', dropAll, 'inside'],
+      ['v all deleted after', dropAll, 'after'],
+    ]
+    const table: Record<string, string> = {}
+    try {
+      for (const [name, change, when] of cases) {
+        const ctx = await newHome()
+        await writeFile(join(ctx.projectDir, 'd1.jsonl'), turn('s1', localNoon(-3)))
+        await writeFile(join(ctx.projectDir, 'd2.jsonl'), turn('s2', localNoon(-3, 10)))
+        await writeFile(join(ctx.projectDir, 't.jsonl'), turn('s3', localNoon(0)))
+        const cache = join(ctx.home, 'c')
+        const observe = () => {
+          expect(cli(ctx, ['report', '--format', 'json', '--period', 'lifetime'], cache).status).toBe(0)
+          build(ctx, cache)
+          const report = json<ReportJson>(cli(ctx, ['report', '--format', 'json', '--provider', 'claude', '--period', 'lifetime'], cache)).daily.find(d => d.date === day)
+          const store = lifetime(ctx, cache).days.find(d => d.date === day)
+          return `${report?.calls ?? 0}/${store?.calls ?? 0}${store ? store.state[0] : '-'}`
+        }
+        const moments: string[] = []
+        shiftDays = 0
+        moments.push(observe())
+        if (when === 'inside') await change(ctx)
+        shiftDays = 1
+        moments.push(observe())
+        if (when === 'after') await change(ctx)
+        shiftDays = 6
+        moments.push(observe())
+        table[name] = moments.join('  ')
+      }
+    } finally {
+      shiftDays = 0
+    }
+    expect(table).toEqual({
+      'i part deleted inside': '2/2c  1/1c  2/2i',
+      'ii part deleted after': '2/2c  2/2c  2/2c',
+      'iii added late inside': '2/2c  3/3c  3/3c',
+      'iv all deleted inside': '2/2c  2/2i  2/2i',
+      'v all deleted after': '2/2c  2/2c  2/2c',
+    })
   })
 
   it('no other command opens, creates or changes the store, and store is hidden from help', async () => {
