@@ -47,7 +47,7 @@ it('keeps prompt, tool, call and result identities independent', () => {
   expect(call.calls?.[0]).toMatchObject({ event_id: 'm', output_tokens: 10 })
   expect(call.tools).toEqual([
     { name: 'Write', event_id: 'tool', path: 'file.ts' },
-    { name: 'Bash', event_id: null, path: null },
+    { name: 'Bash', event_id: null, path: null, background: 0 },
   ])
   const result = translateLine({
     type: 'user', uuid: 'result',
