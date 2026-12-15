@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameReader, FrameWriter } from './frame-file.js'
-import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, SCHEMA_VERSION, schema, tables, type FrameRow } from './schema.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, SCHEMA_VERSION, schema, tablesBefore, type FrameRow } from './schema.js'
 
 function backfillLastStoredAt(db: DatabaseSync, path: string) {
   const reader = new FrameReader(path)
@@ -58,8 +58,7 @@ export function validate(db: DatabaseSync, path: string, schemaName: 'main' | 's
   const names = new Set(db.prepare(`SELECT name FROM ${schemaName}.sqlite_schema WHERE type='table'`).all().map(row => String(row.name)))
   const tableCount = names.size
   if (version === 0 && tableCount > 0) throw new Error(`Not a CodeBurn archive: ${path}`)
-  const required = version >= 6 ? tables : tables.filter(name => name !== 'source_coverage')
-  if (version > 0 && required.some(name => !names.has(name))) throw new Error(`Not a CodeBurn archive: ${path}`)
+  if (version > 0 && tablesBefore(version).some(name => !names.has(name))) throw new Error(`Not a CodeBurn archive: ${path}`)
   return version
 }
 
@@ -104,6 +103,7 @@ export function openWriter(path: string) {
       if (version <= 6) db.exec(migrateV6)
       if (version <= 7) db.exec(migrateV7)
       if (version <= 8) db.exec(migrateV8)
+      if (version <= 9) db.exec(migrateV9)
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
       }

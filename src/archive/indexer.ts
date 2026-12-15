@@ -1,7 +1,7 @@
 import { dateKey } from '../day-aggregator.js'
 import type { DiscoveryClaims } from './derive.js'
 import type { ArchiveTranslator } from './adapter.js'
-import type { SourceRow, Fact, Session } from './schema.js'
+import type { DetailTable, Fact, Row, Session, SourceRow } from './schema.js'
 import type { prepareSql } from './commit-sql.js'
 
 export class Indexer {
@@ -47,7 +47,7 @@ export class Indexer {
       current.anchor = line.anchor
       const fact: Fact = { provider, source_id, session_id, turn_number, frame_id: frameId, position,
         filter_version: filterVersion, translator_version: this.version, timestamp, event_id: null }
-      if (line.promptId !== undefined) sql.turn({ ...fact, event_id: line.promptId }, this.claims?.claim('turns', line.promptId))
+      if (line.promptId !== undefined) sql.turn({ ...fact, ...line.turn_facts, event_id: line.promptId }, this.claims?.claim('turns', line.promptId))
       if (line.calls?.length) {
         const anchor = timestamp && Number.isFinite(Date.parse(timestamp)) ? timestamp : line.anchor
         const date = anchor && Number.isFinite(Date.parse(anchor)) ? dateKey(anchor) : null
@@ -62,6 +62,10 @@ export class Indexer {
       for (const tool of line.tools ?? []) sql.tool({ ...fact, ...tool }, this.claims?.claim('tool_uses', tool.event_id))
       for (const edit of line.edits ?? []) sql.edit({ ...fact, event_id: edit.event_id, path: edit.path }, this.claims?.claim('edits', edit.event_id))
       for (const error of line.errors ?? []) sql.error({ ...fact, ...error }, this.claims?.claim('errors', error.event_id))
+      for (const [table, rows] of Object.entries(line.facts ?? {}) as [DetailTable, Row[]][]) {
+        for (const row of rows) sql.detail[table]({ ...fact, ...row }, this.claims?.claim(table, row.event_id))
+      }
+      for (const update of line.updates ?? []) sql.update(provider, source_id, update)
       if (this.claims?.exhausted) this.claims = undefined
       position++
     }

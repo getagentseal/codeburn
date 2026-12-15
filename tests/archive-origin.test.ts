@@ -10,7 +10,7 @@ import { billingOf, origin } from '../src/archive/origin.js'
 import { days } from '../src/archive/queries.js'
 import { claudeSurface } from '../src/archive/translate.js'
 import { verify } from '../src/archive/verify.js'
-import { archiveFixture, dropOrigin, jsonl, prompt, reply } from './fixtures/archive.js'
+import { archiveFixture, dropDetail, dropOrigin, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
@@ -94,7 +94,7 @@ it('fills surface, tier, billing and account, and a replay after an upgrade refi
 
   const before = days(archivePath())
   const db = new DatabaseSync(archivePath())
-  db.exec(`${dropOrigin} PRAGMA user_version=6; UPDATE state SET derivation_key='previous translator'`)
+  db.exec(`${dropDetail} ${dropOrigin} PRAGMA user_version=6; UPDATE state SET derivation_key='previous translator'`)
   db.close()
   rmSync(file())
   rmSync(agentRoot, { recursive: true })
