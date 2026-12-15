@@ -32,7 +32,7 @@ and aggregation. “External” cannot come from archived log facts.
 | `generated`, `current.label`, `currency` | Mac timestamp and label / desktop snapshots and display | request | External clock, query, display config |
 | `cost`, `calls`, `inputTokens`, `outputTokens`, `cacheHitPercent`, `cacheReadTokens`, `cacheWriteTokens` | Both headline and tokens, Mac omits current cache token counts | day/call, all | Can sum days or counted calls |
 | `sessions`, `sessionCountBasis` | Both headline | session/day, all | Add surviving source identities and use normal durable day reconciliation |
-| `codexCredits`, `estimatedCostUSD`, `costBasis` | Mac credits / desktop estimate labels | call, provider-specific | External non-Claude accounting |
+| `codexCredits`, `estimatedCostUSD`, `costBasis` | Mac credits / desktop estimate labels | call, provider-specific | Add Claude placeholder usage estimates and pricing provenance. Credits come from another tool |
 | `providers`, `providerDetails` including usage, cost, exclusion, tokens and sessions | Both provider picker and split | call/session, per tool | Can group costs and usage, add session identity, external installed provider list and exclusion config |
 | `periodTotals`, `streak`, `history.daily` including model rows, `history.timeline` | Mac daily / desktop Overview windows and streak, Spend timeline | day/call/turn, all, streak machine-wide | Can aggregate day/model usage, add turn timing and savings inputs |
 | `topModels`, `unpricedModels`, `pricingCoverage`, `localModelSavings` | Both models and savings, Mac unpriced rows, desktop coverage | call/model, all | Can group model usage, add raw pricing inputs for savings, external active prices |
@@ -50,7 +50,8 @@ Other desktop reads stay on their own CLI paths. Models uses `models`
 (call/model and optional activity). Sessions uses `sessions` with separate
 contribution and why requests (session/turn). Compare uses `compare` and
 `compare-periods` (model, cohort, day and session). Spend also uses
-`spend` flow and branch reports (call/session). These need the selected
+`spend` flow and branch reports (call/session). `yield` also needs live Git
+commit history. These need the selected
 providers and the same classification and attribution additions as above.
 The unfiltered project picker asks for a lifetime `report`. Optimize and
 audit require live state, as do quota, device and sharing reads.
@@ -209,6 +210,19 @@ mtime is not backdated and no future-dated entries exist.
 
 ## Reading status
 
+Set `"experimentalArchiveRead": true` in `~/.config/codeburn/config.json`
+to opt in for `serve --stdio`. The setting defaults off. It enables the
+shadow builder even when `experimentalArchiveShadow` is off. Changes take
+effect on the next request. One-shot commands stay on the normal path.
+
+Local `status --format menubar-json --no-optimize` and compact
+`status --format json` can read Claude alone or alongside all tools.
+Project and config filters use the ordinary aggregation functions.
+Read mode bypasses the served output memo and progressive first paint
+so every status checks the current snapshot and returns a full answer.
+Optimization scans need the original transcripts. Those requests, combined
+scope, terminal output and other provider selections take the normal path.
+
 Workers save compact entries and tool and session metadata alongside each
 frame. Small projections are JSON text. Larger projections use the frame
 codec. Only filtered values are stored. If filtering changes a parser input
@@ -232,6 +246,25 @@ Discovery excludes vanished transcripts from the live session list.
 Existing durable daily history still follows the standard reconciliation
 rules. A vanished transcript with PR links triggers fallback because the
 ordinary cache may retain that session for attribution.
+
+### Read diagnostics
+
+`archive shadow --format json` includes `readEnabled` and `read` when
+active or after read activity. `answered` counts archive replies and
+`fallbacksByReason` counts normal replies. After the first and every tenth
+archive reply, a low-priority one-shot process runs the same query on the
+normal path with snapshots bypassed. It can incur a full parse and populate
+the normal disk caches. Only one sample runs and one waits. Extra samples,
+timeouts and child errors increment `failed`. `sampled` counts completed
+comparisons. `mismatches` counts differing replies once each.
+
+This comparison replaces the daily shadow comparison in read mode. It
+compares the entire local result, including merged contributions when all
+providers were requested, excluding the generation clock, idle seconds,
+sync status and provider warnings. Changes to live files or other tools
+between runs can also cause differences. The shared ten-line tail records
+the first differing field per sample with numbers or type/length summaries
+for private content.
 
 ## Shadow comparisons
 

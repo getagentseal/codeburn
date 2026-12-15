@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, it, vi } from 'vitest'
+import { archivePath, openSqlite } from '../src/archive/database.js'
 import { getConfigFilePath } from '../src/config.js'
 import { shadowDirectory } from '../src/shadow/diagnostics.js'
 import { comparePayload } from '../src/shadow/sample.js'
@@ -49,8 +50,8 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   const next = async () => JSON.parse((await lines.next()).value!)
   let id = 0
-  async function request(provider = 'claude') {
-    child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', provider, '--format', 'menubar-json', '--no-optimize'] }))
+  async function request(provider = 'claude', flags = ['--no-optimize']) {
+    child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', provider, '--format', 'menubar-json', ...flags] }))
     let frame
     do { frame = await next() } while ('progress' in frame)
     expect(frame).toMatchObject({ ok: true, id })
@@ -69,6 +70,12 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
     expect((await request()).calls).toBe(1)
     await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 10_000 })
     for (let i = 2; i <= 10; i++) expect((await request()).calls).toBe(1)
+    expect((await request('claude', [])).calls).toBe(1)
+    const db = openSqlite(archivePath(), false)
+    try {
+      db.exec("UPDATE state SET step_started_at='2001-01-01T00:00:00Z' WHERE provider='claude'")
+    } finally { db.close() }
+    expect((await request()).calls).toBe(1)
     configure(false)
     expect((await request()).calls).toBe(1)
   } finally {
@@ -78,7 +85,10 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
   const status = archive('shadow')
   expect(status).toMatchObject({
     enabled: false, readEnabled: false,
-    read: { answered: 10, fallbacksByReason: { 'archive-missing': 1, 'unsupported-provider': 1 }, sampled: 2, mismatches: 2, failed: 0 },
+    read: {
+      answered: 10, sampled: 2, mismatches: 2, failed: 0,
+      fallbacksByReason: { 'archive-missing': 1, 'unsupported-provider': 1, optimize: 1, 'moving-day': 1 },
+    },
   })
   expect(status.lastTenLines.map((row: { field: string }) => row.field)).toEqual(['payload.current.topModels', 'payload.current.topModels'])
   expect(readFileSync(join(shadowDirectory(), 'mismatches.jsonl'), 'utf8')).not.toContain('private text')
