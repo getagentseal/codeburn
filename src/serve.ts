@@ -7,14 +7,14 @@ import { getHeapStatistics } from 'v8'
 
 import type { Command } from 'commander'
 import { getDateRange, parseDayFlag, periodInfoFromQuery } from './cli-date.js'
-import { getConfigFilePath, readConfig } from './config.js'
+import { getConfigFilePath, readConfig, type CodeburnConfig } from './config.js'
 import type { ParseReuseValidation } from './parser.js'
-import { archivePath, openSnapshot } from './archive/database.js'
+import { archivePath, readSnapshot } from './archive/database.js'
 import { archiveReadiness } from './archive/status.js'
 import { applyPricingConfig, loadPricing } from './models.js'
 import { SERVE_HYDRATION_ENV } from './usage-aggregator.js'
 import { suppressProjectFilterWarnings } from './project-filter-warnings.js'
-import { isPathBlocked } from './sqlite.js'
+import { isPathBlocked, isSqliteBusyError } from './sqlite.js'
 import { codexSessionIndexFingerprint } from './codex-session-index.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
 import { scheduleBuild, stopBuild } from './shadow/build.js'
@@ -216,6 +216,7 @@ type OutputMemoEntry = {
   configFingerprint: string
   generation: ServeGeneration
   shadowSample?: ShadowSample
+  fallback?: { reason: string }
   archive?: { change: number; read: ArchiveAnswer; poll?: number }
 }
 
@@ -737,43 +738,46 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const shadow: ShadowCapture = shadowSettings(config)
   const sampler = readSampler()
   const archiveChange = archiveChangeNumber()
-  let archiveReadinessChange: number | undefined
-  let archiveReadinessChecked = false
+  let closing = false
+  let queue: Promise<void> = Promise.resolve()
+  let checkedChange: number | undefined | null = null
   let archiveReadinessTimer: ReturnType<typeof setTimeout> | undefined
 
-  const checkArchiveReadiness = (force = false): void => {
-    if (!shadow.readEnabled) return
+  const checkArchiveReadiness = async (settings?: CodeburnConfig): Promise<void> => {
+    if (!shadow.readEnabled || closing) return
     const change = archiveChange()
-    if (!force && archiveReadinessChecked && archiveReadinessChange === change) return
-    const wasFallback = !!shadow.readFallback
+    if (checkedChange === change) return
+    checkedChange = change
+    if (change === undefined) {
+      shadow.readFallback = 'archive-missing'
+      return
+    }
     try {
-      if (!existsSync(archivePath())) shadow.readFallback = 'archive-missing'
-      else {
-        const db = openSnapshot(archivePath(), 0)
-        try {
-          const result = archiveReadiness(db, true)
-          shadow.readFallback = 'reason' in result ? result.reason : undefined
-        } finally { db.close() }
-      }
-      archiveReadinessChange = change
-      archiveReadinessChecked = true
-      if (wasFallback && !shadow.readFallback) outputMemo.clear()
-    } catch {
-      shadow.readFallback ??= 'archive-unavailable'
-      archiveReadinessChange = undefined
+      if (process.env.CODEBURN_TZ) process.env.TZ = process.env.CODEBURN_TZ
+      await loadPricing({ localOnly: true })
+      applyPricingConfig(settings ?? await readConfig())
+      const result = readSnapshot(archivePath(), db => archiveReadiness(db, true), 0)
+      shadow.readFallback = 'reason' in result ? result.reason : undefined
+      if (!shadow.readFallback) outputMemo.clear()
+    } catch (error) {
+      // A lock can clear without a commit. An incompatible schema cannot.
+      if (isSqliteBusyError(error)) checkedChange = null
+      shadow.readFallback = 'archive-unavailable'
     }
   }
 
   const scheduleArchiveReadiness = (): void => {
-    if (archiveReadinessTimer || !shadow.readEnabled || closing) return
+    if (archiveReadinessTimer || !shadow.readEnabled || !shadow.readFallback || closing) return
     archiveReadinessTimer = setTimeout(() => {
-      archiveReadinessTimer = undefined
-      checkArchiveReadiness()
-      if (shadow.readEnabled && shadow.readFallback) scheduleArchiveReadiness()
+      // Price settings are process-wide. Only refresh between requests.
+      queue = queue.then(async () => {
+        await checkArchiveReadiness()
+        archiveReadinessTimer = undefined
+        scheduleArchiveReadiness()
+      })
     }, 250)
-    archiveReadinessTimer.unref?.()
+    archiveReadinessTimer.unref()
   }
-  let closing = false
   const freshProgram = (): Command => {
     shadow.sample = undefined
     shadow.read = undefined
@@ -879,13 +883,10 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       })
     })
   }
-  observedConfigFingerprint = await getConfigFingerprint()
   if (shadow.readEnabled) {
-    if (process.env.CODEBURN_TZ) process.env.TZ = process.env.CODEBURN_TZ
-    await loadPricing({ localOnly: true })
-    applyPricingConfig(config)
+    observedConfigFingerprint = await getConfigFingerprint()
+    await checkArchiveReadiness(config)
   }
-  checkArchiveReadiness(true)
   write({ ready: true, pid: process.pid })
   if (shadow.readFallback) scheduleArchiveReadiness()
   const startupShadowTimer = shadow.enabled ? setTimeout(() => refreshShadow(), 100).unref() : undefined
@@ -925,9 +926,6 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       lastClearRss = 0
     }
   }
-
-  // Strict serialization: each request chains on the previous one.
-  let queue: Promise<void> = Promise.resolve()
 
   // A Cursor sync a request left running applies its download between two
   // requests, and nothing derived before it is served again. The import store
@@ -1056,9 +1054,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       if (configFingerprint === null || configFingerprint !== observedConfigFingerprint) {
         Object.assign(shadow, shadowSettings(await readConfig()))
         outputMemo.clear()
-        archiveReadinessChange = undefined
-        archiveReadinessChecked = false
-        if (shadow.readEnabled) {
+        checkedChange = null
+        if (!shadow.readEnabled) {
+          shadow.readFallback = undefined
+          poller.stop()
+        } else {
           shadow.readFallback ??= existsSync(archivePath()) ? 'archive-unavailable' : 'archive-missing'
           scheduleArchiveReadiness()
         }
@@ -1066,10 +1066,10 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       observedConfigFingerprint = configFingerprint
 
       const memoKey = outputMemoKey(request.args)
-      const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback
+      const memoHit = outputMemo.get(memoKey)
+      const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback
       if (reading) await watcherSetup
       const change = reading ? archiveChange() : undefined
-      const memoHit = outputMemo.get(memoKey)
       if (
         configFingerprint !== null
         && memoHit?.configFingerprint === configFingerprint
@@ -1078,10 +1078,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         && (!shadow.readFallback || !memoHit.archive)
         && (!reading || (memoHit.archive && memoHit.archive.change === change && unchangedTails(memoHit.archive.read)))
       ) {
-        const fallbackRead = shadow.readEnabled && request.args[0] === 'status' && shadow.readFallback
-          ? { reason: shadow.readFallback }
-          : undefined
-        reply(request, memoHit.output, memoHit.generation, fallbackRead ?? memoHit.archive?.read)
+        reply(request, memoHit.output, memoHit.generation, memoHit.fallback ?? memoHit.archive?.read)
         refreshShadow(memoHit.shadowSample)
         return
       }
@@ -1146,6 +1143,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
           // remaining deferral is the cold first paint, counted right here.
           // Any future debounce must either be bypassed in serve too or
           // surface a count like `deferredFiles` for this gate.
+          if (reading && shadow.readFallback) {
+            checkedChange = change
+            outputMemo.clear()
+            poller.stop()
+          }
           if (configFingerprint !== null && deferredFiles === 0) {
             const entry = createOutputMemoEntry(parseStartedAt, Date.now(), output, configFingerprint, generation, shadow.sample)
             if (change !== undefined && shadow.read && 'version' in shadow.read) {
@@ -1157,7 +1159,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
                 entry.archive = { change, read: { version, tails }, poll: poller.track(inactive) }
               }
             }
-            if (!shadow.read || !reading || entry.archive) outputMemo.set(memoKey, entry)
+            if (shadow.read && 'reason' in shadow.read) entry.fallback = shadow.read
+            if (!shadow.read || entry.fallback || entry.archive) outputMemo.set(memoKey, entry)
           }
           if (outputMemo.size > 32) {
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]

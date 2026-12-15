@@ -8,26 +8,14 @@ import { defaultAdapter } from '../src/archive/adapter.js'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, openSqlite } from '../src/archive/database.js'
 import { getConfigFilePath } from '../src/config.js'
+import { CACHE_SCHEMA_VERSION } from '../src/models.js'
 import { archiveChangeNumber } from '../src/shadow/memo.js'
-import { readShadowStatus } from '../src/shadow/stats.js'
-import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
+import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
-it('reuses the resident answer without archive queries until an append or derive', async () => {
-  const now = new Date().toISOString()
-  writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
-  const old = new Date(Date.now() - 3 * 86400_000)
-  writeFileSync(file('old'), jsonl(reply('old', 1, old.toISOString())))
-  utimesSync(file('old'), old, old)
-  for (let i = 0; i < 128; i++) {
-    writeFileSync(file(String(i)), jsonl(prompt(String(i), old.toISOString())))
-    utimesSync(file(String(i)), old, old)
-  }
-  await buildArchive()
-  const config = getConfigFilePath()
-  mkdirSync(dirname(config), { recursive: true })
-  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+function startHelper(preload: string) {
   const trace = join(process.env.HOME!, 'queries')
   writeFileSync(trace, '')
   const probe = `
@@ -35,17 +23,8 @@ it('reuses the resident answer without archive queries until an append or derive
     import fs, { appendFileSync } from 'node:fs'
     import { EventEmitter } from 'node:events'
     import { syncBuiltinESMExports } from 'node:module'
-    fs.watch = () => {
-      const watcher = Object.assign(new EventEmitter(), { close() {} })
-      queueMicrotask(() => watcher.emit('error', new Error('watch unavailable')))
-      return watcher
-    }
+    ${preload}
     syncBuiltinESMExports()
-    const write = process.stdout.write.bind(process.stdout)
-    process.stdout.write = (chunk, ...rest) => {
-      if (typeof rest[0] !== 'function' || !String(chunk).includes('"ok":true')) return write(chunk, ...rest)
-      return write(chunk, error => setTimeout(() => rest[0](error), 250))
-    }
     sqlite.DatabaseSync = class extends sqlite.DatabaseSync {
       constructor(path, options) {
         super(path, options)
@@ -72,39 +51,73 @@ it('reuses the resident answer without archive queries until an append or derive
     return JSON.parse(line.value!)
   }
   let id = 0
+  const queries = () => readFileSync(trace, 'utf8')
   async function request() {
-    writeFileSync(trace, '')
+    const before = queries().length
     child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', 'all', '--format', 'menubar-json', '--no-optimize'] }))
     let frame
     do { frame = await next() } while ('progress' in frame)
-    expect(frame).toMatchObject({ ok: true, id })
-    return { generation: frame.generation.n, calls: JSON.parse(frame.output).current.calls, queries: readFileSync(trace).length }
+    expect(frame, log).toMatchObject({ ok: true, id })
+    return { generation: frame.generation.n, calls: JSON.parse(frame.output).current.calls, queries: queries().slice(before) }
   }
+  async function close() {
+    child.stdin.end()
+    expect((await exit)[0], log).toBe(0)
+  }
+  return { request, queries, close, next, get id() { return id } }
+}
+
+it('reuses the resident answer without archive queries until an append or derive', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
+  const old = new Date(Date.now() - 3 * 86400_000)
+  writeFileSync(file('old'), jsonl(reply('old', 1, old.toISOString())))
+  utimesSync(file('old'), old, old)
+  for (let i = 0; i < 128; i++) {
+    writeFileSync(file(String(i)), jsonl(prompt(String(i), old.toISOString())))
+    utimesSync(file(String(i)), old, old)
+  }
+  await buildArchive()
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+  const helper = startHelper(`
+    fs.watch = () => {
+      const watcher = Object.assign(new EventEmitter(), { close() {} })
+      queueMicrotask(() => watcher.emit('error', new Error('watch unavailable')))
+      return watcher
+    }
+    const write = process.stdout.write.bind(process.stdout)
+    process.stdout.write = (chunk, ...rest) => {
+      if (typeof rest[0] !== 'function' || !String(chunk).includes('"ok":true')) return write(chunk, ...rest)
+      return write(chunk, error => setTimeout(() => rest[0](error), 250))
+    }
+  `)
+  const { request, next } = helper
   try {
     expect(await next()).toMatchObject({ ready: true })
     const first = await request()
-    expect(first.queries).toBeGreaterThan(0)
-    expect(readFileSync(trace, 'utf8')).toContain('s')
-    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete, log).toBe(true), { timeout: 10_000 })
+    expect(first.queries).toContain('s')
+    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 10_000 })
     await new Promise(resolve => setTimeout(resolve, 5100))
-    expect(await request()).toEqual({ generation: first.generation, calls: 1, queries: 0 })
+    expect(await request()).toEqual({ generation: first.generation, calls: 1, queries: '' })
     appendFileSync(file(), jsonl(reply('second', 2, now)))
     const second = await request()
     expect(second.calls).toBe(2)
-    expect(second.queries).toBeGreaterThan(0)
-    expect(readFileSync(trace, 'utf8')).not.toContain('s')
+    expect(second.queries.length).toBeGreaterThan(0)
+    expect(second.queries).not.toContain('s')
     appendFileSync(file(), jsonl(reply('third', 3, now)))
     expect((await request()).calls).toBe(3)
     await buildArchive()
     const committed = await request()
     expect(committed.calls).toBe(3)
-    expect(readFileSync(trace, 'utf8')).toContain('s')
-    expect(await request()).toEqual({ ...committed, queries: 0 })
+    expect(committed.queries).toContain('s')
+    expect(await request()).toEqual({ ...committed, queries: '' })
     const db = openSqlite(archivePath(), false)
     try { db.exec("UPDATE state SET derivation_key='stale'") } finally { db.close() }
     expect((await buildArchive()).rowsWritten.days).toBeGreaterThan(0)
     const derived = await request()
-    expect(derived.queries).toBeGreaterThan(0)
+    expect(derived.queries.length).toBeGreaterThan(0)
     expect(derived.generation).toBeGreaterThan(committed.generation)
     expect(derived.calls).toBe(3)
     await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 10_000 })
@@ -112,11 +125,68 @@ it('reuses the resident answer without archive queries until an append or derive
     await new Promise(resolve => setTimeout(resolve, 5100))
     expect((await request()).calls).toBe(4)
   } finally {
-    child.stdin.end()
-    await exit
+    await helper.close()
   }
-  expect(readShadowStatus().read.answered).toBe(id)
+  expect(readShadowStatus().read.answered).toBe(helper.id)
 })
+
+it.each(['off', 'old schema', 'stale key', 'new prices'])(
+  'uses ordinary request caching without querying or sampling before the next build (%s)',
+  async mode => {
+    const now = new Date().toISOString()
+    writeFileSync(file(), jsonl(prompt('p', now), reply('first', 10, now)))
+    const config = getConfigFilePath()
+    mkdirSync(dirname(config), { recursive: true })
+    writeFileSync(config, JSON.stringify({ experimentalArchiveRead: mode !== 'off' }))
+    const build = () => expect(archive('build', '--provider', 'claude').complete).toBe(true)
+    build()
+    if (mode === 'new prices') {
+      writeFileSync(join(process.env.CODEBURN_CACHE_DIR!, 'litellm-pricing.json'), JSON.stringify({
+        version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: {},
+      }))
+    } else if (mode !== 'off') {
+      const db = openSqlite(archivePath(), false)
+      try {
+        db.exec(mode === 'old schema' ? 'PRAGMA user_version=9' : "UPDATE state SET derivation_key='stale'")
+      } finally { db.close() }
+    }
+    // Hold off automatic builds so the repair happens precisely between requests.
+    recordBuild({ time: now, seconds: 0, filesRead: 1, complete: true })
+    const helper = startHelper(`
+      const file = ${JSON.stringify(file())}
+      fs.watch = (root, options, changed) => {
+        const emit = () => changed('change', null)
+        fs.watchFile(file, { interval: 20 }, emit)
+        return Object.assign(new EventEmitter(), { close: () => fs.unwatchFile(file, emit) })
+      }
+    `)
+    const { request, queries, next } = helper
+    try {
+      expect(await next()).toMatchObject({ ready: true })
+      const before = queries().length
+      if (mode === 'off') expect(before).toBe(0)
+      else expect(before).toBeGreaterThan(0)
+      await new Promise(resolve => setTimeout(resolve, 600))
+      const first = await request()
+      expect(first.calls).toBe(1)
+      expect(await request()).toEqual(first)
+      appendFileSync(file(), jsonl(reply('second', 11, now)))
+      await vi.waitFor(async () => expect((await request()).calls).toBe(2), { timeout: 3000 })
+      expect(queries().length).toBe(before)
+      if (mode === 'off') return
+      const reason = mode === 'old schema' ? 'archive-unavailable' : 'stale-derivation'
+      const fallbacks = { [reason]: helper.id }
+      await vi.waitFor(() => expect(readShadowStatus().read.fallbacksByReason).toEqual(fallbacks))
+      expect(readShadowStatus().read).toMatchObject({ answered: 0, sampled: 0, failed: 0 })
+      build()
+      await vi.waitFor(() => expect(queries().length).toBeGreaterThan(before), { timeout: 3000 })
+      expect((await request()).calls).toBe(2)
+      await vi.waitFor(() => expect(readShadowStatus().read).toMatchObject({ answered: 1, fallbacksByReason: fallbacks }))
+    } finally {
+      await helper.close()
+    }
+  },
+)
 
 it('advances the archive change number when an idle background scan crosses midnight', async () => {
   vi.setSystemTime(new Date('2026-04-10T23:59:00Z'))
