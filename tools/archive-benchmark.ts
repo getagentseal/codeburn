@@ -9,6 +9,7 @@ import { CLEARED, REDIRECTED } from '../tests/setup/env-isolation-vars.js'
 
 const cache = resolve('.cache')
 const cli = resolve('dist/cli.js')
+const readMode = process.argv.includes('--read')
 const quietWatch = process.argv.includes('--quiet-watch')
 mkdirSync(cache, { recursive: true })
 const corpus = process.argv[2] === '--measure' ? JSON.parse(process.argv[3]) : undefined
@@ -22,6 +23,7 @@ Object.assign(process.env, {
 })
 
 const project = join(root, 'projects', '-synthetic')
+const cwd = readMode ? project : '/synthetic'
 const usage = { input_tokens: 92, output_tokens: 430, cache_read_input_tokens: 10000, cache_creation_input_tokens: 1200 }
 const instructions = 'Always run the parser tests after editing source files.\n'.repeat(100)
 const testLog = Array.from({ length: 720 }, (_, i) => `ok ${i} - parsing example ${i} with nested text blocks\n`).join('')
@@ -31,10 +33,11 @@ let dumpBytes = 0
 let dumps = 0
 let serial = 0
 
-function session(sessionId: string, large: boolean): string {
+function session(sessionId: string, large: boolean, now = false): string {
   const id = serial++
-  const timestamp = new Date(Date.UTC(2026, 9, 1 + id % 28)).toISOString()
-  const common = { sessionId, timestamp, cwd: '/synthetic' }
+  const historical = readMode ? Date.now() - (1 + id % 28) * 86400000 : Date.UTC(2026, 9, 1 + id % 28)
+  const timestamp = new Date(now ? Date.now() : historical).toISOString()
+  const common = { sessionId, timestamp, cwd }
   let body = ''
   function add(type: string, data: object) {
     const row = JSON.stringify({ type, ...common, uuid: 'uuid-' + lines++, ...data }) + '\n'
@@ -53,12 +56,12 @@ function session(sessionId: string, large: boolean): string {
     add('attachment', { attachment: { type: 'instructions', path: 'GUIDE.md', content: instructions } })
     reply([
       { type: 'thinking', thinking: 'Check the file and run the suite.', signature: randomBytes(384).toString('base64') },
-      { type: 'tool_use', id: 'read-' + id, name: 'Read', input: { file_path: '/synthetic/parser.ts' } },
+      { type: 'tool_use', id: 'read-' + id, name: 'Read', input: { file_path: join(cwd, 'parser.ts') } },
       { type: 'tool_use', id: 'run-' + id, name: 'Bash', input: { command: 'npm test' } },
     ])
     add('user', {
       message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'read-' + id, content: source }] },
-      toolUseResult: { type: 'text', file: { content: source, filePath: '/synthetic/parser.ts' } },
+      toolUseResult: { type: 'text', file: { content: source, filePath: join(cwd, 'parser.ts') } },
     })
     add('api-request-blob', { payload: testLog.slice(0, 20000) })
     const stdout = 'run ' + id + '\n' + testLog
@@ -273,7 +276,16 @@ async function cliBuild() {
 }
 
 if (corpus) {
-  if (process.argv.includes('--background')) {
+  if (readMode) {
+    try {
+      lines = corpus.lines
+      serial = corpus.serial
+      const { benchmarkReads } = await import('./archive-read-benchmark.js')
+      await benchmarkReads({ cli, root, stateRoot, project, bytes: corpus.bytes, call: () => session('3', false, true) })
+    } finally {
+      rmSync(stateRoot, { force: true, recursive: true })
+    }
+  } else if (process.argv.includes('--background')) {
     try {
       const helper = await background(corpus)
       const cli = await cliBuild()
@@ -290,6 +302,7 @@ if (corpus) {
     const childArgs = [
       ...process.execArgv, process.argv[1], '--measure', JSON.stringify(prepare()),
       ...(process.argv.includes('--background') ? ['--background'] : []),
+      ...(readMode ? ['--read'] : []),
       ...(quietWatch ? ['--quiet-watch'] : []),
     ]
     execFileSync(process.execPath, childArgs, { stdio: 'inherit' })
