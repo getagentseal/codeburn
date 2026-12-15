@@ -6,7 +6,7 @@ import { days } from '../src/archive/queries.js'
 import { ARCHIVE_APPLICATION_ID, SCHEMA_VERSION } from '../src/archive/schema.js'
 import { buildArchive } from '../src/archive/build.js'
 import { verify } from '../src/archive/verify.js'
-import { archiveFixture, downgradeFrames, downgradeSources, jsonl, prompt, reply } from './fixtures/archive.js'
+import { archiveFixture, downgradeFrames, dropOrigin, downgradeSources, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
@@ -114,10 +114,10 @@ it('adds call weights to a v7 archive in place, keeping every stored call at one
   await buildArchive()
   const before = days(archivePath())
   const db = new DatabaseSync(archivePath())
-  db.exec('ALTER TABLE calls DROP COLUMN weight; PRAGMA user_version=7')
+  db.exec('ALTER TABLE calls DROP COLUMN weight; ' + dropOrigin + " PRAGMA user_version=7; UPDATE state SET derivation_key='v7'")
   db.close()
   const result = await buildArchive()
-  expect(result.rowsWritten).toMatchObject({ frames: 0, calls: 0, days: 0 })
+  expect(result.rowsWritten).toMatchObject({ frames: 0, calls: 2 })
   expect(days(archivePath())).toEqual(before)
   const check = new DatabaseSync(archivePath(), { readOnly: true })
   expect(check.prepare('SELECT DISTINCT weight FROM calls').all()).toEqual([{ weight: 1 }])
