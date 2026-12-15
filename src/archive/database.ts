@@ -4,10 +4,40 @@ import { dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
-import { FrameWriter } from './frame-file.js'
-import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, SCHEMA_VERSION, schema, tables } from './schema.js'
+import { FrameReader, FrameWriter } from './frame-file.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, SCHEMA_VERSION, schema, tables, type FrameRow } from './schema.js'
 
-function open(path: string, readOnly: boolean) {
+function backfillLastStoredAt(db: DatabaseSync, path: string) {
+  const reader = new FrameReader(path)
+  try {
+    const sources = db.prepare(`SELECT s.id, s.cursor FROM sources s
+      WHERE s.provider='claude' AND json_type(s.cursor, '$.lastStoredAt') IS NULL`).iterate()
+    const frames = db.prepare(`SELECT file_offset, file_bytes, compression FROM frames
+      WHERE source_id=$source_id AND superseded=0 AND line_count>0 ORDER BY start DESC`)
+    const update = db.prepare('UPDATE sources SET cursor=$cursor WHERE id=$id')
+    for (const source of sources) {
+      let timestamp: string | undefined
+      for (const frame of frames.iterate({ source_id: source.id })) {
+        for (const line of reader.lines(frame as FrameRow).reverse()) {
+          const value = (JSON.parse(line) as { timestamp?: unknown } | null)?.timestamp
+          if (typeof value === 'string' && Number.isFinite(Date.parse(value))) {
+            timestamp = value
+            break
+          }
+        }
+        if (timestamp) break
+      }
+      if (!timestamp) continue
+      const cursor = JSON.parse(String(source.cursor)) as Record<string, unknown>
+      cursor.lastStoredAt = timestamp
+      update.run({ id: source.id, cursor: JSON.stringify(cursor) })
+    }
+  } finally {
+    reader.close()
+  }
+}
+
+export function openSqlite(path: string, readOnly: boolean) {
   if (!isSqliteAvailable()) throw new Error('SQLite is unavailable in this Node version')
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
   return new DatabaseSync(path, { readOnly })
@@ -28,7 +58,8 @@ export function validate(db: DatabaseSync, path: string, schemaName: 'main' | 's
   const names = new Set(db.prepare(`SELECT name FROM ${schemaName}.sqlite_schema WHERE type='table'`).all().map(row => String(row.name)))
   const tableCount = names.size
   if (version === 0 && tableCount > 0) throw new Error(`Not a CodeBurn archive: ${path}`)
-  if (version > 0 && tables.some(name => !names.has(name))) throw new Error(`Not a CodeBurn archive: ${path}`)
+  const required = version >= 6 ? tables : tables.filter(name => name !== 'source_coverage')
+  if (version > 0 && required.some(name => !names.has(name))) throw new Error(`Not a CodeBurn archive: ${path}`)
   return version
 }
 
@@ -39,15 +70,11 @@ export function validateSnapshot(db: DatabaseSync, path: string, schemaName: 'ma
   return version
 }
 
-function configure(db: DatabaseSync, readOnly: boolean) {
-  db.exec(`PRAGMA foreign_keys = ON${readOnly ? '; PRAGMA busy_timeout = 5000' : ''}`)
-}
-
 export function openWriter(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const db = open(path, false)
+  const db = openSqlite(path, false)
   try {
-    configure(db, false)
+    db.exec('PRAGMA foreign_keys = ON')
     validate(db, path)
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA temp_store = FILE; BEGIN IMMEDIATE')
     const version = validate(db, path)
@@ -70,6 +97,11 @@ export function openWriter(path: string) {
           file.close()
         }
       }
+      if (version <= 5) {
+        db.exec(migrateV5)
+        backfillLastStoredAt(db, path)
+      }
+      if (version <= 6) db.exec(migrateV6)
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
       }
@@ -82,10 +114,10 @@ export function openWriter(path: string) {
   }
 }
 
-export function openSnapshot(path: string) {
-  const db = open(path, true)
+export function openSnapshot(path: string, busyTimeout = 5000) {
+  const db = openSqlite(path, true)
   try {
-    configure(db, true)
+    db.exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${busyTimeout}`)
     db.exec('BEGIN')
     validateSnapshot(db, path)
     return db
@@ -95,8 +127,8 @@ export function openSnapshot(path: string) {
   }
 }
 
-export function readSnapshot<T>(path: string, query: (db: DatabaseSync) => T): T {
-  const db = openSnapshot(path)
+export function readSnapshot<T>(path: string, query: (db: DatabaseSync) => T, busyTimeout?: number): T {
+  const db = openSnapshot(path, busyTimeout)
   try {
     return query(db)
   } finally {

@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
 import { archivePath, openSnapshot, openWriter } from '../src/archive/database.js'
 import { days } from '../src/archive/queries.js'
-import { ARCHIVE_APPLICATION_ID } from '../src/archive/schema.js'
+import { ARCHIVE_APPLICATION_ID, SCHEMA_VERSION } from '../src/archive/schema.js'
 import { verify } from '../src/archive/verify.js'
 import { archiveFixture, downgradeFrames, downgradeSources } from './fixtures/archive.js'
 
@@ -55,7 +55,7 @@ it.each([1, 2])('migrates a real v%d archive while preserving frames and provide
   expect(() => openSnapshot(path)).toThrow('Run archive build to update the old archive schema')
   expect(() => verify(path)).toThrow('Run archive build to update the old archive schema')
   const { db } = openWriter(path)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: SCHEMA_VERSION })
   expect(db.prepare('PRAGMA application_id').get()).toEqual({ application_id: ARCHIVE_APPLICATION_ID })
   expect(db.prepare('SELECT provider, complete, derivation_key FROM state').all()).toEqual([{ provider: 'claude', complete: 1, derivation_key: version === 2 ? 'key' : null }])
   expect(db.prepare('SELECT count(*) AS n FROM frames').get()).toEqual({ n: 1 })

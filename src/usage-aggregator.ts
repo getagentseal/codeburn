@@ -24,6 +24,7 @@ import { getDateRange } from './cli-date.js'
 import { activityStreak } from './streak.js'
 import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory, extendGranularHistory } from './granular-history.js'
+import { captureDays, type ShadowCapture } from './shadow/capture.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
@@ -317,6 +318,7 @@ function hydrationStateFor(hydration: ReturnType<typeof sessionHydrationSnapshot
 
 export type PeriodInfo = { range: DateRange; label: string }
 export type AggregateOpts = {
+  shadow?: ShadowCapture
   provider?: string
   project?: string[]
   exclude?: string[]
@@ -1044,6 +1046,10 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
     pf === 'all' ? allDays : overlayProviderDaySlices(allDays, freshDaysInSelection, pf),
     pf,
   )
+  if (opts.shadow?.enabled) {
+    const hydration = sessionHydrationSnapshot()
+    opts.shadow.sample = captureDays(days, rangeStartStr, rangeEndStr, opts, hydration.complete && !hydration.deferredForFirstPaint)
+  }
   const data = buildPeriodDataFromDays(days, periodInfo.label)
 
   // Enrich the cache-authoritative headline with fields DailyEntry cannot carry.
@@ -1752,6 +1758,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     const selectedSourceId = claudeConfigs?.selectedId ?? null
     if (selectedSourceId) {
       effectivelyScoped = true
+      if (opts.shadow?.enabled) opts.shadow.sample = captureDays([], rangeStartStr, rangeEndStr, opts, hydration.complete)
       scanProjects = filterProjectsByClaudeConfigSource(fullProjects, selectedSourceId)
       scanRange = periodInfo.range
       currentData = buildPeriodData(periodInfo.label, scanProjects)
@@ -1771,6 +1778,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
       project: opts.project,
       exclude: opts.exclude,
       daysSelection,
+      shadow: opts.shadow,
     })
     hydration = sessionHydrationSnapshot()
     currentData = durable.data

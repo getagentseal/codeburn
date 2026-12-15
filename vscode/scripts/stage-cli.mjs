@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { topLevelPackagesFromNpmLs } from '../../app/scripts/stage-cli-packages.mjs'
+import { stageCliFiles } from '../../scripts/check-cli-artifacts.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..', '..')
@@ -18,14 +19,9 @@ const dist = join(root, 'dist')
 const rootModules = join(root, 'node_modules')
 const stage = join(here, '..', 'cli')
 
-for (const file of ['cli.js', 'main.js', 'parse-worker.js']) {
-  if (!existsSync(join(dist, file))) throw new Error(`stage-cli: ${join(dist, file)} is missing; run npm run build:cli at the repo root first`)
-}
-
 rmSync(stage, { recursive: true, force: true })
-mkdirSync(join(stage, 'dist'), { recursive: true })
+stageCliFiles(dist, join(stage, 'dist'))
 copyFileSync(join(root, 'package.json'), join(stage, 'package.json'))
-for (const file of ['cli.js', 'main.js', 'parse-worker.js']) copyFileSync(join(dist, file), join(stage, 'dist', file))
 
 // Same shim the desktop app generates: under Electron-as-Node, Commander reads
 // argv[1] as a user argument, so ordinary commands drop the script path; the

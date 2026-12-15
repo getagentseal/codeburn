@@ -4,6 +4,7 @@ import { adapters } from './adapter.js'
 import { openSnapshot, readSnapshot } from './database.js'
 import { tables, type Day, type FilterMetrics, type FrameRow, type RuleDelta } from './schema.js'
 import type { ArchiveAdapter } from './adapter.js'
+import { dayCoverage, oldestAffectedDay, readRanges } from './coverage.js'
 
 const currentFilter = (provider: string) =>
   `(CASE ${provider} ${adapters.map(adapter => `WHEN '${adapter.provider}' THEN ${adapter.filterVersion}`).join(' ')} END)`
@@ -23,6 +24,7 @@ export function olderFormat(db: DatabaseSync, adapter?: Pick<ArchiveAdapter, 'pr
 
 export function days(path: string, from = '', to = '9999-12-31', provider?: string) {
   return readSnapshot(path, db => {
+    const ranges = readRanges(db, provider ?? null)
     const days = db.prepare(`
       SELECT date, sum(calls) AS calls, sum(cost) AS cost,
         sum(inputTokens) AS inputTokens, sum(outputTokens) AS outputTokens,
@@ -42,8 +44,11 @@ export function days(path: string, from = '', to = '9999-12-31', provider?: stri
       ? [...db.prepare('SELECT complete FROM state').iterate()].every(row => row.complete)
       : !!db.prepare('SELECT complete FROM state WHERE provider=$provider').get({ provider })?.complete
     return {
-      days: days.map(day => ({ ...day, olderFormat: older.has(day.date) })),
+      days: days.map(day => {
+        return { ...day, olderFormat: older.has(day.date), ...dayCoverage(ranges, day.date, complete) }
+      }),
       totals: { ...totals, olderFormatDays: older.size }, complete,
+      oldestAffectedDay: oldestAffectedDay(ranges, from, to),
     }
   })
 }
