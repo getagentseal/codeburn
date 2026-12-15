@@ -13,6 +13,8 @@ import { STORE_SQL } from '../src/store.js'
 vi.setConfig({ testTimeout: 180_000 })
 
 const TZ = noonTz()
+const SHIFT_CLOCK = join(process.cwd(), 'tests', 'fixtures', 'shift-clock.mjs')
+let shiftDays = 0
 const homes: string[] = []
 
 type Sqlite = { exec(s: string): void; prepare(s: string): { get(...p: unknown[]): Record<string, unknown> | undefined }; close(): void }
@@ -28,17 +30,18 @@ function env(ctx: Ctx, cacheDir: string): NodeJS.ProcessEnv {
     CODEBURN_CACHE_DIR: cacheDir,
     CODEBURN_PRICING_SNAPSHOT_ONLY: '1',
     CODEBURN_CURSOR_SYNC: '0',
+    STORE_TEST_SHIFT_DAYS: String(shiftDays),
     TZ,
   }
 }
 
 function cli(ctx: Ctx, args: string[], cacheDir: string) {
-  return spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { cwd: process.cwd(), env: env(ctx, cacheDir), encoding: 'utf-8' })
+  return spawnSync(process.execPath, ['--import', 'tsx', '--import', SHIFT_CLOCK, 'src/cli.ts', ...args], { cwd: process.cwd(), env: env(ctx, cacheDir), encoding: 'utf-8' })
 }
 
 function cliAsync(ctx: Ctx, args: string[], cacheDir: string): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { cwd: process.cwd(), env: env(ctx, cacheDir) })
+    const child = spawn(process.execPath, ['--import', 'tsx', '--import', SHIFT_CLOCK, 'src/cli.ts', ...args], { cwd: process.cwd(), env: env(ctx, cacheDir) })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', d => { stdout += d })
@@ -602,6 +605,57 @@ describe('codeburn store (experimental)', () => {
     } finally {
       db.close()
     }
+  })
+
+  it('(a) a partly logged day stored current inside the settle window turns imported once the clock moves past it', async () => {
+    const ctx = await newHome()
+    const east = Number(TZ === 'UTC' ? 0 : -Number(TZ.slice(7)))
+    const localToday = new Date(Date.now() + east * 3600_000).toISOString().slice(0, 10)
+    const localNoon = (offsetDays: number) => new Date(Date.parse(`${localToday}T12:00:00Z`) + offsetDays * 86_400_000 - east * 3600_000).toISOString()
+    const day = new Date(Date.parse(`${localToday}T00:00:00Z`) - 3 * 86_400_000).toISOString().slice(0, 10)
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), turn('s1', localNoon(-3)) + turn('s1', localNoon(0)))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), turn('s2', localNoon(-3), 'claude-opus-4-1'))
+    const cache = join(ctx.home, 'c')
+    expect(cli(ctx, ['report', '--format', 'json', '--period', 'lifetime'], cache).status).toBe(0)
+    await rm(join(ctx.projectDir, 'b.jsonl'))
+    build(ctx, cache)
+    expect(lifetime(ctx, cache).days.find(d => d.date === day)).toMatchObject({ state: 'current', calls: 1 })
+    expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
+    shiftDays = 6
+    try {
+      expect(build(ctx, cache).mode).toBe('incremental')
+      expect(lifetime(ctx, cache).days.find(d => d.date === day)).toMatchObject({ state: 'imported', calls: 2 })
+      expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
+    } finally {
+      shiftDays = 0
+    }
+  })
+
+  it('(b) a day the store saw current keeps its figure after its logs are pruned, without a full build', async () => {
+    const ctx = await newHome()
+    const east = Number(TZ === 'UTC' ? 0 : -Number(TZ.slice(7)))
+    const localToday = new Date(Date.now() + east * 3600_000).toISOString().slice(0, 10)
+    const localNoon = (offsetDays: number) => new Date(Date.parse(`${localToday}T12:00:00Z`) + offsetDays * 86_400_000 - east * 3600_000).toISOString()
+    const yesterday = new Date(Date.parse(`${localToday}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10)
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), turn('s1', localNoon(0)))
+    await writeFile(join(ctx.projectDir, 'e.jsonl'), turn('s2', localNoon(-1)) + turn('s2', localNoon(-1), 'claude-opus-4-1'))
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    expect(cli(ctx, ['report', '--format', 'json', '--period', 'lifetime'], cache).status).toBe(0)
+    await rm(join(ctx.projectDir, 'e.jsonl'))
+    expect(build(ctx, cache).mode).toBe('incremental')
+    expect(lifetime(ctx, cache).days.find(d => d.date === yesterday)).toMatchObject({ state: 'imported', calls: 2 })
+    expectSameDays(ctx, cache, cache, ['--period', 'lifetime'])
+  })
+
+  it('reprice refuses a store built for another time zone', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    sql(cache, "UPDATE meta SET value = 'Pacific/Chatham' WHERE key = 'tz'")
+    const r = cli(ctx, ['store', 'reprice', '--format', 'json'], cache)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('built for time zone Pacific/Chatham')
   })
 
   it('no other command opens, creates or changes the store, and store is hidden from help', async () => {

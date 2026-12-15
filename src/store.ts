@@ -111,10 +111,10 @@ function refuseOtherVersion(found: Found, path: string): void {
 }
 
 /// A built store of this schema, or a plain error. Never creates or changes a file.
-function openBuilt(path: string, readOnly: boolean): Db {
+function openBuilt(path: string): Db {
   const notBuilt = new StoreError(`store not built yet at ${path}; run \`codeburn store build --provider claude\``)
   if (!existsSync(path)) throw notBuilt
-  const db = openRaw(path, readOnly)
+  const db = openRaw(path, true)
   try {
     const found = inspect(db, path)
     refuseOtherVersion(found, path)
@@ -182,6 +182,11 @@ const INSERT_CALL = `INSERT INTO calls (provider, dedup_key, session_id, day, ts
   reasoning_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, web_search_requests, weight, cost, cost_basis, repriceable, price_key)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
+function assertTimeZone(meta: Record<string, string>, provider: string): void {
+  if (meta['tz'] === timeZoneKey()) return
+  throw new StoreError(`the store was built for time zone ${meta['tz']}, not ${timeZoneKey()}; run \`codeburn store build --provider ${provider}\``)
+}
+
 function readMeta(db: Db): Record<string, string> {
   const out: Record<string, string> = {}
   for (const row of db.prepare('SELECT key, value FROM meta').all()) out[String(row['key'])] = String(row['value'])
@@ -222,18 +227,21 @@ async function sourceRoots(): Promise<string> {
 
 const SETTLE_DAYS = 7
 
-/// Day rows from the stored calls and the daily cache's saved Claude figures,
-/// by the rule `report` applies when it merges the two: a past day takes the
-/// saved figure when no call of it is stored, or when fewer calls are stored
-/// than were saved and the day is older than the settle window; otherwise the
-/// stored calls make the day. Every `pending` day and every day in [from, to]
-/// is rebuilt.
+/// Day rows from the stored calls and `saved_days`, the store's own record of
+/// each day's figure (seeded from the daily cache by a full build, raised by
+/// every build that derives the day current with at least as many calls; never
+/// lowered, as `report`'s cache never shrinks a sealed day). Today and days
+/// inside the settle window are current from their calls; an older day is
+/// current only when its calls reach the saved figure, else imported at it; a
+/// past day with no calls and a saved figure is imported.
 /// The statements an incremental build runs against `calls`; each must reach
 /// rows through an index on the days or keys it names, never a scan of the store.
 export const STORE_SQL = {
   targetDays: `INSERT INTO temp.target_days SELECT day FROM days WHERE provider = :p AND (state = 'pending' OR day BETWEEN :from AND :to)
     UNION SELECT day FROM calls WHERE provider = :p AND day BETWEEN :from AND :to
-    UNION SELECT day FROM saved_days WHERE provider = :p AND day BETWEEN :from AND :to`,
+    UNION SELECT day FROM saved_days WHERE provider = :p AND day BETWEEN :from AND :to
+    UNION SELECT d.day FROM days d JOIN saved_days s ON s.provider = d.provider AND s.day = d.day
+      WHERE d.provider = :p AND d.state = 'current' AND d.calls < s.calls`,
   clearDays: 'DELETE FROM days WHERE provider = :p AND day IN (SELECT day FROM temp.target_days)',
   deriveDays: `INSERT INTO days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state)
     SELECT :p, day,
@@ -253,6 +261,12 @@ export const STORE_SQL = {
         FROM calls WHERE provider = :p AND day IN (SELECT day FROM temp.target_days) GROUP BY day) c ON c.day = t.day
     )
     WHERE imp OR c_day IS NOT NULL`,
+  raiseSaved: `INSERT INTO saved_days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+    SELECT d.provider, d.day, d.calls, d.cost, d.input_tokens, d.output_tokens, d.cache_read_tokens, d.cache_write_tokens
+    FROM days d JOIN temp.target_days t ON t.day = d.day WHERE d.provider = :p AND d.state = 'current'
+    ON CONFLICT (provider, day) DO UPDATE SET calls = excluded.calls, cost = excluded.cost, input_tokens = excluded.input_tokens,
+      output_tokens = excluded.output_tokens, cache_read_tokens = excluded.cache_read_tokens, cache_write_tokens = excluded.cache_write_tokens
+    WHERE excluded.calls >= saved_days.calls`,
   deleteFrom: 'DELETE FROM calls WHERE provider = ? AND day >= ?',
   earlierCopies: 'SELECT day FROM calls INDEXED BY calls_dedup_key WHERE provider = ? AND dedup_key = ? AND day < ?',
   removeCopy: 'DELETE FROM calls WHERE provider = ? AND dedup_key = ? AND day = ?',
@@ -266,8 +280,7 @@ export const STORE_SQL = {
     WHERE d.provider = :p`,
 }
 
-function deriveDays(db: Db, provider: string, from: string, to: string): void {
-  const now = new Date()
+function deriveDays(db: Db, provider: string, from: string, to: string, now: Date): void {
   const today = toDateString(now)
   const cutoff = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - SETTLE_DAYS))
   db.prepare('CREATE TEMP TABLE IF NOT EXISTS target_days (day TEXT PRIMARY KEY)').run()
@@ -275,10 +288,11 @@ function deriveDays(db: Db, provider: string, from: string, to: string): void {
   db.prepare(STORE_SQL.targetDays).run({ p: provider, from, to })
   db.prepare(STORE_SQL.clearDays).run({ p: provider })
   db.prepare(STORE_SQL.deriveDays).run({ p: provider, today, cutoff })
+  db.prepare(STORE_SQL.raiseSaved).run({ p: provider })
 }
 
-function finishPending(db: Db): void {
-  for (const row of db.prepare("SELECT DISTINCT provider FROM days WHERE state = 'pending'").all()) deriveDays(db, String(row['provider']), '', '')
+function finishPending(db: Db, now: Date): void {
+  for (const row of db.prepare("SELECT DISTINCT provider FROM days WHERE state = 'pending'").all()) deriveDays(db, String(row['provider']), '', '', now)
 }
 
 export type BuildResult = {
@@ -344,6 +358,9 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
   const { rows, movable, sessions } = collectRows(projects, provider, fromDay, priceKey)
   const saved = fromDay ? [] : savedDays(provider, tz)
 
+  const afterParse = inspectPath(path)
+  refuseOtherVersion(afterParse, path)
+  if (afterParse.kind !== found.kind || (afterParse.kind === 'ours' && found.kind === 'ours' && afterParse.generation !== found.generation)) throw changedWhileBuilding()
   const db = openRaw(path, false)
   try {
     if (found.kind !== 'ours') {
@@ -363,20 +380,23 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
         db.exec(`PRAGMA application_id = ${APPLICATION_ID}`)
         setMeta(db, { schema_version: String(SCHEMA_VERSION) })
       }
-      finishPending(db)
+      finishPending(db, now)
       if (fromDay) {
         replaceFrom(db, provider, fromDay, rows, movable)
-        deriveDays(db, provider, fromDay, '9999-12-31')
+        deriveDays(db, provider, fromDay, '9999-12-31', now)
       } else {
         db.prepare('DELETE FROM calls WHERE provider = ?').run(provider)
         db.prepare('DELETE FROM days WHERE provider = ?').run(provider)
-        db.prepare('DELETE FROM saved_days WHERE provider = ?').run(provider)
+        // The store's own record describes the sources it was read from.
+        if (readMeta(db)[`roots:${provider}`] !== roots) db.prepare('DELETE FROM saved_days WHERE provider = ?').run(provider)
         const insert = db.prepare(INSERT_CALL)
         for (const r of rows) insert.run(...r)
         const save = db.prepare(`INSERT INTO saved_days (provider, day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (provider, day) DO UPDATE SET calls = excluded.calls, cost = excluded.cost,
+            input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, cache_read_tokens = excluded.cache_read_tokens,
+            cache_write_tokens = excluded.cache_write_tokens WHERE excluded.calls > saved_days.calls`)
         for (const d of saved) save.run(provider, d.day, d.calls, d.cost, d.inputTokens, d.outputTokens, d.cacheReadTokens, d.cacheWriteTokens)
-        deriveDays(db, provider, '', '9999-12-31')
+        deriveDays(db, provider, '', '9999-12-31', now)
       }
       setMeta(db, {
         generation: String(Number(nowFound.kind === 'ours' ? nowFound.generation : 0) + 1),
@@ -503,14 +523,17 @@ export async function repriceStore(provider: string) {
   const started = performance.now()
   const path = storePath()
   await loadPricing()
-  const db = openBuilt(path, false)
+  openBuilt(path).close()
+  const db = openRaw(path, false)
   try {
     const priceKey = getPricingGenerationKey()
+    const now = new Date()
     const result = inWrite(db, () => {
       const found = readFound(db, path)
       refuseOtherVersion(found, path)
       if (found.kind !== 'ours') throw new StoreError(`store not built yet at ${path}; run \`codeburn store build --provider ${provider}\``)
       const meta = readMeta(db)
+      assertTimeZone(meta, provider)
       if (meta[`last_build_day:${provider}`] === undefined) throw new StoreError(`store not built yet at ${path}; run \`codeburn store build --provider ${provider}\``)
       const rows = db.prepare(`SELECT id, model, ts, speed, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
         cache_write_1h_tokens, web_search_requests, cost, repriceable FROM calls WHERE provider = ?`).all(provider)
@@ -527,7 +550,7 @@ export async function repriceStore(provider: string) {
         if (cost !== Number(r['cost'])) changed++
         update.run(cost, priceKey, r['id'])
       }
-      deriveDays(db, provider, '', '9999-12-31')
+      deriveDays(db, provider, '', '9999-12-31', now)
       setMeta(db, { generation: String(Number(meta['generation'] ?? 0) + 1), price_key: priceKey, settings_key: getDailyCacheConfigHash() })
       return { calls: rows.length, changed, kept, fromPriceKey: meta['price_key'] ?? null }
     })
@@ -543,14 +566,12 @@ const tokens = (v: unknown): number | null => v == null ? null : Number(v)
 
 export function readDays(provider: string, fromDay: string, toDay: string, convert: (usd: number) => number) {
   const path = storePath()
-  const db = openBuilt(path, true)
+  const db = openBuilt(path)
   try {
     return inRead(db, () => {
       const meta = readMeta(db)
       if (meta[`last_build_day:${provider}`] === undefined) throw new StoreError(`store not built yet at ${path}; run \`codeburn store build --provider ${provider}\``)
-      if (meta['tz'] !== timeZoneKey()) {
-        throw new StoreError(`the store was built for time zone ${meta['tz']}, not ${timeZoneKey()}; run \`codeburn store build --provider ${provider}\``)
-      }
+      assertTimeZone(meta, provider)
       const days: DayRow[] = db.prepare(`SELECT day, calls, cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, state
         FROM days WHERE provider = ? AND day >= ? AND day <= ? ORDER BY day`).all(provider, fromDay, toDay).map(r => ({
         date: String(r['day']),
@@ -584,7 +605,7 @@ export function readDays(provider: string, fromDay: string, toDay: string, conve
 
 export function storeStatus() {
   const path = storePath()
-  const db = openBuilt(path, true)
+  const db = openBuilt(path)
   try {
     return inRead(db, () => {
       const meta = readMeta(db)
