@@ -1,6 +1,7 @@
 import { existsSync, statSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { MAX_STREAM_SESSION_FILE_BYTES } from '../fs-utils.js'
+import { getPricingGenerationKey } from '../models.js'
 import { finishClaudeFile, parseClaudeEntries, type ClaudeFileParse } from '../parser.js'
 import type { FileFingerprint } from '../session-cache.js'
 import { dateOf, parseCursor, readRanges } from './coverage.js'
@@ -20,7 +21,10 @@ async function readFiles(db: DatabaseSync, paths: string[]): Promise<Result> {
   const today = dateOf(Date.now())!
   // History spans periods, and even older records can own a resumed message ID.
   if (state.boundary.movingFromDay !== today) return { reason: 'moving-day' }
-  if (state.key !== derivationKey()) return { reason: 'stale-derivation' }
+  // Builders can use bundled prices. The projection is repriced on every read.
+  if (state.key !== derivationKey() && state.key !== derivationKey(undefined, getPricingGenerationKey('bundled'))) {
+    return { reason: 'stale-derivation' }
+  }
   const ranges = readRanges(db, 'claude')
   if ((!state.complete && !ranges.length) || ranges.some(range => range.reason !== 'unread' || range.affectedFrom !== today)) {
     return { reason: 'archive-incomplete' }

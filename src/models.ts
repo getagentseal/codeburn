@@ -652,8 +652,9 @@ function getBundledPricingDigest(): string {
 /// folds the four *ConfigHash getters above — those cover user-editable
 /// pricing CONFIG, this covers upstream/bundled pricing DATA and code version,
 /// a different staleness gap with no other invalidation path of its own.
-export function getPricingGenerationKey(): string {
-  return `${CACHE_SCHEMA_VERSION}:${livePricingTimestamp ?? 'bundled'}:${getBundledPricingDigest()}`
+export function getPricingGenerationKey(source: 'active' | 'bundled' = 'active'): string {
+  const generation = source === 'active' ? livePricingTimestamp : null
+  return `${CACHE_SCHEMA_VERSION}:${generation ?? 'bundled'}:${getBundledPricingDigest()}`
 }
 
 // Known model name variants that providers emit but LiteLLM/fallback don't index under.

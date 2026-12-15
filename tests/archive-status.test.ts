@@ -1,8 +1,10 @@
-import { appendFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, openSqlite, openWriter, readSnapshot } from '../src/archive/database.js'
 import { readArchiveStatus } from '../src/archive/status.js'
+import { CACHE_SCHEMA_VERSION, getPricingGenerationKey, loadPricing } from '../src/models.js'
 import { parseClaudeFileFull } from '../src/parser.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
@@ -94,4 +96,21 @@ it('finishes an unread current-day suffix after the writer left a partial line',
   expect(await readArchiveStatus([file()])).toEqual({ reason: 'partial-tail' })
   appendFileSync(file(), tail.slice(20))
   expect(await readArchiveStatus([file()])).toHaveProperty('version')
+})
+
+it('reprices a bundled-price archive with a locally cached pricing generation', async () => {
+  writeFileSync(file(), jsonl(prompt('a'), reply('a')))
+  await buildArchive()
+  const path = join(process.env.CODEBURN_CACHE_DIR!, 'litellm-pricing.json')
+  writeFileSync(path, JSON.stringify({
+    version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: {},
+  }))
+  try {
+    await loadPricing()
+    expect(getPricingGenerationKey()).not.toBe(getPricingGenerationKey('bundled'))
+    expect(await readArchiveStatus([file()])).toHaveProperty('version')
+  } finally {
+    rmSync(path)
+    await loadPricing()
+  }
 })

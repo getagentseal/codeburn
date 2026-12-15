@@ -16,10 +16,10 @@ import { olderFormat } from './queries.js'
 import { replayFrames } from './replay.js'
 import type { Coverage } from './coverage.js'
 
-export function derivationKey(adapter: ArchiveAdapter = defaultAdapter) {
+export function derivationKey(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingGenerationKey()) {
   return hash('sha256', JSON.stringify([
     adapter.provider, adapter.filterVersion, adapter.translatorVersion,
-    currentTzKey(), getPricingGenerationKey(), getPriceOverridesConfigHash(), getModelAliasesConfigHash(),
+    currentTzKey(), pricing, getPriceOverridesConfigHash(), getModelAliasesConfigHash(),
     getLocalModelSavingsConfigHash(), getFlatRateModelsConfigHash(), getProxyPathsConfigHash(),
   ]))
 }
