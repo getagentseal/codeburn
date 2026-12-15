@@ -1,5 +1,6 @@
-import type { DatabaseSync } from 'node:sqlite'
-import type { Call, Fact, FactTable, Tool } from './schema.js'
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import { callColumns, columnNames, detailColumns, editColumns, toolColumns, turnColumns } from './schema.js'
+import type { Call, DetailTable, Fact, FactTable, Row, Tool, Update } from './schema.js'
 
 type Facts = {
   turns: Fact
@@ -7,25 +8,35 @@ type Facts = {
   tool_uses: Fact & Tool
   edits: Fact & { path: string | null }
   errors: Fact & { kind: string }
-}
+} & { [T in DetailTable]: Fact & Row }
 
-const callDefaults = { weight: 1, surface: null, entrypoint: null, service_tier: null, billing: null, billing_evidence: null, account: null }
+const nulls = (columns: string) => Object.fromEntries(columnNames(columns).map(column => [column, null]))
+const defaults: Partial<Record<FactTable, Record<string, unknown>>> = {
+  turns: nulls(turnColumns),
+  calls: { weight: 1, surface: null, entrypoint: null, service_tier: null, billing: null, billing_evidence: null, account: null, ...nulls(callColumns) },
+  tool_uses: nulls(toolColumns),
+  edits: nulls(editColumns),
+  ...Object.fromEntries(Object.entries(detailColumns).map(([table, columns]) => [table, nulls(columns)])),
+}
 
 function insertFact<T extends FactTable>(db: DatabaseSync, counts: Record<string, number>, table: T) {
   const base = ['provider', 'source_id', 'session_id', 'turn_number', 'event_id', 'timestamp',
     'frame_id', 'position', 'filter_version', 'translator_version', 'counted'] as const
-  const extra: Record<FactTable, readonly string[]> = {
-    turns: [],
-    calls: ['group_id', 'cwd', 'date', 'model', 'cost', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'weight',
-      'surface', 'entrypoint', 'service_tier', 'billing', 'billing_evidence', 'account'],
+  const extra: Record<string, readonly string[]> = {
+    calls: ['group_id', 'cwd', 'date', 'model', 'cost', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens'],
     tool_uses: ['name', 'path'],
     edits: ['path'],
     errors: ['kind'],
   }
-  const keys = [...base, ...extra[table]]
+  const keys = [...base, ...extra[table] ?? [], ...Object.keys(defaults[table] ?? {})]
   const insert = db.prepare(`INSERT INTO ${table} (${keys.join(', ')}) VALUES (${keys.map(key => '$' + key).join(', ')})`)
   return (row: Facts[T], counted = 1) => {
-    insert.run({ ...(table === 'calls' ? callDefaults : {}), ...row, counted })
+    const values: Record<string, unknown> = { ...defaults[table], counted }
+    for (const key of keys) {
+      const value = (row as Record<string, unknown>)[key]
+      if (value !== undefined) values[key] = value
+    }
+    insert.run(values as Record<string, SQLInputValue>)
     counts[table]++
   }
 }
@@ -65,5 +76,25 @@ export function prepareSql(db: DatabaseSync, counts: Record<string, number>) {
     tool: insertFact(db, counts, 'tool_uses'),
     edit: insertFact(db, counts, 'edits'),
     error: insertFact(db, counts, 'errors'),
+    detail: Object.fromEntries(Object.keys(detailColumns).map(table => [table, insertFact(db, counts, table as DetailTable)])) as
+      { [T in DetailTable]: ReturnType<typeof insertFact<T>> },
+    update: updater(db),
+  }
+}
+
+function updater(db: DatabaseSync) {
+  const statements = new Map<string, ReturnType<DatabaseSync['prepare']>>()
+  return (provider: string, source_id: number, { table, where, set }: Update) => {
+    const fields = Object.keys(set)
+    const keys = Object.keys(where)
+    const sql = `UPDATE ${table} SET ${fields.map(field => `${field}=$set_${field}`).join(', ')}
+      WHERE provider=$provider AND source_id=$source_id${keys.map(key => ` AND ${key}=$where_${key}`).join('')}`
+    let statement = statements.get(sql)
+    if (!statement) statements.set(sql, statement = db.prepare(sql))
+    statement.run({
+      provider, source_id,
+      ...Object.fromEntries(fields.map(field => ['set_' + field, set[field] as SQLInputValue])),
+      ...Object.fromEntries(keys.map(key => ['where_' + key, where[key]])),
+    })
   }
 }

@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameWriter } from './frame-file.js'
-import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, SCHEMA_VERSION, schema, tables } from './schema.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, SCHEMA_VERSION, schema, tablesBefore } from './schema.js'
 
 function open(path: string, readOnly: boolean) {
   if (!isSqliteAvailable()) throw new Error('SQLite is unavailable in this Node version')
@@ -28,7 +28,7 @@ export function validate(db: DatabaseSync, path: string, schemaName: 'main' | 's
   const names = new Set(db.prepare(`SELECT name FROM ${schemaName}.sqlite_schema WHERE type='table'`).all().map(row => String(row.name)))
   const tableCount = names.size
   if (version === 0 && tableCount > 0) throw new Error(`Not a CodeBurn archive: ${path}`)
-  if (version > 0 && tables.some(name => !names.has(name))) throw new Error(`Not a CodeBurn archive: ${path}`)
+  if (version > 0 && tablesBefore(version).some(name => !names.has(name))) throw new Error(`Not a CodeBurn archive: ${path}`)
   return version
 }
 
@@ -72,6 +72,7 @@ export function openWriter(path: string) {
       }
       if (version <= 5) db.exec(migrateV5)
       if (version <= 6) db.exec(migrateV6)
+      if (version <= 7) db.exec(migrateV7)
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
       }

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, expect, vi } from 'vitest'
+import { callColumns, columnNames, detailColumns, editColumns, toolColumns, turnColumns } from '../../src/archive/schema.js'
 
 export function archiveFixture() {
   let project: string
@@ -70,6 +71,12 @@ export const downgradeSources = `
   CREATE INDEX streaming_calls ON calls(source_id, message_id);
 `
 
+export const dropDetail = [
+  ...Object.keys(detailColumns).map(table => `DROP TABLE ${table};`),
+  ...([['turns', turnColumns], ['calls', callColumns], ['tool_uses', toolColumns], ['edits', editColumns]] as const)
+    .flatMap(([table, columns]) => columnNames(columns).map(column => `ALTER TABLE ${table} DROP COLUMN ${column};`)),
+].join(' ')
+
 export const dropOrigin = ['surface', 'entrypoint', 'service_tier', 'billing', 'billing_evidence', 'account']
   .map(column => `ALTER TABLE calls DROP COLUMN ${column};`).join(' ')
 
@@ -84,5 +91,5 @@ export function downgradeFrames(db: DatabaseSync, path: string) {
     }
     unlinkSync(path + '.frames')
   }
-  db.exec('ALTER TABLE frames DROP COLUMN file_offset; ALTER TABLE frames DROP COLUMN file_bytes; ALTER TABLE calls DROP COLUMN weight; ' + dropOrigin + ' PRAGMA user_version=4')
+  db.exec('ALTER TABLE frames DROP COLUMN file_offset; ALTER TABLE frames DROP COLUMN file_bytes; ALTER TABLE calls DROP COLUMN weight; ' + dropDetail + dropOrigin + ' PRAGMA user_version=4')
 }
