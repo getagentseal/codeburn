@@ -179,7 +179,9 @@ adds the detail tables and columns below the same way. Version 11 adds
 `accounts`, filled by the next build without reading logs again. Version 12
 adds `frames.status`. Claude filter version 7 triggers a one-time reread
 because old filtered frames lack the information to check whether filtering
-changed a status input. Bump that version when changing the stored projection.
+changed a status input. Version 8 rereads frames that declined status because
+trimming or redaction changed a parser input. Bump that version when
+changing the stored projection.
 
 Bump the adapter's filter version for filtering changes and translator
 version for changed facts or checkpoint formats. Each frame retains its
@@ -226,8 +228,10 @@ normal path.
 
 Workers save compact entries and tool and session metadata alongside each
 frame. Small projections are JSON text. Larger projections use the frame
-codec. Only filtered values are stored. If filtering changes a parser input
-or a record was skipped for size, that frame cannot answer status requests.
+codec. Only filtered text is stored. When trimming or redaction changes a
+parser input, the record keeps the filtered text with the tool result
+counts, commit ids and output estimate of the logged line. If a record was
+skipped for size, that frame cannot answer status requests.
 A reader combines the active frames in source order using a zero-timeout
 snapshot, checks the pricing and time zone key, then passes compact entries
 to the same turn grouping and pricing functions as a cold parse.

@@ -2,6 +2,7 @@ import { appendFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
+import { decompress } from '../src/archive/codec.js'
 import { archivePath, openSqlite, openWriter, readSnapshot } from '../src/archive/database.js'
 import { openArchiveStatus, readArchiveStatus } from '../src/archive/status.js'
 import { scanTranscript, TAIL_BYTES } from '../src/live-sessions.js'
@@ -45,15 +46,64 @@ it('assembles rich turns across frames and a streaming update from today while a
   } finally { db.close() }
 })
 
-it('declines redacted parser inputs without storing the original or blocking unrelated redactions', async () => {
+it('answers redacted parser inputs from the redacted text without storing the original', async () => {
   const text = 'password=secret-example-1234'
   writeFileSync(file(), jsonl(prompt('a'), reply('a', 10, undefined, [{ type: 'text', text }])))
   await buildArchive()
   expect(await readArchiveStatus([file()])).toHaveProperty('version')
-  appendFileSync(file(), jsonl({ ...prompt('b'), message: { role: 'user', content: text } }))
+  appendFileSync(file(), jsonl({ ...prompt('b'), message: { role: 'user', content: text } }, reply('b')))
   await buildArchive()
-  expect(await readArchiveStatus([file()])).toEqual({ reason: 'unsupported-field' })
-  expect(readSnapshot(archivePath(), db => db.prepare('SELECT status FROM frames ORDER BY id DESC').get()?.status)).toBeNull()
+  const result = await readArchiveStatus([file()])
+  if ('reason' in result) throw new Error(result.reason)
+  expect(result.files.get(file())!.turns.map(turn => turn.userMessage)).toEqual(['check this', expect.not.stringContaining('secret-example')])
+  const status = readSnapshot(archivePath(), db => db.prepare('SELECT status FROM frames ORDER BY id DESC').get()?.status)
+  expect(status).toEqual(expect.any(String))
+  expect(status).not.toContain('secret-example')
+})
+
+it('answers bash commands with redacted secrets and long trimmed command output like a full parse', async () => {
+  const now = new Date().toISOString()
+  const secret = 'sk-ant-api03-' + 'x'.repeat(90)
+  const command = `curl -H "Authorization: Bearer ${secret}" https://example.com && git commit -m demo`
+  const stdout = 'line\n'.repeat(5000) + '[main 1a2b3c4d] demo\n' + 'cafe123 ' + 'end\n'.repeat(5000)
+  const call = { type: 'tool_use', id: 'bash', name: 'Bash', input: { command } }
+  writeFileSync(file(), jsonl(
+    prompt('a', now), reply('a', 10, now, [call]),
+    { ...prompt('b', now), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'bash', content: stdout }] },
+      toolUseResult: { stdout, stderr: '', interrupted: false } },
+    reply('b', 12, now),
+  ))
+  await buildArchive()
+  const result = await readArchiveStatus([file()])
+  if ('reason' in result) throw new Error(result.reason)
+  const { fingerprint, ...actual } = result.files.get(file())!
+  const expected = await parseClaudeFileFull(file(), new Set())
+  expect(expected.turns[0]!.calls[0]!.bashCommands).toContain('git')
+  expect(expected.turns[0]!.calls[0]!.toolSequence![0]![0]).toMatchObject({ commits: ['1a2b3c4d'] })
+  expect(actual).toEqual(JSON.parse(JSON.stringify(expected).replace(secret, '[redacted:bearer]')))
+  const status = readSnapshot(archivePath(), db => db.prepare('SELECT status, compression FROM frames').all())
+  for (const { status: data, compression } of status) {
+    const text = typeof data === 'string' ? data : decompress(data as Uint8Array, compression as 'zstd' | 'gzip').toString()
+    expect(text).not.toContain('x'.repeat(90))
+  }
+})
+
+it('answers a large subagent reply priced on its logged output estimate', async () => {
+  const now = new Date().toISOString()
+  const placeholder = reply('a', 1, now, [
+    { type: 'thinking', thinking: 'plan '.repeat(4000), signature: 'c2ln'.repeat(5000) },
+    { type: 'text', text: 'done '.repeat(4000) },
+    { type: 'tool_use', id: 'write', name: 'Write', input: { file_path: '/demo.md', content: 'résumé '.repeat(2000) } },
+  ])
+  writeFileSync(file(), jsonl(
+    { ...prompt('a', now), isSidechain: true },
+    { ...placeholder, isSidechain: true, version: '2.1.0', message: { ...placeholder.message, stop_reason: null } },
+  ))
+  await buildArchive()
+  const result = await readArchiveStatus([file()])
+  if ('reason' in result) throw new Error(result.reason)
+  const { fingerprint, ...actual } = result.files.get(file())!
+  expect(actual).toEqual(await parseClaudeFileFull(file(), new Set()))
 })
 
 it('rejects historical tails, partial writes, replacements, stale derivations and a moving prior day', async () => {

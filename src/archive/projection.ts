@@ -34,6 +34,22 @@ function largeInput(line: Buffer | string) {
   return project(entry, result.entry)
 }
 
+// Trimming and redaction change the text a projection keeps, never the counts and
+// commit ids the parser takes from the logged line. Keep those from the original and
+// the text from the filtered record, so a redacted secret is never stored.
+function logged(original: RecordInput, filtered: RecordInput): RecordInput {
+  const result: RecordInput = { ...filtered, entry: { ...filtered.entry } }
+  if (original.results) result.results = original.results
+  else delete result.results
+  const chars = (original.entry.message as { estimatedOutputChars?: number } | undefined)?.estimatedOutputChars
+  const message = result.entry.message as { estimatedOutputChars?: number } | undefined
+  if (message) {
+    const { estimatedOutputChars: _, ...rest } = message
+    result.entry.message = (chars === undefined ? rest : { ...rest, estimatedOutputChars: chars }) as JournalEntry['message']
+  }
+  return result
+}
+
 export class StatusProjection {
   private records: (RecordInput | null)[] | null = []
 
@@ -53,14 +69,15 @@ export class StatusProjection {
     // A reduced tool result may shrink below the parser's large-line threshold.
     const large = raw.length > LARGE_STREAM_LINE_BYTES
     const sharedOnly = line.blobs.length > 0 && Object.keys(line.ruleDeltas).length === 1
-    const input = line.unchanged && !large ? project(line.parsed as JournalEntry)
+    let input = line.unchanged && !large ? project(line.parsed as JournalEntry)
       : large ? largeInput(raw) : project(parseJsonlLine(raw))
     if (!line.unchanged && !sharedOnly) {
       const filtered = large ? largeInput(line.serialized!) : project(line.parsed as JournalEntry)
-      if (JSON.stringify(input) !== JSON.stringify(filtered)) {
+      if (!input !== !filtered) {
         this.records = null
         return
       }
+      if (input && JSON.stringify(input) !== JSON.stringify(filtered)) input = logged(input, filtered!)
     }
     if (input) this.records.push(input)
   }

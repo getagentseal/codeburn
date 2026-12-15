@@ -5,7 +5,7 @@ import { redact, redactEmails } from './secrets.js'
 import { image, stubBinaryRuns } from './images.js'
 import type { FilteredLine, RuleDelta } from './schema.js'
 
-export const FILTER_VERSION = 7
+export const FILTER_VERSION = 8
 export const FILTER_RULES = [
   'drop-request-dumps', 'stub-images', 'drop-signatures', 'share-boilerplate',
   'stub-file-reads', 'trim-long-output', 'redact-secrets', 'redact-emails',
