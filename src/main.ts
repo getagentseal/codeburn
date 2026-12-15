@@ -41,7 +41,7 @@ import { pairingCode } from './sharing/pairing.js'
 import { ShareController } from './sharing/share-controller.js'
 import { getSharingDir, loadRemotes, saveRemotes } from './sharing/store.js'
 import type { UsageQuery } from './sharing/share-server.js'
-import { formatDateRangeLabel, parseDateRangeFlags, parseDayFlag, parseDaysFlag, getDateRange, periodInfoFromQuery, toPeriod, type Period } from './cli-date.js'
+import { formatDateRangeLabel, parseDateRangeFlags, parseDayFlag, parseDaysFlag, getDateRange, parsePeriodOrThrow, periodInfoFromQuery, toPeriod, type Period } from './cli-date.js'
 import { runOptimize } from './optimize.js'
 import { registerActCommands } from './act/cli.js'
 import { registerGuardCommands } from './guard/cli.js'
@@ -970,11 +970,12 @@ program
 const storeCommand = program
   .command('store', { hidden: true })
   .description('Experimental local store')
+  .configureOutput({ outputError: (message, write) => write(`codeburn store: ${message.replace(/^error: /, '').replace(/\s+/g, ' ').trim()}\n`) })
 
 async function runStore<T>(format: string, fn: (store: typeof import('./store.js')) => T | Promise<T>, text: (result: T) => string): Promise<void> {
-  process.stderr.write('codeburn store: experimental; the file format and commands may change\n')
   try {
     const result = await fn(await import('./store.js'))
+    process.stderr.write('codeburn store: experimental; the file format and commands may change\n')
     console.log(format === 'json' ? JSON.stringify(result, null, 2) : text(result))
   } catch (err) {
     process.stderr.write(`codeburn store: ${(err instanceof Error ? err.message : String(err)).replace(/\s+/g, ' ').trim()}\n`)
@@ -1010,14 +1011,10 @@ storeCommand
   .action(async (opts) => {
     assertFormat(opts.format, ['text', 'json'], 'store days')
     assertStoreProvider(opts.provider)
-    let range: DateRange
-    try {
-      range = parseDateRangeFlags(opts.from, opts.to) ?? getDateRange(toPeriod(opts.period)).range
-    } catch (err) {
-      console.error(`\n  Error: ${err instanceof Error ? err.message : String(err)}\n`)
-      process.exit(1)
-    }
-    await runStore(opts.format, s => s.readDays(opts.provider, toDateString(range.start), toDateString(range.end), convertCost),
+    await runStore(opts.format, s => {
+      const range = parseDateRangeFlags(opts.from, opts.to) ?? getDateRange(parsePeriodOrThrow(opts.period)).range
+      return s.readDays(opts.provider, toDateString(range.start), toDateString(range.end), convertCost)
+    },
       r => r.days.map(d => `${d.date}  ${d.state.padEnd(8)} ${String(d.calls).padStart(7)} calls  ${d.cost.toFixed(2)}`).join('\n'))
   })
 

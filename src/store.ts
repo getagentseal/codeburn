@@ -14,7 +14,7 @@ import { DAILY_CACHE_VERSION, dailyCachePath, toDateString, type DailyEntry } fr
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 
 const APPLICATION_ID = 1128420145
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 const BUSY_TIMEOUT_MS = 120_000
 
 type Row = Record<string, unknown>
@@ -106,7 +106,7 @@ function refuseOtherVersion(found: Found, path: string): void {
     throw new StoreError(`${path} was made by a newer CodeBurn (store schema ${found.version}, this one reads ${SCHEMA_VERSION}); update CodeBurn`)
   }
   if (found.kind === 'ours' && found.version < SCHEMA_VERSION) {
-    throw new StoreError(`${path} was made by an older CodeBurn; run \`codeburn store build --full\` to replace it`)
+    throw new StoreError(`${path} was made by an earlier experimental build; delete store.sqlite and run \`codeburn store build\``)
   }
 }
 
@@ -241,8 +241,7 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
   await loadPricing()
   mkdirSync(getCodeburnCacheDir(), { recursive: true })
   const found = inspectPath(path)
-  if (found.kind === 'ours' && found.version > SCHEMA_VERSION) refuseOtherVersion(found, path)
-  if (!opts.full) refuseOtherVersion(found, path)
+  refuseOtherVersion(found, path)
 
   const tz = timeZoneKey()
   const priceKey = getPricingGenerationKey()
@@ -252,7 +251,7 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
   const today = toDateString(now)
 
   let fromDay: string | null = null
-  if (found.kind === 'ours' && found.version === SCHEMA_VERSION && !opts.full) {
+  if (found.kind === 'ours' && !opts.full) {
     const reader = openRaw(path, true)
     try {
       const meta = inRead(reader, () => readMeta(reader))
@@ -281,18 +280,16 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
     if (found.kind !== 'ours') {
       db.exec('PRAGMA page_size = 4096')
       db.exec('PRAGMA auto_vacuum = INCREMENTAL')
+      db.exec('PRAGMA journal_mode = WAL')
     }
-    db.exec('PRAGMA journal_mode = WAL')
     inWrite(db, () => {
       const nowFound = readFound(db, path)
+      refuseOtherVersion(nowFound, path)
       const unchanged = nowFound.kind === 'ours'
-        ? found.kind === 'ours' && nowFound.version === found.version && nowFound.generation === found.generation
+        ? found.kind === 'ours' && nowFound.generation === found.generation
         : found.kind !== 'ours'
       if (!unchanged) throw changedWhileBuilding()
-      if (nowFound.kind !== 'ours' || nowFound.version !== SCHEMA_VERSION) {
-        for (const row of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()) {
-          db.exec(`DROP TABLE "${String(row['name']).replace(/"/g, '""')}"`)
-        }
+      if (nowFound.kind !== 'ours') {
         db.exec(SCHEMA)
         db.exec(`PRAGMA application_id = ${APPLICATION_ID}`)
         setMeta(db, { schema_version: String(SCHEMA_VERSION) })
@@ -314,7 +311,7 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
         for (const d of imported) imp.run(provider, d.day, d.calls, d.cost, d.inputTokens, d.outputTokens, d.cacheReadTokens, d.cacheWriteTokens)
       }
       setMeta(db, {
-        generation: String(Number(nowFound.kind === 'ours' ? nowFound.generation || 0 : 0) + 1),
+        generation: String(Number(nowFound.kind === 'ours' ? nowFound.generation : 0) + 1),
         tz, price_key: priceKey, settings_key: settings,
         [`roots:${provider}`]: roots, [`last_build_day:${provider}`]: today,
         [`last_build_at:${provider}`]: now.toISOString(),
@@ -328,7 +325,7 @@ export async function buildStore(provider: string, opts: { full?: boolean } = {}
       return { days, importedDays: Number(imp?.['n']), importedCalls: Number(imp?.['c']) }
     })
     return {
-      path, created: found.kind !== 'ours' || found.version !== SCHEMA_VERSION, filesRead: sessions, calls: rows.length,
+      path, created: found.kind !== 'ours', filesRead: sessions, calls: rows.length,
       seconds: Math.round((performance.now() - started) / 10) / 100, mode: fromDay ? 'incremental' : 'full', ...result,
     }
   } finally {
@@ -340,8 +337,8 @@ function collectRows(projects: Awaited<ReturnType<typeof parseAllSessions>>, pro
   const rows: unknown[][] = []
   const sessions = new Set<string>()
   const seenKeys = new Map<string, number>()
-  const keyDays = new Map<string, Set<string>>()
-  const repeats: number[] = []
+  const keyCount = new Map<string, number>()
+  const rawKeys: string[] = []
   for (const project of projects) {
     for (const session of project.sessions) {
       for (const turn of session.turns) {
@@ -356,10 +353,9 @@ function collectRows(projects: Awaited<ReturnType<typeof parseAllSessions>>, pro
           const seen = `${day}\0${call.deduplicationKey}`
           const repeat = seenKeys.get(seen) ?? 0
           seenKeys.set(seen, repeat + 1)
-          const days = keyDays.get(call.deduplicationKey) ?? new Set<string>()
-          keyDays.set(call.deduplicationKey, days.add(day))
+          keyCount.set(call.deduplicationKey, (keyCount.get(call.deduplicationKey) ?? 0) + 1)
           if (fromDay && day < fromDay) continue
-          repeats.push(repeat)
+          rawKeys.push(call.deduplicationKey)
           sessions.add(`${project.projectPath}\0${session.sessionId}`)
           const u = call.usage
           const inputs: PriceInputs = {
@@ -379,7 +375,10 @@ function collectRows(projects: Awaited<ReturnType<typeof parseAllSessions>>, pro
       }
     }
   }
-  const movable = rows.map((r, i) => repeats[i] === 0 && keyDays.get(String(r[1]))?.size === 1)
+  // Only a key the parse holds once can name the same call as a stored copy:
+  // keys with a message id occur once per parse by the parser's own
+  // de-duplication, and id-less keys carry their timestamp, so never span days.
+  const movable = rawKeys.map(k => keyCount.get(k) === 1)
   return { rows, movable, sessions: sessions.size }
 }
 
@@ -441,6 +440,9 @@ export async function repriceStore(provider: string) {
   try {
     const priceKey = getPricingGenerationKey()
     const result = inWrite(db, () => {
+      const found = readFound(db, path)
+      refuseOtherVersion(found, path)
+      if (found.kind !== 'ours') throw new StoreError(`store not built yet at ${path}; run \`codeburn store build --provider ${provider}\``)
       const meta = readMeta(db)
       if (meta[`last_build_day:${provider}`] === undefined) throw new StoreError(`store not built yet at ${path}; run \`codeburn store build --provider ${provider}\``)
       const rows = db.prepare(`SELECT id, model, ts, speed, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,

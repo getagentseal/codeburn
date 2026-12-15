@@ -152,7 +152,7 @@ describe('codeburn store (experimental)', () => {
     expect(build(ctx, cache)).toMatchObject({ created: false, mode: 'incremental' })
     expect(lifetime(ctx, cache).days).toEqual(before.days)
     const status = json<{ tables: { calls: number }; pendingDays: number; schemaVersion: number }>(cli(ctx, ['store', 'status', '--format', 'json'], cache))
-    expect(status).toMatchObject({ tables: { calls: 5 }, pendingDays: 0, schemaVersion: 2, generation: 2 })
+    expect(status).toMatchObject({ tables: { calls: 5 }, pendingDays: 0, schemaVersion: 3, generation: 2 })
   })
 
   it('an incremental build after appending calls equals a fresh full build', async () => {
@@ -303,6 +303,42 @@ describe('codeburn store (experimental)', () => {
     expectSameDays(ctx, cache, join(ctx.home, 'r'), ['--period', 'lifetime'])
   })
 
+  it('only a key the parse holds once removes its stored copy on an earlier day', async () => {
+    const ctx = await newHome()
+    const east = Number(TZ === 'UTC' ? 0 : -Number(TZ.slice(7)))
+    const localToday = new Date(Date.now() + east * 3600_000).toISOString().slice(0, 10)
+    const at = new Date(Date.parse(`${localToday}T09:00:00Z`) - east * 3600_000).toISOString()
+    const noId = (sessionId: string, input: number) => JSON.stringify({
+      type: 'assistant', sessionId, timestamp: at,
+      message: { type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: sessionId }], usage: { input_tokens: input, output_tokens: 5 } },
+    }) + '\n'
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), noId('s1', 11) + assistant('s1', at, 'claude-sonnet-4-5', 'm-once'))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), noId('s2', 12))
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const stored = (key: string) => `INSERT INTO calls (provider, dedup_key, session_id, day, ts, model, speed, input_tokens, output_tokens, reasoning_tokens,
+      cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, web_search_requests, weight, cost, cost_basis, repriceable, price_key)
+      VALUES ('claude', '${key}', 'old', '2026-01-01', '2026-01-01T10:00:00Z', 'claude-sonnet-4-5', 'standard', 1, 1, 0, 0, 0, 0, 0, 1, 0.5, 'calculated', 1, 'p');`
+    sql(cache, stored(`claude:${at}`) + stored('m-once') + "INSERT INTO days (provider, day, calls, cost, state) VALUES ('claude', '2026-01-01', 2, 1.0, 'current')")
+    expect(build(ctx, cache).mode).toBe('incremental')
+    const db = new DatabaseSync(join(cache, 'store.sqlite'))
+    const old = (db as unknown as { prepare(s: string): { all(): unknown[] } }).prepare("SELECT dedup_key FROM calls WHERE day = '2026-01-01'").all()
+    const day = db.prepare("SELECT calls, cost, state FROM days WHERE day = '2026-01-01'").get()
+    db.close()
+    expect(old).toEqual([{ dedup_key: `claude:${at}` }])
+    expect(day).toMatchObject({ calls: 1, cost: 0.5, state: 'current' })
+  })
+
+  it('option and argument errors end as one plain line', () => {
+    const ctx = { home: tmpdir(), claudeDir: join(tmpdir(), 'none'), projectDir: '' }
+    for (const args of [['store', 'days', '--from', 'bad', '--format', 'json'], ['store', 'days', '--bogus'], ['store', 'days', '--period', 'nope'], ['store', 'build', '--format', 'xml']]) {
+      const r = cli(ctx, args, join(tmpdir(), 'codeburn-store-none'))
+      expect(r.status, args.join(' ')).toBe(1)
+      expect(r.stderr.trim().split('\n'), args.join(' ')).toHaveLength(1)
+      expect(r.stderr, args.join(' ')).toMatch(/^codeburn store/)
+    }
+  })
+
   it('a changed Claude data folder makes the next build a full one', async () => {
     const ctx = await baseHome()
     const cache = join(ctx.home, 'c')
@@ -411,25 +447,25 @@ describe('codeburn store (experimental)', () => {
     await mkdir(newer, { recursive: true })
     sql(newer, "PRAGMA application_id = 1128420145; CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('schema_version', '99')")
     const newerBefore = await readFile(join(newer, 'store.sqlite'))
-    for (const args of [['store', 'build', '--provider', 'claude'], ['store', 'days', '--period', 'lifetime'], ['store', 'status']]) {
+    for (const args of [['store', 'build', '--provider', 'claude'], ['store', 'build', '--provider', 'claude', '--full'], ['store', 'reprice'], ['store', 'days', '--period', 'lifetime'], ['store', 'status']]) {
       const n = cli(ctx, [...args, '--format', 'json'], newer)
       expect(n.status, args.join(' ')).toBe(1)
       expect(n.stderr).toContain('newer CodeBurn')
     }
     expect(await readFile(join(newer, 'store.sqlite'))).toEqual(newerBefore)
+    expect(existsSync(join(newer, 'store.sqlite-wal'))).toBe(false)
 
     const older = join(ctx.home, 'older')
     await mkdir(older, { recursive: true })
     sql(older, "PRAGMA application_id = 1128420145; CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('schema_version', '1'); CREATE TABLE calls (x); INSERT INTO calls VALUES (1)")
     const olderBefore = await readFile(join(older, 'store.sqlite'))
-    for (const args of [['store', 'build', '--provider', 'claude'], ['store', 'reprice'], ['store', 'days', '--period', 'lifetime'], ['store', 'status']]) {
+    for (const args of [['store', 'build', '--provider', 'claude'], ['store', 'build', '--provider', 'claude', '--full'], ['store', 'reprice'], ['store', 'days', '--period', 'lifetime'], ['store', 'status']]) {
       const o = cli(ctx, [...args, '--format', 'json'], older)
       expect(o.status, args.join(' ')).toBe(1)
-      expect(o.stderr).toContain('store build --full')
+      expect(o.stderr).toContain('made by an earlier experimental build; delete store.sqlite')
     }
     expect(await readFile(join(older, 'store.sqlite'))).toEqual(olderBefore)
-    expect(build(ctx, older, '--full')).toMatchObject({ mode: 'full', created: true })
-    expect(json<{ schemaVersion: number }>(cli(ctx, ['store', 'status', '--format', 'json'], older)).schemaVersion).toBe(2)
+    expect(existsSync(join(older, 'store.sqlite-wal'))).toBe(false)
 
     const empty = join(ctx.home, 'empty')
     await mkdir(empty, { recursive: true })
