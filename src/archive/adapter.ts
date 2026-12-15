@@ -57,7 +57,7 @@ export interface JsonlAdapter extends ArchiveAdapter {
   createFilter(translator?: ArchiveTranslator): {
     filter(raw: Buffer): Omit<FilteredLine, 'reads' | 'unresolved'>
     dependencies: string[]
-    status?: () => FrameInput['status']
+    status?: (dropped: boolean) => FrameInput['status']
   }
   needsContext(translator: ArchiveTranslator, dependencies: string[]): boolean
 }
@@ -85,7 +85,7 @@ export const defaultAdapter: JsonlAdapter = {
     const projection = new StatusProjection()
     return {
       dependencies,
-      status: () => projection.finish(),
+      status: dropped => projection.finish(dropped),
       filter(raw) {
         const line = filterLine(raw, reads)
         projection.add(raw, line)

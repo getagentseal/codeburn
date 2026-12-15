@@ -80,7 +80,7 @@ export function readFrame(window: Window, parallel = false, adapter: JsonlAdapte
       data,
       compression,
       metrics,
-      status: input.skipped ? null : status?.(),
+      status: input.skipped ? null : status?.(!!input.dropped),
       blobs,
       lines,
     },

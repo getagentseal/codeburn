@@ -35,20 +35,29 @@ function largeInput(line: Buffer | string) {
 }
 
 export class StatusProjection {
-  private records: RecordInput[] | null = []
+  private records: (RecordInput | null)[] | null = []
 
   add(raw: Buffer, line: FilteredLine) {
-    if (!this.records || line.parsed === undefined) return
+    if (!this.records) return
+    if (line.parsed === undefined) {
+      // A discarded dump could supply the first cwd or session metadata.
+      const sidechain = raw.includes('"isSidechain"') && !raw.includes('"isSidechain":false')
+      if (sidechain || raw.includes('"toolUseResult"') || raw.includes('"attachment"')) this.records = null
+      else if (raw.includes('"cwd"')) this.records.push(null)
+      return
+    }
     if (!line.parsed || typeof line.parsed !== 'object') {
       this.records = null
       return
     }
     // A reduced tool result may shrink below the parser's large-line threshold.
     const large = raw.length > LARGE_STREAM_LINE_BYTES
-    const input = large ? largeInput(line.unchanged ? raw : line.serialized!) : project(line.parsed as JournalEntry)
-    if (!line.unchanged) {
-      const original = large ? largeInput(raw) : project(parseJsonlLine(raw))
-      if (JSON.stringify(input) !== JSON.stringify(original)) {
+    const sharedOnly = line.blobs.length > 0 && Object.keys(line.ruleDeltas).length === 1
+    const input = line.unchanged && !large ? project(line.parsed as JournalEntry)
+      : large ? largeInput(raw) : project(parseJsonlLine(raw))
+    if (!line.unchanged && !sharedOnly) {
+      const filtered = large ? largeInput(line.serialized!) : project(line.parsed as JournalEntry)
+      if (JSON.stringify(input) !== JSON.stringify(filtered)) {
         this.records = null
         return
       }
@@ -56,8 +65,9 @@ export class StatusProjection {
     if (input) this.records.push(input)
   }
 
-  finish() {
+  finish(dropped: boolean) {
     if (!this.records) return null
+    if (dropped) this.records.push(null)
     const text = JSON.stringify(this.records)
     return text.length < 2048 ? text : compress(Buffer.from(text))
   }
@@ -70,7 +80,12 @@ export class StatusInputs {
 
   append(data: string | Uint8Array, codec: FrameInput['compression']) {
     const text = typeof data === 'string' ? data : decompress(data, codec).toString('utf8')
-    for (const { entry, results, session } of JSON.parse(text) as RecordInput[]) {
+    for (const record of JSON.parse(text) as (RecordInput | null)[]) {
+      if (!record) {
+        if (!this.entries.some(entry => typeof entry.cwd === 'string' && entry.cwd.trim())) return false
+        continue
+      }
+      const { entry, results, session } = record
       this.entries.push(entry)
       if (results) for (const [id, meta] of results) this.toolResultMeta.set(id, meta)
       if (!session) continue
@@ -84,5 +99,6 @@ export class StatusInputs {
         if (!(id in meta.agentSpawnLinks) && !meta.ambiguousSpawnAgentIds.includes(id)) meta.ambiguousSpawnAgentIds.push(id)
       }
     }
+    return true
   }
 }

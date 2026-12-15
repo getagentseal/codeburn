@@ -114,3 +114,17 @@ it('reprices a bundled-price archive with a locally cached pricing generation', 
     await loadPricing()
   }
 })
+
+it('retains shared tool inventory and declines a discarded record that could set the project', async () => {
+  const names = Array.from({ length: 300 }, (_, i) => 'mcp__tools__fetch_' + i)
+  const dump = { type: 'api-request', cwd: '/synthetic' }
+  writeFileSync(file(), jsonl({ ...prompt('a'), cwd: '/synthetic' }, dump,
+    { type: 'attachment', attachment: { type: 'deferred_tools_delta', addedNames: names } }, reply('a')))
+  await buildArchive()
+  const result = await readArchiveStatus([file()])
+  if ('reason' in result) throw new Error(result.reason)
+  expect(result.files.get(file())?.mcpInventory).toEqual(names.sort())
+  writeFileSync(file(), jsonl(dump, reply('a')))
+  await buildArchive()
+  expect(await readArchiveStatus([file()])).toEqual({ reason: 'unsupported-field' })
+})

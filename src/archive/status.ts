@@ -41,7 +41,7 @@ async function readFiles(db: DatabaseSync, paths: string[]): Promise<Result> {
     let position = 0
     for (const frame of frames.iterate({ id })) {
       if (frame.filter_version !== FILTER_VERSION || frame.start !== position || frame.status === null) return
-      input.append(frame.status as string | Uint8Array, frame.compression as FrameInput['compression'])
+      if (!input.append(frame.status as string | Uint8Array, frame.compression as FrameInput['compression'])) return
       position = Number(frame.end)
     }
     return position === offset ? input : undefined
