@@ -32,6 +32,29 @@ it('compares nested payload fields, preserving meaningful session activity times
   })
 })
 
+it('accepts roundoff throughout the payload but keeps large integer counts exact', () => {
+  const compare = (a: number, b: number) => comparePayload(
+    JSON.stringify({ current: { cost: a } }), JSON.stringify({ current: { cost: b } }), 'key',
+  )
+  expect(compare(0.0010500000000000002, 0.0010500000000000004)).toBeUndefined()
+  expect(compare(0, 1e-9)).toBeUndefined()
+  expect(compare(0, 1.01e-9)?.field).toBe('payload.current.cost')
+  expect(compare(100000.1, 100000.10001)).toBeUndefined()
+  const nested = (calls: number, cost: number) => JSON.stringify({ history: { daily: [{ cost, calls }] } })
+  expect(comparePayload(nested(2e9, 0.1), nested(2e9 + 1, 0.1 + Number.EPSILON), 'key')).toMatchObject({
+    field: 'payload.history.daily', archive: 2e9, product: 2e9 + 1,
+  })
+})
+
+it('distinguishes private strings of equal length without recording their text or paths', () => {
+  const payload = (project: string) => JSON.stringify({ liveSessions: { sessions: [{ project }] } })
+  const diff = comparePayload(payload('/private/alpha'), payload('/private/bravo'), 'key')!
+  expect(diff.archive).toMatch(/^string\(14, [a-f0-9]{8}\)$/)
+  expect(diff.product).toMatch(/^string\(14, [a-f0-9]{8}\)$/)
+  expect(diff.archive).not.toEqual(diff.product)
+  expect(JSON.stringify(diff)).not.toMatch(/private|alpha|bravo/)
+})
+
 it('hot reloads read mode, builds after fallback, then samples the first and tenth archive replies', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('m', 10, now)))
