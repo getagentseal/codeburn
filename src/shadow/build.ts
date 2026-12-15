@@ -89,6 +89,10 @@ function launch() {
   }
 }
 
+export function buildingArchive(): boolean {
+  return !!child
+}
+
 export function scheduleBuild(inFallback = false): boolean {
   if (!checkEntries()) return false
   pending = true

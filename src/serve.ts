@@ -17,7 +17,7 @@ import { suppressProjectFilterWarnings } from './project-filter-warnings.js'
 import { isPathBlocked, isSqliteBusyError } from './sqlite.js'
 import { codexSessionIndexFingerprint } from './codex-session-index.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
-import { scheduleBuild, stopBuild } from './shadow/build.js'
+import { buildingArchive, scheduleBuild, stopBuild } from './shadow/build.js'
 import { compareStatus, type ShadowSample } from './shadow/compare.js'
 import { archiveChangeNumber, inactivePoller, pollInputs, unchangedTails, type ArchiveAnswer } from './shadow/memo.js'
 import { readSampler } from './shadow/sample.js'
@@ -771,7 +771,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     archiveReadinessTimer = setTimeout(() => {
       // Price settings are process-wide. Only refresh between requests.
       queue = queue.then(async () => {
-        await checkArchiveReadiness()
+        if (!buildingArchive()) await checkArchiveReadiness()
         archiveReadinessTimer = undefined
         scheduleArchiveReadiness()
       })

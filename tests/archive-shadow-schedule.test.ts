@@ -72,6 +72,7 @@ it('continues catch-up back to back, then stops when caught up', async () => {
 })
 
 it('gives a fallback burst time to finish before writing counters or launching a build', async () => {
+  const { buildingArchive } = await import('../src/shadow/build.js')
   const { recordRead } = await import('../src/shadow/stats.js')
   const counters = join(process.env.CODEBURN_CACHE_DIR!, 'archive', 'shadow.sqlite')
   recordRead({ reason: 'stale-derivation' })
@@ -81,9 +82,13 @@ it('gives a fallback burst time to finish before writing counters or launching a
   scheduleBuild(true)
   expect(children).toHaveLength(0)
   expect(existsSync(counters)).toBe(false)
+  expect(buildingArchive()).toBe(false)
   await vi.advanceTimersByTimeAsync(1)
   expect(children).toHaveLength(1)
   expect(existsSync(counters)).toBe(true)
+  expect(buildingArchive()).toBe(true)
+  closeBuild(true)
+  expect(buildingArchive()).toBe(false)
 })
 
 it('does not spin after a cooldown no-op or after stopping', async () => {
