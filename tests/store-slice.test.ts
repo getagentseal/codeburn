@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdir, readdir, rename, utimes, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, readdir, rename, symlink, utimes, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -9,6 +9,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import { noonTz, utcDaysAgo } from './fixtures/clock.js'
 import { STORE_SQL } from '../src/store.js'
+import { getShortModelName } from '../src/models.js'
 
 vi.setConfig({ testTimeout: 180_000 })
 
@@ -117,7 +118,13 @@ type DaysJson = {
 }
 type BuildJson = { path: string; created: boolean; filesFound: number; filesRead: number; filesSkipped: number; filesGone: number; unlistableFolders: number; filesUnreadable: number; unreadFiles: number; stopped: boolean; storedCopiesWritten: number; legacyDays: number }
 
-const build = (ctx: Ctx, cache: string, ...extra: string[]) => json<BuildJson>(cli(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json', ...extra], cache))
+const verify = (ctx: Ctx, cache: string) => expect(json<Record<string, number>>(cli(ctx, ['store', 'verify', '--format', 'json'], cache)), 'stored counted flags and day totals follow the rule')
+  .toEqual({ calls: 0, toolUses: 0, turns: 0, events: 0, dayTotals: 0 })
+const build = (ctx: Ctx, cache: string, ...extra: string[]) => {
+  const r = json<BuildJson>(cli(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json', ...extra], cache))
+  verify(ctx, cache)
+  return r
+}
 const lifetime = (ctx: Ctx, cache: string) => json<DaysJson>(cli(ctx, ['store', 'days', '--provider', 'claude', '--format', 'json', '--period', 'lifetime'], cache))
 let coldSeq = 0
 const coldReport = (ctx: Ctx, rangeArgs: string[] = ['--period', 'lifetime']) =>
@@ -151,6 +158,66 @@ function query(cache: string, statement: string): Record<string, unknown>[] {
   try { return db.prepare(statement).all() } finally { db.close() }
 }
 
+
+type Fact = { key: string; uses: number; calls: number; turns: number; cost: number; inputTokens: number; outputTokens: number }
+const facts = (ctx: Ctx, cache: string, by: string) =>
+  json<{ facts: Fact[] }>(cli(ctx, ['store', 'facts', '--by', by, '--period', 'lifetime', '--format', 'json'], cache)).facts
+
+const MARK = 'zqmk'
+let recSeq = 0
+const line = (o: Record<string, unknown>) => JSON.stringify({ uuid: `r-${++recSeq}`, entrypoint: 'cli', version: '2.1.0', cwd: '/work/app', gitBranch: 'main', ...o }) + '\n'
+const ask = (sessionId: string, at: string, text: string, uuid: string, extra: Record<string, unknown> = {}) =>
+  line({ type: 'user', uuid, sessionId, timestamp: at, permissionMode: 'default', promptSource: 'typed', message: { role: 'user', content: text }, ...extra })
+const answer = (sessionId: string, at: string, id: string, blocks: Record<string, unknown>[], extra: Record<string, unknown> = {}, model = 'claude-sonnet-4-5') =>
+  line({ type: 'assistant', sessionId, timestamp: at, requestId: `req-${id}`, ...extra, message: { id, type: 'message', role: 'assistant', model, stop_reason: blocks.some(b => b['type'] === 'tool_use') ? 'tool_use' : 'end_turn',
+    content: blocks, usage: { input_tokens: 1200, output_tokens: 150, cache_read_input_tokens: 4000, cache_creation_input_tokens: 600, service_tier: 'standard', inference_geo: 'us' } } })
+const use = (id: string, name: string, input: Record<string, unknown>) => ({ type: 'tool_use', id, name, input })
+const result = (sessionId: string, at: string, id: string, output: string, tur: Record<string, unknown> = {}) =>
+  line({ type: 'user', sessionId, timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: output, is_error: false }] }, toolUseResult: { stdout: output, durationMs: 120, ...tur } })
+const event = (sessionId: string, at: string, subtype: string, extra: Record<string, unknown>) => line({ type: 'system', subtype, sessionId, timestamp: at, ...extra })
+
+/// Line shapes as Claude Code writes them. `resumed` repeats the first prompt,
+/// call and tool result of `first` with their record ids, as a resumed session does.
+const rich = {
+  first: (sid: string, padReply = 0, padResult = 0) =>
+    ask(sid, '2026-04-10T09:00:00Z', 'fix the failing test', 'p-1')
+    + answer(sid, '2026-04-10T09:00:20Z', 'msg-a', [{ type: 'text', text: 'x'.repeat(padReply) }, use('tu-1', 'Bash', { command: 'git status' }), use('tu-2', 'mcp__github__get_pr', { number: 7 })])
+    + result(sid, '2026-04-10T09:00:25Z', 'tu-1', 'clean', { pad: 'y'.repeat(padResult) })
+    + result(sid, '2026-04-10T09:00:26Z', 'tu-2', '{}')
+    + answer(sid, '2026-04-10T09:00:40Z', 'msg-b', [use('tu-3', 'Skill', { skill: 'review' })])
+    + event(sid, '2026-04-10T09:00:50Z', 'turn_duration', { durationMs: 50000, messageCount: 6 }),
+  resumed: (sid: string) =>
+    ask(sid, '2026-04-10T09:00:00Z', 'fix the failing test', 'p-1')
+    + answer(sid, '2026-04-10T09:00:20Z', 'msg-a', [use('tu-1', 'Bash', { command: 'git status' }), use('tu-2', 'mcp__github__get_pr', { number: 7 })])
+    + result(sid, '2026-04-10T09:00:25Z', 'tu-1', 'clean')
+    + result(sid, '2026-04-10T09:00:26Z', 'tu-2', '{}')
+    + ask(sid, '2026-04-11T10:00:00Z', 'now read the config', 'p-2')
+    + answer(sid, '2026-04-11T10:00:20Z', 'msg-c', [use('tu-4', 'Read', { file_path: '/work/app/config.ts' })])
+    + ask(sid, '2026-04-11T11:00:00Z', 'thanks', 'p-3'),
+  other: (sid: string) =>
+    ask(sid, '2026-04-12T09:00:00Z', 'deploy and open the PR https://github.com/acme/app/pull/7', 'p-9', { cwd: '/work/site' })
+    + answer(sid, '2026-04-12T09:00:20Z', 'msg-d', [use('tu-9', 'Skill', { skill: 'deploy' }), use('tu-10', 'Agent', { subagent_type: 'Explore', prompt: 'look' }), use('tu-11', 'Task', { subagent_type: 'general-purpose', prompt: 'go' })], { cwd: '/work/site' }, 'claude-opus-4-1')
+    + line({ type: 'pr-link', sessionId: sid, timestamp: '2026-04-12T09:00:30Z', prUrl: 'https://github.com/acme/app/pull/7' }),
+  marked: (sid: string, m: string) =>
+    ask(sid, '2026-04-13T09:00:00Z', `${m} run ${m} on ${m}.ts and mcp__${m}__${m}`, 'p-m', { cwd: `/${m}/work/app` })
+    + line({ type: 'ai-title', sessionId: sid, aiTitle: `${m} title` })
+    + line({ type: 'custom-title', sessionId: sid, customTitle: `${m} custom` })
+    + answer(sid, '2026-04-13T09:00:20Z', 'msg-m', [
+      { type: 'thinking', thinking: `${m} thinking`, signature: m }, { type: 'text', text: `${m} reply` },
+      use('tu-m1', 'Bash', { command: `${m} --${m} /${m}/${m}.${m}`, description: m }),
+      use('tu-m2', 'Edit', { file_path: `/${m}/src/${m}.${m}`, old_string: m, new_string: m }),
+      use('tu-m3', 'Read', { file_path: `/work/${m}/index.ts` }),
+      use('tu-m4', 'Bash', { command: `git commit -m "${m}"` }),
+      use('tu-m5', 'Agent', { subagent_type: 'Explore', prompt: m }),
+    ], { cwd: `/${m}/work/app` })
+    + result(sid, '2026-04-13T09:00:25Z', 'tu-m1', `${m} output`, { stdout: m, stderr: m })
+    + result(sid, '2026-04-13T09:00:26Z', 'tu-m2', `${m}`, { filePath: `/${m}/src/${m}.${m}`, structuredPatch: [{ lines: [`-${m}`, `+${m}`] }] })
+    + event(sid, '2026-04-13T09:00:40Z', 'informational', { content: m, level: m })
+    + event(sid, '2026-04-13T09:00:41Z', 'compact_boundary', { content: m, compactMetadata: { trigger: m, preTokens: 5 } })
+    + line({ type: 'permission-mode', sessionId: sid, permissionMode: m })
+    + ask(sid, '2026-04-13T09:01:00Z', m, 'p-m2', { permissionMode: m, promptSource: `${m} ${m}`, cwd: `/${m}/work/app` }),
+}
+
 afterAll(async () => {
   for (const home of homes) {
     await chmod(join(home, '.claude', 'projects', 'app'), 0o755).catch(() => {})
@@ -180,7 +247,7 @@ describe('codeburn store (experimental)', () => {
     expect(build(ctx, cache)).toMatchObject({ created: false, filesFound: 2, filesRead: 0, filesSkipped: 2, storedCopiesWritten: 0 })
     expect(lifetime(ctx, cache).days).toEqual(before.days)
     const status = json<{ tables: { files: number }; storedCopiesOnDays: number; idLessRows: number; pendingDays: number; schemaVersion: number }>(cli(ctx, ['store', 'status', '--format', 'json'], cache))
-    expect(status).toMatchObject({ tables: { files: 2 }, storedCopiesOnDays: 8, idLessRows: 0, pendingDays: 0, schemaVersion: 7 })
+    expect(status).toMatchObject({ tables: { files: 2 }, storedCopiesOnDays: 8, idLessRows: 0, pendingDays: 0, schemaVersion: 8 })
   })
 
   it('an appended file replaces only its own rows and equals a fresh fill and a cold report', async () => {
@@ -741,22 +808,24 @@ describe('codeburn store (experimental)', () => {
     expect(existsSync(join(empty, 'store.sqlite-wal'))).toBe(false)
   })
 
-  it('no statement on the per-file, derive, reprice or read path scans calls, under any alias', async () => {
+  it('no statement on the per-file, derive, reprice or read path scans calls, tool uses, turns or events, under any alias', async () => {
     const ctx = await baseHome()
     const cache = join(ctx.home, 'c')
     build(ctx, cache)
     const db = new DatabaseSync(join(cache, 'store.sqlite')) as unknown as { exec(s: string): void; prepare(s: string): { all(): { detail: string }[] }; close(): void }
     const scans = (statement: string): string[] => {
-      const aliases = new Set(['calls'])
-      for (const m of statement.matchAll(/\bcalls\s+(?:AS\s+)?(?!WHERE\b|INDEXED\b|ORDER\b|GROUP\b|ON\b|SET\b|LIMIT\b)([a-z]\w*)/gi)) aliases.add(m[1]!)
+      const aliases = new Set(['calls', 'tool_uses', 'turns', 'events'])
+      for (const m of statement.matchAll(/\b(?:calls|tool_uses|turns|events)\s+(?:AS\s+)?(?!WHERE\b|INDEXED\b|ORDER\b|GROUP\b|ON\b|SET\b|LIMIT\b|CROSS\b|LEFT\b|JOIN\b)([a-z]\w*)/gi)) aliases.add(m[1]!)
       return db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all().map(r => r.detail).filter(line => {
         const m = /^(SCAN|SEARCH) (\w+)\b/.exec(line)
         return !!m && aliases.has(m[2]!) && !/ INDEX calls_idless\b/.test(line) && (m[1] === 'SCAN' || /\(provider=\?\)$/.test(line))
       })
     }
     try {
-      db.exec('CREATE TEMP TABLE target_days (day TEXT PRIMARY KEY); CREATE TEMP TABLE touched_keys (key TEXT PRIMARY KEY)')
+      db.exec('CREATE TEMP TABLE target_days (day TEXT PRIMARY KEY); CREATE TEMP TABLE touched_keys (key TEXT PRIMARY KEY); CREATE TEMP TABLE touched_ids (kind TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (kind, key))')
       expect(scans("SELECT * FROM calls c WHERE c.provider = 'claude'")).toHaveLength(1)
+      expect(scans('SELECT count(*) FROM tool_uses u WHERE u.counted = 1')).toHaveLength(1)
+      expect(scans('SELECT count(*) FROM turns')).toHaveLength(1)
       expect(scans('SELECT count(*) AS n FROM calls')).toHaveLength(1)
       expect(scans("SELECT 1 FROM days d JOIN calls x ON x.day = d.day WHERE d.provider = 'claude'").length).toBeGreaterThan(0)
       for (const [name, statement] of Object.entries(STORE_SQL)) expect(scans(statement), name).toEqual([])
@@ -795,5 +864,165 @@ describe('codeburn store (experimental)', () => {
     expect(none.status).toBe(1)
     expect(none.stderr).toContain('store not built yet')
     expect(existsSync(join(empty, 'store.sqlite'))).toBe(false)
+  })
+  it('upgrades a schema-7 store in place: a gone file keeps its calls and days, live files are backfilled, a live copy of a gone owner keeps its tool uses', async () => {
+    const ctx = await newHome()
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), rich.first('s1'))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), rich.resumed('s2'))
+    const cache = join(ctx.home, 'c')
+    const v7 = spawnSync(process.execPath, ['--import', 'tsx', 'tests/fixtures/store-v7-build.ts'], { cwd: process.cwd(), env: env(ctx, cache), encoding: 'utf-8' })
+    expect(v7.status, v7.stderr).toBe(0)
+    const v7Days = query(cache, 'SELECT day, calls, cost, copies, disputed FROM days ORDER BY day')
+    expect(cli(ctx, ['store', 'days', '--format', 'json'], cache).stderr).toContain('run `codeburn store build` to upgrade it in place')
+    await rm(join(ctx.projectDir, 'a.jsonl'))
+    expect(build(ctx, cache)).toMatchObject({ upgradedFrom: 7, filesRead: 1, filesGone: 1, unreadFiles: 0 })
+    expect(query(cache, 'SELECT day, calls, cost, copies, disputed FROM days ORDER BY day')).toEqual(v7Days)
+    const files = query(cache, "SELECT f.gone_at IS NOT NULL AS gone, f.fields_version AS v, s.session_id AS sid, (SELECT count(*) FROM calls c WHERE c.file_id = f.id) AS calls FROM files f JOIN sessions s ON s.file_id = f.id ORDER BY f.id")
+    expect(files).toEqual([{ gone: 1, v: null, sid: 's1', calls: 2 }, { gone: 0, v: 1, sid: 's2', calls: 2 }])
+    const tools = facts(ctx, cache, 'tool')
+    expect(Object.fromEntries(tools.map(f => [f.key, f.uses])), 'the tool use only the gone file had was never captured').toEqual({ Bash: 1, Read: 1, mcp__github__get_pr: 1 })
+    expect(json<{ schemaVersion: number }>(cli(ctx, ['store', 'status', '--format', 'json'], cache)).schemaVersion).toBe(8)
+  })
+
+  it('a resumed session counts each prompt, call and tool use once by its own id; a prompt with no reply is a turn', async () => {
+    const ctx = await newHome()
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), rich.first('s1'))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), rich.resumed('s2'))
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    expect(Object.fromEntries(facts(ctx, cache, 'tool').map(f => [f.key, f.uses]))).toEqual({ Bash: 1, Read: 1, Skill: 1, mcp__github__get_pr: 1 })
+    expect(query(cache, 'SELECT count(*) AS n, sum(counted) AS counted, sum(calls = 0 AND counted) AS silent FROM turns')[0]).toEqual({ n: 4, counted: 3, silent: 1 })
+    expect(query(cache, 'SELECT count(*) AS n, sum(counted) AS counted FROM tool_uses')[0]).toEqual({ n: 6, counted: 4 })
+    expect(facts(ctx, cache, 'category').reduce((n, f) => n + f.turns, 0), 'a turn without a call has no category').toBe(2)
+    expectSameDays(ctx, cache)
+    await rm(join(ctx.projectDir, 'a.jsonl'))
+    build(ctx, cache)
+    expect(Object.fromEntries(facts(ctx, cache, 'tool').map(f => [f.key, f.uses])), 'a gone owner keeps counting its rows').toEqual({ Bash: 1, Read: 1, Skill: 1, mcp__github__get_pr: 1 })
+  })
+
+  it('store facts equal a cold report for tools, MCP servers, skills, subagents, models, projects and categories', async () => {
+    const ctx = await newHome()
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), rich.first('s1'))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), rich.resumed('s2'))
+    const other = join(ctx.claudeDir, 'projects', 'other')
+    await mkdir(other, { recursive: true })
+    await writeFile(join(other, 'c.jsonl'), rich.other('s3'))
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    type Named = { name: string; calls: number; cost: number; turns: number }
+    const report = json<{ tools: Named[]; mcpServers: Named[]; skills: Named[]; subagents: Named[]; models: (Named & { inputTokens: number; outputTokens: number })[]; projects: Named[]; activities: (Named & { rawCategory: string })[] }>(
+      cli(ctx, ['report', '--format', 'json', '--provider', 'claude', '--period', 'lifetime'], join(ctx.home, 'cold')))
+    const close = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(1e-9)
+    const map = <T>(rows: T[], key: (r: T) => string) => new Map(rows.map(r => [key(r), r]))
+    const tool = facts(ctx, cache, 'tool').filter(f => !f.key.startsWith('mcp__'))
+    expect(new Map(tool.map(f => [f.key, f.uses]))).toEqual(new Map(report.tools.map(t => [t.name, t.calls])))
+    expect(new Map(facts(ctx, cache, 'mcp').map(f => [f.key, f.uses]))).toEqual(new Map(report.mcpServers.map(t => [t.name, t.calls])))
+    const skills = map(facts(ctx, cache, 'skill'), f => f.key)
+    expect(report.skills.length).toBeGreaterThan(0)
+    for (const s of report.skills) { expect(skills.get(s.name)?.turns, s.name).toBe(s.turns); close(skills.get(s.name)!.cost, s.cost) }
+    const subagents = map(facts(ctx, cache, 'subagent'), f => f.key)
+    expect(report.subagents.length).toBeGreaterThan(1)
+    for (const s of report.subagents) { expect(subagents.get(s.name)?.uses, s.name).toBe(s.calls); close(subagents.get(s.name)!.cost, s.cost) }
+    const models = facts(ctx, cache, 'model')
+    expect(models.map(m => getShortModelName(m.key)).sort()).toEqual(report.models.map(m => m.name).sort())
+    for (const m of models) {
+      const r = report.models.find(x => x.name === getShortModelName(m.key))!
+      expect([m.calls, m.inputTokens, m.outputTokens]).toEqual([r.calls, r.inputTokens, r.outputTokens])
+      close(m.cost, r.cost)
+    }
+    const projects = facts(ctx, cache, 'project')
+    expect(projects.map(p => [p.key, p.calls])).toEqual(expect.arrayContaining(report.projects.map(p => [p.name, p.calls])))
+    expect(projects.length).toBe(report.projects.length)
+    for (const p of projects) close(p.cost, report.projects.find(x => x.name === p.key)!.cost)
+    const categories = map(facts(ctx, cache, 'category'), f => f.key)
+    for (const a of report.activities) { expect(categories.get(a.rawCategory)?.turns, a.rawCategory).toBe(a.turns); close(categories.get(a.rawCategory)!.cost, a.cost) }
+    const byDay = json<{ facts: { date: string; key: string; uses: number }[] }>(cli(ctx, ['store', 'facts', '--by', 'skill', '--by-day', '--period', 'lifetime', '--format', 'json'], cache))
+    expect(byDay.facts.map(f => [f.date, f.key, f.uses])).toEqual([['2026-04-10', 'review', 1], ['2026-04-12', 'deploy', 1]])
+    const prs = facts(ctx, cache, 'pr')
+    expect(prs.map(p => [p.key, p.turns])).toEqual([['github.com/acme/app#7', 1]])
+    expect(facts(ctx, cache, 'entrypoint').map(e => e.key)).toEqual(['cli'])
+  })
+
+  it('attributes calls to accounts by query from the store\'s copy of the identity log', async () => {
+    const ctx = await newHome()
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), rich.first('s1') + rich.other('s3'))
+    const log = join(ctx.home, '.config', 'codeburn', 'identity-log.v1.json')
+    await mkdir(join(ctx.home, '.config', 'codeburn'), { recursive: true })
+    const mark = (accountHash: string, observedAt: string) => ({ accountHash, label: 'Org', observedAt, configDir: ctx.claudeDir })
+    await writeFile(log, JSON.stringify({ version: 1, entries: [mark('aaaaaaaaaaaa', '2026-01-01T00:00:00Z'), mark('bbbbbbbbbbbb', '2026-04-11T00:00:00Z')], labels: {} }))
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const accounts = () => Object.fromEntries(facts(ctx, cache, 'account').map(f => [f.key, f.calls]))
+    expect(accounts()).toEqual({ aaaaaaaaaaaa: 2, bbbbbbbbbbbb: 1 })
+    await writeFile(log, JSON.stringify({ version: 1, entries: [mark('aaaaaaaaaaaa', '2026-01-01T00:00:00Z'), mark('bbbbbbbbbbbb', '2026-04-11T00:00:00Z'), mark('cccccccccccc', '2026-12-01T00:00:00Z')], labels: {} }))
+    expect(build(ctx, cache)).toMatchObject({ filesRead: 0 })
+    expect(accounts()).toEqual({ aaaaaaaaaaaa: 2, bbbbbbbbbbbb: 1 })
+    expect(query(cache, 'SELECT count(*) AS n FROM identity_marks')[0]!['n']).toBe(3)
+  })
+
+  it('a record gives the same snapshot rows just below and just above the large-line threshold', async () => {
+    const rows: unknown[] = []
+    recSeq = 0
+    const base = rich.first('s1').split('\n').map(l => l.length)
+    const ctx = await newHome()
+    for (const target of [32 * 1024 - 100, 32 * 1024 + 100]) {
+      recSeq = 0
+      const text = rich.first('s1', target - base[1]!, target - base[2]!)
+      expect(text.split('\n').filter(l => l.length > 32 * 1024).length).toBe(target > 32 * 1024 ? 2 : 0)
+      await writeFile(join(ctx.projectDir, 'a.jsonl'), text)
+      const cache = join(ctx.home, `c-${target}`)
+      build(ctx, cache)
+      rows.push(Object.fromEntries(['calls', 'tool_uses', 'tool_use_commits', 'turns', 'turn_prs', 'events', 'sessions', 'names', 'day_facts']
+        .map(t => [t, query(cache, `SELECT * FROM ${t}`).map(r => { const { id: _id, project_digest: _keyedPerStore, ...rest } = r; return rest })])))
+    }
+    expect(rows[1]).toEqual(rows[0])
+    expect((rows[0] as { tool_uses: unknown[] }).tool_uses.length).toBe(3)
+  })
+
+  it('stores no prompt, reply, thinking, command, argument, output, path or title text in any table', async () => {
+    const ctx = await newHome()
+    const projectDir = join(ctx.claudeDir, 'projects', '-work-app')
+    await mkdir(projectDir, { recursive: true })
+    await writeFile(join(projectDir, 'm.jsonl'), rich.marked('s1', MARK))
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    expect(query(cache, 'SELECT count(*) AS n FROM tool_uses')[0]!['n']).toBeGreaterThan(3)
+    const db = new DatabaseSync(join(cache, 'store.sqlite'))
+    const hits: string[] = []
+    try {
+      const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => String(r['name']))
+      expect(tables).toEqual(expect.arrayContaining(['calls', 'tool_uses', 'turns', 'events', 'names', 'sessions', 'turn_prs', 'tool_use_commits', 'identity_marks', 'day_facts', 'meta', 'files']))
+      for (const t of tables) {
+        for (const c of db.prepare(`PRAGMA table_info(${t})`).all().map(r => String(r['name']))) {
+          const n = Number(db.prepare(`SELECT count(*) AS n FROM ${t} WHERE typeof(${c}) = 'text' AND instr(lower(${c}), '${MARK}') > 0`).get()!['n'])
+          if (n > 0) hits.push(`${t}.${c}`)
+        }
+      }
+    } finally {
+      db.close()
+    }
+    expect(hits).toEqual([])
+    const names = query(cache, "SELECT kind, name FROM names WHERE kind IN ('command', 'ext') ORDER BY kind, name").map(r => `${r['kind']}:${r['name']}`)
+    expect(names).toEqual(['command:git', 'command:other', 'ext:other', 'ext:ts'])
+  })
+
+  it('no other command changes output: report, sessions, models and menubar status equal the schema-7 build on the same history', async () => {
+    const ctx = await newHome()
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), rich.first('s1'))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), rich.resumed('s2'))
+    await writeFile(join(ctx.projectDir, 'm.jsonl'), rich.marked('s4', MARK))
+    const old = join(ctx.home, 'old')
+    await mkdir(old)
+    const archive = spawnSync('sh', ['-c', `git archive df8694ec src package.json | tar -x -C '${old}'`], { cwd: process.cwd(), encoding: 'utf-8' })
+    expect(archive.status, archive.stderr).toBe(0)
+    await symlink(join(process.cwd(), 'node_modules'), join(old, 'node_modules'))
+    const run = (root: string, args: string[], cache: string) => {
+      const r = spawnSync(process.execPath, ['--import', 'tsx', join(root, 'src', 'cli.ts'), ...args], { cwd: root, env: env(ctx, cache), encoding: 'utf-8' })
+      expect(r.status, r.stderr).toBe(0)
+      return r.stdout.replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z/g, '<time>').replace(/"(generated|updated|asOf|lastUpdated|fetchedAt)": ?"[^"]*"/g, '"$1": "<time>"').replace(/"idleSeconds":\d+/g, '"idleSeconds":0')
+    }
+    for (const args of [['report', '--format', 'json', '--period', 'lifetime'], ['sessions', '--format', 'json', '--period', 'lifetime'], ['models', '--format', 'json', '--period', 'lifetime'], ['status', '--format', 'menubar-json']]) {
+      expect(run(process.cwd(), args, join(ctx.home, `new-${args[0]}`)), args.join(' ')).toBe(run(old, args, join(ctx.home, `old-${args[0]}`)))
+    }
   })
 })

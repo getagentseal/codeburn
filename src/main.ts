@@ -1025,6 +1025,34 @@ storeCommand
   })
 
 storeCommand
+  .command('facts')
+  .option('--provider <provider>', 'Provider (only claude for now)', 'claude')
+  .requiredOption('--by <dimension>', 'tool, mcp, skill, subagent, model, project, account, entrypoint, category, pr, config')
+  .option('--by-day', 'One row per day and key')
+  .option('-p, --period <period>', 'today, week, 30days, month, all, lifetime', 'week')
+  .option('--from <date>', 'Start date (YYYY-MM-DD). Overrides --period when set')
+  .option('--to <date>', 'End date (YYYY-MM-DD). Overrides --period when set')
+  .option('--format <format>', 'Output format: text, json', 'text')
+  .action(async (opts) => {
+    assertFormat(opts.format, ['text', 'json'], 'store facts')
+    assertStoreProvider(opts.provider)
+    await runStore(opts.format, s => {
+      if (!(s.FACT_KINDS as readonly string[]).includes(opts.by)) throw new Error(`--by must be one of ${s.FACT_KINDS.join(', ')}`)
+      const range = parseDateRangeFlags(opts.from, opts.to) ?? getDateRange(parsePeriodOrThrow(opts.period)).range
+      return s.readFacts(opts.provider, opts.by as import('./store.js').FactKind, toDateString(range.start), toDateString(range.end), opts.byDay === true, convertCost)
+    },
+      r => r.facts.map(f => `${'date' in f ? `${f.date}  ` : ''}${f.key.padEnd(40)} ${String(f.uses).padStart(8)} uses ${String(f.calls).padStart(8)} calls ${String(f.turns).padStart(7)} turns  ${f.cost.toFixed(2)}`).join('\n'))
+  })
+
+storeCommand
+  .command('verify')
+  .option('--format <format>', 'Output format: text, json', 'text')
+  .action(async (opts) => {
+    assertFormat(opts.format, ['text', 'json'], 'store verify')
+    await runStore(opts.format, s => s.verifyStore(), r => JSON.stringify(r, null, 2))
+  })
+
+storeCommand
   .command('reprice')
   .option('--provider <provider>', 'Provider (only claude for now)', 'claude')
   .option('--format <format>', 'Output format: text, json', 'text')
