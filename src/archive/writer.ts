@@ -96,10 +96,10 @@ export class ArchiveWriter {
       if (this.replay) this.rowsWritten[table] -= Number(removed.changes)
     }
     const ranges = this.db.prepare(`
-      DELETE FROM line_ranges WHERE frame_id IN (
+      DELETE FROM line_ranges WHERE provider=$provider AND frame_id IN (
         SELECT id FROM frames WHERE source_id=$source_id AND superseded=0
       )
-    `).run({ source_id })
+    `).run({ source_id, provider: this.adapter.provider })
     if (this.replay) {
       this.rowsWritten.line_ranges -= Number(ranges.changes)
       this.db.prepare('DELETE FROM written_sessions WHERE source_id=$source_id').run({ source_id })
