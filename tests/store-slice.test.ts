@@ -106,14 +106,14 @@ async function baseHome(): Promise<Ctx> {
 }
 
 type ReportJson = { daily: { date: string; calls: number; cost: number }[] }
-type Day = { date: string; calls: number; cost: number; inputTokens: number | null; state: string; disputed: boolean }
+type Day = { date: string; calls: number; cost: number; inputTokens: number | null; state: string; disputed: boolean; stillFillingHint: boolean }
 type DaysJson = {
-  complete: boolean; fullyReadFrom: string | null; remainingFiles: number; unreadableFiles: number
+  complete: boolean; estimatedReadFromHint: string | null; unreadFiles: number; unreadableFiles: number
   days: Day[]
-  totals: { calls: number; cost: number; pendingDays: number; fillingDays: number; importedDays: number; importedCalls: number; disputedDays: number; daysWithoutTokens: number }
+  totals: { calls: number; cost: number; pendingDays: number; stillFillingHintDays: number; importedDays: number; importedCalls: number; disputedDays: number; daysWithoutTokens: number }
   store: { path: string; calls: number }
 }
-type BuildJson = { path: string; created: boolean; filesFound: number; filesRead: number; filesSkipped: number; filesGone: number; filesMoved: number; filesUnreadable: number; remainingFiles: number; stopped: boolean; calls: number; legacyDays: number }
+type BuildJson = { path: string; created: boolean; filesFound: number; filesRead: number; filesSkipped: number; filesGone: number; filesMoved: number; filesUnreadable: number; unreadFiles: number; stopped: boolean; calls: number; legacyDays: number }
 
 const build = (ctx: Ctx, cache: string, ...extra: string[]) => json<BuildJson>(cli(ctx, ['store', 'build', '--provider', 'claude', '--format', 'json', ...extra], cache))
 const lifetime = (ctx: Ctx, cache: string) => json<DaysJson>(cli(ctx, ['store', 'days', '--provider', 'claude', '--format', 'json', '--period', 'lifetime'], cache))
@@ -126,6 +126,7 @@ function expectSameDays(ctx: Ctx, cacheDir: string, rangeArgs: string[] = ['--pe
   expect(days.days.map(d => d.date)).toEqual(report.map(d => d.date))
   for (const [i, d] of days.days.entries()) {
     expect(d.state).toBe('current')
+    expect(d.stillFillingHint).toBe(false)
     expect(d.calls, d.date).toBe(report[i]!.calls)
     expect(Math.abs(d.cost - report[i]!.cost), d.date).toBeLessThan(1e-9)
   }
@@ -157,7 +158,7 @@ describe('codeburn store (experimental)', () => {
   it('a first fill equals a cold report day by day; a shared call counts once, a differing copy flags its day disputed', async () => {
     const ctx = await baseHome()
     const cache = join(ctx.home, 'c')
-    expect(build(ctx, cache)).toMatchObject({ path: join(cache, 'store.sqlite'), created: true, filesFound: 2, filesRead: 2, calls: 8, remainingFiles: 0 })
+    expect(build(ctx, cache)).toMatchObject({ path: join(cache, 'store.sqlite'), created: true, filesFound: 2, filesRead: 2, calls: 8, unreadFiles: 0 })
     expectSameDays(ctx, cache)
     expectSameDays(ctx, cache, ['--from', '2026-04-11', '--to', '2026-04-12'])
     const days = lifetime(ctx, cache)
@@ -231,8 +232,8 @@ describe('codeburn store (experimental)', () => {
     expect(killed.status).not.toBe(0)
     const partial = lifetime(ctx, cache)
     expect(partial.complete).toBe(false)
-    expect(partial.remainingFiles).toBe(2)
-    expect(build(ctx, cache)).toMatchObject({ filesRead: 2, filesSkipped: 1, remainingFiles: 0 })
+    expect(partial.unreadFiles).toBe(2)
+    expect(build(ctx, cache)).toMatchObject({ filesRead: 2, filesSkipped: 1, unreadFiles: 0 })
     const fresh = join(ctx.home, 'fresh')
     build(ctx, fresh)
     expect(lifetime(ctx, cache).days).toEqual(lifetime(ctx, fresh).days)
@@ -250,38 +251,93 @@ describe('codeburn store (experimental)', () => {
     }
   })
 
-  it('reads newest first: a stopped fill reports filling days honestly, fully read days equal report, and the finished fill equals one done in one go', async () => {
+  it('reads newest first: a stopped fill keeps complete false and only hints which days are read; finished, it equals a fill in one go and a cold report', async () => {
     const ctx = await newHome()
     const noon = (daysAgo: number) => `${utcDaysAgo(daysAgo)}T12:00:00Z`
     const oldPath = join(ctx.projectDir, 'a-old.jsonl')
     const newPath = join(ctx.projectDir, 'b-new.jsonl')
-    await writeFile(oldPath, turn('s1', noon(12), 'claude-sonnet-4-5', 'copied') + turn('s1', noon(10)))
-    await writeFile(newPath, turn('s1', noon(12), 'claude-sonnet-4-5', 'copied') + turn('s2', noon(3)) + turn('s2', noon(1), 'claude-opus-4-1'))
+    await writeFile(oldPath, turn('s1', noon(12), 'claude-sonnet-4-5', 'copied') + turn('s1', noon(10)) + turn('s1', noon(11), 'claude-sonnet-4-5', 'redated', { input_tokens: 5 }))
+    await writeFile(newPath, turn('s1', noon(12), 'claude-sonnet-4-5', 'copied') + turn('s2', noon(3)) + turn('s2', noon(1), 'claude-opus-4-1')
+      + turn('s2', noon(2), 'claude-sonnet-4-5', 'redated', { input_tokens: 6 }))
     await utimes(oldPath, new Date(noon(10)), new Date(noon(10)))
     const cache = join(ctx.home, 'c')
-    expect(build(ctx, cache, '--max-seconds', '0')).toMatchObject({ filesRead: 0, stopped: true, remainingFiles: 2 })
+    expect(build(ctx, cache, '--max-seconds', '0')).toMatchObject({ filesRead: 0, stopped: true, unreadFiles: 2 })
+    expect(lifetime(ctx, cache)).toMatchObject({ complete: false, unreadFiles: 2, days: [] })
     expect(cli(ctx, ['store', 'build', '--format', 'json'], cache, { CODEBURN_STORE_TEST_STOP_AFTER: '1' }).status).toBe(0)
     const step = lifetime(ctx, cache)
-    const ids = query(cache, 'SELECT path, id FROM files ORDER BY id').map(r => String(r['path']))
-    expect(ids).toEqual([oldPath, newPath])
-    expect(query(cache, "SELECT count(*) AS n FROM files WHERE read_at IS NOT NULL AND path LIKE '%b-new.jsonl'")[0]!['n']).toBe(1)
-    expect(step).toMatchObject({ complete: false, remainingFiles: 1, fullyReadFrom: utcDaysAgo(9) })
-    expect(step.days.find(d => d.date === utcDaysAgo(12))).toMatchObject({ state: 'filling', calls: 1 })
-    expect(step.totals.fillingDays).toBe(1)
+    expect(query(cache, 'SELECT path FROM files ORDER BY id').map(r => String(r['path']))).toEqual([oldPath, newPath])
+    expect(query(cache, "SELECT path FROM files WHERE read_at IS NOT NULL").map(r => String(r['path']))).toEqual([newPath])
+    expect(step).toMatchObject({ complete: false, unreadFiles: 1, estimatedReadFromHint: utcDaysAgo(9) })
+    expect(step.days.find(d => d.date === utcDaysAgo(12))).toMatchObject({ stillFillingHint: true, calls: 1 })
+    expect(step.totals.stillFillingHintDays).toBe(1)
     const report = coldReport(ctx)
-    for (const d of step.days.filter(d => d.state === 'current')) {
+    for (const d of step.days.filter(d => !d.stillFillingHint && d.date !== utcDaysAgo(2))) {
       const r = report.find(x => x.date === d.date)!
       expect(d.calls, d.date).toBe(r.calls)
       expect(Math.abs(d.cost - r.cost)).toBeLessThan(1e-9)
     }
-    expect(build(ctx, cache)).toMatchObject({ filesRead: 1, remainingFiles: 0 })
+    expect(step.days.find(d => d.date === utcDaysAgo(2))?.calls, 'a message the unread older file holds sits on its newer copy\'s day for now').toBe(1)
+    expect(build(ctx, cache)).toMatchObject({ filesRead: 1, unreadFiles: 0 })
     const done = lifetime(ctx, cache)
-    expect(done.days.find(d => d.date === utcDaysAgo(12))).toMatchObject({ state: 'current', calls: 1 })
-    expect(query(cache, "SELECT f.path FROM calls c JOIN files f ON f.id = c.file_id WHERE c.dedup_key = 'copied' AND c.file_id = (SELECT min(file_id) FROM calls WHERE dedup_key = 'copied')")[0]!['path']).toBe(oldPath)
+    expect(done.totals.calls - step.totals.calls, 'the older file adds only its own call').toBe(1)
+    expect(done.days.find(d => d.date === utcDaysAgo(12))).toMatchObject({ state: 'current', calls: 1, stillFillingHint: false })
+    expect(done.days.find(d => d.date === utcDaysAgo(2))).toBeUndefined()
+    expect(done.days.find(d => d.date === utcDaysAgo(11))).toMatchObject({ calls: 1, disputed: true })
     const oneGo = join(ctx.home, 'one-go')
     build(ctx, oneGo)
     expect(done.days).toEqual(lifetime(ctx, oneGo).days)
     expectSameDays(ctx, cache, ['--period', 'lifetime'], report)
+  })
+
+  it('a message belongs to the first file holding it: an extra call only a later copy has is not counted', async () => {
+    const ctx = await newHome()
+    const withAdvisor = (sessionId: string, at: string, advisor: boolean) => JSON.stringify({
+      type: 'assistant', sessionId, timestamp: at,
+      message: {
+        id: 'owned-msg', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'ok' }],
+        usage: { input_tokens: 100, output_tokens: 10, ...(advisor ? { iterations: [{ type: 'advisor_message', model: 'claude-opus-4-1', input_tokens: 500, output_tokens: 50 }] } : {}) },
+      },
+    }) + '\n'
+    await writeFile(join(ctx.projectDir, 'a.jsonl'), withAdvisor('s1', '2026-04-10T09:00:00Z', false))
+    await writeFile(join(ctx.projectDir, 'b.jsonl'), withAdvisor('s2', '2026-04-10T09:00:00Z', true) + turn('s2', '2026-04-10T10:00:00Z'))
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    expect(query(cache, "SELECT count(*) AS n FROM calls WHERE claim_key = 'owned-msg'")[0]!['n']).toBe(3)
+    expectSameDays(ctx, cache)
+    expect(lifetime(ctx, cache).totals.calls).toBe(2)
+  })
+
+  it('an interrupted --full resumes on the next build, and a discount change reprices on the next build', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    expect(cli(ctx, ['store', 'build', '--full', '--format', 'json'], cache, { CODEBURN_STORE_TEST_STOP_AFTER: '1' }).status).toBe(0)
+    expect(lifetime(ctx, cache)).toMatchObject({ complete: false, unreadFiles: 1 })
+    expect(build(ctx, cache)).toMatchObject({ filesRead: 1, unreadFiles: 0, repriced: false })
+    expect(cli(ctx, ['price-discount', 'set', 'claude', '20'], cache).status).toBe(0)
+    expect(build(ctx, cache)).toMatchObject({ filesRead: 0, repriced: true })
+    const fresh = join(ctx.home, 'fresh')
+    build(ctx, fresh)
+    expect(lifetime(ctx, cache).days).toEqual(lifetime(ctx, fresh).days)
+  })
+
+  it('a folder that cannot be listed does not turn its files gone and keeps the store incomplete', async () => {
+    const ctx = await baseHome()
+    const cache = join(ctx.home, 'c')
+    build(ctx, cache)
+    const before = lifetime(ctx, cache)
+    await chmod(ctx.projectDir, 0o000)
+    try {
+      expect(build(ctx, cache)).toMatchObject({ filesGone: 0, filesUnreadable: 2 })
+      expect(query(cache, 'SELECT count(*) AS n FROM files WHERE gone_at IS NOT NULL')[0]!['n']).toBe(0)
+      const days = lifetime(ctx, cache)
+      expect(days).toMatchObject({ complete: false, unreadableFiles: 2 })
+      expect(days.days.map(d => [d.date, d.calls, d.cost])).toEqual(before.days.map(d => [d.date, d.calls, d.cost]))
+    } finally {
+      await chmod(ctx.projectDir, 0o755)
+    }
+    expect(build(ctx, cache)).toMatchObject({ filesRead: 2, unreadFiles: 0 })
+    expectSameDays(ctx, cache)
   })
 
   it('imports the daily cache once before reading any file and never changes it afterwards', async () => {
@@ -351,9 +407,9 @@ describe('codeburn store (experimental)', () => {
     await appendFile(b, turn('s2', '2026-04-16T10:00:00Z'))
     await chmod(b, 0o000)
     try {
-      expect(build(ctx, cache)).toMatchObject({ filesUnreadable: 1, remainingFiles: 1 })
+      expect(build(ctx, cache)).toMatchObject({ filesUnreadable: 1, unreadFiles: 1 })
       const days = lifetime(ctx, cache)
-      expect(days.days.map(d => [d.date, d.calls, d.cost, d.state])).toEqual(before.days.map(d => [d.date, d.calls, d.cost, 'filling']))
+      expect(days.days.map(d => [d.date, d.calls, d.cost, d.state, d.stillFillingHint])).toEqual(before.days.map(d => [d.date, d.calls, d.cost, 'current', true]))
       expect(days).toMatchObject({ complete: false, unreadableFiles: 1 })
       expect(days.totals.calls).toBe(before.totals.calls)
     } finally {
@@ -381,7 +437,7 @@ describe('codeburn store (experimental)', () => {
     const ctx = await baseHome()
     const cache = join(ctx.home, 'c')
     await mkdir(join(cache, 'session-refresh.lock'), { recursive: true })
-    expect(build(ctx, cache)).toMatchObject({ filesRead: 2, remainingFiles: 0 })
+    expect(build(ctx, cache)).toMatchObject({ filesRead: 2, unreadFiles: 0 })
     expect((await readdir(cache)).sort()).toEqual(['session-refresh.lock', 'store.sqlite', 'store.sqlite-shm', 'store.sqlite-wal'].filter(n => existsSync(join(cache, n))))
     expectSameDays(ctx, cache)
   })

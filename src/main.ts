@@ -1004,7 +1004,7 @@ storeCommand
       process.exit(1)
     }
     await runStore(opts.format, s => s.buildStore(opts.provider, { full: opts.full === true, maxSeconds }),
-      r => `${r.mode} build: read ${r.filesRead} of ${r.filesFound} files (${r.filesSkipped} unchanged, ${r.filesGone} gone, ${r.filesUnreadable} unreadable), ${r.calls} calls in ${r.seconds}s, ${r.remainingFiles} files left -> ${r.path}`)
+      r => `${r.mode} build: read ${r.filesRead} of ${r.filesFound} files (${r.filesSkipped} unchanged, ${r.filesGone} gone, ${r.filesUnreadable} unreadable), ${r.calls} calls in ${r.seconds}s, ${r.unreadFiles} files unread${r.stopped ? ` (stopped after the file in progress, ${r.secondsOverLimit}s past the limit)` : ''} -> ${r.path}`)
   })
 
 storeCommand
