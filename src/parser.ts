@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { homedir } from 'node:os'
 import { existsSync } from 'fs'
 import { lstat, readFile, readdir, stat } from 'fs/promises'
@@ -11,7 +12,7 @@ import { applyCodexSessionNames } from './codex-session-index.js'
 import { applyClaudeIdentities, identityLogPath, observeClaudeIdentities } from './claude-identity.js'
 import { normalizeContentBlocks, flatSlice, flatString } from './content-utils.js'
 import { estimateTokensFromChars } from './token-estimate.js'
-import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider, safeDiscoverSessions } from './providers/index.js'
+import { discoverAllSessions, discoverAllSessionsWithFailures, getAllProviders, getProvider, safeDiscoverSessions } from './providers/index.js'
 import { CLI_TOOL_NAMES, copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
 import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, resetAntigravitySideData, shouldReparseAntigravitySource } from './providers/antigravity.js'
@@ -42,6 +43,7 @@ import {
   cleanupOrphanedTempFiles,
   computeEnvFingerprint,
   DURABLE_PROVIDER_NAMES,
+  emptyCache,
   evictCacheStub,
   fingerprintFile,
   hasCachedEntries,
@@ -7255,6 +7257,41 @@ export async function readSessionsInMemory(providerName: string): Promise<Projec
   return parseProviderSources(providerName, sources, new Set(), await loadCache(undefined, true, providerName), undefined, undefined, false, true)
 }
 
+type ArchiveRead = {
+  files: ClaudeProjectFile[]
+  paths: Set<string>
+  cache: SessionCache
+}
+
+const archiveReads = new AsyncLocalStorage<ArchiveRead>()
+
+export async function withArchiveRead<T>(fn: () => Promise<T>): Promise<{ reason: string } | { version: string; value: T }> {
+  const discovery = await discoverAllSessionsWithFailures('claude')
+  if (discovery.failedProviders.length) return { reason: 'discovery-failed' }
+  const dirs = claudeProjectDirs(discovery.sources.filter(s => s.sourceKind !== 'claude-desktop-ledger'))
+  const files = (await mapWithConcurrency(dirs, FS_SCAN_CONCURRENCY, async dir =>
+    (await collectJsonlFiles(dir.path)).map(filePath => ({ filePath, dirName: dir.name, source: dir.source }))
+  )).flat()
+  const paths = new Set(files.map(f => f.filePath))
+  const { readArchiveStatus } = await import('./archive/status.js')
+  const result = await readArchiveStatus([...paths])
+  if ('reason' in result) return result
+
+  // Keep the projection and any refreshed provider sections private to this
+  // request. A later fallback must reconcile against the ordinary cache.
+  const cache = emptyCache()
+  const section = getOrCreateProviderSection(cache, 'claude')
+  for (const { filePath, dirName } of files) {
+    const parsed = result.files.get(filePath)
+    if (parsed) section.files[filePath] = await claudeCachedFile(filePath, dirName, parsed.fingerprint, parsed)
+  }
+  const others = (await getAllProviders()).filter(p => p.name !== 'claude')
+  const snapshots = await Promise.all(others.map(p => loadCache(undefined, true, p.name)))
+  for (const snapshot of snapshots) Object.assign(cache.providers, snapshot.providers)
+  const value = await archiveReads.run({ files, paths, cache }, fn)
+  return { version: result.version, value }
+}
+
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
   const scoped = singlePassParse(dateRange, providerFilter)
   if (scoped) return scoped
@@ -7284,6 +7321,8 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   // watched-root event that lands while this parse is in flight must remain
   // newer than the resulting memo instead of being blessed retroactively.
   const parseStartedAt = Date.now()
+  const archive = archiveReads.getStore()
+  if (archive) return runParse('', archive.cache, dateRange, providerFilter, { archive, burstSig: '', parseStartedAt })
   const claudeDiscoveryRoots = await getClaudeConfigDirs()
   const key = cacheKey(dateRange, providerFilter, claudeDiscoveryRoots)
   const cached = sessionCache.get(key)
@@ -7409,6 +7448,7 @@ class RefreshFenceLostError extends Error {}
 class RefreshPublicationUnavailableError extends Error {}
 
 type RunParseOptions = {
+  archive?: ArchiveRead
   isCold?: boolean
   readOnly?: boolean
   snapshotOnly?: boolean
@@ -7441,7 +7481,7 @@ async function runParseInner(
   providerFilter: string | undefined,
   options: RunParseOptions,
 ): Promise<ProjectSummary[]> {
-  const { isCold = false, readOnly = false, snapshotOnly = false, refreshLock } = options
+  const { isCold = false, readOnly = false, snapshotOnly = false, refreshLock, archive } = options
   const timingStarted = performance.now()
   let timingPrevious = timingStarted
   const traceTiming = (stage: string, extra = ''): void => {
@@ -7523,15 +7563,9 @@ async function runParseInner(
   let claudeProjects: ProjectSummary[] = []
   if (claudeInScope) {
     try {
-      claudeProjects = await scanProjectDirs(
-        claudeDirs,
-        seenMsgIds,
-        diskCache,
-        dateRange,
-        saveProgress,
-        readOnly,
-        claudeLedgerSources.map(source => source.path),
-      )
+      claudeProjects = archive
+        ? await groupClaudeProjects(archive.files, diskCache.providers.claude!, archive.paths, dateRange)
+        : await scanProjectDirs(claudeDirs, seenMsgIds, diskCache, dateRange, saveProgress, readOnly, claudeLedgerSources.map(source => source.path))
       if (claudeLedgerSources.length > 0) {
         const ledgerProjects = await parseProviderSources(
           'claude',
@@ -7541,6 +7575,7 @@ async function runParseInner(
           dateRange,
           saveProgress,
           readOnly,
+          !!archive,
         )
         claudeProjects.push(...deduplicateClaudeDesktopLedger(oneCopyPerClaudeLedgerRow(ledgerProjects, claudeLedgerSources), claudeProjects))
       }
@@ -7560,7 +7595,7 @@ async function runParseInner(
   for (const [providerName, sources] of providerGroups) {
     emitScanProgress({ kind: 'provider', provider: providerName, state: 'start' })
     try {
-      const projects = await parseProviderSources(providerName, sources, seenKeys, diskCache, dateRange, saveProgress, readOnly)
+      const projects = await parseProviderSources(providerName, sources, seenKeys, diskCache, dateRange, saveProgress, readOnly, !!archive)
       emitScanProgress({ kind: 'provider', provider: providerName, state: 'done', files: sources.length })
       clearProviderIssue(providerName, 'parse', 'eacces')
       otherProjects.push(...projects)
@@ -7603,7 +7638,7 @@ async function runParseInner(
     // distro intentionally disappears from discovery, but its cached usage is
     // still part of the report until the root is reachable again.
     if (!snapshotOnly && !section.durable && !DURABLE_PROVIDER_NAMES.has(providerName) && !hasWslCachedSources) continue
-    const projects = await parseProviderSources(providerName, [], seenKeys, diskCache, dateRange, saveProgress, readOnly)
+    const projects = await parseProviderSources(providerName, [], seenKeys, diskCache, dateRange, saveProgress, readOnly, !!archive)
     otherProjects.push(...projects)
   }
 
@@ -7633,7 +7668,7 @@ async function runParseInner(
   const scopedRun = !!providerFilter && providerFilter !== 'all'
   const discoveryFailed = new Set([...discovery.failedProviders, ...permissionSkippedProviders])
   let completenessChanged = false
-  if (!readOnly && !deferredForFirstPaint) {
+  if (!readOnly && !archive && !deferredForFirstPaint) {
     const walked = scopedRun ? [providerFilter!] : Object.keys(diskCache.providers)
     for (const provider of walked) {
       if (discoveryFailed.has(provider)) continue
@@ -7645,7 +7680,7 @@ async function runParseInner(
       completenessChanged = true
     }
   }
-  if (!readOnly && (isCacheDirty(diskCache) || completenessChanged)) {
+  if (!readOnly && !archive && (isCacheDirty(diskCache) || completenessChanged)) {
     // A superseded pre-image is dropped rather than carried: another process
     // published, so this object's months were reloaded into a different one,
     // and what the old one held is simply re-parsed.
@@ -7719,11 +7754,11 @@ async function runParseInner(
   correlateCrossProviderPrSessions(result)
   // Learn each checkout's repository while its folder still exists.
   for (const p of result) projectOriginKey(p.projectPath)
-  if (!readOnly) saveGitOrigins()
+  if (!readOnly && !archive) saveGitOrigins()
   // A snapshot is an explicitly stale, source-unvalidated view. Publishing it
   // into either exact-key or burst reuse can suppress the reconciliation that
   // the mounted dashboard starts immediately afterward for the full TTL.
-  if (!snapshotOnly) {
+  if (!snapshotOnly && !archive) {
     if (dateRange) setCachePutMeta({ startMs: dateRange.start.getTime(), endMs: dateRange.end.getTime(), sig: options.burstSig })
     cachePut(key, result, options.parseStartedAt)
   }
