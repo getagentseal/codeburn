@@ -9,12 +9,15 @@ type Facts = {
   errors: Fact & { kind: string }
 }
 
+const callDefaults = { weight: 1, surface: null, entrypoint: null, service_tier: null, billing: null, billing_evidence: null, account: null }
+
 function insertFact<T extends FactTable>(db: DatabaseSync, counts: Record<string, number>, table: T) {
   const base = ['provider', 'source_id', 'session_id', 'turn_number', 'event_id', 'timestamp',
     'frame_id', 'position', 'filter_version', 'translator_version', 'counted'] as const
   const extra: Record<FactTable, readonly string[]> = {
     turns: [],
-    calls: ['group_id', 'cwd', 'date', 'model', 'cost', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'weight'],
+    calls: ['group_id', 'cwd', 'date', 'model', 'cost', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'weight',
+      'surface', 'entrypoint', 'service_tier', 'billing', 'billing_evidence', 'account'],
     tool_uses: ['name', 'path'],
     edits: ['path'],
     errors: ['kind'],
@@ -22,7 +25,7 @@ function insertFact<T extends FactTable>(db: DatabaseSync, counts: Record<string
   const keys = [...base, ...extra[table]]
   const insert = db.prepare(`INSERT INTO ${table} (${keys.join(', ')}) VALUES (${keys.map(key => '$' + key).join(', ')})`)
   return (row: Facts[T], counted = 1) => {
-    insert.run({ ...(table === 'calls' ? { weight: 1 } : {}), ...row, counted })
+    insert.run({ ...(table === 'calls' ? callDefaults : {}), ...row, counted })
     counts[table]++
   }
 }

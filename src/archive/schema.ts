@@ -61,7 +61,14 @@ export type Call = {
   cache_write_tokens: number | null
   cost: number
   weight?: number
+  surface?: string | null
+  entrypoint?: string | null
+  service_tier?: string | null
+  billing?: Billing
+  billing_evidence?: string | null
+  account?: string | null
 }
+export type Billing = 'subscription' | 'api' | 'unknown'
 export type IndexedLine = {
   sessionId: string
   turn: number
@@ -87,7 +94,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 export const factTables = ['turns', 'calls', 'tool_uses', 'edits', 'errors'] as const
 export type FactTable = typeof factTables[number]
@@ -176,6 +183,16 @@ export const migrateV5 = `
   PRAGMA user_version = 6;
 `
 
+export const migrateV6 = `
+  ALTER TABLE calls ADD COLUMN surface TEXT;
+  ALTER TABLE calls ADD COLUMN entrypoint TEXT;
+  ALTER TABLE calls ADD COLUMN service_tier TEXT;
+  ALTER TABLE calls ADD COLUMN billing TEXT;
+  ALTER TABLE calls ADD COLUMN billing_evidence TEXT;
+  ALTER TABLE calls ADD COLUMN account TEXT;
+  PRAGMA user_version = 7;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -240,7 +257,13 @@ export const schema = `
     cache_write_tokens INTEGER,
     cost REAL NOT NULL,
     cwd TEXT,
-    weight INTEGER NOT NULL DEFAULT 1
+    weight INTEGER NOT NULL DEFAULT 1,
+    surface TEXT,
+    entrypoint TEXT,
+    service_tier TEXT,
+    billing TEXT,
+    billing_evidence TEXT,
+    account TEXT
   );
   CREATE INDEX call_groups ON calls(source_id, group_id);
   CREATE INDEX daily_calls ON calls(provider, date) WHERE counted = 1;
