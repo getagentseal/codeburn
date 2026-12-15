@@ -10,6 +10,7 @@ import { getAdapter } from './adapter.js'
 import { buildArchive } from './build.js'
 import { archivePath } from './database.js'
 import { days, show, stats } from './queries.js'
+import { daysWithImported, importSaved, toolStats } from './imports.js'
 import { verify } from './verify.js'
 
 function* jsonArray(lines: Iterable<unknown>) {
@@ -26,13 +27,14 @@ export async function run(command: string, args: string[], output: Writable = pr
   const flags: Record<string, string[]> = {
     build: ['provider', 'max-seconds'],
     stats: [],
-    days: ['provider', 'period', 'from', 'to'],
+    days: ['provider', 'period', 'from', 'to', 'include-imported'],
     show: ['provider', 'session', 'turn'],
     verify: [],
   }
   if (!Object.hasOwn(flags, command)) throw new Error('Expected build, stats, days, show or verify')
-  const options = Object.fromEntries([...flags[command], 'format'].map(key => [key, { type: 'string' as const }]))
-  const { values } = parseArgs({ args, options })
+  const options = Object.fromEntries([...flags[command], 'format'].map(key =>
+    [key, { type: key === 'include-imported' ? 'boolean' as const : 'string' as const }]))
+  const values = parseArgs({ args, options }).values as Record<string, string | undefined> & { 'include-imported'?: boolean }
   if (values.format !== undefined && values.format !== 'json') throw new Error('Expected --format json')
   const adapter = values.provider === undefined ? undefined : getAdapter(values.provider)
   if (process.env.CODEBURN_TZ) {
@@ -58,23 +60,25 @@ export async function run(command: string, args: string[], output: Writable = pr
       if (seconds !== undefined && (!Number.isFinite(seconds) || seconds < 0)) {
         throw new Error('Expected a non-negative --max-seconds')
       }
-      return buildArchive(seconds, adapter)
+      const result = await buildArchive(seconds, adapter)
+      return { ...result, imported: importSaved(db) }
     }
     case 'days': {
       if (!adapter) throw new Error('Expected --provider')
       const { period, from, to } = values
+      const query = values['include-imported'] ? daysWithImported : days
       if (period !== undefined && from === undefined && to === undefined) {
         const periods = PERIODS.filter(value => value !== 'lifetime')
         const valid = periods.find(value => value === period)
         if (!valid) throw new Error(`Invalid --period "${period}". Expected ${periods.join(', ')}`)
         const { start, end } = getDateRange(valid).range
-        return days(db, toDateString(start), toDateString(end), adapter.provider)
+        return query(db, toDateString(start), toDateString(end), adapter.provider)
       }
       if (period !== undefined || !from || !to) throw new Error('Expected --period or both --from and --to')
       parseDateRangeFlags(from, to)
-      return days(db, from, to, adapter.provider)
+      return query(db, from, to, adapter.provider)
     }
-    case 'stats': return stats(db)
+    case 'stats': return { ...stats(db), tools: toolStats(db) }
     case 'verify': return verify(db)
     case 'show': {
       if (!values.session) throw new Error('Expected --session')
