@@ -47,7 +47,7 @@ process.channel?.unref()
 
 async function main() {
   const config = await readConfig()
-  if (config.experimentalArchiveShadow !== true) return
+  if (config.experimentalArchiveShadow !== true && config.experimentalArchiveRead !== true) return
   const last = readShadowStatus().lastBuild
   if (inCooldown(last)) return
   const catchingUp = shouldCatchUp(last)

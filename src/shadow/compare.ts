@@ -19,9 +19,9 @@ export type ShadowSample = {
 export type ShadowMismatch = {
   time: string
   date: string
-  field: Field
-  archive: number
-  product: number
+  field: Field | `payload.${string}`
+  archive: number | string
+  product: number | string
   archiveVersion: string
   productVersion: string
 }

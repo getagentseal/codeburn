@@ -4,7 +4,20 @@ import { dirname, join } from 'node:path'
 import { archivePath } from '../archive/database.js'
 import type { ShadowMismatch } from './compare.js'
 
+export type ReadCounters = {
+  answered: number
+  fallbacksByReason: Record<string, number>
+  sampled: number
+  mismatches: number
+  failed: number
+}
+
+export function emptyRead(): ReadCounters {
+  return { answered: 0, fallbacksByReason: {}, sampled: 0, mismatches: 0, failed: 0 }
+}
+
 export type ShadowDelta = {
+  read: ReadCounters
   requestsCompared: number
   daysCompared: number
   daysSkippedByReason: Record<string, number>
@@ -57,7 +70,12 @@ function parseDelta(raw: unknown): ShadowDelta | undefined {
   }
   const times = ['firstMismatchTime', 'lastMismatchTime', 'firstComparedTime', 'lastComparedTime'] as const
   if (times.some(key => value[key] !== null && typeof value[key] !== 'string')) return undefined
+  const read = value.read ?? emptyRead()
+  if (![read.answered, read.sampled, read.mismatches, read.failed].every(finite)
+    || !read.fallbacksByReason || typeof read.fallbacksByReason !== 'object'
+    || !Object.values(read.fallbacksByReason).every(finite)) return undefined
   return {
+    read,
     requestsCompared: value.requestsCompared!,
     daysCompared: value.daysCompared!,
     daysSkippedByReason: skipped,

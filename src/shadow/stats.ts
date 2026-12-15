@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { ArchiveProgress } from '../archive/plan.js'
 import { archivePath, openSqlite } from '../archive/database.js'
 import type { ShadowMismatch } from './compare.js'
-import { readPendingDeltas, removePending, type ShadowDelta, writeMismatchLines, writePending } from './diagnostics.js'
+import { emptyRead, readPendingDeltas, removePending, type ShadowDelta, writeMismatchLines, writePending } from './diagnostics.js'
 
 type ShadowBuildProgress = ArchiveProgress & {
   mode: 'catching-up' | 'keeping-up'
@@ -32,6 +32,7 @@ const RETRY_DELAYS_MS = [25, 100, 500, 1000]
 
 function emptyStatus(): ShadowStatus {
   return {
+    read: emptyRead(),
     requestsCompared: 0,
     daysCompared: 0,
     daysSkippedByReason: {},
@@ -83,6 +84,9 @@ function tail(lines: readonly ShadowMismatch[]): ShadowMismatch[] {
 }
 
 function addDelta(target: ShadowDelta, source: ShadowDelta): void {
+  for (const key of ['answered', 'sampled', 'mismatches', 'failed'] as const) target.read[key] += source.read[key]
+  const reasons = target.read.fallbacksByReason
+  for (const [reason, count] of Object.entries(source.read.fallbacksByReason)) reasons[reason] = (reasons[reason] ?? 0) + count
   target.requestsCompared += source.requestsCompared
   target.daysCompared += source.daysCompared
   target.daysMoving += source.daysMoving
@@ -112,7 +116,9 @@ function applyDelta(status: ShadowStatus, delta: ShadowDelta): void {
 }
 
 function hasPending(delta: ShadowDelta): boolean {
-  return delta.requestsCompared > 0 || delta.daysCompared > 0 || delta.daysMoving > 0
+  return delta.read.answered > 0 || delta.read.sampled > 0 || delta.read.failed > 0
+    || Object.keys(delta.read.fallbacksByReason).length > 0
+    || delta.requestsCompared > 0 || delta.daysCompared > 0 || delta.daysMoving > 0
     || delta.mismatches > 0 || delta.droppedRecords > 0
     || Object.keys(delta.daysSkippedByReason).length > 0
 }
@@ -266,6 +272,21 @@ export function recordComparison(
   }
   delta.lastTenLines = mismatches.slice(-TAIL_SIZE)
   addDelta(pending, delta)
+  scheduleFlush()
+}
+
+export function recordRead(result: 'answered' | 'sampled' | 'failed' | { reason: string }, mismatch?: ShadowMismatch): void {
+  if (typeof result === 'string') pending.read[result]++
+  else {
+    const reasons = pending.read.fallbacksByReason
+    reasons[result.reason] = (reasons[result.reason] ?? 0) + 1
+  }
+  if (mismatch) {
+    pending.read.mismatches++
+    pending.lastTenLines = tail([...pending.lastTenLines, mismatch])
+    pending.firstMismatchTime ??= mismatch.time
+    pending.lastMismatchTime = mismatch.time
+  }
   scheduleFlush()
 }
 

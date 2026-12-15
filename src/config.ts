@@ -24,6 +24,7 @@ export type PlanMap = Partial<Record<PlanProvider, Plan>>
 
 export type CodeburnConfig = {
   experimentalArchiveShadow?: boolean
+  experimentalArchiveRead?: boolean
   currency?: {
     code: string
     symbol?: string

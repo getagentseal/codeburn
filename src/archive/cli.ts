@@ -86,7 +86,11 @@ export async function run(command: string, args: string[], output: Writable = pr
     case 'stats': return { ...stats(db), tools: toolStats(db) }
     case 'shadow': {
       const config = await readConfig()
-      return { enabled: config.experimentalArchiveShadow === true, ...readShadowStatus(), ...shadowBoundary() }
+      const { read, ...status } = readShadowStatus()
+      const readEnabled = config.experimentalArchiveRead === true
+      const enabled = readEnabled || config.experimentalArchiveShadow === true
+      const showRead = readEnabled || read.answered > 0 || Object.keys(read.fallbacksByReason).length > 0
+      return { enabled, ...status, ...shadowBoundary(), ...(showRead ? { readEnabled, read } : {}) }
     }
     case 'verify': return verify(db)
     case 'origin': return origin(db, adapter?.provider)
