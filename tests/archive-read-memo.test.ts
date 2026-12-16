@@ -219,6 +219,17 @@ it('advances the archive change number when an idle background scan crosses midn
   } finally { vi.useRealTimers() }
 })
 
+it('keeps the archive change number while a live session holds a partial line', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('a', now), reply('a', 8, now)) + '{"type":"assistant"')
+  const adapter = { ...defaultAdapter, newestFirst: true }
+  await buildArchive(Infinity, adapter)
+  const change = archiveChangeNumber()
+  const first = change()
+  await buildArchive(Infinity, adapter)
+  expect(change()).toBe(first)
+})
+
 it('reuses the converged background fill during fallback and counts only delivered replies', async () => {
   vi.stubEnv('CODEBURN_SERVE_PROGRESSIVE', '1')
   vi.stubEnv('CODEBURN_SERVE_FILL_DELAY_MS', '10')

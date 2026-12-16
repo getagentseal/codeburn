@@ -181,17 +181,28 @@ export class ArchiveWriter {
     }
     const backfill = this.adapter.provider === 'claude' && this.db.prepare(`SELECT 1 FROM sources
       WHERE provider='claude' AND id NOT IN (SELECT source_id FROM status_sources) LIMIT 1`).get()
+    const compact = new Map<string, Coverage>()
+    for (const value of pending.values()) {
+      const direction = value.affectedFrom ? 'from' : value.affectedThrough ? 'through' : 'unknown'
+      const key = `${value.reason}:${direction}`
+      const previous = compact.get(key)
+      if (!previous) compact.set(key, { ...value })
+      else if (direction === 'from') previous.affectedFrom = [previous.affectedFrom!, value.affectedFrom!].sort()[0]!
+      else if (direction === 'through') previous.affectedThrough = [previous.affectedThrough!, value.affectedThrough!].sort().at(-1)!
+    }
     if (this.replay || this.rowsWritten.frames || this.rowsWritten.sources || reordered || backfill) {
       this.rowsWritten.days = this.indexer.claims && !reordered
         ? updateDays(this.db, true, this.adapter.provider)
         : derive(this.db, this.fresh, reordered, this.adapter.provider)
       if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh)
-    } else if (this.adapter.newestFirst && complete && !pending.size) {
+    } else if (this.adapter.newestFirst) {
       // A background poll within the same moving day must not invalidate resident answers.
       const provider = this.adapter.provider
       const state = this.db.prepare('SELECT * FROM state WHERE provider=$provider').get({ provider })
-      if (state?.complete && state.derivation_key === this.key && dateOf(String(state.step_started_at)) === dateOf(this.stepStartedAt)
-        && !readRanges(this.db, provider).length) {
+      const ranges = (list: Coverage[]) => JSON.stringify(list.map(range => [range.reason, range.affectedFrom, range.affectedThrough]).sort())
+      if (state && Number(state.complete) === +complete && state.derivation_key === this.key
+        && dateOf(String(state.step_started_at)) === dateOf(this.stepStartedAt)
+        && ranges(readRanges(this.db, provider)) === ranges([...compact.values()])) {
         this.db.exec('COMMIT')
         return gone
       }
@@ -203,15 +214,6 @@ export class ArchiveWriter {
       WHERE complete<>$value OR derivation_key IS NOT $key
     `).run({ provider: this.adapter.provider, value: +complete, key: this.key })
     this.db.prepare('DELETE FROM source_coverage WHERE provider=$provider').run({ provider: this.adapter.provider })
-    const compact = new Map<string, Coverage>()
-    for (const value of pending.values()) {
-      const direction = value.affectedFrom ? 'from' : value.affectedThrough ? 'through' : 'unknown'
-      const key = `${value.reason}:${direction}`
-      const previous = compact.get(key)
-      if (!previous) compact.set(key, { ...value })
-      else if (direction === 'from') previous.affectedFrom = [previous.affectedFrom!, value.affectedFrom!].sort()[0]!
-      else if (direction === 'through') previous.affectedThrough = [previous.affectedThrough!, value.affectedThrough!].sort().at(-1)!
-    }
     const coverage = this.db.prepare(`INSERT INTO source_coverage
       (provider, affected_from, affected_through, reason)
       VALUES ($provider, $from, $through, $reason)`)
