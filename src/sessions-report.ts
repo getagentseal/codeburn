@@ -1026,19 +1026,19 @@ export function resolveSubagentAttribution(projects: ProjectSummary[], scanComma
   // cannot tell which record spawned it. Such a key folds into NEITHER parent and
   // its subtree is skipped (correctness over coverage). Identical duplicates share
   // a fingerprint, so they are not ambiguous and fold once.
-  const fpByKey = new Map<string, Set<string>>()
+  const byKey = new Map<string, SessionSummary[]>()
   const note = (s: SessionSummary): void => {
     const k = providerSessionKey(s)
-    const set = fpByKey.get(k)
-    if (set) set.add(sessionFingerprint(s))
-    else fpByKey.set(k, new Set([sessionFingerprint(s)]))
+    const list = byKey.get(k)
+    if (list) list.push(s)
+    else byKey.set(k, [s])
   }
   for (const project of projects) {
     for (const s of project.sessions) note(s)
     for (const a of project.subagentAnchors ?? []) note(a)
   }
   const ambiguous = new Set<string>()
-  for (const [k, fps] of fpByKey) if (fps.size > 1) ambiguous.add(k)
+  for (const [k, list] of byKey) if (list.length > 1 && new Set(list.map(sessionFingerprint)).size > 1) ambiguous.add(k)
 
   const out: SubagentAttribution = new Map()
   const resolveParent = (parent: SessionSummary): void => {
@@ -1612,6 +1612,10 @@ export type BranchRow = {
   sessions: number
 }
 
+/// Branch spend the archive keeps on a turnless session: one entry per branch in
+/// the order its first turn with calls was reached, `null` before any branch.
+type ArchiveBranchFacts = { branches?: { branch: string | null; cost: number; calls: number }[] }
+
 /// Per-branch spend, carrying each session's last-seen git branch forward across
 /// its turns. The cache stores a turn's branch only when it CHANGES, so a report
 /// must reconstruct each turn's branch from the last stored value — this walks a
@@ -1628,26 +1632,33 @@ export type BranchRow = {
 /// total. Sorted by cost, descending.
 export function aggregateByBranch(projects: ProjectSummary[]): BranchRow[] {
   const byBranch = new Map<string | null, { cost: number; calls: number; sessions: Set<string> }>()
+  const add = (branch: string | null, cost: number, calls: number, sessionId: string): void => {
+    const row = byBranch.get(branch) ?? { cost: 0, calls: 0, sessions: new Set<string>() }
+    row.cost += cost
+    row.calls += calls
+    row.sessions.add(sessionId)
+    byBranch.set(branch, row)
+  }
   for (const project of projects) {
     for (const session of project.sessions) {
+      const branches = (session.archive as ArchiveBranchFacts | undefined)?.branches
       // Participate when the session observed a branch anywhere in its full
       // transcript (`everHadBranch`, set pre-date-filter) — falling back to the
       // turns in hand for producers/fixtures that don't set the flag. A session
       // that never observed a branch (every non-Claude provider) is skipped so
       // it can't pile into the null bucket.
-      if (!session.everHadBranch && !session.turns.some(turn => turn.gitBranch)) continue
+      if (!session.everHadBranch && !(branches ? branches.some(b => b.branch) : session.turns.some(turn => turn.gitBranch))) continue
+      if (branches) {
+        for (const b of branches) add(b.branch, b.cost, b.calls, session.sessionId)
+        continue
+      }
       let current: string | null = null
       for (const turn of session.turns) {
         if (turn.gitBranch) current = turn.gitBranch
         // Raw gate: a supplementary-only turn still carries cost to attribute,
         // even though it adds no behavioral calls.
         if (turn.assistantCalls.length === 0) continue
-        const turnCost = turn.assistantCalls.reduce((sum, call) => sum + call.costUSD, 0)
-        const row = byBranch.get(current) ?? { cost: 0, calls: 0, sessions: new Set<string>() }
-        row.cost += turnCost
-        row.calls += behavioralCallCount(turn.assistantCalls)
-        row.sessions.add(session.sessionId)
-        byBranch.set(current, row)
+        add(current, turn.assistantCalls.reduce((sum, call) => sum + call.costUSD, 0), behavioralCallCount(turn.assistantCalls), session.sessionId)
       }
     }
   }
