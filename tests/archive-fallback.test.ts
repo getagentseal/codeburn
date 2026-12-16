@@ -1,6 +1,6 @@
-import { appendFileSync, chmodSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
 import { archiveReadiness } from '../src/archive/status.js'
@@ -73,4 +73,28 @@ it('answers a PR-linked session whose transcript the tool removed from the archi
   for (const period of periods) await equalPayloads(shapes.all, period)
   appendFileSync(file('kept'), jsonl(line(prompt('f', new Date().toISOString())), line(reply('f', 6, new Date().toISOString()))))
   for (const period of periods) await equalPayloads(shapes.all, period)
+}, 120_000)
+
+// Ledger rows that repeat a transcript call are dropped by matching them call by call
+// against the transcripts' turns, and the rest land in the day history beside them.
+// A turnless read holds neither those calls nor Claude rows outside its day facts,
+// so the archive declines while a ledger exists (with it, sessions, ledger rows and
+// day totals all differed). This pins the decline until both are answered.
+it('declines while Claude Desktop usage ledger rows exist, which the session path matches call by call', async () => {
+  await loadPricing()
+  const desktop = join(process.env.HOME!, 'desktop')
+  vi.stubEnv('CODEBURN_DESKTOP_SESSIONS_DIR', desktop)
+  const ledgerRow = (ts: string, sessionId: string, output: number) => JSON.stringify({
+    ts: Date.parse(ts), surface: 'cowork', sessionId, isError: false,
+    models: { 'claude-sonnet-4-5': { inputTokens: 1200, outputTokens: output, cacheReadTokens: 230, cacheWriteTokens: 300, webSearchRequests: 0, cost: { usd: 0.25, basis: 'list' } } },
+  })
+  const day = at(1, 9).slice(0, 10)
+  const ledger = join(desktop, 'app', 'workspace', 'usage-ledger')
+  mkdirSync(ledger, { recursive: true })
+  writeFileSync(file(), jsonl(prompt('a', at(1, 9)), reply('a', 20, at(1, 9, 1)), prompt('b', at(0, 0, 5)), reply('b', 9, at(0, 0, 6))))
+  // One row repeats a transcript call; the other is spend only the ledger saw.
+  writeFileSync(join(ledger, `${day}.ndjson`), [ledgerRow(at(1, 9, 1), 'session', 20), ledgerRow(at(1, 14), 'desktop-only', 55)].join('\n') + '\n')
+  expect((await buildArchive()).complete).toBe(true)
+  expect(readiness()).toHaveProperty('version')
+  expect(await withArchiveRead(() => parseAllSessions(undefined, 'claude'), true)).toEqual({ reason: 'desktop-ledger' })
 }, 120_000)
