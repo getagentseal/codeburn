@@ -57,8 +57,9 @@ it('distinguishes private strings of equal length without recording their text o
 })
 
 async function firstReply(preload: string) {
+  // The sampling budget has its own test; a runner with little memory would skip every sample here.
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'serve', '--stdio'], {
-    env: { ...process.env, NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(preload) },
+    env: { ...process.env, CODEBURN_SAMPLE_BUDGET: 'off', NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(preload) },
   })
   const exit = once(child, 'exit')
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()

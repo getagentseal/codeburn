@@ -20,7 +20,7 @@ const covered = ['status', '--provider', 'all', '--format', 'menubar-json', '--n
 /// A proven shape that reads turns (a day list), so the archive answers it in a child and a warm session cache takes it over.
 const turns = [...covered, '--days', new Date().toLocaleDateString('sv')]
 
-function startHelper(preload: string, options: string[] = [], args = covered) {
+function startHelper(preload: string, options: string[] = [], args = covered, env: NodeJS.ProcessEnv = {}) {
   const trace = join(process.env.HOME!, 'queries')
   writeFileSync(trace, '')
   const probe = `
@@ -45,7 +45,7 @@ function startHelper(preload: string, options: string[] = [], args = covered) {
     }
   `
   const child = spawn(process.execPath, ['--import', 'tsx', '--import', 'data:text/javascript,' + encodeURIComponent(probe),
-    'src/cli.ts', 'serve', '--stdio', ...options])
+    'src/cli.ts', 'serve', '--stdio', ...options], { env: { ...process.env, ...env } })
   const exit = once(child, 'exit')
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   let log = ''
@@ -114,7 +114,7 @@ it('reuses the resident answer without archive queries until an append or derive
       if (typeof rest[0] !== 'function' || !String(chunk).includes('"ok":true')) return write(chunk, ...rest)
       return write(chunk, error => setTimeout(() => rest[0](error), 250))
     }
-  `, ['--takeover-delay', '600000'])
+  `, ['--takeover-delay', '600000'], covered, { CODEBURN_SAMPLE_BUDGET: 'off' })
   const { request, next } = helper
   try {
     expect(await next()).toMatchObject({ ready: true })
@@ -194,9 +194,10 @@ it.each(['off', 'old schema', 'stale key', 'new prices'])(
       await new Promise(resolve => setTimeout(resolve, 600))
       const first = await request()
       expect(first.calls).toBe(1)
-      // Loading prices can move the pricing generation the helper started with; it then checks readiness once more.
+      // Loading prices can move the pricing generation the helper started with; it then checks readiness once more,
+      // which a slow runner can take more than half a second to reach.
       let settled = -1
-      while (settled !== queries().length) {
+      for (let quiet = 0; quiet < 3; quiet = settled === queries().length ? quiet + 1 : 0) {
         settled = queries().length
         await new Promise(resolve => setTimeout(resolve, 500))
       }
