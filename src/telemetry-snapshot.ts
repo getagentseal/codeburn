@@ -226,7 +226,7 @@ export function buildTelemetrySnapshot(
     const rollup = byModel.get(name)
     const tasks: SnapshotTask[] = rollup
       ? [...rollup.tasks.entries()]
-          .sort((a, b) => b[1] - a[1])
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
           .slice(0, MAX_TASKS_PER_MODEL)
           .map(([category, turns]) => ({
             name: category,
@@ -252,8 +252,9 @@ export function buildTelemetrySnapshot(
       name,
       turnBucket: countBucket(activity.turns),
       oneShotRate: activity.oneShotRate == null ? -1 : round2(activity.oneShotRate),
+      // Ties by name: day facts and sessions meet models in different orders.
       topModels: [...(byCategory.get(name) ?? new Map<string, number>()).entries()]
-        .sort((a, b) => b[1] - a[1])
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .slice(0, MAX_MODELS_PER_CATEGORY)
         .map(([model]) => model),
     })
