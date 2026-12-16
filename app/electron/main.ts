@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, s
 import path from 'node:path'
 
 import { createBridgeHandlers as createHandlers, NO_UPDATE_STATUS, type Deps, type Handler } from './bridge-handlers'
-import { killAll, reapOrphanServe, resolveCodeburnPath, serveUsage, shutdownAll, spawnCli, spawnCliAction, startServe, stopYield } from './cli'
+import { killAll, reapOrphanServe, resolveCodeburnPath, serveUsage, setServeTelemetryConsent, shutdownAll, spawnCli, spawnCliAction, startServe, stopYield } from './cli'
 import { MenubarCompanion, readDockEnabled, STARTUP_APPS_SETTINGS_URL } from './menubar'
 import { MacMenubar, type InstallPhase } from './mac-menubar'
 import { getQuota } from './quota'
@@ -356,6 +356,7 @@ function bootstrap(): void {
         getAppMetrics: () => app.getAppMetrics(),
         getServeUsage: serveUsage,
       })
+      setServeTelemetryConsent(() => telemetryInstance?.consented() ?? false)
       telemetryInstance.settleUpdate(app.getVersion())
       // completeOnboarding tracks the first app_open itself; only already-
       // onboarded installs record subsequent opens here. app_open carries the

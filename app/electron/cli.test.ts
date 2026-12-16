@@ -11,7 +11,7 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...actual, spawn: vi.fn(actual.spawn) }
 })
 
-import { spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startServe, stopYield, killAll, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
+import { spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startServe, stopYield, killAll, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget, setServeTelemetryConsent } from './cli'
 import { createBridgeHandlers } from './bridge-handlers'
 
 let dir: string
@@ -856,6 +856,36 @@ describe('resident serve single-flight', { timeout: 30_000 }, () => {
     expect(result.generation).toBe(1)
     expect(readMaybe(files.startsFile)).toBe('s')
     expect(readMaybe(files.heavyFile)).toBe('h')
+  })
+
+  it('marks a serve request with telemetry only while the desktop consent is on', async () => {
+    const linesFile = join(dir, 'request-lines')
+    fakeBin(
+      'consent-resident.js',
+      `const fs = require('node:fs'); const readline = require('node:readline');
+       if (process.argv[2] === 'serve') {
+         const rl = readline.createInterface({ input: process.stdin });
+         rl.on('line', line => {
+           fs.appendFileSync(${JSON.stringify(linesFile)}, line + '\\n');
+           process.stdout.write(JSON.stringify({ id: JSON.parse(line).id, ok: true, output: '{}' }) + '\\n');
+         });
+       } else process.stdout.write('{}');`,
+    )
+    let consent = false
+    setServeTelemetryConsent(() => consent)
+    try {
+      startServe()
+      await spawnCli(['status', '--off'], { timeoutMs: 5_000 })
+      consent = true
+      await spawnCli(['status', '--on'], { timeoutMs: 5_000 })
+      const sent = readMaybe(linesFile).trim().split('\n').map(line => JSON.parse(line))
+      expect(sent).toEqual([
+        { id: expect.any(Number), args: ['status', '--off'] },
+        { id: expect.any(Number), args: ['status', '--on'], telemetry: true },
+      ])
+    } finally {
+      setServeTelemetryConsent(() => false)
+    }
   })
 
   it('lazily starts a new resident after an unexpected death and one-shot fallback', async () => {

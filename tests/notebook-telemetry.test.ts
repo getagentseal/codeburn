@@ -96,6 +96,8 @@ it('without consent nothing is kept and the snapshot has no notebook block', asy
   expect(existsSync(store())).toBe(false)
   expect(JSON.parse(output!).telemetrySnapshot).toBeTruthy()
   expect(notebookOf(output!)).toBeUndefined()
+  // Without consent the payload is the one it was before the block existed.
+  expect(output).not.toContain('"notebook"')
 
   // Consent given, then withdrawn: what was kept is deleted with the first request that says so.
   await serve([['--period', 'today']], clock + DAY, true)
@@ -135,4 +137,21 @@ it('sends only allow-listed strings, whatever the kept file holds', () => {
   }
   walk(notebook)
   expect(strings.filter(value => !allowed.has(value))).toEqual([])
+})
+
+it('answers a request carrying fields it does not know, as an older serve does', async () => {
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'serve', '--stdio'])
+  const exit = once(child, 'exit')
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const next = async () => JSON.parse((await lines.next()).value!)
+  try {
+    expect(await next()).toMatchObject({ ready: true })
+    child.stdin.write(jsonl({ id: 1, args: ['status', '--format', 'menubar-json', '--no-optimize'], telemetry: true, future: { nested: [1] } }))
+    let frame
+    do { frame = await next() } while ('progress' in frame)
+    expect(frame).toMatchObject({ id: 1, ok: true })
+  } finally {
+    child.stdin.end()
+    expect((await exit)[0]).toBe(0)
+  }
 })

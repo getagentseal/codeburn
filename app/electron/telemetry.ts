@@ -323,6 +323,11 @@ export class Telemetry {
     return next
   }
 
+  /** The user's answer: onboarding done and the toggle on. Whether this build may send is separate. */
+  consented(): boolean {
+    return this.state.enabled && this.state.onboardedAt !== undefined
+  }
+
   private get canSend(): boolean {
     if (!this.state.enabled || this.state.onboardedAt === undefined) return false
     return this.deps.isPackaged || process.env.CODEBURN_TELEMETRY_DEV === '1'

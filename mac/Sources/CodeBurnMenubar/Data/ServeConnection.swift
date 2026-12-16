@@ -1,6 +1,26 @@
 import Darwin
 import Foundation
 
+/// The menu bar's telemetry consent, as `Telemetry` last resolved it. Serve keeps
+/// its notebook counters only for requests marked with it; an older CLI ignores
+/// the field.
+enum ServeTelemetryConsent {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var value = false
+
+    static var current: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    static func set(_ consented: Bool) {
+        lock.lock()
+        value = consented
+        lock.unlock()
+    }
+}
+
 /// A resident `codeburn serve --stdio` child, held so payload fetches skip the
 /// per-spawn cost (node boot + a 100MB+ session-cache parse on large corpora,
 /// seconds per fetch at the CLI level). Requests are JSON lines `{id, args}`;
@@ -69,6 +89,7 @@ actor ServeConnection {
     private let idleSeconds: Double
     private let responseLimitBytes: Int
     private let pidFile: URL
+    private let telemetryConsent: @Sendable () -> Bool
 
     private static let maxDeaths = 3
     static let maxResponseBytes = 16 * 1024 * 1024
@@ -136,9 +157,11 @@ actor ServeConnection {
         idleSeconds: Double = ServeConnection.configuredIdleSeconds(),
         idleSleep: @escaping TimeoutSleep = { nanoseconds in
             try await Task<Never, Never>.sleep(nanoseconds: nanoseconds)
-        }
+        },
+        telemetryConsent: @escaping @Sendable () -> Bool = { ServeTelemetryConsent.current }
     ) {
         self.pidFile = pidFile
+        self.telemetryConsent = telemetryConsent
         self.makeProcess = makeProcess
         self.timeoutSleep = timeoutSleep
         self.terminationGraceSleep = terminationGraceSleep
@@ -310,7 +333,9 @@ actor ServeConnection {
         nextId += 1
         let line: Data
         do {
-            line = try JSONSerialization.data(withJSONObject: ["id": id, "args": request.args])
+            var body: [String: Any] = ["id": id, "args": request.args]
+            if telemetryConsent() { body["telemetry"] = true }
+            line = try JSONSerialization.data(withJSONObject: body)
         } catch {
             request.continuation.resume(throwing: error)
             startNextRequestIfPossible()

@@ -1078,7 +1078,7 @@ class ServeClient {
       }
       entry.arm()
       this.pending.set(id, entry)
-      child.stdin!.write(JSON.stringify({ id, args }) + '\n', (err) => {
+      child.stdin!.write(JSON.stringify({ id, args, ...telemetryField() }) + '\n', (err) => {
         if (err) {
           this.pending.delete(id)
           entry.clear()
@@ -1100,6 +1100,19 @@ class ServeClient {
 }
 
 let serveClient: ServeClient | null = null
+
+/** The desktop's own telemetry consent, read at each serve request. Serve keeps
+ *  its notebook counters only for requests marked with it (src/archive/telemetry.ts);
+ *  an older CLI ignores the field. */
+let serveTelemetryConsent: () => boolean = () => false
+
+export function setServeTelemetryConsent(consented: () => boolean): void {
+  serveTelemetryConsent = consented
+}
+
+function telemetryField(): { telemetry?: true } {
+  try { return serveTelemetryConsent() ? { telemetry: true } : {} } catch { return {} }
+}
 
 /** What the resident serve child has reported about itself (src/serve.ts), or
  *  null when it never answered. Serve does the heavy parsing but is invisible to
