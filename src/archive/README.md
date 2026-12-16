@@ -195,7 +195,7 @@ their copies that the stored line projects to exactly, once.
 ## Compaction
 
 A complete build that leaves at least 64 MiB of superseded frames, or free
-pages worth 64 MiB and a tenth of the database, compacts the archive. A
+pages worth 64 MiB and a twentieth of the database, compacts the archive. A
 superseded frame is dropped only when the source's active frames still hold
 each of its lines: the same text, or, for a frame an older filter wrote, a
 line from the same logged record (Claude's `uuid`). Frames whose lines the

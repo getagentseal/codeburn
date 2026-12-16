@@ -221,7 +221,7 @@ function sqliteFull(error: unknown) {
  */
 export function compactArchive(path: string, options: CompactOptions = {}): CompactResult | null {
   if (!existsSync(path)) return null
-  const { minReclaimBytes = 64 * MiB, minFreeBytes = 64 * MiB, minFreeShare = 0.1, reserveBytes = 256 * MiB } = options
+  const { minReclaimBytes = 64 * MiB, minFreeBytes = 64 * MiB, minFreeShare = 0.05, reserveBytes = 256 * MiB } = options
   const { db } = openWriter(path, false)
   const skipped: string[] = []
   let framesReclaimed = 0
@@ -296,7 +296,8 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
         }
       }
     }
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    // An idle build must leave the files alone: readers key their resident answers on them.
+    if (framesReclaimed || shared.frames || vacuumed) db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     return { statusFramesShared: shared.frames, statusBytesSaved: shared.bytes, framesReclaimed, bytesReclaimed, framesKept, vacuumed, skipped, before, after: archiveSizes(path, generation) }
   } catch (error) {
     try { db.exec('ROLLBACK') } catch { /* already committed */ }

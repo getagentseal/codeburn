@@ -5,12 +5,14 @@ import { syncBuiltinESMExports } from 'node:module'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
+import { defaultAdapter } from '../src/archive/adapter.js'
 import { buildArchive } from '../src/archive/build.js'
 import { compactArchive } from '../src/archive/compact.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
 import { FrameReader, frameGeneration, framePath } from '../src/archive/frame-file.js'
 import { show } from '../src/archive/queries.js'
 import { verify } from '../src/archive/verify.js'
+import { archiveChangeNumber } from '../src/shadow/memo.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 import { menubarFixture, payloadPair, periods, shapes } from './helpers/menubar-equality.js'
 
@@ -350,4 +352,22 @@ it('keeps committed rows when the database file cannot grow during a build', asy
   expect((await buildArchive()).complete).toBe(true)
   expect([...show(archivePath(), 'session')]).toHaveLength(802)
   healthy()
+})
+
+it('leaves the archive files alone when a background step has nothing to do', async () => {
+  const step = { ...defaultAdapter, newestFirst: true }
+  writeFileSync(file(), jsonl(first, next))
+  await buildArchive(Infinity, step)
+  // An open reader keeps the write-ahead log, as the menu bar helper does between reads.
+  const reader = new DatabaseSync(archivePath(), { readOnly: true })
+  try {
+    reader.prepare('SELECT count(*) FROM frames').get()
+    const change = archiveChangeNumber()
+    const before = change()
+    expect(before).toBeDefined()
+    expect((await buildArchive(Infinity, step)).complete).toBe(true)
+    expect(change()).toBe(before)
+  } finally {
+    reader.close()
+  }
 })
