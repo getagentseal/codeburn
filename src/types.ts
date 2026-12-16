@@ -466,8 +466,24 @@ export type SessionFacts = {
 
 /// A branch's turns with calls: `cost` sums their calls' costUSD, `calls` their behavioral weight. `null` before any branch.
 export type BranchFacts = { branch: string | null; cost: number; calls: number }
-/// A run's first and last call times, its calls' summed costUSD and behavioral weight.
-export type RunFacts = { firstTs: string; lastTs: string; cost: number; calls: number }
+/// A run's first and last call times, its calls' summed costUSD and behavioral weight,
+/// and the PR signals of its calls.
+export type RunFacts = { firstTs: string; lastTs: string; cost: number; calls: number; signals?: RunPrSignals }
+/// What PR attribution reads from a run's calls when its session is summed from
+/// runs: cost by model and by turn category in first-seen order, every `git push`
+/// in call order with its call time (null when unparseable) and the branches it
+/// names, `gh pr` state changes, and whether any call commits, reads code, reads a
+/// PR by number or names PR numbers.
+export type RunPrSignals = {
+  models: Record<string, number>
+  categories: Record<string, number>
+  pushes?: Array<{ ms: number | null; branches: string[] }>
+  events?: Array<{ ms: number; number: number; repo?: string; verb: 'merge' | 'close' | 'ready' | 'reopen' }>
+  committed?: true
+  reads?: true
+  readPrs?: number[]
+  prNumbers?: number[]
+}
 /// What decides whether PR attribution must read a session's turns: a turn with PR
 /// refs, a call that pushes or runs `gh pr`, and the PR urls its turns referenced.
 export type PrFacts = { refs?: true; cmds?: true; urls?: string[] }
