@@ -45,19 +45,20 @@ it('keeps sums but no detail rows or tool inventories between reads, for the 12 
     expect((await read(3))?.mcpInventory).toEqual(['mcp__srv__lookup'])
   }
   expect(settledSumsBuilt() - built, 'the period read most often is never started over').toBe(14)
-  expect(archiveMemory()).toEqual({ periods: 12, detailRows: 0, inventories: 0 })
+  expect(archiveMemory()).toEqual({ periods: 12, detailRows: 0, inventories: 0, decodedSources: 1 })
 })
 
-it('drops period sums after five idle minutes', async () => {
+it('drops period sums and decoded turns after five idle minutes', async () => {
   await settledSession()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const status = await openArchiveStatus([file('tools')])
   if ('reason' in status) throw new Error(status.reason)
   status.days(dayRange(3))
+  status.details(dayRange(3), new Set([file('tools')]))
   status.close()
-  expect(archiveMemory().periods).toBe(1)
+  expect(archiveMemory()).toMatchObject({ periods: 1, decodedSources: 1 })
   vi.advanceTimersByTime(4 * 60_000)
-  expect(archiveMemory().periods).toBe(1)
+  expect(archiveMemory()).toMatchObject({ periods: 1, decodedSources: 1 })
   vi.advanceTimersByTime(60_000)
-  expect(archiveMemory().periods).toBe(0)
+  expect(archiveMemory()).toMatchObject({ periods: 0, decodedSources: 0 })
 })

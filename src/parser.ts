@@ -7527,6 +7527,8 @@ async function decodeSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[
 }
 
 async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
+  // Folder assignment follows the disk as it is now: a `.git` made since the last read moves runs.
+  canonicalPathCache.clear()
   let details: ReturnType<ArchiveRead['details']>
   const prebuilt = new Map<string, SessionRun[]>()
   try {
