@@ -102,7 +102,8 @@ export function openWriter(path: string, foreignKeys = true) {
   try {
     db.exec(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}`)
     validate(db, path)
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA temp_store = FILE; BEGIN IMMEDIATE')
+    // FAST would leave the text of deleted overflow pages in the file; ON zeroes those too.
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA temp_store = FILE; BEGIN IMMEDIATE')
     const version = validate(db, path)
     const created = version === 0
     if (created) {
