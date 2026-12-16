@@ -8,6 +8,8 @@ import { aggregateModelTaskTurns } from '../src/telemetry-snapshot.js'
 import { aggregateProjectsIntoDays } from '../src/day-aggregator.js'
 import { currentArchiveDays, parseAllSessions, withArchiveRead } from '../src/parser.js'
 import { HEADLINE_PERIODS } from '../src/usage-aggregator.js'
+import { openWriter } from '../src/archive/database.js'
+import { dayWriter, readStatusDays } from '../src/archive/status-facts.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
@@ -26,6 +28,19 @@ it('adds tool, category and project dimensions without counting a continued sess
   expect(Object.values(day.byCategory)).toEqual([day.byTool.Edit])
   expect(Object.values(day.projects!)[0].sessions).toBe(1)
   expect(prefix[0]).toMatchObject(aggregateProjectsIntoDays(projects)[0])
+})
+
+it('reads back stored day names that join their parts with a NUL', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('first', 50, now)))
+  const [day] = buildStatusDays(await parseAllSessions(undefined, 'claude'))
+  expect(Object.keys(day.projects!)[0]).toContain('\0')
+  const { db } = openWriter(':memory:')
+  db.exec(`INSERT INTO sources (id, provider, path, ordinal, cursor) VALUES (1, 'claude', 'first', 0, '{}')`)
+  dayWriter(db)(1, 0, [day])
+  const [read] = readStatusDays(db, new Set([1]), new Map(), day.date, day.date)
+  db.close()
+  expect(Object.keys(read.projects!)).toEqual(Object.keys(day.projects!))
 })
 
 it('matches parsed days in each menu period when the first session turn predates the range', async () => {

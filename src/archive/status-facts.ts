@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { rows } from './database.js'
 import { type StatusDay, mergeStatusDays } from './status-days.js'
 
+const decoder = new TextDecoder()
 const dimensions = ['models', 'categories', 'projects', 'byProject', 'byCategory', 'byTool', 'efficiency', 'modelTasks', 'spans'] as const
 type Dimension = typeof dimensions[number]
 
@@ -30,7 +31,8 @@ export function readStatusDays(
   db: DatabaseSync, active: Set<number>, tails: Map<number, { days: StatusDay[]; replaceFrom?: number }>, from: string, to: string,
 ) {
   const sources = new Map<number, StatusDay[]>()
-  const select = db.prepare(`SELECT * FROM status_days WHERE date BETWEEN $from AND $to
+  // Node 22.15 cuts a TEXT value at its first NUL, and names join their parts with one.
+  const select = db.prepare(`SELECT *, CAST(name AS BLOB) AS name_bytes FROM status_days WHERE date BETWEEN $from AND $to
     ORDER BY date, source_id, first_turn, dimension, position`)
   let day: StatusDay
   for (const row of rows(select, { from, to })) {
@@ -49,7 +51,7 @@ export function readStatusDays(
       group.push(day)
       sources.set(id, group)
     } else {
-      Object.defineProperty(day![row.dimension as Dimension], String(row.name), { enumerable: true, value })
+      Object.defineProperty(day![row.dimension as Dimension], decoder.decode(row.name_bytes as Uint8Array), { enumerable: true, value })
     }
   }
   const days: StatusDay[] = []
