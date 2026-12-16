@@ -9,7 +9,7 @@ import { costBasisShares, inferSessionProvider, sessionBillableOutputTokens, typ
 import { CATEGORY_LABELS } from './types.js'
 import type { CostBasis, ProjectSummary, RunPrSignals, SessionSummary, TaskCategory } from './types.js'
 import { resolveWorkUnits, workUnitSessionKey } from './work-units.js'
-import type { WorkUnit, WorkUnitResolution } from './work-units.js'
+import type { WorkUnit, WorkUnitResolution, WorkUnitSession } from './work-units.js'
 
 export type SessionRow = {
   sessionId: string
@@ -449,12 +449,27 @@ export function foldSubagentRows<T extends SessionRow>(rows: T[], resolution: Wo
 /// lists (top sessions) use this so a parent's cost includes its subagents and
 /// a folded subagent never shows as its own row.
 export function foldedSessionRows(projects: ProjectSummary[]): Array<SessionRow & { summary: ProjectSummary }> {
-  const resolution = resolveWorkUnits(projects.flatMap(summary => summary.sessions.map(session => ({
-    sessionId: session.sessionId,
-    provider: inferSessionProvider(session),
-    lineage: session.lineage,
-  }))))
-  return foldSubagentRows(projects.flatMap(summary => aggregateSessions([summary]).map(row => ({ ...row, summary }))), resolution)
+  return foldCompactRows(compactSessionRows(projects))
+}
+
+/// One session's ranked-list row tagged with its project, and the lineage the
+/// work-unit fold reads. Built once per session; the fold runs per request over
+/// every row, since a child can join a parent whose row was built earlier.
+export type CompactSessionRow = { row: SessionRow & { summary: ProjectSummary }; unit: WorkUnitSession }
+
+export function compactSessionRows(projects: ProjectSummary[]): CompactSessionRow[] {
+  return projects.flatMap(summary => {
+    const rows = aggregateSessions([summary])
+    return summary.sessions.map((session, i) => ({
+      row: { ...rows[i]!, summary },
+      unit: { sessionId: session.sessionId, provider: rows[i]!.provider, lineage: session.lineage },
+    }))
+  })
+}
+
+/// `foldedSessionRows` over compact rows, in their order.
+export function foldCompactRows(rows: CompactSessionRow[]): Array<SessionRow & { summary: ProjectSummary }> {
+  return foldSubagentRows(rows.map(entry => entry.row), resolveWorkUnits(rows.map(entry => entry.unit)))
 }
 
 /// The `sessions --by-work-unit` table: one row per multi-session work unit
@@ -1693,7 +1708,14 @@ export type BranchRow = {
 /// the by-PR by-reference attribution), so rows must never be summed into a grand
 /// total. Sorted by cost, descending.
 export function aggregateByBranch(projects: ProjectSummary[]): BranchRow[] {
-  const byBranch = new Map<string | null, { cost: number; calls: number; sessions: Set<string> }>()
+  return finishBranches(accumulateBranches(projects))
+}
+
+/// Branch spend of some sessions, before ranking: sums and session-id sets, so
+/// partials of disjoint source sets merge in any order.
+export type BranchPartial = Map<string | null, { cost: number; calls: number; sessions: Set<string> }>
+
+export function accumulateBranches(projects: ProjectSummary[], byBranch: BranchPartial = new Map()): BranchPartial {
   const add = (branch: string | null, cost: number, calls: number, sessionId: string): void => {
     const row = byBranch.get(branch) ?? { cost: 0, calls: 0, sessions: new Set<string>() }
     row.cost += cost
@@ -1724,7 +1746,27 @@ export function aggregateByBranch(projects: ProjectSummary[]): BranchRow[] {
       }
     }
   }
+  return byBranch
+}
+
+export function mergeBranchPartials(into: BranchPartial, from: BranchPartial): BranchPartial {
+  for (const [branch, row] of from) {
+    const held = into.get(branch)
+    if (!held) into.set(branch, { cost: row.cost, calls: row.calls, sessions: new Set(row.sessions) })
+    else {
+      held.cost += row.cost
+      held.calls += row.calls
+      for (const id of row.sessions) held.sessions.add(id)
+    }
+  }
+  return into
+}
+
+/// Rows by cost, descending; equal costs by branch name (the null row first), so
+/// the order never depends on which session was walked first.
+export function finishBranches(byBranch: BranchPartial): BranchRow[] {
+  const byName = (a: string | null, b: string | null): number => a === b ? 0 : a === null ? -1 : b === null ? 1 : a < b ? -1 : 1
   return [...byBranch.entries()]
     .map(([branch, d]) => ({ branch, cost: d.cost, calls: d.calls, sessions: d.sessions.size }))
-    .sort((a, b) => b.cost - a.cost)
+    .sort((a, b) => b.cost - a.cost || byName(a.branch, b.branch))
 }
