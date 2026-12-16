@@ -212,7 +212,7 @@ it('retains shared tool inventory and declines a discarded record that could set
   expect(result.files.get(file())?.mcpInventory).toEqual(names.sort())
   writeFileSync(file(), jsonl(dump, reply('a')))
   await buildArchive()
-  expect(await readArchiveStatus([file()])).toEqual({ reason: 'unsupported-field' })
+  expect(await readArchiveStatus([file()])).toEqual({ reason: 'source-without-status' })
 })
 
 it('backfills v8 status facts from archived inputs without reopening logs', async () => {

@@ -129,7 +129,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     const offset = cursor?.offset ?? 0
     // The parser adds links and child agents to session metadata in place.
     const meta = size > offset ? structuredClone(source?.metadata) : source?.metadata
-    if (source && !meta) return { reason: 'unsupported-field' }
+    if (source && !meta) return { reason: 'source-without-status' }
     if (meta?.owners?.some(owner => !active.has(owner))) return { reason: 'resumed-owner' }
     const id = source?.id ?? --next
     const fingerprint = { dev, ino, mtimeMs, sizeBytes: size }
