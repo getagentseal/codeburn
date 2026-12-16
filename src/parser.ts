@@ -6613,6 +6613,12 @@ export function filterProjectsByCall(projects: ProjectSummary[], keep: (call: Pa
     const anchors: SessionSummary[] = [...(project.subagentAnchors ?? [])]
     const survivingIdentities = new Set<string>()
     for (const session of project.sessions) {
+      // A Claude session summed from day facts has no calls to filter; its calls are all Claude's.
+      if (session.archive && !session.turns.length && keep({ provider: 'claude' } as ParsedApiCall)) {
+        survivingIdentities.add(sessionIdentity(session))
+        sessions.push(session)
+        continue
+      }
       const turns = session.turns.flatMap(turn => {
         const sliced = classifiedTurnSlicedToCalls(turn, keep)
         return sliced ? [sliced] : []
@@ -7106,7 +7112,8 @@ export async function withSinglePassParse<T>(range: DateRange, fn: () => Promise
 
 function singlePassParse(dateRange: DateRange | undefined, providerFilter: string | undefined): Promise<ProjectSummary[]> | null {
   const scope = singlePassScope
-  if (!scope || !dateRange) return null
+  // A narrower slice walks turns, which sessions summed from day facts lack.
+  if (!scope || !dateRange || archiveReads.getStore()?.turnless) return null
   if (dateRange.start.getTime() !== scope.range.start.getTime()) return null
   if (dateRange.end.getTime() > scope.range.end.getTime()) return null
   const wide = monthScopeForRange(scope.range.start, scope.range.end)
