@@ -82,29 +82,37 @@ export function trackChanges(db: DatabaseSync) {
   `)
 }
 
+/** Ranks every copy of the identities in question by discovery order; the first copy counts. */
+export function ownershipSql(table: FactTable, fresh: boolean, reordered: boolean) {
+  const key = identity(table)
+  // On the first build the default is correct for every unique ID. On
+  // reorder even untouched files can trade ownership.
+  const affected = `
+    SELECT provider, ${key} FROM ${table}
+    WHERE ${key} IS NOT NULL AND ($provider IS NULL OR provider=$provider)
+    GROUP BY provider, ${key} HAVING count(*) > 1`
+  // A step's changed identities are few: start from them, or the planner scans the provider's rows.
+  const from = reordered ? `${table} f JOIN sources s ON f.source_id=s.id
+      WHERE f.${key} IS NOT NULL AND ($provider IS NULL OR f.provider=$provider)`
+    : fresh ? `${table} f JOIN sources s ON f.source_id=s.id WHERE (f.provider, f.${key}) IN (${affected})`
+    : `changed_events c CROSS JOIN ${table} f ON f.provider=c.provider AND f.${key}=c.event_id
+      JOIN sources s ON f.source_id=s.id WHERE c.kind=$kind AND ($provider IS NULL OR c.provider=$provider)`
+  return `
+    WITH ownership AS (
+      SELECT f.rowid AS id, rank() OVER (
+        PARTITION BY f.provider, f.${key}
+        ORDER BY s.ordinal, s.id, f.frame_id, f.position${table === 'calls' ? '' : ', f.rowid'}
+      ) = 1 AS winner
+      FROM ${from}
+    )
+    UPDATE ${table} SET counted = winner FROM ownership
+    WHERE ${table}.rowid = ownership.id AND counted <> winner;
+  `
+}
+
 export function derive(db: DatabaseSync, fresh: boolean, reordered = false, provider?: string): number {
   for (const table of factTables) {
-    const key = identity(table)
-    // On the first build the default is correct for every unique ID. On
-    // reorder even untouched files can trade ownership.
-    const affected = fresh ? `
-      SELECT provider, ${key} FROM ${table}
-      WHERE ${key} IS NOT NULL AND ($provider IS NULL OR provider=$provider)
-      GROUP BY provider, ${key} HAVING count(*) > 1`
-      : `SELECT provider, event_id FROM changed_events
-         WHERE kind=$kind AND ($provider IS NULL OR provider=$provider)`
-    const where = reordered ? `f.${key} IS NOT NULL AND ($provider IS NULL OR f.provider=$provider)` : `(f.provider, f.${key}) IN (${affected})`
-    const statement = db.prepare(`
-      WITH ownership AS (
-        SELECT f.rowid AS id, rank() OVER (
-          PARTITION BY f.provider, f.${key}
-          ORDER BY s.ordinal, s.id, f.frame_id, f.position${table === 'calls' ? '' : ', f.rowid'}
-        ) = 1 AS winner
-        FROM ${table} f JOIN sources s ON f.source_id=s.id WHERE ${where}
-      )
-      UPDATE ${table} SET counted = winner FROM ownership
-      WHERE ${table}.rowid = ownership.id AND counted <> winner;
-    `)
+    const statement = db.prepare(ownershipSql(table, fresh, reordered))
     statement.run(fresh || reordered ? { provider: provider ?? null } : { provider: provider ?? null, kind: table })
   }
   return updateDays(db, fresh, provider)

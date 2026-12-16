@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest'
 import type { DatabaseSync } from 'node:sqlite'
 import { openWriter } from '../src/archive/database.js'
-import { derive, trackChanges } from '../src/archive/derive.js'
+import { derive, ownershipSql, trackChanges } from '../src/archive/derive.js'
+import { factTables } from '../src/archive/schema.js'
+import { pricedSql, writtenCalls } from '../src/archive/reprice.js'
 
 function fact(db: DatabaseSync, provider: string, source_id: number, group_id: string, cost: number) {
   db.prepare(`INSERT INTO calls
@@ -46,6 +48,34 @@ it('reassigns ownership when discovery order changes', () => {
     db.exec("UPDATE sources SET ordinal=0 WHERE id=1; UPDATE sources SET ordinal=1 WHERE id=2")
     derive(db, false, true, 'claude')
     expect(db.prepare("SELECT cost FROM calls WHERE provider='claude' AND counted=1").get()?.cost).toBe(1)
+  } finally {
+    db.close()
+  }
+})
+
+it('finds the copies of a changed identity through its index, not by scanning the provider', () => {
+  const { db } = openWriter(':memory:')
+  try {
+    trackChanges(db)
+    for (const table of factTables) {
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${ownershipSql(table, false, false)}`)
+        .all({ provider: 'claude', kind: table }).map(row => String(row.detail))
+      expect(plan.join(' | '), table).toMatch(new RegExp(`SEARCH f USING INDEX \\w+ \\(provider=\\? AND ${table === 'calls' ? 'group_id' : 'event_id'}=\\?\\)`))
+    }
+  } finally {
+    db.close()
+  }
+})
+
+it('checks the calls a step wrote by their row ids, not by scanning the provider', () => {
+  const { db } = openWriter(':memory:')
+  try {
+    db.exec('CREATE TEMP TABLE priced_calls (id INTEGER PRIMARY KEY)')
+    for (const sql of Object.values(pricedSql(writtenCalls))) {
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all({ provider: 'claude' }).map(row => String(row.detail))
+      expect(plan.filter(step => step.startsWith('SEARCH calls') || step.startsWith('SCAN calls')))
+        .toEqual(plan.filter(step => step.startsWith('SEARCH calls USING INTEGER PRIMARY KEY (rowid=?)')))
+    }
   } finally {
     db.close()
   }
