@@ -7425,13 +7425,15 @@ const mergedRuns = new WeakMap<SessionRun[], Map<string, ReturnType<typeof merge
 
 const CWD_WINDOW_MS = 6 * 60 * 60 * 1000
 
-/// Sources whose turns PR attribution reads (the PR set): a push or `gh pr`
-/// command, and every source that is or may become PR-linked: PR links, refs or
-/// spawn PR sets, child agents of linked sources, and sessions folder correlation
-/// could link (a looser test than correlation's own, which still decides on the
-/// decoded turns). Launch-prompt correlation never links a Claude session to a
-/// Claude launch, and a non-Claude launch is caught after correlation. Both copies
-/// of a session id join when one does.
+/// Sources whose turns PR attribution reads (the PR set): sources PR-linked in
+/// range (PR links or turn refs), their child agents, sessions folder correlation
+/// may link, the children of those, sources with a push or `gh pr` command, and
+/// both copies of a session id when one joins. The folder test follows
+/// correlation's own rule (one pass, never from a folder-linked session, nothing in
+/// a folder with two single-PR anchors) but treats child agents and sources with
+/// several or unknown PR urls as anchors of any PR, so it can only be wider.
+/// Launch-prompt correlation never links a Claude session to a Claude launch, and
+/// a non-Claude launch is caught after correlation.
 function prSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[]>, complex: Map<string, SessionPart[]>, range?: DateRange): Set<string> {
   const sources = archive.sources()
   type Span = { first: number; last: number }
@@ -7467,47 +7469,64 @@ function prSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[]>, comple
   const paths = [...spans.keys()]
   const id = (path: string) => basename(path, '.jsonl')
   const has = (path: string, key: keyof PrFacts) => facts.get(path)!.some(pr => pr[key] !== undefined)
-  const linked = new Set<string>()
-  for (const path of paths) {
-    const { file, carry } = sources.get(path) ?? {}
-    if (file?.prLinks?.length || Object.values(carry?.spawnPrSets ?? {}).some(set => set.length) || has(path, 'refs')) linked.add(path)
-  }
   const cwd = (path: string) => {
     const dir = sources.get(path)?.file.workingDirectory?.trim()
     return dir ? dir.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : undefined
   }
-  for (let size = -1; size !== linked.size;) {
-    size = linked.size
-    const parents = new Set<string>()
-    const children = new Set<string>()
-    const windows = new Map<string, Span>()
-    for (const path of linked) {
-      parents.add(id(path))
-      for (const agent of Object.values(sources.get(path)?.file.agentSpawnLinks ?? {})) children.add(`agent-${agent}`)
-      const dir = cwd(path)
-      const span = spans.get(path)!
-      if (!dir) continue
-      const held = windows.get(dir)
-      windows.set(dir, held ? { first: Math.min(held.first, span.first), last: Math.max(held.last, span.last) } : { ...span })
-    }
-    for (const path of paths) {
-      if (linked.has(path)) continue
-      const parent = sources.get(path)?.file.parentSessionId
-      if ((parent && parents.has(parent)) || children.has(id(path))) {
-        linked.add(path)
-        continue
+  const hull = (held: Span | undefined, span: Span): Span => held
+    ? { first: Math.min(held.first, span.first), last: Math.max(held.last, span.last) }
+    : { ...span }
+  const withChildren = (set: Set<string>) => {
+    for (let size = -1; size !== set.size;) {
+      size = set.size
+      const parents = new Set([...set].map(id))
+      const children = new Set<string>()
+      for (const path of set) for (const agent of Object.values(sources.get(path)?.file.agentSpawnLinks ?? {})) children.add(`agent-${agent}`)
+      for (const path of paths) {
+        const parent = sources.get(path)?.file.parentSessionId
+        if (!set.has(path) && ((parent && parents.has(parent)) || children.has(id(path)))) set.add(path)
       }
-      if (parent) continue
-      const span = spans.get(path)!
-      const dir = cwd(path)
-      const window = dir && windows.get(dir)
-      if (window && span.first <= window.last + CWD_WINDOW_MS && span.last >= window.first - CWD_WINDOW_MS) linked.add(path)
     }
+    return set
   }
-  const R = new Set([...linked, ...paths.filter(path => has(path, 'cmds'))])
+  const linked = new Set(paths.filter(path => sources.get(path)?.file.prLinks?.length || has(path, 'refs')))
+  const reached = withChildren(new Set(linked))
+  // Anchors per folder: single-PR sources by their url, the rest as any PR.
+  const keyed = new Map<string, Map<string, Span>>()
+  const any = new Map<string, Span>()
+  for (const path of reached) {
+    const dir = cwd(path)
+    if (!dir) continue
+    const span = spans.get(path)!
+    const pr = facts.get(path)!
+    const urls = new Set([...sources.get(path)?.file.prLinks ?? [], ...pr.flatMap(p => p.urls ?? [])])
+    if (linked.has(path) && urls.size === 1 && !pr.some(p => p.refs && !p.urls)) {
+      const url = [...urls][0]!
+      const held = keyed.get(dir) ?? new Map<string, Span>()
+      held.set(url, hull(held.get(url), span))
+      keyed.set(dir, held)
+    } else any.set(dir, hull(any.get(dir), span))
+  }
+  const windows = new Map<string, Span>()
+  for (const dir of new Set([...keyed.keys(), ...any.keys()])) {
+    const keys = keyed.get(dir)
+    if (keys && keys.size > 1) continue
+    windows.set(dir, keys ? hull(any.get(dir), [...keys.values()][0]!) : any.get(dir)!)
+  }
+  const near = paths.filter(path => {
+    if (reached.has(path) || sources.get(path)?.file.parentSessionId) return false
+    const dir = cwd(path)
+    const window = dir && windows.get(dir)
+    const span = spans.get(path)!
+    return !!window && span.first <= window.last + CWD_WINDOW_MS && span.last >= window.first - CWD_WINDOW_MS
+  })
+  const tree = withChildren(new Set([...reached, ...near]))
+  const R = new Set([...tree, ...paths.filter(path => has(path, 'cmds'))])
   const touched = new Set([...R].map(id))
   for (const path of paths) if (touched.has(id(path))) R.add(path)
-  if (process.env['CODEBURN_VERBOSE'] === '1') process.stderr.write(`codeburn: archive PR set linked=${linked.size} commands=${R.size - linked.size}\n`)
+  if (process.env['CODEBURN_VERBOSE'] === '1') {
+    process.stderr.write(`codeburn: archive PR set linked=${linked.size} children=${reached.size - linked.size} folder=${near.length} commands=${R.size - tree.size}\n`)
+  }
   return R
 }
 
