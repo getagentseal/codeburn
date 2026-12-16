@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest'
 import { archiveDays } from '../src/archive/shadow.js'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, openSqlite, readSnapshot } from '../src/archive/database.js'
-import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+import { archive, archiveFixture, dropDetail, dropOrigin, jsonl, prompt, reply } from './fixtures/archive.js'
 import { defaultAdapter } from '../src/archive/adapter.js'
 import { compareStatus } from '../src/shadow/compare.js'
 import { flushComparisons, readShadowStatus } from '../src/shadow/stats.js'
@@ -112,6 +112,7 @@ it('backfills the last stored timestamp when upgrading a v5 archive', async () =
     ALTER TABLE state DROP COLUMN step_started_at;
     ALTER TABLE state DROP COLUMN step_completed_at;
     DROP TABLE source_coverage;
+    ALTER TABLE calls DROP COLUMN weight; ${dropDetail} ${dropOrigin}
     UPDATE sources SET cursor=json_remove(cursor, '$.lastStoredAt');
     PRAGMA user_version=5;
     COMMIT`)
