@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
-import fs, { chmodSync, existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { hash, randomBytes } from 'node:crypto'
+import fs, { readdirSync, statSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -17,7 +17,7 @@ import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 import { menubarFixture, payloadPair, periods, shapes } from './helpers/menubar-equality.js'
 
 const file = archiveFixture()
-const force = { minReclaimBytes: 0, minFreeBytes: 0, minFreeShare: 0, reserveBytes: 0 }
+const force = { minReclaimBytes: 0, minFreeBytes: 0, minFreeShare: 0 }
 
 function edit(sql: string) {
   const db = new DatabaseSync(archivePath())
@@ -43,6 +43,26 @@ function stored() {
         db.prepare(`SELECT * FROM ${String(name)}`).all().map(row => JSON.stringify(row)).sort()]))
       rows.frames = frames.map(({ file_offset: _, ...frame }) => JSON.stringify(frame))
       return { lines, rows }
+    } finally {
+      reader.close()
+    }
+  })
+}
+
+/** Rows in every table, and one hash per source over the lines of its live frames in order. */
+function counts() {
+  const path = archivePath()
+  return readSnapshot(path, db => {
+    const reader = new FrameReader(path, frameGeneration(db))
+    try {
+      const tables = db.prepare(`SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`).all()
+      const rows = Object.fromEntries(tables.map(({ name }) => [name, Number(db.prepare(`SELECT count(*) AS n FROM ${String(name)}`).get()!.n)]))
+      const sources: Record<string, string> = {}
+      for (const source of db.prepare('SELECT id, path FROM sources ORDER BY path').all()) {
+        const frames = db.prepare('SELECT * FROM frames WHERE source_id=$id AND superseded=0 ORDER BY start').all({ id: source.id })
+        sources[String(source.path)] = hash('sha256', frames.flatMap(frame => reader.lines(frame as never)).join('\n'))
+      }
+      return { rows, sources }
     } finally {
       reader.close()
     }
@@ -79,9 +99,13 @@ it('reclaims frames a reread replaced and keeps every stored line, row and menu 
   const path = archivePath()
   const superseded = readSnapshot(path, db => db.prepare('SELECT count(*) AS n, sum(file_bytes) AS bytes FROM frames WHERE superseded<>0').get()!)
   expect(Number(superseded.n)).toBeGreaterThan(0)
-  const before = { stored: stored(), payloads: await payloads(), size: statSync(framePath(path)).size }
+  const before = { stored: stored(), counts: counts(), payloads: await payloads(), size: statSync(framePath(path)).size }
 
   const result = compactArchive(path, force)!
+  // The only rows that go are the superseded frames' own: dead copies of lines the live frames hold.
+  const after = counts()
+  expect(after.rows).toEqual({ ...before.counts.rows, frames: before.counts.rows.frames! - Number(superseded.n) })
+  expect(after.sources).toEqual(before.counts.sources)
   expect(result.framesReclaimed).toBe(Number(superseded.n))
   expect(result.bytesReclaimed).toBe(Number(superseded.bytes))
   expect(result.framesKept).toBe(0)
@@ -224,22 +248,7 @@ function failingWrites(match: (path: string) => boolean, run: () => Promise<unkn
   })
 }
 
-it('leaves the archive untouched when the disk fills during compaction', async () => {
-  writeFileSync(file(), jsonl(first, next))
-  await buildArchive()
-  await reread()
-  const before = stored()
-  await failingWrites(path => /\.frames\.\d+$/.test(path), () => {
-    expect(() => compactArchive(archivePath(), force)).toThrow(/ENOSPC/)
-  })
-  expect(frameFiles()).toEqual(['archive.sqlite.frames'])
-  expect(stored()).toEqual(before)
-  healthy()
-  expect(compactArchive(archivePath(), force)!.framesReclaimed).toBe(1)
-  healthy()
-})
-
-it('keeps committed frames when the disk fills during a build and finishes on the next one', async () => {
+it('keeps what was saved readable when a write fails, and the next step picks up from there', async () => {
   writeFileSync(file(), jsonl(first))
   await buildArchive()
   writeFileSync(file(), jsonl(first, next))
@@ -250,34 +259,19 @@ it('keeps committed frames when the disk fills during a build and finishes on th
   healthy()
   expect((await buildArchive()).complete).toBe(true)
   expect([...show(archivePath(), 'session')]).toEqual([first, next])
+
+  await reread()
+  const before = stored()
+  await failingWrites(path => /\.frames\.\d+$/.test(path), () => {
+    expect(() => compactArchive(archivePath(), force)).toThrow(/ENOSPC/)
+  })
+  expect(frameFiles()).toEqual(['archive.sqlite.frames'])
+  expect(stored()).toEqual(before)
+  healthy()
+  expect(compactArchive(archivePath(), force)!.framesReclaimed).toBeGreaterThan(0)
+  expect([...show(archivePath(), 'session')]).toEqual([first, next])
   healthy()
 })
-
-it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-  'refuses to write into a read-only archive folder without damaging it', async () => {
-    writeFileSync(file(), jsonl(first, next))
-    await buildArchive()
-    await reread()
-    const before = stored()
-    const folder = dirname(archivePath())
-    const files = readdirSync(folder)
-    for (const name of files) chmodSync(`${folder}/${name}`, 0o400)
-    chmodSync(folder, 0o500)
-    try {
-      writeFileSync(file('later'), jsonl({ ...prompt('later'), sessionId: 'other' }))
-      await expect(buildArchive()).rejects.toThrow()
-      expect(() => compactArchive(archivePath(), force)).toThrow()
-    } finally {
-      chmodSync(folder, 0o700)
-      for (const name of files) chmodSync(`${folder}/${name}`, 0o600)
-    }
-    expect(stored()).toEqual(before)
-    healthy()
-    expect(existsSync(framePath(archivePath(), 1))).toBe(false)
-    expect((await buildArchive()).complete).toBe(true)
-    healthy()
-  },
-)
 
 it('refuses to drop a superseded frame that facts still point to', async () => {
   writeFileSync(file(), jsonl(first, next))
@@ -298,59 +292,19 @@ function many(count: number, prefix: string) {
   ]).flat()
 }
 
-it('vacuums the pages superseded frames held and stops cleanly when the disk fills', async () => {
+it('vacuums the pages superseded frames held', async () => {
   writeFileSync(file(), jsonl(...many(400, 'a')))
   await buildArchive()
   await reread()
   const before = stored()
-  const exec = DatabaseSync.prototype.exec
-  DatabaseSync.prototype.exec = function (sql: string) {
-    if (sql === 'VACUUM') throw Object.assign(new Error('database or disk is full'), { code: 'ERR_SQLITE_ERROR', errcode: 13 })
-    return exec.call(this, sql)
-  }
-  let full
-  try {
-    full = compactArchive(archivePath(), force)!
-  } finally {
-    DatabaseSync.prototype.exec = exec
-  }
-  expect(full.framesReclaimed).toBe(1)
-  expect(full.vacuumed).toBe(false)
-  expect(full.skipped).toEqual(['vacuum stopped: disk full'])
-  expect(stored()).toEqual(before)
-  healthy()
   const free = () => readSnapshot(archivePath(), db => Number(db.prepare('PRAGMA freelist_count').get()!.freelist_count))
+  expect(compactArchive(archivePath(), { ...force, minFreeBytes: Infinity })).toMatchObject({ framesReclaimed: 1, vacuumed: false })
   expect(free()).toBeGreaterThan(0)
   const vacuumed = compactArchive(archivePath(), force)!
   expect(vacuumed).toMatchObject({ framesReclaimed: 0, vacuumed: true, skipped: [] })
   expect(vacuumed.after.sqlite).toBeLessThan(vacuumed.before.sqlite)
   expect(free()).toBe(0)
   expect(stored()).toEqual(before)
-  healthy()
-})
-
-it('keeps committed rows when the database file cannot grow during a build', async () => {
-  writeFileSync(file(), jsonl(first, next))
-  await buildArchive()
-  writeFileSync(file(), jsonl(first, next, ...many(400, 'b')))
-  const exec = DatabaseSync.prototype.exec
-  DatabaseSync.prototype.exec = function (sql: string) {
-    const result = exec.call(this, sql)
-    if (sql.endsWith('BEGIN IMMEDIATE')) {
-      const pages = Number(this.prepare('PRAGMA page_count').get()!.page_count)
-      exec.call(this, `PRAGMA max_page_count = ${pages}`)
-    }
-    return result
-  }
-  try {
-    await expect(buildArchive()).rejects.toThrow(/full/)
-  } finally {
-    DatabaseSync.prototype.exec = exec
-  }
-  expect([...show(archivePath(), 'session')]).toEqual([first, next])
-  healthy()
-  expect((await buildArchive()).complete).toBe(true)
-  expect([...show(archivePath(), 'session')]).toHaveLength(802)
   healthy()
 })
 

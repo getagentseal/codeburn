@@ -1,5 +1,5 @@
 import { hash } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, openSync, readSync, rmSync, statfsSync, statSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, openSync, readSync, rmSync, statSync, unlinkSync, writeSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { isSqliteBusyError } from '../sqlite.js'
@@ -16,8 +16,6 @@ export type CompactOptions = {
   /** Vacuum only when free pages add up to this many bytes and this share of the database. */
   minFreeBytes?: number
   minFreeShare?: number
-  /** Bytes to leave free on the volume beyond what a rewrite needs. */
-  reserveBytes?: number
 }
 export type ArchiveSizes = { sqlite: number; wal: number; frames: number }
 export type CompactResult = {
@@ -37,15 +35,6 @@ const size = (path: string) => existsSync(path) ? statSync(path).size : 0
 
 export function archiveSizes(path: string, generation?: number): ArchiveSizes {
   return { sqlite: size(path), wal: size(path + '-wal'), frames: size(framePath(path, generation)) }
-}
-
-function freeBytes(path: string) {
-  try {
-    const stats = statfsSync(dirname(path))
-    return Number(stats.bavail) * Number(stats.bsize)
-  } catch {
-    return Infinity
-  }
 }
 
 /**
@@ -214,10 +203,6 @@ function rewrite(db: DatabaseSync, path: string, generation: number, drop: Set<n
   return moved
 }
 
-function sqliteFull(error: unknown) {
-  return /SQLITE_FULL|disk is full|database or disk is full/i.test(String((error as Error)?.message))
-}
-
 /**
  * Reclaims superseded frames and free database pages after a reread or replay. The
  * frame file is never changed in place: kept frames go to a new file that the same
@@ -225,7 +210,7 @@ function sqliteFull(error: unknown) {
  */
 export function compactArchive(path: string, options: CompactOptions = {}): CompactResult | null {
   if (!existsSync(path)) return null
-  const { minReclaimBytes = 64 * MiB, minFreeBytes = 64 * MiB, minFreeShare = 0.05, reserveBytes = 256 * MiB } = options
+  const { minReclaimBytes = 64 * MiB, minFreeBytes = 64 * MiB, minFreeShare = 0.05 } = options
   const { db } = openWriter(path, false)
   const skipped: string[] = []
   let framesReclaimed = 0
@@ -255,13 +240,10 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
       } finally {
         reader.close()
       }
-      const total = Number(db.prepare('SELECT coalesce(sum(file_bytes), 0) AS n FROM frames').get()!.n)
       const reclaim = Number(db.prepare(`SELECT coalesce(sum(file_bytes), 0) AS n FROM frames
         WHERE id IN (SELECT value FROM json_each($ids))`).get({ ids: JSON.stringify([...drop]) })!.n)
       if (!drop.size || reclaim < minReclaimBytes) {
         if (framesKept) skipped.push('superseded frames hold lines the active frames lack')
-      } else if (freeBytes(path) < total - reclaim + reserveBytes) {
-        skipped.push('not enough free disk space to rewrite the frame file')
       } else {
         db.exec('CREATE TEMP TABLE dropped_frames (id INTEGER PRIMARY KEY)')
         const dropped = db.prepare('INSERT INTO dropped_frames (id) VALUES ($id)')
@@ -290,16 +272,12 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
     const free = Number(db.prepare('PRAGMA freelist_count').get()!.freelist_count) * page
     const total = Number(db.prepare('PRAGMA page_count').get()!.page_count) * page
     if (free && free >= minFreeBytes && free >= total * minFreeShare) {
-      // VACUUM copies the database through a temporary file and the write-ahead log.
-      if (freeBytes(path) < 2 * total + reserveBytes) skipped.push('not enough free disk space to vacuum')
-      else {
-        try {
-          db.exec('VACUUM')
-          vacuumed = true
-        } catch (error) {
-          if (!sqliteFull(error) && !isSqliteBusyError(error)) throw error
-          skipped.push('vacuum stopped: ' + (sqliteFull(error) ? 'disk full' : 'busy'))
-        }
+      try {
+        db.exec('VACUUM')
+        vacuumed = true
+      } catch (error) {
+        if (!isSqliteBusyError(error)) throw error
+        skipped.push('vacuum stopped: busy')
       }
     }
     // An idle build must leave the files alone: readers key their resident answers on them.
