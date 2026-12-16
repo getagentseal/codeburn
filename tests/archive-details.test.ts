@@ -7,7 +7,8 @@ import { buildArchive } from '../src/archive/build.js'
 import { nameHash } from '../src/archive/claude-details.js'
 import { archivePath } from '../src/archive/database.js'
 import { filterLine } from '../src/archive/filter.js'
-import { days } from '../src/archive/queries.js'
+import { origin } from '../src/archive/origin.js'
+import { days, show } from '../src/archive/queries.js'
 import { detailColumns } from '../src/archive/schema.js'
 import { verify } from '../src/archive/verify.js'
 import { archiveFixture, jsonl, reply } from './fixtures/archive.js'
@@ -217,4 +218,43 @@ it('redacts email addresses in archived lines and counts them', () => {
   expect(line.serialized).toContain('git@github.com:o/r.git')
   expect(line.redactions).toEqual({ email: 1 })
   expect(line.ruleDeltas['redact-emails']).toMatchObject({ lines: 1 })
+})
+
+it('names an account by its email in origin only, learned without rereading logs and kept after sign-out', async () => {
+  const OTHER = '33333333-3333-4333-8333-333333333333'
+  const email = 'a@example.com'
+  const settings = join(dirname(dirname(dirname(file()))), '.claude.json')
+  writeFileSync(file(), jsonl({ type: 'session-owner', sessionId: 'session', accountUuid: ACCOUNT, organizationUuid: ORG },
+    user(0, 'u1', `mail ${email} please`), call(1, 'm1'), call(4, 'm3')))
+  writeFileSync(file('second'), jsonl({ type: 'session-owner', sessionId: 'other', accountUuid: OTHER },
+    user(2, 'u2', 'hi', { sessionId: 'other' }), { ...call(3, 'm2'), sessionId: 'other' }))
+  const accounts = () => origin(archivePath()).totals.accounts.map(row => [row.account, row.email])
+  const owner = shortHash(ORG).slice(0, 6) + shortHash(ACCOUNT).slice(0, 6)
+
+  await buildArchive()
+  expect(accounts()).toEqual([[owner, null], [shortHash(OTHER), null]])
+
+  writeFileSync(settings, JSON.stringify({ oauthAccount: { accountUuid: ACCOUNT, organizationUuid: ORG, emailAddress: email } }))
+  expect(await buildArchive()).toMatchObject({ filesRead: 0, bytesRead: 0 })
+  expect(accounts()).toEqual([[owner, email], [shortHash(OTHER), null]])
+  expect(origin(archivePath()).months[0].accounts[0]).toMatchObject({ account: owner, email })
+  expect(query('SELECT account, email, first_seen, last_seen FROM accounts ORDER BY first_seen')).toEqual([
+    { account: owner, email, first_seen: at(1), last_seen: at(4) },
+    { account: shortHash(OTHER), email: null, first_seen: at(3), last_seen: at(3) },
+  ])
+
+  const archived = JSON.stringify([...show(archivePath(), 'session')])
+  expect(archived).not.toContain(email)
+  expect(archived).toContain('[redacted:email]')
+  const tables = query("SELECT name FROM sqlite_schema WHERE type='table' AND name<>'accounts'").map(row => String(row.name))
+  for (const table of tables) expect(JSON.stringify(query(`SELECT * FROM ${table}`)), table).not.toContain(email)
+
+  rmSync(settings)
+  const log = join(dirname(dirname(dirname(dirname(file())))), '.config', 'codeburn', 'identity-log.v1.json')
+  mkdirSync(dirname(log), { recursive: true })
+  writeFileSync(log, JSON.stringify({ version: 1, labels: {}, entries: [
+    { accountHash: shortHash(OTHER), label: '', email: 'b@example.com', observedAt: at(0), configDir: '/elsewhere' },
+  ] }))
+  await buildArchive()
+  expect(accounts()).toEqual([[owner, email], [shortHash(OTHER), 'b@example.com']])
 })
