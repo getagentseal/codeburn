@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { ArchiveProgress } from '../archive/plan.js'
-import { archivePath, openSqlite } from '../archive/database.js'
+import { archivePath, keepPrivate, openSqlite } from '../archive/database.js'
 import type { ShadowMismatch } from './compare.js'
 import { emptyRead, readPendingDeltas, removePending, type ShadowDelta, writeMismatchLines, writePending } from './diagnostics.js'
 
@@ -161,7 +161,7 @@ function update(change: (status: ShadowStatus) => void | false = () => undefined
   const path = database()
   let db: DatabaseSync | undefined
   try {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    keepPrivate(path)
     db = openSqlite(path, false)
     db.exec('PRAGMA busy_timeout = 0; PRAGMA synchronous = NORMAL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS stats (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
     const status = readRow(db)

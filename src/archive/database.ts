@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
@@ -79,8 +79,22 @@ export function validateSnapshot(db: DatabaseSync, path: string, schemaName: 'ma
   return version
 }
 
+/// The archive holds redacted session text, so only its owner may read it.
+/// SQLite gives the WAL and shared-memory files the database file's mode, so
+/// creating the database 0600 covers them; files an earlier version left
+/// looser are tightened here.
+export function keepPrivate(path: string) {
+  const folder = dirname(path)
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  chmodSync(folder, 0o700)
+  closeSync(openSync(path, 'a', 0o600))
+  for (const file of [path, path + '-wal', path + '-shm', path + '-journal', path + '.frames']) {
+    if (existsSync(file)) chmodSync(file, 0o600)
+  }
+}
+
 export function openWriter(path: string) {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  if (path !== ':memory:') keepPrivate(path)
   const db = openSqlite(path, false)
   try {
     db.exec('PRAGMA foreign_keys = ON')

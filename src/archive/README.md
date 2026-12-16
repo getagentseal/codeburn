@@ -323,6 +323,29 @@ the logs that changed since the old path last wrote it, and equals a fresh
 parse (`tests/archive-rollback.test.ts`). Normal-path children (takeover and
 sampler) refresh the session cache while read mode is on.
 
+### Privacy at rest
+
+`keepPrivate` creates the archive folder 0700 and `archive.sqlite` and
+`shadow.sqlite` 0600 before SQLite opens them; SQLite gives their WAL,
+shared-memory and journal files the same mode, and the frames file is created
+0600. Files an earlier version left looser are tightened on the next write.
+Session text is redacted (`redact-secrets`, `redact-emails`) before it is
+stored. The columns that hold session text, paths or emails, held by
+`tests/archive-privacy.test.ts`:
+
+- Redacted session text: the frames file, `frames.status`, `blobs.data`,
+  `status_turns.data`, `status_sessions.facts`, `status_sources.resume`.
+- Paths: `sources.path`, `sources.translator_state`, `calls.cwd`,
+  `edits.path`, `tool_uses.path`, `bash_edits.path`, `status_days.name`,
+  `status_days.facts`, `status_sources.metadata`.
+- Names and tool text: `local_names.name` (branch names), `git_ops.host`,
+  `git_ops.repository`, `git_ops.branch`, `hook_runs.hook`,
+  `api_errors.error`, `api_errors.api_error`.
+- Emails: `accounts.email` only.
+
+Export, share (and the telemetry snapshot inside its payload) and sync push
+never open the archive folder.
+
 ## Shadow comparisons
 
 Set `"experimentalArchiveShadow": true` in `~/.config/codeburn/config.json`
