@@ -1,4 +1,4 @@
-import { buildArchive } from '../archive/build.js'
+import { buildArchive, buildArchivedTools } from '../archive/build.js'
 import { defaultAdapter, type JsonlAdapter } from '../archive/adapter.js'
 import type { ArchiveProgress } from '../archive/plan.js'
 import { readConfig } from '../config.js'
@@ -61,6 +61,8 @@ async function main() {
     progressSnapshot = progress
     workRemained = remained
   })
+  // The other tools read from the archive step after Claude, from their stored sessions.
+  await buildArchivedTools(2, true).catch(() => undefined)
   const progressResult = progressSnapshot!
   const bytesRate = result.seconds > 0 ? result.bytesRead / result.seconds : 0
   const shouldContinue = workRemained && progressResult.filesRemaining > 0

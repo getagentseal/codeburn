@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, it } from 'vitest'
-import { buildArchive } from '../src/archive/build.js'
+import { buildArchive, buildArchivedTools } from '../src/archive/build.js'
 import { getConfigFilePath } from '../src/config.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
@@ -77,6 +77,8 @@ async function archived() {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p1', now), reply('r1', 50, now)))
   expect((await buildArchive()).complete).toBe(true)
+  // Every tool the reads take from the archive is built, as after the helper's first step.
+  for (const tool of await buildArchivedTools()) expect(tool.complete, tool.name).toBe(true)
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))

@@ -1,7 +1,8 @@
 import { ArchiveWriter } from './writer.js'
 import { compression } from './codec.js'
 import { archivePath } from './database.js'
-import { defaultAdapter, type ArchiveAdapter } from './adapter.js'
+import { defaultAdapter, getAdapter, type ArchiveAdapter } from './adapter.js'
+import { ARCHIVED_TOOLS } from './tools.js'
 import { archiveProgress, type ArchiveProgress } from './plan.js'
 import { claudeAccountEmails } from '../claude-identity.js'
 import { compactArchive, redactStale, type CompactResult } from './compact.js'
@@ -14,6 +15,16 @@ type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
  * step when a quick check or the step's share of the frame check finds it, or
  * after the step's error when a full check confirms what the error pointed at.
  */
+/// Steps every tool other than Claude whose reads come from the archive; until a tool
+/// is stepped, a read for it or for all declines.
+export async function buildArchivedTools(maxSeconds = Infinity, background = false) {
+  const results = []
+  for (const name of ARCHIVED_TOOLS) {
+    if (name !== 'claude') results.push({ name, ...await buildArchive(maxSeconds, { ...getAdapter(name), background }) })
+  }
+  return results
+}
+
 export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapter = defaultAdapter, onProgress?: Progress) {
   const path = archivePath()
   const before = setAside(path) ?? (framesUnreadable(path) ? setAside(path, 'frames-unreadable') : undefined)

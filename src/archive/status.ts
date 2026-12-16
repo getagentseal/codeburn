@@ -8,7 +8,7 @@ import { addLiveLine, type LivePrefixes, type TranscriptTail } from '../live-ses
 import {
   getMessageId, parseClaudeEntries, readAgentType, releaseSettledSlices, type ClaudeCarry, type ClaudeFileParse,
 } from '../parser.js'
-import type { CachedTurn, FileFingerprint } from '../session-cache.js'
+import { computeEnvFingerprint, type CachedTurn, type FileFingerprint, type SessionCache } from '../session-cache.js'
 import { archiveChangeNumber, sourceFingerprint } from '../shadow/memo.js'
 import type { ClassifiedTurn, DateRange, JournalEntry } from '../types.js'
 import { dateOf, parseCursor, readRanges, type Cursor } from './coverage.js'
@@ -180,6 +180,20 @@ function settledSums(version: string, settled: Map<number, string>, from: string
 type StoredSource = { id: number; cursor?: Cursor; metadata?: SourceStatus; inventory?: boolean; recent: boolean; key: string; day: string }
 const archiveChange = archiveChangeNumber()
 let sourceIndex: { change: number; sources: Map<string, StoredSource>; prefixes: LivePrefixes } | undefined
+// A tool's stored entries, decoded once per archive change and tool settings.
+let toolIndex: { change: number; held: Map<string, SessionCache | { reason: string }> } | undefined
+
+function toolCache(db: DatabaseSync, provider: string, change?: number): SessionCache | { reason: string } {
+  if (change === undefined) return storedToolCache(db, provider)
+  if (toolIndex?.change !== change) toolIndex = { change, held: new Map() }
+  const key = `${provider}\u0000${computeEnvFingerprint(provider)}`
+  let held = toolIndex.held.get(key)
+  if (!held) toolIndex.held.set(key, held = storedToolCache(db, provider))
+  if ('reason' in held) return held
+  // A read files the sources it reparses into its section; the held one stays as stored.
+  const section = held.providers[provider]!
+  return { ...held, providers: { [provider]: { ...section, files: { ...section.files } } } }
+}
 
 function storedSources(db: DatabaseSync, today: string, change?: number) {
   if (sourceIndex && sourceIndex.change === change) return sourceIndex
@@ -437,8 +451,10 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     tool(provider: string) {
       const adapter = adapters.find(candidate => candidate.provider === provider)
       if (!adapter?.cachedFiles) return { reason: 'unsupported-provider' }
+      // A tool never built has nothing stored and reads as empty: any source it has on disk declines the read.
+      if (!db.prepare('SELECT 1 FROM state WHERE provider = ?').get(provider)) return toolCache(db, provider, change)
       const ready = archiveReadiness(db, pricing, adapter)
-      return 'reason' in ready ? ready : storedToolCache(db, provider)
+      return 'reason' in ready ? ready : toolCache(db, provider, change)
     },
     close: () => db.close(),
   }

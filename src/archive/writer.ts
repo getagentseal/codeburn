@@ -272,7 +272,7 @@ export class ArchiveWriter {
       if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh || this.repricing, frame => this.file.lines(frame))
       else if (this.adapter.cachedFiles && discoveryOrder) await deriveToolStatus(this.db, this.adapter, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
       this.dropUnreferencedBlobs()
-    } else if (this.adapter.newestFirst) {
+    } else if (this.adapter.newestFirst || this.adapter.background) {
       // A background poll within the same moving day must not invalidate resident answers.
       const provider = this.adapter.provider
       const state = this.db.prepare('SELECT * FROM state WHERE provider=$provider').get({ provider })

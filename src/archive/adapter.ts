@@ -37,6 +37,8 @@ export type Change = {
 export interface ArchiveAdapter {
   provider: string
   newestFirst?: boolean
+  /// A background poll: a step that changes nothing within the same moving day commits nothing.
+  background?: boolean
   filterVersion: number
   translatorVersion: number
   filterRules: readonly string[]

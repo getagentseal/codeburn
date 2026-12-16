@@ -510,7 +510,7 @@ captured: `captures` says so and `stats` prints "not captured".
 ## Reading another tool from the archive
 
 `tools.ts` holds `ARCHIVED_TOOLS`, the one set every read gate checks (serve
-routing, the status command, shadow capture). It holds only Claude. A tool
+routing, the status command, shadow capture). It holds Claude and Antigravity. A tool
 joins in two steps. Its adapter implements `cachedFiles`, which rebuilds the
 session cache entries of one source from its stored lines. Served records do
 not carry the turn prompts and file facts a report classifies from, so the
@@ -527,8 +527,13 @@ section from those turns in place of its session cache, after the tool's own
 readiness (stepped today, current derivation, no affected ranges). A
 discovered source whose fingerprint differs from the stored entry, a source
 without status rows or a stored entry from another parse version declines the
-read, and the old path answers. The read puts each source's fingerprint in its
-tails, so the serve memo drops the answer once one of them changes.
+read, and the old path answers. A source the tool reparses at the same
+fingerprint (Antigravity's statusline events, a conversation that parsed
+empty) is read again, as the old path does. A tool never built reads
+as empty without a step, so any source it has on disk declines. The
+background build steps each tool in the set after Claude. The read puts each
+source's fingerprint in its tails, so the serve memo drops the answer once one
+of them changes.
 
 ## Call origin
 

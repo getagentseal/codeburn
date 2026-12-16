@@ -4358,6 +4358,8 @@ export async function parseProviderSources(
   type SourceInfo = { source: SessionSource; fp: NonNullable<Awaited<ReturnType<typeof fingerprintFile>>> }
   const unchangedSources: Array<{ source: SessionSource; cached: CachedFile }> = []
   const changedSources: SourceInfo[] = []
+  // Sources whose file differs from its entry, apart from those the tool reparses at the same fingerprint.
+  let movedSources = 0
 
   // Same shape as scanProjectDirs: overlap the stat syscalls, then reconcile in
   // discovery order. Network sources on a write run never reach fingerprintFile
@@ -4452,6 +4454,7 @@ export async function parseProviderSources(
       unchangedSources.push({ source, cached })
     } else if (!readOnly) {
       changedSources.push({ source, fp })
+      if (!cached || action.action !== 'unchanged') movedSources++
     } else {
       // Read-only with no cache entry at all — see scanProjectDirs.
       readOnlyServedStale = true
@@ -4459,10 +4462,11 @@ export async function parseProviderSources(
   }
 
   // A tool served from the archive answers only while every source is as the archive stored it,
-  // and a memoized answer only while each stays as read.
+  // and a memoized answer only while each stays as read. A source the tool always reparses
+  // (Antigravity's statusline events, a conversation that parsed empty) is read again, as the old path does.
   const archived = archiveReads.getStore()
   if (archived?.toolSections.get(providerName) === diskCache) {
-    if (changedSources.length) throw new ArchiveDeclined('source-changed')
+    if (movedSources) throw new ArchiveDeclined('source-changed')
     sources.forEach((source, i) => {
       const fp = sourceFingerprints[i]
       if (fp) archived.tails.set(source.path, fp)

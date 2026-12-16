@@ -130,8 +130,9 @@ it('reads a tool in the set from the archive with equal payloads, and from its o
   expect(loads).toBeGreaterThan(0)
 }, 240_000)
 
-it('declines a tool not yet stored, and one whose source changed after the archive stored it', async () => {
+it('reads a tool with nothing stored and nothing on disk, declines one not yet stored, and one whose source changed', async () => {
   await logs()
+  rmSync(syntheticRoot(), { recursive: true })
   ARCHIVED_TOOLS.add('synthetic')
   const read = (provider: string) => {
     const { periodInfo, opts } = statusRequest(['--provider', provider, '--no-optimize', '--no-timeline'], 'week')
@@ -139,7 +140,9 @@ it('declines a tool not yet stored, and one whose source changed after the archi
     return withArchiveRead(() => buildMenubarPayloadForRange(periodInfo, opts), true)
   }
   expect((await buildArchive()).complete).toBe(true)
-  expect(await read('synthetic')).toEqual({ reason: 'archive-incomplete' })
+  expect(await read('all')).toHaveProperty('version')
+  await logs()
+  expect(await read('synthetic')).toEqual({ reason: 'source-changed' })
   expect((await build()).complete).toBe(true)
   expect(await read('synthetic')).toHaveProperty('version')
   appendFileSync(join(syntheticRoot(), 'two.jsonl'), jsonl(call('5', 'two', at(0, 9), 'one more thing')))
