@@ -229,7 +229,18 @@ original filter version. Each fact carries both versions. The derivation
 key includes provider, both versions, pricing configuration and time zone.
 A changed key or missing checkpoint rebuilds the selected provider's
 derived tables and translator states from active frames **before** planning
-new tails, including for vanished sources. Replay uses the stored filtered
+new tails, including for vanished sources. When only the price data part
+of the key changed (`state.derivation_parts`), Claude calls are priced
+again from their stored token columns instead, days are summed again and
+the status tables are projected again, in the same transaction. An advisor
+iteration shares its message's columns, so its line is translated again for
+its cost. Every call written is checked once to price back to its stored
+cost; `state.unpriceable_calls` counts those that do not, and any such call
+keeps the full rebuild. A call that fails to price during the step leaves
+the key unset, so the next step rebuilds. Archive workers price with the
+main thread's price list, so a call costs the same on either thread.
+The writer runs with `secure_delete` on: deleted rows and freed overflow
+pages are zeroed in the file. Replay uses the stored filtered
 records without filtering them again. A build then reads every source whose
 active frames an older filter version wrote again from the start, newest
 first, and reports `sourcesReread`. A vanished source is never read again:

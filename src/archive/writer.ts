@@ -17,13 +17,28 @@ import { olderFormat } from './queries.js'
 import { replayFrames } from './replay.js'
 import { dateOf, readRanges, type Coverage } from './coverage.js'
 import { existsSync } from 'node:fs'
+import { repriceCalls, unpriceableCalls } from './reprice.js'
 
-export function derivationKey(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingGenerationKey()) {
-  return hash('sha256', JSON.stringify([
+/** What a derivation depends on. Index 4 is the price data; every other part changes facts. */
+export function derivationParts(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingGenerationKey()) {
+  return [
     adapter.provider, adapter.filterVersion, adapter.translatorVersion,
     currentTzKey(), pricing, getPriceOverridesConfigHash(), getModelAliasesConfigHash(),
     getLocalModelSavingsConfigHash(), getFlatRateModelsConfigHash(), getProxyPathsConfigHash(),
-  ]))
+  ]
+}
+const PRICES = 4
+
+export function derivationKey(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingGenerationKey()) {
+  return hash('sha256', JSON.stringify(derivationParts(adapter, pricing)))
+}
+
+/** True when only the price data differs from the parts a derivation was made with. */
+function pricesOnly(stored: unknown, current: unknown[]) {
+  let parts: unknown
+  try { parts = JSON.parse(String(stored)) } catch { return false }
+  return Array.isArray(parts) && parts.length === current.length && parts[PRICES] !== current[PRICES]
+    && parts.every((part, index) => index === PRICES || part === current[index])
 }
 
 export class ArchiveWriter {
@@ -34,7 +49,10 @@ export class ArchiveWriter {
   private readonly db: DatabaseSync
   readonly adapter: ArchiveAdapter
   private readonly key: string
+  private readonly parts: unknown[]
   private readonly replay: boolean
+  /** Only prices changed: costs are recomputed from stored token counts instead of every fact. */
+  readonly repricing: boolean
   private readonly indexer: Indexer
   private readonly fresh: boolean
   private readonly sql: ReturnType<typeof prepareSql>
@@ -47,10 +65,11 @@ export class ArchiveWriter {
     const { db, created } = openWriter(path)
     this.db = db
     try {
+      this.parts = derivationParts(adapter)
       this.key = derivationKey(adapter)
       this.rowsWritten.state = Number(created)
       this.rowsWritten.frame_file = Number(created)
-      const state = db.prepare('SELECT derivation_key FROM state WHERE provider=$provider').get({ provider: adapter.provider })
+      const state = db.prepare('SELECT derivation_key, derivation_parts, unpriceable_calls FROM state WHERE provider=$provider').get({ provider: adapter.provider })
       let missingState = false
       for (const row of rows(this.db.prepare('SELECT * FROM sources WHERE provider=$provider'), { provider: adapter.provider })) {
         this.sources.set(String(row.path), row as SourceRow)
@@ -59,7 +78,11 @@ export class ArchiveWriter {
       const older = db.prepare(`SELECT DISTINCT s.path FROM frames f JOIN sources s ON s.id=f.source_id
         WHERE s.provider=$provider AND f.superseded=0 AND f.filter_version<$version`)
       for (const row of rows(older, { provider: adapter.provider, version: adapter.filterVersion })) this.sources.get(String(row.path))!.older = true
-      this.replay = missingState || this.sources.size > 0 && state?.derivation_key !== this.key
+      const stale = this.sources.size > 0 && state?.derivation_key !== this.key
+      // Only Claude calls are priced from columns the archive stores, and only once every stored call was shown to price back.
+      this.repricing = stale && !missingState && adapter.provider === 'claude' && state?.unpriceable_calls === 0
+        && pricesOnly(state.derivation_parts, this.parts)
+      this.replay = missingState || stale && !this.repricing
       this.fresh = this.replay || !this.sources.size
       if (!this.fresh) trackChanges(this.db)
       this.sql = prepareSql(this.db, this.rowsWritten)
@@ -68,6 +91,15 @@ export class ArchiveWriter {
       this.indexer = new Indexer(this.sql, this.rowsWritten, adapter.translatorVersion, this.replay ? 0 : undefined, claims)
       this.file = new FrameWriter(path, db)
       removeStaleFrameFiles(path, frameGeneration(db))
+      if (adapter.provider === 'claude') {
+        // Every call written or repriced here is checked once against the columns a price change reads.
+        db.exec(`CREATE TEMP TABLE IF NOT EXISTS priced_calls (id INTEGER PRIMARY KEY);
+          DELETE FROM priced_calls;
+          CREATE TEMP TRIGGER IF NOT EXISTS priced_insert AFTER INSERT ON main.calls WHEN NEW.provider='claude'
+            BEGIN INSERT OR IGNORE INTO priced_calls VALUES (NEW.rowid); END;
+          CREATE TEMP TRIGGER IF NOT EXISTS priced_update AFTER UPDATE ON main.calls WHEN NEW.provider='claude'
+            BEGIN INSERT OR IGNORE INTO priced_calls VALUES (NEW.rowid); END;`)
+      }
     } catch (error) {
       db.close()
       throw error
@@ -225,11 +257,18 @@ export class ArchiveWriter {
       else if (direction === 'from') previous.affectedFrom = [previous.affectedFrom!, value.affectedFrom!].sort()[0]!
       else if (direction === 'through') previous.affectedThrough = [previous.affectedThrough!, value.affectedThrough!].sort().at(-1)!
     }
-    if (this.replay || this.rowsWritten.frames || this.rowsWritten.sources || reordered || backfill) {
+    // A call that no longer prices leaves the key unset, so the next step derives everything again.
+    const unpriced = this.repricing ? repriceCalls(this.db, this.adapter.provider, frame => this.file.lines(frame)) : 0
+    if (this.replay || this.repricing || this.rowsWritten.frames || this.rowsWritten.sources || reordered || backfill) {
       this.rowsWritten.days = this.indexer.claims && !reordered
         ? updateDays(this.db, true, this.adapter.provider)
         : derive(this.db, this.fresh, reordered, this.adapter.provider)
-      if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
+      if (this.repricing) {
+        this.db.prepare('DELETE FROM days WHERE provider=$provider').run({ provider: this.adapter.provider })
+        this.rowsWritten.days = updateDays(this.db, true, this.adapter.provider)
+      }
+      // Status sums are priced as they are projected, so a price change projects every source again.
+      if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh || this.repricing, frame => this.file.lines(frame))
       this.dropUnreferencedBlobs()
     } else if (this.adapter.newestFirst) {
       // A background poll within the same moving day must not invalidate resident answers.
@@ -243,12 +282,13 @@ export class ArchiveWriter {
         return gone
       }
     }
+    const unpriceable = this.unpriceable()
     const result = this.db.prepare(`
-      INSERT INTO state (provider, complete, derivation_key)
-      VALUES ($provider, $value, $key)
-      ON CONFLICT(provider) DO UPDATE SET complete=$value, derivation_key=$key
-      WHERE complete<>$value OR derivation_key IS NOT $key
-    `).run({ provider: this.adapter.provider, value: +complete, key: this.key })
+      INSERT INTO state (provider, complete, derivation_key, derivation_parts, unpriceable_calls)
+      VALUES ($provider, $value, $key, $parts, $unpriceable)
+      ON CONFLICT(provider) DO UPDATE SET complete=$value, derivation_key=$key, derivation_parts=$parts, unpriceable_calls=$unpriceable
+      WHERE complete<>$value OR derivation_key IS NOT $key OR derivation_parts IS NOT $parts OR unpriceable_calls IS NOT $unpriceable
+    `).run({ provider: this.adapter.provider, value: +complete, key: unpriced ? null : this.key, parts: JSON.stringify(this.parts), unpriceable })
     this.db.prepare('DELETE FROM source_coverage WHERE provider=$provider').run({ provider: this.adapter.provider })
     const coverage = this.db.prepare(`INSERT INTO source_coverage
       (provider, affected_from, affected_through, reason)
@@ -273,6 +313,19 @@ export class ArchiveWriter {
     })
     this.db.exec('COMMIT')
     return gone
+  }
+
+  /**
+   * Calls whose cost the stored columns do not give back. A full derivation checks every
+   * call; a later step adds the calls it wrote. An archive never checked is checked once.
+   */
+  private unpriceable(): number | null {
+    if (this.adapter.provider !== 'claude') return null
+    const provider = this.adapter.provider
+    const previous = this.db.prepare('SELECT unpriceable_calls AS n FROM state WHERE provider=$provider').get({ provider })?.n
+    const read = (frame: FrameRow) => this.file.lines(frame)
+    if (this.replay || previous === null || previous === undefined) return unpriceableCalls(this.db, provider, read)
+    return Number(previous) + unpriceableCalls(this.db, provider, read, 'AND rowid IN (SELECT id FROM temp.priced_calls)')
   }
 
   olderFormat() {
