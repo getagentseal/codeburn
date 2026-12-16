@@ -2,10 +2,12 @@ import { ArchiveWriter } from './writer.js'
 import { compression } from './codec.js'
 import { archivePath } from './database.js'
 import { defaultAdapter, type ArchiveAdapter } from './adapter.js'
+import { claudeAccountEmails } from '../claude-identity.js'
 
 export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapter = defaultAdapter) {
   const started = performance.now()
   const expired = () => performance.now() - started >= maxSeconds * 1000
+  const emails = await claudeAccountEmails()
   const writer = new ArchiveWriter(archivePath(), adapter)
   try {
     const { paths, changes, skipped, errors } = await adapter.plan(writer.sources)
@@ -87,7 +89,7 @@ export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapte
       }
     }
     result.complete &&= !errors.length
-    result.filesGone = writer.finish(result.complete, paths)
+    result.filesGone = writer.finish(result.complete, paths, emails)
     result.olderFormat = writer.olderFormat()
     result.seconds = (performance.now() - started) / 1000
     return result

@@ -5,7 +5,7 @@ import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameWriter } from './frame-file.js'
-import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, SCHEMA_VERSION, schema, tablesBefore } from './schema.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, SCHEMA_VERSION, schema, tablesBefore } from './schema.js'
 
 function open(path: string, readOnly: boolean) {
   if (!isSqliteAvailable()) throw new Error('SQLite is unavailable in this Node version')
@@ -83,6 +83,7 @@ export function openWriter(path: string) {
       if (version <= 5) db.exec(migrateV5)
       if (version <= 6) db.exec(migrateV6)
       if (version <= 7) db.exec(migrateV7)
+      if (version <= 8) db.exec(migrateV8)
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
       }

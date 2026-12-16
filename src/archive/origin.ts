@@ -18,6 +18,8 @@ export function origin(path: string, provider?: string) {
       FROM calls WHERE counted=1 AND ($provider IS NULL OR provider=$provider)
       GROUP BY month, key ORDER BY month, calls DESC
     `).all({ provider: provider ?? null }) as Row[]
+    const emails = new Map(db.prepare('SELECT account, email FROM accounts').all().map(row => [row.account, row.email]))
+    const named = (rows: Record<string, unknown>[]) => rows.map(({ account, ...sums }) => ({ account, email: emails.get(account as string) ?? null, ...sums }))
     const surfaces = by('surface'), billing = by('billing'), accounts = by('account')
     const months = [...new Set([...surfaces, ...billing, ...accounts].map(row => row.month))]
     const pick = (rows: Row[], month: string | null, name: string) =>
@@ -34,9 +36,9 @@ export function origin(path: string, provider?: string) {
     }
     return {
       months: months.map(month => ({
-        month, surfaces: pick(surfaces, month, 'surface'), billing: pick(billing, month, 'billing'), accounts: pick(accounts, month, 'account'),
+        month, surfaces: pick(surfaces, month, 'surface'), billing: pick(billing, month, 'billing'), accounts: named(pick(accounts, month, 'account')),
       })),
-      totals: { surfaces: total(surfaces, 'surface'), billing: total(billing, 'billing'), accounts: total(accounts, 'account') },
+      totals: { surfaces: total(surfaces, 'surface'), billing: total(billing, 'billing'), accounts: named(total(accounts, 'account')) },
     }
   })
 }
