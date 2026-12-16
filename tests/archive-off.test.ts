@@ -69,7 +69,8 @@ const shapes = [
 const periods = ['today', 'week', '30days', 'month', 'all', 'lifetime']
 
 /// Polls a serve helper the way the menu bar does: the badge every interval, a period switch now and then.
-async function poll(seconds: number, env: NodeJS.ProcessEnv = {}) {
+/// At least `least` polls, so the ones after the append at poll 5 run on a slow machine too.
+async function poll(seconds: number, env: NodeJS.ProcessEnv = {}, least = 0) {
   const trace = join(process.env.HOME!, 'trace.log')
   writeFileSync(trace, '')
   const child = spawn(process.execPath, ['--import', 'tsx', '--import', 'data:text/javascript,' + encodeURIComponent(tracer(trace)),
@@ -87,7 +88,7 @@ async function poll(seconds: number, env: NodeJS.ProcessEnv = {}) {
   try {
     expect(await next()).toMatchObject({ ready: true })
     const started = Date.now()
-    for (let id = 1; Date.now() - started < seconds * 1000; id++) {
+    for (let id = 1; Date.now() - started < seconds * 1000 || id <= least; id++) {
       const args = ['status', '--format', 'menubar-json', '--period', periods[id % periods.length]!, ...shapes[id % shapes.length]!]
       child.stdin.write(jsonl({ id, args }))
       let frame
@@ -181,7 +182,7 @@ it('stays on the old path under CODEBURN_ARCHIVE=off with read mode on and a bui
   const folder = dirname(archivePath())
   const stamps = () => files(folder).map(name => `${name} ${statSync(join(folder, name)).mtimeMs}`)
   const before = stamps()
-  const { calls, trace } = await poll(8, { CODEBURN_ARCHIVE: 'off' })
+  const { calls, trace } = await poll(8, { CODEBURN_ARCHIVE: 'off' }, 7)
   expect(calls).toContain(2)
   expect(trace).toEqual([])
   expect(stamps()).toEqual(before)

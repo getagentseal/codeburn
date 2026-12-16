@@ -12,6 +12,10 @@ import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archiv
 import { readCacheOnDisk } from './fixtures/session-cache-io.js'
 
 const file = archiveFixture()
+// Each helper starts its build in a child through tsx, which a loaded Windows runner takes many seconds to start.
+vi.setConfig({ testTimeout: 60_000 })
+// A comparison runs after its reply is on the wire.
+const compared = { timeout: 10_000 }
 const today = new Date().toISOString().slice(0, 10)
 const status = ['status', '--format', 'menubar-json', '--no-optimize', '--no-timeline']
 
@@ -119,7 +123,7 @@ async function helper(quiet = false, fixedClock = false) {
 async function built(filesRead = 1) {
   await vi.waitFor(() => {
     expect(readShadowStatus().lastBuild).toMatchObject({ complete: true, filesRead })
-  }, { timeout: 10_000 })
+  }, { timeout: 30_000 })
 }
 
 it('does no archive work by default and picks up both changes to the setting without a restart', async () => {
@@ -133,7 +137,7 @@ it('does no archive work by default and picks up both changes to the setting wit
   await request(args)
   await built()
   await request(args)
-  await vi.waitFor(() => expect(readShadowStatus().daysCompared).toBeGreaterThan(0))
+  await vi.waitFor(() => expect(readShadowStatus().daysCompared).toBeGreaterThan(0), compared)
   const before = readShadowStatus()
   configure(false)
   await request(args)
@@ -158,7 +162,7 @@ it('reads through a held writer, then compares the same memo against newly commi
     db.exec('UPDATE days SET cost=cost+1')
     first = await request(args)
     expect(JSON.parse(first.output).current.calls).toBe(2)
-    await vi.waitFor(() => expect(readShadowStatus()).toMatchObject({ requestsCompared: 1, daysCompared: 2, mismatches: 0 }))
+    await vi.waitFor(() => expect(readShadowStatus()).toMatchObject({ requestsCompared: 1, daysCompared: 2, mismatches: 0 }), compared)
     db.exec('COMMIT')
   } finally {
     db.close()
@@ -169,7 +173,7 @@ it('reads through a held writer, then compares the same memo against newly commi
   await vi.waitFor(() => expect(readShadowStatus()).toMatchObject({
     requestsCompared: 2, daysCompared: 4, mismatches: 1, daysMoving: 1,
     lastTenLines: [{ date: '2026-04-10', field: 'cost' }],
-  }))
+  }), compared)
 })
 
 it('compares only the Claude slice behind a combined total and skips filtered views', async () => {
@@ -194,7 +198,7 @@ it('compares only the Claude slice behind a combined total and skips filtered vi
   await vi.waitFor(() => expect(readShadowStatus()).toMatchObject({
     requestsCompared: 1, daysCompared: 1, mismatches: 0,
     daysSkippedByReason: { 'project-filter': 1, 'unsupported-provider': 1 },
-  }))
+  }), compared)
 })
 
 it('compares a background fill only when its memo is served', async () => {
@@ -215,7 +219,7 @@ it('compares a background fill only when its memo is served', async () => {
   expect(filled.generation.n).toBe(2)
   await vi.waitFor(() => expect(readShadowStatus()).toMatchObject({
     requestsCompared: 1, daysCompared: 1, mismatches: 0, daysSkippedByReason: { 'product-incomplete': 1 },
-  }))
+  }), compared)
 })
 
 it('records a failed build and keeps answering requests', async () => {

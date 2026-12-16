@@ -121,10 +121,15 @@ it('hands idle memory back between polls without an error, a stray frame or a ne
   const serve = await helper({ CODEBURN_SERVE_IDLE_MS: '400', CODEBURN_SERVE_IDLE_RSS_MB: '1' })
   try {
     const args = [...menubar, '--provider', 'all', '--period', 'today']
-    // Let the root watchers arm, so a repeat is a memo hit.
-    await new Promise(resolve => setTimeout(resolve, 1_000))
-    const first = await serve.ask(args)
-    expect((await serve.ask(args)).generation.n).toBe(first.generation.n)
+    // Once the root watchers are armed a repeat is a memo hit; a loaded runner can take some seconds to arm them.
+    let first, repeat
+    for (let tries = 0; ; tries++) {
+      await new Promise(resolve => setTimeout(resolve, 1_000))
+      first = await serve.ask(args)
+      repeat = await serve.ask(args)
+      if (repeat.generation.n === first.generation.n || tries === 10) break
+    }
+    expect(repeat.generation.n).toBe(first.generation.n)
     await new Promise(resolve => setTimeout(resolve, 2_000))
     // The recycle re-derived the polled answer behind the client's back.
     const second = await serve.ask(args)

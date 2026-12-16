@@ -13,6 +13,8 @@ import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
+// A build runs in a child through tsx, which a loaded Windows runner takes many seconds to start.
+vi.setConfig({ testTimeout: 60_000 })
 beforeEach(() => {
   mkdirSync(getConfigDir(), { recursive: true })
   writeFileSync(join(getConfigDir(), 'config.json'), JSON.stringify({ experimentalArchiveShadow: true }))
@@ -41,7 +43,7 @@ it('reads recent logs first on a cold start but credits copied messages to the f
   scheduleBuild()
   await vi.waitFor(() => {
     expect(readShadowStatus().lastBuild).toMatchObject({ complete: true, filesRead: 2 })
-  }, { timeout: 10_000 })
+  }, { timeout: 30_000 })
   expect(readShadowStatus().lastBuild?.progress).toMatchObject({
     mode: 'keeping-up', filesRead: 2, filesRemaining: 0, bytesRemaining: 0,
   })
