@@ -14,7 +14,7 @@ import { claude, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers
 import { stat } from 'node:fs/promises'
 import { addDay, rangeTurnFacts, statusDay, type StatusDay } from './archive/status-days.js'
 import { emptyEntry, emptySlice, aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKey, dateKeyInTz } from './day-aggregator.js'
-import { aggregateModelEfficiency, buildRetryTax, finishModelEfficiency, type MutableModelEfficiency } from './model-efficiency.js'
+import { accumulateModelEfficiency, efficiencyPartialOf, finishEfficiency, mergeModelEfficiency, type MutableModelEfficiency } from './model-efficiency.js'
 import { aggregateModels, bySeen, sessionOrder, type Seen, type SessionOrder } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes, type ModelTaskTurns } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage } from './workflow-insights.js'
@@ -2601,23 +2601,13 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Sessions summed from day facts carry no turns; their turn facts come from the same days.
   const turnFacts = archiveDays && scanProjects.some(p => p.sessions.some(s => s.archive)) ? rangeTurnFacts(archiveDays, scanRange) : undefined
   const turnProjects = turnFacts ? otherProviders(scanProjects) : scanProjects
-  let effMap = aggregateModelEfficiency(turnProjects)
-  if (turnFacts) {
-    const sums = new Map<string, MutableModelEfficiency>(effMap)
-    for (const [model, claude] of Object.entries(turnFacts.efficiency)) {
-      const into = { ...sums.get(model) ?? { model } } as Record<string, number | string>
-      for (const [key, value] of Object.entries(claude)) into[key] = ((into[key] as number | undefined) ?? 0) + (value as number)
-      sums.set(model, into as MutableModelEfficiency)
-    }
-    effMap = finishModelEfficiency(sums.values())
-  }
-  currentData.modelEfficiency = [...effMap.entries()].map(([name, eff]) => ({
-    name,
-    costPerEdit: eff.costPerEditUSD,
-    oneShotRate: eff.oneShotRate,
-  }))
-
-  const retryTax = buildRetryTax(effMap.values())
+  // Claude sessions summed from day facts carry their edit counters there, not on turns.
+  const efficiencyOfTurns = accumulateModelEfficiency(turnProjects.flatMap(project => project.sessions))
+  const efficiency = finishEfficiency(turnFacts
+    ? mergeModelEfficiency(efficiencyOfTurns, efficiencyPartialOf(turnFacts.efficiency as Record<string, Omit<MutableModelEfficiency, 'model'>>))
+    : efficiencyOfTurns)
+  currentData.modelEfficiency = efficiency.modelEfficiency
+  const retryTax = efficiency.retryTax
 
   currentData.topSessions = foldedSessionRows(mergeProjectSplits(scanProjects)).map(row => ({
     project: friendlyProject(row.summary),
@@ -2666,36 +2656,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   const identities = identitySplit(scanProjects)
   if (identities) currentData.identities = identities
 
-  // Routing waste: find cheapest reliable model (≥90% 1-shot, ≥5 edits),
-  // then compute how much each pricier model overpaid.
-  const reliableModels = [...effMap.values()]
-    .filter(m => m.oneShotRate !== null && m.oneShotRate >= 90 && m.editTurns >= 5
-      && (m.costPerEditUSD ?? 0) >= 0.01)
-    .sort((a, b) => (a.costPerEditUSD ?? Infinity) - (b.costPerEditUSD ?? Infinity))
-  const baseline = reliableModels[0]
-  const routingWasteByModel = baseline
-    ? [...effMap.values()]
-        .filter(m => m.model !== baseline.model && m.editTurns > 0 && (m.costPerEditUSD ?? 0) > (baseline.costPerEditUSD ?? 0))
-        .map(m => {
-          const counterfactual = m.editTurns * (baseline.costPerEditUSD ?? 0)
-          return {
-            name: m.model,
-            costPerEdit: m.costPerEditUSD ?? 0,
-            editTurns: m.editTurns,
-            actualUSD: m.editCostUSD,
-            counterfactualUSD: counterfactual,
-            savingsUSD: m.editCostUSD - counterfactual,
-          }
-        })
-        .filter(m => m.savingsUSD > 0)
-        .sort((a, b) => b.savingsUSD - a.savingsUSD)
-    : []
-  const routingWaste = {
-    totalSavingsUSD: routingWasteByModel.reduce((s, m) => s + m.savingsUSD, 0),
-    baselineModel: baseline?.model ?? '',
-    baselineCostPerEdit: baseline?.costPerEditUSD ?? 0,
-    byModel: routingWasteByModel.slice(0, 5),
-  }
+  const routingWaste = efficiency.routingWaste
 
   const breakdowns: BreakdownArrays = {
     // Telemetry-only inputs: the model x task cross and session lengths, which
