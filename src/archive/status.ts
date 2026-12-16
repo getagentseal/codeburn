@@ -270,7 +270,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     const parts = new Map<string, SessionPart[]>()
     const add = (id: number, part: SessionPart, date: string) => {
       const path = active.get(id)!.path
-      parts.set(path, [...parts.get(path) ?? [], Array.isArray(part) ? part : { complex: true, date }])
+      parts.set(path, [...parts.get(path) ?? [], Array.isArray(part) ? part : { ...part, date }])
     }
     const select = db.prepare('SELECT date, source_id, first_turn, facts FROM status_sessions WHERE date BETWEEN $from AND $to ORDER BY date, source_id, first_turn')
     const one = db.prepare('SELECT date, source_id, first_turn, facts FROM status_sessions WHERE source_id=$id AND date BETWEEN $from AND $to ORDER BY date, first_turn')

@@ -15,7 +15,7 @@ type Stored = Omit<SessionSummary, 'turns' | 'archive'>
 export type SessionRun = { cwd?: string; first: number; last: number; session: Stored; facts: PartFacts }
 /// A source's runs on one day, or complex when a turn crosses midnight or folders.
 /// A read names the day of a complex part.
-export type SessionPart = SessionRun[] | { complex: true; date?: string }
+export type SessionPart = SessionRun[] | { complex: true; date?: string; pr?: PrFacts }
 type PartFacts = {
   output: SessionFacts['output']
   basis: CostBasisSums
@@ -35,13 +35,21 @@ function emptySavings(): NonNullable<Savings> {
   return { total: 0, calls: 0, byModel: Object.create(null), byProvider: Object.create(null) }
 }
 
+function prFacts(turns: ClassifiedTurn[]): PrFacts | undefined {
+  const pr: PrFacts = {}
+  for (const turn of turns) {
+    if (turn.prRefs?.length) pr.refs = true
+    if (!pr.cmds && turn.assistantCalls.some(call => callCommands(call).some(cmd => pushes(cmd).length || ghPrCommands(cmd).length))) pr.cmds = true
+  }
+  return Object.keys(pr).length ? pr : undefined
+}
+
 function partFacts(session: SessionSummary): PartFacts {
   const facts: PartFacts = {
     output: sessionBillableOutput(session), basis: costBasisSums([]), prompts: 0, corrections: 0, files: Object.create(null),
     start: session.turns[0]?.timestamp, branches: [],
     run: { firstTs: session.firstTimestamp, lastTs: session.lastTimestamp, cost: 0, calls: 0 },
   }
-  const pr: PrFacts = {}
   let branch: string | null = null
   for (const turn of session.turns) {
     if (turn.gitBranch) branch = turn.gitBranch
@@ -50,11 +58,6 @@ function partFacts(session: SessionSummary): PartFacts {
         ?? facts.branches[facts.branches.push({ branch, cost: 0, calls: 0 }) - 1]!
       row.cost += turn.assistantCalls.reduce((sum, call) => sum + call.costUSD, 0)
       row.calls += behavioralCallCount(turn.assistantCalls)
-    }
-    if (turn.prRefs?.length) pr.refs = true
-    if (pr.prompt === undefined) {
-      const text = turn.userMessage.replace(/\s+/g, ' ').trim()
-      if (text.length >= 80) pr.prompt = text.slice(0, 160)
     }
     const message = turn.userMessage
     if (message && message.trim()) {
@@ -65,7 +68,6 @@ function partFacts(session: SessionSummary): PartFacts {
     for (const call of turn.assistantCalls) {
       facts.run.cost += call.costUSD
       facts.run.calls += behavioralCallWeight(call)
-      if (!pr.cmds && callCommands(call).some(cmd => pushes(cmd).length || ghPrCommands(cmd).length)) pr.cmds = true
       if (facts.edit === undefined && call.tools.some(tool => EDIT_TOOLS.has(tool))) facts.edit = call.timestamp
       for (const step of call.toolSequence ?? []) for (const use of step) {
         if (!EDIT_TOOLS.has(use.tool) || !use.file) continue
@@ -90,7 +92,8 @@ function partFacts(session: SessionSummary): PartFacts {
       provider.savingsUSD += call.savingsUSD
     }
   }
-  if (Object.keys(pr).length) facts.pr = pr
+  const pr = prFacts(session.turns)
+  if (pr) facts.pr = pr
   return facts
 }
 
@@ -107,7 +110,6 @@ function addBranches(into: BranchFacts[], from: BranchFacts[] | undefined) {
 function addPr(into: PrFacts, from: PrFacts | undefined) {
   if (from?.refs) into.refs = true
   if (from?.cmds) into.cmds = true
-  if (into.prompt === undefined && from?.prompt !== undefined) into.prompt = from.prompt
 }
 
 /// Splits a source's session by the day and folder of its calls. `cwds` holds
@@ -132,7 +134,10 @@ export function sessionParts(
     groups.set(days[0]!, runs)
   }
   const parts = new Map<string, SessionPart>()
-  for (const day of complex) parts.set(day, { complex: true })
+  for (const day of complex) {
+    const pr = prFacts(turns.filter(turn => turn.assistantCalls.some(call => dateOf(call.timestamp) === day)))
+    parts.set(day, { complex: true, ...(pr ? { pr } : {}) })
+  }
   for (const [day, runs] of groups) {
     if (complex.has(day)) continue
     parts.set(day, runs.map(({ turns, ...run }) => {

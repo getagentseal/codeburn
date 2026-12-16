@@ -89,6 +89,7 @@ import type {
   JournalEntry,
   ParsedApiCall,
   ParsedTurn,
+  PrFacts,
   ProjectSummary,
   SessionLineage,
   SessionSummary,
@@ -7422,54 +7423,65 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
 const flatRuns = new WeakMap<SessionPart[], SessionRun[] | null>()
 const mergedRuns = new WeakMap<SessionRun[], Map<string, ReturnType<typeof mergeParts>>>()
 
-const PROMPT_WINDOW_MS = 15 * 60 * 1000
 const CWD_WINDOW_MS = 6 * 60 * 60 * 1000
 
-/// Sources whose turns PR attribution reads (the PR set): PR links or refs, a push
-/// or `gh pr` command, child agents of those, and sessions cross-provider
-/// correlation could link to them by launch prompt or folder. The prompt and
-/// folder tests are looser than correlation's own, which still decides on the
-/// decoded turns. Both copies of a session id join when one does.
+/// Sources whose turns PR attribution reads (the PR set): a push or `gh pr`
+/// command, and every source that is or may become PR-linked: PR links, refs or
+/// spawn PR sets, child agents of linked sources, and sessions folder correlation
+/// could link (a looser test than correlation's own, which still decides on the
+/// decoded turns). Launch-prompt correlation never links a Claude session to a
+/// Claude launch, and a non-Claude launch is caught after correlation. Both copies
+/// of a session id join when one does.
 function prSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[]>, complex: Map<string, SessionPart[]>, range?: DateRange): Set<string> {
   const sources = archive.sources()
   type Span = { first: number; last: number }
   const spans = new Map<string, Span>()
+  const facts = new Map<string, PrFacts[]>()
   const runSpan = (runs: SessionRun[], first = Infinity, last = -Infinity) => ({
     first: Math.min(first, ...runs.map(run => Date.parse(run.facts.run.firstTs))),
     last: Math.max(last, ...runs.map(run => Date.parse(run.facts.run.lastTs))),
   })
-  for (const [path, runs] of prebuilt) spans.set(path, runSpan(runs))
+  for (const [path, runs] of prebuilt) {
+    spans.set(path, runSpan(runs))
+    facts.set(path, runs.flatMap(run => run.facts.pr ? [run.facts.pr] : []))
+  }
   // A complex day is known only by its date, or not at all for older rows.
   const dayMs = (date: string | undefined, end: boolean) => date
     ? new Date(`${date}T${end ? '23:59:59.999' : '00:00:00'}`).getTime()
     : end ? range?.end.getTime() ?? Infinity : range?.start.getTime() ?? -Infinity
   for (const [path, parts] of complex) {
     let span = { first: Infinity, last: -Infinity }
+    const pr: PrFacts[] = []
     for (const part of parts) {
-      span = Array.isArray(part) ? runSpan(part, span.first, span.last)
-        : { first: Math.min(span.first, dayMs(part.date, false)), last: Math.max(span.last, dayMs(part.date, true)) }
+      if (Array.isArray(part)) {
+        span = runSpan(part, span.first, span.last)
+        pr.push(...part.flatMap(run => run.facts.pr ? [run.facts.pr] : []))
+      } else {
+        span = { first: Math.min(span.first, dayMs(part.date, false)), last: Math.max(span.last, dayMs(part.date, true)) }
+        if (part.pr) pr.push(part.pr)
+      }
     }
     spans.set(path, span)
+    facts.set(path, pr)
   }
   const paths = [...spans.keys()]
   const id = (path: string) => basename(path, '.jsonl')
-  const R = new Set<string>()
+  const has = (path: string, key: keyof PrFacts) => facts.get(path)!.some(pr => pr[key] !== undefined)
+  const linked = new Set<string>()
   for (const path of paths) {
     const { file, carry } = sources.get(path) ?? {}
-    const runs = prebuilt.get(path)
-    if (complex.has(path) || file?.prLinks?.length || (carry?.spawnPrSets && Object.keys(carry.spawnPrSets).length)
-      || runs?.some(run => run.facts.pr?.refs || run.facts.pr?.cmds)) R.add(path)
+    if (file?.prLinks?.length || Object.values(carry?.spawnPrSets ?? {}).some(set => set.length) || has(path, 'refs')) linked.add(path)
   }
   const cwd = (path: string) => {
     const dir = sources.get(path)?.file.workingDirectory?.trim()
     return dir ? dir.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : undefined
   }
-  for (let size = -1; size !== R.size;) {
-    size = R.size
+  for (let size = -1; size !== linked.size;) {
+    size = linked.size
     const parents = new Set<string>()
     const children = new Set<string>()
     const windows = new Map<string, Span>()
-    for (const path of R) {
+    for (const path of linked) {
       parents.add(id(path))
       for (const agent of Object.values(sources.get(path)?.file.agentSpawnLinks ?? {})) children.add(`agent-${agent}`)
       const dir = cwd(path)
@@ -7478,36 +7490,31 @@ function prSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[]>, comple
       const held = windows.get(dir)
       windows.set(dir, held ? { first: Math.min(held.first, span.first), last: Math.max(held.last, span.last) } : { ...span })
     }
-    const evidence = [...R].map(path => spans.get(path)!)
     for (const path of paths) {
-      if (R.has(path)) continue
-      const file = sources.get(path)?.file
-      const parent = file?.parentSessionId
+      if (linked.has(path)) continue
+      const parent = sources.get(path)?.file.parentSessionId
       if ((parent && parents.has(parent)) || children.has(id(path))) {
-        R.add(path)
+        linked.add(path)
         continue
       }
       if (parent) continue
       const span = spans.get(path)!
-      const prompt = prebuilt.get(path)?.some(run => run.facts.pr?.prompt !== undefined)
-      if (prompt && evidence.some(e => span.first >= e.first - PROMPT_WINDOW_MS && span.first <= e.last + PROMPT_WINDOW_MS)) {
-        R.add(path)
-        continue
-      }
       const dir = cwd(path)
       const window = dir && windows.get(dir)
-      if (window && span.first <= window.last + CWD_WINDOW_MS && span.last >= window.first - CWD_WINDOW_MS) R.add(path)
+      if (window && span.first <= window.last + CWD_WINDOW_MS && span.last >= window.first - CWD_WINDOW_MS) linked.add(path)
     }
   }
+  const R = new Set([...linked, ...paths.filter(path => has(path, 'cmds'))])
   const touched = new Set([...R].map(id))
   for (const path of paths) if (touched.has(id(path))) R.add(path)
+  if (process.env['CODEBURN_VERBOSE'] === '1') process.stderr.write(`codeburn: archive PR set linked=${linked.size} commands=${R.size - linked.size}\n`)
   return R
 }
 
 /// Sources a turnless read decodes: turns that cross midnight or folders, runs an
 /// account switch falls inside, and the PR set.
 async function decodeSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[]>, complex: Map<string, SessionPart[]>, range?: DateRange) {
-  const decode = prSet(archive, prebuilt, complex, range)
+  const decode = new Set([...prSet(archive, prebuilt, complex, range), ...complex.keys()])
   const log = await readIdentityLog().catch(() => null)
   if (log?.entries.length) {
     const pseudo = archive.files.flatMap(({ filePath, source }) => {
