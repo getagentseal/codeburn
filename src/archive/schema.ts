@@ -99,7 +99,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 11
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -265,6 +265,18 @@ export const migrateV9 = `
   PRAGMA user_version = 10;
 `
 
+const accountsTable = `
+  CREATE TABLE accounts (
+    account TEXT PRIMARY KEY,
+    email TEXT,
+    first_seen TEXT,
+    last_seen TEXT
+  ) WITHOUT ROWID;`
+
+export const migrateV10 = `${accountsTable}
+  PRAGMA user_version = 11;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -359,6 +371,6 @@ export const schema = `
     cacheReadTokens INTEGER NOT NULL,
     cacheWriteTokens INTEGER NOT NULL,
     PRIMARY KEY (provider, date)
-  ) WITHOUT ROWID;
+  ) WITHOUT ROWID;${accountsTable}
   PRAGMA user_version = ${SCHEMA_VERSION};
 `

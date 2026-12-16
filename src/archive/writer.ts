@@ -159,7 +159,7 @@ export class ArchiveWriter {
     }
   }
 
-  finish(complete: boolean, discoveryOrder?: string[], pending = new Map<string, Coverage>()) {
+  finish(complete: boolean, discoveryOrder?: string[], pending = new Map<string, Coverage>(), emails = new Map<string, string>()) {
     let reordered = false
     const rank = this.db.prepare('UPDATE sources SET ordinal=$ordinal WHERE id=$id')
     const paths = new Set(discoveryOrder)
@@ -205,6 +205,14 @@ export class ArchiveWriter {
       from: value.affectedFrom, through: value.affectedThrough, reason: value.reason })
     this.rowsWritten.source_coverage = compact.size
     this.rowsWritten.state = Number(result.changes)
+    // An email learned once is kept after the account signs out.
+    this.db.prepare(`
+      INSERT INTO accounts (account, email, first_seen, last_seen)
+      SELECT account, (SELECT value FROM json_each($emails) WHERE key=account), min(timestamp), max(timestamp)
+      FROM calls WHERE account IS NOT NULL GROUP BY account
+      ON CONFLICT(account) DO UPDATE SET email=coalesce(excluded.email, accounts.email),
+        first_seen=excluded.first_seen, last_seen=excluded.last_seen
+    `).run({ emails: JSON.stringify(Object.fromEntries(emails)) })
     this.file.flush()
     // Even an unchanged scan advances the shadow boundary without changing logical row counts.
     this.db.prepare(`UPDATE state SET step_started_at=$started, step_completed_at=$completed
