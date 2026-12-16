@@ -148,8 +148,19 @@ it.each(['before', 'during', 'archive'])('skips a sample when inputs move (%s)',
 it('hot reloads read mode, builds after fallback, then samples the first and tenth archive replies', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('m', 10, now)))
+  const checks = join(process.env.HOME!, 'readiness-checks')
+  writeFileSync(checks, '')
   const tamper = `
     if (process.argv[2] === 'serve') {
+      // Readiness is checked on a timer after the writer exits; the test waits for that check instead of racing it.
+      const sqlite = process.getBuiltinModule('node:sqlite')
+      const { appendFileSync } = process.getBuiltinModule('node:fs')
+      sqlite.DatabaseSync = class extends sqlite.DatabaseSync {
+        close() {
+          if (/ at (async )?checkArchiveReadiness /.test(new Error().stack)) appendFileSync(${JSON.stringify(checks)}, 'checked\\n')
+          return super.close()
+        }
+      }
       // This test follows the archive path, so the helper never sees its session cache as complete.
       const { syncBuiltinESMExports } = await import('node:module')
       const promises = process.getBuiltinModule('fs/promises')
@@ -187,6 +198,7 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
     configure(true)
     expect((await request()).calls).toBe(1)
     await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 10_000 })
+    await vi.waitFor(() => expect(readFileSync(checks, 'utf8')).toContain('checked'), { timeout: 10_000 })
     expect(archive('shadow')).toMatchObject({
       enabled: true, readEnabled: true, read: { answered: 0, fallbacksByReason: { 'archive-missing': 1 } },
     })
