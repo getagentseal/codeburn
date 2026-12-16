@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { appendFileSync, chmodSync, closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { expect, it, vi } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath } from '../src/archive/database.js'
@@ -91,7 +92,8 @@ it.each(Object.keys(breaks))('answers from the old path over %s, then sets it as
   const since = new Date().toISOString()
   const reading = await timed({})
   const total = (times: number[]) => times.reduce((sum, ms) => sum + ms, 0)
-  expect(total(reading)).toBeLessThan(total(off) * 1.5 + 300)
+  // A Windows runner starts the background step's child several times slower, and the requests share its cores.
+  expect(total(reading)).toBeLessThan(total(off) * 1.5 + (process.platform === 'win32' ? 1500 : 300))
 
   // The logs grow, as they do between steps.
   appendFileSync(file('a'), jsonl(prompt('late', new Date().toISOString()), reply('late', 9, new Date().toISOString())))
@@ -146,7 +148,18 @@ it.each(['a truncated database', 'a database with a wrong header'])('removes %s 
   expect(existsSync(dirname(archivePath()))).toBe(false)
 })
 
-// A folder that refuses changes stands in for Windows, where a file another process holds open cannot be moved or deleted.
+/// Keeps the archive's files where they are until the returned release runs. Windows
+/// will not move or delete a file SQLite holds open, and has no folder modes; a
+/// folder that refuses changes stands in for that elsewhere.
+function pinned(folder: string): () => void {
+  if (process.platform === 'win32') {
+    const db = new DatabaseSync(archivePath())
+    return () => db.close()
+  }
+  chmodSync(folder, 0o500)
+  return () => chmodSync(folder, 0o700)
+}
+
 it('leaves a broken archive in place while its files cannot be moved, and moves it on the next step', async () => {
   await loadPricing()
   writeLogs()
@@ -154,10 +167,10 @@ it('leaves a broken archive in place while its files cannot be moved, and moves 
   breaks['a database with a wrong header']![0]()
   const folder = dirname(archivePath())
   const before = hashes(folder, archiveFiles())
-  chmodSync(folder, 0o500)
+  const release = pinned(folder)
   try {
     await expect(buildArchive()).rejects.toThrow(/not a database/)
-  } finally { chmodSync(folder, 0o700) }
+  } finally { release() }
   expect(asideFolders()).toEqual([])
   expect(hashes(folder, archiveFiles())).toEqual(before)
   expect(await buildArchive()).toMatchObject({ complete: true, setAside: { reason: 'not-a-database' } })
@@ -170,11 +183,11 @@ it('removes nothing while the archive folder cannot be moved away, then removes 
   expect((await buildArchive()).complete).toBe(true)
   const folder = dirname(archivePath())
   const before = hashes(folder, readdirSync(folder))
-  chmodSync(dirname(folder), 0o500)
+  const release = process.platform === 'win32' ? pinned(folder) : pinned(dirname(folder))
   let refused
   try {
     refused = cli('archive', 'remove', '--format', 'json')
-  } finally { chmodSync(dirname(folder), 0o700) }
+  } finally { release() }
   expect(refused.status).toBe(1)
   expect(refused.stderr).toMatch(/in use/)
   expect(hashes(folder, readdirSync(folder))).toEqual(before)
