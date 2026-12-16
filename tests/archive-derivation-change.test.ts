@@ -1,23 +1,28 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { defaultAdapter } from '../src/archive/adapter.js'
-import { archivePath, openSqlite } from '../src/archive/database.js'
+import { buildArchive } from '../src/archive/build.js'
+import { archivePath, openSqlite, readSnapshot } from '../src/archive/database.js'
 import { FILTER_VERSION } from '../src/archive/filter.js'
-import { derivationKey } from '../src/archive/writer.js'
+import { derivationKey, derivationParts } from '../src/archive/writer.js'
+import { storedCallCost } from '../src/archive/reprice.js'
+import { getCodeburnCacheDir } from '../src/cache-dir.js'
 import { getConfigFilePath, readConfig } from '../src/config.js'
-import { applyPricingConfig } from '../src/models.js'
+import { applyPricingConfig, CACHE_SCHEMA_VERSION, loadPricing } from '../src/models.js'
 import { clearSessionCache, withArchiveRead } from '../src/parser.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
-import { archiveFixture } from './fixtures/archive.js'
-import { alignNumbers, menubarFixture, rounded, shapes, statusRequest, turnless, type Period } from './helpers/menubar-equality.js'
+import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+import { alignNumbers, menubarFixture, payloadPair, periods, rounded, shapes, statusRequest, turnless, type Period } from './helpers/menubar-equality.js'
 
 const file = archiveFixture()
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers()
   applyPricingConfig({})
+  rmSync(join(getCodeburnCacheDir(), 'litellm-pricing.json'), { force: true })
+  await loadPricing()
 })
 
 const reads: Array<[string[], Period]> = [[shapes.all, 'today'], [shapes.all, 'month'], [shapes.desktop, '30days']]
@@ -115,4 +120,96 @@ it('answers every poll through the rebuilds after a price change and then a filt
   const refiltered = await pollThroughRebuild(repriced)
   expect(refiltered.sourcesReread).toBeGreaterThan(0)
   expect(refiltered.sourcesReread).toBe(refiltered.filesRead)
+}, 120_000)
+
+/** Every row of every table that holds a cost or a cost sum. */
+function costRows() {
+  return readSnapshot(archivePath(), db => Object.fromEntries(['calls', 'days', 'status_turns', 'status_sessions', 'status_days'].map(table => [table,
+    db.prepare(`SELECT * FROM ${table}`).all()
+      .map(row => JSON.stringify(row, (_, value) => value instanceof Uint8Array ? Buffer.from(value).toString('base64') : value)).sort()])))
+}
+
+async function menubarPayloads() {
+  const result: Record<string, unknown> = {}
+  for (const [name, argv] of Object.entries(shapes)) {
+    for (const period of periods) {
+      const pair = await payloadPair(argv, period)
+      expect(pair.actual, `${name} ${period}`).toEqual(pair.expected)
+      result[`${name} ${period}`] = pair.actual
+    }
+  }
+  return result
+}
+
+it('reprices from stored token counts when only prices change, equal to a fresh build at the new prices', async () => {
+  // An advisor iteration's row carries its message's one-hour writes and web searches, so its line prices it.
+  const advised = reply('advised', 60, '2026-04-10T09:05:00Z')
+  Object.assign(advised.message.usage, {
+    cache_creation: { ephemeral_1h_input_tokens: 300 }, server_tool_use: { web_search_requests: 2 },
+    iterations: [{ type: 'advisor_message', model: 'claude-opus-4-5', input_tokens: 500, output_tokens: 40, cache_creation_input_tokens: 100 }],
+  })
+  writeFileSync(file('advised'), jsonl({ ...prompt('advised'), sessionId: 'advised' }, { ...advised, sessionId: 'advised' }))
+  await menubarFixture(file)
+  const advisor = readSnapshot(archivePath(), db => db.prepare("SELECT * FROM calls WHERE model='claude-opus-4-5'").get()!)
+  expect(storedCallCost(advisor as never)).not.toBe(advisor.cost)
+  const before = costRows()
+  const parts = derivationParts()
+  // A price refresh: the live price list now charges twice as much for the fixture's Claude model.
+  writeFileSync(join(getCodeburnCacheDir(), 'litellm-pricing.json'), JSON.stringify({ version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: {
+    'claude-sonnet-4-5': { inputCostPerToken: 6e-6, outputCostPerToken: 3e-5, cacheWriteCostPerToken: 7.5e-6, cacheReadCostPerToken: 6e-7,
+      webSearchCostPerRequest: 0.01, fastMultiplier: 1, cacheWriteCostIsExplicit: true },
+    'claude-opus-4-5': { inputCostPerToken: 1e-5, outputCostPerToken: 5e-5, cacheWriteCostPerToken: 1.25e-5, cacheReadCostPerToken: 1e-6,
+      webSearchCostPerRequest: 0.02, fastMultiplier: 1, cacheWriteCostIsExplicit: true },
+  } }))
+  await loadPricing()
+  expect(derivationParts().map((part, index) => part === parts[index])).toEqual(parts.map((_, index) => index !== 4))
+
+  const repriced = await buildArchive()
+  expect(repriced).toMatchObject({ complete: true, filesRead: 0, repriced: true })
+  // Facts are not read again from the frames: only costs move.
+  expect(repriced.rowsWritten.calls).toBe(0)
+  const after = costRows()
+  expect(after.calls).not.toEqual(before.calls)
+  const payloads = await menubarPayloads()
+
+  rmSync(dirname(archivePath()), { recursive: true })
+  expect(await buildArchive()).toMatchObject({ complete: true })
+  expect(costRows()).toEqual(after)
+  expect(await menubarPayloads()).toEqual(payloads)
+}, 120_000)
+
+it('derives every fact again on a price change when a stored call does not price back from its columns', async () => {
+  await menubarFixture(file)
+  const db = openSqlite(archivePath(), false)
+  try {
+    // A cost the stored columns cannot give back, in an archive whose calls were never checked.
+    db.exec("UPDATE calls SET cost=cost+1 WHERE rowid=(SELECT min(rowid) FROM calls WHERE provider='claude'); UPDATE state SET unpriceable_calls=NULL")
+  } finally { db.close() }
+  writeFileSync(file('later'), jsonl({ ...prompt('later'), sessionId: 'later' }))
+  await buildArchive()
+  expect(readSnapshot(archivePath(), db => db.prepare("SELECT unpriceable_calls AS n FROM state WHERE provider='claude'").get()!.n)).toBe(1)
+
+  writeFileSync(join(getCodeburnCacheDir(), 'litellm-pricing.json'), JSON.stringify({ version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: {} }))
+  await loadPricing()
+  const rebuilt = await buildArchive()
+  expect(rebuilt).not.toHaveProperty('repriced')
+  expect(rebuilt.rowsWritten.calls).toBeGreaterThan(0)
+  expect(readSnapshot(archivePath(), db => db.prepare("SELECT unpriceable_calls AS n FROM state WHERE provider='claude'").get()!.n)).toBe(0)
+}, 120_000)
+
+it('leaves the key unset when a call no longer prices during a price change, so the next step derives everything', async () => {
+  await menubarFixture(file)
+  const db = openSqlite(archivePath(), false)
+  try {
+    // A second row on a line that translates to one call: its line cannot price it.
+    const columns = db.prepare("SELECT group_concat(name) AS names FROM pragma_table_info('calls')").get()!.names
+    db.exec(`INSERT INTO calls (${columns}) SELECT ${columns} FROM calls WHERE rowid=(SELECT min(rowid) FROM calls WHERE provider='claude')`)
+  } finally { db.close() }
+  writeFileSync(join(getCodeburnCacheDir(), 'litellm-pricing.json'), JSON.stringify({ version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: {} }))
+  await loadPricing()
+  expect(await buildArchive()).toMatchObject({ repriced: true })
+  expect(readSnapshot(archivePath(), db => db.prepare("SELECT derivation_key AS key FROM state WHERE provider='claude'").get()!.key)).toBeNull()
+  const next = await buildArchive()
+  expect(next).not.toHaveProperty('repriced')
+  expect(next.rowsWritten.calls).toBeGreaterThan(0)
 }, 120_000)

@@ -67,6 +67,7 @@ async function buildStep(maxSeconds: number, adapter: ArchiveAdapter, onProgress
       seconds: 0,
       complete: paths.length === skipped || !expired(),
       errors,
+      ...(writer.repricing ? { repriced: true } : {}),
     }
     let endSource: ((ok: boolean) => void) | undefined
     if (result.complete) {

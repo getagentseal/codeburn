@@ -11,7 +11,7 @@ import { StatusProjection } from '../src/archive/projection.js'
 import { ClaudeTranslator } from '../src/archive/translate.js'
 import { verify } from '../src/archive/verify.js'
 import { readArchiveStatus } from '../src/archive/status.js'
-import { archivePath, openSqlite, rows } from '../src/archive/database.js'
+import { archivePath, openSqlite, openWriter, rows } from '../src/archive/database.js'
 import { FrameReader, frameGeneration } from '../src/archive/frame-file.js'
 import type { FrameRow } from '../src/archive/schema.js'
 import { getConfigFilePath } from '../src/config.js'
@@ -377,3 +377,28 @@ it('keeps a blob another source still references when one source is read again, 
   try { expect(handle.prepare('SELECT count(*) AS n FROM blobs').get()!.n).toBe(0) } finally { handle.close() }
   expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
 }, 120_000)
+
+it('leaves no text of a deleted fact row in the database file, in the row page or in overflow pages', async () => {
+  writeFileSync(file(), jsonl(prompt('hello'), reply('hi')))
+  expect((await buildArchive()).complete).toBe(true)
+  const path = archivePath()
+  const short = 'marker-' + createHash('sha256').update('short').digest('hex').slice(0, 24)
+  const long = ('marker-long-' + createHash('sha256').update('long').digest('hex')).repeat(400)
+  const columns = ['provider', 'source_id', 'session_id', 'turn_number', 'frame_id', 'position', 'filter_version', 'translator_version', 'path']
+  const writer = (sql: string) => {
+    const { db } = openWriter(path)
+    try {
+      db.exec(sql)
+      db.exec('COMMIT')
+    } finally {
+      db.close()
+    }
+  }
+  const values = (text: string) => `'claude', (SELECT min(id) FROM sources), 's', 0, (SELECT min(id) FROM frames), 999, 0, 0, '${text}'`
+  writer(`INSERT INTO tool_uses (${columns.join(', ')}) VALUES (${values(short)}), (${values(long)})`)
+  const bytes = () => [path, `${path}-wal`].filter(existsSync).map(name => readFileSync(name).toString('latin1')).join('')
+  expect(bytes()).toContain(short)
+  writer(`DELETE FROM tool_uses WHERE path IN ('${short}', '${long}')`)
+  expect(bytes()).not.toContain(short)
+  expect(bytes()).not.toContain(long.slice(0, 64))
+})

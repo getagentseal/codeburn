@@ -100,7 +100,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 17
+export const SCHEMA_VERSION = 18
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -335,6 +335,13 @@ export const migrateV16 = `
   PRAGMA user_version = 17;
 `
 
+/** The key's parts let a price change be told apart; a NULL check means no call was checked yet. */
+export const migrateV18 = `
+  ALTER TABLE state ADD COLUMN derivation_parts TEXT;
+  ALTER TABLE state ADD COLUMN unpriceable_calls INTEGER;
+  PRAGMA user_version = 18;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -433,4 +440,5 @@ export const schema = `
   ) WITHOUT ROWID;${accountsTable}
   ${migrateV13}
   ${migrateV16}
+  ${migrateV18}
 `

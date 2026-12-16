@@ -5,7 +5,7 @@ import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameReader, frameGeneration, FrameWriter } from './frame-file.js'
-import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, migrateV16, statusTables, SCHEMA_VERSION, schema, tablesBefore, type FrameRow } from './schema.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, migrateV16, migrateV18, statusTables, SCHEMA_VERSION, schema, tablesBefore, type FrameRow } from './schema.js'
 
 function backfillLastStoredAt(db: DatabaseSync, path: string) {
   const reader = new FrameReader(path, frameGeneration(db))
@@ -121,7 +121,8 @@ export function openWriter(path: string, foreignKeys = true) {
     // this one away within a second.
     db.exec(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}; PRAGMA busy_timeout = ${WRITER_WAIT_MS}`)
     validate(db, path)
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA temp_store = FILE; BEGIN IMMEDIATE')
+    // FAST would leave the text of deleted overflow pages in the file; ON zeroes those too.
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA temp_store = FILE; BEGIN IMMEDIATE')
     const version = validate(db, path)
     const created = version === 0
     if (created) {
@@ -163,6 +164,8 @@ export function openWriter(path: string, foreignKeys = true) {
           db.exec(migrateV13)
         }
         db.exec(migrateV16)
+        if (!has('state', 'derivation_parts')) db.exec(migrateV18)
+        else db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
       }
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
