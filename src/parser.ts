@@ -6473,8 +6473,16 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     }
   }
 
-  type Launch = { atMs: number; provider: string; refs: string[]; commands: string[] }
+  // A launch's commands are normalized only when a candidate's window reaches
+  // it; most launches are never compared.
+  type Launch = { atMs: number; provider: string; refs: string[]; call: ParsedApiCall; commands?: string[] }
   const launches: Launch[] = []
+  const hasCommand = (call: ParsedApiCall): boolean =>
+    (call.toolSequence ?? []).some(step => step.some(tool => typeof tool.command === 'string' && /\S/.test(tool.command)))
+  const commandsOf = (launch: Launch): string[] => launch.commands ??= (launch.call.toolSequence ?? [])
+    .flat()
+    .map(tool => typeof tool.command === 'string' ? normalizedPrompt(tool.command) : '')
+    .filter(command => command.length > 0)
   for (const [session, evidenceRefs] of evidence) {
     // A native PR-linked session's session-level union is NOT the active PR at
     // its beginning; only a range-start seed or a turn ref establishes that.
@@ -6485,13 +6493,9 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
       if (turn.prRefs?.length) active = turn.prRefs
       if (active.length === 0) continue
       for (const call of turn.assistantCalls) {
-        const commands = (call.toolSequence ?? [])
-          .flat()
-          .map(tool => typeof tool.command === 'string' ? normalizedPrompt(tool.command) : '')
-          .filter(command => command.length > 0)
-        if (commands.length === 0) continue
+        if (!hasCommand(call)) continue
         const atMs = Date.parse(call.timestamp || turn.timestamp)
-        if (Number.isFinite(atMs)) launches.push({ atMs, provider: call.provider, refs: active, commands })
+        if (Number.isFinite(atMs)) launches.push({ atMs, provider: call.provider, refs: active, call })
       }
     }
   }
@@ -6515,20 +6519,24 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     return lo
   }
   for (const session of candidates) {
-    const provider = summaryProvider(session)
-    const prompt = session.turns
-      .map(t => normalizedPrompt(t.userMessage))
-      .find(text => text.length >= PROMPT_MIN)
-    if (!prompt) continue
-    const prefix = prompt.slice(0, PROMPT_PREFIX)
     const startedMs = Date.parse(session.firstTimestamp)
     if (!Number.isFinite(startedMs)) continue
+    const from = firstLaunchAtOrAfter(startedMs - LAUNCH_WINDOW_MS)
+    if (from === launches.length || launches[from]!.atMs - startedMs > LAUNCH_WINDOW_MS) continue
+    const provider = summaryProvider(session)
+    let prompt: string | undefined
+    for (const turn of session.turns) {
+      const text = normalizedPrompt(turn.userMessage)
+      if (text.length >= PROMPT_MIN) { prompt = text; break }
+    }
+    if (!prompt) continue
+    const prefix = prompt.slice(0, PROMPT_PREFIX)
     const refSets = new Map<string, string[]>()
-    for (let i = firstLaunchAtOrAfter(startedMs - LAUNCH_WINDOW_MS); i < launches.length; i++) {
+    for (let i = from; i < launches.length; i++) {
       const launch = launches[i]!
       if (launch.atMs - startedMs > LAUNCH_WINDOW_MS) break
       if (launch.provider === provider) continue
-      if (!launch.commands.some(command => command.includes(prefix))) continue
+      if (!commandsOf(launch).some(command => command.includes(prefix))) continue
       refSets.set(launch.refs.slice().sort().join('\0'), launch.refs)
     }
     if (refSets.size === 1) {
