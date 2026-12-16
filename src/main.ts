@@ -2406,6 +2406,30 @@ program
   })
 
 program
+  .command('history-archive [mode]')
+  .description('Answer the menu bar and desktop from the local history archive, which is faster on a long history (experimental, off by default). Modes: on, off. Off keeps the archive on disk.')
+  .option('--format <format>', 'Output format: text, json', 'text')
+  .action(async (mode?: string, opts?: { format?: string }) => {
+    const format = opts?.format ?? 'text'
+    assertFormat(format, ['text', 'json'], 'history-archive')
+    if (mode !== undefined && mode !== 'on' && mode !== 'off') {
+      console.error(`\n  Usage: codeburn history-archive [on|off] (got: ${mode})\n`)
+      process.exitCode = 1
+      return
+    }
+    const { historyArchiveSetting, formatBytes } = await import('./archive/setting.js')
+    const { on, bytes } = await historyArchiveSetting(mode)
+    if (format === 'json') {
+      console.log(JSON.stringify({ on, bytes }))
+      return
+    }
+    console.log(`\n  History archive: ${on ? 'on' : 'off (default)'}`)
+    console.log(`  Size on disk: ${formatBytes(bytes)}`)
+    console.log(on ? '  Turn off with: codeburn history-archive off' : '  Turn on with: codeburn history-archive on')
+    console.log(`  Config: ${getConfigFilePath()}\n`)
+  })
+
+program
   .command('plan [action] [id]')
   .description('Show or configure a subscription plan for overage tracking')
   .option('--format <format>', 'Output format: text or json', 'text')
