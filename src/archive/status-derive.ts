@@ -63,7 +63,7 @@ function toolIds(entries: JournalEntry[]) {
   return ids
 }
 
-function affectsTurn(entry: JournalEntry) {
+export function affectsTurn(entry: JournalEntry) {
   return entry.type === 'assistant' || entry.type === 'pr-link' || !!claudePrompt(entry)
 }
 

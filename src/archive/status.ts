@@ -9,13 +9,13 @@ import {
 } from '../parser.js'
 import type { CachedTurn, FileFingerprint } from '../session-cache.js'
 import { archiveChangeNumber, sourceFingerprint } from '../shadow/memo.js'
-import type { ClassifiedTurn, DateRange } from '../types.js'
+import type { ClassifiedTurn, DateRange, JournalEntry } from '../types.js'
 import { dateOf, parseCursor, readRanges, type Cursor } from './coverage.js'
 import { archivePath, openSnapshot } from './database.js'
 import { StatusInputs } from './projection.js'
 import { readStep } from './shadow.js'
 import type { StatusDay } from './status-days.js'
-import { classify, decodeDetail, sourceDays, statusProjector, type SourceStatus } from './status-derive.js'
+import { affectsTurn, classify, decodeDetail, sourceDays, statusProjector, type SourceStatus } from './status-derive.js'
 import { readStatusDays } from './status-facts.js'
 import { derivationKey } from './writer.js'
 
@@ -153,7 +153,9 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
         onLine: line => addLiveLine(transcript, line, tracker.lastCompleteLineOffset),
       }, false)
       if (!tail || tracker.lastCompleteLineOffset !== size) return { reason: 'partial-tail' }
-      if (tail.some(entry => dateOf(entry.timestamp) !== today)) return { reason: 'historical-tail' }
+      // Some record kinds carry no timestamp and never start, end or price a turn.
+      const dated = (entry: JournalEntry) => entry.timestamp !== undefined || affectsTurn(entry)
+      if (tail.some(entry => dated(entry) && dateOf(entry.timestamp) !== today)) return { reason: 'historical-tail' }
       const after = statSync(path)
       if (after.dev !== dev || after.ino !== ino || after.size !== size || after.mtimeMs !== mtimeMs) {
         return { reason: 'source-changed' }

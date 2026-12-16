@@ -106,6 +106,19 @@ it('answers a large subagent reply priced on its logged output estimate', async 
   expect(actual).toEqual(await parseClaudeFileFull(file(), new Set()))
 })
 
+it('answers a current-day tail that holds records without a timestamp', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('a', now), reply('a', 8, now)))
+  await buildArchive()
+  appendFileSync(file(), jsonl({ type: 'data-flow-records', records: [{ kind: 'example' }] }, prompt('b', now), reply('b', 9, now)))
+  const result = await readArchiveStatus([file()])
+  if ('reason' in result) throw new Error(result.reason)
+  const { fingerprint, ...actual } = result.files.get(file())!
+  expect(actual).toEqual(await parseClaudeFileFull(file(), new Set()))
+  appendFileSync(file(), jsonl({ ...reply('c', 5), timestamp: undefined }))
+  expect(await readArchiveStatus([file()])).toEqual({ reason: 'historical-tail' })
+})
+
 it('rejects historical tails, partial writes, replacements, stale derivations and a moving prior day', async () => {
   const path = file()
   expect(await readArchiveStatus([path])).toEqual({ reason: 'archive-missing' })
