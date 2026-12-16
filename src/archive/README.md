@@ -184,7 +184,7 @@ trimming or redaction changed a parser input. Version 9 stores the
 classifier's reading of a prompt before redaction beside the redacted text.
 Bump that version when changing the stored projection. Version 14 recreates
 the status tables, which version 13 held in an earlier layout; the next build
-fills them from stored frames.
+fills them from stored frames. Version 15 adds `status_sessions` the same way.
 
 Archives written while this work lived on separate branches used versions 6
 to 10 for different steps. After version 5 a build therefore adds each
@@ -233,6 +233,25 @@ so every status checks the current snapshot and returns a full answer.
 Optimization scans need the original transcripts. Those requests, combined
 scope, terminal output, future dates and other provider selections take the
 normal path.
+
+### Periods from day facts
+
+A menu bar status for Claude alone with `--no-timeline --no-optimize`, no
+project, config or day filter and fewer than two identities reads no turns.
+`status_sessions` holds, per source, day and batch, the session's runs: the
+consecutive turns of that day in one folder, each summed like the parser's
+session summary, with the facts its turn readers need (billable output, cost
+basis, prompts and corrections after the first, the first turn and first edit,
+edited files, local-model savings). A read sums a source's runs in turn order
+and places each run by its folder with the session path's rule, so a period
+gets the same projects, primary slices and session rows. A turn over midnight
+or across folders marks its days complex; such a source is read from its
+turns. Model efficiency, model tasks and tools come from the day facts.
+
+Sources untouched today keep their sums per period, keyed by their cursor and
+stored metadata, so a step or tail that touched only today recomputes only
+those sources. The helper answers these statuses itself and answers the other
+periods ahead while idle; it does not start the normal-path child for them.
 
 Workers save compact entries and tool and session metadata alongside each
 frame. Small projections are JSON text. Larger projections use the frame
