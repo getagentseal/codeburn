@@ -13,7 +13,7 @@ import { readCacheOnDisk } from './fixtures/session-cache-io.js'
 
 const file = archiveFixture()
 // Each helper starts its build in a child through tsx, which a loaded Windows runner takes many seconds to start.
-vi.setConfig({ testTimeout: 60_000 })
+vi.setConfig({ testTimeout: 120_000 })
 // A comparison runs after its reply is on the wire.
 const compared = { timeout: 10_000 }
 const today = new Date().toISOString().slice(0, 10)
@@ -123,7 +123,7 @@ async function helper(quiet = false, fixedClock = false) {
 async function built(filesRead = 1) {
   await vi.waitFor(() => {
     expect(readShadowStatus().lastBuild).toMatchObject({ complete: true, filesRead })
-  }, { timeout: 30_000 })
+  }, { timeout: 75_000 })
 }
 
 it('does no archive work by default and picks up both changes to the setting without a restart', async () => {

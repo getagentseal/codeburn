@@ -101,10 +101,11 @@ it.each(Object.keys(breaks))('answers from the old path over %s, then sets it as
   appendFileSync(file('a'), jsonl(prompt('late', new Date().toISOString()), reply('late', 9, new Date().toISOString())))
   const serve = await startServe()
   try {
+    // The step runs in a child through tsx, which a loaded Windows runner can take most of a minute to start and finish.
     await vi.waitFor(async () => {
       const last = readShadowStatus().lastBuild
       expect(last && last.time > since && last.complete && !last.progress?.filesRemaining, JSON.stringify(last)).toBe(true)
-    }, { timeout: 30_000, interval: 200 })
+    }, { timeout: 75_000, interval: 200 })
     expect(readShadowStatus().lastBuild).toMatchObject({ setAside: { reason } })
     for (const period of periods) {
       same((await serve.request(menubarArgs(period))).output.current, normal(period), `${name} rebuilt ${period}`)
@@ -127,7 +128,7 @@ it.each(Object.keys(breaks))('answers from the old path over %s, then sets it as
   expect(command.stderr + command.stdout).not.toContain(process.env.HOME!)
   expect(asideFolders()).toHaveLength(2)
   expectClean(dirname(file()))
-}, 120_000)
+}, 200_000)
 
 it('leaves a whole archive alone and sets nothing aside', async () => {
   await loadPricing()
