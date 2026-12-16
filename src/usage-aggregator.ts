@@ -132,13 +132,12 @@ export const sessionRowsBuilt = () => rowsBuilt
 function compactRowsOf(projects: ProjectSummary[]): CompactSessionRow[] {
   return projects.flatMap(summary => {
     const key = `${summary.project}\u0000${summary.projectPath}`
-    let fresh: ReturnType<typeof aggregateSessions> | undefined
-    return summary.sessions.map((session, i) => {
+    return summary.sessions.map(session => {
       const template = unchangedTemplate(session)
       let row = template && settledRows.get(template)?.get(key)
       if (!row) {
         rowsBuilt++
-        row = (fresh ??= aggregateSessions([summary]))[i]!
+        row = aggregateSessions([{ ...summary, sessions: [session] }])[0]!
         if (template) {
           const byProject = settledRows.get(template) ?? new Map()
           byProject.set(key, row)
