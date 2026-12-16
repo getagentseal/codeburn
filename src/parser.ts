@@ -7,7 +7,7 @@ import { performance } from 'node:perf_hooks'
 import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines } from './fs-utils.js'
 import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, speedPriceIsEstimated, promptTokensOf, findUnpricedModels, hasPriceDiscounts } from './models.js'
-import { resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
+import { agentDescriptionAt, prSessionKey, resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
 import { applyCodexSessionNames } from './codex-session-index.js'
 import { applyClaudeIdentities, identityDecodeSessions, identityLogPath, observeClaudeIdentities, readIdentityLog } from './claude-identity.js'
 import { normalizeContentBlocks, flatSlice, flatString } from './content-utils.js'
@@ -6198,6 +6198,7 @@ export function mergeProjectSplits(projects: ProjectSummary[]): ProjectSummary[]
       : buildSessionSummary(base.sessionId, base.projectSplit!.primaryProject, turns, base.mcpInventory, base.source)
     carryLinkageFields(session, base)
     delete session.projectSplit
+    mergedSlices.set(session, slices)
     if (base.prRefsAtRangeStart?.length) session.prRefsAtRangeStart = base.prRefsAtRangeStart
     const links = new Set(slices.flatMap(s => s.prLinks ?? []))
     if (links.size) session.prLinks = [...links].sort()
@@ -6516,6 +6517,89 @@ function assignCorrelatedPrs(
   if (session.turns[0] && !session.turns[0].prRefs?.length) session.turns[0].prRefs = refs
 }
 
+type Launch = { atMs: number; provider: string; refs: string[]; call: ParsedApiCall; commands?: string[] }
+type CwdAnchor = { refs: string[]; startMs: number; endMs: number }
+type CorrelatedLinks = { refs: string[]; source: 'working-directory' | 'launcher-prompt' } | null
+/// What one correlation decided: the launches and folder anchors any other
+/// session is matched against, the links of every candidate, and the sub-agent
+/// side files it read.
+type Correlation = { launches: Launch[]; anchors: Map<string, Map<string, CwdAnchor>>; links: Map<SessionSummary, CorrelatedLinks>; descriptions: Map<string, string> }
+
+const PROMPT_PREFIX = 160
+const PROMPT_MIN = 80
+const LAUNCH_WINDOW_MS = 15 * 60 * 1000
+const CWD_WINDOW_PAD_MS = 6 * 60 * 60 * 1000
+
+const hasCommand = (call: ParsedApiCall): boolean =>
+  (call.toolSequence ?? []).some(step => step.some(tool => typeof tool.command === 'string' && /\S/.test(tool.command)))
+// A launch's commands are normalized only when a candidate's window reaches
+// it; most launches are never compared.
+const commandsOf = (launch: Launch): string[] => launch.commands ??= (launch.call.toolSequence ?? [])
+  .flat()
+  .map(tool => typeof tool.command === 'string' ? normalizedPrompt(tool.command) : '')
+  .filter(command => command.length > 0)
+
+function firstLaunchAtOrAfter(launches: Launch[], atMs: number): number {
+  let lo = 0
+  let hi = launches.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (launches[mid]!.atMs < atMs) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+/// The one PR set whose launch command carries this candidate's opening prompt.
+function promptLinks(session: SessionSummary, launches: Launch[]): string[] | undefined {
+  const startedMs = Date.parse(session.firstTimestamp)
+  if (!Number.isFinite(startedMs)) return undefined
+  const from = firstLaunchAtOrAfter(launches, startedMs - LAUNCH_WINDOW_MS)
+  if (from === launches.length || launches[from]!.atMs - startedMs > LAUNCH_WINDOW_MS) return undefined
+  const provider = summaryProvider(session)
+  let prompt: string | undefined
+  for (const turn of session.turns) {
+    const text = normalizedPrompt(turn.userMessage)
+    if (text.length >= PROMPT_MIN) { prompt = text; break }
+  }
+  if (!prompt) return undefined
+  const prefix = prompt.slice(0, PROMPT_PREFIX)
+  const refSets = new Map<string, string[]>()
+  for (let i = from; i < launches.length; i++) {
+    const launch = launches[i]!
+    if (launch.atMs - startedMs > LAUNCH_WINDOW_MS) break
+    if (launch.provider === provider) continue
+    if (!commandsOf(launch).some(command => command.includes(prefix))) continue
+    refSets.set(launch.refs.slice().sort().join('\0'), launch.refs)
+  }
+  return refSets.size === 1 ? [...refSets.values()][0]! : undefined
+}
+
+/// The folder anchor an evidence session with these refs adds, if any.
+function anchorOf(session: SessionSummary, evidenceRefs: readonly string[]): { cwd: string; refs: string[]; startMs: number; endMs: number } | undefined {
+  const cwd = normalizedWorkingDirectory(session.workingDirectory)
+  if (!cwd || evidenceRefs.length !== 1) return undefined
+  const startMs = Date.parse(session.firstTimestamp)
+  const endMs = Date.parse(session.lastTimestamp)
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return undefined
+  return { cwd, refs: evidenceRefs.slice().sort(), startMs, endMs }
+}
+
+/// The one PR set an exact folder shares with this session's working stretch.
+function folderLinks(session: SessionSummary, refsByCwd: Map<string, Map<string, CwdAnchor>>): string[] | undefined {
+  if (session.prLinks?.length || session.parentSessionId) return undefined
+  const cwd = normalizedWorkingDirectory(session.workingDirectory)
+  if (!cwd) return undefined
+  const sets = refsByCwd.get(cwd)
+  if (sets?.size !== 1) return undefined
+  const anchor = [...sets.values()][0]!
+  const sessionStart = Date.parse(session.firstTimestamp)
+  const sessionEnd = Date.parse(session.lastTimestamp)
+  if (!Number.isFinite(sessionStart) || !Number.isFinite(sessionEnd)) return undefined
+  if (sessionEnd < anchor.startMs - CWD_WINDOW_PAD_MS || sessionStart > anchor.endMs + CWD_WINDOW_PAD_MS) return undefined
+  return anchor.refs
+}
+
 /**
  * Correlate saved sessions across AI providers without timestamp guessing.
  *
@@ -6525,14 +6609,42 @@ function assignCorrelatedPrs(
  *
  * Timestamps only narrow prompt comparisons for performance; they can never
  * create attribution. Conflicting PR evidence is deliberately left unassigned.
+ *
+ * Inside an archive read, a correlation over the same kept sessions is reused:
+ * the rest are matched one by one against its launches and folder anchors.
  */
 export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): void {
+  const archived = archiveReads.getStore() !== undefined
+  const memo = archived ? prMemoKey(projects, correlationReads) : undefined
+  const held = memo && correlations.get(memo.key)
+  if (memo && held) {
+    correlations.delete(memo.key)
+    if (!sharesPrKey(memo.loose, held.keys) && descriptionsHold(held.descriptions) && reapplyCorrelation(projects, held)) {
+      correlations.set(memo.key, held)
+      return
+    }
+  }
+  if (archived) correlationsBuilt++
+  const keys = memo && prKeysOf(projects, correlationKeyed)
+  const correlation = correlate(projects)
+  if (!memo || !keys || sharesPrKey(memo.loose, keys)) return
+  const links = new Map<SessionSummary, CorrelatedLinks>()
+  for (const [session, link] of correlation.links) {
+    const template = settledTemplates.get(session)
+    if (template) links.set(template, link)
+  }
+  while (correlations.size >= PR_MEMOS) correlations.delete(correlations.keys().next().value!)
+  correlations.set(memo.key, { ...correlation, links, keys })
+}
+
+function correlate(projects: ProjectSummary[]): Correlation {
   const sessions = projects.flatMap(p => p.sessions)
   const linked = sessions.filter(s => s.prLinks?.length)
   // Claude sidechains retain their existing fold semantics. They may provide
   // evidence for a tool they launched, but must not become standalone PR rows.
   const candidates = sessions.filter(s => !s.prLinks?.length && !s.parentSessionId)
   const evidence = new Map<SessionSummary, string[]>(linked.map(s => [s, s.prLinks!]))
+  const descriptions = new Map<string, string>()
 
   // Resolve Claude's native parent->sidechain linkage as evidence without
   // mutating the child. This lets a Codex/Gemini/etc. review launched inside a
@@ -6548,7 +6660,7 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     if (bucket) bucket.push(s)
     else unlinkedByAgentId.set(s.agentId, [s])
   }
-  for (const resolved of resolveSubagentAttribution(mergeProjectSplits(projects), false).values()) {
+  for (const resolved of resolveSubagentAttribution(mergeProjectSplits(projects), false, descriptions).values()) {
     for (const child of resolved) {
       // A multi-PR spawn set is valid for folding the child's own cost, but is
       // too broad to identify which PR an independently saved nested review was
@@ -6559,16 +6671,7 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     }
   }
 
-  // A launch's commands are normalized only when a candidate's window reaches
-  // it; most launches are never compared.
-  type Launch = { atMs: number; provider: string; refs: string[]; call: ParsedApiCall; commands?: string[] }
   const launches: Launch[] = []
-  const hasCommand = (call: ParsedApiCall): boolean =>
-    (call.toolSequence ?? []).some(step => step.some(tool => typeof tool.command === 'string' && /\S/.test(tool.command)))
-  const commandsOf = (launch: Launch): string[] => launch.commands ??= (launch.call.toolSequence ?? [])
-    .flat()
-    .map(tool => typeof tool.command === 'string' ? normalizedPrompt(tool.command) : '')
-    .filter(command => command.length > 0)
   for (const [session, evidenceRefs] of evidence) {
     // A native PR-linked session's session-level union is NOT the active PR at
     // its beginning; only a range-start seed or a turn ref establishes that.
@@ -6586,49 +6689,16 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     }
   }
 
-  const PROMPT_PREFIX = 160
-  const PROMPT_MIN = 80
-  const LAUNCH_WINDOW_MS = 15 * 60 * 1000
   // Sorted once so each candidate scans only the launches inside its own
   // window instead of the whole array. Launch order is not observable: the
   // match set is collapsed into a Map keyed by the sorted ref list, and
   // assignCorrelatedPrs re-sorts what it is handed.
   launches.sort((a, b) => a.atMs - b.atMs)
-  const firstLaunchAtOrAfter = (atMs: number): number => {
-    let lo = 0
-    let hi = launches.length
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      if (launches[mid]!.atMs < atMs) lo = mid + 1
-      else hi = mid
-    }
-    return lo
-  }
   for (const session of candidates) {
-    const startedMs = Date.parse(session.firstTimestamp)
-    if (!Number.isFinite(startedMs)) continue
-    const from = firstLaunchAtOrAfter(startedMs - LAUNCH_WINDOW_MS)
-    if (from === launches.length || launches[from]!.atMs - startedMs > LAUNCH_WINDOW_MS) continue
-    const provider = summaryProvider(session)
-    let prompt: string | undefined
-    for (const turn of session.turns) {
-      const text = normalizedPrompt(turn.userMessage)
-      if (text.length >= PROMPT_MIN) { prompt = text; break }
-    }
-    if (!prompt) continue
-    const prefix = prompt.slice(0, PROMPT_PREFIX)
-    const refSets = new Map<string, string[]>()
-    for (let i = from; i < launches.length; i++) {
-      const launch = launches[i]!
-      if (launch.atMs - startedMs > LAUNCH_WINDOW_MS) break
-      if (launch.provider === provider) continue
-      if (!commandsOf(launch).some(command => command.includes(prefix))) continue
-      refSets.set(launch.refs.slice().sort().join('\0'), launch.refs)
-    }
-    if (refSets.size === 1) {
-      assignCorrelatedPrs(session, [...refSets.values()][0]!, 'launcher-prompt')
-      if (session.prLinks?.length) evidence.set(session, session.prLinks)
-    }
+    const refs = promptLinks(session, launches)
+    if (!refs) continue
+    assignCorrelatedPrs(session, refs, 'launcher-prompt')
+    if (session.prLinks?.length) evidence.set(session, session.prLinks)
   }
 
   // Prompt-linked sessions become valid cwd anchors too. Attribute only when an
@@ -6643,16 +6713,11 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
   // (129 of 131 sessions, ~$7.4K direct, observed on real data). The rule's
   // charter is "a tool session launched around PR work in this checkout",
   // which is inherently a same-working-stretch claim.
-  const CWD_WINDOW_PAD_MS = 6 * 60 * 60 * 1000
-  type CwdAnchor = { refs: string[]; startMs: number; endMs: number }
   const refsByCwd = new Map<string, Map<string, CwdAnchor>>()
   for (const [session, evidenceRefs] of evidence) {
-    const cwd = normalizedWorkingDirectory(session.workingDirectory)
-    if (!cwd || evidenceRefs.length !== 1) continue
-    const startMs = Date.parse(session.firstTimestamp)
-    const endMs = Date.parse(session.lastTimestamp)
-    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue
-    const refs = evidenceRefs.slice().sort()
+    const anchor = anchorOf(session, evidenceRefs)
+    if (!anchor) continue
+    const { cwd, refs, startMs, endMs } = anchor
     const key = refs.join('\0')
     const sets = refsByCwd.get(cwd) ?? new Map<string, CwdAnchor>()
     const existing = sets.get(key)
@@ -6662,18 +6727,156 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     refsByCwd.set(cwd, sets)
   }
   for (const session of sessions) {
-    if (session.prLinks?.length || session.parentSessionId) continue
-    const cwd = normalizedWorkingDirectory(session.workingDirectory)
-    if (!cwd) continue
-    const sets = refsByCwd.get(cwd)
-    if (sets?.size !== 1) continue
-    const anchor = [...sets.values()][0]!
-    const sessionStart = Date.parse(session.firstTimestamp)
-    const sessionEnd = Date.parse(session.lastTimestamp)
-    if (!Number.isFinite(sessionStart) || !Number.isFinite(sessionEnd)) continue
-    if (sessionEnd < anchor.startMs - CWD_WINDOW_PAD_MS || sessionStart > anchor.endMs + CWD_WINDOW_PAD_MS) continue
-    assignCorrelatedPrs(session, anchor.refs, 'working-directory')
+    const refs = folderLinks(session, refsByCwd)
+    if (refs) assignCorrelatedPrs(session, refs, 'working-directory')
   }
+  const links = new Map<SessionSummary, CorrelatedLinks>()
+  for (const session of candidates) {
+    links.set(session, session.prLinks?.length ? { refs: session.prLinks, source: session.prAttributionSource as 'working-directory' | 'launcher-prompt' } : null)
+  }
+  return { launches, anchors: refsByCwd, links, descriptions }
+}
+
+// Correlations over kept sessions, by what they read; the ones used last.
+const correlations = new Map<string, Correlation & { keys: Set<string> }>()
+const PR_MEMOS = 12
+let correlationsBuilt = 0
+let correlationsMatchedAlone = 0
+/// Correlations an archive read ran in full, and sessions it matched alone against a kept one, for tests of what a read recomputes.
+export const correlationCounts = () => ({ built: correlationsBuilt, matchedAlone: correlationsMatchedAlone })
+
+/// A PR memo key: the tags of every kept session and anchor in walk order, and
+/// the loose sessions besides them. Undefined when a loose session or an anchor
+/// is one `relevant` picks, since its result could change with it.
+export function prMemoKey(projects: ProjectSummary[], relevant: (session: SessionSummary) => boolean): { key: string; loose: SessionSummary[] } | undefined {
+  const parts: string[] = []
+  const loose: SessionSummary[] = []
+  for (const project of projects) {
+    const tags: string[] = []
+    for (const session of project.sessions) {
+      const tag = prMemoTag(session)
+      if (tag !== undefined) tags.push(tag)
+      else if (relevant(session)) return undefined
+      else loose.push(session)
+    }
+    for (const anchor of project.subagentAnchors ?? []) {
+      const tag = prMemoTag(anchor)
+      if (tag === undefined) return undefined
+      tags.push(`a${tag}`)
+    }
+    if (tags.length) parts.push(tags.join(','))
+  }
+  return { key: parts.join(';'), loose }
+}
+
+/// The keys of the sessions `keyed` picks and of every anchor: a loose session
+/// sharing one would make that key ambiguous to sub-agent folding.
+export function prKeysOf(projects: ProjectSummary[], keyed: (session: SessionSummary) => boolean): Set<string> {
+  const keys = new Set<string>()
+  for (const project of projects) {
+    for (const session of project.sessions) if (keyed(session)) keys.add(keptPrKey(session))
+    for (const anchor of project.subagentAnchors ?? []) keys.add(keptPrKey(anchor))
+  }
+  return keys
+}
+
+export const sharesPrKey = (loose: SessionSummary[], keys: Set<string>): boolean => loose.some(session => keys.has(prSessionKey(session)))
+
+// Correlation reads a session's links, parent, split and key, and an agent id
+// matches a resolved child; a session with none of these is only a candidate.
+const correlationKeyed = (session: SessionSummary): boolean => !!(session.prLinks?.length || session.parentSessionId || session.projectSplit)
+const correlationReads = (session: SessionSummary): boolean => correlationKeyed(session) || !!session.agentId
+
+const prKeys = new WeakMap<SessionSummary, string>()
+function keptPrKey(session: SessionSummary): string {
+  const template = settledTemplates.get(session)
+  if (!template) return prSessionKey(session)
+  let key = prKeys.get(template)
+  if (key === undefined) prKeys.set(template, key = prSessionKey(template))
+  return key
+}
+
+/// Applies a kept correlation: kept sessions take the links it gave them, the
+/// rest are matched alone against its launches and anchors. False, with nothing
+/// changed, when a session matched alone would become a folder anchor itself.
+function reapplyCorrelation(projects: ProjectSummary[], held: Correlation): boolean {
+  const plan: Array<[SessionSummary, string[], 'working-directory' | 'launcher-prompt']> = []
+  let alone = 0
+  for (const project of projects) for (const session of project.sessions) {
+    if (session.prLinks?.length || session.parentSessionId) continue
+    const template = settledTemplates.get(session)
+    if (template) {
+      const link = held.links.get(template)
+      if (link === undefined) return false
+      if (link) plan.push([session, link.refs, link.source])
+      continue
+    }
+    alone++
+    const prompt = promptLinks(session, held.launches)
+    if (prompt) {
+      if (anchorOf(session, [...new Set(prompt)])) return false
+      plan.push([session, prompt, 'launcher-prompt'])
+      continue
+    }
+    const folder = folderLinks(session, held.anchors)
+    if (folder) plan.push([session, folder, 'working-directory'])
+  }
+  for (const [session, refs, source] of plan) assignCorrelatedPrs(session, refs, source)
+  correlationsMatchedAlone += alone
+  return true
+}
+
+// Side files already checked by this archive read, by path.
+const checkedDescriptions = new WeakMap<ArchiveRead, Map<string, string>>()
+/// Whether every sub-agent side file a kept result read still says the same;
+/// each file is checked once per archive read.
+export function descriptionsHold(descriptions: Map<string, string>): boolean {
+  const read = archiveReads.getStore()
+  let checked = read && checkedDescriptions.get(read)
+  if (read && !checked) checkedDescriptions.set(read, checked = new Map())
+  for (const [path, description] of descriptions) {
+    let now = checked?.get(path)
+    if (now === undefined) {
+      now = agentDescriptionAt(path)
+      checked?.set(path, now)
+    }
+    if (now !== description) return false
+  }
+  return true
+}
+
+const prMemoIds = new WeakMap<SessionSummary, number>()
+let nextPrMemoId = 0
+// Each split session merged only from kept slices, by the slices it came from.
+const mergedSlices = new WeakMap<SessionSummary, SessionSummary[]>()
+
+/// A tag naming everything PR correlation and attribution read from this
+/// session, while it is a kept settled slice (as handed out, or with the links
+/// correlation gave it) or a split merged from kept slices; undefined otherwise.
+export function prMemoTag(session: SessionSummary): string | undefined {
+  const template = settledTemplates.get(session)
+  if (template) {
+    let id = prMemoIds.get(template)
+    if (id === undefined) prMemoIds.set(template, id = nextPrMemoId++)
+    if (session.prLinks === template.prLinks && session.prAttributionSource === template.prAttributionSource
+      && session.turns[0]?.prRefs === template.turns[0]?.prRefs) return String(id)
+    return `${id}${JSON.stringify([session.prLinks ?? null, session.prAttributionSource ?? null, session.turns[0]?.prRefs ?? null])}`
+  }
+  const slices = mergedSlices.get(session)
+  if (!slices) return undefined
+  const tags: string[] = []
+  for (const slice of slices) {
+    const tag = prMemoTag(slice)
+    if (tag === undefined) return undefined
+    tags.push(tag)
+  }
+  return `m(${tags.join(',')})`
+}
+
+export const insideArchiveRead = (): boolean => archiveReads.getStore() !== undefined
+
+export function releasePrMemos(): void {
+  correlations.clear()
 }
 
 export function filterProjectsByIdentity(projects: ProjectSummary[], hashes: string[]): ProjectSummary[] {
@@ -7697,6 +7900,7 @@ export const settledSlicesBuilt = () => settledBuilt
 export function releaseSettledSlices(): void {
   clearTimeout(settledIdle)
   settledFiles.clear()
+  releasePrMemos()
 }
 
 async function settledMemo(archive: ArchiveRead, dateRange: DateRange | undefined, modeOf: (path: string) => string): Promise<SettledMemo> {

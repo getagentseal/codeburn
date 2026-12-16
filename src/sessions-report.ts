@@ -835,6 +835,9 @@ export function sessionIdentity(session: SessionSummary): string {
   return `${providerSessionKey(session)}${KEY_SEP}${sessionFingerprint(session)}`
 }
 
+/// The provider + id key attribution indexes parents, children and duplicates by.
+export const prSessionKey = (session: SessionSummary): string => providerSessionKey(session)
+
 /// Index every sidechain (subagent) session by the parent that spawned it, keyed
 /// by provider + `parentSessionId`. A child whose parent is absent from the scan
 /// is never looked up, so it stays a standalone orphan.
@@ -865,6 +868,9 @@ function agentDescriptionOf(session: SessionSummary, seen?: Map<string, string>)
   seen?.set(path, description)
   return description
 }
+
+/// The description a sub-agent side file holds now, as attribution reads it.
+export const agentDescriptionAt = (path: string): string => readAgentDescription(path)
 
 function readAgentDescription(path: string): string {
   try {
@@ -1239,14 +1245,15 @@ export type PrAttribution = { rows: PrRow[]; totals: PrTotals }
 /// once and read both. Rows carry ATTRIBUTED cost/calls and ARE summable; `approx`
 /// marks legacy even-split rows; `models`/`categories` are the attributed
 /// breakdowns. Sorted by cost, descending.
-export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
+///
+/// `descriptions` collects each sub-agent side file this read, by path.
+export function buildPrAttribution(projects: ProjectSummary[], descriptions = new Map<string, string>()): PrAttribution {
   const byUrl = new Map<string, {
     cost: number; savingsUSD: number; calls: number; approx: boolean
     legacyCost: number
     sessions: Set<string>; ownSessions: Set<string>; foldedRuns: number; firstStarted: string; lastEnded: string
     models: Map<string, number>; categories: Map<string, number>
   }>()
-  const descriptions = new Map<string, string>()
   const attribution = resolveSubagentAttribution(projects, true, descriptions)
   const signals = new Map<string, PrSignals>()
   const sig = (url: string): PrSignals => {
@@ -1552,6 +1559,17 @@ function turnSignals(session: SessionSummary, sessionKey: string, tc: TurnComman
       if (namesPr || mentioned) s.explicit = true
     }
   })
+}
+
+/// Whether scanPrCommands finds a push or a PR state change in this session.
+export function hasPrCommands(session: SessionSummary): boolean {
+  for (const run of storedSignals(session) ?? []) if (run.pushes?.some(push => push.ms !== null) || run.events?.length) return true
+  for (const turn of session.turns) for (const call of turn.assistantCalls) {
+    const cmds = callCommands(call)
+    if (!cmds.length || Number.isNaN(parseMs(call.timestamp))) continue
+    for (const cmd of cmds) if (pushes(cmd).length || ghPrCommands(cmd).some(g => STATE_EVENTS.has(g.verb) && g.number !== undefined)) return true
+  }
+  return false
 }
 
 type PrCommandScan = {

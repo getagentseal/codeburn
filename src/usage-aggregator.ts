@@ -3,7 +3,7 @@ import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCat
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { type PeriodData, type ProviderCost, type BreakdownArrays, type MenubarPayload, type ClaudeConfigSelector, type HydrationState, buildMenubarPayload } from './menubar-json.js'
 import { type SessionCountBasis } from './session-count-label.js'
-import { currentArchiveDays, currentArchiveLive, withArchiveDaysOnly, withArchiveTurnless, parseAllSessions, settledTemplate, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
+import { currentArchiveDays, currentArchiveLive, descriptionsHold, insideArchiveRead, prKeysOf, prMemoKey, sharesPrKey, withArchiveDaysOnly, withArchiveTurnless, parseAllSessions, settledTemplate, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
 type ProjectFilter = (entry: ProjectFilterTarget) => boolean
 
 import { findUnpricedModels, getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getShortModelName, isExpectedFreeModel, billableOutputTokens, modelRowKey, ownValue } from './models.js'
@@ -18,7 +18,7 @@ import { accumulateModelEfficiency, efficiencyPartialOf, finishEfficiency, merge
 import { accModels, aggregateModels, bySeen, finishModels, mergeModels, sessionOrder, type Seen, type SessionOrder } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes, type ModelTaskTurns } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage, accumulateWorkflow, mergeWorkflow, finishWorkflow, type WorkflowPartial } from './workflow-insights.js'
-import { buildPrAttribution, aggregateByBranch, accumulateBranches, mergeBranchPartials, finishBranches, aggregateSessions, foldCompactRows, type BranchPartial, type CompactSessionRow } from './sessions-report.js'
+import { buildPrAttribution, hasPrCommands, type PrAttribution, aggregateByBranch, accumulateBranches, mergeBranchPartials, finishBranches, aggregateSessions, foldCompactRows, type BranchPartial, type CompactSessionRow } from './sessions-report.js'
 import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisSharesOf, costBasisSums, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider, type CostBasisSums } from './session-output.js'
 import { getDateRange } from './cli-date.js'
@@ -222,6 +222,43 @@ export function settledPartial<T>(section: string, split: SettledSplit, build: (
 }
 export function releaseSettledPartials(): void {
   settledPartials.clear()
+  prAttributions.clear()
+}
+
+// PR attributions over kept sessions, by what they read; the ones used last.
+const prAttributions = new Map<string, { attribution: PrAttribution; keys: Set<string>; descriptions: Map<string, string> }>()
+let prAttributionsBuilt = 0
+/// PR attributions an archive read built rather than kept, for tests of what a read recomputes.
+export const prAttributionsBuiltCount = () => prAttributionsBuilt
+
+// Attribution reads a session's links, parent and key, and every push and PR
+// state change; a session with none of these adds nothing to it.
+const attributionKeyed = (session: SessionSummary): boolean => !!(session.prLinks?.length || session.parentSessionId)
+const attributionReads = (session: SessionSummary): boolean => attributionKeyed(session) || !!session.projectSplit || hasPrCommands(session)
+
+/// buildPrAttribution, kept inside an archive read while the sessions it reads
+/// are the same kept slices in the same order and every other session is one
+/// it skips.
+function prAttributionOf(projects: ProjectSummary[]): PrAttribution {
+  const archived = insideArchiveRead()
+  const memo = archived ? prMemoKey(projects, attributionReads) : undefined
+  const held = memo && prAttributions.get(memo.key)
+  if (memo && held) {
+    prAttributions.delete(memo.key)
+    if (!sharesPrKey(memo.loose, held.keys) && descriptionsHold(held.descriptions)) {
+      prAttributions.set(memo.key, held)
+      return held.attribution
+    }
+  }
+  if (archived) prAttributionsBuilt++
+  const descriptions = new Map<string, string>()
+  const attribution = buildPrAttribution(projects, descriptions)
+  if (!memo) return attribution
+  const keys = prKeysOf(projects, attributionKeyed)
+  if (sharesPrKey(memo.loose, keys)) return attribution
+  while (prAttributions.size >= 12) prAttributions.delete(prAttributions.keys().next().value!)
+  prAttributions.set(memo.key, { attribution, keys, descriptions })
+  return attribution
 }
 
 /// The request's walk order, with each kept slice at the place of its copy, so
@@ -2879,7 +2916,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   if (isAllProviders && !effectivelyScoped) {
     if (opts.pullRequests !== false) {
       // One pass yields both rows and totals, so they never disagree.
-      const { rows: prRows, totals: prTotals } = buildPrAttribution(mergedProjects)
+      const { rows: prRows, totals: prTotals } = prAttributionOf(mergedProjects)
       if (prRows.length > 0) {
         currentData.pullRequests = {
           // PRs are user-auditable spend records, so never collapse the tail into
