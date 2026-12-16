@@ -2,6 +2,7 @@ import { expect, vi } from 'vitest'
 import { buildArchive } from '../../src/archive/build.js'
 import { getDateRange, parseDayFlag, parseDaysFlag } from '../../src/cli-date.js'
 import { loadPricing } from '../../src/models.js'
+import { sameNumber } from '../../src/payload-equality.js'
 import { clearSessionCache, withArchiveRead } from '../../src/parser.js'
 import { claudeConfigSourceId } from '../../src/providers/claude.js'
 import { turnlessShape } from '../../src/serve.js'
@@ -48,15 +49,26 @@ export function statusRequest(argv: string[], period: Period = 'today') {
   return { periodInfo, opts }
 }
 
-/// Drops what differs between two runs at the same instant; numbers to 12 digits.
+/// Drops what differs between two runs at the same instant.
 export function rounded(value: unknown): unknown {
-  if (typeof value === 'number') return Number.isInteger(value) ? value : Number(value.toPrecision(12))
   if (Array.isArray(value)) return value.map(rounded)
   if (value && typeof value === 'object') {
     return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'generated' && key !== 'liveSessions')
       .map(([key, inner]) => [key, rounded(inner)]))
   }
   return value
+}
+
+/// `actual` with every number that agrees with `expected` under the payload
+/// rule replaced by the expected one, so `toEqual` applies that rule.
+export function alignNumbers(expected: unknown, actual: unknown): unknown {
+  if (typeof expected === 'number' && typeof actual === 'number') return sameNumber(expected, actual) ? expected : actual
+  if (Array.isArray(expected) && Array.isArray(actual)) return actual.map((inner, i) => alignNumbers(expected[i], inner))
+  if (expected && actual && typeof expected === 'object' && typeof actual === 'object' && !Array.isArray(expected) && !Array.isArray(actual)) {
+    const base = expected as Record<string, unknown>
+    return Object.fromEntries(Object.entries(actual).map(([key, inner]) => [key, alignNumbers(base[key], inner)]))
+  }
+  return actual
 }
 
 /// Whether the status command sums this argv from day facts, as main.ts and serve.ts decide.
@@ -72,7 +84,8 @@ export async function payloadPair(argv: string[], period: Period = 'today', now 
     const expected = await buildMenubarPayloadForRange(periodInfo, opts)
     const actual = await withArchiveRead(() => buildMenubarPayloadForRange(periodInfo, opts), turnless(argv))
     if ('reason' in actual) throw new Error(`archive read declined: ${actual.reason}`)
-    return { expected: rounded(expected), actual: rounded(actual.value) }
+    const normal = rounded(expected)
+    return { expected: normal, actual: alignNumbers(normal, rounded(actual.value)) }
   } finally {
     vi.useRealTimers()
   }

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import pkg from '../../package.json' with { type: 'json' }
 import { toDateString } from '../daily-cache.js'
+import { sameNumber } from '../payload-equality.js'
 import type { ShadowMismatch } from './compare.js'
 
 function comparable(output: string) {
@@ -20,9 +21,7 @@ type Difference = Pick<ShadowMismatch, 'field' | 'archive' | 'product'>
 
 function difference(left: unknown, right: unknown, field: `payload.${string}`, fixed: boolean): Difference | undefined {
   if (left === right) return
-  if (typeof left === 'number' && typeof right === 'number' && !(Number.isInteger(left) && Number.isInteger(right))) {
-    if (Math.abs(left - right) <= 1e-9 * Math.max(1, Math.abs(left), Math.abs(right))) return
-  }
+  if (typeof left === 'number' && typeof right === 'number' && sameNumber(left, right)) return
   if (left && right && typeof left === 'object' && typeof right === 'object' && Array.isArray(left) === Array.isArray(right)) {
     const a = left as Record<string, unknown>
     const b = right as Record<string, unknown>
