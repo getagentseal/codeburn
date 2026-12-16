@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { ArchiveProgress } from '../archive/plan.js'
 import { archivePath, keepPrivate, openSqlite } from '../archive/database.js'
+import type { SetAside } from '../archive/repair.js'
 import type { ShadowMismatch } from './compare.js'
 import { emptyRead, readPendingDeltas, removePending, type ShadowDelta, writeMismatchLines, writePending } from './diagnostics.js'
 
@@ -18,6 +19,8 @@ export type ShadowBuild = {
   complete: boolean
   error?: string
   progress?: ShadowBuildProgress
+  /** A broken archive this build moved aside before building again from the logs. */
+  setAside?: SetAside
 }
 
 type ShadowStatus = ShadowDelta & {
