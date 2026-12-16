@@ -61,8 +61,6 @@ async function main() {
     progressSnapshot = progress
     workRemained = remained
   })
-  // The other tools read from the archive step after Claude, from their stored sessions.
-  await buildArchivedTools(2, true).catch(() => undefined)
   const progressResult = progressSnapshot!
   const bytesRate = result.seconds > 0 ? result.bytesRead / result.seconds : 0
   const shouldContinue = workRemained && progressResult.filesRemaining > 0
@@ -81,6 +79,9 @@ async function main() {
     progress,
     ...'setAside' in result ? { setAside: result.setAside } : {},
   })
+  // The other tools read from the archive step after Claude's build is recorded, so a helper
+  // that checks the cooldown meanwhile sees it, from their stored sessions.
+  await buildArchivedTools(2, true).catch(() => undefined)
   if (shouldContinue) signal('catching-up')
 }
 

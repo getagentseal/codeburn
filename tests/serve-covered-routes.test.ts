@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline'
 import { expect, it } from 'vitest'
 import { buildArchive, buildArchivedTools } from '../src/archive/build.js'
 import { getConfigFilePath } from '../src/config.js'
+import { recordBuild } from '../src/shadow/stats.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
@@ -79,6 +80,9 @@ async function archived() {
   expect((await buildArchive()).complete).toBe(true)
   // Every tool the reads take from the archive is built, as after the helper's first step.
   for (const tool of await buildArchivedTools()) expect(tool.complete, tool.name).toBe(true)
+  // The helper's own step would hold the archive's lock while an ahead answer opens it, and that
+  // answer would fall back to the normal path; this test built the archive itself.
+  recordBuild({ time: now, seconds: 0, filesRead: 1, complete: true })
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
