@@ -185,6 +185,9 @@ classifier's reading of a prompt before redaction beside the redacted text.
 Bump that version when changing the stored projection. Version 14 recreates
 the status tables, which version 13 held in an earlier layout; the next build
 fills them from stored frames. Version 15 adds `status_sessions` the same way.
+Claude filter version 10 redacts credentials given to command-line tools as
+flags (`-u user:password`, `--password value`, `--token value`, the mysql
+family's `-pvalue`, `-p` for sshpass and registry logins).
 
 Archives written while this work lived on separate branches used versions 6
 to 10 for different steps. After version 5 a build therefore adds each
@@ -202,9 +205,13 @@ records without filtering them again. A build then reads every source whose
 active frames an older filter version wrote again from the start, newest
 first, and reports `sourcesReread`. A vanished source keeps its older frames;
 `build`, `stats` and `days` report them as `olderFormat`, and `verify` counts
-older frames whose source still exists in `olderFramesWithLogs`. Verification also decodes superseded
-frames and compares reconstructed checkpoints, pointers and facts with the
-read snapshot.
+older frames whose source still exists in `olderFramesWithLogs`. A superseded
+frame loses its status projection when it is superseded. Each frame lists its
+blob references in its metrics; once no present log is left to read again, a
+build that superseded frames lists the references of frames written before
+that, once, and drops every blob no frame in use references. Verification also
+decodes superseded frames and compares reconstructed checkpoints, pointers and
+facts with the read snapshot.
 
 ## Coverage and archive days
 
