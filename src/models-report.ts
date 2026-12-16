@@ -7,7 +7,7 @@ import { ESTIMATED_COST_LEGEND, formatCost, formatTokens, isEstimatedCost, markE
 import { billableOutputTokens, fallbackRawModelDisplayName, getModelRoute, getRouteById, getShortModelName, modelRowKey, resolveCanonicalModelId, routeSuffix, sanitizeModelForDisplay } from './models.js'
 import { classifyPeak, peakBillingKind } from './peak-hours.js'
 import { getProvider } from './providers/index.js'
-import { CATEGORY_LABELS, type ProjectSummary, type TaskCategory } from './types.js'
+import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCategory } from './types.js'
 
 export type ModelReportRow = {
   provider: string
@@ -84,7 +84,25 @@ export type AggregateOptions = {
   minCost?: number
 }
 
-type Bucket = {
+/// Where in one session a call sits: the session and the call's number in it.
+export type Seen = { session: SessionSummary; call: number }
+
+/// Each session's place in the request's walk order (projects, then their
+/// sessions). Picks that one pass makes by "first seen" use it after a merge.
+export type SessionOrder = Map<SessionSummary, number>
+
+export function sessionOrder(projects: ProjectSummary[]): SessionOrder {
+  const order: SessionOrder = new Map()
+  for (const project of projects) for (const session of project.sessions) if (!order.has(session)) order.set(session, order.size)
+  return order
+}
+
+/// Walk-order comparison of two places; a session outside the order goes last.
+export function bySeen(order: SessionOrder): (a: Seen, b: Seen) => number {
+  return (a, b) => ((order.get(a.session) ?? Infinity) - (order.get(b.session) ?? Infinity)) || a.call - b.call
+}
+
+export type Bucket = {
   provider: string
   model: string
   /// Route id the call recorded (see ParsedApiCall.route); the id shape fills
@@ -102,7 +120,11 @@ type Bucket = {
   listCostUSD: number
   estimatedCostUSD: number
   savingsUSD: number
-  savingsBaselineModel: string
+  /// The first call of each merged part (session and call number), and the
+  /// first baseline a call named in each part. The earliest in walk order
+  /// names the row and supplies its baseline, as one pass would.
+  firstSeen: Seen[]
+  savingsBaselines: Array<Seen & { baseline: string }>
   calls: number
   /// Peak-hours split (#peak-hours): additive per-window cost/calls resolved
   /// from each call's own timestamp, at the stored list rate. peakCostUSD +
@@ -194,15 +216,30 @@ function mergePeakSplit(row: ModelReportRow, bucket: Bucket): void {
 /// comes from the subagent transcript's own `session.agentType`; ordinary
 /// sessions and every non-Claude provider bucket under `'(main)'`.
 export async function aggregateModels(projects: ProjectSummary[], opts: AggregateOptions = {}): Promise<ModelReportRow[]> {
+  return finishModels(accModels(projects, opts), sessionOrder(projects), opts)
+}
+
+/// The per-call sums behind `aggregateModels`, before any row is folded or
+/// ranked. Sums and sets only, so partials over disjoint sessions merge in any
+/// order and `finishModels` of the merge equals one pass over all of them.
+export type ModelsPartial = {
+  buckets: Map<string, Bucket>
+  perModelCategoryCost: Map<ModelKey, Map<CategoryKey, number>>
+  perModelTotalCost: Map<ModelKey, number>
+}
+
+export function accModels(projects: ProjectSummary[], opts: Pick<AggregateOptions, 'byTask' | 'byAgent' | 'taskFilter'> = {}): ModelsPartial {
   const buckets = new Map<string, Bucket>()
   const perModelCategoryCost = new Map<ModelKey, Map<CategoryKey, number>>()
   const perModelTotalCost = new Map<ModelKey, number>()
 
   for (const project of projects) {
     for (const session of project.sessions) {
+      let callNumber = 0
       for (const turn of session.turns) {
         if (opts.taskFilter && turn.category !== opts.taskFilter) continue
         for (const call of turn.assistantCalls) {
+          const seen = { session, call: callNumber++ }
           const provider = call.provider || 'unknown'
           const model = call.model || 'unknown'
           const category: TaskCategory | null = opts.byTask ? turn.category : null
@@ -228,7 +265,8 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
               listCostUSD: 0,
               estimatedCostUSD: 0,
               savingsUSD: 0,
-              savingsBaselineModel: '',
+              firstSeen: [seen],
+              savingsBaselines: [],
               calls: 0,
               peakKind: peakBillingKind(provider, model),
               peakCostUSD: 0,
@@ -265,9 +303,7 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
             if (credits === null) bucket.creditsUnrated = true
             else bucket.credits = (bucket.credits ?? 0) + credits
           }
-          if (!bucket.savingsBaselineModel && call.savingsBaselineModel) {
-            bucket.savingsBaselineModel = call.savingsBaselineModel
-          }
+          if (call.savingsBaselineModel && bucket.savingsBaselines.length === 0) bucket.savingsBaselines.push({ ...seen, baseline: call.savingsBaselineModel })
           // Supplementary accounting calls keep their tokens and cost above but are not
           // distinct requests, so they add no call weight (see behavioral-weight.ts).
           const callWeight = behavioralCallWeight(call)
@@ -302,6 +338,59 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
     }
   }
 
+  return { buckets, perModelCategoryCost, perModelTotalCost }
+}
+
+/// A new partial holding both; neither input is changed.
+export function mergeModels(a: ModelsPartial, b: ModelsPartial): ModelsPartial {
+  const buckets = new Map<string, Bucket>()
+  for (const [key, bucket] of a.buckets) buckets.set(key, { ...bucket, firstSeen: [...bucket.firstSeen], savingsBaselines: [...bucket.savingsBaselines] })
+  for (const [key, add] of b.buckets) {
+    const into = buckets.get(key)
+    if (!into) {
+      buckets.set(key, { ...add, firstSeen: [...add.firstSeen], savingsBaselines: [...add.savingsBaselines] })
+      continue
+    }
+    into.inputTokens += add.inputTokens
+    into.outputTokens += add.outputTokens
+    into.cacheWriteTokens += add.cacheWriteTokens
+    into.cacheReadTokens += add.cacheReadTokens
+    into.costUSD += add.costUSD
+    into.listCostUSD += add.listCostUSD
+    into.estimatedCostUSD += add.estimatedCostUSD
+    into.savingsUSD += add.savingsUSD
+    into.firstSeen.push(...add.firstSeen)
+    into.savingsBaselines.push(...add.savingsBaselines)
+    into.calls += add.calls
+    into.peakCostUSD += add.peakCostUSD
+    into.offPeakCostUSD += add.offPeakCostUSD
+    into.peakCalls += add.peakCalls
+    into.offPeakCalls += add.offPeakCalls
+    if (add.credits !== null) into.credits = (into.credits ?? 0) + add.credits
+    into.creditsUnrated ||= add.creditsUnrated
+  }
+  const perModelCategoryCost = new Map<ModelKey, Map<CategoryKey, number>>()
+  for (const source of [a.perModelCategoryCost, b.perModelCategoryCost]) {
+    for (const [key, perCat] of source) {
+      const into = perModelCategoryCost.get(key) ?? new Map<CategoryKey, number>()
+      for (const [cat, cost] of perCat) into.set(cat, (into.get(cat) ?? 0) + cost)
+      perModelCategoryCost.set(key, into)
+    }
+  }
+  const perModelTotalCost = new Map(a.perModelTotalCost)
+  for (const [key, cost] of b.perModelTotalCost) perModelTotalCost.set(key, (perModelTotalCost.get(key) ?? 0) + cost)
+  return { buckets, perModelCategoryCost, perModelTotalCost }
+}
+
+const byText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
+
+/// Folds and ranks a partial into report rows. Buckets fold in the walk order
+/// of their first call, so a merged row keeps the raw id and baseline one pass
+/// would; equal costs rank by row key.
+export async function finishModels(partial: ModelsPartial, order: SessionOrder, opts: AggregateOptions = {}): Promise<ModelReportRow[]> {
+  const seen = bySeen(order)
+  const earliest = <T extends Seen>(list: T[]): T | undefined => list.reduce<T | undefined>((first, x) => !first || seen(x, first) < 0 ? x : first, undefined)
+  const { perModelCategoryCost, perModelTotalCost } = partial
   const providerCache = new Map<string, { displayName: string; formatModel: (m: string) => string }>()
   async function resolveProvider(name: string) {
     const cached = providerCache.get(name)
@@ -326,7 +415,10 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
   // repopulate a conflict that was already detected.
   const baselinesByKey = new Map<string, Set<string>>()
 
-  for (const bucket of buckets.values()) {
+  const buckets = [...partial.buckets.values()]
+    .map(bucket => ({ bucket, first: earliest(bucket.firstSeen)!, baseline: earliest(bucket.savingsBaselines)?.baseline ?? '' }))
+    .sort((a, b) => seen(a.first, b.first))
+  for (const { bucket, baseline } of buckets) {
     const meta = await resolveProvider(bucket.provider)
     // Fold by canonical id AND the row key's door suffix, and label the row
     // with the same key every other surface uses (modelRowKey), so `models`,
@@ -345,7 +437,7 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
     const bucketCreditsIncomplete = bucketCredits !== null && bucket.creditsUnrated
 
     const baselines = baselinesByKey.get(resolvedKey) ?? new Set<string>()
-    if (bucket.savingsBaselineModel) baselines.add(bucket.savingsBaselineModel)
+    if (baseline) baselines.add(baseline)
     baselinesByKey.set(resolvedKey, baselines)
     const resolvedBaseline = baselines.size === 1 ? [...baselines][0]! : ''
 
@@ -416,6 +508,8 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
     }
   }
 
+  const rowKeys = new Map([...rowsByKey].map(([key, row]) => [row, key]))
+  const byRowKey = (a: ModelReportRow, b: ModelReportRow) => byText(rowKeys.get(a)!, rowKeys.get(b)!)
   const rows = [...rowsByKey.values()]
   for (const row of rows) {
     if (opts.byTask || opts.byAgent) continue
@@ -426,7 +520,7 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
     let totalCost = 0
     for (const [cat, cost] of perCat.entries()) {
       totalCost += cost
-      if (cost > topCost) {
+      if (cost > topCost || (cost === topCost && byText(cat, topCat) < 0)) {
         topCost = cost
         topCat = cat
       }
@@ -443,10 +537,10 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
       if (aTotal !== bTotal) return bTotal - aTotal
       if (a.provider !== b.provider) return a.provider.localeCompare(b.provider)
       if (a.modelDisplayName !== b.modelDisplayName) return a.modelDisplayName.localeCompare(b.modelDisplayName)
-      return (b.costUSD + b.savingsUSD) - (a.costUSD + a.savingsUSD)
+      return (b.costUSD + b.savingsUSD) - (a.costUSD + a.savingsUSD) || byRowKey(a, b)
     })
   } else {
-    rows.sort((a, b) => (b.costUSD + b.savingsUSD) - (a.costUSD + a.savingsUSD))
+    rows.sort((a, b) => (b.costUSD + b.savingsUSD) - (a.costUSD + a.savingsUSD) || byRowKey(a, b))
   }
 
   let filtered = rows
