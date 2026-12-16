@@ -11,7 +11,7 @@ import { readClaudePlan } from './quota/claude.js'
 import { inferSessionProvider } from './session-output.js'
 import type { ProjectSummary, SessionSummary } from './types.js'
 
-export type IdentityEntry = { accountHash: string; orgHash?: string; label: string; plan?: string; observedAt: string; configDir: string }
+export type IdentityEntry = { accountHash: string; orgHash?: string; label: string; email?: string; plan?: string; observedAt: string; configDir: string }
 export type IdentityLog = { version: 1; entries: IdentityEntry[]; labels: Record<string, string> }
 export type IdentitySplitRow = { hash: string; label: string; plan?: string; cost: number; calls: number; sessions: number }
 
@@ -36,32 +36,62 @@ function cleanName(value: unknown): string | undefined {
   return name && name.length <= 256 && !/[\x00-\x1f\x7f]/.test(name) ? name : undefined
 }
 
+/** Printable ASCII around one @, so no address can steer a terminal; anything else is no email. */
+function cleanEmail(value: unknown): string | undefined {
+  const email = cleanName(value)
+  return email && email.length <= 254 && /^[!-?A-~]+@[!-?A-~]+\.[!-?A-~]+$/.test(email) ? email : undefined
+}
+
 function claudeJsonCandidates(configDir: string): string[] {
   return resolve(configDir) === resolve(join(homedir(), '.claude'))
     ? [join(homedir(), '.claude.json'), join(configDir, '.claude.json')]
     : [join(configDir, '.claude.json')]
 }
 
-export async function readClaudeAccount(file: string): Promise<{ accountUuid: string; organizationUuid?: string; organizationName?: string } | null> {
+type ClaudeAccount = { accountUuid: string; organizationUuid?: string; organizationName?: string; email?: string }
+
+export async function readClaudeAccount(file: string): Promise<ClaudeAccount | null> {
   try {
     const account = (JSON.parse(await readFile(file, 'utf-8')) as { oauthAccount?: Record<string, unknown> | null })?.oauthAccount
     const accountUuid = cleanUuid(account?.accountUuid)
     if (!accountUuid) return null
-    return { accountUuid, organizationUuid: cleanUuid(account?.organizationUuid), organizationName: cleanName(account?.organizationName) }
+    const email = cleanEmail(account?.emailAddress)
+    return { accountUuid, organizationUuid: cleanUuid(account?.organizationUuid), organizationName: cleanName(account?.organizationName), ...(email ? { email } : {}) }
   } catch {
     return null
   }
+}
+
+function markerOf(account: ClaudeAccount): string {
+  const accountHash = shortHash(account.accountUuid)
+  return account.organizationUuid ? shortHash(account.organizationUuid).slice(0, 6) + accountHash.slice(0, 6) : accountHash
 }
 
 /** The identity id (see `identityId`) of the account Claude's settings file names for this folder now; undefined when it names none. */
 export async function currentClaudeMarker(configDir: string): Promise<string | undefined> {
   for (const file of claudeJsonCandidates(configDir)) {
     const account = await readClaudeAccount(file)
-    if (!account) continue
-    const accountHash = shortHash(account.accountUuid)
-    return account.organizationUuid ? shortHash(account.organizationUuid).slice(0, 6) + accountHash.slice(0, 6) : accountHash
+    if (account) return markerOf(account)
   }
   return undefined
+}
+
+/** Identity id to signed-in email, from the identity log and each folder's Claude settings file; for local display only. */
+export async function claudeAccountEmails(): Promise<Map<string, string>> {
+  const emails = new Map<string, string>()
+  for (const entry of (await readIdentityLog().catch(() => null))?.entries ?? []) {
+    const email = cleanEmail(entry.email)
+    if (email) emails.set(identityId(entry), email)
+  }
+  for (const configDir of await getClaudeConfigDirs()) {
+    for (const file of claudeJsonCandidates(configDir)) {
+      const account = await readClaudeAccount(file)
+      if (!account) continue
+      if (account.email) emails.set(markerOf(account), account.email)
+      break
+    }
+  }
+  return emails
 }
 
 export async function readIdentityLog(): Promise<IdentityLog | null> {
