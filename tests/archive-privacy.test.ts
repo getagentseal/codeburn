@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { gunzipSync, zstdDecompressSync } from 'node:zlib'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
@@ -47,7 +48,8 @@ it('keeps the archive folder 0700 and every database, WAL, shared-memory and fra
       const names = archiveFiles().map(path => path.slice(folder.length + 1)).sort()
       expect(names).toEqual(expect.arrayContaining(['archive.sqlite', 'archive.sqlite-wal', 'archive.sqlite-shm', 'archive.sqlite.frames', 'shadow.sqlite']))
       const modes = Object.fromEntries([['folder', mode(folder)], ...names.map(name => [name, mode(join(folder, name))])])
-      expect(modes).toEqual(Object.fromEntries([['folder', '700'], ...names.map(name => [name, '600'])]))
+      // Windows keeps no POSIX mode bits; the profile folder's access list keeps the archive private there.
+      if (process.platform !== 'win32') expect(modes).toEqual(Object.fromEntries([['folder', '700'], ...names.map(name => [name, '600'])]))
       db.exec('COMMIT')
     } finally { db.close() }
   }
@@ -141,9 +143,11 @@ it('keeps session text, paths and emails only in the columns the privacy page li
   ) + secretSession('s', now))
   expect((await buildArchive()).complete).toBe(true)
   const holding = new Set<string>()
+  // A Windows home has backslashes, which JSON columns store escaped and some keys store as slashes.
+  const homes = [...new Set([home, JSON.stringify(home).slice(1, -1), home.replaceAll('\\', '/')])]
   for (const { where, text } of storedTexts()) {
     if (where === 'frames file' || where.endsWith(' bytes')) continue
-    if (text.includes(home) || /MARK|start the work|look around|@example\.org/.test(text)) holding.add(where)
+    if (homes.some(spelling => text.includes(spelling)) || /MARK|start the work|look around|@example\.org/.test(text)) holding.add(where)
   }
   expect(holding.size).toBeGreaterThan(10)
   expect([...holding].filter(column => !Object.values(documented).flat().includes(column)).sort()).toEqual([])
@@ -191,7 +195,7 @@ it('never opens the archive from export, share, telemetry or sync push, with rea
   // What the share server answers a peer, the telemetry snapshot inside it, and what sync push reads.
   const script = join(process.env.HOME!, 'paths.mts')
   writeFileSync(script, `
-    const src = (path: string) => import(${JSON.stringify(join(process.cwd(), 'src'))} + '/' + path)
+    const src = (path: string) => import(${JSON.stringify(pathToFileURL(join(process.cwd(), 'src')).href)} + '/' + path)
     const { loadPricing } = await src('models.ts')
     await loadPricing({ localOnly: true })
     const { buildMenubarPayloadForRange } = await src('usage-aggregator.ts')
