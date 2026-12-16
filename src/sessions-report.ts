@@ -961,7 +961,40 @@ const AMBIGUOUS_SPAWN_GRACE_MS = 30 * 60 * 1000
 ///      (mixed UTC offsets order correctly). Activity strictly AFTER the parent's
 ///      last timestamp is unlinked (contributes nothing); before the first turn it
 ///      carries the pre-range set (or unattributed).
-function resolveChild(parent: SessionSummary, fold: ChildFold): ResolvedChild {
+/// A parent's turn PR carry, read once for all its children: `reach[i]` is the
+/// latest turn time among the first i+1 timed turns and `carry[i]` the PR set
+/// after them. The in-order walk stops at the first turn starting after the
+/// child, which is the first index whose running latest time passes it.
+type TurnCarry = { reach: number[]; carry: Array<string[] | null> }
+
+function turnCarry(parent: SessionSummary): TurnCarry {
+  const reach: number[] = []
+  const carry: Array<string[] | null> = []
+  let latest = -Infinity
+  let current: string[] | null = parent.prRefsAtRangeStart?.length ? parent.prRefsAtRangeStart : null
+  for (const turn of parent.turns) {
+    const tMs = parseMs(turnStartTs(turn))
+    if (Number.isNaN(tMs)) continue
+    latest = Math.max(latest, tMs)
+    if (turn.prRefs?.length) current = turn.prRefs
+    reach.push(latest)
+    carry.push(current)
+  }
+  return { reach, carry }
+}
+
+function carriedAt(parent: SessionSummary, turns: TurnCarry, ms: number): string[] | null {
+  let lo = 0
+  let hi = turns.reach.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (turns.reach[mid]! <= ms) lo = mid + 1
+    else hi = mid
+  }
+  return lo > 0 ? turns.carry[lo - 1]! : parent.prRefsAtRangeStart?.length ? parent.prRefsAtRangeStart : null
+}
+
+function resolveChild(parent: SessionSummary, fold: ChildFold, turns: () => TurnCarry): ResolvedChild {
   const spawnId = parent.agentSpawnLinks?.[fold.agentId]
   if (spawnId !== undefined && parent.spawnPrSets && Object.prototype.hasOwnProperty.call(parent.spawnPrSets, spawnId)) {
     const prs = parent.spawnPrSets[spawnId]!
@@ -983,13 +1016,7 @@ function resolveChild(parent: SessionSummary, fold: ChildFold): ResolvedChild {
     // Fall through: every turn has start <= lastMs <= ms, so the walk below carries
     // `current` to the last turn's PR set.
   }
-  let current: string[] | null = parent.prRefsAtRangeStart?.length ? parent.prRefsAtRangeStart : null
-  for (const turn of parent.turns) {
-    const tMs = parseMs(turnStartTs(turn))
-    if (Number.isNaN(tMs)) continue
-    if (tMs <= ms) { if (turn.prRefs?.length) current = turn.prRefs }
-    else break
-  }
+  const current = carriedAt(parent, turns(), ms)
   return { fold, prSet: current ? namedPrSet(current, fold.named) : null, unlinked: false }
 }
 
@@ -1050,9 +1077,11 @@ export function resolveSubagentAttribution(projects: ProjectSummary[], scanComma
     if (!direct?.length) return
     const claimed = new Set<string>()               // one claimed set across all direct children
     const resolved: ResolvedChild[] = []
+    let carry: TurnCarry | undefined
+    const turns = () => carry ??= turnCarry(parent)
     for (const child of direct) {
       if (claimed.has(child.sessionId) || selfLinks(child) || ambiguous.has(providerSessionKey(child))) continue
-      resolved.push(resolveChild(parent, buildChildFold(child, index, claimed, ambiguous, scanCommands, descriptions)))
+      resolved.push(resolveChild(parent, buildChildFold(child, index, claimed, ambiguous, scanCommands, descriptions), turns))
     }
     if (resolved.length) out.set(k, resolved)
   }
