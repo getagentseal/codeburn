@@ -239,6 +239,13 @@ function otherProviders(projects: ProjectSummary[]): ProjectSummary[] {
   })
 }
 
+function claudeProjects(projects: ProjectSummary[]): ProjectSummary[] {
+  return projects.flatMap(project => {
+    const sessions = project.sessions.filter(session => inferSessionProvider(session) === 'claude')
+    return sessions.length ? [{ ...project, sessions }] : []
+  })
+}
+
 function includeArchiveDays(live: DailyEntry[], archive?: StatusDay[]): DailyEntry[] {
   if (!archive?.length) return live
   const days = new Map(live.map(day => [day.date, day]))
@@ -1082,11 +1089,14 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
       const raw = fp(await parseAllSessions(todayRange, 'all', { includeAggregateOnly: true }))
       liveProjects = raw
       scanRange = todayRange
+      withSessionProjects(todayArchive, raw, todayRange)
       const todayDays = liveDaysFor(raw, todayArchive)
       todayAllDays = todayDays.filter(d => d.date === todayStr)
       if (archive) liveDays = todayDays
     } else {
       const raw = fp(await parseAllSessions(periodInfo.range, 'all', { includeAggregateOnly: true }))
+      withSessionProjects(archive, raw, periodInfo.range)
+      if (rangeEndStr >= todayStr && todayArchive !== archive) withSessionProjects(todayArchive, raw, todayRange)
       liveProjects = daysSelection ? filterProjectsByDays(raw, daysSelection.days) : raw
       scanRange = periodInfo.range
       // A period that reaches today contains today's turns already, so derive the
@@ -1934,8 +1944,16 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   const providers: ProviderCost[] = []
   if (isClaudeConfigScoped) {
     const providerTotals: Record<string, ProviderSliceTotal> = {}
-    for (const d of aggregateProjectsIntoDays(scanProjects)) {
+    const archived = scanProjects.some(p => p.sessions.some(s => s.archive))
+    for (const d of aggregateProjectsIntoDays(archived ? otherProviders(scanProjects) : scanProjects)) {
       for (const [name, p] of Object.entries(d.providers)) addProviderSlice(providerTotals, name, p)
+    }
+    if (archived) {
+      // Sessions summed from day facts have no turns to bucket, so Claude's slice comes from their totals.
+      const claude = claudeProjects(scanProjects)
+      const { cost, calls, savingsUSD, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = buildPeriodData('', claude)
+      const sessions = Math.max(0, ...aggregateProjectsIntoDays(claude).map(d => d.sessions))
+      addProviderSlice(providerTotals, 'claude', { cost, calls, savingsUSD, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, sessions, models: {}, categories: {} })
     }
     for (const [name, total] of Object.entries(providerTotals)) {
       providers.push({ name, displayName: displayNameByName.get(name) ?? name, ...total })
@@ -2081,10 +2099,16 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Sessions summed from day facts carry no turns; their turn facts come from the same days.
   const turnFacts = archiveDays && scanProjects.some(p => p.sessions.some(s => s.archive)) ? rangeTurnFacts(archiveDays, scanRange) : undefined
   const turnProjects = turnFacts ? otherProviders(scanProjects) : scanProjects
-  const effMap = turnFacts
-    ? new Map([...aggregateModelEfficiency(turnProjects), ...finishModelEfficiency(Object.entries(turnFacts.efficiency)
-      .map(([model, sums]) => ({ ...sums, model }) as MutableModelEfficiency))])
-    : aggregateModelEfficiency(scanProjects)
+  let effMap = aggregateModelEfficiency(turnProjects)
+  if (turnFacts) {
+    const sums = new Map<string, MutableModelEfficiency>(effMap)
+    for (const [model, claude] of Object.entries(turnFacts.efficiency)) {
+      const into = { ...sums.get(model) ?? { model } } as Record<string, number | string>
+      for (const [key, value] of Object.entries(claude)) into[key] = ((into[key] as number | undefined) ?? 0) + (value as number)
+      sums.set(model, into as MutableModelEfficiency)
+    }
+    effMap = finishModelEfficiency(sums.values())
+  }
   currentData.modelEfficiency = [...effMap.entries()].map(([name, eff]) => ({
     name,
     costPerEdit: eff.costPerEditUSD,
