@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- **Pi counts `usage` entries and sessions kept in a custom session folder.** Cache warming and spend that extensions record with `pi.appendUsage()` (Pi 1.8.0) are written as `usage` entries, which were skipped; each now counts as its own call. Sessions in `PI_CODING_AGENT_SESSION_DIR`, the `sessionDir` setting, or the `sessions` folder of `PI_CODING_AGENT_DIR` were not found at all and are now read. Saved days are recalculated once. Closes #1987.
+
 ## 0.9.29 - 2026-12-14
 
 Upgrade note: the first start after updating reads all your session history again and rebuilds CodeBurn's saved data once. On one large history this took about 80 s on a quiet machine, and nothing is shown until it finishes. After that CodeBurn returns to normal. Past days can change, because the price list was refreshed and several readers now count differently (see Fixed, money and counts). Days whose session files are gone keep the figures saved for them. The desktop app's Outcome card and the yield tabs on Optimize no longer load by themselves: they show a button, and yield runs when you press it.
