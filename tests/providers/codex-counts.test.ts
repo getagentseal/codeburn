@@ -9,6 +9,7 @@ import { tmpdir } from 'os'
 import { clearCodexMemCaches, flushCodexCache, withCodexCacheDirectory } from '../../src/codex-cache.js'
 import { createCodexProvider } from '../../src/providers/codex.js'
 import { estimateTokensFromChars } from '../../src/token-estimate.js'
+import { codeModeToolCalls, patchFilePaths } from '../../src/codex-code-mode.js'
 import type { ParsedProviderCall } from '../../src/providers/types.js'
 
 let tmpDir: string
@@ -362,5 +363,83 @@ describe('codex tools count what they do', () => {
     expect(call.inputTokens).toBe(100)
     expect(call.outputTokens).toBe(20)
     expect(call.costUSD).toBeGreaterThan(0)
+  })
+})
+
+describe('codex review cases', () => {
+  async function oneTask(lines: string[]): Promise<ParsedProviderCall[]> {
+    await writeRollout('r', [meta(), taskStarted('task-r'), ...lines, taskComplete('task-r')])
+    return parseAll()
+  }
+
+  it('does not store a shell command block Codex writes as a prompt, or start a turn on it', async () => {
+    const calls = await oneTask([
+      user('fix the build'),
+      usage(),
+      user('<user_shell_command>\n<command>\ncat .env\n</command>\n<result>\nExit code: 0\nAPI_TOKEN=sk-secret\n</result>\n</user_shell_command>'),
+      usage(),
+    ])
+    expect(turnsOf(calls)).toEqual([{ prompt: 'fix the build', calls: 2 }])
+    expect(calls.some(call => (call.userMessage ?? '').includes('sk-secret'))).toBe(false)
+  })
+
+  it('does not store a skill, user action or plugin block as the prompt', async () => {
+    const calls = await oneTask([
+      user('<skill>\n<name>deploy</name>\nRun the deploy script\n</skill>'),
+      user('<user_action>\nopened a file\n</user_action>'),
+      user('<plugin>\n@docs\n</plugin>'),
+      user('ship it'),
+      usage(),
+    ])
+    expect(turnsOf(calls)).toEqual([{ prompt: 'ship it', calls: 1 }])
+  })
+
+  it('keeps Windows paths whole in a raw patch', () => {
+    expect(patchFilePaths('*** Begin Patch\n*** Update File: C:\\repo\\new\\tests\\a.ts\n@@\n-x\n+y\n*** End Patch'))
+      .toEqual(['C:\\repo\\new\\tests\\a.ts'])
+    expect(patchFilePaths('*** Begin Patch\n*** Update File: src\\tests\\a.ts\n*** End Patch')).toEqual(['src\\tests\\a.ts'])
+  })
+
+  it('names the whole Windows file of a direct apply_patch', async () => {
+    const calls = await oneTask([
+      user('go'),
+      customCall('apply_patch', '*** Begin Patch\n*** Update File: src\\tests\\a.ts\n@@\n-1\n+2\n*** End Patch\n'),
+      usage(),
+    ])
+    expect(calls[0]!.toolSequence).toEqual([[{ tool: 'Edit', file: 'src\\tests\\a.ts' }]])
+  })
+
+  it('reads a Windows path written escaped inside a script string', async () => {
+    const script = 'await tools.apply_patch("*** Begin Patch\\n*** Update File: C:\\\\repo\\\\new\\\\a.ts\\n@@\\n-1\\n+2\\n*** End Patch");'
+    const calls = await oneTask([user('go'), customCall('exec', script), usage()])
+    expect(calls[0]!.toolSequence).toEqual([[{ tool: 'Edit', file: 'C:\\repo\\new\\a.ts' }]])
+  })
+
+  it('reads a header with a long whitespace run in linear time', () => {
+    const start = performance.now()
+    patchFilePaths('*** Update File: a' + ' '.repeat(40_000) + 'x')
+    expect(performance.now() - start).toBeLessThan(200)
+  })
+
+  it('is not thrown off by a regex literal holding a backtick', () => {
+    expect(codeModeToolCalls('const s = x.replace(/`/g, "");\nawait tools.exec_command({cmd: "ls"})\n')).toEqual(['exec_command'])
+    expect(codeModeToolCalls('const a = /`/;\nconst note = `see tools.apply_patch( docs`;\n')).toEqual([])
+    expect(codeModeToolCalls('const half = total / 2; const r = await tools.exec_command({cmd: "ls"}) / 1;')).toEqual(['exec_command'])
+  })
+
+  it('catches optional and bracketed tool calls', () => {
+    expect(codeModeToolCalls('await tools?.exec_command({cmd: "ls"}); await tools[\'apply_patch\'](p); await tools?.["update_plan"]({});'))
+      .toEqual(['exec_command', 'apply_patch', 'update_plan'])
+  })
+
+  it('names every file of a multi-file file-change item', async () => {
+    const calls = await oneTask([
+      user('go'),
+      customCall('exec', 'const d = await tools.exec_command({cmd: "make-patch"});\ntext(await tools.apply_patch(d.output));'),
+      item({ type: 'FileChange', id: 'exec-1', status: 'completed', changes: { '/p/a.py': { type: 'update' }, '/p/b.py': { type: 'update' } } }),
+      usage(),
+    ])
+    const files = (calls[0]!.toolSequence ?? []).flat().filter(step => step.tool === 'Edit').map(step => step.file)
+    expect(files).toEqual(['/p/a.py', '/p/b.py'])
   })
 })

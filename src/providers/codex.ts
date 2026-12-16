@@ -529,14 +529,15 @@ function compactToolInput(line: Buffer): string | undefined {
   }
 }
 
-/// The first key of the JSON object a field window opens with.
-function firstObjectKey(window: string): string | undefined {
-  const m = /^[^{]*\{\s*"((?:\\.|[^"\\])*)"\s*:/.exec(window)
-  if (!m) return undefined
+/// The files an oversized file-change item names: the keys of its `changes`,
+/// read off a full decode, which the cap keeps bounded.
+function compactChangedFiles(line: Buffer): string[] | undefined {
+  if (line.length > TOOL_INPUT_DECODE_CAP) return undefined
   try {
-    return JSON.parse(`"${m[1]}"`) as string
+    const changes = (JSON.parse(line.toString('utf-8')) as { payload?: { item?: { changes?: unknown } } }).payload?.item?.changes
+    return changes && typeof changes === 'object' && !Array.isArray(changes) ? Object.keys(changes) : undefined
   } catch {
-    return m[1]
+    return undefined
   }
 }
 
@@ -617,8 +618,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   const itemToolWindow = isMcpItem ? getRawPayloadItemFieldWindow(line, 'tool') : undefined
   const compactItemServer = itemServerWindow ? getRawJsonStringField(itemServerWindow, 'server') : undefined
   const compactItemTool = itemToolWindow ? getRawJsonStringField(itemToolWindow, 'tool') : undefined
-  const changesWindow = isFileItem ? getRawPayloadItemFieldWindow(line, 'changes') : undefined
-  const firstChangedFile = changesWindow ? firstObjectKey(changesWindow) : undefined
+  const changedFiles = isFileItem ? compactChangedFiles(line) : undefined
   const compactItem = compactItemType
     ? {
       type: compactItemType,
@@ -626,7 +626,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       ...(compactItemKind ? { kind: compactItemKind } : {}),
       ...(compactItemServer ? { server: compactItemServer } : {}),
       ...(compactItemTool ? { tool: compactItemTool } : {}),
-      ...(firstChangedFile ? { changes: { [firstChangedFile]: {} } } : {}),
+      ...(changedFiles?.length ? { changes: Object.fromEntries(changedFiles.map(file => [file, {}])) } : {}),
     }
     : undefined
   const isNativeResponseTool = type === 'response_item' && (
@@ -1158,7 +1158,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               continue
             }
             const step: ToolCall = { tool: 'Edit' }
-            pathlessEdits.push({ step, script: true })
+            pathlessEdits.push({ step, sequence: pendingToolSequence, script: true })
             pendingToolSequence.push([step])
             continue
           }
@@ -1221,7 +1221,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // Edits inside a script whose patch is built at run time name no file;
       // the file-change items that follow give it, oldest edit first. Items of
       // a direct apply_patch carry its call id and are left alone.
-      let pathlessEdits: Array<{ step: ToolCall; callId?: string; script?: boolean }> = []
+      let pathlessEdits: Array<{ step: ToolCall; sequence: ToolCall[][]; callId?: string; script?: boolean }> = []
       const directEditCallIds = new Set<string>()
       let sawAnyLine = false
       const results: ParsedProviderCall[] = []
@@ -1678,7 +1678,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               for (const file of files) pendingToolSequence.push([{ tool: 'Edit', file }])
               continue
             }
-            pathlessEdits.push({ step: call, ...(callId ? { callId } : {}) })
+            pathlessEdits.push({ step: call, sequence: pendingToolSequence, ...(callId ? { callId } : {}) })
           }
           pendingToolSequence.push([call])
           continue
@@ -1801,12 +1801,18 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           if (item && item['type'] === 'FileChange' && pathlessEdits.length > 0) {
             const id = typeof item['id'] === 'string' ? item['id'] : undefined
             const changes = item['changes']
-            const file = changes && typeof changes === 'object' && !Array.isArray(changes) ? Object.keys(changes)[0] : undefined
-            if (file && !(id && directEditCallIds.has(id))) {
+            const files = changes && typeof changes === 'object' && !Array.isArray(changes) ? Object.keys(changes) : []
+            if (files.length > 0 && !(id && directEditCallIds.has(id))) {
               let at = id ? pathlessEdits.findIndex(edit => edit.callId === id) : -1
               if (at === -1) at = pathlessEdits.findIndex(edit => edit.script)
               if (at !== -1) {
-                pathlessEdits[at]!.step.file = file
+                const { step, sequence } = pathlessEdits[at]!
+                step.file = files[0]
+                // One step per file, as a patch that names its files gets.
+                const stepAt = sequence.findIndex(group => group.includes(step))
+                if (stepAt !== -1 && files.length > 1) {
+                  sequence.splice(stepAt + 1, 0, ...files.slice(1).map(file => [{ tool: 'Edit', file }]))
+                }
                 pathlessEdits.splice(at, 1)
               }
             }

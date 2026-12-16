@@ -2,28 +2,86 @@
 // do. A code-mode script is a JS program that calls `tools.<name>(...)`; the
 // names say whether it ran a shell command, patched a file, called an MCP tool
 // or updated the plan.
+//
+// Counts come from the script's text, not from running it: a call inside a
+// loop counts once, and a call behind a branch that never ran still counts.
 
-/// One `tools.<name>(` call found in the code of a script, in source order.
-/// Text inside strings, template text and comments is skipped, so a command
-/// line or a patch that mentions `tools.apply_patch(` is not a call.
-export function codeModeToolCalls(source: string): string[] {
-  const names: string[] = []
+// The model writes these scripts and patches, so real ones stay far below
+// this; anything past it is not read.
+const SCAN_CAP = 4 * 1024 * 1024
+
+// `tools.name(`, `tools?.name(`, `tools['name'](` and `tools?.["name"](`.
+const TOOL_CALL = /tools\s*(?:\??\.\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*(['"])([A-Za-z_$][\w$]*)\2\s*\])\s*(?:\?\.\s*)?\(/y
+const WORD = /[A-Za-z_$][\w$]*/y
+const NUMBER = /[0-9][\w.]*/y
+const REGEX_FLAGS = /[a-z]*/y
+// After these a `/` opens a regex literal; after anything else it divides.
+const REGEX_AFTER_PUNCT = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^'])
+const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await'])
+
+/// The value of a JS string literal or template text from its source form.
+function cookJs(raw: string): string {
+  if (!raw.includes('\\')) return raw
+  return raw.replace(/\\(u\{[0-9a-fA-F]{1,6}\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r\n|[\s\S])/g, (_, esc: string) => {
+    switch (esc[0]) {
+      case 'n': return '\n'
+      case 'r': return '\r'
+      case 't': return '\t'
+      case 'b': return '\b'
+      case 'f': return '\f'
+      case 'v': return '\v'
+      case '0': return esc.length === 1 ? '\0' : esc
+      case '\r': case '\n': case ' ': case ' ': return ''
+      case 'x': return String.fromCharCode(parseInt(esc.slice(1), 16))
+      case 'u': {
+        const code = parseInt(esc[1] === '{' ? esc.slice(2, -1) : esc.slice(1), 16)
+        return code <= 0x10ffff ? String.fromCodePoint(code) : esc
+      }
+      default: return esc
+    }
+  })
+}
+
+/// The `tools.<name>(` calls in a script's code, in source order, and the
+/// text of its string literals and template text. Strings, template text,
+/// regex literals and comments are not code, so a command line or a patch
+/// that mentions `tools.apply_patch(` is not a call.
+export function scanCodeModeScript(script: string): { calls: string[]; texts: string[] } {
+  const source = script.length > SCAN_CAP ? script.slice(0, SCAN_CAP) : script
+  const calls: string[] = []
+  const texts: string[] = []
   // Each frame is code (with its own brace depth, so a `}` can close a
   // template substitution) or the text part of a template literal.
   const stack: Array<{ template: boolean; depth: number }> = [{ template: false, depth: 0 }]
-  const call = /tools\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/y
-  let i = 0
+  let templateStart = 0
+  // The last token in code, to tell a regex literal from a division.
+  let prevPunct: string | undefined
+  let prevWord: string | undefined
   const n = source.length
+  let i = 0
   while (i < n) {
     const top = stack[stack.length - 1]!
-    const ch = source[i]
+    const ch = source[i]!
     if (top.template) {
       if (ch === '\\') { i += 2; continue }
-      if (ch === '`') { stack.pop(); i++; continue }
-      if (ch === '$' && source[i + 1] === '{') { stack.push({ template: false, depth: 0 }); i += 2; continue }
+      if (ch === '`') {
+        texts.push(cookJs(source.slice(templateStart, i)))
+        stack.pop()
+        prevPunct = ')'; prevWord = undefined
+        i++
+        continue
+      }
+      if (ch === '$' && source[i + 1] === '{') {
+        texts.push(cookJs(source.slice(templateStart, i)))
+        stack.push({ template: false, depth: 0 })
+        prevPunct = '{'; prevWord = undefined
+        i += 2
+        continue
+      }
       i++
       continue
     }
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') { i++; continue }
     if (ch === '/' && source[i + 1] === '/') {
       const end = source.indexOf('\n', i)
       i = end === -1 ? n : end + 1
@@ -34,64 +92,133 @@ export function codeModeToolCalls(source: string): string[] {
       i = end === -1 ? n : end + 2
       continue
     }
-    if (ch === '"' || ch === "'") {
-      i++
-      while (i < n && source[i] !== ch && source[i] !== '\n') i += source[i] === '\\' ? 2 : 1
-      i++
-      continue
-    }
-    if (ch === '`') { stack.push({ template: true, depth: 0 }); i++; continue }
-    if (ch === '{') { top.depth++; i++; continue }
-    if (ch === '}') {
-      if (top.depth === 0 && stack.length > 1) stack.pop()
-      else top.depth--
-      i++
-      continue
-    }
-    if (ch === 't' && !/[\w$.]/.test(source[i - 1] ?? '')) {
-      call.lastIndex = i
-      const m = call.exec(source)
-      if (m) {
-        names.push(m[1]!)
-        i = call.lastIndex
+    if (ch === '/' && (prevWord !== undefined ? REGEX_AFTER_WORD.has(prevWord) : prevPunct === undefined || REGEX_AFTER_PUNCT.has(prevPunct))) {
+      let j = i + 1
+      let inClass = false
+      while (j < n && source[j] !== '\n') {
+        const c = source[j]
+        if (c === '\\') { j += 2; continue }
+        if (c === '[') inClass = true
+        else if (c === ']') inClass = false
+        else if (c === '/' && !inClass) break
+        j++
+      }
+      if (source[j] === '/') {
+        REGEX_FLAGS.lastIndex = j + 1
+        REGEX_FLAGS.exec(source)
+        i = REGEX_FLAGS.lastIndex
+        prevPunct = ')'; prevWord = undefined
         continue
       }
     }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1
+      while (j < n && source[j] !== ch && source[j] !== '\n') j += source[j] === '\\' ? 2 : 1
+      texts.push(cookJs(source.slice(i + 1, Math.min(j, n))))
+      i = j + 1
+      prevPunct = ')'; prevWord = undefined
+      continue
+    }
+    if (ch === '`') {
+      stack.push({ template: true, depth: 0 })
+      templateStart = i + 1
+      i++
+      continue
+    }
+    if (ch === '{') { top.depth++; prevPunct = '{'; prevWord = undefined; i++; continue }
+    if (ch === '}') {
+      i++
+      if (top.depth === 0 && stack.length > 1) {
+        stack.pop()
+        templateStart = i
+        continue
+      }
+      top.depth--
+      prevPunct = '}'; prevWord = undefined
+      continue
+    }
+    WORD.lastIndex = i
+    const word = WORD.exec(source)
+    if (word) {
+      if (word[0] === 'tools' && source[i - 1] !== '.') {
+        TOOL_CALL.lastIndex = i
+        const m = TOOL_CALL.exec(source)
+        if (m) {
+          calls.push((m[1] ?? m[3])!)
+          i = TOOL_CALL.lastIndex
+          prevPunct = '('; prevWord = undefined
+          continue
+        }
+      }
+      i = WORD.lastIndex
+      prevWord = word[0]; prevPunct = undefined
+      continue
+    }
+    NUMBER.lastIndex = i
+    if (NUMBER.exec(source)) {
+      i = NUMBER.lastIndex
+      prevPunct = ')'; prevWord = undefined
+      continue
+    }
+    prevPunct = ch; prevWord = undefined
     i++
   }
-  return names
+  return { calls, texts }
 }
 
-// A header ends at a newline, at a `\n` escape (the patch sits in a JS string)
-// or at a quote that closes the string.
-const PATCH_FILE = /\*\*\* (?:Update|Add|Delete) File: ([^\r\n"'`]+?)\s*(?=\\[nrt]|[\r\n"'`]|$)/g
+export function codeModeToolCalls(source: string): string[] {
+  return scanCodeModeScript(source).calls
+}
 
-/// The files a patch names, in order, each once.
+const PATCH_HEADERS = ['*** Update File: ', '*** Add File: ', '*** Delete File: ']
+
+/// The files a raw patch names, in order, each once. The text is taken as
+/// written, so a Windows path keeps its backslashes.
 export function patchFilePaths(text: string): string[] {
   const files: string[] = []
-  for (const m of text.matchAll(PATCH_FILE)) {
-    const file = m[1]!.trim()
+  const source = text.length > SCAN_CAP ? text.slice(0, SCAN_CAP) : text
+  if (!source.includes('*** ')) return files
+  for (const line of source.split('\n')) {
+    if (!line.startsWith('*** ')) continue
+    const header = PATCH_HEADERS.find(prefix => line.startsWith(prefix))
+    if (!header) continue
+    const file = line.slice(header.length).trim()
     if (file && !files.includes(file)) files.push(file)
   }
   return files
 }
 
-/// The files each of a script's `count` apply_patch calls edits. One call
-/// takes every header in the script. Several calls take one `*** Begin Patch`
-/// block each, in order; when the blocks do not line up with the calls, none
-/// of them gets a file from the script.
+/// The files each of a script's `count` apply_patch calls edits, read from
+/// the values of its string literals and template text. One call takes every
+/// header in the script. Several calls take one `*** Begin Patch` block each,
+/// in order; when the blocks do not line up with the calls, none of them gets
+/// a file from the script.
 export function scriptPatchFiles(source: string, count: number): string[][] {
-  if (count === 1) return [patchFilePaths(source)]
-  const blocks = source.split('*** Begin Patch').slice(1)
+  const text = scanCodeModeScript(source).texts.join('\n')
+  if (count === 1) return [patchFilePaths(text)]
+  const blocks = text.split('*** Begin Patch').slice(1)
   if (blocks.length !== count) return Array.from({ length: count }, () => [])
   return blocks.map(patchFilePaths)
 }
 
-// Blocks Codex adds to a user message on its own: session context, agent
-// instructions, notices from helpers, aborted-turn markers, automation
-// heartbeats and image placeholders. A message made only of these is not a
-// prompt the user typed.
-const WRAPPER_BLOCK = /^\s*(?:<\/?(?:environment_context|user_instructions|subagent_notification|turn_aborted|recommended_plugins|heartbeat|task-notification|codex_internal_context|in-app-browser-context|command-name|command-message|command-args|local-command-stdout|local-command-caveat|image)(?=[\s>/])|# AGENTS\.md instructions)/
+// Blocks Codex adds to a user message on its own: session context, agent and
+// skill instructions, notices from helpers and the harness, aborted-turn
+// markers, automation heartbeats, a `!` shell command with its output, and
+// image placeholders. A message made only of these is not a prompt the user
+// typed. The tags are the ones the Codex binary writes, plus the
+// slash-command blocks of transcripts carried over from other tools.
+const WRAPPER_TAGS = [
+  'environment_context', 'user_instructions', 'subagent_notification', 'turn_aborted',
+  'recommended_plugins', 'heartbeat', 'task-notification', 'codex_internal_context',
+  'in-app-browser-context', 'command-name', 'command-message', 'command-args',
+  'local-command-stdout', 'local-command-caveat', 'image', 'image_resize_notice',
+  'user_shell_command', 'skill', 'user_action', 'plugin', 'model_switch',
+  'context_window_reminder', 'current_time_reminder', 'current_time_unavailable',
+  'user_verification_notice', 'startup_context', 'agent_message_board_notification',
+  'skills_instructions', 'plugins_instructions', 'apps_instructions',
+  'environments_instructions', 'collaboration_mode', 'realtime_conversation',
+]
+const WRAPPER_BLOCK = new RegExp(`^\\s*(?:<\\/?(?:${WRAPPER_TAGS.join('|')})(?=[\\s>/])|# AGENTS\\.md instructions)`)
 
 export function isCodexWrapperText(text: string): boolean {
   return WRAPPER_BLOCK.test(text)
