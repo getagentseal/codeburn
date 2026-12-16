@@ -61,6 +61,7 @@ import {
   monthScopeForRange,
   noteCacheEviction,
   noteCacheReplacement,
+  loadHeldProvider,
   type CacheLoadScope,
   reconcileFile,
   saveCache,
@@ -8026,10 +8027,10 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   const archive = archiveReads.getStore()
   if (archive) {
     const providers = providerFilter && providerFilter !== 'all' ? [providerFilter] : (await getAllProviders()).map(p => p.name)
-    const missing = providers.filter(name => !archive.cache.providers[name])
-    const snapshots = await Promise.all(missing.map(name => loadCache(undefined, true, name)))
-    for (const snapshot of snapshots) Object.assign(archive.cache.providers, snapshot.providers)
-    return runParse('', archive.cache, dateRange, providerFilter, { archive, burstSig: '', parseStartedAt })
+    const scope = dateRange ? withinLoadWindow(monthScopeForRange(dateRange.start, dateRange.end)) : undefined
+    const others = new Map(await Promise.all(providers.filter(name => !archive.cache.providers[name])
+      .map(async name => [name, await loadHeldProvider(name, scope)] as const)))
+    return runParse('', archive.cache, dateRange, providerFilter, { archive, others, burstSig: '', parseStartedAt })
   }
   const claudeDiscoveryRoots = await getClaudeConfigDirs()
   const key = cacheKey(dateRange, providerFilter, claudeDiscoveryRoots)
@@ -8157,6 +8158,8 @@ class RefreshPublicationUnavailableError extends Error {}
 
 type RunParseOptions = {
   archive?: ArchiveRead
+  // Each other tool's own cache when an archive read serves it from a held copy.
+  others?: Map<string, SessionCache>
   isCold?: boolean
   readOnly?: boolean
   snapshotOnly?: boolean
@@ -8299,11 +8302,13 @@ async function runParseInner(
   }
   traceTiming('claude')
 
+  const others = options.others
+  const cacheOf = (providerName: string): SessionCache => others?.get(providerName) ?? diskCache
   const otherProjects: ProjectSummary[] = []
   for (const [providerName, sources] of providerGroups) {
     emitScanProgress({ kind: 'provider', provider: providerName, state: 'start' })
     try {
-      const projects = await parseProviderSources(providerName, sources, seenKeys, diskCache, dateRange, saveProgress, readOnly, !!archive)
+      const projects = await parseProviderSources(providerName, sources, seenKeys, cacheOf(providerName), dateRange, saveProgress, readOnly, !!archive)
       emitScanProgress({ kind: 'provider', provider: providerName, state: 'done', files: sources.length })
       clearProviderIssue(providerName, 'parse', 'eacces')
       otherProjects.push(...projects)
@@ -8326,7 +8331,11 @@ async function runParseInner(
   // any such provider found in the disk cache.
   const processedProviders = new Set(providerGroups.keys())
   if (claudeInScope) processedProviders.add('claude')
-  for (const providerName of Object.keys(diskCache.providers)) {
+  const cachedProviders = [
+    ...Object.keys(diskCache.providers),
+    ...[...others ?? []].flatMap(([name, cache]) => cache.providers[name] && !diskCache.providers[name] ? [name] : []),
+  ]
+  for (const providerName of cachedProviders) {
     if (processedProviders.has(providerName)) continue
     // Claude is reconciled by scanProjectDirs above (including its WSL-only
     // orphan pass), not by the generic provider parser. Running the new WSL
@@ -8335,8 +8344,9 @@ async function runParseInner(
     if (providerName === 'claude') continue
     // Skip if filtered to a different provider
     if (providerFilter && providerFilter !== 'all' && providerFilter !== providerName) continue
-    const section = diskCache.providers[providerName]
-    if (!section || !hasCachedEntries(diskCache, providerName)) continue
+    const providerCache = cacheOf(providerName)
+    const section = providerCache.providers[providerName]
+    if (!section || !hasCachedEntries(providerCache, providerName)) continue
     const hasWslCachedSources = Object.keys(section.files).some(isWslUncPath)
     // Use the persisted durable flag (set by parseProviderSources when it first
     // processes a durableSources provider) OR the static DURABLE_PROVIDER_NAMES
@@ -8346,7 +8356,7 @@ async function runParseInner(
     // distro intentionally disappears from discovery, but its cached usage is
     // still part of the report until the root is reachable again.
     if (!snapshotOnly && !section.durable && !DURABLE_PROVIDER_NAMES.has(providerName) && !hasWslCachedSources) continue
-    const projects = await parseProviderSources(providerName, [], seenKeys, diskCache, dateRange, saveProgress, readOnly, !!archive)
+    const projects = await parseProviderSources(providerName, [], seenKeys, providerCache, dateRange, saveProgress, readOnly, !!archive)
     otherProjects.push(...projects)
   }
 

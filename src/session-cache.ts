@@ -1618,6 +1618,55 @@ let cacheMemo: { dir: string; nonce: string; scope: string; cache: SessionCache 
 export function clearLoadCacheMemo(): void {
   cacheMemo = null
   clearShardMemo()
+  releaseHeldProviders()
+}
+
+// One provider's section as reads that never save it (the archive reads) see
+// it, held across them. It is read again only when a publish rewrites that
+// provider's index (an unchanged index keeps its file name), its config
+// fingerprint moves, or a read reaches past the months held, which then loads
+// the whole section. A source such a read parses stays in the held copy.
+// Dropped with the load memo and after ten idle minutes.
+type HeldProvider = { key: string; scope: CacheLoadScope | undefined; cache: SessionCache }
+const heldProviders = new Map<string, Promise<HeldProvider>>()
+const HELD_PROVIDERS_IDLE_MS = 10 * 60 * 1000
+let heldProvidersIdle: ReturnType<typeof setTimeout> | undefined
+
+function releaseHeldProviders(): void {
+  heldProviders.clear()
+  clearTimeout(heldProvidersIdle)
+  heldProvidersIdle = undefined
+}
+
+function scopeHolds(held: CacheLoadScope | undefined, wanted: CacheLoadScope | undefined): boolean {
+  if (!held) return true
+  return !!wanted && held.fromMonth <= wanted.fromMonth && held.toMonth >= wanted.toMonth
+}
+
+export async function loadHeldProvider(provider: string, scope?: CacheLoadScope): Promise<SessionCache> {
+  if (process.env['CODEBURN_CACHE_SCOPE'] === 'all') scope = undefined
+  clearTimeout(heldProvidersIdle)
+  heldProvidersIdle = setTimeout(releaseHeldProviders, HELD_PROVIDERS_IDLE_MS)
+  heldProvidersIdle.unref?.()
+  let prior = heldProviders.get(provider)
+  const next = (async (): Promise<HeldProvider> => {
+    let held = await prior?.catch(() => undefined)
+    prior = undefined
+    const dir = sessionCacheDir()
+    const meta = (await readEnvelope(dir))?.providers[provider] ?? null
+    const key = JSON.stringify([dir, CACHE_VERSION, meta, computeEnvFingerprint(provider)])
+    if (held && held.key === key && scopeHolds(held.scope, scope)) {
+      if (held.scope && scope) await coverRange(held.cache, scope.startMs ?? -Infinity, scope.endMs ?? Infinity)
+      return held
+    }
+    const wanted = held && held.key === key ? undefined : scope
+    // Released before the new copy is read, so the two are never held at once.
+    held = undefined
+    return { key, scope: wanted, cache: await loadCache(wanted, true, provider) }
+  })()
+  heldProviders.set(provider, next)
+  next.catch(() => { if (heldProviders.get(provider) === next) heldProviders.delete(provider) })
+  return (await next).cache
 }
 
 /// Is this in-memory cache still the one the published envelope describes? A
