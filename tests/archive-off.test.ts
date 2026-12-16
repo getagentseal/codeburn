@@ -9,6 +9,8 @@ import { getConfigFilePath } from '../src/config.js'
 import { sessionCacheDir } from '../src/session-cache.js'
 import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
 import { archive, archiveFixture, cli, jsonl, prompt, reply } from './fixtures/archive.js'
+import { expectClean } from './helpers/archive-checks.js'
+import { menubarArgs, startServe } from './helpers/serve-client.js'
 
 const file = archiveFixture()
 
@@ -168,6 +170,7 @@ it('removes every archive file and nothing else, refuses during a build, and a r
   expect(trace.some(line => line.startsWith('child spawn'))).toBe(true)
   await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 20_000 })
   expect(archive('days', '--provider', 'claude', '--period', 'all')).toEqual(before)
+  expectClean(dirname(dirname(file())))
 }, 120_000)
 
 it('stays on the old path under CODEBURN_ARCHIVE=off with read mode on and a built archive', async () => {
@@ -183,3 +186,50 @@ it('stays on the old path under CODEBURN_ARCHIVE=off with read mode on and a bui
   expect(trace).toEqual([])
   expect(stamps()).toEqual(before)
 }, 60_000)
+
+it('catches up cleanly when the setting comes back on after the logs grew while it was off', async () => {
+  const day = new Date(Date.now() - 86400_000).toISOString()
+  const now = () => new Date().toISOString()
+  writeFileSync(file('a'), jsonl(prompt('a', day), reply('a', 31, day), prompt('b', now()), reply('b', 12, now())))
+  const normal = () => {
+    const run = cli(...menubarArgs('week'))
+    expect(run.status, run.stderr).toBe(0)
+    return JSON.parse(run.stdout).current
+  }
+  const settle = async () => {
+    const since = new Date().toISOString()
+    const serve = await startServe()
+    try {
+      expect((await serve.request(menubarArgs('week'))).output.current).toMatchObject({ calls: normal().calls, cost: normal().cost })
+      await vi.waitFor(async () => {
+        const last = readShadowStatus().lastBuild
+        expect(last && last.time > since && last.complete && !last.progress?.filesRemaining).toBe(true)
+        expect((await serve.request(menubarArgs('week'))).output.current).toMatchObject({ calls: normal().calls, cost: normal().cost })
+      }, { timeout: 20_000 })
+    } finally { await serve.close() }
+  }
+  configure({ experimentalArchiveRead: true })
+  await settle()
+  expect(readShadowStatus().read.answered).toBeGreaterThan(0)
+  const folder = dirname(archivePath())
+  const stamps = () => files(folder).filter(name => name.startsWith('archive.sqlite')).map(name => `${name} ${statSync(join(folder, name)).mtimeMs}`)
+
+  configure({ experimentalArchiveRead: false })
+  const before = stamps()
+  appendFileSync(file('a'), jsonl(prompt('c', now()), reply('c', 7, now())))
+  writeFileSync(file('b'), jsonl(prompt('d', day), reply('d', 40, day), prompt('e', now()), reply('e', 5, now())))
+  const off = await startServe()
+  try {
+    expect((await off.request(menubarArgs('week'))).output.current).toMatchObject({ calls: 5 })
+  } finally { await off.close() }
+  expect(stamps()).toEqual(before)
+
+  const answered = readShadowStatus().read.answered
+  // The setting stayed off for a while: the last build is not recent.
+  recordBuild({ time: new Date(Date.now() - 2 * 3600_000).toISOString(), seconds: 0, filesRead: 0, complete: true })
+  configure({ experimentalArchiveRead: true })
+  await settle()
+  expect(readShadowStatus().read.answered).toBeGreaterThan(answered)
+  expectClean(dirname(dirname(file())))
+  expect(archive('days', '--provider', 'claude', '--period', 'week').totals.calls).toBe(5)
+}, 120_000)

@@ -10,13 +10,13 @@ import { archivePath, openSqlite, readSnapshot } from '../src/archive/database.j
 import { days } from '../src/archive/queries.js'
 import { SCHEMA_VERSION } from '../src/archive/schema.js'
 import { archiveReadiness } from '../src/archive/status.js'
-import { verify } from '../src/archive/verify.js'
 import { loadPricing } from '../src/models.js'
 import { withArchiveRead } from '../src/parser.js'
 import { readShadowStatus } from '../src/shadow/stats.js'
 import { archiveFixture, cli } from './fixtures/archive.js'
 import { schemaLogs } from './fixtures/archive-schemas/logs.js'
 import { payloadPair, periods, shapes } from './helpers/menubar-equality.js'
+import { expectClean } from './helpers/archive-checks.js'
 import { configure, menubarArgs, startServe } from './helpers/serve-client.js'
 
 const file = archiveFixture()
@@ -72,22 +72,6 @@ const userVersion = () => {
   try { return Number(db.prepare('PRAGMA user_version').get()!.user_version) } finally { db.close() }
 }
 
-/// Stored lines per log, and frames in use that start at the same offset twice.
-function lines() {
-  return readSnapshot(archivePath(), db => ({
-    lines: Object.fromEntries(db.prepare(`SELECT s.path, sum(f.line_count) AS n FROM frames f JOIN sources s ON s.id=f.source_id
-      WHERE f.superseded IN (0, 2) GROUP BY s.path`).all().map(row => [String(row.path).slice(process.env.HOME!.length), Number(row.n)])),
-    duplicates: db.prepare(`SELECT count(*) AS n FROM (SELECT source_id, start FROM frames WHERE superseded IN (0, 2)
-      GROUP BY source_id, start HAVING count(*) > 1)`).get()!.n,
-  }))
-}
-
-function logLines() {
-  const projects = join(dirname(file()), '..')
-  return Object.fromEntries(readdirSync(projects, { recursive: true }).map(String).filter(name => name.endsWith('.jsonl'))
-    .map(name => [join(projects, name).slice(process.env.HOME!.length), readFileSync(join(projects, name), 'utf8').split('\n').filter(Boolean).length]))
-}
-
 async function answers() {
   const result: Record<string, unknown> = {}
   for (const [name, shape] of [['all', shapes.all], ['claude', shapes.claude]] as const) {
@@ -100,13 +84,7 @@ async function answers() {
   return result
 }
 
-function checks() {
-  const result = verify(archivePath())
-  expect(Object.entries(result).filter(([, value]) => value !== 0)).toEqual([])
-  const stored = lines()
-  expect(stored.duplicates).toBe(0)
-  expect(stored.lines).toEqual(logLines())
-}
+const checks = () => expectClean(join(dirname(file()), '..'))
 
 /// Builds the same logs into a second cache folder with this CodeBurn.
 async function fresh<T>(read: () => Promise<T> | T): Promise<T> {
