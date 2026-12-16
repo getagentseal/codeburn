@@ -236,7 +236,8 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
     enabled: false, readEnabled: false,
     read: {
       answered: 10, sampled: 2, mismatches: 2, failed: 0,
-      fallbacksByReason: { 'archive-missing': 1, 'normal-path': 1, optimize: 1, 'moving-day': 4 },
+      // Unproven shapes (other providers, optimize, --to) go to the normal path.
+      fallbacksByReason: { 'archive-missing': 1, 'normal-path': 3, 'moving-day': 3 },
     },
   })
   const { repliedAt, startedAt, milliseconds } = status.read.lastSample

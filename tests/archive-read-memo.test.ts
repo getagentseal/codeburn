@@ -17,8 +17,8 @@ const file = archiveFixture()
 
 /// The menu bar's covered shape, answered from day facts in the helper itself.
 const covered = ['status', '--provider', 'all', '--format', 'menubar-json', '--no-timeline', '--no-optimize']
-/// A shape that reads turns, so the archive answers it in a child and a warm session cache takes it over.
-const turns = [...covered, '--exclude', 'no-such-project']
+/// A proven shape that reads turns (a day list), so the archive answers it in a child and a warm session cache takes it over.
+const turns = [...covered, '--days', new Date().toLocaleDateString('sv')]
 
 function startHelper(preload: string, options: string[] = [], args = covered) {
   const trace = join(process.env.HOME!, 'queries')
