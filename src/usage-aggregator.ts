@@ -3,7 +3,7 @@ import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCat
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { type PeriodData, type ProviderCost, type BreakdownArrays, type MenubarPayload, type ClaudeConfigSelector, type HydrationState, buildMenubarPayload } from './menubar-json.js'
 import { type SessionCountBasis } from './session-count-label.js'
-import { currentArchiveDays, currentArchiveLive, withArchiveDaysOnly, parseAllSessions, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
+import { currentArchiveDays, currentArchiveLive, withArchiveDaysOnly, parseAllSessions, settledTemplate, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
 type ProjectFilter = (entry: ProjectFilterTarget) => boolean
 
 import { findUnpricedModels, getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getShortModelName, isExpectedFreeModel, billableOutputTokens, modelRowKey, ownValue } from './models.js'
@@ -410,6 +410,52 @@ function includeArchiveDays(live: DailyEntry[], archive?: StatusDay[]): DailyEnt
   return [...days.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
 
+type SessionDayRows = {
+  survives: boolean
+  cost: number
+  dates: string[]
+  cells: Array<{ date: string; key: string; path?: string; cost: number; calls: number; savingsUSD: number; sessions: number }>
+}
+const settledDayRows = new WeakMap<SessionSummary, Map<string, SessionDayRows>>()
+let dayRowsBuilt = 0
+/// Sessions whose sliced day rows were built rather than kept, for tests of what a read recomputes.
+export const sessionDayRowsBuilt = () => dayRowsBuilt
+const settledTurnDates = new WeakMap<SessionSummary, string[]>()
+
+/// One session's project rows per day, sliced to `dates` as filterProjectsByDays
+/// slices it; kept per settled slice, period days and project folder.
+function sessionDayRows(session: SessionSummary, project: ProjectSummary, dates: Set<string>, datesKey: string): SessionDayRows {
+  const template = settledTemplate(session)
+  const key = `${project.projectPath}\u0000${datesKey}`
+  const held = template && settledDayRows.get(template)?.get(key)
+  if (held) return held
+  dayRowsBuilt++
+  const [kept] = filterProjectsByDays([{ ...project, sessions: [session], subagentAnchors: undefined }], dates)
+  const survives = !!kept?.sessions.length
+  const rows: SessionDayRows = { survives, cost: kept?.totalCostUSD ?? 0, dates: [], cells: [] }
+  if (survives) for (const day of aggregateProjectsIntoDays([kept!])) {
+    rows.dates.push(day.date)
+    for (const [cellKey, cell] of Object.entries(day.projects ?? {})) {
+      rows.cells.push({ date: day.date, key: cellKey, path: cell.path, cost: cell.cost, calls: cell.calls, savingsUSD: cell.savingsUSD, sessions: cell.sessions })
+    }
+  }
+  if (template) {
+    const byKey = settledDayRows.get(template) ?? new Map<string, SessionDayRows>()
+    byKey.set(key, rows)
+    settledDayRows.set(template, byKey)
+  }
+  return rows
+}
+
+function sessionTurnDates(session: SessionSummary): string[] {
+  const template = settledTemplate(session)
+  const held = template && settledTurnDates.get(template)
+  if (held) return held
+  const dates = [...new Set(session.turns.map(turn => dateKey(turn.timestamp)))]
+  if (template) settledTurnDates.set(template, dates)
+  return dates
+}
+
 /// Claude's project rows on archived days, from the period's sessions: the folder
 /// rule depends on which folders the period holds, while stored day facts placed
 /// each source's folders once for its whole log.
@@ -426,10 +472,37 @@ function withSessionProjects(days: StatusDay[] | undefined, projects: ProjectSum
     const sessions = project.sessions.filter(session => !session.archive)
     return sessions.length ? [{ ...project, sessions }] : []
   })
-  const fresh = aggregateProjectsIntoDays(filterProjectsByDays(withTurns, new Set(days.map(day => day.date))))
-  const rows = new Map(fresh.map(day => [day.date, day.projects ?? {}]))
+  const dates = new Set(days.map(day => day.date))
+  const datesKey = [...dates].join(',')
+  // The day rows of these sessions sliced to the period's days, built per
+  // session (a settled one keeps its rows) and placed in the order the sliced
+  // projects rank, so each row is created where the whole-set walk would.
+  const sliced = withTurns.map(project => {
+    const parts = project.sessions.map(session => sessionDayRows(session, project, dates, datesKey))
+    return { parts, cost: parts.reduce((sum, part) => sum + (part.survives ? part.cost : 0), 0), survives: parts.some(part => part.survives) }
+  }).filter(project => project.survives).sort((a, b) => b.cost - a.cost)
+  const rows = new Map<string, Record<string, ProjectDayStats>>()
   // A turn asked before midnight anchors its turn facts on the earlier day, which the session path keeps as an empty day.
-  const asked = new Set(fresh.map(day => day.date))
+  const asked = new Set<string>()
+  for (const { parts } of sliced) for (const part of parts) {
+    for (const date of part.dates) {
+      asked.add(date)
+      if (!rows.has(date)) rows.set(date, {})
+    }
+    for (const cell of part.cells) {
+      const held = rows.get(cell.date)!
+      if (!Object.hasOwn(held, cell.key)) {
+        const originKey = projectOriginKey(cell.path)
+        Object.defineProperty(held, cell.key, { enumerable: true, writable: true, configurable: true,
+          value: { cost: 0, calls: 0, savingsUSD: 0, sessions: 0, ...(cell.path ? { path: cell.path } : {}), ...(originKey ? { originKey } : {}) } })
+      }
+      const into = held[cell.key]!
+      into.cost += cell.cost
+      into.calls += cell.calls
+      into.savingsUSD += cell.savingsUSD
+      into.sessions += cell.sessions
+    }
+  }
   const row = (date: string, project: string, path: string) => {
     const held = rows.get(date) ?? {}
     rows.set(date, held)
@@ -442,7 +515,7 @@ function withSessionProjects(days: StatusDay[] | undefined, projects: ProjectSum
     return held[key]!
   }
   for (const project of withTurns) for (const session of project.sessions) {
-    for (const turn of session.turns) asked.add(dateKey(turn.timestamp))
+    for (const date of sessionTurnDates(session)) asked.add(date)
   }
   for (const project of claude) for (const session of project.sessions) {
     const inRange = Object.entries(session.archive?.days ?? {}).filter(([date]) => date >= from && date <= to).sort(([a], [b]) => a.localeCompare(b))

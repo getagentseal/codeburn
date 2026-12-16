@@ -6,7 +6,7 @@ import { settledSumsBuilt } from '../src/archive/status.js'
 import { getDateRange } from '../src/cli-date.js'
 import { loadPricing } from '../src/models.js'
 import { settledSlicesBuilt, withArchiveRead } from '../src/parser.js'
-import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
+import { buildMenubarPayloadForRange, sessionDayRowsBuilt } from '../src/usage-aggregator.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
@@ -149,4 +149,32 @@ it('keeps the session slices of settled sources between reads and builds them ag
   const stepped = await read(true)
   expect(settledSlicesBuilt(), 'a source a step touched today is no longer settled').toBe(built)
   expect(rounded(stepped)).toEqual(rounded(await buildMenubarPayloadForRange(week, options)))
+})
+
+it('keeps the day rows of a settled session whose turns are read between reads', async () => {
+  await loadPricing()
+  const app = join(process.env.HOME!, 'work', 'app')
+  mkdirSync(app, { recursive: true })
+  writeFileSync(file('linked'), jsonl(
+    { ...prompt('p', at(3, 9)), cwd: app }, { ...reply('p1', 30, at(3, 9, 1)), cwd: app },
+    { type: 'pr-link', prUrl: 'https://github.com/example/demo/pull/9', timestamp: at(3, 9, 2) },
+    { ...prompt('q', at(2, 23, 58)), cwd: app }, { ...reply('q1', 20, at(3, 0, 1)), cwd: app },
+  ))
+  utimesSync(file('linked'), new Date(at(2, 10)), new Date(at(2, 10)))
+  expect((await buildArchive()).complete).toBe(true)
+  const week = getDateRange('week')
+  const all = { ...options, provider: 'all' }
+  const read = async () => {
+    const result = await withArchiveRead(() => buildMenubarPayloadForRange(week, all), true)
+    if ('reason' in result) throw new Error(result.reason)
+    return result.value
+  }
+  const before = sessionDayRowsBuilt()
+  const first = await read()
+  const built = sessionDayRowsBuilt()
+  expect(built, 'the first read slices the session').toBeGreaterThan(before)
+  const again = await read()
+  expect(sessionDayRowsBuilt(), 'a repeated read keeps its rows').toBe(built)
+  expect(rounded(again)).toEqual(rounded(first))
+  expect(rounded(again)).toEqual(rounded(await buildMenubarPayloadForRange(week, all)))
 })

@@ -215,6 +215,20 @@ function copySettledSession(session: SessionSummary): SessionSummary {
   return { ...session, turns: session.turns.length ? [{ ...session.turns[0]! }, ...session.turns.slice(1)] : [] }
 }
 
+// The kept slice each handed-out settled session was copied from. Only the copy
+// itself maps: any session rebuilt or respread from it is a different session.
+const settledTemplates = new WeakMap<SessionSummary, SessionSummary>()
+/// The stable slice behind a settled session of this read, which stays the same
+/// object for as long as the source stays settled; undefined for other sessions.
+export function settledTemplate(session: SessionSummary): SessionSummary | undefined {
+  return settledTemplates.get(session)
+}
+function handOutSettled(template: SessionSummary): SessionSummary {
+  const copy = copySettledSession(template)
+  settledTemplates.set(copy, template)
+  return copy
+}
+
 // True when cwd lies below projectPath without crossing into another repository
 // (a .git entry between the two): `cd app` inside a repo stays in the repo,
 // while `cd Projects/x` out of a home folder reaches another project. A folder
@@ -2915,7 +2929,7 @@ async function groupClaudeProjects(
       // A slice outside the source's own folder takes the name of the project already holding that folder.
       const moved = hit.slices.some(slice => !slice.own && (projectMap.get(slice.project.key)?.project ?? slice.resolved) !== slice.project.name)
       if (moved) throw settledNameMoved
-      for (const slice of hit.slices) add(slice.project, copySettledSession(slice.session), slice.anchor, slice.own, dirName)
+      for (const slice of hit.slices) add(slice.project, handOutSettled(slice.session), slice.anchor, slice.own, dirName)
       continue
     }
     const key = settled?.keyOf(filePath)
@@ -3041,7 +3055,11 @@ async function groupClaudeProjects(
     }
     const addToProject = (project: CallProject, session: SessionSummary, anchor: boolean, resolved = project.name): void => {
       const own = project.key === projectKey
-      recorded?.push({ project: { key: project.key, path: project.path, name: project.name }, resolved, session: copySettledSession(session), anchor, own })
+      if (recorded) {
+        const template = copySettledSession(session)
+        settledTemplates.set(session, template)
+        recorded.push({ project: { key: project.key, path: project.path, name: project.name }, resolved, session: template, anchor, own })
+      }
       add(project, session, anchor, own, dirName)
     }
 
