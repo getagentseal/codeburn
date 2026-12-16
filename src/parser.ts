@@ -72,7 +72,7 @@ import { decideParseWorkers, parseFilesInOrder, ParseWorkerPool, type ClaudeWork
 import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import type { StatusDay } from './archive/status-days.js'
-import { mergeParts, type SessionPart } from './archive/status-sessions.js'
+import { mergeParts, type SessionPart, type SessionRun } from './archive/status-sessions.js'
 import type { LiveIndex } from './live-sessions.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
@@ -2843,7 +2843,7 @@ async function groupClaudeProjects(
   dateRange?: DateRange,
   derived?: Map<CachedTurn, ClassifiedTurn>,
   context?: Map<string, ClaudeCarry>,
-  prebuilt?: Map<string, Omit<SessionSummary, 'turns'>>,
+  prebuilt?: Map<string, SessionRun[]>,
 ): Promise<ProjectSummary[]> {
   const projectMap = new Map<string, { project: string; projectPath: string; sessions: SessionSummary[]; anchors: SessionSummary[]; dirNames: Set<string> }>()
 
@@ -2976,16 +2976,11 @@ async function groupClaudeProjects(
       if (!existing) projectMap.set(project.key, target)
     }
 
-    if (pre) {
-      const session = decorate({ ...pre, sessionId, project: projectName, mcpInventory: mcpInv, source, turns: [] })
-      if (session.apiCalls > 0) addToProject({ ...fileProject, name: projectName }, session, false)
-      continue
-    }
-
     // A session that moved folders splits per call: each call goes to the
     // project of its own cwd, and every slice keeps the session's metadata.
     const callProjects = new Map<string, CallProject>()
-    for (const cwd of new Set(callCwds.values())) {
+    const cwds = !pre ? callCwds.values() : cachedFile.canonicalCwd ? pre.flatMap(run => run.cwd ? [run.cwd] : []) : []
+    for (const cwd of new Set(cwds)) {
       const resolved = await resolveClaudeCallProject(cwd, filePath)
       callProjects.set(cwd, resolved && resolved.key !== projectKey ? resolved : fileProject)
     }
@@ -3001,6 +2996,26 @@ async function groupClaudeProjects(
           break
         }
       }
+    }
+    if (pre) {
+      const byKey = new Map<string, { project: CallProject; runs: SessionRun[] }>()
+      for (const run of [...pre].sort((a, b) => a.first - b.first)) {
+        const project = (run.cwd && callProjects.get(run.cwd)) || fileProject
+        const group = byKey.get(project.key) ?? { project, runs: [] }
+        group.runs.push(run)
+        byKey.set(project.key, group)
+      }
+      const slices = [...byKey.values()].map(({ project, runs }) => {
+        const name = project.key === projectKey ? projectName : projectMap.get(project.key)?.project ?? project.name
+        const session = decorate({ ...mergeParts(runs)!, sessionId, project: name, mcpInventory: mcpInv, source, turns: [] })
+        return { project: { ...project, name }, session }
+      })
+      const primary = slices.reduce((best, slice) => slice.session.totalCostUSD > best.session.totalCostUSD ? slice : best)
+      for (const { project, session } of slices) {
+        if (slices.length > 1) session.projectSplit = { primaryProject: primary.project.name, primaryProjectPath: primary.project.path, primary: session === primary.session }
+        if (session.apiCalls > 0) addToProject(project, session, false)
+      }
+      continue
     }
     const groups = [...callProjects.values()].some(p => p !== fileProject)
       ? splitTurnsByProject(classifiedTurns, call => {
@@ -7313,7 +7328,7 @@ type ArchiveRead = ArchiveInputs & {
   turnless?: boolean
   days: (range?: DateRange) => StatusDay[] | undefined
   sessions: (range?: DateRange) => Map<string, SessionPart[]>
-  details: (range?: DateRange, only?: Set<string>) => {
+  details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => {
     files: Map<string, ClaudeFileParse & { fingerprint: FileFingerprint }>
     derived: Map<CachedTurn, ClassifiedTurn>
     context: Map<string, ClaudeCarry>
@@ -7375,16 +7390,16 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
 
 async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
   let details: ReturnType<ArchiveRead['details']>
-  const prebuilt = new Map<string, ReturnType<typeof mergeParts> & object>()
+  const prebuilt = new Map<string, SessionRun[]>()
   try {
     if (archive.turnless) {
       const complex = new Set<string>()
       for (const [path, parts] of archive.sessions(dateRange)) {
-        const simple = parts.every(part => !('complex' in part)) && mergeParts(parts as Exclude<SessionPart, { complex: true }>[])
-        if (simple) prebuilt.set(path, simple)
+        const runs = parts.every(Array.isArray) ? (parts as SessionRun[][]).flat() : undefined
+        if (runs && mergeParts([...runs])) prebuilt.set(path, runs)
         else complex.add(path)
       }
-      details = archive.details(dateRange, complex)
+      details = archive.details(dateRange, complex, new Set(prebuilt.keys()))
     } else details = archive.details(dateRange)
   } catch { throw invalidArchiveData }
   const { files, derived, context } = details
@@ -7861,7 +7876,8 @@ async function runParseInner(
   }
 
   const result = Array.from(mergedMap.values()).sort((a, b) => b.totalCostUSD - a.totalCostUSD)
-  correlateCrossProviderPrSessions(result)
+  // PR links serve only the all-tool payload, which never reads sessions summed without turns.
+  if (!archive?.turnless) correlateCrossProviderPrSessions(result)
   // Learn each checkout's repository while its folder still exists.
   for (const p of result) projectOriginKey(p.projectPath)
   if (!readOnly && !archive) saveGitOrigins()

@@ -7,10 +7,12 @@ import { matchesCorrection } from '../workflow-insights.js'
 
 type Savings = SessionFacts['savings']
 type Stored = Omit<SessionSummary, 'turns' | 'archive'>
-/// One session's turns on one day, from one batch of a source. `first` and
-/// `last` are the ordinals of its first and last turn, so parts of one session
+/// Consecutive turns of one session on one day in one folder. `first` and
+/// `last` are the ordinals of its first and last turn, so runs of one session
 /// sum in the order the session path walks its turns.
-export type SessionPart = { first: number; last: number; session: Stored; facts: PartFacts } | { complex: true }
+export type SessionRun = { cwd?: string; first: number; last: number; session: Stored; facts: PartFacts }
+/// A source's runs on one day, or complex when a turn crosses midnight or folders.
+export type SessionPart = SessionRun[] | { complex: true }
 type PartFacts = {
   output: SessionFacts['output']
   basis: CostBasisSums
@@ -67,39 +69,37 @@ function partFacts(session: SessionSummary): PartFacts {
   return facts
 }
 
-/// Splits a source's single session by the day of its calls. A session the
-/// period changes the shape of (folders split by period, turns over midnight)
-/// is marked complex and read from its turns instead.
+/// Splits a source's session by the day and folder of its calls. `cwds` holds
+/// each turn's folder, null when its calls ran in several.
 export function sessionParts(
-  sessions: SessionSummary[], first: number, moved: boolean, dateOf: (iso: string) => string,
-  build: (session: SessionSummary, turns: ClassifiedTurn[]) => SessionSummary,
+  turns: ClassifiedTurn[], cwds: (string | undefined | null)[], first: number, dateOf: (iso: string) => string,
+  build: (turns: ClassifiedTurn[]) => SessionSummary,
 ): Map<string, SessionPart> {
+  const groups = new Map<string, { cwd?: string; first: number; last: number; turns: ClassifiedTurn[] }[]>()
+  const complex = new Set<string>()
+  for (const [index, turn] of turns.entries()) {
+    const days = [...new Set(turn.assistantCalls.map(call => dateOf(call.timestamp)))]
+    const cwd = cwds[index]
+    if (days.length > 1 || cwd === null) for (const day of days) complex.add(day)
+    if (days.length !== 1) continue
+    const runs = groups.get(days[0]!) ?? []
+    const run = runs.at(-1)
+    if (run && run.cwd === cwd) {
+      run.last = first + index
+      run.turns.push(turn)
+    } else runs.push({ ...(cwd ? { cwd } : {}), first: first + index, last: first + index, turns: [turn] })
+    groups.set(days[0]!, runs)
+  }
   const parts = new Map<string, SessionPart>()
-  const byDay = new Map<string, { first: number; last: number; turns: ClassifiedTurn[] }>()
-  const dates = new Set<string>()
-  let complex = moved || sessions.length > 1 || !!sessions[0]?.projectSplit
-  for (const session of sessions) for (const [index, turn] of session.turns.entries()) {
-    const days = new Set(turn.assistantCalls.map(call => dateOf(call.timestamp)))
-    for (const day of days) dates.add(day)
-    if (days.size > 1) complex = true
-    if (complex || days.size !== 1) continue
-    const day = [...days][0]!
-    const group = byDay.get(day) ?? { first: first + index, last: first + index, turns: [] }
-    group.last = first + index
-    group.turns.push(turn)
-    byDay.set(day, group)
-  }
-  if (complex) {
-    for (const day of dates) parts.set(day, { complex: true })
-    return parts
-  }
-  const session = sessions[0]
-  if (!session) return parts
-  for (const [day, group] of byDay) {
-    const summary = build(session, group.turns)
-    const facts = partFacts(summary)
-    const { turns: _, archive: __, mcpInventory: ___, ...stored } = summary
-    parts.set(day, { first: group.first, last: group.last, session: stored, facts })
+  for (const day of complex) parts.set(day, { complex: true })
+  for (const [day, runs] of groups) {
+    if (complex.has(day)) continue
+    parts.set(day, runs.map(({ turns, ...run }) => {
+      const summary = build(turns)
+      const facts = partFacts(summary)
+      const { turns: _, archive: __, mcpInventory: ___, ...session } = summary
+      return { ...run, session, facts }
+    }))
   }
   return parts
 }
@@ -132,7 +132,7 @@ function firstEditMs(start?: string, edit?: string): number | null {
 
 /// One session over a period from its day parts, or undefined when the parts
 /// interleave and the turn order cannot be recovered from them.
-export function mergeParts(parts: Exclude<SessionPart, { complex: true }>[]): Omit<SessionSummary, 'turns'> & { archive: SessionFacts } | undefined {
+export function mergeParts(parts: SessionRun[]): Omit<SessionSummary, 'turns'> & { archive: SessionFacts } | undefined {
   parts.sort((a, b) => a.first - b.first)
   for (let i = 1; i < parts.length; i++) if (parts[i]!.first <= parts[i - 1]!.last) return undefined
   const head = parts[0]!

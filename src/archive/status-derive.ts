@@ -1,8 +1,8 @@
-import { dirname, sep } from 'node:path'
+import { basename, dirname, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { rows } from './database.js'
 import {
-  archiveSourceProjects, buildSpawnPrSets, cachedTurnToClassified, claudePrompt, dedupeStreamingMessageIds, getMessageId, projectClaudeFile,
+  archiveSourceProjects, buildSessionSummary, buildSpawnPrSets, cachedTurnToClassified, claudePrompt, dedupeStreamingMessageIds, getMessageId, projectClaudeFile,
   type ClaudeCarry, type ToolResultMeta, type ClaudeFileParse, type TurnContinuation,
 } from '../parser.js'
 import type { CachedTurn } from '../session-cache.js'
@@ -14,6 +14,8 @@ import { StatusInputs, turnText, type SignalledEntry } from './projection.js'
 import type { MessageSignals } from '../classifier.js'
 import type { FrameInput } from './schema.js'
 import { buildStatusDays } from './status-days.js'
+import { sessionParts } from './status-sessions.js'
+import { dateKey } from '../day-aggregator.js'
 import { dayWriter } from './status-facts.js'
 
 export type SourceStatus = {
@@ -55,10 +57,21 @@ export async function sourceDays(path: string, file: ClaudeFileParse, derived: M
   const dirs = dirname(path).split(sep)
   const project = dirs.lastIndexOf('projects')
   const dirName = dirs[project < 0 ? dirs.length - 1 : project + 1]!
-  // A call in another folder can move into its own project, depending on which folders the period holds.
+  const days = buildStatusDays(await archiveSourceProjects(path, dirName, file, derived, carry), !!first)
+  // The session path places each call by its folder, carried forward like the parser does.
   let cwd = carry?.cwd ?? file.workingDirectory
-  const moved = file.turns.some(turn => turn.calls.some(call => (cwd = call.cwd ?? cwd) !== file.workingDirectory))
-  return buildStatusDays(await archiveSourceProjects(path, dirName, file, derived, carry), !!first, first, moved)
+  const cwds = file.turns.map(turn => {
+    const folders = new Set(turn.calls.map(call => (cwd = call.cwd ?? cwd)))
+    return folders.size > 1 ? null : [...folders][0]
+  })
+  const sessionId = basename(path, '.jsonl')
+  const parts = sessionParts(file.turns.map(turn => derived.get(turn)!), cwds, first, dateKey,
+    turns => buildSessionSummary(sessionId, '', turns))
+  for (const day of days) {
+    const part = parts.get(day.date)
+    if (part) day.session = part
+  }
+  return days
 }
 
 type Resume = { entries: JournalEntry[]; results: [string, ToolResultMeta][] }

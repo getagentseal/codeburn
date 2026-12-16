@@ -27,7 +27,7 @@ function bounds(range?: DateRange) {
   return range ? { from: toDateString(range.start), to: toDateString(range.end) } : { from: '', to: '9999-12-31' }
 }
 
-function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRange, only?: Set<string>) {
+function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRange, only?: Set<string>, keep?: Set<string>) {
   const files = new Map<string, File>()
   const context = new Map<string, ClaudeCarry>()
   const derived = new Map<CachedTurn, ClassifiedTurn>()
@@ -54,6 +54,7 @@ function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRang
   }
   for (const { path, file, tail, carry } of active.values()) {
     if (only && !only.has(path)) {
+      if (!keep?.has(path) && !carry?.spawnPrSets) continue
       if (!files.has(path)) files.set(path, { ...file, turns: [] })
       if (carry?.spawnPrSets && !context.has(path)) context.set(path, carry)
       continue
@@ -86,18 +87,29 @@ export function archiveReadiness(db: DatabaseSync, pricing = false): { version: 
   return { version: state.key, today }
 }
 
-type StoredSource = { id: number; cursor?: Cursor; metadata?: SourceStatus; recent: boolean }
+type StoredSource = { id: number; cursor?: Cursor; metadata?: SourceStatus; recent: boolean; key: string; day: string }
 const archiveChange = archiveChangeNumber()
 let sourceIndex: { change: number; sources: Map<string, StoredSource>; prefixes: LivePrefixes } | undefined
 
 function storedSources(db: DatabaseSync, today: string, change?: number) {
   if (sourceIndex && sourceIndex.change === change) return sourceIndex
   const sources = new Map<string, StoredSource>()
-  for (const row of rows(db.prepare(`SELECT id, path, cursor, metadata FROM sources
+  const previous = sourceIndex?.sources
+  const metadata = db.prepare('SELECT metadata FROM status_sources WHERE source_id=$id')
+  // A source keeps its parsed metadata until its cursor or stored metadata changes.
+  for (const row of rows(db.prepare(`SELECT id, path, cursor, octet_length(metadata) AS size FROM sources
     LEFT JOIN status_sources ON source_id=id WHERE provider='claude'`))) {
+    const path = String(row.path)
+    const key = `${row.id}\u0000${row.cursor}\u0000${row.size}`
+    const held = previous?.get(path)
+    if (held?.key === key && held.day === today) {
+      sources.set(path, held)
+      continue
+    }
     const cursor = parseCursor(String(row.cursor))
-    sources.set(String(row.path), {
-      id: Number(row.id), cursor, metadata: row.metadata ? JSON.parse(String(row.metadata)) : undefined,
+    const text = row.size === null ? undefined : metadata.get({ id: row.id })?.metadata
+    sources.set(path, {
+      id: Number(row.id), cursor, metadata: text ? JSON.parse(String(text)) : undefined, key, day: today,
       recent: dateOf(cursor?.mtimeMs) === today || dateOf(cursor?.lastStoredAt) === today,
     })
   }
@@ -202,7 +214,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   const ids = new Set(active.keys())
   return {
     version, fingerprint: inputs.digest(), tails, recent, inactive, live: { inactive, transcripts },
-    details: (range?: DateRange, only?: Set<string>) => details(db, active, range, only),
+    details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => details(db, active, range, only, keep),
     sessions(range?: DateRange) {
       const { from, to } = bounds(range)
       const parts = new Map<string, SessionPart[]>()
