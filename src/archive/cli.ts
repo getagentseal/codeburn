@@ -10,6 +10,7 @@ import { getAdapter } from './adapter.js'
 import { buildArchive } from './build.js'
 import { archivePath } from './database.js'
 import { days, show, stats } from './queries.js'
+import { origin } from './origin.js'
 import { daysWithImported, importSaved, toolStats } from './imports.js'
 import { verify } from './verify.js'
 
@@ -30,8 +31,9 @@ export async function run(command: string, args: string[], output: Writable = pr
     days: ['provider', 'period', 'from', 'to', 'include-imported'],
     show: ['provider', 'session', 'turn'],
     verify: [],
+    origin: ['provider'],
   }
-  if (!Object.hasOwn(flags, command)) throw new Error('Expected build, stats, days, show or verify')
+  if (!Object.hasOwn(flags, command)) throw new Error('Expected build, stats, days, show, verify or origin')
   const options = Object.fromEntries([...flags[command], 'format'].map(key =>
     [key, { type: key === 'include-imported' ? 'boolean' as const : 'string' as const }]))
   const values = parseArgs({ args, options }).values as Record<string, string | undefined> & { 'include-imported'?: boolean }
@@ -80,6 +82,7 @@ export async function run(command: string, args: string[], output: Writable = pr
     }
     case 'stats': return { ...stats(db), tools: toolStats(db) }
     case 'verify': return verify(db)
+    case 'origin': return origin(db, adapter?.provider)
     case 'show': {
       if (!values.session) throw new Error('Expected --session')
       const turn = values.turn === undefined ? undefined : Number(values.turn)

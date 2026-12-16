@@ -3,6 +3,7 @@ import type { FrameReader } from './frame-file.js'
 import type { ArchiveAdapter, ArchiveTranslator } from './adapter.js'
 import type { Indexer } from './indexer.js'
 import type { FrameRow, SourceRow } from './schema.js'
+import { rows } from './database.js'
 
 export type ReplayDiagnostics = { invalidFrames: number; invalidJson: number; invalidOffsets: number; invalidStates: number; missingBlobs?: number; hashes?: Set<string> }
 
@@ -11,8 +12,8 @@ export function replayFrames(db: DatabaseSync, indexer: Indexer, sources: Map<nu
   const schema = diagnostics ? 'stored' : 'main'
   const translators = new Map<number, ArchiveTranslator>()
   const active = diagnostics ? '' : ' AND f.superseded=0'
-  const frames = db.prepare(`SELECT f.* FROM ${schema}.frames f JOIN ${schema}.sources s ON s.id=f.source_id
-    WHERE s.provider=$provider${active} ORDER BY f.id`).iterate({ provider: adapter.provider })
+  const frames = rows(db.prepare(`SELECT f.* FROM ${schema}.frames f JOIN ${schema}.sources s ON s.id=f.source_id
+    WHERE s.provider=$provider${active} ORDER BY f.id`), { provider: adapter.provider })
   const offsets = new Map<number, number>()
   for (const value of frames) {
     const frame = value as FrameRow

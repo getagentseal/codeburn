@@ -23,11 +23,11 @@ export function identityLogPath(): string {
 }
 
 // 12 hex (48 bits) keeps a few local accounts apart without storing anything that maps back to the raw id.
-function shortHash(uuid: string): string {
+export function shortHash(uuid: string): string {
   return createHash('sha256').update(uuid).digest('hex').slice(0, 12)
 }
 
-function cleanUuid(value: unknown): string | undefined {
+export function cleanUuid(value: unknown): string | undefined {
   return typeof value === 'string' && UUID_RE.test(value.trim()) ? value.trim().toLowerCase() : undefined
 }
 
@@ -148,7 +148,7 @@ export function identityLabel(log: IdentityLog, hash: string): string {
 
 type Identity = { hash: string; label: string; plan?: string }
 
-function identityResolver(log: IdentityLog): (configDir: string | undefined, timestamp: string) => Identity {
+export function identityResolver(log: IdentityLog): (configDir: string | undefined, timestamp: string) => Identity {
   const marks = log.entries.map(e => ({ configDir: e.configDir, at: Date.parse(e.observedAt), hash: identityId(e) }))
   const known = new Map<string, Identity>()
   return (configDir, timestamp) => {

@@ -1,10 +1,12 @@
 import { dateKey } from '../day-aggregator.js'
 import type { DiscoveryClaims } from './derive.js'
 import type { ArchiveTranslator } from './adapter.js'
-import type { SourceRow, Fact, Session } from './schema.js'
+import type { Call, DetailTable, Fact, Row, Session, SourceRow } from './schema.js'
 import type { prepareSql } from './commit-sql.js'
 
 export class Indexer {
+  private readonly owners = new Map<string, string | null>()
+
   constructor(
     private readonly sql: ReturnType<typeof prepareSql>,
     private readonly counts: Record<string, number>,
@@ -12,6 +14,17 @@ export class Indexer {
     private previousFrame: number | undefined,
     public claims?: DiscoveryClaims,
   ) {}
+
+  // A session's owner line can sit in another source, such as the main log of a subagent's file.
+  private owned(provider: string, session_id: string, call: Call): Call {
+    if (call.account_source === undefined || call.account_source === 'session-owner') return call
+    let owner = this.owners.get(session_id)
+    if (owner === undefined) {
+      owner = (this.sql.sessionOwner.get({ provider, session_id })?.account as string | undefined) ?? null
+      this.owners.set(session_id, owner)
+    }
+    return owner ? { ...call, account: owner, account_source: 'session-owner' } : call
+  }
 
   write(source: SourceRow, frameId: number, filterVersion: number, translator: ArchiveTranslator, events: unknown[]) {
     const previousFrame = this.previousFrame ??= frameId - 1
@@ -47,7 +60,7 @@ export class Indexer {
       current.anchor = line.anchor
       const fact: Fact = { provider, source_id, session_id, turn_number, frame_id: frameId, position,
         filter_version: filterVersion, translator_version: this.version, timestamp, event_id: null }
-      if (line.promptId !== undefined) sql.turn({ ...fact, event_id: line.promptId }, this.claims?.claim('turns', line.promptId))
+      if (line.promptId !== undefined) sql.turn({ ...fact, ...line.turn_facts, event_id: line.promptId }, this.claims?.claim('turns', line.promptId))
       if (line.calls?.length) {
         const anchor = timestamp && Number.isFinite(Date.parse(timestamp)) ? timestamp : line.anchor
         const date = anchor && Number.isFinite(Date.parse(anchor)) ? dateKey(anchor) : null
@@ -56,12 +69,19 @@ export class Indexer {
           const group_id = line.groupId ?? call.event_id
           const counted = group_id === null ? 1 : groups?.get(group_id) ?? this.claims?.claim('calls', group_id)
           if (groups && group_id !== null) groups.set(group_id, counted!)
-          sql.call({ ...fact, ...call, group_id, cwd: line.cwd ?? null, date }, counted)
+          sql.call({ ...fact, ...this.owned(provider, session_id, call), group_id, cwd: line.cwd ?? null, date }, counted)
         }
       }
       for (const tool of line.tools ?? []) sql.tool({ ...fact, ...tool }, this.claims?.claim('tool_uses', tool.event_id))
       for (const edit of line.edits ?? []) sql.edit({ ...fact, event_id: edit.event_id, path: edit.path }, this.claims?.claim('edits', edit.event_id))
       for (const error of line.errors ?? []) sql.error({ ...fact, ...error }, this.claims?.claim('errors', error.event_id))
+      for (const [table, rows] of Object.entries(line.facts ?? {}) as [DetailTable, Row[]][]) {
+        for (const row of rows) sql.detail[table]({ ...fact, ...row }, this.claims?.claim(table, row.event_id))
+      }
+      for (const update of line.updates ?? []) {
+        sql.update(provider, source_id, update)
+        if (update.table === 'calls' && update.set.account_source === 'session-owner') this.owners.set(String(update.where.session_id), update.set.account as string)
+      }
       if (this.claims?.exhausted) this.claims = undefined
       position++
     }

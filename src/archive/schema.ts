@@ -51,7 +51,9 @@ export type Fact = Pointer & {
   translator_version: number
   provider: string
 }
-export type Tool = { event_id: string | null; name: string | null; path: string | null }
+export type Tool = { event_id: string | null; name: string | null; path: string | null } & Record<string, unknown>
+export type Row = { event_id: string | null } & Record<string, unknown>
+export type Update = { table: FactTable; where: Record<string, string | number>; set: Record<string, unknown>; anySource?: true }
 export type Call = {
   event_id: string | null
   model: string
@@ -61,7 +63,14 @@ export type Call = {
   cache_write_tokens: number | null
   cost: number
   weight?: number
-}
+  surface?: string | null
+  entrypoint?: string | null
+  service_tier?: string | null
+  billing?: Billing
+  billing_evidence?: string | null
+  account?: string | null
+} & Record<string, unknown>
+export type Billing = 'subscription' | 'api' | 'unknown'
 export type IndexedLine = {
   sessionId: string
   turn: number
@@ -71,6 +80,9 @@ export type IndexedLine = {
   edits?: Tool[]
   timestamp: string | null
   promptId?: string | null
+  turn_facts?: Record<string, unknown>
+  facts?: { [T in DetailTable]?: Row[] }
+  updates?: Update[]
   calls?: Call[]
   tools?: Tool[]
   errors?: { event_id: string | null; kind: string }[]
@@ -87,12 +99,46 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 8
 
-export const factTables = ['turns', 'calls', 'tool_uses', 'edits', 'errors'] as const
+export const detailColumns = {
+  git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
+  compactions: 'trigger TEXT, pre_tokens INTEGER, post_tokens INTEGER, duration_ms INTEGER, cumulative_dropped INTEGER',
+  api_errors: 'error TEXT, api_error TEXT, status INTEGER, api_error_type TEXT, rate_limit_type TEXT, resets_at INTEGER, overage_status TEXT',
+  bash_edits: 'tool_use_id TEXT, path TEXT, hunks INTEGER, old_lines INTEGER, new_lines INTEGER, created INTEGER, deleted INTEGER',
+  cost_snapshots: `model TEXT, model_cost REAL, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+    cache_write_tokens INTEGER, thinking_tokens INTEGER, web_search_requests INTEGER, total_cost REAL, api_ms INTEGER,
+    api_ms_without_retries INTEGER, tool_ms INTEGER, duration_ms INTEGER, lines_added INTEGER, lines_removed INTEGER, unknown_model_cost INTEGER`,
+  subagent_runs: 'command_mode TEXT, origin TEXT, duration_ms INTEGER, tool_uses INTEGER, total_tokens INTEGER',
+  hook_runs: 'event TEXT, hook TEXT, duration_ms INTEGER, exit_code INTEGER, blocking INTEGER, prevented_continuation INTEGER',
+  mcp_failures: 'server TEXT, error_code TEXT',
+  session_meta: 'key TEXT, value TEXT',
+  local_names: 'kind TEXT, hash TEXT, name TEXT, user_chosen INTEGER',
+} as const
+export type DetailTable = keyof typeof detailColumns
+const detailTables = Object.keys(detailColumns) as DetailTable[]
+
+export const factTables = ['turns', 'calls', 'tool_uses', 'edits', 'errors', ...detailTables] as const
 export type FactTable = typeof factTables[number]
 export const derivedTables = ['sessions', 'line_ranges', ...factTables, 'days'] as const
 export const tables = ['state', 'sources', 'frames', 'blobs', ...derivedTables] as const
+export const tablesBefore = (version: number) => version >= 8 ? tables : tables.filter(table => !(detailTables as string[]).includes(table))
+
+export const turnColumns = `origin TEXT, human INTEGER, queued INTEGER, prompt_chars INTEGER, images INTEGER,
+  permission_mode TEXT, slash_command TEXT, duration_ms INTEGER, message_count INTEGER, interrupted INTEGER`
+export const callColumns = `effort TEXT, thinking_ms INTEGER, thinking_tokens INTEGER, stop_reason TEXT, cache_miss_reason TEXT,
+  cache_missed_tokens INTEGER, cache_write_1h INTEGER, cache_write_5m INTEGER, requested_model TEXT, attribution_skill TEXT,
+  attribution_mcp_server TEXT, attribution_agent TEXT, attribution_plugin TEXT, git_branch TEXT, tool_input_ms INTEGER,
+  speed TEXT, inference_geo TEXT, web_search_requests INTEGER, web_fetch_requests INTEGER, thinking_display TEXT, account_source TEXT`
+export const toolColumns = `outcome TEXT, result_bytes INTEGER, duration_ms INTEGER, background INTEGER, timeout_ms INTEGER,
+  timed_out_ms INTEGER, interrupted INTEGER, permission_decision TEXT, permission_source TEXT, permission_reason_type TEXT,
+  denial_kind TEXT, agent_type TEXT, agent_model TEXT, mcp_server TEXT, skill TEXT`
+export const editColumns = 'lines_added INTEGER, lines_removed INTEGER'
+export const columnNames = (columns: string) => columns.split(',').map(column => column.trim().split(/\s+/)[0])
+const addColumns = (table: string, columns: string) => columns.split(',').map(column => `ALTER TABLE ${table} ADD COLUMN ${column.trim()};`).join('\n')
+const indexes = (table: string) => `
+  CREATE INDEX ${table}_events ON ${table}(provider, ${table === 'calls' ? 'group_id' : 'event_id'});
+  CREATE INDEX ${table}_source ON ${table}(source_id);`
 
 const factColumns = `
   provider TEXT NOT NULL,
@@ -176,6 +222,28 @@ export const migrateV5 = `
   PRAGMA user_version = 6;
 `
 
+export const migrateV6 = `
+  ALTER TABLE calls ADD COLUMN surface TEXT;
+  ALTER TABLE calls ADD COLUMN entrypoint TEXT;
+  ALTER TABLE calls ADD COLUMN service_tier TEXT;
+  ALTER TABLE calls ADD COLUMN billing TEXT;
+  ALTER TABLE calls ADD COLUMN billing_evidence TEXT;
+  ALTER TABLE calls ADD COLUMN account TEXT;
+  UPDATE state SET derivation_key=NULL;
+  PRAGMA user_version = 7;
+`
+
+export const migrateV7 = `
+  ${addColumns('turns', turnColumns)}
+  ${addColumns('calls', callColumns)}
+  ${addColumns('tool_uses', toolColumns)}
+  ${addColumns('edits', editColumns)}
+  ${detailTables.map(table => `CREATE TABLE ${table} (${factColumns}, ${detailColumns[table]});${indexes(table)}`).join('\n')}
+  CREATE INDEX calls_session ON calls(provider, session_id);
+  UPDATE state SET derivation_key=NULL;
+  PRAGMA user_version = 8;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -228,7 +296,7 @@ export const schema = `
     PRIMARY KEY (provider, frame_id, position)
   ) WITHOUT ROWID;
   CREATE INDEX session_ranges ON line_ranges(provider, session_id, turn_number);
-  CREATE TABLE turns (${factColumns});
+  CREATE TABLE turns (${factColumns}, ${turnColumns});
   CREATE TABLE calls (
     ${factColumns},
     group_id TEXT,
@@ -240,17 +308,23 @@ export const schema = `
     cache_write_tokens INTEGER,
     cost REAL NOT NULL,
     cwd TEXT,
-    weight INTEGER NOT NULL DEFAULT 1
+    weight INTEGER NOT NULL DEFAULT 1,
+    surface TEXT,
+    entrypoint TEXT,
+    service_tier TEXT,
+    billing TEXT,
+    billing_evidence TEXT,
+    account TEXT,
+    ${callColumns}
   );
   CREATE INDEX call_groups ON calls(source_id, group_id);
   CREATE INDEX daily_calls ON calls(provider, date) WHERE counted = 1;
-  CREATE TABLE tool_uses (${factColumns}, name TEXT, path TEXT);
-  CREATE TABLE edits (${factColumns}, path TEXT);
+  CREATE TABLE tool_uses (${factColumns}, name TEXT, path TEXT, ${toolColumns});
+  CREATE TABLE edits (${factColumns}, path TEXT, ${editColumns});
   CREATE TABLE errors (${factColumns}, kind TEXT);
-  ${factTables.map(table => `
-    CREATE INDEX ${table}_events ON ${table}(provider, ${table === 'calls' ? 'group_id' : 'event_id'});
-    CREATE INDEX ${table}_source ON ${table}(source_id);
-  `).join('')}
+  ${detailTables.map(table => `CREATE TABLE ${table} (${factColumns}, ${detailColumns[table]});`).join('\n')}
+  ${factTables.map(indexes).join('')}
+  CREATE INDEX calls_session ON calls(provider, session_id);
   CREATE TABLE days (
     provider TEXT NOT NULL,
     date TEXT NOT NULL,

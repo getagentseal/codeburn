@@ -6,7 +6,7 @@ import { days } from '../src/archive/queries.js'
 import { ARCHIVE_APPLICATION_ID, SCHEMA_VERSION } from '../src/archive/schema.js'
 import { buildArchive } from '../src/archive/build.js'
 import { verify } from '../src/archive/verify.js'
-import { archiveFixture, downgradeFrames, downgradeSources, jsonl, prompt, reply } from './fixtures/archive.js'
+import { archiveFixture, downgradeFrames, dropDetail, dropOrigin, downgradeSources, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
@@ -58,7 +58,7 @@ it.each([1, 2])('migrates a real v%d archive while preserving frames and provide
   const { db } = openWriter(path)
   expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: SCHEMA_VERSION })
   expect(db.prepare('PRAGMA application_id').get()).toEqual({ application_id: ARCHIVE_APPLICATION_ID })
-  expect(db.prepare('SELECT provider, complete, derivation_key FROM state').all()).toEqual([{ provider: 'claude', complete: 1, derivation_key: version === 2 ? 'key' : null }])
+  expect(db.prepare('SELECT provider, complete, derivation_key FROM state').all()).toEqual([{ provider: 'claude', complete: 1, derivation_key: null }])
   expect(db.prepare('SELECT count(*) AS n FROM frames').get()).toEqual({ n: 1 })
   expect(db.prepare('SELECT provider FROM line_ranges').get()).toEqual({ provider: 'claude' })
   expect(JSON.parse(String(db.prepare('SELECT cursor FROM sources').get()?.cursor))).toEqual({ inode: 'inode', offset: 10, size: 10 })
@@ -114,10 +114,10 @@ it('adds call weights to a v5 archive in place, keeping every stored call at one
   await buildArchive()
   const before = days(archivePath())
   const db = new DatabaseSync(archivePath())
-  db.exec('ALTER TABLE calls DROP COLUMN weight; PRAGMA user_version=5')
+  db.exec('ALTER TABLE calls DROP COLUMN weight; ' + dropDetail + dropOrigin + " PRAGMA user_version=5; UPDATE state SET derivation_key='v5'")
   db.close()
   const result = await buildArchive()
-  expect(result.rowsWritten).toMatchObject({ frames: 0, calls: 0, days: 0 })
+  expect(result.rowsWritten).toMatchObject({ frames: 0, calls: 2 })
   expect(days(archivePath())).toEqual(before)
   const check = new DatabaseSync(archivePath(), { readOnly: true })
   expect(check.prepare('SELECT DISTINCT weight FROM calls').all()).toEqual([{ weight: 1 }])

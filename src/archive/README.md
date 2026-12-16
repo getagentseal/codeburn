@@ -13,7 +13,7 @@ frame occupies one independently compressed range of the second file.
 | `adapter`, `translate` | Register tools, extract compact events and translate them in source order. |
 | `plan`, `window`, `read` | Discover changed JSONL tails, split reads at newlines and assemble frames. |
 | `pipeline`, `worker` | Dispatch bounded batches and deliver results in discovery order. |
-| `filter`, `images`, `secrets` | Drop request dumps, stub images and file reads, trim output, remove signatures, share boilerplate and redact secrets. |
+| `filter`, `images`, `secrets` | Drop request dumps, stub images and file reads, trim output, remove signatures, share boilerplate and redact secrets and email addresses. |
 | `codec`, `frame-file` | Compress, append, locate and decode frame bytes. |
 | `schema`, `database` | Define typed rows, run migrations, acquire the writer lock and open read snapshots. |
 | `writer`, `commit-sql`, `indexer`, `derive` | Commit checkpoints, write facts and pointers, assign ownership and maintain daily totals. |
@@ -113,7 +113,9 @@ for that provider.
 `schema.ts` defines SQLite's user version. Only builds migrate old archives.
 Version 4 moves file fields into cursors and adds translator checkpoints.
 Version 5 moves compressed bytes into the frame file. Version 6 adds call
-weights in place; existing calls weigh one. A layout migration
+weights in place; existing calls weigh one. Version 7 adds the origin
+columns below in place, empty until a replay fills them. Version 8 adds the
+detail tables and columns below the same way. A layout migration
 alone need not change derived data.
 
 Bump the adapter's filter version for filtering changes and translator
@@ -168,6 +170,59 @@ captured: `captures` says so and `stats` prints "not captured".
 | Whole JSON files | Cline, Kilo Code, IBM Bob, Gemini chats, Mistral Vibe, Lingtai, Open Design | tokens per request, tools |
 | Databases | OpenCode, Crush, Goose, Forge, Hermes, Warp, Zed, ZCode, Devin, Cursor, Copilot store | tokens or recorded cost, request counts |
 | Live or remote | Antigravity, Vercel AI Gateway, Cursor sync | what the cache already holds; the build never calls them |
+
+## Call origin
+
+Each call records where it came from and who paid, as far as the log says.
+`archive origin` sums counted calls and cost per month by surface, billing
+and account.
+
+| Column | Claude | Other tools |
+| --- | --- | --- |
+| `surface` | `claude-code-cli`, `claude-code-desktop` (the Desktop app's Code tab), `claude-desktop-agent` (the agent-mode folder), `sdk`, `clonk`, `unknown` | the tool name |
+| `entrypoint` | the line's raw `entrypoint` word | null |
+| `service_tier` | raw `usage.service_tier`; the API reports it for every credential, so it says nothing about billing | null |
+| `billing`, `billing_evidence` | `api` with `model-id` for a Bedrock-shaped model, `subscription` with `rate-limit-window` in a session that hit one, else `unknown` | `subscription` or `api` from the call's recorded `billing` or `route`, else `unknown` |
+| `account` | the session owner's identity id, else the identity id of the last identity mark for the call's config folder at or before its time, as `claude-identity.ts` resolves it; null when unattributed | null |
+
+A Claude log line does not say whether a subscription or API credits paid
+for it, and a call in a session without an owner line made before the first
+identity mark has no account.
+Claude Code on the web, claude.ai chat and programs calling the API directly
+leave no local log. Account labels are not stored here; the identity log
+holds them.
+
+## Claude details
+
+Translator version 6 records every non-content detail Claude Code logs.
+Facts hold names, counts, lengths, times and enumerations; prompts, commands,
+arguments, hook command lines, titles and URLs stay in the archived lines.
+
+| Where | What |
+| --- | --- |
+| `turns` | `origin` (`typed`, `human`, `peer`, `task-notification`, `meta`, `interrupt`, ...), `human`, `queued`, prompt characters, images, permission mode (`plan` is plan mode), built-in slash command or `custom`, wall time and message count from `turn_duration`, `interrupted` |
+| `calls` | effort, thinking time and tokens, stop reason, cache-miss reason and missed tokens, one-hour and five-minute cache writes, requested model, attributed skill, MCP server, agent and plugin, git branch hash, tool-input stream time, speed, inference geography, server web requests, thinking display, `account_source` |
+| `tool_uses` | outcome, result bytes (the original size when trimmed), duration, Bash background flag, timeout and timed-out time, interrupted, permission decision, source and reason type, denial kind, Agent type and resolved model, MCP server, Skill name |
+| `edits` | lines added and removed from `structuredPatch` |
+| `git_ops` | PR actions, PR links, commits, pushes and branch actions with host, repository and PR number |
+| `compactions`, `api_errors`, `bash_edits`, `cost_snapshots`, `subagent_runs`, `hook_runs`, `mcp_failures` | one row per compaction, API error or rate-limit event, file changed by Bash, Claude Code cost snapshot per model, finished background agent, hook run and failed MCP server |
+| `session_meta` | changes of version, model, worktree, git repository and platform; scheduled fires, killed agents, refusals, continuations, isolation |
+| `local_names` | the git branch name behind each hash, local only and user chosen |
+
+`human` counts a turn only when Claude Code marks the prompt as typed by a
+person, or gives no mark at all as older versions did. Task notifications,
+peer messages, compaction summaries, meta lines and interruption markers
+keep their own turn number and origin with `human = 0`.
+
+`account` comes first from the session's `session-owner` line, hashed like the
+identity log, and otherwise from the identity marks; `account_source` says
+which. A session that hit a five-hour or seven-day rate-limit window has its
+unknown calls marked `subscription` with `rate-limit-window` evidence.
+
+Email addresses in archived lines are replaced by `[redacted:email]` (filter
+version 6). A build reads live logs again to apply it. Frames whose logs are
+gone keep the old text until a rebuild from logs is possible; `stats` and
+`build` count them in `olderFormat`.
 
 ## Saved history
 

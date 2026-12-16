@@ -1,16 +1,26 @@
 import { mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameWriter } from './frame-file.js'
-import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, SCHEMA_VERSION, schema, tables } from './schema.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, SCHEMA_VERSION, schema, tablesBefore } from './schema.js'
 
 function open(path: string, readOnly: boolean) {
   if (!isSqliteAvailable()) throw new Error('SQLite is unavailable in this Node version')
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
   return new DatabaseSync(path, { readOnly })
+}
+
+/** Node 22.15 finalizes a statement it collects mid-iteration; holding it until the loop ends prevents that. */
+export function* rows(statement: StatementSync, params: Record<string, SQLInputValue> = {}) {
+  const held = [statement]
+  try {
+    yield* statement.iterate(params)
+  } finally {
+    held.length = 0
+  }
 }
 
 export function archivePath(): string {
@@ -28,7 +38,7 @@ export function validate(db: DatabaseSync, path: string, schemaName: 'main' | 's
   const names = new Set(db.prepare(`SELECT name FROM ${schemaName}.sqlite_schema WHERE type='table'`).all().map(row => String(row.name)))
   const tableCount = names.size
   if (version === 0 && tableCount > 0) throw new Error(`Not a CodeBurn archive: ${path}`)
-  if (version > 0 && tables.some(name => !names.has(name))) throw new Error(`Not a CodeBurn archive: ${path}`)
+  if (version > 0 && tablesBefore(version).some(name => !names.has(name))) throw new Error(`Not a CodeBurn archive: ${path}`)
   return version
 }
 
@@ -63,7 +73,7 @@ export function openWriter(path: string) {
       if (version <= 4) {
         const file = new FrameWriter(path, null)
         try {
-          for (const row of db.prepare('SELECT data FROM frames ORDER BY id').iterate()) file.append(row.data as Uint8Array)
+          for (const row of rows(db.prepare('SELECT data FROM frames ORDER BY id'))) file.append(row.data as Uint8Array)
           file.flush()
           db.exec(migrateV4)
         } finally {
@@ -71,6 +81,8 @@ export function openWriter(path: string) {
         }
       }
       if (version <= 5) db.exec(migrateV5)
+      if (version <= 6) db.exec(migrateV6)
+      if (version <= 7) db.exec(migrateV7)
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
       }
