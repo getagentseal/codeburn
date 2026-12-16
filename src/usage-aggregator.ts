@@ -18,7 +18,7 @@ import { accumulateModelEfficiency, efficiencyPartialOf, finishEfficiency, merge
 import { aggregateModels, bySeen, sessionOrder, type Seen, type SessionOrder } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes, type ModelTaskTurns } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage, accumulateWorkflow, mergeWorkflow, finishWorkflow, type WorkflowPartial } from './workflow-insights.js'
-import { buildPrAttribution, aggregateByBranch, foldedSessionRows } from './sessions-report.js'
+import { buildPrAttribution, aggregateByBranch, aggregateSessions, foldCompactRows, type CompactSessionRow } from './sessions-report.js'
 import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisSharesOf, costBasisSums, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider, type CostBasisSums } from './session-output.js'
 import { getDateRange } from './cli-date.js'
@@ -122,6 +122,41 @@ function cacheReadForProviderDays(days: DailyEntry[], provider: string): Pick<Pr
 }
 
 
+// A settled session's ranked-list row, per project name and folder; every read tags it with its own project.
+const settledRows = new WeakMap<SessionSummary, Map<string, Omit<CompactSessionRow['row'], 'summary'>>>()
+let rowsBuilt = 0
+/// Ranked-list rows built rather than kept, for tests of what a read recomputes.
+export const sessionRowsBuilt = () => rowsBuilt
+
+/// compactSessionRows, keeping each settled session's row between reads.
+function compactRowsOf(projects: ProjectSummary[]): CompactSessionRow[] {
+  return projects.flatMap(summary => {
+    const key = `${summary.project}\u0000${summary.projectPath}`
+    let fresh: ReturnType<typeof aggregateSessions> | undefined
+    return summary.sessions.map((session, i) => {
+      const template = unchangedTemplate(session)
+      let row = template && settledRows.get(template)?.get(key)
+      if (!row) {
+        rowsBuilt++
+        row = (fresh ??= aggregateSessions([summary]))[i]!
+        if (template) {
+          const byProject = settledRows.get(template) ?? new Map()
+          byProject.set(key, row)
+          settledRows.set(template, byProject)
+        }
+      }
+      return { row: { ...row, summary }, unit: { sessionId: session.sessionId, provider: row.provider, lineage: session.lineage } }
+    })
+  })
+}
+
+/// The kept slice behind a settled session, when no cross-session step of this read changed it.
+function unchangedTemplate(session: SessionSummary): SessionSummary | undefined {
+  const template = settledTemplate(session)
+  return template && session.prLinks === template.prLinks && session.prAttributionSource === template.prAttributionSource
+    && session.turns[0]?.prRefs === template.turns[0]?.prRefs ? template : undefined
+}
+
 /// A request's projects cut in two: sessions of settled sources exactly as they
 /// were kept (none a later step changed), and everything else. `digest` names
 /// the settled half by its kept slices and their projects, in any order, so a
@@ -149,10 +184,9 @@ function splitSettled(projects: ProjectSummary[]): SettledSplit | null {
     const ids: number[] = []
     const rest: SessionSummary[] = []
     for (const session of project.sessions) {
-      const template = settledTemplate(session)
       // Cross-session steps of this read (PR correlation) may have linked it since.
-      if (template && session.prLinks === template.prLinks && session.prAttributionSource === template.prAttributionSource
-        && session.turns[0]?.prRefs === template.turns[0]?.prRefs) {
+      const template = unchangedTemplate(session)
+      if (template) {
         let id = templateIds.get(template)
         if (id === undefined) templateIds.set(template, id = nextTemplateId++)
         kept.push(session)
@@ -2765,7 +2799,9 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   currentData.modelEfficiency = efficiency.modelEfficiency
   const retryTax = efficiency.retryTax
 
-  currentData.topSessions = foldedSessionRows(mergeProjectSplits(scanProjects)).map(row => ({
+  // One merge feeds both the ranked sessions and PR attribution; neither changes what it reads.
+  const mergedProjects = mergeProjectSplits(scanProjects)
+  currentData.topSessions = foldCompactRows(compactRowsOf(mergedProjects)).map(row => ({
     project: friendlyProject(row.summary),
     cost: row.cost,
     savingsUSD: row.savingsUSD,
@@ -2792,7 +2828,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   if (isAllProviders && !effectivelyScoped) {
     if (opts.pullRequests !== false) {
       // One pass yields both rows and totals, so they never disagree.
-      const { rows: prRows, totals: prTotals } = buildPrAttribution(mergeProjectSplits(scanProjects))
+      const { rows: prRows, totals: prTotals } = buildPrAttribution(mergedProjects)
       if (prRows.length > 0) {
         currentData.pullRequests = {
           // PRs are user-auditable spend records, so never collapse the tail into

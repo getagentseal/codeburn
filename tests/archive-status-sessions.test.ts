@@ -6,7 +6,7 @@ import { settledSumsBuilt } from '../src/archive/status.js'
 import { getDateRange } from '../src/cli-date.js'
 import { loadPricing } from '../src/models.js'
 import { settledSlicesBuilt, withArchiveRead } from '../src/parser.js'
-import { buildMenubarPayloadForRange, sessionDayRowsBuilt, settledPartialsBuilt } from '../src/usage-aggregator.js'
+import { buildMenubarPayloadForRange, sessionDayRowsBuilt, sessionRowsBuilt, settledPartialsBuilt } from '../src/usage-aggregator.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
@@ -203,4 +203,24 @@ it('sums the settled half of a period once and adds only the rest on later reads
       expect(rounded(again), `${period} ${provider}`).toEqual(rounded(await buildMenubarPayloadForRange(range, request)))
     }
   }
+})
+
+it('keeps the ranked rows of settled sessions and folds them with PR attribution on', async () => {
+  await loadPricing()
+  sessions()
+  expect((await buildArchive()).complete).toBe(true)
+  const range = getDateRange('month')
+  const request = { ...options, provider: 'all', pullRequests: true }
+  const read = async () => {
+    const result = await withArchiveRead(() => buildMenubarPayloadForRange(range, request), true)
+    if ('reason' in result) throw new Error(result.reason)
+    return result.value
+  }
+  const start = sessionRowsBuilt()
+  await read()
+  const first = sessionRowsBuilt() - start
+  const again = await read()
+  // Only the hot sessions (touched today) and merged split sessions are rowed again.
+  expect(sessionRowsBuilt() - start - first, 'a repeated read keeps the settled rows').toBeLessThan(first)
+  expect(rounded(again)).toEqual(rounded(await buildMenubarPayloadForRange(range, request)))
 })
