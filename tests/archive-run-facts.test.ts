@@ -4,7 +4,9 @@ import { behavioralCallCount, behavioralCallWeight } from '../src/behavioral-wei
 import { buildArchive } from '../src/archive/build.js'
 import { getDateRange } from '../src/cli-date.js'
 import { loadPricing } from '../src/models.js'
-import { parseAllSessions, withArchiveRead } from '../src/parser.js'
+import { parseAllSessions } from '../src/parser.js'
+import { openArchiveStatus } from '../src/archive/status.js'
+import { mergeParts, type SessionRun } from '../src/archive/status-sessions.js'
 import { callCommands, ghPrCommands, pushes } from '../src/pr-signals.js'
 import type { SessionSummary } from '../src/types.js'
 import { archiveFixture, at, jsonl, prompt, reply } from './fixtures/archive.js'
@@ -32,7 +34,7 @@ function expectedFacts(session: SessionSummary) {
   }
 }
 
-it('keeps branch spend, PR signals and run spans on the runs a turnless session sums', async () => {
+it('keeps branch spend, PR signals and run spans on each stored session run', async () => {
   await loadPricing()
   const bash = (id: string, command: string) => ({ type: 'tool_use', name: 'Bash', id, input: { command } })
   const on = (entry: Record<string, unknown>, gitBranch?: string) => ({ ...entry, cwd: process.env.HOME, ...(gitBranch ? { gitBranch } : {}) })
@@ -51,15 +53,16 @@ it('keeps branch spend, PR signals and run spans on the runs a turnless session 
   expect((await buildArchive()).complete).toBe(true)
   const range = getDateRange('week').range
   const normal = (await parseAllSessions(range, 'claude')).flatMap(project => project.sessions)
-  const read = await withArchiveRead(() => parseAllSessions(range, 'claude'), true)
-  if ('reason' in read) throw new Error(read.reason)
-  const archived = read.value.flatMap(project => project.sessions)
-  expect(archived.map(session => session.sessionId).sort()).toEqual(['branched', 'plain'])
+  // The stored facts, as a turnless read merges them (a PR-linked session is decoded instead).
+  const status = await openArchiveStatus([file('branched'), file('plain')])
+  if ('reason' in status) throw new Error(status.reason)
+  const stored = status.sessions(range)
+  status.close()
+  const archived = ['branched', 'plain'].map(sessionId => ({ sessionId, archive: mergeParts((stored.get(file(sessionId)) as SessionRun[][]).flat())!.archive }))
   for (const session of archived) {
     const turns = normal.find(entry => entry.sessionId === session.sessionId)!
     const expected = expectedFacts(turns)
     const facts = session.archive!
-    expect(session.turns, session.sessionId).toEqual([])
     expect(facts.branches, session.sessionId).toEqual(expected.branches)
     expect(facts.pr ?? {}, session.sessionId).toEqual(expected.pr)
     const runs = facts.runs!

@@ -283,7 +283,8 @@ function withSessionProjects(days: StatusDay[] | undefined, projects: ProjectSum
     const sessions = project.sessions.filter(session => inferSessionProvider(session) === 'claude')
     return sessions.length ? [{ ...project, sessions }] : []
   })
-  if (!days?.length || !claude.some(project => project.sessions.some(session => session.archive))) return
+  if (!days?.length) return
+  const archived = claude.some(project => project.sessions.some(session => session.archive))
   const from = toDateString(range.start)
   const to = toDateString(range.end)
   const withTurns = claude.flatMap(project => {
@@ -305,6 +306,9 @@ function withSessionProjects(days: StatusDay[] | undefined, projects: ProjectSum
     }
     return held[key]!
   }
+  for (const project of withTurns) for (const session of project.sessions) {
+    for (const turn of session.turns) asked.add(dateKey(turn.timestamp))
+  }
   for (const project of claude) for (const session of project.sessions) {
     const inRange = Object.entries(session.archive?.days ?? {}).filter(([date]) => date >= from && date <= to).sort(([a], [b]) => a.localeCompare(b))
     if (!inRange.length) continue
@@ -317,12 +321,12 @@ function withSessionProjects(days: StatusDay[] | undefined, projects: ProjectSum
       into.savingsUSD += totals.savingsUSD
     }
   }
-  for (const day of days) {
+  if (archived) for (const day of days) {
     day.projects = rows.get(day.date) ?? {}
     if (day.providers.claude) day.providers.claude.projects = structuredClone(day.projects)
   }
   for (const date of asked) {
-    if (date >= from) continue
+    if (date >= from || days.some(day => day.date === date)) continue
     const day = statusDay(emptyEntry(date))
     day.providers.claude = emptySlice()
     days.push(day)
