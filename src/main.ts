@@ -1319,10 +1319,11 @@ program
       process.exit(1)
     }
     // Archive builds and their post-reply comparison process both use local prices.
-    const localOnly = shadow ? shadow.readEnabled && !shadow.readFallback : process.env[SERVE_HYDRATION_ENV] === '1'
+    const localOnly = shadow ? shadow.readEnabled && !shadow.readFallback && !shadow.normal : process.env[SERVE_HYDRATION_ENV] === '1'
     await loadPricing({ localOnly })
     if (!shadow?.readEnabled) return renderStatus(opts, shadow)
-    if (shadow.readFallback) shadow.read = { reason: shadow.readFallback }
+    if (shadow.normal) shadow.read = { reason: 'normal-path' }
+    else if (shadow.readFallback) shadow.read = { reason: shadow.readFallback }
     else if (opts.provider !== 'all' && opts.provider !== 'claude') shadow.read = { reason: 'unsupported-provider' }
     else if (opts.scope === 'combined') shadow.read = { reason: 'combined' }
     else if (opts.format === 'terminal') shadow.read = { reason: 'terminal' }

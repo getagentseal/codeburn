@@ -68,6 +68,8 @@ function startHelper(preload: string) {
 }
 
 it('reuses the resident answer without archive queries until an append or derive', async () => {
+  // The archive must keep answering here, so the normal path never takes over.
+  vi.stubEnv('CODEBURN_SERVE_NORMAL_DELAY_MS', '600000')
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
   const old = new Date(Date.now() - 3 * 86400_000)
@@ -260,4 +262,39 @@ it('reuses the converged background fill during fallback and counts only deliver
     expect(helper.queries()).toBe('')
   } finally { await helper.close() }
   expect(readShadowStatus().read).toMatchObject({ answered: 0, sampled: 0, fallbacksByReason: { 'archive-missing': 2 } })
+})
+
+it('answers a cold period from the archive, then hands it to the normal path for good', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
+  await buildArchive()
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+  const helper = startHelper('')
+  const { request, next } = helper
+  const normal = () => archive('shadow').read?.fallbacksByReason?.['normal-path'] ?? 0
+  let answered = 0
+  try {
+    expect(await next()).toMatchObject({ ready: true })
+    expect((await request()).calls).toBe(1)
+    for (let tries = 0; tries < 30 && !normal(); tries++) {
+      await new Promise(resolve => setTimeout(resolve, 500))
+      expect((await request()).calls).toBe(1)
+    }
+    answered = archive('shadow').read.answered
+    expect(answered).toBeGreaterThan(0)
+    expect(normal()).toBeGreaterThan(0)
+    appendFileSync(file(), jsonl(reply('second', 2, now)))
+    await buildArchive()
+    let after = await request()
+    for (let tries = 0; tries < 50 && after.calls !== 2; tries++) {
+      await new Promise(resolve => setTimeout(resolve, 200))
+      after = await request()
+    }
+    expect(after.calls).toBe(2)
+  } finally {
+    await helper.close()
+  }
+  expect(archive('shadow').read.answered).toBe(answered)
 })

@@ -146,6 +146,8 @@ it.each(['before', 'during', 'archive'])('skips a sample when inputs move (%s)',
 })
 
 it('hot reloads read mode, builds after fallback, then samples the first and tenth archive replies', async () => {
+  // The archive must keep answering here, so the normal path never takes over.
+  vi.stubEnv('CODEBURN_SERVE_NORMAL_DELAY_MS', '600000')
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('m', 10, now)))
   const tamper = `

@@ -9,6 +9,8 @@ export type ShadowCapture = {
   sample?: ShadowSample
   readEnabled?: boolean
   readFallback?: string
+  // This helper already has its own normal answer for the request's period.
+  normal?: boolean
   read?: ArchiveInputs & { version: string } | { reason: string }
 }
 

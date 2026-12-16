@@ -2,6 +2,8 @@ import { existsSync, statSync, watch, type FSWatcher } from 'fs'
 import { readFile, stat } from 'fs/promises'
 import { join } from 'path'
 import { createHash } from 'crypto'
+import { execFile, type ChildProcess } from 'child_process'
+import { constants, setPriority } from 'os'
 import { createInterface } from 'readline'
 import { getHeapStatistics } from 'v8'
 
@@ -740,6 +742,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const sampler = readSampler(archiveChange)
   let closing = false
   let queue: Promise<void> = Promise.resolve()
+  // Periods this helper has answered on the normal path. They never read the archive again.
+  const normalPeriods = new Set<string>()
+  const normalJobs = new Set<string>()
+  let normalChain: Promise<void> = Promise.resolve()
+  let normalChild: ChildProcess | undefined
   const fallback = fallbackMaintenance(shadow, run => { queue = queue.then(run) })
   let checkedChange: number | undefined | null = null
   let archiveReadinessTimer: ReturnType<typeof setTimeout> | undefined
@@ -1035,6 +1042,39 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     fillTimer.unref?.()
   }
 
+  // An archive answer fills the gap until the normal path has its own. That
+  // computation runs as a one-shot child at low priority, one period at a time,
+  // after the opening burst, and its answer enters the memo between requests
+  // like any normal answer. CODEBURN_SERVE_NORMAL_DELAY_MS overrides the wait.
+  const computeNormally = (args: string[], key: string): void => {
+    if (normalPeriods.has(key) || normalJobs.has(key) || closing) return
+    normalJobs.add(key)
+    const delayMs = Number(process.env['CODEBURN_SERVE_NORMAL_DELAY_MS'] ?? DEFAULT_FILL_DELAY_MS)
+    normalChain = normalChain.then(() => new Promise(resolve => setTimeout(resolve, delayMs).unref())).then(() => new Promise<void>(resolve => {
+      if (closing) return resolve()
+      const startedAt = Date.now()
+      const cli = process.argv[1]!
+      const loader = cli.endsWith('.ts') ? ['--import', 'tsx'] : []
+      const child = normalChild = execFile(process.execPath, [...loader, cli, ...args], {
+        maxBuffer: 64 * 1024 * 1024,
+      }, (error, stdout) => {
+        normalChild = undefined
+        if (error || closing) return resolve()
+        queue = queue.then(async () => {
+          const fingerprint = await getConfigFingerprint()
+          if (fingerprint === null || closing) return
+          const entry = createOutputMemoEntry(startedAt, Date.now(), stdout, fingerprint, { n: ++generationCounter, at: new Date().toISOString() })
+          entry.fallback = { reason: 'normal-path' }
+          outputMemo.set(key, entry)
+          normalPeriods.add(key)
+        }).finally(resolve)
+      })
+      if (child.pid) {
+        try { setPriority(child.pid, constants.priority.PRIORITY_LOW) } catch { /* unsupported */ }
+      }
+    })).finally(() => { normalJobs.delete(key) })
+  }
+
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
   rl.on('line', (line) => {
     const trimmed = line.trim()
@@ -1077,7 +1117,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
 
       const memoKey = outputMemoKey(request.args)
       const memoHit = outputMemo.get(memoKey)
-      const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback
+      shadow.normal = shadow.readEnabled && request.args[0] === 'status' && normalPeriods.has(memoKey)
+      const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback && !shadow.normal
       if (reading) await watcherSetup
       const change = reading ? archiveChange() : undefined
       if (
@@ -1176,6 +1217,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
             if (oldest) outputMemo.delete(oldest[0])
           }
+          if (shadow.read && 'version' in shadow.read) computeNormally(request.args, memoKey)
           reply(request, output, generation, shadow.read, change)
           shadow.read = undefined
           servedSample = shadow.sample
@@ -1206,6 +1248,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     await transportClosed
   } finally {
     closing = true
+    normalChild?.kill()
     clearTimeout(archiveReadinessTimer)
     archiveReadinessTimer = undefined
     clearTimeout(startupShadowTimer)
