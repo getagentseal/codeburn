@@ -103,6 +103,8 @@ function refuseNewer(path: string) {
   if (path === ':memory:' || !statSync(path, { throwIfNoEntry: false })?.size) return
   const db = openSqlite(path, true)
   try {
+    // Without a wait, a connection that locks the file for a moment turns this build away as if another were running.
+    db.exec(`PRAGMA busy_timeout = ${WRITER_WAIT_MS}`)
     const version = Number(db.prepare('PRAGMA user_version').get()!.user_version)
     if (version > SCHEMA_VERSION) throw new Error(`Archive schema is newer than this CodeBurn version: ${version}`)
   } finally {

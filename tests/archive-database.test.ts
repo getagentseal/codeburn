@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
@@ -102,6 +104,30 @@ it('uses a five-second timeout for read snapshots and isolates provider state', 
   expect(days(path, '2026-04-10', '2026-04-10', 'claude').totals.calls).toBe(2)
   expect(days(path, '2026-04-10', '2026-04-10', 'other').totals.calls).toBe(7)
 })
+
+// Another process can lock the file for a moment with no build running, e.g. a connection
+// closing as the last one checkpoints the WAL. A build that opens then waits, not gives up.
+it('opens a writer through a brief lock another process holds on the file', async () => {
+  const path = currentDatabase()
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { DatabaseSync } from 'node:sqlite'
+    const db = new DatabaseSync(process.argv[1])
+    db.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
+    db.prepare('SELECT count(*) FROM sqlite_schema').get()
+    process.stdout.write('held\\n')
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
+    db.exec('ROLLBACK')
+    db.close()
+  `, path])
+  const exited = once(holder, 'exit')
+  await once(holder.stdout, 'data')
+  try {
+    const { db } = openWriter(path)
+    db.close()
+  } finally {
+    await exited
+  }
+}, 20_000)
 
 it('does not create a missing database during verify', () => {
   const path = file('missing')
