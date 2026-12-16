@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameReader, FrameWriter } from './frame-file.js'
@@ -41,6 +41,16 @@ export function openSqlite(path: string, readOnly: boolean) {
   if (!isSqliteAvailable()) throw new Error('SQLite is unavailable in this Node version')
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
   return new DatabaseSync(path, { readOnly })
+}
+
+/** Node 22.15 finalizes a statement it collects mid-iteration; holding it until the loop ends prevents that. */
+export function* rows(statement: StatementSync, params: Record<string, SQLInputValue> = {}) {
+  const held = [statement]
+  try {
+    yield* statement.iterate(params)
+  } finally {
+    held.length = 0
+  }
 }
 
 export function archivePath(): string {
@@ -89,7 +99,7 @@ export function openWriter(path: string) {
       if (version <= 4) {
         const file = new FrameWriter(path, null)
         try {
-          for (const row of db.prepare('SELECT data FROM frames ORDER BY id').iterate()) file.append(row.data as Uint8Array)
+          for (const row of rows(db.prepare('SELECT data FROM frames ORDER BY id'))) file.append(row.data as Uint8Array)
           file.flush()
           db.exec(migrateV4)
         } finally {

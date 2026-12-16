@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { FrameReader } from './frame-file.js'
 import { adapters } from './adapter.js'
-import { openSnapshot, readSnapshot } from './database.js'
+import { openSnapshot, readSnapshot, rows } from './database.js'
 import { tables, type Day, type FilterMetrics, type FrameRow, type RuleDelta } from './schema.js'
 import type { ArchiveAdapter } from './adapter.js'
 import { dayCoverage, oldestAffectedDay, readRanges } from './coverage.js'
@@ -41,7 +41,7 @@ export function days(path: string, from = '', to = '9999-12-31', provider?: stri
       for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] += day[key]
     }
     const complete = provider === undefined
-      ? [...db.prepare('SELECT complete FROM state').iterate()].every(row => row.complete)
+      ? [...rows(db.prepare('SELECT complete FROM state'))].every(row => row.complete)
       : !!db.prepare('SELECT complete FROM state WHERE provider=$provider').get({ provider })?.complete
     return {
       days: days.map(day => {
@@ -66,7 +66,7 @@ export function* show(path: string, session: string, turn?: number, provider?: s
     const frame = db.prepare('SELECT file_offset, file_bytes, compression FROM frames WHERE id=$id')
     let current = -1
     let lines: string[] = []
-    for (const row of ranges.iterate({ session, turn: turn ?? null, provider: provider ?? null })) {
+    for (const row of rows(ranges, { session, turn: turn ?? null, provider: provider ?? null })) {
       if (current !== row.frame_id) {
         current = Number(row.frame_id)
         lines = file.lines(frame.get({ id: current }) as FrameRow)
@@ -127,7 +127,7 @@ export function stats(path: string) {
     const codecs = new Set<string>()
     const redactions: Record<string, number> = Object.create(null)
     const frames = db.prepare('SELECT compression, metrics, file_bytes AS bytes FROM frames')
-    for (const row of frames.iterate()) {
+    for (const row of rows(frames)) {
       const metrics = JSON.parse(String(row.metrics)) as FilterMetrics
       const bytes = Number(row.bytes)
       codecs.add(String(row.compression))
