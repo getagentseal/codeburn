@@ -32,13 +32,16 @@ export function dayWriter(db: DatabaseSync) {
 
 export function readStatusDays(
   db: DatabaseSync, active: Set<number>, tails: Map<number, { days: StatusDay[]; replaceFrom?: number }>, from: string, to: string,
+  bySource = false,
 ) {
   const sources = new Map<number, StatusDay[]>()
   // Node 22.15 cuts a TEXT value at its first NUL, and names join their parts with one.
   const select = db.prepare(`SELECT *, CAST(name AS BLOB) AS name_bytes FROM status_days WHERE date BETWEEN $from AND $to
     ORDER BY date, source_id, first_turn, dimension, position`)
+  const one = db.prepare(`SELECT *, CAST(name AS BLOB) AS name_bytes FROM status_days WHERE source_id=$id AND date BETWEEN $from AND $to
+    ORDER BY date, first_turn, dimension, position`)
   let day: StatusDay
-  for (const row of rows(select, { from, to })) {
+  for (const row of bySource ? [...active].flatMap(id => [...rows(one, { id, from, to })]) : rows(select, { from, to })) {
     const id = Number(row.source_id)
     if (!active.has(id) || Number(row.first_turn) >= (tails.get(id)?.replaceFrom ?? Infinity)) continue
     const value = JSON.parse(String(row.facts))

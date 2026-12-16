@@ -14,9 +14,9 @@ import { dateOf, parseCursor, readRanges, type Cursor } from './coverage.js'
 import { archivePath, openSnapshot, rows } from './database.js'
 import { StatusInputs } from './projection.js'
 import { readStep } from './shadow.js'
-import type { StatusDay } from './status-days.js'
+import { mergeStatusDays, type StatusDay } from './status-days.js'
 import type { SessionPart } from './status-sessions.js'
-import { affectsTurn, classify, decodeDetail, sourceDays, statusProjector, type SourceStatus } from './status-derive.js'
+import { affectsTurn, classify, decodeDetail, sourceDays, statusProjector, type Detail, type SourceStatus } from './status-derive.js'
 import { readStatusDays } from './status-facts.js'
 import { derivationKey } from './writer.js'
 
@@ -27,7 +27,10 @@ function bounds(range?: DateRange) {
   return range ? { from: toDateString(range.start), to: toDateString(range.end) } : { from: '', to: '9999-12-31' }
 }
 
-function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRange, only?: Set<string>, keep?: Set<string>) {
+type Decoded = { id: number; ordinal: number; detail: Detail }
+
+function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRange, only?: Set<string>, keep?: Set<string>,
+  held?: Map<number, Decoded[]>, settled?: Map<number, string>) {
   const files = new Map<string, File>()
   const context = new Map<string, ClaudeCarry>()
   const derived = new Map<CachedTurn, ClassifiedTurn>()
@@ -38,12 +41,19 @@ function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRang
     ORDER BY source_id, ordinal`)
   const one = db.prepare(`SELECT source_id, ordinal, data FROM status_turns WHERE source_id=$id
     AND (first_day BETWEEN $from AND $to OR (first_day < $from AND last_day >= $from)) ORDER BY ordinal`)
-  const selected = only ? [...active].filter(([, source]) => only.has(source.path)).flatMap(([id]) => [...rows(one, { id, ...bounds(range) })])
-    : rows(select, bounds(range))
-  for (const row of selected) {
-    const source = active.get(Number(row.source_id))
-    if (!source || (source.tail && Number(row.ordinal) >= source.closed)) continue
-    const { turn, classified, carry } = decodeDetail(row.data as string | Uint8Array)
+  const decode = (found: Iterable<Record<string, unknown>>): Decoded[] => [...found].map(row => ({
+    id: Number(row.source_id), ordinal: Number(row.ordinal), detail: decodeDetail(row.data as string | Uint8Array),
+  }))
+  // Turns of sources untouched today decode once per period.
+  const selected = only ? [...active].filter(([, source]) => only.has(source.path)).flatMap(([id]) => {
+    const found = held?.get(id) ?? decode(rows(one, { id, ...bounds(range) }))
+    if (held && settled?.has(id)) held.set(id, found)
+    return found
+  }) : decode(rows(select, bounds(range)))
+  for (const { id, ordinal, detail } of selected) {
+    const source = active.get(id)
+    if (!source || (source.tail && ordinal >= source.closed)) continue
+    const { turn, classified, carry } = detail
     if (!context.has(source.path)) context.set(source.path, {
       spawnPrSets: source.carry?.spawnPrSets, everHadBranch: source.carry?.everHadBranch, ...carry,
     })
@@ -85,6 +95,25 @@ export function archiveReadiness(db: DatabaseSync, pricing = false): { version: 
     return { reason: 'archive-incomplete' }
   }
   return { version: state.key, today }
+}
+
+type Sums = { version: string; settled: Map<number, string>; days?: StatusDay[]; parts?: Map<string, SessionPart[]>; turns?: Map<number, Decoded[]> }
+const sumsByPeriod = new Map<string, Sums>()
+let sumsBuilt = 0
+/// How often settled sums were started over, for tests of what a step recomputes.
+export const settledSumsBuilt = () => sumsBuilt
+
+function settledSums(version: string, settled: Map<number, string>, from: string, to: string): Sums {
+  const key = `${from}\u0000${to}`
+  const held = sumsByPeriod.get(key)
+  if (held && held.version === version && held.settled.size === settled.size
+    && [...settled].every(([id, source]) => held.settled.get(id) === source)) return held
+  sumsByPeriod.delete(key)
+  if (sumsByPeriod.size >= 8) sumsByPeriod.delete(sumsByPeriod.keys().next().value!)
+  const sums: Sums = { version, settled }
+  sumsByPeriod.set(key, sums)
+  sumsBuilt++
+  return sums
 }
 
 type StoredSource = { id: number; cursor?: Cursor; metadata?: SourceStatus; recent: boolean; key: string; day: string }
@@ -212,29 +241,49 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     if (links.get({ id })) return { reason: 'retained-session' }
   }
   const ids = new Set(active.keys())
+  // Sources untouched today keep their stored facts, so their sums are kept per period.
+  const settled = new Map<number, string>()
+  for (const [id, { path }] of active) {
+    const source = stored.sources.get(path)
+    if (source && !source.recent && !additions.has(id)) settled.set(id, source.key)
+  }
+  const hot = new Set([...ids].filter(id => !settled.has(id)))
+  const held = (from: string, to: string) => settledSums(version, settled, from, to)
+  const partsOf = (only: Set<number>, from: string, to: string, bySource: boolean) => {
+    const parts = new Map<string, SessionPart[]>()
+    const add = (id: number, part: SessionPart) => {
+      const path = active.get(id)!.path
+      parts.set(path, [...parts.get(path) ?? [], part])
+    }
+    const select = db.prepare('SELECT source_id, first_turn, facts FROM status_sessions WHERE date BETWEEN $from AND $to ORDER BY date, source_id, first_turn')
+    const one = db.prepare('SELECT source_id, first_turn, facts FROM status_sessions WHERE source_id=$id AND date BETWEEN $from AND $to ORDER BY date, first_turn')
+    for (const row of bySource ? [...only].flatMap(id => [...rows(one, { id, from, to })]) : rows(select, { from, to })) {
+      const id = Number(row.source_id)
+      if (only.has(id) && Number(row.first_turn) < (additions.get(id)?.replaceFrom ?? Infinity)) add(id, JSON.parse(String(row.facts)))
+    }
+    for (const id of only) {
+      for (const day of additions.get(id)?.days ?? []) if (day.session && day.date >= from && day.date <= to) add(id, day.session)
+    }
+    return parts
+  }
   return {
     version, fingerprint: inputs.digest(), tails, recent, inactive, live: { inactive, transcripts },
-    details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => details(db, active, range, only, keep),
+    details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => {
+      const { from, to } = bounds(range)
+      const sums = held(from, to)
+      return details(db, active, range, only, keep, sums.turns ??= new Map(), settled)
+    },
     sessions(range?: DateRange) {
       const { from, to } = bounds(range)
-      const parts = new Map<string, SessionPart[]>()
-      const add = (id: number, part: SessionPart) => {
-        const path = active.get(id)?.path
-        if (path) parts.set(path, [...parts.get(path) ?? [], part])
-      }
-      const select = db.prepare('SELECT source_id, first_turn, facts FROM status_sessions WHERE date BETWEEN $from AND $to')
-      for (const row of rows(select, { from, to })) {
-        const id = Number(row.source_id)
-        if (Number(row.first_turn) < (additions.get(id)?.replaceFrom ?? Infinity)) add(id, JSON.parse(String(row.facts)))
-      }
-      for (const [id, { days }] of additions) {
-        for (const day of days) if (day.session && day.date >= from && day.date <= to) add(id, day.session)
-      }
-      return parts
+      const sums = held(from, to)
+      sums.parts ??= partsOf(new Set(settled.keys()), from, to, false)
+      return new Map([...sums.parts, ...partsOf(hot, from, to, true)])
     },
     days(range?: DateRange) {
       const { from, to } = bounds(range)
-      return readStatusDays(db, ids, additions, from, to)
+      const sums = held(from, to)
+      sums.days ??= readStatusDays(db, new Set(settled.keys()), new Map(), from, to)
+      return mergeStatusDays([...sums.days, ...readStatusDays(db, hot, additions, from, to, true)], from, to)
     },
     close: () => db.close(),
   }
