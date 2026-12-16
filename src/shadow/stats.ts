@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { ArchiveProgress } from '../archive/plan.js'
-import { archivePath, openSqlite } from '../archive/database.js'
+import { archivePath, keepPrivate, openSqlite } from '../archive/database.js'
 import type { ShadowMismatch } from './compare.js'
 import { emptyRead, readPendingDeltas, removePending, type ShadowDelta, writeMismatchLines, writePending } from './diagnostics.js'
 
@@ -85,7 +85,7 @@ function tail(lines: readonly ShadowMismatch[]): ShadowMismatch[] {
 }
 
 function addDelta(target: ShadowDelta, source: ShadowDelta): void {
-  for (const key of ['answered', 'sampled', 'skippedMoved', 'mismatches', 'failed'] as const) target.read[key] += source.read[key]
+  for (const key of ['answered', 'sampled', 'skippedMoved', 'skippedBudget', 'mismatches', 'failed'] as const) target.read[key] += source.read[key]
   const timing = source.read.lastSample
   if (timing && timing.startedAt >= (target.read.lastSample?.startedAt ?? '')) target.read.lastSample = timing
   const reasons = target.read.fallbacksByReason
@@ -119,7 +119,7 @@ function applyDelta(status: ShadowStatus, delta: ShadowDelta): void {
 }
 
 function hasPending(delta: ShadowDelta): boolean {
-  return delta.read.answered > 0 || delta.read.sampled > 0 || delta.read.skippedMoved > 0 || delta.read.failed > 0
+  return delta.read.answered > 0 || delta.read.sampled > 0 || delta.read.skippedMoved > 0 || delta.read.skippedBudget > 0 || delta.read.failed > 0
     || Object.keys(delta.read.fallbacksByReason).length > 0
     || delta.requestsCompared > 0 || delta.daysCompared > 0 || delta.daysMoving > 0
     || delta.mismatches > 0 || delta.droppedRecords > 0
@@ -161,7 +161,7 @@ function update(change: (status: ShadowStatus) => void | false = () => undefined
   const path = database()
   let db: DatabaseSync | undefined
   try {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    keepPrivate(path)
     db = openSqlite(path, false)
     db.exec('PRAGMA busy_timeout = 0; PRAGMA synchronous = NORMAL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS stats (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
     const status = readRow(db)
@@ -278,7 +278,7 @@ export function recordComparison(
   scheduleFlush()
 }
 
-export function recordRead(result: 'answered' | 'sampled' | 'skippedMoved' | 'failed' | { reason: string }, mismatch?: ShadowMismatch, timing?: ShadowDelta['read']['lastSample']): void {
+export function recordRead(result: 'answered' | 'sampled' | 'skippedMoved' | 'skippedBudget' | 'failed' | { reason: string }, mismatch?: ShadowMismatch, timing?: ShadowDelta['read']['lastSample']): void {
   if (timing) pending.read.lastSample = timing
   if (typeof result === 'string') pending.read[result]++
   else {

@@ -1091,13 +1091,13 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const writeFrame = (value: unknown): void => { protocolWrite(JSON.stringify(value) + '\n') }
   const write = writeFrame
   let lastReply: Promise<void> | undefined
-  const replyFrame = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ArchiveAnswer | { reason: string }, change?: number) => {
+  const replyFrame = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ArchiveAnswer | { reason: string }, change?: number, memo = false) => {
     const frame = { id: request.id, ok: true, output, generation, usage: serveUsage() }
     if (!read) return write(frame)
     lastReply = new Promise(resolve => {
       protocolWrite(JSON.stringify(frame) + '\n', error => {
         if (!error) {
-          sampler.afterReply(read, request.args, output, change)
+          sampler.afterReply(read, request.args, output, change, memo)
           if ('reason' in read && !closing) fallback.schedule()
         }
         resolve()
@@ -1328,9 +1328,10 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const tried = new Map<string, number | undefined>()
   const answerAhead = (args: string[]): void => {
     clearTimeout(ahead)
-    if (closing || !turnlessShape(args) || Date.now() - lastWideAt >= idle.idleMs) return
+    if (closing || !shadow.readEnabled || !turnlessShape(args) || Date.now() - lastWideAt >= idle.idleMs) return
     const own = readServeOption(args, '--period') ?? 'today'
     ahead = setTimeout(() => {
+      if (!shadow.readEnabled || shadow.readFallback) return
       const change = archiveChange()
       if (tried.size > 64) tried.clear()
       const next = switches.filter(period => period !== own).map(period => withPeriod(args, period)).find(other => {
@@ -1400,13 +1401,13 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         && (!shadow.readFallback || !memoHit.archive)
         && (!reading || (memoHit.archive && memoHit.archive.change === change && unchangedTails(memoHit.archive.read)))
       ) {
-        reply(request, memoHit.output, memoHit.generation, memoHit.fallback ?? memoHit.archive?.read, memoHit.archive?.change)
+        reply(request, memoHit.output, memoHit.generation, memoHit.fallback ?? memoHit.archive?.read, memoHit.archive?.change, true)
         refreshShadow(memoHit.shadowSample)
         return
       }
       // A second copy of the history would sit beside the one the normal path is building.
       if (reading && normalChild && memoHit?.archive && memoHit.configFingerprint === configFingerprint) {
-        reply(request, memoHit.output, memoHit.generation, memoHit.archive.read, memoHit.archive.change)
+        reply(request, memoHit.output, memoHit.generation, memoHit.archive.read, memoHit.archive.change, true)
         return
       }
       // Progressive cold start (#1110): on a cold cache the menubar payload is
@@ -1433,6 +1434,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       // at one seam, and runCaptured routes the beats out as progress frames.
       // Checked before the work as well as after it: what the last request
       // left behind plus what this one allocates is what has to fit.
+      // A comparison's normal-path child must not run beside the work this request needs.
+      if (!silent) sampler.preempt()
       await shedIfPressured(startHeapFraction(request.args))
       const { startProgressKeepalive, stopProgressKeepalive, withColdFirstPaintFloor } = await import('./parser.js')
       startProgressKeepalive()

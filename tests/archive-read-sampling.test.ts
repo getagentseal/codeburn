@@ -102,6 +102,7 @@ it('compares the same live session when an older copy expires between probes', a
 
 it('retries a moved sample once on the next reply to the same query', async () => {
   let change = 1
+  vi.stubEnv('CODEBURN_SAMPLE_BUDGET', 'off')
   const sampler = readSampler(() => change)
   const read = { version: 'v', fingerprint: 'f', tails: new Map(), recent: new Map(), inactive: new Map() }
   const week = ['status', '--period', 'week']

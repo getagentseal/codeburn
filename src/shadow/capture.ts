@@ -14,7 +14,10 @@ export type ShadowCapture = {
   read?: ArchiveInputs & { version: string } | { reason: string }
 }
 
+/// CODEBURN_ARCHIVE=off is the rollback switch: every reader, builder and
+/// sampler stays on the old path whatever config.json says.
 export function shadowSettings(config: CodeburnConfig) {
+  if (process.env.CODEBURN_ARCHIVE?.trim().toLowerCase() === 'off') return { enabled: false, readEnabled: false }
   const readEnabled = config?.experimentalArchiveRead === true
   return { enabled: readEnabled || config?.experimentalArchiveShadow === true, readEnabled }
 }

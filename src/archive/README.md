@@ -308,13 +308,21 @@ ordinary cache may retain that session for attribution.
 ### Read diagnostics
 
 `archive shadow --format json` includes `readEnabled` and `read` when
-active or after read activity. `answered` counts archive replies and
-`fallbacksByReason` counts normal replies. After the first and every tenth
-archive reply, a low-priority one-shot process runs the same query on the
-normal path with snapshots bypassed. It can incur a full parse and populate
-the normal disk caches. Only one sample runs and one waits. Extra samples,
+active or after read activity. `answered` counts archive replies, memo hits
+included, and `fallbacksByReason` counts normal replies. After the first and
+every tenth archive answer the helper derived (never a memo hit), a
+low-priority one-shot process runs the same query on the normal path with
+snapshots bypassed. It can incur a full parse (measured up to 3.4 GB) and
+populate the normal disk caches. A comparison starts at most once every 10
+minutes (`SAMPLE_INTERVAL_MS`), and only while the helper's RSS plus 3.5 GB
+fits in half the machine's memory (`sampleMemoryOk`); a due sample skipped
+for either reason increments `skippedBudget`. A client request that has to
+derive an answer stops a running comparison and drops the waiting one, so the
+normal-path child never runs beside a poll's own work; those count as
+`skippedBudget` too. Only one sample runs and one waits. Extra samples,
 timeouts and child errors increment `failed`. `sampled` counts completed
 comparisons. `mismatches` counts differing replies once each.
+`CODEBURN_SAMPLE_BUDGET=off` lifts the interval and memory rule for tests.
 
 This comparison replaces the daily shadow comparison in read mode. It
 compares the entire local result, including merged contributions when all
@@ -323,6 +331,54 @@ sync status and provider warnings. Changes to live files or other tools
 between runs can also cause differences. The shared ten-line tail records
 the first differing field per sample with numbers or type/length summaries
 for private content.
+
+## Off, removal and rollback
+
+With `experimentalArchiveRead` and `experimentalArchiveShadow` both off, a
+serve helper never opens, creates or stats anything under the archive folder
+and starts no build child, answer child or sampler; `tests/archive-off.test.ts`
+polls one for 60 seconds to hold that. `codeburn archive remove --format json`
+deletes the whole archive folder (database, WAL, shared memory, frames,
+`shadow.sqlite` and `shadow/`) and reports `{ removed, files, bytes, enabled }`.
+It refuses while a build holds the write lock. Logs and the session and daily
+caches are kept. With the setting still on, the next helper rebuilds from the
+logs.
+
+`CODEBURN_ARCHIVE=off` in the environment forces the old path whatever
+`config.json` says: `shadowSettings` reports both settings off, so status,
+serve and the build child never read or build the archive. The explicit
+`codeburn archive` commands still work.
+
+Archive reads never write the session cache (`runParse` skips the save and
+the completeness stamp when it reads the archive), while the daily cache keeps
+advancing from archive days. Turning the archive off therefore leaves a
+complete but older session cache: the first old-path answer re-parses only
+the logs that changed since the old path last wrote it, and equals a fresh
+parse (`tests/archive-rollback.test.ts`). Normal-path children (takeover and
+sampler) refresh the session cache while read mode is on.
+
+### Privacy at rest
+
+`keepPrivate` creates the archive folder 0700 and `archive.sqlite` and
+`shadow.sqlite` 0600 before SQLite opens them; SQLite gives their WAL,
+shared-memory and journal files the same mode, and the frames file is created
+0600. Files an earlier version left looser are tightened on the next write.
+Session text is redacted (`redact-secrets`, `redact-emails`) before it is
+stored. The columns that hold session text, paths or emails, held by
+`tests/archive-privacy.test.ts`:
+
+- Redacted session text: the frames file, `frames.status`, `blobs.data`,
+  `status_turns.data`, `status_sessions.facts`, `status_sources.resume`.
+- Paths: `sources.path`, `sources.translator_state`, `calls.cwd`,
+  `edits.path`, `tool_uses.path`, `bash_edits.path`, `status_days.name`,
+  `status_days.facts`, `status_sources.metadata`.
+- Names and tool text: `local_names.name` (branch names), `git_ops.host`,
+  `git_ops.repository`, `git_ops.branch`, `hook_runs.hook`,
+  `api_errors.error`, `api_errors.api_error`.
+- Emails: `accounts.email` only.
+
+Export, share (and the telemetry snapshot inside its payload) and sync push
+never open the archive folder.
 
 ## Shadow comparisons
 

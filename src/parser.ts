@@ -7653,6 +7653,7 @@ type ArchiveRead = ArchiveInputs & {
   sessions: (range?: DateRange) => Map<string, SessionPart[]>
   sources: () => Map<string, { file: Omit<ClaudeFileParse, 'turns'>; carry?: ClaudeCarry }>
   settledKey: (path: string) => string | undefined
+  retained: Map<string, string>
   details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => {
     files: Map<string, ClaudeFileParse & { fingerprint: FileFingerprint }>
     derived: Map<CachedTurn, ClassifiedTurn>
@@ -7750,6 +7751,7 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
     ? { at: quiet ? held.at : sweptAt, oldest: reuse ? reuse.oldest : sweptAt, discovery, listings, stats }
     : null
   if ('reason' in result) return { reason: result.reason! }
+  for (const filePath of result.retained.keys()) files.push({ filePath, dirName: basename(dirname(filePath)), source: undefined })
   const cache = emptyCache()
   getOrCreateProviderSection(cache, 'claude')
   return { ...result, files, paths, cache }
@@ -7978,7 +7980,11 @@ async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange, reus
   const section = getOrCreateProviderSection(emptyCache(), 'claude')
   for (const { filePath, dirName } of archive.files) {
     const parsed = files.get(filePath)
-    if (parsed && !settled?.hits.has(filePath)) section.files[filePath] = await claudeCachedFile(filePath, dirName, parsed.fingerprint, parsed)
+    if (parsed && !settled?.hits.has(filePath)) {
+      section.files[filePath] = await claudeCachedFile(filePath, dirName, parsed.fingerprint, parsed)
+      const since = archive.retained.get(filePath)
+      if (since) section.files[filePath]!.retainedSince = since
+    }
   }
   try {
     return await groupClaudeProjects(archive.files, section, archive.paths, dateRange, derived, context, prebuilt, settled)

@@ -1,6 +1,6 @@
-import { mkdirSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
@@ -79,9 +79,25 @@ export function validateSnapshot(db: DatabaseSync, path: string, schemaName: 'ma
   return version
 }
 
+/// The archive holds redacted session text, so only its owner may read it.
+/// SQLite gives the WAL and shared-memory files the database file's mode, so
+/// creating the database 0600 covers them; files an earlier version left
+/// looser are tightened here.
+export function keepPrivate(path: string) {
+  const folder = dirname(path)
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  if (!existsSync(path)) closeSync(openSync(path, 'a', 0o600))
+  const frames = readdirSync(folder).filter(name => name.startsWith(basename(path) + '.frames')).map(name => join(folder, name))
+  // A chmod moves ctime, which the serve helper reads as an archive change; only touch a looser file.
+  for (const [file, mode] of [[folder, 0o700], [path, 0o600], [path + '-wal', 0o600], [path + '-shm', 0o600], [path + '-journal', 0o600], ...frames.map(file => [file, 0o600] as const)] as const) {
+    const info = statSync(file, { throwIfNoEntry: false })
+    if (info && (info.mode & 0o777) !== mode) chmodSync(file, mode)
+  }
+}
+
 /** Compaction turns off foreign keys: none of the fact tables index frame ids, so it checks references once per table instead. */
 export function openWriter(path: string, foreignKeys = true) {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  if (path !== ':memory:') keepPrivate(path)
   const db = openSqlite(path, false)
   try {
     db.exec(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}`)

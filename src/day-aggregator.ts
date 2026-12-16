@@ -5,6 +5,8 @@ import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
 import { projectOriginKey } from './git-origin.js'
 import { billableOutputTokens, modelRowKey, ownValue } from './models.js'
 
+const byText = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0
+
 export function emptyEntry(date: string): DailyEntry {
   return {
     date,
@@ -338,11 +340,12 @@ export function buildPeriodDataFromDays(days: DailyEntry[], label: string): Peri
     outputTokens,
     cacheReadTokens,
     cacheWriteTokens,
+    // Equal costs fall back to the name, as the session path orders them.
     categories: Object.entries(catTotals)
-      .sort(([, a], [, b]) => b.cost - a.cost)
+      .sort(([ka, a], [kb, b]) => b.cost - a.cost || byText(ka, kb))
       .map(([cat, d]) => ({ name: CATEGORY_LABELS[cat as TaskCategory] ?? cat, rawCategory: cat, ...d })),
     models: Object.entries(modelTotals)
-      .sort(([, a], [, b]) => b.cost - a.cost)
+      .sort(([ka, a], [kb, b]) => b.cost - a.cost || byText(ka, kb))
       .map(([name, d]) => ({ name, ...d })),
   }
 }

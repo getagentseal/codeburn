@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs'
+import { accessSync, constants, statSync } from 'node:fs'
 import type { ArchivePlanOptions, ArchiveTranslator, Change, JsonlAdapter } from './adapter.js'
 import { pipeline } from './pipeline.js'
 import { readFrame } from './read.js'
@@ -55,6 +55,13 @@ export function archiveProgress(sources: readonly Source[], committed: ReadonlyM
   }
 }
 
+// A listed transcript the session path cannot stat or open (a dangling link, a
+// locked file) adds nothing there, so it is left out here instead of failing the build.
+export function unreadableSource(error: unknown) {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP' || code === 'EACCES' || code === 'EPERM'
+}
+
 export function validFileCursor(cursor: string, end: number) {
   const file = parseCursor(cursor)
   return !!file && file.offset === end && file.size >= end
@@ -73,6 +80,7 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
     try {
       const file = statSync(path)
       if (!file.isFile()) throw new Error(`Not a regular file: ${path}`)
+      accessSync(path, constants.R_OK)
       const inode = `${file.dev}:${file.ino}`
       const stored = sources.get(path)
       const previous: Cursor | undefined = stored && parseCursor(stored.cursor)
@@ -104,6 +112,7 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
       })
       changed.push(source)
     } catch (error) {
+      if (unreadableSource(error)) continue
       const previous = sources.get(path) && parseCursor(sources.get(path)!.cursor)
       pending.set(path, { affectedFrom: previous?.lastStoredAt ? dateOf(previous.lastStoredAt) : null,
         affectedThrough: null, reason: 'failed' })

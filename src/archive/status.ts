@@ -1,4 +1,4 @@
-import { existsSync, statSync, type Stats } from 'node:fs'
+import { accessSync, constants, existsSync, statSync, type Stats } from 'node:fs'
 import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { toDateString } from '../daily-cache.js'
@@ -13,6 +13,7 @@ import { archiveChangeNumber, sourceFingerprint } from '../shadow/memo.js'
 import type { ClassifiedTurn, DateRange, JournalEntry } from '../types.js'
 import { dateOf, parseCursor, readRanges, type Cursor } from './coverage.js'
 import { archivePath, openSnapshot, rows } from './database.js'
+import { unreadableSource } from './plan.js'
 import { StatusInputs } from './projection.js'
 import { readStep } from './shadow.js'
 import { mergeStatusDays, overlayStatusDays, type StatusDay } from './status-days.js'
@@ -262,13 +263,23 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     }
     return time
   }
+  // A PR-linked transcript the tool removed stays in the session path's cache, which
+  // keeps serving it; here the stored copy answers for it.
+  const listed = new Set(paths)
+  const retained = [...stored.sources].filter(([path, source]) => !listed.has(path) && source.metadata?.file.prLinks?.length)
+  const retainedIds = new Set(retained.map(([, source]) => source.id))
   let next = 0
   for (const path of paths) {
     const source = sources.get(path)
     sources.delete(path)
     const cursor = source?.cursor
     if (source && !cursor) return { reason: 'invalid-cursor' }
-    const info = stat(path)
+    let info: ReturnType<StatOf>
+    try { info = stat(path) } catch (error) {
+      if (!unreadableSource(error)) throw error
+      inputs.add(path, { dev: 0, ino: 0, mtimeMs: 0, size: -1 })
+      continue
+    }
     inputs.add(path, info)
     const { dev, ino, mtimeMs, size } = info
     if (size > MAX_STREAM_SESSION_FILE_BYTES) return { reason: 'oversized-source' }
@@ -279,7 +290,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     const meta = size > offset ? structuredClone(source?.metadata) : source?.metadata
     if (source && !meta) return { reason: 'source-without-status' }
     if (meta && size > offset) meta.file.mcpInventory = source?.inventory ? inventory(source.id) : []
-    if (meta?.owners?.some(owner => !active.has(owner))) return { reason: 'resumed-owner' }
+    if (meta?.owners?.some(owner => !active.has(owner) && !retainedIds.has(owner))) return { reason: 'resumed-owner' }
     const id = source?.id ?? --next
     const fingerprint = { dev, ino, mtimeMs, sizeBytes: size }
     if (size > offset) tails.set(path, fingerprint)
@@ -304,14 +315,23 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
       const input = new StatusInputs(meta?.file)
       const tracker = { lastCompleteLineOffset: offset }
       const transcript = transcripts.get(path)!
+      try { accessSync(path, constants.R_OK) } catch (error) {
+        // The session path records a file it cannot open as failed and serves nothing from it.
+        if (!unreadableSource(error)) throw error
+        tails.delete(path)
+        transcripts.delete(path)
+        continue
+      }
       const tail = await parseClaudeEntries(path, tracker, offset, {
         sessionMeta: input.sessionMeta, toolResultMeta: input.toolResultMeta,
         onLine: line => addLiveLine(transcript, line, tracker.lastCompleteLineOffset),
       }, false)
       if (!tail || tracker.lastCompleteLineOffset !== size) return { reason: 'partial-tail' }
-      // Some record kinds carry no timestamp and never start, end or price a turn.
+      // Some record kinds carry no timestamp and never start, end or price a turn. A
+      // record stamped on an earlier day (a reply begun before midnight) is placed on
+      // that day like any other; one that should carry a date and does not is not.
       const dated = (entry: JournalEntry) => entry.timestamp !== undefined || affectsTurn(entry)
-      if (tail.some(entry => dated(entry) && dateOf(entry.timestamp) !== today)) return { reason: 'historical-tail' }
+      if (tail.some(entry => dated(entry) && !dateOf(entry.timestamp))) return { reason: 'undated-tail' }
       const after = statSync(path)
       if (after.dev !== dev || after.ino !== ino || after.size !== size || after.mtimeMs !== mtimeMs) {
         return { reason: 'source-changed' }
@@ -340,10 +360,22 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     if (meta?.hasEntries || live.tail) active.set(id, live)
   }
 
-  const links = db.prepare(`SELECT 1 FROM frames WHERE source_id=$id AND superseded=0
-    AND json_extract(metrics, '$.kinds."pr-link".lines')>0 LIMIT 1`)
-  for (const { id } of sources.values()) {
-    if (links.get({ id })) return { reason: 'retained-session' }
+  for (const [path, { id, cursor, metadata: meta, inventory: listsTools }] of retained) {
+    if (!cursor) return { reason: 'invalid-cursor' }
+    if (meta!.owners?.some(owner => !active.has(owner))) return { reason: 'resumed-owner' }
+    const [dev = 0, ino = 0] = cursor.inode.split(':').map(Number)
+    const file: File = {
+      ...meta!.file, mcpInventory: [], turns: [],
+      fingerprint: { dev, ino, mtimeMs: cursor.mtimeMs ?? 0, sizeBytes: cursor.size },
+    }
+    if (listsTools) {
+      let loaded: string[] | undefined
+      Object.defineProperty(file, 'mcpInventory', {
+        enumerable: true, configurable: true,
+        get: () => loaded ??= inventory(id), set: (value: string[]) => { loaded = value },
+      })
+    }
+    if (meta!.hasEntries) active.set(id, { path, file, closed: meta!.closed ?? 0, carry: { spawnPrSets: meta!.spawnPrSets, everHadBranch: !!meta!.after?.branch } })
   }
   const ids = new Set(active.keys())
   // Sources untouched today keep their stored facts, so their sums are kept per period.
@@ -379,6 +411,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   }
   return {
     version, fingerprint: inputs.digest(), tails, recent, inactive, live: { inactive, transcripts },
+    /// Removed transcripts answered from the stored copy, with the day their file last changed.
+    retained: new Map(retained.filter(([, { id }]) => active.has(id)).map(([path, { cursor }]) => [path, dateOf(cursor!.mtimeMs) ?? today])),
     /// The stored key of a source no step touched today; undefined for hot sources.
     settledKey: (path: string) => settledPaths.get(path),
     /// Each active source's stored file facts and carry, by path.
