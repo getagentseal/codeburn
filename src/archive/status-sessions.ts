@@ -123,6 +123,38 @@ const breakdowns = ['modelBreakdown', 'toolBreakdown', 'mcpBreakdown', 'bashBrea
 const totals = ['totalCostUSD', 'totalSavingsUSD', 'totalEstimatedCostUSD', 'totalInputTokens', 'totalOutputTokens',
   'totalReasoningTokens', 'totalCacheReadTokens', 'totalCacheWriteTokens', 'apiCalls'] as const
 
+function sumSessions(sessions: Stored[]): Stored {
+  const session = structuredClone(sessions[0]!)
+  for (const next of sessions.slice(1)) {
+    for (const key of totals) session[key] = (session[key] ?? 0) + (next[key] ?? 0)
+    for (const key of breakdowns) addRecords(session[key] as Record<string, object>, next[key] as Record<string, object>)
+    if (next.firstTimestamp && (!session.firstTimestamp || next.firstTimestamp < session.firstTimestamp)) session.firstTimestamp = next.firstTimestamp
+    if (next.lastTimestamp && (!session.lastTimestamp || next.lastTimestamp > session.lastTimestamp)) session.lastTimestamp = next.lastTimestamp
+  }
+  return session
+}
+
+/// The folder slices of one session as one row. Only the totals are exact: the
+/// rows this feeds (top sessions, PRs, branches) read no turn-order facts.
+export function sumSlices(slices: SessionSummary[]): Omit<SessionSummary, 'turns'> & { archive: SessionFacts } {
+  const session = sumSessions(slices.map(({ turns: _, archive: __, ...rest }) => rest))
+  const output = { total: 0, byModel: Object.create(null) as Record<string, number> }
+  const basis = costBasisSums([])
+  const files: Record<string, number> = Object.create(null)
+  let prompts = 0
+  let corrections = 0
+  for (const { archive } of slices) {
+    output.total += archive!.output.total
+    for (const [model, tokens] of Object.entries(archive!.output.byModel)) output.byModel[model] = (output.byModel[model] ?? 0) + tokens
+    addNumbers(basis.shares, archive!.basis.shares)
+    basis.total += archive!.basis.total
+    for (const [file, edits] of Object.entries(archive!.files)) files[file] = (files[file] ?? 0) + edits
+    prompts += archive!.prompts
+    corrections += archive!.corrections
+  }
+  return { ...session, archive: { output, basis, prompts, corrections, firstEditMs: null, files } }
+}
+
 function firstEditMs(start?: string, edit?: string): number | null {
   const startMs = Date.parse(start ?? '')
   if (Number.isNaN(startMs) || edit === undefined) return null
@@ -136,14 +168,7 @@ export function mergeParts(parts: SessionRun[]): Omit<SessionSummary, 'turns'> &
   parts.sort((a, b) => a.first - b.first)
   for (let i = 1; i < parts.length; i++) if (parts[i]!.first <= parts[i - 1]!.last) return undefined
   const head = parts[0]!
-  const session = structuredClone(head.session) as Stored
-  for (const part of parts.slice(1)) {
-    const next = part.session
-    for (const key of totals) session[key] = (session[key] ?? 0) + (next[key] ?? 0)
-    for (const key of breakdowns) addRecords(session[key] as Record<string, object>, next[key] as Record<string, object>)
-    if (next.firstTimestamp && (!session.firstTimestamp || next.firstTimestamp < session.firstTimestamp)) session.firstTimestamp = next.firstTimestamp
-    if (next.lastTimestamp && (!session.lastTimestamp || next.lastTimestamp > session.lastTimestamp)) session.lastTimestamp = next.lastTimestamp
-  }
+  const session = sumSessions(parts.map(part => part.session))
   const output = { total: 0, byModel: Object.create(null) as Record<string, number> }
   const basis = costBasisSums([])
   const files: Record<string, number> = Object.create(null)

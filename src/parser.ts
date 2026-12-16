@@ -72,7 +72,7 @@ import { decideParseWorkers, parseFilesInOrder, ParseWorkerPool, type ClaudeWork
 import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import type { StatusDay } from './archive/status-days.js'
-import { mergeParts, type SessionPart, type SessionRun } from './archive/status-sessions.js'
+import { mergeParts, sumSlices, type SessionPart, type SessionRun } from './archive/status-sessions.js'
 import type { LiveIndex } from './live-sessions.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
@@ -3007,7 +3007,12 @@ async function groupClaudeProjects(
       }
       const slices = [...byKey.values()].map(({ project, runs }) => {
         const name = project.key === projectKey ? projectName : projectMap.get(project.key)?.project ?? project.name
-        const session = decorate({ ...mergeParts(runs)!, sessionId, project: name, mcpInventory: mcpInv, source, turns: [] })
+        const merged = mergedRuns.get(pre) ?? new Map<string, ReturnType<typeof mergeParts>>()
+        mergedRuns.set(pre, merged)
+        const key = `${project.key}\u0000${runs[0]!.first}\u0000${runs.length}`
+        const summed = merged.get(key) ?? mergeParts(runs)
+        merged.set(key, summed)
+        const session = decorate({ ...summed!, sessionId, project: name, mcpInventory: mcpInv, source, turns: [] })
         return { project: { ...project, name }, session }
       })
       const primary = slices.reduce((best, slice) => slice.session.totalCostUSD > best.session.totalCostUSD ? slice : best)
@@ -6090,7 +6095,9 @@ export function mergeProjectSplits(projects: ProjectSummary[]): ProjectSummary[]
     const base = slices.find(s => s.projectSplit!.primary) ?? slices[0]!
     const turns = slices.flatMap(s => s.turns)
       .sort((a, b) => turnStart(a) - turnStart(b) || Number(!!a.projectContinuation) - Number(!!b.projectContinuation))
-    const session = buildSessionSummary(base.sessionId, base.projectSplit!.primaryProject, turns, base.mcpInventory, base.source)
+    const session = slices.every(slice => slice.archive)
+      ? { ...sumSlices(slices), sessionId: base.sessionId, project: base.projectSplit!.primaryProject, mcpInventory: base.mcpInventory, source: base.source, turns: [] }
+      : buildSessionSummary(base.sessionId, base.projectSplit!.primaryProject, turns, base.mcpInventory, base.source)
     carryLinkageFields(session, base)
     delete session.projectSplit
     if (base.prRefsAtRangeStart?.length) session.prRefsAtRangeStart = base.prRefsAtRangeStart
@@ -7388,6 +7395,10 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
   return { ...result, files, paths, cache }
 }
 
+// Sums of settled sources keep the identity of their stored parts across requests.
+const flatRuns = new WeakMap<SessionPart[], SessionRun[] | null>()
+const mergedRuns = new WeakMap<SessionRun[], Map<string, ReturnType<typeof mergeParts>>>()
+
 async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
   let details: ReturnType<ArchiveRead['details']>
   const prebuilt = new Map<string, SessionRun[]>()
@@ -7395,8 +7406,13 @@ async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
     if (archive.turnless) {
       const complex = new Set<string>()
       for (const [path, parts] of archive.sessions(dateRange)) {
-        const runs = parts.every(Array.isArray) ? (parts as SessionRun[][]).flat() : undefined
-        if (runs && mergeParts([...runs])) prebuilt.set(path, runs)
+        let runs = flatRuns.get(parts)
+        if (runs === undefined) {
+          const flat = parts.every(Array.isArray) ? (parts as SessionRun[][]).flat() : undefined
+          runs = flat && mergeParts([...flat]) ? flat : null
+          flatRuns.set(parts, runs)
+        }
+        if (runs) prebuilt.set(path, runs)
         else complex.add(path)
       }
       details = archive.details(dateRange, complex, new Set(prebuilt.keys()))
