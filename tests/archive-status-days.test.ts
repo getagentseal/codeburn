@@ -40,7 +40,7 @@ it('reads back stored day names that join their parts with a NUL', async () => {
   expect(Object.keys(day.projects!)[0]).toContain('\0')
   const { db } = openWriter(':memory:')
   db.exec(`INSERT INTO sources (id, provider, path, ordinal, cursor) VALUES (1, 'claude', 'first', 0, '{}')`)
-  dayWriter(db)(1, 0, [day])
+  dayWriter(db, 'claude')(1, 0, [day])
   const [read] = readStatusDays(db, new Set([1]), new Map(), day.date, day.date)
   db.close()
   expect(Object.keys(read.projects!)).toEqual(Object.keys(day.projects!))
