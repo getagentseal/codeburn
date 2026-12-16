@@ -7,7 +7,7 @@ import { maxOf } from './math-utils.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPr, namedPrNumber, prNumbersIn, pushes, readPrNumbers, readsCode, reviewVerdict, roundStarts, type NamedPr } from './pr-signals.js'
 import { costBasisShares, inferSessionProvider, sessionBillableOutputTokens, type CostBasisShares } from './session-output.js'
 import { CATEGORY_LABELS } from './types.js'
-import type { CostBasis, ProjectSummary, SessionSummary, TaskCategory } from './types.js'
+import type { CostBasis, ProjectSummary, RunPrSignals, SessionSummary, TaskCategory } from './types.js'
 import { resolveWorkUnits, workUnitSessionKey } from './work-units.js'
 import type { WorkUnit, WorkUnitResolution } from './work-units.js'
 
@@ -865,6 +865,19 @@ function readAgentDescription(path: string): string {
   }
 }
 
+/// The stored PR signals of a session summed from runs, in run order; undefined
+/// for a decoded session, or a summed one from an archive without them (which the
+/// PR set decodes instead).
+function storedSignals(session: SessionSummary): RunPrSignals[] | undefined {
+  if (session.turns.length || !session.archive?.runs?.length) return undefined
+  const out: RunPrSignals[] = []
+  for (const run of session.archive.runs) {
+    if (!run.signals) return undefined
+    out.push(run.signals)
+  }
+  return out
+}
+
 // Aggregate a child session and its non-self-linking descendants, depth-first.
 // `claimed` is ONE set per parent resolution (shared across all direct children),
 // so a descendant reachable through two paths (duplicate/diamond ids) folds
@@ -882,7 +895,22 @@ function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary
   const prNumbers = new Set<number>()
   const branches = new Set<string>()
   let upstream: string | undefined
-  for (const turn of child.turns) {
+  const runs = storedSignals(child)
+  for (const run of runs ?? []) {
+    for (const [m, c] of Object.entries(run.models)) addToMap(models, m, c)
+    for (const [cat, c] of Object.entries(run.categories)) addToMap(categories, cat, c)
+    if (!scanCommands) continue
+    for (const push of run.pushes ?? []) {
+      pushed = true
+      if (push.branches.length) upstream = push.branches.at(-1)
+      for (const b of push.branches.length ? push.branches : upstream ? [upstream] : []) branches.add(b)
+    }
+    if (run.committed) committed = true
+    if (run.reads) reads = true
+    for (const n of run.readPrs ?? []) readPrs.add(n)
+    for (const n of run.prNumbers ?? []) prNumbers.add(n)
+  }
+  for (const turn of runs ? [] : child.turns) {
     let turnCost = 0
     for (const call of turn.assistantCalls) {
       turnCost += call.costUSD
@@ -1524,6 +1552,15 @@ function scanPrCommands(projects: ProjectSummary[], descriptions: Map<string, st
     const side = !!session.isSidechain
     let mentioned: number | null | undefined
     let upstream: string | undefined
+    for (const run of storedSignals(session) ?? []) {
+      for (const push of run.pushes ?? []) {
+        if (push.ms === null) continue
+        if (side && mentioned === undefined) mentioned = namedPrNumber(agentDescriptionOf(session, descriptions))
+        if (side && push.branches.length) upstream = push.branches.at(-1)
+        out.pushes.push({ ms: push.ms, branches: push.branches.length ? push.branches : upstream ? [upstream] : [], mentioned: mentioned ?? null })
+      }
+      for (const event of run.events ?? []) out.events.push({ ...event })
+    }
     for (const turn of session.turns) for (const call of turn.assistantCalls) {
       const cmds = callCommands(call)
       if (!cmds.length) continue
