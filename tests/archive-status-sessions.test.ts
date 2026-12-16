@@ -173,8 +173,15 @@ it('keeps the day rows of a settled session whose turns are read between reads',
   const first = await read()
   const built = sessionDayRowsBuilt()
   expect(built, 'the first read slices the session').toBeGreaterThan(before)
+  // The prompt day of the turn across midnight holds only that turn's residue, so
+  // the daily cache re-derives the settle window on every read: the second read
+  // places that window's rows once, and from then on a read builds none.
+  const second = await read()
+  const settled = sessionDayRowsBuilt()
+  expect(settled - built, 'the second read places the re-derived window once').toBeLessThanOrEqual(1)
   const again = await read()
-  expect(sessionDayRowsBuilt(), 'a repeated read keeps its rows').toBe(built)
+  expect(sessionDayRowsBuilt(), 'a repeated read keeps its rows').toBe(settled)
+  expect(rounded(second)).toEqual(rounded(first))
   expect(rounded(again)).toEqual(rounded(first))
   expect(rounded(again)).toEqual(rounded(await buildMenubarPayloadForRange(week, all)))
 })
