@@ -5713,7 +5713,20 @@ export function setSweepWatchSource(source: SweepWatchSource | null): void {
   sweepDirMemo = new Map()
   sweepFpMemo = new Map()
   sweepClockMark = null
+  archiveSweep = null
 }
+
+// The archive read's whole sweep, held for the next read. `at` is when it began,
+// `oldest` when the oldest listing or stat in it was taken: entries carried over
+// by an incremental sweep keep their age, so nothing outlives the reuse cap.
+type ArchiveSweep = {
+  at: number
+  oldest: number
+  discovery: Awaited<ReturnType<typeof discoverAllSessionsWithFailures>>
+  listings: Map<string, string[]>
+  stats: Map<string, FileFingerprint>
+}
+let archiveSweep: ArchiveSweep | null = null
 
 type SweepGate = { minAt: number; changed: Set<string>; touched: Set<string>; roots: readonly string[] }
 
@@ -5734,6 +5747,7 @@ function openSweepGate(): SweepGate | null {
     // visible once — so drop it all rather than let the next gate bless it.
     sweepDirMemo.clear()
     sweepFpMemo.clear()
+    archiveSweep = null
     return null
   }
   if (!src || !src.healthy()) return null
@@ -7390,29 +7404,50 @@ export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false)
 }
 
 async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
-  const discovery = await discoverAllSessionsWithFailures('claude')
+  // In the helper the root watchers vouch for the last sweep: nothing named since
+  // it began reuses it whole, and an event re-reads only the paths it named and
+  // the folders that could hold them. Past the reuse cap everything is read again.
+  const gate = openSweepGate()
+  const sweptAt = Date.now()
+  const held = gate && archiveSweep && archiveSweep.oldest >= gate.minAt ? archiveSweep : null
+  const named = held ? sweepWatchSource?.changedSince(held.at) ?? null : null
+  const quiet = held && named?.length === 0
+  const changed = new Set(named ?? [])
+  const touched = new Set<string>()
+  for (const path of changed) {
+    for (let dir = path; ;) {
+      touched.add(dir)
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+  }
+  const reuse = held && named ? held : null
+  const discovery = quiet ? held.discovery : await discoverAllSessionsWithFailures('claude')
   if (discovery.failedProviders.length) return { reason: 'discovery-failed' }
   if (discovery.sources.some(s => s.sourceKind === 'claude-desktop-ledger')) return { reason: 'desktop-ledger' }
   const dirs = claudeProjectDirs(discovery.sources)
-  // In the helper the root watchers vouch for listings and file stats no event named.
-  const gate = openSweepGate()
-  const sweptAt = Date.now()
+  const listings = new Map<string, string[]>()
   const files = (await mapWithConcurrency(dirs, FS_SCAN_CONCURRENCY, async dir => {
-    const remembered = sweepDirFiles(gate, dir.path)
-    const listed = remembered ?? await collectJsonlFiles(dir.path)
-    if (!remembered) rememberSweepDir(dir.path, listed, sweptAt)
+    const kept = reuse && !touched.has(dir.path) ? reuse.listings.get(dir.path) : undefined
+    const listed = kept ?? await collectJsonlFiles(dir.path)
+    listings.set(dir.path, listed)
     return listed.map(filePath => ({ filePath, dirName: dir.name, source: dir.source }))
   })).flat()
   const paths = new Set(files.map(f => f.filePath))
+  const stats = new Map<string, FileFingerprint>()
   const stat = (path: string) => {
-    const remembered = sweepFingerprint(gate, path)
-    if (remembered) return { dev: remembered.dev, ino: remembered.ino, mtimeMs: remembered.mtimeMs, size: remembered.sizeBytes }
-    const info = statSync(path)
-    rememberSweepFingerprint(path, { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, sizeBytes: info.size }, sweptAt)
-    return info
+    const kept = reuse && !changed.has(path) ? reuse.stats.get(path) : undefined
+    const fingerprint = kept ?? (info => ({ dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, sizeBytes: info.size }))(statSync(path))
+    stats.set(path, fingerprint)
+    return { dev: fingerprint.dev, ino: fingerprint.ino, mtimeMs: fingerprint.mtimeMs, size: fingerprint.sizeBytes }
   }
   const { openArchiveStatus } = await import('./archive/status.js')
   const result = await openArchiveStatus([...paths], true, stat)
+  // Only a sweep every folder of which sits under an armed root can be vouched for.
+  archiveSweep = gate && dirs.every(dir => sweepCovers(gate, dir.path)) && stats.size === paths.size
+    ? { at: quiet ? held.at : sweptAt, oldest: reuse ? reuse.oldest : sweptAt, discovery, listings, stats }
+    : null
   if ('reason' in result) return { reason: result.reason! }
   const cache = emptyCache()
   getOrCreateProviderSection(cache, 'claude')
