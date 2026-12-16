@@ -124,9 +124,8 @@ export type FactTable = typeof factTables[number]
 export const derivedTables = ['sessions', 'line_ranges', ...factTables, 'days'] as const
 export const statusTables = ['status_sources', 'status_days', 'status_turns'] as const
 export const tables = ['state', 'sources', 'source_coverage', 'frames', 'blobs', ...derivedTables, ...statusTables] as const
-export const tablesBefore = (version: number) => tables.filter(table => (version >= 6 || table !== 'source_coverage')
-  && (version >= 10 || !(detailTables as string[]).includes(table))
-  && (version >= 13 || !(statusTables as readonly string[]).includes(table)))
+const laterTables: readonly string[] = ['source_coverage', ...detailTables, ...statusTables]
+export const tablesBefore = (version: number) => version >= SCHEMA_VERSION ? tables : tables.filter(table => !laterTables.includes(table))
 
 export const turnColumns = `origin TEXT, human INTEGER, queued INTEGER, prompt_chars INTEGER, images INTEGER,
   permission_mode TEXT, slash_command TEXT, duration_ms INTEGER, message_count INTEGER, interrupted INTEGER`

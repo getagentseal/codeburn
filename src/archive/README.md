@@ -182,7 +182,14 @@ because old filtered frames lack the information to check whether filtering
 changed a status input. Version 8 rereads frames that declined status because
 trimming or redaction changed a parser input. Version 9 stores the
 classifier's reading of a prompt before redaction beside the redacted text.
-Bump that version when changing the stored projection.
+Bump that version when changing the stored projection. Version 14 recreates
+the status tables, which version 13 held in an earlier layout; the next build
+fills them from stored frames.
+
+Archives written while this work lived on separate branches used versions 6
+to 10 for different steps. After version 5 a build therefore adds each
+missing table or column by what the archive holds, not by its number. Their
+older filter and translator versions then reread present logs and replay.
 
 Bump the adapter's filter version for filtering changes and translator
 version for changed facts or checkpoint formats. Each frame retains its

@@ -124,3 +124,22 @@ it('adds call weights to a v7 archive in place, keeping every stored call at one
   check.close()
   expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
 })
+
+it.each([
+  ['an archive-line v8', 8, 'DROP TABLE source_coverage; ALTER TABLE state DROP COLUMN step_started_at; ALTER TABLE state DROP COLUMN step_completed_at; ALTER TABLE frames DROP COLUMN status; DROP TABLE status_sources; DROP TABLE status_days; DROP TABLE status_turns; DROP TABLE accounts;'],
+  ['a read-line v10', 10, `ALTER TABLE calls DROP COLUMN weight; ${dropDetail} ${dropOrigin}`],
+])('upgrades %s archive by the tables and columns it holds', async (_name, version, downgrade) => {
+  writeFileSync(file(), jsonl(prompt('p'), reply('m1', 10), reply('m2', 20, '2026-04-11T09:00:00Z')))
+  await buildArchive()
+  const before = days(archivePath())
+  const db = new DatabaseSync(archivePath())
+  db.exec(`${downgrade} PRAGMA user_version=${version}; UPDATE state SET derivation_key='old'`)
+  db.close()
+  await buildArchive()
+  expect(days(archivePath())).toEqual(before)
+  const check = new DatabaseSync(archivePath(), { readOnly: true })
+  expect(check.prepare('PRAGMA user_version').get()).toEqual({ user_version: SCHEMA_VERSION })
+  expect(check.prepare('SELECT count(*) AS n FROM status_sources').get()).toEqual({ n: 1 })
+  check.close()
+  expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
+})

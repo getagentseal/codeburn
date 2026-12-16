@@ -106,17 +106,21 @@ export function openWriter(path: string) {
           file.close()
         }
       }
-      if (version <= 5) {
-        db.exec(migrateV5)
-        backfillLastStoredAt(db, path)
-      }
-      if (version <= 6) db.exec(migrateV6)
-      if (version <= 7) db.exec(migrateV7)
-      if (version <= 8) db.exec(migrateV8)
-      if (version <= 9) db.exec(migrateV9)
-      if (version <= 10) db.exec(migrateV10)
-      if (version <= 11) db.exec(migrateV11)
-      if (version <= 13) {
+      if (version < SCHEMA_VERSION) {
+        // Versions 6 to 10 named different steps on separate development lines, so each step checks what the archive holds.
+        const has = (table: string, column?: string) => (column
+          ? db.prepare('SELECT 1 FROM pragma_table_info($table) WHERE name=$column').get({ table, column })
+          : db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=$table").get({ table })) !== undefined
+        if (!has('source_coverage')) {
+          db.exec(migrateV5)
+          backfillLastStoredAt(db, path)
+        }
+        if (!has('state', 'step_started_at')) db.exec(migrateV6)
+        if (!has('calls', 'weight')) db.exec(migrateV7)
+        if (!has('calls', 'surface')) db.exec(migrateV8)
+        if (!has('git_ops')) db.exec(migrateV9)
+        if (!has('accounts')) db.exec(migrateV10)
+        if (!has('frames', 'status')) db.exec(migrateV11)
         // Only the status projection changed. Keep the translated facts and immutable frame inputs.
         for (const table of statusTables) db.exec(`DROP TABLE IF EXISTS ${table}`)
         db.exec(migrateV13)
