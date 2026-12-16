@@ -218,13 +218,24 @@ function splitTurnsByProject(turns: ClassifiedTurn[], projectOf: (call: ParsedAp
 // In both cases the grouping key comes from the Cowork space name resolved in
 // claude.ts::discoverSessions().
 function isCoworkSession(cwd: string, filePath: string): boolean {
-  const resolvedCwd = resolve(cwd)
-  const resolvedFilePath = resolve(filePath)
-  return getDesktopSessionsDirs().some(base => {
-    const resolvedBase = resolve(base)
-    const inBase = (p: string) => p.startsWith(resolvedBase + sep) || p.startsWith(resolvedBase + '/')
-    return inBase(resolvedCwd) || inBase(resolvedFilePath)
-  })
+  const dirs = getDesktopSessionsDirs()
+  const key = `${process.cwd()}\0${dirs.join('\0')}`
+  if (desktopSessions?.key !== key) desktopSessions = { key, bases: dirs.map(base => resolve(base)), inside: new Map() }
+  return inDesktopSessions(desktopSessions, cwd) || inDesktopSessions(desktopSessions, filePath)
+}
+
+// Whether a path lies inside a desktop sessions directory, remembered per path
+// for the current directory list and process cwd (resolve reads both).
+type DesktopSessions = { key: string; bases: string[]; inside: Map<string, boolean> }
+let desktopSessions: DesktopSessions | undefined
+function inDesktopSessions(state: DesktopSessions, path: string): boolean {
+  let inside = state.inside.get(path)
+  if (inside === undefined) {
+    const resolved = resolve(path)
+    inside = state.bases.some(base => resolved.startsWith(base + sep) || resolved.startsWith(base + '/'))
+    state.inside.set(path, inside)
+  }
+  return inside
 }
 
 // Memoizes resolveCanonicalProjectPath: every ParsedProviderCall with a
