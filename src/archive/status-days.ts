@@ -36,6 +36,8 @@ export function statusDay(day: DailyEntry): StatusDay {
 }
 
 export type TurnFacts = { efficiency: Sums; modelTasks: Sums }
+/// The selected dates of a range: `--days` can leave gaps inside it.
+export type InSelection = (date: string) => boolean
 const efficiencySums = ['editTurns', 'oneShotTurns', 'retries', 'retriedTurns', 'editCostUSD', 'retriedEditCostUSD'] as const
 
 // The turn-level payload fields, from the same functions the session path runs.
@@ -62,18 +64,19 @@ function addSums(target: Sums, source: Sums) {
 }
 
 /// Turn facts for a range: whole days summed, multi-day turns sliced to the range.
-export function rangeTurnFacts(days: StatusDay[], range?: DateRange): TurnFacts {
+export function rangeTurnFacts(days: StatusDay[], range?: DateRange, inSelection?: InSelection): TurnFacts {
   const facts: TurnFacts = { efficiency: Object.create(null), modelTasks: Object.create(null) }
   const spans = new Map<string, ClassifiedTurn>()
   for (const day of days) {
+    if (inSelection && !inSelection(day.date)) continue
     addSums(facts.efficiency, day.efficiency)
     addSums(facts.modelTasks, day.modelTasks)
     for (const [key, turn] of Object.entries(day.spans)) spans.set(key, turn)
   }
   const sliced = [...spans.values()].flatMap(turn => {
-    const calls = range ? turn.assistantCalls.filter(call => {
+    const calls = range || inSelection ? turn.assistantCalls.filter(call => {
       const time = new Date(call.timestamp)
-      return time >= range.start && time <= range.end
+      return (!range || (time >= range.start && time <= range.end)) && (!inSelection || inSelection(dateKey(call.timestamp)))
     }) : turn.assistantCalls
     if (!calls.length) return []
     return [calls.length === turn.assistantCalls.length ? turn : { ...turn, assistantCalls: calls, timestamp: calls[0]!.timestamp }]
@@ -172,9 +175,10 @@ function adjustTurn(slice: ProviderDaySlice, turn: Boundary, parts: Boundary['pa
   if (!row.turns) delete categories[turn.category]
 }
 
-export function mergeStatusDays(days: StatusDay[], from = '', to = '9999-12-31'): StatusDay[] {
+export function mergeStatusDays(days: StatusDay[], from = '', to = '9999-12-31', inSelection?: InSelection): StatusDay[] {
   const merged = new Map<string, StatusDay>()
   for (const day of days) {
+    if (inSelection && !inSelection(day.date)) continue
     let target = merged.get(day.date)
     if (!target) {
       target = statusDay(emptyEntry(day.date))
@@ -182,7 +186,7 @@ export function mergeStatusDays(days: StatusDay[], from = '', to = '9999-12-31')
     }
     addDay(target, day)
     for (const turn of day.boundary ?? []) {
-      const kept = turn.parts.filter(part => part.date >= from && part.date <= to)
+      const kept = turn.parts.filter(part => part.date >= from && part.date <= to && (!inSelection || inSelection(part.date)))
       if (kept.length === turn.parts.length) continue
       for (const slice of [target, target.providers.claude]) {
         if (day.date === turn.anchor) adjustTurn(slice, turn, turn.parts, -1)

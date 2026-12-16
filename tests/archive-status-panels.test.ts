@@ -2,9 +2,13 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
+import { archivePath, readSnapshot } from '../src/archive/database.js'
+import { buildStatusDays, mergeStatusDays, rangeTurnFacts, turnFacts } from '../src/archive/status-days.js'
+import { readStatusDays } from '../src/archive/status-facts.js'
+import { aggregateProjectsIntoDays, dateKey } from '../src/day-aggregator.js'
 import { getDateRange } from '../src/cli-date.js'
 import { loadPricing } from '../src/models.js'
-import { withArchiveRead } from '../src/parser.js'
+import { filterProjectsByDays, parseAllSessions, withArchiveRead } from '../src/parser.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 import { configShape, payloadPair } from './helpers/menubar-equality.js'
@@ -108,4 +112,51 @@ it('answers a stale Claude config id like the session path', async () => {
   expect((await buildArchive()).complete).toBe(true)
   const { expected, actual } = await payloadPair(['--provider', 'all', '--claude-config-source', 'claude-config:0000000000000000', '--no-optimize', '--no-timeline'], 'week')
   expect(actual).toEqual(expected)
+})
+
+function gapSessions() {
+  const app = join(process.env.HOME!, 'work', 'app')
+  mkdirSync(app, { recursive: true })
+  const edit = (id: string) => ({ type: 'tool_use', name: 'Edit', id, input: { file_path: join(app, 'one.ts'), old_string: 'a', new_string: 'b' } })
+  writeFileSync(file(), jsonl(
+    said('a', 'fix the build', at(5, 23, 50), app), line(reply('a1', 10, at(5, 23, 55), [edit('e1')]), app),
+    line(reply('a2', 40, at(4, 0, 10), [edit('e2')]), app),
+    said('b', 'and the docs', at(3, 10), app), line(reply('b1', 20, at(3, 10, 1), [edit('e3')]), app),
+  ))
+  writeFileSync(file('second'), jsonl(
+    said('c', 'look at this', at(4, 10), app), line(reply('c1', 15, at(4, 10, 1)), app),
+    said('d', 'and that', at(3, 11), app), line(reply('d1', 25, at(3, 11, 1)), app),
+  ))
+  const selected = new Set([dateKey(at(5, 12)), dateKey(at(3, 12))])
+  const range = { start: new Date(at(5, 0)), end: new Date(at(3, 23, 59)) }
+  return { selected, range, from: dateKey(at(5, 12)), to: dateKey(at(3, 12)), inSelection: (date: string) => selected.has(date) }
+}
+
+function dayFacts(days: { date: string; cost: number; calls: number; sessions: number; editTurns?: number; oneShotTurns?: number; categories?: unknown }[], counted = true) {
+  return rounded(days.filter(day => day.calls).map(({ date, cost, calls, sessions, editTurns, oneShotTurns, categories }) =>
+    ({ date, cost, calls, ...counted ? { sessions } : {}, editTurns, oneShotTurns, categories })))
+}
+
+it('merges day facts and turn facts for a day selection with a gap', async () => {
+  await loadPricing()
+  const { selected, range, from, to, inSelection } = gapSessions()
+  const projects = await parseAllSessions(range, 'claude')
+  const filtered = filterProjectsByDays(projects, selected)
+  const merged = mergeStatusDays(buildStatusDays(projects), from, to, inSelection)
+  // Session counts move to the first selected day when stored facts are read.
+  expect(dayFacts(merged, false)).toEqual(dayFacts(aggregateProjectsIntoDays(filtered), false))
+  const turns = filtered.flatMap(project => project.sessions.flatMap(session => session.turns))
+  expect(rounded(rangeTurnFacts(merged, range, inSelection))).toEqual(rounded(turnFacts(turns)))
+})
+
+it('reads stored day facts for a day selection with a gap', async () => {
+  await loadPricing()
+  const { selected, range, from, to, inSelection } = gapSessions()
+  expect((await buildArchive()).complete).toBe(true)
+  const days = readSnapshot(archivePath(), db => {
+    const ids = new Set(db.prepare('SELECT DISTINCT source_id FROM status_days').all().map(row => Number(row.source_id)))
+    return readStatusDays(db, ids, new Map(), from, to, false, inSelection)
+  })
+  const expected = aggregateProjectsIntoDays(filterProjectsByDays(await parseAllSessions(range, 'claude'), selected))
+  expect(dayFacts(days)).toEqual(dayFacts(expected))
 })

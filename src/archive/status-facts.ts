@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { rows } from './database.js'
-import { type StatusDay, mergeStatusDays } from './status-days.js'
+import { type InSelection, type StatusDay, mergeStatusDays } from './status-days.js'
 
 const decoder = new TextDecoder()
 const dimensions = ['models', 'categories', 'projects', 'byProject', 'byCategory', 'byTool', 'efficiency', 'modelTasks', 'spans'] as const
@@ -32,7 +32,7 @@ export function dayWriter(db: DatabaseSync) {
 
 export function readStatusDays(
   db: DatabaseSync, active: Set<number>, tails: Map<number, { days: StatusDay[]; replaceFrom?: number }>, from: string, to: string,
-  bySource = false,
+  bySource = false, inSelection?: InSelection,
 ) {
   const sources = new Map<number, StatusDay[]>()
   // Node 22.15 cuts a TEXT value at its first NUL, and names join their parts with one.
@@ -62,9 +62,10 @@ export function readStatusDays(
   }
   const days: StatusDay[] = []
   for (const id of active) {
-    const group = sources.get(id) ?? []
+    let group = sources.get(id) ?? []
     const tail = tails.get(id)
     if (tail) group.push(...structuredClone(tail.days.filter(day => day.date >= from && day.date <= to)))
+    if (inSelection) group = group.filter(day => inSelection(day.date))
     // The full session's first day may precede the selected range.
     if (!group.some(day => day.sessions)) {
       const first = group.find(day => day.calls)
@@ -84,5 +85,5 @@ export function readStatusDays(
       days.push(day)
     }
   }
-  return mergeStatusDays(days, from, to)
+  return mergeStatusDays(days, from, to, inSelection)
 }
