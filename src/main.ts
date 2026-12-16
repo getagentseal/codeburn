@@ -1329,6 +1329,10 @@ program
     else if (opts.format === 'menubar-json' && opts.optimize !== false) shadow.read = { reason: 'optimize' }
     else if (opts.format === 'menubar-json' && statusSelection(opts).periodInfo.range.end > getDateRange('today').range.end) {
       shadow.read = { reason: 'moving-day' }
+    } else if (opts.format === 'menubar-json' && opts.provider === 'claude' && !opts.days
+      && statusSelection(opts).periodInfo.range.end < getDateRange('today').range.start) {
+      // A Claude turn running past the end of a past range is not split at that end.
+      shadow.read = { reason: 'past-range' }
     } else {
       // A config scope or a day list is read from the archive's turns.
       const turnless = opts.format === 'menubar-json' && opts.timeline === false
