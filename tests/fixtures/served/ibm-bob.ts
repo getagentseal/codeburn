@@ -14,6 +14,7 @@ function task(root: string, id: string, calls: [number, number, number, number, 
 const fixture: ServedFixture = home => {
   const root = process.platform === 'darwin'
     ? join(home, 'Library', 'Application Support', 'IBM Bob', 'User', 'globalStorage', 'ibm.bob-code')
+    : process.platform === 'win32' ? join(home, 'AppData', 'Roaming', 'IBM Bob', 'User', 'globalStorage', 'ibm.bob-code')
     : join(home, '.config', 'IBM Bob', 'User', 'globalStorage', 'ibm.bob-code')
   task(root, 'task-a', [[Date.UTC(2026, 4, 16, 10), 1200, 300, 200, 0.05], [Date.UTC(2026, 4, 17, 9), 800, 90, 100, 0.03]])
   task(root, 'task-b', [[Date.UTC(2026, 4, 17, 11), 5000, 1000, 0, 0.12]])
