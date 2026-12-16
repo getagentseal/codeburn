@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline'
 import { expect, it, vi } from 'vitest'
 import { sessionCacheDir } from '../src/session-cache.js'
 import { buildArchive } from '../src/archive/build.js'
-import { archivePath, openWriter } from '../src/archive/database.js'
+import { archivePath, openSqlite, openWriter } from '../src/archive/database.js'
 import { getConfigFilePath } from '../src/config.js'
 import { toDateString } from '../src/daily-cache.js'
 import { CACHE_SCHEMA_VERSION } from '../src/models.js'
@@ -200,3 +200,24 @@ it.each(['bundled', 'configured'])('answers the first request after a CLI build 
   expect(read.fallbacksByReason).toEqual({})
   expect(read).toMatchObject({ answered: 1, sampled: 1, failed: 0, mismatches: 0 })
 })
+
+it('answers each poll while another process holds the archive exclusively, as compaction or a step may', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('a', now), reply('a', 31, now)))
+  expect((await buildArchive()).complete).toBe(true)
+  const queries = [['--provider', 'all', '--period', 'today'], ['--provider', 'all', '--period', 'week'], ['--provider', 'claude', '--period', 'today']]
+  const clock = Date.now()
+  const normal = await requests(false, queries, clock)
+  const db = openSqlite(archivePath(), false)
+  try {
+    db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE state SET complete=complete")
+    const started = Date.now()
+    const actual = await requests(true, queries, clock)
+    expect(actual.outputs).toEqual(normal.outputs)
+    expect(Date.now() - started).toBeLessThan(20_000)
+    expect(readShadowStatus().read).toMatchObject({ answered: 0, fallbacksByReason: { 'archive-unavailable': queries.length } })
+  } finally {
+    db.exec('ROLLBACK')
+    db.close()
+  }
+}, 30_000)
