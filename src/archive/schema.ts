@@ -229,6 +229,7 @@ export const migrateV6 = `
   ALTER TABLE calls ADD COLUMN billing TEXT;
   ALTER TABLE calls ADD COLUMN billing_evidence TEXT;
   ALTER TABLE calls ADD COLUMN account TEXT;
+  UPDATE state SET derivation_key=NULL;
   PRAGMA user_version = 7;
 `
 
@@ -239,6 +240,7 @@ export const migrateV7 = `
   ${addColumns('edits', editColumns)}
   ${detailTables.map(table => `CREATE TABLE ${table} (${factColumns}, ${detailColumns[table]});${indexes(table)}`).join('\n')}
   CREATE INDEX calls_session ON calls(provider, session_id);
+  UPDATE state SET derivation_key=NULL;
   PRAGMA user_version = 8;
 `
 
