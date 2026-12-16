@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, statSync, type Stats } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { toDateString } from '../daily-cache.js'
 import { getPricingGenerationKey } from '../models.js'
@@ -100,6 +100,10 @@ export function archiveReadiness(db: DatabaseSync, pricing = false): { version: 
 type Sums = { version: string; settled: Map<number, string>; days?: StatusDay[]; parts?: Map<string, SessionPart[]>; turns?: Map<number, Decoded[]> }
 const sumsByPeriod = new Map<string, Sums>()
 let sumsBuilt = 0
+export function releaseArchiveSums() {
+  sumsByPeriod.clear()
+  sourceIndex = undefined
+}
 /// How often settled sums were started over, for tests of what a step recomputes.
 export const settledSumsBuilt = () => sumsBuilt
 
@@ -147,7 +151,19 @@ function storedSources(db: DatabaseSync, today: string, change?: number) {
   return index
 }
 
-async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number) {
+// A subagent's sidecar names its type once written; only a missing one is read again.
+const agentTypes = new Map<string, string>()
+async function agentType(path: string) {
+  const known = agentTypes.get(path)
+  if (known !== undefined) return known
+  const read = await readAgentType(path)
+  if (read !== undefined) agentTypes.set(path, read)
+  return read
+}
+
+export type StatOf = (path: string) => Pick<Stats, 'dev' | 'ino' | 'mtimeMs' | 'size'>
+
+async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number, stat: StatOf = statSync) {
   const readiness = archiveReadiness(db, pricing)
   if ('reason' in readiness) return readiness
   const { version, today } = readiness
@@ -171,7 +187,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     sources.delete(path)
     const cursor = source?.cursor
     if (source && !cursor) return { reason: 'invalid-cursor' }
-    const info = statSync(path)
+    const info = stat(path)
     inputs.add(path, info)
     const { dev, ino, mtimeMs, size } = info
     if (size > MAX_STREAM_SESSION_FILE_BYTES) return { reason: 'oversized-source' }
@@ -190,7 +206,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     if (size > offset || source?.recent) transcripts.set(path, { offset, size, added: [], prefixes: stored.prefixes })
     const file: File = {
       lastCompleteLineOffset: size, mcpInventory: [], ...meta?.file, fingerprint, turns: [],
-      agentType: path.includes('subagents') ? await readAgentType(path) : undefined,
+      agentType: path.includes('subagents') ? await agentType(path) : undefined,
     }
     const closed = meta?.closed ?? 0
     const carry: ClaudeCarry = { spawnPrSets: meta?.spawnPrSets, everHadBranch: !!meta?.after?.branch }
@@ -289,7 +305,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   }
 }
 
-export async function openArchiveStatus(paths: string[], pricing = true) {
+export async function openArchiveStatus(paths: string[], pricing = true, stat?: StatOf) {
   const path = archivePath()
   if (!existsSync(path)) return { reason: 'archive-missing' }
   let db: DatabaseSync | undefined
@@ -297,7 +313,7 @@ export async function openArchiveStatus(paths: string[], pricing = true) {
     const before = archiveChange()
     db = openSnapshot(path, 0)
     // A concurrent commit while pinning the snapshot makes its generation ambiguous.
-    const result = await readFiles(db, paths, pricing, before === archiveChange() ? before : undefined)
+    const result = await readFiles(db, paths, pricing, before === archiveChange() ? before : undefined, stat)
     if ('reason' in result) db.close()
     return result
   } catch {

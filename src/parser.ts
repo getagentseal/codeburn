@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { homedir } from 'node:os'
-import { existsSync } from 'fs'
+import { existsSync, statSync } from 'fs'
 import { lstat, readFile, readdir, stat } from 'fs/promises'
 import { createHash } from 'crypto'
 import { performance } from 'node:perf_hooks'
@@ -7383,12 +7383,25 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
   if (discovery.failedProviders.length) return { reason: 'discovery-failed' }
   if (discovery.sources.some(s => s.sourceKind === 'claude-desktop-ledger')) return { reason: 'desktop-ledger' }
   const dirs = claudeProjectDirs(discovery.sources)
-  const files = (await mapWithConcurrency(dirs, FS_SCAN_CONCURRENCY, async dir =>
-    (await collectJsonlFiles(dir.path)).map(filePath => ({ filePath, dirName: dir.name, source: dir.source }))
-  )).flat()
+  // In the helper the root watchers vouch for listings and file stats no event named.
+  const gate = openSweepGate()
+  const sweptAt = Date.now()
+  const files = (await mapWithConcurrency(dirs, FS_SCAN_CONCURRENCY, async dir => {
+    const remembered = sweepDirFiles(gate, dir.path)
+    const listed = remembered ?? await collectJsonlFiles(dir.path)
+    if (!remembered) rememberSweepDir(dir.path, listed, sweptAt)
+    return listed.map(filePath => ({ filePath, dirName: dir.name, source: dir.source }))
+  })).flat()
   const paths = new Set(files.map(f => f.filePath))
+  const stat = (path: string) => {
+    const remembered = sweepFingerprint(gate, path)
+    if (remembered) return { dev: remembered.dev, ino: remembered.ino, mtimeMs: remembered.mtimeMs, size: remembered.sizeBytes }
+    const info = statSync(path)
+    rememberSweepFingerprint(path, { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, sizeBytes: info.size }, sweptAt)
+    return info
+  }
   const { openArchiveStatus } = await import('./archive/status.js')
-  const result = await openArchiveStatus([...paths])
+  const result = await openArchiveStatus([...paths], true, stat)
   if ('reason' in result) return { reason: result.reason! }
   const cache = emptyCache()
   getOrCreateProviderSection(cache, 'claude')

@@ -14,7 +14,7 @@ const POLL_ALL_LIMIT = 128
 export function sourceFingerprint() {
   const hash = createHash('sha256')
   return {
-    add(path: string, { dev, ino, mtimeMs, size }: Stats) {
+    add(path: string, { dev, ino, mtimeMs, size }: Pick<Stats, 'dev' | 'ino' | 'mtimeMs' | 'size'>) {
       hash.update(`${path}\0${dev}:${ino}:${mtimeMs}:${size}\0`)
     },
     digest: () => hash.digest('hex'),
