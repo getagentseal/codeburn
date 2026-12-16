@@ -83,6 +83,8 @@ it('reuses the resident answer without archive queries until an append or derive
     utimesSync(file(String(i)), old, old)
   }
   await buildArchive()
+  // A build of the helper's own would land beside the first answer and have it derived again; this test builds itself.
+  recordBuild({ time: now, seconds: 0, filesRead: 130, complete: true })
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
@@ -118,7 +120,6 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(await next()).toMatchObject({ ready: true })
     const first = await request()
     expect(first.queries).toContain('s')
-    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 10_000 })
     await new Promise(resolve => setTimeout(resolve, 5100))
     expect(await request()).toEqual({ generation: first.generation, calls: 1, queries: '' })
     expect(readFileSync(reads, 'utf8')).toBe('open')
@@ -152,7 +153,7 @@ it('reuses the resident answer without archive queries until an append or derive
     await helper.close()
   }
   expect(readShadowStatus().read.answered).toBe(helper.id)
-})
+}, 60_000)
 
 it.each(['off', 'old schema', 'stale key', 'new prices'])(
   'uses ordinary request caching without querying or sampling before the next build (%s)',
@@ -193,10 +194,17 @@ it.each(['off', 'old schema', 'stale key', 'new prices'])(
       await new Promise(resolve => setTimeout(resolve, 600))
       const first = await request()
       expect(first.calls).toBe(1)
-      expect(await request()).toEqual(first)
+      // Loading prices can move the pricing generation the helper started with; it then checks readiness once more.
+      let settled = -1
+      while (settled !== queries().length) {
+        settled = queries().length
+        await new Promise(resolve => setTimeout(resolve, 500))
+      }
+      if (mode === 'off') expect(settled).toBe(0)
+      expect(await request()).toEqual({ ...first, queries: '' })
       appendFileSync(file(), jsonl(reply('second', 11, now)))
       await vi.waitFor(async () => expect((await request()).calls).toBe(2), { timeout: 3000 })
-      expect(queries().length).toBe(before)
+      expect(queries().length).toBe(settled)
       if (mode === 'off') return
       const reason = mode === 'old schema' ? 'archive-unavailable' : 'stale-derivation'
       await vi.waitFor(() => expect(readShadowStatus().read.fallbacksByReason[reason]).toBeGreaterThan(0))

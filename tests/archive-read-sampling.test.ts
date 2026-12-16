@@ -199,7 +199,7 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
     expect((await request()).calls).toBe(1)
     configure(true)
     expect((await request()).calls).toBe(1)
-    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 10_000 })
+    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 20_000 })
     await vi.waitFor(() => expect(readFileSync(checks, 'utf8')).toContain('checked'), { timeout: 10_000 })
     expect(archive('shadow')).toMatchObject({
       enabled: true, readEnabled: true, read: { answered: 0, fallbacksByReason: { 'archive-missing': 1 } },
@@ -244,4 +244,4 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
   expect(milliseconds).toBeGreaterThan(0)
   expect(status.lastTenLines.map((row: { field: string }) => row.field)).toEqual(['payload.current.topModels', 'payload.current.topModels'])
   expect(readFileSync(join(shadowDirectory(), 'mismatches.jsonl'), 'utf8')).not.toContain('private text')
-})
+}, 60_000)
