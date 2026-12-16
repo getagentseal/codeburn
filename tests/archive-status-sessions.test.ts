@@ -1,0 +1,117 @@
+import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { expect, it } from 'vitest'
+import { buildArchive } from '../src/archive/build.js'
+import { settledSumsBuilt } from '../src/archive/status.js'
+import { getDateRange } from '../src/cli-date.js'
+import { loadPricing } from '../src/models.js'
+import { withArchiveRead } from '../src/parser.js'
+import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
+import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+
+const file = archiveFixture()
+const periods = ['today', 'week', '30days', 'month', 'all'] as const
+const options = { provider: 'claude', optimize: false, timeline: false, pullRequests: false }
+
+function at(daysAgo: number, hour: number, minute = 0) {
+  const date = new Date()
+  date.setDate(date.getDate() - daysAgo)
+  date.setHours(hour, minute, 0, 0)
+  return date.toISOString()
+}
+
+function rounded(value: unknown): unknown {
+  if (typeof value === 'number') return Number.isInteger(value) ? value : Number(value.toPrecision(12))
+  if (Array.isArray(value)) return value.map(rounded)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'generated' && key !== 'liveSessions')
+      .map(([key, inner]) => [key, rounded(inner)]))
+  }
+  return value
+}
+
+async function payloads(period: typeof periods[number]) {
+  const info = getDateRange(period)
+  const expected = await buildMenubarPayloadForRange(info, options)
+  const actual = await withArchiveRead(() => buildMenubarPayloadForRange(info, options), true)
+  if ('reason' in actual) throw new Error(actual.reason)
+  return { expected: rounded(expected), actual: rounded(actual.value) }
+}
+
+function sessions() {
+  const home = process.env.HOME!
+  const app = join(home, 'work', 'app')
+  const other = join(home, 'work', 'other')
+  for (const dir of [join(app, 'sub'), join(other, '.git')]) mkdirSync(dir, { recursive: true })
+  const edit = (id: string, path: string) => ({ type: 'tool_use', name: 'Edit', id, input: { file_path: join(app, path), old_string: 'a', new_string: 'b' } })
+  const line = (entry: Record<string, unknown>, cwd = app) => ({ ...entry, cwd })
+  const said = (uuid: string, text: string, time: string, cwd = app) => line({ ...prompt(uuid, time), message: { role: 'user', content: text } }, cwd)
+  const parent = file()
+  writeFileSync(parent, jsonl(
+    said('a', 'start the work', at(40, 10)), line(reply('a1', 10, at(40, 10, 1), [edit('e1', 'one.ts')])),
+    said('b', 'go on', at(8, 23, 50)), line(reply('b1', 10, at(8, 23, 55), [edit('e2', 'one.ts')])),
+    line(reply('b2', 30, at(7, 0, 10), [edit('e3', 'two.ts')])),
+    said('c', "that's wrong file", at(3, 9), join(app, 'sub')), line(reply('c1', 20, at(3, 9, 1), [edit('e4', 'sub/three.ts')]), join(app, 'sub')),
+    said('d', 'over there', at(2, 9), other), line(reply('d1', 40, at(2, 9, 1)), other),
+    { type: 'pr-link', prUrl: 'https://github.com/example/demo/pull/7', timestamp: at(2, 9, 2) },
+    said('e', 'still broken', at(0, 0, 5)), line(reply('e1', 7, at(0, 0, 6), [edit('e5', 'one.ts')])),
+  ))
+  writeFileSync(file('second'), jsonl(
+    said('a', 'start the work', at(40, 10)), line(reply('a1', 10, at(40, 10, 1), [edit('e1', 'one.ts')])),
+    said('f', 'resume', at(1, 15)), line(reply('f1', 25, at(1, 15, 1), [edit('e6', 'four.ts')])),
+  ))
+  const agent = join(dirname(parent), 'first', 'subagents', 'agent-abc.jsonl')
+  mkdirSync(dirname(agent), { recursive: true })
+  writeFileSync(agent, jsonl(
+    { ...said('g', 'look around', at(1, 16)), isSidechain: true, agentId: 'abc' },
+    { ...line(reply('g1', 15, at(1, 16, 1))), isSidechain: true, agentId: 'abc' },
+  ))
+  writeFileSync(file('third'), jsonl(
+    said('t1', 'begin', at(5, 10)), line(reply('t1r', 12, at(5, 10, 1), [edit('t1e', 'five.ts')])),
+    said('t2', 'you missed the test', at(4, 11)), line(reply('t2r', 14, at(4, 11, 1), [edit('t2e', 'five.ts')])),
+    said('t3', 'not what I meant', at(4, 12)), line(reply('t3r', 9, at(4, 12, 1))),
+    said('t4', 'elsewhere', at(4, 12, 30), other), line(reply('t4r', 11, at(4, 12, 31)), other),
+    said('t5', 'back in sub', at(4, 12, 40), join(app, 'sub')), line(reply('t5r', 13, at(4, 12, 41)), join(app, 'sub')),
+  ))
+  const yesterday = new Date(at(1, 17))
+  for (const path of [file('second'), agent]) utimesSync(path, yesterday, yesterday)
+  utimesSync(file('third'), new Date(at(4, 13)), new Date(at(4, 13)))
+}
+
+it('builds every menu period from day facts exactly like the session path', async () => {
+  await loadPricing()
+  sessions()
+  expect((await buildArchive()).complete).toBe(true)
+  for (const period of periods) {
+    const { expected, actual } = await payloads(period)
+    expect(actual, period).toEqual(expected)
+  }
+})
+
+it('recomputes only the sources a step touched today and keeps settled sums per period', async () => {
+  await loadPricing()
+  sessions()
+  expect((await buildArchive()).complete).toBe(true)
+  const week = getDateRange('week')
+  const read = async () => {
+    const result = await withArchiveRead(() => buildMenubarPayloadForRange(week, options), true)
+    if ('reason' in result) throw new Error(result.reason)
+    return result.value
+  }
+  const before = settledSumsBuilt()
+  const first = await read()
+  const built = settledSumsBuilt()
+  expect(built, 'the week and its today slice each start their sums').toBe(before + 2)
+  await read()
+  expect(settledSumsBuilt(), 'a repeated read keeps the settled sums').toBe(built)
+
+  appendFileSync(file(), jsonl({ ...reply('h1', 90, new Date().toISOString()), cwd: join(process.env.HOME!, 'work', 'app') }))
+  const tail = await read()
+  expect(settledSumsBuilt(), 'a tail read today keeps the settled sums').toBe(built)
+  expect(tail.current.calls).toBe(first.current.calls + 1)
+
+  await buildArchive()
+  const stepped = await read()
+  expect(settledSumsBuilt(), 'a step that touched only today keeps the settled sums').toBe(built)
+  expect(rounded(stepped)).toEqual(rounded(await buildMenubarPayloadForRange(week, options)))
+})
