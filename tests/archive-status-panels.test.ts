@@ -1,12 +1,13 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { expect, it } from 'vitest'
+import { delimiter, dirname, join } from 'node:path'
+import { expect, it, vi } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { getDateRange } from '../src/cli-date.js'
 import { loadPricing } from '../src/models.js'
 import { withArchiveRead } from '../src/parser.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+import { configShape, payloadPair } from './helpers/menubar-equality.js'
 
 const file = archiveFixture()
 const options = { optimize: false, timeline: false, pullRequests: false }
@@ -70,5 +71,41 @@ it('sums the edit turns of a model two providers report', async () => {
   writeFileSync(fork, jsonl(...turns('o', 3, 400)))
   const { expected, actual } = await payloads(getDateRange('week'), { provider: 'all' })
   expect((expected as { current: { modelEfficiency: unknown[] } }).current.modelEfficiency).toHaveLength(1)
+  expect(actual).toEqual(expected)
+})
+
+function configSessions() {
+  const app = join(process.env.HOME!, 'work', 'app')
+  mkdirSync(app, { recursive: true })
+  writeFileSync(file(), jsonl(
+    said('a', 'start', at(3, 10), app), line(reply('a1', 10, at(3, 10, 1)), app),
+    said('b', 'go on', at(2, 10), app), line(reply('b1', 30, at(2, 10, 1)), app),
+  ))
+  writeFileSync(file('second'), jsonl(said('c', 'more', at(1, 10), app), line(reply('c1', 20, at(1, 10, 1)), app)))
+  const second = join(process.env.HOME!, 'logs2')
+  const lab = join(second, 'projects', 'lab')
+  mkdirSync(lab, { recursive: true })
+  writeFileSync(join(lab, 'lab.jsonl'), jsonl(said('d', 'elsewhere', at(2, 12), app), line(reply('d1', 50, at(2, 12, 1)), app)))
+  vi.stubEnv('CLAUDE_CONFIG_DIRS', [process.env.CLAUDE_CONFIG_DIR!, second].join(delimiter))
+}
+
+it('totals providers of a Claude config from sessions summed by day facts', async () => {
+  configSessions()
+  await loadPricing()
+  expect((await buildArchive()).complete).toBe(true)
+  const { expected, actual } = await payloadPair(configShape(process.env.CLAUDE_CONFIG_DIR!), 'week')
+  const providers = (payload: unknown) => {
+    const { providers, providerDetails } = (payload as { current: { providers: unknown; providerDetails: unknown } }).current
+    return { providers, providerDetails }
+  }
+  expect(providers(expected).providers).toEqual({ claude: expect.any(Number) })
+  expect(providers(actual)).toEqual(providers(expected))
+})
+
+it('answers a stale Claude config id like the session path', async () => {
+  configSessions()
+  await loadPricing()
+  expect((await buildArchive()).complete).toBe(true)
+  const { expected, actual } = await payloadPair(['--provider', 'all', '--claude-config-source', 'claude-config:0000000000000000', '--no-optimize', '--no-timeline'], 'week')
   expect(actual).toEqual(expected)
 })

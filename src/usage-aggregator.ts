@@ -239,6 +239,13 @@ function otherProviders(projects: ProjectSummary[]): ProjectSummary[] {
   })
 }
 
+function claudeProjects(projects: ProjectSummary[]): ProjectSummary[] {
+  return projects.flatMap(project => {
+    const sessions = project.sessions.filter(session => inferSessionProvider(session) === 'claude')
+    return sessions.length ? [{ ...project, sessions }] : []
+  })
+}
+
 function includeArchiveDays(live: DailyEntry[], archive?: StatusDay[]): DailyEntry[] {
   if (!archive?.length) return live
   const days = new Map(live.map(day => [day.date, day]))
@@ -1937,8 +1944,16 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   const providers: ProviderCost[] = []
   if (isClaudeConfigScoped) {
     const providerTotals: Record<string, ProviderSliceTotal> = {}
-    for (const d of aggregateProjectsIntoDays(scanProjects)) {
+    const archived = scanProjects.some(p => p.sessions.some(s => s.archive))
+    for (const d of aggregateProjectsIntoDays(archived ? otherProviders(scanProjects) : scanProjects)) {
       for (const [name, p] of Object.entries(d.providers)) addProviderSlice(providerTotals, name, p)
+    }
+    if (archived) {
+      // Sessions summed from day facts have no turns to bucket, so Claude's slice comes from their totals.
+      const claude = claudeProjects(scanProjects)
+      const { cost, calls, savingsUSD, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = buildPeriodData('', claude)
+      const sessions = Math.max(0, ...aggregateProjectsIntoDays(claude).map(d => d.sessions))
+      addProviderSlice(providerTotals, 'claude', { cost, calls, savingsUSD, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, sessions, models: {}, categories: {} })
     }
     for (const [name, total] of Object.entries(providerTotals)) {
       providers.push({ name, displayName: displayNameByName.get(name) ?? name, ...total })
