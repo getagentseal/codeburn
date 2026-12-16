@@ -202,6 +202,26 @@ function sessionConfigDir(session: SessionSummary): string | undefined {
   return session.source?.kind === 'claude-config' ? session.source.path : undefined
 }
 
+/// A run of a session the archive served without turns: `cost` sums the calls' `costUSD`, `calls` their behavioral weight.
+type IdentityRun = { firstTs: string; lastTs: string; cost: number; calls: number; isSidechain: boolean }
+
+function archiveRuns(session: SessionSummary): IdentityRun[] | undefined {
+  return (session.archive as { runs?: IdentityRun[] } | undefined)?.runs
+}
+
+/** Turnless sessions that must be decoded before `identitySplit`: a run time does not parse, or the run's folder logged an account after its first call and by its last. */
+export function identityDecodeSessions(log: IdentityLog, sessions: SessionSummary[]): SessionSummary[] {
+  const marks = log.entries.map(e => ({ configDir: e.configDir, at: Date.parse(e.observedAt) }))
+  return sessions.filter(session => {
+    const configDir = sessionConfigDir(session)
+    return archiveRuns(session)?.some(run => {
+      const first = Date.parse(run.firstTs)
+      const last = Date.parse(run.lastTs)
+      return Number.isNaN(first) || Number.isNaN(last) || marks.some(m => m.configDir === configDir && m.at > first && m.at <= last)
+    })
+  })
+}
+
 let appliedResolver: ReturnType<typeof identityResolver> | undefined
 
 /** Observes, then stamps every Claude session with the account active at its start. Without `always`, a log of fewer than two accounts leaves sessions untouched. */
@@ -234,7 +254,9 @@ export function identitySplit(projects: ProjectSummary[], min = 2): IdentitySpli
   for (const session of projects.flatMap(project => project.sessions)) {
     if (!session.identity) continue
     const calls = (session.turns ?? []).flatMap(turn => turn.assistantCalls)
-    if (!appliedResolver || calls.length === 0) credit(session, session.identity, session.totalCostUSD, session.apiCalls)
+    const runs = calls.length === 0 ? archiveRuns(session) : undefined
+    if (appliedResolver && runs) for (const run of runs) credit(session, appliedResolver(sessionConfigDir(session), run.firstTs), run.cost, run.calls)
+    else if (!appliedResolver || calls.length === 0) credit(session, session.identity, session.totalCostUSD, session.apiCalls)
     else for (const call of calls) credit(session, appliedResolver(sessionConfigDir(session), call.timestamp), call.costUSD, behavioralCallWeight(call))
   }
   if (rows.size < min) return undefined
