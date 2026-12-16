@@ -153,8 +153,8 @@ function projectNameFromPath(projectPath: string, fallback: string): string {
 
 type CallProject = { key: string; path: string; name: string }
 
-async function resolveClaudeCallProject(cwd: string, filePath: string): Promise<CallProject | null> {
-  if (isCoworkSession(cwd, filePath)) return null
+async function resolveClaudeCallProject(cwd: string, filePath: string, cowork = isCoworkSession(cwd, filePath)): Promise<CallProject | null> {
+  if (cowork) return null
   const canonical = await resolveCanonicalProjectPath(cwd)
   return {
     key: normalizeProjectPathKey(canonical.path),
@@ -163,6 +163,56 @@ async function resolveClaudeCallProject(cwd: string, filePath: string): Promise<
     // character of its cwd with '-', so a slice lands under the same label.
     name: canonical.isWorktree ? projectNameFromPath(canonical.path, cwd) : canonical.path.replace(/[^a-zA-Z0-9]/g, '-'),
   }
+}
+
+/// Each call cwd's project for one source: its own folder's project, or the
+/// outermost folder this source worked in that holds the cwd without a `.git`
+/// between them, so `cd app` inside a repo is not a move.
+async function assignFolders(filePath: string, fileProject: CallProject, cwds: string[], cowork: boolean[]): Promise<Map<string, CallProject>> {
+  const callProjects = new Map<string, CallProject>()
+  for (const [index, cwd] of cwds.entries()) {
+    const resolved = await resolveClaudeCallProject(cwd, filePath, cowork[index])
+    callProjects.set(cwd, resolved && resolved.key !== fileProject.key ? resolved : fileProject)
+  }
+  const roots = [...new Map([fileProject, ...callProjects.values()].map(p => [p.key, p])).values()]
+    .sort((a, b) => a.path.length - b.path.length)
+  for (const [cwd, project] of callProjects) {
+    if (project === fileProject) continue
+    for (const root of roots) {
+      if (await insideProjectTree(root.path, cwd)) {
+        callProjects.set(cwd, root)
+        break
+      }
+    }
+  }
+  return callProjects
+}
+
+function folderSignature(fileProject: CallProject, callProjects: Map<string, CallProject>): string {
+  return JSON.stringify([fileProject.key, fileProject.path, fileProject.name, ...[...callProjects].flatMap(([cwd, p]) => [cwd, p.key, p.path, p.name])])
+}
+
+/// A source's own project from its trusted working directory, as claudeCachedFile and groupClaudeProjects derive it.
+async function claudeFileProject(workingDirectory: string | undefined, dirName: string): Promise<CallProject> {
+  const canonical = workingDirectory ? await resolveCanonicalProjectPath(workingDirectory) : undefined
+  const canonicalCwd = canonical?.path
+  return {
+    key: canonicalCwd ? normalizeProjectPathKey(canonicalCwd) : `slug:${dirName}`,
+    path: canonicalCwd ?? claudeSlugFallbackPath(dirName),
+    name: (canonical?.isWorktree ? projectNameFromPath(canonical.path, dirName) : undefined) ?? dirName,
+  }
+}
+
+/// One settled source's session slices for one range, kept across reads while
+/// its stored key, decode choice and folder assignment hold. Every read gets
+/// copies, since later steps add PR links to the sessions they are given.
+type SettledSlice = { project: CallProject; resolved: string; session: SessionSummary; anchor: boolean; own: boolean }
+type SettledFile = { key: string; wd?: string; cwds: string[]; cowork: boolean[]; folders: string; slices: SettledSlice[] }
+type SettledMemo = { hits: Map<string, SettledFile>; keyOf: (path: string) => string | undefined; record: (path: string, file: SettledFile) => void }
+const settledNameMoved = new Error('A settled slice would take another project name')
+
+function copySettledSession(session: SessionSummary): SessionSummary {
+  return { ...session, turns: session.turns.length ? [{ ...session.turns[0]! }, ...session.turns.slice(1)] : [] }
 }
 
 // True when cwd lies below projectPath without crossing into another repository
@@ -2845,14 +2895,37 @@ async function groupClaudeProjects(
   derived?: Map<CachedTurn, ClassifiedTurn>,
   context?: Map<string, ClaudeCarry>,
   prebuilt?: Map<string, SessionRun[]>,
+  settled?: SettledMemo,
 ): Promise<ProjectSummary[]> {
   const projectMap = new Map<string, { project: string; projectPath: string; sessions: SessionSummary[]; anchors: SessionSummary[]; dirNames: Set<string> }>()
+  const add = (project: CallProject, session: SessionSummary, anchor: boolean, own: boolean, dirName: string): void => {
+    const existing = projectMap.get(project.key)
+    // An anchor (no in-range spend) goes into a separate bucket, never `sessions`.
+    const target = existing ?? { project: project.name, projectPath: project.path, sessions: [], anchors: [], dirNames: new Set<string>() }
+    if (anchor) target.anchors.push(session)
+    else target.sessions.push(session)
+    // Only the transcript's own directory may later absorb its slug-keyed rows.
+    if (own) target.dirNames.add(dirName)
+    if (!existing) projectMap.set(project.key, target)
+  }
 
   for (const { filePath, dirName, source } of allFiles) {
+    const hit = settled?.hits.get(filePath)
+    if (hit) {
+      // A slice outside the source's own folder takes the name of the project already holding that folder.
+      const moved = hit.slices.some(slice => !slice.own && (projectMap.get(slice.project.key)?.project ?? slice.resolved) !== slice.project.name)
+      if (moved) throw settledNameMoved
+      for (const slice of hit.slices) add(slice.project, copySettledSession(slice.session), slice.anchor, slice.own, dirName)
+      continue
+    }
+    const key = settled?.keyOf(filePath)
+    const recorded: SettledSlice[] | undefined = key ? [] : undefined
+    let inputs: Omit<SettledFile, 'key' | 'slices'> | undefined
+    const one = async (): Promise<void> => {
     const cachedFile = section.files[filePath]
     const carry = context?.get(filePath)
     const pre = prebuilt?.get(filePath)
-    if (!cachedFile || (!cachedFile.turns.length && !carry?.spawnPrSets && !pre)) continue
+    if (!cachedFile || (!cachedFile.turns.length && !carry?.spawnPrSets && !pre)) return
 
     // Carry the git branch forward BEFORE the date filter below: the cache
     // stores a turn's branch only when it changes, so resolving here (over the
@@ -2920,7 +2993,7 @@ async function groupClaudeProjects(
     // contaminates session counts, averages, or any other per-session report.
     const isSpawnAnchor = Object.keys(spawnPrSets).length > 0 && cachedFile.isSidechain !== true
     const anchorOnly = classifiedTurns.length === 0 && isSpawnAnchor && !pre
-    if (classifiedTurns.length === 0 && !isSpawnAnchor && !pre) continue
+    if (classifiedTurns.length === 0 && !isSpawnAnchor && !pre) return
 
     const sessionId = basename(filePath, '.jsonl')
     const projectPath = cachedFile.canonicalCwd ?? claudeSlugFallbackPath(dirName)
@@ -2966,38 +3039,16 @@ async function groupClaudeProjects(
       if (cachedFile.lineage) session.lineage = cachedFile.lineage
       return session
     }
-    const addToProject = (project: CallProject, session: SessionSummary, anchor: boolean): void => {
-      const existing = projectMap.get(project.key)
-      // An anchor (no in-range spend) goes into a separate bucket, never `sessions`.
-      const target = existing ?? { project: project.name, projectPath: project.path, sessions: [], anchors: [], dirNames: new Set<string>() }
-      if (anchor) target.anchors.push(session)
-      else target.sessions.push(session)
-      // Only the transcript's own directory may later absorb its slug-keyed rows.
-      if (project.key === projectKey) target.dirNames.add(dirName)
-      if (!existing) projectMap.set(project.key, target)
+    const addToProject = (project: CallProject, session: SessionSummary, anchor: boolean, resolved = project.name): void => {
+      const own = project.key === projectKey
+      recorded?.push({ project: { key: project.key, path: project.path, name: project.name }, resolved, session: copySettledSession(session), anchor, own })
+      add(project, session, anchor, own, dirName)
     }
 
-    // A session that moved folders splits per call: each call goes to the
-    // project of its own cwd, and every slice keeps the session's metadata.
-    const callProjects = new Map<string, CallProject>()
-    const cwds = !pre ? callCwds.values() : cachedFile.canonicalCwd ? pre.flatMap(run => run.cwd ? [run.cwd] : []) : []
-    for (const cwd of new Set(cwds)) {
-      const resolved = await resolveClaudeCallProject(cwd, filePath)
-      callProjects.set(cwd, resolved && resolved.key !== projectKey ? resolved : fileProject)
-    }
-    // A subfolder of a folder this session worked in joins that folder's
-    // project (the outermost one), so `cd app` inside a repo is not a move.
-    const roots = [...new Map([fileProject, ...callProjects.values()].map(p => [p.key, p])).values()]
-      .sort((a, b) => a.path.length - b.path.length)
-    for (const [cwd, project] of callProjects) {
-      if (project === fileProject) continue
-      for (const root of roots) {
-        if (await insideProjectTree(root.path, cwd)) {
-          callProjects.set(cwd, root)
-          break
-        }
-      }
-    }
+    const cwds = [...new Set(!pre ? callCwds.values() : cachedFile.canonicalCwd ? pre.flatMap(run => run.cwd ? [run.cwd] : []) : [])]
+    const cowork = cwds.map(cwd => isCoworkSession(cwd, filePath))
+    const callProjects = await assignFolders(filePath, fileProject, cwds, cowork)
+    if (recorded) inputs = { wd: cachedFile.workingDirectory, cwds, cowork, folders: folderSignature(fileProject, callProjects) }
     if (pre) {
       const byKey = new Map<string, { project: CallProject; runs: SessionRun[] }>()
       for (const run of [...pre].sort((a, b) => a.first - b.first)) {
@@ -3014,14 +3065,14 @@ async function groupClaudeProjects(
         const summed = merged.get(key) ?? mergeParts(runs)
         merged.set(key, summed)
         const session = decorate({ ...summed!, sessionId, project: name, mcpInventory: mcpInv, source, turns: [] })
-        return { project: { ...project, name }, session }
+        return { project: { ...project, name }, session, resolved: project.name }
       })
       const primary = slices.reduce((best, slice) => slice.session.totalCostUSD > best.session.totalCostUSD ? slice : best)
-      for (const { project, session } of slices) {
+      for (const { project, session, resolved } of slices) {
         if (slices.length > 1) session.projectSplit = { primaryProject: primary.project.name, primaryProjectPath: primary.project.path, primary: session === primary.session }
-        if (session.apiCalls > 0) addToProject(project, session, false)
+        if (session.apiCalls > 0) addToProject(project, session, false, resolved)
       }
-      continue
+      return
     }
     const groups = [...callProjects.values()].some(p => p !== fileProject)
       ? splitTurnsByProject(classifiedTurns, call => {
@@ -3033,20 +3084,23 @@ async function groupClaudeProjects(
       const only = groups[0]!
       const name = only === fileProject || only.key === projectKey ? projectName : projectMap.get(only.key)?.project ?? only.name
       const session = decorate(buildSessionSummary(sessionId, name, classifiedTurns, mcpInv, source))
-      if (session.apiCalls > 0 || anchorOnly) addToProject({ ...only, name }, session, anchorOnly)
-      continue
+      if (session.apiCalls > 0 || anchorOnly) addToProject({ ...only, name }, session, anchorOnly, only.name)
+      return
     }
     const slices = groups.map(group => {
       const name = group.key === projectKey ? projectName : projectMap.get(group.key)?.project ?? group.name
-      return { project: { ...group, name }, session: decorate(buildSessionSummary(sessionId, name, group.turns, mcpInv, source)) }
+      return { project: { ...group, name }, session: decorate(buildSessionSummary(sessionId, name, group.turns, mcpInv, source)), resolved: group.name }
     })
     // Primary = the slice holding the most cost, so the session row sits where
     // the money went and a late `cd` cannot move it. Ties keep the earlier slice.
     const primary = slices.reduce((best, slice) => slice.session.totalCostUSD > best.session.totalCostUSD ? slice : best)
-    for (const { project, session } of slices) {
+    for (const { project, session, resolved } of slices) {
       session.projectSplit = { primaryProject: primary.project.name, primaryProjectPath: primary.project.path, primary: session === primary.session }
-      if (session.apiCalls > 0) addToProject(project, session, false)
+      if (session.apiCalls > 0) addToProject({ key: project.key, path: project.path, name: project.name }, session, false, resolved)
     }
+    }
+    await one()
+    if (recorded && inputs && key) settled!.record(filePath, { key, ...inputs, slices: recorded })
   }
 
   // Fold slug-keyed entries into cwd-keyed entries
@@ -7344,6 +7398,7 @@ type ArchiveRead = ArchiveInputs & {
   days: (range?: DateRange) => StatusDay[] | undefined
   sessions: (range?: DateRange) => Map<string, SessionPart[]>
   sources: () => Map<string, { file: Omit<ClaudeFileParse, 'turns'>; carry?: ClaudeCarry }>
+  settledKey: (path: string) => string | undefined
   details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => {
     files: Map<string, ClaudeFileParse & { fingerprint: FileFingerprint }>
     derived: Map<CachedTurn, ClassifiedTurn>
@@ -7553,10 +7608,56 @@ async function decodeSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[
   return decode
 }
 
-async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
+// Settled sources' session slices per range (see SettledFile); the periods used last, dropped when idle.
+const settledFiles = new Map<string, Map<string, SettledFile>>()
+const SETTLED_RANGES = 12
+const SETTLED_IDLE_MS = 5 * 60_000
+let settledIdle: ReturnType<typeof setTimeout> | undefined
+let settledBuilt = 0
+/// Settled sources whose slices were built rather than reused, for tests of what a step recomputes.
+export const settledSlicesBuilt = () => settledBuilt
+export function releaseSettledSlices(): void {
+  clearTimeout(settledIdle)
+  settledFiles.clear()
+}
+
+async function settledMemo(archive: ArchiveRead, dateRange: DateRange | undefined, modeOf: (path: string) => string): Promise<SettledMemo> {
+  const rangeKey = `${!!archive.turnless}\u0000${dateRange?.start.getTime() ?? ''}\u0000${dateRange?.end.getTime() ?? ''}\u0000${getDesktopSessionsDirs().join('\u0000')}`
+  const held = settledFiles.get(rangeKey)
+  settledFiles.delete(rangeKey)
+  while (settledFiles.size >= SETTLED_RANGES) settledFiles.delete(settledFiles.keys().next().value!)
+  const next = new Map<string, SettledFile>()
+  settledFiles.set(rangeKey, next)
+  clearTimeout(settledIdle)
+  settledIdle = setTimeout(() => settledFiles.clear(), SETTLED_IDLE_MS)
+  settledIdle.unref?.()
+  const keys = new Map<string, string>()
+  const hits = new Map<string, SettledFile>()
+  for (const { filePath, dirName, source } of archive.files) {
+    const stored = archive.settledKey(filePath)
+    if (!stored) continue
+    const key = `${stored}\u0000${modeOf(filePath)}\u0000${dirName}\u0000${JSON.stringify(source ?? null)}`
+    keys.set(filePath, key)
+    const entry = held?.get(filePath)
+    if (entry?.key !== key) continue
+    // Folder assignment follows the disk as it is now, so it is checked on every read.
+    const fileProject = await claudeFileProject(entry.wd, dirName)
+    if (folderSignature(fileProject, await assignFolders(filePath, fileProject, entry.cwds, entry.cowork)) !== entry.folders) continue
+    hits.set(filePath, entry)
+    next.set(filePath, entry)
+  }
+  return {
+    hits,
+    keyOf: path => keys.get(path),
+    record: (path, file) => { settledBuilt++; next.set(path, file) },
+  }
+}
+
+async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange, reuse = true): Promise<ProjectSummary[]> {
   // Folder assignment follows the disk as it is now: a `.git` made since the last read moves runs.
   canonicalPathCache.clear()
   let details: ReturnType<ArchiveRead['details']>
+  let settled: SettledMemo | undefined
   const prebuilt = new Map<string, SessionRun[]>()
   try {
     if (archive.turnless) {
@@ -7576,8 +7677,15 @@ async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
         process.stderr.write(`codeburn: archive decode sources=${prebuilt.size + complex.size} complex=${complex.size} decoded=${decode.size}\n`)
       }
       for (const path of decode) prebuilt.delete(path)
-      details = archive.details(dateRange, decode, new Set(prebuilt.keys()))
-    } else details = archive.details(dateRange)
+      if (reuse) settled = await settledMemo(archive, dateRange, path => decode.has(path) ? 'decoded' : prebuilt.has(path) ? 'runs' : 'anchor')
+      const hit = (path: string) => !!settled?.hits.has(path)
+      details = archive.details(dateRange, new Set([...decode].filter(path => !hit(path))), new Set([...prebuilt.keys()].filter(path => !hit(path))))
+    } else {
+      if (reuse) settled = await settledMemo(archive, dateRange, () => 'turns')
+      details = settled?.hits.size
+        ? archive.details(dateRange, new Set(archive.files.map(f => f.filePath).filter(path => !settled!.hits.has(path))))
+        : archive.details(dateRange)
+    }
   } catch (error) {
     throw error === invalidArchiveData ? error : invalidArchiveData
   }
@@ -7585,9 +7693,14 @@ async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
   const section = getOrCreateProviderSection(emptyCache(), 'claude')
   for (const { filePath, dirName } of archive.files) {
     const parsed = files.get(filePath)
-    if (parsed) section.files[filePath] = await claudeCachedFile(filePath, dirName, parsed.fingerprint, parsed)
+    if (parsed && !settled?.hits.has(filePath)) section.files[filePath] = await claudeCachedFile(filePath, dirName, parsed.fingerprint, parsed)
   }
-  return groupClaudeProjects(archive.files, section, archive.paths, dateRange, derived, context, prebuilt)
+  try {
+    return await groupClaudeProjects(archive.files, section, archive.paths, dateRange, derived, context, prebuilt, settled)
+  } catch (error) {
+    if (error !== settledNameMoved) throw error
+    return archiveProjects(archive, dateRange, false)
+  }
 }
 
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {

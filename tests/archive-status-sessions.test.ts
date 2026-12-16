@@ -5,7 +5,7 @@ import { buildArchive } from '../src/archive/build.js'
 import { settledSumsBuilt } from '../src/archive/status.js'
 import { getDateRange } from '../src/cli-date.js'
 import { loadPricing } from '../src/models.js'
-import { withArchiveRead } from '../src/parser.js'
+import { settledSlicesBuilt, withArchiveRead } from '../src/parser.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
@@ -122,5 +122,31 @@ it('recomputes only the sources a step touched today and keeps settled sums per 
   await buildArchive()
   const stepped = await read()
   expect(settledSumsBuilt(), 'a step that touched only today keeps the settled sums').toBe(built)
+  expect(rounded(stepped)).toEqual(rounded(await buildMenubarPayloadForRange(week, options)))
+})
+
+it('keeps the session slices of settled sources between reads and builds them again only when a source changes', async () => {
+  await loadPricing()
+  sessions()
+  expect((await buildArchive()).complete).toBe(true)
+  const week = getDateRange('week')
+  const read = async (turnless: boolean) => {
+    const result = await withArchiveRead(() => buildMenubarPayloadForRange(week, options), turnless)
+    if ('reason' in result) throw new Error(result.reason)
+    return result.value
+  }
+  for (const turnless of [true, false]) {
+    const before = settledSlicesBuilt()
+    await read(turnless)
+    const built = settledSlicesBuilt()
+    expect(built, 'the first read builds the settled slices').toBeGreaterThan(before)
+    await read(turnless)
+    expect(settledSlicesBuilt(), 'a repeated read reuses them').toBe(built)
+  }
+  appendFileSync(file('third'), jsonl({ ...reply('t9', 40, new Date().toISOString()), cwd: join(process.env.HOME!, 'work', 'app') }))
+  await buildArchive()
+  const built = settledSlicesBuilt()
+  const stepped = await read(true)
+  expect(settledSlicesBuilt(), 'a source a step touched today is no longer settled').toBe(built)
   expect(rounded(stepped)).toEqual(rounded(await buildMenubarPayloadForRange(week, options)))
 })

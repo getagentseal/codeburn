@@ -5,7 +5,7 @@ import { getPricingGenerationKey } from '../models.js'
 import { MAX_STREAM_SESSION_FILE_BYTES } from '../fs-utils.js'
 import { addLiveLine, type LivePrefixes, type TranscriptTail } from '../live-sessions.js'
 import {
-  getMessageId, parseClaudeEntries, readAgentType, type ClaudeCarry, type ClaudeFileParse,
+  getMessageId, parseClaudeEntries, readAgentType, releaseSettledSlices, type ClaudeCarry, type ClaudeFileParse,
 } from '../parser.js'
 import type { CachedTurn, FileFingerprint } from '../session-cache.js'
 import { archiveChangeNumber, sourceFingerprint } from '../shadow/memo.js'
@@ -142,6 +142,7 @@ function forgetSums(key: string) {
 export function releaseArchiveSums() {
   for (const key of [...sumsByPeriod.keys()]) forgetSums(key)
   releaseDecodedTurns()
+  releaseSettledSlices()
   sourceIndex = undefined
 }
 /// How often settled sums were started over, for tests of what a step recomputes.
@@ -336,6 +337,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     if (source && !source.recent && !additions.has(id)) settled.set(id, source.key)
   }
   const hot = new Set([...ids].filter(id => !settled.has(id)))
+  const settledPaths = new Map([...settled].map(([id, key]) => [active.get(id)!.path, `${version}\u0000${key}`]))
   const keys = new Map<number, string>()
   for (const [id, { path }] of active) {
     const source = stored.sources.get(path)
@@ -361,6 +363,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   }
   return {
     version, fingerprint: inputs.digest(), tails, recent, inactive, live: { inactive, transcripts },
+    /// The stored key of a source no step touched today; undefined for hot sources.
+    settledKey: (path: string) => settledPaths.get(path),
     /// Each active source's stored file facts and carry, by path.
     sources: () => new Map([...active.values()].map(source => [source.path, source])),
     details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => details(db, active, keys, range, only, keep),

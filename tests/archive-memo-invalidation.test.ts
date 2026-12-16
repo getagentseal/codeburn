@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
@@ -99,6 +99,8 @@ async function repoSession() {
     inRepo(prompt('n', at(2, 9))), inRepo(reply('n1', 50, at(2, 9, 1))),
     inRepo(prompt('m', at(2, 11)), join(repo, 'app')), inRepo(reply('m1', 70, at(2, 11, 1)), join(repo, 'app')),
   ))
+  // Untouched since, so its slices are kept between reads and the folder check has to move them.
+  utimesSync(file('nested'), new Date(at(2, 12)), new Date(at(2, 12)))
   expect((await buildArchive()).complete).toBe(true)
   return repo
 }
