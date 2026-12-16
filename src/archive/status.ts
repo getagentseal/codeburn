@@ -14,7 +14,7 @@ import { dateOf, parseCursor, readRanges, type Cursor } from './coverage.js'
 import { archivePath, openSnapshot, rows } from './database.js'
 import { StatusInputs } from './projection.js'
 import { readStep } from './shadow.js'
-import { mergeStatusDays, type StatusDay } from './status-days.js'
+import { mergeStatusDays, overlayStatusDays, type StatusDay } from './status-days.js'
 import type { SessionPart } from './status-sessions.js'
 import { affectsTurn, classify, decodeDetail, sourceDays, statusProjector, type Detail, type SourceStatus } from './status-derive.js'
 import { readStatusDays } from './status-facts.js'
@@ -30,31 +30,57 @@ function bounds(range?: DateRange) {
 
 type Decoded = { id: number; ordinal: number; detail: Detail }
 
-function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRange, only?: Set<string>, keep?: Set<string>,
-  held?: Map<number, Decoded[]>, settled?: Map<number, string>) {
+// Decoded stored turns of each source by ordinal, kept while its stored key
+// (derivation, cursor and metadata size) holds; a source a step changed decodes again.
+const decodedBySource = new Map<number, { key: string; turns: Map<number, Decoded> }>()
+let decodedIdle: ReturnType<typeof setTimeout> | undefined
+function keepDecoded() {
+  clearTimeout(decodedIdle)
+  decodedIdle = setTimeout(() => decodedBySource.clear(), SUMS_IDLE_MS)
+  decodedIdle.unref?.()
+}
+
+function details(db: DatabaseSync, active: Map<number, Source>, keys: Map<number, string>, range?: DateRange, only?: Set<string>, keep?: Set<string>) {
   const files = new Map<string, File>()
   const context = new Map<string, ClaudeCarry>()
   const derived = new Map<CachedTurn, ClassifiedTurn>()
-  const select = db.prepare(`SELECT source_id, ordinal, data FROM status_turns
-    WHERE first_day BETWEEN $from AND $to
-    UNION ALL SELECT source_id, ordinal, data FROM status_turns INDEXED BY status_turns_span
-    WHERE first_day<>last_day AND first_day < $from AND last_day >= $from
-    ORDER BY source_id, ordinal`)
-  const one = db.prepare(`SELECT source_id, ordinal, data FROM status_turns WHERE source_id=$id
-    AND (first_day BETWEEN $from AND $to OR (first_day < $from AND last_day >= $from)) ORDER BY ordinal`)
-  const decode = (found: Iterable<Record<string, unknown>>): Decoded[] => [...found].map(row => ({
-    id: Number(row.source_id), ordinal: Number(row.ordinal), detail: decodeDetail(row.data as string | Uint8Array),
-  }))
-  // Turns of sources untouched today decode once per period.
-  const selected = only ? [...active].filter(([, source]) => only.has(source.path)).flatMap(([id]) => {
-    const found = held?.get(id) ?? decode(rows(one, { id, ...bounds(range) }))
-    if (held && settled?.has(id)) held.set(id, found)
-    return found
-  }) : decode(rows(select, bounds(range)))
+  const inRange = 'source_id=$id AND (first_day BETWEEN $from AND $to OR (first_day < $from AND last_day >= $from)) ORDER BY ordinal'
+  const listed = db.prepare(`SELECT ordinal FROM status_turns WHERE ${inRange}`)
+  const withData = db.prepare(`SELECT ordinal, data FROM status_turns WHERE ${inRange}`)
+  const one = db.prepare('SELECT data FROM status_turns WHERE source_id=$id AND ordinal=$ordinal')
+  const decode = (id: number, ordinal: number, data: unknown): Decoded => ({ id, ordinal, detail: decodeDetail(data as string | Uint8Array) })
+  const period = bounds(range)
+  const stored = (id: number): Decoded[] => {
+    const key = keys.get(id)
+    if (key === undefined) return []
+    let held = decodedBySource.get(id)
+    if (held?.key !== key) {
+      held = { key, turns: new Map() }
+      decodedBySource.set(id, held)
+    }
+    const turns = held.turns
+    if (!turns.size) return [...rows(withData, { id, ...period })].map(row => {
+      const turn = decode(id, Number(row.ordinal), row.data)
+      turns.set(turn.ordinal, turn)
+      return turn
+    })
+    return [...rows(listed, { id, ...period })].map(row => {
+      const ordinal = Number(row.ordinal)
+      let turn = turns.get(ordinal)
+      if (!turn) turns.set(ordinal, turn = decode(id, ordinal, one.get({ id, ordinal })?.data))
+      return turn
+    })
+  }
+  keepDecoded()
+  const ids = only ? [...active].filter(([, source]) => only.has(source.path)).map(([id]) => id) : [...active.keys()].sort((a, b) => a - b)
+  const selected = ids.flatMap(stored)
   for (const { id, ordinal, detail } of selected) {
     const source = active.get(id)
     if (!source || (source.tail && ordinal >= source.closed)) continue
-    const { turn, classified, carry } = detail
+    const { carry } = detail
+    // Decoded turns outlive the read; the session path assigns fields on the turns it is given.
+    const turn = { ...detail.turn }
+    const classified = { ...detail.classified }
     if (!context.has(source.path)) context.set(source.path, {
       spawnPrSets: source.carry?.spawnPrSets, everHadBranch: source.carry?.everHadBranch, ...carry,
     })
@@ -98,30 +124,54 @@ export function archiveReadiness(db: DatabaseSync, pricing = false): { version: 
   return { version: state.key, today }
 }
 
-type Sums = { version: string; settled: Map<number, string>; days?: StatusDay[]; parts?: Map<string, SessionPart[]>; turns?: Map<number, Decoded[]> }
+// Per period sums of settled sources, without their turn details, for the
+// periods used last; an idle period is dropped.
+type Sums = { version: string; settled: Map<number, string>; days?: StatusDay[]; merged?: StatusDay[]; parts?: Map<string, SessionPart[]>; idle?: ReturnType<typeof setTimeout> }
+const SUMS_PERIODS = 12
+const SUMS_IDLE_MS = 5 * 60_000
 const sumsByPeriod = new Map<string, Sums>()
 let sumsBuilt = 0
+export function releaseDecodedTurns() {
+  clearTimeout(decodedIdle)
+  decodedBySource.clear()
+}
+function forgetSums(key: string) {
+  clearTimeout(sumsByPeriod.get(key)?.idle)
+  sumsByPeriod.delete(key)
+}
 export function releaseArchiveSums() {
-  sumsByPeriod.clear()
+  for (const key of [...sumsByPeriod.keys()]) forgetSums(key)
+  releaseDecodedTurns()
   sourceIndex = undefined
 }
 /// How often settled sums were started over, for tests of what a step recomputes.
 export const settledSumsBuilt = () => sumsBuilt
+/// What the process keeps between reads, for tests of its memory.
+export function archiveMemory() {
+  return {
+    periods: sumsByPeriod.size,
+    detailRows: [...sumsByPeriod.values()].filter(sums => 'turns' in sums).length,
+    inventories: [...sourceIndex?.sources.values() ?? []].filter(source => source.metadata?.file?.mcpInventory?.length).length,
+    decodedSources: decodedBySource.size,
+  }
+}
 
 function settledSums(version: string, settled: Map<number, string>, from: string, to: string): Sums {
   const key = `${from}\u0000${to}`
   const held = sumsByPeriod.get(key)
-  if (held && held.version === version && held.settled.size === settled.size
-    && [...settled].every(([id, source]) => held.settled.get(id) === source)) return held
-  sumsByPeriod.delete(key)
-  if (sumsByPeriod.size >= 8) sumsByPeriod.delete(sumsByPeriod.keys().next().value!)
-  const sums: Sums = { version, settled }
+  const valid = held && held.version === version && held.settled.size === settled.size
+    && [...settled].every(([id, source]) => held.settled.get(id) === source)
+  forgetSums(key)
+  const sums: Sums = valid ? held : { version, settled }
+  if (!valid) sumsBuilt++
+  while (sumsByPeriod.size >= SUMS_PERIODS) forgetSums(sumsByPeriod.keys().next().value!)
   sumsByPeriod.set(key, sums)
-  sumsBuilt++
+  sums.idle = setTimeout(() => { if (sumsByPeriod.get(key) === sums) sumsByPeriod.delete(key) }, SUMS_IDLE_MS)
+  sums.idle.unref?.()
   return sums
 }
 
-type StoredSource = { id: number; cursor?: Cursor; metadata?: SourceStatus; recent: boolean; key: string; day: string }
+type StoredSource = { id: number; cursor?: Cursor; metadata?: SourceStatus; inventory?: boolean; recent: boolean; key: string; day: string }
 const archiveChange = archiveChangeNumber()
 let sourceIndex: { change: number; sources: Map<string, StoredSource>; prefixes: LivePrefixes } | undefined
 
@@ -142,8 +192,12 @@ function storedSources(db: DatabaseSync, today: string, change?: number) {
     }
     const cursor = parseCursor(String(row.cursor))
     const text = row.size === null ? undefined : metadata.get({ id: row.id })?.metadata
+    const parsed: SourceStatus | undefined = text ? JSON.parse(String(text)) : undefined
+    // Tool inventories are large and only a few reads use them; they load from the archive on use.
+    const inventory = !!parsed?.file.mcpInventory?.length
+    if (parsed) delete (parsed.file as Partial<SourceStatus['file']>).mcpInventory
     sources.set(path, {
-      id: Number(row.id), cursor, metadata: text ? JSON.parse(String(text)) : undefined, key, day: today,
+      id: Number(row.id), cursor, metadata: parsed, inventory, key, day: today,
       recent: dateOf(cursor?.mtimeMs) === today || dateOf(cursor?.lastStoredAt) === today,
     })
   }
@@ -175,6 +229,15 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   const projectTail = statusProjector(db)
   const archivedTool = db.prepare("SELECT 1 FROM tool_uses WHERE provider='claude' AND source_id=$id AND event_id=$tool LIMIT 1")
   const owner = db.prepare("SELECT source_id FROM calls WHERE provider='claude' AND group_id=$group AND counted=1 LIMIT 1")
+  const inventoryOf = db.prepare("SELECT json_extract(metadata, '$.file.mcpInventory') AS inventory FROM status_sources WHERE source_id=$id")
+  // Most sources list the same tools; each distinct list is parsed once per read.
+  const inventories = new Map<string, string[]>()
+  const inventory = (id: number): string[] => {
+    const text = String(inventoryOf.get({ id })?.inventory ?? '[]')
+    const list: string[] = inventories.get(text) ?? JSON.parse(text)
+    inventories.set(text, list)
+    return list
+  }
   const active = new Map<number, Source>()
   const inputs = sourceFingerprint()
   const tails = new Map<string, FileFingerprint>()
@@ -198,6 +261,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     // The parser adds links and child agents to session metadata in place.
     const meta = size > offset ? structuredClone(source?.metadata) : source?.metadata
     if (source && !meta) return { reason: 'source-without-status' }
+    if (meta && size > offset) meta.file.mcpInventory = source?.inventory ? inventory(source.id) : []
     if (meta?.owners?.some(owner => !active.has(owner))) return { reason: 'resumed-owner' }
     const id = source?.id ?? --next
     const fingerprint = { dev, ino, mtimeMs, sizeBytes: size }
@@ -208,6 +272,13 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     const file: File = {
       lastCompleteLineOffset: size, mcpInventory: [], ...meta?.file, fingerprint, turns: [],
       agentType: path.includes('subagents') ? await agentType(path) : undefined,
+    }
+    if (source?.inventory && size <= offset) {
+      let loaded: string[] | undefined
+      Object.defineProperty(file, 'mcpInventory', {
+        enumerable: true, configurable: true,
+        get: () => loaded ??= inventory(source.id), set: (value: string[]) => { loaded = value },
+      })
     }
     const closed = meta?.closed ?? 0
     const carry: ClaudeCarry = { spawnPrSets: meta?.spawnPrSets, everHadBranch: !!meta?.after?.branch }
@@ -265,6 +336,11 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     if (source && !source.recent && !additions.has(id)) settled.set(id, source.key)
   }
   const hot = new Set([...ids].filter(id => !settled.has(id)))
+  const keys = new Map<number, string>()
+  for (const [id, { path }] of active) {
+    const source = stored.sources.get(path)
+    if (source) keys.set(id, `${version}\u0000${source.key}`)
+  }
   const held = (from: string, to: string) => settledSums(version, settled, from, to)
   const partsOf = (only: Set<number>, from: string, to: string, bySource: boolean) => {
     const parts = new Map<string, SessionPart[]>()
@@ -287,11 +363,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     version, fingerprint: inputs.digest(), tails, recent, inactive, live: { inactive, transcripts },
     /// Each active source's stored file facts and carry, by path.
     sources: () => new Map([...active.values()].map(source => [source.path, source])),
-    details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => {
-      const { from, to } = bounds(range)
-      const sums = held(from, to)
-      return details(db, active, range, only, keep, sums.turns ??= new Map(), settled)
-    },
+    details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => details(db, active, keys, range, only, keep),
     sessions(range?: DateRange) {
       const { from, to } = bounds(range)
       const sums = held(from, to)
@@ -302,7 +374,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
       const { from, to } = bounds(range)
       const sums = held(from, to)
       sums.days ??= readStatusDays(db, new Set(settled.keys()), new Map(), from, to)
-      return mergeStatusDays([...sums.days, ...readStatusDays(db, hot, additions, from, to, true)], from, to)
+      sums.merged ??= mergeStatusDays(sums.days, from, to)
+      return overlayStatusDays(sums.merged, sums.days, readStatusDays(db, hot, additions, from, to, true), from, to)
     },
     close: () => db.close(),
   }

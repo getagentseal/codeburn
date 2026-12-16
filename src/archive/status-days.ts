@@ -202,3 +202,15 @@ export function mergeStatusDays(days: StatusDay[], from = '', to = '9999-12-31',
   }
   return [...merged.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
+
+/// `mergeStatusDays(settled + fresh)` from the settled days merged once: only
+/// the dates fresh rows touch merge again. Callers rewrite a day's project rows
+/// and push days, so each day and its provider slices are copied, not shared.
+export function overlayStatusDays(merged: StatusDay[], settled: StatusDay[], fresh: StatusDay[], from = '', to = '9999-12-31'): StatusDay[] {
+  const dates = new Set(fresh.map(day => day.date))
+  const touched = mergeStatusDays([...settled.filter(day => dates.has(day.date)), ...fresh], from, to)
+  const kept = merged.filter(day => !dates.has(day.date)).map(day => ({
+    ...day, providers: Object.fromEntries(Object.entries(day.providers).map(([name, slice]) => [name, { ...slice }])),
+  }))
+  return [...kept, ...touched].sort((a, b) => a.date.localeCompare(b.date))
+}
