@@ -42,35 +42,45 @@ export type UserCorrectionStats = {
   correctionRate: number | null
 }
 
+/// One user-started session's prompt and correction counts.
+function sessionCorrections(session: ProjectSummary['sessions'][number]): { userTurns: number; corrections: number } {
+  if (session.archive) return { userTurns: session.archive.prompts, corrections: session.archive.corrections }
+  // A correction is a FOLLOW-UP by definition: the session's opening
+  // prompt cannot be correcting this assistant, however correction-shaped
+  // its task text reads ("revert the last release", "you broke it" pasted
+  // from a bug report). Skipping it trades a few missed corrections in
+  // resumed transcripts for never counting openers — the conservative side.
+  let userTurns = 0
+  let corrections = 0
+  let sawPrompt = false
+  for (const turn of session.turns) {
+    const msg = turn.userMessage
+    if (!msg || !msg.trim()) continue
+    userTurns++
+    if (!sawPrompt) {
+      sawPrompt = true
+      continue
+    }
+    if (matchesCorrection(msg)) corrections++
+  }
+  return { userTurns, corrections }
+}
+
+function correctionStats(corrections: number, userTurns: number): UserCorrectionStats {
+  return { corrections, userTurns, correctionRate: userTurns > 0 ? corrections / userTurns : null }
+}
+
 export function scanUserCorrections(projects: ProjectSummary[]): UserCorrectionStats {
   let corrections = 0
   let userTurns = 0
   for (const project of userStartedProjects(projects)) {
     for (const session of project.sessions) {
-      if (session.archive) {
-        userTurns += session.archive.prompts
-        corrections += session.archive.corrections
-        continue
-      }
-      // A correction is a FOLLOW-UP by definition: the session's opening
-      // prompt cannot be correcting this assistant, however correction-shaped
-      // its task text reads ("revert the last release", "you broke it" pasted
-      // from a bug report). Skipping it trades a few missed corrections in
-      // resumed transcripts for never counting openers — the conservative side.
-      let sawPrompt = false
-      for (const turn of session.turns) {
-        const msg = turn.userMessage
-        if (!msg || !msg.trim()) continue
-        userTurns++
-        if (!sawPrompt) {
-          sawPrompt = true
-          continue
-        }
-        if (matchesCorrection(msg)) corrections++
-      }
+      const counts = sessionCorrections(session)
+      userTurns += counts.userTurns
+      corrections += counts.corrections
     }
   }
-  return { corrections, userTurns, correctionRate: userTurns > 0 ? corrections / userTurns : null }
+  return correctionStats(corrections, userTurns)
 }
 
 function callHasEditTools(tools: string[]): boolean {
@@ -108,8 +118,12 @@ export function medianTimeToFirstEditMs(projects: ProjectSummary[]): number | nu
       if (ms !== null) samples.push(ms)
     }
   }
-  if (samples.length === 0) return null
-  samples.sort((a, b) => a - b)
+  return median(samples)
+}
+
+function median(values: readonly number[]): number | null {
+  if (values.length === 0) return null
+  const samples = [...values].sort((a, b) => a - b)
   const mid = Math.floor(samples.length / 2)
   return samples.length % 2 === 0 ? (samples[mid - 1]! + samples[mid]!) / 2 : samples[mid]!
 }
@@ -138,18 +152,44 @@ function relativizePath(absPath: string, projectPath: string): string {
   return absPath
 }
 
-/// Ranks the files touched most by edit-family tool calls. File paths come from
-/// each call's toolSequence, which the parser/cache retain per edit tool_use
-/// (see parser.ts and session-cache CachedCall.toolSequence). Rank by distinct
+/// Calls `visit` once per edited file of a session, in walk order: archive
+/// facts first (keyed as stored), then each edit tool call of the turns. File
+/// paths come from each call's toolSequence, which the parser/cache retain per
+/// edit tool_use (see parser.ts and session-cache CachedCall.toolSequence).
+function forEachFileEdit(session: ProjectSummary['sessions'][number], visit: (file: string, edits: number) => void): void {
+  for (const [file, edits] of Object.entries(session.archive?.files ?? {})) visit(file, edits)
+  for (const turn of session.turns) {
+    for (const call of turn.assistantCalls) {
+      if (!call.toolSequence) continue
+      for (const step of call.toolSequence) {
+        for (const tc of step) {
+          if (!EDIT_TOOLS.has(tc.tool) || !tc.file) continue
+          // Key on the normalized path so the same file emitted with
+          // backslashes and forward slashes accumulates as one entry.
+          visit(normalizeSlashes(tc.file), 1)
+        }
+      }
+    }
+  }
+}
+
+function rankFiles(files: Iterable<ReworkedFile>, limit: number): ReworkedFile[] {
+  return [...files]
+    .sort((a, b) => b.sessions - a.sessions || b.edits - a.edits || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    .slice(0, limit)
+}
+
+/// Ranks the files touched most by edit-family tool calls. Rank by distinct
 /// sessions first (a file reworked across many sessions is the real churn
-/// signal), then total edit calls.
+/// signal), then total edit calls, then the shown path. A file's path is shown
+/// relative to the first project that edited it.
 export function aggregateFileChurn(projects: ProjectSummary[], limit = 15): ReworkedFile[] {
   type Acc = { path: string; sessions: Set<string>; edits: number }
   const byPath = new Map<string, Acc>()
 
   for (const project of userStartedProjects(projects)) {
     for (const session of project.sessions) {
-      for (const [file, edits] of Object.entries(session.archive?.files ?? {})) {
+      forEachFileEdit(session, (file, edits) => {
         let acc = byPath.get(file)
         if (!acc) {
           acc = { path: relativizePath(file, project.projectPath), sessions: new Set(), edits: 0 }
@@ -157,34 +197,99 @@ export function aggregateFileChurn(projects: ProjectSummary[], limit = 15): Rewo
         }
         acc.sessions.add(session.sessionId)
         acc.edits += edits
-      }
-      for (const turn of session.turns) {
-        for (const call of turn.assistantCalls) {
-          if (!call.toolSequence) continue
-          for (const step of call.toolSequence) {
-            for (const tc of step) {
-              if (!EDIT_TOOLS.has(tc.tool) || !tc.file) continue
-              // Key on the normalized path so the same file emitted with
-              // backslashes and forward slashes accumulates as one entry.
-              const file = normalizeSlashes(tc.file)
-              let acc = byPath.get(file)
-              if (!acc) {
-                acc = { path: relativizePath(file, project.projectPath), sessions: new Set(), edits: 0 }
-                byPath.set(file, acc)
-              }
-              acc.sessions.add(session.sessionId)
-              acc.edits++
-            }
-          }
-        }
-      }
+      })
     }
   }
 
-  return [...byPath.values()]
-    .map(a => ({ path: a.path, sessions: a.sessions.size, edits: a.edits }))
-    .sort((a, b) => b.sessions - a.sessions || b.edits - a.edits || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-    .slice(0, limit)
+  return rankFiles([...byPath.values()].map(a => ({ path: a.path, sessions: a.sessions.size, edits: a.edits })), limit)
+}
+
+/// The workflow signals of a set of sessions, kept so that sets from disjoint
+/// sources merge exactly: sums, exact time-to-first-edit samples (a median
+/// cannot be merged from medians), and per file its session ids, edit count
+/// and the project paths that edited it. Never mutate one after it is built:
+/// merged partials share entries with their inputs.
+export type WorkflowPartial = {
+  userTurns: number
+  corrections: number
+  firstEditMs: readonly number[]
+  files: ReadonlyMap<string, { readonly sessions: ReadonlySet<string>; readonly edits: number; readonly projectPaths: ReadonlySet<string> }>
+}
+
+export type WorkflowOutput = UserCorrectionStats & {
+  medianTimeToFirstEditMs: number | null
+  topReworkedFiles: ReworkedFile[]
+}
+
+export function accumulateWorkflow(projects: ProjectSummary[]): WorkflowPartial {
+  let userTurns = 0
+  let corrections = 0
+  const firstEditMs: number[] = []
+  const files = new Map<string, { sessions: Set<string>; edits: number; projectPaths: Set<string> }>()
+  for (const project of userStartedProjects(projects)) {
+    for (const session of project.sessions) {
+      const counts = sessionCorrections(session)
+      userTurns += counts.userTurns
+      corrections += counts.corrections
+      const ms = sessionTimeToFirstEditMs(session)
+      if (ms !== null) firstEditMs.push(ms)
+      forEachFileEdit(session, (file, edits) => {
+        let acc = files.get(file)
+        if (!acc) {
+          acc = { sessions: new Set(), edits: 0, projectPaths: new Set() }
+          files.set(file, acc)
+        }
+        acc.sessions.add(session.sessionId)
+        acc.edits += edits
+        acc.projectPaths.add(project.projectPath)
+      })
+    }
+  }
+  return { userTurns, corrections, firstEditMs, files }
+}
+
+export function mergeWorkflow(a: WorkflowPartial, b: WorkflowPartial): WorkflowPartial {
+  const files = new Map(a.files)
+  for (const [file, entry] of b.files) {
+    const other = files.get(file)
+    files.set(file, other
+      ? { sessions: new Set([...other.sessions, ...entry.sessions]), edits: other.edits + entry.edits, projectPaths: new Set([...other.projectPaths, ...entry.projectPaths]) }
+      : entry)
+  }
+  return {
+    userTurns: a.userTurns + b.userTurns,
+    corrections: a.corrections + b.corrections,
+    firstEditMs: [...a.firstEditMs, ...b.firstEditMs],
+    files,
+  }
+}
+
+/// The values the walks above return for the same sessions. `projectOrder`
+/// is the request's project paths in walk order: a file is shown relative to
+/// the earliest of its projects there, as the walk picks the first project
+/// that edited it. A path missing from the order sorts after every listed one,
+/// then by name.
+export function finishWorkflow(partial: WorkflowPartial, projectOrder: readonly string[], limit = 15): WorkflowOutput {
+  const rank = new Map<string, number>()
+  projectOrder.forEach((path, index) => { if (!rank.has(path)) rank.set(path, index) })
+  const position = (path: string) => rank.get(path) ?? Number.POSITIVE_INFINITY
+  const first = (paths: ReadonlySet<string>) => {
+    let best: string | undefined
+    for (const path of paths) {
+      if (best === undefined || position(path) < position(best) || (position(path) === position(best) && path < best)) best = path
+    }
+    return best ?? ''
+  }
+  const reworked = [...partial.files].map(([file, entry]) => ({
+    path: relativizePath(file, first(entry.projectPaths)),
+    sessions: entry.sessions.size,
+    edits: entry.edits,
+  }))
+  return {
+    ...correctionStats(partial.corrections, partial.userTurns),
+    medianTimeToFirstEditMs: median(partial.firstEditMs),
+    topReworkedFiles: rankFiles(reworked, limit),
+  }
 }
 
 /// Share (0-1) of cost-bearing calls that resolved a price. `unpricedCalls` are
