@@ -15,7 +15,7 @@ import { stat } from 'node:fs/promises'
 import { addDay, rangeTurnFacts, statusDay, type StatusDay } from './archive/status-days.js'
 import { emptyEntry, emptySlice, aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKey, dateKeyInTz } from './day-aggregator.js'
 import { accumulateModelEfficiency, efficiencyPartialOf, finishEfficiency, mergeModelEfficiency, type MutableModelEfficiency } from './model-efficiency.js'
-import { aggregateModels, bySeen, sessionOrder, type Seen, type SessionOrder } from './models-report.js'
+import { accModels, aggregateModels, bySeen, finishModels, mergeModels, sessionOrder, type Seen, type SessionOrder } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes, type ModelTaskTurns } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage, accumulateWorkflow, mergeWorkflow, finishWorkflow, type WorkflowPartial } from './workflow-insights.js'
 import { buildPrAttribution, aggregateByBranch, aggregateSessions, foldCompactRows, type CompactSessionRow } from './sessions-report.js'
@@ -157,8 +157,8 @@ function unchangedTemplate(session: SessionSummary): SessionSummary | undefined 
     && session.turns[0]?.prRefs === template.turns[0]?.prRefs ? template : undefined
 }
 
-/// A request's projects cut in two: sessions of settled sources exactly as they
-/// were kept (none a later step changed), and everything else. `digest` names
+/// A request's projects cut in two: the kept slices behind sessions of settled
+/// sources (none a later step changed), and everything else. `digest` names
 /// the settled half by its kept slices and their projects, in any order, so a
 /// partial summed over it holds for as long as the digest does.
 export type SettledSplit = { settled: ProjectSummary[]; hot: ProjectSummary[]; digest: string }
@@ -189,7 +189,7 @@ function splitSettled(projects: ProjectSummary[]): SettledSplit | null {
       if (template) {
         let id = templateIds.get(template)
         if (id === undefined) templateIds.set(template, id = nextTemplateId++)
-        kept.push(session)
+        kept.push(template)
         ids.push(id)
       } else rest.push(session)
     }
@@ -197,9 +197,10 @@ function splitSettled(projects: ProjectSummary[]): SettledSplit | null {
       hot.push(project)
       continue
     }
+    // Both halves hold sessions, so no reader falls back to the project's own totals; anchors are read from the whole set.
     settled.push({ ...project, sessions: kept, subagentAnchors: undefined })
     digest.push(`${project.project}\u0000${project.projectPath}\u0000${ids.join(',')}`)
-    if (rest.length || project.subagentAnchors?.length) hot.push({ ...project, sessions: rest })
+    if (rest.length) hot.push({ ...project, sessions: rest, subagentAnchors: undefined })
   }
   return settled.length ? { settled, hot, digest: digest.sort().join('\n') } : null
 }
@@ -222,6 +223,30 @@ export function settledPartial<T>(section: string, split: SettledSplit, build: (
 }
 export function releaseSettledPartials(): void {
   settledPartials.clear()
+}
+
+/// The request's walk order, with each kept slice at the place of its copy, so
+/// first-seen picks over a kept partial follow this read's order.
+function settledOrder(projects: ProjectSummary[]): SessionOrder {
+  const order = sessionOrder(projects)
+  for (const [session, index] of [...order]) {
+    const template = unchangedTemplate(session)
+    if (template && !order.has(template)) order.set(template, index)
+  }
+  return order
+}
+
+async function aggregateModelsOf(projects: ProjectSummary[]): Promise<Awaited<ReturnType<typeof aggregateModels>>> {
+  const split = settledSplit(projects)
+  if (!split) return aggregateModels(projects)
+  return finishModels(mergeModels(settledPartial('models', split, settled => accModels(settled)), accModels(split.hot)), settledOrder(projects))
+}
+
+function buildPayloadProjectsOf(scanProjects: ProjectSummary[], cacheDays: DailyEntry[] | null, home: string, sessionCountCacheDays: DailyEntry[] | null): PayloadProject[] {
+  const split = settledSplit(scanProjects)
+  if (!split) return buildPayloadProjects(scanProjects, cacheDays, home, sessionCountCacheDays)
+  const partial = mergeProjects(settledPartial('projects', split, accProjects), accProjects(split.hot))
+  return finishProjects(partial, projectOrder(scanProjects), cacheDays, home, sessionCountCacheDays)
 }
 
 /// buildPeriodData over a settled split: the settled sums are kept, the rest summed again.
@@ -2620,7 +2645,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Codex credits for the period. Reuses the models aggregation (billable output
   // already includes reasoning for codex, keeps non-cached input + cached-read
   // separate) so the figure matches the official credit rates.
-  const modelRows = await aggregateModels(scanProjects)
+  const modelRows = await aggregateModelsOf(scanProjects)
   currentData.codexCredits = modelRows.reduce(
     (sum, r) => sum + (r.provider === 'codex' && r.credits != null ? r.credits : 0),
     0,
@@ -2786,7 +2811,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // (cache ?? live) otherwise. Days recorded before the projects rollup existed
   // have totals but no project split, so this list can sum to less than the
   // headline — an honest gap.
-  currentData.projects = buildPayloadProjects(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays)
+  currentData.projects = buildPayloadProjectsOf(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays)
 
   // Sessions summed from day facts carry no turns; their turn facts come from the same days.
   const turnFacts = archiveDays && scanProjects.some(p => p.sessions.some(s => s.archive)) ? rangeTurnFacts(archiveDays, scanRange) : undefined
