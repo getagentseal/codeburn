@@ -29,3 +29,20 @@ it('skips a dangling link and an unreadable transcript like the session path and
     await equalPayloads(shapes.all, 'month')
   } finally { chmodSync(file('locked'), 0o600) }
 }, 120_000)
+
+it('answers an append that carries a record stamped on an earlier day, as a session across midnight writes', async () => {
+  await loadPricing()
+  const now = () => new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('a', at(2, 9)), reply('a', 12, at(2, 9, 1)), prompt('b', at(1, 23, 50)), reply('b', 20, at(1, 23, 51))))
+  writeFileSync(file('second'), jsonl(prompt('c', at(1, 8)), reply('c', 30, at(1, 8, 1))))
+  expect((await buildArchive()).complete).toBe(true)
+  // A reply begun before midnight lands after the step, beside today's turn.
+  appendFileSync(file(), jsonl(reply('late', 15, at(1, 23, 59)), prompt('d', now()), reply('d', 9, now())))
+  for (const shape of [shapes.all, shapes.claude, shapes.desktop]) {
+    for (const period of periods) await equalPayloads(shape, period)
+  }
+  appendFileSync(file('second'), jsonl({ ...prompt('e', at(1, 23, 58)), type: 'attachment', attachment: { type: 'queued_command', prompt: 'later' } }, reply('e', 7, now())))
+  for (const period of periods) await equalPayloads(shapes.all, period)
+  expect((await buildArchive()).complete).toBe(true)
+  for (const period of periods) await equalPayloads(shapes.all, period)
+}, 120_000)

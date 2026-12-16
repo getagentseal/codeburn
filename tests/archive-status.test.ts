@@ -130,7 +130,7 @@ it('answers a current-day tail that holds records without a timestamp', async ()
   const { fingerprint, ...actual } = result.files.get(file())!
   expect(actual).toEqual(await parseClaudeFileFull(file(), new Set()))
   appendFileSync(file(), jsonl({ ...reply('c', 5), timestamp: undefined }))
-  expect(await readArchiveStatus([file()])).toEqual({ reason: 'historical-tail' })
+  expect(await readArchiveStatus([file()])).toEqual({ reason: 'undated-tail' })
 })
 
 it('completes a build while a live session appends and answers its tail', async () => {
@@ -149,13 +149,13 @@ it('completes a build while a live session appends and answers its tail', async 
   expect(actual).toEqual(await parseClaudeFileFull(file(), new Set()))
 })
 
-it('rejects historical tails, partial writes, replacements, stale derivations and a moving prior day', async () => {
+it('answers an earlier-day tail and rejects partial writes, replacements, stale derivations and a moving prior day', async () => {
   const path = file()
   expect(await readArchiveStatus([path])).toEqual({ reason: 'archive-missing' })
   writeFileSync(path, jsonl(prompt('a'), reply('a')))
   await buildArchive()
   appendFileSync(path, jsonl(reply('b', 5, '2000-01-01T00:00:00Z')))
-  expect(await readArchiveStatus([path])).toEqual({ reason: 'historical-tail' })
+  expect(await readArchiveStatus([path])).toHaveProperty('version')
   await buildArchive()
   appendFileSync(path, '{')
   expect(await readArchiveStatus([path])).toEqual({ reason: 'partial-tail' })

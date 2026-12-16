@@ -322,9 +322,11 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
         onLine: line => addLiveLine(transcript, line, tracker.lastCompleteLineOffset),
       }, false)
       if (!tail || tracker.lastCompleteLineOffset !== size) return { reason: 'partial-tail' }
-      // Some record kinds carry no timestamp and never start, end or price a turn.
+      // Some record kinds carry no timestamp and never start, end or price a turn. A
+      // record stamped on an earlier day (a reply begun before midnight) is placed on
+      // that day like any other; one that should carry a date and does not is not.
       const dated = (entry: JournalEntry) => entry.timestamp !== undefined || affectsTurn(entry)
-      if (tail.some(entry => dated(entry) && dateOf(entry.timestamp) !== today)) return { reason: 'historical-tail' }
+      if (tail.some(entry => dated(entry) && !dateOf(entry.timestamp))) return { reason: 'undated-tail' }
       const after = statSync(path)
       if (after.dev !== dev || after.ino !== ino || after.size !== size || after.mtimeMs !== mtimeMs) {
         return { reason: 'source-changed' }
