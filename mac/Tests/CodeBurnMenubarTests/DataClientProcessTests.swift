@@ -18,6 +18,19 @@ struct DataClientProcessTests {
         #expect(args.contains("--no-optimize"))
     }
 
+    @Test("status argv always carries --no-timeline")
+    func statusSubcommandAlwaysNoTimeline() {
+        let shapes: [[String]] = [
+            DataClient.statusSubcommand(period: .today, provider: .all, includeOptimize: false),
+            DataClient.statusSubcommand(period: .month, provider: .claude, includeOptimize: true),
+            DataClient.statusSubcommand(period: .today, day: "2026-06-01", provider: .all, includeOptimize: false),
+            DataClient.statusSubcommand(period: .today, days: ["2026-06-01", "2026-06-02"], provider: .all, includeOptimize: false),
+            DataClient.statusSubcommand(period: .today, provider: .codex, includeOptimize: false, scope: .combined),
+            DataClient.statusSubcommand(period: .today, provider: .all, includeOptimize: false, claudeConfigSourceId: "claude-config:work"),
+        ]
+        for args in shapes { #expect(args.contains("--no-timeline")) }
+    }
+
     @Test("status argv combined adds scope and forces provider all")
     func statusSubcommandCombinedAddsScopeAndForcesAllProvider() {
         let args = DataClient.statusSubcommand(

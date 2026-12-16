@@ -133,6 +133,7 @@ struct DataClient {
         } else {
             subcommand.append(contentsOf: ["--period", period.cliArg])
         }
+        subcommand.append("--no-timeline")
         if !includeOptimize {
             subcommand.append("--no-optimize")
         }
