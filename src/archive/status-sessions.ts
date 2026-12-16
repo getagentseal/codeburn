@@ -37,10 +37,13 @@ function emptySavings(): NonNullable<Savings> {
 
 function prFacts(turns: ClassifiedTurn[]): PrFacts | undefined {
   const pr: PrFacts = {}
+  const urls = new Set<string>()
   for (const turn of turns) {
     if (turn.prRefs?.length) pr.refs = true
+    for (const url of turn.prRefs ?? []) urls.add(url)
     if (!pr.cmds && turn.assistantCalls.some(call => callCommands(call).some(cmd => pushes(cmd).length || ghPrCommands(cmd).length))) pr.cmds = true
   }
+  if (urls.size) pr.urls = [...urls].sort()
   return Object.keys(pr).length ? pr : undefined
 }
 
@@ -110,6 +113,7 @@ function addBranches(into: BranchFacts[], from: BranchFacts[] | undefined) {
 function addPr(into: PrFacts, from: PrFacts | undefined) {
   if (from?.refs) into.refs = true
   if (from?.cmds) into.cmds = true
+  if (from?.urls) into.urls = [...new Set([...into.urls ?? [], ...from.urls])].sort()
 }
 
 /// Splits a source's session by the day and folder of its calls. `cwds` holds

@@ -469,8 +469,8 @@ export type BranchFacts = { branch: string | null; cost: number; calls: number }
 /// A run's first and last call times, its calls' summed costUSD and behavioral weight.
 export type RunFacts = { firstTs: string; lastTs: string; cost: number; calls: number }
 /// What decides whether PR attribution must read a session's turns: a turn with PR
-/// refs, a call that pushes or runs `gh pr`.
-export type PrFacts = { refs?: true; cmds?: true }
+/// refs, a call that pushes or runs `gh pr`, and the PR urls its turns referenced.
+export type PrFacts = { refs?: true; cmds?: true; urls?: string[] }
 
 export type ProjectSummary = {
   project: string
