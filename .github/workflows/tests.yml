@@ -8,7 +8,8 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The parallel suite takes 9 to 14 minutes on a hosted runner; 15 cut slow runs off.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
