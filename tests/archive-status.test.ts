@@ -43,7 +43,9 @@ it('assembles rich turns across frames and a streaming update from today while a
     const { fingerprint, ...actual } = result.files.get(file())!
     expect(fingerprint.sizeBytes).toBeGreaterThan(0)
     expect(actual).toEqual(await parseClaudeFileFull(file(), new Set()))
-    expect(await readArchiveStatus([])).toEqual({ reason: 'retained-session' })
+    const retained = await readArchiveStatus([])
+    if ('reason' in retained) throw new Error(retained.reason)
+    expect([...retained.files.keys()]).toEqual([file()])
   } finally { db.close() }
 })
 

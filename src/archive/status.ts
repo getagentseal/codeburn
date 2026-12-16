@@ -263,6 +263,11 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     }
     return time
   }
+  // A PR-linked transcript the tool removed stays in the session path's cache, which
+  // keeps serving it; here the stored copy answers for it.
+  const listed = new Set(paths)
+  const retained = [...stored.sources].filter(([path, source]) => !listed.has(path) && source.metadata?.file.prLinks?.length)
+  const retainedIds = new Set(retained.map(([, source]) => source.id))
   let next = 0
   for (const path of paths) {
     const source = sources.get(path)
@@ -285,7 +290,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     const meta = size > offset ? structuredClone(source?.metadata) : source?.metadata
     if (source && !meta) return { reason: 'source-without-status' }
     if (meta && size > offset) meta.file.mcpInventory = source?.inventory ? inventory(source.id) : []
-    if (meta?.owners?.some(owner => !active.has(owner))) return { reason: 'resumed-owner' }
+    if (meta?.owners?.some(owner => !active.has(owner) && !retainedIds.has(owner))) return { reason: 'resumed-owner' }
     const id = source?.id ?? --next
     const fingerprint = { dev, ino, mtimeMs, sizeBytes: size }
     if (size > offset) tails.set(path, fingerprint)
@@ -355,10 +360,22 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     if (meta?.hasEntries || live.tail) active.set(id, live)
   }
 
-  const links = db.prepare(`SELECT 1 FROM frames WHERE source_id=$id AND superseded=0
-    AND json_extract(metrics, '$.kinds."pr-link".lines')>0 LIMIT 1`)
-  for (const { id } of sources.values()) {
-    if (links.get({ id })) return { reason: 'retained-session' }
+  for (const [path, { id, cursor, metadata: meta, inventory: listsTools }] of retained) {
+    if (!cursor) return { reason: 'invalid-cursor' }
+    if (meta!.owners?.some(owner => !active.has(owner))) return { reason: 'resumed-owner' }
+    const [dev = 0, ino = 0] = cursor.inode.split(':').map(Number)
+    const file: File = {
+      ...meta!.file, mcpInventory: [], turns: [],
+      fingerprint: { dev, ino, mtimeMs: cursor.mtimeMs ?? 0, sizeBytes: cursor.size },
+    }
+    if (listsTools) {
+      let loaded: string[] | undefined
+      Object.defineProperty(file, 'mcpInventory', {
+        enumerable: true, configurable: true,
+        get: () => loaded ??= inventory(id), set: (value: string[]) => { loaded = value },
+      })
+    }
+    if (meta!.hasEntries) active.set(id, { path, file, closed: meta!.closed ?? 0, carry: { spawnPrSets: meta!.spawnPrSets, everHadBranch: !!meta!.after?.branch } })
   }
   const ids = new Set(active.keys())
   // Sources untouched today keep their stored facts, so their sums are kept per period.
@@ -394,6 +411,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   }
   return {
     version, fingerprint: inputs.digest(), tails, recent, inactive, live: { inactive, transcripts },
+    /// Removed transcripts answered from the stored copy, with the day their file last changed.
+    retained: new Map(retained.filter(([, { id }]) => active.has(id)).map(([path, { cursor }]) => [path, dateOf(cursor!.mtimeMs) ?? today])),
     /// The stored key of a source no step touched today; undefined for hot sources.
     settledKey: (path: string) => settledPaths.get(path),
     /// Each active source's stored file facts and carry, by path.
