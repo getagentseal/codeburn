@@ -169,3 +169,17 @@ it('removes every archive file and nothing else, refuses during a build, and a r
   await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 20_000 })
   expect(archive('days', '--provider', 'claude', '--period', 'all')).toEqual(before)
 }, 120_000)
+
+it('stays on the old path under CODEBURN_ARCHIVE=off with read mode on and a built archive', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('a', now), reply('a', 31, now)))
+  configure({ experimentalArchiveRead: true, experimentalArchiveShadow: true })
+  archive('build', '--provider', 'claude')
+  const folder = dirname(archivePath())
+  const stamps = () => files(folder).map(name => `${name} ${statSync(join(folder, name)).mtimeMs}`)
+  const before = stamps()
+  const { calls, trace } = await poll(8, { CODEBURN_ARCHIVE: 'off' })
+  expect(calls).toContain(2)
+  expect(trace).toEqual([])
+  expect(stamps()).toEqual(before)
+}, 60_000)

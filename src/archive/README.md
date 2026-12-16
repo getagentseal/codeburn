@@ -310,6 +310,19 @@ It refuses while a build holds the write lock. Logs and the session and daily
 caches are kept. With the setting still on, the next helper rebuilds from the
 logs.
 
+`CODEBURN_ARCHIVE=off` in the environment forces the old path whatever
+`config.json` says: `shadowSettings` reports both settings off, so status,
+serve and the build child never read or build the archive. The explicit
+`codeburn archive` commands still work.
+
+Archive reads never write the session cache (`runParse` skips the save and
+the completeness stamp when it reads the archive), while the daily cache keeps
+advancing from archive days. Turning the archive off therefore leaves a
+complete but older session cache: the first old-path answer re-parses only
+the logs that changed since the old path last wrote it, and equals a fresh
+parse (`tests/archive-rollback.test.ts`). Normal-path children (takeover and
+sampler) refresh the session cache while read mode is on.
+
 ## Shadow comparisons
 
 Set `"experimentalArchiveShadow": true` in `~/.config/codeburn/config.json`
