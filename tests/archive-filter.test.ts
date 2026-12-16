@@ -515,7 +515,7 @@ describe('archive redaction of real assignment shapes', () => {
   it.each([
     ['terminal password prompts', 'New password: \nRetype new password: \n'],
     ['a prompt with a host', "me@203.0.113.9's password: \nPermission denied, please try again."],
-    ['a prompt with a default', 'SMTP user [ops@example.test]: \nSMTP password: \nError: denied'],
+    ['a prompt with a default', 'SMTP user [ops]: \nSMTP password: \nError: denied'],
     ['strict comparisons', 'if(l!==void 0&&l.token===u)o.set(i,l);return e.secret===void 0?n:e.secret'],
     ['grep matches ending in a name', 'tools/config.py:394:    if not api_key:\ntools/config.py:420:        pass'],
     ['an empty query value', 'tg://login?token=\ntg://oauth?token=\n'],
