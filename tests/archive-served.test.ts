@@ -143,7 +143,8 @@ it('builds from the session cache alone: no discovery, parser, live read, proces
   const fetch = vi.spyOn(globalThis, 'fetch')
   for (const { fn } of watched) vi.mocked(fn as never as () => void).mockClear()
   const result = await buildArchive(Infinity, getAdapter('codex'))
-  expect(result).toMatchObject({ complete: true, filesRead: 2, rowsWritten: { calls: 3 } })
+  // Two served sessions and the two cache entries they came from, each stored whole.
+  expect(result).toMatchObject({ complete: true, filesRead: 4, rowsWritten: { calls: 3, status_turns: 2 } })
   expect(spies.filter(spy => spy.mock.calls.length)).toEqual([])
   expect(fetch).not.toHaveBeenCalled()
   expect(readSessionsInMemory).not.toHaveBeenCalled()

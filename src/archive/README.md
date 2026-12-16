@@ -512,9 +512,12 @@ captured: `captures` says so and `stats` prints "not captured".
 `tools.ts` holds `ARCHIVED_TOOLS`, the one set every read gate checks (serve
 routing, the status command, shadow capture). It holds only Claude. A tool
 joins in two steps. Its adapter implements `cachedFiles`, which rebuilds the
-session cache entries of one source from its stored lines; served records do
+session cache entries of one source from its stored lines. Served records do
 not carry the turn prompts and file facts a report classifies from, so the
-served adapter does not implement it. Then the tool is added to the set once
+served adapter also stores every session cache entry whole, through the same
+redactor but untrimmed, as a `<tool>:entry:<path>` source (schema 20). A
+changed entry appends a frame, a dropped one appends a removal, and the last
+line is the entry. Then the tool is added to the set once
 `tests/helpers/tool-equality.ts` proves its menu bar and desktop payloads equal
 for the tool and for all, over the six periods, a day and a day list.
 
@@ -524,7 +527,8 @@ section from those turns in place of its session cache, after the tool's own
 readiness (stepped today, current derivation, no affected ranges). A
 discovered source whose fingerprint differs from the stored entry, a source
 without status rows or a stored entry from another parse version declines the
-read, and the old path answers.
+read, and the old path answers. The read puts each source's fingerprint in its
+tails, so the serve memo drops the answer once one of them changes.
 
 ## Call origin
 

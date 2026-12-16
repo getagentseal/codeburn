@@ -1,8 +1,12 @@
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { adapters, type ArchiveAdapter } from '../src/archive/adapter.js'
 import { buildArchive } from '../src/archive/build.js'
+import { servedAdapter } from '../src/archive/served.js'
+import { storedToolCache } from '../src/archive/tool-status.js'
+import { loadCache } from '../src/session-cache.js'
+import { unchangedTails } from '../src/shadow/memo.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
 import { ARCHIVED_TOOLS } from '../src/archive/tools.js'
 import { toDateString } from '../src/daily-cache.js'
@@ -11,7 +15,6 @@ import { loadPricing } from '../src/models.js'
 import { clearSessionCache, parseAllSessions, withArchiveRead } from '../src/parser.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { archiveFixture, at, jsonl, prompt, reply } from './fixtures/archive.js'
-import { syntheticAdapter } from './fixtures/synthetic-adapter.js'
 import { syntheticRoot, type SyntheticCall } from './fixtures/synthetic-provider.js'
 import { statusRequest } from './helpers/menubar-equality.js'
 import { equalToolPayloads } from './helpers/tool-equality.js'
@@ -45,6 +48,8 @@ vi.mock('../src/providers/index.js', async importOriginal => {
 })
 
 const file = archiveFixture()
+// The served adapter every tool other than Claude archives through.
+const syntheticAdapter = servedAdapter('synthetic')
 beforeAll(() => { (adapters as ArchiveAdapter[]).push(syntheticAdapter) })
 afterAll(() => { (adapters as ArchiveAdapter[]).splice(adapters.indexOf(syntheticAdapter), 1) })
 afterEach(() => {
@@ -84,7 +89,7 @@ async function build() {
 
 it('fills day facts for a tool whose adapter rebuilds its stored sessions, keyed by that tool', async () => {
   await logs()
-  expect(await build()).toMatchObject({ complete: true, rowsWritten: { status_sources: 2, status_turns: 2 } })
+  expect(await build()).toMatchObject({ complete: true, rowsWritten: { status_sources: 4, status_turns: 2 } })
   const stored = readSnapshot(archivePath(), db => db.prepare(`SELECT provider, date, facts FROM status_days WHERE dimension=''`).all(), 0)
   const sums = new Map<string, { calls: number; cost: number }>()
   for (const row of stored.filter(row => row.provider === 'synthetic')) {
@@ -143,3 +148,60 @@ it('declines a tool not yet stored, and one whose source changed after the archi
   // Claude alone still reads from the archive.
   expect(await read('claude')).toHaveProperty('version')
 }, 60_000)
+
+it('stores each session cache entry whole, rebuilds it exactly and notes one the cache dropped', async () => {
+  await logs()
+  await build()
+  const section = () => loadCache(undefined, false, 'synthetic').then(cache => cache.providers['synthetic']!)
+  const stored = () => readSnapshot(archivePath(), db => storedToolCache(db, 'synthetic'), 0)
+  const expected = (await section()).files
+  expect(Object.keys(expected).sort()).toEqual([join(syntheticRoot(), 'one.jsonl'), join(syntheticRoot(), 'two.jsonl')])
+  expect(stored()).toEqual({ version: expect.any(Number), providers: { synthetic: { envFingerprint: expect.any(String), files: expected } }, complete: false })
+  expect(await buildArchive(Infinity, syntheticAdapter)).toMatchObject({ complete: true, rowsWritten: { frames: 0 } })
+
+  rmSync(join(syntheticRoot(), 'one.jsonl'))
+  const { periodInfo, opts } = statusRequest(['--provider', 'synthetic'], 'lifetime')
+  clearSessionCache()
+  await buildMenubarPayloadForRange(periodInfo, opts)
+  expect(Object.keys((await section()).files)).toEqual([join(syntheticRoot(), 'two.jsonl')])
+  expect(await buildArchive(Infinity, syntheticAdapter)).toMatchObject({ complete: true, rowsWritten: { frames: 1 } })
+  const after = stored() as Exclude<ReturnType<typeof stored>, { reason: string }>
+  expect(Object.keys(after.providers['synthetic']!.files)).toEqual([join(syntheticRoot(), 'two.jsonl')])
+}, 60_000)
+
+it('holds a memoized answer only while the sources of an archived tool stay as they were read', async () => {
+  await logs()
+  await build()
+  ARCHIVED_TOOLS.add('synthetic')
+  const { periodInfo, opts } = statusRequest(['--provider', 'synthetic', '--no-optimize', '--no-timeline'], 'week')
+  clearSessionCache()
+  const read = await withArchiveRead(() => buildMenubarPayloadForRange(periodInfo, opts), true)
+  if ('reason' in read) throw new Error(read.reason)
+  expect([...read.tails.keys()]).toEqual(expect.arrayContaining([join(syntheticRoot(), 'one.jsonl'), join(syntheticRoot(), 'two.jsonl')]))
+  const answer = { version: read.version, fingerprint: read.fingerprint, tails: read.tails }
+  expect(unchangedTails(answer)).toBe(true)
+  appendFileSync(join(syntheticRoot(), 'two.jsonl'), jsonl(call('5', 'two', at(0, 9), 'one more thing')))
+  expect(unchangedTails(answer)).toBe(false)
+}, 60_000)
+
+it('adds whole entries and their status rows to an archive that held only served session records', async () => {
+  await logs()
+  // What a build before whole entries left: the session records alone, no status rows for the tool.
+  const older: ArchiveAdapter = {
+    ...syntheticAdapter, cachedFiles: undefined,
+    async plan(sources) {
+      const planned = await syntheticAdapter.plan(sources)
+      async function* sessions() { for await (const change of planned.changes) if (!change.path.includes(':entry:')) yield change }
+      return { ...planned, paths: planned.paths.filter(path => !path.includes(':entry:')), changes: sessions() }
+    },
+  }
+  expect((await buildArchive()).complete).toBe(true)
+  const { periodInfo, opts } = statusRequest(['--provider', 'all'], 'lifetime')
+  await buildMenubarPayloadForRange(periodInfo, opts)
+  expect(await buildArchive(Infinity, older)).toMatchObject({ complete: true, filesRead: 2, rowsWritten: { status_sources: 0 } })
+  ARCHIVED_TOOLS.add('synthetic')
+  expect(readSnapshot(archivePath(), db => storedToolCache(db, 'synthetic'), 0)).toEqual({ reason: 'source-without-status' })
+
+  expect(await buildArchive(Infinity, syntheticAdapter)).toMatchObject({ complete: true, filesRead: 2, filesSkipped: 2, rowsWritten: { status_sources: 4, status_turns: 2 } })
+  expect(await equalToolPayloads('synthetic', { day, days })).toBe(28)
+}, 240_000)

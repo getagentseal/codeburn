@@ -13,7 +13,7 @@ import { schemaLogs } from './logs.js'
 // the lines that named versions 5 to 10 differently.
 const sources: [string, string][] = [
   ['v5', 'ff35e286^'], ['v7', 'bea536e9^'], ['v8', '50f1021d^'], ['v9', '4ca35bec^'], ['v10', '0af8c6ab^'],
-  ['v11', '1bed6a2b^'], ['v12', '25239e92^'], ['v13', 'f7eb4ee7^'], ['v14', 'd1df56ec^'], ['v15', 'a52243dc^'], ['v16', 'adc5fd7e^'], ['v17', 'd1fe1975^'], ['v18', '195af929'],
+  ['v11', '1bed6a2b^'], ['v12', '25239e92^'], ['v13', 'f7eb4ee7^'], ['v14', 'd1df56ec^'], ['v15', 'a52243dc^'], ['v16', 'adc5fd7e^'], ['v17', 'd1fe1975^'], ['v18', '195af929'], ['v19', '9797b9b3'],
   ['v6-all-tools', 'feat/archive-all-tools'], ['v7-shadow', 'feat/archive-shadow'],
   ['v8-origin', 'feat/archive-origin'], ['v9-account-email', 'feat/archive-account-email'],
   ['v10-read-real', 'fix/archive-read-real'],

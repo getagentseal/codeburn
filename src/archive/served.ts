@@ -3,13 +3,13 @@ import { behavioralCallWeight } from '../behavioral-weight.js'
 import { billableOutputTokens } from '../models.js'
 import { apiCallToCachedCall, cachedCallToApiCall, readStoredSessions } from '../parser.js'
 import { allProviderNames } from '../providers/index.js'
-import { computeEnvFingerprint, loadCache, type CachedCall } from '../session-cache.js'
+import { computeEnvFingerprint, isCacheStub, loadCache, type CachedCall, type CachedFile } from '../session-cache.js'
 import { compress, compression } from './codec.js'
 import { filterLine } from './filter.js'
 import { MAX_RECORD_BYTES } from './window.js'
 import { billingOf } from './origin.js'
 import type { ArchiveAdapter, ArchiveTranslator, Change, ReplaceCalls } from './adapter.js'
-import type { FilterMetrics, IndexedLine, KnownSource, RuleDelta } from './schema.js'
+import type { FilterMetrics, FrameInput, IndexedLine, KnownSource, RuleDelta } from './schema.js'
 
 export type Captures = Record<'sessions' | 'turns' | 'calls' | 'tool_uses' | 'edits' | 'errors' | 'lines', boolean>
 export type ServedAdapter = ArchiveAdapter & { captures: Captures }
@@ -27,6 +27,10 @@ export type ServedRecord = CachedCall & {
   prRefs?: string[]
 }
 type Tombstone = { deduplicationKey: string; session: string; tombstone: true }
+/// A whole session cache entry, prompts and file facts included, or the note that the cache dropped it.
+type Entry = { entry: string; file: CachedFile } | { entry: string; removed: true }
+const ENTRY = ':entry:'
+const isEntrySource = (path: string) => path.includes(ENTRY)
 type State = { keys: [string, string][]; turns: [string, number][]; anchor: string | null }
 
 const sha = (text: string) => hash('sha256', text).slice(0, 16)
@@ -52,6 +56,21 @@ function trimStrings(value: unknown, deltas: Record<string, RuleDelta>): unknown
     if (next !== child) (copy ??= { ...value as Record<string, unknown> })[key] = next
   }
   return copy ?? value
+}
+
+// An entry passes the redactor whole: a trimmed prompt or dropped tool list would classify differently.
+function filterEntry(entry: Entry) {
+  const raw = Buffer.from(JSON.stringify(entry))
+  const line = filterLine(raw, new Map())
+  return { parsed: line.parsed as Entry, serialized: line.serialized!, bytesIn: raw.length + 1, ruleDeltas: line.ruleDeltas as Record<string, RuleDelta>, redactions: line.redactions }
+}
+
+/// Entry sources index one empty line per stored entry; the calls come from the session records.
+class EntryTranslator implements ArchiveTranslator {
+  serialize() { return '{}' }
+  *translate(entries: Entry[]): Iterable<IndexedLine> {
+    for (const { entry } of entries) yield { sessionId: entry, turn: 0, anchor: null, timestamp: null }
+  }
 }
 
 // Redaction and binary stubs come from the shared line filter; none of its log-shape rules match a served call.
@@ -130,6 +149,34 @@ export class ServedTranslator implements ArchiveTranslator {
 }
 
 type Cursor = { end: number; hash: string }
+type Filtered = { parsed: unknown; serialized: string; bytesIn: number; ruleDeltas: Record<string, RuleDelta>; redactions: Record<string, number> }
+
+function framed(start: number, end: number, items: [kind: string, line: Filtered][]): { bytes: number; frame: FrameInput | null } {
+  if (!items.length) return { bytes: 0, frame: null }
+  const metrics: FilterMetrics = { kinds: {}, rules: {}, redactions: {} }
+  const lines: unknown[] = []
+  const text: string[] = []
+  let bytes = 0
+  for (const [kind, line] of items) {
+    lines.push(line.parsed)
+    text.push(line.serialized)
+    bytes += line.bytesIn
+    const total = metrics.kinds[kind] ??= { lines: 0, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
+    total.lines++
+    total.bytesIn += line.bytesIn
+    total.bytesKept += Buffer.byteLength(line.serialized) + 1
+    total.bytesDropped = Math.max(0, total.bytesIn - total.bytesKept)
+    for (const [rule, delta] of Object.entries(line.ruleDeltas)) {
+      const sum = metrics.rules[rule] ??= { lines: 0, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
+      sum.lines += delta.lines
+      sum.bytesIn += delta.bytesIn
+      sum.bytesKept += delta.bytesKept
+      sum.bytesDropped += delta.bytesDropped
+    }
+    for (const [name, count] of Object.entries(line.redactions)) metrics.redactions[name] = (metrics.redactions[name] ?? 0) + count
+  }
+  return { bytes, frame: { start, end, compression, data: compress(Buffer.from(text.join('\n') + '\n')), metrics, blobs: new Map(), lines } }
+}
 
 async function servedSessions(provider: string) {
   const sessions = new Map<string, { first: string; records: ServedRecord[]; seen: Map<string, number> }>()
@@ -179,9 +226,14 @@ export function servedAdapter(provider: string): ServedAdapter {
     captures: { sessions: true, turns: true, calls: true, tool_uses: true, errors: true, edits: false, lines: false },
     validCursor: (cursor, end) => (JSON.parse(cursor) as Cursor).end === end,
     extract: parsed => parsed,
-    createTranslator: (path, state) => new ServedTranslator(state),
+    createTranslator: (path, state) => isEntrySource(path) ? new EntryTranslator() : new ServedTranslator(state),
+    cachedFiles: (path, lines) => {
+      const last = isEntrySource(path) ? lines.at(-1) as Entry | undefined : undefined
+      return last && 'file' in last ? { [last.entry]: last.file } : {}
+    },
     async plan(sources: ReadonlyMap<string, KnownSource>) {
       const served = await servedSessions(provider)
+      const section = (await loadCache(undefined, false, provider)).providers[provider]
       if (!served.length && await isStale(provider, sources.size)) {
         const paths = [...sources.values()].sort((a, b) => a.ordinal - b.ordinal).map(source => source.path)
         return { paths, skipped: 0, errors: [`${provider}: stored sessions are out of date; run a report for this provider first`], changes: (async function* () {})() }
@@ -210,35 +262,42 @@ export function servedAdapter(provider: string): ServedAdapter {
           pending.push({ ...base, bytes: 0, frame: null })
           return
         }
-        const metrics: FilterMetrics = { kinds: {}, rules: {}, redactions: {} }
-        const lines: unknown[] = []
-        const text: string[] = []
-        let bytes = 0
-        for (const record of changed) {
-          const kind = 'tombstone' in record ? 'tombstone' : 'served-call'
-          const line = filterRecord(record)
-          lines.push(line.parsed)
-          text.push(line.serialized)
-          bytes += line.bytesIn
-          const total = metrics.kinds[kind] ??= { lines: 0, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
-          total.lines++
-          total.bytesIn += line.bytesIn
-          total.bytesKept += Buffer.byteLength(line.serialized) + 1
-          total.bytesDropped = Math.max(0, total.bytesIn - total.bytesKept)
-          for (const [rule, delta] of Object.entries(line.ruleDeltas)) {
-            const sum = metrics.rules[rule] ??= { lines: 0, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
-            sum.lines += delta.lines
-            sum.bytesIn += delta.bytesIn
-            sum.bytesKept += delta.bytesKept
-            sum.bytesDropped += delta.bytesDropped
-          }
-          for (const [name, count] of Object.entries(line.redactions)) metrics.redactions[name] = (metrics.redactions[name] ?? 0) + count
-        }
-        const data = compress(Buffer.from(text.join('\n') + '\n'))
-        pending.push({ ...base, bytes, frame: { start, end, compression, data, metrics, blobs: new Map(), lines } })
+        pending.push({ ...base, ...framed(start, end, changed.map(record => ['tombstone' in record ? 'tombstone' : 'served-call', filterRecord(record)])) })
       })
+      // Every session cache entry whole, after the session records: what a read of this tool rebuilds from.
+      const entryPaths: string[] = []
+      const files = section && section.envFingerprint === computeEnvFingerprint(provider) ? section.files : {}
+      const listed = new Set<string>()
+      for (const [file, entry] of Object.entries(files)) {
+        if (isCacheStub(entry)) continue
+        const path = provider + ENTRY + file
+        listed.add(path)
+        entryPaths.push(path)
+        const change = entryChange(path, served.length + entryPaths.length - 1, { entry: file, file: entry })
+        if (change) pending.push(change)
+        else skipped++
+      }
+      for (const [path, source] of sources) {
+        if (!isEntrySource(path) || listed.has(path)) continue
+        entryPaths.push(path)
+        const change = entryChange(path, served.length + entryPaths.length - 1, { entry: path.slice(path.indexOf(ENTRY) + ENTRY.length), removed: true })
+        if (change && (JSON.parse(source.cursor) as Cursor & { removed?: boolean }).removed !== true) pending.push(change)
+        else skipped++
+      }
+      function entryChange(path: string, ordinal: number, entry: Entry): Change | undefined {
+        const source = sources.get(path)
+        const reset = !!source?.older
+        const line = filterEntry(entry)
+        const digest = sha(line.serialized)
+        const previous: Cursor | undefined = source && !reset ? JSON.parse(source.cursor) : undefined
+        if (previous?.hash === digest) return
+        const start = previous?.end ?? 0
+        const cursor = JSON.stringify({ end: start + 1, hash: digest, ...'removed' in entry ? { removed: true } : {} })
+        return { path, ordinal, first: true, last: true, reset, older: reset, translator: new EntryTranslator(), cursor,
+          ...framed(start, start + 1, [['removed' in entry ? 'removed-entry' : 'cache-entry', line]]) }
+      }
       async function* changes() { yield* pending }
-      return { paths: served.map(([path]) => path), skipped, errors: [], changes: changes() }
+      return { paths: [...served.map(([path]) => path), ...entryPaths], skipped, errors: [], changes: changes() }
     },
   }
   return adapter

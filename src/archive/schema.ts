@@ -100,7 +100,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 19
+export const SCHEMA_VERSION = 20
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -348,6 +348,12 @@ export const migrateV19 = `
   PRAGMA user_version = 19;
 `
 
+/** A served tool also stores its whole session cache entries as `<tool>:entry:<path>` sources. A build
+ *  before this would read those as session records, so it must not open the archive. */
+export const migrateV20 = `
+  PRAGMA user_version = 20;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -448,4 +454,5 @@ export const schema = `
   ${migrateV16}
   ${migrateV18}
   ${migrateV19}
+  ${migrateV20}
 `

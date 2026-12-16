@@ -4458,9 +4458,15 @@ export async function parseProviderSources(
     }
   }
 
-  // A tool served from the archive answers only while every source is as the archive stored it.
-  if (changedSources.length && archiveReads.getStore()?.toolSections.get(providerName) === diskCache) {
-    throw new ArchiveDeclined('source-changed')
+  // A tool served from the archive answers only while every source is as the archive stored it,
+  // and a memoized answer only while each stays as read.
+  const archived = archiveReads.getStore()
+  if (archived?.toolSections.get(providerName) === diskCache) {
+    if (changedSources.length) throw new ArchiveDeclined('source-changed')
+    sources.forEach((source, i) => {
+      const fp = sourceFingerprints[i]
+      if (fp) archived.tails.set(source.path, fp)
+    })
   }
 
   const wslHomesForOrphans = refreshWslHomesForOrphans(Object.keys(section.files), allDiscoveredFiles)
