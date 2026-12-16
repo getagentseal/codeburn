@@ -4,6 +4,7 @@ import { archivePath } from './database.js'
 import { defaultAdapter, type ArchiveAdapter } from './adapter.js'
 import { archiveProgress, type ArchiveProgress } from './plan.js'
 import { claudeAccountEmails } from '../claude-identity.js'
+import { compactArchive, type CompactResult } from './compact.js'
 
 export async function buildArchive(
   maxSeconds = Infinity,
@@ -13,7 +14,9 @@ export async function buildArchive(
   const started = performance.now()
   const expired = () => performance.now() - started >= maxSeconds * 1000
   const emails = await claudeAccountEmails()
-  const writer = new ArchiveWriter(archivePath(), adapter)
+  const path = archivePath()
+  const writer = new ArchiveWriter(path, adapter)
+  let built
   try {
     const { paths, changes, skipped, errors, pending: planned, sources: plannedSources = [] } = await adapter.plan(writer.sources)
     const pending = new Map(planned ?? [])
@@ -106,8 +109,17 @@ export async function buildArchive(
     result.olderFormat = writer.olderFormat()
     result.seconds = (performance.now() - started) / 1000
     onProgress?.(archiveProgress(plannedSources, writer.sources), workRemained)
-    return result
+    built = result
   } finally {
     writer.close()
   }
+  if (!built.complete) return built
+  // A finished reread or replay leaves superseded frames and free pages behind.
+  let compaction: CompactResult | { error: string } | null
+  try {
+    compaction = compactArchive(path)
+  } catch (error) {
+    compaction = { error: (error as Error).message }
+  }
+  return compaction && ('error' in compaction || compaction.framesReclaimed || compaction.vacuumed) ? { ...built, compaction } : built
 }

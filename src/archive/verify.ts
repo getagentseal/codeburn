@@ -1,4 +1,4 @@
-import { FrameReader, invalidLocations } from './frame-file.js'
+import { FrameReader, frameGeneration, invalidLocations } from './frame-file.js'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -41,7 +41,7 @@ function danglingPointers(db: DatabaseSync) {
 export function verify(path: string, resolve = getAdapter) {
   const replay = openWriter(':memory:')
   const db = replay.db
-  const file = new FrameReader(path)
+  let file: FrameReader | undefined
   db.exec('PRAGMA busy_timeout = 5000')
   const rowsWritten = Object.fromEntries(tables.map(table => [table, 0]))
   const sql = prepareSql(db, rowsWritten)
@@ -52,6 +52,7 @@ export function verify(path: string, resolve = getAdapter) {
   try {
     db.prepare('ATTACH DATABASE $uri AS stored').run({ uri: pathToFileURL(path).href + '?mode=ro' })
     validateSnapshot(db, path, 'stored')
+    file = new FrameReader(path, frameGeneration(db, 'stored'))
     db.exec(`INSERT INTO main.sources (id, provider, path, ordinal, cursor, translator_state)
       SELECT id, provider, path, ordinal, cursor, translator_state FROM stored.sources`)
     const sources = new Map<number, SourceRow>()
@@ -88,7 +89,7 @@ export function verify(path: string, resolve = getAdapter) {
     for (const table of derivedTables) checks[table] = difference(db, table)
     return checks
   } finally {
-    file.close()
+    file?.close()
     db.close()
   }
 }

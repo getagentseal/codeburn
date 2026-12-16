@@ -185,6 +185,23 @@ classifier's reading of a prompt before redaction beside the redacted text.
 Bump that version when changing the stored projection. Version 14 recreates
 the status tables, which version 13 held in an earlier layout; the next build
 fills them from stored frames. Version 15 adds `status_sessions` the same way.
+Version 17 adds `frame_file`, the generation of the frame file in use.
+
+## Compaction
+
+A complete build that leaves at least 64 MiB of superseded frames, or free
+pages worth 64 MiB and a tenth of the database, compacts the archive. A
+superseded frame is dropped only when the source's active frames still hold
+each of its lines: the same text, or, for a frame an older filter wrote, a
+line from the same logged record (Claude's `uuid`). Frames whose lines the
+log no longer has are marked `superseded = 2` and kept. Kept frames are
+copied in id order to `archive.sqlite.frames.<generation + 1>`, flushed,
+and the commit that deletes the dropped rows and moves the offsets also
+switches the generation. The frame file is never changed in place, so a
+crash leaves the old or the new file complete and referenced; the next
+writer deletes the other one. A rewrite needs the kept bytes free, a vacuum
+twice the database; otherwise each step is skipped. A full disk during
+either step leaves the archive as it was.
 
 Archives written while this work lived on separate branches used versions 6
 to 10 for different steps. After version 5 a build therefore adds each

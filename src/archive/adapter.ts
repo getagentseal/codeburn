@@ -48,6 +48,8 @@ export interface ArchiveAdapter {
   }>
   validCursor(cursor: string, end: number): boolean
   extract(parsed: unknown): unknown
+  /** The logged record a stored line came from, kept across filter versions. */
+  lineIdentity?(parsed: unknown): string | undefined
   createTranslator(path: string, state?: string | null): ArchiveTranslator
 }
 
@@ -78,6 +80,10 @@ export const defaultAdapter: JsonlAdapter = {
   validCursor: validFileCursor,
   droppedKind,
   extract: translateLine,
+  lineIdentity: parsed => {
+    const uuid = (parsed as { uuid?: unknown } | null)?.uuid
+    return typeof uuid === 'string' && uuid ? uuid : undefined
+  },
   createTranslator: (path, state) => new ClaudeTranslator(path, state),
   createFilter(translator) {
     const reads = new Map((translator as ClaudeTranslator | undefined)?.reads)

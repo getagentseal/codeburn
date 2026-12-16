@@ -1,4 +1,4 @@
-import { FrameReader, FrameWriter } from './frame-file.js'
+import { FrameReader, frameGeneration, FrameWriter, removeStaleFrameFiles } from './frame-file.js'
 import { hash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { currentTzKey } from '../daily-cache.js'
@@ -62,12 +62,13 @@ export class ArchiveWriter {
       const claims = this.sources.size || adapter.newestFirst ? undefined : new DiscoveryClaims()
       this.indexer = new Indexer(this.sql, this.rowsWritten, adapter.translatorVersion, this.replay ? 0 : undefined, claims)
       this.file = new FrameWriter(path, db)
+      removeStaleFrameFiles(path, frameGeneration(db))
     } catch (error) {
       db.close()
       throw error
     }
     if (this.replay) {
-      const reader = new FrameReader(path)
+      const reader = new FrameReader(path, frameGeneration(this.db))
       try {
         this.reindex(reader)
       } catch (error) {

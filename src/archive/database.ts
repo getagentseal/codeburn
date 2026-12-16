@@ -4,11 +4,11 @@ import { dirname, join } from 'node:path'
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
-import { FrameReader, FrameWriter } from './frame-file.js'
-import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, statusTables, SCHEMA_VERSION, schema, tablesBefore, type FrameRow } from './schema.js'
+import { FrameReader, frameGeneration, FrameWriter } from './frame-file.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, migrateV16, statusTables, SCHEMA_VERSION, schema, tablesBefore, type FrameRow } from './schema.js'
 
 function backfillLastStoredAt(db: DatabaseSync, path: string) {
-  const reader = new FrameReader(path)
+  const reader = new FrameReader(path, frameGeneration(db))
   try {
     const sources = db.prepare(`SELECT s.id, s.cursor FROM sources s
       WHERE s.provider='claude' AND json_type(s.cursor, '$.lastStoredAt') IS NULL`)
@@ -79,13 +79,14 @@ export function validateSnapshot(db: DatabaseSync, path: string, schemaName: 'ma
   return version
 }
 
-export function openWriter(path: string) {
+/** Compaction turns off foreign keys: none of the fact tables index frame ids, so it checks references once per table instead. */
+export function openWriter(path: string, foreignKeys = true) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const db = openSqlite(path, false)
   try {
-    db.exec('PRAGMA foreign_keys = ON')
+    db.exec(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}`)
     validate(db, path)
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA temp_store = FILE; BEGIN IMMEDIATE')
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA temp_store = FILE; BEGIN IMMEDIATE')
     const version = validate(db, path)
     const created = version === 0
     if (created) {
@@ -121,9 +122,12 @@ export function openWriter(path: string) {
         if (!has('git_ops')) db.exec(migrateV9)
         if (!has('accounts')) db.exec(migrateV10)
         if (!has('frames', 'status')) db.exec(migrateV11)
-        // Only the status projection changed. Keep the translated facts and immutable frame inputs.
-        for (const table of statusTables) db.exec(`DROP TABLE IF EXISTS ${table}`)
-        db.exec(migrateV13)
+        if (version < 16) {
+          // Only the status projection changed. Keep the translated facts and immutable frame inputs.
+          for (const table of statusTables) db.exec(`DROP TABLE IF EXISTS ${table}`)
+          db.exec(migrateV13)
+        }
+        db.exec(migrateV16)
       }
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
