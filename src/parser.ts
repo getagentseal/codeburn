@@ -7651,10 +7651,13 @@ async function settledMemo(archive: ArchiveRead, dateRange: DateRange | undefine
   settledIdle.unref?.()
   const keys = new Map<string, string>()
   const hits = new Map<string, SettledFile>()
+  const sources = archive.sources()
   for (const { filePath, dirName, source } of archive.files) {
     const stored = archive.settledKey(filePath)
     if (!stored) continue
-    const key = `${stored}\u0000${modeOf(filePath)}\u0000${dirName}\u0000${JSON.stringify(source ?? null)}`
+    // A subagent's type comes from its sidecar, which can appear without a step.
+    const agent = sources.get(filePath)?.file.agentType ?? ''
+    const key = `${stored}\u0000${modeOf(filePath)}\u0000${dirName}\u0000${agent}\u0000${JSON.stringify(source ?? null)}`
     keys.set(filePath, key)
     const entry = held?.get(filePath)
     if (entry?.key !== key) continue

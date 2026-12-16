@@ -5,7 +5,7 @@ import { buildArchive } from '../src/archive/build.js'
 import { settledSumsBuilt } from '../src/archive/status.js'
 import { getDateRange } from '../src/cli-date.js'
 import { loadPricing } from '../src/models.js'
-import { settledSlicesBuilt, withArchiveRead } from '../src/parser.js'
+import { parseAllSessions, settledSlicesBuilt, withArchiveRead } from '../src/parser.js'
 import { buildMenubarPayloadForRange, sessionDayRowsBuilt, sessionRowsBuilt, settledPartialsBuilt } from '../src/usage-aggregator.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
@@ -223,4 +223,20 @@ it('keeps the ranked rows of settled sessions and folds them with PR attribution
   // Only the hot sessions (touched today) and merged split sessions are rowed again.
   expect(sessionRowsBuilt() - start - first, 'a repeated read keeps the settled rows').toBeLessThan(first)
   expect(rounded(again)).toEqual(rounded(await buildMenubarPayloadForRange(range, request)))
+})
+
+it('reads a subagent sidecar written after a read that found none', async () => {
+  await loadPricing()
+  sessions()
+  expect((await buildArchive()).complete).toBe(true)
+  const agent = join(dirname(file()), 'first', 'subagents', 'agent-abc.jsonl')
+  const typeOf = async () => {
+    const result = await withArchiveRead(() => parseAllSessions(getDateRange('week').range, 'claude'), true)
+    if ('reason' in result) throw new Error(result.reason)
+    return result.value.flatMap(p => p.sessions).find(s => s.agentId === 'abc')?.agentType
+  }
+  expect(await typeOf()).toBeUndefined()
+  expect(await typeOf()).toBeUndefined()
+  writeFileSync(agent.replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ agentType: 'Explore' }))
+  expect(await typeOf()).toBe('Explore')
 })

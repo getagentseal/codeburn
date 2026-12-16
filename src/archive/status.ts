@@ -1,4 +1,5 @@
 import { existsSync, statSync, type Stats } from 'node:fs'
+import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { toDateString } from '../daily-cache.js'
 import { getPricingGenerationKey } from '../models.js'
@@ -207,13 +208,19 @@ function storedSources(db: DatabaseSync, today: string, change?: number) {
   return index
 }
 
-// A subagent's sidecar names its type once written; only a missing one is read again.
+// A subagent's sidecar names its type once written; only a missing one is read again,
+// and only after its folder changed, since writing the sidecar changes the folder.
 const agentTypes = new Map<string, string>()
-async function agentType(path: string) {
+const missingSidecars = new Map<string, { folder: number; value: undefined }>()
+async function agentType(path: string, folderTime: (folder: string) => number) {
   const known = agentTypes.get(path)
   if (known !== undefined) return known
+  const folder = folderTime(dirname(path))
+  const missing = missingSidecars.get(path)
+  if (missing && missing.folder === folder) return missing.value
   const read = await readAgentType(path)
   if (read !== undefined) agentTypes.set(path, read)
+  else if (!existsSync(path.replace(/\.jsonl$/, '.meta.json'))) missingSidecars.set(path, { folder, value: undefined })
   return read
 }
 
@@ -246,6 +253,15 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   const inactive = new Map<string, FileFingerprint>()
   const additions = new Map<number, { days: StatusDay[]; replaceFrom?: number }>()
   const seen = new Set<string>()
+  const folders = new Map<string, number>()
+  const folderTime = (folder: string) => {
+    let time = folders.get(folder)
+    if (time === undefined) {
+      try { time = statSync(folder).mtimeMs } catch { time = NaN }
+      folders.set(folder, time)
+    }
+    return time
+  }
   let next = 0
   for (const path of paths) {
     const source = sources.get(path)
@@ -272,7 +288,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     if (size > offset || source?.recent) transcripts.set(path, { offset, size, added: [], prefixes: stored.prefixes })
     const file: File = {
       lastCompleteLineOffset: size, mcpInventory: [], ...meta?.file, fingerprint, turns: [],
-      agentType: path.includes('subagents') ? await agentType(path) : undefined,
+      agentType: path.includes('subagents') ? await agentType(path, folderTime) : undefined,
     }
     if (source?.inventory && size <= offset) {
       let loaded: string[] | undefined
