@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { isSqliteBusyError } from '../sqlite.js'
 import { adapters, type ArchiveAdapter } from './adapter.js'
-import { openWriter, rows } from './database.js'
+import { openWriter, readSnapshot, rows } from './database.js'
 import { FrameReader, frameGeneration, framePath, invalidLocations, removeStaleFrameFiles } from './frame-file.js'
 import { factTables, type FrameRow } from './schema.js'
 import { compression, decompress, FrameEncoder } from './codec.js'
@@ -12,6 +12,8 @@ import { redactStored } from './filter.js'
 import { encodeStatus, storedRecord } from './projection.js'
 
 export type CompactOptions = {
+  /** Only store again, under the current redactor, the frames no reread will replace. */
+  redactOnly?: boolean
   /** Rewrite the frame file only when checked superseded frames free at least this many bytes. */
   minReclaimBytes?: number
   /** Vacuum only when free pages add up to this many bytes and this share of the database. */
@@ -164,6 +166,31 @@ function unlinkQuietly(path: string) {
   }
 }
 
+/** Kept frames, and frames of a log that is gone and so is never read again, that an older filter wrote. */
+function staleFrames(db: DatabaseSync) {
+  const present = new Map<string, boolean>()
+  const exists = (file: string) => present.get(file) ?? present.set(file, existsSync(file)).get(file)!
+  return db.prepare(`SELECT f.id, f.superseded, s.path, s.provider FROM frames f JOIN sources s ON s.id=f.source_id
+    WHERE f.superseded IN (0, 2) AND coalesce(f.metrics->>'$.redactedBy', f.filter_version) < ${currentFilter('s.provider')}`).all()
+    .filter(row => row.superseded !== 0 || !exists(String(row.path)))
+    .map(row => ({ id: Number(row.id), active: row.superseded === 0, provider: String(row.provider) }))
+}
+
+/**
+ * Stores frames no reread will replace under the current redactor, before a writer reads
+ * facts from them. It opens the archive for writing only when there is such a frame.
+ */
+export function redactStale(path: string): CompactResult | null {
+  if (!existsSync(path)) return null
+  let stale = true
+  try {
+    stale = readSnapshot(path, db => staleFrames(db).length > 0)
+  } catch {
+    // An archive this version cannot read yet is checked by the writer pass itself.
+  }
+  return stale ? compactArchive(path, { redactOnly: true }) : null
+}
+
 const currentFilter = (provider: string) =>
   `(CASE ${provider} ${adapters.map(adapter => `WHEN '${adapter.provider}' THEN ${adapter.filterVersion}`).join(' ')} END)`
 
@@ -180,7 +207,10 @@ function redactKept(db: DatabaseSync, path: string, generation: number, ids: Set
     FROM frames f JOIN sources s ON s.id=f.source_id WHERE f.id=$id`)
   const blob = db.prepare('SELECT data FROM blobs WHERE hash=$hash')
   const insert = db.prepare('INSERT OR IGNORE INTO blobs (hash, data) VALUES ($hash, $data)')
-  const update = db.prepare(`UPDATE frames SET file_bytes=$bytes, compression=$compression, filter_version=$version, status=$status WHERE id=$id`)
+  // filter_version stays: only the redactor was applied again, the frame's other rules are its own.
+  const update = db.prepare(`UPDATE frames SET file_bytes=$bytes, compression=$compression, status=$status,
+    metrics=json_set(CASE WHEN json_type(metrics, '$.blobs') IS NULL THEN metrics ELSE json_set(metrics, '$.blobs', json($blobs)) END, '$.redactedBy', $version)
+    WHERE id=$id`)
   const redactBlob = (ref: Record<string, unknown>) => {
     const data = blob.get({ hash: ref.sha256 as string })?.data
     if (typeof data !== 'string') return ref
@@ -196,7 +226,15 @@ function redactKept(db: DatabaseSync, path: string, generation: number, ids: Set
     for (const id of ids) {
       const frame = read.get({ id }) as unknown as FrameRow & { status: string | Uint8Array | null; version: number }
       const encoder = new FrameEncoder()
-      for (const line of reader.lines(frame)) encoder.add(redactStored(line, redactBlob))
+      const refs = new Set<string>()
+      for (const line of reader.lines(frame)) {
+        const next = redactStored(line, ref => {
+          const result = redactBlob(ref)
+          refs.add(result.sha256 as string)
+          return result
+        })
+        encoder.add(next)
+      }
       const data = encoder.finish()
       let status = frame.status
       if (status !== null) {
@@ -204,7 +242,7 @@ function redactKept(db: DatabaseSync, path: string, generation: number, ids: Set
         const next = redactStored(text)
         status = next === text && typeof status === 'string' ? status : encodeStatus(JSON.parse(next) as Parameters<typeof encodeStatus>[0])
       }
-      update.run({ id, bytes: data.length, compression, version: Number(frame.version), status })
+      update.run({ id, bytes: data.length, compression, version: Number(frame.version), status, blobs: JSON.stringify([...refs]) })
       frames.set(id, data)
     }
   } finally {
@@ -273,7 +311,7 @@ function rewrite(db: DatabaseSync, path: string, generation: number, drop: Set<n
  */
 export function compactArchive(path: string, options: CompactOptions = {}): CompactResult | null {
   if (!existsSync(path)) return null
-  const { minReclaimBytes = 64 * MiB, minFreeBytes = 64 * MiB, minFreeShare = 0.05 } = options
+  const { minReclaimBytes = 64 * MiB, minFreeBytes = 64 * MiB, minFreeShare = 0.05, redactOnly = false } = options
   const { db } = openWriter(path, false)
   const skipped: string[] = []
   let framesReclaimed = 0
@@ -289,11 +327,11 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
     const sharing = new FrameReader(path, generation)
     let shared: { frames: number; bytes: number }
     try {
-      shared = shareStatus(db, sharing)
+      shared = redactOnly ? { frames: 0, bytes: 0 } : shareStatus(db, sharing)
     } finally {
       sharing.close()
     }
-    const pending = Number(db.prepare('SELECT coalesce(sum(file_bytes), 0) AS n FROM frames WHERE superseded IN (1, 3)').get()!.n)
+    const pending = redactOnly ? 0 : Number(db.prepare('SELECT coalesce(sum(file_bytes), 0) AS n FROM frames WHERE superseded IN (1, 3)').get()!.n)
     // Frames a newer filter replaced may hold lines an older redactor missed: they go at once.
     const bumped = !!db.prepare(`SELECT 1 FROM frames f JOIN sources s ON s.id=f.source_id
       WHERE f.superseded IN (1, 3) AND f.filter_version < ${currentFilter('s.provider')} LIMIT 1`).get()
@@ -312,9 +350,12 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
       reclaim = Number(db.prepare(`SELECT coalesce(sum(file_bytes), 0) AS n FROM frames
         WHERE id IN (SELECT value FROM json_each($ids))`).get({ ids: JSON.stringify([...drop]) })!.n)
     }
-    // Kept frames stay, but under the current redactor.
-    const redo = new Set(db.prepare(`SELECT f.id FROM frames f JOIN sources s ON s.id=f.source_id
-      WHERE f.superseded=2 AND f.filter_version < ${currentFilter('s.provider')}`).all().map(row => Number(row.id)))
+    const redo = new Set<number>()
+    const replay = new Set<string>()
+    for (const row of staleFrames(db)) {
+      redo.add(row.id)
+      if (row.active) replay.add(row.provider)
+    }
     const reclaiming = drop.size > 0 && reclaim >= minimum
     if (!reclaiming && !redo.size) {
       if (framesKept) skipped.push('superseded frames hold lines the active frames lack')
@@ -340,6 +381,9 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
       framesReclaimed = drop.size
       bytesReclaimed = reclaim
       framesRedacted = redo.size
+      // Facts and status of frames in use were read from the old text; the next writer reads them again.
+      const forget = db.prepare('UPDATE state SET derivation_key=NULL WHERE provider=$provider')
+      for (const provider of replay) forget.run({ provider })
       generation++
     }
     db.exec('COMMIT')
@@ -347,7 +391,7 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
     const page = Number(db.prepare('PRAGMA page_size').get()!.page_size)
     const free = Number(db.prepare('PRAGMA freelist_count').get()!.freelist_count) * page
     const total = Number(db.prepare('PRAGMA page_count').get()!.page_count) * page
-    if (free && free >= minFreeBytes && free >= total * minFreeShare) {
+    if (!redactOnly && free && free >= minFreeBytes && free >= total * minFreeShare) {
       try {
         db.exec('VACUUM')
         vacuumed = true

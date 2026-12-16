@@ -1,15 +1,22 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { gunzipSync, zstdDecompressSync } from 'node:zlib'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import { buildArchive } from '../src/archive/build.js'
+import { defaultAdapter, type JsonlAdapter } from '../src/archive/adapter.js'
+import { FILTER_VERSION, filterLine } from '../src/archive/filter.js'
+import { StatusProjection } from '../src/archive/projection.js'
+import { ClaudeTranslator } from '../src/archive/translate.js'
+import { verify } from '../src/archive/verify.js'
+import { readArchiveStatus } from '../src/archive/status.js'
 import { archivePath, openSqlite, rows } from '../src/archive/database.js'
-import { FrameReader } from '../src/archive/frame-file.js'
+import { FrameReader, frameGeneration } from '../src/archive/frame-file.js'
 import type { FrameRow } from '../src/archive/schema.js'
 import { getConfigFilePath } from '../src/config.js'
 import { recordBuild } from '../src/shadow/stats.js'
-import { archiveFixture, jsonl, menubarSessions, prompt, reply } from './fixtures/archive.js'
+import { archive, archiveFixture, jsonl, menubarSessions, prompt, reply } from './fixtures/archive.js'
 import { loadPricing } from '../src/models.js'
 
 const file = archiveFixture()
@@ -76,7 +83,7 @@ function storedTexts() {
         }
       }
     }
-    const reader = new FrameReader(archivePath())
+    const reader = new FrameReader(archivePath(), frameGeneration(db))
     try {
       for (const frame of rows(db.prepare('SELECT * FROM frames'))) {
         for (const line of reader.lines(frame as unknown as FrameRow)) texts.push({ where: 'frames file', text: line })
@@ -210,4 +217,163 @@ it('never opens the archive from export, share, telemetry or sync push, with rea
   for (const path of ['src/export.ts', 'src/telemetry-snapshot.ts']) {
     expect(readFileSync(path, 'utf8'), path).not.toMatch(/from ['"][^'"]*\/(archive|shadow)\/|import\(['"][^'"]*\/(archive|shadow)\//)
   }
+}, 120_000)
+
+/// A filter standing in for the one before command-line auth flags were redacted: it puts
+/// the flag values back into the stored line, its blobs and the status projection.
+/** A filter before flag redaction: the flag's value stays as logged (`logged`, the secret by default). */
+function flagsAsLogged(secret: string, logged = secret): JsonlAdapter {
+  const marker = '[redacted:flag-credentials]'
+  return {
+    ...defaultAdapter,
+    createFilter(translator) {
+      const reads = new Map((translator as ClaudeTranslator | undefined)?.reads)
+      const dependencies: string[] = []
+      const projection = new StatusProjection()
+      return {
+        dependencies,
+        status: dropped => projection.finish(dropped),
+        filter(raw) {
+          const line = filterLine(raw, reads)
+          if (line.serialized?.includes(marker) || line.blobs.some(blob => blob.data.includes(marker))) {
+            let serialized = line.serialized!.replaceAll(marker, logged)
+            line.blobs = line.blobs.map(blob => {
+              const data = blob.data.replaceAll(marker, logged)
+              const hash = createHash('sha256').update(data).digest('hex')
+              serialized = serialized.replaceAll(blob.hash, hash)
+              return { hash, data }
+            })
+            line.serialized = serialized
+            line.parsed = JSON.parse(serialized)
+            delete line.redactions['flag-credentials']
+          }
+          projection.add(raw, line)
+          for (const [id, value] of line.reads) reads.set(id, value)
+          if (line.unresolved) dependencies.push(...line.unresolved)
+          return line
+        },
+      }
+    },
+  }
+}
+
+it('re-filters an archive written before command-line auth flags were redacted, with no old copy left readable', async () => {
+  const secret = 'FlagFixture0Secret77'
+  const now = new Date().toISOString()
+  const command = `curl -u admin:${secret} https://api.example.test && mysql -uroot -p${secret} shop && cli deploy --token ${secret}`
+  const cwd = join(process.env.HOME!, 'work', 'app')
+  writeFileSync(file(), jsonl(
+    { ...prompt('f-p', now), cwd, message: { role: 'user', content: `run ${command}` } },
+    { ...reply('f-r', 20, now, [{ type: 'text', text: `running ${command}` }, { type: 'tool_use', id: 'f-t', name: 'Bash', input: { command } }]), cwd },
+    { type: 'user', sessionId: 'session', timestamp: now, uuid: 'f-o', cwd, message: { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'f-t', content: `$ ${command}\nok` },
+    ] } },
+    { type: 'attachment', sessionId: 'session', timestamp: now, uuid: 'f-a', cwd,
+      attachment: { type: 'hook_output', content: `${command}\n` + 'hook output line\n'.repeat(200) } },
+  ))
+  const holding = () => [...new Set(storedTexts().filter(entry => entry.text.includes(secret)).map(entry => entry.where))].sort()
+
+  expect((await buildArchive(Infinity, flagsAsLogged(secret))).complete).toBe(true)
+  // Status is derived only from frames of the running filter version, as it was when that filter shipped.
+  const old = openSqlite(archivePath(), false)
+  try { old.prepare('UPDATE frames SET filter_version=$version').run({ version: FILTER_VERSION - 1 }) } finally { old.close() }
+  expect(holding()).toEqual(expect.arrayContaining(['frames file', 'blobs.data', 'status_turns.data', 'frames.status']))
+
+  const result = await buildArchive()
+  expect(result).toMatchObject({ complete: true, sourcesReread: 1, olderFormat: { sources: 0, frames: 0 }, compaction: { framesReclaimed: 1 } })
+  // After a filter version bump the build compacts at once: the frames file holds no superseded bytes either.
+  expect(holding().filter(where => !where.endsWith(' bytes'))).toEqual([])
+  const db = openSqlite(archivePath(), true)
+  try {
+    const frames = db.prepare('SELECT id, superseded, filter_version FROM frames').all()
+    expect(frames.every(frame => frame.superseded === 0 && frame.filter_version === FILTER_VERSION)).toBe(true)
+    const reader = new FrameReader(archivePath(), frameGeneration(db))
+    try {
+      const active = db.prepare('SELECT * FROM frames WHERE superseded=0').all().flatMap(frame => reader.lines(frame as unknown as FrameRow))
+      expect(active.some(line => line.includes('[redacted:flag-credentials]'))).toBe(true)
+      expect(active.filter(line => line.includes(secret))).toEqual([])
+    } finally { reader.close() }
+    expect(db.prepare(`SELECT count(*) AS n FROM line_ranges r JOIN frames f ON f.id=r.frame_id WHERE f.superseded<>0`).get()!.n).toBe(0)
+  } finally { db.close() }
+
+  // Every read path: the transcript, the status read, day totals and the stored-copy check.
+  const shown = JSON.stringify(archive('show', '--session', 'session'))
+  expect(shown).toContain('[redacted:flag-credentials]')
+  expect(shown).not.toContain(secret)
+  const status = await readArchiveStatus([file()])
+  expect(status).toHaveProperty('version')
+  expect(JSON.stringify(status)).not.toContain(secret)
+  expect(JSON.stringify(archive('days', '--provider', 'claude', '--period', 'today'))).not.toContain(secret)
+  expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
+}, 120_000)
+
+it('stores a vanished log\'s frames again under a newer filter, line for line, with no old copy left readable', async () => {
+  const secret = 'FlagFixture1Secret88'
+  const now = new Date().toISOString()
+  const command = `curl -u admin:${secret} https://api.example.test && cli deploy --token ${secret}`
+  const cwd = join(process.env.HOME!, 'work', 'app')
+  writeFileSync(file(), jsonl(
+    { ...prompt('v-p', now), cwd, message: { role: 'user', content: `run ${command}` } },
+    { ...reply('v-r', 20, now, [{ type: 'text', text: `running ${command}` }, { type: 'tool_use', id: 'v-t', name: 'Bash', input: { command } }]), cwd },
+    { type: 'attachment', sessionId: 'session', timestamp: now, uuid: 'v-a', cwd,
+      attachment: { type: 'hook_output', content: `${command}\n` + 'hook output line\n'.repeat(200) } },
+  ))
+  const holding = () => [...new Set(storedTexts().filter(entry => entry.text.includes(secret)).map(entry => entry.where))].sort()
+  const lines = () => {
+    const db = openSqlite(archivePath(), true)
+    try { return Number(db.prepare('SELECT sum(line_count) AS n FROM frames WHERE superseded=0').get()!.n) } finally { db.close() }
+  }
+  expect((await buildArchive(Infinity, flagsAsLogged(secret, `admin:${secret}`))).complete).toBe(true)
+  // Written by the filter before this one, as a build of that version left it.
+  const old = openSqlite(archivePath(), false)
+  try { old.exec(`UPDATE frames SET filter_version=${FILTER_VERSION - 1}; UPDATE state SET derivation_key=NULL`) } finally { old.close() }
+  expect(holding()).toEqual(expect.arrayContaining(['blobs.data', 'frames file', 'frames.status']))
+  const count = lines()
+  const before = (archive('show', '--session', 'session') as unknown[]).length
+
+  // The log is gone, so no build reads it again.
+  rmSync(file())
+  const result = await buildArchive()
+  // Its frames stay in the older format for every rule but redaction, and say so.
+  expect(result).toMatchObject({ complete: true, sourcesReread: 0, olderFormat: { sources: 1, frames: 1 }, redaction: { framesRedacted: 1 } })
+  expect(holding().filter(where => !where.endsWith(' bytes'))).toEqual([])
+  expect(lines()).toBe(count)
+  const shown = archive('show', '--session', 'session') as unknown[]
+  expect(shown).toHaveLength(before)
+  expect(JSON.stringify(shown)).toContain('[redacted:flag-credentials]')
+  expect(JSON.stringify(shown)).not.toContain(secret)
+  expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
+}, 120_000)
+
+it('keeps a blob another source still references when one source is read again, listing references of older frames once', async () => {
+  const now = new Date().toISOString()
+  const shared = { type: 'attachment', sessionId: 'session', timestamp: now, attachment: { type: 'hook_output', content: 'shared hook output\n'.repeat(200) } }
+  writeFileSync(file('a'), jsonl(prompt('a', now), { ...shared, uuid: 'a-h' }, reply('a', 10, now)))
+  writeFileSync(file('b'), jsonl(prompt('b', now), { ...shared, uuid: 'b-h' }, reply('b', 10, now)))
+  expect((await buildArchive()).complete).toBe(true)
+  const db = () => openSqlite(archivePath(), false)
+  let handle = db()
+  let blobs: unknown[]
+  try {
+    blobs = handle.prepare('SELECT hash FROM blobs').all().map(row => row.hash)
+    expect(blobs).toHaveLength(1)
+    // Frames written before frames listed their blob references.
+    handle.exec("UPDATE frames SET metrics=json_remove(metrics, '$.blobs')")
+  } finally { handle.close() }
+
+  writeFileSync(file('a'), jsonl(prompt('a2', now), reply('a2', 12, now)))
+  expect((await buildArchive()).complete).toBe(true)
+  handle = db()
+  try {
+    expect(handle.prepare('SELECT hash FROM blobs').all().map(row => row.hash)).toEqual(blobs)
+    expect(handle.prepare(`SELECT superseded, metrics->>'$.blobs' AS blobs FROM frames ORDER BY id`).all().map(row => [row.superseded, row.blobs]))
+      .toEqual([[1, null], [0, JSON.stringify(blobs)], [0, '[]']])
+  } finally { handle.close() }
+  expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
+
+  writeFileSync(file('b'), jsonl(prompt('b2', now), reply('b2', 12, now)))
+  expect((await buildArchive()).complete).toBe(true)
+  handle = db()
+  try { expect(handle.prepare('SELECT count(*) AS n FROM blobs').get()!.n).toBe(0) } finally { handle.close() }
+  expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
 }, 120_000)

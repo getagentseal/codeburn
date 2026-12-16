@@ -15,7 +15,12 @@ import { archive, archiveFixture, cli, jsonl, prompt, reply } from './fixtures/a
 
 const file = archiveFixture()
 
-function startHelper(preload: string, options: string[] = []) {
+/// The menu bar's covered shape, answered from day facts in the helper itself.
+const covered = ['status', '--provider', 'all', '--format', 'menubar-json', '--no-timeline', '--no-optimize']
+/// A shape that reads turns, so the archive answers it in a child and a warm session cache takes it over.
+const turns = [...covered, '--exclude', 'no-such-project']
+
+function startHelper(preload: string, options: string[] = [], args = covered) {
   const trace = join(process.env.HOME!, 'queries')
   writeFileSync(trace, '')
   const probe = `
@@ -54,7 +59,7 @@ function startHelper(preload: string, options: string[] = []) {
   const queries = () => readFileSync(trace, 'utf8')
   async function request() {
     const before = queries().length
-    child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', 'all', '--format', 'menubar-json', '--no-optimize'] }))
+    child.stdin.write(jsonl({ id: ++id, args }))
     let frame
     do { frame = await next() } while ('progress' in frame)
     expect(frame, log).toMatchObject({ ok: true, id })
@@ -78,6 +83,8 @@ it('reuses the resident answer without archive queries until an append or derive
     utimesSync(file(String(i)), old, old)
   }
   await buildArchive()
+  // A build of the helper's own would land beside the first answer and have it derived again; this test builds itself.
+  recordBuild({ time: now, seconds: 0, filesRead: 130, complete: true })
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
@@ -113,7 +120,6 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(await next()).toMatchObject({ ready: true })
     const first = await request()
     expect(first.queries).toContain('s')
-    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 10_000 })
     await new Promise(resolve => setTimeout(resolve, 5100))
     expect(await request()).toEqual({ generation: first.generation, calls: 1, queries: '' })
     expect(readFileSync(reads, 'utf8')).toBe('open')
@@ -147,7 +153,7 @@ it('reuses the resident answer without archive queries until an append or derive
     await helper.close()
   }
   expect(readShadowStatus().read.answered).toBe(helper.id)
-})
+}, 60_000)
 
 it.each(['off', 'old schema', 'stale key', 'new prices'])(
   'uses ordinary request caching without querying or sampling before the next build (%s)',
@@ -178,7 +184,7 @@ it.each(['off', 'old schema', 'stale key', 'new prices'])(
         fs.watchFile(file, { interval: 20 }, emit)
         return Object.assign(new EventEmitter(), { close: () => fs.unwatchFile(file, emit) })
       }
-    `)
+    `, [], turns)
     const { request, queries, next } = helper
     try {
       expect(await next()).toMatchObject({ ready: true })
@@ -188,10 +194,17 @@ it.each(['off', 'old schema', 'stale key', 'new prices'])(
       await new Promise(resolve => setTimeout(resolve, 600))
       const first = await request()
       expect(first.calls).toBe(1)
-      expect(await request()).toEqual(first)
+      // Loading prices can move the pricing generation the helper started with; it then checks readiness once more.
+      let settled = -1
+      while (settled !== queries().length) {
+        settled = queries().length
+        await new Promise(resolve => setTimeout(resolve, 500))
+      }
+      if (mode === 'off') expect(settled).toBe(0)
+      expect(await request()).toEqual({ ...first, queries: '' })
       appendFileSync(file(), jsonl(reply('second', 11, now)))
       await vi.waitFor(async () => expect((await request()).calls).toBe(2), { timeout: 3000 })
-      expect(queries().length).toBe(before)
+      expect(queries().length).toBe(settled)
       if (mode === 'off') return
       const reason = mode === 'old schema' ? 'archive-unavailable' : 'stale-derivation'
       await vi.waitFor(() => expect(readShadowStatus().read.fallbacksByReason[reason]).toBeGreaterThan(0))
@@ -273,7 +286,7 @@ it('answers a cold period from the archive, then hands it to the normal path for
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
-  const helper = startHelper('')
+  const helper = startHelper('', [], turns)
   const { request, next } = helper
   const normal = () => archive('shadow').read?.fallbacksByReason?.['normal-path'] ?? 0
   let answered = 0
@@ -301,7 +314,7 @@ it('answers a cold period from the archive, then hands it to the normal path for
   expect(archive('shadow').read.answered).toBe(answered)
 })
 
-it('reads archive answers in a child process, never in the helper', async () => {
+it('reads answers that need turns in a child process, never in the helper', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
   await buildArchive()
@@ -318,7 +331,7 @@ it('reads archive answers in a child process, never in the helper', async () => 
       }
       return prepare.call(this, sql, ...rest)
     }
-  `, ['--takeover-delay', '600000'])
+  `, ['--takeover-delay', '600000'], turns)
   try {
     expect(await helper.next()).toMatchObject({ ready: true })
     expect((await helper.request()).calls).toBe(1)
@@ -328,11 +341,11 @@ it('reads archive answers in a child process, never in the helper', async () => 
   expect(readFileSync(readers, 'utf8')).toMatch(/^(child )+$/)
 })
 
-it('answers the normal way from a warm session cache without starting an archive answer', async () => {
+it('answers a turn-reading request the normal way from a warm session cache without starting an archive answer', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
   await buildArchive()
-  const warm = cli('status', '--format', 'menubar-json', '--provider', 'all', '--no-optimize')
+  const warm = cli(...turns)
   expect(warm.status, warm.stderr).toBe(0)
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
@@ -345,7 +358,7 @@ it('answers the normal way from a warm session cache without starting an archive
       if (sql.includes('status_days') && !sql.includes('INSERT')) appendFileSync(${JSON.stringify(readers)}, 'read ')
       return prepare.call(this, sql, ...rest)
     }
-  `, ['--takeover-delay', '10'])
+  `, ['--takeover-delay', '10'], turns)
   try {
     expect(await helper.next()).toMatchObject({ ready: true })
     expect((await helper.request()).calls).toBe(1)

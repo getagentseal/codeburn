@@ -14,10 +14,10 @@ import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archiv
 
 const file = archiveFixture()
 
-function configure(read: boolean) {
+function configure(read: boolean, extra: Record<string, unknown> = {}) {
   const path = getConfigFilePath()
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify({ experimentalArchiveRead: read, experimentalArchiveShadow: false }))
+  writeFileSync(path, JSON.stringify({ experimentalArchiveRead: read, experimentalArchiveShadow: false, ...extra }))
 }
 
 it('compares nested payload fields, preserving meaningful session activity times', () => {
@@ -65,7 +65,7 @@ async function firstReply(preload: string) {
   const next = async () => JSON.parse((await lines.next()).value!)
   try {
     expect(await next()).toMatchObject({ ready: true })
-    child.stdin.write(jsonl({ id: 1, args: ['status', '--provider', 'claude', '--format', 'menubar-json', '--no-optimize'] }))
+    child.stdin.write(jsonl({ id: 1, args: ['status', '--provider', 'claude', '--format', 'menubar-json', '--no-timeline', '--no-optimize'] }))
     let frame
     do { frame = await next() } while ('progress' in frame)
     return JSON.parse(frame.output)
@@ -179,15 +179,16 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
       }
     }
   `
+  // The sampling budget has its own test; this one follows the first and tenth replies.
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'serve', '--stdio', '--takeover-delay', '600000'], {
-    env: { ...process.env, NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(tamper) },
+    env: { ...process.env, CODEBURN_SAMPLE_BUDGET: 'off', NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(tamper) },
   })
   const exit = once(child, 'exit')
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   const next = async () => JSON.parse((await lines.next()).value!)
   let id = 0
   async function request(provider = 'claude', flags = ['--no-optimize']) {
-    child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', provider, '--format', 'menubar-json', ...flags] }))
+    child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', provider, '--format', 'menubar-json', '--no-timeline', ...flags] }))
     let frame
     do { frame = await next() } while ('progress' in frame)
     expect(frame).toMatchObject({ ok: true, id })
@@ -198,7 +199,7 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
     expect((await request()).calls).toBe(1)
     configure(true)
     expect((await request()).calls).toBe(1)
-    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 10_000 })
+    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 20_000 })
     await vi.waitFor(() => expect(readFileSync(checks, 'utf8')).toContain('checked'), { timeout: 10_000 })
     expect(archive('shadow')).toMatchObject({
       enabled: true, readEnabled: true, read: { answered: 0, fallbacksByReason: { 'archive-missing': 1 } },
@@ -206,14 +207,19 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
     await request('codex')
     expect((await request()).calls).toBe(1)
     await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 10_000 })
-    for (let i = 2; i <= 10; i++) expect((await request()).calls).toBe(1)
+    // A memo hit is never sampled: a changed config clears the memo, so each reply is derived again.
+    for (let i = 2; i <= 10; i++) {
+      configure(true, { round: i })
+      expect((await request()).calls).toBe(1)
+    }
+    // The next deriving request would take the turn back from this comparison.
+    await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(2), { timeout: 10_000 })
     expect((await request('claude', [])).calls).toBe(1)
     const tomorrow = new Date(Date.now() + 86400_000).toISOString().slice(0, 10)
     for (const flag of ['--day', '--days', '--to']) {
       const current = await request('claude', ['--no-optimize', flag, tomorrow])
       expect(current.calls).toBe(flag === '--to' ? 1 : 0)
     }
-    await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(2), { timeout: 10_000 })
     const db = openSqlite(archivePath(), false)
     try {
       db.exec("UPDATE state SET step_started_at='2001-01-01T00:00:00Z' WHERE provider='claude'")
@@ -230,7 +236,7 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
     enabled: false, readEnabled: false,
     read: {
       answered: 10, sampled: 2, mismatches: 2, failed: 0,
-      fallbacksByReason: { 'archive-missing': 1, 'unsupported-provider': 1, optimize: 1, 'moving-day': 4 },
+      fallbacksByReason: { 'archive-missing': 1, 'normal-path': 1, optimize: 1, 'moving-day': 4 },
     },
   })
   const { repliedAt, startedAt, milliseconds } = status.read.lastSample
@@ -238,4 +244,4 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
   expect(milliseconds).toBeGreaterThan(0)
   expect(status.lastTenLines.map((row: { field: string }) => row.field)).toEqual(['payload.current.topModels', 'payload.current.topModels'])
   expect(readFileSync(join(shadowDirectory(), 'mismatches.jsonl'), 'utf8')).not.toContain('private text')
-})
+}, 60_000)

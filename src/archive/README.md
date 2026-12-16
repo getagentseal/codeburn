@@ -185,6 +185,10 @@ classifier's reading of a prompt before redaction beside the redacted text.
 Bump that version when changing the stored projection. Version 14 recreates
 the status tables, which version 13 held in an earlier layout; the next build
 fills them from stored frames. Version 15 adds `status_sessions` the same way.
+Claude filter version 10 redacts credentials given to command-line tools as
+flags (`-u user:password`, `--password value`, `--token value`, the mysql
+family's `-pvalue`, `-p` for sshpass and registry logins).
+
 Version 17 adds `frame_file`, the generation of the frame file in use.
 A status record whose line the frame stores unchanged is that line's
 position in the frame; derivation projects the stored line again. Records
@@ -204,8 +208,7 @@ same, only grown, file for a newer filter marks the old frames
 `superseded = 3`; they are always dropped, so lines an older redactor left
 are not kept once the newer filter has stored them. After a filter version
 bump compaction runs at once, whatever it frees. Kept frames an older filter
-wrote are stored again under the current redactor, line for line, with their
-blobs and status copies; their other rules stay as written. Deleted rows are
+wrote are stored again under the current redactor in the same way. Deleted rows are
 zeroed, and every frame file is created 0600. Kept frames are
 copied in id order to `archive.sqlite.frames.<generation + 1>`, flushed,
 and the commit that deletes the dropped rows and moves the offsets also
@@ -229,11 +232,21 @@ derived tables and translator states from active frames **before** planning
 new tails, including for vanished sources. Replay uses the stored filtered
 records without filtering them again. A build then reads every source whose
 active frames an older filter version wrote again from the start, newest
-first, and reports `sourcesReread`. A vanished source keeps its older frames;
-`build`, `stats` and `days` report them as `olderFormat`, and `verify` counts
-older frames whose source still exists in `olderFramesWithLogs`. Verification also decodes superseded
-frames and compares reconstructed checkpoints, pointers and facts with the
-read snapshot.
+first, and reports `sourcesReread`. A vanished source is never read again:
+before the writer opens, a build stores its older frames again under the
+current redactor, line for line, with their blobs and status, and has the
+writer read their facts again (`redaction` in the build result). Their
+`filter_version` stays, since their other rules are the older filter's;
+`metrics.redactedBy` names the filter whose redactor they now carry. `build`,
+`stats` and `days` report older frames left as `olderFormat`, and `verify`
+counts older frames whose source still exists in `olderFramesWithLogs`. A
+superseded frame loses its status projection when it is superseded. Frames in
+use are `superseded = 0` and kept frames `superseded = 2`. Each frame lists its
+blob references in its metrics; once no present log is left to read again, a
+build that superseded frames lists the references of frames written before
+that, once, and drops every blob no frame in use (0 or 2) references. Verification also
+decodes superseded frames and compares reconstructed checkpoints, pointers and
+facts with the read snapshot.
 
 ## Coverage and archive days
 
