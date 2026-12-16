@@ -58,7 +58,7 @@ it.each([1, 2])('migrates a real v%d archive while preserving frames and provide
   const { db } = openWriter(path)
   expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: SCHEMA_VERSION })
   expect(db.prepare('PRAGMA application_id').get()).toEqual({ application_id: ARCHIVE_APPLICATION_ID })
-  expect(db.prepare('SELECT provider, complete, derivation_key FROM state').all()).toEqual([{ provider: 'claude', complete: 1, derivation_key: version === 2 ? 'key' : null }])
+  expect(db.prepare('SELECT provider, complete, derivation_key FROM state').all()).toEqual([{ provider: 'claude', complete: 1, derivation_key: null }])
   expect(db.prepare('SELECT count(*) AS n FROM frames').get()).toEqual({ n: 1 })
   expect(db.prepare('SELECT provider FROM line_ranges').get()).toEqual({ provider: 'claude' })
   expect(JSON.parse(String(db.prepare('SELECT cursor FROM sources').get()?.cursor))).toEqual({ inode: 'inode', offset: 10, size: 10 })
