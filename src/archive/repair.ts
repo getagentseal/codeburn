@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { openSqlite, rows, validate } from './database.js'
 import { FrameReader, frameGeneration, framePath } from './frame-file.js'
@@ -158,13 +158,28 @@ function confirmed(path: string, reason: BrokenReason): BrokenReason | undefined
   }
 }
 
+/// A repair lock is stale once the process that took it has gone (a helper's
+/// child is killed when the helper quits), or a minute after it was taken.
+function staleLock(lock: string): boolean {
+  let pid = NaN
+  try { pid = Number(readFileSync(lock, 'utf8')) } catch { return true }
+  if (Number.isInteger(pid) && pid > 0) {
+    try {
+      process.kill(pid, 0)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true
+    }
+  }
+  return Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= STALE_LOCK_MS
+}
+
 /**
  * Moves a broken archive's files into a folder beside it, so the next build
  * starts from the logs and nothing the archive held is deleted. Without a
  * suspected reason it moves only what the quick check finds. Returns nothing
- * when the archive is whole after all, another process is repairing it, or the
- * files cannot be moved yet (on Windows while a process holds the database
- * open); the next step tries again.
+ * when the archive is whole after all or the files cannot be moved yet (on
+ * Windows while a process holds the database open); the next step tries again.
+ * Throws as a running build while another live process is repairing it.
  */
 export function setAside(path: string, suspected?: BrokenReason): SetAside | undefined {
   if (!suspected && !brokenArchive(path)) return undefined
@@ -175,7 +190,8 @@ export function setAside(path: string, suspected?: BrokenReason): SetAside | und
     fd = openSync(lock, 'wx', 0o600)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return undefined
-    if (Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? 0) < STALE_LOCK_MS) return undefined
+    // Building on would meet the broken files and count as a failed step; the caller retries a busy one soon.
+    if (!staleLock(lock)) throw new Error('Another archive build is already running')
     // A repair that stopped midway left its lock behind.
     try {
       unlinkSync(lock)
@@ -184,6 +200,7 @@ export function setAside(path: string, suspected?: BrokenReason): SetAside | und
       return undefined
     }
   }
+  writeSync(fd, String(process.pid))
   try {
     // Judged again under the lock: another process may have rebuilt the archive meanwhile.
     const reason = suspected ? confirmed(path, suspected) : brokenArchive(path)

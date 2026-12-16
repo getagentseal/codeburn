@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { appendFileSync, chmodSync, closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -193,4 +195,24 @@ it('removes nothing while the archive folder cannot be moved away, then removes 
   expect(hashes(folder, readdirSync(folder))).toEqual(before)
   expect(cli('archive', 'remove', '--format', 'json').status).toBe(0)
   expect(existsSync(folder)).toBe(false)
+})
+
+it('repairs past a lock that a repair which stopped midway left behind, and turns away while a live one holds it', async () => {
+  await loadPricing()
+  writeLogs()
+  expect((await buildArchive()).complete).toBe(true)
+  breaks['a zero-byte frames file']![0]()
+  const lock = join(dirname(archivePath()), 'repair.lock')
+  const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'])
+  try {
+    writeFileSync(lock, String(holder.pid))
+    await expect(buildArchive()).rejects.toThrow('Another archive build is already running')
+    expect(asideFolders()).toEqual([])
+  } finally {
+    holder.kill()
+    await once(holder, 'exit')
+  }
+  expect(await buildArchive()).toMatchObject({ complete: true, setAside: { reason: 'frames-truncated' } })
+  expect(existsSync(lock)).toBe(false)
+  expectClean(dirname(file()))
 })
