@@ -6,7 +6,7 @@ import { settledSumsBuilt } from '../src/archive/status.js'
 import { getDateRange } from '../src/cli-date.js'
 import { loadPricing } from '../src/models.js'
 import { settledSlicesBuilt, withArchiveRead } from '../src/parser.js'
-import { buildMenubarPayloadForRange, sessionDayRowsBuilt } from '../src/usage-aggregator.js'
+import { buildMenubarPayloadForRange, sessionDayRowsBuilt, settledPartialsBuilt } from '../src/usage-aggregator.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
@@ -177,4 +177,30 @@ it('keeps the day rows of a settled session whose turns are read between reads',
   expect(sessionDayRowsBuilt(), 'a repeated read keeps its rows').toBe(built)
   expect(rounded(again)).toEqual(rounded(first))
   expect(rounded(again)).toEqual(rounded(await buildMenubarPayloadForRange(week, all)))
+})
+
+it('sums the settled half of a period once and adds only the rest on later reads', async () => {
+  await loadPricing()
+  sessions()
+  expect((await buildArchive()).complete).toBe(true)
+  for (const period of ['week', 'month', 'all'] as const) {
+    const range = getDateRange(period)
+    for (const provider of ['all', 'claude']) {
+      const request = { ...options, provider }
+      const read = async () => {
+        const result = await withArchiveRead(() => buildMenubarPayloadForRange(range, request), true)
+        if ('reason' in result) throw new Error(result.reason)
+        return result.value
+      }
+      const before = settledPartialsBuilt()
+      await read()
+      const built = settledPartialsBuilt()
+      // Here every session is Claude's, so the Claude tab sums the same settled half as the all tab.
+      if (provider === 'all') expect(built, `${period}: the first read sums the settled half`).toBeGreaterThan(before)
+      else expect(built, `${period}: the Claude tab reuses the same half`).toBe(before)
+      const again = await read()
+      expect(settledPartialsBuilt(), `${period} ${provider}: a repeated read keeps it`).toBe(built)
+      expect(rounded(again), `${period} ${provider}`).toEqual(rounded(await buildMenubarPayloadForRange(range, request)))
+    }
+  }
 })

@@ -17,7 +17,7 @@ import { emptyEntry, emptySlice, aggregateProjectsIntoDays, buildPeriodDataFromD
 import { accumulateModelEfficiency, efficiencyPartialOf, finishEfficiency, mergeModelEfficiency, type MutableModelEfficiency } from './model-efficiency.js'
 import { aggregateModels, bySeen, sessionOrder, type Seen, type SessionOrder } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes, type ModelTaskTurns } from './telemetry-snapshot.js'
-import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage } from './workflow-insights.js'
+import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage, accumulateWorkflow, mergeWorkflow, finishWorkflow, type WorkflowPartial } from './workflow-insights.js'
 import { buildPrAttribution, aggregateByBranch, foldedSessionRows } from './sessions-report.js'
 import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisSharesOf, costBasisSums, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider, type CostBasisSums } from './session-output.js'
@@ -121,6 +121,89 @@ function cacheReadForProviderDays(days: DailyEntry[], provider: string): Pick<Pr
   }
 }
 
+
+/// A request's projects cut in two: sessions of settled sources exactly as they
+/// were kept (none a later step changed), and everything else. `digest` names
+/// the settled half by its kept slices and their projects, in any order, so a
+/// partial summed over it holds for as long as the digest does.
+export type SettledSplit = { settled: ProjectSummary[]; hot: ProjectSummary[]; digest: string }
+const settledSplits = new WeakMap<ProjectSummary[], SettledSplit | null>()
+const templateIds = new WeakMap<SessionSummary, number>()
+let nextTemplateId = 0
+
+export function settledSplit(projects: ProjectSummary[]): SettledSplit | undefined {
+  let split = settledSplits.get(projects)
+  if (split === undefined) {
+    split = splitSettled(projects)
+    settledSplits.set(projects, split)
+  }
+  return split ?? undefined
+}
+
+function splitSettled(projects: ProjectSummary[]): SettledSplit | null {
+  const settled: ProjectSummary[] = []
+  const hot: ProjectSummary[] = []
+  const digest: string[] = []
+  for (const project of projects) {
+    const kept: SessionSummary[] = []
+    const ids: number[] = []
+    const rest: SessionSummary[] = []
+    for (const session of project.sessions) {
+      const template = settledTemplate(session)
+      // Cross-session steps of this read (PR correlation) may have linked it since.
+      if (template && session.prLinks === template.prLinks && session.prAttributionSource === template.prAttributionSource
+        && session.turns[0]?.prRefs === template.turns[0]?.prRefs) {
+        let id = templateIds.get(template)
+        if (id === undefined) templateIds.set(template, id = nextTemplateId++)
+        kept.push(session)
+        ids.push(id)
+      } else rest.push(session)
+    }
+    if (!kept.length) {
+      hot.push(project)
+      continue
+    }
+    settled.push({ ...project, sessions: kept, subagentAnchors: undefined })
+    digest.push(`${project.project}\u0000${project.projectPath}\u0000${ids.join(',')}`)
+    if (rest.length || project.subagentAnchors?.length) hot.push({ ...project, sessions: rest })
+  }
+  return settled.length ? { settled, hot, digest: digest.sort().join('\n') } : null
+}
+
+// Partials over the settled half of a request, by section and digest; the ones used last.
+const settledPartials = new Map<string, unknown>()
+const SETTLED_PARTIALS = 48
+let partialsBuilt = 0
+/// Settled partials built rather than kept, for tests of what a read recomputes.
+export const settledPartialsBuilt = () => partialsBuilt
+export function settledPartial<T>(section: string, split: SettledSplit, build: (projects: ProjectSummary[]) => T): T {
+  const key = `${section}\u0000${split.digest}`
+  const held = settledPartials.get(key) as T | undefined
+  settledPartials.delete(key)
+  if (held === undefined) partialsBuilt++
+  const value = held ?? build(split.settled)
+  while (settledPartials.size >= SETTLED_PARTIALS) settledPartials.delete(settledPartials.keys().next().value!)
+  settledPartials.set(key, value)
+  return value
+}
+export function releaseSettledPartials(): void {
+  settledPartials.clear()
+}
+
+/// buildPeriodData over a settled split: the settled sums are kept, the rest summed again.
+function buildPeriodDataOf(label: string, projects: ProjectSummary[]): PeriodData {
+  const split = settledSplit(projects)
+  if (!split) return buildPeriodData(label, projects)
+  const period = mergePeriod(settledPartial('period', split, accPeriod), accPeriod(split.hot))
+  const workflow = finishWorkflow(
+    mergeWorkflow(settledPartial<WorkflowPartial>('workflow', split, accumulateWorkflow), accumulateWorkflow(split.hot)),
+    projects.map(project => project.projectPath),
+  )
+  return finishPeriod(label, period, {
+    workflow: { corrections: workflow.corrections, correctionRate: workflow.correctionRate, medianTimeToFirstEditMs: workflow.medianTimeToFirstEditMs },
+    topReworkedFiles: workflow.topReworkedFiles,
+  })
+}
 
 export function buildPeriodData(label: string, projects: ProjectSummary[]): PeriodData {
   const corrections = scanUserCorrections(projects)
@@ -1423,7 +1506,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   // These are all derivable only from surviving sessions (estimated-cost markers,
   // unpriced-model detection, per-turn workflow intelligence), so they describe
   // the live population, a subset of the carried headline.
-  const scanData = buildPeriodData(periodInfo.label, liveProjects)
+  const scanData = buildPeriodDataOf(periodInfo.label, liveProjects)
   data.estimatedCostUSD = scanData.estimatedCostUSD
   data.costBasis = scanData.costBasis
   data.unpricedModels = scanData.unpricedModels
