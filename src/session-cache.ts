@@ -1270,7 +1270,9 @@ export function emptyCache(): SessionCache {
  *  `complete` of its own inherits the whole-cache flag, which is what keeps a
  *  cache written before per-provider stamps (and one an unscoped scan wrote)
  *  reading exactly as it did. */
-export function isCacheComplete(cache: SessionCache, providerFilter?: string, sinceMs?: number): boolean {
+type Completeness = { complete?: boolean; providers: Record<string, { complete?: boolean; completeFrom?: number }> }
+
+export function isCacheComplete(cache: Completeness, providerFilter?: string, sinceMs?: number): boolean {
   const sectionComplete = (provider: string): boolean => {
     const section = cache.providers[provider]
     if ((section?.complete ?? cache.complete) !== true) return false
@@ -1317,6 +1319,12 @@ export function markProviderComplete(cache: SessionCache, provider: string, comp
  *  hydration through `isCacheComplete` on its own. */
 export async function isColdCacheOnDisk(): Promise<boolean> {
   return (await readEnvelope(sessionCacheDir()))?.complete !== true
+}
+
+/** `isCacheComplete` for one request, read from the envelope before any load. */
+export async function isCacheCompleteOnDisk(providerFilter?: string, sinceMs?: number): Promise<boolean> {
+  const envelope = await readEnvelope(sessionCacheDir())
+  return !!envelope && isCacheComplete(envelope, providerFilter, sinceMs)
 }
 
 function isNum(v: unknown): v is number {

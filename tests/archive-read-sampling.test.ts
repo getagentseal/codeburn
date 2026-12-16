@@ -149,6 +149,15 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('m', 10, now)))
   const tamper = `
+    if (process.argv[2] === 'serve') {
+      // This test follows the archive path, so the helper never sees its session cache as complete.
+      const { syncBuiltinESMExports } = await import('node:module')
+      const promises = process.getBuiltinModule('fs/promises')
+      const readFile = promises.readFile
+      promises.readFile = (path, ...rest) => String(path).endsWith('envelope.json')
+        ? Promise.reject(Object.assign(new Error('cold'), { code: 'ENOENT' })) : readFile(path, ...rest)
+      syncBuiltinESMExports()
+    }
     if (process.argv[2] === 'status') {
       const log = console.log
       console.log = value => {

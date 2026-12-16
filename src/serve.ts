@@ -1218,9 +1218,12 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       const memoKey = outputMemoKey(request.args)
       const memoHit = outputMemo.get(memoKey)
       if (shadow.readEnabled && request.args[0] === 'status' && !normalPeriods.has(memoKey)) {
-        // A warm session cache answers as fast as the archive, without a second copy of the history.
-        const { isColdCacheOnDisk } = await import('./session-cache.js')
-        if (!await isColdCacheOnDisk()) normalPeriods.add(memoKey)
+        // A session cache complete for the request answers as fast as the archive, without a second copy of the history.
+        const { isCacheCompleteOnDisk } = await import('./session-cache.js')
+        let since: number | undefined
+        const custom = ['--day', '--from', '--to', '--days'].some(flag => readServeOption(request.args, flag) !== undefined)
+        try { since = custom ? undefined : getDateRange(readServeOption(request.args, '--period') ?? 'today').range.start.getTime() } catch { since = undefined }
+        if (await isCacheCompleteOnDisk(readServeOption(request.args, '--provider'), since)) normalPeriods.add(memoKey)
       }
       shadow.normal = shadow.readEnabled && request.args[0] === 'status' && normalPeriods.has(memoKey)
       const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback && !shadow.normal
