@@ -10,12 +10,13 @@ import { archivePath, openSqlite, openWriter } from '../src/archive/database.js'
 import { getConfigFilePath } from '../src/config.js'
 import { toDateString } from '../src/daily-cache.js'
 import { CACHE_SCHEMA_VERSION } from '../src/models.js'
-import { readShadowStatus } from '../src/shadow/stats.js'
+import { archiveChangeNumber } from '../src/shadow/memo.js'
+import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
 import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
-async function requests(enabled: boolean, queries: string[][], clock: number, configOverrides = {}) {
+async function requests(enabled: boolean, queries: string[][], clock: number, configOverrides = {}, between?: (index: number) => Promise<void>) {
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: enabled, ...configOverrides }))
@@ -59,6 +60,7 @@ async function requests(enabled: boolean, queries: string[][], clock: number, co
       do { frame = await next() } while ('progress' in frame)
       expect(frame, log).toMatchObject({ ok: true, id })
       outputs.push(frame.output)
+      await between?.(index)
     }
   } finally {
     child.stdin.end()
@@ -224,4 +226,39 @@ it('answers each poll while another process holds the archive exclusively, as co
     db.exec('ROLLBACK')
     db.close()
   }
+}, 30_000)
+
+it('reads the archive again on the next request after one read met a brief lock', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('a', now), reply('a', 31, now)))
+  expect((await buildArchive()).complete).toBe(true)
+  // The helper's own build would move the archive; this test is about a lock with nothing committed.
+  recordBuild({ time: now, seconds: 0, filesRead: 1, complete: true })
+  const queries = ['week', '30days', 'month'].map(period => ['--provider', 'all', '--period', period])
+  const clock = Date.now()
+  const normal = await requests(false, queries, clock)
+  const change = archiveChangeNumber()
+  const before = change()
+  let db: ReturnType<typeof openSqlite> | undefined
+  const release = () => {
+    db?.exec('ROLLBACK')
+    db?.close()
+    db = undefined
+  }
+  try {
+    // Held for the second read only, after the helper found the archive ready.
+    const actual = await requests(true, queries, clock, {}, async index => {
+      if (index === 0) {
+        db = openSqlite(archivePath(), false)
+        db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE state SET complete=complete")
+      } else if (index === 1) {
+        release()
+        // Long enough for the helper's readiness check, which runs between requests.
+        await new Promise(resolve => setTimeout(resolve, 1500))
+      }
+    })
+    expect(actual.outputs).toEqual(normal.outputs)
+    expect(change()).toBe(before)
+    expect(readShadowStatus().read).toMatchObject({ answered: 2, fallbacksByReason: { 'archive-unavailable': 1 } })
+  } finally { release() }
 }, 30_000)

@@ -991,6 +991,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const answers = archiveAnswerer()
   const fallback = fallbackMaintenance(shadow, run => { queue = queue.then(run) })
   let checkedChange: number | undefined | null = null
+  let unavailableAt: number | undefined
+  let unavailable = 0
   let archiveReadinessTimer: ReturnType<typeof setTimeout> | undefined
 
   const checkArchiveReadiness = async (settings?: CodeburnConfig): Promise<void> => {
@@ -1525,7 +1527,12 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
           // Any future debounce must either be bypassed in serve too or
           // surface a count like `deferredFiles` for this gate.
           if (reading && shadow.readFallback) {
-            checkedChange = change
+            // A read that met a lock says archive-unavailable, as a broken archive does. The readiness
+            // check tells them apart, so it decides instead of a pin until the archive next changes.
+            // The same failure three times at one change is not a lock.
+            unavailable = shadow.readFallback === 'archive-unavailable' && unavailableAt === change ? unavailable + 1 : 1
+            unavailableAt = change
+            checkedChange = shadow.readFallback === 'archive-unavailable' && unavailable < 3 ? null : change
             outputMemo.clear()
             poller.stop()
           }
