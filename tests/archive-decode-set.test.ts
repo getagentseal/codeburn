@@ -1,4 +1,4 @@
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
@@ -73,4 +73,28 @@ it('decodes both copies of a session id when one is in the PR set', async () => 
   mkdirSync(dirname(copy), { recursive: true })
   writeFileSync(copy, jsonl(said('twin', 'c', 'other half', at(1, 9), repo), answered('twin', 'c1', at(1, 9, 1), repo)))
   await equalAll()
+})
+
+it('sums a moved session again when its folders regroup into the same first run and run count', async () => {
+  await loadPricing()
+  const repo = join(process.env.HOME!, 'work', 'repo')
+  const [b, c] = [join(repo, 'b'), join(repo, 'c')]
+  for (const dir of [join(repo, '.git'), join(b, '.git'), c]) mkdirSync(dir, { recursive: true })
+  const moved = file('moved')
+  writeFileSync(moved, jsonl(
+    said('moved', 'a', 'start here', at(3, 9), repo), answered('moved', 'a1', at(3, 9, 1), repo),
+    said('moved', 'b', 'now in b', at(3, 10), b), answered('moved', 'b1', at(3, 10, 1), b),
+    said('moved', 'c', 'now in c', at(3, 11), c), { ...answered('moved', 'c1', at(3, 11, 1), c), message: { ...reply('c1', 90, at(3, 11, 1)).message } },
+  ))
+  utimesSync(moved, new Date(at(1, 20)), new Date(at(1, 20)))
+  expect((await buildArchive()).complete).toBe(true)
+  const week = async () => {
+    const { expected, actual } = await payloadPair(shapes.claude, 'week')
+    expect(actual).toEqual(expected)
+  }
+  await week()
+  // b joins the repo and c becomes its own checkout: the repo's runs are again two, starting at the same run.
+  rmSync(join(b, '.git'), { recursive: true })
+  mkdirSync(join(c, '.git'))
+  await week()
 })
