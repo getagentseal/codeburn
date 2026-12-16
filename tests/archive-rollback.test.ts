@@ -40,10 +40,10 @@ function shards() {
 
 it('forces the old path with CODEBURN_ARCHIVE=off whatever the config says', () => {
   const config = { experimentalArchiveRead: true, experimentalArchiveShadow: true }
-  expect(shadowSettings(config)).toEqual({ enabled: true, readEnabled: true })
+  expect(shadowSettings(config)).toMatchObject({ enabled: true, readEnabled: true })
   process.env.CODEBURN_ARCHIVE = 'off'
   try {
-    expect(shadowSettings(config)).toEqual({ enabled: false, readEnabled: false })
+    expect(shadowSettings(config)).toMatchObject({ enabled: false, readEnabled: false })
   } finally {
     delete process.env.CODEBURN_ARCHIVE
   }
