@@ -1,17 +1,23 @@
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
+import { compactArchive } from '../src/archive/compact.js'
 import { archivePath, openSqlite, readSnapshot } from '../src/archive/database.js'
 import { days } from '../src/archive/queries.js'
 import { SCHEMA_VERSION } from '../src/archive/schema.js'
 import { archiveReadiness } from '../src/archive/status.js'
 import { verify } from '../src/archive/verify.js'
 import { loadPricing } from '../src/models.js'
-import { archiveFixture } from './fixtures/archive.js'
+import { withArchiveRead } from '../src/parser.js'
+import { readShadowStatus } from '../src/shadow/stats.js'
+import { archiveFixture, cli } from './fixtures/archive.js'
 import { schemaLogs } from './fixtures/archive-schemas/logs.js'
 import { payloadPair, periods, shapes } from './helpers/menubar-equality.js'
+import { configure, menubarArgs, startServe } from './helpers/serve-client.js'
 
 const file = archiveFixture()
 // The fixtures were built in UTC; their stored days are UTC days.
@@ -157,4 +163,50 @@ it.each(fixtures)('upgrades a %s archive once, then answers like a fresh build a
   const [freshGrown, freshGrownDays] = await fresh(async () => [await answers(), range()] as const)
   expect(grown).toEqual(freshGrown)
   expect(range()).toEqual(freshGrownDays)
+}, 120_000)
+
+it('leaves an archive a newer CodeBurn wrote as it is, declines to read it and answers from the old path', async () => {
+  await loadPricing()
+  writeLogs(1)
+  writeLogs(2)
+  expect((await buildArchive()).complete).toBe(true)
+  const path = archivePath()
+  // A newer build that stopped before it closed keeps its last commit only in the WAL.
+  const newer = spawnSync(process.execPath, ['-e', `
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(${JSON.stringify(path)})
+    db.exec('PRAGMA wal_autocheckpoint = 0; CREATE TABLE later (x); INSERT INTO later VALUES (1); PRAGMA user_version = ${SCHEMA_VERSION + 1}')
+    process.exit(0)
+  `], { encoding: 'utf8' })
+  expect(newer.status, newer.stderr).toBe(0)
+  // The shared-memory index is rebuilt by any reader; the files that hold data must not change.
+  const files = () => Object.fromEntries(readdirSync(dirname(path)).filter(name => /^archive\.sqlite(-wal|\.frames.*)?$/.test(name))
+    .map(name => [name, createHash('sha256').update(readFileSync(join(dirname(path), name))).digest('hex')]))
+  const before = files()
+  expect(Object.keys(before).sort()).toEqual(['archive.sqlite', 'archive.sqlite-wal', 'archive.sqlite.frames'])
+
+  await expect(buildArchive()).rejects.toThrow(/newer/)
+  expect(files()).toEqual(before)
+  const command = cli('archive', 'build', '--provider', 'claude', '--format', 'json')
+  expect(command.status).toBe(1)
+  expect(command.stderr).toMatch(/newer/)
+  expect(cli('archive', 'verify', '--format', 'json').status).toBe(1)
+  expect(() => compactArchive(path)).toThrow(/newer/)
+  expect(() => readSnapshot(path, db => archiveReadiness(db, true), 0)).toThrow(/newer/)
+  expect(await withArchiveRead(async () => 1, true)).toEqual({ reason: 'archive-unavailable' })
+  expect(files()).toEqual(before)
+
+  configure({ experimentalArchiveRead: true })
+  const normal = cli(...menubarArgs('lifetime'))
+  expect(normal.status, normal.stderr).toBe(0)
+  const serve = await startServe()
+  try {
+    const { output } = await serve.request(menubarArgs('lifetime'))
+    expect(output.current).toMatchObject({ calls: 7, cost: JSON.parse(normal.stdout).current.cost })
+    // The helper starts a build for the declined read; it stops at the schema check.
+    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.error).toBeTruthy(), { timeout: 20_000 })
+    expect((await serve.request(menubarArgs('lifetime'))).output.current).toMatchObject({ calls: 7 })
+  } finally { await serve.close() }
+  expect(files()).toEqual(before)
+  expect(readShadowStatus().read.answered).toBe(0)
 }, 120_000)

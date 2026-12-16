@@ -95,8 +95,22 @@ export function keepPrivate(path: string) {
   }
 }
 
+/// A connection that may write checkpoints the WAL into the database when it
+/// closes, so an archive a newer CodeBurn wrote is refused before one opens.
+function refuseNewer(path: string) {
+  if (path === ':memory:' || !statSync(path, { throwIfNoEntry: false })?.size) return
+  const db = openSqlite(path, true)
+  try {
+    const version = Number(db.prepare('PRAGMA user_version').get()!.user_version)
+    if (version > SCHEMA_VERSION) throw new Error(`Archive schema is newer than this CodeBurn version: ${version}`)
+  } finally {
+    db.close()
+  }
+}
+
 /** Compaction turns off foreign keys: none of the fact tables index frame ids, so it checks references once per table instead. */
 export function openWriter(path: string, foreignKeys = true) {
+  refuseNewer(path)
   if (path !== ':memory:') keepPrivate(path)
   const db = openSqlite(path, false)
   try {
