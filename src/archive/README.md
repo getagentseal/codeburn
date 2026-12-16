@@ -202,8 +202,11 @@ line from the same logged record (Claude's `uuid`). Frames whose lines the
 log no longer has are marked `superseded = 2` and kept. A reread of the
 same, only grown, file for a newer filter marks the old frames
 `superseded = 3`; they are always dropped, so lines an older redactor left
-are not kept once the newer filter has stored them. Deleted rows are
-zeroed. Kept frames are
+are not kept once the newer filter has stored them. After a filter version
+bump compaction runs at once, whatever it frees. Kept frames an older filter
+wrote are stored again under the current redactor, line for line, with their
+blobs and status copies; their other rules stay as written. Deleted rows are
+zeroed, and every frame file is created 0600. Kept frames are
 copied in id order to `archive.sqlite.frames.<generation + 1>`, flushed,
 and the commit that deletes the dropped rows and moves the offsets also
 switches the generation. The frame file is never changed in place, so a

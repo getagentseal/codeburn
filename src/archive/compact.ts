@@ -7,7 +7,8 @@ import { adapters, type ArchiveAdapter } from './adapter.js'
 import { openWriter, rows } from './database.js'
 import { FrameReader, frameGeneration, framePath, invalidLocations, removeStaleFrameFiles } from './frame-file.js'
 import { factTables, type FrameRow } from './schema.js'
-import { decompress } from './codec.js'
+import { compression, decompress, FrameEncoder } from './codec.js'
+import { redactStored } from './filter.js'
 import { encodeStatus, storedRecord } from './projection.js'
 
 export type CompactOptions = {
@@ -24,6 +25,8 @@ export type CompactResult = {
   framesReclaimed: number
   bytesReclaimed: number
   framesKept: number
+  /** Kept frames an older filter wrote, stored again under the current redactor. */
+  framesRedacted: number
   vacuumed: boolean
   skipped: string[]
   before: ArchiveSizes
@@ -161,8 +164,58 @@ function unlinkQuietly(path: string) {
   }
 }
 
+const currentFilter = (provider: string) =>
+  `(CASE ${provider} ${adapters.map(adapter => `WHEN '${adapter.provider}' THEN ${adapter.filterVersion}`).join(' ')} END)`
+
+/**
+ * Applies the current redactor to kept frames an older filter wrote: their lines, the
+ * blobs those lines point at, and their status copies. Returns the new frame data and
+ * the blobs that were replaced by a redacted copy.
+ */
+function redactKept(db: DatabaseSync, path: string, generation: number, ids: Set<number>) {
+  const frames = new Map<number, Buffer>()
+  const replaced = new Set<string>()
+  if (!ids.size) return { frames, blobs: replaced }
+  const read = db.prepare(`SELECT f.id, f.compression, f.file_offset, f.file_bytes, f.status, ${currentFilter('s.provider')} AS version
+    FROM frames f JOIN sources s ON s.id=f.source_id WHERE f.id=$id`)
+  const blob = db.prepare('SELECT data FROM blobs WHERE hash=$hash')
+  const insert = db.prepare('INSERT OR IGNORE INTO blobs (hash, data) VALUES ($hash, $data)')
+  const update = db.prepare(`UPDATE frames SET file_bytes=$bytes, compression=$compression, filter_version=$version, status=$status WHERE id=$id`)
+  const redactBlob = (ref: Record<string, unknown>) => {
+    const data = blob.get({ hash: ref.sha256 as string })?.data
+    if (typeof data !== 'string') return ref
+    const next = redactStored(data)
+    if (next === data) return ref
+    const digest = hash('sha256', next)
+    insert.run({ hash: digest, data: next })
+    replaced.add(ref.sha256 as string)
+    return { ...ref, sha256: digest, bytes: Buffer.byteLength(next) }
+  }
+  const reader = new FrameReader(path, generation)
+  try {
+    for (const id of ids) {
+      const frame = read.get({ id }) as unknown as FrameRow & { status: string | Uint8Array | null; version: number }
+      const encoder = new FrameEncoder()
+      for (const line of reader.lines(frame)) encoder.add(redactStored(line, redactBlob))
+      const data = encoder.finish()
+      let status = frame.status
+      if (status !== null) {
+        const text = typeof status === 'string' ? status : decompress(status, frame.compression).toString('utf8')
+        const next = redactStored(text)
+        status = next === text && typeof status === 'string' ? status : encodeStatus(JSON.parse(next) as Parameters<typeof encodeStatus>[0])
+      }
+      update.run({ id, bytes: data.length, compression, version: Number(frame.version), status })
+      frames.set(id, data)
+    }
+  } finally {
+    reader.close()
+  }
+  return { frames, blobs: replaced }
+}
+
 /** Copies the frames that stay into the next generation's file, in id order, and returns their new offsets. */
-function rewrite(db: DatabaseSync, path: string, generation: number, drop: Set<number>) {
+function rewrite(db: DatabaseSync, path: string, generation: number, drop: Set<number>,
+  replaced = new Map<number, Buffer>(), replacedBlobs = new Set<string>()) {
   const target = framePath(path, generation + 1)
   const input = openSync(framePath(path, generation), 'r')
   // A file left by an interrupted compaction is not referenced yet. It is replaced, not
@@ -172,16 +225,24 @@ function rewrite(db: DatabaseSync, path: string, generation: number, drop: Set<n
   const moved: [number, number][] = []
   try {
     let end = 0
-    for (const row of rows(db.prepare('SELECT id, file_offset, file_bytes FROM frames ORDER BY id'))) {
+    for (const row of rows(db.prepare('SELECT id, file_offset, file_bytes, compression FROM frames ORDER BY id'))) {
       const id = Number(row.id)
       if (drop.has(id)) continue
-      const bytes = Number(row.file_bytes)
-      const data = Buffer.allocUnsafe(bytes)
-      for (let offset = 0; offset < bytes;) {
-        const n = readSync(input, data, offset, bytes - offset, Number(row.file_offset) + offset)
-        if (!n) throw new Error('Truncated archive frame')
-        offset += n
+      let data = replaced.get(id)
+      if (!data) {
+        data = Buffer.allocUnsafe(Number(row.file_bytes))
+        for (let offset = 0; offset < data.length;) {
+          const n = readSync(input, data, offset, data.length - offset, Number(row.file_offset) + offset)
+          if (!n) throw new Error('Truncated archive frame')
+          offset += n
+        }
+        // A blob replaced by its redacted copy stays while any other stored line points at it.
+        if (replacedBlobs.size && data.length) {
+          const text = decompress(data, row.compression as 'zstd' | 'gzip').toString('utf8')
+          for (const blob of replacedBlobs) if (text.includes(blob)) replacedBlobs.delete(blob)
+        }
       }
+      const bytes = data.length
       for (let offset = 0; offset < bytes;) {
         const n = writeSync(output, data, offset, bytes - offset, end + offset)
         if (!n) throw new Error('Failed to write archive frame')
@@ -191,6 +252,8 @@ function rewrite(db: DatabaseSync, path: string, generation: number, drop: Set<n
       end += bytes
     }
     fsyncSync(output)
+    const remove = db.prepare('DELETE FROM blobs WHERE hash=$hash')
+    for (const hash of replacedBlobs) remove.run({ hash })
   } catch (error) {
     closeSync(output)
     unlinkQuietly(target)
@@ -216,6 +279,7 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
   let framesReclaimed = 0
   let bytesReclaimed = 0
   let framesKept = 0
+  let framesRedacted = 0
   let vacuumed = false
   let before: ArchiveSizes | undefined
   try {
@@ -230,9 +294,14 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
       sharing.close()
     }
     const pending = Number(db.prepare('SELECT coalesce(sum(file_bytes), 0) AS n FROM frames WHERE superseded IN (1, 3)').get()!.n)
-    if (pending && pending >= minReclaimBytes) {
+    // Frames a newer filter replaced may hold lines an older redactor missed: they go at once.
+    const bumped = !!db.prepare(`SELECT 1 FROM frames f JOIN sources s ON s.id=f.source_id
+      WHERE f.superseded IN (1, 3) AND f.filter_version < ${currentFilter('s.provider')} LIMIT 1`).get()
+    const minimum = bumped ? 0 : minReclaimBytes
+    let drop = new Set<number>()
+    let reclaim = 0
+    if (pending && pending >= minimum) {
       const reader = new FrameReader(path, generation)
-      let drop: Set<number>
       try {
         const checked = reclaimable(db, reader)
         drop = checked.drop
@@ -240,34 +309,41 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
       } finally {
         reader.close()
       }
-      const reclaim = Number(db.prepare(`SELECT coalesce(sum(file_bytes), 0) AS n FROM frames
+      reclaim = Number(db.prepare(`SELECT coalesce(sum(file_bytes), 0) AS n FROM frames
         WHERE id IN (SELECT value FROM json_each($ids))`).get({ ids: JSON.stringify([...drop]) })!.n)
-      if (!drop.size || reclaim < minReclaimBytes) {
-        if (framesKept) skipped.push('superseded frames hold lines the active frames lack')
-      } else {
-        db.exec('CREATE TEMP TABLE dropped_frames (id INTEGER PRIMARY KEY)')
-        const dropped = db.prepare('INSERT INTO dropped_frames (id) VALUES ($id)')
-        for (const id of drop) dropped.run({ id })
-        for (const table of [...factTables, 'line_ranges']) {
-          if (db.prepare(`SELECT 1 FROM ${table} WHERE frame_id IN (SELECT id FROM dropped_frames) LIMIT 1`).get()) {
-            throw new Error(`A superseded frame still has ${table} rows`)
-          }
+    }
+    // Kept frames stay, but under the current redactor.
+    const redo = new Set(db.prepare(`SELECT f.id FROM frames f JOIN sources s ON s.id=f.source_id
+      WHERE f.superseded=2 AND f.filter_version < ${currentFilter('s.provider')}`).all().map(row => Number(row.id)))
+    const reclaiming = drop.size > 0 && reclaim >= minimum
+    if (!reclaiming && !redo.size) {
+      if (framesKept) skipped.push('superseded frames hold lines the active frames lack')
+    } else {
+      if (!reclaiming) drop = new Set()
+      db.exec('CREATE TEMP TABLE dropped_frames (id INTEGER PRIMARY KEY)')
+      const dropped = db.prepare('INSERT INTO dropped_frames (id) VALUES ($id)')
+      for (const id of drop) dropped.run({ id })
+      for (const table of [...factTables, 'line_ranges']) {
+        if (db.prepare(`SELECT 1 FROM ${table} WHERE frame_id IN (SELECT id FROM dropped_frames) LIMIT 1`).get()) {
+          throw new Error(`A superseded frame still has ${table} rows`)
         }
-        const moved = rewrite(db, path, generation, drop)
-        // Dropped frames may hold lines an older filter left unredacted; their pages are zeroed, not just freed.
-        db.exec('PRAGMA secure_delete = ON')
-        db.exec('DELETE FROM frames WHERE id IN (SELECT id FROM dropped_frames); DROP TABLE dropped_frames')
-        const move = db.prepare('UPDATE frames SET file_offset=$offset WHERE id=$id')
-        for (const [id, offset] of moved) move.run({ id, offset })
-        db.prepare('UPDATE frame_file SET generation=$generation WHERE id=1').run({ generation: generation + 1 })
-        if (invalidLocations(db, 'main')) throw new Error('Invalid archive file offsets after compaction')
-        framesReclaimed = drop.size
-        bytesReclaimed = reclaim
-        generation++
       }
+      // Dropped frames and replaced blobs may hold lines an older filter left unredacted; their pages are zeroed, not just freed.
+      db.exec('PRAGMA secure_delete = ON')
+      const redone = redactKept(db, path, generation, redo)
+      const moved = rewrite(db, path, generation, drop, redone.frames, redone.blobs)
+      db.exec('DELETE FROM frames WHERE id IN (SELECT id FROM dropped_frames); DROP TABLE dropped_frames')
+      const move = db.prepare('UPDATE frames SET file_offset=$offset WHERE id=$id')
+      for (const [id, offset] of moved) move.run({ id, offset })
+      db.prepare('UPDATE frame_file SET generation=$generation WHERE id=1').run({ generation: generation + 1 })
+      if (invalidLocations(db, 'main')) throw new Error('Invalid archive file offsets after compaction')
+      framesReclaimed = drop.size
+      bytesReclaimed = reclaim
+      framesRedacted = redo.size
+      generation++
     }
     db.exec('COMMIT')
-    if (framesReclaimed) removeStaleFrameFiles(path, generation)
+    if (framesReclaimed || framesRedacted) removeStaleFrameFiles(path, generation)
     const page = Number(db.prepare('PRAGMA page_size').get()!.page_size)
     const free = Number(db.prepare('PRAGMA freelist_count').get()!.freelist_count) * page
     const total = Number(db.prepare('PRAGMA page_count').get()!.page_count) * page
@@ -281,8 +357,8 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
       }
     }
     // An idle build must leave the files alone: readers key their resident answers on them.
-    if (framesReclaimed || shared.frames || vacuumed) db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    return { statusFramesShared: shared.frames, statusBytesSaved: shared.bytes, framesReclaimed, bytesReclaimed, framesKept, vacuumed, skipped, before, after: archiveSizes(path, generation) }
+    if (framesReclaimed || framesRedacted || shared.frames || vacuumed) db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    return { statusFramesShared: shared.frames, statusBytesSaved: shared.bytes, framesReclaimed, bytesReclaimed, framesKept, framesRedacted, vacuumed, skipped, before, after: archiveSizes(path, generation) }
   } catch (error) {
     try { db.exec('ROLLBACK') } catch { /* already committed */ }
     throw error

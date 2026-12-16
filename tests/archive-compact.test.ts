@@ -1,16 +1,17 @@
 import { spawnSync } from 'node:child_process'
 import { hash, randomBytes } from 'node:crypto'
-import fs, { readdirSync, statSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { expect, it } from 'vitest'
+import zlib from 'node:zlib'
+import { beforeEach, expect, it, vi } from 'vitest'
 import { defaultAdapter } from '../src/archive/adapter.js'
 import { buildArchive } from '../src/archive/build.js'
-import { compactArchive } from '../src/archive/compact.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
 import { FrameReader, frameGeneration, framePath } from '../src/archive/frame-file.js'
 import { show } from '../src/archive/queries.js'
+import type { FrameRow } from '../src/archive/schema.js'
 import { verify } from '../src/archive/verify.js'
 import { archiveChangeNumber } from '../src/shadow/memo.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
@@ -86,6 +87,19 @@ function frameFiles() {
   return readdirSync(dirname(path)).filter(name => name.includes('.frames')).sort()
 }
 
+// A build compacts right after a filter version bump; most tests hold that back to compact by hand.
+const hold = vi.hoisted(() => ({ compaction: false }))
+vi.mock('../src/archive/compact.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/archive/compact.js')>()
+  return { ...actual, compactArchive: (...args: Parameters<typeof actual.compactArchive>) => hold.compaction ? null : actual.compactArchive(...args) }
+})
+
+const { compactArchive } = await vi.importActual<typeof import('../src/archive/compact.js')>('../src/archive/compact.js')
+
+beforeEach(() => {
+  hold.compaction = true
+})
+
 async function reread() {
   edit('UPDATE frames SET filter_version=filter_version-1')
   const built = await buildArchive()
@@ -158,6 +172,7 @@ function killAt(point: string) {
     import fs from 'node:fs'
     import { syncBuiltinESMExports } from 'node:module'
     import { DatabaseSync } from 'node:sqlite'
+import zlib from 'node:zlib'
     const point = process.argv[1]
     const { openSync, writeSync, fsyncSync, unlinkSync } = fs
     const kill = () => {
@@ -309,6 +324,7 @@ it('vacuums the pages superseded frames held', async () => {
 })
 
 it('leaves the archive files alone when a background step has nothing to do', async () => {
+  hold.compaction = false
   const step = { ...defaultAdapter, newestFirst: true }
   writeFileSync(file(), jsonl(first, next))
   await buildArchive(Infinity, step)
@@ -354,4 +370,73 @@ it('leaves no readable trace of a dropped frame, and writes the new frame file p
   expect(raw()).toBe(false)
   expect(statSync(framePath(archivePath(), 1)).mode & 0o777).toBe(0o600)
   healthy()
+})
+
+const token = 'ghp_' + 'b'.repeat(36)
+
+/** Stands in for a frame an older redactor wrote: the last frame's lines and status hold the token again. */
+function unredactLastFrame() {
+  const path = archivePath()
+  const db = new DatabaseSync(path)
+  try {
+    const frame = db.prepare('SELECT * FROM frames ORDER BY id DESC LIMIT 1').get() as never as FrameRow & { id: number; status: string }
+    const reader = new FrameReader(path, frameGeneration(db))
+    const lines = reader.lines(frame).map(line => line.replaceAll('[redacted:github]', token))
+    reader.close()
+    const data = zlib.zstdCompressSync(Buffer.from(lines.join('\n') + '\n'))
+    const fd = fs.openSync(framePath(path, frameGeneration(db)), 'r+')
+    fs.ftruncateSync(fd, frame.file_offset)
+    fs.writeSync(fd, data, 0, data.length, frame.file_offset)
+    fs.closeSync(fd)
+    db.prepare(`UPDATE frames SET file_bytes=$bytes, compression='zstd', filter_version=filter_version-1, status=$status WHERE id=$id`)
+      .run({ id: frame.id, bytes: data.length, status: JSON.stringify([{ entry: { type: 'user', text: token } }]) })
+    return lines.length
+  } finally {
+    db.close()
+  }
+}
+
+it('stores a kept frame an older redactor wrote under the current one, line for line', async () => {
+  writeFileSync(file('gone'), jsonl({ ...prompt('secret'), sessionId: 'other', message: { role: 'user', content: `use ${token} here` } }))
+  await buildArchive()
+  const count = unredactLastFrame()
+  hold.compaction = false
+  // The log was replaced and no longer has the line, so its frame is kept.
+  fs.rmSync(file('gone'))
+  writeFileSync(file('gone'), jsonl({ ...prompt('later'), sessionId: 'other' }, reply('more')))
+  await buildArchive(Infinity)
+  const kept = () => readSnapshot(archivePath(), db => {
+    const frame = db.prepare('SELECT * FROM frames WHERE superseded=2').get() as never as FrameRow & { status: string }
+    const reader = new FrameReader(archivePath(), frameGeneration(db))
+    try {
+      return { lines: reader.lines(frame), status: String(frame.status) }
+    } finally {
+      reader.close()
+    }
+  })
+  expect(kept().lines).toHaveLength(count)
+  expect(kept().lines.join('')).not.toContain(token)
+  expect(kept().lines.join('')).toContain('[redacted:github]')
+  expect(kept().status).not.toContain(token)
+  healthy()
+})
+
+it('compacts right after a filter version bump, however few bytes it frees', async () => {
+  hold.compaction = false
+  writeFileSync(file(), jsonl(first, next))
+  await buildArchive()
+  edit('UPDATE frames SET filter_version=filter_version-1')
+  expect((await buildArchive()).compaction).toMatchObject({ framesReclaimed: 1 })
+  expect(readSnapshot(archivePath(), db => db.prepare('SELECT count(*) AS n FROM frames WHERE superseded<>0').get()!.n)).toBe(0)
+})
+
+it('keeps every frame file of the archive private', async () => {
+  writeFileSync(file(), jsonl(first, next))
+  await buildArchive()
+  await reread()
+  compactArchive(archivePath(), force)
+  chmodSync(framePath(archivePath(), 1), 0o644)
+  writeFileSync(file('later'), jsonl({ ...prompt('later'), sessionId: 'other' }))
+  await buildArchive()
+  expect(statSync(framePath(archivePath(), 1)).mode & 0o777).toBe(0o600)
 })

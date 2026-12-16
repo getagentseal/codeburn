@@ -121,5 +121,5 @@ export async function buildArchive(
   } catch (error) {
     compaction = { error: (error as Error).message }
   }
-  return compaction && ('error' in compaction || compaction.framesReclaimed || compaction.statusFramesShared || compaction.vacuumed) ? { ...built, compaction } : built
+  return compaction && ('error' in compaction || compaction.framesReclaimed || compaction.framesRedacted || compaction.statusFramesShared || compaction.vacuumed) ? { ...built, compaction } : built
 }
