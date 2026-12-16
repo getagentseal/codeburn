@@ -91,7 +91,7 @@ it('matches every menu period and desktop overview from the first request while 
   appendFileSync(file('b'), jsonl(reply('live', 77, now)))
   const queries = ['today', 'week', '30days', 'month', 'all', 'lifetime'].map(period => ['--provider', 'all', '--period', period])
   queries.push(['--provider', 'claude', '--day', day], ['--period', 'week', '--no-pull-requests'])
-  queries.push(['--days', day + ',' + toDateString(new Date())], ['json'])
+  queries.push(['--days', day + ',' + toDateString(new Date())])
   const clock = Date.now()
   const normal = await requests(false, queries, clock)
   expect(normal.offsets).toContain(0)
@@ -158,7 +158,8 @@ it('matches project, tool, category and model breakdowns on both sides of midnig
   ]
   const normal = await requests(false, queries, clock)
   const actual = await requests(true, queries, clock)
-  expect(readShadowStatus().read).toMatchObject({ answered: queries.length, fallbacksByReason: {} })
+  // The project-filtered status is not a proven shape, so it stays on the normal path (serveRoute).
+  expect(readShadowStatus().read).toMatchObject({ answered: queries.length - 1, fallbacksByReason: {} })
   expect(JSON.parse(normal.outputs[0]).current.calls).toBe(2)
   expect(JSON.parse(normal.outputs[1]).current.calls).toBe(1)
   for (const [i, output] of actual.outputs.entries()) {

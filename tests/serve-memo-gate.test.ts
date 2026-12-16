@@ -95,7 +95,7 @@ describe('serveRoute', () => {
     expect(serveRoute([...menubar, '--provider', 'codex', '--period', 'week', '--no-pull-requests'])).toBe('normal')
   })
 
-  it('keeps shapes not yet proven on the archive child', () => {
+  it('reads turns in the archive child for the config and day-list shapes', () => {
     expect(serveRoute([...menubar, '--provider', 'all', '--days', '2026-12-01,2026-12-03'])).toBe('archive-child')
     expect(serveRoute([...menubar, '--provider', 'all', '--claude-config-source', 'abc'])).toBe('archive-child')
   })

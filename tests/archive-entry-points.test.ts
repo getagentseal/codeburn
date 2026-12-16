@@ -1,0 +1,66 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { serveRoute } from '../src/serve.js'
+
+// Which ways in read the archive in this release. Only a served status in a
+// shape the real-data equality matrix proves reads it; everything else stays
+// on the normal path. A new way in must be added here on purpose.
+const menubar = ['status', '--format', 'menubar-json', '--no-optimize', '--no-timeline']
+
+describe('served status routing', () => {
+  it.each([
+    ...['today', 'week', '30days', 'month', 'all', 'lifetime'].map(period => [[...menubar, '--provider', 'all', '--period', period], 'archive-in-process']),
+    [[...menubar, '--provider', 'claude', '--period=week'], 'archive-in-process'],
+    [[...menubar, '--scope', 'combined', '--period', 'month'], 'archive-in-process'],
+    [['status', '--format', 'menubar-json', '--period', 'all', '--no-timeline', '--no-optimize', '--no-pull-requests'], 'archive-in-process'],
+    [[...menubar, '--provider', 'all', '--day', '2026-12-01'], 'archive-in-process'],
+    [[...menubar, '--provider', 'all', '--days', '2026-12-01,2026-12-03'], 'archive-child'],
+    [[...menubar, '--provider', 'all', '--claude-config-source', 'abc'], 'archive-child'],
+  ] as [string[], string][])('reads the archive for the proven shape %j', (args, route) => {
+    expect(serveRoute(args)).toBe(route)
+  })
+
+  it.each([
+    [['status']],
+    [['status', '--format', 'terminal', '--period', 'week']],
+    [['status', '--format', 'json']],
+    [['status', '--format', 'menubar-json', '--provider', 'all', '--no-optimize']],
+    [['status', '--format', 'menubar-json', '--provider', 'all', '--no-timeline']],
+    [[...menubar, '--provider', 'codex']],
+    [[...menubar, '--provider', 'all', '--period', 'yesterday']],
+    [[...menubar, '--provider', 'all', '--project', 'app']],
+    [[...menubar, '--provider', 'all', '--exclude', 'app']],
+    [[...menubar, '--from', '2026-12-01', '--to', '2026-12-03', '--no-pull-requests']],
+    [[...menubar, '--to', '2026-12-03']],
+    [[...menubar, '--scope', 'combined', '--combined-details']],
+  ])('keeps the unproven shape %j on the normal path', args => {
+    expect(serveRoute(args)).toBe('normal')
+  })
+
+  it.each(['report', 'today', 'month', 'overview', 'models', 'sessions', 'export', 'optimize', 'compare', 'yield', 'spend', 'audit', 'web', 'mcp'])(
+    'leaves %s on the normal path', command => {
+      expect(serveRoute([command, '--format', 'json'])).toBe('other')
+    })
+})
+
+describe('archive read call sites', () => {
+  function sources(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+      const path = join(dir, entry.name)
+      return entry.isDirectory() ? sources(path) : /\.tsx?$/.test(entry.name) ? [path] : []
+    })
+  }
+  const root = join(import.meta.dirname, '..')
+  const calls = (pattern: RegExp) => sources(join(root, 'src')).flatMap(path =>
+    [...readFileSync(path, 'utf8').matchAll(pattern)].map(() => relative(root, path).split('\\').join('/')))
+
+  it('enters an archive read only from the status command', () => {
+    expect(calls(/withArchiveRead\(\(\)/g)).toEqual(['src/main.ts'])
+  })
+
+  it('hands a shadow capture, which enables the read, only to served programs', () => {
+    expect(calls(/buildProgram\(shadow\)/g).sort()).toEqual(['src/serve.ts', 'src/serve.ts'])
+    expect(readFileSync(join(root, 'src', 'main.ts'), 'utf8')).toMatch(/if \(!shadow\?\.readEnabled\) return renderStatus\(opts, shadow\)/)
+  })
+})
