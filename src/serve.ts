@@ -401,6 +401,18 @@ function allowed(args: string[]): boolean {
 /// (no positionals, every value-bearing option followed by a value that does
 /// not start with '-'), so a token equal to the option name is always the
 /// option and never someone's value.
+/// A menu bar status the archive sums from day facts (see main.ts).
+function turnlessShape(args: string[]): boolean {
+  return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json' && readServeOption(args, '--provider') === 'claude'
+    && args.includes('--no-timeline') && args.includes('--no-optimize')
+    && !['--project', '--exclude', '--claude-config-source', '--days'].some(flag => readServeOption(args, flag) !== undefined)
+}
+
+function withPeriod(args: string[], period: string): string[] {
+  const at = args.indexOf('--period')
+  return args.map((token, index) => index === at + 1 ? period : token)
+}
+
 function readServeOption(args: string[], name: string): string | undefined {
   for (let i = 1; i < args.length; i++) {
     const token = args[i]!
@@ -486,6 +498,7 @@ type ArchiveReply = { id: number; progress?: string; output?: string; code?: num
 // Large enough for one archive answer over a long history, apart from the helper's own heap.
 const ANSWER_HEAP_MB = 4096
 const ANSWER_IDLE_MS = 30_000
+const AHEAD_DELAY_MS = 200
 
 function decodeRead(read?: EncodedRead): ShadowCapture['read'] {
   if (!read) return undefined
@@ -981,9 +994,10 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   // temporarily replaces process.stdout.write to collect command output; a
   // dynamic lookup here would swallow progress frames into the final payload.
   const protocolWrite = process.stdout.write.bind(process.stdout)
-  const write = (value: unknown): void => { protocolWrite(JSON.stringify(value) + '\n') }
+  const writeFrame = (value: unknown): void => { protocolWrite(JSON.stringify(value) + '\n') }
+  const write = writeFrame
   let lastReply: Promise<void> | undefined
-  const reply = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ArchiveAnswer | { reason: string }, change?: number) => {
+  const replyFrame = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ArchiveAnswer | { reason: string }, change?: number) => {
     const frame = { id: request.id, ok: true, output, generation, usage: serveUsage() }
     if (!read) return write(frame)
     lastReply = new Promise(resolve => {
@@ -1175,24 +1189,30 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       .finally(() => { normalJobs.delete(key) })
   }
 
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  rl.on('line', (line) => {
-    const trimmed = line.trim()
-    if (!trimmed) return
-    const waitingId = peekRequestId(trimmed)
-    if (waitingId !== null) awaiting.add(waitingId)
-    queue = queue.then(async () => {
-      let request: unknown
-      try {
-        request = JSON.parse(trimmed)
-      } catch {
-        write({ id: null, ok: false, error: 'malformed request line' })
-        return
-      }
-      if (!isServeRequest(request)) {
-        write({ id: (request as { id?: unknown })?.id ?? null, ok: false, error: 'malformed request' })
-        return
-      }
+  // The menu bar's period switches, answered ahead from the archive while idle.
+  const switches = ['today', 'week', 'month', '30days', 'all']
+  let ahead: ReturnType<typeof setTimeout> | undefined
+  const tried = new Map<string, number | undefined>()
+  const answerAhead = (args: string[]): void => {
+    clearTimeout(ahead)
+    if (closing || !turnlessShape(args) || readServeOption(args, '--period') === undefined) return
+    ahead = setTimeout(() => {
+      const change = archiveChange()
+      const next = switches.map(period => withPeriod(args, period)).find(other => {
+        const key = outputMemoKey(other)
+        const held = outputMemo.get(key)
+        return (!held?.archive || held.archive.change !== change) && tried.get(key) !== change
+      })
+      if (!next || awaiting.size || closing || !shadow.readEnabled || shadow.readFallback) return
+      tried.set(outputMemoKey(next), change)
+      queue = queue.then(() => awaiting.size ? undefined : handle({ id: 'ahead', args: next }, true)).then(() => answerAhead(args))
+    }, AHEAD_DELAY_MS)
+    ahead.unref?.()
+  }
+
+  const handle = async (request: ServeRequest, silent = false): Promise<void> => {
+      const reply = silent ? (() => {}) as typeof replyFrame : replyFrame
+      const write = silent ? (() => {}) as typeof writeFrame : writeFrame
       if (!allowed(request.args)) {
         // Routing signal, not a failure: the client falls back to a spawn.
         write({ id: request.id, ok: false, refused: true, error: 'command not served' })
@@ -1217,7 +1237,9 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
 
       const memoKey = outputMemoKey(request.args)
       const memoHit = outputMemo.get(memoKey)
-      if (shadow.readEnabled && request.args[0] === 'status' && !normalPeriods.has(memoKey)) {
+      // Day facts answer as fast as a warm session cache, so the archive answers whenever it is current.
+      const turnless = turnlessShape(request.args)
+      if (shadow.readEnabled && request.args[0] === 'status' && !turnless && !normalPeriods.has(memoKey)) {
         // A session cache complete for the request answers as fast as the archive, without a second copy of the history.
         const { isCacheCompleteOnDisk } = await import('./session-cache.js')
         let since: number | undefined
@@ -1225,7 +1247,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         try { since = custom ? undefined : getDateRange(readServeOption(request.args, '--period') ?? 'today').range.start.getTime() } catch { since = undefined }
         if (await isCacheCompleteOnDisk(readServeOption(request.args, '--provider'), since)) normalPeriods.add(memoKey)
       }
-      shadow.normal = shadow.readEnabled && request.args[0] === 'status' && normalPeriods.has(memoKey)
+      shadow.normal = shadow.readEnabled && request.args[0] === 'status' && !turnless && normalPeriods.has(memoKey)
       const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback && !shadow.normal
       if (reading) await watcherSetup
       const change = reading ? archiveChange() : undefined
@@ -1278,7 +1300,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         const parseStartedAt = Date.now()
         const onProgress = (progress: string) => write({ id: request.id, progress })
         const run = async () => {
-          if (!reading) return runCaptured(freshProgram, request.args, onProgress)
+          // Sums of day facts fit in this heap; only answers that read turns need their own.
+          if (!reading || turnlessShape(request.args)) return runCaptured(freshProgram, request.args, onProgress)
           shadow.sample = undefined
           const pending = answers.answer(request.args, onProgress)
           answering = pending.catch(() => {})
@@ -1341,11 +1364,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
             if (oldest) outputMemo.delete(oldest[0])
           }
-          if (shadow.read && 'version' in shadow.read) computeNormally(request.args, memoKey)
+          if (shadow.read && 'version' in shadow.read && !silent && !turnless) computeNormally(request.args, memoKey)
           reply(request, output, generation, shadow.read, change)
           shadow.read = undefined
           servedSample = shadow.sample
-          if (deferredFiles > 0) scheduleBackgroundFill(request.args)
+          if (deferredFiles > 0 && !silent) scheduleBackgroundFill(request.args)
         }
         else write({ id: request.id, ok: false, error: `exit ${code}`, output })
       } catch (err) {
@@ -1355,6 +1378,29 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         refreshShadow(servedSample)
       }
       await shedIfPressured()
+      if (!silent) answerAhead(request.args)
+  }
+
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+  rl.on('line', (line) => {
+    const trimmed = line.trim()
+    if (!trimmed) return
+    const waitingId = peekRequestId(trimmed)
+    if (waitingId !== null) awaiting.add(waitingId)
+    clearTimeout(ahead)
+    queue = queue.then(async () => {
+      let request: unknown
+      try {
+        request = JSON.parse(trimmed)
+      } catch {
+        write({ id: null, ok: false, error: 'malformed request line' })
+        return
+      }
+      if (!isServeRequest(request)) {
+        write({ id: (request as { id?: unknown })?.id ?? null, ok: false, error: 'malformed request' })
+        return
+      }
+      await handle(request)
     }).finally(() => {
       if (waitingId !== null) awaiting.delete(waitingId)
     })
