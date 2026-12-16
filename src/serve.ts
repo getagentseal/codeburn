@@ -465,19 +465,33 @@ export function turnlessShape(args: string[]): boolean {
     && !['--project', '--exclude', '--claude-config-source', '--days'].some(flag => readServeOption(args, flag) !== undefined)
 }
 
-/// Where a served request is answered. Covered shapes read the archive's day
-/// facts in this process. A menu bar request from an app that predates
-/// `--no-timeline`, or one for a provider the archive does not hold, goes
-/// straight to the normal path: the archive could not answer it, so neither an
-/// archive child nor a takeover child is worth starting. Shapes not yet proven
-/// keep the archive child.
+const provenPeriods = new Set(['today', 'week', '30days', 'month', 'all', 'lifetime'])
+
+/// The status shapes the real-data equality matrix (G1) proves equal to the
+/// normal path: menu bar JSON without timeline or optimize, provider all or
+/// claude, one of the six periods, local or combined scope, optionally a
+/// Claude config, `--day` or `--days`.
+function provenShape(args: string[]): boolean {
+  const provider = readServeOption(args, '--provider') ?? 'all'
+  return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json'
+    && (provider === 'all' || provider === 'claude')
+    && args.includes('--no-timeline') && args.includes('--no-optimize') && !args.includes('--combined-details')
+    && provenPeriods.has(readServeOption(args, '--period') ?? 'today')
+    && !['--project', '--exclude', '--from', '--to'].some(flag => readServeOption(args, flag) !== undefined)
+}
+
+/// The one place a request is routed to the archive. Only a served status in a
+/// proven shape reads it: day facts in this process, or turns (config, day list)
+/// in the archive child. Every other status shape (terminal, json, timeline,
+/// optimize, other providers, project filters, --from/--to, yesterday, combined
+/// details) is answered on the normal path. Nothing outside `serve` reads the
+/// archive in this release: one-shot commands (status, report, models, sessions,
+/// export, ...) build their program without a shadow capture, and `web`, `mcp`,
+/// `share` and the status snapshot call the aggregators directly.
 export function serveRoute(args: string[]): 'archive-in-process' | 'archive-child' | 'normal' | 'other' {
   if (args[0] !== 'status') return 'other'
-  if (turnlessShape(args)) return 'archive-in-process'
-  const provider = readServeOption(args, '--provider') ?? 'all'
-  if (readServeOption(args, '--format') === 'menubar-json' && !args.includes('--no-timeline')) return 'normal'
-  if (provider !== 'all' && provider !== 'claude') return 'normal'
-  return 'archive-child'
+  if (!provenShape(args)) return 'normal'
+  return turnlessShape(args) ? 'archive-in-process' : 'archive-child'
 }
 
 /// The same request for another period, in the spelling the client used.
@@ -1328,7 +1342,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const tried = new Map<string, number | undefined>()
   const answerAhead = (args: string[]): void => {
     clearTimeout(ahead)
-    if (closing || !shadow.readEnabled || !turnlessShape(args) || Date.now() - lastWideAt >= idle.idleMs) return
+    if (closing || !shadow.readEnabled || serveRoute(args) !== 'archive-in-process' || Date.now() - lastWideAt >= idle.idleMs) return
     const own = readServeOption(args, '--period') ?? 'today'
     ahead = setTimeout(() => {
       if (!shadow.readEnabled || shadow.readFallback) return
