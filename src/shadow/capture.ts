@@ -3,6 +3,7 @@ import type { DailyEntry } from '../daily-cache.js'
 import type { AggregateOpts } from '../usage-aggregator.js'
 import type { ArchiveInputs } from '../parser.js'
 import type { ShadowDay, ShadowSample } from './compare.js'
+import { readsArchive } from '../archive/tools.js'
 
 export type ShadowCapture = {
   enabled: boolean
@@ -36,7 +37,7 @@ export function captureDays(
 ): ShadowSample {
   let skipReason: string | undefined
   if (opts.claudeConfigSourceId) skipReason = 'source-filter'
-  else if (opts.provider && opts.provider !== 'all' && opts.provider !== 'claude') skipReason = 'unsupported-provider'
+  else if (!readsArchive(opts.provider)) skipReason = 'unsupported-provider'
   else if (opts.project?.length || opts.exclude?.length) skipReason = 'project-filter'
   else if (!complete) skipReason = 'product-incomplete'
 

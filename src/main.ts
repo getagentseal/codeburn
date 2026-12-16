@@ -24,6 +24,7 @@ import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
+import { readsArchive } from './archive/tools.js'
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
@@ -1324,7 +1325,7 @@ program
     if (!shadow?.readEnabled) return renderStatus(opts, shadow)
     if (shadow.normal) shadow.read = { reason: 'normal-path' }
     else if (shadow.readFallback) shadow.read = { reason: shadow.readFallback }
-    else if (opts.provider !== 'all' && opts.provider !== 'claude') shadow.read = { reason: 'unsupported-provider' }
+    else if (!readsArchive(opts.provider)) shadow.read = { reason: 'unsupported-provider' }
     else if (opts.format === 'terminal') shadow.read = { reason: 'terminal' }
     else if (opts.format === 'menubar-json' && opts.optimize !== false) shadow.read = { reason: 'optimize' }
     else if (opts.format === 'menubar-json' && statusSelection(opts).periodInfo.range.end > getDateRange('today').range.end) {

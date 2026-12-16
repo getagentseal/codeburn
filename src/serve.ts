@@ -14,6 +14,7 @@ import type { ParseReuseValidation } from './parser.js'
 import type { FileFingerprint } from './session-cache.js'
 import { archivePath, readSnapshot } from './archive/database.js'
 import { archiveReadiness } from './archive/status.js'
+import { readsArchive } from './archive/tools.js'
 import { applyPricingConfig, getPricingGenerationKey, loadPricing } from './models.js'
 import { getCodeburnCacheDir } from './cache-dir.js'
 import { identityLogPath } from './claude-identity.js'
@@ -461,8 +462,7 @@ function allowed(args: string[]): boolean {
 
 /// A menu bar status the archive sums from day facts (see main.ts).
 export function turnlessShape(args: string[]): boolean {
-  const provider = readServeOption(args, '--provider') ?? 'all'
-  return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json' && (provider === 'all' || provider === 'claude')
+  return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json' && readsArchive(readServeOption(args, '--provider'))
     && args.includes('--no-timeline') && args.includes('--no-optimize')
     && !['--project', '--exclude', '--claude-config-source', '--days'].some(flag => readServeOption(args, flag) !== undefined)
 }
@@ -471,12 +471,11 @@ const provenPeriods = new Set(['today', 'week', '30days', 'month', 'all', 'lifet
 
 /// The status shapes the real-data equality matrix (G1) proves equal to the
 /// normal path: menu bar JSON without timeline or optimize, provider all or
-/// claude, one of the six periods, local or combined scope, optionally a
+/// an archived tool, one of the six periods, local or combined scope, optionally a
 /// Claude config, `--day` or `--days`.
 function provenShape(args: string[]): boolean {
-  const provider = readServeOption(args, '--provider') ?? 'all'
   return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json'
-    && (provider === 'all' || provider === 'claude')
+    && readsArchive(readServeOption(args, '--provider'))
     && args.includes('--no-timeline') && args.includes('--no-optimize') && !args.includes('--combined-details')
     && provenPeriods.has(readServeOption(args, '--period') ?? 'today')
     && !['--project', '--exclude', '--from', '--to'].some(flag => readServeOption(args, flag) !== undefined)
