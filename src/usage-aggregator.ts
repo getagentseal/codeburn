@@ -18,7 +18,7 @@ import { accumulateModelEfficiency, efficiencyPartialOf, finishEfficiency, merge
 import { accModels, aggregateModels, bySeen, finishModels, mergeModels, sessionOrder, type Seen, type SessionOrder } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes, type ModelTaskTurns } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage, accumulateWorkflow, mergeWorkflow, finishWorkflow, type WorkflowPartial } from './workflow-insights.js'
-import { buildPrAttribution, aggregateByBranch, aggregateSessions, foldCompactRows, type CompactSessionRow } from './sessions-report.js'
+import { buildPrAttribution, aggregateByBranch, accumulateBranches, mergeBranchPartials, finishBranches, aggregateSessions, foldCompactRows, type BranchPartial, type CompactSessionRow } from './sessions-report.js'
 import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisSharesOf, costBasisSums, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider, type CostBasisSums } from './session-output.js'
 import { getDateRange } from './cli-date.js'
@@ -246,6 +246,27 @@ function buildPayloadProjectsOf(scanProjects: ProjectSummary[], cacheDays: Daily
   if (!split) return buildPayloadProjects(scanProjects, cacheDays, home, sessionCountCacheDays)
   const partial = mergeProjects(settledPartial('projects', split, accProjects), accProjects(split.hot))
   return finishProjects(partial, projectOrder(scanProjects), cacheDays, home, sessionCountCacheDays)
+}
+
+/// Distinct session keys, the settled half's kept.
+function sessionKeysOf(projects: ProjectSummary[]): SessionKeysPartial {
+  const split = settledSplit(projects)
+  return split ? mergeSessionKeys(settledPartial('sessionKeys', split, accSessionKeys), accSessionKeys(split.hot)) : accSessionKeys(projects)
+}
+
+function branchRowsOf(projects: ProjectSummary[]): ReturnType<typeof aggregateByBranch> {
+  const split = settledSplit(projects)
+  if (!split) return aggregateByBranch(projects)
+  const settled = settledPartial<BranchPartial>('branches', split, accumulateBranches)
+  return finishBranches(accumulateBranches(split.hot, mergeBranchPartials(new Map(), settled)))
+}
+
+function breakdownsOf(projects: ProjectSummary[], archiveDays: StatusDay[] | undefined): Omit<BreakdownArrays, 'telemetry'> {
+  const split = settledSplit(projects)
+  if (!split) return buildBreakdowns(projects, archiveDays)
+  // Day rows join the rest; the settled half only needs to know they exist.
+  const settled = settledPartial(`breakdowns\u0000${!!archiveDays}`, split, kept => accBreakdowns(kept, archiveDays && []))
+  return finishBreakdowns(mergeBreakdowns(settled, accBreakdowns(split.hot, archiveDays)), settledOrder(projects))
 }
 
 /// buildPeriodData over a settled split: the settled sums are kept, the rest summed again.
@@ -1736,7 +1757,7 @@ export function uniquePeriodSessionCount(
   liveProjects: ProjectSummary[],
   days: DailyEntry[],
 ): { sessions: number, basis: SessionCountBasis } {
-  return uniquePeriodSessionCountOf(accSessionKeys(liveProjects), days)
+  return uniquePeriodSessionCountOf(sessionKeysOf(liveProjects), days)
 }
 
 export function uniquePeriodSessionCountOf(
@@ -2738,7 +2759,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   if (isAllProviders || (isClaudeConfigScoped && effectivelyScoped)) {
     applyProviderSessionCounts(
       providers,
-      accSessionKeys(scanProjects),
+      sessionKeysOf(scanProjects),
       !(isClaudeConfigScoped && effectivelyScoped)
         && (sessionCountCacheDays ?? []).some(dayLacksSessionIdentities),
     )
@@ -2866,7 +2887,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
         }
       }
     }
-    const branchRows = aggregateByBranch(scanProjects)
+    const branchRows = branchRowsOf(scanProjects)
     if (branchRows.length > 0) currentData.byBranch = branchRows.slice(0, TOP_BRANCHES)
   }
   const identities = identitySplit(scanProjects)
@@ -2881,7 +2902,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
       modelTasks: [...aggregateModelTaskTurns(turnProjects), ...Object.values(turnFacts?.modelTasks ?? {}) as ModelTaskTurns[]],
       sessionMinutes: sessionDurationMinutes(scanProjects),
     },
-    ...buildBreakdowns(scanProjects, archiveDays),
+    ...breakdownsOf(scanProjects, archiveDays),
   }
 
   const optimize = opts.optimize === false ? null : await scanAndDetect(scanProjects, scanRange, opts.provider)
