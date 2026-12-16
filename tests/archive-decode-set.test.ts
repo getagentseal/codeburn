@@ -1,7 +1,9 @@
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
 import { buildArchive } from '../src/archive/build.js'
+import { archivePath } from '../src/archive/database.js'
 import { loadPricing } from '../src/models.js'
 import { archiveFixture, at, codexRollout, jsonl, prompt, reply } from './fixtures/archive.js'
 import { payloadPair, shapes } from './helpers/menubar-equality.js'
@@ -151,10 +153,7 @@ it('links a session folder-near a PR turn that crosses midnight like the session
   await equalAll()
 })
 
-// TODO (T-pr-anchor): a linked parent with no turn in range is not among the
-// archive's in-range sources, so its in-range child is never decoded and folds
-// without models or categories. Open on the PR set before and after the folder rule.
-it.fails('folds the in-range child of a PR-linked parent whose own turns are all out of range', async () => {
+it('folds the in-range child of a PR-linked parent whose own turns are all out of range', async () => {
   await loadPricing()
   const repo = join(process.env.HOME!, 'work', 'anchor')
   mkdirSync(join(repo, '.git'), { recursive: true })
@@ -177,4 +176,51 @@ it.fails('folds the in-range child of a PR-linked parent whose own turns are all
   expect(prs?.subagentSessions).toBe(1)
   expect(prs?.rows[0]?.models.length).toBeGreaterThan(0)
   expect(actual).toEqual(expected)
+})
+
+function linkedWithChild() {
+  const home = process.env.HOME!
+  const [repo, other] = [join(home, 'work', 'repo'), join(home, 'work', 'other')]
+  for (const dir of [join(repo, '.git'), join(other, '.git')]) mkdirSync(dir, { recursive: true })
+  const lead = file('lead')
+  writeFileSync(lead, jsonl(
+    said('lead', 'a', 'open the pull request', at(2, 9), repo), answered('lead', 'a1', at(2, 9, 1), repo),
+    { type: 'pr-link', sessionId: 'lead', prUrl: 'https://github.com/example/demo/pull/7', timestamp: at(2, 9, 2) },
+    answered('lead', 'a2', at(2, 9, 3), repo, [{ type: 'tool_use', name: 'Agent', id: 'toolu_k', input: { prompt: 'check' } }]),
+  ))
+  const kid = join(dirname(lead), 'lead', 'subagents', 'agent-kid.jsonl')
+  mkdirSync(dirname(kid), { recursive: true })
+  writeFileSync(kid, jsonl(
+    { ...said('lead', 'k', 'check the tests', at(2, 11), repo), isSidechain: true, agentId: 'kid' },
+    { ...answered('lead', 'k1', at(2, 11, 1), repo, [bash('t1', 'git commit -m x && git push origin fix/x'), bash('t2', 'gh pr view 7')]), isSidechain: true, agentId: 'kid' },
+    { ...said('lead', 'l', 'push again', at(2, 11, 5), repo), isSidechain: true, agentId: 'kid' },
+    { ...answered('lead', 'l1', at(2, 11, 6), repo, [bash('t3', 'git push')]), isSidechain: true, agentId: 'kid' },
+  ))
+  writeFileSync(file('merger'), jsonl(
+    said('merger', 'm', 'merge it', at(1, 1), other), answered('merger', 'm1', at(1, 1, 1), other, [bash('t4', 'gh pr merge 7 --squash')]),
+  ))
+}
+
+it('folds child agents and reads pushes and merges of unlinked sessions from stored run signals, decoding only the linked session', async () => {
+  await loadPricing()
+  linkedWithChild()
+  expect((await buildArchive()).complete).toBe(true)
+  expect(await decodedIn('week')).toBe(1)
+  expect(await decodedIn('month')).toBe(1)
+})
+
+it('decodes children and command sources whose runs were stored without PR signals', async () => {
+  await loadPricing()
+  linkedWithChild()
+  expect((await buildArchive()).complete).toBe(true)
+  const db = new DatabaseSync(archivePath())
+  const update = db.prepare('UPDATE status_sessions SET facts=$facts WHERE date=$date AND source_id=$source AND first_turn=$first')
+  for (const row of db.prepare('SELECT date, source_id, first_turn, facts FROM status_sessions').all()) {
+    const part = JSON.parse(String(row.facts))
+    if (!Array.isArray(part)) continue
+    for (const run of part) delete run.facts.run.signals
+    update.run({ facts: JSON.stringify(part), date: row.date as string, source: row.source_id as number, first: row.first_turn as number })
+  }
+  db.close()
+  expect(await decodedIn('week')).toBe(3)
 })

@@ -7426,9 +7426,9 @@ const mergedRuns = new WeakMap<SessionRun[], Map<string, ReturnType<typeof merge
 const CWD_WINDOW_MS = 6 * 60 * 60 * 1000
 
 /// Sources whose turns PR attribution reads (the PR set): sources PR-linked in
-/// range (PR links or turn refs), their child agents, sessions folder correlation
-/// may link, the children of those, sources with a push or `gh pr` command, and
-/// both copies of a session id when one joins. The folder test follows
+/// range (PR links or turn refs) and sessions folder correlation may link. Their
+/// child agents and sources with a push or `gh pr` command join only when their
+/// runs lack stored PR signals. Every copy of a session id joins when one does. The folder test follows
 /// correlation's own rule (one pass, never from a folder-linked session, nothing in
 /// a folder with two single-PR anchors) but treats child agents and sources with
 /// several or unknown PR urls as anchors of any PR, so it can only be wider.
@@ -7521,11 +7521,19 @@ function prSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[]>, comple
     return !!window && span.first <= window.last + CWD_WINDOW_MS && span.last >= window.first - CWD_WINDOW_MS
   })
   const tree = withChildren(new Set([...reached, ...near]))
-  const R = new Set([...tree, ...paths.filter(path => has(path, 'cmds'))])
-  const touched = new Set([...R].map(id))
+  // Children and command-only sources fold and scan from their runs' stored
+  // signals; runs stored before those signals existed are decoded.
+  const stored = (path: string) => prebuilt.get(path)?.every(run => run.facts.run.signals) ?? false
+  const own = new Set([...linked, ...near])
+  const R = new Set([...own, ...[...tree].filter(path => !stored(path)), ...paths.filter(path => has(path, 'cmds') && !stored(path))])
+  // A duplicate id folds by comparing its records turn by turn, so every copy of
+  // an id the attribution reads is decoded.
+  const counts = new Map<string, number>()
+  for (const path of paths) counts.set(id(path), (counts.get(id(path)) ?? 0) + 1)
+  const touched = new Set([...R, ...[...tree].filter(path => counts.get(id(path))! > 1)].map(id))
   for (const path of paths) if (touched.has(id(path))) R.add(path)
   if (process.env['CODEBURN_VERBOSE'] === '1') {
-    process.stderr.write(`codeburn: archive PR set linked=${linked.size} children=${reached.size - linked.size} folder=${near.length} commands=${R.size - tree.size}\n`)
+    process.stderr.write(`codeburn: archive PR set linked=${linked.size} children=${reached.size - linked.size} folder=${near.length} decoded=${R.size} unstored=${R.size - own.size}\n`)
   }
   return R
 }
