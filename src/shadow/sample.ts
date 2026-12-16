@@ -28,7 +28,7 @@ function compare(sample: Sample, signal: AbortSignal): Promise<ShadowMismatch | 
   })
 }
 
-export function readSampler(archiveChange: () => number | undefined) {
+export function readSampler(archiveChange: () => number | undefined, exclusive: <T>(work: () => Promise<T>) => Promise<T> = work => work()) {
   let answered = 0
   let active: Promise<void> | undefined
   let pending: Sample | undefined
@@ -37,6 +37,14 @@ export function readSampler(archiveChange: () => number | undefined) {
 
   async function run(sample: Sample): Promise<void> {
     await setImmediate()
+    await exclusive(() => compareOnce(sample))
+    const next = pending
+    pending = undefined
+    if (next) return run(next)
+    active = undefined
+  }
+
+  async function compareOnce(sample: Sample): Promise<void> {
     try {
       controller.signal.throwIfAborted()
       const startedAt = new Date().toISOString()
@@ -51,10 +59,6 @@ export function readSampler(archiveChange: () => number | undefined) {
     } catch {
       recordRead('failed')
     }
-    const next = pending
-    pending = undefined
-    if (next) return run(next)
-    active = undefined
   }
 
   return {

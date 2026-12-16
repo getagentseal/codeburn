@@ -15,7 +15,7 @@ import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archiv
 
 const file = archiveFixture()
 
-function startHelper(preload: string) {
+function startHelper(preload: string, options: string[] = []) {
   const trace = join(process.env.HOME!, 'queries')
   writeFileSync(trace, '')
   const probe = `
@@ -40,7 +40,7 @@ function startHelper(preload: string) {
     }
   `
   const child = spawn(process.execPath, ['--import', 'tsx', '--import', 'data:text/javascript,' + encodeURIComponent(probe),
-    'src/cli.ts', 'serve', '--stdio'])
+    'src/cli.ts', 'serve', '--stdio', ...options])
   const exit = once(child, 'exit')
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   let log = ''
@@ -68,8 +68,6 @@ function startHelper(preload: string) {
 }
 
 it('reuses the resident answer without archive queries until an append or derive', async () => {
-  // The archive must keep answering here, so the normal path never takes over.
-  vi.stubEnv('CODEBURN_SERVE_NORMAL_DELAY_MS', '600000')
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
   const old = new Date(Date.now() - 3 * 86400_000)
@@ -105,7 +103,7 @@ it('reuses the resident answer without archive queries until an append or derive
       if (typeof rest[0] !== 'function' || !String(chunk).includes('"ok":true')) return write(chunk, ...rest)
       return write(chunk, error => setTimeout(() => rest[0](error), 250))
     }
-  `)
+  `, ['--takeover-delay', '600000'])
   const { request, next } = helper
   try {
     expect(await next()).toMatchObject({ ready: true })
@@ -297,4 +295,31 @@ it('answers a cold period from the archive, then hands it to the normal path for
     await helper.close()
   }
   expect(archive('shadow').read.answered).toBe(answered)
+})
+
+it('reads archive answers in a child process, never in the helper', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
+  await buildArchive()
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+  const readers = join(process.env.HOME!, 'readers')
+  writeFileSync(readers, '')
+  const helper = startHelper(`
+    const prepare = sqlite.DatabaseSync.prototype.prepare
+    sqlite.DatabaseSync.prototype.prepare = function (sql, ...rest) {
+      if (sql.includes('status_days') && !sql.includes('INSERT')) {
+        appendFileSync(${JSON.stringify(readers)}, process.argv.includes('--archive-answers') ? 'child ' : 'helper ')
+      }
+      return prepare.call(this, sql, ...rest)
+    }
+  `, ['--takeover-delay', '600000'])
+  try {
+    expect(await helper.next()).toMatchObject({ ready: true })
+    expect((await helper.request()).calls).toBe(1)
+  } finally {
+    await helper.close()
+  }
+  expect(readFileSync(readers, 'utf8')).toMatch(/^(child )+$/)
 })

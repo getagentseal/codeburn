@@ -3590,6 +3590,11 @@ if (process.argv[2] === 'serve') {
   // the drain bound expires never restores it - so the exit below would throw
   // instead of exiting, which is exactly the orphan this line prevents.
   const hardExit = process.exit.bind(process)
+  if (process.argv.includes('--archive-answers')) {
+    const { runArchiveAnswers } = await import('./serve.js')
+    await runArchiveAnswers(buildProgram)
+    hardExit(0)
+  }
   await runStdioServe(buildProgram)
   // stdin closed, so the owning app is gone. Exit outright: any handle that
   // outlives the transport (a watcher, a pending timer) would otherwise leave

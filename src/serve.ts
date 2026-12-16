@@ -2,7 +2,7 @@ import { existsSync, statSync, watch, type FSWatcher } from 'fs'
 import { readFile, stat } from 'fs/promises'
 import { join } from 'path'
 import { createHash } from 'crypto'
-import { execFile, type ChildProcess } from 'child_process'
+import { execFile, spawn, type ChildProcess } from 'child_process'
 import { constants, setPriority } from 'os'
 import { createInterface } from 'readline'
 import { getHeapStatistics } from 'v8'
@@ -11,6 +11,7 @@ import type { Command } from 'commander'
 import { getDateRange, parseDayFlag, periodInfoFromQuery } from './cli-date.js'
 import { getConfigFilePath, readConfig, type CodeburnConfig } from './config.js'
 import type { ParseReuseValidation } from './parser.js'
+import type { FileFingerprint } from './session-cache.js'
 import { archivePath, readSnapshot } from './archive/database.js'
 import { archiveReadiness } from './archive/status.js'
 import { applyPricingConfig, loadPricing } from './models.js'
@@ -480,6 +481,92 @@ function finishWrite(rest: unknown[]): void {
 /// final response and forwarding command stderr as progress. process.exit
 /// inside a handler is converted to a thrown ExitSignal so a failing request
 /// can never take the server down.
+type EncodedRead = { version?: string; reason?: string; fingerprint?: string; tails?: [string, FileFingerprint][]; recent?: [string, FileFingerprint][]; inactive?: [string, FileFingerprint][] }
+type ArchiveReply = { id: number; progress?: string; output?: string; code?: number; read?: EncodedRead; readFallback?: string }
+// Large enough for one archive answer over a long history, apart from the helper's own heap.
+const ANSWER_HEAP_MB = 4096
+const ANSWER_IDLE_MS = 30_000
+
+function decodeRead(read?: EncodedRead): ShadowCapture['read'] {
+  if (!read) return undefined
+  if (read.reason) return { reason: read.reason }
+  return { version: read.version!, fingerprint: read.fingerprint!, tails: new Map(read.tails), recent: new Map(read.recent), inactive: new Map(read.inactive) }
+}
+
+/// Archive answers come from a child with its own heap, one at a time.
+function archiveAnswerer() {
+  let child: ChildProcess | undefined
+  let idle: ReturnType<typeof setTimeout> | undefined
+  let seq = 0
+  const waiting = new Map<number, { resolve: (reply: ArchiveReply) => void; reject: (error: Error) => void; progress: (text: string) => void }>()
+  function start(): ChildProcess {
+    if (child) return child
+    const running = spawn(process.execPath, [...process.execArgv, `--max-old-space-size=${ANSWER_HEAP_MB}`, process.argv[1]!, 'serve', '--archive-answers'], {
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    })
+    running.on('message', (message: ArchiveReply) => {
+      const waiter = waiting.get(message.id)
+      if (!waiter) return
+      if (message.progress !== undefined) return waiter.progress(message.progress)
+      waiting.delete(message.id)
+      waiter.resolve(message)
+    })
+    running.once('exit', () => {
+      if (child === running) child = undefined
+      for (const waiter of waiting.values()) waiter.reject(new Error('archive answer child exited'))
+      waiting.clear()
+    })
+    running.unref()
+    running.channel?.unref()
+    child = running
+    return running
+  }
+  return {
+    answer(args: string[], progress: (text: string) => void) {
+      clearTimeout(idle)
+      const id = ++seq
+      const running = start()
+      return new Promise<{ output: string; code: number; read: ShadowCapture['read']; readFallback?: string }>((resolve, reject) => {
+        waiting.set(id, {
+          progress, reject,
+          resolve: reply => resolve({ output: reply.output ?? '', code: reply.code ?? 1, read: decodeRead(reply.read), readFallback: reply.readFallback }),
+        })
+        running.send({ id, args })
+      }).finally(() => {
+        if (!waiting.size) idle = setTimeout(() => child?.kill(), ANSWER_IDLE_MS).unref()
+      })
+    },
+    stop() {
+      clearTimeout(idle)
+      child?.kill()
+    },
+  }
+}
+
+/// The archive answer child: each request runs the status command reading the archive.
+export async function runArchiveAnswers(buildProgram: (shadow?: ShadowCapture) => Command): Promise<void> {
+  let queue: Promise<void> = Promise.resolve()
+  process.on('message', (message: { id: number; args: string[] }) => {
+    queue = queue.then(async () => {
+      const shadow: ShadowCapture = { enabled: false, readEnabled: true }
+      const send = (reply: ArchiveReply) => { if (process.connected) process.send!(reply) }
+      try {
+        const { output, code } = await runCaptured(() => buildProgram(shadow), message.args, progress => send({ id: message.id, progress }))
+        const read = shadow.read
+        send({
+          id: message.id, output, code, readFallback: shadow.readFallback,
+          read: !read ? undefined : 'reason' in read ? { reason: read.reason } : {
+            version: read.version, fingerprint: read.fingerprint, tails: [...read.tails], recent: [...read.recent], inactive: [...read.inactive],
+          },
+        })
+      } catch (error) {
+        send({ id: message.id, output: error instanceof Error ? error.message : String(error), code: 1 })
+      }
+    })
+  })
+  await new Promise(resolve => process.once('disconnect', resolve))
+}
+
 async function runCaptured(
   buildProgram: () => Command,
   args: string[],
@@ -739,14 +826,27 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const config = await readConfig()
   const shadow: ShadowCapture = shadowSettings(config)
   const archiveChange = archiveChangeNumber()
-  const sampler = readSampler(archiveChange)
   let closing = false
   let queue: Promise<void> = Promise.resolve()
   // Periods this helper has answered on the normal path. They never read the archive again.
   const normalPeriods = new Set<string>()
   const normalJobs = new Set<string>()
-  let normalChain: Promise<void> = Promise.resolve()
   let normalChild: ChildProcess | undefined
+  const takeoverDelayMs = Number(readServeOption(process.argv.slice(2), '--takeover-delay') ?? DEFAULT_FILL_DELAY_MS)
+  // Each copy of the history lives in a child with its own heap. The normal-path
+  // computation and the sampler take turns, after any archive answer in flight.
+  let heavy: Promise<unknown> = Promise.resolve()
+  let answering: Promise<unknown> = Promise.resolve()
+  const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
+    const turn = heavy.then(async () => {
+      await answering
+      return work()
+    })
+    heavy = turn.catch(() => {})
+    return turn
+  }
+  const sampler = readSampler(archiveChange, exclusive)
+  const answers = archiveAnswerer()
   const fallback = fallbackMaintenance(shadow, run => { queue = queue.then(run) })
   let checkedChange: number | undefined | null = null
   let archiveReadinessTimer: ReturnType<typeof setTimeout> | undefined
@@ -1043,36 +1143,36 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   }
 
   // An archive answer fills the gap until the normal path has its own. That
-  // computation runs as a one-shot child at low priority, one period at a time,
-  // after the opening burst, and its answer enters the memo between requests
-  // like any normal answer. CODEBURN_SERVE_NORMAL_DELAY_MS overrides the wait.
+  // computation runs as a one-shot child at low priority after the opening
+  // burst, and its answer enters the memo between requests like any normal one.
   const computeNormally = (args: string[], key: string): void => {
     if (normalPeriods.has(key) || normalJobs.has(key) || closing) return
     normalJobs.add(key)
-    const delayMs = Number(process.env['CODEBURN_SERVE_NORMAL_DELAY_MS'] ?? DEFAULT_FILL_DELAY_MS)
-    normalChain = normalChain.then(() => new Promise(resolve => setTimeout(resolve, delayMs).unref())).then(() => new Promise<void>(resolve => {
-      if (closing) return resolve()
-      const startedAt = Date.now()
-      const cli = process.argv[1]!
-      const loader = cli.endsWith('.ts') ? ['--import', 'tsx'] : []
-      const child = normalChild = execFile(process.execPath, [...loader, cli, ...args], {
-        maxBuffer: 64 * 1024 * 1024,
-      }, (error, stdout) => {
-        normalChild = undefined
-        if (error || closing) return resolve()
-        queue = queue.then(async () => {
-          const fingerprint = await getConfigFingerprint()
-          if (fingerprint === null || closing) return
-          const entry = createOutputMemoEntry(startedAt, Date.now(), stdout, fingerprint, { n: ++generationCounter, at: new Date().toISOString() })
-          entry.fallback = { reason: 'normal-path' }
-          outputMemo.set(key, entry)
-          normalPeriods.add(key)
-        }).finally(resolve)
-      })
-      if (child.pid) {
-        try { setPriority(child.pid, constants.priority.PRIORITY_LOW) } catch { /* unsupported */ }
-      }
-    })).finally(() => { normalJobs.delete(key) })
+    void new Promise(resolve => setTimeout(resolve, takeoverDelayMs).unref())
+      .then(() => exclusive(() => new Promise<void>(resolve => {
+        if (closing) return resolve()
+        const startedAt = Date.now()
+        const cli = process.argv[1]!
+        const loader = cli.endsWith('.ts') ? ['--import', 'tsx'] : []
+        const child = normalChild = execFile(process.execPath, [...loader, cli, ...args], {
+          maxBuffer: 64 * 1024 * 1024,
+        }, (error, stdout) => {
+          normalChild = undefined
+          if (error || closing) return resolve()
+          queue = queue.then(async () => {
+            const fingerprint = await getConfigFingerprint()
+            if (fingerprint === null || closing) return
+            const entry = createOutputMemoEntry(startedAt, Date.now(), stdout, fingerprint, { n: ++generationCounter, at: new Date().toISOString() })
+            entry.fallback = { reason: 'normal-path' }
+            outputMemo.set(key, entry)
+            normalPeriods.add(key)
+          }).finally(resolve)
+        })
+        if (child.pid) {
+          try { setPriority(child.pid, constants.priority.PRIORITY_LOW) } catch { /* unsupported */ }
+        }
+      })))
+      .finally(() => { normalJobs.delete(key) })
   }
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
@@ -1133,6 +1233,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         refreshShadow(memoHit.shadowSample)
         return
       }
+      // A second copy of the history would sit beside the one the normal path is building.
+      if (reading && normalChild && memoHit?.archive && memoHit.configFingerprint === configFingerprint) {
+        reply(request, memoHit.output, memoHit.generation, memoHit.archive.read, memoHit.archive.change)
+        return
+      }
       // Progressive cold start (#1110): on a cold cache the menubar payload is
       // answered from the files the requested period can actually show, and the
       // rest are indexed behind it. Same cold test as the TUI (session-cache
@@ -1163,11 +1268,22 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       let servedSample: ShadowSample | undefined
       try {
         const parseStartedAt = Date.now()
-        const run = () => runCaptured(
-          freshProgram,
-          request.args,
-          progress => write({ id: request.id, progress }),
-        )
+        const onProgress = (progress: string) => write({ id: request.id, progress })
+        const run = async () => {
+          if (!reading) return runCaptured(freshProgram, request.args, onProgress)
+          shadow.sample = undefined
+          const pending = answers.answer(request.args, onProgress)
+          answering = pending.catch(() => {})
+          try {
+            const answer = await pending
+            shadow.read = answer.read
+            if (answer.readFallback) shadow.readFallback = answer.readFallback
+            return answer
+          } catch {
+            shadow.readFallback = 'archive-child-failed'
+            return runCaptured(freshProgram, request.args, onProgress)
+          }
+        }
         let deferredFiles = 0
         let result: Awaited<ReturnType<typeof run>>
         if (floor) {
@@ -1249,6 +1365,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   } finally {
     closing = true
     normalChild?.kill()
+    answers.stop()
     clearTimeout(archiveReadinessTimer)
     archiveReadinessTimer = undefined
     clearTimeout(startupShadowTimer)
