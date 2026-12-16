@@ -14,6 +14,7 @@ import { archivePath } from './database.js'
 import { days, show, stats } from './queries.js'
 import { shadowBoundary } from './shadow.js'
 import { origin } from './origin.js'
+import { removeArchive } from './remove.js'
 import { daysWithImported, importSaved, toolStats } from './imports.js'
 import { verify } from './verify.js'
 
@@ -36,8 +37,9 @@ export async function run(command: string, args: string[], output: Writable = pr
     verify: [],
     shadow: [],
     origin: ['provider'],
+    remove: [],
   }
-  if (!Object.hasOwn(flags, command)) throw new Error('Expected build, stats, days, show, verify or origin')
+  if (!Object.hasOwn(flags, command)) throw new Error('Expected build, stats, days, show, verify, origin or remove')
   const options = Object.fromEntries([...flags[command], 'format'].map(key =>
     [key, { type: key === 'include-imported' ? 'boolean' as const : 'string' as const }]))
   const values = parseArgs({ args, options }).values as Record<string, string | undefined> & { 'include-imported'?: boolean }
@@ -86,6 +88,11 @@ export async function run(command: string, args: string[], output: Writable = pr
       const { enabled, readEnabled } = shadowSettings(config)
       const showRead = readEnabled || read.answered > 0 || Object.keys(read.fallbacksByReason).length > 0
       return { enabled, ...status, ...shadowBoundary(), ...(showRead ? { readEnabled, read } : {}) }
+    }
+    case 'remove': {
+      const { enabled } = shadowSettings(await readConfig())
+      // With the setting still on, the next serve helper rebuilds from the logs.
+      return { ...removeArchive(), enabled }
     }
     case 'verify': return verify(db)
     case 'origin': return origin(db, adapter?.provider)

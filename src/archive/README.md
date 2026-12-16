@@ -298,6 +298,18 @@ between runs can also cause differences. The shared ten-line tail records
 the first differing field per sample with numbers or type/length summaries
 for private content.
 
+## Off, removal and rollback
+
+With `experimentalArchiveRead` and `experimentalArchiveShadow` both off, a
+serve helper never opens, creates or stats anything under the archive folder
+and starts no build child, answer child or sampler; `tests/archive-off.test.ts`
+polls one for 60 seconds to hold that. `codeburn archive remove --format json`
+deletes the whole archive folder (database, WAL, shared memory, frames,
+`shadow.sqlite` and `shadow/`) and reports `{ removed, files, bytes, enabled }`.
+It refuses while a build holds the write lock. Logs and the session and daily
+caches are kept. With the setting still on, the next helper rebuilds from the
+logs.
+
 ## Shadow comparisons
 
 Set `"experimentalArchiveShadow": true` in `~/.config/codeburn/config.json`

@@ -1328,9 +1328,10 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const tried = new Map<string, number | undefined>()
   const answerAhead = (args: string[]): void => {
     clearTimeout(ahead)
-    if (closing || !turnlessShape(args) || Date.now() - lastWideAt >= idle.idleMs) return
+    if (closing || !shadow.readEnabled || !turnlessShape(args) || Date.now() - lastWideAt >= idle.idleMs) return
     const own = readServeOption(args, '--period') ?? 'today'
     ahead = setTimeout(() => {
+      if (!shadow.readEnabled || shadow.readFallback) return
       const change = archiveChange()
       if (tried.size > 64) tried.clear()
       const next = switches.filter(period => period !== own).map(period => withPeriod(args, period)).find(other => {
