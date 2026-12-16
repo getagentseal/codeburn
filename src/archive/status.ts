@@ -11,7 +11,7 @@ import type { CachedTurn, FileFingerprint } from '../session-cache.js'
 import { archiveChangeNumber, sourceFingerprint } from '../shadow/memo.js'
 import type { ClassifiedTurn, DateRange, JournalEntry } from '../types.js'
 import { dateOf, parseCursor, readRanges, type Cursor } from './coverage.js'
-import { archivePath, openSnapshot } from './database.js'
+import { archivePath, openSnapshot, rows } from './database.js'
 import { StatusInputs } from './projection.js'
 import { readStep } from './shadow.js'
 import type { StatusDay } from './status-days.js'
@@ -30,12 +30,12 @@ function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRang
   const files = new Map<string, File>()
   const context = new Map<string, ClaudeCarry>()
   const derived = new Map<CachedTurn, ClassifiedTurn>()
-  const rows = db.prepare(`SELECT source_id, ordinal, data FROM status_turns
+  const select = db.prepare(`SELECT source_id, ordinal, data FROM status_turns
     WHERE first_day BETWEEN $from AND $to
     UNION ALL SELECT source_id, ordinal, data FROM status_turns INDEXED BY status_turns_span
     WHERE first_day<>last_day AND first_day < $from AND last_day >= $from
     ORDER BY source_id, ordinal`)
-  for (const row of rows.iterate(bounds(range))) {
+  for (const row of rows(select, bounds(range))) {
     const source = active.get(Number(row.source_id))
     if (!source || (source.tail && Number(row.ordinal) >= source.closed)) continue
     const { turn, classified, carry } = decodeDetail(row.data as string | Uint8Array)
@@ -83,8 +83,8 @@ let sourceIndex: { change: number; sources: Map<string, StoredSource>; prefixes:
 function storedSources(db: DatabaseSync, today: string, change?: number) {
   if (sourceIndex && sourceIndex.change === change) return sourceIndex
   const sources = new Map<string, StoredSource>()
-  for (const row of db.prepare(`SELECT id, path, cursor, metadata FROM sources
-    LEFT JOIN status_sources ON source_id=id WHERE provider='claude'`).iterate()) {
+  for (const row of rows(db.prepare(`SELECT id, path, cursor, metadata FROM sources
+    LEFT JOIN status_sources ON source_id=id WHERE provider='claude'`))) {
     const cursor = parseCursor(String(row.cursor))
     sources.set(String(row.path), {
       id: Number(row.id), cursor, metadata: row.metadata ? JSON.parse(String(row.metadata)) : undefined,

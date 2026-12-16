@@ -11,13 +11,13 @@ function backfillLastStoredAt(db: DatabaseSync, path: string) {
   const reader = new FrameReader(path)
   try {
     const sources = db.prepare(`SELECT s.id, s.cursor FROM sources s
-      WHERE s.provider='claude' AND json_type(s.cursor, '$.lastStoredAt') IS NULL`).iterate()
+      WHERE s.provider='claude' AND json_type(s.cursor, '$.lastStoredAt') IS NULL`)
     const frames = db.prepare(`SELECT file_offset, file_bytes, compression FROM frames
       WHERE source_id=$source_id AND superseded=0 AND line_count>0 ORDER BY start DESC`)
     const update = db.prepare('UPDATE sources SET cursor=$cursor WHERE id=$id')
-    for (const source of sources) {
+    for (const source of rows(sources)) {
       let timestamp: string | undefined
-      for (const frame of frames.iterate({ source_id: source.id })) {
+      for (const frame of rows(frames, { source_id: source.id })) {
         for (const line of reader.lines(frame as FrameRow).reverse()) {
           const value = (JSON.parse(line) as { timestamp?: unknown } | null)?.timestamp
           if (typeof value === 'string' && Number.isFinite(Date.parse(value))) {

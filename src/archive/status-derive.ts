@@ -1,5 +1,6 @@
 import { dirname, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { rows } from './database.js'
 import {
   archiveSourceProjects, buildSpawnPrSets, cachedTurnToClassified, claudePrompt, dedupeStreamingMessageIds, getMessageId, projectClaudeFile,
   type ClaudeCarry, type ToolResultMeta, type ClaudeFileParse, type TurnContinuation,
@@ -156,7 +157,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
   function project(id: number, offset: number, previous?: SourceStatus) {
     const input = new StatusInputs(previous?.file)
     let position = previous?.file.lastCompleteLineOffset ?? 0
-    for (const frame of frames.iterate({ id, start: position })) {
+    for (const frame of rows(frames, { id, start: position })) {
       if (frame.filter_version !== FILTER_VERSION || frame.start !== position || frame.status === null) return
       if (!input.append(frame.status as string | Uint8Array, frame.compression as FrameInput['compression'])) return
       position = Number(frame.end)

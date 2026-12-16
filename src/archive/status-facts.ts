@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { rows } from './database.js'
 import { type StatusDay, mergeStatusDays } from './status-days.js'
 
 const dimensions = ['models', 'categories', 'projects', 'byProject', 'byCategory', 'byTool', 'efficiency', 'modelTasks', 'spans'] as const
@@ -29,10 +30,10 @@ export function readStatusDays(
   db: DatabaseSync, active: Set<number>, tails: Map<number, { days: StatusDay[]; replaceFrom?: number }>, from: string, to: string,
 ) {
   const sources = new Map<number, StatusDay[]>()
-  const rows = db.prepare(`SELECT * FROM status_days WHERE date BETWEEN $from AND $to
+  const select = db.prepare(`SELECT * FROM status_days WHERE date BETWEEN $from AND $to
     ORDER BY date, source_id, first_turn, dimension, position`)
   let day: StatusDay
-  for (const row of rows.iterate({ from, to })) {
+  for (const row of rows(select, { from, to })) {
     const id = Number(row.source_id)
     if (!active.has(id) || Number(row.first_turn) >= (tails.get(id)?.replaceFrom ?? Infinity)) continue
     const value = JSON.parse(String(row.facts))
