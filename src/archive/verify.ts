@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import type { DatabaseSync } from 'node:sqlite'
-import { openWriter, validateSnapshot } from './database.js'
+import { openWriter, rows, validateSnapshot } from './database.js'
 import { getAdapter } from './adapter.js'
 import { derive } from './derive.js'
 import { derivedTables, factTables, tables, type SourceRow } from './schema.js'
@@ -55,9 +55,9 @@ export function verify(path: string, resolve = getAdapter) {
     db.exec(`INSERT INTO main.sources (id, provider, path, ordinal, cursor, translator_state)
       SELECT id, provider, path, ordinal, cursor, translator_state FROM stored.sources`)
     const sources = new Map<number, SourceRow>()
-    for (const row of db.prepare('SELECT * FROM main.sources').iterate()) sources.set(Number(row.id), row as SourceRow)
+    for (const row of rows(db.prepare('SELECT * FROM main.sources'))) sources.set(Number(row.id), row as SourceRow)
     const hashes = new Set<string>()
-    for (const row of db.prepare('SELECT * FROM stored.blobs').iterate()) {
+    for (const row of rows(db.prepare('SELECT * FROM stored.blobs'))) {
       if (createHash('sha256').update(String(row.data)).digest('hex') !== row.hash) checks.invalidBlobs++
       hashes.add(String(row.hash))
     }
@@ -67,7 +67,7 @@ export function verify(path: string, resolve = getAdapter) {
       FROM stored.frames WHERE superseded=0`)
     const diagnostics = { invalidFrames: 0, invalidJson: 0, invalidOffsets: 0, invalidStates: 0, missingBlobs: 0, hashes }
     const providers = db.prepare('SELECT provider FROM stored.state UNION SELECT provider FROM stored.sources')
-    for (const row of providers.iterate()) {
+    for (const row of rows(providers)) {
       const provider = String(row.provider)
       const adapter = resolve(provider)
       const state = db.prepare('SELECT derivation_key FROM stored.state WHERE provider=$provider').get({ provider })

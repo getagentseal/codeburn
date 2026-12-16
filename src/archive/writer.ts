@@ -6,7 +6,7 @@ import {
   getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash,
   getPriceOverridesConfigHash, getPricingGenerationKey, getProxyPathsConfigHash,
 } from '../models.js'
-import { openWriter } from './database.js'
+import { openWriter, rows } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
 import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
 import { derivedTables, factTables, tables, type FrameInput, type KnownSource, type SourceRow } from './schema.js'
@@ -44,13 +44,13 @@ export class ArchiveWriter {
       this.rowsWritten.state = Number(created)
       const state = db.prepare('SELECT derivation_key FROM state WHERE provider=$provider').get({ provider: adapter.provider })
       let missingState = false
-      for (const row of this.db.prepare('SELECT * FROM sources WHERE provider=$provider').iterate({ provider: adapter.provider })) {
+      for (const row of rows(this.db.prepare('SELECT * FROM sources WHERE provider=$provider'), { provider: adapter.provider })) {
         this.sources.set(String(row.path), row as SourceRow)
         missingState ||= row.translator_state === null
       }
       const older = db.prepare(`SELECT DISTINCT s.path FROM frames f JOIN sources s ON s.id=f.source_id
         WHERE s.provider=$provider AND f.superseded=0 AND f.filter_version<$version`)
-      for (const row of older.iterate({ provider: adapter.provider, version: adapter.filterVersion })) this.sources.get(String(row.path))!.older = true
+      for (const row of rows(older, { provider: adapter.provider, version: adapter.filterVersion })) this.sources.get(String(row.path))!.older = true
       this.replay = missingState || this.sources.size > 0 && state?.derivation_key !== this.key
       this.fresh = this.replay || !this.sources.size
       if (!this.fresh) trackChanges(this.db)
