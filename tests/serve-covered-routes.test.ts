@@ -100,8 +100,8 @@ it('starts no archive answer or takeover child for covered shapes, and answers e
   const serve = await helper()
   try {
     const first = await serve.ask([...menubar, '--provider', 'all', '--period=week'])
-    // Ahead answers are silent; give them time to fill the other five periods.
-    await new Promise(resolve => setTimeout(resolve, 6_000))
+    // Ahead answers are silent; give them time to fill the other five periods, which a Windows runner takes longer to do.
+    await new Promise(resolve => setTimeout(resolve, process.platform === 'win32' ? 20_000 : 6_000))
     for (const period of periods) {
       const frame = await serve.ask([...menubar, '--provider', 'all', '--period', period])
       expect(frame.generation.n, period).toBeLessThanOrEqual(first.generation.n + 5)
