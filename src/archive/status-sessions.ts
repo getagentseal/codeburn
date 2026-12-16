@@ -123,7 +123,9 @@ const breakdowns = ['modelBreakdown', 'toolBreakdown', 'mcpBreakdown', 'bashBrea
 const totals = ['totalCostUSD', 'totalSavingsUSD', 'totalEstimatedCostUSD', 'totalInputTokens', 'totalOutputTokens',
   'totalReasoningTokens', 'totalCacheReadTokens', 'totalCacheWriteTokens', 'apiCalls'] as const
 
+// A lone session is shared, not copied: readers of summed sessions never write into them.
 function sumSessions(sessions: Stored[]): Stored {
+  if (sessions.length === 1) return { ...sessions[0]! }
   const session = structuredClone(sessions[0]!)
   for (const next of sessions.slice(1)) {
     for (const key of totals) session[key] = (session[key] ?? 0) + (next[key] ?? 0)
