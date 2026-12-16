@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
@@ -17,9 +17,11 @@ function answered(session: string, id: string, time: string, cwd: string, conten
 }
 const bash = (id: string, command: string) => ({ type: 'tool_use', name: 'Bash', id, input: { command } })
 
-async function equalAll() {
+async function equalAll(settled: string[] = []) {
+  // Sources untouched today keep their decoded turns between reads.
+  for (const path of settled) utimesSync(path, new Date(at(1, 20)), new Date(at(1, 20)))
   expect((await buildArchive()).complete).toBe(true)
-  for (const period of ['week', 'month'] as const) {
+  for (const period of ['week', 'month', 'week', 'month'] as const) {
     const { expected, actual } = await payloadPair(shapes.all, period)
     expect(actual, period).toEqual(expected)
     expect((expected as { current: { pullRequests?: unknown } }).current.pullRequests, period).toBeTruthy()
@@ -55,7 +57,7 @@ it('decodes every session PR attribution reads, so a turnless read links none an
     said('merger', 'm', 'merge it', at(0, 1), other), answered('merger', 'm1', at(0, 1, 1), other, [bash('t2', 'gh pr merge 7 --squash')]),
   ))
   writeFileSync(file('unrelated'), jsonl(said('unrelated', 'u', 'something else', at(5, 9), other), answered('unrelated', 'u1', at(5, 9, 1), other)))
-  await equalAll()
+  await equalAll([lead, file('nearby'), kid, file('unrelated')])
 })
 
 it('decodes both copies of a session id when one is in the PR set', async () => {
