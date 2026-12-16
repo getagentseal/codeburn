@@ -1,6 +1,7 @@
-import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { settledSumsBuilt } from '../src/archive/status.js'
 import { getDateRange } from '../src/cli-date.js'
@@ -246,4 +247,43 @@ it('reads a subagent sidecar written after a read that found none', async () => 
   expect(await typeOf()).toBeUndefined()
   writeFileSync(agent.replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ agentType: 'Explore' }))
   expect(await typeOf()).toBe('Explore')
+})
+
+it('never answers from the sums of another archive whose log had the same cursor', async () => {
+  await loadPricing()
+  const log = (output: number) => {
+    const cwd = join(process.env.HOME!, 'work', 'app')
+    return jsonl({ ...prompt('a', at(3, 10)), cwd }, { ...reply('a1', output, at(3, 10, 1)), cwd })
+  }
+  const touched = new Date(at(3, 11))
+  writeFileSync(file(), log(10))
+  utimesSync(file(), touched, touched)
+  expect((await buildArchive()).complete).toBe(true)
+  const week = getDateRange('week')
+  const read = async () => {
+    const result = await withArchiveRead(() => buildMenubarPayloadForRange(week, options), true)
+    if ('reason' in result) throw new Error(result.reason)
+    return result.value
+  }
+  await read()
+  // A second home whose log keeps the first one's inode, size and time with other
+  // content, as on Linux, where a new file takes the inode a deleted one freed.
+  const home = mkdtempSync(join(tmpdir(), 'codeburn-archive-'))
+  const moved = join(home, 'logs', 'projects', 'sample', 'first.jsonl')
+  mkdirSync(dirname(moved), { recursive: true })
+  renameSync(file(), moved)
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
+  vi.stubEnv('CODEBURN_CACHE_DIR', join(home, 'cache'))
+  vi.stubEnv('CLAUDE_CONFIG_DIR', join(home, 'logs'))
+  try {
+    writeFileSync(moved, log(20))
+    utimesSync(moved, touched, touched)
+    expect((await buildArchive()).complete).toBe(true)
+    const expected = await buildMenubarPayloadForRange(week, options)
+    expect(expected.current.outputTokens).toBe(20)
+    expect(rounded(await read())).toEqual(rounded(expected))
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })

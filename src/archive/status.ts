@@ -187,7 +187,8 @@ function storedSources(db: DatabaseSync, today: string, change?: number) {
   for (const row of rows(db.prepare(`SELECT id, path, cursor, octet_length(metadata) AS size FROM sources
     LEFT JOIN status_sources ON source_id=id WHERE provider='claude'`))) {
     const path = String(row.path)
-    const key = `${row.id}\u0000${row.cursor}\u0000${row.size}`
+    // The path too: another archive can hold the same id and cursor for another log, as when Linux gives a new log a deleted one's inode.
+    const key = `${row.id}\u0000${path}\u0000${row.cursor}\u0000${row.size}`
     const held = previous?.get(path)
     if (held?.key === key && held.day === today) {
       sources.set(path, held)
