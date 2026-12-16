@@ -853,7 +853,7 @@ export function buildSubagentIndex(projects: ProjectSummary[]): Map<string, Sess
 
 // Read on demand rather than at parse: only folded runs and runs that push need
 // it. Keyed by mtime so a long-lived `serve` re-reads only a changed sidecar.
-const agentDescriptions = new Map<string, { mtimeMs: number; description: string }>()
+const agentDescriptions = new Map<string, { mtimeMs: number; size: number; description: string }>()
 // `seen` holds what one attribution already read, so a sub-agent that both
 // folds and pushes stats its side file once.
 function agentDescriptionOf(session: SessionSummary, seen?: Map<string, string>): string {
@@ -868,12 +868,15 @@ function agentDescriptionOf(session: SessionSummary, seen?: Map<string, string>)
 
 function readAgentDescription(path: string): string {
   try {
-    const { mtimeMs } = statSync(path)
+    // Most sub-agents have no side file; a missing one is not worth an exception.
+    const info = statSync(path, { throwIfNoEntry: false })
+    if (!info) return ''
+    const { mtimeMs, size } = info
     const hit = agentDescriptions.get(path)
-    if (hit?.mtimeMs === mtimeMs) return hit.description
+    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.description
     const d = (JSON.parse(readFileSync(path, 'utf8')) as { description?: unknown }).description
     const description = typeof d === 'string' && d.trim() ? flatString(d.trim().slice(0, 200)) : ''
-    agentDescriptions.set(path, { mtimeMs, description })
+    agentDescriptions.set(path, { mtimeMs, size, description })
     return description
   } catch {
     return ''
