@@ -7,6 +7,7 @@ import type { ServedFixture } from './index.js'
 const fixture: ServedFixture = home => {
   const dbPath = process.platform === 'darwin'
     ? join(home, 'Library', 'Application Support', 'Zed', 'threads', 'threads.db')
+    : process.platform === 'win32' ? join(home, 'AppData', 'Local', 'Zed', 'threads', 'threads.db')
     : join(home, '.local', 'share', 'zed', 'threads', 'threads.db')
   mkdirSync(dirname(dbPath), { recursive: true })
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
