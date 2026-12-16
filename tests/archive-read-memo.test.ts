@@ -15,7 +15,12 @@ import { archive, archiveFixture, cli, jsonl, prompt, reply } from './fixtures/a
 
 const file = archiveFixture()
 
-function startHelper(preload: string, options: string[] = []) {
+/// The menu bar's covered shape, answered from day facts in the helper itself.
+const covered = ['status', '--provider', 'all', '--format', 'menubar-json', '--no-timeline', '--no-optimize']
+/// A shape that reads turns, so the archive answers it in a child and a warm session cache takes it over.
+const turns = [...covered, '--exclude', 'no-such-project']
+
+function startHelper(preload: string, options: string[] = [], args = covered) {
   const trace = join(process.env.HOME!, 'queries')
   writeFileSync(trace, '')
   const probe = `
@@ -54,7 +59,7 @@ function startHelper(preload: string, options: string[] = []) {
   const queries = () => readFileSync(trace, 'utf8')
   async function request() {
     const before = queries().length
-    child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', 'all', '--format', 'menubar-json', '--no-optimize'] }))
+    child.stdin.write(jsonl({ id: ++id, args }))
     let frame
     do { frame = await next() } while ('progress' in frame)
     expect(frame, log).toMatchObject({ ok: true, id })
@@ -178,7 +183,7 @@ it.each(['off', 'old schema', 'stale key', 'new prices'])(
         fs.watchFile(file, { interval: 20 }, emit)
         return Object.assign(new EventEmitter(), { close: () => fs.unwatchFile(file, emit) })
       }
-    `)
+    `, [], turns)
     const { request, queries, next } = helper
     try {
       expect(await next()).toMatchObject({ ready: true })
@@ -273,7 +278,7 @@ it('answers a cold period from the archive, then hands it to the normal path for
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
-  const helper = startHelper('')
+  const helper = startHelper('', [], turns)
   const { request, next } = helper
   const normal = () => archive('shadow').read?.fallbacksByReason?.['normal-path'] ?? 0
   let answered = 0
@@ -301,7 +306,7 @@ it('answers a cold period from the archive, then hands it to the normal path for
   expect(archive('shadow').read.answered).toBe(answered)
 })
 
-it('reads archive answers in a child process, never in the helper', async () => {
+it('reads answers that need turns in a child process, never in the helper', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
   await buildArchive()
@@ -318,7 +323,7 @@ it('reads archive answers in a child process, never in the helper', async () => 
       }
       return prepare.call(this, sql, ...rest)
     }
-  `, ['--takeover-delay', '600000'])
+  `, ['--takeover-delay', '600000'], turns)
   try {
     expect(await helper.next()).toMatchObject({ ready: true })
     expect((await helper.request()).calls).toBe(1)
@@ -328,11 +333,11 @@ it('reads archive answers in a child process, never in the helper', async () => 
   expect(readFileSync(readers, 'utf8')).toMatch(/^(child )+$/)
 })
 
-it('answers the normal way from a warm session cache without starting an archive answer', async () => {
+it('answers a turn-reading request the normal way from a warm session cache without starting an archive answer', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
   await buildArchive()
-  const warm = cli('status', '--format', 'menubar-json', '--provider', 'all', '--no-optimize')
+  const warm = cli(...turns)
   expect(warm.status, warm.stderr).toBe(0)
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
@@ -345,7 +350,7 @@ it('answers the normal way from a warm session cache without starting an archive
       if (sql.includes('status_days') && !sql.includes('INSERT')) appendFileSync(${JSON.stringify(readers)}, 'read ')
       return prepare.call(this, sql, ...rest)
     }
-  `, ['--takeover-delay', '10'])
+  `, ['--takeover-delay', '10'], turns)
   try {
     expect(await helper.next()).toMatchObject({ ready: true })
     expect((await helper.request()).calls).toBe(1)
