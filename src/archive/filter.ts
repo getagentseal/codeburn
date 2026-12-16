@@ -300,6 +300,12 @@ export function redactStored(text: string, blob?: (ref: Fields) => Fields): stri
     const result = copy ?? value
     return blob && result.type === 'archive_blob' && typeof result.sha256 === 'string' ? blob(result) : result
   }
-  const next = visit(root, '')
-  return next === root ? text : JSON.stringify(next)
+  let next = visit(root, '')
+  if (next === root) return text
+  // A placeholder call keeps the output estimate its stored text gave, as filterLine pins it from the logged line.
+  if (object(root) && root.isSidechain === true && root.type === 'assistant' && object(next) && object(next.message)) {
+    const chars = estimatedChars(root)
+    if (chars !== undefined && chars !== estimatedChars(next)) next = { ...next, message: { ...next.message, estimatedOutputChars: chars } }
+  }
+  return JSON.stringify(next)
 }
