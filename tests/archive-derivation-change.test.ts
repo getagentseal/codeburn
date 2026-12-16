@@ -74,7 +74,8 @@ async function pollThroughRebuild(expected: unknown[]) {
       const started = performance.now()
       const actual = await archived(read)
       if ('reason' in actual) {
-        expect(actual.reason, read.join(' ')).toBe('stale-derivation')
+        // A poll that opens while the build commits or checkpoints finds the file locked and declines too.
+        expect(['stale-derivation', 'archive-unavailable'], read.join(' ')).toContain(actual.reason)
         expect(await normal(read), read.join(' ')).toEqual(expected[i])
       } else {
         expect(alignNumbers(expected[i], actual.value), read.join(' ')).toEqual(expected[i])

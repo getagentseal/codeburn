@@ -62,5 +62,6 @@ it('answers a past Claude day or range with a turn running into today like the s
     expect(payload.current.topActivities, queries[index]!.join(' ')).toEqual(normal[index]!.current.topActivities)
     expect(payload.current.cost, queries[index]!.join(' ')).toBe(normal[index]!.current.cost)
   }
-  expect(archive('shadow').read.fallbacksByReason).toMatchObject({ 'past-range': 2 })
+  // A --from/--to range never reaches the archive; only the past day is declined as a past range.
+  expect(archive('shadow').read.fallbacksByReason).toMatchObject({ 'past-range': 1, 'normal-path': 1 })
 }, 120_000)

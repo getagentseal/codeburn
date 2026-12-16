@@ -23,7 +23,7 @@ const first = { date: range.from, calls: 1, cost: 0, inputTokens: 2, outputToken
 function seed(dates: string[], complete = true) {
   const { db } = openWriter(archivePath())
   try {
-    db.prepare("INSERT INTO state VALUES ('claude', $complete, $key, $time, $time)")
+    db.prepare("INSERT INTO state (provider, complete, derivation_key, step_started_at, step_completed_at) VALUES ('claude', $complete, $key, $time, $time)")
       .run({ complete: Number(complete), key, time: new Date().toISOString() })
     const insert = db.prepare("INSERT INTO days VALUES ('claude', $date, 1, 0, 2, 3, 4, 5)")
     for (const date of dates) insert.run({ date })
