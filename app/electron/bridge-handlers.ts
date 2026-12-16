@@ -931,6 +931,11 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
         return { ok: false, error: toEnvelopeError(err) }
       }
     },
+    'codeburn:getHistoryArchive': run(() => ['history-archive', '--format', 'json']),
+    'codeburn:setHistoryArchive': runAction((on: unknown) => {
+      if (typeof on !== 'boolean') throw new CliError('bad-args', 'invalid history archive value')
+      return ['history-archive', on ? 'on' : 'off']
+    }),
     'codeburn:setCurrency': runAction((code: string) => ['currency', vCurrency(code)]),
     'codeburn:resetCurrency': runAction(() => ['currency', '--reset']),
     'codeburn:addAlias': runAction((from: string, to: string) => ['model-alias', vToken(from), vToken(to)]),

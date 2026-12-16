@@ -1357,6 +1357,9 @@ export interface CodeburnBridge {
   /** The config `cursorSync` switch (absent = on). */
   getCursorSync?(): Promise<boolean>
   setCursorSync?(enabled: boolean): Promise<void>
+  /** The config `experimentalArchiveRead` switch and the archive's size on disk. */
+  getHistoryArchive?(): Promise<{ on: boolean; bytes: number }>
+  setHistoryArchive?(on: boolean): Promise<unknown>
   /** Subscribe to cold-start scan progress; returns an unsubscribe fn. */
   onProgress(cb: (event: ScanProgressEvent) => void): () => void
   /** Read the cached update-availability status (launch + 24h background check). */

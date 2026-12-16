@@ -297,6 +297,7 @@ function GeneralPane({ period, refreshToken, claudeConfigs, claudeConfigSource, 
           {!isIdeHost() && <div className="about-row"><label className="tx" htmlFor="settings-refresh">{t('settings.refresh.label')}<small>{t('settings.refresh.hint', { key: shortcutLabel('R') })}</small></label><span className="r"><Dropdown id="settings-refresh" ariaLabel={t('settings.refresh.label')} value={cadence.value} options={REFRESH_OPTIONS.map(option => ({ value: option.value, label: option.label }))} onChange={cadence.setValue} width={124} /></span></div>}
           <div className="about-row"><label className="tx" htmlFor="settings-budget">{t('settings.budget.label')}<small>{t('settings.budget.hint')}</small></label><span className="r"><Dropdown id="settings-budget" ariaLabel={t('settings.budget.label')} value={budgetKind} options={[{ value: 'off', label: t('settings.budget.option.off') }, { value: 'usd', label: t('settings.budget.option.usd') }, { value: 'tokens', label: t('settings.budget.option.tokens') }]} onChange={value => { const kind = value as 'off' | 'usd' | 'tokens'; setBudgetKind(kind); persistBudget(kind, budgetInput) }} width={120} />{budgetKind !== 'off' && <input className="set-input" type="text" inputMode="decimal" aria-label={t('settings.budget.amountAriaLabel')} placeholder={budgetKind === 'usd' ? 'USD' : t('settings.budget.placeholderTokens')} value={budgetInput} onChange={event => { setBudgetInput(event.target.value); persistBudget(budgetKind, event.target.value) }} style={{ width: 90 }} />}</span></div>
           {budgetError && <p className="set-action-msg error">{budgetError}</p>}
+          <HistoryArchiveRow />
         </div>
         <div className="about-sec set-last-sec">
           <div className="about-sec-h">{t('settings.section.about')}</div>
@@ -722,6 +723,36 @@ function SettingRow({ title, description, control }: { title: string; descriptio
 function RowButton({ labelId, label, onClick }: { labelId: string; label: string; onClick: () => void }) {
   const id = `${labelId}action`
   return <button type="button" className="btnp" id={id} aria-labelledby={`${id} ${labelId}`} onClick={onClick}>{label}</button>
+}
+
+function formatArchiveSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit++
+  }
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
+}
+
+/** The config `experimentalArchiveRead` switch, with the archive's size on disk. */
+function HistoryArchiveRow() {
+  const [state, setState] = useState<{ on: boolean; bytes: number } | null>(null)
+  const load = () => Promise.resolve(codeburn.getHistoryArchive?.()).then(value => { if (value) setState(value) }).catch(() => {})
+  useEffect(() => { void load() }, [])
+  if (state === null) return null
+  const toggle = () => {
+    const next = !state.on
+    trackEvent('settings_change', { setting: 'historyArchive', value: next ? 'on' : 'off' })
+    Promise.resolve(codeburn.setHistoryArchive?.(next)).then(load).catch(err => showToast(normalizeCliError(err).message, 'error'))
+  }
+  return <SettingRow
+    title={t('settings.historyArchive.title')}
+    description={<>{t('settings.historyArchive.detail')} {t('settings.historyArchive.size', { size: formatArchiveSize(state.bytes) })}</>}
+    control={labelId => <button type="button" role="switch" aria-checked={state.on} aria-labelledby={labelId} className={state.on ? 'switch on' : 'switch'} onClick={toggle}><span className="switch-knob" /></button>}
+  />
 }
 
 /** The config `cursorSync` switch, with the sync's last outcome as its description. */
