@@ -78,9 +78,9 @@ describe('withPeriod', () => {
 describe('serveRoute', () => {
   const menubar = ['status', '--format', 'menubar-json', '--no-optimize', '--no-timeline']
   it.each([
-    [[...menubar, '--provider', 'all', '--period', 'today']],
+    [[...menubar, '--provider', 'all', '--period', 'week']],
     [[...menubar, '--provider', 'claude', '--period=lifetime']],
-    [[...menubar, '--provider', 'all', '--period', 'today', '--no-pull-requests']],
+    [[...menubar, '--provider', 'all', '--period', '30days', '--no-pull-requests']],
     [[...menubar, '--scope', 'combined', '--period', 'week']],
     [['status', '--format', 'menubar-json', '--period', 'month', '--no-timeline', '--no-optimize', '--no-pull-requests']],
   ])('answers the covered shape %j in this process from the archive', args => {
@@ -97,7 +97,7 @@ describe('serveRoute', () => {
 
   it('reads turns in the archive child for the config and day-list shapes', () => {
     expect(serveRoute([...menubar, '--provider', 'all', '--days', '2026-12-01,2026-12-03'])).toBe('archive-child')
-    expect(serveRoute([...menubar, '--provider', 'all', '--claude-config-source', 'abc'])).toBe('archive-child')
+    expect(serveRoute([...menubar, '--provider', 'all', '--claude-config-source', 'abc', '--period', 'all'])).toBe('archive-child')
   })
 
   it('leaves other commands alone', () => {

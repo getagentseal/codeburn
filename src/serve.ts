@@ -8,7 +8,7 @@ import { createInterface } from 'readline'
 import { getHeapStatistics } from 'v8'
 
 import type { Command } from 'commander'
-import { getDateRange, parseDayFlag, periodInfoFromQuery } from './cli-date.js'
+import { getDateRange, parseDayFlag, parseDaysFlag, periodInfoFromQuery } from './cli-date.js'
 import { getConfigFilePath, readConfig, type CodeburnConfig } from './config.js'
 import type { ParseReuseValidation } from './parser.js'
 import type { FileFingerprint } from './session-cache.js'
@@ -482,17 +482,37 @@ function provenShape(args: string[]): boolean {
     && !['--project', '--exclude', '--from', '--to'].some(flag => readServeOption(args, flag) !== undefined)
 }
 
+/// Whether the request selects the current local day and nothing else, read in
+/// the order `status` resolves it: `--days`, then `--day`, then `--period`
+/// (default today).
+function currentDayOnly(args: string[], now: Date = new Date()): boolean {
+  const today = localDateKey(now)
+  try {
+    const days = parseDaysFlag(readServeOption(args, '--days'))
+    if (days) return days.days.size === 1 && days.days.has(today)
+    const day = parseDayFlag(readServeOption(args, '--day'))
+    if (day) return day.day === today
+  } catch {
+    return false
+  }
+  return (readServeOption(args, '--period') ?? 'today') === 'today'
+}
+
 /// The one place a request is routed to the archive. Only a served status in a
-/// proven shape reads it: day facts in this process, or turns (config, day list)
-/// in the archive child. Every other status shape (terminal, json, timeline,
-/// optimize, other providers, project filters, --from/--to, yesterday, combined
-/// details) is answered on the normal path. Nothing outside `serve` reads the
-/// archive in this release: one-shot commands (status, report, models, sessions,
-/// export, ...) build their program without a shadow capture, and `web`, `mcp`,
-/// `share` and the status snapshot call the aggregators directly.
+/// proven shape that selects more than the current day reads it: day facts in
+/// this process, or turns (config, day list) in the archive child. The current
+/// day alone (`--period today` or its default, `--day` or `--days` naming only
+/// today) stays on the normal path, which answers it warm in a quarter of the
+/// archive's time with equal numbers. Every other status shape (terminal, json,
+/// timeline, optimize, other providers, project filters, --from/--to,
+/// yesterday, combined details) is answered on the normal path too. Nothing
+/// outside `serve` reads the archive in this release: one-shot commands
+/// (status, report, models, sessions, export, ...) build their program without
+/// a shadow capture, and `web`, `mcp`, `share` and the status snapshot call the
+/// aggregators directly.
 export function serveRoute(args: string[]): 'archive-in-process' | 'archive-child' | 'normal' | 'other' {
   if (args[0] !== 'status') return 'other'
-  if (!provenShape(args)) return 'normal'
+  if (!provenShape(args) || currentDayOnly(args)) return 'normal'
   return turnlessShape(args) ? 'archive-in-process' : 'archive-child'
 }
 
@@ -1338,19 +1358,21 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
 
   // The menu bar's period switches, answered ahead from the archive while idle:
   // the request the client sent with only its period swapped. Not while the
-  // client is only polling the same few argv: then nobody is switching.
+  // client is only polling the same few argv: then nobody is switching. A today
+  // request, answered on the normal path, still has its switches answered; today
+  // itself is never answered ahead, the client's own poll keeps it warm.
   const switches = ['today', 'week', '30days', 'month', 'all', 'lifetime']
   let ahead: ReturnType<typeof setTimeout> | undefined
   const tried = new Map<string, number | undefined>()
   const answerAhead = (args: string[]): void => {
     clearTimeout(ahead)
-    if (closing || !shadow.readEnabled || serveRoute(args) !== 'archive-in-process' || Date.now() - lastWideAt >= idle.idleMs) return
+    if (closing || !shadow.readEnabled || serveRoute(withPeriod(args, 'week')) !== 'archive-in-process' || Date.now() - lastWideAt >= idle.idleMs) return
     const own = readServeOption(args, '--period') ?? 'today'
     ahead = setTimeout(() => {
       if (!shadow.readEnabled || shadow.readFallback) return
       const change = archiveChange()
       if (tried.size > 64) tried.clear()
-      const next = switches.filter(period => period !== own).map(period => withPeriod(args, period)).find(other => {
+      const next = switches.filter(period => period !== own).map(period => withPeriod(args, period)).filter(other => serveRoute(other) === 'archive-in-process').find(other => {
         const key = outputMemoKey(other)
         const held = outputMemo.get(key)
         return (!held?.archive || held.archive.change !== change) && tried.get(key) !== change
