@@ -1,10 +1,11 @@
 import { addSliceInto, emptyModelStats, projectDayKey, type DailyEntry, type ModelDayStats, type ProviderDaySlice } from '../daily-cache.js'
 import { aggregateProjectsIntoDays, dateKey, emptyEntry, emptySlice } from '../day-aggregator.js'
 import { aggregateModelEfficiency } from '../model-efficiency.js'
-import { extractCoreTools } from '../parser.js'
+import { buildSessionSummary, extractCoreTools } from '../parser.js'
 import { callBillableOutputTokens } from '../session-output.js'
 import { aggregateModelTaskTurns } from '../telemetry-snapshot.js'
 import type { ClassifiedTurn, DateRange, ProjectSummary } from '../types.js'
+import { sessionParts, type SessionPart } from './status-sessions.js'
 
 type Dimension = Record<string, ModelDayStats>
 type Boundary = {
@@ -24,6 +25,7 @@ export type StatusDay = DailyEntry & {
   // Turns with calls on several days, whole, so a range takes exactly its own calls.
   spans: Record<string, ClassifiedTurn>
   boundary?: Boundary[]
+  session?: SessionPart
 }
 
 function statusDay(day: DailyEntry): StatusDay {
@@ -93,9 +95,15 @@ function add(target: Dimension, key: string, value: ModelDayStats) {
   row.cacheWriteTokens += value.cacheWriteTokens
 }
 
-export function buildStatusDays(projects: ProjectSummary[], continuation = false): StatusDay[] {
+export function buildStatusDays(projects: ProjectSummary[], continuation = false, first = 0, moved = false): StatusDay[] {
   const days = aggregateProjectsIntoDays(projects).map(statusDay)
   const byDate = new Map(days.map(day => [day.date, day]))
+  const parts = sessionParts(projects.flatMap(project => project.sessions), first, moved, dateKey,
+    (session, turns) => buildSessionSummary(session.sessionId, session.project, turns, session.mcpInventory, session.source))
+  for (const [date, part] of parts) {
+    const day = byDate.get(date)
+    if (day) day.session = part
+  }
   if (continuation) {
     // The closed prefix already owns the session, including its project counts.
     for (const day of days) for (const slice of [day, ...Object.values(day.providers)]) {

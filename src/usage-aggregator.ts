@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCategory, type DateRange } from './types.js'
+import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCategory, type DateRange, type CostBasis } from './types.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { type PeriodData, type ProviderCost, type BreakdownArrays, type MenubarPayload, type ClaudeConfigSelector, type HydrationState, buildMenubarPayload } from './menubar-json.js'
 import { type SessionCountBasis } from './session-count-label.js'
@@ -12,15 +12,15 @@ import { loadPlugins, pluginPayloadSections } from './plugins/loader.js'
 import { buildLiveSessions, collectLiveSessions } from './live-sessions.js'
 import { claude, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { stat } from 'node:fs/promises'
-import { addDay, type StatusDay } from './archive/status-days.js'
+import { addDay, rangeTurnFacts, type StatusDay } from './archive/status-days.js'
 import { emptyEntry, aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKeyInTz } from './day-aggregator.js'
-import { aggregateModelEfficiency, buildRetryTax } from './model-efficiency.js'
+import { aggregateModelEfficiency, buildRetryTax, finishModelEfficiency, type MutableModelEfficiency } from './model-efficiency.js'
 import { aggregateModels } from './models-report.js'
-import { aggregateModelTaskTurns, sessionDurationMinutes } from './telemetry-snapshot.js'
+import { aggregateModelTaskTurns, sessionDurationMinutes, type ModelTaskTurns } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage } from './workflow-insights.js'
 import { buildPrAttribution, aggregateByBranch, foldedSessionRows } from './sessions-report.js'
 import { scanAndDetect } from './optimize.js'
-import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider } from './session-output.js'
+import { callBillableOutputTokens, costBasisSharesOf, costBasisSums, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider } from './session-output.js'
 import { getDateRange } from './cli-date.js'
 import { activityStreak } from './streak.js'
 import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
@@ -188,7 +188,12 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
     cost: projects.reduce((s, p) => s + p.totalCostUSD, 0),
     savingsUSD: projects.reduce((s, p) => s + p.totalSavingsUSD, 0),
     estimatedCostUSD: projects.reduce((s, p) => s + (p.totalEstimatedCostUSD ?? 0), 0),
-    costBasis: costBasisShares(sessions.flatMap(sess => sess.turns.flatMap(turn => turn.assistantCalls))),
+    costBasis: costBasisSharesOf(sessions.reduce((sums, sess) => {
+      if (!sess.archive) return costBasisSums(sess.turns.flatMap(turn => turn.assistantCalls), sums)
+      for (const [basis, usd] of Object.entries(sess.archive.basis.shares) as [CostBasis, number][]) sums.shares[basis] = (sums.shares[basis] ?? 0) + usd
+      sums.total += sess.archive.basis.total
+      return sums
+    }, costBasisSums([]))),
     calls: projects.reduce((s, p) => s + p.totalApiCalls, 0),
     sessions: uniqueCanonicalSessionCountFromProjects(projects),
     sessionCountBasis: 'identity',
@@ -1951,6 +1956,9 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // same overlay the per-model rows get in buildDurablePeriod.
   const estimatedByProvider = new Map<string, number>()
   for (const r of modelRows) estimatedByProvider.set(r.provider, (estimatedByProvider.get(r.provider) ?? 0) + r.estimatedCostUSD)
+  for (const s of scanProjects.flatMap(p => p.sessions)) {
+    if (s.archive) estimatedByProvider.set('claude', (estimatedByProvider.get('claude') ?? 0) + (s.totalEstimatedCostUSD ?? 0))
+  }
   for (const p of providers) {
     const estimated = estimatedByProvider.get(p.name)
     if (estimated) p.estimatedCostUSD = estimated
@@ -2013,7 +2021,13 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // headline — an honest gap.
   currentData.projects = buildPayloadProjects(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays)
 
-  const effMap = aggregateModelEfficiency(scanProjects)
+  // Sessions summed from day facts carry no turns; their turn facts come from the same days.
+  const turnFacts = archiveDays && scanProjects.some(p => p.sessions.some(s => s.archive)) ? rangeTurnFacts(archiveDays, scanRange) : undefined
+  const turnProjects = turnFacts ? otherProviders(scanProjects) : scanProjects
+  const effMap = turnFacts
+    ? new Map([...aggregateModelEfficiency(turnProjects), ...finishModelEfficiency(Object.entries(turnFacts.efficiency)
+      .map(([model, sums]) => ({ ...sums, model }) as MutableModelEfficiency))])
+    : aggregateModelEfficiency(scanProjects)
   currentData.modelEfficiency = [...effMap.entries()].map(([name, eff]) => ({
     name,
     costPerEdit: eff.costPerEditUSD,
@@ -2157,6 +2171,27 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
         ompSubagentMap.set(key, entry)
       }
       for (const [m, d] of Object.entries(s.mcpBreakdown)) { mcpMap[m] = (ownValue(mcpMap, m) ?? 0) + d.calls }
+      const saved = s.archive?.savings
+      if (saved) {
+        totalSavings += saved.total
+        totalSavingsCalls += saved.calls
+        for (const [modelKey, row] of Object.entries(saved.byModel)) {
+          const acc = savingsByModel.get(modelKey) ?? { calls: 0, actualUSD: 0, savingsUSD: 0, baselineModel: row.baselineModel, inputTokens: 0, outputTokens: 0 }
+          acc.calls += row.calls
+          acc.actualUSD += row.actualUSD
+          acc.savingsUSD += row.savingsUSD
+          acc.baselineModel = acc.baselineModel || row.baselineModel
+          acc.inputTokens += row.inputTokens
+          acc.outputTokens += row.outputTokens
+          savingsByModel.set(modelKey, acc)
+        }
+        for (const [provider, row] of Object.entries(saved.byProvider)) {
+          const acc = savingsByProvider.get(provider) ?? { calls: 0, savingsUSD: 0 }
+          acc.calls += row.calls
+          acc.savingsUSD += row.savingsUSD
+          savingsByProvider.set(provider, acc)
+        }
+      }
       for (const turn of s.turns) for (const call of turn.assistantCalls) {
         if (!call.savingsUSD || call.savingsUSD <= 0) continue
         // Saved DOLLARS/tokens keep every call, but the `calls` figures are
@@ -2204,7 +2239,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
       // Telemetry-only inputs: the model x task cross and session lengths, which
       // the payload itself does not carry. Bucketed inside the snapshot builder.
       telemetry: {
-        modelTasks: aggregateModelTaskTurns(scanProjects),
+        modelTasks: [...aggregateModelTaskTurns(turnProjects), ...Object.values(turnFacts?.modelTasks ?? {}) as ModelTaskTurns[]],
         sessionMinutes: sessionDurationMinutes(scanProjects),
       },
       tools: Object.entries(toolMap).sort(([, a], [, b]) => b - a).slice(0, 10).map(([name, calls]) => ({ name, calls })),

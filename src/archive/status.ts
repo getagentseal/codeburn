@@ -15,6 +15,7 @@ import { archivePath, openSnapshot, rows } from './database.js'
 import { StatusInputs } from './projection.js'
 import { readStep } from './shadow.js'
 import type { StatusDay } from './status-days.js'
+import type { SessionPart } from './status-sessions.js'
 import { affectsTurn, classify, decodeDetail, sourceDays, statusProjector, type SourceStatus } from './status-derive.js'
 import { readStatusDays } from './status-facts.js'
 import { derivationKey } from './writer.js'
@@ -26,7 +27,7 @@ function bounds(range?: DateRange) {
   return range ? { from: toDateString(range.start), to: toDateString(range.end) } : { from: '', to: '9999-12-31' }
 }
 
-function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRange) {
+function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRange, only?: Set<string>) {
   const files = new Map<string, File>()
   const context = new Map<string, ClaudeCarry>()
   const derived = new Map<CachedTurn, ClassifiedTurn>()
@@ -35,7 +36,11 @@ function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRang
     UNION ALL SELECT source_id, ordinal, data FROM status_turns INDEXED BY status_turns_span
     WHERE first_day<>last_day AND first_day < $from AND last_day >= $from
     ORDER BY source_id, ordinal`)
-  for (const row of rows(select, bounds(range))) {
+  const one = db.prepare(`SELECT source_id, ordinal, data FROM status_turns WHERE source_id=$id
+    AND (first_day BETWEEN $from AND $to OR (first_day < $from AND last_day >= $from)) ORDER BY ordinal`)
+  const selected = only ? [...active].filter(([, source]) => only.has(source.path)).flatMap(([id]) => [...rows(one, { id, ...bounds(range) })])
+    : rows(select, bounds(range))
+  for (const row of selected) {
     const source = active.get(Number(row.source_id))
     if (!source || (source.tail && Number(row.ordinal) >= source.closed)) continue
     const { turn, classified, carry } = decodeDetail(row.data as string | Uint8Array)
@@ -48,6 +53,11 @@ function details(db: DatabaseSync, active: Map<number, Source>, range?: DateRang
     derived.set(turn, classified)
   }
   for (const { path, file, tail, carry } of active.values()) {
+    if (only && !only.has(path)) {
+      if (!files.has(path)) files.set(path, { ...file, turns: [] })
+      if (carry?.spawnPrSets && !context.has(path)) context.set(path, carry)
+      continue
+    }
     if (!range || tail || carry?.spawnPrSets) {
       if (carry && !context.has(path)) context.set(path, carry)
       const parsed = files.get(path) ?? { ...file, turns: [] }
@@ -178,7 +188,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
       Object.assign(file, projected.file)
       Object.assign(carry, projected.carry)
       live.tail = classify(turns, carry.branch)
-      const days = await sourceDays(path, { ...file, turns }, live.tail, !!first, carry)
+      const days = await sourceDays(path, { ...file, turns }, live.tail, first, carry)
       additions.set(id, { days, replaceFrom: first })
     }
     if (meta?.hasEntries || live.tail) active.set(id, live)
@@ -192,7 +202,24 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   const ids = new Set(active.keys())
   return {
     version, fingerprint: inputs.digest(), tails, recent, inactive, live: { inactive, transcripts },
-    details: (range?: DateRange) => details(db, active, range),
+    details: (range?: DateRange, only?: Set<string>) => details(db, active, range, only),
+    sessions(range?: DateRange) {
+      const { from, to } = bounds(range)
+      const parts = new Map<string, SessionPart[]>()
+      const add = (id: number, part: SessionPart) => {
+        const path = active.get(id)?.path
+        if (path) parts.set(path, [...parts.get(path) ?? [], part])
+      }
+      const select = db.prepare('SELECT source_id, first_turn, facts FROM status_sessions WHERE date BETWEEN $from AND $to')
+      for (const row of rows(select, { from, to })) {
+        const id = Number(row.source_id)
+        if (Number(row.first_turn) < (additions.get(id)?.replaceFrom ?? Infinity)) add(id, JSON.parse(String(row.facts)))
+      }
+      for (const [id, { days }] of additions) {
+        for (const day of days) if (day.session && day.date >= from && day.date <= to) add(id, day.session)
+      }
+      return parts
+    },
     days(range?: DateRange) {
       const { from, to } = bounds(range)
       return readStatusDays(db, ids, additions, from, to)

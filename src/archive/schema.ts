@@ -100,7 +100,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 14
+export const SCHEMA_VERSION = 15
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -122,7 +122,7 @@ const detailTables = Object.keys(detailColumns) as DetailTable[]
 export const factTables = ['turns', 'calls', 'tool_uses', 'edits', 'errors', ...detailTables] as const
 export type FactTable = typeof factTables[number]
 export const derivedTables = ['sessions', 'line_ranges', ...factTables, 'days'] as const
-export const statusTables = ['status_sources', 'status_days', 'status_turns'] as const
+export const statusTables = ['status_sources', 'status_days', 'status_turns', 'status_sessions'] as const
 export const tables = ['state', 'sources', 'source_coverage', 'frames', 'blobs', ...derivedTables, ...statusTables] as const
 const laterTables: readonly string[] = ['source_coverage', ...detailTables, ...statusTables]
 export const tablesBefore = (version: number) => version >= SCHEMA_VERSION ? tables : tables.filter(table => !laterTables.includes(table))
@@ -311,7 +311,15 @@ export const migrateV13 = `
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS status_turns_date ON status_turns(first_day);
   CREATE INDEX IF NOT EXISTS status_turns_span ON status_turns(last_day) WHERE first_day<>last_day;
-  PRAGMA user_version = 14;
+  CREATE TABLE IF NOT EXISTS status_sessions (
+    date TEXT NOT NULL,
+    source_id INTEGER NOT NULL REFERENCES sources,
+    first_turn INTEGER NOT NULL,
+    facts TEXT NOT NULL,
+    PRIMARY KEY (date, source_id, first_turn)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS status_sessions_source ON status_sessions(source_id, first_turn);
+  PRAGMA user_version = 15;
 `
 
 export const schema = `

@@ -9,10 +9,13 @@ type Dimension = typeof dimensions[number]
 export function dayWriter(db: DatabaseSync) {
   const write = db.prepare(`INSERT INTO status_days (date, source_id, first_turn, dimension, name, position, facts)
     VALUES ($date, $source_id, $first_turn, $dimension, $name, $position, $facts)`)
+  const writeSession = db.prepare(`INSERT INTO status_sessions (date, source_id, first_turn, facts)
+    VALUES ($date, $source_id, $first_turn, $facts)`)
   return (source_id: number, first_turn: number, days: StatusDay[]) => {
     let count = 0
     for (const day of days) {
-      const { date, providers, ...base } = day
+      const { date, providers, session, ...base } = day
+      if (session) writeSession.run({ date, source_id, first_turn, facts: JSON.stringify(session) })
       const put = (dimension: string, name: string, value: unknown) => {
         write.run({ date, source_id, first_turn, dimension, name, position: count, facts: JSON.stringify(value) })
         count++

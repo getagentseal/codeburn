@@ -72,6 +72,7 @@ import { decideParseWorkers, parseFilesInOrder, ParseWorkerPool, type ClaudeWork
 import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import type { StatusDay } from './archive/status-days.js'
+import { mergeParts, type SessionPart } from './archive/status-sessions.js'
 import type { LiveIndex } from './live-sessions.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
@@ -2078,7 +2079,7 @@ function extractCanonicalCwd(entries: JournalEntry[]): string | undefined {
   return undefined
 }
 
-function buildSessionSummary(
+export function buildSessionSummary(
   sessionId: string,
   project: string,
   turns: ClassifiedTurn[],
@@ -2842,13 +2843,15 @@ async function groupClaudeProjects(
   dateRange?: DateRange,
   derived?: Map<CachedTurn, ClassifiedTurn>,
   context?: Map<string, ClaudeCarry>,
+  prebuilt?: Map<string, Omit<SessionSummary, 'turns'>>,
 ): Promise<ProjectSummary[]> {
   const projectMap = new Map<string, { project: string; projectPath: string; sessions: SessionSummary[]; anchors: SessionSummary[]; dirNames: Set<string> }>()
 
   for (const { filePath, dirName, source } of allFiles) {
     const cachedFile = section.files[filePath]
     const carry = context?.get(filePath)
-    if (!cachedFile || (!cachedFile.turns.length && !carry?.spawnPrSets)) continue
+    const pre = prebuilt?.get(filePath)
+    if (!cachedFile || (!cachedFile.turns.length && !carry?.spawnPrSets && !pre)) continue
 
     // Carry the git branch forward BEFORE the date filter below: the cache
     // stores a turn's branch only when it changes, so resolving here (over the
@@ -2915,8 +2918,8 @@ async function groupClaudeProjects(
     // and is stored OUTSIDE `sessions` (see subagentAnchors) so it never
     // contaminates session counts, averages, or any other per-session report.
     const isSpawnAnchor = Object.keys(spawnPrSets).length > 0 && cachedFile.isSidechain !== true
-    const anchorOnly = classifiedTurns.length === 0 && isSpawnAnchor
-    if (classifiedTurns.length === 0 && !isSpawnAnchor) continue
+    const anchorOnly = classifiedTurns.length === 0 && isSpawnAnchor && !pre
+    if (classifiedTurns.length === 0 && !isSpawnAnchor && !pre) continue
 
     const sessionId = basename(filePath, '.jsonl')
     const projectPath = cachedFile.canonicalCwd ?? claudeSlugFallbackPath(dirName)
@@ -2971,6 +2974,12 @@ async function groupClaudeProjects(
       // Only the transcript's own directory may later absorb its slug-keyed rows.
       if (project.key === projectKey) target.dirNames.add(dirName)
       if (!existing) projectMap.set(project.key, target)
+    }
+
+    if (pre) {
+      const session = decorate({ ...pre, sessionId, project: projectName, mcpInventory: mcpInv, source, turns: [] })
+      if (session.apiCalls > 0) addToProject({ ...fileProject, name: projectName }, session, false)
+      continue
     }
 
     // A session that moved folders splits per call: each call goes to the
@@ -7301,8 +7310,10 @@ export type ArchiveInputs = {
 type ArchiveRead = ArchiveInputs & {
   live: LiveIndex
   daysOnly?: boolean
+  turnless?: boolean
   days: (range?: DateRange) => StatusDay[] | undefined
-  details: (range?: DateRange) => {
+  sessions: (range?: DateRange) => Map<string, SessionPart[]>
+  details: (range?: DateRange, only?: Set<string>) => {
     files: Map<string, ClaudeFileParse & { fingerprint: FileFingerprint }>
     derived: Map<CachedTurn, ClassifiedTurn>
     context: Map<string, ClaudeCarry>
@@ -7330,11 +7341,13 @@ export function withArchiveDaysOnly<T>(fn: () => Promise<T>): Promise<T> {
   return scope ? archiveReads.run({ ...scope, daysOnly: true }, fn) : fn()
 }
 
-export async function withArchiveRead<T>(fn: () => Promise<T>): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T }> {
+/// `turnless` sums Claude sessions from day facts instead of their turns, for
+/// callers that read no per-call detail (timeline, optimize, config, identity or day filters).
+export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T }> {
   const prepared = await prepareArchiveRead().catch(() => ({ reason: 'archive-unavailable' }))
   if ('reason' in prepared) return prepared
   try {
-    const value = await archiveReads.run(prepared, fn)
+    const value = await archiveReads.run({ ...prepared, turnless }, fn)
     const { version, fingerprint, tails, recent, inactive } = prepared
     return { version, fingerprint, tails, recent, inactive, value }
   } catch (error) {
@@ -7362,15 +7375,25 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
 
 async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
   let details: ReturnType<ArchiveRead['details']>
-  try { details = archive.details(dateRange) }
-  catch { throw invalidArchiveData }
+  const prebuilt = new Map<string, ReturnType<typeof mergeParts> & object>()
+  try {
+    if (archive.turnless) {
+      const complex = new Set<string>()
+      for (const [path, parts] of archive.sessions(dateRange)) {
+        const simple = parts.every(part => !('complex' in part)) && mergeParts(parts as Exclude<SessionPart, { complex: true }>[])
+        if (simple) prebuilt.set(path, simple)
+        else complex.add(path)
+      }
+      details = archive.details(dateRange, complex)
+    } else details = archive.details(dateRange)
+  } catch { throw invalidArchiveData }
   const { files, derived, context } = details
   const section = getOrCreateProviderSection(emptyCache(), 'claude')
   for (const { filePath, dirName } of archive.files) {
     const parsed = files.get(filePath)
     if (parsed) section.files[filePath] = await claudeCachedFile(filePath, dirName, parsed.fingerprint, parsed)
   }
-  return groupClaudeProjects(archive.files, section, archive.paths, dateRange, derived, context)
+  return groupClaudeProjects(archive.files, section, archive.paths, dateRange, derived, context, prebuilt)
 }
 
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {

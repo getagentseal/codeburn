@@ -51,11 +51,14 @@ export function classify(turns: CachedTurn[], branch?: string, entries: Signalle
   return derived
 }
 
-export async function sourceDays(path: string, file: ClaudeFileParse, derived: Map<CachedTurn, ClassifiedTurn>, continuation: boolean, carry?: ClaudeCarry) {
+export async function sourceDays(path: string, file: ClaudeFileParse, derived: Map<CachedTurn, ClassifiedTurn>, first: number, carry?: ClaudeCarry) {
   const dirs = dirname(path).split(sep)
   const project = dirs.lastIndexOf('projects')
   const dirName = dirs[project < 0 ? dirs.length - 1 : project + 1]!
-  return buildStatusDays(await archiveSourceProjects(path, dirName, file, derived, carry), continuation)
+  // A call in another folder can move into its own project, depending on which folders the period holds.
+  let cwd = carry?.cwd ?? file.workingDirectory
+  const moved = file.turns.some(turn => turn.calls.some(call => (cwd = call.cwd ?? cwd) !== file.workingDirectory))
+  return buildStatusDays(await archiveSourceProjects(path, dirName, file, derived, carry), !!first, first, moved)
 }
 
 type Resume = { entries: JournalEntry[]; results: [string, ToolResultMeta][] }
@@ -153,6 +156,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
   const writeDays = dayWriter(db)
   const clearDays = db.prepare('DELETE FROM status_days WHERE source_id=$id AND first_turn >= $first')
   const clearTurns = db.prepare('DELETE FROM status_turns WHERE source_id=$id AND ordinal >= $first')
+  const clearSessions = db.prepare('DELETE FROM status_sessions WHERE source_id=$id AND first_turn >= $first')
 
   function project(id: number, offset: number, previous?: SourceStatus) {
     const input = new StatusInputs(previous?.file)
@@ -201,6 +205,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
     const first = result?.first ?? 0
     clearDays.run({ id, first })
     clearTurns.run({ id, first })
+    clearSessions.run({ id, first })
     if (!result) {
       save.run({ id, metadata: null, resume: null })
       continue
@@ -226,7 +231,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
       const subset = open ? turns.slice(closed - first) : turns.slice(0, closed - first)
       if (!subset.length) continue
       const start = open ? closed : first
-      const days = await sourceDays(String(row.path), { ...file, turns: subset }, derived, !!start, open ? metadata.before : result.carry)
+      const days = await sourceDays(String(row.path), { ...file, turns: subset }, derived, start, open ? metadata.before : result.carry)
       counts.status_days += writeDays(id, start, days)
     }
     save.run({ id, metadata: JSON.stringify(metadata), resume: result.resume })

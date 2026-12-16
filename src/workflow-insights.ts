@@ -30,7 +30,7 @@ export const USER_CORRECTION_PATTERNS: RegExp[] = [
   /\bstill (?:wrong|broken|failing|not working)\b/i,
 ]
 
-function matchesCorrection(text: string): boolean {
+export function matchesCorrection(text: string): boolean {
   return USER_CORRECTION_PATTERNS.some(p => p.test(text))
 }
 
@@ -47,6 +47,11 @@ export function scanUserCorrections(projects: ProjectSummary[]): UserCorrectionS
   let userTurns = 0
   for (const project of userStartedProjects(projects)) {
     for (const session of project.sessions) {
+      if (session.archive) {
+        userTurns += session.archive.prompts
+        corrections += session.archive.corrections
+        continue
+      }
       // A correction is a FOLLOW-UP by definition: the session's opening
       // prompt cannot be correcting this assistant, however correction-shaped
       // its task text reads ("revert the last release", "you broke it" pasted
@@ -76,6 +81,7 @@ function callHasEditTools(tools: string[]): boolean {
 /// that used an edit-family tool. Returns null for sessions that never edited,
 /// so those are excluded from the median rather than counted as zero.
 export function sessionTimeToFirstEditMs(session: ProjectSummary['sessions'][number]): number | null {
+  if (session.archive) return session.archive.firstEditMs
   const startMs = Date.parse(session.turns[0]?.timestamp ?? '')
   if (Number.isNaN(startMs)) return null
   for (const turn of session.turns) {
@@ -143,6 +149,15 @@ export function aggregateFileChurn(projects: ProjectSummary[], limit = 15): Rewo
 
   for (const project of userStartedProjects(projects)) {
     for (const session of project.sessions) {
+      for (const [file, edits] of Object.entries(session.archive?.files ?? {})) {
+        let acc = byPath.get(file)
+        if (!acc) {
+          acc = { path: relativizePath(file, project.projectPath), sessions: new Set(), edits: 0 }
+          byPath.set(file, acc)
+        }
+        acc.sessions.add(session.sessionId)
+        acc.edits += edits
+      }
       for (const turn of session.turns) {
         for (const call of turn.assistantCalls) {
           if (!call.toolSequence) continue

@@ -435,6 +435,24 @@ export type SessionSummary = {
   /// Claude only, set when sessions are read and the identity log holds two
   /// or more accounts: the account active when the session started.
   identity?: { hash: string; label: string; plan?: string }
+  /// Set only on a session the archive summed from day facts; it then has no turns.
+  archive?: SessionFacts
+}
+
+/// What the turn-level readers of a session need when the archive summed it from day facts.
+export type SessionFacts = {
+  output: { total: number; byModel: Record<string, number> }
+  basis: { shares: Partial<Record<CostBasis, number>>; total: number }
+  prompts: number
+  corrections: number
+  firstEditMs: number | null
+  files: Record<string, number>
+  savings?: {
+    total: number
+    calls: number
+    byModel: Record<string, { calls: number; actualUSD: number; savingsUSD: number; baselineModel: string; inputTokens: number; outputTokens: number }>
+    byProvider: Record<string, { calls: number; savingsUSD: number }>
+  }
 }
 
 export type ProjectSummary = {

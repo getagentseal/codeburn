@@ -15,7 +15,7 @@ export type ModelEfficiency = {
   costPerEditUSD: number | null
 }
 
-type MutableModelEfficiency = Omit<ModelEfficiency, 'oneShotRate' | 'retriesPerEdit' | 'costPerEditUSD'>
+export type MutableModelEfficiency = Omit<ModelEfficiency, 'oneShotRate' | 'retriesPerEdit' | 'costPerEditUSD'>
 
 function rate(num: number, den: number): number | null {
   if (den === 0) return null
@@ -63,7 +63,11 @@ export function aggregateModelEfficiency(projects: ProjectSummary[]): Map<string
     }
   }
 
-  return new Map([...byModel.entries()].map(([model, stats]) => [model, {
+  return finishModelEfficiency(byModel.values())
+}
+
+export function finishModelEfficiency(models: Iterable<MutableModelEfficiency>): Map<string, ModelEfficiency> {
+  return new Map([...models].map(stats => [stats.model, {
     ...stats,
     oneShotRate: rate(stats.oneShotTurns, stats.editTurns),
     retriesPerEdit: stats.editTurns > 0 ? Math.round((stats.retries / stats.editTurns) * 10) / 10 : null,

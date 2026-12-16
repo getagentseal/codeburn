@@ -1331,7 +1331,9 @@ program
     else if (opts.format === 'menubar-json' && statusSelection(opts).periodInfo.range.end > getDateRange('today').range.end) {
       shadow.read = { reason: 'moving-day' }
     } else {
-      const result = await withArchiveRead(() => renderStatus(opts))
+      const turnless = opts.format === 'menubar-json' && opts.provider === 'claude' && opts.timeline === false
+        && !opts.claudeConfigSource && !opts.days && !opts.project.length && !opts.exclude.length && !await multipleIdentities()
+      const result = await withArchiveRead(() => renderStatus(opts), turnless)
       shadow.read = result
       if ('version' in result) return
       shadow.readFallback = result.reason
