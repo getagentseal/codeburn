@@ -1217,6 +1217,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
 
       const memoKey = outputMemoKey(request.args)
       const memoHit = outputMemo.get(memoKey)
+      if (shadow.readEnabled && request.args[0] === 'status' && !normalPeriods.has(memoKey)) {
+        // A warm session cache answers as fast as the archive, without a second copy of the history.
+        const { isColdCacheOnDisk } = await import('./session-cache.js')
+        if (!await isColdCacheOnDisk()) normalPeriods.add(memoKey)
+      }
       shadow.normal = shadow.readEnabled && request.args[0] === 'status' && normalPeriods.has(memoKey)
       const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback && !shadow.normal
       if (reading) await watcherSetup

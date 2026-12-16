@@ -4,6 +4,7 @@ import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, statSync, writ
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, it, vi } from 'vitest'
+import { sessionCacheDir } from '../src/session-cache.js'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, openWriter } from '../src/archive/database.js'
 import { getConfigFilePath } from '../src/config.js'
@@ -117,6 +118,8 @@ it('retains the durable historical day when its only source has disappeared', as
   const seed = await requests(false, queries, clock)
   expect(JSON.parse(seed.outputs[0]).current.calls).toBe(2)
   cpSync(join(process.env.HOME!, 'normal'), process.env.CODEBURN_CACHE_DIR!, { recursive: true })
+  // Durable days survive while the session cache starts cold, the case the archive answers.
+  rmSync(join(sessionCacheDir(), 'envelope.json'))
   expect((await buildArchive()).complete).toBe(true)
   rmSync(file('gone'))
   const normal = await requests(false, queries, clock)

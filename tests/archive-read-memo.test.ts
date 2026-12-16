@@ -11,7 +11,7 @@ import { getConfigFilePath } from '../src/config.js'
 import { CACHE_SCHEMA_VERSION } from '../src/models.js'
 import { archiveChangeNumber } from '../src/shadow/memo.js'
 import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
-import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+import { archive, archiveFixture, cli, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
@@ -83,6 +83,10 @@ it('reuses the resident answer without archive queries until an append or derive
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
   const reads = join(process.env.HOME!, 'reads')
   const helper = startHelper(`
+    // The sample's one-shot parse warms the session cache; this test keeps the archive answering.
+    const readFile = fs.promises.readFile
+    fs.promises.readFile = (path, ...rest) => String(path).endsWith('envelope.json')
+      ? Promise.reject(Object.assign(new Error('cold'), { code: 'ENOENT' })) : readFile(path, ...rest)
     const stream = fs.createReadStream
     const open = fs.promises.open
     fs.createReadStream = (path, opts) => {
@@ -190,13 +194,13 @@ it.each(['off', 'old schema', 'stale key', 'new prices'])(
       expect(queries().length).toBe(before)
       if (mode === 'off') return
       const reason = mode === 'old schema' ? 'archive-unavailable' : 'stale-derivation'
-      const fallbacks = { [reason]: helper.id }
-      await vi.waitFor(() => expect(readShadowStatus().read.fallbacksByReason).toEqual(fallbacks))
+      await vi.waitFor(() => expect(readShadowStatus().read.fallbacksByReason[reason]).toBeGreaterThan(0))
       expect(readShadowStatus().read).toMatchObject({ answered: 0, sampled: 0, failed: 0 })
       build()
-      await vi.waitFor(() => expect(queries().length).toBeGreaterThan(before), { timeout: 3000 })
       expect((await request()).calls).toBe(2)
-      await vi.waitFor(() => expect(readShadowStatus().read).toMatchObject({ answered: 1, fallbacksByReason: fallbacks }))
+      // The fallback left a warm session cache, so the normal path keeps answering after the repair.
+      await vi.waitFor(() => expect(readShadowStatus().read.fallbacksByReason['normal-path']).toBeGreaterThan(0))
+      expect(readShadowStatus().read).toMatchObject({ answered: 0, sampled: 0, failed: 0 })
     } finally {
       await helper.close()
     }
@@ -322,4 +326,34 @@ it('reads archive answers in a child process, never in the helper', async () => 
     await helper.close()
   }
   expect(readFileSync(readers, 'utf8')).toMatch(/^(child )+$/)
+})
+
+it('answers the normal way from a warm session cache without starting an archive answer', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
+  await buildArchive()
+  const warm = cli('status', '--format', 'menubar-json', '--provider', 'all', '--no-optimize')
+  expect(warm.status, warm.stderr).toBe(0)
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+  const readers = join(process.env.HOME!, 'readers')
+  writeFileSync(readers, '')
+  const helper = startHelper(`
+    const prepare = sqlite.DatabaseSync.prototype.prepare
+    sqlite.DatabaseSync.prototype.prepare = function (sql, ...rest) {
+      if (sql.includes('status_days') && !sql.includes('INSERT')) appendFileSync(${JSON.stringify(readers)}, 'read ')
+      return prepare.call(this, sql, ...rest)
+    }
+  `, ['--takeover-delay', '10'])
+  try {
+    expect(await helper.next()).toMatchObject({ ready: true })
+    expect((await helper.request()).calls).toBe(1)
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect((await helper.request()).calls).toBe(1)
+  } finally {
+    await helper.close()
+  }
+  expect(readFileSync(readers, 'utf8')).toBe('')
+  expect(archive('shadow').read).toMatchObject({ answered: 0, fallbacksByReason: { 'normal-path': 2 } })
 })
