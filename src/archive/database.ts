@@ -95,6 +95,8 @@ export function keepPrivate(path: string) {
   }
 }
 
+const WRITER_WAIT_MS = 1000
+
 /// A connection that may write checkpoints the WAL into the database when it
 /// closes, so an archive a newer CodeBurn wrote is refused before one opens.
 function refuseNewer(path: string) {
@@ -114,7 +116,10 @@ export function openWriter(path: string, foreignKeys = true) {
   if (path !== ':memory:') keepPrivate(path)
   const db = openSqlite(path, false)
   try {
-    db.exec(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}`)
+    // Long enough to ride out another writer switching a new file to WAL or
+    // checkpointing as it closes, short enough that a running build still turns
+    // this one away within a second.
+    db.exec(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}; PRAGMA busy_timeout = ${WRITER_WAIT_MS}`)
     validate(db, path)
     db.exec('PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA temp_store = FILE; BEGIN IMMEDIATE')
     const version = validate(db, path)
