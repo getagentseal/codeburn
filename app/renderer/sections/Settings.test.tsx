@@ -41,6 +41,8 @@ const mocks = vi.hoisted(() => ({
   setTelemetryEnabled: vi.fn<(enabled: boolean) => Promise<TelemetryStatus | null>>(),
   getCursorSync: vi.fn<() => Promise<boolean>>(),
   setCursorSync: vi.fn<(enabled: boolean) => Promise<void>>(),
+  getHistoryArchive: vi.fn<() => Promise<{ on: boolean; bytes: number }>>(),
+  setHistoryArchive: vi.fn<(on: boolean) => Promise<unknown>>(),
 }))
 vi.mock('../lib/ipc', async orig => {
   const actual = await orig<typeof import('../lib/ipc')>()
@@ -609,6 +611,22 @@ describe('Settings', () => {
     // The providers pane detects live providers over a cheap fixed 1-day window,
     // decoupled from the global period, so it never asks for 'week' here.
     expect(mocks.getOverview).toHaveBeenCalledWith('today', 'all')
+  })
+
+  it('switches the history archive in General and shows its size on disk', async () => {
+    mocks.getHistoryArchive.mockResolvedValueOnce({ on: false, bytes: 0 }).mockResolvedValue({ on: true, bytes: 432_013_312 })
+    mocks.setHistoryArchive.mockResolvedValue(actionOk)
+    const user = userEvent.setup()
+    render(<Settings period="week" />)
+
+    const toggle = await screen.findByRole('switch', { name: 'Faster history (experimental)' })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByText('Archive on disk: 0 B', { exact: false })).toBeInTheDocument()
+
+    await user.click(toggle)
+    expect(mocks.setHistoryArchive).toHaveBeenCalledWith(true)
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.getByText('Archive on disk: 412 MB', { exact: false })).toBeInTheDocument()
   })
 
   it('toggles the Cursor sync config key and shows the last sync under it', async () => {

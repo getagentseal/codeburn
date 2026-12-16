@@ -747,3 +747,6 @@
 "Downloads your own usage export with the Cursor app's login, at most once an hour." = "Cursorアプリのサインインで自分の使用量エクスポートをダウンロードします（1時間に最大1回）。";
 "Turned off by CODEBURN_CURSOR_SYNC=0" = "CODEBURN_CURSOR_SYNC=0によりオフになっています";
 "Couldn't save the setting: config.json is invalid or locked" = "設定を保存できませんでした。config.jsonが無効か、ロックされています";
+"Faster history (experimental)" = "履歴の高速読み込み（試験運用）";
+"Reads totals from a local archive of your sessions instead of every log file. Off by default." = "すべてのログファイルではなく、セッションのローカルアーカイブから合計を読み込みます。既定ではオフです。";
+"Archive on disk: %@" = "ディスク上のアーカイブ: %@";

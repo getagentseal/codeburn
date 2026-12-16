@@ -1329,6 +1329,10 @@ program
     else if (opts.format === 'menubar-json' && opts.optimize !== false) shadow.read = { reason: 'optimize' }
     else if (opts.format === 'menubar-json' && statusSelection(opts).periodInfo.range.end > getDateRange('today').range.end) {
       shadow.read = { reason: 'moving-day' }
+    } else if (opts.format === 'menubar-json' && opts.provider === 'claude' && !opts.days
+      && statusSelection(opts).periodInfo.range.end < getDateRange('today').range.start) {
+      // A Claude turn running past the end of a past range is not split at that end.
+      shadow.read = { reason: 'past-range' }
     } else {
       // A config scope or a day list is read from the archive's turns.
       const turnless = opts.format === 'menubar-json' && opts.timeline === false
@@ -2398,6 +2402,30 @@ program
     console.log(included
       ? '\n  Vercel AI Gateway spend is INCLUDED in headline totals.\n  Its daily aggregates may duplicate spend your local tools already report.\n  Exclude it with: codeburn gateway-totals exclude'
       : '\n  Vercel AI Gateway spend is EXCLUDED from headline totals (default).\n  It is still shown as its own provider row.\n  Include it with: codeburn gateway-totals include')
+    console.log(`  Config: ${getConfigFilePath()}\n`)
+  })
+
+program
+  .command('history-archive [mode]')
+  .description('Answer the menu bar and desktop from the local history archive, which is faster on a long history (experimental, off by default). Modes: on, off. Off keeps the archive on disk.')
+  .option('--format <format>', 'Output format: text, json', 'text')
+  .action(async (mode?: string, opts?: { format?: string }) => {
+    const format = opts?.format ?? 'text'
+    assertFormat(format, ['text', 'json'], 'history-archive')
+    if (mode !== undefined && mode !== 'on' && mode !== 'off') {
+      console.error(`\n  Usage: codeburn history-archive [on|off] (got: ${mode})\n`)
+      process.exitCode = 1
+      return
+    }
+    const { historyArchiveSetting, formatBytes } = await import('./archive/setting.js')
+    const { on, bytes } = await historyArchiveSetting(mode)
+    if (format === 'json') {
+      console.log(JSON.stringify({ on, bytes }))
+      return
+    }
+    console.log(`\n  History archive: ${on ? 'on' : 'off (default)'}`)
+    console.log(`  Size on disk: ${formatBytes(bytes)}`)
+    console.log(on ? '  Turn off with: codeburn history-archive off' : '  Turn on with: codeburn history-archive on')
     console.log(`  Config: ${getConfigFilePath()}\n`)
   })
 
