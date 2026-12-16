@@ -9,17 +9,26 @@ export type ShadowCapture = {
   sample?: ShadowSample
   readEnabled?: boolean
   readFallback?: string
+  stepMs?: number
   // This helper already has its own normal answer for the request's period.
   normal?: boolean
   read?: ArchiveInputs & { version: string } | { reason: string }
 }
 
+export const DEFAULT_STEP_MINUTES = 5
+
+export function stepIntervalMs(config?: CodeburnConfig): number {
+  const minutes = config?.archiveStepIntervalMinutes
+  const valid = typeof minutes === 'number' && Number.isFinite(minutes)
+  return (valid ? Math.min(360, Math.max(1, minutes)) : DEFAULT_STEP_MINUTES) * 60_000
+}
+
 /// CODEBURN_ARCHIVE=off is the rollback switch: every reader, builder and
 /// sampler stays on the old path whatever config.json says.
 export function shadowSettings(config: CodeburnConfig) {
-  if (process.env.CODEBURN_ARCHIVE?.trim().toLowerCase() === 'off') return { enabled: false, readEnabled: false }
+  if (process.env.CODEBURN_ARCHIVE?.trim().toLowerCase() === 'off') return { enabled: false, readEnabled: false, stepMs: stepIntervalMs(config) }
   const readEnabled = config?.experimentalArchiveRead === true
-  return { enabled: readEnabled || config?.experimentalArchiveShadow === true, readEnabled }
+  return { enabled: readEnabled || config?.experimentalArchiveShadow === true, readEnabled, stepMs: stepIntervalMs(config) }
 }
 
 export function captureDays(

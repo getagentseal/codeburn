@@ -25,6 +25,8 @@ export type PlanMap = Partial<Record<PlanProvider, Plan>>
 export type CodeburnConfig = {
   experimentalArchiveShadow?: boolean
   experimentalArchiveRead?: boolean
+  // Minutes between background archive steps (1 to 360, default 5).
+  archiveStepIntervalMinutes?: number
   currency?: {
     code: string
     symbol?: string

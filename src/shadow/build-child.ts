@@ -6,18 +6,16 @@ import { availableParallelism, constants, setPriority } from 'node:os'
 import { applyPricingConfig, loadPricing } from '../models.js'
 import { isSqliteBusyError } from '../sqlite.js'
 import { shadowSettings } from './capture.js'
-import { BUILD_INTERVAL_MS } from './build.js'
+import { PROMPT_FLAG, shouldCatchUp, stepCooldown } from './build.js'
 import { readShadowStatus, recordBuild, tryStartBuild, type ShadowBuild } from './stats.js'
 
 const recent = new Error('Already built recently')
-
-function shouldCatchUp(last: ShadowBuild | null): boolean {
-  if (last?.progress) return last.progress.mode === 'catching-up'
-  return !last || (last.complete === false && !last.error)
-}
+const prompt = process.argv.includes(PROMPT_FLAG)
+let intervalMs = 0
+const cooldown = (last: ShadowBuild | null) => stepCooldown(last, intervalMs, prompt)
 
 function inCooldown(last: ShadowBuild | null): boolean {
-  return !!last && !shouldCatchUp(last) && Date.now() - Date.parse(last.time) < BUILD_INTERVAL_MS
+  return Date.now() - Date.parse(last?.time ?? '') < cooldown(last)
 }
 
 const adapter: JsonlAdapter = {
@@ -25,9 +23,7 @@ const adapter: JsonlAdapter = {
   newestFirst: true,
   plan(sources) {
     // Recheck under the archive writer lock in case another helper won the race.
-    const last = readShadowStatus().lastBuild
-    const interval = shouldCatchUp(last) ? 0 : BUILD_INTERVAL_MS
-    if (!tryStartBuild(new Date().toISOString(), interval)) throw recent
+    if (!tryStartBuild(new Date().toISOString(), cooldown(readShadowStatus().lastBuild))) throw recent
     return defaultAdapter.plan(sources, {
       newestFirst: true,
       maxWorkers: Math.min(3, Math.floor(availableParallelism() / 2)),
@@ -45,14 +41,17 @@ process.channel?.unref()
 
 async function main() {
   const config = await readConfig()
-  if (!shadowSettings(config).enabled) return
-  const last = readShadowStatus().lastBuild
-  if (inCooldown(last)) return
-  const catchingUp = shouldCatchUp(last)
+  const settings = shadowSettings(config)
+  if (!settings.enabled) return
+  intervalMs = settings.stepMs
+  // The local day decides whether the last build still covers today.
   if (process.env.CODEBURN_TZ) {
     Intl.DateTimeFormat(undefined, { timeZone: process.env.CODEBURN_TZ })
     process.env.TZ = process.env.CODEBURN_TZ
   }
+  const last = readShadowStatus().lastBuild
+  if (inCooldown(last)) return
+  const catchingUp = shouldCatchUp(last)
   await loadPricing({ localOnly: true })
   applyPricingConfig(config)
   try { setPriority(constants.priority.PRIORITY_LOW) } catch { /* not supported on every platform */ }

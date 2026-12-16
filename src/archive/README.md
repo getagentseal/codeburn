@@ -391,7 +391,11 @@ reads the setting, cumulative counters, recent mismatches and last build result.
 Turning the setting off stops collection and keeps the existing diagnostics.
 
 Startup and refreshes schedule a child process with a 256 MiB old-space limit
-and below-normal priority. Helpers share a 60-second cooldown. Incomplete
+and below-normal priority. Helpers share a cooldown of
+`archiveStepIntervalMinutes` (1 to 360, default 5). The first step of a new
+local day and a step for a read the archive declined (except for an oversized
+source) wait at most 60 seconds after the last one, since a read declines
+until a step moves the archive to today or past the change. Incomplete
 steps continue after a 250ms pause, using a five-second catch-up budget and a
 two-second keeping-up budget. Archive workers use at most half the available
 cores and are capped at three. Each step reads newer files first and preserves
