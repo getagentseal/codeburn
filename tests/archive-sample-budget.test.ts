@@ -111,7 +111,7 @@ it('starts no comparison for a serve helper\'s memo hits', async () => {
   try {
     expect(await next()).toMatchObject({ ready: true })
     for (let id = 1; id <= 12; id++) {
-      child.stdin.write(jsonl({ id, args: ['status', '--format', 'menubar-json', '--provider', 'claude', '--no-optimize', '--no-timeline'] }))
+      child.stdin.write(jsonl({ id, args: ['status', '--format', 'menubar-json', '--provider', 'claude', '--no-optimize', '--no-timeline', '--period', 'week'] }))
       let frame
       do { frame = await next() } while ('progress' in frame)
       expect(frame).toMatchObject({ ok: true, id })
