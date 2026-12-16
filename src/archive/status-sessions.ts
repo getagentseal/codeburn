@@ -14,7 +14,8 @@ type Stored = Omit<SessionSummary, 'turns' | 'archive'>
 /// sum in the order the session path walks its turns.
 export type SessionRun = { cwd?: string; first: number; last: number; session: Stored; facts: PartFacts }
 /// A source's runs on one day, or complex when a turn crosses midnight or folders.
-export type SessionPart = SessionRun[] | { complex: true }
+/// A read names the day of a complex part.
+export type SessionPart = SessionRun[] | { complex: true; date?: string }
 type PartFacts = {
   output: SessionFacts['output']
   basis: CostBasisSums

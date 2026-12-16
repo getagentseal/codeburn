@@ -9,7 +9,7 @@ import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines } from './fs-
 import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, speedPriceIsEstimated, promptTokensOf, findUnpricedModels, hasPriceDiscounts } from './models.js'
 import { resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
 import { applyCodexSessionNames } from './codex-session-index.js'
-import { applyClaudeIdentities, identityLogPath, observeClaudeIdentities } from './claude-identity.js'
+import { applyClaudeIdentities, identityDecodeSessions, identityLogPath, observeClaudeIdentities, readIdentityLog } from './claude-identity.js'
 import { normalizeContentBlocks, flatSlice, flatString } from './content-utils.js'
 import { estimateTokensFromChars } from './token-estimate.js'
 import { discoverAllSessions, discoverAllSessionsWithFailures, getAllProviders, getProvider, safeDiscoverSessions } from './providers/index.js'
@@ -3009,7 +3009,7 @@ async function groupClaudeProjects(
         const name = project.key === projectKey ? projectName : projectMap.get(project.key)?.project ?? project.name
         const merged = mergedRuns.get(pre) ?? new Map<string, ReturnType<typeof mergeParts>>()
         mergedRuns.set(pre, merged)
-        const key = `${project.key}\u0000${runs[0]!.first}\u0000${runs.length}`
+        const key = `${project.key}\u0000${runs.map(run => run.first).join(',')}`
         const summed = merged.get(key) ?? mergeParts(runs)
         merged.set(key, summed)
         const session = decorate({ ...summed!, sessionId, project: name, mcpInventory: mcpInv, source, turns: [] })
@@ -7335,6 +7335,7 @@ type ArchiveRead = ArchiveInputs & {
   turnless?: boolean
   days: (range?: DateRange) => StatusDay[] | undefined
   sessions: (range?: DateRange) => Map<string, SessionPart[]>
+  sources: () => Map<string, { file: Omit<ClaudeFileParse, 'turns'>; carry?: ClaudeCarry }>
   details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => {
     files: Map<string, ClaudeFileParse & { fingerprint: FileFingerprint }>
     derived: Map<CachedTurn, ClassifiedTurn>
@@ -7348,6 +7349,7 @@ type ArchiveRead = ArchiveInputs & {
 
 const archiveReads = new AsyncLocalStorage<ArchiveRead>()
 const invalidArchiveData = new Error('Invalid archive data')
+const prSetMissed = new Error('PR set missed a linked session')
 
 export function currentArchiveLive(): LiveIndex | undefined {
   return archiveReads.getStore()?.live
@@ -7374,6 +7376,7 @@ export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false)
     return { version, fingerprint, tails, recent, inactive, value }
   } catch (error) {
     if (error === invalidArchiveData) return { reason: 'archive-unavailable' }
+    if (error === prSetMissed) return { reason: 'pr-set-missed' }
     throw error
   } finally { prepared.close() }
 }
@@ -7412,12 +7415,109 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
 const flatRuns = new WeakMap<SessionPart[], SessionRun[] | null>()
 const mergedRuns = new WeakMap<SessionRun[], Map<string, ReturnType<typeof mergeParts>>>()
 
+const PROMPT_WINDOW_MS = 15 * 60 * 1000
+const CWD_WINDOW_MS = 6 * 60 * 60 * 1000
+
+/// Sources whose turns PR attribution reads (the PR set): PR links or refs, a push
+/// or `gh pr` command, child agents of those, and sessions cross-provider
+/// correlation could link to them by launch prompt or folder. The prompt and
+/// folder tests are looser than correlation's own, which still decides on the
+/// decoded turns. Both copies of a session id join when one does.
+function prSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[]>, complex: Map<string, SessionPart[]>, range?: DateRange): Set<string> {
+  const sources = archive.sources()
+  type Span = { first: number; last: number }
+  const spans = new Map<string, Span>()
+  const runSpan = (runs: SessionRun[], first = Infinity, last = -Infinity) => ({
+    first: Math.min(first, ...runs.map(run => Date.parse(run.facts.run.firstTs))),
+    last: Math.max(last, ...runs.map(run => Date.parse(run.facts.run.lastTs))),
+  })
+  for (const [path, runs] of prebuilt) spans.set(path, runSpan(runs))
+  // A complex day is known only by its date, or not at all for older rows.
+  const dayMs = (date: string | undefined, end: boolean) => date
+    ? new Date(`${date}T${end ? '23:59:59.999' : '00:00:00'}`).getTime()
+    : end ? range?.end.getTime() ?? Infinity : range?.start.getTime() ?? -Infinity
+  for (const [path, parts] of complex) {
+    let span = { first: Infinity, last: -Infinity }
+    for (const part of parts) {
+      span = Array.isArray(part) ? runSpan(part, span.first, span.last)
+        : { first: Math.min(span.first, dayMs(part.date, false)), last: Math.max(span.last, dayMs(part.date, true)) }
+    }
+    spans.set(path, span)
+  }
+  const paths = [...spans.keys()]
+  const id = (path: string) => basename(path, '.jsonl')
+  const R = new Set<string>()
+  for (const path of paths) {
+    const { file, carry } = sources.get(path) ?? {}
+    const runs = prebuilt.get(path)
+    if (complex.has(path) || file?.prLinks?.length || (carry?.spawnPrSets && Object.keys(carry.spawnPrSets).length)
+      || runs?.some(run => run.facts.pr?.refs || run.facts.pr?.cmds)) R.add(path)
+  }
+  const cwd = (path: string) => {
+    const dir = sources.get(path)?.file.workingDirectory?.trim()
+    return dir ? dir.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : undefined
+  }
+  for (let size = -1; size !== R.size;) {
+    size = R.size
+    const parents = new Set<string>()
+    const children = new Set<string>()
+    const windows = new Map<string, Span>()
+    for (const path of R) {
+      parents.add(id(path))
+      for (const agent of Object.values(sources.get(path)?.file.agentSpawnLinks ?? {})) children.add(`agent-${agent}`)
+      const dir = cwd(path)
+      const span = spans.get(path)!
+      if (!dir) continue
+      const held = windows.get(dir)
+      windows.set(dir, held ? { first: Math.min(held.first, span.first), last: Math.max(held.last, span.last) } : { ...span })
+    }
+    const evidence = [...R].map(path => spans.get(path)!)
+    for (const path of paths) {
+      if (R.has(path)) continue
+      const file = sources.get(path)?.file
+      const parent = file?.parentSessionId
+      if ((parent && parents.has(parent)) || children.has(id(path))) {
+        R.add(path)
+        continue
+      }
+      if (parent) continue
+      const span = spans.get(path)!
+      const prompt = prebuilt.get(path)?.some(run => run.facts.pr?.prompt !== undefined)
+      if (prompt && evidence.some(e => span.first >= e.first - PROMPT_WINDOW_MS && span.first <= e.last + PROMPT_WINDOW_MS)) {
+        R.add(path)
+        continue
+      }
+      const dir = cwd(path)
+      const window = dir && windows.get(dir)
+      if (window && span.first <= window.last + CWD_WINDOW_MS && span.last >= window.first - CWD_WINDOW_MS) R.add(path)
+    }
+  }
+  const touched = new Set([...R].map(id))
+  for (const path of paths) if (touched.has(id(path))) R.add(path)
+  return R
+}
+
+/// Sources a turnless read decodes: turns that cross midnight or folders, runs an
+/// account switch falls inside, and the PR set.
+async function decodeSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[]>, complex: Map<string, SessionPart[]>, range?: DateRange) {
+  const decode = prSet(archive, prebuilt, complex, range)
+  const log = await readIdentityLog().catch(() => null)
+  if (log?.entries.length) {
+    const pseudo = archive.files.flatMap(({ filePath, source }) => {
+      const runs = prebuilt.get(filePath)
+      return runs && !decode.has(filePath) ? [{ filePath, source, archive: { runs: runs.map(run => run.facts.run) } } as unknown as SessionSummary & { filePath: string }] : []
+    })
+    for (const session of identityDecodeSessions(log, pseudo)) decode.add((session as SessionSummary & { filePath: string }).filePath)
+  }
+  return decode
+}
+
 async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
   let details: ReturnType<ArchiveRead['details']>
   const prebuilt = new Map<string, SessionRun[]>()
   try {
     if (archive.turnless) {
-      const complex = new Set<string>()
+      const complex = new Map<string, SessionPart[]>()
       for (const [path, parts] of archive.sessions(dateRange)) {
         let runs = flatRuns.get(parts)
         if (runs === undefined) {
@@ -7426,11 +7526,15 @@ async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
           flatRuns.set(parts, runs)
         }
         if (runs) prebuilt.set(path, runs)
-        else complex.add(path)
+        else complex.set(path, parts)
       }
-      details = archive.details(dateRange, complex, new Set(prebuilt.keys()))
+      const decode = await decodeSet(archive, prebuilt, complex, dateRange)
+      for (const path of decode) prebuilt.delete(path)
+      details = archive.details(dateRange, decode, new Set(prebuilt.keys()))
     } else details = archive.details(dateRange)
-  } catch { throw invalidArchiveData }
+  } catch (error) {
+    throw error === invalidArchiveData ? error : invalidArchiveData
+  }
   const { files, derived, context } = details
   const section = getOrCreateProviderSection(emptyCache(), 'claude')
   for (const { filePath, dirName } of archive.files) {
@@ -7905,8 +8009,9 @@ async function runParseInner(
   }
 
   const result = Array.from(mergedMap.values()).sort((a, b) => b.totalCostUSD - a.totalCostUSD)
-  // PR links serve only the all-tool payload, which never reads sessions summed without turns.
-  if (!archive?.turnless) correlateCrossProviderPrSessions(result)
+  correlateCrossProviderPrSessions(result)
+  // A session summed without turns cannot be attributed per turn; the PR set missed it.
+  if (archive?.turnless && result.some(p => p.sessions.some(s => s.archive && !s.turns.length && s.prLinks?.length))) throw prSetMissed
   // Learn each checkout's repository while its folder still exists.
   for (const p of result) projectOriginKey(p.projectPath)
   if (!readOnly && !archive) saveGitOrigins()

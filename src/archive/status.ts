@@ -21,6 +21,7 @@ import { readStatusDays } from './status-facts.js'
 import { derivationKey } from './writer.js'
 
 type File = ClaudeFileParse & { fingerprint: FileFingerprint }
+export type StatusSource = Source
 type Source = { path: string; file: File; carry?: ClaudeCarry; closed: number; tail?: Map<CachedTurn, ClassifiedTurn> }
 
 function bounds(range?: DateRange) {
@@ -267,23 +268,25 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   const held = (from: string, to: string) => settledSums(version, settled, from, to)
   const partsOf = (only: Set<number>, from: string, to: string, bySource: boolean) => {
     const parts = new Map<string, SessionPart[]>()
-    const add = (id: number, part: SessionPart) => {
+    const add = (id: number, part: SessionPart, date: string) => {
       const path = active.get(id)!.path
-      parts.set(path, [...parts.get(path) ?? [], part])
+      parts.set(path, [...parts.get(path) ?? [], Array.isArray(part) ? part : { complex: true, date }])
     }
-    const select = db.prepare('SELECT source_id, first_turn, facts FROM status_sessions WHERE date BETWEEN $from AND $to ORDER BY date, source_id, first_turn')
-    const one = db.prepare('SELECT source_id, first_turn, facts FROM status_sessions WHERE source_id=$id AND date BETWEEN $from AND $to ORDER BY date, first_turn')
+    const select = db.prepare('SELECT date, source_id, first_turn, facts FROM status_sessions WHERE date BETWEEN $from AND $to ORDER BY date, source_id, first_turn')
+    const one = db.prepare('SELECT date, source_id, first_turn, facts FROM status_sessions WHERE source_id=$id AND date BETWEEN $from AND $to ORDER BY date, first_turn')
     for (const row of bySource ? [...only].flatMap(id => [...rows(one, { id, from, to })]) : rows(select, { from, to })) {
       const id = Number(row.source_id)
-      if (only.has(id) && Number(row.first_turn) < (additions.get(id)?.replaceFrom ?? Infinity)) add(id, JSON.parse(String(row.facts)))
+      if (only.has(id) && Number(row.first_turn) < (additions.get(id)?.replaceFrom ?? Infinity)) add(id, JSON.parse(String(row.facts)), String(row.date))
     }
     for (const id of only) {
-      for (const day of additions.get(id)?.days ?? []) if (day.session && day.date >= from && day.date <= to) add(id, day.session)
+      for (const day of additions.get(id)?.days ?? []) if (day.session && day.date >= from && day.date <= to) add(id, day.session, day.date)
     }
     return parts
   }
   return {
     version, fingerprint: inputs.digest(), tails, recent, inactive, live: { inactive, transcripts },
+    /// Each active source's stored file facts and carry, by path.
+    sources: () => new Map([...active.values()].map(source => [source.path, source])),
     details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => {
       const { from, to } = bounds(range)
       const sums = held(from, to)

@@ -190,18 +190,7 @@ export function menubarSessions(file: (name?: string) => string) {
   ] }))
 
   // Codex and Copilot both price gpt-5.5; Copilot also runs the Claude model.
-  const codexDay = at(4, 15)
-  const codex = join(codexHome, 'sessions', ...toDateString(new Date(codexDay)).split('-'))
-  mkdirSync(codex, { recursive: true })
-  wroteCodex = true
-  writeFileSync(join(codex, `rollout-${toDateString(new Date(codexDay))}T15-00-00-shared.jsonl`), jsonl(
-    { type: 'session_meta', timestamp: codexDay, payload: { id: 'shared', session_id: 'shared', model: 'gpt-5.5', cwd: app, originator: 'codex_cli_rs', cli_version: '0.50.0' } },
-    { type: 'turn_context', timestamp: codexDay, payload: { cwd: app, model: 'gpt-5.5' } },
-    { type: 'response_item', timestamp: codexDay, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'work' }] } },
-    { type: 'event_msg', timestamp: codexDay, payload: { type: 'token_count', info: {
-      last_token_usage: { input_tokens: 1000, output_tokens: 200 }, total_token_usage: { total_tokens: 1200 },
-    } } },
-  ))
+  codexRollout('shared', at(4, 15), app, 'work')
   const chats = join(home, 'copilot-ws', 'hash', 'chatSessions')
   mkdirSync(chats, { recursive: true })
   writeFileSync(join(chats, 'journal.jsonl'), JSON.stringify({ kind: 0, v: { sessionId: 'copilot-shared', creationDate: Date.parse(at(2, 16)), requests: [
@@ -221,6 +210,22 @@ export function menubarSessions(file: (name?: string) => string) {
     { day: gatewayDay, model: 'anthropic/claude-sonnet-4.5', total_cost: 1.25, input_tokens: 9000, output_tokens: 700, request_count: 7 },
   ] }), { status: 200, headers: { 'content-type': 'application/json' } }))
   return [first, second]
+}
+
+/// One Codex request on gpt-5.5 started at `timestamp` in `cwd`.
+export function codexRollout(id: string, timestamp: string, cwd: string, text: string) {
+  const day = toDateString(new Date(timestamp))
+  const dir = join(codexHome, 'sessions', ...day.split('-'))
+  mkdirSync(dir, { recursive: true })
+  wroteCodex = true
+  writeFileSync(join(dir, `rollout-${day}T00-00-00-${id}.jsonl`), jsonl(
+    { type: 'session_meta', timestamp, payload: { id, session_id: id, model: 'gpt-5.5', cwd, originator: 'codex_cli_rs', cli_version: '0.50.0' } },
+    { type: 'turn_context', timestamp, payload: { cwd, model: 'gpt-5.5' } },
+    { type: 'response_item', timestamp, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } },
+    { type: 'event_msg', timestamp, payload: { type: 'token_count', info: {
+      last_token_usage: { input_tokens: 1000, output_tokens: 200 }, total_token_usage: { total_tokens: 1200 },
+    } } },
+  ))
 }
 
 /// Adds a Claude day the daily cache carried forward from sources that are gone.
