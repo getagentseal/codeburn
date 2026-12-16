@@ -2084,10 +2084,16 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Sessions summed from day facts carry no turns; their turn facts come from the same days.
   const turnFacts = archiveDays && scanProjects.some(p => p.sessions.some(s => s.archive)) ? rangeTurnFacts(archiveDays, scanRange) : undefined
   const turnProjects = turnFacts ? otherProviders(scanProjects) : scanProjects
-  const effMap = turnFacts
-    ? new Map([...aggregateModelEfficiency(turnProjects), ...finishModelEfficiency(Object.entries(turnFacts.efficiency)
-      .map(([model, sums]) => ({ ...sums, model }) as MutableModelEfficiency))])
-    : aggregateModelEfficiency(scanProjects)
+  let effMap = aggregateModelEfficiency(turnProjects)
+  if (turnFacts) {
+    const sums = new Map<string, MutableModelEfficiency>(effMap)
+    for (const [model, claude] of Object.entries(turnFacts.efficiency)) {
+      const into = { ...sums.get(model) ?? { model } } as Record<string, number | string>
+      for (const [key, value] of Object.entries(claude)) into[key] = ((into[key] as number | undefined) ?? 0) + (value as number)
+      sums.set(model, into as MutableModelEfficiency)
+    }
+    effMap = finishModelEfficiency(sums.values())
+  }
   currentData.modelEfficiency = [...effMap.entries()].map(([name, eff]) => ({
     name,
     costPerEdit: eff.costPerEditUSD,

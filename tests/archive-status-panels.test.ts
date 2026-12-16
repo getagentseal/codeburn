@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { getDateRange } from '../src/cli-date.js'
@@ -53,5 +53,22 @@ it('places provider-all project rows by the folders the period holds', async () 
     said('c', 'into sub', at(0, 0, 10), join(app, 'sub')), line(reply('c1', 10, at(0, 0, 11)), join(app, 'sub')),
   ))
   const { expected, actual } = await payloads(getDateRange('week'), { provider: 'all' })
+  expect(actual).toEqual(expected)
+})
+
+it('sums the edit turns of a model two providers report', async () => {
+  const app = join(process.env.HOME!, 'work', 'app')
+  mkdirSync(app, { recursive: true })
+  const edit = (id: string) => ({ type: 'tool_use', name: 'Edit', id, input: { file_path: join(app, 'one.ts'), old_string: 'a', new_string: 'b' } })
+  const turns = (tag: string, daysAgo: number, output: number) => [
+    said(tag + 'a', 'change it', at(daysAgo, 10), app), line(reply(tag + 'a1', output, at(daysAgo, 10, 1), [edit(tag + 'e1')]), app),
+    said(tag + 'b', 'and this', at(daysAgo, 11), app), line(reply(tag + 'b1', output, at(daysAgo, 11, 1), [edit(tag + 'e2')]), app),
+  ]
+  writeFileSync(file(), jsonl(...turns('c', 2, 10)))
+  const fork = join(process.env.HOME!, '.openclaude', 'projects', 'sample', 'fork.jsonl')
+  mkdirSync(dirname(fork), { recursive: true })
+  writeFileSync(fork, jsonl(...turns('o', 3, 400)))
+  const { expected, actual } = await payloads(getDateRange('week'), { provider: 'all' })
+  expect((expected as { current: { modelEfficiency: unknown[] } }).current.modelEfficiency).toHaveLength(1)
   expect(actual).toEqual(expected)
 })
