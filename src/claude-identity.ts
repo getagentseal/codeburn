@@ -178,13 +178,10 @@ export function identityLabel(log: IdentityLog, hash: string): string {
 
 type Identity = { hash: string; label: string; plan?: string }
 
-export function identityResolver(log: IdentityLog): (configDir: string | undefined, timestamp: string) => Identity {
-  const marks = log.entries.map(e => ({ configDir: e.configDir, at: Date.parse(e.observedAt), hash: identityId(e) }))
+/// Label and plan of an identity hash, read from the log when asked for: a held partial keyed by hash picks up a rename.
+export function identityDescriber(log: IdentityLog): (hash: string) => Identity {
   const known = new Map<string, Identity>()
-  return (configDir, timestamp) => {
-    const at = Date.parse(timestamp)
-    let hash = UNATTRIBUTED
-    for (const mark of marks) if (mark.configDir === configDir && mark.at <= at) hash = mark.hash
+  return hash => {
     let identity = known.get(hash)
     if (!identity) {
       const plan = log.entries.filter(e => identityId(e) === hash && e.plan).at(-1)?.plan
@@ -192,6 +189,22 @@ export function identityResolver(log: IdentityLog): (configDir: string | undefin
     }
     return identity
   }
+}
+
+export function identityResolver(log: IdentityLog): (configDir: string | undefined, timestamp: string) => Identity {
+  const marks = log.entries.map(e => ({ configDir: e.configDir, at: Date.parse(e.observedAt), hash: identityId(e) }))
+  const describe = identityDescriber(log)
+  return (configDir, timestamp) => {
+    const at = Date.parse(timestamp)
+    let hash = UNATTRIBUTED
+    for (const mark of marks) if (mark.configDir === configDir && mark.at <= at) hash = mark.hash
+    return describe(hash)
+  }
+}
+
+/// What credit depends on: each switch time and the account it names. Labels and plans are left out, so editing them keeps held partials.
+export function identityMarksKey(log: IdentityLog): string {
+  return JSON.stringify(log.entries.map(e => [e.configDir, Date.parse(e.observedAt), identityId(e)]))
 }
 
 export function identityAt(log: IdentityLog, configDir: string | undefined, startedAt: string): Identity {
@@ -220,6 +233,7 @@ export function identityDecodeSessions(log: IdentityLog, sessions: SessionSummar
 }
 
 let appliedResolver: ReturnType<typeof identityResolver> | undefined
+let appliedLog: IdentityLog | undefined
 
 /** Observes, then stamps every Claude session with the account active at its start. Without `always`, a log of fewer than two accounts leaves sessions untouched. */
 export async function applyClaudeIdentities(projects: ProjectSummary[], always = false): Promise<ProjectSummary[]> {
@@ -227,6 +241,7 @@ export async function applyClaudeIdentities(projects: ProjectSummary[], always =
   const log = await readIdentityLog().catch(() => null)
   if (!log || (!always && identityIds(log).length < 2)) return projects
   const resolver = appliedResolver = identityResolver(log)
+  appliedLog = log
   const attribute = (session: SessionSummary): SessionSummary => inferSessionProvider(session) !== 'claude' ? session : {
     ...session,
     identity: resolver(sessionConfigDir(session), session.firstTimestamp),
@@ -238,28 +253,71 @@ export async function applyClaudeIdentities(projects: ProjectSummary[], always =
   }))
 }
 
-/** Per-identity totals, each call credited to the account active at its own time; undefined when fewer than `min` identities. */
-export function identitySplit(projects: ProjectSummary[], min = 2): IdentitySplitRow[] | undefined {
-  const rows = new Map<string, IdentitySplitRow & { ids: Set<string> }>()
-  const credit = (session: SessionSummary, identity: Identity, cost: number, calls: number) => {
-    const row = rows.get(identity.hash) ?? { ...identity, cost: 0, calls: 0, sessions: 0, ids: new Set<string>() }
+type IdentityCredit = { cost: number; calls: number; ids: Set<string> }
+/// Cost, calls and user-started session ids per identity hash. Labels are left to `finishIdentities`.
+export type IdentityPartial = Map<string, IdentityCredit>
+
+/** Credits each call to the account active at its own time: a decoded call by its timestamp, an archive run by its first call (runs holding a switch are decoded first, see `identityDecodeSessions`). */
+export function accumulateIdentities(
+  sessions: Iterable<SessionSummary>,
+  resolve: ((configDir: string | undefined, timestamp: string) => { hash: string }) | undefined = appliedResolver,
+): IdentityPartial {
+  const rows: IdentityPartial = new Map()
+  const credit = (session: SessionSummary, hash: string, cost: number, calls: number) => {
+    let row = rows.get(hash)
+    if (!row) rows.set(hash, row = { cost: 0, calls: 0, ids: new Set<string>() })
     row.cost += cost
     row.calls += calls
     if (!session.isSidechain) row.ids.add(session.sessionId)
-    rows.set(identity.hash, row)
   }
-  for (const session of projects.flatMap(project => project.sessions)) {
+  for (const session of sessions) {
     if (!session.identity) continue
     const calls = (session.turns ?? []).flatMap(turn => turn.assistantCalls)
     const runs = calls.length === 0 ? archiveRuns(session) : undefined
-    if (appliedResolver && runs) for (const run of runs) credit(session, appliedResolver(sessionConfigDir(session), run.firstTs), run.cost, run.calls)
-    else if (!appliedResolver || calls.length === 0) credit(session, session.identity, session.totalCostUSD, session.apiCalls)
-    else for (const call of calls) credit(session, appliedResolver(sessionConfigDir(session), call.timestamp), call.costUSD, behavioralCallWeight(call))
+    if (resolve && runs) for (const run of runs) credit(session, resolve(sessionConfigDir(session), run.firstTs).hash, run.cost, run.calls)
+    else if (!resolve || calls.length === 0) credit(session, session.identity.hash, session.totalCostUSD, session.apiCalls)
+    else for (const call of calls) credit(session, resolve(sessionConfigDir(session), call.timestamp).hash, call.costUSD, behavioralCallWeight(call))
   }
-  if (rows.size < min) return undefined
-  return [...rows.values()]
-    .map(({ ids, ...row }) => ({ ...row, sessions: ids.size }))
-    .sort((a, b) => b.cost - a.cost)
+  return rows
+}
+
+/// A new partial; neither input is changed.
+export function mergeIdentities(a: IdentityPartial, b: IdentityPartial): IdentityPartial {
+  const out: IdentityPartial = new Map([...a].map(([hash, row]) => [hash, { cost: row.cost, calls: row.calls, ids: new Set(row.ids) }]))
+  for (const [hash, row] of b) {
+    const into = out.get(hash)
+    if (!into) {
+      out.set(hash, { cost: row.cost, calls: row.calls, ids: new Set(row.ids) })
+      continue
+    }
+    into.cost += row.cost
+    into.calls += row.calls
+    for (const id of row.ids) into.ids.add(id)
+  }
+  return out
+}
+
+/** Per-identity rows, labelled from `log` now; undefined when fewer than `min` identities. Equal costs rank by hash, which a rename does not move. */
+export function finishIdentities(
+  partial: IdentityPartial,
+  log: IdentityLog | undefined = appliedLog,
+  min = 2,
+  describe: (hash: string) => Identity = log ? identityDescriber(log) : hash => ({ hash, label: hash }),
+): IdentitySplitRow[] | undefined {
+  if (partial.size < min) return undefined
+  return [...partial]
+    .map(([hash, row]) => ({ ...describe(hash), cost: row.cost, calls: row.calls, sessions: row.ids.size }))
+    .sort((a, b) => b.cost - a.cost || (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0))
+}
+
+/** Per-identity totals, each call credited to the account active at its own time; undefined when fewer than `min` identities. */
+export function identitySplit(projects: ProjectSummary[], min = 2): IdentitySplitRow[] | undefined {
+  const sessions = projects.flatMap(project => project.sessions)
+  if (appliedLog) return finishIdentities(accumulateIdentities(sessions), appliedLog, min)
+  // Nothing applied in this process: the identities stamped on the sessions name themselves.
+  const stamped = new Map<string, Identity>()
+  for (const session of sessions) if (session.identity && !stamped.has(session.identity.hash)) stamped.set(session.identity.hash, session.identity)
+  return finishIdentities(accumulateIdentities(sessions), undefined, min, hash => stamped.get(hash)!)
 }
 
 /** Resolves an identity hash or label (case-insensitive) to its identity hash; an organization hash or a shared label resolves to every account it covers. */

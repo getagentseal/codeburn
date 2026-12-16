@@ -5,12 +5,17 @@ import {
   medianTimeToFirstEditMs,
   sessionTimeToFirstEditMs,
   aggregateFileChurn,
+  accumulateWorkflow,
+  mergeWorkflow,
+  finishWorkflow,
+  type WorkflowPartial,
   computePricingCoverage,
   worstOneShotCategory,
   buildCoachingNotes,
   USER_CORRECTION_PATTERNS,
 } from '../src/workflow-insights.js'
 import { isExpectedFreeModel } from '../src/models.js'
+import { alignNumbers } from './helpers/menubar-equality.js'
 import type { ClassifiedTurn, ParsedApiCall, ProjectSummary, SessionSummary, TaskCategory, ToolCall } from '../src/types.js'
 
 function call(opts: { tools?: string[]; timestamp?: string; toolSequence?: ToolCall[][]; model?: string; costUSD?: number } = {}): ParsedApiCall {
@@ -374,5 +379,122 @@ describe('review-findings regressions', () => {
     expect(medianTimeToFirstEditMs(projects)).toBeNull()
     expect(aggregateFileChurn(projects)).toEqual([])
     expect(worstOneShotCategory(projects)).toBeNull()
+  })
+})
+
+describe('workflow partials', () => {
+  const editAt = (file: string, timestamp: string) => call({ tools: ['Edit'], timestamp, toolSequence: [[{ tool: 'Edit', file }]] })
+  const facts = (opts: { prompts?: number; corrections?: number; firstEditMs?: number | null; files?: Record<string, number> }): NonNullable<SessionSummary['archive']> => ({
+    output: { total: 0, byModel: {} }, basis: { shares: {}, total: 0 }, days: {},
+    prompts: opts.prompts ?? 0, corrections: opts.corrections ?? 0, firstEditMs: opts.firstEditMs ?? null, files: opts.files ?? {},
+  })
+  const settled = (id: string, opts: Parameters<typeof facts>[0]) => ({ ...session(id, []), archive: facts(opts) })
+  const workflow = (projects: ProjectSummary[]) => ({
+    ...scanUserCorrections(projects),
+    medianTimeToFirstEditMs: medianTimeToFirstEditMs(projects),
+    topReworkedFiles: aggregateFileChurn(projects),
+  })
+  const order = (projects: ProjectSummary[]) => projects.map(p => p.projectPath)
+  const finish = (partial: WorkflowPartial, projects: ProjectSummary[]) => finishWorkflow(partial, order(projects))
+
+  function random(seed: number) {
+    return () => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+  }
+  function shuffled<T>(items: T[], next: () => number): T[] {
+    const out = [...items]
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(next() * (i + 1))
+      ;[out[i], out[j]] = [out[j]!, out[i]!]
+    }
+    return out
+  }
+
+  // Two projects, the second inside the first: /home/u/app/sub/x.ts reads
+  // sub/x.ts from the first and x.ts from the second, which also flips its
+  // tie with w.ts. One session is split across both projects.
+  function population(): ProjectSummary[] {
+    const app = project([
+      session('opener', [
+        turn({ userMessage: 'start', timestamp: '2026-06-01T10:00:00Z' }),
+        turn({ userMessage: "that's wrong", timestamp: '2026-06-01T10:02:00Z', calls: [editAt('/home/u/app/w.ts', '2026-06-01T10:03:00Z')] }),
+      ]),
+      session('split', [turn({ userMessage: 'go', timestamp: '2026-06-01T11:00:00Z', calls: [editAt('/home/u/app/sub/x.ts', '2026-06-01T11:05:00Z')] })]),
+      settled('old', { prompts: 4, corrections: 1, firstEditMs: 20, files: { '/home/u/app/w.ts': 2, '/srv/shared/y.ts': 1 } }),
+      { ...session('helper', [turn({ userMessage: 'you broke it', calls: [editAt('/home/u/app/w.ts', '2026-06-01T12:00:00Z')] })]), isSidechain: true },
+    ], '/home/u/app')
+    const sub = project([
+      session('split', [turn({ userMessage: 'more', timestamp: '2026-06-01T11:10:00Z', calls: [editAt('/home/u/app/sub/x.ts', '2026-06-01T11:11:00Z')] })]),
+      settled('older', { prompts: 2, corrections: 2, firstEditMs: 10, files: { '/home/u/app/sub/x.ts': 1 } }),
+      settled('quiet', { prompts: 1 }),
+    ], '/home/u/app/sub')
+    return [app, sub]
+  }
+
+  it('finish of merged partials equals the walk over 60 random source partitions, in both project orders', () => {
+    const next = random(7)
+    const forward = population()
+    const flipped = [...forward].reverse()
+    expect(workflow(forward).topReworkedFiles.map(f => f.path)).not.toEqual(workflow(flipped).topReworkedFiles.map(f => f.path))
+    let trials = 0
+    for (const projects of [forward, flipped]) {
+      const expected = workflow(projects)
+      const keys = [...new Set(projects.flatMap(p => p.sessions.map(s => s.sessionId)))]
+      for (let i = 0; i < 30; i++) {
+        const parts = 1 + Math.floor(next() * 5)
+        const owner = new Map(keys.map(key => [key, Math.floor(next() * parts)]))
+        const partials = Array.from({ length: parts }, (_, part) => accumulateWorkflow(shuffled(projects, next)
+          .map(p => ({ ...p, sessions: shuffled(p.sessions.filter(s => owner.get(s.sessionId) === part), next) }))))
+        const merged = shuffled([...partials, accumulateWorkflow([])], next).reduce((a, b) => mergeWorkflow(a, b))
+        expect(alignNumbers(expected, finish(merged, projects))).toEqual(expected)
+        trials++
+      }
+    }
+    expect(trials).toBe(60)
+  })
+
+  it('shows a file relative to the earliest project in request order, whichever part saw it first', () => {
+    const [app, sub] = population()
+    const onlySub = accumulateWorkflow([sub!])
+    const onlyApp = accumulateWorkflow([app!])
+    const merged = mergeWorkflow(onlySub, onlyApp)
+    const path = (projects: string[]) => finishWorkflow(merged, projects).topReworkedFiles.find(f => f.path.endsWith('x.ts'))?.path
+    expect(path(['/home/u/app', '/home/u/app/sub'])).toBe('sub/x.ts')
+    expect(path(['/home/u/app/sub', '/home/u/app'])).toBe('x.ts')
+  })
+
+  it('ranks tied files by shown path on the walk and on finish, whatever the walk order', () => {
+    const tie = (id: string, file: string) => session(id, [turn({ sessionId: id, calls: [editAt(file, '2026-06-01T10:00:00Z')] })])
+    const sessions = [tie('a', '/home/u/app/m.ts'), tie('b', '/home/u/app/c.ts'), tie('c', '/home/u/app/x.ts')]
+    for (const walk of [sessions, [...sessions].reverse()]) {
+      const projects = [project(walk)]
+      const parts = walk.map(s => accumulateWorkflow([project([s])]))
+      expect(aggregateFileChurn(projects).map(f => f.path)).toEqual(['c.ts', 'm.ts', 'x.ts'])
+      expect(finish(parts.reduce((a, b) => mergeWorkflow(a, b)), projects).topReworkedFiles.map(f => f.path)).toEqual(['c.ts', 'm.ts', 'x.ts'])
+    }
+  })
+
+  it('takes the median over every sample, never a median of medians', () => {
+    const projects = [project([settled('s1', { firstEditMs: 10 }), settled('s2', { firstEditMs: 20 }), settled('s3', { firstEditMs: 30 })])]
+    const hot = [project([settled('s4', { firstEditMs: 100 })])]
+    expect(finish(mergeWorkflow(accumulateWorkflow(projects), accumulateWorkflow(hot)), projects).medianTimeToFirstEditMs).toBe(25)
+  })
+
+  it('leaves its inputs unchanged when merging', () => {
+    const [app, sub] = population()
+    const a = accumulateWorkflow([app!])
+    const b = accumulateWorkflow([sub!])
+    const snapshot = (p: WorkflowPartial) => JSON.stringify({ ...p, files: [...p.files].map(([f, e]) => [f, [...e.sessions], e.edits, [...e.projectPaths]]) })
+    const before = [snapshot(a), snapshot(b)]
+    mergeWorkflow(mergeWorkflow(a, b), b)
+    expect([snapshot(a), snapshot(b)]).toEqual(before)
+  })
+
+  it('finishes an empty partial as the walk over no sessions', () => {
+    expect(finishWorkflow(accumulateWorkflow([]), [])).toEqual(workflow([]))
   })
 })

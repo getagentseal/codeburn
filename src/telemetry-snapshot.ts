@@ -1,6 +1,6 @@
 import { isBehavioralTurn } from './behavioral-weight.js'
 import { getShortModelName, modelRowKey } from './models.js'
-import { CATEGORY_LABELS, type ProjectSummary } from './types.js'
+import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary } from './types.js'
 import type { MenubarPayload } from './menubar-json.js'
 
 /// The anonymised daily aggregate that both the desktop app and the Windows
@@ -132,50 +132,87 @@ export type TelemetrySnapshot = {
   efficiency: { cacheHitRate?: number; retryTaxShare?: number }
 }
 
-/// Walks parsed turns once and buckets each behavioural turn under its primary
-/// model and its task category. The primary model is the turn's first
-/// non-synthetic assistant call, matching how `aggregateModelEfficiency`
-/// attributes a turn, and it is shortened with `getShortModelName` so the keys
-/// line up with the payload's `topModels[].name`.
-export function aggregateModelTaskTurns(projects: ProjectSummary[]): ModelTaskTurns[] {
-  const rows = new Map<string, ModelTaskTurns>()
-  for (const project of projects) {
-    for (const session of project.sessions) {
-      for (const turn of session.turns) {
-        if (!isBehavioralTurn(turn)) continue
-        const primary = turn.assistantCalls.find(call => getShortModelName(call.model) !== SYNTHETIC_MODEL_NAME)
-        if (!primary) continue
-        const model = modelRowKey(primary.model, primary.route)
-        const category = CATEGORY_LABELS[turn.category] ?? turn.category
-        const key = `${model}\u0000${category}`
-        let row = rows.get(key)
-        if (!row) {
-          row = { model, category, turns: 0, editTurns: 0, oneShotTurns: 0 }
-          rows.set(key, row)
-        }
-        row.turns++
-        if (turn.hasEdits) {
-          row.editTurns++
-          if (turn.retries === 0) row.oneShotTurns++
-        }
-      }
+/// The telemetry inputs as sums and a sample list, so partials of disjoint
+/// sessions merge in any order.
+export type TelemetryPartial = { modelTasks: Map<string, ModelTaskTurns>; sessionMinutes: number[] }
+
+/// Buckets each behavioural turn under its primary model and its task
+/// category. The primary model is the turn's first non-synthetic assistant
+/// call, matching how `aggregateModelEfficiency` attributes a turn, and it is
+/// shortened with `getShortModelName` so the keys line up with the payload's
+/// `topModels[].name`.
+function addModelTasks(rows: Map<string, ModelTaskTurns>, session: SessionSummary) {
+  for (const turn of session.turns) {
+    if (!isBehavioralTurn(turn)) continue
+    const primary = turn.assistantCalls.find(call => getShortModelName(call.model) !== SYNTHETIC_MODEL_NAME)
+    if (!primary) continue
+    const model = modelRowKey(primary.model, primary.route)
+    const category = CATEGORY_LABELS[turn.category] ?? turn.category
+    const key = `${model}\u0000${category}`
+    let row = rows.get(key)
+    if (!row) {
+      row = { model, category, turns: 0, editTurns: 0, oneShotTurns: 0 }
+      rows.set(key, row)
+    }
+    row.turns++
+    if (turn.hasEdits) {
+      row.editTurns++
+      if (turn.retries === 0) row.oneShotTurns++
     }
   }
+}
+
+/// Wall-clock length in minutes; undefined when the times do not parse or run backwards.
+function sessionMinutes(session: SessionSummary): number | undefined {
+  const start = Date.parse(session.firstTimestamp)
+  const end = Date.parse(session.lastTimestamp)
+  return !Number.isFinite(start) || !Number.isFinite(end) || end < start ? undefined : (end - start) / 60_000
+}
+
+/// `countTurns` leaves out sessions whose turn facts come from elsewhere (Claude day facts on an archive read); their minutes still count.
+export function accumulateTelemetry(sessions: Iterable<SessionSummary>, countTurns: (session: SessionSummary) => boolean = () => true): TelemetryPartial {
+  const partial: TelemetryPartial = { modelTasks: new Map(), sessionMinutes: [] }
+  for (const session of sessions) {
+    if (countTurns(session)) addModelTasks(partial.modelTasks, session)
+    const minutes = sessionMinutes(session)
+    if (minutes !== undefined) partial.sessionMinutes.push(minutes)
+  }
+  return partial
+}
+
+/// A new partial; neither input is changed.
+export function mergeTelemetry(a: TelemetryPartial, b: TelemetryPartial): TelemetryPartial {
+  const rows = new Map([...a.modelTasks].map(([key, row]) => [key, { ...row }]))
+  for (const [key, row] of b.modelTasks) {
+    const into = rows.get(key)
+    if (!into) {
+      rows.set(key, { ...row })
+      continue
+    }
+    into.turns += row.turns
+    into.editTurns += row.editTurns
+    into.oneShotTurns += row.oneShotTurns
+  }
+  return { modelTasks: rows, sessionMinutes: [...a.sessionMinutes, ...b.sessionMinutes] }
+}
+
+/// The snapshot input, rows by key and minutes ascending, so it does not depend on walk order.
+export function finishTelemetry(partial: TelemetryPartial): Required<TelemetrySnapshotInput> {
+  return {
+    modelTasks: [...partial.modelTasks].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, row]) => ({ ...row })),
+    sessionMinutes: [...partial.sessionMinutes].sort((a, b) => a - b),
+  }
+}
+
+export function aggregateModelTaskTurns(projects: ProjectSummary[]): ModelTaskTurns[] {
+  const rows = new Map<string, ModelTaskTurns>()
+  for (const project of projects) for (const session of project.sessions) addModelTasks(rows, session)
   return [...rows.values()]
 }
 
 /// Session wall-clock lengths in minutes, for the median duration bucket.
 export function sessionDurationMinutes(projects: ProjectSummary[]): number[] {
-  const minutes: number[] = []
-  for (const project of projects) {
-    for (const session of project.sessions) {
-      const start = Date.parse(session.firstTimestamp)
-      const end = Date.parse(session.lastTimestamp)
-      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue
-      minutes.push((end - start) / 60_000)
-    }
-  }
-  return minutes
+  return projects.flatMap(project => project.sessions.flatMap(session => sessionMinutes(session) ?? []))
 }
 
 function median(values: number[]): number | null {
@@ -261,7 +298,7 @@ export function buildTelemetrySnapshot(
   }
 
   const providers: SnapshotProvider[] = Object.entries(current.providers ?? {})
-    .sort((a, b) => b[1] - a[1])
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, MAX_PROVIDERS)
     .map(([name, cost]) => ({ name: safeName(name), costBucket: costBucket(cost) }))
     .filter(entry => entry.name !== '')
