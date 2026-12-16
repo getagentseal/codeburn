@@ -100,7 +100,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 16
+export const SCHEMA_VERSION = 17
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -123,8 +123,8 @@ export const factTables = ['turns', 'calls', 'tool_uses', 'edits', 'errors', ...
 export type FactTable = typeof factTables[number]
 export const derivedTables = ['sessions', 'line_ranges', ...factTables, 'days'] as const
 export const statusTables = ['status_sources', 'status_days', 'status_turns', 'status_sessions'] as const
-export const tables = ['state', 'sources', 'source_coverage', 'frames', 'blobs', ...derivedTables, ...statusTables] as const
-const laterTables: readonly string[] = ['source_coverage', ...detailTables, ...statusTables]
+export const tables = ['state', 'sources', 'source_coverage', 'frames', 'frame_file', 'blobs', ...derivedTables, ...statusTables] as const
+const laterTables: readonly string[] = ['source_coverage', 'frame_file', ...detailTables, ...statusTables]
 export const tablesBefore = (version: number) => version >= SCHEMA_VERSION ? tables : tables.filter(table => !laterTables.includes(table))
 
 export const turnColumns = `origin TEXT, human INTEGER, queued INTEGER, prompt_chars INTEGER, images INTEGER,
@@ -322,6 +322,19 @@ export const migrateV13 = `
   PRAGMA user_version = 16;
 `
 
+// Compaction writes the kept frames to a new file and switches to it in the same commit that moves their offsets.
+// Frames up to status_copies_through were written before status records could point at stored lines.
+export const migrateV16 = `
+  CREATE TABLE IF NOT EXISTS frame_file (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    generation INTEGER NOT NULL,
+    status_copies_through INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT OR IGNORE INTO frame_file (id, generation, status_copies_through)
+    VALUES (1, 0, (SELECT coalesce(max(id), 0) FROM frames WHERE status IS NOT NULL));
+  PRAGMA user_version = 17;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -419,4 +432,5 @@ export const schema = `
     PRIMARY KEY (provider, date)
   ) WITHOUT ROWID;${accountsTable}
   ${migrateV13}
+  ${migrateV16}
 `

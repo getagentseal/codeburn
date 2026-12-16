@@ -13,6 +13,8 @@ export type Source = {
   offset: number
   reset: boolean
   older: boolean
+  /** The file is the one stored, only grown; a reset reads it again for a newer filter. */
+  sameFile?: boolean
   modified: number
   lastStoredAt: string | null
 }
@@ -84,9 +86,10 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
       const previous: Cursor | undefined = stored && parseCursor(stored.cursor)
       const older = !!stored?.older
       const rewritten = previous?.size === file.size && previous.mtimeMs !== undefined && previous.mtimeMs !== file.mtimeMs
-      const reset = !!previous && (previous.inode !== inode || file.size < previous.size || rewritten || older)
+      const rewrote = !!previous && (previous.inode !== inode || file.size < previous.size || rewritten)
+      const reset = rewrote || !!previous && older
       const source: Source = {
-        path, ordinal, inode, size: file.size, reset, older,
+        path, ordinal, inode, size: file.size, reset, older, sameFile: !rewrote,
         offset: reset ? 0 : previous?.offset ?? 0,
         modified: file.mtimeMs, lastStoredAt: reset ? null : previous?.lastStoredAt ?? null,
       }
@@ -133,7 +136,7 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
         translator = adapter.createTranslator(path, source.reset ? null : sources.get(path)?.translator_state)
         offset = source.offset
       }
-      const change = { path, ordinal, first, last, reset: first && source.reset, older: source.older, bytes: end - start, translator: translator! }
+      const change = { path, ordinal, first, last, reset: first && source.reset, older: source.older, sameFile: source.sameFile, bytes: end - start, translator: translator! }
       // Only a dependency on an earlier window invalidates speculative filtering.
       const input = !('error' in result) && result.dependencies.length && adapter.needsContext(translator!, result.dependencies)
         ? readFrame(window, false, adapter, translator!) : result

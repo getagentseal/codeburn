@@ -1,4 +1,4 @@
-import { FrameReader, FrameWriter } from './frame-file.js'
+import { FrameReader, frameGeneration, FrameWriter, removeStaleFrameFiles } from './frame-file.js'
 import { hash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { currentTzKey } from '../daily-cache.js'
@@ -45,6 +45,7 @@ export class ArchiveWriter {
     try {
       this.key = derivationKey(adapter)
       this.rowsWritten.state = Number(created)
+      this.rowsWritten.frame_file = Number(created)
       const state = db.prepare('SELECT derivation_key FROM state WHERE provider=$provider').get({ provider: adapter.provider })
       let missingState = false
       for (const row of rows(this.db.prepare('SELECT * FROM sources WHERE provider=$provider'), { provider: adapter.provider })) {
@@ -62,12 +63,13 @@ export class ArchiveWriter {
       const claims = this.sources.size || adapter.newestFirst ? undefined : new DiscoveryClaims()
       this.indexer = new Indexer(this.sql, this.rowsWritten, adapter.translatorVersion, this.replay ? 0 : undefined, claims)
       this.file = new FrameWriter(path, db)
+      removeStaleFrameFiles(path, frameGeneration(db))
     } catch (error) {
       db.close()
       throw error
     }
     if (this.replay) {
-      const reader = new FrameReader(path)
+      const reader = new FrameReader(path, frameGeneration(this.db))
       try {
         this.reindex(reader)
       } catch (error) {
@@ -98,7 +100,8 @@ export class ArchiveWriter {
     }
   }
 
-  private supersede(source_id: number) {
+  /** A reread of the same file for a newer filter marks the old frames 3: its new frames hold the same logged lines. */
+  private supersede(source_id: number, mark: 1 | 3) {
     this.db.prepare('DELETE FROM status_sources WHERE source_id=$source_id').run({ source_id })
     for (const table of [...factTables, 'sessions']) {
       const removed = this.db.prepare(`DELETE FROM ${table} WHERE source_id=$source_id`).run({ source_id })
@@ -113,14 +116,14 @@ export class ArchiveWriter {
       this.rowsWritten.line_ranges -= Number(ranges.changes)
       this.db.prepare('DELETE FROM written_sessions WHERE source_id=$source_id').run({ source_id })
     }
-    this.db.prepare('UPDATE frames SET superseded=1 WHERE source_id=$source_id AND superseded=0').run({ source_id })
+    this.db.prepare('UPDATE frames SET superseded=$mark WHERE source_id=$source_id AND superseded=0').run({ source_id, mark })
   }
 
   commit(input: Exclude<Change, { error: string }>) {
     const { path, ordinal, cursor, frame, reset, translator } = input
     const previous = this.sources.get(path)
     if (input.first) this.indexer.claims?.startSource()
-    if (previous && reset) this.supersede(previous.id)
+    if (previous && reset) this.supersede(previous.id, input.older && input.sameFile ? 3 : 1)
     if (frame && !reset && previous && !this.adapter.validCursor(previous.cursor, frame.start)) {
       throw new Error(`Non-contiguous frame for ${path}`)
     }
@@ -194,7 +197,7 @@ export class ArchiveWriter {
       this.rowsWritten.days = this.indexer.claims && !reordered
         ? updateDays(this.db, true, this.adapter.provider)
         : derive(this.db, this.fresh, reordered, this.adapter.provider)
-      if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh)
+      if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
     } else if (this.adapter.newestFirst) {
       // A background poll within the same moving day must not invalidate resident answers.
       const provider = this.adapter.provider

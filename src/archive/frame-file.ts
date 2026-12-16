@@ -1,9 +1,40 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, writeSync } from 'node:fs'
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, readdirSync, readSync, unlinkSync, writeSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { decode } from './codec.js'
 import type { FrameInput } from './schema.js'
 
 type Location = { file_offset: number; file_bytes: number }
+
+/** Generation 0 is the original name, so archives written before compaction keep their file. */
+export function framePath(path: string, generation = 0) {
+  return path + (generation ? `.frames.${generation}` : '.frames')
+}
+
+export function frameGeneration(db: DatabaseSync, schema: 'main' | 'stored' = 'main') {
+  const exists = db.prepare(`SELECT 1 FROM ${schema}.sqlite_schema WHERE type='table' AND name='frame_file'`).get()
+  return exists ? Number(db.prepare(`SELECT generation FROM ${schema}.frame_file WHERE id=1`).get()?.generation ?? 0) : 0
+}
+
+/** Deletes frame files of other generations; only a writer holding the lock may call it. */
+export function removeStaleFrameFiles(path: string, generation: number) {
+  const name = basename(path) + '.frames'
+  let entries: string[]
+  try {
+    entries = readdirSync(dirname(path))
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    if (!entry.startsWith(name) || entry === basename(framePath(path, generation))) continue
+    if (entry !== name && !/^\.\d+$/.test(entry.slice(name.length))) continue
+    try {
+      unlinkSync(join(dirname(path), entry))
+    } catch {
+      // A reader on Windows may still hold it open; the next writer tries again.
+    }
+  }
+}
 
 export function invalidLocations(db: DatabaseSync, schema: 'main' | 'stored') {
   const row = db.prepare(`
@@ -15,22 +46,25 @@ export function invalidLocations(db: DatabaseSync, schema: 'main' | 'stored') {
   return Number(row.n)
 }
 
+function readLines(fd: number, { file_offset, file_bytes, compression }: Location & Pick<FrameInput, 'compression'>) {
+  const data = Buffer.allocUnsafe(file_bytes)
+  let offset = 0
+  while (offset < file_bytes) {
+    const n = readSync(fd, data, offset, file_bytes - offset, file_offset + offset)
+    if (!n) throw new Error('Truncated archive frame')
+    offset += n
+  }
+  return decode({ data, compression })
+}
+
 export class FrameReader {
   private fd?: number
 
-  constructor(private readonly path: string) {}
+  constructor(private readonly path: string, private readonly generation = 0) {}
 
-  lines({ file_offset, file_bytes, compression }: Location & Pick<FrameInput, 'compression'>) {
-    if (!file_bytes) return []
-    const fd = this.fd ??= openSync(this.path + '.frames', 'r')
-    const data = Buffer.allocUnsafe(file_bytes)
-    let offset = 0
-    while (offset < file_bytes) {
-      const n = readSync(fd, data, offset, file_bytes - offset, file_offset + offset)
-      if (!n) throw new Error('Truncated archive frame')
-      offset += n
-    }
-    return decode({ data, compression })
+  lines(frame: Location & Pick<FrameInput, 'compression'>) {
+    if (!frame.file_bytes) return []
+    return readLines(this.fd ??= openSync(framePath(this.path, this.generation), 'r'), frame)
   }
 
   close() {
@@ -48,7 +82,7 @@ export class FrameWriter {
     const committed = Number(last?.end ?? 0)
     this.committed = this.end = committed
     // Windows refuses to truncate a handle opened for appending.
-    this.fd = openSync(path + '.frames', committed ? 'r+' : constants.O_RDWR | constants.O_CREAT, 0o600)
+    this.fd = openSync(framePath(path, db ? frameGeneration(db) : 0), committed ? 'r+' : constants.O_RDWR | constants.O_CREAT, 0o600)
     try {
       const size = fstatSync(this.fd).size
       if (size < committed) throw new Error('Archive file is shorter than its committed length')
@@ -73,6 +107,11 @@ export class FrameWriter {
       this.end += n
     }
     return { file_offset, file_bytes: data.length }
+  }
+
+  /** Reads a frame this writer appended, before or after its commit. */
+  lines(frame: Location & Pick<FrameInput, 'compression'>) {
+    return frame.file_bytes ? readLines(this.fd, frame) : []
   }
 
   truncate(end: number) {

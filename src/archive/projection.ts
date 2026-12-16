@@ -61,10 +61,29 @@ function logged(original: RecordInput, filtered: RecordInput): RecordInput {
   return result
 }
 
+/**
+ * A status record is the projection of a logged line. When the frame stores that
+ * line unchanged, the record is the line's position in the frame instead of a copy.
+ */
+type StatusRecord = RecordInput | number | null
+
+export function encodeStatus(records: StatusRecord[]) {
+  const text = JSON.stringify(records)
+  return text.length < 2048 ? text : compress(Buffer.from(text))
+}
+
+/** The record a reader rebuilds from a stored line, in the shape a stored copy decodes to. */
+export function storedRecord(text: string) {
+  return JSON.parse(JSON.stringify(project(JSON.parse(text) as JournalEntry))) as RecordInput | null
+}
+
 export class StatusProjection {
-  private records: (RecordInput | null)[] | null = []
+  private records: StatusRecord[] | null = []
+  private stored = 0
 
   add(raw: Buffer, line: FilteredLine) {
+    const position = this.stored
+    if (line.serialized !== undefined) this.stored++
     if (!this.records) return
     if (line.parsed === undefined) {
       // A discarded dump could supply the first cwd or session metadata.
@@ -82,6 +101,8 @@ export class StatusProjection {
     const sharedOnly = line.blobs.length > 0 && Object.keys(line.ruleDeltas).length === 1
     let input = line.unchanged && !large ? project(line.parsed as JournalEntry)
       : large ? largeInput(raw) : project(parseJsonlLine(raw))
+    // The stored line projects to this record when it is the logged line, or when filtering left the projection as logged.
+    let stored = line.unchanged && !large
     if (!line.unchanged && !sharedOnly) {
       const filtered = large ? largeInput(line.serialized!) : project(line.parsed as JournalEntry)
       if (!input !== !filtered) {
@@ -89,15 +110,15 @@ export class StatusProjection {
         return
       }
       if (input && JSON.stringify(input) !== JSON.stringify(filtered)) input = logged(input, filtered!)
+      else stored = !large
     }
-    if (input) this.records.push(input)
+    if (input) this.records.push(stored ? position : input)
   }
 
   finish(dropped: boolean) {
     if (!this.records) return null
     if (dropped) this.records.push(null)
-    const text = JSON.stringify(this.records)
-    return text.length < 2048 ? text : compress(Buffer.from(text))
+    return encodeStatus(this.records)
   }
 }
 
@@ -115,9 +136,17 @@ export class StatusInputs {
     }
   }
 
-  append(data: string | Uint8Array, codec: FrameInput['compression']) {
+  append(data: string | Uint8Array, codec: FrameInput['compression'], frameLines?: () => string[]) {
     const text = typeof data === 'string' ? data : decompress(data, codec).toString('utf8')
-    for (const record of JSON.parse(text) as (RecordInput | null)[]) {
+    let lines: string[] | undefined
+    for (const value of JSON.parse(text) as StatusRecord[]) {
+      let record = value as RecordInput | null
+      if (typeof value === 'number') {
+        lines ??= frameLines?.()
+        const line = lines?.[value]
+        if (line === undefined) throw new Error('A status record points to a line its frame does not hold')
+        record = storedRecord(line)
+      }
       if (!record) {
         if (!this.previous?.workingDirectory && !this.entries.some(entry => typeof entry.cwd === 'string' && entry.cwd.trim())) return false
         continue

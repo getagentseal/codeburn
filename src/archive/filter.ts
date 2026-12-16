@@ -271,3 +271,35 @@ export function filterLine(raw: Buffer, readPaths: ReadonlyMap<string, string>):
   }
   return line
 }
+
+/**
+ * Applies the current redaction to a line an older filter stored, field by field as
+ * filterLine does. Other rules stay as that filter applied them. `blob` may replace an
+ * archive_blob reference whose text changes the same way.
+ */
+export function redactStored(text: string, blob?: (ref: Fields) => Fields): string {
+  let root: unknown
+  try {
+    root = JSON.parse(text)
+  } catch {
+    return text
+  }
+  const counts: Record<string, number> = {}
+  const visit = (value: unknown, key: string): unknown => {
+    if (typeof value === 'string') return redactEmails(redact(value, key, counts), counts)
+    if (Array.isArray(value)) {
+      const next = value.map(item => visit(item, key))
+      return next.some((item, i) => item !== value[i]) ? next : value
+    }
+    if (!object(value)) return value
+    let copy: Fields | undefined
+    for (const [field, child] of Object.entries(value)) {
+      const next = visit(child, field)
+      if (next !== child) (copy ??= { ...value })[field] = next
+    }
+    const result = copy ?? value
+    return blob && result.type === 'archive_blob' && typeof result.sha256 === 'string' ? blob(result) : result
+  }
+  const next = visit(root, '')
+  return next === root ? text : JSON.stringify(next)
+}

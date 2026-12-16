@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { FrameReader } from './frame-file.js'
+import { FrameReader, frameGeneration } from './frame-file.js'
 import { adapters } from './adapter.js'
 import { openSnapshot, readSnapshot, rows } from './database.js'
 import { tables, type Day, type FilterMetrics, type FrameRow, type RuleDelta } from './schema.js'
@@ -55,7 +55,7 @@ export function days(path: string, from = '', to = '9999-12-31', provider?: stri
 
 export function* show(path: string, session: string, turn?: number, provider?: string): Generator<unknown> {
   const db = openSnapshot(path)
-  const file = new FrameReader(path)
+  const file = new FrameReader(path, frameGeneration(db))
   try {
     const ranges = db.prepare(`
       SELECT r.frame_id, r.position, r.length FROM line_ranges r
