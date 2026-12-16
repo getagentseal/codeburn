@@ -97,7 +97,7 @@ import type {
   ToolUseBlock,
 } from './types.js'
 import { BASH_COMMAND_CAP, FILE_PATH_CAP } from './types.js'
-import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
+import { classifyTurn, BASH_TOOLS, EDIT_TOOLS, type MessageSignals } from './classifier.js'
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
@@ -2291,7 +2291,7 @@ async function parseSessionFile(
     })
     if (turns.length === 0) return null
   }
-  const classified = turns.map(classifyTurn)
+  const classified = turns.map(turn => classifyTurn(turn))
 
   // Inventory is extracted from the full entry stream, not just the
   // turns we kept after date filtering: tool availability is set up
@@ -3407,7 +3407,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
 // turns in order carry the last stored value forward and pass it here, so each
 // reconstructed turn regains the "branch active for this turn" the cache elided —
 // and downstream date/day filtering can slice turns without losing the anchor.
-export function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string): ClassifiedTurn {
+export function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string, signals?: MessageSignals): ClassifiedTurn {
   const branch = turn.gitBranch ?? resolvedBranch
   const prRefs = turn.prRefs?.length ? turn.prRefs : extractPrUrlsFromText(turn.userMessage)
   const parsed: ParsedTurn = {
@@ -3419,7 +3419,7 @@ export function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string
     ...(prRefs.length ? { prRefs } : {}),
     ...(turn.spawnToolUseIds?.length ? { spawnToolUseIds: turn.spawnToolUseIds } : {}),
   }
-  return classifyTurn(parsed)
+  return classifyTurn(parsed, signals)
 }
 
 // Copilot behavioral-weight assignment + turn folding, applied per session at

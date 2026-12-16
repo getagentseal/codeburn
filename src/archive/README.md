@@ -180,8 +180,9 @@ adds the detail tables and columns below the same way. Version 11 adds
 adds `frames.status`. Claude filter version 7 triggers a one-time reread
 because old filtered frames lack the information to check whether filtering
 changed a status input. Version 8 rereads frames that declined status because
-trimming or redaction changed a parser input. Bump that version when
-changing the stored projection.
+trimming or redaction changed a parser input. Version 9 stores the
+classifier's reading of a prompt before redaction beside the redacted text.
+Bump that version when changing the stored projection.
 
 Bump the adapter's filter version for filtering changes and translator
 version for changed facts or checkpoint formats. Each frame retains its

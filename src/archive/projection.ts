@@ -1,9 +1,12 @@
 import { LARGE_STREAM_LINE_BYTES } from '../fs-utils.js'
+import { messageSignals } from '../classifier.js'
+import { flatSlice } from '../content-utils.js'
 import {
-  collectSessionMeta, collectToolResultMeta, compactEntry, emptySessionMeta, parseJsonlLine, parseLargeJsonl,
+  claudePrompt, collectSessionMeta, collectToolResultMeta, compactEntry, emptySessionMeta, parseJsonlLine, parseLargeJsonl,
   type ClaudeFileParse, type SessionMeta, type ToolResultMeta,
 } from '../parser.js'
 import type { JournalEntry } from '../types.js'
+import type { MessageSignals } from '../classifier.js'
 import { compress, decompress } from './codec.js'
 import type { FilteredLine, FrameInput } from './schema.js'
 
@@ -34,11 +37,19 @@ function largeInput(line: Buffer | string) {
   return project(entry, result.entry)
 }
 
+export type SignalledEntry = JournalEntry & { classifierSignals?: MessageSignals }
+// The text a cached turn keeps and classifies.
+export const turnText = (prompt: string) => flatSlice(prompt, 2000)
+
 // Trimming and redaction change the text a projection keeps, never the counts and
 // commit ids the parser takes from the logged line. Keep those from the original and
 // the text from the filtered record, so a redacted secret is never stored.
 function logged(original: RecordInput, filtered: RecordInput): RecordInput {
   const result: RecordInput = { ...filtered, entry: { ...filtered.entry } }
+  const prompt = claudePrompt(original.entry)
+  if (prompt !== undefined && prompt !== claudePrompt(filtered.entry)) {
+    (result.entry as SignalledEntry).classifierSignals = messageSignals(turnText(prompt))
+  }
   if (original.results) result.results = original.results
   else delete result.results
   const chars = (original.entry.message as { estimatedOutputChars?: number } | undefined)?.estimatedOutputChars

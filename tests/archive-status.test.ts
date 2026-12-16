@@ -62,6 +62,19 @@ it('answers redacted parser inputs from the redacted text without storing the or
   expect(status).not.toContain('secret-example')
 })
 
+it('classifies a turn from the prompt before redaction without storing it', async () => {
+  const text = 'secret: error in prod'
+  writeFileSync(file(), jsonl({ ...prompt('a'), message: { role: 'user', content: text } }, reply('a')))
+  await buildArchive()
+  const expected = await parseAllSessions(undefined, 'claude')
+  expect(expected[0]!.sessions[0]!.turns[0]!.category).toBe('debugging')
+  const result = await withArchiveRead(() => parseAllSessions(undefined, 'claude'))
+  if ('reason' in result) throw new Error(result.reason)
+  const turn = result.value[0]!.sessions[0]!.turns[0]!
+  expect(turn.category).toBe('debugging')
+  expect(turn.userMessage).not.toContain('error')
+})
+
 it('answers bash commands with redacted secrets and long trimmed command output like a full parse', async () => {
   const now = new Date().toISOString()
   const secret = 'sk-ant-api03-' + 'x'.repeat(90)

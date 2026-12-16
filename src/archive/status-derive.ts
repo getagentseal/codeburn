@@ -9,7 +9,8 @@ import type { ClassifiedTurn, JournalEntry } from '../types.js'
 import { compress, decompress } from './codec.js'
 import { dateOf, parseCursor } from './coverage.js'
 import { FILTER_VERSION } from './filter.js'
-import { StatusInputs } from './projection.js'
+import { StatusInputs, turnText, type SignalledEntry } from './projection.js'
+import type { MessageSignals } from '../classifier.js'
 import type { FrameInput } from './schema.js'
 import { buildStatusDays } from './status-days.js'
 import { dayWriter } from './status-facts.js'
@@ -35,11 +36,16 @@ export function decodeDetail<T = Detail>(data: string | Uint8Array): T {
   return JSON.parse(typeof data === 'string' ? data : decompress(data, data[0] === 31 ? 'gzip' : 'zstd').toString('utf8'))
 }
 
-export function classify(turns: CachedTurn[], branch?: string) {
+export function classify(turns: CachedTurn[], branch?: string, entries: SignalledEntry[] = []) {
+  const signals = new Map<string, MessageSignals>()
+  for (const entry of entries) {
+    const prompt = entry.classifierSignals && claudePrompt(entry)
+    if (prompt) signals.set(turnText(prompt), entry.classifierSignals!)
+  }
   const derived = new Map<CachedTurn, ClassifiedTurn>()
   for (const turn of turns) {
     branch = turn.gitBranch ?? branch
-    derived.set(turn, cachedTurnToClassified(turn, branch))
+    derived.set(turn, cachedTurnToClassified(turn, branch, signals.get(turn.userMessage)))
   }
   return derived
 }
@@ -163,7 +169,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
     const { first, carry, entries, file, turns, continuation, copies } = projected
     if (previous && projected.metadataOnly) {
       const metadata = { ...previous, file, hasEntries: previous.hasEntries || !!entries.length }
-      return { metadata, turns, first, carry, resume: null }
+      return { metadata, turns, first, carry, entries, resume: null }
     }
     const open = !!continuation.current?.assistantCalls.length
     const closed = first + turns.length - Number(open)
@@ -174,7 +180,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
     if (turns.some(turn => turn.spawnToolUseIds?.length)) {
       metadata.spawnPrSets = { ...previous?.spawnPrSets, ...buildSpawnPrSets([{ prRefs: carry?.prRefs }, ...turns]) }
     } else metadata.spawnPrSets = previous?.spawnPrSets
-    return { metadata, turns, first, carry, resume: openInputs(entries, input.toolResultMeta) }
+    return { metadata, turns, first, carry, entries, resume: openInputs(entries, input.toolResultMeta) }
   }
 
   const changed = fresh ? '' : `AND (id IN (SELECT id FROM written_sources)
@@ -201,7 +207,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
     const { metadata, turns } = result
     const { file, closed } = metadata
     const carry = { ...result.carry }
-    const derived = classify(turns, carry.branch)
+    const derived = classify(turns, carry.branch, result.entries)
     for (const [index, turn] of turns.entries()) {
       const ordinal = first + index
       const classified = derived.get(turn)!
