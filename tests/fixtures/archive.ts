@@ -72,6 +72,7 @@ export const downgradeSources = `
 `
 
 export const dropDetail = [
+  'DROP TABLE accounts;',
   'DROP INDEX calls_session;',
   ...Object.keys(detailColumns).map(table => `DROP TABLE ${table};`),
   ...([['turns', turnColumns], ['calls', callColumns], ['tool_uses', toolColumns], ['edits', editColumns]] as const)
