@@ -193,6 +193,8 @@ it.each(['bundled', 'configured'])('answers the first request after a CLI build 
   `
   vi.stubEnv('NODE_OPTIONS', '--import=data:text/javascript,' + encodeURIComponent(fetch))
   vi.stubEnv('CODEBURN_PRICING_SNAPSHOT_ONLY', '')
+  // The comparison runs whatever this machine's memory.
+  vi.stubEnv('CODEBURN_SAMPLE_BUDGET', 'off')
   expect(archive('build', '--provider', 'claude').complete).toBe(true)
   const { outputs } = await requests(true, [['--provider', 'claude']], clock, overrides)
   expect(JSON.parse(outputs[0]).current.calls).toBe(1)

@@ -282,13 +282,21 @@ ordinary cache may retain that session for attribution.
 ### Read diagnostics
 
 `archive shadow --format json` includes `readEnabled` and `read` when
-active or after read activity. `answered` counts archive replies and
-`fallbacksByReason` counts normal replies. After the first and every tenth
-archive reply, a low-priority one-shot process runs the same query on the
-normal path with snapshots bypassed. It can incur a full parse and populate
-the normal disk caches. Only one sample runs and one waits. Extra samples,
+active or after read activity. `answered` counts archive replies, memo hits
+included, and `fallbacksByReason` counts normal replies. After the first and
+every tenth archive answer the helper derived (never a memo hit), a
+low-priority one-shot process runs the same query on the normal path with
+snapshots bypassed. It can incur a full parse (measured up to 3.4 GB) and
+populate the normal disk caches. A comparison starts at most once every 10
+minutes (`SAMPLE_INTERVAL_MS`), and only while the helper's RSS plus 3.5 GB
+fits in half the machine's memory (`sampleMemoryOk`); a due sample skipped
+for either reason increments `skippedBudget`. A client request that has to
+derive an answer stops a running comparison and drops the waiting one, so the
+normal-path child never runs beside a poll's own work; those count as
+`skippedBudget` too. Only one sample runs and one waits. Extra samples,
 timeouts and child errors increment `failed`. `sampled` counts completed
 comparisons. `mismatches` counts differing replies once each.
+`CODEBURN_SAMPLE_BUDGET=off` lifts the interval and memory rule for tests.
 
 This comparison replaces the daily shadow comparison in read mode. It
 compares the entire local result, including merged contributions when all

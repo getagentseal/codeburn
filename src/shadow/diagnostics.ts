@@ -9,13 +9,14 @@ export type ReadCounters = {
   fallbacksByReason: Record<string, number>
   sampled: number
   skippedMoved: number
+  skippedBudget: number
   lastSample?: { repliedAt: string; startedAt: string; milliseconds: number }
   mismatches: number
   failed: number
 }
 
 export function emptyRead(): ReadCounters {
-  return { answered: 0, fallbacksByReason: {}, sampled: 0, skippedMoved: 0, mismatches: 0, failed: 0 }
+  return { answered: 0, fallbacksByReason: {}, sampled: 0, skippedMoved: 0, skippedBudget: 0, mismatches: 0, failed: 0 }
 }
 
 export type ShadowDelta = {
@@ -73,7 +74,7 @@ function parseDelta(raw: unknown): ShadowDelta | undefined {
   const times = ['firstMismatchTime', 'lastMismatchTime', 'firstComparedTime', 'lastComparedTime'] as const
   if (times.some(key => value[key] !== null && typeof value[key] !== 'string')) return undefined
   const read = { ...emptyRead(), ...value.read }
-  if (![read.answered, read.sampled, read.skippedMoved, read.mismatches, read.failed].every(finite)
+  if (![read.answered, read.sampled, read.skippedMoved, read.skippedBudget, read.mismatches, read.failed].every(finite)
     || !read.fallbacksByReason || typeof read.fallbacksByReason !== 'object'
     || !Object.values(read.fallbacksByReason).every(finite)) return undefined
   return {
