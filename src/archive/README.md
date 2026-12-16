@@ -199,7 +199,11 @@ pages worth 64 MiB and a twentieth of the database, compacts the archive. A
 superseded frame is dropped only when the source's active frames still hold
 each of its lines: the same text, or, for a frame an older filter wrote, a
 line from the same logged record (Claude's `uuid`). Frames whose lines the
-log no longer has are marked `superseded = 2` and kept. Kept frames are
+log no longer has are marked `superseded = 2` and kept. A reread of the
+same, only grown, file for a newer filter marks the old frames
+`superseded = 3`; they are always dropped, so lines an older redactor left
+are not kept once the newer filter has stored them. Deleted rows are
+zeroed. Kept frames are
 copied in id order to `archive.sqlite.frames.<generation + 1>`, flushed,
 and the commit that deletes the dropped rows and moves the offsets also
 switches the generation. The frame file is never changed in place, so a

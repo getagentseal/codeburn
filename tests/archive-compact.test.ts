@@ -371,3 +371,33 @@ it('leaves the archive files alone when a background step has nothing to do', as
     reader.close()
   }
 })
+
+it('drops frames a reread of the same file replaced for a newer filter, even where a line has no record id', async () => {
+  const title = (text: string) => ({ type: 'ai-title', sessionId: 'session', aiTitle: text })
+  writeFileSync(file(), jsonl(prompt('a'), title('first title')))
+  await buildArchive()
+  edit('UPDATE frames SET filter_version=filter_version-1')
+  // A newer filter stores the same logged line differently; a file that only grew stands in for that here.
+  writeFileSync(file(), jsonl(prompt('a'), title('first title, longer')))
+  expect((await buildArchive()).sourcesReread).toBe(1)
+  expect(readSnapshot(archivePath(), db => db.prepare('SELECT superseded FROM frames ORDER BY id').all().map(row => row.superseded))).toEqual([3, 0])
+  expect(compactArchive(archivePath(), force)).toMatchObject({ framesReclaimed: 1, framesKept: 0 })
+  healthy()
+})
+
+it('leaves no readable trace of a dropped frame, and writes the new frame file private', async () => {
+  const marker = 'wordingmarker'.repeat(4)
+  const line = { ...prompt('same-uuid'), message: { role: 'user', content: marker } }
+  writeFileSync(file(), jsonl(line))
+  await buildArchive()
+  const raw = () => readdirSync(dirname(archivePath())).filter(name => name.startsWith('archive.sqlite') && !name.includes('.frames'))
+    .some(name => fs.readFileSync(dirname(archivePath()) + '/' + name).includes(marker))
+  expect(raw()).toBe(true)
+  edit('UPDATE frames SET filter_version=filter_version-1')
+  writeFileSync(file(), jsonl({ ...line, message: { role: 'user', content: 'other words' } }))
+  await buildArchive()
+  expect(compactArchive(archivePath(), { ...force, minFreeBytes: Infinity })).toMatchObject({ framesReclaimed: 1, vacuumed: false })
+  expect(raw()).toBe(false)
+  expect(statSync(framePath(archivePath(), 1)).mode & 0o777).toBe(0o600)
+  healthy()
+})

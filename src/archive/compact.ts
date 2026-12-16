@@ -1,5 +1,5 @@
 import { hash } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, openSync, readSync, statfsSync, statSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, openSync, readSync, rmSync, statfsSync, statSync, unlinkSync, writeSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { isSqliteBusyError } from '../sqlite.js'
@@ -52,9 +52,11 @@ function freeBytes(path: string) {
  * A superseded frame is dropped only when the source's active frames still hold every
  * line it holds: the same text, or for a frame an older filter wrote, the same logged
  * record in the newer filter's form. Frames whose lines the log no longer has stay.
+ * A frame the writer marked 3 was replaced by a reread of the same, only grown, file
+ * for a newer filter, so its active frames hold every line it was filtered from.
  */
 function reclaimable(db: DatabaseSync, reader: FrameReader) {
-  const drop = new Set<number>()
+  const drop = new Set(db.prepare('SELECT id FROM frames WHERE superseded=3').all().map(row => Number(row.id)))
   let kept = 0
   const candidates = db.prepare(`SELECT DISTINCT f.source_id, s.provider FROM frames f JOIN sources s ON s.id=f.source_id
     WHERE f.superseded=1`)
@@ -174,8 +176,10 @@ function unlinkQuietly(path: string) {
 function rewrite(db: DatabaseSync, path: string, generation: number, drop: Set<number>) {
   const target = framePath(path, generation + 1)
   const input = openSync(framePath(path, generation), 'r')
-  // A file left by an interrupted compaction is not referenced yet, so it is truncated.
-  const output = openSync(target, 'w', 0o600)
+  // A file left by an interrupted compaction is not referenced yet. It is replaced, not
+  // truncated, so the new file is created private whatever mode the old one had.
+  rmSync(target, { force: true })
+  const output = openSync(target, 'wx', 0o600)
   const moved: [number, number][] = []
   try {
     let end = 0
@@ -240,7 +244,7 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
     } finally {
       sharing.close()
     }
-    const pending = Number(db.prepare('SELECT coalesce(sum(file_bytes), 0) AS n FROM frames WHERE superseded=1').get()!.n)
+    const pending = Number(db.prepare('SELECT coalesce(sum(file_bytes), 0) AS n FROM frames WHERE superseded IN (1, 3)').get()!.n)
     if (pending && pending >= minReclaimBytes) {
       const reader = new FrameReader(path, generation)
       let drop: Set<number>
@@ -268,6 +272,8 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
           }
         }
         const moved = rewrite(db, path, generation, drop)
+        // Dropped frames may hold lines an older filter left unredacted; their pages are zeroed, not just freed.
+        db.exec('PRAGMA secure_delete = ON')
         db.exec('DELETE FROM frames WHERE id IN (SELECT id FROM dropped_frames); DROP TABLE dropped_frames')
         const move = db.prepare('UPDATE frames SET file_offset=$offset WHERE id=$id')
         for (const [id, offset] of moved) move.run({ id, offset })

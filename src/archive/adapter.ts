@@ -23,6 +23,7 @@ export type Change = {
   last: boolean
   reset: boolean
   older?: boolean
+  sameFile?: boolean
   bytes: number
   translator: ArchiveTranslator
 } & ({ error: string } | {
