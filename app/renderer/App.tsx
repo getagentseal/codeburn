@@ -13,6 +13,7 @@ import { rangeLabel, TopBar } from './components/TopBar'
 import { Window } from './components/Window'
 import { stopYield } from './hooks/useYieldOnRequest'
 import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoSavedAt, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
+import { aboveWeeklyAverage } from "./lib/weeklyAverage"
 import { readDailyBudget } from './lib/budget'
 import { asOfLabel, formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
 import {
@@ -37,7 +38,7 @@ import { motionClass } from './lib/motion'
 import { clearOverviewHeadlines, readOverviewHeadline, writeOverviewHeadline } from './lib/overviewSnapshot'
 import { codeburn, normalizeCliError } from './lib/ipc'
 import { showToast } from './lib/toast'
-import { effectiveLocale, isLocaleChoice, LocaleContext, setCurrentLocale, t, type Locale, type LocaleChoice } from './i18n'
+import { effectiveLocale, isLocaleChoice, LocaleContext, setCurrentLocale, t, translate, useLocale, type Locale, type LocaleChoice } from './i18n'
 import { trackEvent } from './lib/track'
 import { isIdeHost, isMacPlatform, isModifierChord, shortcutLabel } from './lib/platform'
 import { localDateKey, PERIOD_LABELS } from './lib/period'
@@ -1042,6 +1043,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         <div className={refreshing ? 'switch-line on' : 'switch-line'} aria-hidden="true" />
         <UpdateBanner />
         <IndexingBanner payload={overview.degraded ?? overview.data ?? null} />
+        {provider === 'all' && overview.data && !overview.degraded && !projectFiltered && <TokenAverageBanner payload={overview.data} />}
         <DailyBudgetBanner payload={overview.data ?? null} provider={provider} />
         <ErrorBoundary key={section}>
         {section === 'plans' ? (
@@ -1230,6 +1232,31 @@ function DailyBudgetBanner({ payload, provider }: { payload: MenubarPayload | nu
     <div role="status" className={exceeded ? 'budget-banner exceeded' : 'budget-banner'}>
       <span>{text}</span>
       <button type="button" className="set-text-button" onClick={dismiss}>{t('shell.action.dismiss')}</button>
+    </div>
+  )
+}
+
+function TokenAverageBanner({ payload }: { payload: MenubarPayload }) {
+  const { choice } = useLocale()
+  const language = choice === 'system' ? 'en' : choice
+  const key = 'codeburn.tokenAverage.dismissed'
+  const [dismissed, setDismissed] = useState(() => {
+    try { return globalThis.localStorage?.getItem(key) } catch { return null }
+  })
+  const now = new Date()
+  const today = localDateKey(now)
+  if (dismissed === today) return null
+  const alert = aboveWeeklyAverage(payload.history.daily, now)
+  if (!alert) return null
+  function dismiss() {
+    setDismissed(today)
+    try { globalThis.localStorage?.setItem(key, today) } catch { /* session only */ }
+  }
+  const numbers = new Intl.NumberFormat(language)
+  return (
+    <div role="status" className="budget-banner" lang={language}>
+      <span>{translate(language, 'shell.tokenAverage', { used: numbers.format(alert.used), average: numbers.format(alert.average) })}</span>
+      <button type="button" className="set-text-button" onClick={dismiss}>{translate(language, 'shell.action.dismiss')}</button>
     </div>
   )
 }
