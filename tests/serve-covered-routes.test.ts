@@ -1,0 +1,137 @@
+// The resident helper answers the menu bar's and the desktop's covered status
+// shapes in its own process: no archive answer child and no normal-path
+// takeover child start for them, and an old app's timeline-on request goes to
+// the normal path without either. It answers the other periods ahead, and
+// hands idle memory back without the client seeing anything.
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { expect, it } from 'vitest'
+import { buildArchive } from '../src/archive/build.js'
+import { getConfigFilePath } from '../src/config.js'
+import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+
+const file = archiveFixture()
+
+// Records every child the helper's main thread starts. Worker threads (the
+// shadow sampler's comparison) are not the request path and are left out.
+const probe = (trace: string) => `
+  import cp from 'node:child_process'
+  import fs from 'node:fs'
+  import { isMainThread } from 'node:worker_threads'
+  import { syncBuiltinESMExports } from 'node:module'
+  if (isMainThread) {
+    for (const name of ['spawn', 'execFile', 'fork']) {
+      const original = cp[name]
+      cp[name] = function (command, args, ...rest) {
+        fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify([name, ...(Array.isArray(args) ? args : [])]) + '\\n')
+        return original.call(this, command, args, ...rest)
+      }
+    }
+    syncBuiltinESMExports()
+  }
+`
+
+async function helper(env: Record<string, string> = {}) {
+  const trace = join(process.env.HOME!, 'children.log')
+  writeFileSync(trace, '')
+  const child = spawn(process.execPath, ['--import', 'tsx', '--import', 'data:text/javascript,' + encodeURIComponent(probe(trace)),
+    'src/cli.ts', 'serve', '--stdio'], { env: { ...process.env, ...env } })
+  const exit = once(child, 'exit')
+  let log = ''
+  child.stderr.on('data', chunk => { log += chunk })
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const next = async () => {
+    const line = await lines.next()
+    expect(line.done, log).toBe(false)
+    return JSON.parse(line.value!)
+  }
+  expect(await next()).toMatchObject({ ready: true })
+  let id = 0
+  return {
+    async ask(args: string[]) {
+      const asked = ++id
+      child.stdin.write(jsonl({ id: asked, args }))
+      let frame
+      do { frame = await next() } while ('progress' in frame)
+      expect(frame, log).toMatchObject({ ok: true, id: asked })
+      return frame as { output: string; generation: { n: number } }
+    },
+    children: () => readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]),
+    async close() {
+      child.stdin.end()
+      expect((await exit)[0], log).toBe(0)
+      return log
+    },
+  }
+}
+
+const answerChild = (argv: string[]) => argv.includes('--archive-answers')
+const takeoverChild = (argv: string[]) => argv[0] === 'execFile' && argv.includes('status')
+const periods = ['today', 'week', '30days', 'month', 'all', 'lifetime']
+const menubar = ['status', '--format', 'menubar-json', '--no-optimize', '--no-timeline']
+
+async function archived() {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p1', now), reply('r1', 50, now)))
+  expect((await buildArchive()).complete).toBe(true)
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+}
+
+it('sends an old app\'s timeline-on request to the normal path without an archive or takeover child', async () => {
+  await archived()
+  const serve = await helper()
+  try {
+    await serve.ask(['status', '--format', 'menubar-json', '--provider', 'all', '--period', 'today', '--no-optimize'])
+    // The takeover child would start after its delay.
+    await new Promise(resolve => setTimeout(resolve, 3_500))
+    expect(serve.children().filter(argv => answerChild(argv) || takeoverChild(argv))).toEqual([])
+  } finally {
+    await serve.close()
+  }
+}, 30_000)
+
+it('starts no archive answer or takeover child for covered shapes, and answers every period ahead', async () => {
+  await archived()
+  const serve = await helper()
+  try {
+    const first = await serve.ask([...menubar, '--provider', 'all', '--period=week'])
+    // Ahead answers are silent; give them time to fill the other five periods.
+    await new Promise(resolve => setTimeout(resolve, 6_000))
+    for (const period of periods) {
+      const frame = await serve.ask([...menubar, '--provider', 'all', '--period', period])
+      expect(frame.generation.n, period).toBeLessThanOrEqual(first.generation.n + 5)
+    }
+    await serve.ask(['status', '--format', 'menubar-json', '--period', 'month', '--no-timeline', '--no-optimize', '--no-pull-requests'])
+    await serve.ask([...menubar, '--provider', 'claude', '--period', 'today', '--no-pull-requests'])
+    await new Promise(resolve => setTimeout(resolve, 3_500))
+    expect(serve.children().filter(argv => answerChild(argv) || takeoverChild(argv))).toEqual([])
+  } finally {
+    await serve.close()
+  }
+}, 60_000)
+
+it('hands idle memory back between polls without an error, a stray frame or a new process', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p1', now), reply('r1', 50, now)))
+  const serve = await helper({ CODEBURN_SERVE_IDLE_MS: '400', CODEBURN_SERVE_IDLE_RSS_MB: '1' })
+  try {
+    const args = [...menubar, '--provider', 'all', '--period', 'today']
+    // Let the root watchers arm, so a repeat is a memo hit.
+    await new Promise(resolve => setTimeout(resolve, 1_000))
+    const first = await serve.ask(args)
+    expect((await serve.ask(args)).generation.n).toBe(first.generation.n)
+    await new Promise(resolve => setTimeout(resolve, 2_000))
+    // The recycle re-derived the polled answer behind the client's back.
+    const second = await serve.ask(args)
+    expect(second.generation.n).toBeGreaterThan(first.generation.n)
+    expect(JSON.parse(second.output).current).toEqual(JSON.parse(first.output).current)
+  } finally {
+    const log = await serve.close()
+    expect(log).toBe('')
+  }
+}, 30_000)

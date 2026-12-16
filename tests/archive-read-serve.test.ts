@@ -54,7 +54,7 @@ async function requests(enabled: boolean, queries: string[][], clock: number, co
     expect(await next()).toMatchObject({ ready: true })
     for (const [index, args] of queries.entries()) {
       const id = index + 1
-      child.stdin.write(jsonl({ id, args: ['status', '--format', ...(args[0] === 'json' ? args : ['menubar-json', '--no-optimize', ...args])] }))
+      child.stdin.write(jsonl({ id, args: ['status', '--format', ...(args[0] === 'json' ? args : ['menubar-json', '--no-optimize', '--no-timeline', ...args])] }))
       let frame
       do { frame = await next() } while ('progress' in frame)
       expect(frame, log).toMatchObject({ ok: true, id })
@@ -90,7 +90,7 @@ it('matches every menu period and desktop overview from the first request while 
   const offset = statSync(file('b')).size
   appendFileSync(file('b'), jsonl(reply('live', 77, now)))
   const queries = ['today', 'week', '30days', 'month', 'all', 'lifetime'].map(period => ['--provider', 'all', '--period', period])
-  queries.push(['--provider', 'claude', '--day', day], ['--period', 'week', '--no-timeline', '--no-pull-requests'])
+  queries.push(['--provider', 'claude', '--day', day], ['--period', 'week', '--no-pull-requests'])
   queries.push(['--days', day + ',' + toDateString(new Date())], ['json'])
   const clock = Date.now()
   const normal = await requests(false, queries, clock)

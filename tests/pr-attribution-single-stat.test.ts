@@ -1,5 +1,5 @@
 import { createHash } from 'crypto'
-import { statSync } from 'fs'
+import { readFileSync, statSync, utimesSync } from 'fs'
 import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -11,7 +11,7 @@ import { buildPrAttribution } from '../src/sessions-report.js'
 
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>()
-  return { ...actual, statSync: vi.fn(actual.statSync) }
+  return { ...actual, statSync: vi.fn(actual.statSync), readFileSync: vi.fn(actual.readFileSync) }
 })
 
 const PARENT = '11111111-1111-4111-8111-111111111111'
@@ -67,5 +67,34 @@ describe('PR attribution reads each sub-agent side file once', () => {
     expect(createHash('sha256').update(JSON.stringify(attribution)).digest('hex')).toBe('e1ca46f93ce4afbed4a04254921e11d2ef8b13decc5735b7e87b9374d804c4cf')
     const metaStats = vi.mocked(statSync).mock.calls.filter(([path]) => String(path).endsWith('.meta.json'))
     expect(metaStats).toHaveLength(2)
+  })
+
+  it('reads a side file once across requests and again when it changes', async () => {
+    await loadPricing()
+    const metaReads = () => vi.mocked(readFileSync).mock.calls.filter(([path]) => String(path).endsWith('.meta.json')).length
+    const descriptions = (a: ReturnType<typeof buildPrAttribution>) => JSON.stringify(a).match(/Fix review comments on PR #7[^"]*/g)
+
+    // Whole-second times survive a utimes round trip exactly.
+    const meta = join(root, 'claude', 'projects', 'stat-proj', PARENT, 'subagents', 'agent-a0000000000000001.meta.json')
+    const at = new Date('2026-07-20T10:00:00Z')
+    utimesSync(meta, at, at)
+    // The parse correlates PR sessions, which already reads both side files.
+    vi.mocked(readFileSync).mockClear()
+    const projects = await parseAllSessions({ start: new Date('2026-07-19T00:00:00Z'), end: new Date('2026-07-21T00:00:00Z') }, 'claude')
+    const first = buildPrAttribution(projects)
+    expect(metaReads()).toBe(2)
+    vi.mocked(readFileSync).mockClear()
+    const second = buildPrAttribution(projects)
+    expect(metaReads()).toBe(0)
+    expect(JSON.stringify(second)).toBe(JSON.stringify(first))
+
+    // Same mtime, new content: the size still tells the file changed.
+    await writeFile(meta, JSON.stringify({ agentType: 'general-purpose', description: 'Fix review comments on PR #7 again' }))
+    utimesSync(meta, at, at)
+    vi.mocked(readFileSync).mockClear()
+    const third = buildPrAttribution(projects)
+    expect(metaReads()).toBe(1)
+    expect(descriptions(third)).toContain('Fix review comments on PR #7 again')
+    expect(descriptions(first)).not.toContain('Fix review comments on PR #7 again')
   })
 })

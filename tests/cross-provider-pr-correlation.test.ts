@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import { describe, expect, it } from 'vitest'
 
 import { correlateCrossProviderPrSessions, extractPrUrlsFromText } from '../src/parser.js'
@@ -129,5 +130,75 @@ describe('working-directory correlation is time-bounded (eywa#160 regression)', 
     const between = session({ id: 'mid', provider: 'codex', timestamp: '2026-07-12T12:00:00Z', message: 'work in between the two linked sessions', cwd: '/repo/eywa' })
     correlateCrossProviderPrSessions([project([early, late, between])])
     expect(between.prLinks).toEqual([A])
+  })
+})
+
+describe('correlation cost', () => {
+  const prompts = [
+    'Adversarial review of the cross-provider pull-request attribution implementation with concrete failure scenarios.',
+    'Summarize the failing integration tests in the billing module and propose the smallest safe fix for each one.',
+    'Write a migration plan for the cache layout change, covering rollback, disk use and the first cold read after it.',
+    'short note',
+  ]
+  const providers = ['claude', 'codex', 'gemini']
+  const urls = [A, B, 'https://github.com/getagentseal/codeburn/pull/792']
+
+  function seeded(seed: number): () => number {
+    let x = seed
+    return () => ((x = (x * 1103515245 + 12345) % 2147483648) / 2147483648)
+  }
+
+  function fixture(seed: number): ProjectSummary[] {
+    const rand = seeded(seed)
+    const pick = <T,>(list: readonly T[]): T => list[Math.floor(rand() * list.length)]!
+    const sessions: SessionSummary[] = []
+    for (let i = 0; i < 240; i++) {
+      const at = new Date(Date.UTC(2026, 6, 21) + Math.floor(rand() * 36) * 10 * 60 * 1000).toISOString()
+      const provider = pick(providers)
+      const prompt = pick(prompts)
+      const linked = rand() < 0.3
+      const spaced = prompt.replace(/ /g, () => (rand() < 0.1 ? '  \n ' : ' '))
+      const command = linked && rand() < 0.7 ? `${pick(providers)} exec '${rand() < 0.5 ? spaced : pick(prompts)}'` : rand() < 0.1 ? '   ' : undefined
+      sessions.push(session({
+        id: `s${i}`, provider, timestamp: at, message: rand() < 0.5 ? spaced : prompt,
+        ...(linked ? { refs: rand() < 0.8 ? [pick(urls)] : [A, B] } : {}),
+        ...(rand() < 0.6 ? { cwd: (rand() < 0.3 ? pick(['/repo/a', '/repo/b', '/repo/c/']) : `/repo/w${Math.floor(rand() * 40)}`) } : {}),
+        ...(command ? { command } : {}),
+      }))
+    }
+    return [project(sessions.slice(0, 120)), project(sessions.slice(120))]
+  }
+
+  function digest(projects: ProjectSummary[]): string {
+    const rows = projects.flatMap(p => p.sessions).map(s => [s.sessionId, s.prLinks ?? null, s.prAttributionSource ?? null, s.turns[0]?.prRefs ?? null])
+    return createHash('sha256').update(JSON.stringify(rows)).digest('hex')
+  }
+
+  it('assigns the same PRs on seeded fixtures', () => {
+    const sources = new Set<string>()
+    const out = [1, 2, 3].map(seed => {
+      const projects = fixture(seed)
+      correlateCrossProviderPrSessions(projects)
+      for (const s of projects.flatMap(p => p.sessions)) if (s.prAttributionSource) sources.add(s.prAttributionSource)
+      return digest(projects)
+    })
+    expect([...sources].sort()).toEqual(['launcher-prompt', 'transcript', 'working-directory'])
+    // Recorded on the build before this change.
+    expect(out).toEqual([
+      '64f3c7f697efb36c306ed82af2e578533262f027ae3cfbf6e645c64f33be4137',
+      'f612e7106de3c9cedac7d356f127f097070ba07d58ea9a111d1b7316a809a0d5',
+      '4e8e0a41a50cb595aafdf043571d5310c2461cf173379c265319e2725685631b',
+    ])
+  })
+
+  it('does not read the prompt of a session no launch is near', () => {
+    const parent = session({ id: 'claude', provider: 'claude', timestamp: '2026-07-21T00:00:00Z', message: 'launch review', refs: [B], command: "codex exec 'review'" })
+    const far = session({ id: 'codex', provider: 'codex', timestamp: '2026-07-21T05:00:00Z', message: 'x' })
+    let reads = 0
+    const message = 'A long prompt that would qualify for prompt matching if a launch were anywhere near this session start.'
+    Object.defineProperty(far.turns[0]!, 'userMessage', { get: () => { reads++; return message } })
+    correlateCrossProviderPrSessions([project([parent, far])])
+    expect(far.prLinks).toBeUndefined()
+    expect(reads).toBe(0)
   })
 })

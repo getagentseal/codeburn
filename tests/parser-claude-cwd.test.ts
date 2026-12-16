@@ -227,6 +227,20 @@ describe('Claude cwd project paths', () => {
     expect(wire).not.toContain('ai.project')
   })
 
+  it('re-checks a cwd against the desktop sessions folder when that folder changes', async () => {
+    const cwd = join(tmpDir, 'spaces', 'one')
+    await mkdir(cwd, { recursive: true })
+    await writeClaudeSession('spaces-one', 'moving-base', cwd, '2099-05-12T10:00:00.000Z')
+
+    const before = await parseAllSessions(dayRange('2099-05-12'), 'claude')
+    expect(before[0]!.sessions[0]!.workingDirectory).toBe(cwd)
+
+    clearSessionCache()
+    process.env['CODEBURN_DESKTOP_SESSIONS_DIR'] = join(tmpDir, 'spaces')
+    const after = await parseAllSessions(dayRange('2099-05-12'), 'claude')
+    expect(after[0]!.sessions[0]!.workingDirectory).toBeUndefined()
+  })
+
   it('does not group sibling projects under a parent directory that merely contains .git', async () => {
     const projectsRoot = join(tmpDir, 'Projects')
     const swiftbar = join(projectsRoot, 'Swiftbar')

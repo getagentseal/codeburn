@@ -282,13 +282,24 @@ function splitTurnsByProject(turns: ClassifiedTurn[], projectOf: (call: ParsedAp
 // In both cases the grouping key comes from the Cowork space name resolved in
 // claude.ts::discoverSessions().
 function isCoworkSession(cwd: string, filePath: string): boolean {
-  const resolvedCwd = resolve(cwd)
-  const resolvedFilePath = resolve(filePath)
-  return getDesktopSessionsDirs().some(base => {
-    const resolvedBase = resolve(base)
-    const inBase = (p: string) => p.startsWith(resolvedBase + sep) || p.startsWith(resolvedBase + '/')
-    return inBase(resolvedCwd) || inBase(resolvedFilePath)
-  })
+  const dirs = getDesktopSessionsDirs()
+  const key = `${process.cwd()}\0${dirs.join('\0')}`
+  if (desktopSessions?.key !== key) desktopSessions = { key, bases: dirs.map(base => resolve(base)), inside: new Map() }
+  return inDesktopSessions(desktopSessions, cwd) || inDesktopSessions(desktopSessions, filePath)
+}
+
+// Whether a path lies inside a desktop sessions directory, remembered per path
+// for the current directory list and process cwd (resolve reads both).
+type DesktopSessions = { key: string; bases: string[]; inside: Map<string, boolean> }
+let desktopSessions: DesktopSessions | undefined
+function inDesktopSessions(state: DesktopSessions, path: string): boolean {
+  let inside = state.inside.get(path)
+  if (inside === undefined) {
+    const resolved = resolve(path)
+    inside = state.bases.some(base => resolved.startsWith(base + sep) || resolved.startsWith(base + '/'))
+    state.inside.set(path, inside)
+  }
+  return inside
 }
 
 // Memoizes resolveCanonicalProjectPath: every ParsedProviderCall with a
@@ -5785,7 +5796,20 @@ export function setSweepWatchSource(source: SweepWatchSource | null): void {
   sweepDirMemo = new Map()
   sweepFpMemo = new Map()
   sweepClockMark = null
+  archiveSweep = null
 }
+
+// The archive read's whole sweep, held for the next read. `at` is when it began,
+// `oldest` when the oldest listing or stat in it was taken: entries carried over
+// by an incremental sweep keep their age, so nothing outlives the reuse cap.
+type ArchiveSweep = {
+  at: number
+  oldest: number
+  discovery: Awaited<ReturnType<typeof discoverAllSessionsWithFailures>>
+  listings: Map<string, string[]>
+  stats: Map<string, FileFingerprint>
+}
+let archiveSweep: ArchiveSweep | null = null
 
 type SweepGate = { minAt: number; changed: Set<string>; touched: Set<string>; roots: readonly string[] }
 
@@ -5806,6 +5830,7 @@ function openSweepGate(): SweepGate | null {
     // visible once — so drop it all rather than let the next gate bless it.
     sweepDirMemo.clear()
     sweepFpMemo.clear()
+    archiveSweep = null
     return null
   }
   if (!src || !src.healthy()) return null
@@ -6534,8 +6559,16 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     }
   }
 
-  type Launch = { atMs: number; provider: string; refs: string[]; commands: string[] }
+  // A launch's commands are normalized only when a candidate's window reaches
+  // it; most launches are never compared.
+  type Launch = { atMs: number; provider: string; refs: string[]; call: ParsedApiCall; commands?: string[] }
   const launches: Launch[] = []
+  const hasCommand = (call: ParsedApiCall): boolean =>
+    (call.toolSequence ?? []).some(step => step.some(tool => typeof tool.command === 'string' && /\S/.test(tool.command)))
+  const commandsOf = (launch: Launch): string[] => launch.commands ??= (launch.call.toolSequence ?? [])
+    .flat()
+    .map(tool => typeof tool.command === 'string' ? normalizedPrompt(tool.command) : '')
+    .filter(command => command.length > 0)
   for (const [session, evidenceRefs] of evidence) {
     // A native PR-linked session's session-level union is NOT the active PR at
     // its beginning; only a range-start seed or a turn ref establishes that.
@@ -6546,13 +6579,9 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
       if (turn.prRefs?.length) active = turn.prRefs
       if (active.length === 0) continue
       for (const call of turn.assistantCalls) {
-        const commands = (call.toolSequence ?? [])
-          .flat()
-          .map(tool => typeof tool.command === 'string' ? normalizedPrompt(tool.command) : '')
-          .filter(command => command.length > 0)
-        if (commands.length === 0) continue
+        if (!hasCommand(call)) continue
         const atMs = Date.parse(call.timestamp || turn.timestamp)
-        if (Number.isFinite(atMs)) launches.push({ atMs, provider: call.provider, refs: active, commands })
+        if (Number.isFinite(atMs)) launches.push({ atMs, provider: call.provider, refs: active, call })
       }
     }
   }
@@ -6576,20 +6605,24 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     return lo
   }
   for (const session of candidates) {
-    const provider = summaryProvider(session)
-    const prompt = session.turns
-      .map(t => normalizedPrompt(t.userMessage))
-      .find(text => text.length >= PROMPT_MIN)
-    if (!prompt) continue
-    const prefix = prompt.slice(0, PROMPT_PREFIX)
     const startedMs = Date.parse(session.firstTimestamp)
     if (!Number.isFinite(startedMs)) continue
+    const from = firstLaunchAtOrAfter(startedMs - LAUNCH_WINDOW_MS)
+    if (from === launches.length || launches[from]!.atMs - startedMs > LAUNCH_WINDOW_MS) continue
+    const provider = summaryProvider(session)
+    let prompt: string | undefined
+    for (const turn of session.turns) {
+      const text = normalizedPrompt(turn.userMessage)
+      if (text.length >= PROMPT_MIN) { prompt = text; break }
+    }
+    if (!prompt) continue
+    const prefix = prompt.slice(0, PROMPT_PREFIX)
     const refSets = new Map<string, string[]>()
-    for (let i = firstLaunchAtOrAfter(startedMs - LAUNCH_WINDOW_MS); i < launches.length; i++) {
+    for (let i = from; i < launches.length; i++) {
       const launch = launches[i]!
       if (launch.atMs - startedMs > LAUNCH_WINDOW_MS) break
       if (launch.provider === provider) continue
-      if (!launch.commands.some(command => command.includes(prefix))) continue
+      if (!commandsOf(launch).some(command => command.includes(prefix))) continue
       refSets.set(launch.refs.slice().sort().join('\0'), launch.refs)
     }
     if (refSets.size === 1) {
@@ -7463,29 +7496,50 @@ export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false)
 }
 
 async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
-  const discovery = await discoverAllSessionsWithFailures('claude')
+  // In the helper the root watchers vouch for the last sweep: nothing named since
+  // it began reuses it whole, and an event re-reads only the paths it named and
+  // the folders that could hold them. Past the reuse cap everything is read again.
+  const gate = openSweepGate()
+  const sweptAt = Date.now()
+  const held = gate && archiveSweep && archiveSweep.oldest >= gate.minAt ? archiveSweep : null
+  const named = held ? sweepWatchSource?.changedSince(held.at) ?? null : null
+  const quiet = held && named?.length === 0
+  const changed = new Set(named ?? [])
+  const touched = new Set<string>()
+  for (const path of changed) {
+    for (let dir = path; ;) {
+      touched.add(dir)
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+  }
+  const reuse = held && named ? held : null
+  const discovery = quiet ? held.discovery : await discoverAllSessionsWithFailures('claude')
   if (discovery.failedProviders.length) return { reason: 'discovery-failed' }
   if (discovery.sources.some(s => s.sourceKind === 'claude-desktop-ledger')) return { reason: 'desktop-ledger' }
   const dirs = claudeProjectDirs(discovery.sources)
-  // In the helper the root watchers vouch for listings and file stats no event named.
-  const gate = openSweepGate()
-  const sweptAt = Date.now()
+  const listings = new Map<string, string[]>()
   const files = (await mapWithConcurrency(dirs, FS_SCAN_CONCURRENCY, async dir => {
-    const remembered = sweepDirFiles(gate, dir.path)
-    const listed = remembered ?? await collectJsonlFiles(dir.path)
-    if (!remembered) rememberSweepDir(dir.path, listed, sweptAt)
+    const kept = reuse && !touched.has(dir.path) ? reuse.listings.get(dir.path) : undefined
+    const listed = kept ?? await collectJsonlFiles(dir.path)
+    listings.set(dir.path, listed)
     return listed.map(filePath => ({ filePath, dirName: dir.name, source: dir.source }))
   })).flat()
   const paths = new Set(files.map(f => f.filePath))
+  const stats = new Map<string, FileFingerprint>()
   const stat = (path: string) => {
-    const remembered = sweepFingerprint(gate, path)
-    if (remembered) return { dev: remembered.dev, ino: remembered.ino, mtimeMs: remembered.mtimeMs, size: remembered.sizeBytes }
-    const info = statSync(path)
-    rememberSweepFingerprint(path, { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, sizeBytes: info.size }, sweptAt)
-    return info
+    const kept = reuse && !changed.has(path) ? reuse.stats.get(path) : undefined
+    const fingerprint = kept ?? (info => ({ dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, sizeBytes: info.size }))(statSync(path))
+    stats.set(path, fingerprint)
+    return { dev: fingerprint.dev, ino: fingerprint.ino, mtimeMs: fingerprint.mtimeMs, size: fingerprint.sizeBytes }
   }
   const { openArchiveStatus } = await import('./archive/status.js')
   const result = await openArchiveStatus([...paths], true, stat)
+  // Only a sweep every folder of which sits under an armed root can be vouched for.
+  archiveSweep = gate && dirs.every(dir => sweepCovers(gate, dir.path)) && stats.size === paths.size
+    ? { at: quiet ? held.at : sweptAt, oldest: reuse ? reuse.oldest : sweptAt, discovery, listings, stats }
+    : null
   if ('reason' in result) return { reason: result.reason! }
   const cache = emptyCache()
   getOrCreateProviderSection(cache, 'claude')

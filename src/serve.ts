@@ -14,7 +14,9 @@ import type { ParseReuseValidation } from './parser.js'
 import type { FileFingerprint } from './session-cache.js'
 import { archivePath, readSnapshot } from './archive/database.js'
 import { archiveReadiness } from './archive/status.js'
-import { applyPricingConfig, loadPricing } from './models.js'
+import { applyPricingConfig, getPricingGenerationKey, loadPricing } from './models.js'
+import { getCodeburnCacheDir } from './cache-dir.js'
+import { identityLogPath } from './claude-identity.js'
 import { SERVE_HYDRATION_ENV } from './usage-aggregator.js'
 import { suppressProjectFilterWarnings } from './project-filter-warnings.js'
 import { isPathBlocked, isSqliteBusyError } from './sqlite.js'
@@ -202,6 +204,44 @@ export async function releaseResidentMemos(): Promise<void> {
   await collectGarbage()
 }
 
+// Idle recycle. The memos a burst of panel requests built stay resident after
+// the burst, and V8 hands their pages back only on a later collection (measured
+// on a 9.6k-file archive: 1.5GB resident after all twelve menu bar tabs, 377MB
+// after a release and a collection a minute later). Once the requests have
+// settled on the same few argv for this long, and the resident set is above the
+// threshold, the memos are released between requests and the argv still being
+// polled is answered again behind the client's back, so its next answer stays
+// warm. The whole-payload memo is kept, so a repeat stays instant. Nothing is
+// restarted: the client's pipe and the process stay as they are.
+// CODEBURN_SERVE_IDLE_MS and CODEBURN_SERVE_IDLE_RSS_MB override both for tests.
+const DEFAULT_SERVE_IDLE_MS = 5 * 60_000
+const DEFAULT_SERVE_IDLE_RSS_MB = 1024
+
+export type IdleRecycleOptions = { idleMs: number; rssBytes: number }
+
+function idleRecycleOptions(): IdleRecycleOptions {
+  const idle = Number(process.env['CODEBURN_SERVE_IDLE_MS'])
+  const mb = Number(process.env['CODEBURN_SERVE_IDLE_RSS_MB'])
+  return {
+    idleMs: Number.isFinite(idle) && idle > 0 ? idle : DEFAULT_SERVE_IDLE_MS,
+    rssBytes: (Number.isFinite(mb) && mb > 0 ? mb : DEFAULT_SERVE_IDLE_RSS_MB) * 1024 * 1024,
+  }
+}
+
+/// Whether a request for an argv last asked for at `lastAt` widens what the
+/// client is polling: a new argv, or one not asked for within the idle window.
+export function widensWorkingSet(lastAt: number | undefined, now: number, idleMs: number): boolean {
+  return lastAt === undefined || now - lastAt >= idleMs
+}
+
+export function idleRecycleDue(
+  now: number,
+  state: { lastWideAt: number; lastRecycleAt: number; rss: number; pending: number },
+  { idleMs, rssBytes }: IdleRecycleOptions,
+): boolean {
+  return state.pending === 0 && now - state.lastWideAt >= idleMs && now - state.lastRecycleAt >= idleMs && state.rss >= rssBytes
+}
+
 // How long a closing serve child waits for an already-accepted request before
 // giving up and exiting. CODEBURN_SERVE_DRAIN_MS overrides it so the e2e can
 // prove the bound without a 45-second test.
@@ -216,6 +256,9 @@ const DEFAULT_FILL_DELAY_MS = 3_000
 
 type OutputMemoEntry = {
   createdAt: number
+  // Monotonic time at creation. A wall clock that moved apart from it means the
+  // machine slept, and a watcher can miss what happened meanwhile.
+  createdMono: number
   validatedFrom: number
   output: string
   configFingerprint: string
@@ -249,7 +292,7 @@ export function createOutputMemoEntry(
   generation: ServeGeneration = { n: 0, at: new Date(0).toISOString() },
   shadowSample?: ShadowSample,
 ): OutputMemoEntry {
-  return { createdAt: parseCompletedAt, validatedFrom: parseStartedAt, output, configFingerprint, generation, shadowSample }
+  return { createdAt: parseCompletedAt, createdMono: performance.now(), validatedFrom: parseStartedAt, output, configFingerprint, generation, shadowSample }
 }
 
 /// Today's date in the local zone, `YYYY-MM-DD`.
@@ -268,9 +311,24 @@ export function localDateKey(now: Date = new Date()): string {
 /// memoize: `periodTotals` (one entry per headline period, each window anchored
 /// on the current day) and `streak` (days counted back from today) both change
 /// only when the local date does.
+///
+/// The zone rides along because the same instant is a different local day, and
+/// the same day a different window, in another zone. The argv is spelled one
+/// way, so `--period=week` and `--period week` share an answer.
 export function outputMemoKey(args: string[], now: Date = new Date()): string {
   const range = servedDayRange(args)
-  return [args.join('\u0000'), localDateKey(now), range?.from ?? '', range?.to ?? ''].join('\u0001')
+  return [canonicalArgs(args).join('\u0000'), localDateKey(now), localZoneKey(now), range?.from ?? '', range?.to ?? ''].join('\u0001')
+}
+
+function localZoneKey(now: Date): string {
+  return `${Intl.DateTimeFormat().resolvedOptions().timeZone}${now.getTimezoneOffset()}`
+}
+
+function canonicalArgs(args: string[]): string[] {
+  return args.flatMap(token => {
+    const at = token.startsWith('--') ? token.indexOf('=') : -1
+    return at < 0 ? [token] : [token.slice(0, at), token.slice(at + 1)]
+  })
 }
 
 /// The day range a served request answers for, as `YYYY-MM-DD` bounds. Only the
@@ -407,9 +465,36 @@ export function turnlessShape(args: string[]): boolean {
     && !['--project', '--exclude', '--claude-config-source', '--days'].some(flag => readServeOption(args, flag) !== undefined)
 }
 
-function withPeriod(args: string[], period: string): string[] {
-  const at = args.indexOf('--period')
-  return args.map((token, index) => index === at + 1 ? period : token)
+/// Where a served request is answered. Covered shapes read the archive's day
+/// facts in this process. A menu bar request from an app that predates
+/// `--no-timeline`, or one for a provider the archive does not hold, goes
+/// straight to the normal path: the archive could not answer it, so neither an
+/// archive child nor a takeover child is worth starting. Shapes not yet proven
+/// keep the archive child.
+export function serveRoute(args: string[]): 'archive-in-process' | 'archive-child' | 'normal' | 'other' {
+  if (args[0] !== 'status') return 'other'
+  if (turnlessShape(args)) return 'archive-in-process'
+  const provider = readServeOption(args, '--provider') ?? 'all'
+  if (readServeOption(args, '--format') === 'menubar-json' && !args.includes('--no-timeline')) return 'normal'
+  if (provider !== 'all' && provider !== 'claude') return 'normal'
+  return 'archive-child'
+}
+
+/// The same request for another period, in the spelling the client used.
+export function withPeriod(args: string[], period: string): string[] {
+  let found = false
+  const swapped = args.map((token, index) => {
+    if (token.startsWith('--period=')) {
+      found = true
+      return `--period=${period}`
+    }
+    if (index > 0 && args[index - 1] === '--period') {
+      found = true
+      return period
+    }
+    return token
+  })
+  return found ? swapped : [...swapped, '--period', period]
 }
 
 /// Read a served option's value. `allowed()` has already proven the argv shape
@@ -626,18 +711,23 @@ async function runCaptured(
 /// content rather than filesystem churn: a byte-identical rewrite keeps the
 /// memo hot, while any real change invalidates immediately. A missing config
 /// is a stable state; every other read failure fails closed (no memo reuse).
-async function getConfigFingerprint(): Promise<string | null> {
+///
+/// Beside config.json: the identity log (account labels and switch times), the
+/// recorded git origins (project names of deleted clones), and the pricing
+/// generation (a live price refresh reprices every answer).
+export async function getConfigFingerprint(): Promise<string | null> {
   const names = await codexSessionIndexFingerprint()
   if (names === null) return null
-  const path = getConfigFilePath()
-  try {
-    const content = await readFile(path)
-    const digest = createHash('sha256').update(content).digest('hex')
-    return `${path}\u0000sha256:${digest}\u0000codex-names:${names}`
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return `${path}\u0000missing\u0000codex-names:${names}`
-    return null
+  const parts = [`codex-names:${names}`, `pricing:${getPricingGenerationKey()}`]
+  for (const path of [getConfigFilePath(), identityLogPath(), join(getCodeburnCacheDir(), 'git-origins.json')]) {
+    try {
+      parts.push(`${path}\u0000sha256:${createHash('sha256').update(await readFile(path)).digest('hex')}`)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null
+      parts.push(`${path}\u0000missing`)
+    }
   }
+  return parts.join('\u0000')
 }
 
 /// Watch every provider's probe roots (the same paths codeburn doctor reports
@@ -983,6 +1073,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   // parse reuse; config.json is fingerprinted on every request because it can
   // change rendering without touching a provider root.
   const OUTPUT_MEMO_CAP_MS = 5 * 60 * 1000
+  const MEMO_SUSPEND_SLACK_MS = 2_000
   const outputMemo = new Map<string, OutputMemoEntry>()
   const poller = inactivePoller(() => [...outputMemo.values()].some(entry =>
     entry.archive?.poll !== undefined && Date.now() - entry.createdAt < OUTPUT_MEMO_CAP_MS))
@@ -1100,6 +1191,43 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     timer.unref?.()
   }
 
+  // Idle recycle (see idleRecycleDue). `polled` is what the client asked for
+  // last, newest last; `lastWideAt` the last time it asked for something it had
+  // not asked for within the idle window.
+  const idle = idleRecycleOptions()
+  const polled = new Map<string, string[]>()
+  const polledAt = new Map<string, number>()
+  let lastWideAt = Date.now()
+  let lastRecycleAt = 0
+  const notePoll = (args: string[]): void => {
+    const key = outputMemoKey(args)
+    const now = Date.now()
+    if (widensWorkingSet(polledAt.get(key), now, idle.idleMs)) lastWideAt = now
+    polled.delete(key)
+    polled.set(key, args)
+    polledAt.set(key, now)
+    if (polled.size > 32) {
+      const oldest = polled.keys().next().value!
+      polled.delete(oldest)
+      polledAt.delete(oldest)
+    }
+  }
+  const recycleTimer = setInterval(() => {
+    const state = { lastWideAt, lastRecycleAt, rss: process.memoryUsage().rss, pending: awaiting.size }
+    if (closing || !idleRecycleDue(Date.now(), state, idle)) return
+    lastRecycleAt = Date.now()
+    queue = queue.then(async () => {
+      if (closing || awaiting.size) return
+      await releaseResidentMemos()
+      scheduleSettlingCollection()
+      // The badge poll and its today companion: the status argv a quiet client repeats.
+      for (const args of [...polled.values()].filter(args => args[0] === 'status').slice(-2)) {
+        queue = queue.then(() => closing || awaiting.size ? undefined : handle({ id: 'warm', args }, true, true))
+      }
+    })
+  }, Math.min(60_000, Math.max(50, idle.idleMs / 4)))
+  recycleTimer.unref()
+
   // The other half of the first paint: the same request, unfloored. It is an
   // ordinary parse, so what it writes to the session and daily caches is
   // exactly what a full cold parse would have written — the paint only
@@ -1192,16 +1320,20 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       .finally(() => { normalJobs.delete(key) })
   }
 
-  // The menu bar's period switches, answered ahead from the archive while idle.
-  const switches = ['today', 'week', 'month', '30days', 'all']
+  // The menu bar's period switches, answered ahead from the archive while idle:
+  // the request the client sent with only its period swapped. Not while the
+  // client is only polling the same few argv: then nobody is switching.
+  const switches = ['today', 'week', '30days', 'month', 'all', 'lifetime']
   let ahead: ReturnType<typeof setTimeout> | undefined
   const tried = new Map<string, number | undefined>()
   const answerAhead = (args: string[]): void => {
     clearTimeout(ahead)
-    if (closing || !turnlessShape(args) || readServeOption(args, '--period') === undefined) return
+    if (closing || !turnlessShape(args) || Date.now() - lastWideAt >= idle.idleMs) return
+    const own = readServeOption(args, '--period') ?? 'today'
     ahead = setTimeout(() => {
       const change = archiveChange()
-      const next = switches.map(period => withPeriod(args, period)).find(other => {
+      if (tried.size > 64) tried.clear()
+      const next = switches.filter(period => period !== own).map(period => withPeriod(args, period)).find(other => {
         const key = outputMemoKey(other)
         const held = outputMemo.get(key)
         return (!held?.archive || held.archive.change !== change) && tried.get(key) !== change
@@ -1213,7 +1345,9 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     ahead.unref?.()
   }
 
-  const handle = async (request: ServeRequest, silent = false): Promise<void> => {
+  /// `refill` derives the answer even when the memo holds a valid one, to warm
+  /// what a recycle released.
+  const handle = async (request: ServeRequest, silent = false, refill = false): Promise<void> => {
       const reply = silent ? (() => {}) as typeof replyFrame : replyFrame
       const write = silent ? (() => {}) as typeof writeFrame : writeFrame
       if (!allowed(request.args)) {
@@ -1222,6 +1356,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         return
       }
       clearTimeout(startupShadowTimer)
+      if (!silent) notePoll(request.args)
       const configFingerprint = await getConfigFingerprint()
       if (configFingerprint === null || configFingerprint !== observedConfigFingerprint) {
         const wasReading = shadow.readEnabled
@@ -1241,8 +1376,9 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       const memoKey = outputMemoKey(request.args)
       const memoHit = outputMemo.get(memoKey)
       // Day facts answer as fast as a warm session cache, so the archive answers whenever it is current.
-      const turnless = turnlessShape(request.args)
-      if (shadow.readEnabled && request.args[0] === 'status' && !turnless && !normalPeriods.has(memoKey)) {
+      const route = serveRoute(request.args)
+      const turnless = route === 'archive-in-process'
+      if (shadow.readEnabled && route === 'archive-child' && !normalPeriods.has(memoKey)) {
         // A session cache complete for the request answers as fast as the archive, without a second copy of the history.
         const { isCacheCompleteOnDisk } = await import('./session-cache.js')
         let since: number | undefined
@@ -1250,14 +1386,16 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         try { since = custom ? undefined : getDateRange(readServeOption(request.args, '--period') ?? 'today').range.start.getTime() } catch { since = undefined }
         if (await isCacheCompleteOnDisk(readServeOption(request.args, '--provider'), since)) normalPeriods.add(memoKey)
       }
-      shadow.normal = shadow.readEnabled && request.args[0] === 'status' && !turnless && normalPeriods.has(memoKey)
+      shadow.normal = shadow.readEnabled && (route === 'normal' || (route === 'archive-child' && normalPeriods.has(memoKey)))
       const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback && !shadow.normal
       if (reading) await watcherSetup
       const change = reading ? archiveChange() : undefined
       if (
-        configFingerprint !== null
+        !refill
+        && configFingerprint !== null
         && memoHit?.configFingerprint === configFingerprint
         && Date.now() - memoHit.createdAt < OUTPUT_MEMO_CAP_MS
+        && Math.abs((Date.now() - memoHit.createdAt) - (performance.now() - memoHit.createdMono)) <= MEMO_SUSPEND_SLACK_MS
         && (memoHit.archive?.poll === poller.current() || rootReuseValidation?.(memoHit.validatedFrom) === 'clean')
         && (!shadow.readFallback || !memoHit.archive)
         && (!reading || (memoHit.archive && memoHit.archive.change === change && unchangedTails(memoHit.archive.read)))
@@ -1421,6 +1559,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     await transportClosed
   } finally {
     closing = true
+    clearInterval(recycleTimer)
     normalChild?.kill()
     answers.stop()
     clearTimeout(archiveReadinessTimer)
