@@ -1220,8 +1220,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       if (closing || awaiting.size) return
       await releaseResidentMemos()
       scheduleSettlingCollection()
-      // The badge poll and its today companion: the argv a quiet client repeats.
-      for (const args of [...polled.values()].slice(-2)) {
+      // The badge poll and its today companion: the status argv a quiet client repeats.
+      for (const args of [...polled.values()].filter(args => args[0] === 'status').slice(-2)) {
         queue = queue.then(() => closing || awaiting.size ? undefined : handle({ id: 'warm', args }, true, true))
       }
     })
