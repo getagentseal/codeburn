@@ -644,6 +644,8 @@ private struct GeneralSettingsTab: View {
                 if tokenCustom { tokenText = trimNumber(store.dailyTokenBudget / 1_000_000) }
             }
 
+            HistoryArchiveSettingsSection()
+
             PrivacySettingsSection()
         }
         .formStyle(.grouped)
@@ -1873,6 +1875,43 @@ private struct GenericProviderSettingsTab: View {
         }
         .formStyle(.grouped)
         .padding()
+    }
+}
+
+/// The CLI's `experimentalArchiveRead` switch, with the archive's size on disk.
+private struct HistoryArchiveSettingsSection: View {
+    @State private var enabled = CLIHistoryArchiveConfig.load()
+    @State private var bytes: Int64 = 0
+    @State private var saveError: String?
+
+    var body: some View {
+        Section {
+            Toggle(L("Faster history (experimental)"), isOn: Binding(
+                get: { enabled },
+                set: { next in
+                    do {
+                        try CLIHistoryArchiveConfig.persist(enabled: next)
+                        enabled = next
+                        saveError = nil
+                    } catch {
+                        NSLog("CodeBurn: failed to persist experimentalArchiveRead config: \(error)")
+                        saveError = L("Couldn't save the setting: config.json is invalid or locked")
+                    }
+                }
+            ))
+        } footer: {
+            Text(footer)
+                .font(.system(size: 11))
+        }
+        .task {
+            bytes = await Task.detached(priority: .utility) { CLIHistoryArchiveConfig.archiveBytes() }.value
+        }
+    }
+
+    private var footer: String {
+        let detail = L("Reads totals from a local archive of your sessions instead of every log file. Off by default.")
+        let size = L("Archive on disk: %@", CLIHistoryArchiveConfig.formatBytes(bytes))
+        return saveError ?? detail + " " + size
     }
 }
 

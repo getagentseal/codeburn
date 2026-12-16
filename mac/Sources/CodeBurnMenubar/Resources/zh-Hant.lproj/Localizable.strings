@@ -743,3 +743,6 @@
 "Downloads your own usage export with the Cursor app's login, at most once an hour." = "使用 Cursor 應用的登入下載你自己的用量匯出，每小時最多一次。";
 "Turned off by CODEBURN_CURSOR_SYNC=0" = "已被 CODEBURN_CURSOR_SYNC=0 關閉";
 "Couldn't save the setting: config.json is invalid or locked" = "無法儲存設定：config.json 無效或已被鎖定";
+"Faster history (experimental)" = "更快的歷史記錄（實驗性）";
+"Reads totals from a local archive of your sessions instead of every log file. Off by default." = "從本機工作階段封存讀取總計，而不是讀取每個記錄檔。預設關閉。";
+"Archive on disk: %@" = "磁碟上的封存：%@";
