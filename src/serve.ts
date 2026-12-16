@@ -399,10 +399,6 @@ function allowed(args: string[]): boolean {
   return true
 }
 
-/// Read a served option's value. `allowed()` has already proven the argv shape
-/// (no positionals, every value-bearing option followed by a value that does
-/// not start with '-'), so a token equal to the option name is always the
-/// option and never someone's value.
 /// A menu bar status the archive sums from day facts (see main.ts).
 function turnlessShape(args: string[]): boolean {
   return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json' && readServeOption(args, '--provider') === 'claude'
@@ -415,6 +411,10 @@ function withPeriod(args: string[], period: string): string[] {
   return args.map((token, index) => index === at + 1 ? period : token)
 }
 
+/// Read a served option's value. `allowed()` has already proven the argv shape
+/// (no positionals, every value-bearing option followed by a value that does
+/// not start with '-'), so a token equal to the option name is always the
+/// option and never someone's value.
 function readServeOption(args: string[], name: string): string | undefined {
   for (let i = 1; i < args.length; i++) {
     const token = args[i]!
@@ -1303,7 +1303,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         const onProgress = (progress: string) => write({ id: request.id, progress })
         const run = async () => {
           // Sums of day facts fit in this heap; only answers that read turns need their own.
-          if (!reading || turnlessShape(request.args)) return runCaptured(freshProgram, request.args, onProgress)
+          if (!reading || turnless) return runCaptured(freshProgram, request.args, onProgress)
           shadow.sample = undefined
           const pending = answers.answer(request.args, onProgress)
           answering = pending.catch(() => {})
