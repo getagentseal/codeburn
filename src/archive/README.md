@@ -507,6 +507,25 @@ captured: `captures` says so and `stats` prints "not captured".
 | Databases | OpenCode, Crush, Goose, Forge, Hermes, Warp, Zed, ZCode, Devin, Cursor, Copilot store | tokens or recorded cost, request counts |
 | Live or remote | Antigravity, Vercel AI Gateway, Cursor sync | what the cache already holds; the build never calls them |
 
+## Reading another tool from the archive
+
+`tools.ts` holds `ARCHIVED_TOOLS`, the one set every read gate checks (serve
+routing, the status command, shadow capture). It holds only Claude. A tool
+joins in two steps. Its adapter implements `cachedFiles`, which rebuilds the
+session cache entries of one source from its stored lines; served records do
+not carry the turn prompts and file facts a report classifies from, so the
+served adapter does not implement it. Then the tool is added to the set once
+`tests/helpers/tool-equality.ts` proves its menu bar and desktop payloads equal
+for the tool and for all, over the six periods, a day and a day list.
+
+For such a tool a build keeps each rebuilt entry as a status turn and writes
+its day facts under its own name (`tool-status.ts`). A read takes the tool's
+section from those turns in place of its session cache, after the tool's own
+readiness (stepped today, current derivation, no affected ranges). A
+discovered source whose fingerprint differs from the stored entry, a source
+without status rows or a stored entry from another parse version declines the
+read, and the old path answers.
+
 ## Call origin
 
 Each call records where it came from and who paid, as far as the log says.

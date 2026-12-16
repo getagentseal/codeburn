@@ -9,6 +9,7 @@ import {
 import { openWriter, rows } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
 import { deriveStatus } from './status-derive.js'
+import { deriveToolStatus } from './tool-status.js'
 import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
 import { derivedTables, factTables, tables, type FrameInput, type FrameRow, type KnownSource, type SourceRow } from './schema.js'
 import { prepareSql } from './commit-sql.js'
@@ -246,8 +247,8 @@ export class ArchiveWriter {
       if (source && source.ordinal !== ordinal) { rank.run({ ordinal, id: source.id }); reordered = true }
       ordinal++
     }
-    const backfill = this.adapter.provider === 'claude' && this.db.prepare(`SELECT 1 FROM sources
-      WHERE provider='claude' AND id NOT IN (SELECT source_id FROM status_sources) LIMIT 1`).get()
+    const backfill = (this.adapter.provider === 'claude' || !!this.adapter.cachedFiles) && this.db.prepare(`SELECT 1 FROM sources
+      WHERE provider=$provider AND id NOT IN (SELECT source_id FROM status_sources) LIMIT 1`).get({ provider: this.adapter.provider })
     const compact = new Map<string, Coverage>()
     for (const value of pending.values()) {
       const direction = value.affectedFrom ? 'from' : value.affectedThrough ? 'through' : 'unknown'
@@ -269,6 +270,7 @@ export class ArchiveWriter {
       }
       // Status sums are priced as they are projected, so a price change projects every source again.
       if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh || this.repricing, frame => this.file.lines(frame))
+      else if (this.adapter.cachedFiles && discoveryOrder) await deriveToolStatus(this.db, this.adapter, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
       this.dropUnreferencedBlobs()
     } else if (this.adapter.newestFirst) {
       // A background poll within the same moving day must not invalidate resident answers.

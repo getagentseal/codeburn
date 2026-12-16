@@ -20,7 +20,8 @@ import { mergeStatusDays, overlayStatusDays, type StatusDay } from './status-day
 import type { SessionPart } from './status-sessions.js'
 import { affectsTurn, classify, decodeDetail, sourceDays, statusProjector, type Detail, type SourceStatus } from './status-derive.js'
 import { readStatusDays } from './status-facts.js'
-import { defaultAdapter, type ArchiveAdapter } from './adapter.js'
+import { adapters, defaultAdapter, type ArchiveAdapter } from './adapter.js'
+import { storedToolCache } from './tool-status.js'
 import { derivationKey } from './writer.js'
 
 type File = ClaudeFileParse & { fingerprint: FileFingerprint }
@@ -432,6 +433,12 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
       sums.days ??= readStatusDays(db, new Set(settled.keys()), new Map(), from, to)
       sums.merged ??= mergeStatusDays(sums.days, from, to)
       return overlayStatusDays(sums.merged, sums.days, readStatusDays(db, hot, additions, from, to, true), from, to)
+    },
+    tool(provider: string) {
+      const adapter = adapters.find(candidate => candidate.provider === provider)
+      if (!adapter?.cachedFiles) return { reason: 'unsupported-provider' }
+      const ready = archiveReadiness(db, pricing, adapter)
+      return 'reason' in ready ? ready : storedToolCache(db, provider)
     },
     close: () => db.close(),
   }

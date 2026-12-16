@@ -30,7 +30,7 @@ export type SourceStatus = {
 }
 export type Detail = { turn: CachedTurn; classified: ClassifiedTurn; carry: ClaudeCarry }
 
-function encode(value: unknown) {
+export function encode(value: unknown) {
   const text = JSON.stringify(value)
   return text.length < 2048 ? text : compress(Buffer.from(text))
 }

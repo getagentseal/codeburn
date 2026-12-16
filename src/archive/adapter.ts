@@ -8,6 +8,7 @@ import { planFiles, validFileCursor, type Source } from './plan.js'
 import type { Coverage } from './coverage.js'
 import { servedAdapters } from './served.js'
 import type { FilteredLine, FrameInput, IndexedLine, KnownSource, SourceRow } from './schema.js'
+import type { CachedFile } from '../session-cache.js'
 
 export type ReplaceCalls = (group: string) => string | null
 export type ArchivePlanOptions = { newestFirst?: boolean; maxWorkers?: number }
@@ -52,6 +53,11 @@ export interface ArchiveAdapter {
   /** The logged record a stored line came from, kept across filter versions. */
   lineIdentity?(parsed: unknown): string | undefined
   createTranslator(path: string, state?: string | null): ArchiveTranslator
+  /**
+   * The session cache entries one source's stored lines rebuild, by path. A tool
+   * other than Claude needs it to fill status rows and to be read from the archive.
+   */
+  cachedFiles?(path: string, lines: unknown[]): Record<string, CachedFile>
 }
 
 export interface JsonlAdapter extends ArchiveAdapter {

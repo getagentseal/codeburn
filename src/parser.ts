@@ -74,6 +74,7 @@ import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import type { StatusDay } from './archive/status-days.js'
 import { mergeParts, sumSlices, type SessionPart, type SessionRun } from './archive/status-sessions.js'
+import { ARCHIVED_TOOLS } from './archive/tools.js'
 import type { LiveIndex } from './live-sessions.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
@@ -4457,6 +4458,11 @@ export async function parseProviderSources(
     }
   }
 
+  // A tool served from the archive answers only while every source is as the archive stored it.
+  if (changedSources.length && archiveReads.getStore()?.toolSections.get(providerName) === diskCache) {
+    throw new ArchiveDeclined('source-changed')
+  }
+
   const wslHomesForOrphans = refreshWslHomesForOrphans(Object.keys(section.files), allDiscoveredFiles)
 
   // scanProjectDirs serves Claude's orphans; the Cowork ledger pass shares
@@ -7664,9 +7670,17 @@ type ArchiveRead = ArchiveInputs & {
   files: ClaudeProjectFile[]
   paths: Set<string>
   cache: SessionCache
+  /// An archived tool's session cache section, or why the archive cannot answer for it.
+  tool: (provider: string) => SessionCache | { reason: string }
+  /// The sections this read took from the archive, so a changed source is caught.
+  toolSections: Map<string, SessionCache>
 }
 
 const archiveReads = new AsyncLocalStorage<ArchiveRead>()
+/// The archive cannot answer this read; the normal path does.
+class ArchiveDeclined extends Error {
+  constructor(readonly reason: string) { super(reason) }
+}
 const invalidArchiveData = new Error('Invalid archive data')
 const prSetMissed = new Error('PR set missed a linked session')
 
@@ -7702,6 +7716,7 @@ export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false)
   } catch (error) {
     if (error === invalidArchiveData) return { reason: 'archive-unavailable' }
     if (error === prSetMissed) return { reason: 'pr-set-missed' }
+    if (error instanceof ArchiveDeclined) return { reason: error.reason }
     throw error
   } finally { prepared.close() }
 }
@@ -7755,7 +7770,7 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
   for (const filePath of result.retained.keys()) files.push({ filePath, dirName: basename(dirname(filePath)), source: undefined })
   const cache = emptyCache()
   getOrCreateProviderSection(cache, 'claude')
-  return { ...result, files, paths, cache }
+  return { ...result, files, paths, cache, toolSections: new Map() }
 }
 
 // Sums of settled sources keep the identity of their stored parts across requests.
@@ -7995,6 +8010,16 @@ async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange, reus
   }
 }
 
+function archivedTool(archive: ArchiveRead, name: string): SessionCache {
+  let cache = archive.toolSections.get(name)
+  if (!cache) {
+    const stored = archive.tool(name)
+    if ('reason' in stored) throw new ArchiveDeclined(stored.reason)
+    archive.toolSections.set(name, cache = stored)
+  }
+  return cache
+}
+
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
   const scoped = singlePassParse(dateRange, providerFilter)
   if (scoped) return scoped
@@ -8029,7 +8054,7 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
     const providers = providerFilter && providerFilter !== 'all' ? [providerFilter] : (await getAllProviders()).map(p => p.name)
     const scope = dateRange ? withinLoadWindow(monthScopeForRange(dateRange.start, dateRange.end)) : undefined
     const others = new Map(await Promise.all(providers.filter(name => !archive.cache.providers[name])
-      .map(async name => [name, await loadHeldProvider(name, scope)] as const)))
+      .map(async name => [name, ARCHIVED_TOOLS.has(name) ? archivedTool(archive, name) : await loadHeldProvider(name, scope)] as const)))
     return runParse('', archive.cache, dateRange, providerFilter, { archive, others, burstSig: '', parseStartedAt })
   }
   const claudeDiscoveryRoots = await getClaudeConfigDirs()
@@ -8151,6 +8176,25 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   } finally {
     await refresh.handle.release()
   }
+}
+
+async function canonicalOtherProject(p: ProjectSummary): Promise<ProjectSummary> {
+  const absPath = p.projectPath.startsWith('/') || p.projectPath.startsWith('\\')
+    ? p.projectPath
+    : '/' + p.projectPath
+  const canonical = await resolveCanonicalProjectPath(absPath)
+  // Skip if path is unchanged: same location, not a worktree, not a subdir
+  if (!canonical.isWorktree && canonical.path === absPath.replace(/[/\\]+$/, '')) return p
+  return { ...p, project: projectNameFromPath(canonical.path, p.project), projectPath: canonical.path }
+}
+
+/// The projects a report serves from one tool's cache entries, reading no source
+/// and leaving the parse state of a report in progress alone.
+export async function cachedProjects(providerName: string, files: Record<string, CachedFile>): Promise<ProjectSummary[]> {
+  const cache = emptyCache()
+  getOrCreateProviderSection(cache, providerName).files = files
+  const projects = await parseProviderSources(providerName, [], new Set(), cache, undefined, undefined, true)
+  return [...mergeProjectsByCrossProviderKey(await Promise.all(projects.map(canonicalOtherProject))).values()]
 }
 
 class RefreshFenceLostError extends Error {}
@@ -8445,15 +8489,7 @@ async function runParseInner(
   //    function only operates on call.projectPath, which Codex doesn't set.
   //    Resolve at the ProjectSummary level here: prepend '/' if needed to get
   //    an absolute path, then run the same worktree-detection logic.
-  const resolvedOtherProjects = await Promise.all(otherProjects.map(async p => {
-    const absPath = p.projectPath.startsWith('/') || p.projectPath.startsWith('\\')
-      ? p.projectPath
-      : '/' + p.projectPath
-    const canonical = await resolveCanonicalProjectPath(absPath)
-    // Skip if path is unchanged: same location, not a worktree, not a subdir
-    if (!canonical.isWorktree && canonical.path === absPath.replace(/[/\\]+$/, '')) return p
-    return { ...p, project: projectNameFromPath(canonical.path, p.project), projectPath: canonical.path }
-  }))
+  const resolvedOtherProjects = await Promise.all(otherProjects.map(canonicalOtherProject))
 
   const mergedMap = mergeProjectsByCrossProviderKey([...claudeProjects, ...resolvedOtherProjects])
 
