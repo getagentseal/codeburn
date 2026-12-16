@@ -1,8 +1,10 @@
 import { addSliceInto, emptyModelStats, projectDayKey, type DailyEntry, type ModelDayStats, type ProviderDaySlice } from '../daily-cache.js'
 import { aggregateProjectsIntoDays, dateKey, emptyEntry, emptySlice } from '../day-aggregator.js'
+import { aggregateModelEfficiency } from '../model-efficiency.js'
 import { extractCoreTools } from '../parser.js'
 import { callBillableOutputTokens } from '../session-output.js'
-import type { ProjectSummary } from '../types.js'
+import { aggregateModelTaskTurns } from '../telemetry-snapshot.js'
+import type { ClassifiedTurn, DateRange, ProjectSummary } from '../types.js'
 
 type Dimension = Record<string, ModelDayStats>
 type Boundary = {
@@ -12,15 +14,72 @@ type Boundary = {
   oneShotTurns: number
   parts: { date: string; cost: number; savingsUSD: number }[]
 }
+type Sums = Record<string, Record<string, number | string>>
 export type StatusDay = DailyEntry & {
   byTool: Dimension
   byCategory: Dimension
   byProject: Dimension
+  efficiency: Sums
+  modelTasks: Sums
+  // Turns with calls on several days, whole, so a range takes exactly its own calls.
+  spans: Record<string, ClassifiedTurn>
   boundary?: Boundary[]
 }
 
 function statusDay(day: DailyEntry): StatusDay {
-  return { ...day, byTool: Object.create(null), byCategory: Object.create(null), byProject: Object.create(null) }
+  return {
+    ...day, byTool: Object.create(null), byCategory: Object.create(null), byProject: Object.create(null),
+    efficiency: Object.create(null), modelTasks: Object.create(null), spans: Object.create(null),
+  }
+}
+
+export type TurnFacts = { efficiency: Sums; modelTasks: Sums }
+const efficiencySums = ['editTurns', 'oneShotTurns', 'retries', 'retriedTurns', 'editCostUSD', 'retriedEditCostUSD'] as const
+
+// The turn-level payload fields, from the same functions the session path runs.
+export function turnFacts(turns: ClassifiedTurn[]): TurnFacts {
+  const projects = [{ sessions: [{ turns }] }] as unknown as ProjectSummary[]
+  const efficiency: Sums = Object.create(null)
+  for (const [model, stats] of aggregateModelEfficiency(projects)) {
+    efficiency[model] = Object.fromEntries(efficiencySums.map(key => [key, stats[key]]))
+  }
+  const modelTasks: Sums = Object.create(null)
+  for (const row of aggregateModelTaskTurns(projects)) modelTasks[`${row.model}\u0000${row.category}`] = row
+  return { efficiency, modelTasks }
+}
+
+function addSums(target: Sums, source: Sums) {
+  for (const [key, row] of Object.entries(source)) {
+    const into = target[key]
+    if (!into) {
+      target[key] = { ...row }
+      continue
+    }
+    for (const [field, value] of Object.entries(row)) if (typeof value === 'number') (into[field] as number) += value
+  }
+}
+
+/// Turn facts for a range: whole days summed, multi-day turns sliced to the range.
+export function rangeTurnFacts(days: StatusDay[], range?: DateRange): TurnFacts {
+  const facts: TurnFacts = { efficiency: Object.create(null), modelTasks: Object.create(null) }
+  const spans = new Map<string, ClassifiedTurn>()
+  for (const day of days) {
+    addSums(facts.efficiency, day.efficiency)
+    addSums(facts.modelTasks, day.modelTasks)
+    for (const [key, turn] of Object.entries(day.spans)) spans.set(key, turn)
+  }
+  const sliced = [...spans.values()].flatMap(turn => {
+    const calls = range ? turn.assistantCalls.filter(call => {
+      const time = new Date(call.timestamp)
+      return time >= range.start && time <= range.end
+    }) : turn.assistantCalls
+    if (!calls.length) return []
+    return [calls.length === turn.assistantCalls.length ? turn : { ...turn, assistantCalls: calls, timestamp: calls[0]!.timestamp }]
+  })
+  const partial = turnFacts(sliced)
+  addSums(facts.efficiency, partial.efficiency)
+  addSums(facts.modelTasks, partial.modelTasks)
+  return facts
 }
 
 function add(target: Dimension, key: string, value: ModelDayStats) {
@@ -44,9 +103,15 @@ export function buildStatusDays(projects: ProjectSummary[], continuation = false
       for (const project of Object.values(slice.projects ?? {})) project.sessions = 0
     }
   }
+  const single = new Map<string, ClassifiedTurn[]>()
   for (const project of projects) for (const session of project.sessions) {
     const key = projectDayKey(session.project, project.projectPath)
-    for (const turn of session.turns) {
+    for (const [index, turn] of session.turns.entries()) {
+      const dates = new Set(turn.assistantCalls.map(call => dateKey(call.timestamp)))
+      if (dates.size === 1) {
+        const date = [...dates][0]!
+        single.set(date, [...single.get(date) ?? [], turn])
+      } else for (const date of dates) byDate.get(date)!.spans[`${key}\u0000${session.sessionId}\u0000${index}`] = turn
       const parts = new Map<string, Boundary['parts'][number]>()
       for (const call of turn.assistantCalls) {
         const day = byDate.get(dateKey(call.timestamp)) ?? byDate.get(dateKey(turn.timestamp))!
@@ -78,6 +143,7 @@ export function buildStatusDays(projects: ProjectSummary[], continuation = false
       }
     }
   }
+  for (const [date, turns] of single) Object.assign(byDate.get(date)!, turnFacts(turns))
   return days
 }
 
@@ -123,6 +189,9 @@ export function mergeStatusDays(days: StatusDay[], from = '', to = '9999-12-31')
     for (const dim of ['byTool', 'byCategory', 'byProject'] as const) {
       for (const [key, totals] of Object.entries(day[dim])) add(target[dim], key, totals)
     }
+    addSums(target.efficiency, day.efficiency)
+    addSums(target.modelTasks, day.modelTasks)
+    Object.assign(target.spans, day.spans)
   }
   return [...merged.values()].sort((a, b) => a.date.localeCompare(b.date))
 }

@@ -2,7 +2,9 @@ import { writeFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { getDateRange } from '../src/cli-date.js'
-import { buildStatusDays, mergeStatusDays } from '../src/archive/status-days.js'
+import { buildStatusDays, mergeStatusDays, rangeTurnFacts } from '../src/archive/status-days.js'
+import { aggregateModelEfficiency } from '../src/model-efficiency.js'
+import { aggregateModelTaskTurns } from '../src/telemetry-snapshot.js'
 import { aggregateProjectsIntoDays } from '../src/day-aggregator.js'
 import { currentArchiveDays, parseAllSessions, withArchiveRead } from '../src/parser.js'
 import { HEADLINE_PERIODS } from '../src/usage-aggregator.js'
@@ -40,9 +42,47 @@ it('matches parsed days in each menu period when the first session turn predates
     const expected = aggregateProjectsIntoDays(await parseAllSessions(range, 'claude'))
     const actual = await withArchiveRead(async () => currentArchiveDays(range))
     if ('reason' in actual) throw new Error(actual.reason)
-    expect(actual.value?.map(({ byTool, byProject, byCategory, ...day }) => day), period).toEqual(expected)
+    expect(actual.value?.map(({ byTool, byProject, byCategory, efficiency, modelTasks, spans, ...day }) => day), period).toEqual(expected)
     if (period === 'today') {
       expect(actual.value).toMatchObject([{ calls: 1, sessions: 1, byTool: { Edit: { calls: 1 } } }])
     }
+  }
+})
+
+it('sums model efficiency and model tasks from day facts like the session path, slicing turns that cross midnight', async () => {
+  const day = (offset: number, hour: number) => {
+    const at = new Date()
+    at.setDate(at.getDate() - offset)
+    at.setHours(hour, 0, 0, 0)
+    return at.toISOString()
+  }
+  const edit = (id: string) => ({ type: 'tool_use', name: 'Edit', input: { file_path: `${id}.ts` }, id })
+  const bash = (id: string) => ({ type: 'tool_use', name: 'Bash', input: { command: 'npm test' }, id })
+  const other = (id: string, output: number, at: string, content: unknown[]) => {
+    const line = reply(id, output, at, content)
+    return { ...line, message: { ...line.message, model: 'claude-opus-4-5' } }
+  }
+  writeFileSync(file(), jsonl(
+    prompt('a', day(40, 10)), reply('a1', 10, day(40, 10), [edit('e1')]),
+    prompt('b', day(8, 23)), reply('b1', 10, day(8, 23), [edit('e2')]), other('b2', 30, day(7, 1), [bash('b'), edit('e3')]),
+    reply('b3', 5, day(7, 2), [edit('e4')]),
+    prompt('c', day(1, 9)), other('c1', 20, day(1, 9), [edit('e5')]),
+    prompt('d', day(0, 0)), reply('d1', 7, day(0, 0)),
+  ))
+  expect((await buildArchive()).complete).toBe(true)
+  const sums = (facts: Map<string, Record<string, unknown>>) => Object.fromEntries([...facts].map(([model, stats]) =>
+    [model, Object.fromEntries(['editTurns', 'oneShotTurns', 'retries', 'retriedTurns', 'editCostUSD', 'retriedEditCostUSD'].map(key => [key, stats[key]]))]))
+  for (const period of [...HEADLINE_PERIODS, 'all']) {
+    const { range } = getDateRange(period)
+    const projects = await parseAllSessions(range, 'claude')
+    const result = await withArchiveRead(async () => rangeTurnFacts(currentArchiveDays(range)!, range))
+    if ('reason' in result) throw new Error(result.reason)
+    const tasks = Object.fromEntries(aggregateModelTaskTurns(projects).map(row => [`${row.model}\u0000${row.category}`, row]))
+    expect(result.value.modelTasks, period).toEqual(tasks)
+    const actual = result.value.efficiency
+    for (const row of Object.values(actual)) for (const key of ['editCostUSD', 'retriedEditCostUSD']) row[key] = Math.round(Number(row[key]) * 1e9)
+    const expected = sums(aggregateModelEfficiency(projects))
+    for (const row of Object.values(expected)) for (const key of ['editCostUSD', 'retriedEditCostUSD']) row[key] = Math.round(Number(row[key]) * 1e9)
+    expect(actual, period).toEqual(expected)
   }
 })

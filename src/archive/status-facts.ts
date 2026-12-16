@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { type StatusDay, mergeStatusDays } from './status-days.js'
 
-const dimensions = ['models', 'categories', 'projects', 'byProject', 'byCategory', 'byTool'] as const
+const dimensions = ['models', 'categories', 'projects', 'byProject', 'byCategory', 'byTool', 'efficiency', 'modelTasks', 'spans'] as const
 type Dimension = typeof dimensions[number]
 
 export function dayWriter(db: DatabaseSync) {
@@ -42,6 +42,7 @@ export function readStatusDays(
       day = {
         date: String(row.date), ...slice, providers: provider ? { claude: slice } : {},
         byProject: Object.create(null), byCategory: Object.create(null), byTool: Object.create(null),
+        efficiency: Object.create(null), modelTasks: Object.create(null), spans: Object.create(null),
       }
       const group = sources.get(id) ?? []
       group.push(day)

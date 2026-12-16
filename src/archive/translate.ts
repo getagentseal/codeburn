@@ -21,7 +21,7 @@ type TranslatedLine = Omit<IndexedLine, 'sessionId' | 'turn' | 'anchor'> & {
   detail?: LineDetail
 }
 
-export const TRANSLATOR_VERSION = 6
+export const TRANSLATOR_VERSION = 7
 
 const surfaces: Record<string, string> = {
   cli: 'claude-code-cli', 'claude-desktop': 'claude-code-desktop', 'local-agent': 'claude-desktop-agent',
