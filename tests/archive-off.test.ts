@@ -69,8 +69,9 @@ const shapes = [
 const periods = ['today', 'week', '30days', 'month', 'all', 'lifetime']
 
 /// Polls a serve helper the way the menu bar does: the badge every interval, a period switch now and then.
-/// At least `least` polls, so the ones after the append at poll 5 run on a slow machine too.
-async function poll(seconds: number, env: NodeJS.ProcessEnv = {}, least = 0) {
+/// At least `least` polls, so the ones after the append at poll 5 run on a slow machine too. With `until`,
+/// the helper stays up after its polls until that holds: its build child ends with it.
+async function poll(seconds: number, env: NodeJS.ProcessEnv = {}, least = 0, until?: () => boolean) {
   const trace = join(process.env.HOME!, 'trace.log')
   writeFileSync(trace, '')
   const child = spawn(process.execPath, ['--import', 'tsx', '--import', 'data:text/javascript,' + encodeURIComponent(tracer(trace)),
@@ -99,6 +100,7 @@ async function poll(seconds: number, env: NodeJS.ProcessEnv = {}, least = 0) {
       // Long enough for the period-switch warmer and the startup timers to fire between polls.
       await new Promise(resolve => setTimeout(resolve, 1500))
     }
+    if (until) await vi.waitFor(() => expect(until()).toBe(true), { timeout: 60_000, interval: 200 })
   } finally {
     child.stdin.end()
     expect((await exit)[0], log).toBe(0)
@@ -166,10 +168,10 @@ it('removes every archive file and nothing else, refuses during a build, and a r
   expect(archive('remove')).toMatchObject({ removed: false, files: 0 })
 
   configure({ experimentalArchiveRead: true })
-  const { calls, trace } = await poll(1)
+  const { calls, trace } = await poll(1, {}, 0, () => readShadowStatus().lastBuild?.complete === true)
   expect([2, 3]).toContain(calls[0])
   expect(trace.some(line => line.startsWith('child spawn'))).toBe(true)
-  await vi.waitFor(() => expect(readShadowStatus().lastBuild?.complete).toBe(true), { timeout: 20_000 })
+  expect(readShadowStatus().lastBuild?.complete).toBe(true)
   expect(archive('days', '--provider', 'claude', '--period', 'all')).toEqual(before)
   expectClean(dirname(dirname(file())))
 }, 120_000)
