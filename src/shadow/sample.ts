@@ -6,7 +6,7 @@ import { recordRead } from './stats.js'
 
 export { comparePayload } from './payload.js'
 
-type Sample = { args: string[]; output: string; version: string; change?: number; fingerprint: string; repliedAt: string }
+type Sample = { args: string[]; output: string; version: string; change?: number; fingerprint: string; repliedAt: string; retry?: true }
 
 function compare(sample: Sample, signal: AbortSignal): Promise<ShadowMismatch | 'skippedMoved' | undefined> {
   const workerData = { cli: process.argv[1], ...sample }
@@ -32,6 +32,7 @@ export function readSampler(archiveChange: () => number | undefined) {
   let answered = 0
   let active: Promise<void> | undefined
   let pending: Sample | undefined
+  let retry: string | undefined
   const controller = new AbortController()
 
   async function run(sample: Sample): Promise<void> {
@@ -42,8 +43,11 @@ export function readSampler(archiveChange: () => number | undefined) {
       const start = performance.now()
       const mismatch = sample.change === undefined || archiveChange() !== sample.change
         ? 'skippedMoved' : await compare(sample, controller.signal)
-      if (mismatch === 'skippedMoved' || archiveChange() !== sample.change) recordRead('skippedMoved')
-      else recordRead('sampled', mismatch, { repliedAt: sample.repliedAt, startedAt, milliseconds: performance.now() - start })
+      if (mismatch === 'skippedMoved' || archiveChange() !== sample.change) {
+        recordRead('skippedMoved')
+        // On a machine in use a sample often overlaps a write. Try the same query once more.
+        if (!sample.retry) retry = JSON.stringify(sample.args)
+      } else recordRead('sampled', mismatch, { repliedAt: sample.repliedAt, startedAt, milliseconds: performance.now() - start })
     } catch {
       recordRead('failed')
     }
@@ -57,8 +61,10 @@ export function readSampler(archiveChange: () => number | undefined) {
     afterReply(read: ArchiveAnswer | { reason: string }, args: string[], output: string, change?: number) {
       if ('reason' in read) return recordRead(read)
       recordRead('answered')
-      if (++answered !== 1 && answered % 10 !== 0) return
-      const sample = { args, output, change, fingerprint: read.fingerprint, version: read.version, repliedAt: new Date().toISOString() }
+      const again = retry === JSON.stringify(args)
+      if (again) retry = undefined
+      if (++answered !== 1 && answered % 10 !== 0 && !again) return
+      const sample: Sample = { args, output, change, fingerprint: read.fingerprint, version: read.version, repliedAt: new Date().toISOString(), ...(again ? { retry: true } : {}) }
       if (!active) active = run(sample)
       else if (!pending) pending = sample
       else recordRead('failed')

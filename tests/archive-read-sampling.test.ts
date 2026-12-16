@@ -8,8 +8,8 @@ import { archivePath, openSqlite } from '../src/archive/database.js'
 import { getConfigFilePath } from '../src/config.js'
 import { collectLiveSessions } from '../src/live-sessions.js'
 import { shadowDirectory } from '../src/shadow/diagnostics.js'
-import { comparePayload } from '../src/shadow/sample.js'
-import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
+import { comparePayload, readSampler } from '../src/shadow/sample.js'
+import { flushComparisons, readShadowStatus, recordBuild } from '../src/shadow/stats.js'
 import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
@@ -98,6 +98,23 @@ it('compares the same live session when an older copy expires between probes', a
   const payload = await firstReply(clock)
   expect(payload.liveSessions.sessions[0].project).toBe('b')
   expect(archive('shadow').read).toMatchObject({ answered: 1, sampled: 1, skippedMoved: 0, mismatches: 0, failed: 0 })
+})
+
+it('retries a moved sample once on the next reply to the same query', async () => {
+  let change = 1
+  const sampler = readSampler(() => change)
+  const read = { version: 'v', fingerprint: 'f', tails: new Map(), recent: new Map(), inactive: new Map() }
+  const week = ['status', '--period', 'week']
+  const reply = async (args: string[]) => {
+    sampler.afterReply(read, args, '{}', change++)
+    await sampler.drain(1000)
+  }
+  await reply(week)
+  await reply(['status', '--period', 'month'])
+  await reply(week)
+  await reply(week)
+  flushComparisons()
+  expect(readShadowStatus().read).toMatchObject({ answered: 4, skippedMoved: 2, sampled: 0 })
 })
 
 it.each(['before', 'during', 'archive'])('skips a sample when inputs move (%s)', async when => {
