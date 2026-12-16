@@ -245,6 +245,15 @@ export function idleRecycleDue(
   return state.pending === 0 && now - state.lastWideAt >= idleMs && now - state.lastRecycleAt >= idleMs && state.rss >= rssBytes
 }
 
+/// What a recycle answers again behind the client's back: the badge poll and its today
+/// companion, the status argv a quiet client repeats. `polled` is newest last. A tab the
+/// client last asked for before the idle window is not polled: warming it again kept a
+/// lifetime period resident (about 280MB on a 9.6k-file archive) that nobody was reading.
+export function rewarmed(polled: ReadonlyMap<string, string[]>, polledAt: ReadonlyMap<string, number>, now: number, idleMs: number): string[][] {
+  return [...polled].filter(([key, args]) => args[0] === 'status' && now - (polledAt.get(key) ?? -Infinity) < idleMs)
+    .slice(-2).map(([, args]) => args)
+}
+
 // How long a closing serve child waits for an already-accepted request before
 // giving up and exiting. CODEBURN_SERVE_DRAIN_MS overrides it so the e2e can
 // prove the bound without a 45-second test.
@@ -1238,8 +1247,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       if (closing || awaiting.size) return
       await releaseResidentMemos()
       scheduleSettlingCollection()
-      // The badge poll and its today companion: the status argv a quiet client repeats.
-      for (const args of [...polled.values()].filter(args => args[0] === 'status').slice(-2)) {
+      for (const args of rewarmed(polled, polledAt, Date.now(), idle.idleMs)) {
         queue = queue.then(() => closing || awaiting.size ? undefined : handle({ id: 'warm', args }, true, true))
       }
     })
