@@ -12,7 +12,7 @@ import { dateOf, parseCursor } from './coverage.js'
 import { FILTER_VERSION } from './filter.js'
 import { StatusInputs, turnText, type SignalledEntry } from './projection.js'
 import type { MessageSignals } from '../classifier.js'
-import type { FrameInput } from './schema.js'
+import type { FrameRow } from './schema.js'
 import { buildStatusDays } from './status-days.js'
 import { sessionParts } from './status-sessions.js'
 import { dateKey } from '../day-aggregator.js'
@@ -152,8 +152,9 @@ export function statusProjector(db: DatabaseSync) {
   }
 }
 
-export async function deriveStatus(db: DatabaseSync, counts: Record<string, number>, fresh: boolean) {
-  const frames = db.prepare(`SELECT status, compression, start, end, filter_version FROM frames
+export async function deriveStatus(db: DatabaseSync, counts: Record<string, number>, fresh: boolean,
+  frameLines: (frame: Pick<FrameRow, 'compression' | 'file_offset' | 'file_bytes'>) => string[]) {
+  const frames = db.prepare(`SELECT status, compression, start, end, filter_version, file_offset, file_bytes FROM frames
     WHERE source_id=$id AND superseded=0 AND start >= $start ORDER BY start`)
   const projectTail = statusProjector(db)
   const replaced = !fresh && db.prepare('SELECT group_id FROM replaced_groups WHERE source_id=$id')
@@ -176,7 +177,8 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
     let position = previous?.file.lastCompleteLineOffset ?? 0
     for (const frame of rows(frames, { id, start: position })) {
       if (frame.filter_version !== FILTER_VERSION || frame.start !== position || frame.status === null) return
-      if (!input.append(frame.status as string | Uint8Array, frame.compression as FrameInput['compression'])) return
+      const located = frame as unknown as FrameRow
+      if (!input.append(frame.status as string | Uint8Array, located.compression, () => frameLines(located))) return
       position = Number(frame.end)
     }
     if (position !== offset) return

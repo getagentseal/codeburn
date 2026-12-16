@@ -323,12 +323,15 @@ export const migrateV13 = `
 `
 
 // Compaction writes the kept frames to a new file and switches to it in the same commit that moves their offsets.
+// Frames up to status_copies_through were written before status records could point at stored lines.
 export const migrateV16 = `
   CREATE TABLE IF NOT EXISTS frame_file (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    generation INTEGER NOT NULL
+    generation INTEGER NOT NULL,
+    status_copies_through INTEGER NOT NULL DEFAULT 0
   );
-  INSERT OR IGNORE INTO frame_file (id, generation) VALUES (1, 0);
+  INSERT OR IGNORE INTO frame_file (id, generation, status_copies_through)
+    VALUES (1, 0, (SELECT coalesce(max(id), 0) FROM frames WHERE status IS NOT NULL));
   PRAGMA user_version = 17;
 `
 

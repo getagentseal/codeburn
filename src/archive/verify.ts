@@ -12,6 +12,7 @@ import { replayFrames } from './replay.js'
 import { derivationKey } from './writer.js'
 import { Indexer } from './indexer.js'
 import { olderFormat } from './queries.js'
+import { decompress } from './codec.js'
 
 function difference(db: DatabaseSync, table: string) {
   // Equal rows may occur more than once for tools without an ID on the same line.
@@ -38,6 +39,23 @@ function danglingPointers(db: DatabaseSync) {
   return total
 }
 
+/** Every status record that points at a stored line must name a line its frame holds. */
+function invalidStatusRecords(db: DatabaseSync) {
+  let invalid = 0
+  for (const frame of rows(db.prepare('SELECT status, compression, line_count FROM stored.frames WHERE superseded=0 AND status IS NOT NULL'))) {
+    try {
+      const data = frame.status as string | Uint8Array
+      const text = typeof data === 'string' ? data : decompress(data, frame.compression as 'zstd' | 'gzip').toString('utf8')
+      for (const record of JSON.parse(text) as unknown[]) {
+        if (typeof record === 'number' && !(Number.isInteger(record) && record >= 0 && record < Number(frame.line_count))) invalid++
+      }
+    } catch {
+      invalid++
+    }
+  }
+  return invalid
+}
+
 export function verify(path: string, resolve = getAdapter) {
   const replay = openWriter(':memory:')
   const db = replay.db
@@ -47,7 +65,7 @@ export function verify(path: string, resolve = getAdapter) {
   const sql = prepareSql(db, rowsWritten)
   const checks: Record<string, number> = {
     invalidJson: 0, invalidFrames: 0, invalidBlobs: 0, missingBlobs: 0, invalidOffsets: 0, invalidStates: 0, invalidPointers: 0,
-    staleDerivationKeys: 0, olderFramesWithLogs: 0,
+    staleDerivationKeys: 0, olderFramesWithLogs: 0, invalidStatusRecords: 0,
   }
   try {
     db.prepare('ATTACH DATABASE $uri AS stored').run({ uri: pathToFileURL(path).href + '?mode=ro' })
@@ -83,6 +101,7 @@ export function verify(path: string, resolve = getAdapter) {
     checks.invalidJson = diagnostics.invalidJson
     checks.invalidOffsets = diagnostics.invalidOffsets
     checks.invalidFileOffsets = invalidLocations(db, 'stored')
+    checks.invalidStatusRecords = invalidStatusRecords(db)
     checks.missingBlobs = diagnostics.missingBlobs
     derive(db, true, false, undefined)
     checks.invalidPointers = danglingPointers(db)

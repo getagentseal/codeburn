@@ -186,6 +186,11 @@ Bump that version when changing the stored projection. Version 14 recreates
 the status tables, which version 13 held in an earlier layout; the next build
 fills them from stored frames. Version 15 adds `status_sessions` the same way.
 Version 17 adds `frame_file`, the generation of the frame file in use.
+A status record whose line the frame stores unchanged is that line's
+position in the frame; derivation projects the stored line again. Records
+of trimmed, redacted or large lines stay copies. `frame_file` names the
+last frame written before positions; the next compaction replaces each of
+their copies that the stored line projects to exactly, once.
 
 ## Compaction
 

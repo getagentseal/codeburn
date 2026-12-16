@@ -7,6 +7,8 @@ import { adapters, type ArchiveAdapter } from './adapter.js'
 import { openWriter, rows } from './database.js'
 import { FrameReader, frameGeneration, framePath, invalidLocations, removeStaleFrameFiles } from './frame-file.js'
 import { factTables, type FrameRow } from './schema.js'
+import { decompress } from './codec.js'
+import { encodeStatus, storedRecord } from './projection.js'
 
 export type CompactOptions = {
   /** Rewrite the frame file only when checked superseded frames free at least this many bytes. */
@@ -19,6 +21,8 @@ export type CompactOptions = {
 }
 export type ArchiveSizes = { sqlite: number; wal: number; frames: number }
 export type CompactResult = {
+  statusFramesShared: number
+  statusBytesSaved: number
   framesReclaimed: number
   bytesReclaimed: number
   framesKept: number
@@ -96,6 +100,54 @@ function lineIdentity(adapter: ArchiveAdapter | undefined, text: string) {
   } catch {
     return undefined
   }
+}
+
+/**
+ * Archives written before status records could point at stored lines keep a copy of
+ * each line's projection. A copy is replaced by a position only when the stored line
+ * projects to exactly the same record; any other copy stays as it is.
+ */
+function shareStatus(db: DatabaseSync, reader: FrameReader) {
+  const through = Number(db.prepare('SELECT status_copies_through AS n FROM frame_file WHERE id=1').get()?.n ?? 0)
+  let frames = 0
+  let bytes = 0
+  if (!through) return { frames, bytes }
+  const ids = db.prepare(`SELECT id FROM frames WHERE id <= $through AND superseded=0 AND status IS NOT NULL ORDER BY id`)
+    .all({ through }).map(row => Number(row.id))
+  const read = db.prepare('SELECT id, status, compression, file_offset, file_bytes FROM frames WHERE id=$id')
+  const update = db.prepare('UPDATE frames SET status=$status WHERE id=$id')
+  for (const id of ids) {
+    const frame = read.get({ id }) as unknown as FrameRow & { status: string | Uint8Array }
+    const before = frame.status
+    const text = typeof before === 'string' ? before : decompress(before, frame.compression).toString('utf8')
+    const records = JSON.parse(text) as unknown[]
+    if (!records.some(record => record !== null && typeof record === 'object')) continue
+    const positions = new Map<string, number>()
+    reader.lines(frame).forEach((line, index) => {
+      let key: string
+      try {
+        key = JSON.stringify(storedRecord(line))
+      } catch {
+        return
+      }
+      if (!positions.has(key)) positions.set(key, index)
+    })
+    let shared = false
+    const next = records.map(record => {
+      if (record === null || typeof record !== 'object') return record
+      const position = positions.get(JSON.stringify(record))
+      if (position === undefined) return record
+      shared = true
+      return position
+    })
+    if (!shared) continue
+    const status = encodeStatus(next as Parameters<typeof encodeStatus>[0])
+    update.run({ id, status })
+    frames++
+    bytes += before.length - status.length
+  }
+  db.prepare('UPDATE frame_file SET status_copies_through=0 WHERE id=1').run()
+  return { frames, bytes }
 }
 
 function syncDirectory(path: string) {
@@ -181,6 +233,13 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
     let generation = frameGeneration(db)
     before = archiveSizes(path, generation)
     removeStaleFrameFiles(path, generation)
+    const sharing = new FrameReader(path, generation)
+    let shared: { frames: number; bytes: number }
+    try {
+      shared = shareStatus(db, sharing)
+    } finally {
+      sharing.close()
+    }
     const pending = Number(db.prepare('SELECT coalesce(sum(file_bytes), 0) AS n FROM frames WHERE superseded=1').get()!.n)
     if (pending && pending >= minReclaimBytes) {
       const reader = new FrameReader(path, generation)
@@ -238,7 +297,7 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
       }
     }
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    return { framesReclaimed, bytesReclaimed, framesKept, vacuumed, skipped, before, after: archiveSizes(path, generation) }
+    return { statusFramesShared: shared.frames, statusBytesSaved: shared.bytes, framesReclaimed, bytesReclaimed, framesKept, vacuumed, skipped, before, after: archiveSizes(path, generation) }
   } catch (error) {
     try { db.exec('ROLLBACK') } catch { /* already committed */ }
     throw error

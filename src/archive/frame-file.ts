@@ -46,22 +46,25 @@ export function invalidLocations(db: DatabaseSync, schema: 'main' | 'stored') {
   return Number(row.n)
 }
 
+function readLines(fd: number, { file_offset, file_bytes, compression }: Location & Pick<FrameInput, 'compression'>) {
+  const data = Buffer.allocUnsafe(file_bytes)
+  let offset = 0
+  while (offset < file_bytes) {
+    const n = readSync(fd, data, offset, file_bytes - offset, file_offset + offset)
+    if (!n) throw new Error('Truncated archive frame')
+    offset += n
+  }
+  return decode({ data, compression })
+}
+
 export class FrameReader {
   private fd?: number
 
   constructor(private readonly path: string, private readonly generation = 0) {}
 
-  lines({ file_offset, file_bytes, compression }: Location & Pick<FrameInput, 'compression'>) {
-    if (!file_bytes) return []
-    const fd = this.fd ??= openSync(framePath(this.path, this.generation), 'r')
-    const data = Buffer.allocUnsafe(file_bytes)
-    let offset = 0
-    while (offset < file_bytes) {
-      const n = readSync(fd, data, offset, file_bytes - offset, file_offset + offset)
-      if (!n) throw new Error('Truncated archive frame')
-      offset += n
-    }
-    return decode({ data, compression })
+  lines(frame: Location & Pick<FrameInput, 'compression'>) {
+    if (!frame.file_bytes) return []
+    return readLines(this.fd ??= openSync(framePath(this.path, this.generation), 'r'), frame)
   }
 
   close() {
@@ -104,6 +107,11 @@ export class FrameWriter {
       this.end += n
     }
     return { file_offset, file_bytes: data.length }
+  }
+
+  /** Reads a frame this writer appended, before or after its commit. */
+  lines(frame: Location & Pick<FrameInput, 'compression'>) {
+    return frame.file_bytes ? readLines(this.fd, frame) : []
   }
 
   truncate(end: number) {

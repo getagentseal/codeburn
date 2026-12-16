@@ -289,9 +289,9 @@ it('refuses to drop a superseded frame that facts still point to', async () => {
 })
 
 function many(count: number, prefix: string) {
-  // Distinct prompt text keeps the stored projection from compressing into a single page.
+  // Distinct redacted prompts keep their own status records, too large for a single page.
   return Array.from({ length: count }, (_, index) => [
-    { ...prompt(`${prefix}-p${index}`), message: { role: 'user', content: randomBytes(300).toString('hex') } },
+    { ...prompt(`${prefix}-p${index}`), message: { role: 'user', content: `${randomBytes(300).toString('hex')} someone@example.org` } },
     reply(`${prefix}-r${index}`),
   ]).flat()
 }

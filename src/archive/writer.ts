@@ -45,6 +45,7 @@ export class ArchiveWriter {
     try {
       this.key = derivationKey(adapter)
       this.rowsWritten.state = Number(created)
+      this.rowsWritten.frame_file = Number(created)
       const state = db.prepare('SELECT derivation_key FROM state WHERE provider=$provider').get({ provider: adapter.provider })
       let missingState = false
       for (const row of rows(this.db.prepare('SELECT * FROM sources WHERE provider=$provider'), { provider: adapter.provider })) {
@@ -195,7 +196,7 @@ export class ArchiveWriter {
       this.rowsWritten.days = this.indexer.claims && !reordered
         ? updateDays(this.db, true, this.adapter.provider)
         : derive(this.db, this.fresh, reordered, this.adapter.provider)
-      if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh)
+      if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
     } else if (this.adapter.newestFirst) {
       // A background poll within the same moving day must not invalidate resident answers.
       const provider = this.adapter.provider
