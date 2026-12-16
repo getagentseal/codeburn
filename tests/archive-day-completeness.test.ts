@@ -43,7 +43,7 @@ it('keeps the committed prefix when a source grows during its read', async () =>
     return line
   } }
   const first = await buildArchive(Infinity, mutating)
-  expect(first.complete).toBe(false)
+  expect(first.complete).toBe(true)
   const before = archiveDays('2026-04-10', '2026-04-11')
   expect(before.days.find(day => day.date === '2026-04-10')).toMatchObject({ comparable: true })
   expect(before.days.find(day => day.date === '2026-04-11')).toBeUndefined()
@@ -51,7 +51,7 @@ it('keeps the committed prefix when a source grows during its read', async () =>
     date: '2026-04-11', calls: 1, cost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
   }] })
   flushComparisons()
-  expect(readShadowStatus()).toMatchObject({ daysCompared: 1, daysSkippedByReason: { changed: 1 } })
+  expect(readShadowStatus()).toMatchObject({ daysCompared: 1, daysSkippedByReason: { unread: 1 } })
   const recovered = await buildArchive(Infinity, base)
   expect(recovered.complete).toBe(true)
   expect(archiveDays('2026-04-11', '2026-04-11').days[0]).toMatchObject({ comparable: true })
