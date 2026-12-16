@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs'
+import { appendFileSync, writeFileSync } from 'node:fs'
 import { expect, it, vi } from 'vitest'
 import { defaultAdapter } from '../src/archive/adapter.js'
 import { buildArchive } from '../src/archive/build.js'
@@ -7,6 +7,17 @@ import { verify } from '../src/archive/verify.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const reranked = vi.hoisted(() => [] as boolean[])
+const checked = vi.hoisted(() => [] as string[])
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    accessSync: (...args: Parameters<typeof actual.accessSync>) => {
+      checked.push(String(args[0]))
+      return actual.accessSync(...args)
+    },
+  }
+})
 vi.mock('../src/archive/derive.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/archive/derive.js')>()
   return {
@@ -64,4 +75,14 @@ it('ranks every copy again when known logs trade places', async () => {
     { path: file('b'), event_id: 'only-b', counted: 1 },
     { path: file('c'), event_id: 'same', counted: 1 },
   ])
+})
+
+it('checks access only to the logs a step reads', async () => {
+  writeFileSync(file('a'), jsonl(prompt('pa'), reply('one')))
+  writeFileSync(file('c'), jsonl(prompt('pc'), reply('two')))
+  await buildArchive()
+  appendFileSync(file('c'), jsonl(reply('three')))
+  checked.length = 0
+  expect(await buildArchive()).toMatchObject({ complete: true, filesRead: 1 })
+  expect(checked.filter(path => path.endsWith('.jsonl'))).toEqual([file('c')])
 })
