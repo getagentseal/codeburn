@@ -7479,6 +7479,12 @@ export function withArchiveDaysOnly<T>(fn: () => Promise<T>): Promise<T> {
   return scope ? archiveReads.run({ ...scope, daysOnly: true }, fn) : fn()
 }
 
+/// Claude sessions summed from day facts, whatever the caller's read asked for.
+export function withArchiveTurnless<T>(fn: () => Promise<T>): Promise<T> {
+  const scope = archiveReads.getStore()
+  return scope ? archiveReads.run({ ...scope, daysOnly: false, turnless: true }, fn) : fn()
+}
+
 /// `turnless` sums Claude sessions from day facts instead of their turns, for
 /// callers that read no per-call detail (timeline, optimize, config, identity or day filters).
 export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T }> {

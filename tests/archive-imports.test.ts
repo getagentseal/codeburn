@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'no
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { getCodeburnCacheDir } from '../src/cache-dir.js'
-import { dailyCachePath, toDateString } from '../src/daily-cache.js'
+import { DAILY_CACHE_VERSION, dailyCachePath, toDateString } from '../src/daily-cache.js'
 import { rescueRoot } from '../src/history-rescue.js'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
@@ -20,7 +20,7 @@ function day(date: string, providers: Record<string, ReturnType<typeof slice>>, 
     cacheWriteTokens: 0, editTurns: 0, oneShotTurns: 0, models: {}, categories: {}, providers, ...(carried ? { carried: true } : {}) }
 }
 function saveDays(days: unknown[]) {
-  writeFileSync(dailyCachePath(), JSON.stringify({ version: 103, savingsConfigHash: '', lastComputedDate: null, days }))
+  writeFileSync(dailyCachePath(), JSON.stringify({ version: DAILY_CACHE_VERSION, savingsConfigHash: '', lastComputedDate: null, days }))
   const later = new Date(statSync(dailyCachePath()).mtimeMs + 5000)
   utimesSync(dailyCachePath(), later, later)
 }

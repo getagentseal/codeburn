@@ -3,7 +3,7 @@ import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCat
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { type PeriodData, type ProviderCost, type BreakdownArrays, type MenubarPayload, type ClaudeConfigSelector, type HydrationState, buildMenubarPayload } from './menubar-json.js'
 import { type SessionCountBasis } from './session-count-label.js'
-import { currentArchiveDays, currentArchiveLive, withArchiveDaysOnly, parseAllSessions, settledTemplate, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
+import { currentArchiveDays, currentArchiveLive, withArchiveDaysOnly, withArchiveTurnless, parseAllSessions, settledTemplate, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
 type ProjectFilter = (entry: ProjectFilterTarget) => boolean
 
 import { findUnpricedModels, getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getShortModelName, isExpectedFreeModel, billableOutputTokens, modelRowKey, ownValue } from './models.js'
@@ -711,11 +711,17 @@ async function hydrateCache(): Promise<DailyCache> {
       // The cache writer seals whole days, gateway slice included: a past
       // day's aggregate row can never be fetched again, so the opt-in has to
       // work retroactively off what was stored.
-      range => {
+      async range => {
         // The extra pass through today re-buckets in the cache's former timezone.
         archive = range.end < getDateRange('today').range.start ? currentArchiveDays(range) : undefined
         const parse = () => parseAllSessions(range, 'all', { includeAggregateOnly: true })
-        return archive ? withArchiveDaysOnly(parse) : parse()
+        if (!archive) return parse()
+        // Day facts place each log's folders alone; a folder's name comes from
+        // the first log of the range that reaches it, so Claude's project rows
+        // are placed from the range's sessions, as a period read places them.
+        const projects = await withArchiveTurnless(parse)
+        withSessionProjects(archive, projects, range)
+        return otherProviders(projects)
       },
       projects => includeArchiveDays(aggregateProjectsIntoDays(projects), archive),
       getDailyCacheConfigHash(),

@@ -1,4 +1,5 @@
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { getDateRange } from '../src/cli-date.js'
@@ -7,10 +8,12 @@ import { aggregateModelEfficiency } from '../src/model-efficiency.js'
 import { aggregateModelTaskTurns } from '../src/telemetry-snapshot.js'
 import { aggregateProjectsIntoDays } from '../src/day-aggregator.js'
 import { currentArchiveDays, parseAllSessions, withArchiveRead } from '../src/parser.js'
-import { HEADLINE_PERIODS } from '../src/usage-aggregator.js'
+import { buildMenubarPayloadForRange, HEADLINE_PERIODS } from '../src/usage-aggregator.js'
+import { dailyCachePath, loadDailyCache, type DailyEntry } from '../src/daily-cache.js'
+import { loadPricing } from '../src/models.js'
 import { openWriter } from '../src/archive/database.js'
 import { dayWriter, readStatusDays } from '../src/archive/status-facts.js'
-import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+import { archiveFixture, at, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
@@ -100,4 +103,36 @@ it('sums model efficiency and model tasks from day facts like the session path, 
     for (const row of Object.values(expected)) for (const key of ['editCostUSD', 'retriedEditCostUSD']) row[key] = Math.round(Number(row[key]) * 1e9)
     expect(actual, period).toEqual(expected)
   }
+})
+
+it('hydrates the daily cache from day facts with the project rows the session path stores', async () => {
+  const app = join(process.env.HOME!, 'work', 'app')
+  const other = join(process.env.HOME!, 'work', 'other')
+  for (const dir of [join(app, '.git'), join(other, '.git')]) mkdirSync(dir, { recursive: true })
+  const logs = join(process.env.CLAUDE_CONFIG_DIR!, 'projects')
+  const said = (uuid: string, time: string, cwd: string) => ({ ...prompt(uuid, time), cwd })
+  const answer = (id: string, output: number, time: string, cwd: string) => ({ ...reply(id, output, time), cwd })
+  // The app folder is named by its own log's folder; a call from another log that
+  // moves into it takes that name, which only a walk over both logs can see.
+  const own = join(logs, 'a-app', 'own.jsonl')
+  const away = join(logs, 'b-other', 'away.jsonl')
+  for (const path of [own, away]) mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(own, jsonl(said('a', at(5, 10), app), answer('a1', 10, at(5, 10, 1), app)))
+  writeFileSync(away, jsonl(
+    said('b', at(5, 11), other), answer('b1', 20, at(5, 11, 1), other),
+    said('c', at(5, 12), app), answer('c1', 30, at(5, 12, 1), app),
+  ))
+  await loadPricing()
+  expect((await buildArchive()).complete).toBe(true)
+  const info = getDateRange('30days')
+  const opts = { provider: 'all', optimize: false, timeline: false, pullRequests: false }
+  const rows = (days: DailyEntry[]) => days.map(day => ({ date: day.date, projects: day.projects, claude: day.providers.claude?.projects }))
+  const read = await withArchiveRead(() => buildMenubarPayloadForRange(info, opts), true)
+  if ('reason' in read) throw new Error(read.reason)
+  const archived = rows((await loadDailyCache()).days)
+  rmSync(dailyCachePath())
+  await buildMenubarPayloadForRange(info, opts)
+  const normal = rows((await loadDailyCache()).days)
+  expect(Object.keys(normal[0]!.projects!)).toHaveLength(2)
+  expect(archived).toEqual(normal)
 })
