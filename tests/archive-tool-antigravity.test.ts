@@ -1,4 +1,4 @@
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { getAdapter } from '../src/archive/adapter.js'
@@ -6,7 +6,9 @@ import { buildArchive } from '../src/archive/build.js'
 import { ARCHIVED_TOOLS } from '../src/archive/tools.js'
 import { toDateString } from '../src/daily-cache.js'
 import { loadPricing } from '../src/models.js'
+import { clearSessionCache, parseAllSessions } from '../src/parser.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
+import { ANTIGRAVITY_CACHE_VERSION, antigravityCacheFileName, buildCallsFromGeneratorMetadata } from '../src/providers/antigravity.js'
 import { agyConversation, agyGen, agyPlain, agyPrompt, agyStatusline, agyTool } from './fixtures/antigravity-db.js'
 import { archiveFixture, at, jsonl, prompt, reply } from './fixtures/archive.js'
 import { statusRequest } from './helpers/menubar-equality.js'
@@ -105,4 +107,32 @@ it('declines once an Antigravity source changes after the build', async () => {
     usage: { inputTokens: 10, outputTokens: 5, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 },
   }) + '\n')
   await expect(equalToolPayloads('antigravity', { day, days })).rejects.toThrow(/source-changed/)
+}, 240_000)
+
+it('answers the 28 reads equally for a .pb conversation known only from a live-server result', async () => {
+  await logs()
+  // A .pb conversation reads only through the running app; its earlier answer sits in the results cache.
+  const pb = join(home(), '.gemini', 'antigravity-cli', 'conversations', 'served-pb.pb')
+  mkdirSync(join(pb, '..'), { recursive: true })
+  writeFileSync(pb, 'opaque')
+  const usage = (input: number, responseId: string, createdAt: string) => ({
+    chatModel: {
+      model: PRO,
+      usage: { model: PRO, inputTokens: String(input), outputTokens: '300', thinkingOutputTokens: '40', responseOutputTokens: '260', cacheReadTokens: '900', apiProvider: 'API_PROVIDER_GOOGLE_GEMINI', responseId },
+      chatStartMetadata: { createdAt },
+    },
+  })
+  const calls = buildCallsFromGeneratorMetadata('served-pb', [usage(6000, 'r1', at(2, 15)), usage(8000, 'r2', at(0, 6))], {}, 'tidy the release notes')
+  expect(calls).toHaveLength(2)
+  const { mtimeMs, size } = statSync(pb)
+  writeFileSync(join(home(), 'cache', antigravityCacheFileName()), JSON.stringify({
+    version: ANTIGRAVITY_CACHE_VERSION, cascades: { 'served-pb': { mtimeMs, sizeBytes: size, calls } },
+  }))
+  expect(await build()).toMatchObject({ complete: true, rowsWritten: { status_turns: 4 } })
+  expect(await equalToolPayloads('antigravity', { day, days })).toBe(28)
+  // The conversation counts on both paths: its two calls are in the report.
+  clearSessionCache()
+  const session = (await parseAllSessions(undefined, 'antigravity')).flatMap(project => project.sessions).find(s => s.sessionId === 'served-pb')
+  expect(session?.turns.flatMap(turn => turn.assistantCalls)).toHaveLength(2)
+  expect(reached).toEqual([])
 }, 240_000)
