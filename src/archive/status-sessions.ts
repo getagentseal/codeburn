@@ -1,9 +1,10 @@
-import { behavioralCallWeight } from '../behavioral-weight.js'
+import { behavioralCallCount, behavioralCallWeight } from '../behavioral-weight.js'
 import { EDIT_TOOLS } from '../classifier.js'
 import { modelRowKey } from '../models.js'
 import { callBillableOutputTokens, costBasisSums, sessionBillableOutput, type CostBasisSums } from '../session-output.js'
-import type { ClassifiedTurn, SessionFacts, SessionSummary } from '../types.js'
+import type { BranchFacts, ClassifiedTurn, PrFacts, RunFacts, SessionFacts, SessionSummary } from '../types.js'
 import { matchesCorrection } from '../workflow-insights.js'
+import { callCommands, ghPrCommands, pushes } from '../pr-signals.js'
 import { dateKey } from '../day-aggregator.js'
 
 type Savings = SessionFacts['savings']
@@ -24,6 +25,9 @@ type PartFacts = {
   edit?: string
   files: Record<string, number>
   savings?: Savings
+  branches: BranchFacts[]
+  run: RunFacts
+  pr?: PrFacts
 }
 
 function emptySavings(): NonNullable<Savings> {
@@ -33,9 +37,24 @@ function emptySavings(): NonNullable<Savings> {
 function partFacts(session: SessionSummary): PartFacts {
   const facts: PartFacts = {
     output: sessionBillableOutput(session), basis: costBasisSums([]), prompts: 0, corrections: 0, files: Object.create(null),
-    start: session.turns[0]?.timestamp,
+    start: session.turns[0]?.timestamp, branches: [],
+    run: { firstTs: session.firstTimestamp, lastTs: session.lastTimestamp, cost: 0, calls: 0 },
   }
+  const pr: PrFacts = {}
+  let branch: string | null = null
   for (const turn of session.turns) {
+    if (turn.gitBranch) branch = turn.gitBranch
+    if (turn.assistantCalls.length) {
+      const row = facts.branches.find(entry => entry.branch === branch)
+        ?? facts.branches[facts.branches.push({ branch, cost: 0, calls: 0 }) - 1]!
+      row.cost += turn.assistantCalls.reduce((sum, call) => sum + call.costUSD, 0)
+      row.calls += behavioralCallCount(turn.assistantCalls)
+    }
+    if (turn.prRefs?.length) pr.refs = true
+    if (pr.prompt === undefined) {
+      const text = turn.userMessage.replace(/\s+/g, ' ').trim()
+      if (text.length >= 80) pr.prompt = text.slice(0, 160)
+    }
     const message = turn.userMessage
     if (message && message.trim()) {
       if (facts.prompts++ === 0) facts.firstCorrection = matchesCorrection(message)
@@ -43,6 +62,9 @@ function partFacts(session: SessionSummary): PartFacts {
     }
     costBasisSums(turn.assistantCalls, facts.basis)
     for (const call of turn.assistantCalls) {
+      facts.run.cost += call.costUSD
+      facts.run.calls += behavioralCallWeight(call)
+      if (!pr.cmds && callCommands(call).some(cmd => pushes(cmd).length || ghPrCommands(cmd).length)) pr.cmds = true
       if (facts.edit === undefined && call.tools.some(tool => EDIT_TOOLS.has(tool))) facts.edit = call.timestamp
       for (const step of call.toolSequence ?? []) for (const use of step) {
         if (!EDIT_TOOLS.has(use.tool) || !use.file) continue
@@ -67,7 +89,24 @@ function partFacts(session: SessionSummary): PartFacts {
       provider.savingsUSD += call.savingsUSD
     }
   }
+  if (Object.keys(pr).length) facts.pr = pr
   return facts
+}
+
+function addBranches(into: BranchFacts[], from: BranchFacts[] | undefined) {
+  for (const entry of from ?? []) {
+    const held = into.find(row => row.branch === entry.branch)
+    if (held) {
+      held.cost += entry.cost
+      held.calls += entry.calls
+    } else into.push({ ...entry })
+  }
+}
+
+function addPr(into: PrFacts, from: PrFacts | undefined) {
+  if (from?.refs) into.refs = true
+  if (from?.cmds) into.cmds = true
+  if (into.prompt === undefined && from?.prompt !== undefined) into.prompt = from.prompt
 }
 
 /// Splits a source's session by the day and folder of its calls. `cwds` holds
@@ -145,9 +184,15 @@ export function sumSlices(slices: SessionSummary[]): Omit<SessionSummary, 'turns
   const basis = costBasisSums([])
   const files: Record<string, number> = Object.create(null)
   const days: SessionFacts['days'] = Object.create(null)
+  const branches: BranchFacts[] = []
+  const runs: RunFacts[] = []
+  const pr: PrFacts = {}
   let prompts = 0
   let corrections = 0
   for (const { archive } of slices) {
+    addBranches(branches, archive!.branches)
+    runs.push(...archive!.runs ?? [])
+    addPr(pr, archive!.pr)
     addRecords(days, archive!.days)
     output.total += archive!.output.total
     for (const [model, tokens] of Object.entries(archive!.output.byModel)) output.byModel[model] = (output.byModel[model] ?? 0) + tokens
@@ -157,7 +202,8 @@ export function sumSlices(slices: SessionSummary[]): Omit<SessionSummary, 'turns
     prompts += archive!.prompts
     corrections += archive!.corrections
   }
-  return { ...session, archive: { output, basis, prompts, corrections, firstEditMs: null, files, days } }
+  runs.sort((a, b) => a.firstTs.localeCompare(b.firstTs))
+  return { ...session, archive: { output, basis, prompts, corrections, firstEditMs: null, files, days, branches, runs, ...(Object.keys(pr).length ? { pr } : {}) } }
 }
 
 function firstEditMs(start?: string, edit?: string): number | null {
@@ -179,6 +225,8 @@ export function mergeParts(parts: SessionRun[]): Omit<SessionSummary, 'turns'> &
   const files: Record<string, number> = Object.create(null)
   const days: SessionFacts['days'] = Object.create(null)
   let savings: Savings
+  const branches: BranchFacts[] = []
+  const pr: PrFacts = {}
   let prompts = 0
   let corrections = 0
   let sawPrompt = false
@@ -193,6 +241,8 @@ export function mergeParts(parts: SessionRun[]): Omit<SessionSummary, 'turns'> &
     addNumbers(basis.shares, facts.basis.shares)
     basis.total += facts.basis.total
     for (const [file, edits] of Object.entries(facts.files)) files[file] = (files[file] ?? 0) + edits
+    addBranches(branches, facts.branches)
+    addPr(pr, facts.pr)
     if (facts.savings) {
       const into = savings ??= emptySavings()
       into.total += facts.savings.total
@@ -221,6 +271,9 @@ export function mergeParts(parts: SessionRun[]): Omit<SessionSummary, 'turns'> &
   }
   return {
     ...session,
-    archive: { output, basis, prompts, corrections, firstEditMs: firstEditMs(head.facts.start, edit), start: head.facts.start, files, days, savings },
+    archive: {
+      output, basis, prompts, corrections, firstEditMs: firstEditMs(head.facts.start, edit), start: head.facts.start, files, days, savings,
+      branches, runs: parts.map(part => part.facts.run), ...(Object.keys(pr).length ? { pr } : {}),
+    },
   }
 }

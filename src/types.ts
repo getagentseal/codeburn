@@ -451,6 +451,11 @@ export type SessionFacts = {
   start?: string
   /// Cost, requests and savings per local day of the session's calls.
   days: Record<string, { cost: number; calls: number; savingsUSD: number }>
+  /// Spend per carried git branch, in the order the session first reached each.
+  branches?: BranchFacts[]
+  /// One entry per run (consecutive turns on one day in one folder), in turn order.
+  runs?: RunFacts[]
+  pr?: PrFacts
   savings?: {
     total: number
     calls: number
@@ -458,6 +463,15 @@ export type SessionFacts = {
     byProvider: Record<string, { calls: number; savingsUSD: number }>
   }
 }
+
+/// A branch's turns with calls: `cost` sums their calls' costUSD, `calls` their behavioral weight. `null` before any branch.
+export type BranchFacts = { branch: string | null; cost: number; calls: number }
+/// A run's first and last call times, its calls' summed costUSD and behavioral weight.
+export type RunFacts = { firstTs: string; lastTs: string; cost: number; calls: number }
+/// What decides whether PR attribution must read a session's turns: a turn with PR
+/// refs, a call that pushes or runs `gh pr`, and the first prompt of 80 or more
+/// characters (whitespace collapsed, first 160 kept) a launch command could quote.
+export type PrFacts = { refs?: true; cmds?: true; prompt?: string }
 
 export type ProjectSummary = {
   project: string

@@ -100,7 +100,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 15
+export const SCHEMA_VERSION = 16
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -319,7 +319,7 @@ export const migrateV13 = `
     PRIMARY KEY (date, source_id, first_turn)
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS status_sessions_source ON status_sessions(source_id, first_turn);
-  PRAGMA user_version = 15;
+  PRAGMA user_version = 16;
 `
 
 export const schema = `
