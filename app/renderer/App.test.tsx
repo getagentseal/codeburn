@@ -903,6 +903,22 @@ describe('App shortcuts', () => {
     expect(screen.queryByText(/No sessions in Last 30 days/)).toBeNull()
   })
 
+  it('dismisses the weekly token warning independently of budget alerts', async () => {
+    const data = overviewPayload()
+    data.history.daily[0].inputTokens = 700
+    const yesterday = new Date()
+    yesterday.setDate(yesterday.getDate() - 1)
+    data.history.daily.push({ ...data.history.daily[0], date: dateKey(yesterday) })
+    mocks.getOverview.mockResolvedValue(data)
+    render(<App />)
+    const message = await screen.findByText(/exceed the previous 7 days/)
+    expect(message.parentElement).toHaveClass('budget-banner')
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(message).not.toBeInTheDocument()
+    expect(localStorage.getItem('codeburn.tokenAverage.dismissed')).toBe(dateKey(new Date()))
+    expect(localStorage.getItem('codeburn.dailyBudget.dismissed')).toBeNull()
+  })
+
   it('shows no daily budget banner when none is configured', async () => {
     render(<App />)
     expect(await screen.findByText('Most expensive sessions')).toBeInTheDocument()
