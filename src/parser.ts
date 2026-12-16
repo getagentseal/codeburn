@@ -7536,6 +7536,9 @@ async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange) {
         else complex.set(path, parts)
       }
       const decode = await decodeSet(archive, prebuilt, complex, dateRange)
+      if (process.env['CODEBURN_VERBOSE'] === '1') {
+        process.stderr.write(`codeburn: archive decode sources=${prebuilt.size + complex.size} complex=${complex.size} decoded=${decode.size}\n`)
+      }
       for (const path of decode) prebuilt.delete(path)
       details = archive.details(dateRange, decode, new Set(prebuilt.keys()))
     } else details = archive.details(dateRange)
