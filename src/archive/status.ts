@@ -1,4 +1,4 @@
-import { existsSync, statSync, type Stats } from 'node:fs'
+import { accessSync, constants, existsSync, statSync, type Stats } from 'node:fs'
 import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { toDateString } from '../daily-cache.js'
@@ -13,6 +13,7 @@ import { archiveChangeNumber, sourceFingerprint } from '../shadow/memo.js'
 import type { ClassifiedTurn, DateRange, JournalEntry } from '../types.js'
 import { dateOf, parseCursor, readRanges, type Cursor } from './coverage.js'
 import { archivePath, openSnapshot, rows } from './database.js'
+import { unreadableSource } from './plan.js'
 import { StatusInputs } from './projection.js'
 import { readStep } from './shadow.js'
 import { mergeStatusDays, overlayStatusDays, type StatusDay } from './status-days.js'
@@ -268,7 +269,12 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     sources.delete(path)
     const cursor = source?.cursor
     if (source && !cursor) return { reason: 'invalid-cursor' }
-    const info = stat(path)
+    let info: ReturnType<StatOf>
+    try { info = stat(path) } catch (error) {
+      if (!unreadableSource(error)) throw error
+      inputs.add(path, { dev: 0, ino: 0, mtimeMs: 0, size: -1 })
+      continue
+    }
     inputs.add(path, info)
     const { dev, ino, mtimeMs, size } = info
     if (size > MAX_STREAM_SESSION_FILE_BYTES) return { reason: 'oversized-source' }
@@ -304,6 +310,13 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
       const input = new StatusInputs(meta?.file)
       const tracker = { lastCompleteLineOffset: offset }
       const transcript = transcripts.get(path)!
+      try { accessSync(path, constants.R_OK) } catch (error) {
+        // The session path records a file it cannot open as failed and serves nothing from it.
+        if (!unreadableSource(error)) throw error
+        tails.delete(path)
+        transcripts.delete(path)
+        continue
+      }
       const tail = await parseClaudeEntries(path, tracker, offset, {
         sessionMeta: input.sessionMeta, toolResultMeta: input.toolResultMeta,
         onLine: line => addLiveLine(transcript, line, tracker.lastCompleteLineOffset),
