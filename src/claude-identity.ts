@@ -9,7 +9,7 @@ import { getConfigDir } from './config.js'
 import { getClaudeConfigDirs } from './providers/claude.js'
 import { readClaudePlan } from './quota/claude.js'
 import { inferSessionProvider } from './session-output.js'
-import type { ProjectSummary, SessionSummary } from './types.js'
+import type { ProjectSummary, RunFacts, SessionSummary } from './types.js'
 
 export type IdentityEntry = { accountHash: string; orgHash?: string; label: string; email?: string; plan?: string; observedAt: string; configDir: string }
 export type IdentityLog = { version: 1; entries: IdentityEntry[]; labels: Record<string, string> }
@@ -202,11 +202,8 @@ function sessionConfigDir(session: SessionSummary): string | undefined {
   return session.source?.kind === 'claude-config' ? session.source.path : undefined
 }
 
-/// A run of a session the archive served without turns: `cost` sums the calls' `costUSD`, `calls` their behavioral weight.
-type IdentityRun = { firstTs: string; lastTs: string; cost: number; calls: number; isSidechain: boolean }
-
-function archiveRuns(session: SessionSummary): IdentityRun[] | undefined {
-  return (session.archive as { runs?: IdentityRun[] } | undefined)?.runs
+function archiveRuns(session: SessionSummary): RunFacts[] | undefined {
+  return session.archive?.runs
 }
 
 /** Turnless sessions that must be decoded before `identitySplit`: a run time does not parse, or the run's folder logged an account after its first call and by its last. */

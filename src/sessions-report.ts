@@ -1612,10 +1612,6 @@ export type BranchRow = {
   sessions: number
 }
 
-/// Branch spend the archive keeps on a turnless session: one entry per branch in
-/// the order its first turn with calls was reached, `null` before any branch.
-type ArchiveBranchFacts = { branches?: { branch: string | null; cost: number; calls: number }[] }
-
 /// Per-branch spend, carrying each session's last-seen git branch forward across
 /// its turns. The cache stores a turn's branch only when it CHANGES, so a report
 /// must reconstruct each turn's branch from the last stored value — this walks a
@@ -1641,7 +1637,7 @@ export function aggregateByBranch(projects: ProjectSummary[]): BranchRow[] {
   }
   for (const project of projects) {
     for (const session of project.sessions) {
-      const branches = (session.archive as ArchiveBranchFacts | undefined)?.branches
+      const branches = session.archive?.branches
       // Participate when the session observed a branch anywhere in its full
       // transcript (`everHadBranch`, set pre-date-filter) — falling back to the
       // turns in hand for producers/fixtures that don't set the flag. A session
