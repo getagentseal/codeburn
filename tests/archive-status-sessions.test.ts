@@ -73,9 +73,18 @@ function sessions() {
     said('t4', 'elsewhere', at(4, 12, 30), other), line(reply('t4r', 11, at(4, 12, 31)), other),
     said('t5', 'back in sub', at(4, 12, 40), join(app, 'sub')), line(reply('t5r', 13, at(4, 12, 41)), join(app, 'sub')),
   ))
+  writeFileSync(file('fourth'), jsonl(
+    said('n1', 'late question', at(1, 23, 58)), line(reply('n1r', 21, at(0, 0, 2), [edit('n1e', 'six.ts')]), join(app, 'sub')),
+  ))
+  writeFileSync(file('fifth'), jsonl(
+    said('v1', 'first here', at(12, 10), other), line(reply('v1r', 8, at(12, 10, 1)), other),
+    said('v2', 'into app', at(10, 10)), line(reply('v2r', 9, at(10, 10, 1))),
+    said('v3', 'into sub', at(3, 10), join(app, 'sub')), line(reply('v3r', 10, at(3, 10, 1)), join(app, 'sub')),
+  ))
   const yesterday = new Date(at(1, 17))
   for (const path of [file('second'), agent]) utimesSync(path, yesterday, yesterday)
   utimesSync(file('third'), new Date(at(4, 13)), new Date(at(4, 13)))
+  utimesSync(file('fifth'), new Date(at(3, 11)), new Date(at(3, 11)))
 }
 
 it('builds every menu period from day facts exactly like the session path', async () => {
