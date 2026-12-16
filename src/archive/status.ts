@@ -451,8 +451,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     tool(provider: string) {
       const adapter = adapters.find(candidate => candidate.provider === provider)
       if (!adapter?.cachedFiles) return { reason: 'unsupported-provider' }
-      // A tool never built has nothing stored and reads as empty: any source it has on disk declines the read.
-      if (!db.prepare('SELECT 1 FROM state WHERE provider = ?').get(provider)) return toolCache(db, provider, change)
+      if (!db.prepare('SELECT 1 FROM state WHERE provider = ?').get(provider)) return { reason: 'tool-not-built' }
       const ready = archiveReadiness(db, pricing, adapter)
       return 'reason' in ready ? ready : toolCache(db, provider, change)
     },

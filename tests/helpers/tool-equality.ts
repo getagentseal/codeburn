@@ -36,11 +36,13 @@ type Options = {
   now?: number
   /// Wraps each archive read, to measure what it loads.
   aroundArchive?: <T>(read: () => Promise<T>) => Promise<T>
+  /// Lets an archived tool the archive cannot answer read its own sessions.
+  fallback?: boolean
 }
 
 /// Compares the normal payload with the archive payload for every read of `toolReads`,
 /// numbers under the payload rule (`sameNumber`). An archive read that declines fails.
-export async function equalToolPayloads(tool: string, { day, days, now = Date.now(), aroundArchive = read => read() }: Options) {
+export async function equalToolPayloads(tool: string, { day, days, now = Date.now(), aroundArchive = read => read(), fallback = false }: Options) {
   const reads = toolReads(tool, day, days)
   for (const { argv, period } of reads) {
     const label = `${argv.join(' ')} --period ${period}`
@@ -52,6 +54,7 @@ export async function equalToolPayloads(tool: string, { day, days, now = Date.no
       const expected = rounded(await buildMenubarPayloadForRange(periodInfo, opts))
       const actual = await aroundArchive(() => withArchiveRead(() => buildMenubarPayloadForRange(periodInfo, opts), turnless(argv)))
       if ('reason' in actual) throw new Error(`archive read declined for ${label}: ${actual.reason}`)
+      if (actual.toolFallbacks && !fallback) throw new Error(`archive read fell back for ${label}: ${JSON.stringify(actual.toolFallbacks)}`)
       expect(alignNumbers(expected, rounded(actual.value)), label).toEqual(expected)
     } finally {
       vi.useRealTimers()

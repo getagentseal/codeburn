@@ -7684,6 +7684,8 @@ type ArchiveRead = ArchiveInputs & {
   tool: (provider: string) => SessionCache | { reason: string }
   /// The sections this read took from the archive, so a changed source is caught.
   toolSections: Map<string, SessionCache>
+  /// Archived tools this read took from their own stored sessions, with the reason the archive gave.
+  toolFallbacks: Map<string, string>
 }
 
 const archiveReads = new AsyncLocalStorage<ArchiveRead>()
@@ -7716,13 +7718,13 @@ export function withArchiveTurnless<T>(fn: () => Promise<T>): Promise<T> {
 
 /// `turnless` sums Claude sessions from day facts instead of their turns, for
 /// callers that read no per-call detail (timeline, optimize, config, identity or day filters).
-export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T }> {
+export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string> }> {
   const prepared = await prepareArchiveRead().catch(() => ({ reason: 'archive-unavailable' }))
   if ('reason' in prepared) return prepared
   try {
     const value = await archiveReads.run({ ...prepared, turnless }, fn)
-    const { version, fingerprint, tails, recent, inactive } = prepared
-    return { version, fingerprint, tails, recent, inactive, value }
+    const { version, fingerprint, tails, recent, inactive, toolFallbacks } = prepared
+    return { version, fingerprint, tails, recent, inactive, value, ...toolFallbacks.size ? { toolFallbacks: Object.fromEntries(toolFallbacks) } : {} }
   } catch (error) {
     if (error === invalidArchiveData) return { reason: 'archive-unavailable' }
     if (error === prSetMissed) return { reason: 'pr-set-missed' }
@@ -7780,7 +7782,7 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
   for (const filePath of result.retained.keys()) files.push({ filePath, dirName: basename(dirname(filePath)), source: undefined })
   const cache = emptyCache()
   getOrCreateProviderSection(cache, 'claude')
-  return { ...result, files, paths, cache, toolSections: new Map() }
+  return { ...result, files, paths, cache, toolSections: new Map(), toolFallbacks: new Map() }
 }
 
 // Sums of settled sources keep the identity of their stored parts across requests.
@@ -8020,14 +8022,18 @@ async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange, reus
   }
 }
 
-function archivedTool(archive: ArchiveRead, name: string): SessionCache {
-  let cache = archive.toolSections.get(name)
-  if (!cache) {
-    const stored = archive.tool(name)
-    if ('reason' in stored) throw new ArchiveDeclined(stored.reason)
-    archive.toolSections.set(name, cache = stored)
+// A tool the archive cannot answer yet (not stepped since a price, zone or parse change, or never
+// stored) reads its own stored sessions, as a tool outside the set does; Claude still reads the archive.
+async function archivedTool(archive: ArchiveRead, name: string, scope: CacheLoadScope | undefined): Promise<SessionCache> {
+  const held = archive.toolSections.get(name)
+  if (held) return held
+  const stored = archive.tool(name)
+  if ('reason' in stored) {
+    archive.toolFallbacks.set(name, stored.reason)
+    return loadHeldProvider(name, scope)
   }
-  return cache
+  archive.toolSections.set(name, stored)
+  return stored
 }
 
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
@@ -8064,7 +8070,7 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
     const providers = providerFilter && providerFilter !== 'all' ? [providerFilter] : (await getAllProviders()).map(p => p.name)
     const scope = dateRange ? withinLoadWindow(monthScopeForRange(dateRange.start, dateRange.end)) : undefined
     const others = new Map(await Promise.all(providers.filter(name => !archive.cache.providers[name])
-      .map(async name => [name, ARCHIVED_TOOLS.has(name) ? archivedTool(archive, name) : await loadHeldProvider(name, scope)] as const)))
+      .map(async name => [name, ARCHIVED_TOOLS.has(name) ? await archivedTool(archive, name, scope) : await loadHeldProvider(name, scope)] as const)))
     return runParse('', archive.cache, dateRange, providerFilter, { archive, others, burstSig: '', parseStartedAt })
   }
   const claudeDiscoveryRoots = await getClaudeConfigDirs()

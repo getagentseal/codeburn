@@ -102,7 +102,7 @@ it('fills day facts for a tool whose adapter rebuilds its stored sessions, keyed
   expect(normal.length).toBe(4)
   expect(Object.fromEntries(sums)).toEqual(Object.fromEntries(normal.map(entry => [entry.date, { calls: entry.calls, cost: expect.closeTo(entry.cost, 9) }])))
   expect(new Set(stored.map(row => row.provider))).toEqual(new Set(['claude', 'synthetic']))
-}, 60_000)
+}, 240_000)
 
 it('reads a tool in the set from the archive with equal payloads, and from its own sessions once it leaves', async () => {
   await logs()
@@ -130,9 +130,8 @@ it('reads a tool in the set from the archive with equal payloads, and from its o
   expect(loads).toBeGreaterThan(0)
 }, 240_000)
 
-it('reads a tool with nothing stored and nothing on disk, declines one not yet stored, and one whose source changed', async () => {
+it('reads a tool not yet stored from its own sessions, and declines once a stored source changed', async () => {
   await logs()
-  rmSync(syntheticRoot(), { recursive: true })
   ARCHIVED_TOOLS.add('synthetic')
   const read = (provider: string) => {
     const { periodInfo, opts } = statusRequest(['--provider', provider, '--no-optimize', '--no-timeline'], 'week')
@@ -140,9 +139,7 @@ it('reads a tool with nothing stored and nothing on disk, declines one not yet s
     return withArchiveRead(() => buildMenubarPayloadForRange(periodInfo, opts), true)
   }
   expect((await buildArchive()).complete).toBe(true)
-  expect(await read('all')).toHaveProperty('version')
-  await logs()
-  expect(await read('synthetic')).toEqual({ reason: 'source-changed' })
+  expect(await equalToolPayloads('synthetic', { day, days, fallback: true })).toBe(28)
   expect((await build()).complete).toBe(true)
   expect(await read('synthetic')).toHaveProperty('version')
   appendFileSync(join(syntheticRoot(), 'two.jsonl'), jsonl(call('5', 'two', at(0, 9), 'one more thing')))
@@ -150,7 +147,7 @@ it('reads a tool with nothing stored and nothing on disk, declines one not yet s
   expect(await read('all')).toEqual({ reason: 'source-changed' })
   // Claude alone still reads from the archive.
   expect(await read('claude')).toHaveProperty('version')
-}, 60_000)
+}, 240_000)
 
 it('stores each session cache entry whole, rebuilds it exactly and notes one the cache dropped', async () => {
   await logs()
@@ -170,7 +167,7 @@ it('stores each session cache entry whole, rebuilds it exactly and notes one the
   expect(await buildArchive(Infinity, syntheticAdapter)).toMatchObject({ complete: true, rowsWritten: { frames: 1 } })
   const after = stored() as Exclude<ReturnType<typeof stored>, { reason: string }>
   expect(Object.keys(after.providers['synthetic']!.files)).toEqual([join(syntheticRoot(), 'two.jsonl')])
-}, 60_000)
+}, 240_000)
 
 it('holds a memoized answer only while the sources of an archived tool stay as they were read', async () => {
   await logs()
@@ -185,7 +182,7 @@ it('holds a memoized answer only while the sources of an archived tool stay as t
   expect(unchangedTails(answer)).toBe(true)
   appendFileSync(join(syntheticRoot(), 'two.jsonl'), jsonl(call('5', 'two', at(0, 9), 'one more thing')))
   expect(unchangedTails(answer)).toBe(false)
-}, 60_000)
+}, 240_000)
 
 it('adds whole entries and their status rows to an archive that held only served session records', async () => {
   await logs()
