@@ -2,9 +2,9 @@ import { behavioralCallCount, behavioralCallWeight } from '../behavioral-weight.
 import { EDIT_TOOLS } from '../classifier.js'
 import { modelRowKey } from '../models.js'
 import { callBillableOutputTokens, costBasisSums, sessionBillableOutput, type CostBasisSums } from '../session-output.js'
-import type { BranchFacts, ClassifiedTurn, PrFacts, RunFacts, SessionFacts, SessionSummary } from '../types.js'
+import type { BranchFacts, ClassifiedTurn, PrFacts, RunFacts, RunPrSignals, SessionFacts, SessionSummary } from '../types.js'
 import { matchesCorrection } from '../workflow-insights.js'
-import { callCommands, ghPrCommands, pushes } from '../pr-signals.js'
+import { callCommands, ghPrCommands, isCommit, prNumbersIn, pushes, readPrNumbers, readsCode } from '../pr-signals.js'
 import { dateKey } from '../day-aggregator.js'
 
 type Savings = SessionFacts['savings']
@@ -37,18 +37,59 @@ function emptySavings(): NonNullable<Savings> {
 
 function prFacts(turns: ClassifiedTurn[]): PrFacts | undefined {
   const pr: PrFacts = {}
+  const urls = new Set<string>()
   for (const turn of turns) {
     if (turn.prRefs?.length) pr.refs = true
+    for (const url of turn.prRefs ?? []) urls.add(url)
     if (!pr.cmds && turn.assistantCalls.some(call => callCommands(call).some(cmd => pushes(cmd).length || ghPrCommands(cmd).length))) pr.cmds = true
   }
+  if (urls.size) pr.urls = [...urls].sort()
   return Object.keys(pr).length ? pr : undefined
+}
+
+const STATE_VERBS = new Set(['merge', 'close', 'ready', 'reopen'])
+
+/// The PR signals of a run's turns, as the subagent fold and the push and state
+/// scan read them from decoded turns.
+function runSignals(turns: ClassifiedTurn[]): RunPrSignals {
+  const signals: RunPrSignals = { models: {}, categories: {} }
+  const readPrs = new Set<number>()
+  const prNumbers = new Set<number>()
+  for (const turn of turns) {
+    let cost = 0
+    for (const call of turn.assistantCalls) {
+      cost += call.costUSD
+      if (call.model) signals.models[call.model] = (signals.models[call.model] ?? 0) + call.costUSD
+      const commands = callCommands(call)
+      if (!commands.length) continue
+      const ms = Date.parse(call.timestamp)
+      for (const cmd of commands) {
+        for (const branches of pushes(cmd)) (signals.pushes ??= []).push({ ms: Number.isNaN(ms) ? null : ms, branches })
+        if (!Number.isNaN(ms)) {
+          for (const g of ghPrCommands(cmd)) {
+            if (STATE_VERBS.has(g.verb) && g.number !== undefined) {
+              (signals.events ??= []).push({ ms, number: g.number, ...(g.repo ? { repo: g.repo } : {}), verb: g.verb as 'merge' })
+            }
+          }
+        }
+        if (isCommit(cmd)) signals.committed = true
+        if (readsCode(cmd)) signals.reads = true
+        for (const n of readPrNumbers(cmd)) readPrs.add(n)
+        for (const n of prNumbersIn(cmd)) prNumbers.add(n)
+      }
+    }
+    if (turn.category) signals.categories[turn.category] = (signals.categories[turn.category] ?? 0) + cost
+  }
+  if (readPrs.size) signals.readPrs = [...readPrs]
+  if (prNumbers.size) signals.prNumbers = [...prNumbers]
+  return signals
 }
 
 function partFacts(session: SessionSummary): PartFacts {
   const facts: PartFacts = {
     output: sessionBillableOutput(session), basis: costBasisSums([]), prompts: 0, corrections: 0, files: Object.create(null),
     start: session.turns[0]?.timestamp, branches: [],
-    run: { firstTs: session.firstTimestamp, lastTs: session.lastTimestamp, cost: 0, calls: 0 },
+    run: { firstTs: session.firstTimestamp, lastTs: session.lastTimestamp, cost: 0, calls: 0, signals: runSignals(session.turns) },
   }
   let branch: string | null = null
   for (const turn of session.turns) {
@@ -110,6 +151,7 @@ function addBranches(into: BranchFacts[], from: BranchFacts[] | undefined) {
 function addPr(into: PrFacts, from: PrFacts | undefined) {
   if (from?.refs) into.refs = true
   if (from?.cmds) into.cmds = true
+  if (from?.urls) into.urls = [...new Set([...into.urls ?? [], ...from.urls])].sort()
 }
 
 /// Splits a source's session by the day and folder of its calls. `cwds` holds

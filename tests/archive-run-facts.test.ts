@@ -27,9 +27,10 @@ function expectedFacts(session: SessionSummary) {
   const calls = session.turns.flatMap(turn => turn.assistantCalls)
   const cmds = calls.some(call => callCommands(call).some(cmd => pushes(cmd).length || ghPrCommands(cmd).length))
   const refs = session.turns.some(turn => turn.prRefs?.length)
+  const urls = [...new Set(session.turns.flatMap(turn => turn.prRefs ?? []))].sort()
   return {
     branches, cost: calls.reduce((sum, call) => sum + call.costUSD, 0), calls: calls.reduce((sum, call) => sum + behavioralCallWeight(call), 0),
-    pr: { ...(refs ? { refs: true } : {}), ...(cmds ? { cmds: true } : {}) },
+    pr: { ...(refs ? { refs: true } : {}), ...(cmds ? { cmds: true } : {}), ...(urls.length ? { urls } : {}) },
   }
 }
 
@@ -77,5 +78,7 @@ it('keeps branch spend, PR signals and run spans on each stored session run', as
   expect([...new Set(branched.runs!.map(run => day(run.firstTs)))]).toEqual([at(3, 9), at(2, 9), at(1, 9)].map(day))
   expect(branched.runs![0]).toMatchObject({ firstTs: at(3, 9, 1), lastTs: at(3, 10, 2), calls: 3 })
   expect(branched.branches!.map(entry => entry.branch)).toEqual([null, 'main', 'fix/x'])
-  expect(branched.pr).toEqual({ refs: true, cmds: true })
+  expect(branched.runs!.flatMap(run => run.signals?.pushes ?? [])).toEqual([{ ms: Date.parse(at(2, 9, 1)), branches: ['fix/x'] }])
+  expect(branched.runs!.every(run => run.signals && Object.keys(run.signals.models).length === 1)).toBe(true)
+  expect(branched.pr).toEqual({ refs: true, cmds: true, urls: ['https://github.com/example/demo/pull/9'] })
 })
