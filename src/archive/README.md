@@ -115,7 +115,8 @@ Version 4 moves file fields into cursors and adds translator checkpoints.
 Version 5 moves compressed bytes into the frame file. Version 6 adds call
 weights in place; existing calls weigh one. Version 7 adds the origin
 columns below in place, empty until a replay fills them. Version 8 adds the
-detail tables and columns below the same way. A layout migration
+detail tables and columns below the same way. Version 9 adds `accounts`,
+filled by the next build without reading logs again. A layout migration
 alone need not change derived data.
 
 Bump the adapter's filter version for filtering changes and translator
@@ -175,7 +176,7 @@ captured: `captures` says so and `stats` prints "not captured".
 
 Each call records where it came from and who paid, as far as the log says.
 `archive origin` sums counted calls and cost per month by surface, billing
-and account.
+and account, and names each account by its email where known.
 
 | Column | Claude | Other tools |
 | --- | --- | --- |
@@ -191,6 +192,15 @@ identity mark has no account.
 Claude Code on the web, claude.ai chat and programs calling the API directly
 leave no local log. Account labels are not stored here; the identity log
 holds them.
+
+`accounts` holds one row per account seen in `calls`: its email and first
+and last call time. Each build reads the email from the identity log's
+`email` field and from the `oauthAccount` of each config folder's
+`.claude.json`, the files `claude-identity.ts` already reads, and keeps an
+email it learned after the account signs out. An account no source names has
+a null email and shows by its hash. The email lives only in this table, never
+in archived lines, and no sync, share, telemetry or export path reads the
+archive.
 
 ## Claude details
 
