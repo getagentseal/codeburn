@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
@@ -86,10 +86,11 @@ export function validateSnapshot(db: DatabaseSync, path: string, schemaName: 'ma
 export function keepPrivate(path: string) {
   const folder = dirname(path)
   mkdirSync(folder, { recursive: true, mode: 0o700 })
-  chmodSync(folder, 0o700)
-  closeSync(openSync(path, 'a', 0o600))
-  for (const file of [path, path + '-wal', path + '-shm', path + '-journal', path + '.frames']) {
-    if (existsSync(file)) chmodSync(file, 0o600)
+  if (!existsSync(path)) closeSync(openSync(path, 'a', 0o600))
+  // A chmod moves ctime, which the serve helper reads as an archive change; only touch a looser file.
+  for (const [file, mode] of [[folder, 0o700], [path, 0o600], [path + '-wal', 0o600], [path + '-shm', 0o600], [path + '-journal', 0o600], [path + '.frames', 0o600]] as const) {
+    const info = statSync(file, { throwIfNoEntry: false })
+    if (info && (info.mode & 0o777) !== mode) chmodSync(file, mode)
   }
 }
 
