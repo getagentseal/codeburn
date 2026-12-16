@@ -447,6 +447,10 @@ export type SessionFacts = {
   corrections: number
   firstEditMs: number | null
   files: Record<string, number>
+  /// When the first turn in the period was asked, which can be the day before its calls.
+  start?: string
+  /// Cost, requests and savings per local day of the session's calls.
+  days: Record<string, { cost: number; calls: number; savingsUSD: number }>
   savings?: {
     total: number
     calls: number

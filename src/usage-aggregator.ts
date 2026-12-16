@@ -12,8 +12,8 @@ import { loadPlugins, pluginPayloadSections } from './plugins/loader.js'
 import { buildLiveSessions, collectLiveSessions } from './live-sessions.js'
 import { claude, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { stat } from 'node:fs/promises'
-import { addDay, rangeTurnFacts, type StatusDay } from './archive/status-days.js'
-import { emptyEntry, aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKeyInTz } from './day-aggregator.js'
+import { addDay, rangeTurnFacts, statusDay, type StatusDay } from './archive/status-days.js'
+import { emptyEntry, emptySlice, aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKey, dateKeyInTz } from './day-aggregator.js'
 import { aggregateModelEfficiency, buildRetryTax, finishModelEfficiency, type MutableModelEfficiency } from './model-efficiency.js'
 import { aggregateModels } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes, type ModelTaskTurns } from './telemetry-snapshot.js'
@@ -23,7 +23,7 @@ import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisSharesOf, costBasisSums, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider } from './session-output.js'
 import { getDateRange } from './cli-date.js'
 import { activityStreak } from './streak.js'
-import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
+import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, projectDayKey, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory, extendGranularHistory } from './granular-history.js'
 import { captureDays, type ShadowCapture } from './shadow/capture.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
@@ -266,6 +266,61 @@ function includeArchiveDays(live: DailyEntry[], archive?: StatusDay[]): DailyEnt
     days.set(day.date, day)
   }
   return [...days.values()].sort((a, b) => a.date.localeCompare(b.date))
+}
+
+/// Claude's project rows on archived days, from the period's sessions: the folder
+/// rule depends on which folders the period holds, while stored day facts placed
+/// each source's folders once for its whole log.
+function withSessionProjects(days: StatusDay[] | undefined, projects: ProjectSummary[], range: DateRange): void {
+  const claude = projects.flatMap(project => {
+    const sessions = project.sessions.filter(session => inferSessionProvider(session) === 'claude')
+    return sessions.length ? [{ ...project, sessions }] : []
+  })
+  if (!days?.length || !claude.some(project => project.sessions.some(session => session.archive))) return
+  const from = toDateString(range.start)
+  const to = toDateString(range.end)
+  const withTurns = claude.flatMap(project => {
+    const sessions = project.sessions.filter(session => !session.archive)
+    return sessions.length ? [{ ...project, sessions }] : []
+  })
+  const fresh = aggregateProjectsIntoDays(filterProjectsByDays(withTurns, new Set(days.map(day => day.date))))
+  const rows = new Map(fresh.map(day => [day.date, day.projects ?? {}]))
+  // A turn asked before midnight anchors its turn facts on the earlier day, which the session path keeps as an empty day.
+  const asked = new Set(fresh.map(day => day.date))
+  const row = (date: string, project: string, path: string) => {
+    const held = rows.get(date) ?? {}
+    rows.set(date, held)
+    const key = projectDayKey(project, path)
+    if (!Object.hasOwn(held, key)) {
+      const originKey = projectOriginKey(path)
+      Object.defineProperty(held, key, { enumerable: true, writable: true, configurable: true,
+        value: { cost: 0, calls: 0, savingsUSD: 0, sessions: 0, ...(path ? { path } : {}), ...(originKey ? { originKey } : {}) } })
+    }
+    return held[key]!
+  }
+  for (const project of claude) for (const session of project.sessions) {
+    const inRange = Object.entries(session.archive?.days ?? {}).filter(([date]) => date >= from && date <= to).sort(([a], [b]) => a.localeCompare(b))
+    if (!inRange.length) continue
+    if (session.archive!.start) asked.add(dateKey(session.archive!.start))
+    row(inRange[0]![0], session.project, project.projectPath).sessions += 1
+    for (const [date, totals] of inRange) {
+      const into = row(date, session.project, project.projectPath)
+      into.cost += totals.cost
+      into.calls += totals.calls
+      into.savingsUSD += totals.savingsUSD
+    }
+  }
+  for (const day of days) {
+    day.projects = rows.get(day.date) ?? {}
+    if (day.providers.claude) day.providers.claude.projects = structuredClone(day.projects)
+  }
+  for (const date of asked) {
+    if (date >= from) continue
+    const day = statusDay(emptyEntry(date))
+    day.providers.claude = emptySlice()
+    days.push(day)
+  }
+  days.sort((a, b) => a.date.localeCompare(b.date))
 }
 
 async function hydrateCache(): Promise<DailyCache> {
@@ -1054,6 +1109,8 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
     // here made a first hover deserialize the entire multi-gigabyte cache even
     // though the returned payload contains only `pf`.
     const rawProv = fp(await parseAllSessions(isTodayOnly ? todayRange : periodInfo.range, pf))
+    withSessionProjects(archive, rawProv, isTodayOnly ? todayRange : periodInfo.range)
+    if (todayArchive !== archive) withSessionProjects(todayArchive, rawProv, todayRange)
     freshProviderDays = liveDaysFor(rawProv, archive)
     todayAllDays = rangeEndStr >= todayStr
       ? todaySlice(rawProv)

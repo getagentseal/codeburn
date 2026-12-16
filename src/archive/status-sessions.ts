@@ -4,6 +4,7 @@ import { modelRowKey } from '../models.js'
 import { callBillableOutputTokens, costBasisSums, sessionBillableOutput, type CostBasisSums } from '../session-output.js'
 import type { ClassifiedTurn, SessionFacts, SessionSummary } from '../types.js'
 import { matchesCorrection } from '../workflow-insights.js'
+import { dateKey } from '../day-aggregator.js'
 
 type Savings = SessionFacts['savings']
 type Stored = Omit<SessionSummary, 'turns' | 'archive'>
@@ -143,9 +144,11 @@ export function sumSlices(slices: SessionSummary[]): Omit<SessionSummary, 'turns
   const output = { total: 0, byModel: Object.create(null) as Record<string, number> }
   const basis = costBasisSums([])
   const files: Record<string, number> = Object.create(null)
+  const days: SessionFacts['days'] = Object.create(null)
   let prompts = 0
   let corrections = 0
   for (const { archive } of slices) {
+    addRecords(days, archive!.days)
     output.total += archive!.output.total
     for (const [model, tokens] of Object.entries(archive!.output.byModel)) output.byModel[model] = (output.byModel[model] ?? 0) + tokens
     addNumbers(basis.shares, archive!.basis.shares)
@@ -154,7 +157,7 @@ export function sumSlices(slices: SessionSummary[]): Omit<SessionSummary, 'turns
     prompts += archive!.prompts
     corrections += archive!.corrections
   }
-  return { ...session, archive: { output, basis, prompts, corrections, firstEditMs: null, files } }
+  return { ...session, archive: { output, basis, prompts, corrections, firstEditMs: null, files, days } }
 }
 
 function firstEditMs(start?: string, edit?: string): number | null {
@@ -174,12 +177,17 @@ export function mergeParts(parts: SessionRun[]): Omit<SessionSummary, 'turns'> &
   const output = { total: 0, byModel: Object.create(null) as Record<string, number> }
   const basis = costBasisSums([])
   const files: Record<string, number> = Object.create(null)
+  const days: SessionFacts['days'] = Object.create(null)
   let savings: Savings
   let prompts = 0
   let corrections = 0
   let sawPrompt = false
   let edit: string | undefined
-  for (const { facts } of parts) {
+  for (const { facts, session: run } of parts) {
+    const day = days[dateKey(run.firstTimestamp)] ??= { cost: 0, calls: 0, savingsUSD: 0 }
+    day.cost += run.totalCostUSD
+    day.calls += run.apiCalls
+    day.savingsUSD += run.totalSavingsUSD
     output.total += facts.output.total
     for (const [model, tokens] of Object.entries(facts.output.byModel)) output.byModel[model] = (output.byModel[model] ?? 0) + tokens
     addNumbers(basis.shares, facts.basis.shares)
@@ -213,6 +221,6 @@ export function mergeParts(parts: SessionRun[]): Omit<SessionSummary, 'turns'> &
   }
   return {
     ...session,
-    archive: { output, basis, prompts, corrections, firstEditMs: firstEditMs(head.facts.start, edit), files, savings },
+    archive: { output, basis, prompts, corrections, firstEditMs: firstEditMs(head.facts.start, edit), start: head.facts.start, files, days, savings },
   }
 }

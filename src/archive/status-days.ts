@@ -28,7 +28,7 @@ export type StatusDay = DailyEntry & {
   session?: SessionPart
 }
 
-function statusDay(day: DailyEntry): StatusDay {
+export function statusDay(day: DailyEntry): StatusDay {
   return {
     ...day, byTool: Object.create(null), byCategory: Object.create(null), byProject: Object.create(null),
     efficiency: Object.create(null), modelTasks: Object.create(null), spans: Object.create(null),
