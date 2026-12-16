@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { aggregateModels } from '../src/models-report.js'
+import { accModels, aggregateModels, finishModels, mergeModels, sessionOrder } from '../src/models-report.js'
 import { buildBreakdowns, buildPayloadProjects, buildPeriodData } from '../src/usage-aggregator.js'
 import type { ParsedApiCall, ProjectSummary, SessionSummary, TaskCategory } from '../src/types.js'
 
@@ -90,5 +90,17 @@ describe('equal values rank by name whatever the walk order', () => {
     expect(first.map(r => r.model)).toEqual(['gpt-5', 'gpt-5.5'])
     expect(first[0]!.topCategory).toBe('coding')
     expect(second).toEqual(first)
+  })
+
+  it('a merge in any order keeps the raw id and savings baseline one pass sees first', async () => {
+    const a = session('a', 'coding', [call('kimi-k3', 2, 'claude-opus-4-1')])
+    const b = session('b', 'coding', [call('k3', 1, 'claude-sonnet-4-5'), call('kimi-k3', 1, 'claude-sonnet-4-5')])
+    for (const order of [[a, b], [b, a]]) {
+      const projects = [project('/ties/first', order)]
+      const merged = mergeModels(accModels([project('/ties/first', [order[1]!])]), accModels([project('/ties/first', [order[0]!])]))
+      const rows = await finishModels(merged, sessionOrder(projects))
+      expect(rows).toEqual(await aggregateModels(projects))
+      expect(rows[0]!.model).toBe(order[0] === a ? 'kimi-k3' : 'k3')
+    }
   })
 })

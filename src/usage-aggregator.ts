@@ -2256,11 +2256,26 @@ export function mergeBreakdowns(a: BreakdownsPartial, b: BreakdownsPartial): Bre
       }
     }
   }
+  const omp = new Map<string, OmpSubagentEntry>()
+  for (const part of [a.omp, b.omp]) {
+    for (const [key, entry] of part) {
+      const into = omp.get(key)
+      if (!into) omp.set(key, { ...entry })
+      else {
+        into.calls += entry.calls
+        into.cost += entry.cost
+        into.inputTokens += entry.inputTokens
+        into.outputTokens += entry.outputTokens
+        into.cacheReadTokens += entry.cacheReadTokens
+        into.cacheWriteTokens += entry.cacheWriteTokens
+      }
+    }
+  }
   return {
     tools: counts(a.tools, b.tools),
     skills: mergeSums(a.skills, b.skills),
     subagents: mergeSums(a.subagents, b.subagents),
-    omp: mergeSums(a.omp as Map<string, OmpSubagentEntry & Record<string, number>>, b.omp as Map<string, OmpSubagentEntry & Record<string, number>>),
+    omp,
     mcp: counts(a.mcp, b.mcp),
     savingsByModel,
     savingsByProvider: mergeSums(a.savingsByProvider, b.savingsByProvider),
