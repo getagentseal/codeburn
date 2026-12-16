@@ -101,6 +101,8 @@ export class StatusProjection {
     const sharedOnly = line.blobs.length > 0 && Object.keys(line.ruleDeltas).length === 1
     let input = line.unchanged && !large ? project(line.parsed as JournalEntry)
       : large ? largeInput(raw) : project(parseJsonlLine(raw))
+    // The stored line projects to this record when it is the logged line, or when filtering left the projection as logged.
+    let stored = line.unchanged && !large
     if (!line.unchanged && !sharedOnly) {
       const filtered = large ? largeInput(line.serialized!) : project(line.parsed as JournalEntry)
       if (!input !== !filtered) {
@@ -108,8 +110,9 @@ export class StatusProjection {
         return
       }
       if (input && JSON.stringify(input) !== JSON.stringify(filtered)) input = logged(input, filtered!)
+      else stored = !large
     }
-    if (input) this.records.push(line.unchanged && !large ? position : input)
+    if (input) this.records.push(stored ? position : input)
   }
 
   finish(dropped: boolean) {

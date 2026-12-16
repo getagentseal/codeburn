@@ -110,6 +110,16 @@ it('derives the same status rows and menu bar payloads from positions as from co
   healthy()
 }, 600_000)
 
+it('points at a filtered line whose projection filtering left as logged', async () => {
+  const signed = reply('s', 10, undefined, [{ type: 'thinking', thinking: 'plan', signature: 'c2ln'.repeat(500) }, { type: 'text', text: 'done' }])
+  writeFileSync(file(), jsonl(prompt('a'), signed))
+  await buildArchive()
+  const [frame] = statuses()
+  expect(frame!.lines[1]).not.toContain('c2ln'.repeat(500))
+  expect(frame!.records).toEqual([0, 1])
+  healthy()
+})
+
 it('counts a status record that points past its frame’s lines', async () => {
   writeFileSync(file(), jsonl(prompt('a'), reply('a')))
   await buildArchive()
