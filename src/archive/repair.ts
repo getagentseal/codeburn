@@ -102,7 +102,7 @@ export function framesUnreadable(path: string, budget = CHECK_BYTES): boolean {
       bytes += Number(frame.file_bytes)
       if (bytes >= budget) break
     }
-    writeFileSync(marker, JSON.stringify({ generation, through }), { mode: 0o600 })
+    if (generation !== saved.generation || through !== saved.through) writeFileSync(marker, JSON.stringify({ generation, through }), { mode: 0o600 })
     return false
   } catch {
     return false
@@ -160,24 +160,29 @@ function confirmed(path: string, reason: BrokenReason): BrokenReason | undefined
 
 /**
  * Moves a broken archive's files into a folder beside it, so the next build
- * starts from the logs and nothing the archive held is deleted. Returns nothing
- * when the archive is whole after all, another process is repairing it, or a
- * process still holds its files open (Windows refuses the move then; the next
- * step tries again).
+ * starts from the logs and nothing the archive held is deleted. Without a
+ * suspected reason it moves only what the quick check finds. Returns nothing
+ * when the archive is whole after all, another process is repairing it, or the
+ * files cannot be moved yet (on Windows while a process holds the database
+ * open); the next step tries again.
  */
 export function setAside(path: string, suspected?: BrokenReason): SetAside | undefined {
+  if (!suspected && !brokenArchive(path)) return undefined
   const folder = dirname(path)
-  if (!existsSync(folder)) return undefined
   const lock = join(folder, 'repair.lock')
-  let fd: number
+  let fd: number | undefined
   try {
     fd = openSync(lock, 'wx', 0o600)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return undefined
     if (Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? 0) < STALE_LOCK_MS) return undefined
     // A repair that stopped midway left its lock behind.
-    try { unlinkSync(lock) } catch { return undefined }
-    try { fd = openSync(lock, 'wx', 0o600) } catch { return undefined }
+    try {
+      unlinkSync(lock)
+      fd = openSync(lock, 'wx', 0o600)
+    } catch {
+      return undefined
+    }
   }
   try {
     // Judged again under the lock: another process may have rebuilt the archive meanwhile.
@@ -185,20 +190,20 @@ export function setAside(path: string, suspected?: BrokenReason): SetAside | und
     if (!reason) return undefined
     const keptAs = `broken-${new Date().toISOString().replace(/[:.]/g, '-')}`
     const target = join(folder, keptAs)
-    mkdirSync(target, { mode: 0o700 })
     // The WAL goes first: a WAL left beside a new database would be read into it. On
     // Windows a file SQLite holds open cannot be moved, so a reader still holding the
     // archive stops the move before anything has moved.
     const files = [path + '-wal', path + '-shm', path + '-journal', path, ...frameFiles(path)].filter(file => existsSync(file))
     let moved = 0
     try {
+      mkdirSync(target, { mode: 0o700 })
       for (const file of files) {
         renameSync(file, join(target, basename(file)))
         moved++
       }
     } catch (error) {
       if (moved) throw error
-      rmdirSync(target)
+      try { rmdirSync(target) } catch { /* never made */ }
       return undefined
     }
     writeFileSync(join(target, 'reason.txt'), reason + '\n', { mode: 0o600 })

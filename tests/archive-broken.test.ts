@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { appendFileSync, chmodSync, closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
@@ -144,4 +144,40 @@ it.each(['a truncated database', 'a database with a wrong header'])('removes %s 
   expect(removed.status, removed.stderr).toBe(0)
   expect(JSON.parse(removed.stdout)).toMatchObject({ removed: true })
   expect(existsSync(dirname(archivePath()))).toBe(false)
+})
+
+// A folder that refuses changes stands in for Windows, where a file another process holds open cannot be moved or deleted.
+it('leaves a broken archive in place while its files cannot be moved, and moves it on the next step', async () => {
+  await loadPricing()
+  writeLogs()
+  expect((await buildArchive()).complete).toBe(true)
+  breaks['a database with a wrong header']![0]()
+  const folder = dirname(archivePath())
+  const before = hashes(folder, archiveFiles())
+  chmodSync(folder, 0o500)
+  try {
+    await expect(buildArchive()).rejects.toThrow(/not a database/)
+  } finally { chmodSync(folder, 0o700) }
+  expect(asideFolders()).toEqual([])
+  expect(hashes(folder, archiveFiles())).toEqual(before)
+  expect(await buildArchive()).toMatchObject({ complete: true, setAside: { reason: 'not-a-database' } })
+  expectClean(dirname(file()))
+})
+
+it('removes nothing while the archive folder cannot be moved away, then removes all of it', async () => {
+  await loadPricing()
+  writeLogs()
+  expect((await buildArchive()).complete).toBe(true)
+  const folder = dirname(archivePath())
+  const before = hashes(folder, readdirSync(folder))
+  chmodSync(dirname(folder), 0o500)
+  let refused
+  try {
+    refused = cli('archive', 'remove', '--format', 'json')
+  } finally { chmodSync(dirname(folder), 0o700) }
+  expect(refused.status).toBe(1)
+  expect(refused.stderr).toMatch(/in use/)
+  expect(hashes(folder, readdirSync(folder))).toEqual(before)
+  expect(cli('archive', 'remove', '--format', 'json').status).toBe(0)
+  expect(existsSync(folder)).toBe(false)
 })
