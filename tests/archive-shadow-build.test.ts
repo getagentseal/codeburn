@@ -9,7 +9,7 @@ import { archivePath, openWriter, readSnapshot } from '../src/archive/database.j
 import { verify } from '../src/archive/verify.js'
 import { getConfigDir } from '../src/config.js'
 import { scheduleBuild, stopBuild } from '../src/shadow/build.js'
-import { readShadowStatus } from '../src/shadow/stats.js'
+import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
@@ -19,8 +19,8 @@ beforeEach(() => {
   return stopBuild
 })
 
-function step() {
-  return promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/shadow/build-child.ts'])
+function step(...args: string[]) {
+  return promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/shadow/build-child.ts', ...args])
 }
 
 it('groups calls by the configured timezone before the first status request', async () => {
@@ -124,4 +124,20 @@ it('keeps catch-up mode when an error leaves healthy work pending', async () => 
   }
   await buildArchive(0, adapter, (_progress, remained) => { workRemained = remained })
   expect(workRemained).toBe(true)
+})
+
+it('waits the step interval unless a declined read asks for a prompt step', async () => {
+  writeFileSync(file(), jsonl(reply('one')))
+  await step()
+  const built = readShadowStatus().lastBuild!
+  // The last build finished two minutes ago, inside the default five-minute interval.
+  recordBuild({ ...built, time: new Date(Date.now() - 120_000).toISOString() })
+  const waiting = readShadowStatus().lastBuild
+  appendFileSync(file(), jsonl(reply('two')))
+  await step()
+  expect(readShadowStatus().lastBuild).toEqual(waiting)
+  await step('--prompt')
+  expect(readShadowStatus().lastBuild).toMatchObject({ complete: true, filesRead: 1 })
+  expect(readSnapshot(archivePath(), db => db.prepare('SELECT event_id FROM calls ORDER BY event_id').all()))
+    .toEqual([{ event_id: 'one' }, { event_id: 'two' }])
 })
