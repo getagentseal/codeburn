@@ -17,7 +17,9 @@ const provider = ['--provider', 'claude']
 it('keeps archive hidden and avoids archive state on the existing CLI', () => {
   const help = cli('--help')
   expect(help.status).toBe(0)
-  expect(help.stdout).not.toContain('archive')
+  // history-archive is the user's on/off switch; the archive command itself stays unlisted.
+  expect(help.stdout).not.toMatch(/^\s+archive\b/m)
+  expect(help.stdout).toContain('history-archive')
   expect(cli('--version').status).toBe(0)
   expect(existsSync(join(process.env.CODEBURN_CACHE_DIR!, 'archive'))).toBe(false)
 })
