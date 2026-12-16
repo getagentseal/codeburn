@@ -400,8 +400,9 @@ function allowed(args: string[]): boolean {
 }
 
 /// A menu bar status the archive sums from day facts (see main.ts).
-function turnlessShape(args: string[]): boolean {
-  return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json' && readServeOption(args, '--provider') === 'claude'
+export function turnlessShape(args: string[]): boolean {
+  const provider = readServeOption(args, '--provider') ?? 'all'
+  return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json' && (provider === 'all' || provider === 'claude')
     && args.includes('--no-timeline') && args.includes('--no-optimize')
     && !['--project', '--exclude', '--claude-config-source', '--days'].some(flag => readServeOption(args, flag) !== undefined)
 }

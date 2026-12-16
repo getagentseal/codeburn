@@ -1325,14 +1325,14 @@ program
     if (shadow.normal) shadow.read = { reason: 'normal-path' }
     else if (shadow.readFallback) shadow.read = { reason: shadow.readFallback }
     else if (opts.provider !== 'all' && opts.provider !== 'claude') shadow.read = { reason: 'unsupported-provider' }
-    else if (opts.scope === 'combined') shadow.read = { reason: 'combined' }
     else if (opts.format === 'terminal') shadow.read = { reason: 'terminal' }
     else if (opts.format === 'menubar-json' && opts.optimize !== false) shadow.read = { reason: 'optimize' }
     else if (opts.format === 'menubar-json' && statusSelection(opts).periodInfo.range.end > getDateRange('today').range.end) {
       shadow.read = { reason: 'moving-day' }
     } else {
-      const turnless = opts.format === 'menubar-json' && opts.provider === 'claude' && opts.timeline === false
-        && !opts.claudeConfigSource && !opts.days && !opts.project.length && !opts.exclude.length && !await multipleIdentities()
+      // A config scope or a day list is read from the archive's turns.
+      const turnless = opts.format === 'menubar-json' && opts.timeline === false
+        && !opts.claudeConfigSource && !opts.days && !opts.project.length && !opts.exclude.length
       const result = await withArchiveRead(() => renderStatus(opts), turnless)
       shadow.read = result
       if ('version' in result) return

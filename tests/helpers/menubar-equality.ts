@@ -2,8 +2,9 @@ import { expect, vi } from 'vitest'
 import { buildArchive } from '../../src/archive/build.js'
 import { getDateRange, parseDayFlag, parseDaysFlag } from '../../src/cli-date.js'
 import { loadPricing } from '../../src/models.js'
-import { withArchiveRead } from '../../src/parser.js'
+import { clearSessionCache, withArchiveRead } from '../../src/parser.js'
 import { claudeConfigSourceId } from '../../src/providers/claude.js'
+import { turnlessShape } from '../../src/serve.js'
 import { buildMenubarPayloadForRange, type AggregateOpts } from '../../src/usage-aggregator.js'
 import { carryDay, menubarSessions } from '../fixtures/archive.js'
 
@@ -58,13 +59,18 @@ export function rounded(value: unknown): unknown {
   return value
 }
 
+/// Whether the status command sums this argv from day facts, as main.ts and serve.ts decide.
+export const turnless = (argv: string[]) => turnlessShape(['status', '--format', 'menubar-json', ...argv])
+
 /// The normal payload and the archive payload for one request, both at the same frozen instant.
 export async function payloadPair(argv: string[], period: Period = 'today', now = Date.now()) {
   vi.useFakeTimers({ now, toFake: ['Date'] })
   try {
     const { periodInfo, opts } = statusRequest(argv, period)
+    // A fresh process answers each menu bar poll; a parse memo from an earlier request would hide an append.
+    clearSessionCache()
     const expected = await buildMenubarPayloadForRange(periodInfo, opts)
-    const actual = await withArchiveRead(() => buildMenubarPayloadForRange(periodInfo, opts), true)
+    const actual = await withArchiveRead(() => buildMenubarPayloadForRange(periodInfo, opts), turnless(argv))
     if ('reason' in actual) throw new Error(`archive read declined: ${actual.reason}`)
     return { expected: rounded(expected), actual: rounded(actual.value) }
   } finally {
