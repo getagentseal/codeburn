@@ -84,6 +84,15 @@ it('reports a real difference on the day before the last step started', () => {
   })
 })
 
+it('skips a carried product day instead of reporting it as a difference', () => {
+  vi.setSystemTime(new Date('2020-01-03T00:00:01Z'))
+  seed([first.date, '2020-01-02'])
+  compareStatus({ ...range, productDays: [{ ...first, calls: 2, carried: true }, { ...first, date: '2020-01-02' }] })
+  expect(readShadowStatus()).toMatchObject({
+    daysCompared: 1, mismatches: 0, daysSkippedByReason: { 'product-carried': 1 },
+  })
+})
+
 it('keeps days moving while the helper is off until another step commits', async () => {
   vi.setSystemTime(new Date('2020-01-01T10:00:00Z'))
   const productDays = ['2020-01-01', '2020-01-02', '2020-01-03', '2020-01-04'].map(date => ({ date, calls: 1, cost: 0 }))

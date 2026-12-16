@@ -29,10 +29,10 @@ export function captureDays(
   else if (!complete) skipReason = 'product-incomplete'
 
   const productDays: ShadowDay[] = []
-  for (const { date, providers } of days) {
+  for (const { date, providers, carried } of days) {
     if (!providers.claude) continue
     const { calls, cost, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = providers.claude
-    productDays.push({ date, calls, cost, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens })
+    productDays.push({ date, calls, cost, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, ...(carried ? { carried } : {}) })
   }
   return { productDays, from, to, selected: opts.daysSelection?.days, skipReason }
 }

@@ -6,7 +6,7 @@ import { recordComparison } from './stats.js'
 
 const fields = ['calls', 'cost', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const
 type Field = typeof fields[number]
-export type ShadowDay = Pick<ProviderDaySlice, Field> & { date: string }
+export type ShadowDay = Pick<ProviderDaySlice, Field> & { date: string; carried?: true }
 
 export type ShadowSample = {
   productDays: ShadowDay[]
@@ -39,13 +39,16 @@ export function compareStatus({ productDays, from, to, selected, skipReason }: S
   const globalSkip = skipReason ?? stored.skipReason
   for (const date of dates) {
     if (date < from || date > to || (selected && !selected.has(date)) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
-    const reason = globalSkip ?? (stored.ranges ? dayCoverage(stored.ranges, date, true).skipReason : undefined)
+    const right = product.get(date)
+    // A carried day keeps a total saved by an earlier generation (expired logs or
+    // older accounting) that no surviving source can reproduce.
+    const reason = globalSkip ?? (right?.carried ? 'product-carried' : undefined)
+      ?? (stored.ranges ? dayCoverage(stored.ranges, date, true).skipReason : undefined)
     if (reason) {
       skipped[reason] = (skipped[reason] ?? 0) + 1
       continue
     }
     const left = archive.get(date)
-    const right = product.get(date)
     const dayMismatches: ShadowMismatch[] = []
     let invalid = false
     for (const field of fields) {
