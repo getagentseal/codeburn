@@ -2354,6 +2354,8 @@ function shortModelName(model: string, seen: Set<string>): string {
 // instead, so every thread prices a call exactly as the main thread would.
 export type PricingSnapshot = {
   pricing: Map<string, ModelCosts>
+  /// Gap-fill rows, which a live price list's tiered-only rows extend.
+  fallback?: Map<string, ModelCosts>
   aliases: Record<string, string>
   priceOverrides: Record<string, PriceOverrideRates>
   localModelSavings: Record<string, string>
@@ -2365,6 +2367,7 @@ export type PricingSnapshot = {
 export function snapshotPricingState(): PricingSnapshot {
   return {
     pricing: pricingCache,
+    fallback: fallbackCosts,
     aliases: userAliases,
     priceOverrides: userPriceOverridesConfig,
     localModelSavings: userLocalModelSavings,
@@ -2376,9 +2379,12 @@ export function snapshotPricingState(): PricingSnapshot {
 
 export function restorePricingState(snapshot: PricingSnapshot): void {
   pricingCache = snapshot.pricing
+  if (snapshot.fallback) fallbackCosts = snapshot.fallback
   sortedPricingKeys = null
   lowercasePricingIndex = null
   knownNamespaces = null
+  shortNameMemo.clear()
+  priceMemo.clear()
   setModelAliases(snapshot.aliases)
   setPriceOverrides(snapshot.priceOverrides)
   setLocalModelSavings(snapshot.localModelSavings)

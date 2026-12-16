@@ -10,9 +10,8 @@ type WorkerReply = { kind: 'too-large' } | { data: Uint8Array }
 type WorkerState = { worker: Worker; pending?: (result: WorkerReply | Error) => void; error?: Error; close: () => void }
 
 function startWorker(provider: string): Worker {
-  // Every thread loads the same bundled prices. Only config overrides vary.
-  const { pricing: _, ...workerData } = snapshotPricingState()
-  const options = { workerData: { ...workerData, provider }, resourceLimits: { maxYoungGenerationSizeMb: 2 } }
+  // Workers price with the main thread's price list, so a call costs the same whichever thread read it.
+  const options = { workerData: { ...snapshotPricingState(), provider }, resourceLimits: { maxYoungGenerationSizeMb: 2 } }
   if (import.meta.url.endsWith('.ts')) {
     const entry = new URL('./worker.ts', import.meta.url)
     return new Worker(`import('tsx/esm/api').then(tsx => tsx.tsImport(${JSON.stringify(entry.href)}, ${JSON.stringify(import.meta.url)}))`, {
