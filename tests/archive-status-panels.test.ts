@@ -1,0 +1,57 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import { buildArchive } from '../src/archive/build.js'
+import { getDateRange } from '../src/cli-date.js'
+import { loadPricing } from '../src/models.js'
+import { withArchiveRead } from '../src/parser.js'
+import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
+import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+
+const file = archiveFixture()
+const options = { optimize: false, timeline: false, pullRequests: false }
+
+function at(daysAgo: number, hour: number, minute = 0) {
+  const date = new Date()
+  date.setDate(date.getDate() - daysAgo)
+  date.setHours(hour, minute, 0, 0)
+  return date.toISOString()
+}
+
+function rounded(value: unknown): unknown {
+  if (typeof value === 'number') return Number.isInteger(value) ? value : Number(value.toPrecision(12))
+  if (Array.isArray(value)) return value.map(rounded)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'generated' && key !== 'liveSessions')
+      .map(([key, inner]) => [key, rounded(inner)]))
+  }
+  return value
+}
+
+type Options = Parameters<typeof buildMenubarPayloadForRange>[1]
+async function payloads(info: ReturnType<typeof getDateRange>, extra: Options) {
+  await loadPricing()
+  expect((await buildArchive()).complete).toBe(true)
+  const opts = { ...options, ...extra }
+  const expected = await buildMenubarPayloadForRange(info, opts)
+  const actual = await withArchiveRead(() => buildMenubarPayloadForRange(info, opts), true)
+  if ('reason' in actual) throw new Error(actual.reason)
+  return { expected: rounded(expected), actual: rounded(actual.value) }
+}
+
+const line = (entry: Record<string, unknown>, cwd: string) => ({ ...entry, cwd })
+const said = (uuid: string, text: string, time: string, cwd: string) =>
+  line({ ...prompt(uuid, time), message: { role: 'user', content: text } }, cwd)
+
+it('places provider-all project rows by the folders the period holds', async () => {
+  const app = join(process.env.HOME!, 'work', 'app')
+  const other = join(process.env.HOME!, 'work', 'other')
+  for (const dir of [join(app, 'sub'), join(other, '.git')]) mkdirSync(dir, { recursive: true })
+  writeFileSync(file(), jsonl(
+    said('a', 'first here', at(12, 10), other), line(reply('a1', 8, at(12, 10, 1)), other),
+    said('b', 'into app', at(5, 10), app), line(reply('b1', 9, at(5, 10, 1)), app),
+    said('c', 'into sub', at(0, 0, 10), join(app, 'sub')), line(reply('c1', 10, at(0, 0, 11)), join(app, 'sub')),
+  ))
+  const { expected, actual } = await payloads(getDateRange('week'), { provider: 'all' })
+  expect(actual).toEqual(expected)
+})

@@ -1082,11 +1082,14 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
       const raw = fp(await parseAllSessions(todayRange, 'all', { includeAggregateOnly: true }))
       liveProjects = raw
       scanRange = todayRange
+      withSessionProjects(todayArchive, raw, todayRange)
       const todayDays = liveDaysFor(raw, todayArchive)
       todayAllDays = todayDays.filter(d => d.date === todayStr)
       if (archive) liveDays = todayDays
     } else {
       const raw = fp(await parseAllSessions(periodInfo.range, 'all', { includeAggregateOnly: true }))
+      withSessionProjects(archive, raw, periodInfo.range)
+      if (rangeEndStr >= todayStr && todayArchive !== archive) withSessionProjects(todayArchive, raw, todayRange)
       liveProjects = daysSelection ? filterProjectsByDays(raw, daysSelection.days) : raw
       scanRange = periodInfo.range
       // A period that reaches today contains today's turns already, so derive the
