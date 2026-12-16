@@ -57,7 +57,8 @@ function restore(fixture: Fixture) {
   try {
     const update = db.prepare('UPDATE sources SET path=$path, cursor=$cursor WHERE id=$id')
     for (const row of db.prepare('SELECT id, path, cursor FROM sources').all()) {
-      const moved = String(row.path).replace(fixture.home, process.env.HOME!)
+      // The fixtures were built on a POSIX system; a Windows home keeps its logs under backslash paths.
+      const moved = join(process.env.HOME!, ...String(row.path).slice(fixture.home.length).split('/'))
       const info = statSync(moved)
       const cursor = JSON.parse(String(row.cursor)) as Record<string, unknown>
       cursor.inode = `${info.dev}:${info.ino}`
