@@ -2811,6 +2811,10 @@ async function scanProjectDirs(
     ...unchangedFiles.map(f => ({ filePath: f.filePath, dirName: f.dirName, source: f.source })),
     ...changedFiles.map(f => ({ filePath: f.filePath, dirName: f.info.dirName, source: f.info.source })),
   ]
+  // A shared project takes the name of the first file that reaches it, so group in
+  // discovery order rather than by which files changed since the last parse.
+  const rank = new Map(discovered.map(({ filePath }, i) => [filePath, i]))
+  allFiles.sort((a, b) => (rank.get(a.filePath) ?? rank.size) - (rank.get(b.filePath) ?? rank.size))
   return groupClaudeProjects(allFiles, section, allDiscoveredFiles, dateRange)
 }
 
