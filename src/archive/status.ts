@@ -20,6 +20,7 @@ import { mergeStatusDays, overlayStatusDays, type StatusDay } from './status-day
 import type { SessionPart } from './status-sessions.js'
 import { affectsTurn, classify, decodeDetail, sourceDays, statusProjector, type Detail, type SourceStatus } from './status-derive.js'
 import { readStatusDays } from './status-facts.js'
+import { defaultAdapter, type ArchiveAdapter } from './adapter.js'
 import { derivationKey } from './writer.js'
 
 type File = ClaudeFileParse & { fingerprint: FileFingerprint }
@@ -111,15 +112,16 @@ function details(db: DatabaseSync, active: Map<number, Source>, keys: Map<number
   return { files, derived, context }
 }
 
-export function archiveReadiness(db: DatabaseSync, pricing = false): { version: string; today: string } | { reason: string } {
-  const state = readStep(db)
+export function archiveReadiness(db: DatabaseSync, pricing = false, adapter: ArchiveAdapter = defaultAdapter): { version: string; today: string } | { reason: string } {
+  const { provider } = adapter
+  const state = readStep(db, provider)
   if (!state) return { reason: 'archive-incomplete' }
   const today = dateOf(Date.now())!
   if (state.boundary.movingFromDay !== today) return { reason: 'moving-day' }
-  if (state.key !== derivationKey() && (pricing || state.key !== derivationKey(undefined, getPricingGenerationKey('bundled')))) {
+  if (state.key !== derivationKey(adapter) && (pricing || state.key !== derivationKey(adapter, getPricingGenerationKey('bundled')))) {
     return { reason: 'stale-derivation' }
   }
-  const ranges = readRanges(db, 'claude')
+  const ranges = readRanges(db, provider)
   if ((!state.complete && !ranges.length) || ranges.some(range => range.reason !== 'unread' || range.affectedFrom !== today)) {
     return { reason: 'archive-incomplete' }
   }

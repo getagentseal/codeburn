@@ -167,7 +167,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
   const updateMeta = db.prepare('UPDATE status_sources SET metadata=$metadata WHERE source_id=$id')
   const detail = db.prepare(`INSERT INTO status_turns (source_id, first_day, last_day, ordinal, data)
     VALUES ($id, $first, $last, $ordinal, $data)`)
-  const writeDays = dayWriter(db)
+  const writeDays = dayWriter(db, 'claude')
   const clearDays = db.prepare('DELETE FROM status_days WHERE source_id=$id AND first_turn >= $first')
   const clearTurns = db.prepare('DELETE FROM status_turns WHERE source_id=$id AND ordinal >= $first')
   const clearSessions = db.prepare('DELETE FROM status_sessions WHERE source_id=$id AND first_turn >= $first')

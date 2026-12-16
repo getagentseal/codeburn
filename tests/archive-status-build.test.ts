@@ -40,6 +40,24 @@ it('upgrades old day facts during the next helper step without translating the a
   expect((await buildArchive()).rowsWritten.status_days).toBe(0)
 })
 
+it('keys day facts by tool and refills a schema 18 archive from its stored frames', async () => {
+  writeFileSync(file(), jsonl(prompt('a'), reply('a'), prompt('b'), reply('b')))
+  await buildArchive()
+  const expected = await status()
+  const tools = () => {
+    const db = openSqlite(archivePath(), true)
+    try { return db.prepare('SELECT DISTINCT provider FROM status_days').all().map(row => row.provider) } finally { db.close() }
+  }
+  expect(tools()).toEqual(['claude'])
+  alter('ALTER TABLE status_days DROP COLUMN provider; DELETE FROM status_days; PRAGMA user_version=18')
+  expect(await openArchiveStatus([file()])).toEqual({ reason: 'archive-unavailable' })
+  expect(await buildArchive(Infinity, helper)).toMatchObject({
+    complete: true, filesRead: 0, bytesRead: 0, rowsWritten: { calls: 0, days: 0, status_sources: 1, status_turns: 2 },
+  })
+  expect(await status()).toEqual(expected)
+  expect(tools()).toEqual(['claude'])
+})
+
 it('repairs a stale pricing or translator key even on a build without changed logs', async () => {
   writeFileSync(file(), jsonl(prompt('a'), reply('a')))
   await buildArchive()
