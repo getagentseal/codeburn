@@ -80,7 +80,9 @@ export class ArchiveWriter {
       for (const row of rows(older, { provider: adapter.provider, version: adapter.filterVersion })) this.sources.get(String(row.path))!.older = true
       const stale = this.sources.size > 0 && state?.derivation_key !== this.key
       // Only Claude calls are priced from columns the archive stores, and only once every stored call was shown to price back.
+      // A cleared key (compaction rewrote frames in use) asks for every fact again, whatever else changed.
       this.repricing = stale && !missingState && adapter.provider === 'claude' && state?.unpriceable_calls === 0
+        && state.derivation_key != null
         && pricesOnly(state.derivation_parts, this.parts)
       this.replay = missingState || stale && !this.repricing
       this.fresh = this.replay || !this.sources.size
