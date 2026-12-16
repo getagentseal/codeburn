@@ -159,7 +159,7 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
       const remaining = last && statStable && offset >= source.size ? undefined : {
         affectedFrom: (statStable || appendOnly) && source.lastStoredAt ? dateOf(source.lastStoredAt) : null,
         affectedThrough: null,
-        reason: statStable ? 'unread' : 'changed',
+        reason: statStable || appendOnly ? 'unread' : 'changed',
       }
       yield { ...change, cursor, frame: input.frame, skipped: input.skipped, remaining }
     }

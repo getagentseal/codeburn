@@ -1,6 +1,7 @@
 import { appendFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { defaultAdapter } from '../src/archive/adapter.js'
 import { buildArchive } from '../src/archive/build.js'
 import { decompress } from '../src/archive/codec.js'
 import { archivePath, openSqlite, openWriter, readSnapshot } from '../src/archive/database.js'
@@ -117,6 +118,22 @@ it('answers a current-day tail that holds records without a timestamp', async ()
   expect(actual).toEqual(await parseClaudeFileFull(file(), new Set()))
   appendFileSync(file(), jsonl({ ...reply('c', 5), timestamp: undefined }))
   expect(await readArchiveStatus([file()])).toEqual({ reason: 'historical-tail' })
+})
+
+it('completes a build while a live session appends and answers its tail', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('a', now), reply('a', 8, now)))
+  let grown = false
+  const adapter = { ...defaultAdapter, createTranslator(path: string, state?: string | null) {
+    if (!grown) appendFileSync(path, jsonl(prompt('b', now), reply('b', 9, now)))
+    grown = true
+    return defaultAdapter.createTranslator(path, state)
+  } }
+  expect(await buildArchive(Infinity, adapter)).toMatchObject({ complete: true })
+  const result = await readArchiveStatus([file()])
+  if ('reason' in result) throw new Error(result.reason)
+  const { fingerprint, ...actual } = result.files.get(file())!
+  expect(actual).toEqual(await parseClaudeFileFull(file(), new Set()))
 })
 
 it('rejects historical tails, partial writes, replacements, stale derivations and a moving prior day', async () => {
