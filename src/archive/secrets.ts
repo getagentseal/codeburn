@@ -31,7 +31,15 @@ const lineIndent = /^[ \t]*/
 const connectionPlain = /((?:^|;)[ \t]*(?:pwd|password)[ \t]*=[ \t]*)(?!["'{])([^;\r\n]*)(?=;|$)/gim
 const envName = '(?:[A-Za-z_][\\w.-]*[_.-])?' + name.source
 const envAssignment = new RegExp('(^|\\n)([ \\t]*' + envName + '[ \\t]*=[ \\t]*)(?![=>\\x22\\x27{}])([^ \\t\\r\\n;|]*?)(?=[ \\t\\r\\n;|]|$|,[A-Za-z_][A-Za-z0-9_.-]*[ \\t]*=)', 'gim')
-const header = /(\bauthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(bearer|basic)[ \t]+)[\w.+/~=-]+/gi
+const header = /(\bauthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(bearer|basic|token)[ \t]+)[\w.+/~=-]+/gi
+// Credentials given to command-line tools as flags: curl -u/--user, --password or --token with a
+// space, the mysql family's attached -p, and -p for sshpass and registry logins.
+const flagStart = String.raw`(?:^|[\s"'\x60(])`
+const flagValue = String.raw`(["']?)((?![-<>|&;])[^\s"']+)\2`
+const userFlag = new RegExp('(' + flagStart + String.raw`(?:-u|-U|--user|--proxy-user)(?:[ \t]*=[ \t]*|[ \t]+|(?=[^\s=-])))` + flagValue, 'g')
+const secretFlag = new RegExp('(' + flagStart + String.raw`--?(?:[\w-]*[-_])?(?:password|passwd|pass|secret|token|bearer|api[-_]?key)[ \t]+)` + flagValue, 'gi')
+const mysqlFlag = new RegExp(String.raw`(\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlshow|mysqlcheck|mysqlpump|mariadb(?:-dump|-admin)?)\b[^\n|;&]{0,256}?[ \t]-p)(?=[^\s])` + flagValue, 'g')
+const passFlag = new RegExp(String.raw`(\b(?:sshpass|(?:docker|podman|nerdctl|helm|buildah|skopeo)(?:[ \t]+registry)?[ \t]+login)\b[^\n|;&]{0,256}?[ \t]-p[ \t]*)` + flagValue, 'g')
 const marker = /^\[redacted:[\w-]+\]$/
 // Values after a secret-like name that are code, types, numbers, references
 // or placeholders, as found in source text, settings and tool output.
@@ -46,6 +54,26 @@ const constantName = /^[A-Z][A-Z_]*$/
 function plausible(value: string) {
   value = value.replace(/[;:,)\]]+$/, '')
   return !codeValue.test(value) && !constantName.test(value)
+}
+
+function redactFlags(value: string, mark: (kind: string) => string): string {
+  const replace = (pattern: RegExp, keep: (secret: string) => boolean) => {
+    value = value.replace(pattern, (match, prefix: string, quote: string, secret: string) => {
+      if (marker.test(secret) || !keep(secret)) return match
+      return prefix + quote + mark('flag-credentials') + quote
+    })
+  }
+  replace(userFlag, secret => {
+    const at = secret.indexOf(':')
+    if (at < 0) return false
+    const password = secret.slice(at + 1)
+    // An empty password makes curl prompt for one, unless the user name is itself a key.
+    return password ? plausible(password) : at >= 16 && plausible(secret.slice(0, at))
+  })
+  replace(secretFlag, plausible)
+  replace(mysqlFlag, plausible)
+  replace(passFlag, plausible)
+  return value
 }
 
 function redactYamlBlocks(value: string, mark: (kind: string) => string): string {
@@ -91,6 +119,7 @@ export function redact(value: string, key: string, counts: Counts): string {
   if (value.includes('=') || value.includes(':')) {
     value = value.replace(header, (_, prefix, scheme) => prefix + mark(scheme.toLowerCase()))
   }
+  if (value.includes('-')) value = redactFlags(value, mark)
   if (prefixes.test(value)) {
     for (const [kind, , pattern] of formats) value = value.replace(pattern, () => mark(kind))
   }

@@ -10,12 +10,13 @@ import { openWriter, rows } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
 import { deriveStatus } from './status-derive.js'
 import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
-import { derivedTables, factTables, tables, type FrameInput, type KnownSource, type SourceRow } from './schema.js'
+import { derivedTables, factTables, tables, type FrameInput, type FrameRow, type KnownSource, type SourceRow } from './schema.js'
 import { prepareSql } from './commit-sql.js'
 import { Indexer } from './indexer.js'
 import { olderFormat } from './queries.js'
 import { replayFrames } from './replay.js'
 import { dateOf, readRanges, type Coverage } from './coverage.js'
+import { existsSync } from 'node:fs'
 
 export function derivationKey(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingGenerationKey()) {
   return hash('sha256', JSON.stringify([
@@ -37,9 +38,12 @@ export class ArchiveWriter {
   private readonly indexer: Indexer
   private readonly fresh: boolean
   private readonly sql: ReturnType<typeof prepareSql>
+  private readonly path: string
+  private superseded = 0
 
   constructor(path: string, adapter: ArchiveAdapter = defaultAdapter) {
     this.adapter = adapter
+    this.path = path
     const { db, created } = openWriter(path)
     this.db = db
     try {
@@ -116,7 +120,34 @@ export class ArchiveWriter {
       this.rowsWritten.line_ranges -= Number(ranges.changes)
       this.db.prepare('DELETE FROM written_sessions WHERE source_id=$source_id').run({ source_id })
     }
-    this.db.prepare('UPDATE frames SET superseded=$mark WHERE source_id=$source_id AND superseded=0').run({ source_id, mark })
+    // A superseded frame's status projection is never read again; it may hold text the current filter removes.
+    const marked = this.db.prepare('UPDATE frames SET superseded=$mark, status=NULL WHERE source_id=$source_id AND superseded=0').run({ source_id, mark })
+    this.superseded += Number(marked.changes)
+  }
+
+  /**
+   * Drops blobs that no frame still in use (0, or 2 for kept lines) references, so text an older filter kept leaves
+   * the database once every source with a log has been read again. Each frame lists its blob
+   * references in its metrics; a frame written before that is read once to list them.
+   */
+  private dropUnreferencedBlobs() {
+    if (!this.superseded || olderFormat(this.db, this.adapter, 'main', existsSync).sources) return
+    const unlisted = `superseded IN (0, 2) AND json_type(metrics, '$.blobs') IS NULL`
+    const shared = `json_type(metrics, '$.rules."share-boilerplate"') IS NOT NULL`
+    this.db.exec(`UPDATE frames SET metrics=json_set(metrics, '$.blobs', json('[]')) WHERE ${unlisted} AND NOT ${shared}`)
+    const list = this.db.prepare(`UPDATE frames SET metrics=json_set(metrics, '$.blobs', json($blobs)) WHERE id=$id`)
+    const reader = new FrameReader(this.path, frameGeneration(this.db))
+    try {
+      for (const frame of this.db.prepare(`SELECT id, file_offset, file_bytes, compression FROM frames WHERE ${unlisted}`).all()) {
+        const refs = new Set<string>()
+        for (const line of reader.lines(frame as unknown as FrameRow)) blobRefs(JSON.parse(line), refs)
+        list.run({ id: frame.id as number, blobs: JSON.stringify([...refs]) })
+      }
+    } finally {
+      reader.close()
+    }
+    this.rowsWritten.blobs -= Number(this.db.prepare(`DELETE FROM blobs WHERE hash NOT IN (
+      SELECT j.value FROM frames f, json_each(f.metrics, '$.blobs') j WHERE f.superseded IN (0, 2))`).run().changes)
   }
 
   commit(input: Exclude<Change, { error: string }>) {
@@ -146,7 +177,8 @@ export class ArchiveWriter {
     }
     const result = this.sql.frame.run({
       source_id: source.id, start: frame.start, end: frame.end, filter_version: this.adapter.filterVersion,
-      status: frame.status ?? null, line_count: frame.lines.length, compression: frame.compression, metrics: JSON.stringify(frame.metrics), ...this.file.append(frame.data),
+      status: frame.status ?? null, line_count: frame.lines.length, compression: frame.compression,
+      metrics: JSON.stringify({ ...frame.metrics, blobs: [...frame.blobs.keys()] }), ...this.file.append(frame.data),
     })
     this.rowsWritten.frames++
     this.indexer.write(source, Number(result.lastInsertRowid), this.adapter.filterVersion, translator, frame.lines)
@@ -198,6 +230,7 @@ export class ArchiveWriter {
         ? updateDays(this.db, true, this.adapter.provider)
         : derive(this.db, this.fresh, reordered, this.adapter.provider)
       if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
+      this.dropUnreferencedBlobs()
     } else if (this.adapter.newestFirst) {
       // A background poll within the same moving day must not invalidate resident answers.
       const provider = this.adapter.provider
@@ -250,4 +283,10 @@ export class ArchiveWriter {
     this.file.close()
     this.db.close()
   }
+}
+
+function blobRefs(node: unknown, refs: Set<string>) {
+  if (!node || typeof node !== 'object') return
+  if ('type' in node && node.type === 'archive_blob' && 'sha256' in node) refs.add(String(node.sha256))
+  else for (const child of Object.values(node)) blobRefs(child, refs)
 }

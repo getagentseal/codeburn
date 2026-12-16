@@ -550,3 +550,63 @@ describe('archive redaction of real assignment shapes', () => {
     expect(keep({ text }).stored.text).toBe(text)
   })
 })
+
+describe('archive redaction of credentials in command-line auth flags', () => {
+  const pass = 'Fixture0Pass9word'
+  const token = 'fixture0token0value0123456789'
+  it.each([
+    ['curl -u', `curl -u admin:${pass} https://api.example.test`],
+    ['curl -u quoted', `curl -u 'admin:${pass}' https://api.example.test`],
+    ['curl -u attached', `curl -uadmin:${pass} https://api.example.test`],
+    ['curl --user', `curl --user admin:${pass} https://api.example.test`],
+    ['curl --user=', `curl --user=admin:${pass} https://api.example.test`],
+    ['curl --proxy-user', `curl --proxy-user "admin:${pass}" https://api.example.test`],
+    ['a key as the user name', `curl -u ${token}: https://api.example.test/v1/charges`],
+    ['user:pass@ in a URL', `curl https://admin:${pass}@api.example.test/v1`],
+    ['a git credential URL', `git clone https://oauth2:${token}@git.example.test/team/repo.git`],
+    ['a git remote URL', `git remote set-url origin https://me:${token}@git.example.test/team/repo.git`],
+    ['a git credential helper input', `printf 'protocol=https\\nhost=git.example.test\\nusername=me\\npassword=${pass}\\n' | git credential approve`],
+    ['a bearer header', `curl -H "Authorization: Bearer ${token}" https://api.example.test`],
+    ['a basic header', `curl -H 'Authorization: Basic ${Buffer.from('admin:' + pass).toString('base64')}' https://api.example.test`],
+    ['a token header', `curl -H "Authorization: token ${token}" https://api.example.test`],
+    ['a git extra header', `git -c http.extraHeader="Authorization: Bearer ${token}" fetch`],
+    ['curl --oauth2-bearer', `curl --oauth2-bearer ${token} https://api.example.test`],
+    ['--password=', `psql --password=${pass} -h db`],
+    ['--password with a space', `tool login --password ${pass} --user me`],
+    ['--token with a space', `cli deploy --token ${token}`],
+    ['--api-key with a space', `cli query --api-key "${token}"`],
+    ['mysql -p', `mysql -h db -u root -p${pass} shop`],
+    ['mysql -p quoted', `mysql -u root -p'${pass}' shop`],
+    ['mysqldump -p', `mysqldump -uroot -p${pass} shop > dump.sql`],
+    ['sshpass -p', `sshpass -p ${pass} ssh me@host.example.test`],
+    ['a registry login -p', `docker login -u me -p ${pass} registry.example.test`],
+  ])('redacts credentials in command-line auth flags: %s', (_, command) => {
+    const line = keep({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command } }] } })
+    const stored = line.stored.message.content[0].input.command as string
+    expect(stored).not.toContain(pass)
+    expect(stored).not.toContain(token)
+    expect(stored).not.toContain(Buffer.from('admin:' + pass).toString('base64'))
+    expect(stored).toContain('[redacted:')
+    const output = keep({ type: 'user', toolUseResult: { stdout: '$ ' + command + '\nok' } }).stored.toolUseResult.stdout as string
+    expect(output).not.toContain(pass)
+    expect(output).not.toContain(token)
+  })
+
+  it.each([
+    ['unique sort', 'sort -u names.txt'],
+    ['git add -u', 'git add -u && git commit -m done'],
+    ['a numeric user and group', 'docker run -u 1000:1000 image'],
+    ['shell references', 'curl -u "$API_USER:$API_PASS" https://api.example.test'],
+    ['a prompt for the password', 'curl -u admin https://api.example.test'],
+    ['mysql asking for the password', 'mysql -u root -p shop'],
+    ['a password read from stdin', 'docker login --password-stdin -u me registry.example.test'],
+    ['a token file', 'cli deploy --token-file ./token.txt'],
+    ['a token from a variable', 'cli deploy --token $DEPLOY_TOKEN'],
+    ['mkdir -p', 'mkdir -p build/output && cp -p a b'],
+    ['a port map', 'docker run -p 8080:80 image'],
+  ])('keeps %s', (_, command) => {
+    const line = keep({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command } }] } })
+    expect(line.stored.message.content[0].input.command).toBe(command)
+    expect(line.redactions).toEqual({})
+  })
+})

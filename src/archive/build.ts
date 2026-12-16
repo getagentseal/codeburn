@@ -4,7 +4,7 @@ import { archivePath } from './database.js'
 import { defaultAdapter, type ArchiveAdapter } from './adapter.js'
 import { archiveProgress, type ArchiveProgress } from './plan.js'
 import { claudeAccountEmails } from '../claude-identity.js'
-import { compactArchive, type CompactResult } from './compact.js'
+import { compactArchive, redactStale, type CompactResult } from './compact.js'
 
 export async function buildArchive(
   maxSeconds = Infinity,
@@ -15,6 +15,13 @@ export async function buildArchive(
   const expired = () => performance.now() - started >= maxSeconds * 1000
   const emails = await claudeAccountEmails()
   const path = archivePath()
+  // Frames no reread will replace are stored under the current redactor before the writer reads facts from them.
+  let redaction: CompactResult | { error: string } | null = null
+  try {
+    redaction = redactStale(path)
+  } catch (error) {
+    redaction = { error: (error as Error).message }
+  }
   const writer = new ArchiveWriter(path, adapter)
   let built
   try {
@@ -113,7 +120,8 @@ export async function buildArchive(
   } finally {
     writer.close()
   }
-  if (!built.complete) return built
+  const redacted = redaction && ('error' in redaction || redaction.framesRedacted) ? { redaction } : {}
+  if (!built.complete) return { ...built, ...redacted }
   // A finished reread or replay leaves superseded frames and free pages behind.
   let compaction: CompactResult | { error: string } | null
   try {
@@ -121,5 +129,5 @@ export async function buildArchive(
   } catch (error) {
     compaction = { error: (error as Error).message }
   }
-  return compaction && ('error' in compaction || compaction.framesReclaimed || compaction.framesRedacted || compaction.statusFramesShared || compaction.vacuumed) ? { ...built, compaction } : built
+  return compaction && ('error' in compaction || compaction.framesReclaimed || compaction.framesRedacted || compaction.statusFramesShared || compaction.vacuumed) ? { ...built, ...redacted, compaction } : { ...built, ...redacted }
 }

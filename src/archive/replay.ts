@@ -42,7 +42,7 @@ export function replayFrames(db: DatabaseSync, indexer: Indexer, sources: Map<nu
         }
         throw error
       }
-      if (diagnostics?.hashes) diagnostics.missingBlobs = (diagnostics.missingBlobs ?? 0) + checkLinks(parsed, diagnostics.hashes)
+      if (diagnostics?.hashes && (frame.superseded === 0 || frame.superseded === 2)) diagnostics.missingBlobs = (diagnostics.missingBlobs ?? 0) + checkLinks(parsed, diagnostics.hashes)
       if (!frame.superseded) lines.push(adapter.extract(parsed))
     }
     if (frame.superseded) continue
