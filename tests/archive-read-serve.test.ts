@@ -90,7 +90,8 @@ it('matches every menu period and desktop overview from the first request while 
   const offset = statSync(file('b')).size
   appendFileSync(file('b'), jsonl(reply('live', 77, now)))
   const queries = ['today', 'week', '30days', 'month', 'all', 'lifetime'].map(period => ['--provider', 'all', '--period', period])
-  queries.push(['--provider', 'claude', '--day', day], ['--period', 'week', '--no-pull-requests'])
+  // A past Claude day is answered by the session path (main.ts `past-range`), so this one is all providers.
+  queries.push(['--provider', 'all', '--day', day], ['--period', 'week', '--no-pull-requests'])
   queries.push(['--days', day + ',' + toDateString(new Date())], ['json'])
   const clock = Date.now()
   const normal = await requests(false, queries, clock)
