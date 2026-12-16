@@ -19,6 +19,10 @@ import type { MenubarPayload } from './menubar-json.js'
 ///   two containers deep, so the desktop's whitelist sanitizer passes the block
 ///   through unchanged.
 /// - Arrays are capped (see the limits below) so the block stays small.
+/// - One exception to buckets: the `notebook` block carries exact counts of how
+///   the local archive answered serve requests on one day. They describe the
+///   tool's own behaviour, not the user's work, and its strings are all from
+///   the fixed lists below.
 
 export const TELEMETRY_SNAPSHOT_SCHEMA = 2
 
@@ -67,6 +71,98 @@ export function minutesBucket(minutes: number): string {
   return '240+'
 }
 
+/// Why the archive did not answer a request: the codes the read path sets.
+/// Anything else is counted as `other`, so no unlisted string is ever sent.
+export const NOTEBOOK_REASONS: ReadonlySet<string> = new Set([
+  'archive-missing', 'archive-unavailable', 'archive-incomplete', 'archive-child-failed', 'moving-day',
+  'stale-derivation', 'past-range', 'normal-path', 'unsupported-provider', 'terminal', 'optimize',
+  'invalid-cursor', 'oversized-source', 'source-changed', 'source-without-status', 'resumed-owner',
+  'resumed-tail', 'partial-tail', 'undated-tail',
+])
+const MAX_REASONS = 12
+const MAX_NOTEBOOK_COUNT = 1_000_000
+
+export function notebookReason(reason: string): string {
+  return NOTEBOOK_REASONS.has(reason) ? reason : 'other'
+}
+
+/// Bytes in the archive folder. `none` is no archive on disk.
+export function archiveSizeBucket(bytes: number): string {
+  const gb = bytes / 1024 ** 3
+  if (!Number.isFinite(bytes) || bytes <= 0) return 'none'
+  if (gb < 0.5) return '<0.5GB'
+  if (gb < 1) return '0.5-1GB'
+  if (gb < 2) return '1-2GB'
+  if (gb < 4) return '2-4GB'
+  return '4GB+'
+}
+
+/// The last archive build. `none` is no build yet, `failed` one that stopped on an error.
+export function buildBucket(build: { seconds: number; error?: string } | null | undefined): string {
+  if (!build) return 'none'
+  if (build.error) return 'failed'
+  const seconds = build.seconds
+  if (!Number.isFinite(seconds) || seconds < 10) return '<10s'
+  if (seconds < 60) return '10-60s'
+  if (seconds < 300) return '1-5m'
+  if (seconds < 900) return '5-15m'
+  return '15m+'
+}
+
+const SIZE_BUCKETS = new Set(['none', '<0.5GB', '0.5-1GB', '1-2GB', '2-4GB', '4GB+'])
+const BUILD_BUCKETS = new Set(['none', 'failed', '<10s', '10-60s', '1-5m', '5-15m', '15m+'])
+
+function notebookCount(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? Math.min(value, MAX_NOTEBOOK_COUNT) : 0
+}
+
+/// One day's counts, kept only under telemetry consent (src/archive/telemetry.ts).
+export type NotebookCounts = { answered: number; declined: Record<string, number>; sampled: number; mismatches: number }
+export type NotebookTelemetry = { on: boolean; sizeBucket: string; buildBucket: string; counts?: NotebookCounts }
+export type SnapshotNotebook = {
+  on: boolean
+  answered?: number
+  declined?: Record<string, number>
+  sampled?: number
+  mismatches?: number
+  sizeBucket?: string
+  buildBucket?: string
+}
+
+/// Declined counts under listed codes only, the largest first, the rest folded into `other`.
+export function notebookDeclined(raw: unknown): Record<string, number> {
+  const sums = new Map<string, number>()
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [reason, value] of Object.entries(raw)) {
+      const count = notebookCount(value)
+      if (!count) continue
+      const key = notebookReason(reason)
+      sums.set(key, Math.min((sums.get(key) ?? 0) + count, MAX_NOTEBOOK_COUNT))
+    }
+  }
+  const ranked = [...sums].filter(([key]) => key !== 'other').sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  let other = sums.get('other') ?? 0
+  for (const [, count] of ranked.slice(MAX_REASONS - 1)) other += count
+  const declined = Object.fromEntries(ranked.slice(0, MAX_REASONS - 1))
+  if (other > 0) declined.other = Math.min(other, MAX_NOTEBOOK_COUNT)
+  return declined
+}
+
+function notebookBlock(input: NotebookTelemetry): SnapshotNotebook {
+  const counts = input.counts
+  return {
+    on: input.on === true,
+    ...(counts ? {
+      answered: notebookCount(counts.answered),
+      declined: notebookDeclined(counts.declined),
+      sampled: notebookCount(counts.sampled),
+      mismatches: notebookCount(counts.mismatches),
+    } : {}),
+    ...(SIZE_BUCKETS.has(input.sizeBucket) ? { sizeBucket: input.sizeBucket } : {}),
+    ...(BUILD_BUCKETS.has(input.buildBucket) ? { buildBucket: input.buildBucket } : {}),
+  }
+}
+
 function round2(n: number): number {
   return Math.round(n * 100) / 100
 }
@@ -98,6 +194,8 @@ export type TelemetrySnapshotInput = {
   modelTasks?: ModelTaskTurns[]
   /// Session wall-clock durations in minutes. Only the median's bucket is sent.
   sessionMinutes?: number[]
+  /// Present only while the client's telemetry consent is on.
+  notebook?: NotebookTelemetry
 }
 
 export type SnapshotTask = { name: string; turnBucket: string; share: number }
@@ -130,6 +228,7 @@ export type TelemetrySnapshot = {
   tools: SnapshotNamedCalls[]
   sessions: { countBucket: string; medianMinutesBucket?: string }
   efficiency: { cacheHitRate?: number; retryTaxShare?: number }
+  notebook?: SnapshotNotebook
 }
 
 /// The telemetry inputs as sums and a sample list, so partials of disjoint
@@ -197,7 +296,7 @@ export function mergeTelemetry(a: TelemetryPartial, b: TelemetryPartial): Teleme
 }
 
 /// The snapshot input, rows by key and minutes ascending, so it does not depend on walk order.
-export function finishTelemetry(partial: TelemetryPartial): Required<TelemetrySnapshotInput> {
+export function finishTelemetry(partial: TelemetryPartial): Required<Omit<TelemetrySnapshotInput, 'notebook'>> {
   return {
     modelTasks: [...partial.modelTasks].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, row]) => ({ ...row })),
     sessionMinutes: [...partial.sessionMinutes].sort((a, b) => a - b),
@@ -332,5 +431,6 @@ export function buildTelemetrySnapshot(
       ...(cacheDenominator > 0 ? { cacheHitRate: round2(current.cacheHitPercent / 100) } : {}),
       ...(current.cost > 0 ? { retryTaxShare: round2(retryTaxUSD / current.cost) } : {}),
     },
+    ...(input.notebook ? { notebook: notebookBlock(input.notebook) } : {}),
   }
 }

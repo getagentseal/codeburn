@@ -27,6 +27,7 @@ import { compareStatus, type ShadowSample } from './shadow/compare.js'
 import { archiveChangeNumber, inactivePoller, pollInputs, unchangedTails, type ArchiveAnswer } from './shadow/memo.js'
 import { readSampler } from './shadow/sample.js'
 import { flushComparisonsUntil } from './shadow/stats.js'
+import { noteServeRequest } from './archive/telemetry.js'
 
 // ---------------------------------------------------------------------------
 // codeburn serve --stdio: a resident query server for the desktop app.
@@ -416,7 +417,8 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
   },
 }
 
-type ServeRequest = { id: string | number; args: string[] }
+/// `telemetry`: the client's own telemetry consent, which gates the notebook counters.
+type ServeRequest = { id: string | number; args: string[]; telemetry?: boolean }
 
 function isServeRequest(value: unknown): value is ServeRequest {
   if (!value || typeof value !== 'object') return false
@@ -1387,6 +1389,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         }
       }
       observedConfigFingerprint = configFingerprint
+      if (!silent) noteServeRequest(request.telemetry === true, shadow.readEnabled === true)
 
       const memoKey = outputMemoKey(request.args)
       const memoHit = outputMemo.get(memoKey)

@@ -7,6 +7,8 @@ import type { ShadowMismatch } from './compare.js'
 function comparable(output: string) {
   const { generated, cursorSync, providerIssues, ...payload } = JSON.parse(output)
   for (const session of payload.liveSessions?.sessions ?? []) delete session.idleSeconds
+  // Read from a file that changes between the two answers; not a figure either side derives.
+  if (payload.telemetrySnapshot) delete payload.telemetrySnapshot.notebook
   return payload
 }
 

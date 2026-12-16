@@ -4,6 +4,7 @@ import { Worker } from 'node:worker_threads'
 import type { ShadowMismatch } from './compare.js'
 import type { ArchiveAnswer } from './memo.js'
 import { recordRead } from './stats.js'
+import { noteRead, noteSample } from '../archive/telemetry.js'
 
 export { comparePayload } from './payload.js'
 
@@ -88,7 +89,10 @@ export function readSampler(
         recordRead('skippedMoved')
         // On a machine in use a sample often overlaps a write. Try the same query once more.
         if (!sample.retry) retry = JSON.stringify(sample.args)
-      } else recordRead('sampled', mismatch, { repliedAt: sample.repliedAt, startedAt, milliseconds: performance.now() - start })
+      } else {
+        recordRead('sampled', mismatch, { repliedAt: sample.repliedAt, startedAt, milliseconds: performance.now() - start })
+        noteSample(mismatch !== undefined)
+      }
     } catch {
       recordRead(preempted.aborted && !controller.signal.aborted ? 'skippedBudget' : 'failed')
     }
@@ -96,6 +100,7 @@ export function readSampler(
 
   return {
     afterReply(read: ArchiveAnswer | { reason: string }, args: string[], output: string, change?: number, memo = false) {
+      noteRead(read)
       if ('reason' in read) return recordRead(read)
       recordRead('answered')
       if (memo) return
