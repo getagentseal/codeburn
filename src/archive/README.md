@@ -208,9 +208,9 @@ copied in id order to `archive.sqlite.frames.<generation + 1>`, flushed,
 and the commit that deletes the dropped rows and moves the offsets also
 switches the generation. The frame file is never changed in place, so a
 crash leaves the old or the new file complete and referenced; the next
-writer deletes the other one. A rewrite needs the kept bytes free, a vacuum
-twice the database; otherwise each step is skipped. A full disk during
-either step leaves the archive as it was.
+writer deletes the other one. There is no disk space check: a full disk or
+a read-only folder makes the step fail, the archive stays as it was, and the
+next build tries again.
 
 Archives written while this work lived on separate branches used versions 6
 to 10 for different steps. After version 5 a build therefore adds each
