@@ -77,6 +77,7 @@ async function main() {
     complete: result.complete,
     error: result.errors.length ? 'archive build incomplete' : undefined,
     progress,
+    ...'setAside' in result ? { setAside: result.setAside } : {},
   })
   if (shouldContinue) signal('catching-up')
 }

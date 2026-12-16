@@ -64,6 +64,9 @@ export async function run(command: string, args: string[], output: Writable = pr
         throw new Error('Expected a non-negative --max-seconds')
       }
       const result = await buildArchive(seconds, adapter)
+      if ('setAside' in result && result.setAside) {
+        process.stderr.write(`codeburn archive: moved a broken archive (${result.setAside.reason}) to ${result.setAside.keptAs} beside it and built again from the logs.\n`)
+      }
       return { ...result, imported: importSaved(db) }
     }
     case 'days': {

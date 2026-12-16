@@ -159,6 +159,19 @@ failure aborts the transaction. The writer flushes frame bytes before
 committing their locations, cursors and translator states together. The next
 writer discards any uncommitted tail left by an interrupted build.
 
+A build that finds the archive broken moves its files into a `broken-<time>`
+folder beside it, with a `reason.txt`, and builds again from the logs
+(`repair.ts`). Before each step it reads the database header, compares the
+frame file with the last committed frame end, and decodes the next 4 MiB of
+frames after those the last step checked (`frames-checked.json`), so damage
+anywhere is found within a bounded number of steps. An error during a step
+that points at damage moves the files only after a full check confirms it.
+Moves run under `repair.lock` and move the WAL first; on Windows a reader
+still holding the database stops the move before anything moved, and the next
+step tries again. The step's result and the build status carry the reason and
+the folder name. An archive a newer CodeBurn wrote is never judged, moved or
+opened for writing. Reads of a broken archive decline and the old path answers.
+
 The earliest source in discovery order owns an ID. Missing IDs always count.
 On first import the writer tracks claims in memory. It charges 128 bytes
 plus two bytes per ID character against a 64 MiB budget. After exhaustion
@@ -356,7 +369,9 @@ and starts no build child, answer child or sampler; `tests/archive-off.test.ts`
 polls one for 60 seconds to hold that. `codeburn archive remove --format json`
 deletes the whole archive folder (database, WAL, shared memory, frames,
 `shadow.sqlite` and `shadow/`) and reports `{ removed, files, bytes, enabled }`.
-It refuses while a build holds the write lock. Logs and the session and daily
+It refuses while a build holds the write lock, removes an archive too damaged
+to lock, and renames the folder away before deleting it, so on Windows a file
+held open stops it before anything is deleted. Logs and the session and daily
 caches are kept. With the setting still on, the next helper rebuilds from the
 logs.
 

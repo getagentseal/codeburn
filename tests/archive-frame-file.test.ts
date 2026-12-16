@@ -144,18 +144,16 @@ it('cannot truncate an active writer’s uncommitted bytes', async () => {
   expectNoTail()
 })
 
-it('rejects short or missing committed data and releases the database lock', async () => {
+it('moves short or missing committed data aside, rebuilds from the logs and releases the database lock', async () => {
   writeFileSync(file(), jsonl(first))
   await buildArchive()
   const payload = archivePath() + '.frames'
-  const original = readFileSync(payload)
   truncateSync(payload, 1)
-  await expect(buildArchive()).rejects.toThrow(/shorter/)
   expect(verify(archivePath()).invalidFrames).toBe(1)
+  expect(await buildArchive()).toMatchObject({ complete: true, setAside: { reason: 'frames-truncated' } })
+  expectHealthy([first])
   unlinkSync(payload)
-  await expect(buildArchive()).rejects.toThrow(/ENOENT/)
-  writeFileSync(payload, original)
-  await buildArchive()
+  expect(await buildArchive()).toMatchObject({ complete: true, setAside: { reason: 'frames-missing' } })
   expectHealthy([first])
 })
 

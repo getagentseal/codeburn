@@ -5,12 +5,34 @@ import { defaultAdapter, type ArchiveAdapter } from './adapter.js'
 import { archiveProgress, type ArchiveProgress } from './plan.js'
 import { claudeAccountEmails } from '../claude-identity.js'
 import { compactArchive, redactStale, type CompactResult } from './compact.js'
+import { brokenBy, framesUnreadable, setAside, type SetAside } from './repair.js'
 
-export async function buildArchive(
-  maxSeconds = Infinity,
-  adapter: ArchiveAdapter = defaultAdapter,
-  onProgress?: (progress: ArchiveProgress, workRemained: boolean) => void,
-) {
+type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
+
+/**
+ * A broken archive is moved aside and built again from the logs: before the
+ * step when a quick check or the step's share of the frame check finds it, or
+ * after the step's error when a full check confirms what the error pointed at.
+ */
+export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapter = defaultAdapter, onProgress?: Progress) {
+  const path = archivePath()
+  const before = setAside(path) ?? (framesUnreadable(path) ? setAside(path, 'frames-unreadable') : undefined)
+  let moved: SetAside | undefined
+  try {
+    const result = await buildStep(maxSeconds, adapter, onProgress)
+    const failed = [result.redaction, 'compaction' in result ? result.compaction : null].find(step => step && 'error' in step) as { error: string } | undefined
+    const reason = !before && failed && brokenBy(new Error(failed.error))
+    moved = reason ? setAside(path, reason) : undefined
+    if (!moved) return before ? { ...result, setAside: before } : result
+  } catch (error) {
+    const reason = !before && brokenBy(error)
+    moved = reason ? setAside(path, reason) : undefined
+    if (!moved) throw error
+  }
+  return { ...await buildStep(maxSeconds, adapter, onProgress), setAside: moved }
+}
+
+async function buildStep(maxSeconds: number, adapter: ArchiveAdapter, onProgress?: Progress) {
   const started = performance.now()
   const expired = () => performance.now() - started >= maxSeconds * 1000
   const emails = await claudeAccountEmails()
@@ -120,7 +142,7 @@ export async function buildArchive(
   } finally {
     writer.close()
   }
-  const redacted = redaction && ('error' in redaction || redaction.framesRedacted) ? { redaction } : {}
+  const redacted: { redaction?: CompactResult | { error: string } } = redaction && ('error' in redaction || redaction.framesRedacted) ? { redaction } : {}
   if (!built.complete) return { ...built, ...redacted }
   // A finished reread or replay leaves superseded frames and free pages behind.
   let compaction: CompactResult | { error: string } | null
