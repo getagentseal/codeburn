@@ -4446,6 +4446,10 @@ export async function parseProviderSources(
     const cached = section.files[source.path]
     const stub = cached ? undefined : stubs?.get(source.path)
     const action = reconcileFile(fp, cached ?? stub)
+    // Notebook-only: a source the old way always parses again (an empty conversation, a transcript enriched from
+    // a database) is served from the notebook's stored entry, which the last step's feed parsed the old way; an
+    // old-parse decline would repeat forever, as the step stores the same entry.
+    const notebookServed = archiveOnly() && archiveReads.getStore()?.toolSections.get(providerName) === diskCache
     // A cached parse failure at this same fingerprint stays skipped — don't
     // re-read a file that already threw and hasn't changed. It re-parses only
     // when the file changes (then `reconcileFile` reports non-'unchanged').
@@ -4456,7 +4460,7 @@ export async function parseProviderSources(
       stubServed.add(source.path)
     } else if (cached && (readOnly || (action.action === 'unchanged' && (cached.failed
       ? Date.now() - Date.parse(cached.failedAt ?? '') < FAILED_SOURCE_RETRY_MS
-      : !cachedFileNeedsProviderReparse(providerName, source.path, cached))))) {
+      : notebookServed || !cachedFileNeedsProviderReparse(providerName, source.path, cached))))) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
       unchangedSources.push({ source, cached })
     } else if (!readOnly) {
