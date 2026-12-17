@@ -8,7 +8,8 @@ import { tmpdir } from 'os'
 
 import { clearCodexMemCaches, flushCodexCache, withCodexCacheDirectory } from '../../src/codex-cache.js'
 import { createCodexProvider } from '../../src/providers/codex.js'
-import { codexArgvCommand, codexFileChangeLines, codexFolderPath, codexOutputOutcome } from '../../src/codex-steps.js'
+import { codexArgvCommand, codexFileChangeLines, codexFolderPath, codexOutputOutcome, codexPromptTitle } from '../../src/codex-steps.js'
+import { redact } from '../../src/secret-mask.js'
 import type { ParsedProviderCall } from '../../src/providers/types.js'
 
 let tmpDir: string
@@ -577,3 +578,45 @@ describe('codex oversized lines', () => {
     expect(calls[0]!.toolSequence![1]).toEqual([{ tool: 'Bash', command: 'cat other' }])
   })
 })
+
+describe('codex review fixes', () => {
+  // Fake shapes only: each matches a mask pattern, none is a real credential.
+  const SECRETS = [
+    `ghp_${'A1b2C3d4E5'.repeat(3)}x9Y8Z7`,
+    `sk-proj-${'q'.repeat(10)}Zz09_${'w'.repeat(12)}`,
+    `AKIA${'Q'.repeat(8)}${'7'.repeat(8)}`,
+    `xoxb-${'1'.repeat(12)}-abcdefghij`,
+  ]
+
+  it('masks a secret in an exec title wherever the cut falls', () => {
+    for (const secret of SECRETS) {
+      for (let lead = 0; lead <= 100; lead++) {
+        const prompt = `${'v'.repeat(lead)} ${secret} and then some trailing words here`
+        const title = codexPromptTitle(prompt)!
+        expect(title.length).toBeLessThanOrEqual(80)
+        expect(redact(title)).toBe(title)
+        // No run of the secret past its fixed prefix shows.
+        const body = secret.slice(5)
+        for (let i = 0; i + 6 <= body.length; i++) expect(title).not.toContain(body.slice(i, i + 6))
+      }
+    }
+    const flat = `${'Please fix the parser test '.repeat(4)}now`
+    const cut = codexPromptTitle(flat)!
+    expect(cut.endsWith('…')).toBe(true)
+    expect(flat.startsWith(cut.slice(0, -1))).toBe(true)
+    expect(flat[cut.length - 1]).toBe(' ')
+  })
+
+  it('titles an exec run without the secret its first prompt names', async () => {
+    const secret = SECRETS[0]!
+    await writeRollout('a', [
+      meta('sess-x', { source: 'exec' }), taskStarted('t1'), user(`${'Set up the deploy job for the staging cluster now'.padEnd(60, '.')} ${secret}`),
+      usage(), taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    expect(calls[0]!.sessionTitle).toBeDefined()
+    expect(calls[0]!.sessionTitle).not.toContain(secret.slice(0, 8))
+  })
+
+})
+

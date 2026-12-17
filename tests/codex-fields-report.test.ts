@@ -92,7 +92,7 @@ it('titles sessions from the newest state database, links the helper and keeps s
   expect(titleOf(HELPER)).toBe('Ada (explorer)')
   const execTitle = titleOf(EXEC)!
   expect(execTitle.startsWith('EXECSENTINEL please fix')).toBe(true)
-  expect(execTitle.length).toBe(80)
+  expect(execTitle.length).toBeLessThanOrEqual(80)
   expect(execTitle.endsWith('…')).toBe(true)
 
   const sessions = projects.flatMap(p => p.sessions)

@@ -4,6 +4,7 @@
 
 import { fileURLToPath } from 'url'
 
+import { redact } from './secret-mask.js'
 import { BASH_COMMAND_CAP, FILE_PATH_CAP, type CallFailure } from './types.js'
 
 export type CodexOutputOutcome = {
@@ -138,12 +139,17 @@ export function codexDurationMs(value: unknown): number | undefined {
 
 const PROMPT_TITLE_CHARS = 80
 
-/// A short title cut from a prompt: whitespace flattened, at most 80
-/// characters with an ellipsis when cut. As private as the prompt.
+/// A short title cut from a prompt: whitespace flattened, secrets masked over
+/// the whole text before the cut (a cut inside a token would hide it from the
+/// mask), at most 80 characters ending at a word with an ellipsis when cut.
 export function codexPromptTitle(prompt: string): string | undefined {
-  const flat = prompt.replace(/\s+/g, ' ').trim()
+  const flat = redact(prompt.replace(/\s+/g, ' ').trim())
   if (!flat) return undefined
-  return flat.length > PROMPT_TITLE_CHARS ? `${flat.slice(0, PROMPT_TITLE_CHARS - 1).trimEnd()}…` : flat
+  if (flat.length <= PROMPT_TITLE_CHARS) return flat
+  const room = flat.slice(0, PROMPT_TITLE_CHARS)
+  const space = room.lastIndexOf(' ')
+  const kept = (space > 0 ? room.slice(0, space) : room.slice(0, PROMPT_TITLE_CHARS - 1)).trimEnd()
+  return redact(`${kept}…`)
 }
 
 const QUOTA_ERRORS = new Set([
