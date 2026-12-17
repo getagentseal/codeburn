@@ -7,7 +7,8 @@ import { apiCallToCachedCall, cachedCallToApiCall, readStoredSessions } from '..
 import { allProviderNames } from '../providers/index.js'
 import { computeEnvFingerprint, isCacheStub, loadCache, type CachedCall, type CachedFile } from '../session-cache.js'
 import { compress, compression } from './codec.js'
-import { filterLine } from './filter.js'
+import { redact, redactEmails } from './secrets.js'
+import type { ToolCall } from '../types.js'
 import { MAX_RECORD_BYTES } from './window.js'
 import { billingOf } from './origin.js'
 import type { ArchiveAdapter, ArchiveTranslator, Change, ReplaceCalls } from './adapter.js'
@@ -18,7 +19,8 @@ export type ServedAdapter = ArchiveAdapter & { captures: Captures }
 
 export const SERVED_RULES = ['stub-images', 'trim-long-output', 'redact-secrets', 'limit-line-size'] as const
 // 3: a stored entry keeps the classifier's reading of a prompt or command that redaction changed.
-const SERVED_FILTER_VERSION = 3
+// 4: the redactor masks only an entry's free text; paths, folders and keys stay as logged.
+const SERVED_FILTER_VERSION = 4
 const SERVED_TRANSLATOR_VERSION = 2
 const TRIM_LIMIT = 16 * 1024
 const TRIM_END = 8 * 1024
@@ -62,13 +64,47 @@ function trimStrings(value: unknown, deltas: Record<string, RuleDelta>): unknown
   return copy ?? value
 }
 
-// An entry passes the redactor whole: a trimmed prompt or dropped tool list would classify differently.
+/// The redactor over free text only: prompts, titles and command text. Paths, folders, project names, ids
+/// and keys stay as logged, since a read names projects and finds entries and calls by them.
+function textCleaner(ruleDeltas: Record<string, RuleDelta>, redactions: Record<string, number>) {
+  const count = (rule: string, before: string, after: string) => {
+    const delta = ruleDeltas[rule] ??= { lines: 1, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
+    delta.bytesIn += Buffer.byteLength(before)
+    delta.bytesKept += Buffer.byteLength(after)
+    delta.bytesDropped = delta.bytesIn - delta.bytesKept
+  }
+  const clean = (value: string, key: string) => {
+    const result = redact(value, key, redactions)
+    if (result !== value) count('redact-secrets', value, result)
+    const masked = redactEmails(result, redactions)
+    if (masked !== result) count('redact-emails', result, masked)
+    return masked
+  }
+  // A call's command text: its shell commands and each tool step's command.
+  const call = <T extends { bashCommands?: unknown; toolSequence?: ToolCall[][] }>(value: T): T => {
+    const commands = Array.isArray(value.bashCommands) ? value.bashCommands.map(command => typeof command === 'string' ? clean(command, 'command') : command) : undefined
+    const steps = value.toolSequence?.map(step => step.map(tool => typeof tool.command === 'string' ? { ...tool, command: clean(tool.command, 'command') } : tool))
+    return { ...value, ...commands ? { bashCommands: commands } : {}, ...steps ? { toolSequence: steps } : {} }
+  }
+  return { clean, call }
+}
+
+// An entry is stored whole and untrimmed: a trimmed prompt or dropped tool list would classify differently.
+// Its free text is redacted; a read takes nothing from it beyond the labels kept below.
 function filterEntry(entry: Entry) {
   const raw = Buffer.from(JSON.stringify(entry))
-  const line = filterLine(raw, new Map())
-  const parsed = line.parsed as Entry
-  const serialized = 'file' in entry && 'file' in parsed && labelRedacted(entry.file, parsed.file) ? JSON.stringify(parsed) : line.serialized!
-  return { parsed, serialized, bytesIn: raw.length + 1, ruleDeltas: line.ruleDeltas as Record<string, RuleDelta>, redactions: line.redactions }
+  const ruleDeltas: Record<string, RuleDelta> = {}
+  const redactions: Record<string, number> = {}
+  let parsed: Entry = entry
+  if ('file' in entry) {
+    const { clean, call } = textCleaner(ruleDeltas, redactions)
+    const { file } = entry
+    const turns = file.turns.map(turn => ({ ...turn, userMessage: clean(turn.userMessage, 'userMessage'), calls: turn.calls.map(call) }))
+    const stored: CachedFile = { ...file, turns, ...file.title === undefined ? {} : { title: clean(file.title, 'title') } }
+    labelRedacted(file, stored)
+    parsed = { ...entry, file: stored }
+  }
+  return { parsed, serialized: JSON.stringify(parsed), bytesIn: raw.length + 1, ruleDeltas, redactions }
 }
 
 /// Where redaction changed how a prompt or a command classifies, the stored turn keeps the reading taken
@@ -105,20 +141,21 @@ class EntryTranslator implements ArchiveTranslator {
   }
 }
 
-// Redaction and binary stubs come from the shared line filter; none of its log-shape rules match a served call.
+// A served call's command text is redacted and long strings trimmed; its keys, paths and folders stay as logged.
 export function filterRecord(record: object) {
   const raw = Buffer.from(JSON.stringify(record))
-  const line = filterLine(raw, new Map())
-  const ruleDeltas = line.ruleDeltas as Record<string, RuleDelta>
-  let parsed = trimStrings(line.parsed, ruleDeltas) as Record<string, unknown>
-  let serialized = parsed === line.parsed ? line.serialized! : JSON.stringify(parsed)
+  const ruleDeltas: Record<string, RuleDelta> = {}
+  const redactions: Record<string, number> = {}
+  const cleaned = textCleaner(ruleDeltas, redactions).call(record as { bashCommands?: unknown; toolSequence?: ToolCall[][] })
+  let parsed = trimStrings(cleaned, ruleDeltas) as Record<string, unknown>
+  let serialized = JSON.stringify(parsed)
   if (Buffer.byteLength(serialized) + 1 > MAX_RECORD_BYTES) {
     const before = Buffer.byteLength(serialized)
     parsed = { ...parsed, tools: [], bashCommands: [], skills: [], subagentTypes: [], toolSequence: undefined, toolSteps: undefined, limited: before }
     serialized = JSON.stringify(parsed)
     ruleDeltas['limit-line-size'] = { lines: 1, bytesIn: before, bytesKept: Buffer.byteLength(serialized), bytesDropped: before - Buffer.byteLength(serialized) }
   }
-  return { parsed, serialized, bytesIn: raw.length + 1, ruleDeltas, redactions: line.redactions }
+  return { parsed, serialized, bytesIn: raw.length + 1, ruleDeltas, redactions }
 }
 
 export class ServedTranslator implements ArchiveTranslator {

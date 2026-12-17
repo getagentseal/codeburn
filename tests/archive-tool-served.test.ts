@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
@@ -210,6 +210,29 @@ it('kimicode: reads a prompt and a command the redactor changed as they read bef
   expect(file!.turns[0]!.classifierSignals?.conversation).toBe('debugging')
   expect(file!.turns[1]!.calls[0]!.toolSequence![1]![0]!.readShaped).toBe(false)
 }, 240_000)
+
+// Paths, folders and keys are stored as logged, an email in them included: a read names projects and finds entries by them.
+const EMAIL = 'alice@example.com'
+const emailPaths: [string, string, ServedFixture][] = [
+  ['qwen', 'a log folder', home => fixtures['qwen']!(join(home, EMAIL))],
+  ['qwen', 'a cloud drive folder', home => fixtures['qwen']!(join(home, 'Library', 'CloudStorage', `GoogleDrive-${EMAIL}`, 'My Drive'))],
+  ['pi', 'the session folder', home => {
+    const env = fixtures['pi']!(home)
+    const dir = join(home, '.pi', 'agent', 'sessions', '--Users-test-myproject--')
+    for (const name of readdirSync(dir)) writeFileSync(join(dir, name), readFileSync(join(dir, name), 'utf8').replaceAll('/Users/test/myproject', `/Users/${EMAIL}/myproject`))
+    return env
+  }],
+]
+for (const [tool, where, fixture] of emailPaths) {
+  it(`${tool}: reads equally when ${where} holds an email, and stores the path as logged`, async () => {
+    const { m, now, day, days } = await logs(tool, fixture)
+    await build(m, tool, now)
+    expect(await m.equalToolPayloads(tool, { day, days, now })).toBe(28)
+    const stored = m.readSnapshot(m.archivePath(), db => m.storedToolCache(db, tool), 0)
+    if ('reason' in stored) throw new Error(stored.reason)
+    expect(JSON.stringify(stored)).toContain(EMAIL)
+  }, 240_000)
+}
 
 // A Cursor usage export replaces the local calls of these tools for the days it covers, decided when a read serves them.
 function cursorExport(m: Modules, day: string) {

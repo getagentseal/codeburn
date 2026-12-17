@@ -205,7 +205,10 @@ version 11 marks a shell command whose redaction changes whether it reads as
 a lookup with that reading (`readShaped`), so a retry counts as before
 redaction. Version 21 records the same labels on served tools' entries
 (served filter version 3); the newer filter versions make the next build read
-every present source again, and until it has a read falls back.
+every present source again, and until it has a read falls back. Served filter
+version 4 redacts only an entry's or a served call's free text (prompts,
+titles, command text); paths, folders, project names, ids and keys stay as
+logged, since a read names projects and finds entries by them.
 
 Version 17 adds `frame_file`, the generation of the frame file in use.
 A status record whose line the frame stores unchanged is that line's
