@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline'
 import { expect, it } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { getConfigFilePath } from '../src/config.js'
+import { recordBuild } from '../src/shadow/stats.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
@@ -77,6 +78,9 @@ async function archived() {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p1', now), reply('r1', 50, now)))
   expect((await buildArchive()).complete).toBe(true)
+  // A step of the helper's own would commit during the test, on a slow runner after the first answer, and have the
+  // answers derived again; this test builds the archive itself.
+  recordBuild({ time: now, seconds: 0, filesRead: 1, complete: true })
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))

@@ -144,7 +144,13 @@ it('reuses the resident answer without archive queries until an append or derive
     }).join(' ')
     const stampBefore = stamp()
     await buildArchive()
-    const committed = await request()
+    // A readiness check that meets the build's last moment, as a Windows reader can while the WAL is removed, sends one
+    // answer down the old path until the next check clears it.
+    let committed = await request()
+    for (let tries = 0; !committed.queries.includes('s') && tries < 20; tries++) {
+      await new Promise(resolve => setTimeout(resolve, 300))
+      committed = await request()
+    }
     expect(committed.calls).toBe(3)
     expect(committed.queries, `before ${stampBefore}\nafter  ${stamp()}`).toContain('s')
     expect(await request()).toEqual({ ...committed, queries: '' })
