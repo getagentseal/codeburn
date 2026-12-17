@@ -27,7 +27,8 @@ export function archiveFixture() {
       vi.unstubAllGlobals()
       if (wroteCodex) rmSync(codexHome, { recursive: true, force: true })
       wroteCodex = false
-      rmSync(home, { recursive: true, force: true })
+      // On Windows a closed helper's child can hold the archive open for a moment after the helper has gone.
+      rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 })
     }
   })
   return (name = 'first') => join(project, name + '.jsonl')
