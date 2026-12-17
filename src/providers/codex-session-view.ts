@@ -1,6 +1,6 @@
 import { isCodexWrapperText } from '../codex-code-mode.js'
 import { pricingModelAt } from '../models.js'
-import { redact, type SessionWhy, type WhyFinding, type WhyTurn } from '../session-why.js'
+import { redact, type SessionWhy, type WhyFinding, type WhyStep, type WhyTurn } from '../session-why.js'
 import { callBillableOutputTokens } from '../session-output.js'
 import { byTime, storedSessionWhy, type StoredHelperRun } from '../stored-session-why.js'
 import type { ParsedApiCall, SessionSummary, ToolCall } from '../types.js'
@@ -22,10 +22,41 @@ const priced = (c: ParsedApiCall): ParsedApiCall => ({
 // alone (codex.ts codexResponseKey).
 const REVIEW_KEY = 'codex:response:'
 
-/** A call made by a helper, not by the prompt's own agent: a helper rollout's, or a reviewer's. */
+/** A call made by a helper, not by the prompt's own agent: a reviewer's (from
+ * its own rollout or written into the parent's), or a helper rollout's. */
 function helperOf(c: ParsedApiCall): string | undefined {
-  if (c.helperRun) return c.helperRun
-  return c.deduplicationKey.startsWith(REVIEW_KEY) ? 'reviewer' : undefined
+  if (c.deduplicationKey.startsWith(REVIEW_KEY)) return 'reviewer'
+  return c.helperRun
+}
+
+const timeOf = (c: ParsedApiCall) => (Number.isFinite(ms(c.timestamp)) ? ms(c.timestamp) : -Infinity)
+
+// Steps in start order. A sort that keeps equal starts in place leaves each
+// call's tools after it in their order; tool parents and finding steps follow.
+function inStartOrder(steps: WhyStep[]): number[] {
+  const order = steps.map((_, i) => i).sort((a, b) => steps[a]!.start - steps[b]!.start)
+  const at = new Array<number>(steps.length)
+  order.forEach((from, to) => { at[from] = to })
+  const sorted = order.map(i => steps[i]!)
+  for (const st of sorted) {
+    if (st.kind === 'tool' && st.parent >= 0) st.parent = at[st.parent]!
+    if (st.kind === 'model') delete st.answer
+  }
+  const answer = sorted.filter((st): st is Extract<WhyStep, { kind: 'model' }> => st.kind === 'model').at(-1)
+  if (answer) answer.answer = true
+  steps.splice(0, steps.length, ...sorted)
+  return at
+}
+
+// A helper's prompt as the Claude Code view shows one: the first line of the
+// message it was started with, masked and cut.
+function taskOf(prompts: string[]): string {
+  for (const p of prompts) {
+    const { text } = typedPrompt(p)
+    const line = text.split('\n').find(l => l.trim())?.trim()
+    if (line) return line.slice(0, 200)
+  }
+  return ''
 }
 
 // Only the first line of a command names what ran; past this it is cut before
@@ -110,32 +141,48 @@ export function codexSessionWhy(session: SessionSummary): SessionWhy {
     for (let k = 0; k < starts.length; k++) if (starts[k]! <= t) i = k
     return i
   }
-  const runs = new Map<string, { turn: number; calls: ParsedApiCall[] }>()
+  // A reviewer is one helper per prompt, whether its responses come from its
+  // own rollout or were written into the parent's. A helper run keeps the
+  // stored prompts of the turns its calls sit in, for its task.
+  const runs = new Map<string, { turn: number; calls: ParsedApiCall[]; prompts: Array<{ at: number; text: string }>; thread?: string }>()
   const promptIndex = new Map(prompts.map((t, i) => [t, i]))
   for (const t of session.turns) {
     const inTurn = promptIndex.get(t) ?? null
+    const seen = new Set<string>()
     for (const c of byTime(t.assistantCalls)) {
       const helper = helperCalls(c)
       if (!helper) continue
       const turn = owner(c, inTurn)
       const key = helper === 'reviewer' ? `reviewer:${turn}` : helper
-      const run = runs.get(key)
-      if (run) run.calls.push(c)
-      else runs.set(key, { turn, calls: [c] })
+      let run = runs.get(key)
+      if (!run) runs.set(key, run = { turn, calls: [], prompts: [] })
+      run.calls.push(c)
+      if (helper === 'reviewer' && c.helperRun) run.thread ??= c.helperRun
+      if (inTurn === null && !seen.has(key)) { seen.add(key); run.prompts.push({ at: turnStart(t), text: t.userMessage }) }
     }
   }
+  const ids = new Set<string>()
+  const runId = (key: string, run: { turn: number; thread?: string }): string => {
+    const base = !key.startsWith('reviewer:') ? key : run.thread ?? `reviewer-${run.turn + 1}`
+    const id = ids.has(base) ? `${base}-${run.turn + 1}` : base
+    ids.add(id)
+    return id
+  }
+  const tasks = new Map<string, string>()
 
   const why = storedSessionWhy({ ...session, turns: prompts.map(t => ({ ...t, userMessage: '' })) }, {
     priced,
     isCompaction: () => false,
     findings: FINDINGS,
     ownCalls: calls => calls.filter(c => !helperCalls(c)).map(aligned),
-    helpers: (turns: WhyTurn[]) => [...runs].sort((a, b) => ms(byTime(a[1].calls)[0]!.timestamp) - ms(byTime(b[1].calls)[0]!.timestamp)).map(([key, run]): { turn: WhyTurn; run: StoredHelperRun } => {
+    helpers: (turns: WhyTurn[]) => [...runs].sort((a, b) => Math.min(...a[1].calls.map(timeOf)) - Math.min(...b[1].calls.map(timeOf))).map(([key, run]): { turn: WhyTurn; run: StoredHelperRun } => {
       const calls = byTime(run.calls)
+      const id = runId(key, run)
+      if (!key.startsWith('reviewer:')) tasks.set(id, taskOf(run.prompts.sort((a, b) => a.at - b.at).map(p => p.text)))
       return {
         turn: turns[run.turn]!,
         run: {
-          id: key.startsWith('reviewer:') ? `reviewer-${run.turn + 1}` : key,
+          id,
           description: '',
           agentType: key.startsWith('reviewer:') ? 'reviewer' : '',
           calls: calls.map(aligned),
@@ -144,7 +191,15 @@ export function codexSessionWhy(session: SessionSummary): SessionWhy {
       }
     }),
   })
-  why.turns.forEach((t, i) => { t.prompt = typedPrompt(prompts[i]!.userMessage) })
+  why.turns.forEach((t, i) => {
+    t.prompt = typedPrompt(prompts[i]!.userMessage)
+    const at = inStartOrder(t.steps)
+    for (const f of why.findings) if (f.turn === t.i && f.step !== undefined) f.step = at[f.step]
+    for (const h of t.helpers) {
+      inStartOrder(h.steps)
+      h.task = tasks.get(h.id) ?? ''
+    }
+  })
   // The session starts where the list starts it, at its first call of any kind.
   return { ...why, startedAt: session.firstTimestamp }
 }

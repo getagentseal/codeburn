@@ -239,9 +239,10 @@ describe('codex session view', () => {
     const why = await view()
     expectReportTotals(why, s)
     expect(why.turns.map(t => t.prompt.text)).toEqual(['fix login ghp_•••• please', 'now the tests'])
-    expect(JSON.stringify(why)).not.toContain('look for the login bug')
+    expect(why.turns.some(t => t.prompt.text.includes('look for the login bug'))).toBe(false)
     const helpers = why.turns[0]!.helpers
-    expect(helpers.map(h => [h.id, h.agentType, h.calls, h.description, h.task])).toEqual([['thread-helper', '', 1, '', '']])
+    // The helper's prompt is the message it was started with.
+    expect(helpers.map(h => [h.id, h.agentType, h.calls, h.description, h.task])).toEqual([['thread-helper', '', 1, '', 'look for the login bug']])
     const run = helpers.find(h => h.id === 'thread-helper')!
     expect(run.delegatedAt).toBe(at(33))
     expect(run.steps.map(st => st.kind)).toEqual(['model', 'tool'])
@@ -268,8 +269,80 @@ describe('codex session view', () => {
     expectReportTotals(why, s)
     expect(why.turns).toHaveLength(2)
     const text = JSON.stringify(why)
-    for (const hidden of ['COPIED-SENTINEL', 'SPAWN-SENTINEL']) expect(text).not.toContain(hidden)
-    expect(why.turns[0]!.helpers.find(h => h.id === 'thread-pg')).toMatchObject({ calls: 1, toolCalls: 0 })
+    expect(text).not.toContain('COPIED-SENTINEL')
+    expect(why.turns.some(t => t.prompt.text.includes('SPAWN-SENTINEL'))).toBe(false)
+    expect(why.turns[0]!.helpers.find(h => h.id === 'thread-pg')).toMatchObject({ calls: 1, toolCalls: 0, task: 'SPAWN-SENTINEL audit the parser' })
+  })
+
+  it('lists model and tool steps in start order, each call\'s tools in their order', async () => {
+    await writeRollout('a', [
+      meta(0),
+      taskStarted(2, 't1'),
+      user(3, 'go'),
+      fnCall(4, 'exec_command', { cmd: 'ls' }),
+      fnCall(5, 'read_file', { path: 'src/a.ts' }),
+      usage(8, 'resp-1', 1000, 0, 10),
+      fnCall(9, 'exec_command', { cmd: 'pwd' }),
+      usage(11, 'resp-2', 1100, 0, 10),
+      fnCall(12, 'exec_command', { cmd: 'whoami' }),
+      J({ type: 'token_usage_record', payload: { response_id: 'resp-3', usage: { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0 } } }),
+      taskComplete(13, 't1'),
+    ])
+    const s = await reported()
+    const why = await view()
+    expectReportTotals(why, s)
+    const steps = why.turns[0]!.steps
+    expect(steps.map(st => st.start)).toEqual([...steps.map(st => st.start)].sort((a, b) => a - b))
+    // The call with no time sits at the prompt's start, after the call already there.
+    expect(steps.map(st => (st.kind === 'model' ? 'model' : st.detail?.command ?? st.detail?.path))).toEqual([
+      'model', shellCommandDetail('ls'), 'src/a.ts', 'model', shellCommandDetail('whoami'), 'model', shellCommandDetail('pwd'),
+    ])
+    for (const st of toolSteps(steps)) expect(steps[st.parent]!.kind).toBe('model')
+    expect(toolSteps(steps).map(st => st.parent)).toEqual([0, 0, 3, 5])
+    expect(modelSteps(steps).map(m => m.answer ?? false)).toEqual([false, false, true])
+  })
+
+  it('shows a reviewer once among the helpers, its responses from its own rollout and the parent\'s counted once', async () => {
+    await writeRollout('a', parent({ review: true }))
+    await writeRollout('b', [
+      J({ type: 'session_meta', timestamp: at(12.5), payload: { id: 'thread-review', session_id: SID, cwd: folder, model: 'gpt-5.4-mini', cli_version: '0.178.0',
+        thread_source: 'guardian_review', parent_thread_id: SID, source: { subagent: { other: 'guardian' } } } }),
+      taskStarted(20, 'r1'),
+      user(20.5, '>>> SENDER USER MESSAGES START\nfix login'),
+      J({ type: 'token_usage_record', timestamp: at(21), payload: { response_id: 'resp-review', usage: { input_tokens: 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 0 } } }),
+      J({ type: 'token_usage_record', timestamp: at(22), payload: { response_id: 'resp-review-2', usage: { input_tokens: 4500, cached_input_tokens: 1000, output_tokens: 200, reasoning_output_tokens: 0 } } }),
+      taskComplete(23, 'r1'),
+    ])
+    const s = await reported()
+    expect(s.turns.flatMap(t => t.assistantCalls).filter(c => c.deduplicationKey.includes('resp-review'))).toHaveLength(2)
+    const why = await view()
+    expectReportTotals(why, s)
+    const reviewers = why.turns.flatMap(t => t.helpers).filter(h => h.agentType === 'reviewer')
+    expect(reviewers.map(h => [h.calls, h.task])).toEqual([[2, '']])
+    expect(why.helperCount).toBe(1)
+    expect(why.helperCost).toBeCloseTo(reviewers[0]!.cost, 12)
+    expect(why.turns.map(t => t.prompt.text)).not.toContain('fix login')
+  })
+
+  it('takes a helper\'s prompt from the message that started it, never from a notice it got later', async () => {
+    await writeRollout('a', parent())
+    await writeRollout('b', [
+      meta(20, { id: 'thread-helper', source: { subagent: { thread_spawn: { parent_thread_id: SID, depth: 1 } } }, thread_source: 'subagent' }),
+      taskStarted(30, 'h1'),
+      user(31, '<subagent_notification>\n{"agent_path":"/root/x/y","status":"completed"}\n</subagent_notification>'),
+      usage(32, 'resp-h0', 3_000, 0, 40),
+      taskComplete(33, 'h1'),
+      taskStarted(35, 'h2'),
+      user(36, 'check the login flow\nthen report'),
+      usage(37, 'resp-h1', 5_000, 4_000, 80),
+      taskComplete(38, 'h2'),
+    ])
+    const s = await reported()
+    const why = await view()
+    expectReportTotals(why, s)
+    const run = why.turns[0]!.helpers.find(h => h.id === 'thread-helper')!
+    expect(run).toMatchObject({ calls: 2, task: 'check the login flow' })
+    expect(JSON.stringify(why)).not.toContain('subagent_notification')
   })
 
   it('never shows wrapper text as the prompt, in a rollout without task ids too', async () => {
