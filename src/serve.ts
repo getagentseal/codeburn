@@ -987,6 +987,9 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const archiveChange = archiveChangeNumber()
   let closing = false
   let queue: Promise<void> = Promise.resolve()
+  // Progressive cold start (#1110). Ids of requests received but not yet
+  // answered, so work that holds the queue can heartbeat them.
+  const awaiting = new Set<string | number>()
   // Each copy of the history lives in a child with its own heap. The normal-path
   // computation and the sampler take turns, after any archive answer in flight.
   let heavy: Promise<unknown> = Promise.resolve()
@@ -1195,12 +1198,19 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   write({ ready: true, pid: process.pid })
   // After a reboot the archive is out of the OS cache; one pass over it spares the first archive answer its
   // scattered reads. It waits for the first answer, usually today's from the normal path, so the two do not
-  // compete for the disk, or a second when nothing is asked.
+  // compete for the disk, or a second when nothing is asked. Then, between requests, the archive is opened and
+  // every log looked at once, so the first archive answer finds that done.
   let warmStarted = false
   const startWarm = () => {
     if (warmStarted || !shadow.readEnabled) return
     warmStarted = true
     void import('./archive/warm.js').then(({ warmFile }) => warmFile(archivePath(), { onlyIfCold: true }))
+    queue = queue.then(async () => {
+      if (closing || awaiting.size || !shadow.readEnabled || shadow.readFallback) return
+      const started = Date.now()
+      const ready = await import('./parser.js').then(({ prepareArchiveSetup }) => prepareArchiveSetup())
+      if (process.env['CODEBURN_VERBOSE'] === '1') process.stderr.write(`codeburn: archive setup ready=${ready} ms=${Date.now() - started}\n`)
+    }).catch(() => {})
   }
   setTimeout(startWarm, 1000).unref()
   if (shadow.readFallback) scheduleArchiveReadiness()
@@ -1258,9 +1268,6 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     return applied
   })
 
-  // Progressive cold start (#1110). Ids of requests received but not yet
-  // answered, so work that holds the queue can heartbeat them.
-  const awaiting = new Set<string | number>()
   const beat = (progress: string): void => {
     for (const id of awaiting) write({ id, progress })
   }

@@ -83,6 +83,35 @@ it('looks at the archive once when a helper that answers from it starts, and not
   expect(await servedWarm(true)).toEqual([0])
 }, 30_000)
 
+// The first request a helper gets would otherwise open the archive and look at every log first.
+async function servedSetup(enabled: boolean) {
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: enabled }))
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'serve', '--stdio'], { env: { ...process.env, CODEBURN_VERBOSE: '1' } })
+  const exit = once(child, 'exit')
+  let log = ''
+  child.stderr.on('data', chunk => { log += chunk })
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  try {
+    expect(JSON.parse((await lines.next()).value!), log).toMatchObject({ ready: true })
+    if (enabled) await vi.waitFor(() => expect(log).toMatch(/archive setup ready=/), { timeout: 10_000 })
+    else await new Promise(resolve => setTimeout(resolve, 1500))
+  } finally {
+    child.stdin.end()
+    expect((await exit)[0], log).toBe(0)
+  }
+  return [...log.matchAll(/archive setup ready=(\w+)/g)].map(match => match[1])
+}
+
+it('opens the archive and looks at the logs once when a helper that answers from it starts, before any request', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('a', now), reply('a', 42, now)))
+  expect((await buildArchive()).complete).toBe(true)
+  expect(await servedSetup(false)).toEqual([])
+  expect(await servedSetup(true)).toEqual(['true'])
+}, 30_000)
+
 it('has a step look at the archive it is about to write before its own modules load, and wait for that pass after planning', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('a', now), reply('a', 42, now)))
