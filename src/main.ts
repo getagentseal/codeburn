@@ -28,6 +28,8 @@ import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenuba
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
 import { loadStatusSnapshot, saveStatusSnapshot } from './session-cache.js'
+import { readNotebookTelemetry } from './archive/telemetry.js'
+import { withNotebook } from './telemetry-snapshot.js'
 import { renderDashboard } from './dashboard.js'
 import { renderOverview } from './overview.js'
 import { runWebDashboard } from './web-dashboard.js'
@@ -1466,6 +1468,8 @@ async function renderStatus(opts: OptionValues, shadow?: ShadowCapture) {
       const payload = snapshot
         ? advancePayloadClock(snapshot as Awaited<ReturnType<typeof buildMenubarPayloadForRange>>, daysSelection?.range ?? periodInfo.range)
         : await buildMenubarPayloadForRange(periodInfo, { ...queryScope, daysSelection, shadow })
+      // A saved answer keeps the notebook block of the run that saved it; the setting or consent may have changed since.
+      if (snapshot && payload.telemetrySnapshot) payload.telemetrySnapshot = withNotebook(payload.telemetrySnapshot, readNotebookTelemetry())
       // A read-only parse that had to serve stale/skip real files
       // (isSessionHydrationComplete() === false) is a knowingly-degraded
       // result. Persisting it under the CURRENT (already-advanced) corpus

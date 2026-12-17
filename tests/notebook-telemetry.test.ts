@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -19,11 +19,30 @@ const declined = [['--provider', 'codex'], ['--provider', 'codex', '--period', '
 
 const store = () => join(process.env.CODEBURN_CACHE_DIR!, 'notebook-telemetry.json')
 
-/// Status requests to one serve helper whose clock stands at `clock`; `telemetry` is what the client says its consent is.
-async function serve(queries: string[][], clock: number, telemetry?: boolean): Promise<string[]> {
+function configure(settings: Record<string, unknown>) {
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
-  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+  writeFileSync(config, JSON.stringify(settings))
+}
+
+/// The file a consenting client's serve keeps, holding yesterday's counts.
+function keptCounts(extra: Record<string, unknown> = {}, current: Record<string, unknown> = {}) {
+  mkdirSync(process.env.CODEBURN_CACHE_DIR!, { recursive: true })
+  writeFileSync(store(), JSON.stringify({
+    version: 1, day: toDateString(new Date(Date.now() - DAY)), on: true, ...extra,
+    current: { answered: 4, sampled: 2, mismatches: 1, declined: { 'normal-path': 3 }, ...current },
+  }))
+}
+
+const oneShot = () => {
+  const run = cli('status', '--format', 'menubar-json', '--no-optimize', '--period', 'today')
+  expect(run.status, run.stderr).toBe(0)
+  return run.stdout
+}
+
+/// Status requests to one serve helper whose clock stands at `clock`; `telemetry` is what the client says its consent is.
+async function serve(queries: string[][], clock: number, telemetry?: boolean): Promise<string[]> {
+  configure({ experimentalArchiveRead: true })
   const probe = `
     const now = ${clock}
     globalThis.Date = class extends Date {
@@ -108,18 +127,12 @@ it('without consent nothing is kept and the snapshot has no notebook block', asy
 }, 60_000)
 
 it('sends only allow-listed strings, whatever the kept file holds', () => {
-  const yesterday = toDateString(new Date(Date.now() - DAY))
-  mkdirSync(process.env.CODEBURN_CACHE_DIR!, { recursive: true })
-  writeFileSync(store(), JSON.stringify({
-    version: 1, day: yesterday, on: true, path: '/Users/alice/secret-project',
-    current: {
-      answered: 4, sampled: 2, mismatches: 1, email: 'alice@example.com',
-      declined: { 'moving-day': 1, '/Users/alice/secret-project': 5, 'alice@example.com': 2, 'normal-path': 'three' },
-    },
-  }))
-  const run = cli('status', '--format', 'menubar-json', '--no-optimize', '--period', 'today')
-  expect(run.status, run.stderr).toBe(0)
-  const snapshot = JSON.parse(run.stdout).telemetrySnapshot
+  configure({ experimentalArchiveRead: true })
+  keptCounts({ path: '/Users/alice/secret-project' }, {
+    email: 'alice@example.com',
+    declined: { 'moving-day': 1, '/Users/alice/secret-project': 5, 'alice@example.com': 2, 'normal-path': 'three' },
+  })
+  const snapshot = JSON.parse(oneShot()).telemetrySnapshot
   expect(JSON.stringify(snapshot)).not.toMatch(/alice|secret/)
   const notebook = snapshot.notebook
   expect(notebook).toEqual({
@@ -138,6 +151,23 @@ it('sends only allow-listed strings, whatever the kept file holds', () => {
   }
   walk(notebook)
   expect(strings.filter(value => !allowed.has(value))).toEqual([])
+})
+
+it('with the setting off, a kept file is neither read nor sent, by a fresh run or a saved answer', () => {
+  configure({ experimentalArchiveRead: true })
+  keptCounts()
+  expect(notebookOf(oneShot())).toMatchObject({ on: true, answered: 4 })
+  // The setting goes off (the mac app writes the config itself); the one-shot run may answer from its saved snapshot.
+  configure({ experimentalArchiveRead: false })
+  const output = oneShot()
+  expect(JSON.parse(output).telemetrySnapshot).toBeTruthy()
+  expect(output).not.toContain('"notebook"')
+  // An environment switch-off counts the same as the setting.
+  configure({ experimentalArchiveRead: true })
+  const env = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'status', '--format', 'menubar-json', '--no-optimize', '--period', 'week'],
+    { encoding: 'utf8', timeout: 20_000, env: { ...process.env, CODEBURN_ARCHIVE: 'off' } })
+  expect(env.status, env.stderr).toBe(0)
+  expect(env.stdout).not.toContain('"notebook"')
 })
 
 it('answers a request carrying fields it does not know, as an older serve does', async () => {
