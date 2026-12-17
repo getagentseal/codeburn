@@ -7216,7 +7216,25 @@ export async function readStoredSessions(providerName: string): Promise<ProjectS
   const cache = await loadCache(undefined, true, providerName)
   const section = cache.providers[providerName]
   if (section && section.envFingerprint !== computeEnvFingerprint(providerName)) return []
-  return runParse('', cache, undefined, providerName, { readOnly: true, snapshotOnly: true, burstSig: '', parseStartedAt: Date.now() })
+  // A Codex session folds in its helpers' rollouts and takes its project from
+  // discovery: while any rollout is new or still being written, the stored
+  // copy would show it short or split, so the read in memory serves it.
+  if (providerName === 'codex' && await codexStoreBehind(cache)) return []
+  // Titles as the report shows them (Codex session names).
+  return applyCodexSessionNames(await runParse('', cache, undefined, providerName, { readOnly: true, snapshotOnly: true, burstSig: '', parseStartedAt: Date.now() }))
+}
+
+async function codexStoreBehind(cache: SessionCache): Promise<boolean> {
+  const provider = await getProvider('codex')
+  if (!provider) return false
+  const stored = new Map(cacheEntriesInLoadOrder(cache, 'codex'))
+  const sources = await safeDiscoverSessions(provider)
+  const behind = await mapWithConcurrency(sources, FS_SCAN_CONCURRENCY, async source => {
+    const held = stored.get(source.path)
+    const fp = held ? await fingerprintFile(source.path) : null
+    return !held || !fp || reconcileFile(fp, held).action !== 'unchanged'
+  })
+  return behind.some(Boolean)
 }
 
 /// One provider's sessions as a refresh of that provider would serve them,
@@ -7226,7 +7244,7 @@ export async function readSessionsInMemory(providerName: string): Promise<Projec
   const provider = await getProvider(providerName)
   if (!provider) return []
   const sources = await safeDiscoverSessions(provider)
-  return parseProviderSources(providerName, sources, new Set(), await loadCache(undefined, true, providerName), undefined, undefined, false, true)
+  return applyCodexSessionNames(await parseProviderSources(providerName, sources, new Set(), await loadCache(undefined, true, providerName), undefined, undefined, false, true))
 }
 
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
