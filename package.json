@@ -11,7 +11,7 @@
   "files": [
     "dist",
     "THIRD_PARTY_NOTICES.md",
-    "!dist/parse-worker.js.map"
+    "!dist/**/*.map"
   ],
   "scripts": {
     "bundle-litellm": "node scripts/bundle-litellm.mjs",

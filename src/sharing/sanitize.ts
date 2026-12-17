@@ -1,4 +1,5 @@
 import type { MenubarPayload } from '../menubar-json.js'
+import { withNotebook } from '../telemetry-snapshot.js'
 
 // Strip identifying detail before usage leaves the device. We never share
 // project names, branch names, file paths, or per-session detail (the strongest
@@ -13,6 +14,9 @@ export function sanitizeForSharing(payload: MenubarPayload): MenubarPayload {
   // Live sessions name the project and branch in flight, the most identifying
   // block of all.
   const { liveSessions: _liveSessions, ...rest } = payload
+  // The notebook block describes this machine's own archive and goes out only
+  // with the usage snapshot its own client sends under consent, never to peers.
+  if (rest.telemetrySnapshot) rest.telemetrySnapshot = withNotebook(rest.telemetrySnapshot, undefined)
   // Per-branch rows are keyed by the raw git branch, which encodes ticket ids,
   // customer names and feature codenames as readily as a project name does, so
   // they leave with the project and session rows rather than travelling verbatim.
