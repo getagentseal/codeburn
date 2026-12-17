@@ -1321,6 +1321,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const outputTokens = usage.output_tokens ?? 0
         const reasoningTokens = usage.reasoning_output_tokens ?? 0
         const totalTokens = inputTokens + cachedInputTokens + outputTokens + reasoningTokens
+        // A record with empty counters prices nothing, even when the running
+        // total jumped past it. On real rollouts every such jump equals usage
+        // another rollout already holds (the parent's calls after the copy, or
+        // a helper's copied burst), so pricing the jump would count it twice.
         if (totalTokens === 0) return
 
         const ests = pingEstimates.filter(est => estimateBasis.get(est)?.turn === legacyTurnId && pendingTaskCalls.includes(est))

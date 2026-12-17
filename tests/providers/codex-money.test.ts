@@ -264,3 +264,41 @@ describe('codex oversized lines', () => {
     expect(call!.effort).toBe('low')
   })
 })
+
+describe('codex empty-counter records', () => {
+  const tokenCount = (timestamp: string, total: [number, number], last: [number, number]) => JSON.stringify({
+    type: 'event_msg', timestamp,
+    payload: {
+      type: 'token_count',
+      info: {
+        total_token_usage: { input_tokens: total[0], cached_input_tokens: 0, output_tokens: total[1], reasoning_output_tokens: 0, total_tokens: total[0] + total[1] },
+        last_token_usage: { input_tokens: last[0], cached_input_tokens: 0, output_tokens: last[1], reasoning_output_tokens: 0, total_tokens: last[0] + last[1] + (last[0] === 0 ? 5000 : 0) },
+      },
+    },
+  })
+
+  it('does not price again a running-total jump whose usage another rollout already counts', async () => {
+    const t0 = Date.UTC(2026, 9, 3, 10, 0, 0)
+    const ts = (ms: number) => new Date(t0 + ms).toISOString()
+    await writeRollout('parent', [
+      meta('sess-p', {}, ts(0)), taskStarted('p1'), user('parent'),
+      tokenCount(ts(1000), [1000, 100], [1000, 100]),
+      tokenCount(ts(2000), [3000, 300], [2000, 200]),
+      taskComplete('p1'),
+    ], '01')
+    // The fork copied only the first parent record; at its first own turn
+    // Codex's running total jumps to the parent's, with empty counters.
+    await writeRollout('fork', [
+      meta('sess-f', { id: 'thread-fork', forked_from_id: 'thread-sess-p' }, ts(60_000)),
+      tokenCount(ts(60_001), [1000, 100], [1000, 100]),
+      taskStarted('f1'), user('fork'),
+      tokenCount(ts(70_000), [3000, 300], [0, 0]),
+      tokenCount(ts(71_000), [3500, 350], [500, 50]),
+      taskComplete('f1'),
+    ], '02')
+    const calls = await parseAll()
+    expect(calls.map(call => call.inputTokens + call.cacheReadInputTokens)).toEqual([1000, 2000, 500])
+    expect(calls.map(call => call.outputTokens)).toEqual([100, 200, 50])
+  })
+})
+
