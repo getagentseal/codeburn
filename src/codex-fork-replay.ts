@@ -199,7 +199,9 @@ async function readParentReplayRecords(path: string): Promise<Array<[number, str
   return records
 }
 
-export type CodexParentReplayIndex = { usageIdentities: Set<string>; nativeIdentities: Set<string> }
+// `missing` marks a parent with no rollout in this home: it is never counted
+// here, so there is nothing a copy of it could be counted twice against.
+export type CodexParentReplayIndex = { usageIdentities: Set<string>; nativeIdentities: Set<string>; missing?: true }
 
 type ParentReplayLoader = (forkPath: string, parentId: string, forkedAtMs: number) => Promise<CodexParentReplayIndex | null>
 let parentReplayRequest: ParentReplayLoader | null = null
@@ -213,13 +215,15 @@ export function routeCodexParentReplay(request: ParentReplayLoader): void {
  * Usage and native item identities the parent rollout recorded up to the fork,
  * read from the parent's raw file (its own copied history included, so a chain
  * resolves one level at a time). A null result means the parent is not readable
- * next to the fork; an empty native set means it was read and contains no items.
+ * next to the fork, though it exists; `missing` means there is no parent rollout
+ * at all; an empty native set means it was read and contains no items.
  */
 export async function loadCodexParentReplayIndex(forkPath: string, parentId: string, forkedAtMs: number): Promise<CodexParentReplayIndex | null> {
   if (parentReplayRequest) return parentReplayRequest(forkPath, parentId, forkedAtMs)
   const home = codexHomeOf(forkPath)
   const path = home ? findRollout(home, parentId) : undefined
-  if (!path || path === forkPath) return null
+  if (path === forkPath) return null
+  if (!path) return { usageIdentities: new Set(), nativeIdentities: new Set(), missing: true }
   let sig: string
   try {
     const st = await stat(path)

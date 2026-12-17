@@ -107,7 +107,9 @@ import { isWslUncPath } from './wsl.js'
 // v32: a child rollout's opening burst is copied history only when it opens
 // like a copy (the parent's start line, or a record the parent holds); a
 // helper or fork that copied nothing has its first calls counted.
-export const CODEX_CACHE_VERSION = 32
+// v33: the same for a child whose parent rollout is missing or recorded no
+// usage before the child started.
+export const CODEX_CACHE_VERSION = 33
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`

@@ -1614,6 +1614,8 @@ describe('codex provider - forked session dedupe', () => {
     ])
     await writeSession(tmpDir, '2026-04-14', 'rollout-2-fork-no-total.jsonl', [
       sessionMeta({ session_id: 'sess-fork-no-total', forked_from_id: 'sess-parent', timestamp: '2026-04-14T10:00:10Z' }),
+      // The parent's own start line opens the copy.
+      sessionMeta({ session_id: 'sess-parent', timestamp: '2026-04-14T10:00:10.050Z' }),
       tokenCount({ timestamp: '2026-04-14T10:00:10.100Z', last: { input: 100 } }),
       tokenCount({ timestamp: '2026-04-14T10:00:10.200Z', last: { input: 50 } }),
       // Identical usage info can still be a genuine request after divergence.
@@ -1743,7 +1745,7 @@ describe('codex provider - fork replay masking against the parent rollout', () =
     expect(child[0]!.costUSD).toBeGreaterThan(calculateCost('gpt-5.5', 300_000, 100, 0, 0, 0))
   })
 
-  it('drops the whole burst when the parent rollout is not on disk', async () => {
+  it('counts the whole burst when the parent rollout is not on disk: the parent is never counted', async () => {
     const p = [call(PARENT, '00:01', { input: 1_000 })]
     cumulative[CHILD] = { ...cumulative[PARENT] }
     const childPath = await rollout(CHILD, [
@@ -1752,7 +1754,28 @@ describe('codex provider - fork replay masking against the parent rollout', () =
       call(CHILD, '01:00.010', { input: 500 }),
       call(CHILD, '01:30', { input: 700 }),
     ])
-    expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([700])
+    expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([1_000, 500, 700])
+  })
+
+  it('counts the whole burst when the parent recorded no usage before the fork', async () => {
+    await rollout(PARENT, [sessionMeta({ session_id: PARENT }), call(PARENT, '05:00', { input: 1_000 })])
+    cumulative[CHILD] = { input: 5, output: 0 }
+    const childPath = await rollout(CHILD, [
+      sessionMeta({ session_id: CHILD, forked_from_id: PARENT, timestamp: at('01:00') }),
+      call(CHILD, '01:00.005', { input: 500 }),
+      call(CHILD, '01:30', { input: 700 }),
+    ])
+    expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([500, 700])
+  })
+
+  it('drops a burst while the file ends inside it, and settles once the file goes on', async () => {
+    await rollout(PARENT, [sessionMeta({ session_id: PARENT }), call(PARENT, '00:01', { input: 1_000 })])
+    cumulative[CHILD] = { input: 5, output: 0 }
+    const meta = sessionMeta({ session_id: CHILD, forked_from_id: PARENT, timestamp: at('01:00') })
+    const childPath = await rollout(CHILD, [meta, JSON.stringify({ type: 'event_msg', timestamp: at('01:00.002'), payload: { type: 'task_started', turn_id: 'c1' } })])
+    expect(await parseFile(childPath)).toEqual([])
+    await rollout(CHILD, [meta, JSON.stringify({ type: 'event_msg', timestamp: at('01:00.002'), payload: { type: 'task_started', turn_id: 'c1' } }), call(CHILD, '01:00.005', { input: 500 })])
+    expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([500])
   })
 
   it('counts the whole burst when its first record is not in the parent: nothing was copied', async () => {
@@ -1932,6 +1955,7 @@ describe('codex provider - native tool events', () => {
     ])
     const forkPath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-fork.jsonl', [
       sessionMeta({ session_id: 'sess-native-fork', forked_from_id: 'sess-native-parent', timestamp: '2026-04-14T10:00:10Z' }),
+      sessionMeta({ session_id: 'sess-native-parent', timestamp: '2026-04-14T10:00:10.050Z' }),
       nativeResponseItem('web_search_call', { id: 'ws-parent', status: 'completed' }, '2026-04-14T10:00:10.100Z'),
       tokenUsageRecord({ timestamp: '2026-04-14T10:00:10.200Z', responseId: 'resp-parent', usage: { input: 100, output: 20 } }),
       completedWebSearch('ws-parent', '2026-04-14T10:00:10.300Z'),
@@ -2173,6 +2197,7 @@ describe('codex provider - token_usage_record accounting', () => {
         session_id: 'sess-fork',
         forked_from_id: 'sess-parent',
       }),
+      sessionMeta({ timestamp: '2026-09-27T10:00:00.500Z', session_id: 'sess-parent' }),
       tokenUsageRecord({
         timestamp: '2026-09-27T10:00:01Z',
         responseId: 'resp-replayed',
@@ -2196,6 +2221,7 @@ describe('codex provider - token_usage_record accounting', () => {
         session_id: 'sess-fork',
         forked_from_id: 'sess-parent',
       }),
+      sessionMeta({ timestamp: '2026-09-27T10:00:10.050Z', session_id: 'sess-parent' }),
       tokenUsageRecord({
         timestamp: '2026-09-27T10:00:10.100Z',
         responseId: 'resp-replayed',

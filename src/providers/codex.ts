@@ -7,7 +7,7 @@ import { createTextReadStream, FS_SCAN_CONCURRENCY, mapWithConcurrency, readSess
 import { billableOutputTokens, calculateCost, getModelCosts, ownValue, pricingModelAt } from '../models.js'
 import { readCachedCodexResults, writeCachedCodexResults, getCachedCodexProject, fingerprintFile, type CodexFileFingerprint } from '../codex-cache.js'
 import { mergeToolIntervals } from '../codex-throughput.js'
-import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState } from '../codex-fork-replay.js'
+import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState, type CodexParentReplayIndex } from '../codex-fork-replay.js'
 import { findRawObjectField, getRawJsonStringFieldAtObject, getRawObjectFieldWindow } from '../codex-jsonl-fields.js'
 import { codeModeToolCalls, codexPromptText, isCodexWrapperText, patchFilePaths, scriptPatchFiles } from '../codex-code-mode.js'
 import { normalizeContentBlocks } from '../content-utils.js'
@@ -883,10 +883,12 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
 /// opens with the parent's session_meta line (newer builds) or with the
 /// parent's own records: the first usage record of the burst is one the
 /// parent file holds. A burst with no usage record copied nothing that is
-/// priced. Where the parent cannot be read, its file holds no usage record, or
-/// the file ends inside the burst, there is nothing to tell by, and the burst
+/// priced. A parent with no rollout here is never counted, and one with no
+/// usage record before the child started had none to copy, so the burst is
+/// the child's own. Where the parent exists but cannot be read now, or the
+/// file ends inside the burst, there is nothing to tell by yet, and the burst
 /// stays a copy as before, so nothing is counted twice.
-async function codexBurstIsCopy(path: string, threadId: string, parentId: string, state: CodexForkReplayState): Promise<boolean> {
+async function codexBurstIsCopy(path: string, threadId: string, state: CodexForkReplayState, parentIndex: () => Promise<CodexParentReplayIndex | null>): Promise<boolean> {
   const burst = { ...state }
   let sawMeta = false
   for await (const raw of readSessionLines(path, undefined, { largeLineAsBuffer: true })) {
@@ -905,8 +907,9 @@ async function codexBurstIsCopy(path: string, threadId: string, parentId: string
       : info ? codexReplayUsageIdentity(info)
       : undefined
     if (identity === undefined) continue
-    const index = await loadCodexParentReplayIndex(path, parentId, state.startedAtMs)
-    return !index?.usageIdentities.size || index.usageIdentities.has(identity)
+    const index = await parentIndex()
+    if (!index) return true
+    return !index.missing && index.usageIdentities.has(identity)
   }
   return true
 }
@@ -1304,13 +1307,17 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // A reviewer's responses can also reach its parent's rollout; both key
       // them by response id alone so either file counts each one once.
       let reviewerRollout = resume?.state.reviewerRollout ?? false
+      // The parent's index, read once per rollout: the copy check at the meta
+      // line and the replay masking share it.
+      let parentIndexLoad: Promise<CodexParentReplayIndex | null> | undefined
+      const parentIndex = (): Promise<CodexParentReplayIndex | null> => parentIndexLoad ??= forkedFromId && forkReplayState
+        ? loadCodexParentReplayIndex(source.path, forkedFromId, forkReplayState.startedAtMs)
+        : Promise.resolve(null)
       const loadParentReplay = async (): Promise<void> => {
         if (parentReplay !== undefined) return
-        const index = forkedFromId && forkReplayState
-          ? await loadCodexParentReplayIndex(source.path, forkedFromId, forkReplayState.startedAtMs)
-          : null
+        const index = await parentIndex()
         parentReplay = index?.usageIdentities.size ? index.usageIdentities : null
-        parentNativeReplay = index?.nativeIdentities ?? null
+        parentNativeReplay = index && !index.missing ? index.nativeIdentities : null
       }
       const isParentReplay = async (identity: string | undefined): Promise<boolean> => {
         await loadParentReplay()
@@ -1808,12 +1815,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           parentReplay = undefined
           parentNativeReplay = undefined
           parentReplayAnchored = false
+          parentIndexLoad = undefined
           if (forkedFromId) {
             forkReplayState = startCodexForkReplay(entry.timestamp)
             // Newer helpers mark the copy by ordinal, and a history base names
             // it; otherwise the burst is a copy only if it opens like one.
-            if (forkReplayState && !historyFromStart && entry.payload?.history_base == null
-              && !await codexBurstIsCopy(source.path, threadId, forkedFromId, forkReplayState)) {
+            // Read once, at the rollout's own first line.
+            if (forkReplayState && firstEntry && !historyFromStart && entry.payload?.history_base == null
+              && !await codexBurstIsCopy(source.path, threadId, forkReplayState, parentIndex)) {
               forkReplayState = { ...forkReplayState, active: false }
             }
             // Byte identity only collapses consecutive records inside one

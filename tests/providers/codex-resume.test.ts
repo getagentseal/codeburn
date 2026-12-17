@@ -358,6 +358,8 @@ const TIER_LINES = [
 
 const TIER_FORK_LINES = [
   J({ type: 'session_meta', timestamp: ts(0, 0), payload: { cwd: '/Users/test/proj', originator: 'codex-cli', session_id: 'sess-2', forked_from_id: 'sess-1', model: 'gpt-5.3-codex' } }),
+  // The parent's own start line opens the copy.
+  J({ type: 'session_meta', timestamp: ts(0, 0), payload: { cwd: '/Users/test/proj', originator: 'codex-cli', session_id: 'sess-1', model: 'gpt-5.3-codex' } }),
   // The parent's tier setting is part of the replayed history: the fork's own
   // first turn must inherit it, not fall back to standard.
   tierEvent('priority', '2026-04-14T10:00:01Z'),

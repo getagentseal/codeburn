@@ -631,9 +631,9 @@ describe('codex copy boundary of paginated helper rollouts', () => {
       return (await parseAll(join(tmpDir, `cache-${name}`))).map(call => [call.deduplicationKey, call.costUSD, call.userMessage])
     }
     const today = await baseline(helper({ ordinals: false }), 'today')
-    // This parent file is not named by its thread id, so the child cannot
-    // check the burst against it and keeps treating it as copied.
-    expect(today.some(([key]) => String(key).includes('resp-helper'))).toBe(false)
+    // No parent rollout by this thread id is on disk, so nothing in the burst
+    // can be a copy counted elsewhere: the helper's call counts.
+    expect(today.filter(([key]) => String(key).includes('resp-helper'))).toHaveLength(1)
     expect(await baseline(helper({ historyMode: 'paginated', startOrdinal: 7 }), 'past-end')).toEqual(today)
     expect(await baseline(helper({ startOrdinal: 3 }), 'legacy')).toEqual(today)
     expect(await baseline(helper({ historyMode: 'paginated', startOrdinal: 3, ordinals: false }), 'no-ordinals')).toEqual(today)

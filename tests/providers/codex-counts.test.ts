@@ -185,6 +185,7 @@ describe('codex turns follow task ids', () => {
         id: 'thread-helper', session_id: 'sess-shared', cwd: '/Users/test/proj', model: 'gpt-5.5',
         source: { subagent: { thread_spawn: { parent_thread_id: 'thread-parent', depth: 1 } } },
       }),
+      line(t0, 'session_meta', { id: 'thread-parent', session_id: 'sess-shared', cwd: '/Users/test/proj', model: 'gpt-5.5' }),
       line(t0, 'event_msg', { type: 'task_started', turn_id: 'parent-task' }),
       line(t0, 'response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'parent prompt' }] }),
       line(t0, 'token_usage_record', { response_id: 'resp-parent', usage: { input_tokens: 50, output_tokens: 5 } }),
