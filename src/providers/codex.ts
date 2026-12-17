@@ -201,6 +201,8 @@ type CodexEntry = {
     item?: Record<string, unknown>
     /// web_search_call: what the call did (`search`, `open_page`, `find_in_page`).
     action?: { type?: string }
+    /// web_search_call: `completed`, or `failed` / `in_progress` / `searching`.
+    status?: string
     /// configuration_update: a reasoning effort chosen mid-turn.
     reasoning?: { effort?: unknown }
     invocation?: { server?: string; tool?: string }
@@ -218,9 +220,16 @@ type CodexEntry = {
 type CodexNativeToolEvent = {
   tool: 'WebSearch' | 'ToolSearch' | 'ImageGeneration'
   identity?: string
-  /// A web search that ran a query. Opening or reading a page is tool use
-  /// but not a search, so it is not priced per search.
+  /// A web search that ran a query and completed. Opening or reading a page
+  /// is tool use but not a search, and a failed or interrupted search costs
+  /// nothing, so neither is priced per search.
   search?: true
+  /// A web_search_call record, which carries the status its WebSearch item
+  /// lacks: whether it completed.
+  completed?: boolean
+  /// A WebSearch item, whose call record (same id, or the id-less mirror
+  /// after it) says whether it completed.
+  searchItem?: true
 }
 
 type CodexPendingNativeToolEvent = {
@@ -250,14 +259,23 @@ function nativeToolEvent(entry: CodexEntry): CodexNativeToolEvent | null {
       : typeof payload.call_id === 'string' && payload.call_id
         ? payload.call_id
         : undefined
-    search = tool === 'WebSearch' && isSearchAction(payload.action)
+    if (tool === 'WebSearch') {
+      const completed = payload.status === 'completed'
+      search = isSearchAction(payload.action) && completed
+      return { tool, ...(identity ? { identity: codexReplayNativeToolIdentity(tool, identity) } : {}), ...(search ? { search: true as const } : {}), completed }
+    }
   } else if (entry.type === 'event_msg' && payload.type === 'item_completed') {
     const item = payload.item
     if (!item) return null
-    if (item['type'] !== 'WebSearch' && !(item['type'] === 'Extension' && item['kind'] === 'web.search')) return null
+    const standalone = item['type'] === 'Extension' && item['kind'] === 'web.search'
+    if (item['type'] !== 'WebSearch' && !standalone) return null
     tool = 'WebSearch'
     identity = typeof item['id'] === 'string' && item['id'] ? item['id'] : undefined
-    search = isSearchAction(item['action'])
+    // A standalone search that failed comes back without results.
+    search = isSearchAction(item['action']) && (!standalone || Array.isArray(item['results']))
+    if (!standalone) {
+      return { tool, ...(identity ? { identity: codexReplayNativeToolIdentity(tool, identity) } : {}), ...(search ? { search: true as const } : {}), searchItem: true }
+    }
   }
 
   if (!tool) return null
@@ -382,6 +400,16 @@ function getRawPayloadObjectStart(source: Buffer): number | undefined {
 function getRawPayloadFieldWindow(source: Buffer, field: string, windowBytes = 4096): string | undefined {
   const payloadStart = getRawPayloadObjectStart(source)
   return payloadStart === undefined ? undefined : getRawObjectFieldWindow(source, payloadStart, field, windowBytes)
+}
+
+/// Whether the payload item's `field` holds an array, read without decoding it.
+function rawPayloadItemFieldIsArray(source: Buffer, field: string): boolean {
+  const payloadStart = getRawPayloadObjectStart(source)
+  if (payloadStart === undefined) return false
+  const item = findRawObjectField(source, payloadStart, 'item')
+  if (!item || source[item.valueStart] !== 0x7b) return false
+  const bounds = findRawObjectField(source, item.valueStart, field)
+  return !!bounds && source[bounds.valueStart] === 0x5b
 }
 
 function getRawPayloadItemFieldWindow(source: Buffer, field: string, windowBytes = 4096): string | undefined {
@@ -643,6 +671,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   const compactItemAction = itemActionWindow ? getRawJsonStringField(itemActionWindow, 'type') : undefined
   const compactItemId = itemIdWindow ? getRawJsonStringField(itemIdWindow, 'id') : undefined
   const compactItemKind = itemKindWindow ? getRawJsonStringField(itemKindWindow, 'kind') : undefined
+  const compactItemHasResults = compactItemType === 'Extension' && rawPayloadItemFieldIsArray(line, 'results')
   // An MCP item's server and tool, and the first file a file change names,
   // sit ahead of its arguments, results and file contents.
   const itemServerWindow = isMcpItem ? getRawPayloadItemFieldWindow(line, 'server') : undefined
@@ -656,6 +685,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       ...(compactItemId ? { id: compactItemId } : {}),
       ...(compactItemKind ? { kind: compactItemKind } : {}),
       ...(compactItemAction ? { action: { type: compactItemAction } } : {}),
+      ...(compactItemHasResults ? { results: [] } : {}),
       ...(compactItemServer ? { server: compactItemServer } : {}),
       ...(compactItemTool ? { tool: compactItemTool } : {}),
       ...(changedFiles?.length ? { changes: Object.fromEntries(changedFiles.map(file => [file, {}])) } : {}),
@@ -667,6 +697,8 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   const nativeIdWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'id') : undefined
   const nativeCallIdWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'call_id') : undefined
   const nativeActionWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'action') : undefined
+  const nativeStatusWindow = isNativeResponseTool && payloadType === 'web_search_call' ? getRawPayloadFieldWindow(line, 'status', 256) : undefined
+  const compactStatus = nativeStatusWindow ? getRawJsonStringField(nativeStatusWindow, 'status') : undefined
   const compactAction = nativeActionWindow ? getRawJsonStringField(nativeActionWindow, 'type') : undefined
   const compactId = nativeIdWindow ? getRawJsonStringField(nativeIdWindow, 'id') : undefined
   const compactCallId = isNativeResponseTool
@@ -714,6 +746,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       toolInput: type === 'response_item' && payloadType === 'custom_tool_call' ? compactToolInput(line) : undefined,
       item: compactItem,
       ...(compactAction ? { action: { type: compactAction } } : {}),
+      ...(compactStatus ? { status: compactStatus } : {}),
       ...(type === 'response_item' && payloadType === 'configuration_update'
         ? { reasoning: { effort: getRawJsonStringField(getRawPayloadFieldWindow(line, 'reasoning') ?? '', 'effort') } }
         : {}),
@@ -1321,15 +1354,34 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         }
       }
 
+      // Search items still waiting for the call record that gives their
+      // status, by identity, and the latest one for an id-less mirror.
+      const searchItemEvents = new Map<string, CodexPendingNativeToolEvent>()
+      let lastSearchItemEvent: CodexPendingNativeToolEvent | undefined
+      const unpriceSearch = (pending: CodexPendingNativeToolEvent | undefined): void => {
+        if (!pending?.search || !pendingNativeToolEvents.includes(pending)) return
+        delete pending.search
+        if (pendingWebSearches > 0) pendingWebSearches--
+      }
       const attributeNativeToolEvent = (event: CodexNativeToolEvent): void => {
-        if (event.identity && nativeToolEventIdentities.has(event.identity)) return
+        if (event.identity && nativeToolEventIdentities.has(event.identity)) {
+          const item = searchItemEvents.get(event.identity)
+          searchItemEvents.delete(event.identity)
+          if (event.completed === false) unpriceSearch(item)
+          return
+        }
         if (event.identity) nativeToolEventIdentities.add(event.identity)
         const toolIndex = pendingTools.length
         const sequenceIndex = pendingToolSequence.length
         pendingTools.push(event.tool)
         pendingToolSequence.push([{ tool: event.tool }])
-        pendingNativeToolEvents.push({ tool: event.tool, toolIndex, sequenceIndex, ...(event.search ? { search: true as const } : {}) })
+        const pending: CodexPendingNativeToolEvent = { tool: event.tool, toolIndex, sequenceIndex, ...(event.search ? { search: true as const } : {}) }
+        pendingNativeToolEvents.push(pending)
         if (event.search) pendingWebSearches++
+        if (event.searchItem && event.search) {
+          lastSearchItemEvent = pending
+          if (event.identity) searchItemEvents.set(event.identity, pending)
+        }
       }
       let pendingUserMessage = resume?.state.pendingUserMessage ?? ''
       let pendingEstChars = resume?.state.pendingEstChars ?? pendingUserMessage.length
@@ -1636,7 +1688,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         // id-less web_search_call repeating its action: the same search.
         const searchMirror = afterSearchItem && entry.type === 'response_item' && nativeEvent?.tool === 'WebSearch' && !nativeEvent.identity
         afterSearchItem = entry.type === 'event_msg' && nativeEvent?.tool === 'WebSearch'
-        if (searchMirror) continue
+        if (searchMirror) {
+          if (nativeEvent.completed === false) unpriceSearch(lastSearchItemEvent)
+          continue
+        }
 
         if (nativeEvent && isForkReplay && await isParentNativeReplay(nativeEvent.identity)) continue
 
@@ -1824,7 +1879,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // Status transitions share an item identity. The first observed
           // record proves tool activity even when the rollout ends before its
           // completed status; mirrors from the item model are ignored by id.
-          attributeNativeToolEvent(nativeEvent)
+          // A search copied with a parent's history was the parent's to pay.
+          if (isForkReplay && nativeEvent.search) {
+            const { search: _copied, ...unpriced } = nativeEvent
+            attributeNativeToolEvent(unpriced)
+          } else {
+            attributeNativeToolEvent(nativeEvent)
+          }
           continue
         }
 

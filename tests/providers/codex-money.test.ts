@@ -193,6 +193,79 @@ describe('codex web search is priced per search', () => {
     expect(calls.map(call => call.webSearchRequests)).toEqual([1, 0])
   })
 
+  const callWith = (action: Record<string, unknown>, status: string | undefined, id?: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+    type: 'response_item', timestamp: at(), payload: { type: 'web_search_call', ...(id ? { id } : {}), ...(status ? { status } : {}), action, ...extra },
+  })
+
+  it('prices only a search call that completed', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('look it up'),
+      callWith(SEARCH, 'failed', 'ws-f'), callWith(SEARCH, 'in_progress', 'ws-i'), callWith(SEARCH, 'searching', 'ws-s'),
+      callWith(SEARCH, undefined, 'ws-u'), callWith(SEARCH, 'completed', 'ws-c'),
+      usage(), taskComplete('t1'),
+    ])
+    const [call] = await parseAll()
+    expect(call!.tools).toHaveLength(5)
+    expect(call!.webSearchRequests).toBe(1)
+    expect(call!.costUSD).toBeCloseTo(tokenCost() + searchPrice(), 12)
+  })
+
+  it('takes the status of a search item from the call record that repeats it', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('look it up'),
+      searchItem(SEARCH), callWith(SEARCH, 'failed'),
+      JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', item: { type: 'WebSearch', id: 'ws-twin', query: 'q', action: SEARCH } } }),
+      callWith(SEARCH, 'in_progress', 'ws-twin'),
+      searchItem(SEARCH), callWith(SEARCH, 'completed'),
+      usage(), taskComplete('t1'),
+    ])
+    const [call] = await parseAll()
+    expect(call!.tools).toEqual(['WebSearch', 'WebSearch', 'WebSearch'])
+    expect(call!.webSearchRequests).toBe(1)
+  })
+
+  it('prices a standalone search only when it came back with results', async () => {
+    const standalone = (results?: unknown[]) => JSON.stringify({
+      type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', item: { type: 'Extension', kind: 'web.search', id: `ext-${++ids}`, query: 'q', action: SEARCH, ...(results ? { results } : {}) } },
+    })
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('look it up'),
+      standalone(), standalone([]), standalone([{ url: 'https://example.com' }]),
+      usage(), taskComplete('t1'),
+    ])
+    const [call] = await parseAll()
+    expect(call!.tools).toHaveLength(3)
+    expect(call!.webSearchRequests).toBe(2)
+  })
+
+  it('does not price a search inside copied history that the parent does not hold', async () => {
+    const t0 = Date.UTC(2026, 9, 7, 10, 0, 0)
+    const ts = (ms: number) => new Date(t0 + ms).toISOString()
+    await writeRollout('thread-sess-p', [meta('sess-p', {}, ts(0)), taskStarted('p1'), user('parent'), searchItem(OPEN, ts(5)), usage({ timestamp: ts(10) }), taskComplete('p1')], '01')
+    await writeRollout('fork', [
+      meta('sess-f', { id: 'thread-fork', forked_from_id: 'thread-sess-p' }, ts(60_000)),
+      searchItem(SEARCH, ts(60_001)),
+      taskStarted('f1'), user('fork'), usage({ timestamp: ts(70_000) }), taskComplete('f1'),
+    ], '02')
+    const calls = await parseAll()
+    expect(calls[1]!.tools).toEqual(['WebSearch'])
+    expect(calls.map(call => call.webSearchRequests)).toEqual([0, 0])
+  })
+
+  it('reads the status and the results of oversized search lines the way the full decoder does', async () => {
+    const bulk = 'fixture result body '.repeat(3_000)
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('look it up'),
+      callWith(SEARCH, 'failed', 'ws-big-f', { note: bulk }),
+      JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', item: { type: 'Extension', kind: 'web.search', id: 'ext-big-none', query: 'q', action: SEARCH, note: bulk } } }),
+      JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', item: { type: 'Extension', kind: 'web.search', id: 'ext-big', query: 'q', action: SEARCH, results: [{ body: bulk }] } } }),
+      usage(), taskComplete('t1'),
+    ])
+    const [call] = await parseAll()
+    expect(call!.tools).toHaveLength(3)
+    expect(call!.webSearchRequests).toBe(1)
+  })
+
   it('resumes an appended tail with the pending search priced as a full parse prices it', async () => {
     const path = await writeRollout('a', [
       meta(), taskStarted('t1'), user('look it up'), searchItem(SEARCH), taskComplete('t1'),
