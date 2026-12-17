@@ -379,6 +379,88 @@ describe('codex session view', () => {
     expect(renderSessionWhyText(await view())).not.toContain('Copied')
   })
 
+  it('shows a failed shell step as an error with its exit code, and each step for the time it ran', async () => {
+    await writeRollout('a', [
+      meta(0),
+      taskStarted(2, 't1'),
+      user(3, 'build it'),
+      fnCall(4, 'exec_command', { cmd: 'make' }),
+      fnOut(5, 'Chunk ID: a1\nWall time: 0.2 seconds\nProcess exited with code 2\nOriginal token count: 3\nOutput:\nOUTPUT-SENTINEL'),
+      usage(6, 'resp-1', 1000, 0, 10),
+      customCall(7, 'exec', 'await tools.exec_command({cmd: "make build"})'),
+      J({ type: 'event_msg', timestamp: at(8), payload: { type: 'item_completed', item: { type: 'CommandExecution', id: 'x1', command: ['/bin/zsh', '-lc', 'make build'], cwd: `file://${folder}`, status: 'completed', exit_code: 0, duration: { secs: 1, nanos: 500_000_000 }, source: 'unified_exec_startup' } } }),
+      usage(9, 'resp-2', 1100, 0, 10),
+      taskComplete(10, 't1'),
+    ])
+    const s = await reported()
+    const why = await view()
+    expectReportTotals(why, s)
+    const [failed, ok] = toolSteps(why.turns[0]!.steps)
+    expect(failed).toMatchObject({ name: 'Bash', isError: true, error: { exitCode: 2, cause: 'non-zero exit' }, detail: { command: shellCommandDetail('make') } })
+    expect(ok).toMatchObject({ name: 'Bash', isError: false, detail: { command: shellCommandDetail('make build') } })
+    expect(ok!.end - ok!.start).toBe(1500)
+    expect(JSON.stringify(why)).not.toContain('OUTPUT-SENTINEL')
+  })
+
+  it('puts a compaction on its prompt without adding a step', async () => {
+    await writeRollout('a', [
+      meta(0),
+      taskStarted(2, 't1'),
+      user(3, 'go'),
+      usage(4, 'resp-1', 1000, 0, 10),
+      J({ type: 'compacted', timestamp: at(5), payload: { message: '', window_number: 2 } }),
+      J({ type: 'event_msg', timestamp: at(5.5), payload: { type: 'item_completed', item: { type: 'ContextCompaction', id: 'cc1' } } }),
+      usage(6, 'resp-2', 1100, 0, 10),
+      taskComplete(7, 't1'),
+      taskStarted(20, 't2'),
+      user(21, 'more'),
+      usage(22, 'resp-3', 1200, 0, 10),
+      taskComplete(23, 't2'),
+    ])
+    const s = await reported()
+    const why = await view()
+    expectReportTotals(why, s)
+    expect(why.turns.map(t => t.compactions ?? [])).toEqual([[at(5)], []])
+    expect(why.turns[0]!.steps.map(st => st.kind)).toEqual(['model', 'model'])
+  })
+
+  it('takes a prompt\'s wall time from the task length Codex recorded, when it is longer than its calls', async () => {
+    await writeRollout('a', [
+      meta(0),
+      taskStarted(2, 't1'),
+      user(3, 'go'),
+      usage(4, 'resp-1', 1000, 0, 10),
+      usage(6, 'resp-2', 1100, 0, 10),
+      J({ type: 'event_msg', timestamp: at(12), payload: { type: 'task_complete', turn_id: 't1', duration_ms: 9_500, time_to_first_token_ms: 800 } }),
+      taskStarted(20, 't2'),
+      user(21, 'more'),
+      usage(22, 'resp-3', 1200, 0, 10),
+      usage(25, 'resp-4', 1300, 0, 10),
+      J({ type: 'event_msg', timestamp: at(26), payload: { type: 'task_complete', turn_id: 't2', duration_ms: 100 } }),
+    ])
+    const s = await reported()
+    const why = await view()
+    expectReportTotals(why, s)
+    expect(why.turns.map(t => t.wallMs)).toEqual([9_500, 3_000])
+  })
+
+  it('names the session a helper with its own session id was started from', async () => {
+    const CHILD = '019e0a1b-2c3d-7e4f-8a5b-00000000c41d'
+    await writeRollout('a', parent())
+    await writeRollout('b', [
+      meta(30, { id: CHILD, session_id: CHILD, source: { subagent: { thread_spawn: { parent_thread_id: SID, depth: 1, agent_role: 'explorer' } } }, thread_source: 'subagent' }),
+      taskStarted(40, 'c1'),
+      user(41, 'audit the parser'),
+      usage(42, 'resp-c1', 2000, 0, 20),
+      taskComplete(43, 'c1'),
+    ])
+    const s = await reported(CHILD)
+    const why = await view(CHILD)
+    expectReportTotals(why, s)
+    expect(why.parentId).toBe(SID)
+    expect((await view()).parentId).toBeUndefined()
+  })
+
   it('never shows wrapper text as the prompt, in a rollout without task ids too', async () => {
     await writeRollout(SID, [
       J({ type: 'session_meta', timestamp: at(0), payload: { id: SID, cwd: folder, model: 'gpt-5', cli_version: '0.30.0' } }),

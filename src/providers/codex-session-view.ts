@@ -207,6 +207,12 @@ export function codexSessionWhy(session: SessionSummary): SessionWhy {
   })
   why.turns.forEach((t, i) => {
     t.prompt = typedPrompt(prompts[i]!.userMessage)
+    // A compaction is stamped on the call after it (else its task's last call):
+    // it shows on that call's prompt and adds no step.
+    const own = prompts[i]!.assistantCalls.filter(c => !helperCalls(c))
+    t.compactions = [...new Set(own.flatMap(c => viewStampsOf(c).compactions ?? []))].sort()
+    // The task length Codex recorded covers the work after the last call too.
+    t.wallMs = Math.max(t.wallMs, ...own.map(c => viewStampsOf(c).taskMs ?? 0))
     const at = inStartOrder(t.steps)
     for (const f of why.findings) if (f.turn === t.i && f.step !== undefined) f.step = at[f.step]
     for (const h of t.helpers) {
