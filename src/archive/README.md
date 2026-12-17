@@ -526,7 +526,10 @@ changed entry appends a frame, a dropped one appends a removal, and the last
 line is the entry. Where redaction changes how a prompt or a command
 classifies, the stored entry keeps the classifier's reading of the text before
 it, labels only (`classifierSignals` on the turn, `readShaped` on the
-command), never that text. Then the tool is added to the set once
+command), never that text. An entry of a section whose entries outlive their
+sources (`ProviderSection.durable`, Quick Desktop and Copilot) carries that
+flag, and the section a read takes from the archive has it too, so the tool's
+entries still count once their sources are gone. Then the tool is added to the set once
 `tests/helpers/tool-equality.ts` proves its menu bar and desktop payloads equal
 for the tool and for all, over the six periods, a day and a day list.
 

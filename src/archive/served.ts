@@ -31,7 +31,8 @@ export type ServedRecord = CachedCall & {
 }
 type Tombstone = { deduplicationKey: string; session: string; tombstone: true }
 /// A whole session cache entry, prompts and file facts included, or the note that the cache dropped it.
-type Entry = { entry: string; file: CachedFile } | { entry: string; removed: true }
+/// `durable` is the section's own flag: a tool whose entries outlive their sources reads them with no source left.
+type Entry = { entry: string; file: CachedFile; durable?: true } | { entry: string; removed: true }
 const ENTRY = ':entry:'
 const isEntrySource = (path: string) => path.includes(ENTRY)
 type State = { keys: [string, string][]; turns: [string, number][]; anchor: string | null }
@@ -262,6 +263,10 @@ export function servedAdapter(provider: string): ServedAdapter {
       const last = isEntrySource(path) ? lines.at(-1) as Entry | undefined : undefined
       return last && 'file' in last ? { [last.entry]: last.file } : {}
     },
+    durableSection: (path, lines) => {
+      const last = isEntrySource(path) ? lines.at(-1) as Entry | undefined : undefined
+      return !!last && 'file' in last && last.durable === true
+    },
     async plan(sources: ReadonlyMap<string, KnownSource>) {
       const served = await servedSessions(provider)
       const section = (await loadCache(undefined, false, provider)).providers[provider]
@@ -304,7 +309,7 @@ export function servedAdapter(provider: string): ServedAdapter {
         const path = provider + ENTRY + file
         listed.add(path)
         entryPaths.push(path)
-        const change = entryChange(path, served.length + entryPaths.length - 1, { entry: file, file: entry })
+        const change = entryChange(path, served.length + entryPaths.length - 1, { entry: file, file: entry, ...section!.durable ? { durable: true as const } : {} })
         if (change) pending.push(change)
         else skipped++
       }

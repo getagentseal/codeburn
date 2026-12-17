@@ -11,7 +11,7 @@ const TOOLS = [
   'gemini', 'grok', 'kimi', 'kiro', 'lingtai-tui', 'mistral-vibe',
   'crush', 'forge', 'goose', 'kilo-code', 'opencode', 'openclaw', 'zcode', 'zed',
   'devin', 'hermes', 'warp',
-  'kimicode',
+  'kimicode', 'quickdesk',
 ] as const
 
 // No reader may start a process or reach the network during the test.

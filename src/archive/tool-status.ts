@@ -39,7 +39,8 @@ export async function deriveToolStatus(db: DatabaseSync, adapter: ArchiveAdapter
       counts.status_turns++
     }
     counts.status_days += writeDays(id, 0, buildStatusDays(await cachedProjects(provider, files)))
-    save.run({ id, metadata: JSON.stringify({ env, entries: ordinal }) })
+    const durable = adapter.durableSection?.(String(row.path), lines) ?? false
+    save.run({ id, metadata: JSON.stringify({ env, entries: ordinal, ...durable ? { durable } : {} }) })
     counts.status_sources++
   }
 }
@@ -47,14 +48,15 @@ export async function deriveToolStatus(db: DatabaseSync, adapter: ArchiveAdapter
 /// A tool's session cache section as the archive stored it, or why it cannot stand in for the tool's own.
 export function storedToolCache(db: DatabaseSync, provider: string): SessionCache | { reason: string } {
   const env = computeEnvFingerprint(provider)
-  const sources = db.prepare(`SELECT json_extract(metadata, '$.env') AS env FROM sources LEFT JOIN status_sources ON source_id=id
-    WHERE provider=$provider`).all({ provider })
+  const sources = db.prepare(`SELECT json_extract(metadata, '$.env') AS env, json_extract(metadata, '$.durable') AS durable
+    FROM sources LEFT JOIN status_sources ON source_id=id WHERE provider=$provider`).all({ provider })
   if (sources.some(source => source.env === null)) return { reason: 'source-without-status' }
   // The tool reads its logs differently now (a new parse version or setting).
   if (sources.some(source => source.env !== env)) return { reason: 'stale-tool-parse' }
   const cache = emptyCache()
   const files: Record<string, CachedFile> = {}
-  cache.providers[provider] = { envFingerprint: env, files }
+  // A durable section's entries are read with no source left, as from the tool's own cache.
+  cache.providers[provider] = { envFingerprint: env, files, ...sources.some(source => source.durable === 1) ? { durable: true } : {} }
   for (const row of rows(db.prepare(`SELECT t.data FROM status_turns t JOIN sources s ON s.id=t.source_id
     WHERE s.provider=$provider ORDER BY s.ordinal, t.ordinal`), { provider })) {
     const { path, file } = decodeDetail<Stored>(row.data as string | Uint8Array)

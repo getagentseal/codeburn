@@ -60,6 +60,8 @@ export interface ArchiveAdapter {
    * other than Claude needs it to fill status rows and to be read from the archive.
    */
   cachedFiles?(path: string, lines: unknown[]): Record<string, CachedFile>
+  /** True when the stored lines came from a section whose entries outlive their sources (`ProviderSection.durable`). */
+  durableSection?(path: string, lines: unknown[]): boolean
 }
 
 export interface JsonlAdapter extends ArchiveAdapter {
