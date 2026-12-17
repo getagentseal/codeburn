@@ -14,9 +14,9 @@ export type ArchiveShadowDays = {
   ranges?: Coverage[]
 }
 
-export function readStep(db: DatabaseSync) {
+export function readStep(db: DatabaseSync, provider = 'claude') {
   const state = db.prepare(`SELECT complete, derivation_key, step_started_at, step_completed_at
-    FROM state WHERE provider='claude'`).get()
+    FROM state WHERE provider=$provider`).get({ provider })
   if (!state || typeof state.step_started_at !== 'string' || typeof state.step_completed_at !== 'string') return
   const movingFromDay = dateOf(state.step_started_at)
   if (!movingFromDay) return

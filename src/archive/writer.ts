@@ -9,6 +9,7 @@ import {
 import { openWriter, rows } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
 import { deriveStatus } from './status-derive.js'
+import { deriveToolStatus } from './tool-status.js'
 import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
 import { derivedTables, factTables, tables, type FrameInput, type FrameRow, type KnownSource, type SourceRow } from './schema.js'
 import { prepareSql } from './commit-sql.js'
@@ -47,7 +48,7 @@ export const olderSourcesSql = `SELECT DISTINCT s.path FROM frames f CROSS JOIN 
 
 // The unary plus keeps SQLite from checking each id against the status rows themselves.
 export const missingStatusSql = `SELECT 1 FROM sources
-  WHERE provider='claude' AND id NOT IN (SELECT +source_id FROM status_sources) LIMIT 1`
+  WHERE provider=$provider AND id NOT IN (SELECT +source_id FROM status_sources) LIMIT 1`
 
 // Translator states are large and a step needs only those of the logs it reads; the rest of a row comes from an index.
 export const sourcesSql = 'SELECT id, provider, path, ordinal, cursor FROM sources WHERE provider=$provider'
@@ -232,7 +233,7 @@ export class ArchiveWriter {
     const { path, ordinal, cursor, frame, reset, translator } = input
     const previous = this.sources.get(path)
     if (input.first) this.indexer.claims?.startSource()
-    if (previous && reset) this.supersede(previous.id, input.older && input.sameFile ? 3 : 1)
+    if (previous && reset) this.supersede(previous.id, (input.older && input.sameFile) || input.whole ? 3 : 1)
     if (frame && !reset && previous && !this.adapter.validCursor(previous.cursor, frame.start)) {
       throw new Error(`Non-contiguous frame for ${path}`)
     }
@@ -302,7 +303,8 @@ export class ArchiveWriter {
       const value = placed.get(source.id)!
       if (source.ordinal !== value) rank.run({ ordinal: value, id: source.id })
     }
-    const backfill = this.adapter.provider === 'claude' && this.db.prepare(missingStatusSql).get()
+    const backfill = (this.adapter.provider === 'claude' || !!this.adapter.cachedFiles)
+      && this.db.prepare(missingStatusSql).get({ provider: this.adapter.provider })
     const compact = new Map<string, Coverage>()
     for (const value of pending.values()) {
       const direction = value.affectedFrom ? 'from' : value.affectedThrough ? 'through' : 'unknown'
@@ -324,8 +326,9 @@ export class ArchiveWriter {
       }
       // Status sums are priced as they are projected, so a price change projects every source again.
       if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh || this.repricing, frame => this.file.lines(frame))
+      else if (this.adapter.cachedFiles && discoveryOrder) await deriveToolStatus(this.db, this.adapter, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
       this.dropUnreferencedBlobs()
-    } else if (this.adapter.newestFirst) {
+    } else if (this.adapter.newestFirst || this.adapter.background) {
       // A background poll within the same moving day must not invalidate resident answers.
       const provider = this.adapter.provider
       const state = this.db.prepare('SELECT * FROM state WHERE provider=$provider').get({ provider })

@@ -1,9 +1,12 @@
 import { ArchiveWriter } from './writer.js'
 import { compression } from './codec.js'
-import { archivePath } from './database.js'
-import { defaultAdapter, type ArchiveAdapter } from './adapter.js'
+import { existsSync } from 'node:fs'
+import { archivePath, readSnapshot } from './database.js'
+import { defaultAdapter, getAdapter, type ArchiveAdapter } from './adapter.js'
+import { ARCHIVED_TOOLS } from './tools.js'
 import { archiveProgress, type ArchiveProgress } from './plan.js'
 import { claudeAccountEmails } from '../claude-identity.js'
+import { hasCachedEntries, loadCache } from '../session-cache.js'
 import { compactArchive, redactStale, type CompactResult } from './compact.js'
 import { brokenBy, framesUnreadable, setAside, type SetAside } from './repair.js'
 
@@ -14,6 +17,32 @@ type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
  * step when a quick check or the step's share of the frame check finds it, or
  * after the step's error when a full check confirms what the error pointed at.
  */
+/// Steps every tool other than Claude whose reads come from the archive; until a tool
+/// is stepped, a read for it or for all declines. A tool with no stored sessions and
+/// nothing in the archive is not stepped: it reads its own (empty) sessions, as a tool
+/// outside the set does, and each step would hold the archive for nothing.
+export async function buildArchivedTools(maxSeconds = Infinity, background = false) {
+  const results = []
+  const stored = storedProviders()
+  for (const name of ARCHIVED_TOOLS) {
+    if (name === 'claude') continue
+    if (stored && !stored.has(name) && !hasCachedEntries(await loadCache(undefined, false, name), name)) continue
+    results.push({ name, ...await buildArchive(maxSeconds, { ...getAdapter(name), background }) })
+  }
+  return results
+}
+
+/// The tools the archive holds sources for, or undefined when it cannot say.
+function storedProviders(): Set<string> | undefined {
+  const path = archivePath()
+  if (!existsSync(path)) return new Set()
+  try {
+    return readSnapshot(path, db => new Set(db.prepare('SELECT DISTINCT provider FROM sources').all().map(row => String(row.provider))), 0)
+  } catch {
+    return undefined
+  }
+}
+
 export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapter = defaultAdapter, onProgress?: Progress) {
   const path = archivePath()
   const before = setAside(path) ?? (framesUnreadable(path) ? setAside(path, 'frames-unreadable') : undefined)

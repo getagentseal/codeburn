@@ -1,7 +1,9 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ARCHIVED_TOOLS } from '../src/archive/tools.js'
 import { localDateKey, serveRoute } from '../src/serve.js'
+import { captureDays } from '../src/shadow/capture.js'
 
 // Which ways in read the archive in this release. Only a served status in a
 // shape the real-data equality matrix proves reads it, for more than the
@@ -62,6 +64,24 @@ describe('served status routing', () => {
     })
 })
 
+describe('the archived tools set', () => {
+  const week = [...menubar, '--provider', 'synthetic', '--period', 'week']
+  const skip = () => captureDays([], '2026-12-01', '2026-12-07', { provider: 'synthetic', project: [], exclude: [] }, true).skipReason
+
+  it('routes a tool to the archive while it is in the set, and back when it leaves', () => {
+    expect(serveRoute(week)).toBe('normal')
+    expect(skip()).toBe('unsupported-provider')
+    ARCHIVED_TOOLS.add('synthetic')
+    try {
+      expect(serveRoute(week)).toBe('archive-in-process')
+      // The shadow compares Claude's days, which a read of the tool alone does not hold.
+      expect(skip()).toBe('tool-provider')
+    } finally { ARCHIVED_TOOLS.delete('synthetic') }
+    expect(serveRoute(week)).toBe('normal')
+    expect(skip()).toBe('unsupported-provider')
+  })
+})
+
 describe('archive read call sites', () => {
   function sources(dir: string): string[] {
     return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
@@ -73,8 +93,14 @@ describe('archive read call sites', () => {
   const calls = (pattern: RegExp) => sources(join(root, 'src')).flatMap(path =>
     [...readFileSync(path, 'utf8').matchAll(pattern)].map(() => relative(root, path).split('\\').join('/')))
 
-  it('enters an archive read only from the status command', () => {
-    expect(calls(/withArchiveRead\(\(\)/g)).toEqual(['src/main.ts'])
+  it('decides which tools read the archive from the one set', () => {
+    // main.ts twice: the status route and its notebook-only twin.
+    expect(calls(/readsArchive\(/g).sort()).toEqual(['src/archive/tools.ts', 'src/main.ts', 'src/main.ts', 'src/serve.ts', 'src/serve.ts', 'src/shadow/capture.ts'])
+  })
+
+  it('enters an archive read only from the status command, and in notebook-only from every parse', () => {
+    expect(calls(/withArchiveRead\(\(\)/g).sort()).toEqual(['src/main.ts', 'src/main.ts', 'src/parser.ts'])
+    expect(readFileSync(join(root, 'src', 'parser.ts'), 'utf8')).toMatch(/if \(archiveOnly\(\) && !oldPathPurpose\(\)\) \{\n    return \(await answerFromArchive\(\(\) => withArchiveRead\(/)
   })
 
   it('hands a shadow capture, which enables the read, only to served programs', () => {

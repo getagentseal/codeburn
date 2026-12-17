@@ -1,4 +1,4 @@
-import { buildArchive } from '../archive/build.js'
+import { buildArchive, buildArchivedTools } from '../archive/build.js'
 import { defaultAdapter, type JsonlAdapter } from '../archive/adapter.js'
 import type { ArchiveProgress } from '../archive/plan.js'
 import { readConfig } from '../config.js'
@@ -82,6 +82,9 @@ async function main() {
     progress,
     ...'setAside' in result ? { setAside: result.setAside } : {},
   })
+  // The other tools read from the archive step after Claude's build is recorded, so a helper
+  // that checks the cooldown meanwhile sees it, from their stored sessions.
+  await buildArchivedTools(2, true).catch(() => undefined)
   if (shouldContinue) signal('catching-up')
 }
 

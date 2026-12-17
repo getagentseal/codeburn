@@ -181,7 +181,8 @@ function countRetries(turn: ParsedTurn): number {
         // verification of the previous edit: edit -> grep -> edit is research,
         // and counting it as a retry penalized bash-first workflows (#941).
         // A command we cannot classify keeps the old behavior.
-        if (!call.command || !isReadShapedBashCommand(call.command)) {
+        // An archive copy whose command redaction changed keeps the reading taken before it.
+        if (!(call.readShaped ?? (!!call.command && isReadShapedBashCommand(call.command)))) {
           lastVerifyStep = i
         }
       }

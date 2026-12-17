@@ -1,21 +1,26 @@
 import { hash } from 'node:crypto'
+import { isReadShapedBashCommand } from '../bash-utils.js'
 import { behavioralCallWeight } from '../behavioral-weight.js'
+import { messageSignals } from '../classifier.js'
 import { billableOutputTokens } from '../models.js'
 import { apiCallToCachedCall, cachedCallToApiCall, readStoredSessions } from '../parser.js'
 import { allProviderNames } from '../providers/index.js'
-import { computeEnvFingerprint, loadCache, type CachedCall } from '../session-cache.js'
+import { computeEnvFingerprint, isCacheStub, loadCache, type CachedCall, type CachedFile } from '../session-cache.js'
 import { compress, compression } from './codec.js'
-import { filterLine } from './filter.js'
+import { redact, redactEmails } from './secrets.js'
+import type { ToolCall } from '../types.js'
 import { MAX_RECORD_BYTES } from './window.js'
 import { billingOf } from './origin.js'
 import type { ArchiveAdapter, ArchiveTranslator, Change, ReplaceCalls } from './adapter.js'
-import type { FilterMetrics, IndexedLine, KnownSource, RuleDelta } from './schema.js'
+import type { FilterMetrics, FrameInput, IndexedLine, KnownSource, RuleDelta } from './schema.js'
 
 export type Captures = Record<'sessions' | 'turns' | 'calls' | 'tool_uses' | 'edits' | 'errors' | 'lines', boolean>
 export type ServedAdapter = ArchiveAdapter & { captures: Captures }
 
 export const SERVED_RULES = ['stub-images', 'trim-long-output', 'redact-secrets', 'limit-line-size'] as const
-const SERVED_FILTER_VERSION = 2
+// 3: a stored entry keeps the classifier's reading of a prompt or command that redaction changed.
+// 4: the redactor masks only an entry's free text; paths, folders and keys stay as logged.
+const SERVED_FILTER_VERSION = 4
 const SERVED_TRANSLATOR_VERSION = 2
 const TRIM_LIMIT = 16 * 1024
 const TRIM_END = 8 * 1024
@@ -27,6 +32,11 @@ export type ServedRecord = CachedCall & {
   prRefs?: string[]
 }
 type Tombstone = { deduplicationKey: string; session: string; tombstone: true }
+/// A whole session cache entry, prompts and file facts included, or the note that the cache dropped it.
+/// `durable` is the section's own flag: a tool whose entries outlive their sources reads them with no source left.
+type Entry = { entry: string; file: CachedFile; durable?: true } | { entry: string; removed: true }
+const ENTRY = ':entry:'
+const isEntrySource = (path: string) => path.includes(ENTRY)
 type State = { keys: [string, string][]; turns: [string, number][]; anchor: string | null }
 
 const sha = (text: string) => hash('sha256', text).slice(0, 16)
@@ -54,20 +64,98 @@ function trimStrings(value: unknown, deltas: Record<string, RuleDelta>): unknown
   return copy ?? value
 }
 
-// Redaction and binary stubs come from the shared line filter; none of its log-shape rules match a served call.
+/// The redactor over free text only: prompts, titles and command text. Paths, folders, project names, ids
+/// and keys stay as logged, since a read names projects and finds entries and calls by them.
+function textCleaner(ruleDeltas: Record<string, RuleDelta>, redactions: Record<string, number>) {
+  const count = (rule: string, before: string, after: string) => {
+    const delta = ruleDeltas[rule] ??= { lines: 1, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
+    delta.bytesIn += Buffer.byteLength(before)
+    delta.bytesKept += Buffer.byteLength(after)
+    delta.bytesDropped = delta.bytesIn - delta.bytesKept
+  }
+  const clean = (value: string, key: string) => {
+    const result = redact(value, key, redactions)
+    if (result !== value) count('redact-secrets', value, result)
+    const masked = redactEmails(result, redactions)
+    if (masked !== result) count('redact-emails', result, masked)
+    return masked
+  }
+  // A call's command text: its shell commands and each tool step's command.
+  const call = <T extends { bashCommands?: unknown; toolSequence?: ToolCall[][] }>(value: T): T => {
+    const commands = Array.isArray(value.bashCommands) ? value.bashCommands.map(command => typeof command === 'string' ? clean(command, 'command') : command) : undefined
+    const steps = value.toolSequence?.map(step => step.map(tool => typeof tool.command === 'string' ? { ...tool, command: clean(tool.command, 'command') } : tool))
+    return { ...value, ...commands ? { bashCommands: commands } : {}, ...steps ? { toolSequence: steps } : {} }
+  }
+  return { clean, call }
+}
+
+// An entry is stored whole and untrimmed: a trimmed prompt or dropped tool list would classify differently.
+// Its free text is redacted; a read takes nothing from it beyond the labels kept below.
+function filterEntry(entry: Entry) {
+  const raw = Buffer.from(JSON.stringify(entry))
+  const ruleDeltas: Record<string, RuleDelta> = {}
+  const redactions: Record<string, number> = {}
+  let parsed: Entry = entry
+  if ('file' in entry) {
+    const { clean, call } = textCleaner(ruleDeltas, redactions)
+    const { file } = entry
+    const turns = file.turns.map(turn => ({ ...turn, userMessage: clean(turn.userMessage, 'userMessage'), calls: turn.calls.map(call) }))
+    const stored: CachedFile = { ...file, turns, ...file.title === undefined ? {} : { title: clean(file.title, 'title') } }
+    labelRedacted(file, stored)
+    parsed = { ...entry, file: stored }
+  }
+  return { parsed, serialized: JSON.stringify(parsed), bytesIn: raw.length + 1, ruleDeltas, redactions }
+}
+
+/// Where redaction changed how a prompt or a command classifies, the stored turn keeps the reading taken
+/// from the text before it, as labels only. True when any label was added.
+function labelRedacted(original: CachedFile, stored: CachedFile) {
+  let labelled = false
+  stored.turns.forEach((turn, t) => {
+    const before = original.turns[t]
+    if (!before) return
+    if (turn.userMessage !== before.userMessage) {
+      const signals = messageSignals(before.userMessage)
+      if (JSON.stringify(signals) !== JSON.stringify(messageSignals(turn.userMessage))) {
+        turn.classifierSignals = signals
+        labelled = true
+      }
+    }
+    turn.calls.forEach((call, c) => call.toolSequence?.forEach((step, s) => step.forEach((tool, i) => {
+      const command = before.calls[c]?.toolSequence?.[s]?.[i]?.command
+      if (command === undefined || tool.command === command) return
+      const readShaped = isReadShapedBashCommand(command)
+      if (readShaped === (!!tool.command && isReadShapedBashCommand(tool.command))) return
+      tool.readShaped = readShaped
+      labelled = true
+    })))
+  })
+  return labelled
+}
+
+/// Entry sources index one empty line per stored entry; the calls come from the session records.
+class EntryTranslator implements ArchiveTranslator {
+  serialize() { return '{}' }
+  *translate(entries: Entry[]): Iterable<IndexedLine> {
+    for (const { entry } of entries) yield { sessionId: entry, turn: 0, anchor: null, timestamp: null }
+  }
+}
+
+// A served call's command text is redacted and long strings trimmed; its keys, paths and folders stay as logged.
 export function filterRecord(record: object) {
   const raw = Buffer.from(JSON.stringify(record))
-  const line = filterLine(raw, new Map())
-  const ruleDeltas = line.ruleDeltas as Record<string, RuleDelta>
-  let parsed = trimStrings(line.parsed, ruleDeltas) as Record<string, unknown>
-  let serialized = parsed === line.parsed ? line.serialized! : JSON.stringify(parsed)
+  const ruleDeltas: Record<string, RuleDelta> = {}
+  const redactions: Record<string, number> = {}
+  const cleaned = textCleaner(ruleDeltas, redactions).call(record as { bashCommands?: unknown; toolSequence?: ToolCall[][] })
+  let parsed = trimStrings(cleaned, ruleDeltas) as Record<string, unknown>
+  let serialized = JSON.stringify(parsed)
   if (Buffer.byteLength(serialized) + 1 > MAX_RECORD_BYTES) {
     const before = Buffer.byteLength(serialized)
     parsed = { ...parsed, tools: [], bashCommands: [], skills: [], subagentTypes: [], toolSequence: undefined, toolSteps: undefined, limited: before }
     serialized = JSON.stringify(parsed)
     ruleDeltas['limit-line-size'] = { lines: 1, bytesIn: before, bytesKept: Buffer.byteLength(serialized), bytesDropped: before - Buffer.byteLength(serialized) }
   }
-  return { parsed, serialized, bytesIn: raw.length + 1, ruleDeltas, redactions: line.redactions }
+  return { parsed, serialized, bytesIn: raw.length + 1, ruleDeltas, redactions }
 }
 
 export class ServedTranslator implements ArchiveTranslator {
@@ -130,6 +218,34 @@ export class ServedTranslator implements ArchiveTranslator {
 }
 
 type Cursor = { end: number; hash: string }
+type Filtered = { parsed: unknown; serialized: string; bytesIn: number; ruleDeltas: Record<string, RuleDelta>; redactions: Record<string, number> }
+
+function framed(start: number, end: number, items: [kind: string, line: Filtered][]): { bytes: number; frame: FrameInput | null } {
+  if (!items.length) return { bytes: 0, frame: null }
+  const metrics: FilterMetrics = { kinds: {}, rules: {}, redactions: {} }
+  const lines: unknown[] = []
+  const text: string[] = []
+  let bytes = 0
+  for (const [kind, line] of items) {
+    lines.push(line.parsed)
+    text.push(line.serialized)
+    bytes += line.bytesIn
+    const total = metrics.kinds[kind] ??= { lines: 0, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
+    total.lines++
+    total.bytesIn += line.bytesIn
+    total.bytesKept += Buffer.byteLength(line.serialized) + 1
+    total.bytesDropped = Math.max(0, total.bytesIn - total.bytesKept)
+    for (const [rule, delta] of Object.entries(line.ruleDeltas)) {
+      const sum = metrics.rules[rule] ??= { lines: 0, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
+      sum.lines += delta.lines
+      sum.bytesIn += delta.bytesIn
+      sum.bytesKept += delta.bytesKept
+      sum.bytesDropped += delta.bytesDropped
+    }
+    for (const [name, count] of Object.entries(line.redactions)) metrics.redactions[name] = (metrics.redactions[name] ?? 0) + count
+  }
+  return { bytes, frame: { start, end, compression, data: compress(Buffer.from(text.join('\n') + '\n')), metrics, blobs: new Map(), lines } }
+}
 
 async function servedSessions(provider: string) {
   const sessions = new Map<string, { first: string; records: ServedRecord[]; seen: Map<string, number> }>()
@@ -179,9 +295,18 @@ export function servedAdapter(provider: string): ServedAdapter {
     captures: { sessions: true, turns: true, calls: true, tool_uses: true, errors: true, edits: false, lines: false },
     validCursor: (cursor, end) => (JSON.parse(cursor) as Cursor).end === end,
     extract: parsed => parsed,
-    createTranslator: (path, state) => new ServedTranslator(state),
+    createTranslator: (path, state) => isEntrySource(path) ? new EntryTranslator() : new ServedTranslator(state),
+    cachedFiles: (path, lines) => {
+      const last = isEntrySource(path) ? lines.at(-1) as Entry | undefined : undefined
+      return last && 'file' in last ? { [last.entry]: last.file } : {}
+    },
+    durableSection: (path, lines) => {
+      const last = isEntrySource(path) ? lines.at(-1) as Entry | undefined : undefined
+      return !!last && 'file' in last && last.durable === true
+    },
     async plan(sources: ReadonlyMap<string, KnownSource>) {
       const served = await servedSessions(provider)
+      const section = (await loadCache(undefined, false, provider)).providers[provider]
       if (!served.length && await isStale(provider, sources.size)) {
         const paths = [...sources.values()].sort((a, b) => a.ordinal - b.ordinal).map(source => source.path)
         return { paths, skipped: 0, errors: [`${provider}: stored sessions are out of date; run a report for this provider first`], changes: (async function* () {})() }
@@ -210,35 +335,41 @@ export function servedAdapter(provider: string): ServedAdapter {
           pending.push({ ...base, bytes: 0, frame: null })
           return
         }
-        const metrics: FilterMetrics = { kinds: {}, rules: {}, redactions: {} }
-        const lines: unknown[] = []
-        const text: string[] = []
-        let bytes = 0
-        for (const record of changed) {
-          const kind = 'tombstone' in record ? 'tombstone' : 'served-call'
-          const line = filterRecord(record)
-          lines.push(line.parsed)
-          text.push(line.serialized)
-          bytes += line.bytesIn
-          const total = metrics.kinds[kind] ??= { lines: 0, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
-          total.lines++
-          total.bytesIn += line.bytesIn
-          total.bytesKept += Buffer.byteLength(line.serialized) + 1
-          total.bytesDropped = Math.max(0, total.bytesIn - total.bytesKept)
-          for (const [rule, delta] of Object.entries(line.ruleDeltas)) {
-            const sum = metrics.rules[rule] ??= { lines: 0, bytesIn: 0, bytesKept: 0, bytesDropped: 0 }
-            sum.lines += delta.lines
-            sum.bytesIn += delta.bytesIn
-            sum.bytesKept += delta.bytesKept
-            sum.bytesDropped += delta.bytesDropped
-          }
-          for (const [name, count] of Object.entries(line.redactions)) metrics.redactions[name] = (metrics.redactions[name] ?? 0) + count
-        }
-        const data = compress(Buffer.from(text.join('\n') + '\n'))
-        pending.push({ ...base, bytes, frame: { start, end, compression, data, metrics, blobs: new Map(), lines } })
+        pending.push({ ...base, ...framed(start, end, changed.map(record => ['tombstone' in record ? 'tombstone' : 'served-call', filterRecord(record)])) })
       })
+      // Every session cache entry whole, after the session records: what a read of this tool rebuilds from.
+      const entryPaths: string[] = []
+      const files = section && section.envFingerprint === computeEnvFingerprint(provider) ? section.files : {}
+      const listed = new Set<string>()
+      for (const [file, entry] of Object.entries(files)) {
+        if (isCacheStub(entry)) continue
+        const path = provider + ENTRY + file
+        listed.add(path)
+        entryPaths.push(path)
+        const change = entryChange(path, served.length + entryPaths.length - 1, { entry: file, file: entry, ...section!.durable ? { durable: true as const } : {} })
+        if (change) pending.push(change)
+        else skipped++
+      }
+      for (const [path, source] of sources) {
+        if (!isEntrySource(path) || listed.has(path)) continue
+        entryPaths.push(path)
+        const change = entryChange(path, served.length + entryPaths.length - 1, { entry: path.slice(path.indexOf(ENTRY) + ENTRY.length), removed: true })
+        if (change && (JSON.parse(source.cursor) as Cursor & { removed?: boolean }).removed !== true) pending.push(change)
+        else skipped++
+      }
+      function entryChange(path: string, ordinal: number, entry: Entry): Change | undefined {
+        const source = sources.get(path)
+        const line = filterEntry(entry)
+        const digest = sha(line.serialized)
+        const previous: Cursor | undefined = source && !source.older ? JSON.parse(source.cursor) : undefined
+        if (previous?.hash === digest) return
+        // The new copy replaces the stored one whole: one live copy per entry, the old one retired for compaction.
+        const cursor = JSON.stringify({ end: 1, hash: digest, ...'removed' in entry ? { removed: true } : {} })
+        return { path, ordinal, first: true, last: true, reset: !!source, older: !!source?.older, whole: true, translator: new EntryTranslator(), cursor,
+          ...framed(0, 1, [['removed' in entry ? 'removed-entry' : 'cache-entry', line]]) }
+      }
       async function* changes() { yield* pending }
-      return { paths: served.map(([path]) => path), skipped, errors: [], changes: changes() }
+      return { paths: [...served.map(([path]) => path), ...entryPaths], skipped, errors: [], changes: changes() }
     },
   }
   return adapter

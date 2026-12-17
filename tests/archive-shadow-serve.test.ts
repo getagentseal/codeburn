@@ -202,10 +202,11 @@ it('compares only the Claude slice behind a combined total and skips filtered vi
   const args = [...status, '--day', '2026-04-10']
   expect(JSON.parse((await request(args)).output).current.calls).toBe(2)
   await request([...args, '--project', 'other'])
+  // A tool's read is the notebook's own answer, so the shadow compares nothing for it.
   await request([...args, '--provider', 'codex'])
   await vi.waitFor(() => expect(readShadowStatus()).toMatchObject({
     requestsCompared: 1, daysCompared: 1, mismatches: 0,
-    daysSkippedByReason: { 'project-filter': 1, 'unsupported-provider': 1 },
+    daysSkippedByReason: { 'project-filter': 1 },
   }), compared)
 })
 

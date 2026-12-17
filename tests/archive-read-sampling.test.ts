@@ -206,7 +206,8 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
     expect(archive('shadow')).toMatchObject({
       enabled: true, readEnabled: true, read: { answered: 0, fallbacksByReason: { 'archive-missing': 1 } },
     })
-    await request('codex')
+    // A request the archive does not answer.
+    await request('claude', ['--no-optimize', '--project', 'app'])
     expect((await request()).calls).toBe(1)
     await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 10_000 })
     // A memo hit is never sampled: a changed config clears the memo, so each reply is derived again.

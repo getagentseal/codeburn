@@ -6,9 +6,9 @@ const decoder = new TextDecoder()
 const dimensions = ['models', 'categories', 'projects', 'byProject', 'byCategory', 'byTool', 'efficiency', 'modelTasks', 'spans'] as const
 type Dimension = typeof dimensions[number]
 
-export function dayWriter(db: DatabaseSync) {
-  const write = db.prepare(`INSERT INTO status_days (date, source_id, first_turn, dimension, name, position, facts)
-    VALUES ($date, $source_id, $first_turn, $dimension, $name, $position, $facts)`)
+export function dayWriter(db: DatabaseSync, provider: string) {
+  const write = db.prepare(`INSERT INTO status_days (date, provider, source_id, first_turn, dimension, name, position, facts)
+    VALUES ($date, $provider, $source_id, $first_turn, $dimension, $name, $position, $facts)`)
   const writeSession = db.prepare(`INSERT INTO status_sessions (date, source_id, first_turn, facts)
     VALUES ($date, $source_id, $first_turn, $facts)`)
   return (source_id: number, first_turn: number, days: StatusDay[]) => {
@@ -17,14 +17,14 @@ export function dayWriter(db: DatabaseSync) {
       const { date, providers, session, ...base } = day
       if (session) writeSession.run({ date, source_id, first_turn, facts: JSON.stringify(session) })
       const put = (dimension: string, name: string, value: unknown) => {
-        write.run({ date, source_id, first_turn, dimension, name, position: count, facts: JSON.stringify(value) })
+        write.run({ date, provider, source_id, first_turn, dimension, name, position: count, facts: JSON.stringify(value) })
         count++
       }
       for (const key of dimensions) {
         for (const [name, value] of Object.entries(day[key] ?? {})) put(key, name, value)
         Reflect.deleteProperty(base, key)
       }
-      put('', '', { ...base, provider: !!providers.claude })
+      put('', '', { ...base, provider: !!providers[provider] })
     }
     return count
   }
@@ -36,7 +36,8 @@ export function readStatusDays(
 ) {
   const sources = new Map<number, StatusDay[]>()
   // Node 22.15 cuts a TEXT value at its first NUL, and names join their parts with one.
-  const select = db.prepare(`SELECT *, CAST(name AS BLOB) AS name_bytes FROM status_days WHERE date BETWEEN $from AND $to
+  // The sources read are Claude's: other tools' rows on the same days stay in SQLite.
+  const select = db.prepare(`SELECT *, CAST(name AS BLOB) AS name_bytes FROM status_days WHERE date BETWEEN $from AND $to AND provider='claude'
     ORDER BY date, source_id, first_turn, dimension, position`)
   const one = db.prepare(`SELECT *, CAST(name AS BLOB) AS name_bytes FROM status_days WHERE source_id=$id AND date BETWEEN $from AND $to
     ORDER BY date, first_turn, dimension, position`)
@@ -59,7 +60,7 @@ export function readStatusDays(
       const { provider, ...totals } = value
       const slice = { ...totals, models: Object.create(null), categories: {}, projects: {} }
       day = {
-        date: String(row.date), ...slice, providers: provider ? { claude: slice } : {},
+        date: String(row.date), ...slice, providers: provider ? { [String(row.provider)]: slice } : {},
         byProject: Object.create(null), byCategory: Object.create(null), byTool: Object.create(null),
         efficiency: Object.create(null), modelTasks: Object.create(null), spans: Object.create(null),
       }
@@ -81,7 +82,7 @@ export function readStatusDays(
       const first = group.find(day => day.calls)
       if (first) {
         first.sessions = 1
-        first.providers.claude!.sessions = 1
+        for (const slice of Object.values(first.providers)) slice.sessions = 1
       }
     }
     const seen = new Set<string>()
@@ -90,7 +91,7 @@ export function readStatusDays(
         if (seen.has(name)) continue
         seen.add(name)
         project.sessions = 1
-        day.providers.claude!.projects![name]!.sessions = 1
+        for (const slice of Object.values(day.providers)) if (slice.projects?.[name]) slice.projects[name].sessions = 1
       }
       days.push(day)
     }

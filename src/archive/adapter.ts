@@ -8,6 +8,7 @@ import { planFiles, validFileCursor, type Source } from './plan.js'
 import type { Coverage } from './coverage.js'
 import { servedAdapters } from './served.js'
 import type { FilteredLine, FrameInput, IndexedLine, KnownSource, SourceRow } from './schema.js'
+import type { CachedFile } from '../session-cache.js'
 
 export type ReplaceCalls = (group: string) => string | null
 export type ArchivePlanOptions = { newestFirst?: boolean; maxWorkers?: number }
@@ -24,6 +25,8 @@ export type Change = {
   reset: boolean
   older?: boolean
   sameFile?: boolean
+  /// The new frames hold the source whole, so the old ones hold nothing a read needs and compaction drops them.
+  whole?: boolean
   bytes: number
   translator: ArchiveTranslator
 } & ({ error: string } | {
@@ -36,6 +39,8 @@ export type Change = {
 export interface ArchiveAdapter {
   provider: string
   newestFirst?: boolean
+  /// A background poll: a step that changes nothing within the same moving day commits nothing.
+  background?: boolean
   filterVersion: number
   translatorVersion: number
   filterRules: readonly string[]
@@ -52,6 +57,13 @@ export interface ArchiveAdapter {
   /** The logged record a stored line came from, kept across filter versions. */
   lineIdentity?(parsed: unknown): string | undefined
   createTranslator(path: string, state?: string | null): ArchiveTranslator
+  /**
+   * The session cache entries one source's stored lines rebuild, by path. A tool
+   * other than Claude needs it to fill status rows and to be read from the archive.
+   */
+  cachedFiles?(path: string, lines: unknown[]): Record<string, CachedFile>
+  /** True when the stored lines came from a section whose entries outlive their sources (`ProviderSection.durable`). */
+  durableSection?(path: string, lines: unknown[]): boolean
 }
 
 export interface JsonlAdapter extends ArchiveAdapter {

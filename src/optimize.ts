@@ -9,7 +9,7 @@ import { homedir } from 'os'
 import { isReadShapedBashCommand } from './bash-utils.js'
 import { fileFacts, type FactsPass } from './scan-facts.js'
 import { EDIT_TOOLS } from './classifier.js'
-import { foldParsedLine, readSessionLines, readSessionFileSync } from './fs-utils.js'
+import { foldParsedLine, readSessionLines, readSessionFileSync, noteRawSource } from './fs-utils.js'
 import { discoverAllSessions, providerDisplayName } from './providers/index.js'
 import { parseJsonlLine, shouldSkipLine } from './parser.js'
 import type { DateRange, ParsedApiCall, ProjectSummary, SessionSummary } from './types.js'
@@ -924,6 +924,7 @@ async function scanFileRecord(
   // Tracks the byte after the last line folded, where the next read resumes
   // (see foldParsedLine for a last line still missing its newline).
   const tracker: { lastCompleteLineOffset: number; unterminatedLineEnd?: number } = { lastCompleteLineOffset: resume?.fromOffset ?? 0 }
+  noteRawSource('optimize')
   const lines = readSessionLines(filePath, undefined, {
     largeLineAsBuffer: true,
     byteOffsetTracker: tracker,

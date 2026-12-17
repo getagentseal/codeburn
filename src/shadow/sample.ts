@@ -5,6 +5,7 @@ import type { ShadowMismatch } from './compare.js'
 import type { ArchiveAnswer } from './memo.js'
 import { recordRead } from './stats.js'
 import { noteRead, noteSample } from '../archive/telemetry.js'
+import { archiveOnly } from '../archive/only.js'
 
 export { comparePayload } from './payload.js'
 
@@ -103,7 +104,8 @@ export function readSampler(
       noteRead(read)
       if ('reason' in read) return recordRead(read)
       recordRead('answered')
-      if (memo) return
+      // Notebook-only never runs the old path, not even to compare.
+      if (memo || archiveOnly()) return
       const key = JSON.stringify(args)
       const again = retry === key
       const due = ++derived === 1 || derived % 10 === 0

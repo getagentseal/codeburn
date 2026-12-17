@@ -188,7 +188,7 @@ export function mergeStatusDays(days: StatusDay[], from = '', to = '9999-12-31',
     for (const turn of day.boundary ?? []) {
       const kept = turn.parts.filter(part => part.date >= from && part.date <= to && (!inSelection || inSelection(part.date)))
       if (kept.length === turn.parts.length) continue
-      for (const slice of [target, target.providers.claude]) {
+      for (const slice of [target, ...Object.keys(day.providers).map(name => target!.providers[name]!)]) {
         if (day.date === turn.anchor) adjustTurn(slice, turn, turn.parts, -1)
         if (day.date === kept[0]?.date) adjustTurn(slice, turn, kept, 1)
       }

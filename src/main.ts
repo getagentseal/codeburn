@@ -24,6 +24,8 @@ import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
+import { readsArchive } from './archive/tools.js'
+import { answerFromArchive, archiveOnly, ArchiveOnlyError, writeTripwireOnExit } from './archive/only.js'
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
@@ -609,7 +611,9 @@ program.hook('preAction', async (thisCommand) => {
   applyPricingConfig(config)
   setProjectLinks(config.projectLinks)
   setIncludeGatewayInTotals(config.includeGatewayInTotals === true)
-  if (shadow) Object.assign(shadow, shadowSettings(config))
+  const settings = shadowSettings(config)
+  if (shadow) Object.assign(shadow, settings)
+  if (settings.only && !shadow) failLoudlyInOnlyMode()
   if (thisCommand.opts<{ verbose?: boolean }>().verbose) {
     process.env['CODEBURN_VERBOSE'] = '1'
   }
@@ -1320,13 +1324,14 @@ program
       process.stderr.write('error: --scope combined cannot be combined with --provider, --project, or --exclude (paired devices report unfiltered usage)\n')
       process.exit(1)
     }
+    if (archiveOnly()) return statusFromArchiveOnly(opts, shadow)
     // Archive builds and their post-reply comparison process both use local prices.
     const localOnly = shadow ? shadow.readEnabled && !shadow.readFallback && !shadow.normal : process.env[SERVE_HYDRATION_ENV] === '1'
     await loadPricing({ localOnly })
     if (!shadow?.readEnabled) return renderStatus(opts, shadow)
     if (shadow.normal) shadow.read = { reason: 'normal-path' }
     else if (shadow.readFallback) shadow.read = { reason: shadow.readFallback }
-    else if (opts.provider !== 'all' && opts.provider !== 'claude') shadow.read = { reason: 'unsupported-provider' }
+    else if (!readsArchive(opts.provider)) shadow.read = { reason: 'unsupported-provider' }
     else if (opts.format === 'terminal') shadow.read = { reason: 'terminal' }
     else if (opts.format === 'menubar-json' && opts.optimize !== false) shadow.read = { reason: 'optimize' }
     else if (opts.format === 'menubar-json' && statusSelection(opts).periodInfo.range.end > getDateRange('today').range.end) {
@@ -1346,6 +1351,40 @@ program
     }
     await renderStatus(opts)
   })
+
+/// Notebook-only status: every shape reads the archive, stepping it until it can answer, priced as the
+/// old path prices. Day facts answer the shapes the served route sums from them; a past Claude range or
+/// a range past today reads turns, which split a turn at the range end as the old path does, and a range
+/// past today sums its days from those turns too, so today stays out of it as on the old path.
+async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture): Promise<void> {
+  await loadPricing()
+  const range = statusSelection(opts).periodInfo.range
+  const today = getDateRange('today').range
+  const turnless = opts.format === 'menubar-json' && opts.timeline === false && readsArchive(opts.provider)
+    && !opts.claudeConfigSource && !opts.days && !opts.project.length && !opts.exclude.length
+    && range.end <= today.end && !(opts.provider === 'claude' && range.end < today.start)
+  try {
+    const result = await answerFromArchive(() => withArchiveRead(() => renderStatus(opts), turnless, range.end <= today.end))
+    if (shadow) shadow.read = result
+  } catch (error) {
+    if (!(error instanceof ArchiveOnlyError)) throw error
+    if (shadow) shadow.read = { reason: error.reason }
+    process.stderr.write(`${error.message}\n`)
+    process.exit(1)
+  }
+}
+
+let failLoud = false
+/// A command whose parse the notebook cannot answer stops with one plain line, never an old-path answer.
+function failLoudlyInOnlyMode(): void {
+  if (failLoud) return
+  failLoud = true
+  process.on('unhandledRejection', error => {
+    if (!(error instanceof ArchiveOnlyError)) throw error
+    process.stderr.write(`${error.message}\n`)
+    process.exit(1)
+  })
+}
 
 function statusSelection(opts: OptionValues) {
   const daysSelection = parseDaysFlag(opts.days)
@@ -1462,7 +1501,7 @@ async function renderStatus(opts: OptionValues, shadow?: ShadowCapture) {
       // already holds the incremental parse state and an output memo, so the
       // snapshot buys no work back. One-shot invocations (a terminal run, the
       // menubar's spawn fallback) keep the snapshot.
-      const useSnapshot = !queryScope.optimize && process.env[SERVE_HYDRATION_ENV] !== '1'
+      const useSnapshot = !queryScope.optimize && process.env[SERVE_HYDRATION_ENV] !== '1' && !archiveOnly()
       const corpus = useSnapshot ? await computeCorpusFingerprint(pf) : null
       const snapshot = corpus ? await loadStatusSnapshot(corpus.hash, queryKey, STATUS_SNAPSHOT_SEMANTIC_KEY) : null
       const payload = snapshot
@@ -3625,6 +3664,7 @@ if (process.argv[2] === 'serve') {
   // instead of exiting, which is exactly the orphan this line prevents.
   const hardExit = process.exit.bind(process)
   if (process.argv.includes('--archive-answers')) {
+    writeTripwireOnExit('answer-child')
     const { runArchiveAnswers } = await import('./serve.js')
     await runArchiveAnswers(buildProgram)
     hardExit(0)
@@ -3641,6 +3681,7 @@ if (process.argv[2] === 'serve') {
   // unref'd and the process exits when the command does. Serve beats per
   // request instead, so it must not take this.
   startProgressKeepalive()
+  writeTripwireOnExit('cli')
   const program = buildProgram()
   await registerLoadedPluginCommands(program)
   // A background Cursor sync applies its download once the command is done,

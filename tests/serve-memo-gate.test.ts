@@ -92,7 +92,7 @@ describe('serveRoute', () => {
   })
 
   it('sends a provider the archive does not hold straight to the normal path', () => {
-    expect(serveRoute([...menubar, '--provider', 'codex', '--period', 'week', '--no-pull-requests'])).toBe('normal')
+    expect(serveRoute([...menubar, '--provider', 'not-a-tool', '--period', 'week', '--no-pull-requests'])).toBe('normal')
   })
 
   it('reads turns in the archive child for the config and day-list shapes', () => {

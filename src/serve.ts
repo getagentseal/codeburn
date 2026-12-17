@@ -14,6 +14,8 @@ import type { ParseReuseValidation } from './parser.js'
 import type { FileFingerprint } from './session-cache.js'
 import { archivePath, readSnapshot } from './archive/database.js'
 import { archiveReadiness } from './archive/status.js'
+import { readsArchive } from './archive/tools.js'
+import { archiveOnly, writeTripwire, writeTripwireOnExit } from './archive/only.js'
 import { applyPricingConfig, getPricingGenerationKey, loadPricing } from './models.js'
 import { getCodeburnCacheDir } from './cache-dir.js'
 import { identityLogPath } from './claude-identity.js'
@@ -472,8 +474,7 @@ function allowed(args: string[]): boolean {
 
 /// A menu bar status the archive sums from day facts (see main.ts).
 export function turnlessShape(args: string[]): boolean {
-  const provider = readServeOption(args, '--provider') ?? 'all'
-  return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json' && (provider === 'all' || provider === 'claude')
+  return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json' && readsArchive(readServeOption(args, '--provider'))
     && args.includes('--no-timeline') && args.includes('--no-optimize')
     && !['--project', '--exclude', '--claude-config-source', '--days'].some(flag => readServeOption(args, flag) !== undefined)
 }
@@ -482,12 +483,11 @@ const provenPeriods = new Set(['today', 'week', '30days', 'month', 'all', 'lifet
 
 /// The status shapes the real-data equality matrix (G1) proves equal to the
 /// normal path: menu bar JSON without timeline or optimize, provider all or
-/// claude, one of the six periods, local or combined scope, optionally a
+/// an archived tool, one of the six periods, local or combined scope, optionally a
 /// Claude config, `--day` or `--days`.
 function provenShape(args: string[]): boolean {
-  const provider = readServeOption(args, '--provider') ?? 'all'
   return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json'
-    && (provider === 'all' || provider === 'claude')
+    && readsArchive(readServeOption(args, '--provider'))
     && args.includes('--no-timeline') && args.includes('--no-optimize') && !args.includes('--combined-details')
     && provenPeriods.has(readServeOption(args, '--period') ?? 'today')
     && !['--project', '--exclude', '--from', '--to'].some(flag => readServeOption(args, flag) !== undefined)
@@ -529,6 +529,8 @@ export function todayFromArchive(args: string[]): boolean {
 
 export function serveRoute(args: string[]): 'archive-in-process' | 'archive-child' | 'normal' | 'other' {
   if (args[0] !== 'status') return 'other'
+  // Notebook-only: every status shape, today included, reads the archive (src/archive/only.ts).
+  if (archiveOnly()) return turnlessShape(args) ? 'archive-in-process' : 'archive-child'
   if (!provenShape(args) || currentDayOnly(args)) return 'normal'
   return turnlessShape(args) ? 'archive-in-process' : 'archive-child'
 }
@@ -716,6 +718,8 @@ export async function runArchiveAnswers(buildProgram: (shadow?: ShadowCapture) =
       } catch (error) {
         send({ id: message.id, output: error instanceof Error ? error.message : String(error), code: 1 })
       }
+      // This child is stopped by a signal, which runs no exit hook.
+      writeTripwire('answer-child')
     })
   })
   await new Promise(resolve => process.once('disconnect', resolve))
@@ -982,6 +986,7 @@ async function startRootWatchers(): Promise<RootWatcherState | null> {
 }
 
 export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Command): Promise<void> {
+  writeTripwireOnExit('serve')
   const config = await readConfig()
   const shadow: ShadowCapture = shadowSettings(config)
   const archiveChange = archiveChangeNumber()
@@ -1451,7 +1456,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       const route = fromArchiveToday ? turnlessShape(request.args) ? 'archive-in-process' : 'archive-child' : serveRoute(request.args)
       const turnless = route === 'archive-in-process'
       shadow.normal = shadow.readEnabled && route === 'normal'
-      const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback && !shadow.normal
+      // Notebook-only reads past a readiness fallback: the read steps the archive itself.
+      const reading = shadow.readEnabled && request.args[0] === 'status' && (shadow.only || (!shadow.readFallback && !memoHit?.fallback)) && !shadow.normal
       if (reading) await watcherSetup
       const change = reading ? archiveChange() : undefined
       if (
@@ -1474,7 +1480,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       // rest are indexed behind it. Same cold test as the TUI (session-cache
       // envelope missing or complete !== true), same floor, and the answer says
       // so in-band via `hydration.complete: false`.
-      const paintFrom = reading || firstPaintSettled ? null : coldFirstPaintRangeStart(request.args, getDateRange)
+      const paintFrom = reading || firstPaintSettled || shadow.only ? null : coldFirstPaintRangeStart(request.args, getDateRange)
       let floor: Date | null = null
       if (paintFrom) {
         const { isColdCacheOnDisk } = await import('./session-cache.js')
@@ -1588,6 +1594,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       }
       await shedIfPressured()
       if (!silent) answerAhead(request.args)
+      if (!silent) writeTripwire('serve')
   }
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })

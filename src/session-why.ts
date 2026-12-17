@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'fs/promises'
 import { basename, join } from 'path'
 
-import { readSessionLines } from './fs-utils.js'
+import { readSessionLines, noteRawSource } from './fs-utils.js'
 import { calculateCost, discountFactors, getShortModelName, NO_DISCOUNT } from './models.js'
 import {
   collectSessionMeta,
@@ -400,6 +400,7 @@ async function readTranscript(filePath: string): Promise<Read> {
   const toolMeta = new Map<string, ToolResultMeta>()
   const sessionMeta = emptySessionMeta()
   const r: Read = { calls: [], turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [], handBacks: new Map() }
+  noteRawSource('session-why')
   for await (const line of readSessionLines(filePath, undefined, { largeLineAsBuffer: true })) {
     const parsed = parseJsonlLine(line)
     if (!parsed) continue

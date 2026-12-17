@@ -1,7 +1,7 @@
 import { stat } from 'fs/promises'
 import { basename, dirname } from 'path'
 
-import { readSessionLines } from './fs-utils.js'
+import { readSessionLines, noteRawSource } from './fs-utils.js'
 import { findRawObjectField, getRawJsonStringFieldAtObject } from './codex-jsonl-fields.js'
 import { rolloutStem, walkRolloutFiles } from './launcher-homes.js'
 
@@ -192,6 +192,7 @@ async function readParentReplayRecords(path: string): Promise<Array<[number, str
     && !head.includes('"tool_search_call"')
     && !head.includes('"image_generation_call"')
     && !head.includes('"item_completed"')
+  noteRawSource('codex-fork-replay')
   for await (const line of readSessionLines(path, skip, { largeLineAsBuffer: true })) {
     if (Buffer.isBuffer(line)) addBufferParentReplayRecord(records, line)
     else addParsedParentReplayRecord(records, line)

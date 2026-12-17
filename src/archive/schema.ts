@@ -100,7 +100,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 18
+export const SCHEMA_VERSION = 21
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -292,6 +292,7 @@ export const migrateV13 = `
   );
   CREATE TABLE IF NOT EXISTS status_days (
     date TEXT NOT NULL,
+    provider TEXT NOT NULL,
     source_id INTEGER NOT NULL REFERENCES sources,
     first_turn INTEGER NOT NULL,
     dimension TEXT NOT NULL,
@@ -340,6 +341,23 @@ export const migrateV18 = `
   ALTER TABLE state ADD COLUMN derivation_parts TEXT;
   ALTER TABLE state ADD COLUMN unpriceable_calls INTEGER;
   PRAGMA user_version = 18;
+`
+
+/** Day facts name the tool they belong to; older status tables are dropped and refilled from the stored frames. */
+export const migrateV19 = `
+  PRAGMA user_version = 19;
+`
+
+/** A served tool also stores its whole session cache entries as `<tool>:entry:<path>` sources. A build
+ *  before this would read those as session records, so it must not open the archive. */
+export const migrateV20 = `
+  PRAGMA user_version = 20;
+`
+
+/** A stored turn or command keeps the classifier's reading from before redaction when redaction changed it. Newer
+ *  filter versions make the next build read present sources again, so a build before this must not undo that. */
+export const migrateV21 = `
+  PRAGMA user_version = 21;
 `
 
 /// Indexes for the lookups every step makes, so a step on an archive the OS has not cached reads a few
@@ -453,5 +471,8 @@ export const schema = `
   ${migrateV13}
   ${migrateV16}
   ${migrateV18}
+  ${migrateV19}
+  ${migrateV20}
+  ${migrateV21}
   ${stepIndexes}
 `

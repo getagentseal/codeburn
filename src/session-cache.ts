@@ -1,5 +1,5 @@
 import { readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
-import { existsSync, readFileSync, unlinkSync } from 'fs'
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
 import { basename, dirname, join } from 'path'
 import { StringDecoder } from 'string_decoder'
@@ -7,6 +7,7 @@ import { StringDecoder } from 'string_decoder'
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
+import type { MessageSignals } from './classifier.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
@@ -133,6 +134,9 @@ export type CachedTurn = {
   // A spawned sidechain session is folded into the launching turn by matching its
   // resolved spawn id against these. Stored per-turn directly. Optional.
   spawnToolUseIds?: string[]
+  // Archive copies only: the classifier's reading of the prompt before redaction,
+  // kept when redaction changed that reading. The prompt itself stays redacted.
+  classifierSignals?: MessageSignals
 }
 
 export type FileFingerprint = {
@@ -3040,6 +3044,45 @@ export async function fingerprintFile(filePath: string): Promise<FileFingerprint
     }
     return null
   }
+}
+
+/// The fingerprint a memo keeps for a file that did not exist when it was read: no real file matches it.
+export const ABSENT_FILE: FileFingerprint = { dev: -1, ino: -1, mtimeMs: -1, sizeBytes: -1 }
+
+/// Whether a kept fingerprint marks a missing file. By value: kept fingerprints cross process boundaries as JSON.
+export function isAbsentFile(fp: FileFingerprint): boolean {
+  return fp.dev === -1 && fp.ino === -1 && fp.mtimeMs === -1 && fp.sizeBytes === -1
+}
+
+/// A file's plain stat as a memo compares it, or ABSENT_FILE when it is missing.
+export function fileTail(path: string): FileFingerprint {
+  try {
+    const { dev, ino, mtimeMs, size } = statSync(path)
+    return { dev, ino, mtimeMs, sizeBytes: size }
+  } catch {
+    return ABSENT_FILE
+  }
+}
+
+/// The plain files whose stats make up `fingerprintFile(filePath)`, mirroring its cases: a memo
+/// checks each with a plain stat, so it holds exactly while the fingerprint a read used would.
+export function fingerprintParts(filePath: string): string[] {
+  if (!existsSync(filePath)) {
+    // A virtual source (`<db>#...`, `<db>:<id>`) is held by the database it names and that database's WAL.
+    const database = sourcePathStatCandidates(filePath).slice(1).find(path => existsSync(path))
+    return database ? [database, database + '-wal'] : [filePath]
+  }
+  if (basename(filePath) === 'CURRENT' && basename(dirname(dirname(filePath))) === 'unified') {
+    const dir = dirname(filePath)
+    const journal = join(dir, 'journal')
+    let names: string[] = []
+    try { names = readdirSync(journal).filter(name => /^\d{16}\.jsonl$/.test(name)).sort() } catch {}
+    // The journal folder itself, so a segment added or removed shows.
+    return [filePath, join(dir, 'meta.json'), journal, ...names.map(name => join(journal, name))]
+  }
+  if (basename(filePath) === 'ui_messages.json') return [filePath, join(dirname(filePath), 'api_conversation_history.json')]
+  if (SQLITE_DB_PATH.test(filePath)) return [filePath, filePath + '-wal']
+  return [filePath]
 }
 
 // The on-disk paths a source path may resolve to, mirroring fingerprintFile's

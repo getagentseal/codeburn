@@ -37,7 +37,7 @@ it('finds accounts, stale or older frames and sources without status through ind
     expect(walks(plan(db, olderSourcesSql, { provider: 'claude', version: 10 }), 'f')).toEqual([])
     expect(walks(plan(db, olderFormatSql('main'), { provider: 'claude', version: 10, max: 10 }), 'f')).toEqual([])
     expect(walks(plan(db, olderFormatSql('main'), { provider: null, version: null, max: 10 }), 'f')).toEqual([])
-    expect(walks(plan(db, missingStatusSql), 'status_sources')).toEqual([])
+    expect(walks(plan(db, missingStatusSql, { provider: 'claude' }), 'status_sources')).toEqual([])
     expect(walks(plan(db, changedStatusSql), 'status_sources')).toEqual([])
     // Listing the sources reads an index of the columns a step uses, not the rows with their translator state.
     expect(plan(db, sourcesSql, { provider: 'claude' }).join(' | ')).toMatch(/SEARCH sources USING COVERING INDEX sources_listing/)

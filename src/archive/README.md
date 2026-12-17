@@ -200,7 +200,18 @@ the status tables, which version 13 held in an earlier layout; the next build
 fills them from stored frames. Version 15 adds `status_sessions` the same way.
 Claude filter version 10 redacts credentials given to command-line tools as
 flags (`-u user:password`, `--password value`, `--token value`, the mysql
-family's `-pvalue`, `-p` for sshpass and registry logins).
+family's `-pvalue`, `-p` for sshpass and registry logins). Claude filter
+version 11 marks a shell command whose redaction changes whether it reads as
+a lookup with that reading (`readShaped`), so a retry counts as before
+redaction. Version 21 records the same labels on served tools' entries
+(served filter version 3); the newer filter versions make the next build read
+every present source again, and until it has a read falls back. Served filter
+version 4 redacts only an entry's or a served call's free text (prompts,
+titles, command text); paths, folders, project names, ids and keys stay as
+logged, since a read names projects and finds entries by them.
+A changed entry is stored again whole and replaces its old copy, which is
+marked superseded 3 so compaction drops it: each entry source keeps one live
+frame, and a step decodes one copy per entry.
 
 Version 17 adds `frame_file`, the generation of the frame file in use.
 A status record whose line the frame stores unchanged is that line's
@@ -405,6 +416,31 @@ the logs that changed since the old path last wrote it, and equals a fresh
 parse (`tests/archive-rollback.test.ts`). The normal-path sampler child
 refreshes the session cache while read mode is on.
 
+### Notebook only
+
+`"experimentalArchiveOnly": true` in `config.json`, or `CODEBURN_ARCHIVE=only`,
+answers everything from the archive (`only.ts`); `CODEBURN_ARCHIVE=off` wins
+over both. Every `parseAllSessions` outside an archive read opens one, so every
+command, `serve` request, `web`, `mcp`, `share` and `sync` reads the archive, and
+`status` reads it for every shape, today included. A decline steps the archive
+in this process (Claude's build, each other tool's stored sessions brought up to
+its logs and copied in) and reads again, up to four times; another process's
+build holds the writer lock and is waited for. A source the archive cannot hold
+(`desktop-ledger`, `oversized-source`, `unsupported-provider`) or a read that
+still declines ends in one error line, never an old-path answer. A tool's own
+stored sessions answer only while it stores none; an old-parser read during an
+answer declines (`old-parse`). The Vercel AI Gateway report is fetched on each
+read as the old path does (`LIVE_TOOLS`). Prices load as the old path loads
+them. The sampler compares nothing, and no cold first paint or today load runs.
+
+`CODEBURN_TRIPWIRE_FILE=<path>` makes each process append its counts as one
+JSON line at exit, and `serve` and its answer child after every reply: `oldParse.answer` (must be 0),
+`oldParse.build` with `feed` per tool (reads that bring stored sessions up to
+the logs for a step), `rawSource` per caller (`fs-utils.ts` readers that read
+logs themselves), `liveSource`, `declines`, `steps`, `answered` and `errors`.
+`tests/archive-only.test.ts` holds the switch, the routes, each decline reason
+and the answers against the old path.
+
 ### Privacy at rest
 
 `keepPrivate` creates the archive folder 0700 and `archive.sqlite` and
@@ -512,6 +548,55 @@ captured: `captures` says so and `stats` prints "not captured".
 | Whole JSON files | Cline, Kilo Code, IBM Bob, Gemini chats, Mistral Vibe, Lingtai, Open Design | tokens per request, tools |
 | Databases | OpenCode, Crush, Goose, Forge, Hermes, Warp, Zed, ZCode, Devin, Cursor, Copilot store | tokens or recorded cost, request counts |
 | Live or remote | Antigravity, Vercel AI Gateway, Cursor sync | what the cache already holds; the build never calls them |
+
+## Reading another tool from the archive
+
+The Vercel AI Gateway is in `LIVE_TOOLS`: its report is a network fetch the
+old way makes on every read, with nothing on disk to store. A notebook read of
+it runs that same fetch; the archive holds none of it.
+
+`tools.ts` holds `ARCHIVED_TOOLS`, the one set every read gate checks (serve
+routing, the status command, shadow capture). It holds Claude, Antigravity,
+Copilot and the tools `tests/archive-tool-served.test.ts` proves on their served
+fixtures (the list is in `tools.ts`). A tool joins in two steps. Its adapter implements `cachedFiles`, which rebuilds the
+session cache entries of one source from its stored lines. Served records do
+not carry the turn prompts and file facts a report classifies from, so the
+served adapter also stores every session cache entry whole, through the same
+redactor but untrimmed, as a `<tool>:entry:<path>` source (schema 20). A
+changed entry replaces its frame, a dropped one is replaced by a removal, and
+the one live line is the entry. Where redaction changes how a prompt or a command
+classifies, the stored entry keeps the classifier's reading of the text before
+it, labels only (`classifierSignals` on the turn, `readShaped` on the
+command), never that text. An entry of a section whose entries outlive their
+sources (`ProviderSection.durable`, Quick Desktop and Copilot) carries that
+flag, and the section a read takes from the archive has it too, so the tool's
+entries still count once their sources are gone. Then the tool is added to the set once
+`tests/helpers/tool-equality.ts` proves its menu bar and desktop payloads equal
+for the tool and for all, over the six periods, a day and a day list.
+
+For such a tool a build keeps each rebuilt entry as a status turn and writes
+its day facts under its own name (`tool-status.ts`). A read takes the tool's
+section from those turns in place of its session cache. When the archive
+cannot answer for the tool (never built, not stepped since a price, zone or
+parse change, a source without status rows), that tool reads its own stored
+sessions as a tool outside the set does, and Claude still reads the archive;
+the read notes why in `toolFallbacks`. A discovered source whose fingerprint
+differs from the stored entry declines the whole read, and the old path
+answers. A source the tool reparses at the same fingerprint (Antigravity's
+statusline events, a conversation that parsed empty) is read again, as the
+old path does. The background build steps each tool in the set after Claude,
+except a tool with no stored sessions and no sources in the archive: it stays
+never built, so a tool nobody uses costs a step nothing.
+The read puts a plain stat of each file a source's fingerprint reads in its
+tails, so the serve memo drops the answer once one of them changes: a
+database and its WAL, a Cline task's `ui_messages.json` and its
+`api_conversation_history.json`, Vibe's `CURRENT` with its meta and journal.
+A virtual source (`<db>#...`, `<db>:<id>`) is held by the database it names
+and that database's WAL. A source that moved between its fingerprint and its
+tails declines the read. For Cursor, Cursor Agent and Grok Bot the read also
+holds the Cursor import file, which replaces their calls when a read serves
+them. A file missing at the read holds while it stays missing, recognised by
+value since the tails reach the server as JSON.
 
 ## Call origin
 
