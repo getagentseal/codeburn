@@ -507,7 +507,10 @@ import type { DateRange, ProjectSummary } from './types.js'
 // the calls after it, and a paginated helper's first turn takes its spawn
 // message as the prompt. Only cost rises; call counts are unchanged, so no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed, and a settled day whose
-// rollouts are gone keeps the cost it holds.
+// rollouts are gone keeps the cost it holds. The same version also covers a
+// reviewer's responses priced from the parent rollout (cost rises) and failed
+// or copied searches left unpriced (none on measured data); neither moves a
+// call count, so a day whose rollouts are gone still keeps what it holds.
 export const DAILY_CACHE_VERSION = 105
 const MIN_SUPPORTED_VERSION = 28
 

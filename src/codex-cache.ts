@@ -95,7 +95,12 @@ import { isWslUncPath } from './wsl.js'
 // copy boundary once a line reaches it, with the spawn message as the first
 // prompt. v28 entries hold unpriced searches, the turn's first effort and
 // helper turns split by timestamps alone.
-export const CODEX_CACHE_VERSION = 29
+// v30: a reviewer's responses written into its parent's rollout are priced,
+// keyed by response id like the reviewer's own records; a failed, interrupted
+// or copied web search is not priced; a compaction or a fork copy no longer
+// moves the mid-turn effort; newer helpers mark copied lines by ordinal from
+// the first line. v29 entries hold none of the reviewer calls and the old keys.
+export const CODEX_CACHE_VERSION = 30
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`
