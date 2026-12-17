@@ -132,7 +132,8 @@ export async function answerFromArchive<R extends { version: string }>(
   progress: (text: string) => void = text => process.stderr.write(text),
 ): Promise<R> {
   let reason = ''
-  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+  // ATTEMPTS steps, each followed by a read: the read after the last step still answers.
+  for (let attempt = 0; attempt <= ATTEMPTS; attempt++) {
     const result = await read()
     if (!('reason' in result)) {
       tripwire.answered++
@@ -140,7 +141,7 @@ export async function answerFromArchive<R extends { version: string }>(
     }
     reason = result.reason
     bump(tripwire.declines, reason)
-    if (UNFIXABLE.has(reason)) break
+    if (UNFIXABLE.has(reason) || attempt === ATTEMPTS) break
     if (WRITING.has(reason)) await sleep(250 * (attempt + 1))
     const started = performance.now()
     await step(reason, progress)
