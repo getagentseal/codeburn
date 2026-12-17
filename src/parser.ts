@@ -8118,6 +8118,9 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
     // retry count saved as that way saves them, and a deferred fetch leaving the read incomplete.
     const live = new Map<string, { projects: ProjectSummary[]; complete: boolean }>()
     for (const name of providers.filter(name => LIVE_TOOLS.has(name))) {
+      // Nothing to fetch (no credential): nothing to read, and nothing written beside the archive read.
+      const provider = await getProvider(name)
+      if (!provider || !(await safeDiscoverSessions(provider)).length) continue
       const projects = await archiveReads.exit(() => withOldPathPurpose({ kind: 'live', name }, () => parseAllSessionsUnfiltered(dateRange, name)))
       live.set(name, { projects, complete: sessionHydrationComplete })
     }
