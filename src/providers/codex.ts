@@ -1041,7 +1041,9 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
 /// copied it, and its own parent may still be counted), cannot be read now,
 /// or the file ends inside the burst, there is nothing to tell by, and the
 /// burst stays a copy as before: an undercount at worst, never a double count.
-async function codexBurstIsCopy(path: string, threadId: string, state: CodexForkReplayState, parentIndex: () => Promise<CodexParentReplayIndex | null>): Promise<boolean> {
+/// `onUndecided` hears when the file ended before the burst could be told,
+/// for a caller that must not carry what it counted to the next read.
+async function codexBurstIsCopy(path: string, threadId: string, state: CodexForkReplayState, parentIndex: () => Promise<CodexParentReplayIndex | null>, onUndecided?: () => void): Promise<boolean> {
   const burst = { ...state }
   let sawMeta = false
   for await (const raw of readSessionLines(path, undefined, { largeLineAsBuffer: true })) {
@@ -1064,6 +1066,7 @@ async function codexBurstIsCopy(path: string, threadId: string, state: CodexFork
     if (!index) return true
     return index.usageIdentities.has(identity)
   }
+  onUndecided?.()
   return true
 }
 
