@@ -95,20 +95,41 @@ it('sends an old app\'s timeline-on request to the normal path without an archiv
   }
 }, 30_000)
 
-it('starts no archive answer or takeover child for covered shapes, and answers every period ahead', async () => {
+it('starts no archive answer or takeover child for covered shapes, and answers every longer period ahead', async () => {
   await archived()
   const serve = await helper()
   try {
     const first = await serve.ask([...menubar, '--provider', 'all', '--period=week'])
-    // Ahead answers are silent; give them time to fill the other five periods, which a Windows runner takes longer to do.
+    // Ahead answers are silent; give them time to fill the other four longer periods, which a Windows runner takes longer to do.
     await new Promise(resolve => setTimeout(resolve, process.platform === 'win32' ? 20_000 : 6_000))
-    for (const period of periods) {
+    for (const period of periods.filter(period => period !== 'today')) {
       const frame = await serve.ask([...menubar, '--provider', 'all', '--period', period])
-      expect(frame.generation.n, period).toBeLessThanOrEqual(first.generation.n + 5)
+      expect(frame.generation.n, period).toBeLessThanOrEqual(first.generation.n + 4)
     }
+    // Today is answered on the normal path when the client asks for it, never ahead.
+    const today = await serve.ask([...menubar, '--provider', 'all', '--period', 'today'])
+    expect(today.generation.n).toBeGreaterThan(first.generation.n + 4)
     await serve.ask(['status', '--format', 'menubar-json', '--period', 'month', '--no-timeline', '--no-optimize', '--no-pull-requests'])
     await serve.ask([...menubar, '--provider', 'claude', '--period', 'today', '--no-pull-requests'])
     await new Promise(resolve => setTimeout(resolve, 3_500))
+    expect(serve.children().filter(argv => answerChild(argv) || takeoverChild(argv))).toEqual([])
+  } finally {
+    await serve.close()
+  }
+}, 60_000)
+
+it('answers today on the normal path and its period switches ahead from the archive', async () => {
+  await archived()
+  const serve = await helper()
+  try {
+    const first = await serve.ask([...menubar, '--provider', 'all', '--period', 'today'])
+    // A Windows runner takes longer to fill the ahead answers.
+    await new Promise(resolve => setTimeout(resolve, process.platform === 'win32' ? 20_000 : 6_000))
+    // Asked newest-first, answers derived on demand would number upward; the ahead answers were derived in switch order.
+    const longer = periods.filter(period => period !== 'today').reverse()
+    const generations = []
+    for (const period of longer) generations.push((await serve.ask([...menubar, '--provider', 'all', '--period', period])).generation.n)
+    expect(generations).toEqual(longer.map((_, index) => first.generation.n + longer.length - index))
     expect(serve.children().filter(argv => answerChild(argv) || takeoverChild(argv))).toEqual([])
   } finally {
     await serve.close()

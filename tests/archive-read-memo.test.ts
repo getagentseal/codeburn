@@ -15,10 +15,11 @@ import { archive, archiveFixture, cli, jsonl, prompt, reply } from './fixtures/a
 
 const file = archiveFixture()
 
-/// The menu bar's covered shape, answered from day facts in the helper itself.
-const covered = ['status', '--provider', 'all', '--format', 'menubar-json', '--no-timeline', '--no-optimize']
+const shape = ['status', '--provider', 'all', '--format', 'menubar-json', '--no-timeline', '--no-optimize']
+/// The menu bar's covered shape, answered from day facts in the helper itself. Today alone stays on the normal path.
+const covered = [...shape, '--period', 'week']
 /// A proven shape that reads turns (a day list), so the archive answers it in a child and a warm session cache takes it over.
-const turns = [...covered, '--days', new Date().toLocaleDateString('sv')]
+const turns = [...shape, '--days', [1, 0].map(back => new Date(Date.now() - back * 86400_000).toLocaleDateString('sv')).join(',')]
 
 function startHelper(preload: string, options: string[] = [], args = covered, env: NodeJS.ProcessEnv = {}) {
   const trace = join(process.env.HOME!, 'queries')
@@ -75,7 +76,7 @@ function startHelper(preload: string, options: string[] = [], args = covered, en
 it('reuses the resident answer without archive queries until an append or derive', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
-  const old = new Date(Date.now() - 3 * 86400_000)
+  const old = new Date(Date.now() - 10 * 86400_000)
   writeFileSync(file('old'), jsonl(reply('old', 1, old.toISOString())))
   utimesSync(file('old'), old, old)
   for (let i = 0; i < 128; i++) {

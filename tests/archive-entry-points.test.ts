@@ -1,22 +1,25 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { serveRoute } from '../src/serve.js'
+import { localDateKey, serveRoute } from '../src/serve.js'
 
 // Which ways in read the archive in this release. Only a served status in a
-// shape the real-data equality matrix proves reads it; everything else stays
-// on the normal path. A new way in must be added here on purpose.
+// shape the real-data equality matrix proves reads it, for more than the
+// current day; everything else stays on the normal path. A new way in must be
+// added here on purpose.
 const menubar = ['status', '--format', 'menubar-json', '--no-optimize', '--no-timeline']
+const today = localDateKey()
 
 describe('served status routing', () => {
   it.each([
-    ...['today', 'week', '30days', 'month', 'all', 'lifetime'].map(period => [[...menubar, '--provider', 'all', '--period', period], 'archive-in-process']),
+    ...['week', '30days', 'month', 'all', 'lifetime'].map(period => [[...menubar, '--provider', 'all', '--period', period], 'archive-in-process']),
     [[...menubar, '--provider', 'claude', '--period=week'], 'archive-in-process'],
     [[...menubar, '--scope', 'combined', '--period', 'month'], 'archive-in-process'],
     [['status', '--format', 'menubar-json', '--period', 'all', '--no-timeline', '--no-optimize', '--no-pull-requests'], 'archive-in-process'],
     [[...menubar, '--provider', 'all', '--day', '2026-12-01'], 'archive-in-process'],
     [[...menubar, '--provider', 'all', '--days', '2026-12-01,2026-12-03'], 'archive-child'],
-    [[...menubar, '--provider', 'all', '--claude-config-source', 'abc'], 'archive-child'],
+    [[...menubar, '--provider', 'all', '--claude-config-source', 'abc', '--period', 'month'], 'archive-child'],
+    [[...menubar, '--provider', 'all', '--days', `2026-12-01,${today}`], 'archive-child'],
   ] as [string[], string][])('reads the archive for the proven shape %j', (args, route) => {
     expect(serveRoute(args)).toBe(route)
   })
@@ -35,6 +38,21 @@ describe('served status routing', () => {
     [[...menubar, '--to', '2026-12-03']],
     [[...menubar, '--scope', 'combined', '--combined-details']],
   ])('keeps the unproven shape %j on the normal path', args => {
+    expect(serveRoute(args)).toBe('normal')
+  })
+
+  // Warm, the normal path answers the current day in a quarter of the archive's time, with equal numbers.
+  it.each([
+    [[...menubar, '--provider', 'all']],
+    [[...menubar, '--provider', 'all', '--period', 'today']],
+    [[...menubar, '--provider', 'claude', '--period=today', '--no-pull-requests']],
+    [[...menubar, '--scope', 'combined', '--period', 'today']],
+    [[...menubar, '--provider', 'all', '--claude-config-source', 'abc']],
+    [[...menubar, '--provider', 'all', '--day', today]],
+    [[...menubar, '--provider', 'all', '--day', 'today']],
+    [[...menubar, '--provider', 'all', '--days', today]],
+    [[...menubar, '--provider', 'all', '--day', today, '--period', 'month']],
+  ])('answers the current day alone %j on the normal path', args => {
     expect(serveRoute(args)).toBe('normal')
   })
 

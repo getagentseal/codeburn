@@ -10,12 +10,13 @@ import { archivePath, openSqlite, openWriter } from '../src/archive/database.js'
 import { getConfigFilePath } from '../src/config.js'
 import { toDateString } from '../src/daily-cache.js'
 import { CACHE_SCHEMA_VERSION } from '../src/models.js'
-import { readShadowStatus } from '../src/shadow/stats.js'
+import { archiveChangeNumber } from '../src/shadow/memo.js'
+import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
 import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
 
-async function requests(enabled: boolean, queries: string[][], clock: number, configOverrides = {}) {
+async function requests(enabled: boolean, queries: string[][], clock: number, configOverrides = {}, between?: (index: number) => Promise<void>) {
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: enabled, ...configOverrides }))
@@ -59,6 +60,7 @@ async function requests(enabled: boolean, queries: string[][], clock: number, co
       do { frame = await next() } while ('progress' in frame)
       expect(frame, log).toMatchObject({ ok: true, id })
       outputs.push(frame.output)
+      await between?.(index)
     }
   } finally {
     child.stdin.end()
@@ -67,6 +69,7 @@ async function requests(enabled: boolean, queries: string[][], clock: number, co
   return { outputs, offsets: [...readFileSync(trace, 'utf8').matchAll(/source-offset=(\d+)/g)].map(match => Number(match[1])) }
 }
 
+// Today alone is answered on the normal path (serveRoute), so it is not among these.
 it('matches every menu period and desktop overview from the first request while reading only the live suffix', async () => {
   const now = new Date().toISOString()
   const past = new Date(Date.now() - 3 * 86400_000)
@@ -89,15 +92,14 @@ it('matches every menu period and desktop overview from the first request while 
   rmSync(file('gone'))
   const offset = statSync(file('b')).size
   appendFileSync(file('b'), jsonl(reply('live', 77, now)))
-  const queries = ['today', 'week', '30days', 'month', 'all', 'lifetime'].map(period => ['--provider', 'all', '--period', period])
+  const queries = ['week', '30days', 'month', 'all', 'lifetime'].map(period => ['--provider', 'all', '--period', period])
   // A past Claude day is answered by the session path (main.ts `past-range`), so this one is all providers.
   queries.push(['--provider', 'all', '--day', day], ['--period', 'week', '--no-pull-requests'])
   queries.push(['--days', day + ',' + toDateString(new Date())])
   const clock = Date.now()
   const normal = await requests(false, queries, clock)
   expect(normal.offsets).toContain(0)
-  expect(JSON.parse(normal.outputs[0]).current.calls).toBe(2)
-  expect(JSON.parse(normal.outputs[2]).current.calls).toBe(4)
+  expect(JSON.parse(normal.outputs[1]).current.calls).toBe(4)
 
   // Keep the background build from swallowing the tail before the first request.
   const { db } = openWriter(archivePath())
@@ -153,7 +155,7 @@ it('matches project, tool, category and model breakdowns on both sides of midnig
   ))
   expect((await buildArchive()).complete).toBe(true)
   const queries = [
-    ['--period', 'today'], ['--day', toDateString(new Date(before))],
+    ['--period', '30days'], ['--day', toDateString(new Date(before))],
     ['--period', 'week'], ['--period', 'lifetime', '--provider', 'claude'],
     ['--period', 'week', '--project', 'second'],
   ]
@@ -161,7 +163,7 @@ it('matches project, tool, category and model breakdowns on both sides of midnig
   const actual = await requests(true, queries, clock)
   // The project-filtered status is not a proven shape, so it stays on the normal path (serveRoute).
   expect(readShadowStatus().read).toMatchObject({ answered: queries.length - 1, fallbacksByReason: {} })
-  expect(JSON.parse(normal.outputs[0]).current.calls).toBe(2)
+  expect(JSON.parse(normal.outputs[0]).current.calls).toBe(3)
   expect(JSON.parse(normal.outputs[1]).current.calls).toBe(1)
   for (const [i, output] of actual.outputs.entries()) {
     expect(JSON.parse(output), queries[i].join(' ')).toEqual(JSON.parse(normal.outputs[i]))
@@ -198,7 +200,7 @@ it.each(['bundled', 'configured'])('answers the first request after a CLI build 
   // The comparison runs whatever this machine's memory.
   vi.stubEnv('CODEBURN_SAMPLE_BUDGET', 'off')
   expect(archive('build', '--provider', 'claude').complete).toBe(true)
-  const { outputs } = await requests(true, [['--provider', 'claude']], clock, overrides)
+  const { outputs } = await requests(true, [['--provider', 'claude', '--period', 'week']], clock, overrides)
   expect(JSON.parse(outputs[0]).current.calls).toBe(1)
   const { read } = readShadowStatus()
   expect(read.fallbacksByReason).toEqual({})
@@ -209,7 +211,7 @@ it('answers each poll while another process holds the archive exclusively, as co
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('a', now), reply('a', 31, now)))
   expect((await buildArchive()).complete).toBe(true)
-  const queries = [['--provider', 'all', '--period', 'today'], ['--provider', 'all', '--period', 'week'], ['--provider', 'claude', '--period', 'today']]
+  const queries = [['--provider', 'all', '--period', '30days'], ['--provider', 'all', '--period', 'week'], ['--provider', 'claude', '--period', 'lifetime']]
   const clock = Date.now()
   const normal = await requests(false, queries, clock)
   const db = openSqlite(archivePath(), false)
@@ -224,4 +226,39 @@ it('answers each poll while another process holds the archive exclusively, as co
     db.exec('ROLLBACK')
     db.close()
   }
+}, 30_000)
+
+it('reads the archive again on the next request after one read met a brief lock', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('a', now), reply('a', 31, now)))
+  expect((await buildArchive()).complete).toBe(true)
+  // The helper's own build would move the archive; this test is about a lock with nothing committed.
+  recordBuild({ time: now, seconds: 0, filesRead: 1, complete: true })
+  const queries = ['week', '30days', 'month'].map(period => ['--provider', 'all', '--period', period])
+  const clock = Date.now()
+  const normal = await requests(false, queries, clock)
+  const change = archiveChangeNumber()
+  const before = change()
+  let db: ReturnType<typeof openSqlite> | undefined
+  const release = () => {
+    db?.exec('ROLLBACK')
+    db?.close()
+    db = undefined
+  }
+  try {
+    // Held for the second read only, after the helper found the archive ready.
+    const actual = await requests(true, queries, clock, {}, async index => {
+      if (index === 0) {
+        db = openSqlite(archivePath(), false)
+        db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE state SET complete=complete")
+      } else if (index === 1) {
+        release()
+        // Long enough for the helper's readiness check, which runs between requests.
+        await new Promise(resolve => setTimeout(resolve, 1500))
+      }
+    })
+    expect(actual.outputs).toEqual(normal.outputs)
+    expect(change()).toBe(before)
+    expect(readShadowStatus().read).toMatchObject({ answered: 2, fallbacksByReason: { 'archive-unavailable': 1 } })
+  } finally { release() }
 }, 30_000)

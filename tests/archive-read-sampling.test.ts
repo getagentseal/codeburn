@@ -66,7 +66,8 @@ async function firstReply(preload: string) {
   const next = async () => JSON.parse((await lines.next()).value!)
   try {
     expect(await next()).toMatchObject({ ready: true })
-    child.stdin.write(jsonl({ id: 1, args: ['status', '--provider', 'claude', '--format', 'menubar-json', '--no-timeline', '--no-optimize'] }))
+    // Today alone stays on the normal path; a week reads the archive.
+    child.stdin.write(jsonl({ id: 1, args: ['status', '--provider', 'claude', '--format', 'menubar-json', '--no-timeline', '--no-optimize', '--period', 'week'] }))
     let frame
     do { frame = await next() } while ('progress' in frame)
     return JSON.parse(frame.output)
@@ -189,7 +190,7 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
   const next = async () => JSON.parse((await lines.next()).value!)
   let id = 0
   async function request(provider = 'claude', flags = ['--no-optimize']) {
-    child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', provider, '--format', 'menubar-json', '--no-timeline', ...flags] }))
+    child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', provider, '--format', 'menubar-json', '--no-timeline', '--period', 'week', ...flags] }))
     let frame
     do { frame = await next() } while ('progress' in frame)
     expect(frame).toMatchObject({ ok: true, id })
