@@ -307,11 +307,15 @@ describe('codex session view', () => {
     // there; its tool keeps the time its item recorded. A model step starts no
     // later than its first tool.
     expect(steps.map(st => (st.kind === 'model' ? 'model' : st.detail?.command ?? st.detail?.path))).toEqual([
-      'model', shellCommandDetail('ls'), 'src/a.ts', 'model', 'model', shellCommandDetail('pwd'), shellCommandDetail('whoami'),
+      'model', shellCommandDetail('ls'), 'model', 'src/a.ts', 'model', shellCommandDetail('pwd'), shellCommandDetail('whoami'),
     ])
     for (const st of toolSteps(steps)) expect(steps[st.parent]!.kind).toBe('model')
-    expect(toolSteps(steps).map(st => st.parent)).toEqual([0, 0, 4, 3])
-    expect(steps[4]).toMatchObject({ kind: 'model', start: 1000, end: 3000 })
+    expect(toolSteps(steps).map(st => st.parent)).toEqual([0, 0, 4, 2])
+    // The prompt starts at its first item (ls, at 4s); the first response runs
+    // from there to its usage line.
+    expect(why.turns[0]!.ts).toBe(at(4))
+    expect(steps[0]).toMatchObject({ kind: 'model', start: 0, end: 4000 })
+    expect(steps[4]).toMatchObject({ kind: 'model', start: 5000, end: 7000 })
     expect(modelSteps(steps).map(m => m.answer ?? false)).toEqual([false, false, true])
   })
 
@@ -392,6 +396,48 @@ describe('codex session view', () => {
     expect(foldedSessionRows(await parseAllSessions(undefined, 'codex')).map(r => r.sessionId).sort()).toEqual([FORK, SID].sort())
   })
 
+  it('opens a session being written right now with the report\'s totals, its helper included', async () => {
+    await writeRollout(SID, parent())
+    await writeRollout('b', helper())
+    await reported()
+    // The parent gets one more line after both rollouts were stored.
+    await writeRollout(SID, [...parent(), taskStarted(70, 't3'), user(71, 'one more'), usage(72, 'resp-4', 16_000, 15_000, 100)])
+    // Opened before any refresh has stored the new line.
+    const why = await view()
+    const s = await reported()
+    expectReportTotals(why, s)
+    expect(why.project).toBe(s.project)
+    expect(why.turns.flatMap(t => t.helpers).map(h => h.id)).toEqual([runOf('thread-helper')])
+  })
+
+  it('takes the title the report shows, from the session index too', async () => {
+    await writeRollout(SID, parent())
+    await writeFile(join(root, '.codex', 'session_index.jsonl'), JSON.stringify({ id: SID, thread_name: 'Login fixes' }) + '\n')
+    const s = await reported()
+    expect(s.title).toBe('Login fixes')
+    const why = await view()
+    expect(why.title).toBe('Login fixes')
+  })
+
+  it('counts a copied parent meta line among the copied items', async () => {
+    const FORK = '019e0a1b-2c3d-7e4f-8a5b-000000000f2f'
+    await writeRollout(SID, parent())
+    await writeRollout(FORK, [
+      meta(100, { id: FORK, session_id: FORK, forked_from_id: SID }),
+      meta(100.1),
+      user(100.2, 'fix login please'),
+      usage(100.4, 'resp-1', 12_000, 10_000, 400),
+      taskStarted(110, 'f1'),
+      user(111, 'go on'),
+      usage(112, 'resp-f1', 3_000, 0, 50),
+      taskComplete(113, 'f1'),
+    ])
+    const s = await reported(FORK)
+    const why = await view(FORK)
+    expectReportTotals(why, s)
+    expect(why.copiedItems).toBe(3)
+  })
+
   it('asks the copy check again after a read that ended inside an undecided burst, so a resumed read counts as a full one', async () => {
     const FORK = '019e0a1b-2c3d-7e4f-8a5b-000000000f1f'
     for (const [resp, copied] of [['resp-1', 5], ['resp-own', undefined]] as const) {
@@ -434,6 +480,10 @@ describe('codex session view', () => {
     expect(failed).toMatchObject({ name: 'Bash', isError: true, error: { exitCode: 2, cause: 'non-zero exit' }, detail: { command: shellCommandDetail('make') } })
     expect(ok).toMatchObject({ name: 'Bash', isError: false, detail: { command: shellCommandDetail('make build') } })
     expect(ok!.end - ok!.start).toBe(1500)
+    // The prompt starts at its first item, the shell call written before the
+    // usage line of the response that asked for it, so that step keeps its time.
+    expect(why.turns[0]!.ts).toBe(at(4))
+    expect([failed!.start, failed!.end]).toEqual([0, 1000])
     expect(JSON.stringify(why)).not.toContain('OUTPUT-SENTINEL')
   })
 
@@ -525,6 +575,34 @@ describe('codex session view', () => {
     const child = await view(CHILD)
     expect(child.parentId).toBe(SID)
     expect(child.turns.flatMap(t => t.helpers).map(h => h.id)).toEqual([GRAND])
+  })
+
+  it('nests a helper whose parent helper made no calls under the nearest one that did', async () => {
+    const A = '019e0a1b-2c3d-7e4f-8a5b-00000000c51d'
+    const B = '019e0a1b-2c3d-7e4f-8a5b-00000000c52d'
+    const C = '019e0a1b-2c3d-7e4f-8a5b-00000000c53d'
+    const spawned = (id: string, from: string, sec: number, text: string, resp: string) => [
+      meta(sec, { id, session_id: id, source: { subagent: { thread_spawn: { parent_thread_id: from, depth: 1, agent_role: 'explorer' } } }, thread_source: 'subagent' }),
+      taskStarted(sec + 10, 'c1'),
+      user(sec + 11, text),
+      usage(sec + 13, resp, 2000, 0, 20),
+      taskComplete(sec + 14, 'c1'),
+    ]
+    await writeRollout(SID, parent())
+    await writeRollout(A, spawned(A, SID, 30, 'audit the parser', 'resp-a1'))
+    await writeRollout(C, spawned(C, B, 50, 'check one file', 'resp-c1'))
+    clearSessionCache()
+    clearCodexMemCaches()
+    const sessions = (await parseAllSessions(undefined, 'codex')).flatMap(p => p.sessions)
+    // B, between A and C, holds no call.
+    const a = sessions.find(x => x.sessionId === A)!
+    const b: SessionSummary = { ...a, sessionId: B, title: 'wait for it', lineage: { ...a.lineage!, parentSessionId: A }, turns: [], apiCalls: 0, totalCostUSD: 0 } as SessionSummary
+    const stored = [...sessions, b]
+    const { codexSessionWhy } = await import('../src/providers/codex-session-view.js')
+    const why = await codexSessionWhy(sessions.find(x => x.sessionId === SID)!, stored)
+    const byId = new Map(why.turns.flatMap(t => t.helpers).map(h => [h.id, h]))
+    expect([...byId.keys()].sort()).toEqual([A, C])
+    expect(byId.get(C)).toMatchObject({ calls: 1, parentId: A, nested: true })
   })
 
   it('never shows wrapper text as the prompt, in a rollout without task ids too', async () => {

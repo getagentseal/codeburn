@@ -11,6 +11,7 @@ import type { ParsedApiCall, SessionSummary, ToolCall } from '../types.js'
 const FINDINGS = new Set<WhyFinding['kind']>(['hotspot', 'coordination', 'reread', 'helpers', 'idle', 'slowCall'])
 
 const ms = (iso: string) => Date.parse(iso)
+const DAY_MS = 86_400_000
 
 // The call as its stored cost was priced: its model at its time, reasoning in output.
 const priced = (c: ParsedApiCall): ParsedApiCall => ({
@@ -181,20 +182,27 @@ export function codexSessionWhy(session: SessionSummary, stored: SessionSummary[
   }
   const visited = new Set([session.sessionId])
   const queue = [session.sessionId]
+  // A session with no call is not drawn: its own helpers go under the nearest
+  // one above it that is.
+  const drawnAs = new Map<string, string>()
   while (queue.length) {
     const from = queue.shift()!
+    const above = drawnAs.get(from) ?? from
     for (const child of children.get(from) ?? []) {
       if (visited.has(child.sessionId)) continue
       visited.add(child.sessionId)
       queue.push(child.sessionId)
       const calls = child.turns.flatMap(t => t.assistantCalls)
-      if (calls.length === 0) continue
+      if (calls.length === 0) {
+        drawnAs.set(child.sessionId, above)
+        continue
+      }
       const first = byTime(calls)[0]!
       runs.set(`session:${child.sessionId}`, {
-        turn: runs.get(`session:${from}`)?.turn ?? owner(first, null),
+        turn: runs.get(`session:${above}`)?.turn ?? owner(first, null),
         calls,
         prompts: child.turns.map(t => ({ at: turnStart(t), text: t.userMessage })),
-        child: { title: child.title ?? '', parent: from },
+        child: { title: child.title ?? '', parent: above },
       })
     }
   }
@@ -212,7 +220,16 @@ export function codexSessionWhy(session: SessionSummary, stored: SessionSummary[
   const copiedOf = new Map<string, number>()
   const parentOf = new Map<string, string>()
 
-  const why = storedSessionWhy({ ...session, turns: prompts.map(t => ({ ...t, userMessage: '' })) }, {
+  // A prompt starts at its first item: Codex writes a tool call while the
+  // response that asked for it streams, before that call's usage line.
+  const firstItem = (t: SessionSummary['turns'][number]): string => {
+    const own = t.assistantCalls.filter(c => !helperCalls(c))
+    const first = Math.min(...[t.timestamp, ...own.map(c => c.timestamp)].map(ms).filter(Number.isFinite))
+    if (!Number.isFinite(first)) return t.timestamp
+    const items = own.flatMap(c => (c.toolSteps ?? []).map(step => step.at)).filter((at): at is number => at !== undefined && at < first && first - at <= DAY_MS)
+    return items.length ? new Date(Math.min(...items)).toISOString() : t.timestamp
+  }
+  const why = storedSessionWhy({ ...session, turns: prompts.map(t => ({ ...t, userMessage: '', timestamp: firstItem(t) })) }, {
     priced,
     isCompaction: () => false,
     findings: FINDINGS,
