@@ -9,6 +9,7 @@ const TOOLS = [
   'amp', 'command-code', 'mux', 'omp', 'openclaude', 'pi', 'qwen', 'zerostack',
   'cline', 'cline-cli', 'codebuff', 'codewhale', 'droid', 'dsh', 'ibm-bob', 'open-design',
   'gemini', 'grok', 'kimi', 'kiro', 'lingtai-tui', 'mistral-vibe',
+  'crush', 'forge', 'goose', 'kilo-code', 'opencode', 'openclaw', 'zcode', 'zed',
 ] as const
 
 // No reader may start a process or reach the network during the test.
