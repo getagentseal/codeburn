@@ -1,0 +1,160 @@
+import { mkdirSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
+import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+import type { ServedFixture } from './fixtures/served/index.js'
+
+// Tools whose reader keeps nothing outside its session cache entries, proven on each one's served fixture.
+const TOOLS = ['amp', 'command-code', 'mux', 'omp', 'openclaude', 'pi', 'qwen', 'zerostack'] as const
+
+// No reader may start a process or reach the network during the test.
+const reached = vi.hoisted(() => [] as string[])
+vi.mock('child_process', async original => {
+  const real = await original<typeof import('child_process')>()
+  const block = (name: string) => (...args: unknown[]) => {
+    reached.push(`${name} ${String(args[0])}`)
+    const done = args.find(arg => typeof arg === 'function') as ((err: Error, out: string, err2: string) => void) | undefined
+    queueMicrotask(() => done?.(new Error('no processes in tests'), '', ''))
+  }
+  return { ...real, execFile: block('execFile'), exec: block('exec'), spawn: block('spawn'), execFileSync: block('execFileSync'), spawnSync: block('spawnSync') }
+})
+vi.mock('https', async original => {
+  const real = await original<typeof import('https')>()
+  const request = () => { reached.push('https'); throw new Error('no network in tests') }
+  return { ...real, default: { ...real, request, get: request }, request, get: request }
+})
+
+// Loads of each tool's stored sessions, counted by the index file a load reads.
+const indexReads = vi.hoisted(() => new Map<string, number>())
+vi.mock('fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('fs/promises')>()
+  return {
+    ...fs,
+    readFile: (async (...args: Parameters<typeof fs.readFile>) => {
+      const name = /^index\.(.+)\.[0-9a-f]{16}\.json$/.exec(basename(String(args[0])))?.[1]
+      if (name) indexReads.set(name, (indexReads.get(name) ?? 0) + 1)
+      return fs.readFile(...args)
+    }) as typeof fs.readFile,
+  }
+})
+
+const modules = import.meta.glob<ServedFixture>('./fixtures/served/*.ts', { eager: true, import: 'default' })
+const fixtures: Record<string, ServedFixture> = Object.fromEntries(Object.entries(modules)
+  .map(([file, fixture]) => [file.slice(file.lastIndexOf('/') + 1, -3), fixture]))
+
+const file = archiveFixture()
+const home = () => process.env['HOME']!
+afterEach(() => {
+  vi.useRealTimers()
+  reached.length = 0
+})
+
+// A reader resolves its roots when its module loads, so each tool's modules load after its fixture's environment is set.
+async function load(tool: string) {
+  vi.resetModules()
+  // Claude and the tool under test only: no other tool's reader runs.
+  vi.doMock('../src/providers/index.js', async importOriginal => {
+    const real = await importOriginal<typeof import('../src/providers/index.js')>()
+    const list = [(await real.getProvider('claude'))!, (await real.getProvider(tool))!]
+    return {
+      ...real,
+      getAllProviders: async () => list,
+      getProvider: async (name: string) => list.find(provider => provider.name === name),
+      discoverAllSessionsWithFailures: (filter?: string, providers = list) => real.discoverAllSessionsWithFailures(filter, providers),
+      discoverAllSessions: (filter?: string, providers = list) => real.discoverAllSessions(filter, providers),
+    }
+  })
+  return {
+    ...await import('../src/archive/build.js'),
+    ...await import('../src/archive/tools.js'),
+    ...await import('../src/daily-cache.js'),
+    ...await import('../src/models.js'),
+    ...await import('../src/parser.js'),
+    ...await import('../src/usage-aggregator.js'),
+    ...await import('./helpers/menubar-equality.js'),
+    ...await import('./helpers/tool-equality.js'),
+  }
+}
+type Modules = Awaited<ReturnType<typeof load>>
+
+/// Writes the tool's served fixture and returns the days its calls fall on, as the normal path reads them.
+async function logs(tool: string) {
+  vi.stubEnv('CODEBURN_PRICING_SNAPSHOT_ONLY', '1')
+  vi.stubEnv('CODEBURN_CURSOR_SYNC', '0')
+  for (const [name, value] of Object.entries(fixtures[tool]!(home()) ?? {})) vi.stubEnv(name, value)
+  const m = await load(tool)
+  const { clearSessionCache, parseAllSessions, toDateString } = m
+  await m.loadPricing()
+  clearSessionCache()
+  const calls = (await parseAllSessions(undefined, tool)).flatMap(project => project.sessions)
+    .flatMap(session => session.turns.flatMap(turn => turn.assistantCalls))
+  const times = calls.map(call => Date.parse(call.timestamp)).filter(Number.isFinite).sort((a, b) => a - b)
+  expect(times.length, `${tool} fixture produced no dated calls`).toBeGreaterThan(0)
+  // The clock stands an hour after the last call, so today and the week hold the tool's calls.
+  const now = times.at(-1)! + 3_600_000
+  const dates = [...new Set(times.map(time => toDateString(new Date(time))))]
+  const day = dates[0]!
+  const days = [...new Set([day, dates.at(-1)!])]
+  // A Claude log on the same days, so the reads for all hold both tools.
+  writeFileSync(file(), jsonl(prompt('a', new Date(times[0]!).toISOString()), reply('a', 80, new Date(times[0]! + 1000).toISOString()),
+    prompt('b', new Date(times.at(-1)!).toISOString()), reply('b', 90, new Date(times.at(-1)! + 1000).toISOString())))
+  rmSync(process.env['CODEBURN_CACHE_DIR']!, { recursive: true, force: true })
+  clearSessionCache()
+  return { m, now, day, days }
+}
+
+/// The tool's stored sessions come from its own report first, as for every served tool.
+async function build({ buildArchive, buildArchivedTools, buildMenubarPayloadForRange, statusRequest }: Modules, tool: string, now: number) {
+  vi.useFakeTimers({ now, toFake: ['Date'] })
+  try {
+    expect((await buildArchive()).complete).toBe(true)
+    const { periodInfo, opts } = statusRequest(['--provider', 'all'], 'lifetime')
+    await buildMenubarPayloadForRange(periodInfo, opts)
+    const built = (await buildArchivedTools()).find(result => result.name === tool)
+    expect(built?.complete, `${tool} built`).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
+}
+
+/// Every file and folder the fixture wrote, apart from the cache and Claude's logs; a folder can be a source too.
+function fixturePaths(dir = home()): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const path = join(dir, entry.name)
+    if (dir === home() && (entry.name === 'cache' || entry.name === 'logs')) return []
+    return entry.isDirectory() ? [...fixturePaths(path), path] : entry.isFile() ? [path] : []
+  })
+}
+
+for (const tool of TOOLS) {
+  it(`${tool}: answers all 28 reads from the archive with equal payloads, and declines once a source changes`, async () => {
+    const { m, now, day, days } = await logs(tool)
+    const { equalToolPayloads } = m
+    await build(m, tool, now)
+    expect(m.ARCHIVED_TOOLS.has(tool)).toBe(true)
+    let loads = 0
+    const counted = async <T>(read: () => Promise<T>) => {
+      indexReads.clear()
+      try { return await read() } finally { loads += indexReads.get(tool) ?? 0 }
+    }
+    expect(await equalToolPayloads(tool, { day, days, now, aroundArchive: counted })).toBe(28)
+    // The archive answered for the tool: no read loaded its own stored sessions.
+    expect(loads).toBe(0)
+    expect(reached).toEqual([])
+
+    const later = new Date(now + 60_000)
+    for (const path of fixturePaths()) utimesSync(path, later, later)
+    await expect(equalToolPayloads(tool, { day, days, now })).rejects.toThrow(/source-changed/)
+  }, 240_000)
+
+  it(`${tool}: reads equally from the archive once every log of the tool is gone`, async () => {
+    const { m, now, day, days } = await logs(tool)
+    await build(m, tool, now)
+    // The fixture's folders move aside inside the test home, so the tool finds none of its logs; its settings stay.
+    const aside = join(home(), 'aside')
+    mkdirSync(aside)
+    for (const entry of readdirSync(home())) if (!['cache', 'logs', 'aside'].includes(entry)) renameSync(join(home(), entry), join(aside, entry))
+    const after = await load(tool)
+    expect(await after.equalToolPayloads(tool, { day, days, now })).toBe(28)
+  }, 240_000)
+}

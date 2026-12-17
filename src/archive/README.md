@@ -510,8 +510,9 @@ captured: `captures` says so and `stats` prints "not captured".
 ## Reading another tool from the archive
 
 `tools.ts` holds `ARCHIVED_TOOLS`, the one set every read gate checks (serve
-routing, the status command, shadow capture). It holds Claude, Antigravity and Copilot. A tool
-joins in two steps. Its adapter implements `cachedFiles`, which rebuilds the
+routing, the status command, shadow capture). It holds Claude, Antigravity,
+Copilot and the tools `tests/archive-tool-served.test.ts` proves on their served
+fixtures (the list is in `tools.ts`). A tool joins in two steps. Its adapter implements `cachedFiles`, which rebuilds the
 session cache entries of one source from its stored lines. Served records do
 not carry the turn prompts and file facts a report classifies from, so the
 served adapter also stores every session cache entry whole, through the same
