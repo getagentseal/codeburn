@@ -4,7 +4,7 @@
 
 import { fileURLToPath } from 'url'
 
-import { BASH_COMMAND_CAP, FILE_PATH_CAP } from './types.js'
+import { BASH_COMMAND_CAP, FILE_PATH_CAP, type CallFailure } from './types.js'
 
 export type CodexOutputOutcome = {
   exitCode?: number
@@ -75,13 +75,23 @@ function contentLines(content: unknown): number {
   return content.endsWith('\n') ? lines - 1 : lines
 }
 
+/// A diff's `+`/`-` lines. Outside a hunk, `---`/`+++` lines name files; in a
+/// hunk every `+`/`-` line is a changed line, whatever follows the marker.
 function diffLines(diff: unknown): { added: number; removed: number } {
   let added = 0
   let removed = 0
   if (typeof diff !== 'string') return { added, removed }
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('+') && !line.startsWith('+++')) added++
-    else if (line.startsWith('-') && !line.startsWith('---')) removed++
+  const lines = diff.split('\n')
+  let inHunk = false
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (line.startsWith('@@')) { inHunk = true; continue }
+    if (line.startsWith('diff --git ')) { inHunk = false; continue }
+    // A new file header pair ends the hunk before it.
+    if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ') && lines[i + 2]?.startsWith('@@')) { inHunk = false; i++; continue }
+    if (!inHunk && (line.startsWith('--- ') || line.startsWith('+++ '))) continue
+    if (line.startsWith('+')) added++
+    else if (line.startsWith('-')) removed++
   }
   return { added, removed }
 }
@@ -124,4 +134,37 @@ export function codexDurationMs(value: unknown): number | undefined {
     if (match) return Number(match[1]) * (match[2] === 's' ? 1000 : 1)
   }
   return undefined
+}
+
+const PROMPT_TITLE_CHARS = 80
+
+/// A short title cut from a prompt: whitespace flattened, at most 80
+/// characters with an ellipsis when cut. As private as the prompt.
+export function codexPromptTitle(prompt: string): string | undefined {
+  const flat = prompt.replace(/\s+/g, ' ').trim()
+  if (!flat) return undefined
+  return flat.length > PROMPT_TITLE_CHARS ? `${flat.slice(0, PROMPT_TITLE_CHARS - 1).trimEnd()}…` : flat
+}
+
+const QUOTA_ERRORS = new Set([
+  'usage_limit_exceeded', 'rate_limit_exceeded', 'session_budget_exceeded',
+  'api_key_spend_limit_exceeded', 'project_spend_limit_exceeded',
+  'organization_spend_limit_exceeded', 'gateway_spend_limit_exceeded',
+])
+const UNAVAILABLE_ERRORS = new Set(['server_overloaded', 'flex_unavailable', 'policy_capacity_unavailable', 'model_not_found'])
+// Errors Codex records on a task without failing it.
+const NOT_FAILURES = new Set(['thread_rollback_failed', 'active_turn_not_steerable'])
+
+/// What a task's terminal error says about its call: a usage or spend limit is
+/// quota, a model the service could not serve is unavailable, any other error
+/// is an API error. `codex_error_info` is a name, or an object keyed by one.
+export function codexErrorFailure(error: unknown): CallFailure | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const info = (error as Record<string, unknown>)['codex_error_info']
+  const kind = typeof info === 'string' ? info
+    : info && typeof info === 'object' && !Array.isArray(info) ? Object.keys(info)[0] : undefined
+  if (kind && NOT_FAILURES.has(kind)) return undefined
+  if (kind && QUOTA_ERRORS.has(kind)) return 'quota'
+  if (kind && UNAVAILABLE_ERRORS.has(kind)) return 'unavailable'
+  return 'API error'
 }

@@ -426,6 +426,98 @@ describe('codex helper spawn task', () => {
   })
 })
 
+describe('codex gaps from the check set', () => {
+  // Older rollouts carry no token_usage_record: a token_count with usage is the call.
+  let total = 0
+  const legacyCount = (rateLimits?: Record<string, unknown>) => {
+    total += 120
+    return JSON.stringify({
+      type: 'event_msg', timestamp: at(),
+      payload: {
+        type: 'token_count',
+        info: { last_token_usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20, reasoning_output_tokens: 0, total_tokens: 120 }, total_token_usage: { input_tokens: total - 20, cached_input_tokens: 0, output_tokens: 20, reasoning_output_tokens: 0, total_tokens: total } },
+        ...(rateLimits ? { rate_limits: rateLimits } : {}),
+      },
+    })
+  }
+  const itemDone = (it: Record<string, unknown>, extra: Record<string, unknown> = {}) => JSON.stringify({
+    type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', thread_id: 'sess-1', turn_id: 't1', item: it, ...extra },
+  })
+
+  it('marks the call of a task that ended on a usage limit as a quota failure', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('go'), usage(),
+      taskComplete('t1', { error: { message: 'You have hit your usage limit.', codex_error_info: 'usage_limit_exceeded' } }),
+      taskStarted('t2'), user('again'), usage(),
+      taskComplete('t2', { error: { message: 'boom', codex_error_info: { http_connection_failed: { http_status_code: 502 } } } }),
+      taskStarted('t3'), user('more'), usage(),
+      taskComplete('t3', { error: { message: 'overloaded', codex_error_info: 'server_overloaded' } }),
+    ])
+    const calls = await parseAll()
+    expect(calls.map(c => c.failure)).toEqual(['quota', 'API error', 'unavailable'])
+  })
+
+  it('adds a failed file change to the call that made the patch, whatever its id', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('edit'),
+      customCall('apply_patch', 'c1', '*** Begin Patch\n*** Update File: /Users/test/proj/a.ts\n@@\n-x\n+y\n*** End Patch'),
+      usage(),
+      item({ type: 'FileChange', id: 'other-id', status: 'failed', changes: { '/Users/test/proj/a.ts': { type: 'update', unified_diff: '@@\n-x\n+y\n', move_path: null } } }),
+      customOut('c1', 'apply_patch verification failed'),
+      taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.editFailed).toBe(1)
+    expect(calls[0]!.toolSteps![0]!.cause).toBe('failure')
+    expect(calls[0]!.locAdded).toBeUndefined()
+  })
+
+  it('times a command step from the item\'s start and completion in ms', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('check'),
+      fnCall('exec_command', 'c1', { cmd: 'ls' }),
+      usage(),
+      itemDone({ type: 'CommandExecution', id: 'c1', command: ['/bin/zsh', '-lc', 'ls'], cwd: 'file:///Users/test/proj', status: 'completed', exit_code: 0 },
+        { started_at_ms: 1_790_000_000_000, completed_at_ms: 1_790_000_000_300 }),
+      fnOut('c1', 'Chunk ID: x\nOutput:\n'),
+      usage(),
+      taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    expect(calls[0]!.toolSteps![0]!.ms).toBe(300)
+  })
+
+  it('counts new, deleted and changed lines; headers are not lines; a multi-file patch sums', async () => {
+    expect(codexFileChangeLines({ '/n.ts': { type: 'add', content: 'a\nb\nc\n' } })).toEqual({ added: 3, removed: 0, newFiles: 1 })
+    expect(codexFileChangeLines({ '/d.ts': { type: 'delete', content: 'a\nb\n' } })).toEqual({ added: 0, removed: 2, newFiles: 0 })
+    expect(codexFileChangeLines({ '/u.ts': { type: 'update', unified_diff: '--- a/u.ts\n+++ b/u.ts\n@@ -1,2 +1,3 @@\n ctx\n-old\n+new\n+more\n', move_path: null } }))
+      .toEqual({ added: 2, removed: 1, newFiles: 0 })
+    // Inside a hunk a removed "-- x" line is a line, not a header.
+    expect(codexFileChangeLines({ '/s.sql': { type: 'update', unified_diff: '@@ -1 +1 @@\n--- old comment\n+++ new comment\n', move_path: null } }))
+      .toEqual({ added: 1, removed: 1, newFiles: 0 })
+    expect(codexFileChangeLines({
+      '/n.ts': { type: 'add', content: 'a\nb\nc\n' },
+      '/d.ts': { type: 'delete', content: 'a\nb\n' },
+      '/u.ts': { type: 'update', unified_diff: '@@\n-old\n+new\n+more\n', move_path: null },
+    })).toEqual({ added: 5, removed: 3, newFiles: 1 })
+  })
+
+  it('stores a rate_limit_reached record on the call it came with, in older token_count rollouts too', async () => {
+    total = 0
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('go'),
+      legacyCount(),
+      legacyCount({ primary: { used_percent: 40, window_minutes: 300 }, rate_limit_reached_type: 'rate_limit_reached' }),
+      taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    expect(calls).toHaveLength(2)
+    expect(calls[0]!.limitHits).toBeUndefined()
+    expect(calls[1]!.limitHits).toEqual([{ at: new Date(T0 + 4000).toISOString(), reached: 'rate_limit_reached' }])
+  })
+})
+
 describe('codex fields survive an append resume', () => {
   it('decodes an appended tail exactly as a full parse', async () => {
     const head = [

@@ -4455,7 +4455,7 @@ export async function parseProviderSources(
         // stays a no-op for them.
         const sourceLineage = await resolveProviderLineage(providerName, source)
         const copyOrigin = provider.copyOrigin?.(source.path)
-        const sessionTitle = sessionTitleOf(provider, source.path)
+        const sessionTitle = sessionTitleOf(provider, source.path) ?? canonicalCalls.find(call => call.sessionTitle)?.sessionTitle
         const sourceAgentMetadata = {
           ...(source.agentName ? { agentName: source.agentName } : {}),
           ...(source.agentStartedAt ? { agentStartedAt: source.agentStartedAt } : {}),

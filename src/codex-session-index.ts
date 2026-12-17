@@ -6,6 +6,7 @@ import { codex } from './providers/codex.js'
 import { sanitizeModelForDisplay } from './models.js'
 import { inferSessionProvider } from './session-output.js'
 import { isSqliteAvailable, openDatabase } from './sqlite.js'
+import { codexPromptTitle } from './codex-steps.js'
 import type { ProjectSummary, SessionSummary } from './types.js'
 
 type ThreadName = { title: string; updatedAt: number }
@@ -83,8 +84,6 @@ export async function readCodexSessionNames(homes: string[]): Promise<Map<string
 /// it, a label for a helper run, or that it was an exec run.
 export type CodexThreadLabel = { name?: string; label?: string; exec?: boolean }
 
-const PROMPT_TITLE_CHARS = 80
-
 /// The highest-numbered state database in a Codex home.
 async function stateDatabasePath(home: string): Promise<string | undefined> {
   let best: { version: number; name: string } | undefined
@@ -145,10 +144,7 @@ export async function readCodexThreadLabels(homes: string[]): Promise<Map<string
 /// prompt itself.
 function promptTitle(session: SessionSummary): string | undefined {
   const prompt = session.turns.find(turn => turn.userMessage.trim())?.userMessage
-  if (!prompt) return undefined
-  const flat = prompt.replace(/\s+/g, ' ').trim()
-  if (!flat) return undefined
-  return flat.length > PROMPT_TITLE_CHARS ? `${flat.slice(0, PROMPT_TITLE_CHARS - 1).trimEnd()}…` : flat
+  return prompt ? codexPromptTitle(prompt) : undefined
 }
 
 /** Overlay at the public report boundary, including memory/disk cache hits.

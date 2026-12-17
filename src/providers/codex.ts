@@ -11,7 +11,7 @@ import { mergeToolIntervals } from '../codex-throughput.js'
 import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, forgetMissingCodexRollouts, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState, type CodexParentReplayIndex } from '../codex-fork-replay.js'
 import { findRawObjectField, getRawJsonStringFieldAtObject, getRawObjectFieldWindow } from '../codex-jsonl-fields.js'
 import { codeModeToolCalls, codexPromptText, isCodexWrapperText, patchFilePaths, scriptPatchFiles } from '../codex-code-mode.js'
-import { codexArgvCommand, codexDurationMs, codexFileChangeLines, codexFolderPath, codexOutputOutcome, type CodexFileChangeLines, type CodexOutputOutcome } from '../codex-steps.js'
+import { codexArgvCommand, codexDurationMs, codexErrorFailure, codexFileChangeLines, codexFolderPath, codexOutputOutcome, codexPromptTitle, type CodexFileChangeLines, type CodexOutputOutcome } from '../codex-steps.js'
 import { extractBashCommands } from '../bash-utils.js'
 import { normalizeContentBlocks } from '../content-utils.js'
 import { estimateTokensFromChars } from '../token-estimate.js'
@@ -224,11 +224,16 @@ type CodexEntry = {
     /// history like a fork does, but names the parent under `source`, not
     /// `forked_from_id`.
     parent_thread_id?: string
-    source?: { subagent?: { thread_spawn?: { parent_thread_id?: string; agent_role?: unknown; agent_path?: unknown }; other?: string } }
+    source?: { subagent?: { thread_spawn?: { parent_thread_id?: string; agent_role?: unknown; agent_path?: unknown; agent_nickname?: unknown }; other?: string } }
     /// session_meta: the helper's role (`agent_type` in older builds).
     agent_role?: unknown
     /// session_meta: the helper's address, which its spawn message names.
     agent_path?: unknown
+    /// session_meta: the helper's nickname.
+    agent_nickname?: unknown
+    /// session_meta of an oversized line: `source` when it is a plain name
+    /// (exec, cli, vscode).
+    source_kind?: unknown
     /// agent_message: the address the message went to.
     recipient?: unknown
     /// session_meta: the repository state the thread started in.
@@ -422,14 +427,16 @@ async function readFirstLine(filePath: string): Promise<CodexEntry | null> {
 }
 
 /// A helper Codex runs as a session of its own names the thread that spawned
-/// it. A helper filed under its parent's session (its session id is the
-/// parent's) is part of that session, not a child of it.
+/// it, and a fork the thread it was forked from. A helper filed under its
+/// parent's session (its session id is the parent's) is part of that session,
+/// not a child of it.
 export async function codexLineageForSource(filePath: string): Promise<SessionLineage | undefined> {
   const meta = await readFirstLine(filePath)
   if (meta?.type !== 'session_meta' || !meta.payload) return undefined
   const { id, session_id: sessionId } = meta.payload
   if (typeof sessionId === 'string' && sessionId && typeof id === 'string' && id && sessionId !== id) return undefined
-  const parent = meta.payload.source?.subagent?.thread_spawn?.parent_thread_id || meta.payload.parent_thread_id
+  // A fork names the thread it was forked from.
+  const parent = meta.payload.source?.subagent?.thread_spawn?.parent_thread_id || meta.payload.parent_thread_id || meta.payload.forked_from_id
   if (typeof parent !== 'string' || !parent || parent === (sessionId || id)) return undefined
   return { parentSessionId: parent.slice(0, 256), role: 'child', evidence: 'provider-recorded' }
 }
@@ -747,6 +754,15 @@ function compactStepItem(line: Buffer): Record<string, unknown> {
 // status lines Codex writes come first.
 const OUTPUT_HEAD_CHARS = 2048
 
+/// An oversized task_complete's error kind (`codex_error_info`), a name or the
+/// key of an object.
+function compactTaskError(line: Buffer): { error?: { codex_error_info: string } } {
+  const window = getRawPayloadFieldWindow(line, 'error', 4096)
+  if (!window || /^"error"\s*:\s*null/.test(window)) return {}
+  const kind = /"codex_error_info"\s*:\s*(?:"([a-z_]+)"|\{\s*"([a-z_]+)")/.exec(window)
+  return { error: { codex_error_info: kind ? (kind[1] ?? kind[2])! : 'other' } }
+}
+
 /// The start of a JSON string value, decoded, from a window that begins at
 /// its key; undefined when the value is not a string.
 function jsonStringPrefix(window: string, maxChars: number): string | undefined {
@@ -933,18 +949,25 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
           thread_spawn: {
             agent_role: getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'agent_role'),
             agent_path: getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'agent_path'),
+            agent_nickname: getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'agent_nickname'),
           },
         } },
         agent_role: payloadString('agent_role'),
         agent_path: payloadString('agent_path'),
+        agent_nickname: payloadString('agent_nickname'),
+        source_kind: payloadString('source'),
         git: { branch: getRawJsonStringField(getRawPayloadFieldWindow(line, 'git') ?? '', 'branch') },
       } : {}),
       ...(type === 'response_item' && (payloadType === 'function_call_output' || payloadType === 'custom_tool_call_output')
         ? { outcome: compactOutputOutcome(line) }
         : {}),
       ...(type === 'event_msg' && payloadType === 'task_complete'
-        ? { time_to_first_token_ms: timingNumber('time_to_first_token_ms') }
+        ? { time_to_first_token_ms: timingNumber('time_to_first_token_ms'), ...compactTaskError(line) }
         : {}),
+      ...(type === 'event_msg' && payloadType === 'item_completed' ? {
+        started_at_ms: getRawJsonNumberField(getRawPayloadFieldWindow(line, 'started_at_ms', 64) ?? '', 'started_at_ms'),
+        completed_at_ms: getRawJsonNumberField(getRawPayloadFieldWindow(line, 'completed_at_ms', 64) ?? '', 'completed_at_ms'),
+      } : {}),
       model: compactModel,
       name: payloadString('name'),
       namespace: type === 'response_item' && payloadType === 'function_call'
@@ -1273,6 +1296,9 @@ type CodexResumeState = {
   /// while its first turn still waits for that message ('' when the helper
   /// records no address).
   spawnRecipient?: string
+  /// What titles the rollout's own session: a label for a guardian or helper
+  /// run, or that it is an exec run (titled by its first prompt).
+  rolloutTitle?: { label?: string; exec?: boolean }
   /// The rollout of a reviewer (guardian) thread, whose responses its parent
   /// may also record. Optional so older states decode.
   reviewerRollout?: boolean
@@ -1395,6 +1421,7 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && (v['historyBoundaryReached'] === undefined || typeof v['historyBoundaryReached'] === 'boolean')
     && (v['awaitSpawnPrompt'] === undefined || typeof v['awaitSpawnPrompt'] === 'boolean')
     && (v['spawnRecipient'] === undefined || typeof v['spawnRecipient'] === 'string')
+    && (v['rolloutTitle'] === undefined || (!!v['rolloutTitle'] && typeof v['rolloutTitle'] === 'object'))
     && (v['reviewerRollout'] === undefined || typeof v['reviewerRollout'] === 'boolean')
     && (v['historyFromStart'] === undefined || typeof v['historyFromStart'] === 'boolean')
     && (v['effortBase'] === undefined || v['effortBase'] === null || typeof v['effortBase'] === 'string')
@@ -1522,6 +1549,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let historyBoundaryReached = resume?.state.historyBoundaryReached ?? false
       let awaitSpawnPrompt = resume?.state.awaitSpawnPrompt ?? false
       let spawnRecipient: string | undefined = resume?.state.spawnRecipient
+      let rolloutTitle: { label?: string; exec?: boolean } | undefined = resume?.state.rolloutTitle
       let sawSessionMeta = resume !== null && resume.state.sessionId !== ''
       // A reviewer's responses can also reach its parent's rollout; both key
       // them by response id alone so either file counts each one once.
@@ -1620,6 +1648,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // Steps of code-mode scripts waiting for the item that completes them,
       // oldest first: a command item, a file change, an MCP call.
       let scriptQueue: Array<{ kind: string; step: ToolStep; call?: ToolCall }> = []
+      // Edit steps of the running task waiting for their file change, oldest
+      // first: code-mode edits, and patches made directly. A change whose id
+      // names no patch completes the oldest code-mode edit, else the oldest
+      // direct patch; a patch completed so is not completed again by its own id.
+      let openScriptEdits: ToolStep[] = []
+      let openDirectEdits: ToolStep[] = []
+      const doneEdits = new WeakSet<ToolStep>()
       let pendingCompactions: string[] = resume?.state.pendingCompactions ? [...resume.state.pendingCompactions] : []
       let pendingLimitHits: LimitHit[] = resume?.state.pendingLimitHits ? resume.state.pendingLimitHits.map(hit => ({ ...hit })) : []
       // A compaction writes a `compacted` line and a ContextCompaction item
@@ -1648,13 +1683,17 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       }
       // Lines an edit changed: on its step, and on the call that holds the
       // step, or the next call while the step waits for one.
+      // A change with no step belongs to the task's last call, unless an edit
+      // still waits for its call.
+      const editOwner = (step: ToolStep | undefined): ParsedProviderCall | undefined =>
+        step ? stepOwner.get(step) : pendingTools.includes('Edit') ? undefined : pendingTaskCalls.at(-1)
       const addLines = (step: ToolStep | undefined, lines: CodexFileChangeLines): void => {
         if (step) {
           if (lines.added) step.added = (step.added ?? 0) + lines.added
           if (lines.removed) step.removed = (step.removed ?? 0) + lines.removed
           if (lines.newFiles) step.newFiles = (step.newFiles ?? 0) + lines.newFiles
         }
-        const owner = step ? stepOwner.get(step) : undefined
+        const owner = editOwner(step)
         if (owner) {
           if (lines.added) owner.locAdded = (owner.locAdded ?? 0) + lines.added
           if (lines.removed) owner.locRemoved = (owner.locRemoved ?? 0) + lines.removed
@@ -1664,7 +1703,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         }
       }
       const addEditFailed = (step: ToolStep | undefined): void => {
-        const owner = step ? stepOwner.get(step) : undefined
+        const owner = editOwner(step)
         if (owner) owner.editFailed = (owner.editFailed ?? 0) + 1
         else pendingEditFailed++
       }
@@ -1729,7 +1768,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // What a completed tool item records about its step. An item whose id is
       // a direct call's id completes that call's step; any other completes the
       // oldest waiting code-mode step of its kind.
-      const recordStepItem = (item: Record<string, unknown>): void => {
+      const recordStepItem = (item: Record<string, unknown>, startedAtMs?: unknown, completedAtMs?: unknown): void => {
         const type = item['type']
         const kind = type === 'CommandExecution' ? 'Bash'
           : type === 'FileChange' ? 'Edit'
@@ -1741,7 +1780,16 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         let step: ToolStep | undefined
         let call: ToolCall | undefined
         let stepName = kind
-        if (direct?.step) {
+        if (kind === 'Edit') {
+          if (direct?.step && direct.name === 'Edit') {
+            step = doneEdits.has(direct.step) ? undefined : direct.step
+            openDirectEdits = openDirectEdits.filter(open => open !== direct.step)
+            if (!step) return
+          } else if (!direct) {
+            step = openScriptEdits.shift() ?? openDirectEdits.shift()
+          }
+          if (step) doneEdits.add(step)
+        } else if (direct?.step) {
           step = direct.step
           stepName = direct.name
         } else if (!direct && kind !== 'dynamic') {
@@ -1761,7 +1809,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           else if (lines) addLines(step, lines)
         }
         if (!step) return
-        const ms = codexDurationMs(item['duration'])
+        // The item's own start and completion times are exact to the ms.
+        const ms = typeof startedAtMs === 'number' && typeof completedAtMs === 'number' && startedAtMs > 0 && completedAtMs >= startedAtMs
+          ? completedAtMs - startedAtMs
+          : codexDurationMs(item['duration'])
         if (ms !== undefined) step.ms = ms
         const exitCode = item['exit_code']
         if (typeof exitCode === 'number') applyExitCode(step, stepName === 'mcp' ? 'failure' : stepName, exitCode)
@@ -1870,7 +1921,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const toolStep = pushTool(kind, started !== undefined ? { at: started } : {})
           steps.push(toolStep)
           if (kind === 'Edit') {
-            scriptQueue.push({ kind, step: toolStep })
+            openScriptEdits.push(toolStep)
             const files = editFiles[edit++] ?? []
             if (files.length > 0) {
               for (const file of files) pendingToolSequence.push([{ tool: 'Edit', file }])
@@ -2249,10 +2300,24 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const parentThread = entry.payload?.parent_thread_id || spawn?.parent_thread_id
           const role = [entry.payload?.agent_role, spawn?.agent_role].find((value): value is string => typeof value === 'string' && value.length > 0)
           helperRole = parentThread && role ? role.slice(0, 128) : undefined
-          helperRun = (parentThread || reviewerRollout) && threadId && threadId !== sessionId ? codexHelperRunId(threadId) : undefined
+          // Filed under another thread's session: its session id is not its own id.
+          const folded = typeof entry.payload?.session_id === 'string' && typeof entry.payload?.id === 'string'
+            && !!entry.payload.session_id && entry.payload.session_id !== entry.payload.id
+          helperRun = (parentThread || reviewerRollout) && folded ? codexHelperRunId(threadId) : undefined
           // A helper with no copy boundary still receives the message that
           // spawned it, addressed to its path.
           const path = [entry.payload?.agent_path, spawn?.agent_path].find((value): value is string => typeof value === 'string' && value.length > 0)
+          // Titles for a rollout that is its own session: a guardian or helper
+          // label, or an exec run's first prompt. A rollout filed under another
+          // session titles nothing.
+          const nickname = [entry.payload?.agent_nickname, spawn?.agent_nickname].find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim()
+          const sourceValue: unknown = entry.payload?.source
+          const sourceKind = typeof sourceValue === 'string' ? sourceValue : entry.payload?.source_kind
+          const helperLabel = nickname && role ? `${nickname} (${role})` : nickname ?? (parentThread ? role : undefined)
+          rolloutTitle = folded ? undefined
+            : reviewerRollout ? { label: 'Guardian review' }
+              : helperLabel ? { label: helperLabel.slice(0, 200) }
+                : sourceKind === 'exec' ? { exec: true } : undefined
           spawnRecipient = parentThread && historyStartOrdinal === undefined && results.length === 0 && pendingTaskCalls.length === 0 ? (path ?? '') : undefined
           // Small lines arrive fully parsed (nested `source`), oversized ones
           // through the compact head decoder (flattened `parent_thread_id`).
@@ -2448,6 +2513,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           execSessions.clear()
           patchEndIds.clear()
           scriptQueue = []
+          openScriptEdits = []
+          openDirectEdits = []
           pathlessEdits = []
           directEditCallIds.clear()
           itemDedup.clear()
@@ -2492,6 +2559,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(pendingWebSearches > 0 ? { pendingWebSearches } : {}),
             ...(historyStartOrdinal !== undefined ? { historyStartOrdinal, historyBoundaryReached, awaitSpawnPrompt } : {}),
             ...(spawnRecipient !== undefined ? { spawnRecipient } : {}),
+            ...(rolloutTitle !== undefined ? { rolloutTitle } : {}),
             ...(reviewerRollout ? { reviewerRollout } : {}),
             ...(historyFromStart ? { historyFromStart } : {}),
             ...(effortContext ? { effortBase } : {}),
@@ -2566,6 +2634,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const mapped = codexToolName(rawName, entry.payload.namespace)
           const step = pushTool(mapped, startedAt !== undefined ? { at: startedAt } : {})
           if (callId) stepCalls.set(callId, { name: mapped, step, ...(startedAt !== undefined ? { started: startedAt } : {}) })
+          if (mapped === 'Edit') openDirectEdits.push(step)
           const call: ToolCall = { tool: mapped }
           if (mapped.startsWith('mcp__')) { claimItem(mapped, false); claimEnd(mapped) }
           if (args) {
@@ -2643,6 +2712,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           if (firstCall && typeof durationMs === 'number' && durationMs >= 0) firstCall.taskMs = durationMs
           const firstToken = entry.payload.time_to_first_token_ms
           if (firstCall && typeof firstToken === 'number' && Number.isFinite(firstToken) && firstToken >= 0) firstCall.firstTokenMs = firstToken
+          // A task that ended on an error: its last call is where it stopped.
+          const failure = codexErrorFailure((entry.payload as Record<string, unknown>)['error'])
+          const lastCall = pendingTaskCalls.at(-1)
+          if (failure && lastCall) lastCall.failure = failure
           if (typeof durationMs === 'number' && durationMs > 0 && taskGeneratedTokens > 0 && pendingTaskCalls.length > 0) {
             const completedAt = entry.timestamp ? Date.parse(entry.timestamp) : NaN
             // #1088 BUG-1: Codex fires task_started before it assembles the
@@ -2736,7 +2809,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         if (entry.type === 'event_msg' && entry.payload?.type === 'item_completed') {
           const item = (entry.payload as Record<string, unknown>)['item'] as Record<string, unknown> | undefined
           if (item && item['type'] === 'ContextCompaction') noteCompaction('item', entry.timestamp)
-          if (item) recordStepItem(item)
+          if (item) recordStepItem(item, (entry.payload as Record<string, unknown>)['started_at_ms'], (entry.payload as Record<string, unknown>)['completed_at_ms'])
           if (item && item['type'] === 'CommandExecution') {
             attributeShellCommand(shellCommandText(item['command']), true)
           }
@@ -2895,7 +2968,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         }
 
         if (entry.type === 'event_msg' && entry.payload?.type === 'token_count') {
-          if (!isForkReplay) noteLimitHits(codexLimitHits(entry.payload.rate_limits, entry.timestamp))
+          if (!isForkReplay) {
+            const hits = codexLimitHits(entry.payload.rate_limits, entry.timestamp)
+            // In a rollout without response records a token_count with usage is
+            // the call itself: its hits go with that call.
+            if (!hasTokenUsageRecord && entry.payload.info) addLimitHits(pendingLimitHits, hits)
+            else noteLimitHits(hits)
+          }
           // Newer rollouts pair each response record with a token_count event.
           // The response record is authoritative; all subsequent twins and
           // re-emissions stay out of usage, while pre-handover legacy events
@@ -3114,6 +3193,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
       // Flush the final task, which has no following task_started to trigger it.
       flushTask()
+      // The session title the rollout itself gives, on its first call; a
+      // resumed decode keeps the one its earlier calls carry.
+      if (rolloutTitle && results.length > 0 && !results.some(call => call.sessionTitle)) {
+        const prompt = rolloutTitle.exec ? results.find(call => call.userMessage.trim())?.userMessage : undefined
+        const title = rolloutTitle.label ?? (prompt ? codexPromptTitle(prompt) : undefined)
+        if (title) results[0]!.sessionTitle = title
+      }
 
       // Offsets into decompressed text cannot pass the cache's raw-byte append
       // check, and a compressed rollout is never appended to anyway.
