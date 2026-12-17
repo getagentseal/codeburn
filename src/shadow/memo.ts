@@ -5,7 +5,7 @@ import { dirname, sep } from 'node:path'
 import { archivePath } from '../archive/database.js'
 import { mapWithConcurrency } from '../fs-utils.js'
 import type { ArchiveInputs } from '../parser.js'
-import { ABSENT_FILE, type FileFingerprint } from '../session-cache.js'
+import { isAbsentFile, type FileFingerprint } from '../session-cache.js'
 
 type Files = Map<string, FileFingerprint>
 export type ArchiveAnswer = Pick<ArchiveInputs, 'tails' | 'fingerprint'> & { version: string }
@@ -49,8 +49,9 @@ export function unchangedTails({ tails }: ArchiveAnswer): boolean {
   try {
     for (const [path, saved] of tails) {
       // A file that was missing when read holds while it stays missing.
-      const info = statSync(path, { throwIfNoEntry: saved !== ABSENT_FILE })
-      if (info ? !unchanged(saved, info) : saved !== ABSENT_FILE) return false
+      const absent = isAbsentFile(saved)
+      const info = statSync(path, { throwIfNoEntry: !absent })
+      if (info ? !unchanged(saved, info) : !absent) return false
     }
     return true
   } catch {

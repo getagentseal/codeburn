@@ -5,7 +5,7 @@ import { adapters, type ArchiveAdapter } from '../src/archive/adapter.js'
 import { buildArchive } from '../src/archive/build.js'
 import { servedAdapter } from '../src/archive/served.js'
 import { storedToolCache } from '../src/archive/tool-status.js'
-import { loadCache } from '../src/session-cache.js'
+import { fileTail, loadCache } from '../src/session-cache.js'
 import { unchangedTails } from '../src/shadow/memo.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
 import { ARCHIVED_TOOLS } from '../src/archive/tools.js'
@@ -183,6 +183,15 @@ it('holds a memoized answer only while the sources of an archived tool stay as t
   appendFileSync(join(syntheticRoot(), 'two.jsonl'), jsonl(call('5', 'two', at(0, 9), 'one more thing')))
   expect(unchangedTails(answer)).toBe(false)
 }, 240_000)
+
+// An answer's file checks reach the server as JSON, so a file that was missing when read is recognised by value.
+it('a remembered answer sent as JSON holds while a file missing at the read stays missing, and drops once it appears', () => {
+  const path = join(process.env['HOME']!, 'not-yet.db-wal')
+  const answer = { version: 'v', fingerprint: 'f', tails: new Map(JSON.parse(JSON.stringify([[path, fileTail(path)]]))) }
+  expect(unchangedTails(answer)).toBe(true)
+  writeFileSync(path, 'x')
+  try { expect(unchangedTails(answer)).toBe(false) } finally { rmSync(path) }
+})
 
 it('adds whole entries and their status rows to an archive that held only served session records', async () => {
   await logs()

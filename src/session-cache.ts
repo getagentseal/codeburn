@@ -3046,15 +3046,13 @@ export async function fingerprintFile(filePath: string): Promise<FileFingerprint
   }
 }
 
-// The on-disk paths a source path may resolve to, mirroring fingerprintFile's
-// virtual-suffix fallbacks above. A caller that got a null fingerprint and
-// must distinguish "gone" (every candidate ENOENT) from "present but
-// unreadable" (any candidate erroring some other way — data may be changing
-// behind the failure) has to check the same underlying paths the fingerprint
-// would have read, or a compound path's guaranteed ENOENT masks the real
-// file's EACCES.
 /// The fingerprint a memo keeps for a file that did not exist when it was read: no real file matches it.
 export const ABSENT_FILE: FileFingerprint = { dev: -1, ino: -1, mtimeMs: -1, sizeBytes: -1 }
+
+/// Whether a kept fingerprint marks a missing file. By value: kept fingerprints cross process boundaries as JSON.
+export function isAbsentFile(fp: FileFingerprint): boolean {
+  return fp.dev === -1 && fp.ino === -1 && fp.mtimeMs === -1 && fp.sizeBytes === -1
+}
 
 /// A file's plain stat as a memo compares it, or ABSENT_FILE when it is missing.
 export function fileTail(path: string): FileFingerprint {
@@ -3066,6 +3064,13 @@ export function fileTail(path: string): FileFingerprint {
   }
 }
 
+// The on-disk paths a source path may resolve to, mirroring fingerprintFile's
+// virtual-suffix fallbacks above. A caller that got a null fingerprint and
+// must distinguish "gone" (every candidate ENOENT) from "present but
+// unreadable" (any candidate erroring some other way — data may be changing
+// behind the failure) has to check the same underlying paths the fingerprint
+// would have read, or a compound path's guaranteed ENOENT masks the real
+// file's EACCES.
 export function sourcePathStatCandidates(filePath: string): string[] {
   const candidates = [filePath]
   const hashIdx = filePath.indexOf('#')
