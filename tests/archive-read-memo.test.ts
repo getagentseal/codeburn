@@ -124,6 +124,9 @@ it('reuses the resident answer without archive queries until an append or derive
     await new Promise(resolve => setTimeout(resolve, 5100))
     expect(await request()).toEqual({ generation: first.generation, calls: 1, queries: '' })
     expect(readFileSync(reads, 'utf8')).toBe('open')
+    // Only the first derived answer is sampled, and the next derive takes the turn back from its comparison, which a
+    // loaded Windows runner can still be running; let it finish first.
+    await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 30_000 })
     writeFileSync(reads, '')
     const offset = readFileSync(file()).length
     appendFileSync(file(), jsonl(reply('second', 2, now)))
@@ -146,8 +149,7 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(derived.queries.length).toBeGreaterThan(0)
     expect(derived.generation).toBeGreaterThan(committed.generation)
     expect(derived.calls).toBe(3)
-    // The sample's comparison parses the week the normal way, which a loaded Windows runner takes longer to finish.
-    await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 30_000 })
+    expect(readShadowStatus().read.sampled).toBe(1)
     appendFileSync(file('old'), jsonl(reply('resumed', 4, now)))
     await new Promise(resolve => setTimeout(resolve, 5100))
     expect((await request()).calls).toBe(4)
