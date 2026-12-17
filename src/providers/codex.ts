@@ -1022,9 +1022,16 @@ function codexBuildAtLeast(version: unknown, major: number, minor: number): bool
   return maj > major || (maj === major && min >= minor)
 }
 
-/// Key of a response counted by its id alone: a reviewer's rollout and its
-/// parent's both record the reviewer's responses.
+/// A response id names one API response wherever it is recorded: a reviewer's
+/// rollout and its parent's both record the reviewer's responses, under keys
+/// with different thread prefixes. Every response-keyed call also claims this
+/// thread-free alias, so either file counts it once, while the call itself
+/// keeps the key 0.9.29 gave it (keys are what sync pushes).
 const codexResponseKey = (responseId: string): string => `codex:response:${responseId}`
+export function codexDedupAlias(key: string): string | undefined {
+  const match = /^codex:([^:]+):response:(.+)$/.exec(key)
+  return match && match[1] !== 'response' ? codexResponseKey(match[2]!) : undefined
+}
 
 /// Tokens and cost of one response's usage, normalized the way every Codex
 /// call is: cached input carved out of input, cache writes billed only where
@@ -1078,6 +1085,11 @@ type CodexResumeState = {
   threadId?: string
   sessionCwd?: string
   forkedFromId: string
+  /// The thread and session ids dedup keys are built from, as 0.9.29 read
+  /// them: from the last session_meta line, copied ones included. Optional so
+  /// older states decode (then forkedFromId || threadId and sessionId).
+  keyThread?: string
+  keySessionId?: string
   forkReplayState?: CodexForkReplayState
   prevCumulativeTotal: number | null
   /// Counter restarts seen so far; keys a repeated cumulative state after one.
@@ -1198,6 +1210,8 @@ function isResumeState(value: unknown): value is CodexResumeState {
   return typeof v['sessionId'] === 'string'
     && (v['threadId'] === undefined || typeof v['threadId'] === 'string')
     && typeof v['forkedFromId'] === 'string'
+    && (v['keyThread'] === undefined || typeof v['keyThread'] === 'string')
+    && (v['keySessionId'] === undefined || typeof v['keySessionId'] === 'string')
     && (v['forkReplayState'] === undefined || isCodexForkReplayState(v['forkReplayState']))
     && (v['prevCumulativeTotal'] === null || typeof v['prevCumulativeTotal'] === 'number')
     && (v['restartEpoch'] === undefined || typeof v['restartEpoch'] === 'number')
@@ -1265,11 +1279,20 @@ export type CodexCacheWrite = {
 function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { write?: CodexCacheWrite }): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
+      const claimed = (key: string): boolean => {
+        const alias = codexDedupAlias(key)
+        return seenKeys.has(key) || (alias !== undefined && seenKeys.has(alias))
+      }
+      const claim = (key: string): void => {
+        seenKeys.add(key)
+        const alias = codexDedupAlias(key)
+        if (alias !== undefined) seenKeys.add(alias)
+      }
       const hit = capture ? null : await readCachedCodexResults(source.path)
       if (hit?.kind === 'exact') {
         for (const call of hit.calls) {
-          if (seenKeys.has(call.deduplicationKey)) continue
-          seenKeys.add(call.deduplicationKey)
+          if (claimed(call.deduplicationKey)) continue
+          claim(call.deduplicationKey)
           yield call
         }
         return
@@ -1286,6 +1309,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let threadId = resume?.state.threadId ?? sessionId
       let sessionCwd: string | undefined = resume?.state.sessionCwd
       let forkedFromId = resume?.state.forkedFromId ?? ''
+      let keyThread = resume?.state.keyThread ?? (forkedFromId || threadId)
+      let keySessionId = resume?.state.keySessionId ?? sessionId
       let forkReplayState = resume?.state.forkReplayState ? { ...resume.state.forkReplayState } : undefined
       // What the parent rollout recorded before the fork. Usage records use
       // their conservative replay anchor; native items use exact ID membership.
@@ -1569,8 +1594,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // same cross-provider dedup a full decode would have applied to them.
       if (resume) {
         for (const call of resume.calls) {
-          if (seenKeys.has(call.deduplicationKey)) continue
-          seenKeys.add(call.deduplicationKey)
+          if (claimed(call.deduplicationKey)) continue
+          claim(call.deduplicationKey)
           results.push(call)
         }
       }
@@ -1659,7 +1684,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             pendingWebSearches += est.webSearchRequests
           }
         }
-        if (seenKeys.has(dedupKey)) {
+        if (claimed(dedupKey)) {
           // The response was counted from another rollout, with the searches
           // that led to it. They leave with it, or the next new call of this
           // file would price them a second time.
@@ -1688,7 +1713,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           ? cacheWriteInputTokens
           : 0
         const billedInputTokens = uncachedInputTokens - billedCacheWriteTokens
-        seenKeys.add(dedupKey)
+        claim(dedupKey)
 
         // Reasoning tokens are already inside output_tokens, so they are NOT
         // added here. The cache-rehydration twin of this line lives in
@@ -1784,6 +1809,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // turn the rollout into its parent (a reviewer would key its
           // responses per thread and bill them a second time).
           const metaThreadId = entry.payload?.id ?? entry.payload?.session_id
+          // Dedup keys follow every start line, copied ones included, exactly
+          // as 0.9.29 read them: a key that moved would be synced again.
+          keySessionId = entry.payload?.session_id ?? rolloutStem(basename(source.path))
+          keyThread = entry.payload?.forked_from_id
+            || entry.payload?.parent_thread_id
+            || entry.payload?.source?.subagent?.thread_spawn?.parent_thread_id
+            || (entry.payload?.id ?? entry.payload?.session_id ?? keySessionId)
           if (sawSessionMeta && metaThreadId && metaThreadId !== threadId) continue
           if (!sawSessionMeta) {
             sawSessionMeta = true
@@ -2014,6 +2046,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             threadId,
             ...(sessionCwd !== undefined ? { sessionCwd } : {}),
             forkedFromId,
+            keyThread,
+            keySessionId,
             ...(forkReplayState ? { forkReplayState: { ...forkReplayState } } : {}),
             prevCumulativeTotal,
             restartEpoch,
@@ -2343,7 +2377,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           hasTokenUsageRecord = true
 
           const dedupKey = typeof responseId === 'string' && responseId
-            ? reviewerRollout ? codexResponseKey(responseId) : `codex:${forkedFromId || threadId}:response:${responseId}`
+            ? `codex:${keyThread}:response:${responseId}`
             : `codex:usage-record:${JSON.stringify([source.path, tracker.lastCompleteLineOffset])}`
           accountUsage(entry, usage, dedupKey)
           continue
@@ -2361,9 +2395,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const reviewModel = guardian && typeof guardian === 'object' ? guardian.model : undefined
           if (typeof reviewModel !== 'string' || !reviewModel || typeof responseId !== 'string' || !responseId) continue
           if (!isValidCodexTokenUsage(usage)) continue
-          const dedupKey = codexResponseKey(responseId)
-          if (seenKeys.has(dedupKey)) continue
-          seenKeys.add(dedupKey)
+          // The reviewer names this thread as its parent, so its own rollout
+          // keys the response the same way; the alias covers one that did not.
+          const dedupKey = `codex:${threadId}:response:${responseId}`
+          if (claimed(dedupKey)) continue
+          claim(dedupKey)
           const timestamp = entry.timestamp ?? ''
           const priced = priceCodexUsage(reviewModel, timestamp, usage, 'standard')
           pendingReviewCalls.push({
@@ -2405,7 +2441,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
             const model = sessionModel ?? 'gpt-5'
             const timestamp = entry.timestamp ?? ''
-            const dedupKey = `codex:${sessionId}:${timestamp}:est${estCounter++}`
+            const dedupKey = `codex:${keySessionId}:${timestamp}:est${estCounter++}`
 
             if (seenKeys.has(dedupKey)) { pendingTools = []; pendingToolSequence = []; pendingNativeToolEvents = []; pendingWebSearches = 0; pendingSkills = []; pendingUserMessage = ''; pendingEstChars = 0; pendingOutputChars = 0; pendingLocAdded = 0; pendingLocRemoved = 0; pendingEditFailed = 0; continue }
             seenKeys.add(dedupKey)
@@ -2575,7 +2611,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // The prev counters hold the resolved totals (an omitted field reads
           // as unchanged), so omitted and explicit forms share one key.
           const dedupKey = reportsCumulative
-            ? `codex:${forkedFromId || threadId}:${cumulativeTotal}:${prevInput}:${prevCached}:${prevOutput}:${prevReasoning}${restartEpoch ? `:r${restartEpoch}` : ''}`
+            ? `codex:${keyThread}:${cumulativeTotal}:${prevInput}:${prevCached}:${prevOutput}:${prevReasoning}${restartEpoch ? `:r${restartEpoch}` : ''}`
             : `codex:record:${JSON.stringify([source.path, tracker.lastCompleteLineOffset])}`
 
           accountUsage(entry, {

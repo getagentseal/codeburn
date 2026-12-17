@@ -67,7 +67,7 @@ import {
 import { acquireCacheRefreshLock, type RefreshLockHandle, type RefreshLockOutcome } from './cache-refresh-lock.js'
 import { classifyWslCachePath, isWslUncPath, refreshWslHomes, wslMode } from './wsl.js'
 import { decideParseWorkers, parseFilesInOrder, ParseWorkerPool, type ClaudeWorkerParse, type ParseJob } from './parse-workers.js'
-import type { CodexFullParse } from './providers/codex.js'
+import { codexDedupAlias, type CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
@@ -4287,10 +4287,15 @@ export async function parseProviderSources(
   // Separate from seenKeys so parsing doesn't suppress query-time output.
   const parserDedup = new Set(seenKeys)
   const marksUsage = providerName === 'opencode' || providerName === 'kilo-code'
+  // A Codex response is also claimed by its thread-free alias (codexDedupAlias),
+  // so a reviewer response its parent's rollout records too counts once.
+  const seed = providerName === 'codex'
+    ? (key: string) => { parserDedup.add(key); const alias = codexDedupAlias(key); if (alias) parserDedup.add(alias) }
+    : (key: string) => { parserDedup.add(key) }
   for (const { cached } of unchangedSources) {
     for (const turn of cached.turns) {
       for (const call of turn.calls) {
-        parserDedup.add(call.deduplicationKey)
+        seed(call.deduplicationKey)
         if (marksUsage) {
           const u = call.usage
           markSeenUsage(parserDedup, call.deduplicationKey, Boolean(call.costUSD || call.fallbackCostUSD || u.inputTokens || u.outputTokens
@@ -4299,7 +4304,7 @@ export async function parseProviderSources(
       }
     }
   }
-  for (const path of stubServed) for (const turn of stubs?.get(path)?.keys ?? []) for (const key of turn) parserDedup.add(key)
+  for (const path of stubServed) for (const turn of stubs?.get(path)?.keys ?? []) for (const key of turn) seed(key)
 
   // A title the provider records outside the source can appear after the
   // source was read; it is refreshed without reading the source again.

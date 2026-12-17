@@ -1176,3 +1176,55 @@ describe('money check: searches and reviewer usage', () => {
   })
 
 })
+
+// Dedup keys are what sync pushes. A call 0.9.29 counted must keep the key it
+// gave it, or a sync over that window sends it again under a new one. The
+// expected keys below are the 0.9.29 rule: the forked-from (else own) thread of
+// the LAST session_meta line read, and its session id for estimates.
+describe('dedup keys stay those 0.9.29 gave', () => {
+  const record = (id: string) => JSON.stringify({ type: 'token_usage_record', timestamp: at(), payload: { response_id: id, model: 'gpt-5.4-mini', usage: { input_tokens: 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 100 } } })
+  const reviewUsage = (responseId: string) => JSON.stringify({
+    type: 'event_msg', timestamp: at(),
+    payload: { type: 'raw_response_completed', response_id: responseId, guardian: { parent_turn_id: 't1', model: 'gpt-5.4-mini', incomplete_error: false },
+      token_usage: { input_tokens: 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 100, total_tokens: 4300 }, usage_metadata: null },
+  })
+  const keys = (calls: ParsedProviderCall[]) => calls.map(call => call.deduplicationKey).sort()
+
+  it('keys a helper that holds its parent\'s copied start line by the last start line, as before', async () => {
+    // Own start line, then the parent's (a depth-2 helper of a depth-1 helper).
+    await writeRollout('helper', [
+      JSON.stringify({ type: 'session_meta', timestamp: at(), payload: { id: 'thread-c', session_id: 'sess-root', forked_from_id: 'thread-p', cwd: '/Users/test/proj', originator: 'codex_exec', model: 'gpt-5.5', history_mode: 'paginated', cli_version: '0.156.1' } }),
+      JSON.stringify({ type: 'session_meta', timestamp: at(), payload: { id: 'thread-p', session_id: 'sess-root', forked_from_id: 'thread-root', cwd: '/Users/test/proj', originator: 'codex_exec', model: 'gpt-5.5', history_mode: 'paginated', cli_version: '0.156.1' } }),
+      taskStarted('c1'), user('go'), record('resp-c1'), taskComplete('c1'),
+    ])
+    clock += 60
+    expect(keys(await parseAll())).toEqual(['codex:thread-root:response:resp-c1'])
+  })
+
+  for (const named of [true, false]) {
+    it(`keys a reviewer's own responses as before, ${named ? 'naming' : 'not naming'} its parent`, async () => {
+      await writeRollout('review', [
+        JSON.stringify({ type: 'session_meta', timestamp: at(), payload: { id: 'thread-review', session_id: 'sess-review', cwd: '/Users/test/proj', originator: 'codex_exec', model: 'gpt-5.4-mini',
+          thread_source: 'guardian_review', ...(named ? { parent_thread_id: 'thread-sess-1' } : {}), source: { subagent: { other: 'guardian' } } } }),
+        // Past the opening burst: no parent rollout is on disk here.
+        ...(clock += 60, []),
+        taskStarted('r1'), record('resp-r1'), taskComplete('r1'),
+      ])
+      expect(keys(await parseAll())).toEqual([`codex:${named ? 'thread-sess-1' : 'thread-review'}:response:resp-r1`])
+    })
+  }
+
+  for (const [parentName, reviewName] of [['a', 'b'], ['b', 'a']]) {
+    it(`keeps the reviewer's key when its parent also records the response, parent file ${parentName === 'a' ? 'first' : 'second'}`, async () => {
+      await writeRollout(parentName!, [meta(), taskStarted('t1'), user('go'), reviewUsage('resp-r1'), usage(), taskComplete('t1')])
+      await writeRollout(reviewName!, [
+        JSON.stringify({ type: 'session_meta', timestamp: at(), payload: { id: 'thread-review', session_id: 'sess-review', cwd: '/Users/test/proj', originator: 'codex_exec', model: 'gpt-5.4-mini',
+          thread_source: 'guardian_review', parent_thread_id: 'thread-sess-1', source: { subagent: { other: 'guardian' } } } }),
+        taskStarted('r1'), record('resp-r1'), taskComplete('r1'),
+      ])
+      const calls = await parseAll()
+      expect(calls).toHaveLength(2)
+      expect(keys(calls)).toContain('codex:thread-sess-1:response:resp-r1')
+    })
+  }
+})
