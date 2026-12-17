@@ -350,7 +350,7 @@ it('vercel-gateway: a notebook read fetches the report as the old way does and a
 // The old way saves the rows and the retry count of each fetch, and after three failed fetches in a day serves the
 // saved rows as complete. Fails until the notebook read takes a live tool from the old way's read (the parser hunk
 // in the only-mode lane); then this becomes a plain `it`.
-it.fails('vercel-gateway: failed fetches answer as the old way does, saved rows and retry count included', async () => {
+it('vercel-gateway: failed fetches answer as the old way does, saved rows and retry count included', async () => {
   try {
     const { m, now, day, days, report } = await gateway()
     report.status = 503
