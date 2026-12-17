@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { clearCodexMemCaches } from '../src/codex-cache.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
+import { foldedSessionRows } from '../src/sessions-report.js'
 import { redact, redactField, renderSessionWhyText, runSessionWhy, shellCommandDetail, toolLabel, type SessionWhy, type WhyStep } from '../src/session-why.js'
 import type { SessionSummary } from '../src/types.js'
 
@@ -444,21 +445,38 @@ describe('codex session view', () => {
     expect(why.turns.map(t => t.wallMs)).toEqual([9_500, 3_000])
   })
 
-  it('names the session a helper with its own session id was started from', async () => {
+  it('names the session a helper with its own session id was started from, and folds such helpers into their root as the list does', async () => {
     const CHILD = '019e0a1b-2c3d-7e4f-8a5b-00000000c41d'
+    const GRAND = '019e0a1b-2c3d-7e4f-8a5b-00000000c42d'
+    const spawned = (id: string, from: string, sec: number, text: string, resp: string) => [
+      meta(sec, { id, session_id: id, source: { subagent: { thread_spawn: { parent_thread_id: from, depth: 1, agent_role: 'explorer' } } }, thread_source: 'subagent' }),
+      taskStarted(sec + 10, 'c1'),
+      user(sec + 11, text),
+      fnCall(sec + 12, 'exec_command', { cmd: 'rg parse' }),
+      usage(sec + 13, resp, 2000, 0, 20),
+      taskComplete(sec + 14, 'c1'),
+    ]
     await writeRollout('a', parent())
-    await writeRollout('b', [
-      meta(30, { id: CHILD, session_id: CHILD, source: { subagent: { thread_spawn: { parent_thread_id: SID, depth: 1, agent_role: 'explorer' } } }, thread_source: 'subagent' }),
-      taskStarted(40, 'c1'),
-      user(41, 'audit the parser'),
-      usage(42, 'resp-c1', 2000, 0, 20),
-      taskComplete(43, 'c1'),
-    ])
-    const s = await reported(CHILD)
-    const why = await view(CHILD)
-    expectReportTotals(why, s)
-    expect(why.parentId).toBe(SID)
-    expect((await view()).parentId).toBeUndefined()
+    await writeRollout('b', spawned(CHILD, SID, 30, 'audit the parser', 'resp-c1'))
+    await writeRollout('c', spawned(GRAND, CHILD, 50, 'check one file', 'resp-g1'))
+    clearSessionCache()
+    clearCodexMemCaches()
+    const rows = foldedSessionRows(await parseAllSessions(undefined, 'codex'))
+    expect(rows.map(r => r.sessionId)).toEqual([SID])
+    const row = rows[0]!
+    const why = await view()
+    expect(why.parentId).toBeUndefined()
+    expect(why.cost + why.helperCost).toBeCloseTo(row.cost, 12)
+    const helpers = why.turns.flatMap(t => t.helpers)
+    expect(why.calls + helpers.reduce((n, h) => n + h.calls, 0)).toBe(row.calls)
+    expect([why.tokens, ...helpers.map(h => h.tokens)].reduce((n, t) => n + t.input, 0)).toBe(row.inputTokens)
+    expect(modelSteps(allSteps(why)).reduce((n, m) => n + m.cost, 0)).toBeCloseTo(row.cost, 12)
+    const byId = new Map(helpers.map(h => [h.id, h]))
+    expect(byId.get(CHILD)).toMatchObject({ agentType: 'explorer', calls: 1, toolCalls: 1, task: 'audit the parser', parentId: null })
+    expect(byId.get(GRAND)).toMatchObject({ agentType: 'explorer', calls: 1, task: 'check one file', parentId: CHILD })
+    const child = await view(CHILD)
+    expect(child.parentId).toBe(SID)
+    expect(child.turns.flatMap(t => t.helpers).map(h => h.id)).toEqual([GRAND])
   })
 
   it('never shows wrapper text as the prompt, in a rollout without task ids too', async () => {

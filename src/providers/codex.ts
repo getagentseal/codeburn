@@ -3444,8 +3444,8 @@ export function createCodexProvider(
       return createParser(source, seenKeys)
     },
 
-    async sessionView(session) {
-      return (await import('./codex-session-view.js')).codexSessionWhy(session)
+    async sessionView(session, stored) {
+      return (await import('./codex-session-view.js')).codexSessionWhy(session, stored)
     },
   }
 }

@@ -1,7 +1,7 @@
 import { isCodexWrapperText } from '../codex-code-mode.js'
 import { pricingModelAt } from '../models.js'
 import { viewStampsOf } from '../parser.js'
-import { redact, type SessionWhy, type WhyFinding, type WhyStep, type WhyTurn } from '../session-why.js'
+import { redact, redactField, type SessionWhy, type WhyFinding, type WhyStep, type WhyTurn } from '../session-why.js'
 import { callBillableOutputTokens } from '../session-output.js'
 import { byTime, storedSessionWhy, type StoredHelperRun } from '../stored-session-why.js'
 import type { ParsedApiCall, SessionSummary, ToolCall } from '../types.js'
@@ -129,7 +129,7 @@ function typedPrompt(text: string): WhyTurn['prompt'] {
   return { text: redact(rest), kind: 'text' }
 }
 
-export function codexSessionWhy(session: SessionSummary): SessionWhy {
+export function codexSessionWhy(session: SessionSummary, stored: SessionSummary[] = []): SessionWhy {
   const turnStart = (t: SessionSummary['turns'][number]) =>
     Math.min(...[t.timestamp, ...t.assistantCalls.map(c => c.timestamp)].map(ms).filter(Number.isFinite))
   // A turn made only of helper calls is a helper's task, not a prompt; in a
@@ -153,7 +153,7 @@ export function codexSessionWhy(session: SessionSummary): SessionWhy {
   // A reviewer is one helper per prompt, whether its responses come from its
   // own rollout or were written into the parent's. A helper run keeps the
   // stored prompts of the turns its calls sit in, for its task.
-  const runs = new Map<string, { turn: number; calls: ParsedApiCall[]; prompts: Array<{ at: number; text: string }>; thread?: string }>()
+  const runs = new Map<string, { turn: number; calls: ParsedApiCall[]; prompts: Array<{ at: number; text: string }>; thread?: string; child?: { title: string; parent: string } }>()
   const promptIndex = new Map(prompts.map((t, i) => [t, i]))
   for (const t of session.turns) {
     const inTurn = promptIndex.get(t) ?? null
@@ -170,9 +170,37 @@ export function codexSessionWhy(session: SessionSummary): SessionWhy {
       if (inTurn === null && !seen.has(key)) { seen.add(key); run.prompts.push({ at: turnStart(t), text: t.userMessage }) }
     }
   }
+  // A helper with a session id of its own links to the session that started
+  // it. The sessions list folds every such descendant into its root, so the
+  // view draws each one as a helper on the prompt that ran when it began, or
+  // with the helper that started it, under that helper.
+  const children = new Map<string, SessionSummary[]>()
+  for (const s of stored) {
+    const from = s.lineage?.parentSessionId
+    if (from && from !== s.sessionId) children.set(from, [...(children.get(from) ?? []), s])
+  }
+  const visited = new Set([session.sessionId])
+  const queue = [session.sessionId]
+  while (queue.length) {
+    const from = queue.shift()!
+    for (const child of children.get(from) ?? []) {
+      if (visited.has(child.sessionId)) continue
+      visited.add(child.sessionId)
+      queue.push(child.sessionId)
+      const calls = child.turns.flatMap(t => t.assistantCalls)
+      if (calls.length === 0) continue
+      const first = byTime(calls)[0]!
+      runs.set(`session:${child.sessionId}`, {
+        turn: runs.get(`session:${from}`)?.turn ?? owner(first, null),
+        calls,
+        prompts: child.turns.map(t => ({ at: turnStart(t), text: t.userMessage })),
+        child: { title: child.title ?? '', parent: from },
+      })
+    }
+  }
   const ids = new Set<string>()
   const runId = (key: string, run: { turn: number; thread?: string }): string => {
-    const base = !key.startsWith('reviewer:') ? key : run.thread ?? `reviewer-${run.turn + 1}`
+    const base = key.startsWith('session:') ? key.slice('session:'.length) : !key.startsWith('reviewer:') ? key : run.thread ?? `reviewer-${run.turn + 1}`
     const id = ids.has(base) ? `${base}-${run.turn + 1}` : base
     ids.add(id)
     return id
@@ -182,6 +210,7 @@ export function codexSessionWhy(session: SessionSummary): SessionWhy {
   // read holds the full count.
   const copied = (calls: ParsedApiCall[]) => calls.reduce((n, c) => Math.max(n, viewStampsOf(c).copiedItems ?? 0), 0)
   const copiedOf = new Map<string, number>()
+  const parentOf = new Map<string, string>()
 
   const why = storedSessionWhy({ ...session, turns: prompts.map(t => ({ ...t, userMessage: '' })) }, {
     priced,
@@ -193,11 +222,12 @@ export function codexSessionWhy(session: SessionSummary): SessionWhy {
       const id = runId(key, run)
       if (!key.startsWith('reviewer:')) tasks.set(id, taskOf(run.prompts.sort((a, b) => a.at - b.at).map(p => p.text)))
       if (copied(calls) > 0) copiedOf.set(id, copied(calls))
+      if (run.child) parentOf.set(id, run.child.parent)
       return {
         turn: turns[run.turn]!,
         run: {
           id,
-          description: '',
+          description: redactField(run.child?.title ?? ''),
           agentType: key.startsWith('reviewer:') ? 'reviewer' : redact(calls.find(c => c.subagentTypes.length > 0)?.subagentTypes[0] ?? ''),
           calls: calls.map(aligned),
           lastTimestamp: calls.at(-1)!.timestamp,
@@ -220,6 +250,8 @@ export function codexSessionWhy(session: SessionSummary): SessionWhy {
       h.task = tasks.get(h.id) ?? ''
       const n = copiedOf.get(h.id)
       if (n) h.copiedItems = n
+      const from = parentOf.get(h.id)
+      if (from && t.helpers.some(x => x.id === from)) { h.parentId = from; h.nested = true }
     }
   })
   // The session starts where the list starts it, at its first call of any kind.
