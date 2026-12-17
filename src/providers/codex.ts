@@ -2332,7 +2332,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             : reviewerRollout ? { label: 'Guardian review' }
               : helperLabel ? { label: helperLabel.slice(0, 200) }
                 : sourceKind === 'exec' ? { exec: true } : undefined
-          spawnRecipient = parentThread && historyStartOrdinal === undefined && results.length === 0 && pendingTaskCalls.length === 0 ? (path ?? '') : undefined
+          // A boundary from a build before 0.156 is never reached, so it marks
+          // nothing either.
+          spawnRecipient = parentThread && (historyStartOrdinal === undefined || !historyFromStart) && results.length === 0 && pendingTaskCalls.length === 0 ? (path ?? '') : undefined
           oldPaginatedHelper = (!!parentThread || reviewerRollout) && historyStartOrdinal !== undefined && !historyFromStart
           burstPrompt = undefined
           // Small lines arrive fully parsed (nested `source`), oversized ones
@@ -2889,11 +2891,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         }
 
         // The message that spawned the helper, right past its copy boundary,
-        // is its first turn's prompt unless the turn already has one.
+        // is its first turn's prompt unless the turn already has one. One
+        // addressed to the helper's own path is its task even then: a prompt
+        // before it in the turn is history the helper opened with.
         const spawnMessage = entry.type === 'response_item' && entry.payload?.type === 'agent_message' && (awaitSpawnPrompt || (
           spawnRecipient !== undefined && typeof entry.payload.recipient === 'string'
           && (spawnRecipient ? entry.payload.recipient === spawnRecipient : entry.payload.recipient !== '/root')))
         if (spawnMessage) {
+          const addressed = !!spawnRecipient
           awaitSpawnPrompt = false
           spawnRecipient = undefined
           const texts = normalizeContentBlocks(entry.payload?.content)
@@ -2901,7 +2906,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             .map(c => c.text ?? '')
             .filter(Boolean)
           const prompt = codexPromptText(texts).slice(0, 500).trim()
-          if (prompt && !turnHasCall && !turnPromptSeen) {
+          if (prompt && !turnHasCall && (!turnPromptSeen || addressed)) {
             pendingUserMessage = prompt
             turnPromptSeen = true
           }
