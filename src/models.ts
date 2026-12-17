@@ -23,10 +23,11 @@ export type ModelCosts = {
   /// bucket. Optional so an incomplete literal defaults to the safe answer.
   cacheWriteCostIsExplicit?: boolean
   /// True only when the pricing source published a per-query web search
-  /// price (LiteLLM `search_context_cost_per_query`). When absent/false,
-  /// `webSearchCostPerRequest` is the default Anthropic rate, so a provider
-  /// that counts searches only where a price is published must check this.
+  /// price (LiteLLM `search_context_cost_per_query`), carried in
+  /// `publishedWebSearchCostPerRequest`. Only Codex calls are priced at it;
+  /// every other provider keeps `webSearchCostPerRequest`, the default rate.
   webSearchCostIsExplicit?: boolean
+  publishedWebSearchCostPerRequest?: number
   /// The vendor's long-context tier (LiteLLM `*_above_<n>k_tokens`), applied
   /// when a request's prompt tokens (input + cached input) reach the
   /// threshold. Each rate the source published for the tier replaces its base
@@ -121,7 +122,8 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 // 9: ModelCosts carries ultrafastMultiplier, derived from `<rate>_ultrafast` keys.
 // 10: the cache carries `tiered`, the gap-fill rows priced only through `tiered_pricing` (#1982).
 // 11: ModelCosts carries the published web search price per query (`search_context_cost_per_query`).
-export const CACHE_SCHEMA_VERSION = 11
+// 12: that price moves to `publishedWebSearchCostPerRequest`, read for Codex only.
+export const CACHE_SCHEMA_VERSION = 12
 const WEB_SEARCH_COST = 0.01
 const ONE_HOUR_CACHE_WRITE_MULTIPLIER_FROM_FIVE_MINUTE_RATE = 1.6
 
@@ -171,10 +173,11 @@ function buildCosts(
     outputCostPerToken: output,
     cacheWriteCostPerToken: cacheWrite ?? input * 1.25,
     cacheReadCostPerToken: cacheRead ?? input * 0.1,
-    webSearchCostPerRequest: webSearchPublished ? webSearch : WEB_SEARCH_COST,
+    webSearchCostPerRequest: WEB_SEARCH_COST,
     fastMultiplier: fast ?? 1,
     cacheWriteCostIsExplicit: cacheWrite !== null && cacheWrite !== undefined,
     webSearchCostIsExplicit: webSearchPublished,
+    ...(webSearchPublished ? { publishedWebSearchCostPerRequest: webSearch } : {}),
     ...(tier ? { longContextTier: {
       thresholdTokens: tier.threshold,
       inputCostPerToken: tier.input,
@@ -1904,14 +1907,20 @@ export function calculateCost(
   // arithmetic below short-circuits to 0 when any operand is non-finite.
   const cacheWriteRate = cacheWriteCostPerToken(model, tieredCosts)
   const d = applyDiscount && hasPriceDiscounts() ? discountFactors(model, provider) : NO_DISCOUNT
-  return multiplier * (
+  const tokenCost =
     safe(inputTokens) * tieredCosts.inputCostPerToken * d.input +
     safe(outputTokens) * tieredCosts.outputCostPerToken * d.output +
     safeFiveMinuteCacheCreation * cacheWriteRate * d.cacheWrite +
     safeOneHourCacheCreation * cacheWriteRate * ONE_HOUR_CACHE_WRITE_MULTIPLIER_FROM_FIVE_MINUTE_RATE * d.cacheWrite +
-    safe(cacheReadTokens) * tieredCosts.cacheReadCostPerToken * d.cacheRead +
-    safe(webSearchRequests) * tieredCosts.webSearchCostPerRequest * d.other
-  )
+    safe(cacheReadTokens) * tieredCosts.cacheReadCostPerToken * d.cacheRead
+  // A Codex web search is a flat fee per search at the price the source
+  // publishes for the row, whatever the speed tier: Fast, Flex and long
+  // context reprice tokens, not tool fees. Other providers keep the default
+  // rate inside the speed multiplier, as before.
+  if (provider === 'codex' && costs.publishedWebSearchCostPerRequest !== undefined) {
+    return multiplier * tokenCost + safe(webSearchRequests) * costs.publishedWebSearchCostPerRequest * d.other
+  }
+  return multiplier * (tokenCost + safe(webSearchRequests) * tieredCosts.webSearchCostPerRequest * d.other)
 }
 
 export function ownValue<T>(map: Readonly<Record<string, T>>, key: string): T | undefined {
