@@ -89,14 +89,21 @@ it.each(Object.keys(breaks))('answers from the old path over %s, then sets it as
     } finally { await serve.close() }
     return times
   }
-  const off = await timed({ CODEBURN_ARCHIVE: 'off' })
+  const off = [await timed({ CODEBURN_ARCHIVE: 'off' })]
   // The last build is not recent, so the helper starts the next step at once.
   recordBuild({ time: new Date(Date.now() - 3600_000).toISOString(), seconds: 0, filesRead: 0, complete: true })
   const since = new Date().toISOString()
-  const reading = await timed({})
-  const total = (times: number[]) => times.reduce((sum, ms) => sum + ms, 0)
+  const reading = [await timed({})]
+  // A repeat inside one helper is answered from memory, so each round starts fresh helpers, taking turns.
+  for (let round = 1; round < 3; round++) {
+    off.push(await timed({ CODEBURN_ARCHIVE: 'off' }))
+    reading.push(await timed({}))
+  }
+  // One slow read on a busy runner says nothing; the median of each request over the rounds does.
+  const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!
+  const typical = (rounds: number[][]) => periods.reduce((sum, _, index) => sum + median(rounds.map(times => times[index]!)), 0)
   // A Windows runner starts the background step's child several times slower, and the requests share its cores.
-  expect(total(reading)).toBeLessThan(total(off) * 1.5 + (process.platform === 'win32' ? 1500 : 300))
+  expect(typical(reading), JSON.stringify({ off, reading })).toBeLessThan(typical(off) * 1.5 + (process.platform === 'win32' ? 1500 : 300))
 
   // The logs grow, as they do between steps.
   appendFileSync(file('a'), jsonl(prompt('late', new Date().toISOString()), reply('late', 9, new Date().toISOString())))
