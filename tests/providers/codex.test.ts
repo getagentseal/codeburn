@@ -1745,7 +1745,9 @@ describe('codex provider - fork replay masking against the parent rollout', () =
     expect(child[0]!.costUSD).toBeGreaterThan(calculateCost('gpt-5.5', 300_000, 100, 0, 0, 0))
   })
 
-  it('counts the whole burst when the parent rollout is not on disk: the parent is never counted', async () => {
+  // The parent may have been deleted after the child copied it, and its own
+  // parent may still be counted: an undercount, never a double count.
+  it('drops the burst when the parent rollout is not on disk', async () => {
     const p = [call(PARENT, '00:01', { input: 1_000 })]
     cumulative[CHILD] = { ...cumulative[PARENT] }
     const childPath = await rollout(CHILD, [
@@ -1754,7 +1756,7 @@ describe('codex provider - fork replay masking against the parent rollout', () =
       call(CHILD, '01:00.010', { input: 500 }),
       call(CHILD, '01:30', { input: 700 }),
     ])
-    expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([1_000, 500, 700])
+    expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([700])
   })
 
   describe('a parent rollout that moves or arrives while the process runs', () => {
@@ -1811,10 +1813,10 @@ describe('codex provider - fork replay masking against the parent rollout', () =
       expect((await parseFile(fullPath)).map(x => x.inputTokens)).toEqual(warm)
     })
 
-    it('stops counting the burst once a parent seen missing arrives, after the next discovery', async () => {
+    it('masks against a parent seen missing once it arrives, after the next discovery', async () => {
       const p = parentLines()
       const childPath = await rollout(CHILD, childLines(p[1]!, CHILD))
-      expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([1_000, 500, 700])
+      expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([700])
       await rollout(PARENT, p)
       const siblingPath = await rollout(SIBLING, childLines(p[1]!, SIBLING))
       await createCodexProvider(tmpDir).discoverSessions()

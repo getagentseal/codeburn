@@ -5,7 +5,7 @@ import { homedir } from 'os'
 
 import { createTextReadStream, FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines } from '../fs-utils.js'
 import { billableOutputTokens, calculateCost, getModelCosts, ownValue, pricingModelAt } from '../models.js'
-import { cachedCodexAbsentParent, readCachedCodexResults, writeCachedCodexResults, getCachedCodexProject, fingerprintFile, type CodexFileFingerprint } from '../codex-cache.js'
+import { readCachedCodexResults, writeCachedCodexResults, getCachedCodexProject, fingerprintFile, type CodexFileFingerprint } from '../codex-cache.js'
 import { mergeToolIntervals } from '../codex-throughput.js'
 import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, forgetMissingCodexRollouts, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState, type CodexParentReplayIndex } from '../codex-fork-replay.js'
 import { findRawObjectField, getRawJsonStringFieldAtObject, getRawObjectFieldWindow } from '../codex-jsonl-fields.js'
@@ -883,11 +883,12 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
 /// opens with the parent's session_meta line (newer builds) or with the
 /// parent's own records: the first usage record of the burst is one the
 /// parent file holds. A burst with no usage record copied nothing that is
-/// priced. A parent with no rollout here is never counted, and one with no
-/// usage record before the child started had none to copy, so the burst is
-/// the child's own. Where the parent exists but cannot be read now, or the
-/// file ends inside the burst, there is nothing to tell by yet, and the burst
-/// stays a copy as before, so nothing is counted twice.
+/// priced. A parent with no usage record before the child started had none to
+/// copy, so the burst is the child's own. Where the parent is missing (it may
+/// have been deleted after the child copied it, and its own parent may still
+/// be counted), cannot be read now, or the file ends inside the burst, there
+/// is nothing to tell by, and the burst stays a copy as before: an undercount
+/// at worst, never a double count.
 async function codexBurstIsCopy(path: string, threadId: string, state: CodexForkReplayState, parentIndex: () => Promise<CodexParentReplayIndex | null>): Promise<boolean> {
   const burst = { ...state }
   let sawMeta = false
@@ -909,7 +910,7 @@ async function codexBurstIsCopy(path: string, threadId: string, state: CodexFork
     if (identity === undefined) continue
     const index = await parentIndex()
     if (!index) return true
-    return !index.missing && index.usageIdentities.has(identity)
+    return index.usageIdentities.has(identity)
   }
   return true
 }
@@ -1254,7 +1255,6 @@ export type CodexCacheWrite = {
   project: string
   fingerprint: CodexFileFingerprint
   resume?: { offset: number; state: unknown; callCount: number }
-  absentParent?: string
 }
 
 // When `capture` is passed the parse is a whole-file decode that never touches
@@ -1287,9 +1287,6 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let sessionCwd: string | undefined = resume?.state.sessionCwd
       let forkedFromId = resume?.state.forkedFromId ?? ''
       let forkReplayState = resume?.state.forkReplayState ? { ...resume.state.forkReplayState } : undefined
-      // The parent thread this fork counted its opening burst against because
-      // it had no rollout; stored so the entry re-parses once the parent shows.
-      let absentParent = hit?.kind === 'resume' && resume ? hit.absentParent : undefined
       // What the parent rollout recorded before the fork. Usage records use
       // their conservative replay anchor; native items use exact ID membership.
       // Loaded on the first relevant record; null drops the whole replay burst.
@@ -1321,7 +1318,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         if (parentReplay !== undefined) return
         const index = await parentIndex()
         parentReplay = index?.usageIdentities.size ? index.usageIdentities : null
-        parentNativeReplay = index && !index.missing ? index.nativeIdentities : null
+        parentNativeReplay = index?.nativeIdentities ?? null
       }
       const isParentReplay = async (identity: string | undefined): Promise<boolean> => {
         await loadParentReplay()
@@ -1828,7 +1825,6 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             if (forkReplayState && firstEntry && !historyFromStart && entry.payload?.history_base == null
               && !await codexBurstIsCopy(source.path, threadId, forkReplayState, parentIndex)) {
               forkReplayState = { ...forkReplayState, active: false }
-              if ((await parentIndex())?.missing) absentParent = forkedFromId
             }
             // Byte identity only collapses consecutive records inside one
             // stream. A fork's first real no-cumulative request may have the
@@ -2610,9 +2606,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // check, and a compressed rollout is never appended to anyway.
       const resumeWrite = resumeState && !source.path.endsWith('.zst') ? { offset: resumeOffset, state: resumeState, callCount: resumeCallCount } : undefined
       if (capture) {
-        capture.write = { project: source.project, fingerprint: fp, ...(resumeWrite ? { resume: resumeWrite } : {}), ...(absentParent ? { absentParent } : {}) }
+        capture.write = { project: source.project, fingerprint: fp, ...(resumeWrite ? { resume: resumeWrite } : {}) }
       } else {
-        await writeCachedCodexResults(source.path, source.project, results, fp, resumeWrite, absentParent)
+        await writeCachedCodexResults(source.path, source.project, results, fp, resumeWrite)
       }
 
       for (const call of results) {
@@ -2679,13 +2675,6 @@ export function createCodexProvider(
   return {
     name: 'codex',
     displayName: 'Codex',
-
-    // A fork that counted its burst because its parent had no rollout records
-    // that parent here, so the session cache re-parses it once the parent shows.
-    copyOrigin(sourcePath: string): unknown {
-      const absentParent = cachedCodexAbsentParent(sourcePath)
-      return absentParent ? { absentParent } : undefined
-    },
 
     modelDisplayName(model: string): string {
       for (const [key, name] of modelDisplayEntries) {

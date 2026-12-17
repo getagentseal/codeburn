@@ -116,17 +116,8 @@ function findRollout(home: string, id: string, fresh = false): string | undefine
   return index.get(id) ?? undefined
 }
 
-/// True when a child's cache entry recorded `copyOrigin` as counting its burst
-/// against an absent parent, and that parent's rollout is now on disk: the
-/// entry must be re-parsed so the copy is dropped, not counted twice.
-export function codexAbsentParentArrived(forkPath: string, absentParent: unknown): boolean {
-  if (typeof absentParent !== 'string' || absentParent === '') return false
-  const home = codexHomeOf(forkPath)
-  return home !== undefined && findRollout(home, absentParent) !== undefined
-}
-
 /// Called at each Codex discovery: a parent seen missing in an earlier scan may
-/// have arrived since, and a copy must not keep counting against it.
+/// have arrived since, and a later child's copy is then masked against it.
 export function forgetMissingCodexRollouts(): void {
   for (const index of rolloutIndexes.values()) {
     for (const [id, path] of index) if (path === null) index.delete(id)
@@ -226,9 +217,7 @@ async function readParentReplayRecords(path: string): Promise<Array<[number, str
   return records
 }
 
-// `missing` marks a parent with no rollout in this home: it is never counted
-// here, so there is nothing a copy of it could be counted twice against.
-export type CodexParentReplayIndex = { usageIdentities: Set<string>; nativeIdentities: Set<string>; missing?: true }
+export type CodexParentReplayIndex = { usageIdentities: Set<string>; nativeIdentities: Set<string> }
 
 type ParentReplayLoader = (forkPath: string, parentId: string, forkedAtMs: number) => Promise<CodexParentReplayIndex | null>
 let parentReplayRequest: ParentReplayLoader | null = null
@@ -256,14 +245,14 @@ async function readableSignature(path: string): Promise<string | null | 'gone'> 
  * Usage and native item identities the parent rollout recorded up to the fork,
  * read from the parent's raw file (its own copied history included, so a chain
  * resolves one level at a time). A null result means the parent is not readable
- * next to the fork, though it exists; `missing` means there is no parent rollout
- * at all; an empty native set means it was read and contains no items.
+ * next to the fork: absent (it may have been deleted after the child copied
+ * it), or there but unreadable. An empty native set means it was read and
+ * contains no items.
  */
 export async function loadCodexParentReplayIndex(forkPath: string, parentId: string, forkedAtMs: number): Promise<CodexParentReplayIndex | null> {
   if (parentReplayRequest) return parentReplayRequest(forkPath, parentId, forkedAtMs)
   const home = codexHomeOf(forkPath)
-  const missing: CodexParentReplayIndex = { usageIdentities: new Set(), nativeIdentities: new Set(), missing: true }
-  if (!home) return missing
+  if (!home) return null
   // A parent that vanished between lookup and read has moved: look again
   // before calling it absent.
   let path = findRollout(home, parentId)
@@ -272,8 +261,7 @@ export async function loadCodexParentReplayIndex(forkPath: string, parentId: str
     path = findRollout(home, parentId, true)
     sig = path ? await readableSignature(path) : null
   }
-  if (!path) return missing
-  if (path === forkPath || sig === null || sig === 'gone') return null
+  if (!path || path === forkPath || sig === null || sig === 'gone') return null
   let cached = parentReplayRecords.get(path)
   if (cached?.sig !== sig) {
     cached = { sig, records: readParentReplayRecords(path) }
