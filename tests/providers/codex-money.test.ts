@@ -501,6 +501,81 @@ describe('codex copy boundary of paginated helper rollouts', () => {
     expect(calls.map(call => call.userMessage)).toEqual(['audit the parser', ''])
   })
 
+  // A newer helper (0.156+) whose copied history runs past the timestamp
+  // burst: a copied tool call and prompt arrive seconds after the meta line.
+  function slowCopy(opts: { cli?: string; startOrdinal?: number; firstOrdinal?: number; bigMeta?: boolean } = {}): string[] {
+    const at = (ms: number) => ts(60_000 + ms)
+    const base = opts.firstOrdinal ?? 0
+    const rows: Array<Record<string, unknown>> = [
+      { type: 'session_meta', timestamp: at(0), payload: {
+        id: 'thread-helper', session_id: 'sess-p', cwd: '/Users/test/proj', originator: 'codex_exec', model: 'gpt-5.5',
+        source: { subagent: { thread_spawn: { parent_thread_id: 'thread-sess-p' } } }, history_mode: 'paginated',
+        subagent_history_start_ordinal: opts.startOrdinal ?? base + 6, ...(opts.cli ? { cli_version: opts.cli } : {}),
+        ...(opts.bigMeta ? { note: 'fixture bulk '.repeat(4_000) } : {}),
+      } },
+      { type: 'response_item', timestamp: at(1), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'parent work' }] } },
+      { type: 'event_msg', timestamp: at(3_000), payload: { type: 'task_started', turn_id: 'p2' } },
+      { type: 'response_item', timestamp: at(3_001), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'parent follow-up' }] } },
+      { type: 'response_item', timestamp: at(3_002), payload: { type: 'function_call', name: 'exec_command', call_id: 'fc-copied', arguments: '{"cmd":"ls"}' } },
+      { type: 'event_msg', timestamp: at(3_003), payload: { type: 'task_complete', turn_id: 'p2', duration_ms: 3 } },
+      { type: 'event_msg', timestamp: at(10_000), payload: { type: 'task_started', turn_id: 'h1' } },
+      { type: 'response_item', timestamp: at(10_001), payload: { type: 'agent_message', id: 'amsg-1', author: '/root', recipient: '/root/audit', content: [{ type: 'input_text', text: 'audit the parser' }] } },
+      { type: 'token_usage_record', timestamp: at(10_002), payload: { response_id: 'resp-helper', usage: { input_tokens: 2000, cached_input_tokens: 0, output_tokens: 200, reasoning_output_tokens: 0 } } },
+      { type: 'event_msg', timestamp: at(10_003), payload: { type: 'task_complete', turn_id: 'h1', duration_ms: 10 } },
+    ]
+    return rows.map((row, i) => line(i === 0 ? base : base + i, row))
+  }
+
+  it('treats every line before the field as copied from the first line on, in a newer helper', async () => {
+    await parent()
+    await writeRollout('helper', slowCopy({ cli: '0.166.0' }), '02')
+    const [call, ...rest] = helperCalls(await parseAll())
+    expect(rest).toHaveLength(0)
+    expect(call!.tools).toEqual([])
+    expect(call!.userMessage).toBe('audit the parser')
+    expect(call!.turnId).toBe('sess-p:h1')
+  })
+
+  it('compares the line\'s own ordinal, so a file that starts past ordinal 0 works the same', async () => {
+    await parent()
+    await writeRollout('helper', slowCopy({ cli: '0.166.0', firstOrdinal: 40 }), '02')
+    const [call] = helperCalls(await parseAll())
+    expect(call!.tools).toEqual([])
+    expect(call!.userMessage).toBe('audit the parser')
+  })
+
+  it('reads the version off an oversized meta line the way the full decoder does', async () => {
+    await parent()
+    const rows = slowCopy({ cli: '0.166.0', bigMeta: true })
+    expect(rows[0]!.length).toBeGreaterThan(32 * 1024)
+    await writeRollout('helper', rows, '02')
+    const [call] = helperCalls(await parseAll())
+    expect(call!.tools).toEqual([])
+  })
+
+  it('keeps the timestamp rule in helpers older than 0.156, whose field covers the whole file', async () => {
+    await parent()
+    await writeRollout('helper', slowCopy({ cli: '0.130.0' }), '02')
+    const [older] = helperCalls(await parseAll())
+    expect(older!.tools).toEqual(['Bash'])
+    await rm(join(tmpDir, 'sessions', '2026', '10', '02'), { recursive: true, force: true })
+    await writeRollout('helper', slowCopy({}), '02')
+    const [unversioned] = helperCalls(await parseAll(join(tmpDir, 'cache-unversioned')))
+    expect(unversioned!.tools).toEqual(['Bash'])
+  })
+
+  it('resumes an appended tail of a newer helper as a full parse reads it', async () => {
+    await parent()
+    const rows = slowCopy({ cli: '0.166.0' })
+    const path = await writeRollout('helper', rows.slice(0, 7), '02')
+    const warm = join(tmpDir, 'warm')
+    await parseAll(warm)
+    await appendFile(path, rows.slice(7).join('\n') + '\n')
+    const resumed = await parseAll(warm)
+    expect(helperCalls(resumed)[0]?.tools).toEqual([])
+    expect(JSON.stringify(resumed)).toBe(JSON.stringify(await parseAll(join(tmpDir, 'cold'))))
+  })
+
   it('resumes an appended tail at the boundary with the spawn prompt a full parse gives', async () => {
     await parent()
     const rows = helper({ historyMode: 'paginated', startOrdinal: 3 })

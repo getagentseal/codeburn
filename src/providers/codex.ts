@@ -179,6 +179,8 @@ type CodexEntry = {
     history_mode?: string
     /// session_meta of a helper: the ordinal of its first own line.
     subagent_history_start_ordinal?: number
+    /// session_meta: the Codex build that wrote the rollout.
+    cli_version?: string
     model?: string
     name?: string
     /// function_call: the tool's namespace (`mcp__<server>__` for an MCP tool).
@@ -701,6 +703,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
         : undefined,
       ...(type === 'session_meta' ? {
         thread_source: payloadString('thread_source'),
+        cli_version: payloadString('cli_version'),
         source: { subagent: { other: getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'other') } },
       } : {}),
       model: compactModel,
@@ -852,6 +855,15 @@ function resolveModel(info: CodexEntry['payload'], sessionModel?: string): strin
   return firstModelString(info?.model, info?.model_name, info?.info?.model, info?.info?.model_name, sessionModel) ?? 'gpt-5'
 }
 
+/// Whether a `cli_version` such as `0.166.0-alpha.3` is at least major.minor.
+function codexBuildAtLeast(version: unknown, major: number, minor: number): boolean {
+  if (typeof version !== 'string') return false
+  const match = /^(\d+)\.(\d+)\./.exec(version)
+  if (!match) return false
+  const [maj, min] = [Number(match[1]), Number(match[2])]
+  return maj > major || (maj === major && min >= minor)
+}
+
 /// Key of a response counted by its id alone: a reviewer's rollout and its
 /// parent's both record the reviewer's responses.
 const codexResponseKey = (responseId: string): string => `codex:response:${responseId}`
@@ -953,6 +965,9 @@ type CodexResumeState = {
   /// The rollout of a reviewer (guardian) thread, whose responses its parent
   /// may also record. Optional so older states decode.
   reviewerRollout?: boolean
+  /// The boundary decides copied lines from the first line on (Codex 0.156+
+  /// helpers, whose meta line comes first). Optional so older states decode.
+  historyFromStart?: boolean
   /// Optional so a resume state written before skills attribution existed still
   /// decodes (isResumeState does not require it); absent reads as "no skills".
   pendingSkills?: string[]
@@ -1056,6 +1071,7 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && (v['historyBoundaryReached'] === undefined || typeof v['historyBoundaryReached'] === 'boolean')
     && (v['awaitSpawnPrompt'] === undefined || typeof v['awaitSpawnPrompt'] === 'boolean')
     && (v['reviewerRollout'] === undefined || typeof v['reviewerRollout'] === 'boolean')
+    && (v['historyFromStart'] === undefined || typeof v['historyFromStart'] === 'boolean')
     && typeof v['pendingUserMessage'] === 'string'
     && (v['pendingEstChars'] === undefined || typeof v['pendingEstChars'] === 'number')
     && (v['legacyTurnId'] === undefined || typeof v['legacyTurnId'] === 'string')
@@ -1115,10 +1131,15 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let parentReplay: Set<string> | null | undefined
       let parentNativeReplay: Set<string> | null | undefined
       let parentReplayAnchored = false
-      // Paginated helpers name where their own history starts. The field is
-      // used only once a line at or past it is read, so a file where it
-      // points past the end (older rollouts) keeps the timestamp rule.
+      // Paginated helpers name where their own history starts. Codex 0.156+
+      // writes it as the ordinal of the first own line, so with the meta line
+      // first every line below it is copied. Older builds wrote the line count
+      // of the whole file, own calls included: there the field is used only
+      // once a line at or past it is read, and the timestamp rule decides
+      // before that.
       let historyStartOrdinal: number | undefined = resume?.state.historyStartOrdinal
+      let historyFromStart = resume?.state.historyFromStart ?? false
+      let sawEntry = resume !== null
       let historyBoundaryReached = resume?.state.historyBoundaryReached ?? false
       let awaitSpawnPrompt = resume?.state.awaitSpawnPrompt ?? false
       let sawSessionMeta = resume !== null
@@ -1532,6 +1553,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         sawAnyLine = true
         const entry = parseCodexLine(rawLine)
         if (!entry) continue
+        const firstEntry = !sawEntry
+        sawEntry = true
 
         if (entry.type === 'session_meta') {
           if (!sawSessionMeta) {
@@ -1540,6 +1563,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             if (entry.payload?.history_mode === 'paginated' && typeof entry.ordinal === 'number'
               && typeof start === 'number' && Number.isInteger(start) && start > entry.ordinal) {
               historyStartOrdinal = start
+              historyFromStart = firstEntry && codexBuildAtLeast(entry.payload.cli_version, 0, 156)
             }
           }
           sessionId = entry.payload?.session_id ?? rolloutStem(basename(source.path))
@@ -1599,7 +1623,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           awaitSpawnPrompt = true
           if (forkReplayState) forkReplayState = { ...forkReplayState, active: false }
         }
-        const isForkReplay = pastHistoryBoundary ? false : isCodexForkReplay(forkReplayState, entry.timestamp)
+        const isForkReplay = pastHistoryBoundary ? false
+          : historyFromStart && typeof entry.ordinal === 'number' ? true
+          : isCodexForkReplay(forkReplayState, entry.timestamp)
         const nativeEvent = nativeToolEvent(entry)
         // Codex builds of May 2026 follow each item_completed WebSearch with an
         // id-less web_search_call repeating its action: the same search.
@@ -1752,6 +1778,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(pendingWebSearches > 0 ? { pendingWebSearches } : {}),
             ...(historyStartOrdinal !== undefined ? { historyStartOrdinal, historyBoundaryReached, awaitSpawnPrompt } : {}),
             ...(reviewerRollout ? { reviewerRollout } : {}),
+            ...(historyFromStart ? { historyFromStart } : {}),
             pendingSkills: [...pendingSkills],
             pendingUserMessage,
             pendingEstChars,
