@@ -511,7 +511,22 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // codex-counts-v1: turns by task id, wrapper-free prompts, code-mode scripts
   // and namespaced MCP calls counted as what they run, Agent for spawns only,
   // edits with their files. Cached calls hold the old turns and tools.
-  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1-recorded-effort-v2-codex-counts-v1',
+  // codex-money-v1: web searches priced per query, mid-turn effort changes,
+  // paginated helpers split at their copy boundary with the spawn prompt.
+  // Cached calls hold no search count, the turn's first effort and no prompt.
+  // codex-money-v2: reviewer responses in the parent rollout priced, failed and
+  // copied searches unpriced, compaction ends a mid-turn effort change.
+  // codex-money-v3: copied session_meta lines, searches of a response counted
+  // elsewhere, oversized prompts, MCP calls counted once per task.
+  // codex-money-v4: a helper or fork that copied no history keeps its first calls.
+  // codex-money-v5: also where its parent is missing or recorded no usage.
+  // codex-money-v6: a parent that exists but cannot be read is not missing.
+  // codex-money-v7: a parent that moved or arrived later is looked up again.
+  // codex-money-v8: a missing parent drops the burst again, as before v5.
+  // codex-money-v9: so does a parent holding no usage record at all.
+  // codex-money-v10: dedup keys are again those 0.9.29 gave (copied start
+  // lines and reviewer responses had moved them).
+  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1-recorded-effort-v2-codex-counts-v1-codex-money-v10',
   // reported-cost-v1: cached Crush calls stored costUSD: undefined and must
   // re-parse to keep the recorded session cost.
   crush: 'reported-cost-v1',

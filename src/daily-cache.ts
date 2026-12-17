@@ -502,7 +502,19 @@ import type { DateRange, ProjectSummary } from './types.js'
 // no call of its own. Turn counts, categories, edit turns and one-shot counts
 // move; calls and cost are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
 // entry is needed.
-export const DAILY_CACHE_VERSION = 104
+// v105: a Codex web search that runs a query is priced at the per-query rate
+// LiteLLM publishes for the call's model, and an effort chosen mid-turn labels
+// the calls after it, and a paginated helper's first turn takes its spawn
+// message as the prompt. Only cost rises; call counts are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed, and a settled day whose
+// rollouts are gone keeps the cost it holds. The same version also covers a
+// reviewer's responses priced from the parent rollout (cost rises) and failed
+// or copied searches left unpriced (none on measured data); neither moves a
+// call count, so a day whose rollouts are gone still keeps what it holds.
+// Searches of a response already counted from another rollout are left
+// unpriced too (cost only falls where it was counted twice). The first calls
+// of a helper or fork that copied no history now count (cost only rises).
+export const DAILY_CACHE_VERSION = 105
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

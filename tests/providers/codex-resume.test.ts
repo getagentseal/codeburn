@@ -286,6 +286,44 @@ describe('codex incremental resume', () => {
   })
 })
 
+// Entries written before keys followed every start line (codex cache v36 and
+// older) may hold keys a full read no longer gives: never served or resumed.
+describe('codex cache entries written before 0.9.29 keys were restored', () => {
+  it('never serves an entry from the v36 cache', async () => {
+    const cacheDir = join(tmpDir, 'cache')
+    sessionPath = await writeRollout([meta(), ...tasks(1, 2)])
+    const full = await parse(cacheDir)
+    const { codexCacheFileName } = await import('../../src/codex-cache.js')
+    const { readFile } = await import('fs/promises')
+    const raw = JSON.parse(await readFile(join(cacheDir, codexCacheFileName()), 'utf-8'))
+    raw.version = 36
+    for (const call of raw.files[sessionPath].calls) call.deduplicationKey = `stale:${call.deduplicationKey}`
+    await rm(join(cacheDir, codexCacheFileName()))
+    await writeFile(join(cacheDir, codexCacheFileName(36)), JSON.stringify(raw))
+    expect((await parse(cacheDir)).map(call => call.deduplicationKey)).toEqual(full.map(call => call.deduplicationKey))
+  })
+
+  it('never resumes from a state that lacks the key thread', async () => {
+    const cacheDir = join(tmpDir, 'cache')
+    sessionPath = await writeRollout([meta(), ...tasks(1, 2)])
+    await parse(cacheDir)
+    const { codexCacheFileName } = await import('../../src/codex-cache.js')
+    const { readFile } = await import('fs/promises')
+    const cachePath = join(cacheDir, codexCacheFileName())
+    const raw = JSON.parse(await readFile(cachePath, 'utf-8'))
+    expect(raw.files[sessionPath].resumeState.keyThread).toBeDefined()
+    delete raw.files[sessionPath].resumeState.keyThread
+    delete raw.files[sessionPath].resumeState.keySessionId
+    await writeFile(cachePath, JSON.stringify(raw))
+
+    await appendFile(sessionPath, tasks(3, 3).join('\n') + '\n')
+    readLineCalls.length = 0
+    const resumed = await parse(cacheDir)
+    expect(readLineCalls.filter(c => c.filePath === sessionPath).every(c => (c.startByteOffset ?? 0) === 0)).toBe(true)
+    expect(JSON.stringify(resumed)).toBe(JSON.stringify(await parse(join(tmpDir, 'cache-cold'))))
+  })
+})
+
 // The resume snapshot has to carry EVERY field the decode reads from an earlier
 // line. Missing one shows up only when the split lands between the line that
 // sets it and the line that reads it — so split at every line boundary and
@@ -358,6 +396,8 @@ const TIER_LINES = [
 
 const TIER_FORK_LINES = [
   J({ type: 'session_meta', timestamp: ts(0, 0), payload: { cwd: '/Users/test/proj', originator: 'codex-cli', session_id: 'sess-2', forked_from_id: 'sess-1', model: 'gpt-5.3-codex' } }),
+  // The parent's own start line opens the copy.
+  J({ type: 'session_meta', timestamp: ts(0, 0), payload: { cwd: '/Users/test/proj', originator: 'codex-cli', session_id: 'sess-1', model: 'gpt-5.3-codex' } }),
   // The parent's tier setting is part of the replayed history: the fork's own
   // first turn must inherit it, not fall back to standard.
   tierEvent('priority', '2026-04-14T10:00:01Z'),

@@ -1726,6 +1726,65 @@ describe('live fetch tiered_pricing rows (#1982)', () => {
   })
 })
 
+describe('web search price per query', () => {
+  const perQuery = (price: number) => ({ search_context_size_low: price, search_context_size_medium: price, search_context_size_high: price })
+
+  it('reads the published per-query search price off a live LiteLLM row', () => {
+    const costs = parseLiteLLMEntry({ input_cost_per_token: 2e-6, output_cost_per_token: 8e-6, search_context_cost_per_query: perQuery(0.025) } as never)!
+    expect(costs.publishedWebSearchCostPerRequest).toBe(0.025)
+    expect(costs.webSearchCostPerRequest).toBe(0.01)
+    expect(costs.webSearchCostIsExplicit).toBe(true)
+  })
+
+  it('takes the medium search context price, the size a request uses when it names none', () => {
+    const costs = parseLiteLLMEntry({
+      input_cost_per_token: 1e-6, output_cost_per_token: 1e-6,
+      search_context_cost_per_query: { search_context_size_low: 0.005, search_context_size_medium: 0.008, search_context_size_high: 0.012 },
+    } as never)!
+    expect(costs.publishedWebSearchCostPerRequest).toBe(0.008)
+  })
+
+  it('keeps the default for a row that publishes no usable search price, and says it is not published', () => {
+    for (const search of [undefined, {}, { search_context_size_medium: -1 }, { search_context_size_medium: 'x' }, 'nope']) {
+      const costs = parseLiteLLMEntry({ input_cost_per_token: 1e-6, output_cost_per_token: 1e-6, search_context_cost_per_query: search } as never)!
+      expect(costs.webSearchCostPerRequest).toBe(0.01)
+      expect(costs.publishedWebSearchCostPerRequest).toBeUndefined()
+      expect(costs.webSearchCostIsExplicit).toBe(false)
+    }
+  })
+
+  it('carries the published price in the bundled snapshot for the Codex models', () => {
+    for (const model of ['gpt-5.5', 'gpt-5.2', 'gpt-5.4-mini', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-6.3-astra']) {
+      expect(getModelCosts(model), model).toMatchObject({ publishedWebSearchCostPerRequest: 0.01, webSearchCostIsExplicit: true })
+    }
+    // LiteLLM publishes no search price for these rows.
+    expect(getModelCosts('gpt-5.4')?.webSearchCostIsExplicit).toBe(false)
+    expect(getModelCosts('gpt-5-codex')?.webSearchCostIsExplicit).toBe(false)
+  })
+
+  it('leaves the price of a Claude web search where it was', () => {
+    expect(calculateCost('claude-sonnet-4-5', 0, 0, 0, 0, 3)).toBeCloseTo(0.03, 12)
+    expect(calculateCost('claude-haiku-4-5', 0, 0, 0, 0, 3)).toBeCloseTo(0.03, 12)
+  })
+
+  it('prices a published search price for Codex only; other providers keep the default rate', () => {
+    // Rows that publish a search price other than the default.
+    for (const model of ['gemini-2.5-pro', 'gemini-2.5-flash', 'gpt-4.1', 'claude-opus-4-6']) {
+      for (const provider of [undefined, 'claude', 'cline', 'opencode']) {
+        expect([model, provider, calculateCost(model, 0, 0, 0, 0, 1, 'standard', 0, provider)]).toEqual([model, provider, 0.01])
+      }
+    }
+    expect(calculateCost('gpt-4.1', 0, 0, 0, 0, 1, 'standard', 0, 'codex')).toBeCloseTo(0.025, 12)
+  })
+
+  it('charges a Codex search its flat published fee under Fast and Flex', () => {
+    const fast = calculateCost('gpt-5.5', 1000, 100, 0, 0, 1, 'fast', 0, 'codex') - calculateCost('gpt-5.5', 1000, 100, 0, 0, 0, 'fast', 0, 'codex')
+    expect(fast).toBeCloseTo(0.01, 12)
+    // azure/gpt-5.6-sol publishes Flex rates and a $0.014 search price.
+    expect(calculateCost('azure/gpt-5.6-sol', 0, 0, 0, 0, 1, 'flex', 0, 'codex')).toBeCloseTo(0.014, 12)
+  })
+})
+
 describe('pricing cache schema version (#1075/#1078 follow-up)', () => {
   it('discards a cache written by a pre-#1078 binary instead of reading its missing cacheWriteCostIsExplicit as false', async () => {
     const cacheRoot = await mkdtemp(join(tmpdir(), 'codeburn-pricing-cache-'))

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm, stat } from 'fs/promises'
+import { chmod, mkdtemp, mkdir, rename, writeFile, rm, stat } from 'fs/promises'
 import { basename, join } from 'path'
 import { tmpdir } from 'os'
 import zlib from 'zlib'
@@ -1614,6 +1614,8 @@ describe('codex provider - forked session dedupe', () => {
     ])
     await writeSession(tmpDir, '2026-04-14', 'rollout-2-fork-no-total.jsonl', [
       sessionMeta({ session_id: 'sess-fork-no-total', forked_from_id: 'sess-parent', timestamp: '2026-04-14T10:00:10Z' }),
+      // The parent's own start line opens the copy.
+      sessionMeta({ session_id: 'sess-parent', timestamp: '2026-04-14T10:00:10.050Z' }),
       tokenCount({ timestamp: '2026-04-14T10:00:10.100Z', last: { input: 100 } }),
       tokenCount({ timestamp: '2026-04-14T10:00:10.200Z', last: { input: 50 } }),
       // Identical usage info can still be a genuine request after divergence.
@@ -1743,7 +1745,9 @@ describe('codex provider - fork replay masking against the parent rollout', () =
     expect(child[0]!.costUSD).toBeGreaterThan(calculateCost('gpt-5.5', 300_000, 100, 0, 0, 0))
   })
 
-  it('drops the whole burst when the parent rollout is not on disk', async () => {
+  // The parent may have been deleted after the child copied it, and its own
+  // parent may still be counted: an undercount, never a double count.
+  it('drops the burst when the parent rollout is not on disk', async () => {
     const p = [call(PARENT, '00:01', { input: 1_000 })]
     cumulative[CHILD] = { ...cumulative[PARENT] }
     const childPath = await rollout(CHILD, [
@@ -1755,11 +1759,127 @@ describe('codex provider - fork replay masking against the parent rollout', () =
     expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([700])
   })
 
-  it('drops the whole burst when its first record is not in the parent', async () => {
+  describe('a parent rollout that moves or arrives while the process runs', () => {
+    const PARENT_NAME = `rollout-2026-04-14T10-00-00-${PARENT}.jsonl`
+    const parentLines = () => [sessionMeta({ session_id: PARENT }), call(PARENT, '00:01', { input: 1_000 })]
+    // The child copies the parent's call in its opening burst, then makes one of its own.
+    const childLines = (copied: string, childId: string) => {
+      cumulative[childId] = { ...cumulative[PARENT] }
+      return [
+        sessionMeta({ session_id: childId, forked_from_id: PARENT, timestamp: at('01:00') }),
+        copied.replace(at('00:01'), at('01:00.005')),
+        call(childId, '01:00.010', { input: 500 }),
+        call(childId, '01:30', { input: 700 }),
+      ]
+    }
+    const SIBLING = '019e0000-0000-7000-8000-000000000004'
+
+    it('finds the parent again after Codex archives it', async () => {
+      const p = parentLines()
+      const parentPath = await rollout(PARENT, p)
+      const childPath = await rollout(CHILD, childLines(p[1]!, CHILD))
+      expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([500, 700])
+      const archived = join(tmpDir, 'archived_sessions')
+      await mkdir(archived, { recursive: true })
+      await rename(parentPath, join(archived, PARENT_NAME))
+      const siblingPath = await rollout(SIBLING, childLines(p[1]!, SIBLING))
+      expect((await parseFile(siblingPath)).map(x => x.inputTokens)).toEqual([500, 700])
+    })
+
+    it('finds the parent again after it is compressed to .zst', async () => {
+      const p = parentLines()
+      const parentPath = await rollout(PARENT, p)
+      const childPath = await rollout(CHILD, childLines(p[1]!, CHILD))
+      expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([500, 700])
+      await writeFile(`${parentPath}.zst`, zlib.zstdCompressSync(Buffer.from(p.join('\n') + '\n')))
+      await rm(parentPath)
+      const siblingPath = await rollout(SIBLING, childLines(p[1]!, SIBLING))
+      expect((await parseFile(siblingPath)).map(x => x.inputTokens)).toEqual([500, 700])
+    })
+
+    it('agrees warm and full when a read ended inside the burst and the parent then moved', async () => {
+      const p = parentLines()
+      const parentPath = await rollout(PARENT, p)
+      const lines = childLines(p[1]!, CHILD)
+      const childPath = await rollout(CHILD, lines.slice(0, 2))
+      expect(await parseFile(childPath)).toEqual([])
+      const archived = join(tmpDir, 'archived_sessions')
+      await mkdir(archived, { recursive: true })
+      await rename(parentPath, join(archived, PARENT_NAME))
+      await rollout(CHILD, lines)
+      const warm = (await parseFile(childPath)).map(x => x.inputTokens)
+      const fullPath = await rollout(SIBLING, lines)
+      expect(warm).toEqual([500, 700])
+      expect((await parseFile(fullPath)).map(x => x.inputTokens)).toEqual(warm)
+    })
+
+    it('masks against a parent seen missing once it arrives, after the next discovery', async () => {
+      const p = parentLines()
+      const childPath = await rollout(CHILD, childLines(p[1]!, CHILD))
+      expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([700])
+      await rollout(PARENT, p)
+      const siblingPath = await rollout(SIBLING, childLines(p[1]!, SIBLING))
+      await createCodexProvider(tmpDir).discoverSessions()
+      expect((await parseFile(siblingPath)).map(x => x.inputTokens)).toEqual([500, 700])
+    })
+  })
+
+  it('drops the burst when the parent rollout exists but cannot be read', async () => {
+    const p = [call(PARENT, '00:01', { input: 1_000 })]
+    const parentPath = await rollout(PARENT, [sessionMeta({ session_id: PARENT }), ...p])
+    cumulative[CHILD] = { ...cumulative[PARENT] }
+    const childPath = await rollout(CHILD, [
+      sessionMeta({ session_id: CHILD, forked_from_id: PARENT, timestamp: at('01:00') }),
+      p[0]!.replace(at('00:01'), at('01:00.005')),
+      call(CHILD, '01:00.010', { input: 500 }),
+      call(CHILD, '01:30', { input: 700 }),
+    ])
+    await chmod(parentPath, 0o000)
+    try {
+      expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([700])
+    } finally {
+      await chmod(parentPath, 0o644)
+    }
+  })
+
+  it('counts the whole burst when the parent recorded no usage before the fork', async () => {
+    await rollout(PARENT, [sessionMeta({ session_id: PARENT }), call(PARENT, '05:00', { input: 1_000 })])
+    cumulative[CHILD] = { input: 5, output: 0 }
+    const childPath = await rollout(CHILD, [
+      sessionMeta({ session_id: CHILD, forked_from_id: PARENT, timestamp: at('01:00') }),
+      call(CHILD, '01:00.005', { input: 500 }),
+      call(CHILD, '01:30', { input: 700 }),
+    ])
+    expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([500, 700])
+  })
+
+  it('drops a burst while the file ends inside it, and settles once the file goes on', async () => {
+    await rollout(PARENT, [sessionMeta({ session_id: PARENT }), call(PARENT, '00:01', { input: 1_000 })])
+    cumulative[CHILD] = { input: 5, output: 0 }
+    const meta = sessionMeta({ session_id: CHILD, forked_from_id: PARENT, timestamp: at('01:00') })
+    const childPath = await rollout(CHILD, [meta, JSON.stringify({ type: 'event_msg', timestamp: at('01:00.002'), payload: { type: 'task_started', turn_id: 'c1' } })])
+    expect(await parseFile(childPath)).toEqual([])
+    await rollout(CHILD, [meta, JSON.stringify({ type: 'event_msg', timestamp: at('01:00.002'), payload: { type: 'task_started', turn_id: 'c1' } }), call(CHILD, '01:00.005', { input: 500 })])
+    expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([500])
+  })
+
+  it('counts the whole burst when its first record is not in the parent: nothing was copied', async () => {
     await rollout(PARENT, [sessionMeta({ session_id: PARENT }), call(PARENT, '00:01', { input: 1_000 })])
     cumulative[CHILD] = { input: 5, output: 0 }
     const childPath = await rollout(CHILD, [
       sessionMeta({ session_id: CHILD, forked_from_id: PARENT, timestamp: at('01:00') }),
+      call(CHILD, '01:00.005', { input: 500 }),
+      call(CHILD, '01:30', { input: 700 }),
+    ])
+    expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([500, 700])
+  })
+
+  it('drops a burst that opens with the parent\'s start line, even when its first record is not in the parent', async () => {
+    await rollout(PARENT, [sessionMeta({ session_id: PARENT }), call(PARENT, '00:01', { input: 1_000 })])
+    cumulative[CHILD] = { input: 5, output: 0 }
+    const childPath = await rollout(CHILD, [
+      sessionMeta({ session_id: CHILD, forked_from_id: PARENT, timestamp: at('01:00') }),
+      sessionMeta({ session_id: PARENT, timestamp: at('01:00.001') }),
       call(CHILD, '01:00.005', { input: 500 }),
       call(CHILD, '01:30', { input: 700 }),
     ])
@@ -1827,7 +1947,7 @@ describe('codex provider - native tool events', () => {
     return calls
   }
 
-  it('attributes built-in response tools without changing recorded usage or cost', async () => {
+  it('attributes built-in response tools and prices the search at its published rate', async () => {
     const nativePath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-tools.jsonl', [
       sessionMeta({ session_id: 'sess-native-tools' }),
       userMessage('use the built-in tools'),
@@ -1847,8 +1967,9 @@ describe('codex provider - native tool events', () => {
     expect(native).toBeDefined()
     expect(native!.tools).toEqual(['WebSearch', 'ToolSearch', 'ImageGeneration'])
     expect(native!.toolSequence?.map(step => step[0]?.tool)).toEqual(native!.tools)
-    expect(native).toMatchObject({ inputTokens: 800, cachedInputTokens: 200, outputTokens: 100, webSearchRequests: 0 })
-    expect(native!.costUSD).toBe(control!.costUSD)
+    expect(native).toMatchObject({ inputTokens: 800, cachedInputTokens: 200, outputTokens: 100, webSearchRequests: 1 })
+    expect(native!.costUSD).toBeCloseTo(control!.costUSD + calculateCost('gpt-5.3-codex', 0, 0, 0, 0, 1, 'standard', 0, 'codex'), 12)
+    expect(native!.costUSD).toBeGreaterThan(control!.costUSD)
   })
 
   it('deduplicates partial, completed, and mirrored WebSearch events by item identity', async () => {
@@ -1919,6 +2040,7 @@ describe('codex provider - native tool events', () => {
     ])
     const forkPath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-fork.jsonl', [
       sessionMeta({ session_id: 'sess-native-fork', forked_from_id: 'sess-native-parent', timestamp: '2026-04-14T10:00:10Z' }),
+      sessionMeta({ session_id: 'sess-native-parent', timestamp: '2026-04-14T10:00:10.050Z' }),
       nativeResponseItem('web_search_call', { id: 'ws-parent', status: 'completed' }, '2026-04-14T10:00:10.100Z'),
       tokenUsageRecord({ timestamp: '2026-04-14T10:00:10.200Z', responseId: 'resp-parent', usage: { input: 100, output: 20 } }),
       completedWebSearch('ws-parent', '2026-04-14T10:00:10.300Z'),
@@ -2160,6 +2282,7 @@ describe('codex provider - token_usage_record accounting', () => {
         session_id: 'sess-fork',
         forked_from_id: 'sess-parent',
       }),
+      sessionMeta({ timestamp: '2026-09-27T10:00:00.500Z', session_id: 'sess-parent' }),
       tokenUsageRecord({
         timestamp: '2026-09-27T10:00:01Z',
         responseId: 'resp-replayed',
@@ -2183,6 +2306,7 @@ describe('codex provider - token_usage_record accounting', () => {
         session_id: 'sess-fork',
         forked_from_id: 'sess-parent',
       }),
+      sessionMeta({ timestamp: '2026-09-27T10:00:10.050Z', session_id: 'sess-parent' }),
       tokenUsageRecord({
         timestamp: '2026-09-27T10:00:10.100Z',
         responseId: 'resp-replayed',

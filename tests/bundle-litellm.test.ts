@@ -673,3 +673,38 @@ it('fills only keys nothing else prices from tiered_pricing rows, and refreshes 
   expect(second.fallback['qwen-new']).toEqual(val(2e-6, 6e-6))
   expect(second.fallback['qwen-held']).toEqual([3e-7, 1.5e-6, null, null, null])
 })
+
+it('carries a row\'s published web search price per query, and leaves every other row as it was', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codeburn-bundle-search-'))
+  try {
+    mkdirSync(join(dir, 'scripts'))
+    mkdirSync(join(dir, 'src/data'), { recursive: true })
+    copyFileSync(fileURLToPath(new URL('../scripts/bundle-litellm.mjs', import.meta.url)), join(dir, 'scripts/bundle-litellm.mjs'))
+    writeFileSync(join(dir, 'src/data/litellm-snapshot.json'), '{}')
+    writeFileSync(join(dir, 'src/data/pricing-fallback.json'), '{}')
+    const perQuery = (price: number) => ({ search_context_size_low: price, search_context_size_medium: price, search_context_size_high: price })
+    const source = {
+      'gpt-5.5': { input_cost_per_token: 5e-6, output_cost_per_token: 30e-6, search_context_cost_per_query: perQuery(0.01) },
+      'gpt-4.1': { input_cost_per_token: 2e-6, output_cost_per_token: 8e-6, search_context_cost_per_query: perQuery(0.025) },
+      'gpt-5-codex': { input_cost_per_token: 1.25e-6, output_cost_per_token: 1e-5 },
+      'bad-search': { input_cost_per_token: 1e-6, output_cost_per_token: 2e-6, search_context_cost_per_query: { search_context_size_medium: -1 } },
+    }
+    writeFileSync(join(dir, 'source.json'), JSON.stringify(source))
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { readFileSync } from 'node:fs';
+      const source = JSON.parse(readFileSync('source.json', 'utf8'));
+      globalThis.fetch = async (url) => ({ ok: true, json: async () =>
+        url.includes('raw.githubusercontent.com') ? source : url.includes('models.dev') ? {} : { data: [] }
+      });
+      await import('./scripts/bundle-litellm.mjs');
+    `], { cwd: dir, encoding: 'utf8', timeout: 10_000 })
+    expect(run.status, run.stderr).toBe(0)
+    const snapshot = JSON.parse(readFileSync(join(dir, 'src/data/litellm-snapshot.json'), 'utf8'))
+    expect(snapshot['gpt-5.5']).toEqual([5e-6, 30e-6, null, null, null, null, null, null, 0.01])
+    expect(snapshot['gpt-4.1']).toEqual([2e-6, 8e-6, null, null, null, null, null, null, 0.025])
+    expect(snapshot['gpt-5-codex']).toEqual([1.25e-6, 1e-5, null, null, null, null])
+    expect(snapshot['bad-search']).toEqual([1e-6, 2e-6, null, null, null, null])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

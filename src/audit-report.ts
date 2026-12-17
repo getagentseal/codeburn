@@ -127,7 +127,11 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
             bucket.recomputed.cacheWrite += u.cacheCreationInputTokens * cacheWriteCostPerToken(pricingModel, tiered)
             bucket.recomputed.cacheRead += cacheReadForCall * tiered.cacheReadCostPerToken
             // Web search never participates in a tier; keep it on the base row.
-            bucket.recomputed.webSearch += u.webSearchRequests * rates.webSearchCostPerRequest
+            // Codex pays the row's published search price, as calculateCost does.
+            const searchRate = bucket.provider === 'codex' && rates.publishedWebSearchCostPerRequest !== undefined
+              ? rates.publishedWebSearchCostPerRequest
+              : rates.webSearchCostPerRequest
+            bucket.recomputed.webSearch += u.webSearchRequests * searchRate
           }
           // Supplementary accounting calls keep their tokens and cost above but are not
           // distinct requests, so they add no call weight (see behavioral-weight.ts).

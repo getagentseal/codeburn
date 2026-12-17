@@ -9,7 +9,7 @@ import { tmpdir } from 'os'
 import { clearCodexMemCaches, flushCodexCache, withCodexCacheDirectory } from '../../src/codex-cache.js'
 import { createCodexProvider } from '../../src/providers/codex.js'
 import { estimateTokensFromChars } from '../../src/token-estimate.js'
-import { codeModeToolCalls, patchFilePaths } from '../../src/codex-code-mode.js'
+import { codeModeToolCalls, patchFilePaths, scriptPatchFiles } from '../../src/codex-code-mode.js'
 import type { ParsedProviderCall } from '../../src/providers/types.js'
 
 let tmpDir: string
@@ -185,6 +185,7 @@ describe('codex turns follow task ids', () => {
         id: 'thread-helper', session_id: 'sess-shared', cwd: '/Users/test/proj', model: 'gpt-5.5',
         source: { subagent: { thread_spawn: { parent_thread_id: 'thread-parent', depth: 1 } } },
       }),
+      line(t0, 'session_meta', { id: 'thread-parent', session_id: 'sess-shared', cwd: '/Users/test/proj', model: 'gpt-5.5' }),
       line(t0, 'event_msg', { type: 'task_started', turn_id: 'parent-task' }),
       line(t0, 'response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'parent prompt' }] }),
       line(t0, 'token_usage_record', { response_id: 'resp-parent', usage: { input_tokens: 50, output_tokens: 5 } }),
@@ -483,4 +484,173 @@ describe('codex review cases', () => {
     const files = (calls[0]!.toolSequence ?? []).flat().filter(step => step.tool === 'Edit').map(step => step.file)
     expect(files).toEqual(['/p/a.py', '/p/b.py'])
   })
+})
+
+describe('outside review: counts', () => {
+  let clock = 0
+  const at = () => new Date(Date.UTC(2026, 9, 1, 10, 0, 0) + 1000 * clock++).toISOString()
+  const J = (o: unknown) => JSON.stringify(o)
+  const meta = (sessionId = 'sess-1', extra: Record<string, unknown> = {}) => J({
+    type: 'session_meta', timestamp: at(),
+    payload: { id: `thread-${sessionId}`, cwd: '/Users/test/proj', originator: 'codex_exec', session_id: sessionId, model: 'gpt-5.5', ...extra },
+  })
+  const taskStarted = (turnId?: string) => J({ type: 'event_msg', timestamp: at(), payload: { type: 'task_started', ...(turnId ? { turn_id: turnId } : {}) } })
+  const taskComplete = (turnId: string) => J({ type: 'event_msg', timestamp: at(), payload: { type: 'task_complete', turn_id: turnId, duration_ms: 1000 } })
+  const userBlocks = (blocks: unknown[]) => J({ type: 'response_item', timestamp: at(), payload: { type: 'message', role: 'user', content: blocks } })
+  const user = (text: string) => userBlocks([{ type: 'input_text', text }])
+  let resp = 0
+  const usage = (input = 1000, output = 100) => J({
+    type: 'token_usage_record', timestamp: at(),
+    payload: { response_id: `resp-${++resp}`, usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: output, reasoning_output_tokens: 0 } },
+  })
+  const tokenCount = (total: [number, number], last: [number, number]) => J({
+    type: 'event_msg', timestamp: at(), payload: { type: 'token_count', info: {
+      total_token_usage: { input_tokens: total[0], cached_input_tokens: 0, output_tokens: total[1], reasoning_output_tokens: 0, total_tokens: total[0] + total[1] },
+      last_token_usage: { input_tokens: last[0], cached_input_tokens: 0, output_tokens: last[1], reasoning_output_tokens: 0, total_tokens: last[0] + last[1] },
+    } },
+  })
+  const fnCall = (name: string, args: unknown = {}, namespace?: string) => J({
+    type: 'response_item', timestamp: at(), payload: { type: 'function_call', name, call_id: `fc-${clock}`, arguments: J(args), ...(namespace ? { namespace } : {}) },
+  })
+  const execScript = (input: string) => J({ type: 'response_item', timestamp: at(), payload: { type: 'custom_tool_call', name: 'exec', call_id: `ct-${clock}`, input } })
+  const item = (it: Record<string, unknown>) => J({ type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', item: it } })
+
+  async function writeRollout(name: string, lines: string[], day = '01'): Promise<string> {
+    const dir = join(tmpDir, 'sessions', '2026', '10', day)
+    await mkdir(dir, { recursive: true })
+    const path = join(dir, `rollout-2026-10-${day}T10-00-00-${name}.jsonl`)
+    await writeFile(path, lines.join('\n') + '\n')
+    return path
+  }
+  async function parseAll(cacheDir = join(tmpDir, 'cache')): Promise<ParsedProviderCall[]> {
+    clearCodexMemCaches()
+    return withCodexCacheDirectory(cacheDir, async () => {
+      const provider = createCodexProvider(tmpDir)
+      const sources = (await provider.discoverSessions()).sort((a, b) => a.path.localeCompare(b.path))
+      const seenKeys = new Set<string>()
+      const calls: ParsedProviderCall[] = []
+      for (const source of sources) for await (const call of provider.createSessionParser!(source, seenKeys).parse()) calls.push(call)
+      await flushCodexCache()
+      clearCodexMemCaches()
+      return calls
+    })
+  }
+  const BIG = 'x'.repeat(40 * 1024) // pushes a line past the 32 KB compact-decoder threshold
+
+  describe('F3 medium: oversized user lines lose the closing wrapper tag', () => {
+    it('keeps additional context (<external_*>) out of the prompt and out of the turn count', async () => {
+      await writeRollout('a', [
+        meta(), taskStarted('t1'), user('fix the bug'), usage(),
+        user(`<external_ide_selection>${BIG}</external_ide_selection>`), usage(), taskComplete('t1'),
+      ])
+      const calls = await parseAll()
+      expect(calls.some(c => (c.userMessage ?? '').includes('external_ide_selection'))).toBe(false)
+      expect(new Set(calls.map(c => c.turnId)).size).toBe(1)
+    })
+
+    it('keeps a mid-task prompt that carries an image (first text block is the <image> tag)', async () => {
+      await writeRollout('a', [
+        meta(), taskStarted('t1'), user('fix the bug'), usage(),
+        userBlocks([
+          { type: 'input_text', text: '<image name=[Image #1]>' },
+          { type: 'input_image', image_url: `data:image/png;base64,${BIG}` },
+          { type: 'input_text', text: '</image>' },
+          { type: 'input_text', text: 'this is what I see' },
+        ]),
+        usage(), taskComplete('t1'),
+      ])
+      const calls = await parseAll()
+      expect(new Set(calls.map(c => c.turnId)).size).toBe(2)
+      expect(calls[1]!.userMessage).toBe('this is what I see')
+    })
+  })
+
+  describe('F4 low-medium: quadratic regexes on exec scripts now decoded up to 4 MB', () => {
+    it('parses an exec script with many whitespace-only lines in under two seconds (it took five)', async () => {
+      const script = 'await tools.exec_command({cmd: "ls"});\n' + Array.from({ length: 20_000 }, () => '        ').join('\n') + '\n'
+      await writeRollout('a', [meta(), taskStarted('t1'), user('go'), execScript(script), usage(), taskComplete('t1')])
+      const start = performance.now()
+      await parseAll()
+      expect(performance.now() - start).toBeLessThan(2000)
+    })
+
+    it('scans `tools` followed by a long whitespace run in under two seconds (it took five)', async () => {
+      const script = 'tools' + ' '.repeat(100_000) + ';\nawait tools.exec_command({cmd: "ls"});\n'
+      await writeRollout('a', [meta(), taskStarted('t1'), user('go'), execScript(script), usage(), taskComplete('t1')])
+      const start = performance.now()
+      await parseAll()
+      expect(performance.now() - start).toBeLessThan(2000)
+    })
+
+    it('reads a script that repeats `(mcp-cli` many times in under two seconds, and still finds a real call', async () => {
+      const script = 'const a = `' + '(mcp-cli '.repeat(20_000) + '`;\nawait tools.exec_command({cmd: "mcp-cli call github list"});\n'
+      await writeRollout('a', [meta(), taskStarted('t1'), user('go'), execScript(script), usage(), taskComplete('t1')])
+      const start = performance.now()
+      const [call] = await parseAll()
+      expect(performance.now() - start).toBeLessThan(2000)
+      expect(call!.tools).toContain('mcp__github__list')
+    })
+  })
+
+  describe('F5 low: namespaced MCP call plus legacy mcp_tool_call_end counts twice', () => {
+    it('counts one MCP call', async () => {
+      await writeRollout('a', [
+        meta(), taskStarted('t1'), user('go'),
+        fnCall('get_issue', { n: 1 }, 'mcp__github__'),
+        J({ type: 'event_msg', timestamp: at(), payload: { type: 'mcp_tool_call_end', call_id: 'x', invocation: { server: 'github', tool: 'get_issue' }, duration_ms: 5 } }),
+        usage(), taskComplete('t1'),
+      ])
+      const [call] = await parseAll()
+      expect(call!.tools.filter(t => t.startsWith('mcp__'))).toHaveLength(1)
+    })
+  })
+
+  describe('F6 low: MCP item dedup carries across tasks', () => {
+    it('counts an item-only MCP call in a later task after a call without an item', async () => {
+      await writeRollout('a', [
+        meta(), taskStarted('t1'), user('one'), fnCall('t', {}, 'mcp__s__'), usage(), taskComplete('t1'),
+        taskStarted('t2'), user('two'), item({ type: 'McpToolCall', id: 'b', server: 's', tool: 't', status: 'completed' }), usage(), taskComplete('t2'),
+      ])
+      const calls = await parseAll()
+      expect(calls.flatMap(c => c.tools).filter(t => t === 'mcp__s__t')).toHaveLength(2)
+    })
+  })
+
+  describe('F7 low: oversized spawn message loses the helper prompt', () => {
+    it('reads the prompt off an agent_message longer than 32 KB', async () => {
+      const t0 = Date.UTC(2026, 9, 1, 10, 0, 0)
+      const ts = (ms: number) => new Date(t0 + ms).toISOString()
+      await writeRollout('parent', [meta('sess-p'), taskStarted('p1'), user('parent work'), usage(), taskComplete('p1')], '01')
+      await writeRollout('helper', [
+        J({ type: 'session_meta', ordinal: 0, timestamp: ts(60_000), payload: { id: 'thread-helper', session_id: 'sess-p', cwd: '/Users/test/proj', model: 'gpt-5.5',
+          source: { subagent: { thread_spawn: { parent_thread_id: 'thread-sess-p' } } }, history_mode: 'paginated', subagent_history_start_ordinal: 2, cli_version: '0.166.0' } }),
+        J({ type: 'response_item', ordinal: 1, timestamp: ts(60_001), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'parent work' }] } }),
+        J({ type: 'event_msg', ordinal: 2, timestamp: ts(70_000), payload: { type: 'task_started', turn_id: 'h1' } }),
+        J({ type: 'response_item', ordinal: 3, timestamp: ts(70_001), payload: { type: 'agent_message', id: 'amsg-1', author: '/root', recipient: '/root/audit', content: [{ type: 'input_text', text: 'audit the parser ' + ' '.repeat(40 * 1024) }] } }),
+        J({ type: 'token_usage_record', ordinal: 4, timestamp: ts(70_002), payload: { response_id: 'resp-helper', usage: { input_tokens: 2000, cached_input_tokens: 0, output_tokens: 200, reasoning_output_tokens: 0 } } }),
+      ], '02')
+      const helper = (await parseAll()).find(c => c.deduplicationKey.includes('resp-helper'))
+      expect(helper!.userMessage).toBe('audit the parser')
+    })
+  })
+
+  describe('F10 low: a prompt sharing a message with AGENTS.md before the first task is dropped', () => {
+    it('keeps the typed text', async () => {
+      await writeRollout('a', [
+        meta(),
+        userBlocks([{ type: 'input_text', text: '# AGENTS.md instructions for /Users/test/proj\n\n<INSTRUCTIONS>be terse</INSTRUCTIONS>' }, { type: 'input_text', text: 'fix the bug' }]),
+        taskStarted('t1'), usage(), taskComplete('t1'),
+      ])
+      const [call] = await parseAll()
+      expect(call!.userMessage).toBe('fix the bug')
+    })
+  })
+
+  describe('F11 low: any string literal with a patch header names an edited file', () => {
+    it('takes files only from the patch passed to apply_patch', () => {
+      const script = 'const note = "*** Update File: notes about the bug";\nconst p = "*** Begin Patch\\n*** Update File: src/a.ts\\n@@\\n-a\\n+b\\n*** End Patch\\n";\nawait tools.apply_patch(p);'
+      expect(scriptPatchFiles(script, 1)).toEqual([['src/a.ts']])
+    })
+  })
+
 })
