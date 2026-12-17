@@ -38,6 +38,8 @@ export function captureDays(
   let skipReason: string | undefined
   if (opts.claudeConfigSourceId) skipReason = 'source-filter'
   else if (!readsArchive(opts.provider)) skipReason = 'unsupported-provider'
+  // The archive's days compared here are Claude's; a read of another tool holds none of them.
+  else if (opts.provider && opts.provider !== 'all' && opts.provider !== 'claude') skipReason = 'tool-provider'
   else if (opts.project?.length || opts.exclude?.length) skipReason = 'project-filter'
   else if (!complete) skipReason = 'product-incomplete'
 

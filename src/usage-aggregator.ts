@@ -1516,7 +1516,9 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   let liveDays: DailyEntry[] | undefined
   let scanRange: DateRange
   const hasProjectFilter = (opts.project?.length ?? 0) > 0 || (opts.exclude?.length ?? 0) > 0
-  const archive = hasProjectFilter || daysSelection ? undefined : currentArchiveDays(isTodayOnly ? todayRange : periodInfo.range)
+  // Day facts are Claude's: a read of another tool alone sums none of them.
+  const claudeDays = pf === 'all' || pf === 'claude'
+  const archive = hasProjectFilter || daysSelection || !claudeDays ? undefined : currentArchiveDays(isTodayOnly ? todayRange : periodInfo.range)
   const todayArchive = archive && (isTodayOnly ? archive : currentArchiveDays(todayRange))
   function liveDaysFor(projects: ProjectSummary[], facts?: StatusDay[]) {
     return includeArchiveDays(aggregateProjectsIntoDays(facts ? otherProviders(projects) : projects), facts)

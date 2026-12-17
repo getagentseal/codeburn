@@ -74,7 +74,8 @@ describe('the archived tools set', () => {
     ARCHIVED_TOOLS.add('synthetic')
     try {
       expect(serveRoute(week)).toBe('archive-in-process')
-      expect(skip()).toBeUndefined()
+      // The shadow compares Claude's days, which a read of the tool alone does not hold.
+      expect(skip()).toBe('tool-provider')
     } finally { ARCHIVED_TOOLS.delete('synthetic') }
     expect(serveRoute(week)).toBe('normal')
     expect(skip()).toBe('unsupported-provider')

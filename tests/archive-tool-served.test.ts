@@ -107,9 +107,11 @@ async function logs(tool: string, fixture = fixtures[tool]!) {
   const dates = [...new Set(times.map(time => toDateString(new Date(time))))]
   const day = dates[0]!
   const days = [...new Set([day, dates.at(-1)!])]
-  // A Claude log on the same days, so the reads for all hold both tools.
-  writeFileSync(file(), jsonl(prompt('a', new Date(times[0]!).toISOString()), reply('a', 80, new Date(times[0]! + 1000).toISOString()),
-    prompt('b', new Date(times.at(-1)!).toISOString()), reply('b', 90, new Date(times.at(-1)! + 1000).toISOString())))
+  // A Claude log with tool calls on the same days, so the reads for all hold both tools and a read of the tool alone holds none of Claude's.
+  const edit = { type: 'tool_use', id: 'claude-edit', name: 'Edit', input: { file_path: '/claude-only.ts' } }
+  const grep = { type: 'tool_use', id: 'claude-grep', name: 'Grep', input: { pattern: 'x' } }
+  writeFileSync(file(), jsonl(prompt('a', new Date(times[0]!).toISOString()), reply('a', 80, new Date(times[0]! + 1000).toISOString(), [edit]),
+    prompt('b', new Date(times.at(-1)!).toISOString()), reply('b', 90, new Date(times.at(-1)! + 1000).toISOString(), [grep])))
   rmSync(process.env['CODEBURN_CACHE_DIR']!, { recursive: true, force: true })
   clearSessionCache()
   return { m, now, day, days }
