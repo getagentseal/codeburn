@@ -1,15 +1,17 @@
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { getCodeburnCacheDir } from '../cache-dir.js'
+import { getConfigFilePath, type CodeburnConfig } from '../config.js'
 import { toDateString } from '../daily-cache.js'
+import { shadowSettings } from '../shadow/capture.js'
 import { readShadowStatus } from '../shadow/stats.js'
 import { archiveSizeBucket, buildBucket, notebookDeclined, notebookReason, type NotebookCounts, type NotebookTelemetry } from '../telemetry-snapshot.js'
 import { archiveBytes } from './setting.js'
 
 /// How the archive answered serve requests, per local day, for the usage
 /// snapshot the client sends under its own telemetry consent. serve learns that
-/// consent from each request (`telemetry: true`); without it nothing is counted
-/// and the file is deleted. The CLI never sees a send, so a day's counts go out
+/// consent from each request (`telemetry: true`); without it, or with the
+/// notebook off, nothing is counted and the file is deleted. The CLI never sees a send, so a day's counts go out
 /// in the next day's snapshots (clients send one a day) and are then dropped.
 
 type Store = { version: 1; day: string; on: boolean; current: NotebookCounts; closed?: NotebookCounts }
@@ -62,13 +64,13 @@ function update(change: (store: Store) => void): void {
 
 /// Called by serve for every request a client sent.
 export function noteServeRequest(consent: boolean, on: boolean): void {
-  consented = consent
-  if (!consent) {
+  consented = consent && on
+  if (!consented) {
     try { unlinkSync(storePath()) } catch { /* nothing kept */ }
     return
   }
   const held = load()
-  if (held?.day !== today() || held.on !== on) update(store => { store.on = on })
+  if (held?.day !== today() || !held.on) update(store => { store.on = true })
 }
 
 export function noteRead(read: object): void {
@@ -89,13 +91,22 @@ export function noteSample(mismatch: boolean): void {
   })
 }
 
-/// The snapshot's input: undefined unless a consenting client's serve kept the file.
+/// The config file read synchronously: payloads are built in sync code.
+function notebookOn(): boolean {
+  let config: CodeburnConfig = {}
+  try { config = JSON.parse(readFileSync(getConfigFilePath(), 'utf8')) as CodeburnConfig } catch { /* defaults: off */ }
+  return shadowSettings(config).readEnabled
+}
+
+/// The snapshot's input: undefined unless the notebook is on and a consenting client's serve kept the file.
+/// With the notebook off nothing here is read, so the payload is the one it was before the notebook existed.
 export function readNotebookTelemetry(): NotebookTelemetry | undefined {
+  if (!notebookOn()) return undefined
   const store = load()
   if (!store) return undefined
   const day = today()
   const window = store.day < day ? store.current : store.day === day ? store.closed : undefined
   let build: ReturnType<typeof readShadowStatus>['lastBuild'] = null
   try { build = readShadowStatus().lastBuild } catch { /* unreadable reads as no build */ }
-  return { on: store.on, sizeBucket: archiveSizeBucket(archiveBytes()), buildBucket: buildBucket(build), ...(window ? { counts: window } : {}) }
+  return { on: true, sizeBucket: archiveSizeBucket(archiveBytes()), buildBucket: buildBucket(build), ...(window ? { counts: window } : {}) }
 }

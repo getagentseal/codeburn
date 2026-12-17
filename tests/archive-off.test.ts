@@ -71,7 +71,7 @@ const periods = ['today', 'week', '30days', 'month', 'all', 'lifetime']
 /// Polls a serve helper the way the menu bar does: the badge every interval, a period switch now and then.
 /// At least `least` polls, so the ones after the append at poll 5 run on a slow machine too. With `until`,
 /// the helper stays up after its polls until that holds: its build child ends with it.
-async function poll(seconds: number, env: NodeJS.ProcessEnv = {}, least = 0, until?: () => boolean) {
+async function poll(seconds: number, env: NodeJS.ProcessEnv = {}, least = 0, until?: () => boolean, extra: (id: number) => object = () => ({})) {
   const trace = join(process.env.HOME!, 'trace.log')
   writeFileSync(trace, '')
   const child = spawn(process.execPath, ['--import', 'tsx', '--import', 'data:text/javascript,' + encodeURIComponent(tracer(trace)),
@@ -86,17 +86,19 @@ async function poll(seconds: number, env: NodeJS.ProcessEnv = {}, least = 0, unt
     return JSON.parse(line.value!)
   }
   const calls: number[] = []
+  const outputs: string[] = []
   try {
     expect(await next()).toMatchObject({ ready: true })
     const started = Date.now()
     for (let id = 1; Date.now() - started < seconds * 1000 || id <= least; id++) {
       const args = ['status', '--format', 'menubar-json', '--period', periods[id % periods.length]!, ...shapes[id % shapes.length]!]
-      child.stdin.write(jsonl({ id, args }))
+      child.stdin.write(jsonl({ id, args, ...extra(id) }))
       let frame
       do { frame = await next() } while ('progress' in frame)
       expect(frame, log).toMatchObject({ ok: true, id })
       if (id === 5) appendFileSync(file(), jsonl(reply('later', 12, new Date().toISOString())))
       calls.push(JSON.parse(frame.output).current.calls)
+      outputs.push(frame.output)
       // Long enough for the period-switch warmer and the startup timers to fire between polls.
       await new Promise(resolve => setTimeout(resolve, 1500))
     }
@@ -105,7 +107,7 @@ async function poll(seconds: number, env: NodeJS.ProcessEnv = {}, least = 0, unt
     child.stdin.end()
     expect((await exit)[0], log).toBe(0)
   }
-  return { calls, trace: readFileSync(trace, 'utf8').split('\n').filter(Boolean) }
+  return { calls, outputs, trace: readFileSync(trace, 'utf8').split('\n').filter(Boolean) }
 }
 
 it('never opens, creates or reads the archive and starts no helper over 60 s of polls with the setting off', async () => {
@@ -118,6 +120,24 @@ it('never opens, creates or reads the archive and starts no helper over 60 s of 
   expect(trace).toEqual([])
   expect(existsSync(dirname(archivePath()))).toBe(false)
 }, 120_000)
+
+it('keeps no notebook file, block or archive read for clients that send their telemetry consent with the setting off', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('a', now), reply('a', 31, now)))
+  configure({ experimentalArchiveRead: false, experimentalArchiveShadow: false })
+  const store = join(process.env.CODEBURN_CACHE_DIR!, 'notebook-telemetry.json')
+  // A desktop app sends its consent with every request; the editor extension sends none. Both share one helper.
+  const { outputs, trace } = await poll(6, {}, 6, () => true, id => id % 3 === 2 ? {} : { telemetry: true })
+  expect(trace).toEqual([])
+  expect(existsSync(store)).toBe(false)
+  expect(existsSync(dirname(archivePath()))).toBe(false)
+  for (const output of outputs) expect(output).not.toContain('"notebook"')
+  // The same holds for a one-shot run, the menu bar's spawn fallback.
+  const run = cli('status', '--format', 'menubar-json', '--no-optimize', '--period', 'today')
+  expect(run.status, run.stderr).toBe(0)
+  expect(run.stdout).not.toContain('"notebook"')
+  expect(existsSync(store)).toBe(false)
+}, 60_000)
 
 function files(folder: string): string[] {
   if (!existsSync(folder)) return []

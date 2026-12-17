@@ -163,6 +163,12 @@ function notebookBlock(input: NotebookTelemetry): SnapshotNotebook {
   }
 }
 
+/// A snapshot carrying the notebook block a fresh build would carry now, or none.
+export function withNotebook(snapshot: TelemetrySnapshot, notebook: NotebookTelemetry | undefined): TelemetrySnapshot {
+  const { notebook: _kept, ...rest } = snapshot
+  return notebook ? { ...rest, notebook: notebookBlock(notebook) } : rest
+}
+
 function round2(n: number): number {
   return Math.round(n * 100) / 100
 }
