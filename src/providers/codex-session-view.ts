@@ -1,5 +1,6 @@
 import { isCodexWrapperText } from '../codex-code-mode.js'
 import { pricingModelAt } from '../models.js'
+import { viewStampsOf } from '../parser.js'
 import { redact, type SessionWhy, type WhyFinding, type WhyStep, type WhyTurn } from '../session-why.js'
 import { callBillableOutputTokens } from '../session-output.js'
 import { byTime, storedSessionWhy, type StoredHelperRun } from '../stored-session-why.js'
@@ -31,9 +32,17 @@ function helperOf(c: ParsedApiCall): string | undefined {
 
 const timeOf = (c: ParsedApiCall) => (Number.isFinite(ms(c.timestamp)) ? ms(c.timestamp) : -Infinity)
 
-// Steps in start order. A sort that keeps equal starts in place leaves each
-// call's tools after it in their order; tool parents and finding steps follow.
+// Steps in start order. Codex writes a tool's item while the response that
+// asked for it still streams, before the call's usage line, so a model step
+// starts no later than its first tool and runs until its usage line. A sort
+// that keeps equal starts in place leaves each call's tools after it in their
+// order; tool parents and finding steps follow.
 function inStartOrder(steps: WhyStep[]): number[] {
+  for (const st of steps) {
+    if (st.kind !== 'tool' || st.parent < 0) continue
+    const model = steps[st.parent]
+    if (model?.kind === 'model' && st.start < model.start) model.start = st.start
+  }
   const order = steps.map((_, i) => i).sort((a, b) => steps[a]!.start - steps[b]!.start)
   const at = new Array<number>(steps.length)
   order.forEach((from, to) => { at[from] = to })
@@ -169,6 +178,10 @@ export function codexSessionWhy(session: SessionSummary): SessionWhy {
     return id
   }
   const tasks = new Map<string, string>()
+  // A fork or helper stores how many parent lines it copied in; the latest
+  // read holds the full count.
+  const copied = (calls: ParsedApiCall[]) => calls.reduce((n, c) => Math.max(n, viewStampsOf(c).copiedItems ?? 0), 0)
+  const copiedOf = new Map<string, number>()
 
   const why = storedSessionWhy({ ...session, turns: prompts.map(t => ({ ...t, userMessage: '' })) }, {
     priced,
@@ -179,12 +192,13 @@ export function codexSessionWhy(session: SessionSummary): SessionWhy {
       const calls = byTime(run.calls)
       const id = runId(key, run)
       if (!key.startsWith('reviewer:')) tasks.set(id, taskOf(run.prompts.sort((a, b) => a.at - b.at).map(p => p.text)))
+      if (copied(calls) > 0) copiedOf.set(id, copied(calls))
       return {
         turn: turns[run.turn]!,
         run: {
           id,
           description: '',
-          agentType: key.startsWith('reviewer:') ? 'reviewer' : '',
+          agentType: key.startsWith('reviewer:') ? 'reviewer' : redact(calls.find(c => c.subagentTypes.length > 0)?.subagentTypes[0] ?? ''),
           calls: calls.map(aligned),
           lastTimestamp: calls.at(-1)!.timestamp,
         },
@@ -198,8 +212,11 @@ export function codexSessionWhy(session: SessionSummary): SessionWhy {
     for (const h of t.helpers) {
       inStartOrder(h.steps)
       h.task = tasks.get(h.id) ?? ''
+      const n = copiedOf.get(h.id)
+      if (n) h.copiedItems = n
     }
   })
   // The session starts where the list starts it, at its first call of any kind.
-  return { ...why, startedAt: session.firstTimestamp }
+  const own = copied(session.turns.flatMap(t => t.assistantCalls.filter(c => !helperCalls(c))))
+  return { ...why, startedAt: session.firstTimestamp, ...(own > 0 ? { copiedItems: own } : {}) }
 }

@@ -804,6 +804,8 @@ export type WhyAgent = WhyHelper & {
   delegatedAt: string | null; firstCallAt: string | null; lastCallAt: string | null; handedBackAt: string | null; handedBackIn: number | null
   taskTokensEst: number; reportTokensEst: number; handBackCost: number; cacheSaving: number
   requests: number; toolCalls: number; parts: WhyParts; tokens: WhyTokens; steps: WhyStep[]; truncatedSteps?: number
+  /// Parent lines the helper copied in before its own work: a count, never drawn as steps.
+  copiedItems?: number
 }
 export type WhyDetail = { command?: string; description?: string; output?: string; path?: string; diff?: string; lines?: number; input?: string; helper?: WhyHelper }
 export type WhyStep =
@@ -852,6 +854,7 @@ export type WhyRules = {
 export type SessionWhy = {
   sessionId: string
   parentId?: string
+  copiedItems?: number
   title: string
   project: string
   startedAt: string

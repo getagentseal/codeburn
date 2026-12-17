@@ -3094,6 +3094,7 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.firstTokenMs !== undefined ? { firstTokenMs: call.firstTokenMs } : {}),
     ...(call.limitHits?.length ? { limitHits: call.limitHits } : {}),
     ...(call.client ? { client: call.client } : {}),
+    ...(call.copiedItems ? { copiedItems: call.copiedItems } : {}),
     ...(call.supplementaryAccounting ? { supplementaryAccounting: true } : {}),
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
@@ -3234,9 +3235,10 @@ function providerCallsToCachedTurns(calls: ParsedProviderCall[]): CachedTurn[] {
 // Stamps a served call records, for the session view only. Copilot: the
 // compactions (a store compaction row its own time, a CLI journal call its
 // session's events) and when the prompt it takes was sent. Codex: its
-// compactions, task length, first-token time, limit hits and client. They stay
+// compactions, task length, first-token time, limit hits, client and the
+// parent lines a fork copied in. They stay
 // off the call, so no output of calls carries them.
-export type ViewStamps = { compactions?: string[]; promptAt?: string; taskMs?: number; firstTokenMs?: number; limitHits?: LimitHit[]; client?: string }
+export type ViewStamps = { compactions?: string[]; promptAt?: string; taskMs?: number; firstTokenMs?: number; limitHits?: LimitHit[]; client?: string; copiedItems?: number }
 const callStamps = new WeakMap<ParsedApiCall, ViewStamps>()
 export const viewStampsOf = (call: ParsedApiCall): ViewStamps => callStamps.get(call) ?? {}
 
@@ -3328,7 +3330,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   }
   if (costUSD < listCostUSD && !apiCall.isLocalSavings) apiCall.listCostUSD = listCostUSD
   const compactions = call.initiator === 'compaction' ? [call.timestamp] : call.compactions
-  if (compactions || call.promptAt || call.taskMs !== undefined || call.firstTokenMs !== undefined || call.limitHits || call.client) {
+  if (compactions || call.promptAt || call.taskMs !== undefined || call.firstTokenMs !== undefined || call.limitHits || call.client || call.copiedItems) {
     callStamps.set(apiCall, {
       ...(compactions ? { compactions } : {}),
       ...(call.promptAt ? { promptAt: call.promptAt } : {}),
@@ -3336,6 +3338,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
       ...(call.firstTokenMs !== undefined ? { firstTokenMs: call.firstTokenMs } : {}),
       ...(call.limitHits ? { limitHits: call.limitHits } : {}),
       ...(call.client ? { client: call.client } : {}),
+      ...(call.copiedItems ? { copiedItems: call.copiedItems } : {}),
     })
   }
   return apiCall

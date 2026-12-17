@@ -602,6 +602,7 @@ function AgentsView({ turn, why, seg }: { turn: WhyTurn; why: SessionWhy; seg: R
           </div>
           {h.task && <p className="sv-ag-task">{h.task}</p>}
           <p className="sv-ag-stats">{statsLine(tookOf(h), h.requests, h.toolCalls, h.tokens, h.cost)}</p>
+          {h.copiedItems ? <p className="sv-ag-copied">{plural('sessions.why.copied', h.copiedItems)}</p> : null}
           <Lifecycle h={h} />
           {open === h.id && (
             <TurnDetail
@@ -808,6 +809,7 @@ export function SessionView({ row, filters, medianCost, onBack }: {
         </div>
         {Math.abs(why.cost + why.helperCost - row.cost) > 0.005 && <p className="sv-note">{t('sessions.why.periodNote', { amount: formatUsd(row.cost) })}</p>}
         <p className="sv-lead">{verdict(why)}</p>
+        {why.copiedItems ? <p className="sv-note">{plural('sessions.why.copied', why.copiedItems)}</p> : null}
         <div className="sv-kpis">
           <span><b>{why.turns.length}</b> {t(`sessions.why.kpi.prompts.${why.turns.length === 1 ? 'one' : 'other'}`)}{why.turns.length !== ownTurns && <small className="sv-kpi-note">{t('sessions.why.kpi.promptsNote', { turns: ownTurns })}</small>}</span>
           <span><b>{why.calls}</b> {t(`sessions.why.kpi.calls.${why.calls === 1 ? 'one' : 'other'}`)}</span>

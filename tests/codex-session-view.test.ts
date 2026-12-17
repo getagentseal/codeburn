@@ -1,4 +1,5 @@
 // The session view of a Codex session, built from stored session data.
+import { createHash } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -6,8 +7,11 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { clearCodexMemCaches } from '../src/codex-cache.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
-import { redact, redactField, runSessionWhy, shellCommandDetail, toolLabel, type SessionWhy, type WhyStep } from '../src/session-why.js'
+import { redact, redactField, renderSessionWhyText, runSessionWhy, shellCommandDetail, toolLabel, type SessionWhy, type WhyStep } from '../src/session-why.js'
 import type { SessionSummary } from '../src/types.js'
+
+// The opaque run id the reader gives a helper thread (codex.ts codexHelperRunId).
+const runOf = (thread: string) => createHash('sha256').update(`helper\0${thread}`).digest('hex').slice(0, 16)
 
 const SID = '019e0a1b-2c3d-7e4f-8a5b-6c7d8e9f0a1b'
 const SECRET = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
@@ -242,8 +246,12 @@ describe('codex session view', () => {
     expect(why.turns.some(t => t.prompt.text.includes('look for the login bug'))).toBe(false)
     const helpers = why.turns[0]!.helpers
     // The helper's prompt is the message it was started with.
-    expect(helpers.map(h => [h.id, h.agentType, h.calls, h.description, h.task])).toEqual([['thread-helper', '', 1, '', 'look for the login bug']])
-    const run = helpers.find(h => h.id === 'thread-helper')!
+    expect(helpers.map(h => [h.id, h.agentType, h.calls, h.description, h.task])).toEqual([[runOf('thread-helper'), 'explorer', 1, '', 'look for the login bug']])
+    const run = helpers.find(h => h.id === runOf('thread-helper'))!
+    // The two copied lines are counted, not drawn.
+    expect(run.copiedItems).toBe(2)
+    expect(helpers.find(h => h.agentType === 'reviewer')?.copiedItems).toBeUndefined()
+    expect(why.copiedItems).toBeUndefined()
     expect(run.delegatedAt).toBe(at(33))
     expect(run.steps.map(st => st.kind)).toEqual(['model', 'tool'])
     expect(toolSteps(run.steps)[0]!.detail).toEqual({ command: shellCommandDetail('rg login src') })
@@ -271,7 +279,7 @@ describe('codex session view', () => {
     const text = JSON.stringify(why)
     expect(text).not.toContain('COPIED-SENTINEL')
     expect(why.turns.some(t => t.prompt.text.includes('SPAWN-SENTINEL'))).toBe(false)
-    expect(why.turns[0]!.helpers.find(h => h.id === 'thread-pg')).toMatchObject({ calls: 1, toolCalls: 0, task: 'SPAWN-SENTINEL audit the parser' })
+    expect(why.turns[0]!.helpers.find(h => h.id === runOf('thread-pg'))).toMatchObject({ calls: 1, toolCalls: 0, task: 'SPAWN-SENTINEL audit the parser', copiedItems: 3 })
   })
 
   it('lists model and tool steps in start order, each call\'s tools in their order', async () => {
@@ -293,12 +301,15 @@ describe('codex session view', () => {
     expectReportTotals(why, s)
     const steps = why.turns[0]!.steps
     expect(steps.map(st => st.start)).toEqual([...steps.map(st => st.start)].sort((a, b) => a - b))
-    // The call with no time sits at the prompt's start, after the call already there.
+    // The call with no time sits at the prompt's start, after the call already
+    // there; its tool keeps the time its item recorded. A model step starts no
+    // later than its first tool.
     expect(steps.map(st => (st.kind === 'model' ? 'model' : st.detail?.command ?? st.detail?.path))).toEqual([
-      'model', shellCommandDetail('ls'), 'src/a.ts', 'model', shellCommandDetail('whoami'), 'model', shellCommandDetail('pwd'),
+      'model', shellCommandDetail('ls'), 'src/a.ts', 'model', 'model', shellCommandDetail('pwd'), shellCommandDetail('whoami'),
     ])
     for (const st of toolSteps(steps)) expect(steps[st.parent]!.kind).toBe('model')
-    expect(toolSteps(steps).map(st => st.parent)).toEqual([0, 0, 3, 5])
+    expect(toolSteps(steps).map(st => st.parent)).toEqual([0, 0, 4, 3])
+    expect(steps[4]).toMatchObject({ kind: 'model', start: 1000, end: 3000 })
     expect(modelSteps(steps).map(m => m.answer ?? false)).toEqual([false, false, true])
   })
 
@@ -340,9 +351,32 @@ describe('codex session view', () => {
     const s = await reported()
     const why = await view()
     expectReportTotals(why, s)
-    const run = why.turns[0]!.helpers.find(h => h.id === 'thread-helper')!
+    const run = why.turns[0]!.helpers.find(h => h.id === runOf('thread-helper'))!
     expect(run).toMatchObject({ calls: 2, task: 'check the login flow' })
     expect(JSON.stringify(why)).not.toContain('subagent_notification')
+  })
+
+  it('counts the copied parent history of a fork opened on its own, and keeps the count across an appended read', async () => {
+    const FORK = '019e0a1b-2c3d-7e4f-8a5b-000000000f0f'
+    await writeRollout('a', parent())
+    const head = [
+      meta(100, { id: FORK, session_id: FORK, forked_from_id: SID }),
+      user(100.2, 'fix login please'),
+      usage(100.4, 'resp-1', 12_000, 10_000, 400),
+      fnCall(100.6, 'exec_command', { cmd: 'COPIED-SENTINEL' }),
+      taskStarted(110, 'f1'),
+    ]
+    await writeRollout('b', head)
+    await reported(FORK)
+    await writeRollout('b', [...head, user(111, 'try another way'), usage(112, 'resp-f1', 3_000, 0, 50), taskComplete(113, 'f1')])
+    const s = await reported(FORK)
+    const why = await view(FORK)
+    expectReportTotals(why, s)
+    expect(why.copiedItems).toBe(3)
+    expect(why.turns.flatMap(t => t.helpers)).toEqual([])
+    expect(renderSessionWhyText(why)).toContain('Copied 3 items of parent history (not counted)')
+    expect(JSON.stringify(why)).not.toContain('COPIED-SENTINEL')
+    expect(renderSessionWhyText(await view())).not.toContain('Copied')
   })
 
   it('never shows wrapper text as the prompt, in a rollout without task ids too', async () => {

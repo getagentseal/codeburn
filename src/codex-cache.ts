@@ -123,7 +123,9 @@ import { isWslUncPath } from './wsl.js'
 // changed), shell commands and folders, branch, client, helper run and role,
 // task and first-token times, compactions and limit hits, and a helper with no
 // copy boundary takes its spawn message as its prompt. Older entries hold none.
-export const CODEX_CACHE_VERSION = 38
+// v39: a fork or helper rollout says on its calls how many parent lines it
+// copied in (copiedItems), a count only, for the session view.
+export const CODEX_CACHE_VERSION = 39
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`

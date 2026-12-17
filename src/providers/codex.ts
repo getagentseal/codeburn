@@ -1372,6 +1372,9 @@ type CodexResumeState = {
   /// The boundary decides copied lines from the first line on (Codex 0.156+
   /// helpers, whose meta line comes first). Optional so older states decode.
   historyFromStart?: boolean
+  /// Parent lines a fork copied in, for the session view. Optional so older
+  /// states decode.
+  copiedItems?: number
   /// Level the latest turn_context recorded, which a successful compaction
   /// restores after a mid-turn update. Optional so older states decode.
   effortBase?: string | null
@@ -1493,6 +1496,7 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && (v['rolloutTitle'] === undefined || (!!v['rolloutTitle'] && typeof v['rolloutTitle'] === 'object'))
     && (v['reviewerRollout'] === undefined || typeof v['reviewerRollout'] === 'boolean')
     && (v['historyFromStart'] === undefined || typeof v['historyFromStart'] === 'boolean')
+    && (v['copiedItems'] === undefined || (typeof v['copiedItems'] === 'number' && Number.isInteger(v['copiedItems']) && v['copiedItems'] >= 0))
     && (v['effortBase'] === undefined || v['effortBase'] === null || typeof v['effortBase'] === 'string')
     && typeof v['pendingUserMessage'] === 'string'
     && (v['pendingEstChars'] === undefined || typeof v['pendingEstChars'] === 'number')
@@ -1634,6 +1638,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       const parentIndex = (): Promise<CodexParentReplayIndex | null> => parentIndexLoad ??= forkedFromId && forkReplayState
         ? loadCodexParentReplayIndex(source.path, forkedFromId, forkReplayState.startedAtMs)
         : Promise.resolve(null)
+      // Parent lines this fork or helper copied in, counted for the session view.
+      let copiedItems = resume?.state.copiedItems ?? 0
       const loadParentReplay = async (): Promise<void> => {
         if (parentReplay !== undefined) return
         const index = await parentIndex()
@@ -1790,6 +1796,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         ...(client ? { client } : {}),
         ...(helperRun ? { helperRun } : {}),
         ...(helperRole ? { subagentTypes: [helperRole] } : {}),
+        ...(copiedItems > 0 ? { copiedItems } : {}),
       })
       const takePending = (call: ParsedProviderCall): void => {
         stepsOf.set(call, pendingToolSteps)
@@ -2464,6 +2471,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const isForkReplay = pastHistoryBoundary ? false
           : historyFromStart && typeof entry.ordinal === 'number' ? true
           : isCodexForkReplay(forkReplayState, entry.timestamp)
+        if (isForkReplay) copiedItems++
         const nativeEvent = nativeToolEvent(entry)
         // Codex builds of May 2026 follow each item_completed WebSearch with an
         // id-less web_search_call repeating its action: the same search.
@@ -2671,6 +2679,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(rolloutTitle !== undefined ? { rolloutTitle } : {}),
             ...(reviewerRollout ? { reviewerRollout } : {}),
             ...(historyFromStart ? { historyFromStart } : {}),
+            ...(copiedItems > 0 ? { copiedItems } : {}),
             ...(effortContext ? { effortBase } : {}),
             pendingSkills: [...pendingSkills],
             pendingUserMessage,
