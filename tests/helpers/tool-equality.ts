@@ -41,7 +41,8 @@ type Options = {
 }
 
 /// Compares the normal payload with the archive payload for every read of `toolReads`,
-/// numbers under the payload rule (`sameNumber`). An archive read that declines fails.
+/// numbers under the payload rule (`sameNumber`). An archive read that declines fails, and so does one
+/// where the tool fell back, or another tool for any reason but never having been built.
 export async function equalToolPayloads(tool: string, { day, days, now = Date.now(), aroundArchive = read => read(), fallback = false }: Options) {
   const reads = toolReads(tool, day, days)
   for (const { argv, period } of reads) {
@@ -54,7 +55,9 @@ export async function equalToolPayloads(tool: string, { day, days, now = Date.no
       const expected = rounded(await buildMenubarPayloadForRange(periodInfo, opts))
       const actual = await aroundArchive(() => withArchiveRead(() => buildMenubarPayloadForRange(periodInfo, opts), turnless(argv)))
       if ('reason' in actual) throw new Error(`archive read declined for ${label}: ${actual.reason}`)
-      if (actual.toolFallbacks && !fallback) throw new Error(`archive read fell back for ${label}: ${JSON.stringify(actual.toolFallbacks)}`)
+      // Another tool with no logs is never built and reads its own empty sessions, as a tool outside the set does.
+      const fellBack = Object.entries(actual.toolFallbacks ?? {}).filter(([name, reason]) => name === tool || reason !== 'tool-not-built')
+      if (fellBack.length && !fallback) throw new Error(`archive read fell back for ${label}: ${JSON.stringify(Object.fromEntries(fellBack))}`)
       expect(alignNumbers(expected, rounded(actual.value)), label).toEqual(expected)
     } finally {
       vi.useRealTimers()

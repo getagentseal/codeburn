@@ -532,7 +532,9 @@ the read notes why in `toolFallbacks`. A discovered source whose fingerprint
 differs from the stored entry declines the whole read, and the old path
 answers. A source the tool reparses at the same fingerprint (Antigravity's
 statusline events, a conversation that parsed empty) is read again, as the
-old path does. The background build steps each tool in the set after Claude.
+old path does. The background build steps each tool in the set after Claude,
+except a tool with no stored sessions and no sources in the archive: it stays
+never built, so a tool nobody uses costs a step nothing.
 The read puts each source's fingerprint in its tails, so the serve memo drops
 the answer once one of them changes.
 

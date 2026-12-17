@@ -154,9 +154,8 @@ it('answers all 28 reads for Copilot and for all from the archive with equal pay
   expect(keys.filter(key => key === 'row')).toHaveLength(7)
   expect(calls.reduce((sum, call) => sum + call.costUSD, 0)).toBeCloseTo(0.1056, 4)
   const tools = await build()
-  // Every tool in the set steps; the ones with no logs here commit nothing.
-  expect(tools.every(tool => tool.complete)).toBe(true)
-  expect(tools.filter(tool => ['antigravity', 'copilot'].includes(tool.name)).map(tool => tool.name)).toEqual(['antigravity', 'copilot'])
+  // Only a tool with logs steps; Antigravity has none here.
+  expect(tools.map(tool => [tool.name, tool.complete])).toEqual([['copilot', true]])
   // Two journals and the session store, each one cache entry.
   expect(tools.find(tool => tool.name === 'copilot')!.rowsWritten).toMatchObject({ status_turns: 3 })
   expect(ARCHIVED_TOOLS.has('copilot')).toBe(true)

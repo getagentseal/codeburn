@@ -5,7 +5,10 @@ import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 import type { ServedFixture } from './fixtures/served/index.js'
 
 // Tools whose reader keeps nothing outside its session cache entries, proven on each one's served fixture.
-const TOOLS = ['amp', 'command-code', 'mux', 'omp', 'openclaude', 'pi', 'qwen', 'zerostack'] as const
+const TOOLS = [
+  'amp', 'command-code', 'mux', 'omp', 'openclaude', 'pi', 'qwen', 'zerostack',
+  'cline', 'cline-cli', 'codebuff', 'codewhale', 'droid', 'dsh', 'ibm-bob', 'open-design',
+] as const
 
 // No reader may start a process or reach the network during the test.
 const reached = vi.hoisted(() => [] as string[])
@@ -158,3 +161,18 @@ for (const tool of TOOLS) {
     expect(await after.equalToolPayloads(tool, { day, days, now })).toBe(28)
   }, 240_000)
 }
+
+it('steps only the tools in the set that have logs or stored sources, so a tool never used costs a step nothing', async () => {
+  const m = await load('amp')
+  await m.loadPricing()
+  writeFileSync(file(), jsonl(prompt('a'), reply('a')))
+  expect((await m.buildArchive()).complete).toBe(true)
+  const { periodInfo, opts } = m.statusRequest(['--provider', 'all'], 'lifetime')
+  await m.buildMenubarPayloadForRange(periodInfo, opts)
+  expect((await m.buildArchivedTools()).map(result => result.name)).toEqual([])
+  for (const [name, value] of Object.entries(fixtures['amp']!(home()) ?? {})) vi.stubEnv(name, value)
+  const after = await load('amp')
+  after.clearSessionCache()
+  await after.buildMenubarPayloadForRange(periodInfo, opts)
+  expect((await after.buildArchivedTools()).map(result => result.name)).toEqual(['amp'])
+}, 240_000)
