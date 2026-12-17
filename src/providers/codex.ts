@@ -145,6 +145,9 @@ export function countUnifiedDiffLoc(diff: unknown): { added: number; removed: nu
 type CodexEntry = {
   type: string
   timestamp?: string
+  /// Paginated rollouts number every line; a helper's lines below its
+  /// session_meta `subagent_history_start_ordinal` are copied history.
+  ordinal?: number
   payload?: {
     type?: string
     id?: string
@@ -166,6 +169,10 @@ type CodexEntry = {
     /// `forked_from_id`.
     parent_thread_id?: string
     source?: { subagent?: { thread_spawn?: { parent_thread_id?: string } } }
+    /// session_meta: `paginated` when every line carries its ordinal.
+    history_mode?: string
+    /// session_meta of a helper: the ordinal of its first own line.
+    subagent_history_start_ordinal?: number
     model?: string
     name?: string
     /// function_call: the tool's namespace (`mcp__<server>__` for an MCP tool).
@@ -663,10 +670,18 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   const invocation = getRawInvocation(pHead) ?? getRawInvocation(timingTail)
   const payloadStart = getRawPayloadObjectStart(line)
 
+  const ordinalWindow = getRawObjectFieldWindow(line, 0, 'ordinal', 64)
+  const ordinal = ordinalWindow ? getRawJsonNumberField(ordinalWindow, 'ordinal') : undefined
+  const historyStartWindow = type === 'session_meta' ? getRawPayloadFieldWindow(line, 'subagent_history_start_ordinal', 128) : undefined
   const entry: CodexEntry = {
     type,
     timestamp: getRawJsonStringField(head, 'timestamp'),
+    ...(ordinal !== undefined ? { ordinal } : {}),
     payload: {
+      ...(type === 'session_meta' ? {
+        history_mode: payloadString('history_mode'),
+        subagent_history_start_ordinal: historyStartWindow ? getRawJsonNumberField(historyStartWindow, 'subagent_history_start_ordinal') : undefined,
+      } : {}),
       type: payloadType,
       id: compactId ?? (type === 'session_meta' ? payloadString('id') : undefined),
       role,
@@ -892,6 +907,11 @@ type CodexResumeState = {
   nativeToolEventIdentities?: string[]
   /// Web searches not yet priced on a call. Optional so older states decode.
   pendingWebSearches?: number
+  /// A paginated helper's copy boundary, whether a line at or past it has been
+  /// read, and whether the first turn still waits for its spawn prompt.
+  historyStartOrdinal?: number
+  historyBoundaryReached?: boolean
+  awaitSpawnPrompt?: boolean
   /// Optional so a resume state written before skills attribution existed still
   /// decodes (isResumeState does not require it); absent reads as "no skills".
   pendingSkills?: string[]
@@ -991,6 +1011,9 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && validPendingNativeToolEvents
     && (nativeToolEventIdentities === undefined || (Array.isArray(nativeToolEventIdentities) && nativeToolEventIdentities.every(id => typeof id === 'string')))
     && (v['pendingWebSearches'] === undefined || (typeof v['pendingWebSearches'] === 'number' && Number.isInteger(v['pendingWebSearches']) && v['pendingWebSearches'] >= 0))
+    && (v['historyStartOrdinal'] === undefined || (typeof v['historyStartOrdinal'] === 'number' && Number.isInteger(v['historyStartOrdinal'])))
+    && (v['historyBoundaryReached'] === undefined || typeof v['historyBoundaryReached'] === 'boolean')
+    && (v['awaitSpawnPrompt'] === undefined || typeof v['awaitSpawnPrompt'] === 'boolean')
     && typeof v['pendingUserMessage'] === 'string'
     && (v['pendingEstChars'] === undefined || typeof v['pendingEstChars'] === 'number')
     && (v['legacyTurnId'] === undefined || typeof v['legacyTurnId'] === 'string')
@@ -1050,6 +1073,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let parentReplay: Set<string> | null | undefined
       let parentNativeReplay: Set<string> | null | undefined
       let parentReplayAnchored = false
+      // Paginated helpers name where their own history starts. The field is
+      // used only once a line at or past it is read, so a file where it
+      // points past the end (older rollouts) keeps the timestamp rule.
+      let historyStartOrdinal: number | undefined = resume?.state.historyStartOrdinal
+      let historyBoundaryReached = resume?.state.historyBoundaryReached ?? false
+      let awaitSpawnPrompt = resume?.state.awaitSpawnPrompt ?? false
+      let sawSessionMeta = resume !== null
       const loadParentReplay = async (): Promise<void> => {
         if (parentReplay !== undefined) return
         const index = forkedFromId && forkReplayState
@@ -1419,6 +1449,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         })
         taskGeneratedTokens += billableOutputTokens('codex', outputTokens, reasoningTokens)
         turnHasCall = true
+        awaitSpawnPrompt = false
 
         pendingTools = []
         pendingToolSequence = []
@@ -1454,6 +1485,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         if (!entry) continue
 
         if (entry.type === 'session_meta') {
+          if (!sawSessionMeta) {
+            sawSessionMeta = true
+            const start = entry.payload?.subagent_history_start_ordinal
+            if (entry.payload?.history_mode === 'paginated' && typeof entry.ordinal === 'number'
+              && typeof start === 'number' && Number.isInteger(start) && start > entry.ordinal) {
+              historyStartOrdinal = start
+            }
+          }
           sessionId = entry.payload?.session_id ?? rolloutStem(basename(source.path))
           // `id` is the thread UUID a fork names in `forked_from_id` (older
           // rollouts carry only `id`). Dedup keys use it so a fork's replayed
@@ -1502,7 +1541,15 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           if (Number.isFinite(ctxAt)) taskActiveStartedAt = ctxAt
         }
 
-        const isForkReplay = isCodexForkReplay(forkReplayState, entry.timestamp)
+        // From the first line at or past a paginated helper's boundary on,
+        // every line is its own: the copy ended there, whatever the timestamps.
+        const pastHistoryBoundary = historyStartOrdinal !== undefined && typeof entry.ordinal === 'number' && entry.ordinal >= historyStartOrdinal
+        if (pastHistoryBoundary && !historyBoundaryReached) {
+          historyBoundaryReached = true
+          awaitSpawnPrompt = true
+          if (forkReplayState) forkReplayState = { ...forkReplayState, active: false }
+        }
+        const isForkReplay = pastHistoryBoundary ? false : isCodexForkReplay(forkReplayState, entry.timestamp)
         const nativeEvent = nativeToolEvent(entry)
         // Codex builds of May 2026 follow each item_completed WebSearch with an
         // id-less web_search_call repeating its action: the same search.
@@ -1653,6 +1700,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             pendingNativeToolEvents: pendingNativeToolEvents.map(event => ({ ...event })),
             nativeToolEventIdentities: [...nativeToolEventIdentities],
             ...(pendingWebSearches > 0 ? { pendingWebSearches } : {}),
+            ...(historyStartOrdinal !== undefined ? { historyStartOrdinal, historyBoundaryReached, awaitSpawnPrompt } : {}),
             pendingSkills: [...pendingSkills],
             pendingUserMessage,
             pendingEstChars,
@@ -1885,6 +1933,22 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           continue
         }
 
+        // The message that spawned the helper, right past its copy boundary,
+        // is its first turn's prompt unless the turn already has one.
+        if (awaitSpawnPrompt && entry.type === 'response_item' && entry.payload?.type === 'agent_message') {
+          awaitSpawnPrompt = false
+          const texts = normalizeContentBlocks(entry.payload.content)
+            .filter(c => c.type === 'input_text')
+            .map(c => c.text ?? '')
+            .filter(Boolean)
+          const prompt = codexPromptText(texts).slice(0, 500)
+          if (prompt && !turnHasCall && !turnPromptSeen) {
+            pendingUserMessage = prompt
+            turnPromptSeen = true
+          }
+          continue
+        }
+
         if (entry.type === 'response_item' && entry.payload?.type === 'message' && entry.payload?.role === 'user') {
           const texts = normalizeContentBlocks(entry.payload.content)
             .filter(c => c.type === 'input_text')
@@ -2004,6 +2068,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             estimateBasis.set(pendingTaskCalls.at(-1)!, { turn: legacyTurnId, chars: pendingEstChars })
             taskGeneratedTokens += estOutput
             turnHasCall = true
+            awaitSpawnPrompt = false
 
             pendingTools = []
             pendingToolSequence = []

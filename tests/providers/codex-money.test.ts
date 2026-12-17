@@ -302,3 +302,98 @@ describe('codex empty-counter records', () => {
   })
 })
 
+describe('codex copy boundary of paginated helper rollouts', () => {
+  const t0 = Date.UTC(2026, 9, 4, 10, 0, 0)
+  const ts = (ms: number) => new Date(t0 + ms).toISOString()
+  const line = (ordinal: number, obj: Record<string, unknown>) => JSON.stringify({ timestamp: obj['timestamp'] ?? ts(ordinal), ordinal, ...obj })
+  const parent = () => writeRollout('parent', [
+    meta('sess-p', {}, ts(0)), taskStarted('p1'), user('parent work'),
+    JSON.stringify({ type: 'token_usage_record', timestamp: ts(10), payload: { response_id: 'resp-parent', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0 } } }),
+    taskComplete('p1'),
+  ], '01')
+  // A helper whose own first call lands inside the copy's timestamp burst.
+  function helper(opts: { historyMode?: string; startOrdinal?: number; ordinals?: boolean } = {}): string[] {
+    const at = (ms: number) => ts(60_000 + ms)
+    const rows: Array<Record<string, unknown>> = [
+      { type: 'session_meta', timestamp: at(0), payload: {
+        id: 'thread-helper', session_id: 'sess-p', cwd: '/Users/test/proj', originator: 'codex_exec', model: 'gpt-5.5',
+        source: { subagent: { thread_spawn: { parent_thread_id: 'thread-sess-p' } } },
+        ...(opts.historyMode ? { history_mode: opts.historyMode } : {}),
+        ...(opts.startOrdinal !== undefined ? { subagent_history_start_ordinal: opts.startOrdinal } : {}),
+      } },
+      { type: 'response_item', timestamp: at(1), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'parent work' }] } },
+      { type: 'response_item', timestamp: at(2), payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'You are now a newly spawned child agent.' }] } },
+      { type: 'event_msg', timestamp: at(3), payload: { type: 'task_started', turn_id: 'h1' } },
+      { type: 'response_item', timestamp: at(4), payload: { type: 'agent_message', id: 'amsg-1', author: '/root', recipient: '/root/audit', content: [{ type: 'input_text', text: 'audit the parser' }] } },
+      { type: 'token_usage_record', timestamp: at(5), payload: { response_id: 'resp-helper', usage: { input_tokens: 2000, cached_input_tokens: 0, output_tokens: 200, reasoning_output_tokens: 0 } } },
+      { type: 'event_msg', timestamp: at(6), payload: { type: 'task_complete', turn_id: 'h1', duration_ms: 10 } },
+    ]
+    return rows.map((row, i) => opts.ordinals === false ? JSON.stringify(row) : line(i, row))
+  }
+  const helperCalls = (calls: ParsedProviderCall[]) => calls.filter(call => call.deduplicationKey.includes('resp-helper'))
+
+  it('counts the helper\'s own call inside the burst when the field points inside a paginated file', async () => {
+    await parent()
+    await writeRollout('helper', helper({ historyMode: 'paginated', startOrdinal: 3 }), '02')
+    const calls = await parseAll()
+    expect(helperCalls(calls)).toHaveLength(1)
+    expect(helperCalls(calls)[0]!.userMessage).toBe('audit the parser')
+    expect(calls.filter(call => call.deduplicationKey.includes('resp-parent'))).toHaveLength(1)
+  })
+
+  it('keeps the timestamp rule where the field points past the end, the file is not paginated, or lines carry no ordinal', async () => {
+    await parent()
+    const baseline = async (lines: string[], name: string) => {
+      await rm(join(tmpDir, 'sessions', '2026', '10', '02'), { recursive: true, force: true })
+      await writeRollout('helper', lines, '02')
+      return (await parseAll(join(tmpDir, `cache-${name}`))).map(call => [call.deduplicationKey, call.costUSD, call.userMessage])
+    }
+    const today = await baseline(helper({ ordinals: false }), 'today')
+    expect(today.some(([key]) => String(key).includes('resp-helper'))).toBe(false)
+    expect(await baseline(helper({ historyMode: 'paginated', startOrdinal: 7 }), 'past-end')).toEqual(today)
+    expect(await baseline(helper({ startOrdinal: 3 }), 'legacy')).toEqual(today)
+    expect(await baseline(helper({ historyMode: 'paginated', startOrdinal: 3, ordinals: false }), 'no-ordinals')).toEqual(today)
+  })
+
+  it('reads the boundary off oversized lines the way the full decoder does', async () => {
+    await parent()
+    const bulk = 'fixture bulk '.repeat(4_000)
+    const rows = helper({ historyMode: 'paginated', startOrdinal: 3 }).map((row, i) => {
+      if (i !== 0 && i !== 3) return row
+      const parsed = JSON.parse(row)
+      parsed.payload.note = bulk
+      return JSON.stringify(parsed)
+    })
+    expect(rows[0]!.length).toBeGreaterThan(32 * 1024)
+    await writeRollout('helper', rows, '02')
+    const calls = await parseAll()
+    expect(helperCalls(calls)).toHaveLength(1)
+    expect(helperCalls(calls)[0]!.userMessage).toBe('audit the parser')
+  })
+
+  it('leaves a later agent message out of a later turn\'s prompt', async () => {
+    await parent()
+    const rows = helper({ historyMode: 'paginated', startOrdinal: 3 })
+    const extra = [
+      line(7, { timestamp: ts(80_000), type: 'event_msg', payload: { type: 'task_started', turn_id: 'h2' } }),
+      line(8, { timestamp: ts(80_001), type: 'response_item', payload: { type: 'agent_message', id: 'amsg-2', author: '/root', recipient: '/root/audit', content: [{ type: 'input_text', text: 'status?' }] } }),
+      line(9, { timestamp: ts(80_002), type: 'token_usage_record', payload: { response_id: 'resp-helper-2', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } } }),
+    ]
+    await writeRollout('helper', [...rows, ...extra], '02')
+    const calls = helperCalls(await parseAll())
+    expect(calls.map(call => call.userMessage)).toEqual(['audit the parser', ''])
+  })
+
+  it('resumes an appended tail at the boundary with the spawn prompt a full parse gives', async () => {
+    await parent()
+    const rows = helper({ historyMode: 'paginated', startOrdinal: 3 })
+    const path = await writeRollout('helper', [...rows.slice(0, 4), line(4, { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'h0', duration_ms: 1 } }), line(5, { type: 'event_msg', payload: { type: 'task_started', turn_id: 'h1' } })], '02')
+    const warm = join(tmpDir, 'warm')
+    await parseAll(warm)
+    const reorder = (s: string, ordinal: number) => s.replace(/"ordinal":\d+/, `"ordinal":${ordinal}`)
+    await appendFile(path, [reorder(rows[4]!, 6), reorder(rows[5]!, 7), reorder(rows[6]!, 8)].join('\n') + '\n')
+    const resumed = await parseAll(warm)
+    expect(helperCalls(resumed)[0]?.userMessage).toBe('audit the parser')
+    expect(JSON.stringify(resumed)).toBe(JSON.stringify(await parseAll(join(tmpDir, 'cold'))))
+  })
+})
