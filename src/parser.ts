@@ -67,6 +67,7 @@ import {
   saveCache,
   sourcePathStatCandidates,
   fileTail,
+  fingerprintParts,
 } from './session-cache.js'
 import { acquireCacheRefreshLock, type RefreshLockHandle, type RefreshLockOutcome } from './cache-refresh-lock.js'
 import { classifyWslCachePath, isWslUncPath, refreshWslHomes, wslMode } from './wsl.js'
@@ -4471,14 +4472,20 @@ export async function parseProviderSources(
   const archived = archiveReads.getStore()
   if (archived?.toolSections.get(providerName) === diskCache) {
     if (movedSources) throw new ArchiveDeclined('source-changed')
-    sources.forEach((source, i) => {
+    const same = (a: FileFingerprint | null | undefined, b: FileFingerprint) =>
+      !!a && a.dev === b.dev && a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.sizeBytes === b.sizeBytes
+    for (const [i, source] of sources.entries()) {
+      // Each file the source's fingerprint reads, as a plain stat: a composite fingerprint (a database
+      // and its WAL, a Cline task's two files) never equals one file's stat.
+      const tails = fingerprintParts(source.path).map(path => [path, fileTail(path)] as const)
       const fp = sourceFingerprints[i]
-      if (!fp) return
-      // A virtual source (`<db>#...`, `<db>:<id>`) is held by the database it names and that database's WAL.
-      const database = existsSync(source.path) ? undefined : sourcePathStatCandidates(source.path).slice(1).find(path => existsSync(path))
-      if (database) for (const path of [database, database + '-wal']) archived.tails.set(path, fileTail(path))
-      else archived.tails.set(source.path, fp)
-    })
+      // The checks are taken after the fingerprint the read used: a source that moved in between declines,
+      // so no remembered answer holds one the read never saw.
+      if (fp && !(tails.length === 1 && tails[0]![0] === source.path && same(tails[0]![1], fp)) && !same(await fingerprintFile(source.path), fp)) {
+        throw new ArchiveDeclined('source-changed')
+      }
+      for (const [path, tail] of tails) archived.tails.set(path, tail)
+    }
     // The Cursor import replaces these tools' calls when a read serves them, so an answer holds only while it stays as read.
     if (replacedProviders().includes(providerName)) archived.tails.set(cursorImportPath(), fileTail(cursorImportPath()))
   }

@@ -1,5 +1,5 @@
 import { readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
-import { existsSync, readFileSync, statSync, unlinkSync } from 'fs'
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
 import { basename, dirname, join } from 'path'
 import { StringDecoder } from 'string_decoder'
@@ -3062,6 +3062,27 @@ export function fileTail(path: string): FileFingerprint {
   } catch {
     return ABSENT_FILE
   }
+}
+
+/// The plain files whose stats make up `fingerprintFile(filePath)`, mirroring its cases: a memo
+/// checks each with a plain stat, so it holds exactly while the fingerprint a read used would.
+export function fingerprintParts(filePath: string): string[] {
+  if (!existsSync(filePath)) {
+    // A virtual source (`<db>#...`, `<db>:<id>`) is held by the database it names and that database's WAL.
+    const database = sourcePathStatCandidates(filePath).slice(1).find(path => existsSync(path))
+    return database ? [database, database + '-wal'] : [filePath]
+  }
+  if (basename(filePath) === 'CURRENT' && basename(dirname(dirname(filePath))) === 'unified') {
+    const dir = dirname(filePath)
+    const journal = join(dir, 'journal')
+    let names: string[] = []
+    try { names = readdirSync(journal).filter(name => /^\d{16}\.jsonl$/.test(name)).sort() } catch {}
+    // The journal folder itself, so a segment added or removed shows.
+    return [filePath, join(dir, 'meta.json'), journal, ...names.map(name => join(journal, name))]
+  }
+  if (basename(filePath) === 'ui_messages.json') return [filePath, join(dirname(filePath), 'api_conversation_history.json')]
+  if (SQLITE_DB_PATH.test(filePath)) return [filePath, filePath + '-wal']
+  return [filePath]
 }
 
 // The on-disk paths a source path may resolve to, mirroring fingerprintFile's

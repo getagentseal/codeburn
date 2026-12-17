@@ -131,6 +131,23 @@ async function build({ buildArchive, buildArchivedTools, buildMenubarPayloadForR
   }
 }
 
+/// One archive read of the status shape the menu bar asks for, at the fixture's clock.
+async function archiveRead(m: Modules, provider: string, now: number) {
+  const argv = ['--provider', provider, '--no-optimize', '--no-timeline']
+  vi.useFakeTimers({ now, toFake: ['Date'] })
+  try {
+    const { periodInfo, opts } = m.statusRequest(argv, 'week')
+    m.clearSessionCache()
+    const result = await m.withArchiveRead(() => m.buildMenubarPayloadForRange(periodInfo, opts), m.turnless(argv))
+    if ('reason' in result) throw new Error(result.reason)
+    return result
+  } finally { vi.useRealTimers() }
+}
+
+/// An answer's file checks as the answer child sends them to the server: as JSON.
+const sent = <T extends { tails: Map<string, unknown> }>(answer: T): T =>
+  ({ ...answer, tails: new Map(JSON.parse(JSON.stringify([...answer.tails]))) })
+
 /// Every file and folder the fixture wrote, apart from the cache and Claude's logs; a folder can be a source too.
 function fixturePaths(dir = home()): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
@@ -155,9 +172,13 @@ for (const tool of TOOLS) {
     // The archive answered for the tool: no read loaded its own stored sessions.
     expect(loads).toBe(0)
     expect(reached).toEqual([])
+    // A remembered answer holds, once sent across from the answer child, while nothing changes.
+    const answers = [await archiveRead(m, tool, now), await archiveRead(m, 'all', now)].map(sent)
+    expect(answers.map(answer => m.unchangedTails(answer))).toEqual([true, true])
 
     const later = new Date(now + 60_000)
     for (const path of fixturePaths()) utimesSync(path, later, later)
+    expect(answers.map(answer => m.unchangedTails(answer))).toEqual([false, false])
     await expect(equalToolPayloads(tool, { day, days, now })).rejects.toThrow(/source-changed/)
   }, 240_000)
 
@@ -244,17 +265,7 @@ for (const tool of ['cursor', 'cursor-agent', 'grokbot'] as const) {
   it(`${tool}: a remembered answer drops once the Cursor import appears or changes, and reads equally with one`, async () => {
     const { m, now, day, days } = await logs(tool)
     await build(m, tool, now)
-    const argv = ['--provider', tool, '--no-optimize', '--no-timeline']
-    const read = async () => {
-      vi.useFakeTimers({ now, toFake: ['Date'] })
-      try {
-        const { periodInfo, opts } = m.statusRequest(argv, 'week')
-        m.clearSessionCache()
-        const result = await m.withArchiveRead(() => m.buildMenubarPayloadForRange(periodInfo, opts), m.turnless(argv))
-        if ('reason' in result) throw new Error(result.reason)
-        return result
-      } finally { vi.useRealTimers() }
-    }
+    const read = () => archiveRead(m, tool, now)
     const before = await read()
     expect(m.unchangedTails(before)).toBe(true)
     await m.importCursorCsvText(cursorExport(m, day), now)

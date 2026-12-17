@@ -558,12 +558,16 @@ statusline events, a conversation that parsed empty) is read again, as the
 old path does. The background build steps each tool in the set after Claude,
 except a tool with no stored sessions and no sources in the archive: it stays
 never built, so a tool nobody uses costs a step nothing.
-The read puts each source's fingerprint in its tails, so the serve memo drops
-the answer once one of them changes. A virtual source (`<db>#...`,
-`<db>:<id>`) is held by the database it names and that database's WAL. For
-Cursor, Cursor Agent and Grok Bot the read also holds the Cursor import file,
-which replaces their calls when a read serves them; a missing import holds
-while it stays missing.
+The read puts a plain stat of each file a source's fingerprint reads in its
+tails, so the serve memo drops the answer once one of them changes: a
+database and its WAL, a Cline task's `ui_messages.json` and its
+`api_conversation_history.json`, Vibe's `CURRENT` with its meta and journal.
+A virtual source (`<db>#...`, `<db>:<id>`) is held by the database it names
+and that database's WAL. A source that moved between its fingerprint and its
+tails declines the read. For Cursor, Cursor Agent and Grok Bot the read also
+holds the Cursor import file, which replaces their calls when a read serves
+them. A file missing at the read holds while it stays missing, recognised by
+value since the tails reach the server as JSON.
 
 ## Call origin
 
