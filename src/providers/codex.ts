@@ -1528,6 +1528,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // decodes in agreement instead of back-patching already-emitted calls.
       // Bounded by one task's calls; flushed at the next task_started and at EOF.
       let pendingTaskCalls: ParsedProviderCall[] = []
+      // Reviewer responses of the open task. They carry no prompt, and a turn
+      // takes the prompt of its first call, so they follow the task's own
+      // calls. Flushed with them; empty at every resume point.
+      let pendingReviewCalls: ParsedProviderCall[] = []
       // Null-info ping estimates. Measured usage later in the same turn and
       // task replaces all of them, so the turn is measured calls only.
       let pingEstimates: ParsedProviderCall[] = []
@@ -1925,8 +1929,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // Emit the previous task. If it never reached task_complete its timing
           // fields simply stay unset, matching the un-buffered behaviour.
           attachPendingNativeToolEvents(pendingTaskCalls.at(-1))
-          results.push(...pendingTaskCalls)
+          results.push(...pendingTaskCalls, ...pendingReviewCalls)
           pendingTaskCalls = []
+          pendingReviewCalls = []
           pingEstimates = []
           taskGeneratedTokens = 0
           taskToolIntervals = []
@@ -2301,7 +2306,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           seenKeys.add(dedupKey)
           const timestamp = entry.timestamp ?? ''
           const priced = priceCodexUsage(reviewModel, timestamp, usage, 'standard')
-          results.push({
+          pendingReviewCalls.push({
             provider: 'codex',
             model: reviewModel,
             ...priced,
@@ -2535,7 +2540,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
       // Flush the final task, which has no following task_started to trigger it.
       attachPendingNativeToolEvents(pendingTaskCalls.at(-1))
-      results.push(...pendingTaskCalls)
+      results.push(...pendingTaskCalls, ...pendingReviewCalls)
 
       // Offsets into decompressed text cannot pass the cache's raw-byte append
       // check, and a compressed rollout is never appended to anyway.

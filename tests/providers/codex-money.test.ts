@@ -488,6 +488,24 @@ describe('codex reviewer usage written into the parent rollout', () => {
     expect(own[0]!.userMessage).toBe('delete the build folder')
   })
 
+  it('keeps the turn\'s prompt on its first call when a reviewer response comes inside the turn', async () => {
+    // A turn takes the prompt of its first call, so the reviewer's prompt-less
+    // call must follow the turn's own calls.
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('delete the build folder'),
+      fnCall('exec_command'), reviewUsage('resp-review-1'), usage(), usage(), taskComplete('t1'),
+      taskStarted('t2'), user('now the cache'), reviewUsage('resp-review-2'), usage(),
+    ])
+    const calls = await parseAll()
+    expect(calls.map(call => [call.model, call.userMessage])).toEqual([
+      ['gpt-5.5', 'delete the build folder'], ['gpt-5.5', ''], ['gpt-5.4-mini', ''],
+      ['gpt-5.5', 'now the cache'], ['gpt-5.4-mini', ''],
+    ])
+    for (const turn of new Set(calls.map(call => call.turnId))) {
+      expect(calls.find(call => call.turnId === turn)!.userMessage).not.toBe('')
+    }
+  })
+
   it('counts a response the reviewer\'s own rollout also records once, in either file order', async () => {
     for (const [parentName, reviewName] of [['a', 'b'], ['b', 'a']]) {
       await rm(join(tmpDir, 'sessions'), { recursive: true, force: true })
