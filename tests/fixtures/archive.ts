@@ -65,7 +65,10 @@ export function reply(id?: string, output = 80, timestamp = '2026-04-10T09:01:00
   }
 }
 
+// Archives this old predate the step indexes over the columns these drop.
 export const downgradeSources = `
+  DROP INDEX IF EXISTS sources_listing;
+  DROP INDEX IF EXISTS sources_stateless;
   ALTER TABLE sources ADD COLUMN inode TEXT NOT NULL DEFAULT '';
   ALTER TABLE sources ADD COLUMN offset INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE sources ADD COLUMN size INTEGER NOT NULL DEFAULT 0;
@@ -87,7 +90,7 @@ export const dropDetail = [
     .flatMap(([table, columns]) => columnNames(columns).map(column => `ALTER TABLE ${table} DROP COLUMN ${column};`)),
 ].join(' ')
 
-export const dropOrigin = ['surface', 'entrypoint', 'service_tier', 'billing', 'billing_evidence', 'account']
+export const dropOrigin = 'DROP INDEX IF EXISTS calls_accounts; ' + ['surface', 'entrypoint', 'service_tier', 'billing', 'billing_evidence', 'account']
   .map(column => `ALTER TABLE calls DROP COLUMN ${column};`).join(' ')
 
 export function downgradeFrames(db: DatabaseSync, path: string) {

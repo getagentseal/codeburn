@@ -170,8 +170,7 @@ function unlinkQuietly(path: string) {
 function staleFrames(db: DatabaseSync) {
   const present = new Map<string, boolean>()
   const exists = (file: string) => present.get(file) ?? present.set(file, existsSync(file)).get(file)!
-  return db.prepare(`SELECT f.id, f.superseded, s.path, s.provider FROM frames f JOIN sources s ON s.id=f.source_id
-    WHERE f.superseded IN (0, 2) AND coalesce(f.metrics->>'$.redactedBy', f.filter_version) < ${currentFilter('s.provider')}`).all()
+  return db.prepare(staleFramesSql).all()
     .filter(row => row.superseded !== 0 || !exists(String(row.path)))
     .map(row => ({ id: Number(row.id), active: row.superseded === 0, provider: String(row.provider) }))
 }
@@ -193,6 +192,15 @@ export function redactStale(path: string): CompactResult | null {
 
 const currentFilter = (provider: string) =>
   `(CASE ${provider} ${adapters.map(adapter => `WHEN '${adapter.provider}' THEN ${adapter.filterVersion}`).join(' ')} END)`
+
+export const pendingSql = 'SELECT coalesce(sum(file_bytes), 0) AS n FROM frames WHERE superseded IN (1, 3)'
+export const bumpedSql = `SELECT 1 FROM frames f CROSS JOIN sources s ON s.id=f.source_id
+  WHERE f.superseded IN (1, 3) AND f.filter_version < ${currentFilter('s.provider')} LIMIT 1`
+
+// The bound under every provider's version lets the redactor index skip the frames already current.
+export const staleFramesSql = `SELECT f.id, f.superseded, s.path, s.provider FROM frames f CROSS JOIN sources s ON s.id=f.source_id
+  WHERE f.superseded IN (0, 2) AND coalesce(f.metrics->>'$.redactedBy', f.filter_version) < ${Math.max(...adapters.map(adapter => adapter.filterVersion))}
+    AND coalesce(f.metrics->>'$.redactedBy', f.filter_version) < ${currentFilter('s.provider')}`
 
 /**
  * Applies the current redactor to kept frames an older filter wrote: their lines, the
@@ -331,10 +339,9 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
     } finally {
       sharing.close()
     }
-    const pending = redactOnly ? 0 : Number(db.prepare('SELECT coalesce(sum(file_bytes), 0) AS n FROM frames WHERE superseded IN (1, 3)').get()!.n)
+    const pending = redactOnly ? 0 : Number(db.prepare(pendingSql).get()!.n)
     // Frames a newer filter replaced may hold lines an older redactor missed: they go at once.
-    const bumped = !!db.prepare(`SELECT 1 FROM frames f JOIN sources s ON s.id=f.source_id
-      WHERE f.superseded IN (1, 3) AND f.filter_version < ${currentFilter('s.provider')} LIMIT 1`).get()
+    const bumped = !!db.prepare(bumpedSql).get()
     const minimum = bumped ? 0 : minReclaimBytes
     let drop = new Set<number>()
     let reclaim = 0
