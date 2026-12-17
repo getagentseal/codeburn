@@ -534,8 +534,8 @@ session cache entries of one source from its stored lines. Served records do
 not carry the turn prompts and file facts a report classifies from, so the
 served adapter also stores every session cache entry whole, through the same
 redactor but untrimmed, as a `<tool>:entry:<path>` source (schema 20). A
-changed entry appends a frame, a dropped one appends a removal, and the last
-line is the entry. Where redaction changes how a prompt or a command
+changed entry replaces its frame, a dropped one is replaced by a removal, and
+the one live line is the entry. Where redaction changes how a prompt or a command
 classifies, the stored entry keeps the classifier's reading of the text before
 it, labels only (`classifierSignals` on the turn, `readShaped` on the
 command), never that text. An entry of a section whose entries outlive their

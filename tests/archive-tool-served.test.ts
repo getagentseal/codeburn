@@ -13,6 +13,7 @@ const TOOLS = [
   'devin', 'hermes', 'warp',
   'kimicode', 'quickdesk',
   'cursor', 'cursor-agent', 'grokbot',
+  'codex',
 ] as const
 
 // No reader may start a process or reach the network during the test.
