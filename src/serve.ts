@@ -718,6 +718,8 @@ export async function runArchiveAnswers(buildProgram: (shadow?: ShadowCapture) =
       } catch (error) {
         send({ id: message.id, output: error instanceof Error ? error.message : String(error), code: 1 })
       }
+      // This child is stopped by a signal, which runs no exit hook.
+      writeTripwire('answer-child')
     })
   })
   await new Promise(resolve => process.once('disconnect', resolve))

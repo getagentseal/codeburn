@@ -12,6 +12,7 @@ import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { getDateRange } from '../src/cli-date.js'
 import { archiveFixture, at, codexRollout, jsonl, menubarSessions, prompt, reply } from './fixtures/archive.js'
 import { alignNumbers, rounded, statusRequest } from './helpers/menubar-equality.js'
+import { configure, startServe } from './helpers/serve-client.js'
 
 // Every way an answer used to leave the archive for the old path, found with:
 //   grep -n "shadow.read = { reason" src/main.ts                         7 route declines (status)
@@ -252,6 +253,37 @@ describe('a live tool', () => {
     expect(fetches.mock.calls.length).toBe(2 * oldFetches)
     expect(tripwireCounts()).toMatchObject({ oldParse: { answer: 0 }, liveSource: { 'vercel-gateway': expect.any(Number) } })
   }, 120_000)
+})
+
+describe('a serve helper in notebook-only', () => {
+  const file = archiveFixture()
+
+  it('answers today, other periods and other commands from the notebook, set from config.json alone', async () => {
+    writeFileSync(file('a'), jsonl(prompt('a1', at(3, 9)), reply('a1', 30, at(3, 10)), prompt('a2', at(0, 0, 1)), reply('a2', 20, at(0, 0, 2))))
+    const requests = [
+      ['status', '--format', 'menubar-json', '--period', 'today', '--provider', 'all', '--no-timeline', '--no-optimize'],
+      ['status', '--format', 'menubar-json', '--period', 'week', '--provider', 'all', '--no-timeline', '--no-optimize'],
+      ['status', '--format', 'menubar-json', '--period', 'month', '--no-optimize'],
+      ['models', '--format', 'json', '--period', 'all'],
+    ]
+    const answers = async (env: Record<string, string>) => {
+      const serve = await startServe(env)
+      const out = []
+      for (const args of requests) out.push(rounded((await serve.request(args)).output))
+      await serve.close()
+      return out
+    }
+    const old = await answers({ CODEBURN_CACHE_DIR: join(process.env.HOME!, 'old-cache') })
+    const tripwire = join(process.env.HOME!, 'tripwire.jsonl')
+    configure({ experimentalArchiveOnly: true })
+    const only = await answers({ CODEBURN_TRIPWIRE_FILE: tripwire })
+    expect(only).toEqual(old)
+    const lines = readFileSync(tripwire, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    const last = new Map(lines.map(line => [line.pid, line]))
+    expect([...last.values()].map(line => line.role).sort()).toEqual(['answer-child', 'serve'])
+    for (const line of last.values()) expect(line, line.role).toMatchObject({ only: true, oldParse: { answer: 0 } })
+    expect([...last.values()].reduce((sum, line) => sum + line.answered, 0)).toBeGreaterThanOrEqual(requests.length)
+  }, 300_000)
 })
 
 describe('serve', () => {

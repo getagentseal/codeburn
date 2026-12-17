@@ -434,7 +434,7 @@ read as the old path does (`LIVE_TOOLS`). Prices load as the old path loads
 them. The sampler compares nothing, and no cold first paint or today load runs.
 
 `CODEBURN_TRIPWIRE_FILE=<path>` makes each process append its counts as one
-JSON line at exit, and `serve` after every reply: `oldParse.answer` (must be 0),
+JSON line at exit, and `serve` and its answer child after every reply: `oldParse.answer` (must be 0),
 `oldParse.build` with `feed` per tool (reads that bring stored sessions up to
 the logs for a step), `rawSource` per caller (`fs-utils.ts` readers that read
 logs themselves), `liveSource`, `declines`, `steps`, `answered` and `errors`.
