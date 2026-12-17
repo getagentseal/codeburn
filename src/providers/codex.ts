@@ -1372,9 +1372,11 @@ type CodexResumeState = {
   /// The boundary decides copied lines from the first line on (Codex 0.156+
   /// helpers, whose meta line comes first). Optional so older states decode.
   historyFromStart?: boolean
-  /// Parent lines a fork copied in, for the session view. Optional so older
+  /// Parent lines a fork copied in, for the session view, and whether the
+  /// copy check was still undecided when that read ended. Optional so older
   /// states decode.
   copiedItems?: number
+  copyUndecided?: boolean
   /// Level the latest turn_context recorded, which a successful compaction
   /// restores after a mid-turn update. Optional so older states decode.
   effortBase?: string | null
@@ -1497,6 +1499,7 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && (v['reviewerRollout'] === undefined || typeof v['reviewerRollout'] === 'boolean')
     && (v['historyFromStart'] === undefined || typeof v['historyFromStart'] === 'boolean')
     && (v['copiedItems'] === undefined || (typeof v['copiedItems'] === 'number' && Number.isInteger(v['copiedItems']) && v['copiedItems'] >= 0))
+    && (v['copyUndecided'] === undefined || typeof v['copyUndecided'] === 'boolean')
     && (v['effortBase'] === undefined || v['effortBase'] === null || typeof v['effortBase'] === 'string')
     && typeof v['pendingUserMessage'] === 'string'
     && (v['pendingEstChars'] === undefined || typeof v['pendingEstChars'] === 'number')
@@ -1640,8 +1643,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         : Promise.resolve(null)
       // Parent lines this fork or helper copied in, counted for the session view.
       let copiedItems = resume?.state.copiedItems ?? 0
-      // The copy check could not decide yet (the file ended inside the burst):
-      // the count is not kept for the next read, which counts afresh.
+      // The copy check could not decide yet (the file ended inside the burst).
+      // The next read asks it again, for the count only.
       let copyUndecided = false
       const loadParentReplay = async (): Promise<void> => {
         if (parentReplay !== undefined) return
@@ -2337,6 +2340,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // the readSessionFile cap or push V8 toward its 512 MB string limit
       // after split('\n'). readSessionLines streams raw buffers and hands
       // huge lines to the compact parser without full string conversion.
+      // A count kept while the copy check was undecided: the file may tell now.
+      // A burst that turns out to be the helper's own copied nothing.
+      if (resume?.state.copyUndecided && forkReplayState && copiedItems > 0) {
+        const { startedAtMs } = forkReplayState
+        let undecided = false
+        if (!await codexBurstIsCopy(source.path, threadId, { startedAtMs, lastReplayAtMs: startedAtMs, active: true }, parentIndex, () => { undecided = true })) copiedItems = 0
+        copyUndecided = undecided
+      }
       for await (const rawLine of readSessionLines(source.path, undefined, {
         largeLineAsBuffer: true,
         byteOffsetTracker: tracker,
@@ -2682,7 +2693,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(rolloutTitle !== undefined ? { rolloutTitle } : {}),
             ...(reviewerRollout ? { reviewerRollout } : {}),
             ...(historyFromStart ? { historyFromStart } : {}),
-            ...(copiedItems > 0 && !copyUndecided ? { copiedItems } : {}),
+            ...(copiedItems > 0 ? { copiedItems } : {}),
+            ...(copiedItems > 0 && copyUndecided ? { copyUndecided } : {}),
             ...(effortContext ? { effortBase } : {}),
             pendingSkills: [...pendingSkills],
             pendingUserMessage,

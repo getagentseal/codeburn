@@ -392,6 +392,28 @@ describe('codex session view', () => {
     expect(foldedSessionRows(await parseAllSessions(undefined, 'codex')).map(r => r.sessionId).sort()).toEqual([FORK, SID].sort())
   })
 
+  it('asks the copy check again after a read that ended inside an undecided burst, so a resumed read counts as a full one', async () => {
+    const FORK = '019e0a1b-2c3d-7e4f-8a5b-000000000f1f'
+    for (const [resp, copied] of [['resp-1', 5], ['resp-own', undefined]] as const) {
+      await rm(root, { recursive: true, force: true })
+      clearSessionCache()
+      clearCodexMemCaches()
+      await writeRollout(SID, parent())
+      // A build before 0.156: the copy check reads the burst.
+      const head = [meta(100, { id: FORK, session_id: FORK, forked_from_id: SID, cli_version: '0.150.0' }), user(100.2, 'fix login please'), assistant(100.3, 'on it'), taskComplete(100.35, 'f0'), taskStarted(100.36, 'f1')]
+      await writeRollout(FORK, head)
+      await reported(FORK)
+      await writeRollout(FORK, [...head, usage(100.4, resp, 12_000, 10_000, 400), user(111, 'go on'), usage(112, 'resp-f1', 3_000, 0, 50), taskComplete(113, 'f1')])
+      const resumed = await view(FORK)
+      await rm(join(root, 'cache'), { recursive: true, force: true })
+      clearSessionCache()
+      clearCodexMemCaches()
+      const cold = await view(FORK)
+      expect([resumed.copiedItems, cold.copiedItems]).toEqual([copied, copied])
+      expect(resumed.cost).toBeCloseTo(cold.cost, 12)
+    }
+  })
+
   it('shows a failed shell step as an error with its exit code, and each step for the time it ran', async () => {
     await writeRollout('a', [
       meta(0),
