@@ -136,6 +136,10 @@ export type ParsedProviderCall = {
   // label, or a cut of an exec run's first prompt), on its first call. It
   // becomes the session's title and is never stored on a cached call.
   sessionTitle?: string
+  // Codex fork or helper rollouts: the number of parent lines copied in, never their text.
+  copiedItems?: number
+  // Codex: a reviewer's (guardian's) response, in its own rollout or its parent's.
+  reviewer?: boolean
   // Copilot session-store billing metadata. total_nano_aiu is the request's
   // charged AI-credit amount in nano-AIU (1e9 nano-AIU = 1 credit = $0.01);
   // plan math sums finite nanoAiu. request_multiplier stays capture-only

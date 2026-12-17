@@ -1899,8 +1899,9 @@ button.pcmp-row-on { background: rgba(128, 128, 128, 0.18); }
 .sv-ag-head .ti span, .sv-ag-task { overflow: hidden; color: var(--mut); font-size: var(--fs-meta); text-overflow: ellipsis; white-space: nowrap; }
 .sv-pill.running { color: var(--ok); }
 .sv-pill.stopped { color: var(--mut); }
-.sv-ag-task, .sv-ag-stats { margin: 0; }
+.sv-ag-task, .sv-ag-stats, .sv-ag-copied { margin: 0; }
 .sv-ag-stats { font-size: var(--fs-meta); }
+.sv-ag-copied { color: var(--mut); font-size: var(--fs-meta); }
 .sv-ag .sv-td { padding: var(--sp-3) 0 0; }
 .sv-lc { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1.2fr); column-gap: var(--sp-3); margin: var(--sp-1) 0 0; padding: 0; list-style: none; }
 .sv-lc::before { content: ''; position: absolute; top: 4px; right: 0; left: 4px; height: 1px; background: var(--bar); }

@@ -1372,6 +1372,11 @@ type CodexResumeState = {
   /// The boundary decides copied lines from the first line on (Codex 0.156+
   /// helpers, whose meta line comes first). Optional so older states decode.
   historyFromStart?: boolean
+  /// Parent lines a fork copied in, for the session view, and whether the
+  /// copy check was still undecided when that read ended. Optional so older
+  /// states decode.
+  copiedItems?: number
+  copyUndecided?: boolean
   /// Level the latest turn_context recorded, which a successful compaction
   /// restores after a mid-turn update. Optional so older states decode.
   effortBase?: string | null
@@ -1493,6 +1498,8 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && (v['rolloutTitle'] === undefined || (!!v['rolloutTitle'] && typeof v['rolloutTitle'] === 'object'))
     && (v['reviewerRollout'] === undefined || typeof v['reviewerRollout'] === 'boolean')
     && (v['historyFromStart'] === undefined || typeof v['historyFromStart'] === 'boolean')
+    && (v['copiedItems'] === undefined || (typeof v['copiedItems'] === 'number' && Number.isInteger(v['copiedItems']) && v['copiedItems'] >= 0))
+    && (v['copyUndecided'] === undefined || typeof v['copyUndecided'] === 'boolean')
     && (v['effortBase'] === undefined || v['effortBase'] === null || typeof v['effortBase'] === 'string')
     && typeof v['pendingUserMessage'] === 'string'
     && (v['pendingEstChars'] === undefined || typeof v['pendingEstChars'] === 'number')
@@ -1634,6 +1641,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       const parentIndex = (): Promise<CodexParentReplayIndex | null> => parentIndexLoad ??= forkedFromId && forkReplayState
         ? loadCodexParentReplayIndex(source.path, forkedFromId, forkReplayState.startedAtMs)
         : Promise.resolve(null)
+      // Parent lines this fork or helper copied in, counted for the session view.
+      let copiedItems = resume?.state.copiedItems ?? 0
+      // The copy check could not decide yet (the file ended inside the burst).
+      // The next read asks it again, for the count only.
+      let copyUndecided = false
       const loadParentReplay = async (): Promise<void> => {
         if (parentReplay !== undefined) return
         const index = await parentIndex()
@@ -1790,6 +1802,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         ...(client ? { client } : {}),
         ...(helperRun ? { helperRun } : {}),
         ...(helperRole ? { subagentTypes: [helperRole] } : {}),
+        ...(copiedItems > 0 ? { copiedItems } : {}),
+        ...(reviewerRollout ? { reviewer: true } : {}),
       })
       const takePending = (call: ParsedProviderCall): void => {
         stepsOf.set(call, pendingToolSteps)
@@ -2327,6 +2341,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // the readSessionFile cap or push V8 toward its 512 MB string limit
       // after split('\n'). readSessionLines streams raw buffers and hands
       // huge lines to the compact parser without full string conversion.
+      // A count kept while the copy check was undecided: the file may tell now.
+      // A burst that turns out to be the helper's own copied nothing.
+      if (resume?.state.copyUndecided && forkReplayState && copiedItems > 0) {
+        const { startedAtMs } = forkReplayState
+        let undecided = false
+        if (!await codexBurstIsCopy(source.path, threadId, { startedAtMs, lastReplayAtMs: startedAtMs, active: true }, parentIndex, () => { undecided = true })) copiedItems = 0
+        copyUndecided = undecided
+      }
       for await (const rawLine of readSessionLines(source.path, undefined, {
         largeLineAsBuffer: true,
         byteOffsetTracker: tracker,
@@ -2353,7 +2375,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             || entry.payload?.parent_thread_id
             || entry.payload?.source?.subagent?.thread_spawn?.parent_thread_id
             || (entry.payload?.id ?? entry.payload?.session_id ?? keySessionId)
-          if (sawSessionMeta && metaThreadId && metaThreadId !== threadId) continue
+          if (sawSessionMeta && metaThreadId && metaThreadId !== threadId) {
+            copiedItems++
+            continue
+          }
           if (!sawSessionMeta) {
             sawSessionMeta = true
             const start = entry.payload?.subagent_history_start_ordinal
@@ -2425,7 +2450,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             // it; otherwise the burst is a copy only if it opens like one.
             // Read once, at the rollout's own first line.
             if (forkReplayState && firstEntry && !historyFromStart && entry.payload?.history_base == null
-              && !await codexBurstIsCopy(source.path, threadId, forkReplayState, parentIndex)) {
+              && !await codexBurstIsCopy(source.path, threadId, forkReplayState, parentIndex, () => { copyUndecided = true })) {
               forkReplayState = { ...forkReplayState, active: false }
             }
             // Byte identity only collapses consecutive records inside one
@@ -2464,6 +2489,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const isForkReplay = pastHistoryBoundary ? false
           : historyFromStart && typeof entry.ordinal === 'number' ? true
           : isCodexForkReplay(forkReplayState, entry.timestamp)
+        if (isForkReplay) copiedItems++
         const nativeEvent = nativeToolEvent(entry)
         // Codex builds of May 2026 follow each item_completed WebSearch with an
         // id-less web_search_call repeating its action: the same search.
@@ -2671,6 +2697,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(rolloutTitle !== undefined ? { rolloutTitle } : {}),
             ...(reviewerRollout ? { reviewerRollout } : {}),
             ...(historyFromStart ? { historyFromStart } : {}),
+            ...(copiedItems > 0 ? { copiedItems } : {}),
+            ...(copiedItems > 0 && copyUndecided ? { copyUndecided } : {}),
             ...(effortContext ? { effortBase } : {}),
             pendingSkills: [...pendingSkills],
             pendingUserMessage,
@@ -3078,6 +3106,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(sessionCwd ? { projectPath: sessionCwd, workingDirectory: sessionCwd } : {}),
             ...(gitBranch ? { gitBranch } : {}),
             ...(client ? { client } : {}),
+            reviewer: true,
           })
           continue
         }
@@ -3433,6 +3462,10 @@ export function createCodexProvider(
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
       return createParser(source, seenKeys)
+    },
+
+    async sessionView(session, stored) {
+      return (await import('./codex-session-view.js')).codexSessionWhy(session, stored)
     },
   }
 }

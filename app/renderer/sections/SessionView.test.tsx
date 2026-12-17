@@ -255,6 +255,23 @@ describe('SessionView agents', () => {
     expect(card(td, 'agent-k1').querySelector('.sv-ag-stats')).toHaveTextContent('1m 02s · 3 requests · 1 tool call · 47.9K in · 2K out · $0.30')
   })
 
+  it('says how much parent history a helper copied in, and nothing for one without a count', async () => {
+    getSessionWhy.mockResolvedValue({ ...agentsPayload, turns: agentsPayload.turns.map(t => ({ ...t, helpers: t.helpers.map(h => h.id === 'agent-k2' ? { ...h, copiedItems: 12 } : h) })) })
+    const { container } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)
+    await screen.findByText('Slowest request')
+    await userEvent.setup().click(within(container.querySelector('#sv-turn-6')!).getByRole('tab', { name: 'Agents' }))
+    const td = container.querySelector('#sv-turn-6 .sv-td')!
+    expect(card(td, 'agent-k2').querySelector('.sv-ag-copied')).toHaveTextContent('Copied 12 items of parent history (not counted)')
+    expect(card(td, 'agent-k1').querySelector('.sv-ag-copied')).toBeNull()
+  })
+
+  it('names the session a fork came from and how much it copied, and nothing for a session that is no fork', async () => {
+    getSessionWhy.mockResolvedValue({ ...agentsPayload, forkedFrom: '019e0a1b-2c3d-7e4f-8a5b-6c7d8e9f0a1b', copiedItems: 3 })
+    const { container } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)
+    await screen.findByText('Slowest request')
+    expect(texts(container, '.sv-verdict .sv-note').filter(x => /Forked|Copied/.test(x ?? ''))).toEqual(['Forked from session 019e0a1b', 'Copied 3 items of parent history (not counted)'])
+  })
+
   it('draws each helper lifecycle with the elapsed offset and the detail of every stage', async () => {
     const { td } = await openAgents()
     const k1 = card(td, 'agent-k1')
@@ -357,9 +374,18 @@ describe('SessionView story', () => {
 describe('SessionView', () => {
   it('opens only for Claude Code main sessions', () => {
     expect(hasSessionView(row)).toBe(true)
-    expect(hasSessionView({ ...row, provider: 'codex' })).toBe(false)
+    expect(hasSessionView({ ...row, provider: 'cursor' })).toBe(false)
     expect(hasSessionView({ ...row, sessionId: 'agent-a1b2c3' })).toBe(false)
     expect(hasSessionView({ ...row, isSidechain: true })).toBe(false)
+  })
+
+  it('opens a Codex session by its id, or by the rollout name an older Codex names it with', () => {
+    const codex = { ...row, provider: 'codex' }
+    expect(hasSessionView(codex)).toBe(true)
+    expect(hasSessionView({ ...codex, sessionId: `rollout-2026-10-01T10-00-00-${SID}` })).toBe(true)
+    expect(hasSessionView({ ...codex, isSidechain: true })).toBe(false)
+    expect(hasSessionView({ ...codex, sessionId: 'codex-session-1' })).toBe(false)
+    expect(hasSessionView({ ...codex, sessionId: `rollout-2026-10-01T10-00-00-${SID}`, provider: 'claude' })).toBe(false)
   })
 
   it('opens an Antigravity session under the same conditions as a Claude Code one', () => {

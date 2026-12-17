@@ -16,11 +16,15 @@ import { codeburn, normalizeCliError } from '../lib/ipc'
 import { added, at, context, formatStepDuration, type ModelStep, offset, type Request, requestsOf, span, storyMarkdown, storyOf, type StoryKind, tookOf, type ToolRef, toolName } from '../lib/story'
 import type { CliError, SessionDrillRow, SessionWhy, WhyAgent, WhyFinding, WhyParts, WhyPrWork, WhyStep, WhyTokens, WhyTurn } from '../lib/types'
 
-/** Claude Code main sessions are `<uuid>.jsonl`, Antigravity conversations `<uuid>.db` and Copilot CLI sessions `<uuid>/events.jsonl`; `--why` resolves those. */
+/** Claude Code main sessions are `<uuid>.jsonl`, Antigravity conversations `<uuid>.db`, Copilot CLI sessions `<uuid>/events.jsonl` and Codex sessions their session id; `--why` resolves those. */
 const CLAUDE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** An older Codex rollout records no session id, so its file name is the id. */
+const CODEX_ROLLOUT_ID = /^rollout-[0-9T:-]+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function hasSessionView(row: SessionDrillRow): boolean {
-  return (row.provider === 'claude' || row.provider === 'antigravity' || row.provider === 'copilot') && !row.isSidechain && CLAUDE_SESSION_ID.test(row.sessionId)
+  if (row.isSidechain) return false
+  if (row.provider === 'codex') return CLAUDE_SESSION_ID.test(row.sessionId) || CODEX_ROLLOUT_ID.test(row.sessionId)
+  return (row.provider === 'claude' || row.provider === 'antigravity' || row.provider === 'copilot') && CLAUDE_SESSION_ID.test(row.sessionId)
 }
 
 const FINDINGS_SHOWN = 5
@@ -598,6 +602,7 @@ function AgentsView({ turn, why, seg }: { turn: WhyTurn; why: SessionWhy; seg: R
           </div>
           {h.task && <p className="sv-ag-task">{h.task}</p>}
           <p className="sv-ag-stats">{statsLine(tookOf(h), h.requests, h.toolCalls, h.tokens, h.cost)}</p>
+          {h.copiedItems ? <p className="sv-ag-copied">{plural('sessions.why.copied', h.copiedItems)}</p> : null}
           <Lifecycle h={h} />
           {open === h.id && (
             <TurnDetail
@@ -804,6 +809,8 @@ export function SessionView({ row, filters, medianCost, onBack }: {
         </div>
         {Math.abs(why.cost + why.helperCost - row.cost) > 0.005 && <p className="sv-note">{t('sessions.why.periodNote', { amount: formatUsd(row.cost) })}</p>}
         <p className="sv-lead">{verdict(why)}</p>
+        {why.forkedFrom ? <p className="sv-note">{t('sessions.why.forkedFrom', { id: why.forkedFrom.slice(0, 8) })}</p> : null}
+        {why.copiedItems ? <p className="sv-note">{plural('sessions.why.copied', why.copiedItems)}</p> : null}
         <div className="sv-kpis">
           <span><b>{why.turns.length}</b> {t(`sessions.why.kpi.prompts.${why.turns.length === 1 ? 'one' : 'other'}`)}{why.turns.length !== ownTurns && <small className="sv-kpi-note">{t('sessions.why.kpi.promptsNote', { turns: ownTurns })}</small>}</span>
           <span><b>{why.calls}</b> {t(`sessions.why.kpi.calls.${why.calls === 1 ? 'one' : 'other'}`)}</span>
