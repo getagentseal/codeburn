@@ -267,8 +267,13 @@ export async function loadCodexParentReplayIndex(forkPath: string, parentId: str
     cached = { sig, records: readParentReplayRecords(path) }
     parentReplayRecords.set(path, cached)
   }
+  // A parent with no usage record at all (empty, only its start line: an
+  // interrupted copy, a crash, a truncated sync) tells nothing about what the
+  // child copied, possibly from further up the chain: unknown, not empty.
+  const all = await cached.records
+  if (!all.some(([, id]) => !id.startsWith('native:'))) return null
   // Records the parent wrote after the fork were never copied into it.
-  const records = (await cached.records).filter(([at]) => !(at > forkedAtMs))
+  const records = all.filter(([at]) => !(at > forkedAtMs))
   return {
     usageIdentities: new Set(records.map(([, id]) => id).filter(id => !id.startsWith('native:'))),
     nativeIdentities: new Set(records.map(([, id]) => id).filter(id => id.startsWith('native:'))),

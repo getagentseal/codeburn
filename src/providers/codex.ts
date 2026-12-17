@@ -883,12 +883,12 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
 /// opens with the parent's session_meta line (newer builds) or with the
 /// parent's own records: the first usage record of the burst is one the
 /// parent file holds. A burst with no usage record copied nothing that is
-/// priced. A parent with no usage record before the child started had none to
-/// copy, so the burst is the child's own. Where the parent is missing (it may
-/// have been deleted after the child copied it, and its own parent may still
-/// be counted), cannot be read now, or the file ends inside the burst, there
-/// is nothing to tell by, and the burst stays a copy as before: an undercount
-/// at worst, never a double count.
+/// priced. A parent with usage records, none before the child started, had
+/// none to copy, so the burst is the child's own. Where the parent holds no
+/// usage record at all, is missing (it may have been deleted after the child
+/// copied it, and its own parent may still be counted), cannot be read now,
+/// or the file ends inside the burst, there is nothing to tell by, and the
+/// burst stays a copy as before: an undercount at worst, never a double count.
 async function codexBurstIsCopy(path: string, threadId: string, state: CodexForkReplayState, parentIndex: () => Promise<CodexParentReplayIndex | null>): Promise<boolean> {
   const burst = { ...state }
   let sawMeta = false

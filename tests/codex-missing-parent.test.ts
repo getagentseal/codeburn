@@ -104,6 +104,21 @@ describe('the missing middle of a fork chain', () => {
     expect(perSession(await parseAllSessions(undefined, 'codex'))).toEqual({ [G]: 1500, [C]: 300 })
   })
 
+  for (const [name, parentRows] of [['holds only its start line', [meta(P, '2026-05-04T09:00:00.000Z', G)]], ['is empty', []]] as const) {
+    it(`counts the grandparent once when the parent ${name}`, async () => {
+      await mkdir(dir, { recursive: true }); await mkdir(CACHE_DIR, { recursive: true })
+      await write(`08-00-00-${G}`, [meta(G, '2026-05-04T08:00:00.000Z'), tokens('2026-05-04T08:00:05.000Z', 1000, 1000), tokens('2026-05-04T08:00:30.000Z', 500, 1500)])
+      await writeFile(join(dir, `rollout-2026-05-04T09-00-00-${P}.jsonl`), parentRows.map(row => row + '\n').join(''))
+      await write(`10-00-00-${C}`, [
+        meta(C, '2026-05-04T10:00:00.000Z', P),
+        tokens('2026-05-04T10:00:00.005Z', 1000, 1000), tokens('2026-05-04T10:00:00.006Z', 500, 1500), tokens('2026-05-04T10:00:00.007Z', 700, 2200),
+        tokens('2026-05-04T10:00:30.000Z', 300, 2500),
+      ])
+      freshProcess()
+      expect(perSession(await parseAllSessions(undefined, 'codex'))).toMatchObject({ [G]: 1500, [C]: 300 })
+    })
+  }
+
   it('counts neither copy of two children of one missing parent', async () => {
     await mkdir(dir, { recursive: true }); await mkdir(CACHE_DIR, { recursive: true })
     for (const [id, own] of [[C, 300], [C2, 400]] as const) await write(`10-00-0${own / 100}-${id}`, [
