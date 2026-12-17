@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, it, vi } from 'vitest'
@@ -137,10 +137,16 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(readFileSync(reads, 'utf8')).toBe(String(offset))
     appendFileSync(file(), jsonl(reply('third', 3, now)))
     expect((await request()).calls).toBe(3)
+    // What the helper's change number reads, before and after the commit, for a failure message.
+    const stamp = () => ['', '-wal'].map(suffix => {
+      const stat = statSync(archivePath() + suffix, { bigint: true, throwIfNoEntry: false })
+      return stat ? `${suffix || 'db'} ${stat.dev}:${stat.ino}:${stat.size}:${stat.ctimeNs}:${stat.mtimeNs}` : `${suffix} none`
+    }).join(' ')
+    const stampBefore = stamp()
     await buildArchive()
     const committed = await request()
     expect(committed.calls).toBe(3)
-    expect(committed.queries).toContain('s')
+    expect(committed.queries, `before ${stampBefore}\nafter  ${stamp()}`).toContain('s')
     expect(await request()).toEqual({ ...committed, queries: '' })
     const db = openSqlite(archivePath(), false)
     try { db.exec("UPDATE state SET derivation_key='stale'") } finally { db.close() }

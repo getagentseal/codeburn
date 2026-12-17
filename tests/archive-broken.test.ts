@@ -13,6 +13,7 @@ import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
 import { archiveFixture, cli, jsonl, prompt, reply } from './fixtures/archive.js'
 import { expectClean } from './helpers/archive-checks.js'
 import { configure, menubarArgs, startServe } from './helpers/serve-client.js'
+import { buildTrace, buildTraceEnv } from './helpers/build-trace.js'
 
 const file = archiveFixture()
 
@@ -77,7 +78,7 @@ it.each(Object.keys(breaks))('answers from the old path over %s, then sets it as
 
   // What the same requests cost with the archive switched off.
   const timed = async (env: NodeJS.ProcessEnv) => {
-    const serve = await startServe(env)
+    const serve = await startServe({ ...env, ...buildTraceEnv() })
     const times: number[] = []
     try {
       for (const period of periods) {
@@ -99,12 +100,13 @@ it.each(Object.keys(breaks))('answers from the old path over %s, then sets it as
 
   // The logs grow, as they do between steps.
   appendFileSync(file('a'), jsonl(prompt('late', new Date().toISOString()), reply('late', 9, new Date().toISOString())))
-  const serve = await startServe()
+  const serve = await startServe(buildTraceEnv())
   try {
     // The step runs in a child through tsx, which a loaded Windows runner can take most of a minute to start and finish.
     await vi.waitFor(async () => {
       const last = readShadowStatus().lastBuild
-      expect(last && last.time > since && last.complete && !last.progress?.filesRemaining, JSON.stringify(last)).toBe(true)
+      expect(last && last.time > since && last.complete && !last.progress?.filesRemaining,
+        `${JSON.stringify(last)}\nsteps:\n${buildTrace()}\nhelper stderr:\n${serve.log()}`).toBe(true)
     }, { timeout: 75_000, interval: 200 })
     expect(readShadowStatus().lastBuild).toMatchObject({ setAside: { reason } })
     for (const period of periods) {

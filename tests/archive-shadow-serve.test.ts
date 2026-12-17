@@ -234,7 +234,7 @@ it('records a failed build and keeps answering requests', async () => {
   configure(true)
   writeFileSync(file(), 'invalid\n')
   const request = await helper()
-  await vi.waitFor(() => expect(readShadowStatus().lastBuild).toMatchObject({
+  await vi.waitFor(() => expect(readShadowStatus().lastBuild, diagnosis()).toMatchObject({
     complete: false, error: expect.any(String),
   }), { timeout: 10_000 })
   await request(status)
