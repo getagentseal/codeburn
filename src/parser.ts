@@ -2896,6 +2896,7 @@ async function scanProjectDirs(
       // Provider-recorded parent/child lineage (CB-1, slice 1). Mirrors whatever
       // the install path stored on the cached file; absent when no evidence.
       if (cachedFile.lineage) session.lineage = cachedFile.lineage
+      if (cachedFile.forkedFrom) session.forkedFrom = cachedFile.forkedFrom
       return session
     }
     const addToProject = (project: CallProject, session: SessionSummary, anchor: boolean): void => {
@@ -3871,7 +3872,6 @@ async function resolveProviderLineage(
   source: SessionSource,
 ): Promise<SessionLineage | undefined> {
   if (providerName === 'antigravity') return antigravityLineageForSource(source.path)
-  if (providerName === 'codex') return (await import('./providers/codex.js')).codexLineageForSource(source.path)
   if (providerName !== 'kimicode') return undefined
   const agentId = source.sourceId || basename(dirname(source.path))
   return kimicodeLineageForSource(source.path, agentId)
@@ -4453,7 +4453,10 @@ export async function parseProviderSources(
         // Antigravity and Codex are the non-Claude providers that record evidence on disk;
         // every other provider returns `undefined` here, so the install path
         // stays a no-op for them.
-        const sourceLineage = await resolveProviderLineage(providerName, source)
+        // Codex also records the session a user fork came from: a link, not lineage.
+        const codexLinks = providerName === 'codex' ? await (await import('./providers/codex.js')).codexSessionLinks(source.path) : undefined
+        const sourceLineage = codexLinks ? codexLinks.lineage : await resolveProviderLineage(providerName, source)
+        const forkedFrom = codexLinks?.forkedFrom
         const copyOrigin = provider.copyOrigin?.(source.path)
         const sessionTitle = sessionTitleOf(provider, source.path) ?? canonicalCalls.find(call => call.sessionTitle)?.sessionTitle
         const sourceAgentMetadata = {
@@ -4555,9 +4558,10 @@ export async function parseProviderSources(
             // later grows into a parent; re-parsing it then promotes its
             // role to `root` here, never silently drops the field.
             if (sourceLineage) existingEntry.lineage = sourceLineage
+            if (forkedFrom) existingEntry.forkedFrom = forkedFrom
             if (sessionTitle) existingEntry.title = sessionTitle
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(source.durable ? { durable: true } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(forkedFrom ? { forkedFrom } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(source.durable ? { durable: true } : {}) }
           }
         } else {
           // Non-durable: overwrite (clearedPaths already deleted stale entry above)
@@ -4569,9 +4573,10 @@ export async function parseProviderSources(
             existingCacheEntry.turns = [...existingCacheEntry.turns, ...turns]
             if (prLinks.length) existingCacheEntry.prLinks = [...new Set([...(existingCacheEntry.prLinks ?? []), ...prLinks])]
             if (sourceLineage) existingCacheEntry.lineage = sourceLineage
+            if (forkedFrom) existingCacheEntry.forkedFrom = forkedFrom
             if (sessionTitle) existingCacheEntry.title = sessionTitle
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(forkedFrom ? { forkedFrom } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
           }
         }
         if (incomplete) {
@@ -5164,7 +5169,7 @@ export async function parseProviderSources(
 
   // Query-time: derive SessionSummary from all cached turns.
   // Uses seenKeys (shared across providers) for cross-provider dedup.
-  const sessionMap = new Map<string, { project: string; projectPath?: string; workingDirectory?: string; turns: ClassifiedTurn[]; prLinks?: Set<string>; title?: string; lineage?: SessionLineage; agentName?: string; agentStartedAt?: string; source?: SessionSourceMetadata; retainedSince?: string }>()
+  const sessionMap = new Map<string, { project: string; projectPath?: string; workingDirectory?: string; turns: ClassifiedTurn[]; prLinks?: Set<string>; title?: string; lineage?: SessionLineage; forkedFrom?: string; agentName?: string; agentStartedAt?: string; source?: SessionSourceMetadata; retainedSince?: string }>()
 
   for (const key of copiedKeys) seenKeys.add(key)
 
@@ -5242,6 +5247,7 @@ export async function parseProviderSources(
         // every contributing file's evidence. A second cache entry that
         // re-states the same evidence is dropped silently.
         if (!existing.lineage && cachedFile.lineage) existing.lineage = cachedFile.lineage
+        if (!existing.forkedFrom && cachedFile.forkedFrom) existing.forkedFrom = cachedFile.forkedFrom
         if (!existing.agentName && cachedFile.agentName) existing.agentName = cachedFile.agentName
         if (!existing.agentStartedAt && cachedFile.agentStartedAt) existing.agentStartedAt = cachedFile.agentStartedAt
         if (!existing.source && sourceMetadata) existing.source = sourceMetadata
@@ -5254,6 +5260,7 @@ export async function parseProviderSources(
           ...(cachedFile.prLinks?.length ? { prLinks: new Set(cachedFile.prLinks) } : {}),
           ...(cachedFile.title ? { title: cachedFile.title } : {}),
           ...(cachedFile.lineage ? { lineage: cachedFile.lineage } : {}),
+          ...(cachedFile.forkedFrom ? { forkedFrom: cachedFile.forkedFrom } : {}),
           ...(cachedFile.agentName ? { agentName: cachedFile.agentName } : {}),
           ...(cachedFile.agentStartedAt ? { agentStartedAt: cachedFile.agentStartedAt } : {}),
           ...(sourceMetadata ? { source: sourceMetadata } : {}),
@@ -5480,7 +5487,7 @@ export async function parseProviderSources(
   // (first projectPath wins) before mergeProjectsByCrossProviderKey could see
   // distinct abs identities.
   const projectMap = new Map<string, { project: string; projectPath?: string; sessions: SessionSummary[] }>()
-  for (const [key, { project, projectPath, workingDirectory, turns, prLinks, title, lineage, agentName, agentStartedAt, source, retainedSince }] of sessionMap) {
+  for (const [key, { project, projectPath, workingDirectory, turns, prLinks, title, lineage, forkedFrom, agentName, agentStartedAt, source, retainedSince }] of sessionMap) {
     const sessionId = key.split(':')[1] ?? key
     const assembledTurns = providerName === 'copilot'
       ? foldCopilotSupplementaryTurns(sessionId, turns, copilotRecon?.supplementaryStoreKeys)
@@ -5495,6 +5502,7 @@ export async function parseProviderSources(
     if (workingDirectory) session.workingDirectory = workingDirectory
     if (title) session.title = title
     if (lineage) session.lineage = lineage
+    if (forkedFrom) session.forkedFrom = forkedFrom
     if (agentName) session.agentName = agentName
     if (agentStartedAt) session.agentStartedAt = agentStartedAt
     if (retainedSince) session.retained = { since: retainedSince }
@@ -5960,6 +5968,7 @@ function carryLinkageFields(rebuilt: SessionSummary, original: SessionSummary): 
   if (original.agentName) rebuilt.agentName = original.agentName
   if (original.agentStartedAt) rebuilt.agentStartedAt = original.agentStartedAt
   if (original.lineage) rebuilt.lineage = original.lineage
+  if (original.forkedFrom) rebuilt.forkedFrom = original.forkedFrom
   if (original.retained) rebuilt.retained = original.retained
   if (original.projectSplit) rebuilt.projectSplit = original.projectSplit
   if (original.identity) rebuilt.identity = original.identity

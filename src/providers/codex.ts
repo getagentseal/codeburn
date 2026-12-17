@@ -426,19 +426,24 @@ async function readFirstLine(filePath: string): Promise<CodexEntry | null> {
   }
 }
 
-/// A helper Codex runs as a session of its own names the thread that spawned
-/// it, and a fork the thread it was forked from. A helper filed under its
-/// parent's session (its session id is the parent's) is part of that session,
-/// not a child of it.
-export async function codexLineageForSource(filePath: string): Promise<SessionLineage | undefined> {
+/// How a rollout that is its own session links to another. A helper names
+/// the thread that spawned it, and a guardian forked from a thread names that
+/// thread: both are children of it. A fork the user made names the thread it
+/// came from and stays a session of its own. A rollout filed under its
+/// parent's session (its session id is the parent's) is part of that session.
+export async function codexSessionLinks(filePath: string): Promise<{ lineage?: SessionLineage; forkedFrom?: string }> {
   const meta = await readFirstLine(filePath)
-  if (meta?.type !== 'session_meta' || !meta.payload) return undefined
+  if (meta?.type !== 'session_meta' || !meta.payload) return {}
   const { id, session_id: sessionId } = meta.payload
-  if (typeof sessionId === 'string' && sessionId && typeof id === 'string' && id && sessionId !== id) return undefined
-  // A fork names the thread it was forked from.
-  const parent = meta.payload.source?.subagent?.thread_spawn?.parent_thread_id || meta.payload.parent_thread_id || meta.payload.forked_from_id
-  if (typeof parent !== 'string' || !parent || parent === (sessionId || id)) return undefined
-  return { parentSessionId: parent.slice(0, 256), role: 'child', evidence: 'provider-recorded' }
+  if (typeof sessionId === 'string' && sessionId && typeof id === 'string' && id && sessionId !== id) return {}
+  const own = sessionId || id
+  const valid = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value !== own
+  const spawner = meta.payload.source?.subagent?.thread_spawn?.parent_thread_id || meta.payload.parent_thread_id
+  const forkedFrom = meta.payload.forked_from_id
+  const guardian = meta.payload.thread_source === 'guardian_review' || meta.payload.source?.subagent?.other === 'guardian'
+  const parent = valid(spawner) ? spawner : guardian && valid(forkedFrom) ? forkedFrom : undefined
+  if (parent) return { lineage: { parentSessionId: parent.slice(0, 256), role: 'child', evidence: 'provider-recorded' } }
+  return valid(forkedFrom) ? { forkedFrom: forkedFrom.slice(0, 256) } : {}
 }
 
 // Validation is STRUCTURAL, never string-matching on `payload.originator`.

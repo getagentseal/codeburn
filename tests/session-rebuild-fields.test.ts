@@ -40,7 +40,7 @@ function fullSession(primary: boolean): SessionSummary {
     title: 't', everHadBranch: true, projectSplit: { primaryProject: 'p', primaryProjectPath: '/tmp/p', primary },
     modelBreakdown: {}, toolBreakdown: {}, mcpBreakdown: {}, bashBreakdown: {},
     categoryBreakdown: {} as SessionSummary['categoryBreakdown'], skillBreakdown: {}, subagentBreakdown: {},
-    mcpInventory: ['mcp__a__b'], lineage: { role: 'child', parentSessionId: 'parent', evidence: 'provider-recorded' },
+    mcpInventory: ['mcp__a__b'], lineage: { role: 'child', parentSessionId: 'parent', evidence: 'provider-recorded' }, forkedFrom: 'source',
     retained: { since: TS }, identity: { hash: 'h', label: 'Work' },
   }
 }

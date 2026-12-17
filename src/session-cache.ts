@@ -201,6 +201,8 @@ export type CachedFile = {
   // Absent when no provider-recorded evidence exists - the brief forbids
   // inferring lineage from directory layout or time adjacency.
   lineage?: import('./types.js').SessionLineage
+  // Codex: the session a user fork was made from (SessionSummary.forkedFrom).
+  forkedFrom?: string
   // The provider's own record of what this source was copied from (see
   // Provider.copyOrigin). Opaque here.
   copyOrigin?: unknown
@@ -533,7 +535,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // lines and reviewer responses had moved them).
   // codex-fields-v1: tool steps, commands, branch, client, helper runs, task
   // times, compactions, limit hits, helper lineage and helper spawn prompts.
-  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1-recorded-effort-v2-codex-counts-v1-codex-money-v10-codex-fields-v1',
+  // codex-fields-v2: user forks link to their source instead of folding.
+  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1-recorded-effort-v2-codex-counts-v1-codex-money-v10-codex-fields-v2',
   // reported-cost-v1: cached Crush calls stored costUSD: undefined and must
   // re-parse to keep the recorded session cost.
   crush: 'reported-cost-v1',
@@ -1509,6 +1512,7 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalString(o['canonicalProjectName'])
     && isStringArray(o['mcpInventory'])
     && isOptionalString(o['title'])
+    && isOptionalString(o['forkedFrom'])
     && (o['prLinks'] === undefined || isStringArray(o['prLinks']))
     && isOptionalBool(o['isSidechain'])
     && isOptionalString(o['agentType'])

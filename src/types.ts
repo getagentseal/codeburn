@@ -438,6 +438,9 @@ export type SessionSummary = {
   /// the source of truth for by-PR subagent folding and are kept populated
   /// independently of this field.
   lineage?: SessionLineage
+  /// Codex: the session a user fork was made from. A link only: the fork is a
+  /// session of its own and is never folded into that one.
+  forkedFrom?: string
   retained?: { since: string }
   /// Claude only, set when sessions are read and the identity log holds two
   /// or more accounts: the account active when the session started.

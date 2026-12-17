@@ -16,7 +16,7 @@ const root = vi.hoisted(() => {
 
 const home = join(root, 'codex')
 const id = (n: number) => `019a0000-3333-7000-8000-${String(n).padStart(12, '0')}`
-const EXEC = id(1), GUARDIAN = id(2), HELPER = id(3), FORK = id(4), OLD_HELPER = id(5)
+const EXEC = id(1), GUARDIAN = id(2), HELPER = id(3), FORK = id(4), OLD_HELPER = id(5), GUARDIAN_FORK = id(7)
 const PROMPT = 'Please fix the flaky parser test and then run the whole suite again until every single test passes'
 
 const line = (timestamp: string, type: string, payload: Record<string, unknown>) => JSON.stringify({ type, timestamp, payload })
@@ -40,6 +40,7 @@ beforeAll(async () => {
   await rollout(HELPER, 12, { originator: 'codex_exec', source: { subagent: { thread_spawn: { parent_thread_id: EXEC, depth: 1, agent_nickname: 'Ada', agent_role: 'explorer' } } }, agent_nickname: 'Ada', agent_role: 'explorer' }, 'look around')
   await rollout(FORK, 13, { originator: 'codex-tui', source: 'cli', forked_from_id: EXEC }, 'continue from here')
   await rollout(OLD_HELPER, 14, { originator: 'codex_exec', parent_thread_id: EXEC }, 'older helper task')
+  await rollout(GUARDIAN_FORK, 16, { originator: 'codex_exec', source: { subagent: { other: 'guardian' } }, thread_source: 'guardian_review', forked_from_id: EXEC }, 'Review this')
 })
 
 beforeEach(() => {
@@ -53,7 +54,7 @@ afterAll(async () => { await rm(root, { recursive: true, force: true }) })
 
 it('titles exec, guardian and helper runs and links helpers and forks to their parent, from the rollouts alone', async () => {
   const { clearSessionCache, parseAllSessions } = await import('../src/parser.js')
-  const { aggregateSessions } = await import('../src/sessions-report.js')
+  const { aggregateSessions, foldedSessionRows } = await import('../src/sessions-report.js')
   for (const pass of ['cold', 'cached']) {
     if (pass === 'cold') clearSessionCache()
     const projects = await parseAllSessions(undefined, 'codex')
@@ -66,11 +67,17 @@ it('titles exec, guardian and helper runs and links helpers and forks to their p
     expect(titleOf(GUARDIAN)).toBe('Guardian review')
     expect(titleOf(HELPER)).toBe('Ada (explorer)')
     const sessions = projects.flatMap(p => p.sessions)
-    const parentOf = (sid: string) => sessions.find(s => s.sessionId === sid)?.lineage?.parentSessionId
+    const session = (sid: string) => sessions.find(s => s.sessionId === sid)
+    const parentOf = (sid: string) => session(sid)?.lineage?.parentSessionId
     expect(parentOf(HELPER)).toBe(EXEC)
-    expect(parentOf(FORK)).toBe(EXEC)
     expect(parentOf(OLD_HELPER)).toBe(EXEC)
+    expect(parentOf(GUARDIAN_FORK)).toBe(EXEC)
     expect(parentOf(EXEC)).toBeUndefined()
+    // A user fork links to where it came from but stays its own row.
+    expect(parentOf(FORK)).toBeUndefined()
+    expect(session(FORK)?.forkedFrom).toBe(EXEC)
+    const folded = foldedSessionRows(projects)
+    expect(folded.map(r => r.sessionId).sort()).toEqual([EXEC, GUARDIAN, FORK].sort())
     clearSessionCache()
   }
 })
