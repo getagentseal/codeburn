@@ -11,11 +11,7 @@ export const PROMPT_FLAG = '--prompt'
 export const CATCH_UP_PAUSE_MS = 250
 // A fresh read declines these again whatever a step stores, so they wait for the interval.
 const STEP_CANNOT_FIX = new Set(['oversized-source'])
-// A step another process turned away (its write lock, a repair) tries again with a growing pause for this
-// long, then every BUSY_PAUSE_MS: a lock held past a few quick retries must not cost a whole step interval.
-const BUSY_WINDOW_MS = 10_000
-const BUSY_PAUSE_MS = 30_000
-const BUSY_DELAY_MAX_MS = 4_000
+const BUSY_RETRY_LIMIT = 4
 type Enqueue = (run: () => void) => void
 let enqueueLaunch: Enqueue | undefined
 let child: ChildProcess | undefined
@@ -29,8 +25,7 @@ let settings: Pick<ShadowCapture, 'stepMs'> | undefined
 let disabled = false
 let checked = false
 let entries: { child: URL; worker: URL } | undefined
-let busySince: number | undefined
-let busyDelay = CATCH_UP_PAUSE_MS
+let busyRetries = 0
 type StepResult = 'done' | 'catching-up' | 'busy' | 'failed'
 
 export function shouldCatchUp(last: ShadowBuild | null): boolean {
@@ -86,27 +81,14 @@ function checkEntries(): boolean {
 
 function finish(result: StepResult) {
   child = undefined
+  const retry = result === 'busy' && busyRetries < BUSY_RETRY_LIMIT
+  if (retry) busyRetries++
+  else if (result !== 'busy') busyRetries = 0
   const now = Date.now()
-  let busyAt: number | undefined
-  if (result === 'busy') {
-    busySince ??= now
-    if (now - busySince < BUSY_WINDOW_MS) {
-      busyAt = now + busyDelay
-      busyDelay = Math.min(busyDelay * 2, BUSY_DELAY_MAX_MS)
-    } else {
-      busyAt = now + BUSY_PAUSE_MS
-      resetBusy()
-    }
-  } else resetBusy()
-  nextStep = busyAt ?? (result === 'catching-up' ? now + CATCH_UP_PAUSE_MS
-    : Math.min(now + (settings?.stepMs ?? stepIntervalMs()), nextMidnight(lastLaunch)))
+  nextStep = result === 'catching-up' || retry ? now + CATCH_UP_PAUSE_MS
+    : Math.min(now + (settings?.stepMs ?? stepIntervalMs()), nextMidnight(lastLaunch))
   if (result === 'failed') recordBuild({ time: new Date().toISOString(), seconds: 0, filesRead: 0, complete: false, error: 'archive child failed' })
-  if (result === 'catching-up' || result === 'busy' || pending) scheduleBuild()
-}
-
-function resetBusy() {
-  busySince = undefined
-  busyDelay = CATCH_UP_PAUSE_MS
+  if (result === 'catching-up' || retry || pending) scheduleBuild()
 }
 
 function launch() {
@@ -205,7 +187,7 @@ export function stopBuild(): void {
   nextStep = 0
   timerDue = 0
   promptWanted = false
-  resetBusy()
+  busyRetries = 0
   const running = child
   child = undefined
   running?.kill()
