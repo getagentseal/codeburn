@@ -732,3 +732,354 @@ describe('codex copy boundary of paginated helper rollouts', () => {
     expect(JSON.stringify(resumed)).toBe(JSON.stringify(await parseAll(join(tmpDir, 'cold'))))
   })
 })
+
+describe('outside review: money', () => {
+  let clock = 0
+  const at = () => new Date(Date.UTC(2026, 9, 1, 10, 0, 0) + 1000 * clock++).toISOString()
+  const J = (o: unknown) => JSON.stringify(o)
+  const meta = (sessionId = 'sess-1', extra: Record<string, unknown> = {}) => J({
+    type: 'session_meta', timestamp: at(),
+    payload: { id: `thread-${sessionId}`, cwd: '/Users/test/proj', originator: 'codex_exec', session_id: sessionId, model: 'gpt-5.5', ...extra },
+  })
+  const taskStarted = (turnId?: string) => J({ type: 'event_msg', timestamp: at(), payload: { type: 'task_started', ...(turnId ? { turn_id: turnId } : {}) } })
+  const taskComplete = (turnId: string) => J({ type: 'event_msg', timestamp: at(), payload: { type: 'task_complete', turn_id: turnId, duration_ms: 1000 } })
+  const userBlocks = (blocks: unknown[]) => J({ type: 'response_item', timestamp: at(), payload: { type: 'message', role: 'user', content: blocks } })
+  const user = (text: string) => userBlocks([{ type: 'input_text', text }])
+  let resp = 0
+  const usage = (input = 1000, output = 100) => J({
+    type: 'token_usage_record', timestamp: at(),
+    payload: { response_id: `resp-${++resp}`, usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: output, reasoning_output_tokens: 0 } },
+  })
+  const tokenCount = (total: [number, number], last: [number, number]) => J({
+    type: 'event_msg', timestamp: at(), payload: { type: 'token_count', info: {
+      total_token_usage: { input_tokens: total[0], cached_input_tokens: 0, output_tokens: total[1], reasoning_output_tokens: 0, total_tokens: total[0] + total[1] },
+      last_token_usage: { input_tokens: last[0], cached_input_tokens: 0, output_tokens: last[1], reasoning_output_tokens: 0, total_tokens: last[0] + last[1] },
+    } },
+  })
+  const fnCall = (name: string, args: unknown = {}, namespace?: string) => J({
+    type: 'response_item', timestamp: at(), payload: { type: 'function_call', name, call_id: `fc-${clock}`, arguments: J(args), ...(namespace ? { namespace } : {}) },
+  })
+  const execScript = (input: string) => J({ type: 'response_item', timestamp: at(), payload: { type: 'custom_tool_call', name: 'exec', call_id: `ct-${clock}`, input } })
+  const item = (it: Record<string, unknown>) => J({ type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', item: it } })
+
+  async function writeRollout(name: string, lines: string[], day = '01'): Promise<string> {
+    const dir = join(tmpDir, 'sessions', '2026', '10', day)
+    await mkdir(dir, { recursive: true })
+    const path = join(dir, `rollout-2026-10-${day}T10-00-00-${name}.jsonl`)
+    await writeFile(path, lines.join('\n') + '\n')
+    return path
+  }
+  async function parseAll(cacheDir = join(tmpDir, 'cache')): Promise<ParsedProviderCall[]> {
+    clearCodexMemCaches()
+    return withCodexCacheDirectory(cacheDir, async () => {
+      const provider = createCodexProvider(tmpDir)
+      const sources = (await provider.discoverSessions()).sort((a, b) => a.path.localeCompare(b.path))
+      const seenKeys = new Set<string>()
+      const calls: ParsedProviderCall[] = []
+      for (const source of sources) for await (const call of provider.createSessionParser!(source, seenKeys).parse()) calls.push(call)
+      await flushCodexCache()
+      clearCodexMemCaches()
+      return calls
+    })
+  }
+  const BIG = 'x'.repeat(40 * 1024) // pushes a line past the 32 KB compact-decoder threshold
+
+  describe('F1 high: copied parent session_meta in a paginated reviewer file breaks reviewer dedup', () => {
+    it('counts a reviewer response once when the parent also records it', async () => {
+      await writeRollout('a', [
+        meta(), taskStarted('t1'), user('go'),
+        J({ type: 'event_msg', timestamp: at(), payload: { type: 'raw_response_completed', response_id: 'resp-shared',
+          guardian: { parent_turn_id: 't1', model: 'gpt-5.4-mini', incomplete_error: false },
+          token_usage: { input_tokens: 4000, cached_input_tokens: 0, output_tokens: 300, reasoning_output_tokens: 0, total_tokens: 4300 } } }),
+        usage(), taskComplete('t1'),
+      ])
+      await writeRollout('b', [
+        J({ type: 'session_meta', ordinal: 0, timestamp: at(), payload: { id: 'thread-review', session_id: 'sess-1', cwd: '/Users/test/proj', model: 'gpt-5.4-mini',
+          thread_source: 'guardian_review', parent_thread_id: 'thread-sess-1', history_mode: 'paginated', subagent_history_start_ordinal: 2, cli_version: '0.178.0' } }),
+        // the parent's own meta, copied with its history
+        J({ type: 'session_meta', ordinal: 1, timestamp: at(), payload: { id: 'thread-sess-1', session_id: 'sess-1', cwd: '/Users/test/proj', model: 'gpt-5.5' } }),
+        J({ type: 'token_usage_record', ordinal: 2, timestamp: at(), payload: { response_id: 'resp-shared', usage: { input_tokens: 4000, cached_input_tokens: 0, output_tokens: 300, reasoning_output_tokens: 0 } } }),
+      ])
+      const calls = await parseAll()
+      expect(calls.filter(c => c.deduplicationKey.includes('resp-shared'))).toHaveLength(1)
+    })
+  })
+
+  describe('F8 low: Flex calls price searches at the $0.01 default, not the published price', () => {
+    it('keeps a row\'s published search price under flex', () => {
+      const model = 'azure/gpt-5.6-sol' // a row with flex rates and a $0.014 search
+      const costs = getModelCosts(model)!
+      expect(costs.flex).toBeDefined()
+      expect(costs.publishedWebSearchCostPerRequest).toBe(0.014)
+      expect(calculateCost(model, 0, 0, 0, 0, 1, 'flex', 0, 'codex')).toBeCloseTo(0.014, 10)
+    })
+  })
+
+  describe('F9 low: a search first recorded in progress is never priced when it completes', () => {
+    it('prices the completed status of a search seen in progress', async () => {
+      const ws = (status: string) => J({ type: 'response_item', timestamp: at(), payload: { type: 'web_search_call', id: 'ws-1', status, action: { type: 'search', query: 'q' } } })
+      await writeRollout('a', [meta(), taskStarted('t1'), user('look'), ws('in_progress'), ws('completed'), usage(), taskComplete('t1')])
+      const [call] = await parseAll()
+      expect(call!.webSearchRequests).toBe(1)
+    })
+  })
+
+  describe('token_count-only rollouts', () => {
+    it('price each event at its last_token_usage, not at the advance of the total', async () => {
+      // Real rollouts show the two equal on every advancing event; when they
+      // differ, the event's own usage is what is priced.
+      await writeRollout('a', [
+        meta('sess-1', { cli_version: '0.120.0' }), taskStarted('t1'), user('go'),
+        tokenCount([1000, 100], [1000, 100]),
+        tokenCount([2700, 280], [1000, 100]),
+        taskComplete('t1'),
+      ])
+      const calls = await parseAll()
+      expect(calls.reduce((s, c) => s + c.inputTokens, 0)).toBe(2000)
+      expect(calls.reduce((s, c) => s + c.outputTokens, 0)).toBe(200)
+    })
+  })
+
+})
+
+describe('money check: searches and reviewer usage', () => {
+  let clock = 0
+  const at = () => new Date(Date.UTC(2026, 9, 1, 10, 0, 0) + 1000 * clock++).toISOString()
+  const meta = (sessionId = 'sess-1', extra: Record<string, unknown> = {}, timestamp = at()) => JSON.stringify({
+    type: 'session_meta', timestamp,
+    payload: { id: `thread-${sessionId}`, cwd: '/Users/test/proj', originator: 'codex_exec', session_id: sessionId, model: 'gpt-5.5', ...extra },
+  })
+  const taskStarted = (turnId: string) => JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'task_started', turn_id: turnId } })
+  const taskComplete = (turnId: string) => JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'task_complete', turn_id: turnId, duration_ms: 1000 } })
+  const user = (text: string) => JSON.stringify({ type: 'response_item', timestamp: at(), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } })
+  let resp = 0
+  const usage = (opts: { timestamp?: string; id?: string } = {}) => JSON.stringify({
+    type: 'token_usage_record', timestamp: opts.timestamp ?? at(),
+    payload: { response_id: opts.id ?? `resp-${++resp}`, usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0 } },
+  })
+  let ids = 0
+  const searchItem = (action: Record<string, unknown>, id = `ws-item-${++ids}`, timestamp = at()) => JSON.stringify({
+    type: 'event_msg', timestamp, payload: { type: 'item_completed', item: { type: 'WebSearch', id, query: 'q', action } },
+  })
+  const searchCall = (action: Record<string, unknown>, id?: string, status = 'completed', timestamp = at()) => JSON.stringify({
+    type: 'response_item', timestamp, payload: { type: 'web_search_call', ...(id ? { id } : {}), status, action },
+  })
+  const tier = (serviceTier: string) => JSON.stringify({
+    type: 'event_msg', timestamp: at(), payload: { type: 'thread_settings_applied', thread_settings: { model: 'gpt-5.5', service_tier: serviceTier } },
+  })
+  const SEARCH = { type: 'search', query: 'q', queries: ['q'] }
+
+  async function writeRollout(name: string, lines: string[], day = '01'): Promise<string> {
+    const dir = join(tmpDir, 'sessions', '2026', '10', day)
+    await mkdir(dir, { recursive: true })
+    const path = join(dir, `rollout-2026-10-${day}T10-00-00-${name}.jsonl`)
+    await writeFile(path, lines.join('\n') + '\n')
+    return path
+  }
+  async function parseAll(cacheDir = join(tmpDir, 'cache')): Promise<ParsedProviderCall[]> {
+    clearCodexMemCaches()
+    return withCodexCacheDirectory(cacheDir, async () => {
+      const provider = createCodexProvider(tmpDir)
+      const sources = (await provider.discoverSessions()).sort((a, b) => a.path.localeCompare(b.path))
+      const seenKeys = new Set<string>()
+      const calls: ParsedProviderCall[] = []
+      for (const source of sources) for await (const call of provider.createSessionParser!(source, seenKeys).parse()) calls.push(call)
+      await flushCodexCache()
+      clearCodexMemCaches()
+      return calls
+    })
+  }
+  const tokenCost = (speed: 'standard' | 'fast' = 'standard') => calculateCost('gpt-5.5', 1000, 100, 0, 0, 0, speed, 0, 'codex')
+  const sum = (calls: ParsedProviderCall[]) => ({ calls: calls.length, searches: calls.reduce((n, c) => n + c.webSearchRequests, 0), cost: +calls.reduce((n, c) => n + c.costUSD, 0).toFixed(9) })
+
+  describe('F1: a search on a Fast (priority tier) turn', () => {
+    it('costs the published per-query price, not that price times the token speed multiplier', async () => {
+      expect(getModelCosts('gpt-5.5')).toMatchObject({ webSearchCostPerRequest: 0.01, webSearchCostIsExplicit: true })
+      await writeRollout('a', [meta(), tier('priority'), taskStarted('t1'), user('look it up'), searchItem(SEARCH), searchCall(SEARCH), usage(), taskComplete('t1')])
+      const [call] = await parseAll()
+      expect(call!.speed).toBe('fast')
+      expect(call!.webSearchRequests).toBe(1)
+      // LiteLLM publishes one flat price per query; priority processing reprices tokens only.
+      expect(call!.costUSD - tokenCost('fast')).toBeCloseTo(0.01, 9)
+    })
+  })
+
+  describe('F2: an append resume that lands between a search item and its id-less mirror', () => {
+    it('prices the search once, as a cold parse does', async () => {
+      const head = [meta(), taskStarted('t1'), user('look it up'), searchItem(SEARCH)]
+      const tail = [searchCall(SEARCH), usage(), taskComplete('t1')]
+      const path = await writeRollout('a', head)
+      const warm = join(tmpDir, 'warm')
+      await parseAll(warm)
+      await appendFile(path, tail.join('\n') + '\n')
+      const resumed = await parseAll(warm)
+      const cold = await parseAll(join(tmpDir, 'cold'))
+      expect(sum(cold)).toEqual({ calls: 1, searches: 1, cost: +(tokenCost() + 0.01).toFixed(9) })
+      expect(sum(resumed)).toEqual(sum(cold))
+    })
+  })
+
+  describe('F3: a thread continued in a second rollout that repeats the first one\'s lines', () => {
+    it('does not price the repeated search again on the first new call', async () => {
+      const t0 = Date.UTC(2026, 9, 2, 10, 0, 0)
+      const ts = (ms: number) => new Date(t0 + ms).toISOString()
+      const history = [
+        JSON.stringify({ type: 'event_msg', timestamp: ts(100), payload: { type: 'task_started', turn_id: 'p1' } }),
+        searchItem(SEARCH, 'ws-old', ts(1000)), searchCall(SEARCH, undefined, 'completed', ts(1001)),
+        usage({ timestamp: ts(2000), id: 'resp-old' }),
+        JSON.stringify({ type: 'event_msg', timestamp: ts(2100), payload: { type: 'task_complete', turn_id: 'p1', duration_ms: 1000 } }),
+      ]
+      await writeRollout('one', [meta('sess-p', {}, ts(0)), ...history], '01')
+      // Same thread id, no fork marker: the resumed file carries the old lines, then a new turn.
+      await writeRollout('two', [
+        meta('sess-p', {}, ts(0)), ...history,
+        JSON.stringify({ type: 'event_msg', timestamp: ts(90_000), payload: { type: 'task_started', turn_id: 'p2' } }),
+        usage({ timestamp: ts(91_000), id: 'resp-new' }),
+        JSON.stringify({ type: 'event_msg', timestamp: ts(92_000), payload: { type: 'task_complete', turn_id: 'p2', duration_ms: 1000 } }),
+      ], '02')
+      const calls = await parseAll()
+      expect(calls).toHaveLength(2)
+      expect(sum(calls).searches).toBe(1)
+      expect(sum(calls).cost).toBe(+(2 * tokenCost() + 0.01).toFixed(9))
+    })
+  })
+
+  describe('F4: a reviewer rollout that also holds a copied session_meta', () => {
+    const reviewUsage = (responseId: string) => JSON.stringify({
+      type: 'event_msg', timestamp: at(),
+      payload: { type: 'raw_response_completed', response_id: responseId, guardian: { parent_turn_id: 't1', model: 'gpt-5.4-mini', incomplete_error: false },
+        token_usage: { input_tokens: 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 100, total_tokens: 4300 }, usage_metadata: null },
+    })
+    it('still counts a response its parent also records once', async () => {
+      await writeRollout('a', [meta(), taskStarted('t1'), user('go'), reviewUsage('resp-shared'), usage(), taskComplete('t1')])
+      await writeRollout('b', [
+        JSON.stringify({ type: 'session_meta', timestamp: at(), payload: { id: 'thread-review', session_id: 'sess-review', cwd: '/Users/test/proj', originator: 'codex_exec', model: 'gpt-5.4-mini',
+          thread_source: 'guardian_review', parent_thread_id: 'thread-sess-1', source: { subagent: { other: 'guardian' } } } }),
+        // The parent's own meta line, kept by the history copy (agent/history.rs keeps SessionMeta).
+        meta(),
+        taskStarted('r1'),
+        JSON.stringify({ type: 'token_usage_record', timestamp: at(), payload: { response_id: 'resp-shared', usage: { input_tokens: 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 100 } } }),
+        taskComplete('r1'),
+      ])
+      const calls = await parseAll()
+      // The parent's own call and the one reviewer response: two calls, not three.
+      expect(calls.map(call => [call.model, call.deduplicationKey])).toHaveLength(2)
+    })
+  })
+
+  describe('F6: a fork rollout read before its parent', () => {
+    it('prices the copied search once', async () => {
+      const t0 = Date.UTC(2026, 9, 2, 10, 0, 0)
+      const ts = (ms: number) => new Date(t0 + ms).toISOString()
+      const parentSearch = [searchItem(SEARCH, 'ws-parent', ts(1000)), searchCall(SEARCH, undefined, 'completed', ts(1001))]
+      const parentUsage = (timestamp: string) => usage({ timestamp, id: 'resp-parent' })
+      // 'a-fork' sorts before 'b-parent'.
+      await writeRollout('a-fork', [
+        meta('sess-f', { id: 'thread-fork', forked_from_id: 'thread-sess-p' }, ts(60_000)),
+        searchItem(SEARCH, 'ws-parent', ts(60_001)), searchCall(SEARCH, undefined, 'completed', ts(60_001)), parentUsage(ts(60_002)),
+        JSON.stringify({ type: 'event_msg', timestamp: ts(69_000), payload: { type: 'task_started', turn_id: 'f1' } }),
+        usage({ timestamp: ts(70_000), id: 'resp-fork' }),
+        JSON.stringify({ type: 'event_msg', timestamp: ts(71_000), payload: { type: 'task_complete', turn_id: 'f1', duration_ms: 1000 } }),
+      ], '01')
+      await writeRollout('b-parent', [
+        meta('sess-p', {}, ts(0)),
+        JSON.stringify({ type: 'event_msg', timestamp: ts(100), payload: { type: 'task_started', turn_id: 'p1' } }),
+        ...parentSearch, parentUsage(ts(2000)),
+        JSON.stringify({ type: 'event_msg', timestamp: ts(2100), payload: { type: 'task_complete', turn_id: 'p1', duration_ms: 1000 } }),
+      ], '01')
+      const calls = await parseAll()
+      expect(sum(calls)).toEqual({ calls: 2, searches: 1, cost: +(2 * tokenCost() + 0.01).toFixed(9) })
+    })
+  })
+
+  describe('F7: a search in a turn whose first usage is a rate-limit ping estimate', () => {
+    const ping = () => JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'token_count', info: null } })
+    const assistant = (text: string) => JSON.stringify({ type: 'response_item', timestamp: at(), payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } })
+    it('is priced once when measured usage replaces the estimate', async () => {
+      await writeRollout('a', [meta(), taskStarted('t1'), user('look it up'), searchItem(SEARCH), searchCall(SEARCH), assistant('found it'), ping(), searchItem(SEARCH), searchCall(SEARCH), usage(), taskComplete('t1')])
+      const calls = await parseAll()
+      expect(sum(calls).searches).toBe(2)
+      expect(sum(calls).cost).toBe(+(calls.length * tokenCost() + 0.02).toFixed(9))
+    })
+  })
+
+  // Every prefix of one rollout, parsed warm, then the rest appended: money must match a cold parse.
+  describe('F5: append resume at every line of a rollout with searches and reviewer usage', () => {
+    it('gives the calls, searches and cost of a cold parse wherever the file was cut', async () => {
+      const reviewUsage = (responseId: string) => JSON.stringify({
+        type: 'event_msg', timestamp: at(),
+        payload: { type: 'raw_response_completed', response_id: responseId, guardian: { parent_turn_id: 't1', model: 'gpt-5.4-mini', incomplete_error: false },
+          token_usage: { input_tokens: 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 100, total_tokens: 4300 }, usage_metadata: null },
+      })
+      const lines = [
+        meta(), taskStarted('t1'), user('look it up'),
+        searchItem(SEARCH), searchCall(SEARCH),
+        usage(),
+        searchItem(SEARCH, 'ws-twin'), searchCall(SEARCH, 'ws-twin'),
+        reviewUsage('resp-review-1'),
+        searchItem(SEARCH, 'ws-failed'), searchCall(SEARCH, 'ws-failed', 'failed'),
+        usage(),
+        searchItem(SEARCH), searchCall(SEARCH, undefined, 'failed'),
+        searchItem(SEARCH), searchCall(SEARCH),
+        taskComplete('t1'),
+        taskStarted('t2'), user('again'), reviewUsage('resp-review-2'), searchCall(SEARCH, 'ws-late'), usage(), searchItem(SEARCH), searchCall(SEARCH), taskComplete('t2'),
+      ]
+      const path = await writeRollout('a', lines)
+      const cold = sum(await parseAll(join(tmpDir, 'cold')))
+      const bad: Array<{ cut: number; after: string; got: ReturnType<typeof sum> }> = []
+      for (let cut = 1; cut < lines.length; cut++) {
+        await writeFile(path, lines.slice(0, cut).join('\n') + '\n')
+        const warm = join(tmpDir, `warm-${cut}`)
+        await parseAll(warm)
+        await appendFile(path, lines.slice(cut).join('\n') + '\n')
+        const got = sum(await parseAll(warm))
+        if (JSON.stringify(got) !== JSON.stringify(cold)) bad.push({ cut, after: JSON.parse(lines[cut - 1]!).payload.type ?? JSON.parse(lines[cut - 1]!).type, got })
+      }
+      expect({ cold, bad }).toEqual({ cold, bad: [] })
+    })
+  })
+
+  describe('F8: a search count on a call of another provider', () => {
+    it('is priced as it was before this change', () => {
+      // main and the counts branch: 0.01 for every model. Claude Code through a
+      // non-Anthropic backend, OpenClaude and Command Code carry search counts.
+      for (const model of ['claude-sonnet-4-5', 'claude-opus-4-6', 'gemini-2.5-pro', 'gemini-2.5-flash', 'gpt-4.1']) {
+        expect([model, calculateCost(model, 0, 0, 0, 0, 1, 'standard', 0, 'claude')]).toEqual([model, 0.01])
+      }
+    })
+  })
+
+  describe('F9: a search call record written first in progress, then completed, under one id', () => {
+    it('is priced once it completed', async () => {
+      await writeRollout('a', [meta(), taskStarted('t1'), user('look it up'), searchCall(SEARCH, 'ws-1', 'in_progress'), searchCall(SEARCH, 'ws-1', 'completed'), usage(), taskComplete('t1')])
+      const calls = await parseAll()
+      expect(sum(calls)).toEqual({ calls: 1, searches: 1, cost: +(tokenCost() + 0.01).toFixed(9) })
+    })
+  })
+
+  describe('F10: a reviewer rollout with usage records and their token_count twins, beside its parent', () => {
+    const reviewUsage = (responseId: string) => JSON.stringify({
+      type: 'event_msg', timestamp: at(),
+      payload: { type: 'raw_response_completed', response_id: responseId, guardian: { parent_turn_id: 't1', model: 'gpt-5.4-mini', incomplete_error: false },
+        token_usage: { input_tokens: 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 100, total_tokens: 4300 }, usage_metadata: null },
+    })
+    const twin = (total: number) => JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'token_count', info: {
+      total_token_usage: { input_tokens: total * 4000, cached_input_tokens: total * 1000, output_tokens: total * 300, reasoning_output_tokens: total * 100, total_tokens: total * 4300 },
+      last_token_usage: { input_tokens: 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 100, total_tokens: 4300 } } } })
+    const record = (id: string) => JSON.stringify({ type: 'token_usage_record', timestamp: at(), payload: { response_id: id, model: 'gpt-5.4-mini', usage: { input_tokens: 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 100 } } })
+    const reviewCost = calculateCost('gpt-5.4-mini', 3000, 300, 0, 1000, 0, 'standard', 0, 'codex')
+    for (const [parentName, reviewName] of [['a', 'b'], ['b', 'a']]) {
+      it(`counts each reviewer response once, parent file ${parentName === 'a' ? 'first' : 'second'}`, async () => {
+        await writeRollout(parentName!, [meta(), taskStarted('t1'), user('go'), reviewUsage('resp-r1'), reviewUsage('resp-r2'), usage(), taskComplete('t1')])
+        await writeRollout(reviewName!, [
+          JSON.stringify({ type: 'session_meta', timestamp: at(), payload: { id: 'thread-review', session_id: 'sess-review', cwd: '/Users/test/proj', originator: 'codex_exec', model: 'gpt-5.4-mini',
+            thread_source: 'guardian_review', source: { subagent: { other: 'guardian' } } } }),
+          taskStarted('r1'), record('resp-r1'), twin(1), record('resp-r2'), twin(2), taskComplete('r1'),
+        ])
+        const calls = await parseAll()
+        expect(sum(calls)).toEqual({ calls: 3, searches: 0, cost: +(tokenCost() + 2 * reviewCost).toFixed(9) })
+      })
+    }
+  })
+
+})

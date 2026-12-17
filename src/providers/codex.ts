@@ -90,10 +90,63 @@ function codeModeToolKind(name: string): string | 'stdin' | null {
 // shell flag, or the exec tool's `cmd:`), optionally behind a directory prefix.
 // Options before `call` are skipped, and the server and tool must be
 // identifier-shaped, so a commit message or an echo that mentions it is not a call.
-const MCP_CLI_CALL = /(?:^|[;|&\n(`]|\s-l?c\s+['"]?|cmd:\s*['"]?)\s*(?:[\w.~/-]*\/)?(?<![\w.-])mcp-cli(?:\s+(?!call\b)[^\s;|&]+)*\s+call\s+(['"]?)([\w.-]+)\1\s+(['"]?)([\w.-]+)\3(?=[\s'"`;|&)]|$)/
+// Read in two steps so the time stays linear in the command's length: find
+// each `mcp-cli`, look back for what opens the command, then match the rest
+// at that spot. A single pattern with all of this backtracked over every run
+// of whitespace.
+const MCP_CLI_REST = /mcp-cli(?:\s+(?!call\b)[^\s;|&]+)*\s+call\s+(['"]?)([\w.-]+)\1\s+(['"]?)([\w.-]+)\3(?=[\s'"`;|&)]|$)/y
+// The words after `mcp-cli` up to the first `call`, a separator or the end.
+const MCP_CLI_WORDS = /mcp-cli(?:\s+(?!call\b)[^\s;|&]+)*/y
+const SPACE_CHAR = /\s/
+const PATH_CHAR = /[\w.~/-]/
+const NAME_CHAR = /[\w.-]/
+/// Whether the `mcp-cli` at `at` is the command being run: behind an optional
+/// directory prefix and spaces, the text starts, or a separator, `(`, a
+/// backtick, a line break, `cmd:` or a `-c`/`-lc` flag (each of the last two
+/// optionally followed by a quote) comes before it.
+function mcpCliOpensCommand(text: string, at: number): boolean {
+  let start = at
+  const prev = text[at - 1]
+  if (prev === '/') {
+    while (start > 0 && PATH_CHAR.test(text[start - 1]!)) start--
+  } else if (prev !== undefined && NAME_CHAR.test(prev)) {
+    return false
+  }
+  let q = start
+  let lineBreak = false
+  while (q > 0 && SPACE_CHAR.test(text[q - 1]!)) {
+    if (text[q - 1] === '\n') lineBreak = true
+    q--
+  }
+  if (q === 0 || lineBreak || ';|&(`'.includes(text[q - 1]!)) return true
+  let end = q
+  let gap = start - q
+  if (text[q - 1] === '"' || text[q - 1] === "'") {
+    end = q - 1
+    while (end > 0 && SPACE_CHAR.test(text[end - 1]!)) end--
+    gap = q - 1 - end
+  }
+  if (text.slice(Math.max(0, end - 4), end) === 'cmd:') return true
+  if (gap === 0 || text[end - 1] !== 'c') return false
+  const dash = text[end - 2] === 'l' ? end - 3 : end - 2
+  return dash > 0 && text[dash] === '-' && SPACE_CHAR.test(text[dash - 1]!)
+}
 function mcpToolFromShellCommand(text: string): string | null {
-  const m = MCP_CLI_CALL.exec(text)
-  return m ? `mcp__${m[2]}__${m[4]}` : null
+  for (let at = text.indexOf('mcp-cli'); at !== -1;) {
+    let next = at + 1
+    if (mcpCliOpensCommand(text, at)) {
+      MCP_CLI_REST.lastIndex = at
+      const m = MCP_CLI_REST.exec(text)
+      if (m) return `mcp__${m[2]}__${m[4]}`
+      // Every later `mcp-cli` among these words ends on the same word, so it
+      // fails the same way.
+      MCP_CLI_WORDS.lastIndex = at
+      MCP_CLI_WORDS.exec(text)
+      next = Math.max(next, MCP_CLI_WORDS.lastIndex)
+    }
+    at = text.indexOf('mcp-cli', next)
+  }
+  return null
 }
 
 // Codex has no dedicated skill tool: loading a skill is an ordinary shell exec
@@ -505,29 +558,53 @@ function countJsonStringBytes(source: Buffer, valueStart: number): number {
   return count
 }
 
-function extractFirstJsonText(source: Buffer, cap = LARGE_TEXT_CAP): string {
+// The tail kept of a text cut at LARGE_TEXT_CAP, so a block that closes with
+// a tag (`</external_...>`, `</image>`) still reads as closed.
+const LARGE_TEXT_TAIL = 256
+const LARGE_TEXT_BLOCKS = 16
+
+/// Every `"text"` string of an oversized message, in order, decoded. A text
+/// longer than LARGE_TEXT_CAP keeps its first LARGE_TEXT_CAP bytes and its
+/// last LARGE_TEXT_TAIL, joined by a line break, so a wrapper block is told
+/// apart by both of its tags as in a fully parsed line.
+function extractJsonTexts(source: Buffer): string[] {
   const key = Buffer.from('"text"')
-  const idx = source.indexOf(key)
-  if (idx === -1) return ''
-  const colon = source.indexOf(0x3a, idx + key.length)
-  if (colon === -1) return ''
-  const qStart = source.indexOf(0x22, colon + 1)
-  if (qStart === -1) return ''
-  const chunks: number[] = []
-  for (let i = qStart + 1; i < source.length && chunks.length < cap; i++) {
-    const ch = source[i]
-    if (ch === 0x5c) {
-      const next = source[++i]
-      if (next === 0x6e) chunks.push(0x0a)
-      else if (next === 0x72) chunks.push(0x0d)
-      else if (next === 0x74) chunks.push(0x09)
-      else if (next !== undefined) chunks.push(next)
-      continue
+  const texts: string[] = []
+  let from = 0
+  while (texts.length < LARGE_TEXT_BLOCKS) {
+    const idx = source.indexOf(key, from)
+    if (idx === -1) break
+    let i = idx + key.length
+    while (source[i] === 0x20 || source[i] === 0x09 || source[i] === 0x0a || source[i] === 0x0d) i++
+    if (source[i] !== 0x3a) { from = idx + key.length; continue }
+    i++
+    while (source[i] === 0x20 || source[i] === 0x09 || source[i] === 0x0a || source[i] === 0x0d) i++
+    if (source[i] !== 0x22) { from = i; continue }
+    const head: number[] = []
+    let tail: number[] = []
+    let cut = false
+    for (i++; i < source.length; i++) {
+      let ch = source[i]!
+      if (ch === 0x22) break
+      if (ch === 0x5c) {
+        const next = source[++i]
+        if (next === undefined) break
+        ch = next === 0x6e ? 0x0a : next === 0x72 ? 0x0d : next === 0x74 ? 0x09 : next
+      }
+      if (head.length < LARGE_TEXT_CAP) { head.push(ch); continue }
+      cut = true
+      tail.push(ch)
+      if (tail.length > 4 * LARGE_TEXT_TAIL) tail = tail.slice(-LARGE_TEXT_TAIL)
     }
-    if (ch === 0x22) break
-    chunks.push(ch)
+    from = i + 1
+    if (!cut) { texts.push(Buffer.from(head).toString('utf-8')); continue }
+    tail = tail.slice(-LARGE_TEXT_TAIL)
+    // Start the tail on a character, not inside one.
+    let start = 0
+    while (start < tail.length && (tail[start]! & 0xc0) === 0x80) start++
+    texts.push(`${Buffer.from(head).toString('utf-8')}\n${Buffer.from(tail.slice(start)).toString('utf-8')}`)
   }
-  return Buffer.from(chunks).toString('utf-8')
+  return texts
 }
 
 function countFirstJsonText(source: Buffer): number {
@@ -781,8 +858,8 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
     },
   }
 
-  if (type === 'response_item' && payloadType === 'message' && role === 'user') {
-    entry.payload!.content = [{ type: 'input_text', text: extractFirstJsonText(line) }]
+  if (type === 'response_item' && ((payloadType === 'message' && role === 'user') || payloadType === 'agent_message')) {
+    entry.payload!.content = extractJsonTexts(line).map(text => ({ type: 'input_text', text }))
   } else if (type === 'response_item' && payloadType === 'message' && role === 'assistant') {
     entry.payload!.content = [{ type: 'output_text', text: 'x'.repeat(Math.min(countFirstJsonText(line), LARGE_TEXT_CAP)) }]
   }
@@ -1179,7 +1256,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let sawEntry = resume !== null
       let historyBoundaryReached = resume?.state.historyBoundaryReached ?? false
       let awaitSpawnPrompt = resume?.state.awaitSpawnPrompt ?? false
-      let sawSessionMeta = resume !== null
+      let sawSessionMeta = resume !== null && resume.state.sessionId !== ''
       // A reviewer's responses can also reach its parent's rollout; both key
       // them by response id alone so either file counts each one once.
       let reviewerRollout = resume?.state.reviewerRollout ?? false
@@ -1271,7 +1348,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // makes repeats of the same call line up one-for-one. The response item is
       // always written first (the model requests the call, the item completes
       // it), so the item side only ever cancels an attribution, never adds a
-      // duplicate.
+      // duplicate. Both shapes of one call sit in one task, so the counts
+      // start over at each task start, which is also where a resumed parse
+      // starts: nothing carries over to save.
       const itemDedup = new Map<string, number>()
       const claimItem = (name: string, viaItem: boolean): boolean => {
         const pending = itemDedup.get(name) ?? 0
@@ -1279,6 +1358,17 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         if (pending === 0) return true
         itemDedup.set(name, pending - 1)
         return false
+      }
+      // The same for an MCP call's `mcp_tool_call_end` event: a call already
+      // counted from its request or its item ends with one, and only an end
+      // with neither counts on its own.
+      const endDedup = new Map<string, number>()
+      const claimEnd = (name: string): void => { endDedup.set(name, (endDedup.get(name) ?? 0) + 1) }
+      const endIsRepeat = (name: string): boolean => {
+        const pending = endDedup.get(name) ?? 0
+        if (pending === 0) return false
+        endDedup.set(name, pending - 1)
+        return true
       }
 
       /// The single classification pipeline every Codex shell-command shape
@@ -1329,7 +1419,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             pendingToolSequence.push([step])
             continue
           }
-          if (kind.startsWith('mcp__')) claimItem(kind, false)
+          if (kind.startsWith('mcp__')) { claimItem(kind, false); claimEnd(kind) }
           pendingToolSequence.push([{ tool: kind }])
         }
         if (!counted && !kinds.includes('stdin')) {
@@ -1341,6 +1431,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       /// A task that carries its id is one turn. A prompt left over from the
       /// previous task stays as a fallback until this task's own arrives;
       /// wrapper text written before the first task never becomes one.
+      // The last user message read before any task id, whole and as typed.
+      // When a task follows, its prompt is the typed part only: the same
+      // message can carry AGENTS.md or session context first.
+      let preTaskMessage: { joined: string; prompt: string } | undefined
       const beginTaskTurn = (taskId: unknown): void => {
         if (typeof taskId === 'string' && taskId && taskId.length <= 512) {
           taskTurnBase = `${sessionId}:${taskId}`
@@ -1348,7 +1442,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           taskSubTurn = 0
           turnHasCall = false
           turnPromptSeen = false
-          if (isCodexWrapperText(pendingUserMessage)) pendingUserMessage = ''
+          if (preTaskMessage && pendingUserMessage === preTaskMessage.joined) pendingUserMessage = preTaskMessage.prompt
+          else if (isCodexWrapperText(pendingUserMessage)) pendingUserMessage = ''
+          preTaskMessage = undefined
         } else {
           taskTurnBase = undefined
         }
@@ -1507,7 +1603,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             pendingWebSearches += est.webSearchRequests
           }
         }
-        if (seenKeys.has(dedupKey)) return
+        if (seenKeys.has(dedupKey)) {
+          // The response was counted from another rollout, with the searches
+          // that led to it. They leave with it, or the next new call of this
+          // file would price them a second time.
+          pendingWebSearches = 0
+          pendingNativeToolEvents = pendingNativeToolEvents.filter(event => event.tool !== 'WebSearch')
+          return
+        }
 
         // OpenAI includes cached tokens inside input_tokens; Anthropic does not.
         // Normalize to Anthropic semantics: inputTokens = non-cached only.
@@ -1619,6 +1722,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         sawEntry = true
 
         if (entry.type === 'session_meta') {
+          // The first session_meta is the rollout's own. A later one naming
+          // another thread is a copy: a fork, sub-agent or reviewer keeps its
+          // parent's meta line in the history it copies, and that must not
+          // turn the rollout into its parent (a reviewer would key its
+          // responses per thread and bill them a second time).
+          const metaThreadId = entry.payload?.id ?? entry.payload?.session_id
+          if (sawSessionMeta && metaThreadId && metaThreadId !== threadId) continue
           if (!sawSessionMeta) {
             sawSessionMeta = true
             const start = entry.payload?.subagent_history_start_ordinal
@@ -1826,6 +1936,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           openToolStarts.clear()
           pathlessEdits = []
           directEditCallIds.clear()
+          itemDedup.clear()
+          endDedup.clear()
           beginTaskTurn(entry.payload.turn_id)
           // Everything decoded so far is now in `results` and the per-task
           // accumulators are empty: a clean restart point for an appended tail.
@@ -1920,7 +2032,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const mapped = codexToolName(rawName, entry.payload.namespace)
           pendingTools.push(mapped)
           const call: ToolCall = { tool: mapped }
-          if (mapped.startsWith('mcp__')) claimItem(mapped, false)
+          if (mapped.startsWith('mcp__')) { claimItem(mapped, false); claimEnd(mapped) }
           const args = typeof rawArgs === 'string'
             ? (() => { try { return JSON.parse(rawArgs) as Record<string, unknown> } catch { return null } })()
             : typeof rawArgs === 'object' && rawArgs ? rawArgs as Record<string, unknown> : null
@@ -2044,8 +2156,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const tool = typeof inv?.['tool'] === 'string' ? inv['tool'] as string : ''
           if (server && tool) {
             const name = `mcp__${server}__${tool}`
-            pendingTools.push(name)
-            pendingToolSequence.push([{ tool: name }])
+            if (!endIsRepeat(name)) {
+              claimItem(name, false)
+              pendingTools.push(name)
+              pendingToolSequence.push([{ tool: name }])
+            }
           }
           continue
         }
@@ -2070,6 +2185,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             if (typeof server === 'string' && server && typeof tool === 'string' && tool) {
               const name = `mcp__${server}__${tool}`
               if (claimItem(name, true)) {
+                claimEnd(name)
                 pendingTools.push(name)
                 pendingToolSequence.push([{ tool: name }])
               }
@@ -2105,7 +2221,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             .filter(c => c.type === 'input_text')
             .map(c => c.text ?? '')
             .filter(Boolean)
-          const prompt = codexPromptText(texts).slice(0, 500)
+          const prompt = codexPromptText(texts).slice(0, 500).trim()
           if (prompt && !turnHasCall && !turnPromptSeen) {
             pendingUserMessage = prompt
             turnPromptSeen = true
@@ -2125,6 +2241,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             if (taskTurnBase === undefined) {
               // No task id: every user-role text starts a turn and is its prompt.
               pendingUserMessage = joined
+              preTaskMessage = { joined, prompt: codexPromptText(texts).slice(0, 500) }
               currentTurnId = legacyTurnId
             } else {
               const prompt = codexPromptText(texts).slice(0, 500)
@@ -2303,6 +2420,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const prevTotal = prevCumulativeTotal
           prevCumulativeTotal = reportsCumulative ? cumulativeTotal : null
 
+          // `last_token_usage` prices the event, not the advance of the total.
+          // On real rollouts the two are equal on every advancing event, and
+          // nothing in the writer shows a retried response folded into the
+          // total without its own event.
           const last = info.last_token_usage
           let inputTokens = 0
           let cachedInputTokens = 0
