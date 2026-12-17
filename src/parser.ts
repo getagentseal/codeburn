@@ -66,6 +66,7 @@ import {
   reconcileFile,
   saveCache,
   sourcePathStatCandidates,
+  fileTail,
 } from './session-cache.js'
 import { acquireCacheRefreshLock, type RefreshLockHandle, type RefreshLockOutcome } from './cache-refresh-lock.js'
 import { classifyWslCachePath, isWslUncPath, refreshWslHomes, wslMode } from './wsl.js'
@@ -4472,8 +4473,14 @@ export async function parseProviderSources(
     if (movedSources) throw new ArchiveDeclined('source-changed')
     sources.forEach((source, i) => {
       const fp = sourceFingerprints[i]
-      if (fp) archived.tails.set(source.path, fp)
+      if (!fp) return
+      // A virtual source (`<db>#...`, `<db>:<id>`) is held by the database it names and that database's WAL.
+      const database = existsSync(source.path) ? undefined : sourcePathStatCandidates(source.path).slice(1).find(path => existsSync(path))
+      if (database) for (const path of [database, database + '-wal']) archived.tails.set(path, fileTail(path))
+      else archived.tails.set(source.path, fp)
     })
+    // The Cursor import replaces these tools' calls when a read serves them, so an answer holds only while it stays as read.
+    if (replacedProviders().includes(providerName)) archived.tails.set(cursorImportPath(), fileTail(cursorImportPath()))
   }
 
   const wslHomesForOrphans = refreshWslHomesForOrphans(Object.keys(section.files), allDiscoveredFiles)

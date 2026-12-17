@@ -1,5 +1,5 @@
 import { readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
-import { existsSync, readFileSync, unlinkSync } from 'fs'
+import { existsSync, readFileSync, statSync, unlinkSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
 import { basename, dirname, join } from 'path'
 import { StringDecoder } from 'string_decoder'
@@ -3053,6 +3053,19 @@ export async function fingerprintFile(filePath: string): Promise<FileFingerprint
 // behind the failure) has to check the same underlying paths the fingerprint
 // would have read, or a compound path's guaranteed ENOENT masks the real
 // file's EACCES.
+/// The fingerprint a memo keeps for a file that did not exist when it was read: no real file matches it.
+export const ABSENT_FILE: FileFingerprint = { dev: -1, ino: -1, mtimeMs: -1, sizeBytes: -1 }
+
+/// A file's plain stat as a memo compares it, or ABSENT_FILE when it is missing.
+export function fileTail(path: string): FileFingerprint {
+  try {
+    const { dev, ino, mtimeMs, size } = statSync(path)
+    return { dev, ino, mtimeMs, sizeBytes: size }
+  } catch {
+    return ABSENT_FILE
+  }
+}
+
 export function sourcePathStatCandidates(filePath: string): string[] {
   const candidates = [filePath]
   const hashIdx = filePath.indexOf('#')

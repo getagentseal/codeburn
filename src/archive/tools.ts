@@ -8,6 +8,7 @@ export const ARCHIVED_TOOLS = new Set<string>([
   'crush', 'forge', 'goose', 'kilo-code', 'opencode', 'openclaw', 'zcode', 'zed',
   'devin', 'hermes', 'warp',
   'kimicode', 'quickdesk',
+  'cursor', 'cursor-agent', 'grokbot',
 ])
 
 /// Whether a provider filter reads from the archive: 'all' does, for the tools in the set.

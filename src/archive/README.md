@@ -547,7 +547,11 @@ old path does. The background build steps each tool in the set after Claude,
 except a tool with no stored sessions and no sources in the archive: it stays
 never built, so a tool nobody uses costs a step nothing.
 The read puts each source's fingerprint in its tails, so the serve memo drops
-the answer once one of them changes.
+the answer once one of them changes. A virtual source (`<db>#...`,
+`<db>:<id>`) is held by the database it names and that database's WAL. For
+Cursor, Cursor Agent and Grok Bot the read also holds the Cursor import file,
+which replaces their calls when a read serves them; a missing import holds
+while it stays missing.
 
 ## Call origin
 

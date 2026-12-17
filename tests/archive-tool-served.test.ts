@@ -12,6 +12,7 @@ const TOOLS = [
   'crush', 'forge', 'goose', 'kilo-code', 'opencode', 'openclaw', 'zcode', 'zed',
   'devin', 'hermes', 'warp',
   'kimicode', 'quickdesk',
+  'cursor', 'cursor-agent', 'grokbot',
 ] as const
 
 // No reader may start a process or reach the network during the test.
@@ -75,6 +76,8 @@ async function load(tool: string) {
     ...await import('../src/archive/build.js'),
     ...await import('../src/archive/database.js'),
     ...await import('../src/archive/tool-status.js'),
+    ...await import('../src/cursor-import.js'),
+    ...await import('../src/shadow/memo.js'),
     ...await import('../src/archive/tools.js'),
     ...await import('../src/daily-cache.js'),
     ...await import('../src/models.js'),
@@ -205,6 +208,48 @@ it('kimicode: reads a prompt and a command the redactor changed as they read bef
   expect(file!.turns[0]!.classifierSignals?.conversation).toBe('debugging')
   expect(file!.turns[1]!.calls[0]!.toolSequence![1]![0]!.readShaped).toBe(false)
 }, 240_000)
+
+// A Cursor usage export replaces the local calls of these tools for the days it covers, decided when a read serves them.
+function cursorExport(m: Modules, day: string) {
+  const row = [`${day}T12:00:00.000Z`, '', '', 'Included', 'auto', 'No', 10, 100, 5000, 50, 5160, 'Included']
+  return [m.CURSOR_CSV_HEADER.join(','), row.map(field => `"${field}"`).join(',')].join('\n') + '\n'
+}
+
+for (const tool of ['cursor', 'cursor-agent', 'grokbot'] as const) {
+  it(`${tool}: a remembered answer drops once the Cursor import appears or changes, and reads equally with one`, async () => {
+    const { m, now, day, days } = await logs(tool)
+    await build(m, tool, now)
+    const argv = ['--provider', tool, '--no-optimize', '--no-timeline']
+    const read = async () => {
+      vi.useFakeTimers({ now, toFake: ['Date'] })
+      try {
+        const { periodInfo, opts } = m.statusRequest(argv, 'week')
+        m.clearSessionCache()
+        const result = await m.withArchiveRead(() => m.buildMenubarPayloadForRange(periodInfo, opts), m.turnless(argv))
+        if ('reason' in result) throw new Error(result.reason)
+        return result
+      } finally { vi.useRealTimers() }
+    }
+    const before = await read()
+    expect(m.unchangedTails(before)).toBe(true)
+    await m.importCursorCsvText(cursorExport(m, day), now)
+    expect(m.unchangedTails(before)).toBe(false)
+    await build(m, tool, now)
+    const after = await read()
+    expect(m.unchangedTails(after)).toBe(true)
+    expect(await m.equalToolPayloads(tool, { day, days, now })).toBe(28)
+    expect(reached).toEqual([])
+    await m.importCursorCsvText(cursorExport(m, days.at(-1)!), now)
+    expect(m.unchangedTails(after)).toBe(false)
+    // So does one whose logs change, a database named by a virtual source path included.
+    await build(m, tool, now)
+    const later = await read()
+    expect(m.unchangedTails(later)).toBe(true)
+    const touched = new Date(now + 60_000)
+    for (const path of fixturePaths()) utimesSync(path, touched, touched)
+    expect(m.unchangedTails(later)).toBe(false)
+  }, 240_000)
+}
 
 it('steps only the tools in the set that have logs or stored sources, so a tool never used costs a step nothing', async () => {
   const m = await load('amp')
