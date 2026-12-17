@@ -809,6 +809,7 @@ export function SessionView({ row, filters, medianCost, onBack }: {
         </div>
         {Math.abs(why.cost + why.helperCost - row.cost) > 0.005 && <p className="sv-note">{t('sessions.why.periodNote', { amount: formatUsd(row.cost) })}</p>}
         <p className="sv-lead">{verdict(why)}</p>
+        {why.forkedFrom ? <p className="sv-note">{t('sessions.why.forkedFrom', { id: why.forkedFrom.slice(0, 8) })}</p> : null}
         {why.copiedItems ? <p className="sv-note">{plural('sessions.why.copied', why.copiedItems)}</p> : null}
         <div className="sv-kpis">
           <span><b>{why.turns.length}</b> {t(`sessions.why.kpi.prompts.${why.turns.length === 1 ? 'one' : 'other'}`)}{why.turns.length !== ownTurns && <small className="sv-kpi-note">{t('sessions.why.kpi.promptsNote', { turns: ownTurns })}</small>}</span>

@@ -1640,6 +1640,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         : Promise.resolve(null)
       // Parent lines this fork or helper copied in, counted for the session view.
       let copiedItems = resume?.state.copiedItems ?? 0
+      // The copy check could not decide yet (the file ended inside the burst):
+      // the count is not kept for the next read, which counts afresh.
+      let copyUndecided = false
       const loadParentReplay = async (): Promise<void> => {
         if (parentReplay !== undefined) return
         const index = await parentIndex()
@@ -2432,7 +2435,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             // it; otherwise the burst is a copy only if it opens like one.
             // Read once, at the rollout's own first line.
             if (forkReplayState && firstEntry && !historyFromStart && entry.payload?.history_base == null
-              && !await codexBurstIsCopy(source.path, threadId, forkReplayState, parentIndex)) {
+              && !await codexBurstIsCopy(source.path, threadId, forkReplayState, parentIndex, () => { copyUndecided = true })) {
               forkReplayState = { ...forkReplayState, active: false }
             }
             // Byte identity only collapses consecutive records inside one
@@ -2679,7 +2682,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(rolloutTitle !== undefined ? { rolloutTitle } : {}),
             ...(reviewerRollout ? { reviewerRollout } : {}),
             ...(historyFromStart ? { historyFromStart } : {}),
-            ...(copiedItems > 0 ? { copiedItems } : {}),
+            ...(copiedItems > 0 && !copyUndecided ? { copiedItems } : {}),
             ...(effortContext ? { effortBase } : {}),
             pendingSkills: [...pendingSkills],
             pendingUserMessage,

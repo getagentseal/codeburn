@@ -855,6 +855,7 @@ export type SessionWhy = {
   sessionId: string
   parentId?: string
   copiedItems?: number
+  forkedFrom?: string
   title: string
   project: string
   startedAt: string

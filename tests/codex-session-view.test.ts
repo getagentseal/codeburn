@@ -93,6 +93,7 @@ const PATCH = '*** Begin Patch\n*** Update File: src/login.ts\n@@\n-old\n+new\n*
 // A rollout without a session id is named by its file.
 const OLD = `rollout-2026-10-01T10-00-00-${SID}`
 
+// Codex names a rollout by its thread id; the reader finds a child's parent by it.
 async function writeRollout(name: string, lines: string[]): Promise<void> {
   const dir = join(root, '.codex', 'sessions', '2026', '10', '01')
   await mkdir(dir, { recursive: true })
@@ -188,7 +189,7 @@ function expectReportTotals(why: SessionWhy, s: SessionSummary): void {
 
 describe('codex session view', () => {
   it('opens a Codex session with the report\'s totals, and gives a missing id the no-match error', async () => {
-    await writeRollout('a', parent())
+    await writeRollout(SID, parent())
     const s = await reported()
     const why = await view()
     expect(why).toMatchObject({ sessionId: SID, project: s.project, startedAt: s.firstTimestamp, endedAt: s.lastTimestamp })
@@ -203,7 +204,7 @@ describe('codex session view', () => {
   })
 
   it('draws each call as a model step with its tools, the command and the files they name', async () => {
-    await writeRollout('a', parent())
+    await writeRollout(SID, parent())
     const why = await view()
     const steps = why.turns[0]!.steps
     expect(steps.map(st => st.kind)).toEqual(['model', 'tool', 'tool', 'tool', 'model', 'tool'])
@@ -224,7 +225,7 @@ describe('codex session view', () => {
   })
 
   it('shows a reviewer\'s responses as a helper of the prompt, not as the prompt\'s own steps', async () => {
-    await writeRollout('a', parent({ review: true }))
+    await writeRollout(SID, parent({ review: true }))
     const s = await reported()
     const why = await view()
     const first = why.turns[0]!
@@ -236,7 +237,7 @@ describe('codex session view', () => {
   })
 
   it('folds a helper that shares the session id into the prompt it ran under, never as a prompt, and its copied history is not new work', async () => {
-    await writeRollout('a', parent())
+    await writeRollout(SID, parent())
     await writeRollout('b', helper())
     const s = await reported()
     // The report holds the helper's own call once; the copied response is the parent's.
@@ -260,7 +261,7 @@ describe('codex session view', () => {
   })
 
   it('reads a paginated helper\'s copy boundary: lines before it are the parent\'s, the spawn message is no prompt', async () => {
-    await writeRollout('a', parent())
+    await writeRollout(SID, parent())
     const line = (ordinal: number, row: Record<string, unknown>) => J({ ordinal, ...row })
     await writeRollout('b', [
       line(0, { type: 'session_meta', timestamp: at(20), payload: { id: 'thread-pg', session_id: SID, cwd: folder, model: 'gpt-5.5', cli_version: '0.178.0',
@@ -315,7 +316,7 @@ describe('codex session view', () => {
   })
 
   it('shows a reviewer once among the helpers, its responses from its own rollout and the parent\'s counted once', async () => {
-    await writeRollout('a', parent({ review: true }))
+    await writeRollout(SID, parent({ review: true }))
     await writeRollout('b', [
       J({ type: 'session_meta', timestamp: at(12.5), payload: { id: 'thread-review', session_id: SID, cwd: folder, model: 'gpt-5.4-mini', cli_version: '0.178.0',
         thread_source: 'guardian_review', parent_thread_id: SID, source: { subagent: { other: 'guardian' } } } }),
@@ -337,7 +338,7 @@ describe('codex session view', () => {
   })
 
   it('takes a helper\'s prompt from the message that started it, never from a notice it got later', async () => {
-    await writeRollout('a', parent())
+    await writeRollout(SID, parent())
     await writeRollout('b', [
       meta(20, { id: 'thread-helper', source: { subagent: { thread_spawn: { parent_thread_id: SID, depth: 1 } } }, thread_source: 'subagent' }),
       taskStarted(30, 'h1'),
@@ -357,9 +358,9 @@ describe('codex session view', () => {
     expect(JSON.stringify(why)).not.toContain('subagent_notification')
   })
 
-  it('counts the copied parent history of a fork opened on its own, and keeps the count across an appended read', async () => {
+  it('opens a user fork as its own session that links to where it came from, counts its copied history, and keeps the count across an appended read', async () => {
     const FORK = '019e0a1b-2c3d-7e4f-8a5b-000000000f0f'
-    await writeRollout('a', parent())
+    await writeRollout(SID, parent())
     const head = [
       meta(100, { id: FORK, session_id: FORK, forked_from_id: SID }),
       user(100.2, 'fix login please'),
@@ -377,7 +378,18 @@ describe('codex session view', () => {
     expect(why.turns.flatMap(t => t.helpers)).toEqual([])
     expect(renderSessionWhyText(why)).toContain('Copied 3 items of parent history (not counted)')
     expect(JSON.stringify(why)).not.toContain('COPIED-SENTINEL')
-    expect(renderSessionWhyText(await view())).not.toContain('Copied')
+    expect(why.forkedFrom).toBe(SID)
+    expect(why.parentId).toBeUndefined()
+    expect(renderSessionWhyText(why)).toContain(`Forked from ${SID.slice(0, 8)}`)
+    // The fork is not a helper of the session it came from, and has its own row.
+    const source = await view()
+    expect(source.forkedFrom).toBeUndefined()
+    expect(source.turns.flatMap(t => t.helpers).map(h => h.id)).not.toContain(FORK)
+    expect(renderSessionWhyText(source)).not.toContain('Copied')
+    expect(renderSessionWhyText(source)).not.toContain('Forked from')
+    clearSessionCache()
+    clearCodexMemCaches()
+    expect(foldedSessionRows(await parseAllSessions(undefined, 'codex')).map(r => r.sessionId).sort()).toEqual([FORK, SID].sort())
   })
 
   it('shows a failed shell step as an error with its exit code, and each step for the time it ran', async () => {
@@ -470,9 +482,9 @@ describe('codex session view', () => {
       usage(sec + 13, resp, 2000, 0, 20),
       taskComplete(sec + 14, 'c1'),
     ]
-    await writeRollout('a', parent())
-    await writeRollout('b', spawned(CHILD, SID, 30, 'audit the parser', 'resp-c1'))
-    await writeRollout('c', spawned(GRAND, CHILD, 50, 'check one file', 'resp-g1'))
+    await writeRollout(SID, parent())
+    await writeRollout(CHILD, spawned(CHILD, SID, 30, 'audit the parser', 'resp-c1'))
+    await writeRollout(GRAND, spawned(GRAND, CHILD, 50, 'check one file', 'resp-g1'))
     clearSessionCache()
     clearCodexMemCaches()
     const rows = foldedSessionRows(await parseAllSessions(undefined, 'codex'))
@@ -573,7 +585,7 @@ describe('codex session view', () => {
   }, 60_000)
 
   it('serves the same view from stored data and from a read in memory', async () => {
-    await writeRollout('a', parent())
+    await writeRollout(SID, parent())
     await writeRollout('b', helper())
     const s = await reported()
     const stored = await view()

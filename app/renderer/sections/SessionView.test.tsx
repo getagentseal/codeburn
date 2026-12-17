@@ -265,6 +265,13 @@ describe('SessionView agents', () => {
     expect(card(td, 'agent-k1').querySelector('.sv-ag-copied')).toBeNull()
   })
 
+  it('names the session a fork came from and how much it copied, and nothing for a session that is no fork', async () => {
+    getSessionWhy.mockResolvedValue({ ...agentsPayload, forkedFrom: '019e0a1b-2c3d-7e4f-8a5b-6c7d8e9f0a1b', copiedItems: 3 })
+    const { container } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)
+    await screen.findByText('Slowest request')
+    expect(texts(container, '.sv-verdict .sv-note').filter(x => /Forked|Copied/.test(x ?? ''))).toEqual(['Forked from session 019e0a1b', 'Copied 3 items of parent history (not counted)'])
+  })
+
   it('draws each helper lifecycle with the elapsed offset and the detail of every stage', async () => {
     const { td } = await openAgents()
     const k1 = card(td, 'agent-k1')

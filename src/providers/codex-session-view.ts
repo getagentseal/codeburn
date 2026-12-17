@@ -256,5 +256,10 @@ export function codexSessionWhy(session: SessionSummary, stored: SessionSummary[
   })
   // The session starts where the list starts it, at its first call of any kind.
   const own = copied(session.turns.flatMap(t => t.assistantCalls.filter(c => !helperCalls(c))))
-  return { ...why, startedAt: session.firstTimestamp, ...(own > 0 ? { copiedItems: own } : {}) }
+  return {
+    ...why,
+    startedAt: session.firstTimestamp,
+    ...(session.forkedFrom ? { forkedFrom: session.forkedFrom } : {}),
+    ...(own > 0 ? { copiedItems: own } : {}),
+  }
 }

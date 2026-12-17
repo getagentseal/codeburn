@@ -120,6 +120,8 @@ export type SessionWhy = {
   parentId?: string
   /// A fork: parent lines it copied in before its own work, counted, not drawn.
   copiedItems?: number
+  /// A fork the user made: the session it came from. It stays a session of its own.
+  forkedFrom?: string
   title: string
   project: string
   startedAt: string
@@ -1160,6 +1162,7 @@ export function renderSessionWhyText(why: SessionWhy): string {
   out.push('')
   out.push(`${usd(why.cost)} this session${why.helperCount ? `  +${usd(why.helperCost)} in ${plural(why.helperCount, 'helper')}` : ''}  ·  ${plural(why.turns.length, 'prompt')} · ${plural(why.calls, 'call')} · ${formatWhyDuration(Date.parse(why.endedAt) - Date.parse(why.startedAt))}`)
   out.push(verdictText(why))
+  if (why.forkedFrom) out.push(`Forked from ${why.forkedFrom.slice(0, 8)}`)
   if (why.copiedItems) out.push(`Copied ${plural(why.copiedItems, 'item')} of parent history (not counted)`)
   out.push('')
   out.push(why.findings.length ? 'Worth a look, ranked by cost' : 'Nothing flagged.')
