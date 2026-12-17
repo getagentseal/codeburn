@@ -8,6 +8,7 @@ import type { ServedFixture } from './fixtures/served/index.js'
 const TOOLS = [
   'amp', 'command-code', 'mux', 'omp', 'openclaude', 'pi', 'qwen', 'zerostack',
   'cline', 'cline-cli', 'codebuff', 'codewhale', 'droid', 'dsh', 'ibm-bob', 'open-design',
+  'gemini', 'grok', 'kimi', 'kiro', 'lingtai-tui', 'mistral-vibe',
 ] as const
 
 // No reader may start a process or reach the network during the test.
