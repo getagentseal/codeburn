@@ -7690,7 +7690,7 @@ export async function feedArchivedTools(): Promise<void> {
 /// same history, a tool whose stored path is gone from disk while the old stored sessions still hold it gets
 /// its feed (the old way's own read, which evicts and rescues). Offline WSL shares and durable tools are
 /// skipped, as the old read skips them.
-async function rescueGoneTools(toolPaths: Map<string, string[]> | undefined): Promise<void> {
+export async function rescueGoneTools(toolPaths: Map<string, string[]> | undefined): Promise<void> {
   if (!toolPaths) return
   for (const [name, paths] of toolPaths) {
     if (name === 'claude' || LIVE_TOOLS.has(name)) continue

@@ -26,7 +26,10 @@ const codexHome = join(process.env.HOME!, '.codex')
 describe('history rescue in notebook-only', () => {
   archiveFixture()
 
-  it('writes the same rescue entries as the old way when a Codex rollout is removed', () => {
+  it.each([
+    ['report', ['report', '--format', 'json', '--period', 'all', '--provider', 'codex']],
+    ['status', ['status', '--format', 'menubar-json', '--period', 'all', '--provider', 'codex', '--no-timeline', '--no-optimize']],
+  ])('writes the same rescue entries as the old way when a Codex rollout is removed (%s)', (_name, args) => {
     const home = process.env.HOME!
     codexRollout('r1', at(5, 11), home, 'first')
     codexRollout('r2', at(2, 11), home, 'second')
@@ -34,7 +37,7 @@ describe('history rescue in notebook-only', () => {
     const gone = join(codexHome, 'sessions', ...day.split('-'), `rollout-${day}T00-00-00-r1.jsonl`)
     expect(existsSync(gone)).toBe(true)
     const run = (mode: string, cache: string) => {
-      const out = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'report', '--format', 'json', '--period', 'all', '--provider', 'codex'], {
+      const out = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], {
         encoding: 'utf8', timeout: 90_000, env: { ...process.env, CODEBURN_ARCHIVE: mode, CODEBURN_CACHE_DIR: cache, CODEX_HOME: codexHome },
       })
       expect(out.status, out.stderr).toBe(0)
