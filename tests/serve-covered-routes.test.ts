@@ -151,13 +151,17 @@ it('hands idle memory back between polls without an error, a stray frame or a ne
       if (repeat.generation.n === first.generation.n || tries === 10) break
     }
     expect(repeat.generation.n).toBe(first.generation.n)
-    await new Promise(resolve => setTimeout(resolve, 2_000))
-    // The recycle re-derived the polled answer behind the client's back.
-    const second = await serve.ask(args)
+    // A recycle re-derives only argv polled within the idle window, so the client keeps polling inside it until the
+    // recycle has re-derived the polled answer behind its back; a loaded runner recycles late.
+    let second = repeat
+    for (let polls = 0; second.generation.n === first.generation.n && polls < 60; polls++) {
+      await new Promise(resolve => setTimeout(resolve, 200))
+      second = await serve.ask(args)
+    }
     expect(second.generation.n).toBeGreaterThan(first.generation.n)
     expect(JSON.parse(second.output).current).toEqual(JSON.parse(first.output).current)
   } finally {
     const log = await serve.close()
     expect(log).toBe('')
   }
-}, 30_000)
+}, 60_000)

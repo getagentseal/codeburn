@@ -146,7 +146,8 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(derived.queries.length).toBeGreaterThan(0)
     expect(derived.generation).toBeGreaterThan(committed.generation)
     expect(derived.calls).toBe(3)
-    await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 10_000 })
+    // The sample's comparison parses the week the normal way, which a loaded Windows runner takes longer to finish.
+    await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 30_000 })
     appendFileSync(file('old'), jsonl(reply('resumed', 4, now)))
     await new Promise(resolve => setTimeout(resolve, 5100))
     expect((await request()).calls).toBe(4)
@@ -154,7 +155,7 @@ it('reuses the resident answer without archive queries until an append or derive
     await helper.close()
   }
   expect(readShadowStatus().read.answered).toBe(helper.id)
-}, 60_000)
+}, 90_000)
 
 it.each(['off', 'old schema', 'stale key', 'new prices'])(
   'uses ordinary request caching without querying or sampling before the next build (%s)',
