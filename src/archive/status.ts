@@ -247,8 +247,8 @@ async function agentType(path: string, folderTime: (folder: string) => number) {
 
 export type StatOf = (path: string) => Pick<Stats, 'dev' | 'ino' | 'mtimeMs' | 'size'>
 
-async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number, stat: StatOf = statSync) {
-  const readiness = archiveReadiness(db, pricing)
+async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number, stat: StatOf = statSync, ready?: ArchiveAdapter) {
+  const readiness = archiveReadiness(db, pricing, ready)
   if ('reason' in readiness) return readiness
   const { version, today } = readiness
 
@@ -462,7 +462,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   }
 }
 
-export async function openArchiveStatus(paths: string[], pricing = true, stat?: StatOf) {
+/// `ready`: a read scoped to one tool answers on that tool's own step, with no Claude source in `paths`.
+export async function openArchiveStatus(paths: string[], pricing = true, stat?: StatOf, ready?: ArchiveAdapter) {
   const path = archivePath()
   if (!existsSync(path)) return { reason: 'archive-missing' }
   let db: DatabaseSync | undefined
@@ -470,7 +471,7 @@ export async function openArchiveStatus(paths: string[], pricing = true, stat?: 
     const before = archiveChange()
     db = openSnapshot(path, 0)
     // A concurrent commit while pinning the snapshot makes its generation ambiguous.
-    const result = await readFiles(db, paths, pricing, before === archiveChange() ? before : undefined, stat)
+    const result = await readFiles(db, paths, pricing, before === archiveChange() ? before : undefined, stat, ready)
     if ('reason' in result) db.close()
     return result
   } catch {

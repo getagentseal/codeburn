@@ -107,7 +107,7 @@ import { classifyTurn, BASH_TOOLS, EDIT_TOOLS, type MessageSignals } from './cla
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
-import { answerFromArchive, archiveOnly, noteOldParse, oldPathPurpose, withOldPathPurpose } from './archive/only.js'
+import { answerFromArchive, archiveOnly, stepArchive, noteOldParse, oldPathPurpose, withOldPathPurpose } from './archive/only.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -7677,10 +7677,10 @@ export async function readSessionsInMemory(providerName: string): Promise<Projec
 
 /// Brings every tool's stored sessions up to its logs, the way the old path writes them, so a step can
 /// copy them into the archive: the archive's only source for tools other than Claude.
-export async function feedArchivedTools(): Promise<void> {
+export async function feedArchivedTools(only?: string): Promise<void> {
   clearSessionCache()
   for (const { name } of await getAllProviders()) {
-    if (name === 'claude' || LIVE_TOOLS.has(name)) continue
+    if (name === 'claude' || LIVE_TOOLS.has(name) || (only && name !== only)) continue
     await withOldPathPurpose({ kind: 'feed', name }, () => parseAllSessionsUnfiltered(undefined, name))
   }
 }
@@ -7785,8 +7785,8 @@ export function withArchiveTurnless<T>(fn: () => Promise<T>): Promise<T> {
 /// callers that read no per-call detail (timeline, optimize, config, identity or day filters).
 /// Without `dayFacts` the read hands out no day facts, so days are summed from the read's
 /// sessions as the old path sums them (a range past today, which day facts would fill with today).
-export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false, dayFacts = true): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }> {
-  const prepared = await prepareArchiveRead().catch(() => ({ reason: 'archive-unavailable' }))
+export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false, dayFacts = true, claude: boolean | string = true): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }> {
+  const prepared = await prepareArchiveRead(claude).catch(() => ({ reason: 'archive-unavailable' }))
   if ('reason' in prepared) return prepared
   try {
     const value = await archiveReads.run({ ...prepared, turnless, ...dayFacts ? {} : { days: () => undefined } }, fn)
@@ -7810,7 +7810,7 @@ export async function prepareArchiveSetup(): Promise<boolean> {
   return true
 }
 
-async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
+async function prepareArchiveRead(claude: boolean | string = true): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
   // In the helper the root watchers vouch for the last sweep: nothing named since
   // it began reuses it whole, and an event re-reads only the paths it named and
   // the folders that could hold them. Past the reuse cap everything is read again.
@@ -7830,7 +7830,8 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
     }
   }
   const reuse = held && named ? held : null
-  const discovery = quiet ? held.discovery : await discoverAllSessionsWithFailures('claude')
+  // A read scoped to one other tool takes no Claude source, so one the notebook cannot hold does not block it.
+  const discovery = claude === false || typeof claude === 'string' ? { sources: [], failedProviders: [] } as Awaited<ReturnType<typeof discoverAllSessionsWithFailures>> : quiet ? held.discovery : await discoverAllSessionsWithFailures('claude')
   if (discovery.failedProviders.length) return { reason: 'discovery-failed' }
   if (discovery.sources.some(s => s.sourceKind === 'claude-desktop-ledger')) return { reason: 'desktop-ledger' }
   const dirs = claudeProjectDirs(discovery.sources)
@@ -7850,7 +7851,7 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
     return { dev: fingerprint.dev, ino: fingerprint.ino, mtimeMs: fingerprint.mtimeMs, size: fingerprint.sizeBytes }
   }
   const { openArchiveStatus } = await import('./archive/status.js')
-  const result = await openArchiveStatus([...paths], true, stat)
+  const result = await openArchiveStatus([...paths], true, stat, typeof claude === 'string' ? (await import('./archive/adapter.js')).getAdapter(claude) : undefined)
   // Only a sweep every folder of which sits under an armed root can be vouched for.
   archiveSweep = gate && dirs.every(dir => sweepCovers(gate, dir.path)) && stats.size === paths.size
     ? { at: quiet ? held.at : sweptAt, oldest: reuse ? reuse.oldest : sweptAt, discovery, listings, stats }
@@ -8169,7 +8170,9 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   // Notebook-only: every parse outside an archive read is answered by one, stepping the archive until it
   // can; only a feed for a step or a live tool reads the old way.
   if (archiveOnly() && !oldPathPurpose()) {
-    const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter)))
+    const tool = providerFilter && providerFilter !== 'all' && providerFilter !== 'claude' && ARCHIVED_TOOLS.has(providerFilter) ? providerFilter : undefined
+    const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter), false, true, tool ?? true),
+      tool ? (reason, progress) => stepArchive(reason, progress, tool) : undefined)
     await rescueGoneTools(read.toolPaths)
     return read.value
   }
