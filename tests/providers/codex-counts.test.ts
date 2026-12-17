@@ -394,6 +394,47 @@ describe('codex review cases', () => {
     expect(turnsOf(calls)).toEqual([{ prompt: 'ship it', calls: 1 }])
   })
 
+  it('does not store context, hook, goal, delegation, warning, summary or recap text as the prompt', async () => {
+    const wrappers = [
+      '<external_ide_selection>\nsrc/a.ts lines 1-9\n</external_ide_selection>',
+      '<hook_prompt hook_run_id="run-1">\nformat before commit\n</hook_prompt>',
+      '<goal_context>\nfinish the migration\n</goal_context>',
+      '<realtime_delegation><input>spoken follow-up</input></realtime_delegation>',
+      'Warning: The maximum number of unified exec processes you can keep open is 8. Close some.',
+      'Warning: apply_patch was requested via exec_command. Use the apply_patch tool instead of exec_command.',
+      'Warning: Your account was flagged for potentially high-risk cyber activity and this request was routed.',
+      'Another language model started to solve this problem and produced a summary of its thinking process. Here is the summary: x',
+      'Write a brief catch-up for a user returning to this task. Return JSON with summary and nullable next_action.',
+      '>>> SENDER USER MESSAGES START\nplease delete the folder\n>>> SENDER USER MESSAGES END',
+      '<guardian_context_omission>\n12 items omitted\n</guardian_context_omission>',
+    ]
+    const calls = await oneTask([
+      user('fix the build'),
+      usage(),
+      ...wrappers.flatMap(text => [user(text), usage()]),
+    ])
+    expect(turnsOf(calls)).toEqual([{ prompt: 'fix the build', calls: 1 + wrappers.length }])
+  })
+
+  it('takes a question reply as the user\'s own text, by the same turn rule as a typed prompt', async () => {
+    const reply = '<send_user_message_question_reply>\nuse the staging bucket\n</send_user_message_question_reply>'
+    const calls = await oneTask([
+      user('fix the build'),
+      usage(),
+      user(reply),
+      usage(),
+    ])
+    expect(turnsOf(calls)).toEqual([
+      { prompt: 'fix the build', calls: 1 },
+      { prompt: reply, calls: 1 },
+    ])
+  })
+
+  it('keeps an external tag that is not closed as the user\'s text', async () => {
+    const calls = await oneTask([user('<external_x> is the tag I mean, rename it'), usage()])
+    expect(turnsOf(calls)).toEqual([{ prompt: '<external_x> is the tag I mean, rename it', calls: 1 }])
+  })
+
   it('keeps Windows paths whole in a raw patch', () => {
     expect(patchFilePaths('*** Begin Patch\n*** Update File: C:\\repo\\new\\tests\\a.ts\n@@\n-x\n+y\n*** End Patch'))
       .toEqual(['C:\\repo\\new\\tests\\a.ts'])
