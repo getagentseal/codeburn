@@ -57,15 +57,17 @@ it('distinguishes private strings of equal length without recording their text o
 })
 
 async function firstReply(preload: string) {
+  // The sampling budget has its own test; a runner with little memory would skip every sample here.
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'serve', '--stdio'], {
-    env: { ...process.env, NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(preload) },
+    env: { ...process.env, CODEBURN_SAMPLE_BUDGET: 'off', NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(preload) },
   })
   const exit = once(child, 'exit')
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   const next = async () => JSON.parse((await lines.next()).value!)
   try {
     expect(await next()).toMatchObject({ ready: true })
-    child.stdin.write(jsonl({ id: 1, args: ['status', '--provider', 'claude', '--format', 'menubar-json', '--no-timeline', '--no-optimize'] }))
+    // Today alone stays on the normal path; a week reads the archive.
+    child.stdin.write(jsonl({ id: 1, args: ['status', '--provider', 'claude', '--format', 'menubar-json', '--no-timeline', '--no-optimize', '--period', 'week'] }))
     let frame
     do { frame = await next() } while ('progress' in frame)
     return JSON.parse(frame.output)
@@ -188,7 +190,7 @@ it('hot reloads read mode, builds after fallback, then samples the first and ten
   const next = async () => JSON.parse((await lines.next()).value!)
   let id = 0
   async function request(provider = 'claude', flags = ['--no-optimize']) {
-    child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', provider, '--format', 'menubar-json', '--no-timeline', ...flags] }))
+    child.stdin.write(jsonl({ id: ++id, args: ['status', '--provider', provider, '--format', 'menubar-json', '--no-timeline', '--period', 'week', ...flags] }))
     let frame
     do { frame = await next() } while ('progress' in frame)
     expect(frame).toMatchObject({ ok: true, id })

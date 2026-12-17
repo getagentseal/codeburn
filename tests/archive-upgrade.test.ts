@@ -18,6 +18,7 @@ import { schemaLogs } from './fixtures/archive-schemas/logs.js'
 import { payloadPair, periods, shapes } from './helpers/menubar-equality.js'
 import { expectClean } from './helpers/archive-checks.js'
 import { configure, menubarArgs, startServe } from './helpers/serve-client.js'
+import { buildTrace, buildTraceEnv } from './helpers/build-trace.js'
 
 const file = archiveFixture()
 // The fixtures were built in UTC; their stored days are UTC days.
@@ -57,7 +58,8 @@ function restore(fixture: Fixture) {
   try {
     const update = db.prepare('UPDATE sources SET path=$path, cursor=$cursor WHERE id=$id')
     for (const row of db.prepare('SELECT id, path, cursor FROM sources').all()) {
-      const moved = String(row.path).replace(fixture.home, process.env.HOME!)
+      // The fixtures were built on a POSIX system; a Windows home keeps its logs under backslash paths.
+      const moved = join(process.env.HOME!, ...String(row.path).slice(fixture.home.length).split('/'))
       const info = statSync(moved)
       const cursor = JSON.parse(String(row.cursor)) as Record<string, unknown>
       cursor.inode = `${info.dev}:${info.ino}`
@@ -177,12 +179,13 @@ it('leaves an archive a newer CodeBurn wrote as it is, declines to read it and a
   configure({ experimentalArchiveRead: true })
   const normal = cli(...menubarArgs('lifetime'))
   expect(normal.status, normal.stderr).toBe(0)
-  const serve = await startServe()
+  const serve = await startServe(buildTraceEnv())
   try {
     const { output } = await serve.request(menubarArgs('lifetime'))
     expect(output.current).toMatchObject({ calls: 7, cost: JSON.parse(normal.stdout).current.cost })
     // The helper starts a build for the declined read; it stops at the schema check.
-    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.error).toBeTruthy(), { timeout: 20_000 })
+    await vi.waitFor(() => expect(readShadowStatus().lastBuild?.error, `steps:\n${buildTrace()}\nhelper stderr:\n${serve.log()}`).toBeTruthy(),
+      { timeout: 20_000 })
     expect((await serve.request(menubarArgs('lifetime'))).output.current).toMatchObject({ calls: 7 })
   } finally { await serve.close() }
   expect(files()).toEqual(before)

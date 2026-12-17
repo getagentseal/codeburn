@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, it, vi } from 'vitest'
@@ -15,12 +15,13 @@ import { archive, archiveFixture, cli, jsonl, prompt, reply } from './fixtures/a
 
 const file = archiveFixture()
 
-/// The menu bar's covered shape, answered from day facts in the helper itself.
-const covered = ['status', '--provider', 'all', '--format', 'menubar-json', '--no-timeline', '--no-optimize']
+const shape = ['status', '--provider', 'all', '--format', 'menubar-json', '--no-timeline', '--no-optimize']
+/// The menu bar's covered shape, answered from day facts in the helper itself. Today alone stays on the normal path.
+const covered = [...shape, '--period', 'week']
 /// A proven shape that reads turns (a day list), so the archive answers it in a child and a warm session cache takes it over.
-const turns = [...covered, '--days', new Date().toLocaleDateString('sv')]
+const turns = [...shape, '--days', [1, 0].map(back => new Date(Date.now() - back * 86400_000).toLocaleDateString('sv')).join(',')]
 
-function startHelper(preload: string, options: string[] = [], args = covered) {
+function startHelper(preload: string, options: string[] = [], args = covered, env: NodeJS.ProcessEnv = {}) {
   const trace = join(process.env.HOME!, 'queries')
   writeFileSync(trace, '')
   const probe = `
@@ -45,7 +46,7 @@ function startHelper(preload: string, options: string[] = [], args = covered) {
     }
   `
   const child = spawn(process.execPath, ['--import', 'tsx', '--import', 'data:text/javascript,' + encodeURIComponent(probe),
-    'src/cli.ts', 'serve', '--stdio', ...options])
+    'src/cli.ts', 'serve', '--stdio', ...options], { env: { ...process.env, ...env } })
   const exit = once(child, 'exit')
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   let log = ''
@@ -75,7 +76,7 @@ function startHelper(preload: string, options: string[] = [], args = covered) {
 it('reuses the resident answer without archive queries until an append or derive', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
-  const old = new Date(Date.now() - 3 * 86400_000)
+  const old = new Date(Date.now() - 10 * 86400_000)
   writeFileSync(file('old'), jsonl(reply('old', 1, old.toISOString())))
   utimesSync(file('old'), old, old)
   for (let i = 0; i < 128; i++) {
@@ -114,7 +115,7 @@ it('reuses the resident answer without archive queries until an append or derive
       if (typeof rest[0] !== 'function' || !String(chunk).includes('"ok":true')) return write(chunk, ...rest)
       return write(chunk, error => setTimeout(() => rest[0](error), 250))
     }
-  `, ['--takeover-delay', '600000'])
+  `, ['--takeover-delay', '600000'], covered, { CODEBURN_SAMPLE_BUDGET: 'off' })
   const { request, next } = helper
   try {
     expect(await next()).toMatchObject({ ready: true })
@@ -123,6 +124,9 @@ it('reuses the resident answer without archive queries until an append or derive
     await new Promise(resolve => setTimeout(resolve, 5100))
     expect(await request()).toEqual({ generation: first.generation, calls: 1, queries: '' })
     expect(readFileSync(reads, 'utf8')).toBe('open')
+    // Only the first derived answer is sampled, and the next derive takes the turn back from its comparison, which a
+    // loaded Windows runner can still be running; let it finish first.
+    await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 30_000 })
     writeFileSync(reads, '')
     const offset = readFileSync(file()).length
     appendFileSync(file(), jsonl(reply('second', 2, now)))
@@ -133,10 +137,22 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(readFileSync(reads, 'utf8')).toBe(String(offset))
     appendFileSync(file(), jsonl(reply('third', 3, now)))
     expect((await request()).calls).toBe(3)
+    // What the helper's change number reads, before and after the commit, for a failure message.
+    const stamp = () => ['', '-wal'].map(suffix => {
+      const stat = statSync(archivePath() + suffix, { bigint: true, throwIfNoEntry: false })
+      return stat ? `${suffix || 'db'} ${stat.dev}:${stat.ino}:${stat.size}:${stat.ctimeNs}:${stat.mtimeNs}` : `${suffix} none`
+    }).join(' ')
+    const stampBefore = stamp()
     await buildArchive()
-    const committed = await request()
+    // A readiness check that meets the build's last moment, as a Windows reader can while the WAL is removed, sends one
+    // answer down the old path until the next check clears it.
+    let committed = await request()
+    for (let tries = 0; !committed.queries.includes('s') && tries < 20; tries++) {
+      await new Promise(resolve => setTimeout(resolve, 300))
+      committed = await request()
+    }
     expect(committed.calls).toBe(3)
-    expect(committed.queries).toContain('s')
+    expect(committed.queries, `before ${stampBefore}\nafter  ${stamp()}\nlog reads ${readFileSync(reads, 'utf8')}\nread ${JSON.stringify(readShadowStatus().read)}`).toContain('s')
     expect(await request()).toEqual({ ...committed, queries: '' })
     const db = openSqlite(archivePath(), false)
     try { db.exec("UPDATE state SET derivation_key='stale'") } finally { db.close() }
@@ -145,7 +161,7 @@ it('reuses the resident answer without archive queries until an append or derive
     expect(derived.queries.length).toBeGreaterThan(0)
     expect(derived.generation).toBeGreaterThan(committed.generation)
     expect(derived.calls).toBe(3)
-    await vi.waitFor(() => expect(readShadowStatus().read.sampled).toBe(1), { timeout: 10_000 })
+    expect(readShadowStatus().read.sampled).toBe(1)
     appendFileSync(file('old'), jsonl(reply('resumed', 4, now)))
     await new Promise(resolve => setTimeout(resolve, 5100))
     expect((await request()).calls).toBe(4)
@@ -153,7 +169,7 @@ it('reuses the resident answer without archive queries until an append or derive
     await helper.close()
   }
   expect(readShadowStatus().read.answered).toBe(helper.id)
-}, 60_000)
+}, 90_000)
 
 it.each(['off', 'old schema', 'stale key', 'new prices'])(
   'uses ordinary request caching without querying or sampling before the next build (%s)',
@@ -194,9 +210,10 @@ it.each(['off', 'old schema', 'stale key', 'new prices'])(
       await new Promise(resolve => setTimeout(resolve, 600))
       const first = await request()
       expect(first.calls).toBe(1)
-      // Loading prices can move the pricing generation the helper started with; it then checks readiness once more.
+      // Loading prices can move the pricing generation the helper started with; it then checks readiness once more,
+      // which a slow runner can take more than half a second to reach.
       let settled = -1
-      while (settled !== queries().length) {
+      for (let quiet = 0; quiet < 3; quiet = settled === queries().length ? quiet + 1 : 0) {
         settled = queries().length
         await new Promise(resolve => setTimeout(resolve, 500))
       }

@@ -1,3 +1,5 @@
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -198,6 +200,67 @@ it('keeps the previous result visible while reserving a build and releases the r
   expect(readShadowStatus()).not.toHaveProperty('startedAt')
   recordBuild(build)
   expect(tryStartBuild('2020-01-01T00:01:30.000Z', 60_000)).toBe(true)
+})
+
+it('lets a step start when the one that reserved the build has gone without recording it', () => {
+  const hourAgo = Date.now() - 3600_000
+  recordBuild({ time: new Date(hourAgo).toISOString(), seconds: 1, filesRead: 1, complete: true })
+  // A step its helper killed mid-build never records, so its reservation stays behind.
+  const gone = spawnSync(process.execPath, ['-e', '']).pid!
+  expect(tryStartBuild(new Date().toISOString(), 300_000, gone)).toBe(true)
+  expect(tryStartBuild(new Date(Date.now() + 1000).toISOString(), 300_000)).toBe(true)
+  // A live step's reservation still turns the next one away.
+  expect(tryStartBuild(new Date(Date.now() + 2000).toISOString(), 300_000)).toBe(false)
+})
+
+it('records a build and reserves the next while another process reads the status', async () => {
+  recordBuild({ time: '2020-01-01T00:00:00.000Z', seconds: 1, filesRead: 1, complete: true })
+  const path = join(dirname(archivePath()), 'shadow.sqlite')
+  const reader = spawn(process.execPath, ['-e', `
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(${JSON.stringify(path)}, { readOnly: true })
+    db.exec('BEGIN')
+    db.prepare('SELECT data FROM stats').get()
+    console.log('held')
+    setTimeout(() => { db.exec('COMMIT'); db.close() }, 400)
+  `])
+  const exited = once(reader, 'exit')
+  await once(reader.stdout!, 'data')
+  const build = { time: new Date().toISOString(), seconds: 2, filesRead: 3, complete: true }
+  recordBuild(build)
+  await exited
+  expect(readShadowStatus().lastBuild).toEqual(build)
+
+  const again = spawn(process.execPath, ['-e', `
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(${JSON.stringify(path)}, { readOnly: true })
+    db.exec('BEGIN')
+    db.prepare('SELECT data FROM stats').get()
+    console.log('held')
+    setTimeout(() => { db.exec('COMMIT'); db.close() }, 400)
+  `])
+  const done = once(again, 'exit')
+  await once(again.stdout!, 'data')
+  expect(tryStartBuild(new Date(Date.now() + 3600_000).toISOString(), 300_000)).toBe(true)
+  await done
+})
+
+it('reads the status after another process finishes writing it, not an empty one', async () => {
+  const build = { time: '2020-01-01T00:00:00.000Z', seconds: 1, filesRead: 1, complete: true }
+  recordBuild(build)
+  const path = join(dirname(archivePath()), 'shadow.sqlite')
+  const writer = spawn(process.execPath, ['-e', `
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(${JSON.stringify(path)})
+    db.exec('BEGIN EXCLUSIVE')
+    console.log('held')
+    setTimeout(() => { db.exec('COMMIT'); db.close() }, 400)
+  `])
+  const exited = once(writer, 'exit')
+  await once(writer.stdout!, 'data')
+  const status = readShadowStatus()
+  await exited
+  expect(status).toMatchObject({ lastBuild: build, incomplete: false })
 })
 
 it('retains aggregate mismatches while a contended diagnostic writer abandons its tail once', () => {

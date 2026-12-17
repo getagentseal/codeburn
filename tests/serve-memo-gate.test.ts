@@ -11,7 +11,7 @@ vi.mock('../src/models.js', async importOriginal => ({
   getPricingGenerationKey: () => pricingKey,
 }))
 
-const { getConfigFingerprint, idleRecycleDue, outputMemoKey, serveRoute, widensWorkingSet, withPeriod } = await import('../src/serve.js')
+const { getConfigFingerprint, idleRecycleDue, outputMemoKey, rewarmed, serveRoute, widensWorkingSet, withPeriod } = await import('../src/serve.js')
 const { getConfigFilePath } = await import('../src/config.js')
 const { identityLogPath } = await import('../src/claude-identity.js')
 
@@ -78,9 +78,9 @@ describe('withPeriod', () => {
 describe('serveRoute', () => {
   const menubar = ['status', '--format', 'menubar-json', '--no-optimize', '--no-timeline']
   it.each([
-    [[...menubar, '--provider', 'all', '--period', 'today']],
+    [[...menubar, '--provider', 'all', '--period', 'week']],
     [[...menubar, '--provider', 'claude', '--period=lifetime']],
-    [[...menubar, '--provider', 'all', '--period', 'today', '--no-pull-requests']],
+    [[...menubar, '--provider', 'all', '--period', '30days', '--no-pull-requests']],
     [[...menubar, '--scope', 'combined', '--period', 'week']],
     [['status', '--format', 'menubar-json', '--period', 'month', '--no-timeline', '--no-optimize', '--no-pull-requests']],
   ])('answers the covered shape %j in this process from the archive', args => {
@@ -97,7 +97,7 @@ describe('serveRoute', () => {
 
   it('reads turns in the archive child for the config and day-list shapes', () => {
     expect(serveRoute([...menubar, '--provider', 'all', '--days', '2026-12-01,2026-12-03'])).toBe('archive-child')
-    expect(serveRoute([...menubar, '--provider', 'all', '--claude-config-source', 'abc'])).toBe('archive-child')
+    expect(serveRoute([...menubar, '--provider', 'all', '--claude-config-source', 'abc', '--period', 'all'])).toBe('archive-child')
   })
 
   it('leaves other commands alone', () => {
@@ -121,5 +121,22 @@ describe('idle recycle', () => {
     expect(idleRecycleDue(now, { ...state, rss: 900 * 1024 ** 2 }, opts)).toBe(false)
     expect(idleRecycleDue(now, { ...state, pending: 1 }, opts)).toBe(false)
     expect(idleRecycleDue(now, { ...state, lastRecycleAt: now - 60_000 }, opts)).toBe(false)
+  })
+
+  it('answers again only the status argv still polled, not the last tabs of a finished burst', () => {
+    const now = 10_000_000
+    const status = (period: string, provider = 'all') => ['status', '--format', 'menubar-json', '--period', period, '--provider', provider]
+    const asked: [string[], number][] = [
+      [status('week'), now - 500_000],
+      [status('lifetime', 'claude'), now - 400_000],
+      [['report', '--period', 'today'], now - 250_000],
+      [status('today'), now - 10_000],
+    ]
+    const polled = new Map(asked.map(([args]) => [args.join(' '), args]))
+    const polledAt = new Map(asked.map(([args, at]) => [args.join(' '), at]))
+    expect(rewarmed(polled, polledAt, now, opts.idleMs)).toEqual([status('today')])
+    polled.set(status('today', 'claude').join(' '), status('today', 'claude'))
+    polledAt.set(status('today', 'claude').join(' '), now - 5_000)
+    expect(rewarmed(polled, polledAt, now, opts.idleMs)).toEqual([status('today'), status('today', 'claude')])
   })
 })

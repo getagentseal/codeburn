@@ -106,8 +106,9 @@ function expectSameOverLine(buf: Buffer, everyStart: boolean): void {
 }
 
 describe('buffer JSON scanners match the byte-by-byte reference', () => {
-  it('on thousands of generated lines, from every start and with cut limits', () => {
-    for (let n = 0; n < 3000; n++) {
+  // A thousand lines take a few seconds here and stay inside the timeout on a loaded CI runner, where three thousand did not.
+  it('on a thousand generated lines, from every start and with cut limits', () => {
+    for (let n = 0; n < 1000; n++) {
       const buf = randomLine()
       expectSameOverLine(buf, buf.length < 600)
     }

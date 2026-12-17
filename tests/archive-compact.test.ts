@@ -368,7 +368,8 @@ it('leaves no readable trace of a dropped frame, and writes the new frame file p
   await buildArchive()
   expect(compactArchive(archivePath(), { ...force, minFreeBytes: Infinity })).toMatchObject({ framesReclaimed: 1, vacuumed: false })
   expect(raw()).toBe(false)
-  expect(statSync(framePath(archivePath(), 1)).mode & 0o777).toBe(0o600)
+  // Windows keeps no POSIX mode bits; the profile folder's access list keeps the archive private there.
+  if (process.platform !== 'win32') expect(statSync(framePath(archivePath(), 1)).mode & 0o777).toBe(0o600)
   healthy()
 })
 
@@ -401,9 +402,10 @@ it('stores a kept frame an older redactor wrote under the current one, line for 
   await buildArchive()
   const count = unredactLastFrame()
   hold.compaction = false
-  // The log was replaced and no longer has the line, so its frame is kept.
-  fs.rmSync(file('gone'))
-  writeFileSync(file('gone'), jsonl({ ...prompt('later'), sessionId: 'other' }, reply('more')))
+  // The log was replaced and no longer has the line, so its frame is kept. Renamed
+  // over the old one, since Linux gives a log written after a delete the freed inode.
+  writeFileSync(file('gone') + '.new', jsonl({ ...prompt('later'), sessionId: 'other' }, reply('more')))
+  fs.renameSync(file('gone') + '.new', file('gone'))
   await buildArchive(Infinity)
   const kept = () => readSnapshot(archivePath(), db => {
     const frame = db.prepare('SELECT * FROM frames WHERE superseded=2').get() as never as FrameRow & { status: string }
@@ -438,5 +440,6 @@ it('keeps every frame file of the archive private', async () => {
   chmodSync(framePath(archivePath(), 1), 0o644)
   writeFileSync(file('later'), jsonl({ ...prompt('later'), sessionId: 'other' }))
   await buildArchive()
-  expect(statSync(framePath(archivePath(), 1)).mode & 0o777).toBe(0o600)
+  // Windows keeps no POSIX mode bits; the profile folder's access list keeps the archive private there.
+  if (process.platform !== 'win32') expect(statSync(framePath(archivePath(), 1)).mode & 0o777).toBe(0o600)
 })

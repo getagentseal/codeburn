@@ -26,6 +26,8 @@ export type ShadowBuild = {
 type ShadowStatus = ShadowDelta & {
   lastBuild: ShadowBuild | null
   startedAt?: number
+  /** The process that reserved the build at startedAt. */
+  startedBy?: number
   appliedIds?: string[]
 }
 
@@ -53,7 +55,7 @@ function emptyStatus(): ShadowStatus {
 }
 
 function emptyDelta(): ShadowDelta {
-  const { lastBuild: _lastBuild, startedAt: _startedAt, appliedIds: _appliedIds, ...delta } = emptyStatus()
+  const { lastBuild: _lastBuild, startedAt: _startedAt, startedBy: _startedBy, appliedIds: _appliedIds, ...delta } = emptyStatus()
   return delta
 }
 
@@ -160,13 +162,17 @@ function scheduleFlush(): void {
   flushTimer.unref?.()
 }
 
-function update(change: (status: ShadowStatus) => void | false = () => undefined): boolean {
+// A build's start and result are written once each and must land: a reader holding the status for a moment
+// would otherwise drop them, and a dropped result leaves the next step waiting a whole interval.
+const BUILD_WRITE_WAIT_MS = 2000
+
+function update(change: (status: ShadowStatus) => void | false = () => undefined, waitMs = 0): boolean {
   const path = database()
   let db: DatabaseSync | undefined
   try {
     keepPrivate(path)
     db = openSqlite(path, false)
-    db.exec('PRAGMA busy_timeout = 0; PRAGMA synchronous = NORMAL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS stats (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
+    db.exec(`PRAGMA busy_timeout = ${waitMs}; PRAGMA synchronous = NORMAL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS stats (id INTEGER PRIMARY KEY, data TEXT NOT NULL)`)
     const status = readRow(db)
     const recovered = readPendingDeltas()
     if (!recovered.ok) {
@@ -235,7 +241,7 @@ export async function flushComparisonsUntil(deadline: number): Promise<void> {
   }
 }
 
-export function readShadowStatus(): Omit<ShadowStatus, 'startedAt'> {
+export function readShadowStatus(): Omit<ShadowStatus, 'startedAt' | 'startedBy'> {
   const path = database()
   let status: ShadowStatus
   if (!existsSync(path)) {
@@ -243,7 +249,11 @@ export function readShadowStatus(): Omit<ShadowStatus, 'startedAt'> {
   } else {
     try {
       const db = openSqlite(path, true)
-      try { status = readRow(db) } finally { db.close() }
+      // A build's start or result holds the file while it commits; reading then would see an empty status.
+      try {
+        db.exec(`PRAGMA busy_timeout = ${BUILD_WRITE_WAIT_MS}`)
+        status = readRow(db)
+      } finally { db.close() }
     } catch {
       status = { ...emptyStatus(), incomplete: true }
     }
@@ -251,7 +261,7 @@ export function readShadowStatus(): Omit<ShadowStatus, 'startedAt'> {
   if (hasPending(pending)) applyDelta(status, pending)
   const recovered = readPendingDeltas()
   if (!recovered.ok || recovered.files.length > 0) status.incomplete = true
-  const { startedAt: _startedAt, appliedIds: _appliedIds, ...visible } = status
+  const { startedAt: _startedAt, startedBy: _startedBy, appliedIds: _appliedIds, ...visible } = status
   return visible
 }
 
@@ -300,16 +310,31 @@ export function recordRead(result: 'answered' | 'sampled' | 'skippedMoved' | 'sk
 export function recordBuild(build: ShadowBuild): void {
   update(status => {
     delete status.startedAt
+    delete status.startedBy
     status.lastBuild = build
-  })
+  }, BUILD_WRITE_WAIT_MS)
 }
 
-export function tryStartBuild(time: string, intervalMs: number): boolean {
+/// Whether the process that reserved a build is gone. A step its helper killed mid-build never records, and its
+/// reservation would turn every later step away for a whole interval.
+function reservationGone(pid: number | undefined): boolean {
+  if (!Number.isInteger(pid) || pid! <= 0 || pid === process.pid) return false
+  try {
+    process.kill(pid!, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+export function tryStartBuild(time: string, intervalMs: number, pid = process.pid): boolean {
   return update(status => {
-    const previous = status.startedAt ?? (status.lastBuild && (status.lastBuild.complete || status.lastBuild.error)
+    const reserved = status.startedAt !== undefined && !reservationGone(status.startedBy) ? status.startedAt : undefined
+    const previous = reserved ?? (status.lastBuild && (status.lastBuild.complete || status.lastBuild.error)
       ? Date.parse(status.lastBuild.time) : null)
     const now = Date.parse(time)
     if (previous !== null && now - previous < intervalMs) return false
     status.startedAt = now
-  })
+    status.startedBy = pid
+  }, BUILD_WRITE_WAIT_MS)
 }

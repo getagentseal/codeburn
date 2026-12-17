@@ -8,7 +8,7 @@ import { createInterface } from 'readline'
 import { getHeapStatistics } from 'v8'
 
 import type { Command } from 'commander'
-import { getDateRange, parseDayFlag, periodInfoFromQuery } from './cli-date.js'
+import { getDateRange, parseDayFlag, parseDaysFlag, periodInfoFromQuery } from './cli-date.js'
 import { getConfigFilePath, readConfig, type CodeburnConfig } from './config.js'
 import type { ParseReuseValidation } from './parser.js'
 import type { FileFingerprint } from './session-cache.js'
@@ -196,8 +196,10 @@ export async function releaseResidentMemos(): Promise<void> {
   const { clearAntigravityCacheStates } = await import('./providers/antigravity.js')
   const { clearScanFileMemo } = await import('./optimize.js')
   const { releaseArchiveSums } = await import('./archive/status.js')
+  const { releaseSettledPartials } = await import('./usage-aggregator.js')
   await flushPendingShardPublish()
   releaseArchiveSums()
+  releaseSettledPartials()
   clearSessionCache()
   clearLoadCacheMemo()
   clearCodexMemCaches()
@@ -242,6 +244,15 @@ export function idleRecycleDue(
   { idleMs, rssBytes }: IdleRecycleOptions,
 ): boolean {
   return state.pending === 0 && now - state.lastWideAt >= idleMs && now - state.lastRecycleAt >= idleMs && state.rss >= rssBytes
+}
+
+/// What a recycle answers again behind the client's back: the badge poll and its today
+/// companion, the status argv a quiet client repeats. `polled` is newest last. A tab the
+/// client last asked for before the idle window is not polled: warming it again kept a
+/// lifetime period resident (about 280MB on a 9.6k-file archive) that nobody was reading.
+export function rewarmed(polled: ReadonlyMap<string, string[]>, polledAt: ReadonlyMap<string, number>, now: number, idleMs: number): string[][] {
+  return [...polled].filter(([key, args]) => args[0] === 'status' && now - (polledAt.get(key) ?? -Infinity) < idleMs)
+    .slice(-2).map(([, args]) => args)
 }
 
 // How long a closing serve child waits for an already-accepted request before
@@ -481,17 +492,37 @@ function provenShape(args: string[]): boolean {
     && !['--project', '--exclude', '--from', '--to'].some(flag => readServeOption(args, flag) !== undefined)
 }
 
+/// Whether the request selects the current local day and nothing else, read in
+/// the order `status` resolves it: `--days`, then `--day`, then `--period`
+/// (default today).
+function currentDayOnly(args: string[], now: Date = new Date()): boolean {
+  const today = localDateKey(now)
+  try {
+    const days = parseDaysFlag(readServeOption(args, '--days'))
+    if (days) return days.days.size === 1 && days.days.has(today)
+    const day = parseDayFlag(readServeOption(args, '--day'))
+    if (day) return day.day === today
+  } catch {
+    return false
+  }
+  return (readServeOption(args, '--period') ?? 'today') === 'today'
+}
+
 /// The one place a request is routed to the archive. Only a served status in a
-/// proven shape reads it: day facts in this process, or turns (config, day list)
-/// in the archive child. Every other status shape (terminal, json, timeline,
-/// optimize, other providers, project filters, --from/--to, yesterday, combined
-/// details) is answered on the normal path. Nothing outside `serve` reads the
-/// archive in this release: one-shot commands (status, report, models, sessions,
-/// export, ...) build their program without a shadow capture, and `web`, `mcp`,
-/// `share` and the status snapshot call the aggregators directly.
+/// proven shape that selects more than the current day reads it: day facts in
+/// this process, or turns (config, day list) in the archive child. The current
+/// day alone (`--period today` or its default, `--day` or `--days` naming only
+/// today) stays on the normal path, which answers it warm in a quarter of the
+/// archive's time with equal numbers. Every other status shape (terminal, json,
+/// timeline, optimize, other providers, project filters, --from/--to,
+/// yesterday, combined details) is answered on the normal path too. Nothing
+/// outside `serve` reads the archive in this release: one-shot commands
+/// (status, report, models, sessions, export, ...) build their program without
+/// a shadow capture, and `web`, `mcp`, `share` and the status snapshot call the
+/// aggregators directly.
 export function serveRoute(args: string[]): 'archive-in-process' | 'archive-child' | 'normal' | 'other' {
   if (args[0] !== 'status') return 'other'
-  if (!provenShape(args)) return 'normal'
+  if (!provenShape(args) || currentDayOnly(args)) return 'normal'
   return turnlessShape(args) ? 'archive-in-process' : 'archive-child'
 }
 
@@ -970,6 +1001,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const answers = archiveAnswerer()
   const fallback = fallbackMaintenance(shadow, run => { queue = queue.then(run) })
   let checkedChange: number | undefined | null = null
+  let unavailableAt: number | undefined
+  let unavailable = 0
   let archiveReadinessTimer: ReturnType<typeof setTimeout> | undefined
 
   const checkArchiveReadiness = async (settings?: CodeburnConfig): Promise<void> => {
@@ -1235,8 +1268,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       if (closing || awaiting.size) return
       await releaseResidentMemos()
       scheduleSettlingCollection()
-      // The badge poll and its today companion: the status argv a quiet client repeats.
-      for (const args of [...polled.values()].filter(args => args[0] === 'status').slice(-2)) {
+      for (const args of rewarmed(polled, polledAt, Date.now(), idle.idleMs)) {
         queue = queue.then(() => closing || awaiting.size ? undefined : handle({ id: 'warm', args }, true, true))
       }
     })
@@ -1337,19 +1369,21 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
 
   // The menu bar's period switches, answered ahead from the archive while idle:
   // the request the client sent with only its period swapped. Not while the
-  // client is only polling the same few argv: then nobody is switching.
+  // client is only polling the same few argv: then nobody is switching. A today
+  // request, answered on the normal path, still has its switches answered; today
+  // itself is never answered ahead, the client's own poll keeps it warm.
   const switches = ['today', 'week', '30days', 'month', 'all', 'lifetime']
   let ahead: ReturnType<typeof setTimeout> | undefined
   const tried = new Map<string, number | undefined>()
   const answerAhead = (args: string[]): void => {
     clearTimeout(ahead)
-    if (closing || !shadow.readEnabled || serveRoute(args) !== 'archive-in-process' || Date.now() - lastWideAt >= idle.idleMs) return
+    if (closing || !shadow.readEnabled || serveRoute(withPeriod(args, 'week')) !== 'archive-in-process' || Date.now() - lastWideAt >= idle.idleMs) return
     const own = readServeOption(args, '--period') ?? 'today'
     ahead = setTimeout(() => {
       if (!shadow.readEnabled || shadow.readFallback) return
       const change = archiveChange()
       if (tried.size > 64) tried.clear()
-      const next = switches.filter(period => period !== own).map(period => withPeriod(args, period)).find(other => {
+      const next = switches.filter(period => period !== own).map(period => withPeriod(args, period)).filter(other => serveRoute(other) === 'archive-in-process').find(other => {
         const key = outputMemoKey(other)
         const held = outputMemo.get(key)
         return (!held?.archive || held.archive.change !== change) && tried.get(key) !== change
@@ -1502,7 +1536,12 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
           // Any future debounce must either be bypassed in serve too or
           // surface a count like `deferredFiles` for this gate.
           if (reading && shadow.readFallback) {
-            checkedChange = change
+            // A read that met a lock says archive-unavailable, as a broken archive does. The readiness
+            // check tells them apart, so it decides instead of a pin until the archive next changes.
+            // The same failure three times at one change is not a lock.
+            unavailable = shadow.readFallback === 'archive-unavailable' && unavailableAt === change ? unavailable + 1 : 1
+            unavailableAt = change
+            checkedChange = shadow.readFallback === 'archive-unavailable' && unavailable < 3 ? null : change
             outputMemo.clear()
             poller.stop()
           }

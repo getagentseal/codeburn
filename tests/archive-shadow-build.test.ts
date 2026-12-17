@@ -8,11 +8,13 @@ import { buildArchive } from '../src/archive/build.js'
 import { archivePath, openWriter, readSnapshot } from '../src/archive/database.js'
 import { verify } from '../src/archive/verify.js'
 import { getConfigDir } from '../src/config.js'
-import { scheduleBuild, stopBuild } from '../src/shadow/build.js'
+import { stopBuild } from '../src/shadow/build.js'
 import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
+// A build runs in a child through tsx, which a loaded Windows runner takes many seconds to start.
+vi.setConfig({ testTimeout: 60_000 })
 beforeEach(() => {
   mkdirSync(getConfigDir(), { recursive: true })
   writeFileSync(join(getConfigDir(), 'config.json'), JSON.stringify({ experimentalArchiveShadow: true }))
@@ -38,10 +40,9 @@ it('reads recent logs first on a cold start but credits copied messages to the f
   const [first, second] = await defaultAdapter.discover()
   utimesSync(first, 1, 1)
   utimesSync(second, 2, 2)
-  scheduleBuild()
-  await vi.waitFor(() => {
-    expect(readShadowStatus().lastBuild).toMatchObject({ complete: true, filesRead: 2 })
-  }, { timeout: 10_000 })
+  // The child a helper starts, run to its end; a Windows runner never finished one launched from a test worker.
+  await step()
+  expect(readShadowStatus().lastBuild).toMatchObject({ complete: true, filesRead: 2 })
   expect(readShadowStatus().lastBuild?.progress).toMatchObject({
     mode: 'keeping-up', filesRead: 2, filesRemaining: 0, bytesRemaining: 0,
   })

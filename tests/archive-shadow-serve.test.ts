@@ -10,8 +10,13 @@ import { getConfigFilePath } from '../src/config.js'
 import { readShadowStatus } from '../src/shadow/stats.js'
 import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 import { readCacheOnDisk } from './fixtures/session-cache-io.js'
+import { buildTrace, buildTraceEnv } from './helpers/build-trace.js'
 
 const file = archiveFixture()
+// Each helper starts its build in a child through tsx, which a loaded Windows runner takes many seconds to start.
+vi.setConfig({ testTimeout: 120_000 })
+// A comparison runs after its reply is on the wire.
+const compared = { timeout: 10_000 }
 const today = new Date().toISOString().slice(0, 10)
 const status = ['status', '--format', 'menubar-json', '--no-optimize', '--no-timeline']
 
@@ -70,20 +75,25 @@ if (process.env.CODEBURN_TEST_BUILD_GATE_ACTIVE === '1' && process.argv[1]?.incl
 const buildGateImport = 'data:text/javascript,' + encodeURIComponent(buildGateRoot)
 
 const shutdown: (() => Promise<void>)[] = []
+// Each helper's stderr, for a failure message.
+const helperLogs: (() => string)[] = []
 async function shutdownHelpers() {
+  helperLogs.length = 0
   await Promise.all(shutdown.splice(0).map(close => close()))
 }
 afterEach(shutdownHelpers)
 
 async function helper(quiet = false, fixedClock = false) {
   const preload = quiet ? ['--import', 'data:text/javascript,' + encodeURIComponent(quietRoot)] : []
+  const traced = buildTraceEnv()
   const env = fixedClock
-    ? { ...process.env, NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import', fixedClockImport, '--import', buildExitImport,
+    ? { ...process.env, ...traced, NODE_OPTIONS: [traced.NODE_OPTIONS, '--import', fixedClockImport, '--import', buildExitImport,
       process.env.CODEBURN_TEST_SHADOW_GATE ? '--import' : '', process.env.CODEBURN_TEST_SHADOW_GATE ? progressClockImport : '',
       process.env.CODEBURN_TEST_SHADOW_GATE ? '--import' : '', process.env.CODEBURN_TEST_SHADOW_GATE ? buildGateImport : ''].filter(Boolean).join(' ') }
-    : undefined
+    : { ...process.env, ...traced }
   const child = spawn(process.execPath, ['--import', 'tsx', ...preload, 'src/cli.ts', 'serve', '--stdio'], { env })
   let stderr = ''
+  helperLogs.push(() => stderr)
   let resolveBuildExit: (code: number) => void = () => undefined
   const buildExited = new Promise<number>(resolve => { resolveBuildExit = resolve })
   let resolveBuildGated: () => void = () => undefined
@@ -116,10 +126,12 @@ async function helper(quiet = false, fixedClock = false) {
   }, { buildExited, buildGated, exited, kill: () => child.kill('SIGKILL') })
 }
 
+const diagnosis = () => `steps:\n${buildTrace()}\nhelper stderr:\n${helperLogs.map(log => log()).join('\n---\n')}`
+
 async function built(filesRead = 1) {
   await vi.waitFor(() => {
-    expect(readShadowStatus().lastBuild).toMatchObject({ complete: true, filesRead })
-  }, { timeout: 10_000 })
+    expect(readShadowStatus().lastBuild, diagnosis()).toMatchObject({ complete: true, filesRead })
+  }, { timeout: 75_000 })
 }
 
 it('does no archive work by default and picks up both changes to the setting without a restart', async () => {
@@ -133,7 +145,7 @@ it('does no archive work by default and picks up both changes to the setting wit
   await request(args)
   await built()
   await request(args)
-  await vi.waitFor(() => expect(readShadowStatus().daysCompared).toBeGreaterThan(0))
+  await vi.waitFor(() => expect(readShadowStatus().daysCompared).toBeGreaterThan(0), compared)
   const before = readShadowStatus()
   configure(false)
   await request(args)
@@ -158,7 +170,7 @@ it('reads through a held writer, then compares the same memo against newly commi
     db.exec('UPDATE days SET cost=cost+1')
     first = await request(args)
     expect(JSON.parse(first.output).current.calls).toBe(2)
-    await vi.waitFor(() => expect(readShadowStatus()).toMatchObject({ requestsCompared: 1, daysCompared: 2, mismatches: 0 }))
+    await vi.waitFor(() => expect(readShadowStatus()).toMatchObject({ requestsCompared: 1, daysCompared: 2, mismatches: 0 }), compared)
     db.exec('COMMIT')
   } finally {
     db.close()
@@ -169,7 +181,7 @@ it('reads through a held writer, then compares the same memo against newly commi
   await vi.waitFor(() => expect(readShadowStatus()).toMatchObject({
     requestsCompared: 2, daysCompared: 4, mismatches: 1, daysMoving: 1,
     lastTenLines: [{ date: '2026-04-10', field: 'cost' }],
-  }))
+  }), compared)
 })
 
 it('compares only the Claude slice behind a combined total and skips filtered views', async () => {
@@ -194,7 +206,7 @@ it('compares only the Claude slice behind a combined total and skips filtered vi
   await vi.waitFor(() => expect(readShadowStatus()).toMatchObject({
     requestsCompared: 1, daysCompared: 1, mismatches: 0,
     daysSkippedByReason: { 'project-filter': 1, 'unsupported-provider': 1 },
-  }))
+  }), compared)
 })
 
 it('compares a background fill only when its memo is served', async () => {
@@ -215,14 +227,14 @@ it('compares a background fill only when its memo is served', async () => {
   expect(filled.generation.n).toBe(2)
   await vi.waitFor(() => expect(readShadowStatus()).toMatchObject({
     requestsCompared: 1, daysCompared: 1, mismatches: 0, daysSkippedByReason: { 'product-incomplete': 1 },
-  }))
+  }), compared)
 })
 
 it('records a failed build and keeps answering requests', async () => {
   configure(true)
   writeFileSync(file(), 'invalid\n')
   const request = await helper()
-  await vi.waitFor(() => expect(readShadowStatus().lastBuild).toMatchObject({
+  await vi.waitFor(() => expect(readShadowStatus().lastBuild, diagnosis()).toMatchObject({
     complete: false, error: expect.any(String),
   }), { timeout: 10_000 })
   await request(status)
