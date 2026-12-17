@@ -7697,10 +7697,17 @@ export async function rescueGoneTools(toolPaths: Map<string, string[]> | undefin
     const gone: string[] = []
     for (const path of paths) {
       if (isWslUncPath(path)) continue
-      try { await stat(path) } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code
-        if (code === 'ENOENT' || code === 'ENOTDIR') gone.push(path)
+      // A virtual path (`db#id`, `db:id`) is a row inside a database: the file the old read stats is the
+      // database, and the old read never evicts the row while the database is there.
+      const [own, ...databases] = sourcePathStatCandidates(path)
+      let missing = true
+      for (const candidate of [own!, ...databases]) {
+        try { await stat(candidate); missing = false; break } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') missing = false
+        }
       }
+      if (missing) gone.push(path)
     }
     if (gone.length === 0) continue
     const provider = await getProvider(name)
