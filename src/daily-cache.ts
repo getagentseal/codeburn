@@ -495,7 +495,14 @@ import type { DateRange, ProjectSummary } from './types.js'
 // Astra) and a model whose rate moved are costed at the new list. Only cost
 // moves; call counts are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
 // entry is needed.
-export const DAILY_CACHE_VERSION = 103
+// v104: Codex turns follow Codex's task ids (a prompt typed while a task runs
+// starts the next turn), stored prompts leave out the text Codex adds itself,
+// code-mode scripts count the shell commands, edits, MCP calls and plan updates
+// they run, Agent counts spawns only, and input written to a running command is
+// no call of its own. Turn counts, categories, edit turns and one-shot counts
+// move; calls and cost are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
+// entry is needed.
+export const DAILY_CACHE_VERSION = 104
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

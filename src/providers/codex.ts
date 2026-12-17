@@ -9,6 +9,7 @@ import { readCachedCodexResults, writeCachedCodexResults, getCachedCodexProject,
 import { mergeToolIntervals } from '../codex-throughput.js'
 import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState } from '../codex-fork-replay.js'
 import { findRawObjectField, getRawJsonStringFieldAtObject, getRawObjectFieldWindow } from '../codex-jsonl-fields.js'
+import { codeModeToolCalls, codexPromptText, isCodexWrapperText, patchFilePaths, scriptPatchFiles } from '../codex-code-mode.js'
 import { normalizeContentBlocks } from '../content-utils.js'
 import { estimateTokensFromChars } from '../token-estimate.js'
 import { wslHomes } from '../wsl.js'
@@ -43,10 +44,34 @@ const toolNameMap: Record<string, string> = {
   write_file: 'Edit',
   apply_diff: 'Edit',
   apply_patch: 'Edit',
+  // Only a spawn starts a helper; waiting on one or closing it is not another
+  // Agent call.
   spawn_agent: 'Agent',
-  close_agent: 'Agent',
-  wait_agent: 'Agent',
+  update_plan: 'TodoWrite',
   read_dir: 'Glob',
+}
+
+/// The common name of a Codex tool call. A call under an `mcp__<server>__`
+/// namespace is that server's MCP tool.
+function codexToolName(rawName: string, namespace: unknown): string {
+  if (typeof namespace === 'string' && namespace.startsWith('mcp__') && rawName) {
+    return namespace.endsWith('__') ? `${namespace}${rawName}` : `${namespace}__${rawName}`
+  }
+  return ownValue(toolNameMap, rawName) ?? rawName
+}
+
+/// What one `tools.<name>(` call inside a code-mode script counts as: a tool
+/// name, 'stdin' for input written to a running command (part of that
+/// command, not a call of its own), or null for anything else the script calls.
+function codeModeToolKind(name: string): string | 'stdin' | null {
+  if (name.startsWith('mcp__')) return name
+  const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name
+  if (base === 'write_stdin') return 'stdin'
+  if (base === 'exec_command') return 'Bash'
+  if (base === 'apply_patch') return 'Edit'
+  if (base === 'update_plan') return 'TodoWrite'
+  if (base === 'spawn_agent') return 'Agent'
+  return null
 }
 
 // CLI-based MCP wrappers (e.g. philschmid/mcp-cli) let Codex call an MCP tool
@@ -143,6 +168,11 @@ type CodexEntry = {
     source?: { subagent?: { thread_spawn?: { parent_thread_id?: string } } }
     model?: string
     name?: string
+    /// function_call: the tool's namespace (`mcp__<server>__` for an MCP tool).
+    namespace?: string
+    /// custom_tool_call on an oversized line: its `input`, decoded apart from
+    /// `input` so the ping estimate keeps reading the compact size.
+    toolInput?: string
     /// event_msg/thread_settings_applied: the thread's service tier, flattened
     /// out of `thread_settings.service_tier` (#1616) so both the full-JSON and
     /// the compact-head decoders surface it at payload depth 1.
@@ -485,6 +515,32 @@ function codexRecordedEffort(payload: CodexEntry['payload']): string | undefined
   return typeof effort === 'string' && CODEX_EFFORT_LEVELS.has(effort) ? effort : undefined
 }
 
+// The model writes a custom tool's input, so its line stays far below this;
+// anything larger is left undecoded rather than turned into one huge string.
+const TOOL_INPUT_DECODE_CAP = 4 * 1024 * 1024
+
+function compactToolInput(line: Buffer): string | undefined {
+  if (line.length > TOOL_INPUT_DECODE_CAP) return undefined
+  try {
+    const input = (JSON.parse(line.toString('utf-8')) as CodexEntry & { payload?: { input?: unknown } }).payload?.input
+    return typeof input === 'string' ? input : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/// The files an oversized file-change item names: the keys of its `changes`,
+/// read off a full decode, which the cap keeps bounded.
+function compactChangedFiles(line: Buffer): string[] | undefined {
+  if (line.length > TOOL_INPUT_DECODE_CAP) return undefined
+  try {
+    const changes = (JSON.parse(line.toString('utf-8')) as { payload?: { item?: { changes?: unknown } } }).payload?.item?.changes
+    return changes && typeof changes === 'object' && !Array.isArray(changes) ? Object.keys(changes) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function parseCodexLine(line: string | Buffer): CodexEntry | null {
   if (typeof line === 'string') {
     const trimmed = line.trim()
@@ -550,12 +606,28 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
     : undefined
   const compactItemType = itemTypeWindow ? getRawJsonStringField(itemTypeWindow, 'type') : undefined
   const isSearchItem = compactItemType === 'WebSearch' || compactItemType === 'Extension'
-  const itemIdWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'id') : undefined
+  const isMcpItem = compactItemType === 'McpToolCall'
+  const isFileItem = compactItemType === 'FileChange'
+  const itemIdWindow = isSearchItem || isFileItem ? getRawPayloadItemFieldWindow(line, 'id') : undefined
   const itemKindWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'kind') : undefined
   const compactItemId = itemIdWindow ? getRawJsonStringField(itemIdWindow, 'id') : undefined
   const compactItemKind = itemKindWindow ? getRawJsonStringField(itemKindWindow, 'kind') : undefined
+  // An MCP item's server and tool, and the first file a file change names,
+  // sit ahead of its arguments, results and file contents.
+  const itemServerWindow = isMcpItem ? getRawPayloadItemFieldWindow(line, 'server') : undefined
+  const itemToolWindow = isMcpItem ? getRawPayloadItemFieldWindow(line, 'tool') : undefined
+  const compactItemServer = itemServerWindow ? getRawJsonStringField(itemServerWindow, 'server') : undefined
+  const compactItemTool = itemToolWindow ? getRawJsonStringField(itemToolWindow, 'tool') : undefined
+  const changedFiles = isFileItem ? compactChangedFiles(line) : undefined
   const compactItem = compactItemType
-    ? { type: compactItemType, ...(compactItemId ? { id: compactItemId } : {}), ...(compactItemKind ? { kind: compactItemKind } : {}) }
+    ? {
+      type: compactItemType,
+      ...(compactItemId ? { id: compactItemId } : {}),
+      ...(compactItemKind ? { kind: compactItemKind } : {}),
+      ...(compactItemServer ? { server: compactItemServer } : {}),
+      ...(compactItemTool ? { tool: compactItemTool } : {}),
+      ...(changedFiles?.length ? { changes: Object.fromEntries(changedFiles.map(file => [file, {}])) } : {}),
+    }
     : undefined
   const isNativeResponseTool = type === 'response_item' && (
     payloadType === 'web_search_call' || payloadType === 'tool_search_call' || payloadType === 'image_generation_call'
@@ -589,6 +661,10 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
         : undefined,
       model: compactModel,
       name: payloadString('name'),
+      namespace: type === 'response_item' && payloadType === 'function_call'
+        ? getRawJsonStringField(getRawPayloadFieldWindow(line, 'namespace') ?? '', 'namespace')
+        : undefined,
+      toolInput: type === 'response_item' && payloadType === 'custom_tool_call' ? compactToolInput(line) : undefined,
       item: compactItem,
       invocation,
       call_id: compactCallId,
@@ -795,6 +871,10 @@ type CodexResumeState = {
   /// decodes (isResumeState does not require it); absent reads as "no skills".
   pendingSkills?: string[]
   pendingUserMessage: string
+  /// Length of the last user-role text whatever it holds, which the ping
+  /// estimate prices as input. Optional for older states (reads as the length
+  /// of pendingUserMessage, which was that text).
+  pendingEstChars?: number
   pendingOutputChars: number
   pendingLocAdded: number
   pendingLocRemoved: number
@@ -802,6 +882,17 @@ type CodexResumeState = {
   estCounter: number
   turnCounter: number
   currentTurnId: string
+  /// The user-message counter turn every user-role text starts, which a ping
+  /// estimate is matched against. Equals currentTurnId when the task has no
+  /// id. Optional for older states (reads as currentTurnId).
+  legacyTurnId?: string
+  /// The running task's turn id as `<session>:<task id>`, absent when the task
+  /// has none (older CLIs), whose turns follow the user-message counter.
+  taskTurnBase?: string
+  /// Prompts typed into the running task after its first turn had a call.
+  taskSubTurn?: number
+  turnHasCall?: boolean
+  turnPromptSeen?: boolean
   taskStartedAt?: number
   // #1088 BUG-1: timestamp of the first request-context event (turn_context,
   // world_state, event_msg/user_message, or response_item/message) seen since
@@ -875,6 +966,12 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && validPendingNativeToolEvents
     && (nativeToolEventIdentities === undefined || (Array.isArray(nativeToolEventIdentities) && nativeToolEventIdentities.every(id => typeof id === 'string')))
     && typeof v['pendingUserMessage'] === 'string'
+    && (v['pendingEstChars'] === undefined || typeof v['pendingEstChars'] === 'number')
+    && (v['legacyTurnId'] === undefined || typeof v['legacyTurnId'] === 'string')
+    && (v['taskTurnBase'] === undefined || typeof v['taskTurnBase'] === 'string')
+    && (v['taskSubTurn'] === undefined || typeof v['taskSubTurn'] === 'number')
+    && (v['turnHasCall'] === undefined || typeof v['turnHasCall'] === 'boolean')
+    && (v['turnPromptSeen'] === undefined || typeof v['turnPromptSeen'] === 'boolean')
     && typeof v['pendingOutputChars'] === 'number'
     && typeof v['pendingLocAdded'] === 'number'
     && typeof v['pendingLocRemoved'] === 'number'
@@ -1009,6 +1106,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // it), so the item side only ever cancels an attribution, never adds a
       // duplicate.
       const itemDedup = new Map<string, number>()
+      const claimItem = (name: string, viaItem: boolean): boolean => {
+        const pending = itemDedup.get(name) ?? 0
+        if (!viaItem) { itemDedup.set(name, pending + 1); return true }
+        if (pending === 0) return true
+        itemDedup.set(name, pending - 1)
+        return false
+      }
 
       /// The single classification pipeline every Codex shell-command shape
       /// feeds (#478): `function_call` arguments, the `exec` custom tool's JS
@@ -1018,13 +1122,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       /// call/token/cost totals cannot move.
       const attributeShellCommand = (text: string, viaItem: boolean): void => {
         if (!text) return
-        const claim = (name: string): boolean => {
-          const pending = itemDedup.get(name) ?? 0
-          if (!viaItem) { itemDedup.set(name, pending + 1); return true }
-          if (pending === 0) return true
-          itemDedup.set(name, pending - 1)
-          return false
-        }
+        const claim = (name: string): boolean => claimItem(name, viaItem)
         const mcpTool = mcpToolFromShellCommand(text)
         if (mcpTool && claim(mcpTool)) {
           pendingTools.push(mcpTool)
@@ -1038,6 +1136,57 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         }
       }
 
+      /// A code-mode `exec` script counts the tools it calls: each shell
+      /// command is a Bash call, each patch an Edit of the files it names, each
+      /// MCP call that tool and each plan update a TodoWrite. Writing to a
+      /// running command adds nothing. A script that calls none of these stays
+      /// one Bash call.
+      const attributeCodeModeScript = (source: string): void => {
+        const kinds = codeModeToolCalls(source).map(codeModeToolKind)
+        const editCount = kinds.filter(kind => kind === 'Edit').length
+        const editFiles = editCount > 0 ? scriptPatchFiles(source, editCount) : []
+        let edit = 0
+        let counted = false
+        for (const kind of kinds) {
+          if (kind === null || kind === 'stdin') continue
+          counted = true
+          pendingTools.push(kind)
+          if (kind === 'Edit') {
+            const files = editFiles[edit++] ?? []
+            if (files.length > 0) {
+              for (const file of files) pendingToolSequence.push([{ tool: 'Edit', file }])
+              continue
+            }
+            const step: ToolCall = { tool: 'Edit' }
+            pathlessEdits.push({ step, sequence: pendingToolSequence, script: true })
+            pendingToolSequence.push([step])
+            continue
+          }
+          if (kind.startsWith('mcp__')) claimItem(kind, false)
+          pendingToolSequence.push([{ tool: kind }])
+        }
+        if (!counted && !kinds.includes('stdin')) {
+          pendingTools.push('Bash')
+          pendingToolSequence.push([{ tool: 'Bash' }])
+        }
+      }
+
+      /// A task that carries its id is one turn. A prompt left over from the
+      /// previous task stays as a fallback until this task's own arrives;
+      /// wrapper text written before the first task never becomes one.
+      const beginTaskTurn = (taskId: unknown): void => {
+        if (typeof taskId === 'string' && taskId && taskId.length <= 512) {
+          taskTurnBase = `${sessionId}:${taskId}`
+          currentTurnId = taskTurnBase
+          taskSubTurn = 0
+          turnHasCall = false
+          turnPromptSeen = false
+          if (isCodexWrapperText(pendingUserMessage)) pendingUserMessage = ''
+        } else {
+          taskTurnBase = undefined
+        }
+      }
+
       const attributeNativeToolEvent = (event: CodexNativeToolEvent): void => {
         if (event.identity && nativeToolEventIdentities.has(event.identity)) return
         if (event.identity) nativeToolEventIdentities.add(event.identity)
@@ -1048,6 +1197,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         pendingNativeToolEvents.push({ tool: event.tool, toolIndex, sequenceIndex })
       }
       let pendingUserMessage = resume?.state.pendingUserMessage ?? ''
+      let pendingEstChars = resume?.state.pendingEstChars ?? pendingUserMessage.length
       let pendingOutputChars = resume?.state.pendingOutputChars ?? 0
       // Rich-session-capture: edit LOC deltas and failed-patch count accumulated
       // across a turn's patch_apply_end events, flushed onto the turn's call.
@@ -1057,6 +1207,22 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let estCounter = resume?.state.estCounter ?? 0
       let turnCounter = resume?.state.turnCounter ?? 0
       let currentTurnId = resume?.state.currentTurnId ?? `${sessionId}:t0`
+      let legacyTurnId = resume?.state.legacyTurnId ?? currentTurnId
+      // Turns by task id: a task is a turn, and a prompt typed while it runs
+      // (after its turn already has a call) starts the next one.
+      let taskTurnBase: string | undefined = resume?.state.taskTurnBase
+      let taskSubTurn = resume?.state.taskSubTurn ?? 0
+      let turnHasCall = resume?.state.turnHasCall ?? false
+      let turnPromptSeen = resume?.state.turnPromptSeen ?? false
+      // What a ping estimate was made from: the counter turn it is replaced
+      // within and the prompt length it priced. Kept off the call so turns
+      // and prompts can follow task ids without moving an estimate.
+      const estimateBasis = new WeakMap<ParsedProviderCall, { turn: string; chars: number }>()
+      // Edits inside a script whose patch is built at run time name no file;
+      // the file-change items that follow give it, oldest edit first. Items of
+      // a direct apply_patch carry its call id and are left alone.
+      let pathlessEdits: Array<{ step: ToolCall; sequence: ToolCall[][]; callId?: string; script?: boolean }> = []
+      const directEditCallIds = new Set<string>()
       let sawAnyLine = false
       const results: ParsedProviderCall[] = []
       // Calls already decoded before the resume boundary. They pass through the
@@ -1114,7 +1280,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const totalTokens = inputTokens + cachedInputTokens + outputTokens + reasoningTokens
         if (totalTokens === 0) return
 
-        const ests = pingEstimates.filter(est => est.turnId === currentTurnId && pendingTaskCalls.includes(est))
+        const ests = pingEstimates.filter(est => estimateBasis.get(est)?.turn === legacyTurnId && pendingTaskCalls.includes(est))
         pingEstimates = []
         if (ests.length > 0) {
           pendingTaskCalls = pendingTaskCalls.filter(call => !ests.includes(call))
@@ -1123,6 +1289,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           pendingToolSequence = [...ests.flatMap(est => est.toolSequence ?? []), ...pendingToolSequence]
           pendingSkills = [...ests.flatMap(est => est.skills ?? []), ...pendingSkills]
           pendingUserMessage = ests.find(est => est.userMessage)?.userMessage || pendingUserMessage
+          const restored = ests.find(est => (estimateBasis.get(est)?.chars ?? 0) > 0)
+          if (restored) pendingEstChars = estimateBasis.get(restored)!.chars
           for (const est of ests) {
             pendingLocAdded += est.locAdded ?? 0
             pendingLocRemoved += est.locRemoved ?? 0
@@ -1201,12 +1369,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           ...(recordedEffort ? { effort: recordedEffort } : {}),
         })
         taskGeneratedTokens += billableOutputTokens('codex', outputTokens, reasoningTokens)
+        turnHasCall = true
 
         pendingTools = []
         pendingToolSequence = []
         pendingNativeToolEvents = []
         pendingSkills = []
         pendingUserMessage = ''
+        pendingEstChars = 0
         pendingOutputChars = 0
         pendingLocAdded = 0
         pendingLocRemoved = 0
@@ -1326,8 +1496,15 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           continue
         }
 
+        // A helper's own first task can start within the copied history's
+        // timestamp burst. Its id still names the turn its calls belong to;
+        // an earlier copied task is overtaken by the next one.
+        if (isForkReplay && entry.type === 'event_msg' && entry.payload?.type === 'task_started') {
+          beginTaskTurn(entry.payload.turn_id)
+          continue
+        }
+
         if (isForkReplay && (
-          entry.payload?.type === 'task_started' ||
           entry.payload?.type === 'task_complete' ||
           entry.payload?.type === 'function_call' ||
           entry.payload?.type === 'function_call_output' ||
@@ -1363,6 +1540,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // A replay's prompt and response text is historical context. Keep it
           // out of the fallback character estimate for the first real turn.
           pendingUserMessage = ''
+          pendingEstChars = 0
           pendingOutputChars = 0
           continue
         }
@@ -1380,6 +1558,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           taskStartedAt = Number.isFinite(startedAt) ? startedAt : undefined
           taskActiveStartedAt = undefined
           openToolStarts.clear()
+          pathlessEdits = []
+          directEditCallIds.clear()
+          beginTaskTurn(entry.payload.turn_id)
           // Everything decoded so far is now in `results` and the per-task
           // accumulators are empty: a clean restart point for an appended tail.
           resumeOffset = tracker.lastCompleteLineOffset
@@ -1409,6 +1590,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             nativeToolEventIdentities: [...nativeToolEventIdentities],
             pendingSkills: [...pendingSkills],
             pendingUserMessage,
+            pendingEstChars,
             pendingOutputChars,
             pendingLocAdded,
             pendingLocRemoved,
@@ -1416,6 +1598,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             estCounter,
             turnCounter,
             currentTurnId,
+            legacyTurnId,
+            ...(taskTurnBase !== undefined ? { taskTurnBase } : {}),
+            taskSubTurn,
+            turnHasCall,
+            turnPromptSeen,
             ...(taskStartedAt !== undefined ? { taskStartedAt } : {}),
             ...(taskActiveStartedAt !== undefined ? { taskActiveStartedAt } : {}),
           }
@@ -1432,9 +1619,6 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
         if (entry.type === 'response_item' && (entry.payload?.type === 'function_call' || entry.payload?.type === 'custom_tool_call')) {
           const rawName = entry.payload.name ?? ''
-          const mapped = ownValue(toolNameMap, rawName) ?? rawName
-          pendingTools.push(mapped)
-          const call: ToolCall = { tool: mapped }
           const rawArgs = (entry.payload as Record<string, unknown>)['arguments']
           // The model generated this call, so a tool-only turn still has output
           // for the null-ping estimate.
@@ -1442,6 +1626,24 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           pendingOutputChars += rawName.length
             + (typeof rawArgs === 'string' ? rawArgs.length : rawArgs ? JSON.stringify(rawArgs).length : 0)
             + (typeof rawInput === 'string' ? rawInput.length : 0)
+          const callId = entry.payload.call_id
+          const started = entry.timestamp ? Date.parse(entry.timestamp) : NaN
+          if (callId && Number.isFinite(started)) openToolStarts.set(callId, started)
+          // An oversized line reaches here through the compact decoder, which
+          // carries a custom tool's input separately so the ping estimate
+          // above reads the same size it always did.
+          const toolInput = typeof rawInput === 'string' ? rawInput : entry.payload.toolInput
+          // Input typed into a running command belongs to that command.
+          if (rawName === 'write_stdin') continue
+          if (rawName === 'exec' && typeof toolInput === 'string') {
+            attributeCodeModeScript(toolInput)
+            attributeShellCommand(toolInput, false)
+            continue
+          }
+          const mapped = codexToolName(rawName, entry.payload.namespace)
+          pendingTools.push(mapped)
+          const call: ToolCall = { tool: mapped }
+          if (mapped.startsWith('mcp__')) claimItem(mapped, false)
           const args = typeof rawArgs === 'string'
             ? (() => { try { return JSON.parse(rawArgs) as Record<string, unknown> } catch { return null } })()
             : typeof rawArgs === 'object' && rawArgs ? rawArgs as Record<string, unknown> : null
@@ -1466,9 +1668,18 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             const input = (entry.payload as Record<string, unknown>)['input']
             if (typeof input === 'string') attributeShellCommand(input, false)
           }
-          const callId = entry.payload.call_id
-          const started = entry.timestamp ? Date.parse(entry.timestamp) : NaN
-          if (callId && Number.isFinite(started)) openToolStarts.set(callId, started)
+          if (mapped === 'Edit' && !call.file) {
+            const patch = typeof toolInput === 'string' ? toolInput
+              : typeof args?.['input'] === 'string' ? args['input']
+                : typeof args?.['patch'] === 'string' ? args['patch'] : ''
+            const files = patchFilePaths(patch)
+            if (files.length > 0) {
+              if (callId) directEditCallIds.add(callId)
+              for (const file of files) pendingToolSequence.push([{ tool: 'Edit', file }])
+              continue
+            }
+            pathlessEdits.push({ step: call, sequence: pendingToolSequence, ...(callId ? { callId } : {}) })
+          }
           pendingToolSequence.push([call])
           continue
         }
@@ -1574,6 +1785,38 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           if (item && item['type'] === 'CommandExecution') {
             attributeShellCommand(shellCommandText(item['command']), true)
           }
+          // The item model repeats each MCP call; one with no call before it
+          // still counts.
+          if (item && item['type'] === 'McpToolCall') {
+            const server = item['server']
+            const tool = item['tool']
+            if (typeof server === 'string' && server && typeof tool === 'string' && tool) {
+              const name = `mcp__${server}__${tool}`
+              if (claimItem(name, true)) {
+                pendingTools.push(name)
+                pendingToolSequence.push([{ tool: name }])
+              }
+            }
+          }
+          if (item && item['type'] === 'FileChange' && pathlessEdits.length > 0) {
+            const id = typeof item['id'] === 'string' ? item['id'] : undefined
+            const changes = item['changes']
+            const files = changes && typeof changes === 'object' && !Array.isArray(changes) ? Object.keys(changes) : []
+            if (files.length > 0 && !(id && directEditCallIds.has(id))) {
+              let at = id ? pathlessEdits.findIndex(edit => edit.callId === id) : -1
+              if (at === -1) at = pathlessEdits.findIndex(edit => edit.script)
+              if (at !== -1) {
+                const { step, sequence } = pathlessEdits[at]!
+                step.file = files[0]
+                // One step per file, as a patch that names its files gets.
+                const stepAt = sequence.findIndex(group => group.includes(step))
+                if (stepAt !== -1 && files.length > 1) {
+                  sequence.splice(stepAt + 1, 0, ...files.slice(1).map(file => [{ tool: 'Edit', file }]))
+                }
+                pathlessEdits.splice(at, 1)
+              }
+            }
+          }
           continue
         }
 
@@ -1583,8 +1826,25 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             .map(c => c.text ?? '')
             .filter(Boolean)
           if (texts.length > 0) {
-            pendingUserMessage = texts.join(' ').slice(0, 500)
-            currentTurnId = `${sessionId}:t${++turnCounter}`
+            const joined = texts.join(' ').slice(0, 500)
+            pendingEstChars = joined.length
+            legacyTurnId = `${sessionId}:t${++turnCounter}`
+            if (taskTurnBase === undefined) {
+              // No task id: every user-role text starts a turn and is its prompt.
+              pendingUserMessage = joined
+              currentTurnId = legacyTurnId
+            } else {
+              const prompt = codexPromptText(texts).slice(0, 500)
+              if (prompt && turnHasCall) {
+                currentTurnId = `${taskTurnBase}:${++taskSubTurn}`
+                turnHasCall = false
+                pendingUserMessage = prompt
+                turnPromptSeen = true
+              } else if (prompt && !turnPromptSeen) {
+                pendingUserMessage = prompt
+                turnPromptSeen = true
+              }
+            }
           }
           continue
         }
@@ -1629,7 +1889,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             // After output, the ping estimates the turn until measured usage
             // for it arrives (pingEstimates).
             if (pendingOutputChars === 0) continue
-            const estInput = estimateTokensFromChars(pendingUserMessage.length)
+            const estInput = estimateTokensFromChars(pendingEstChars)
             const estOutput = estimateTokensFromChars(pendingOutputChars)
             if (estInput === 0 && estOutput === 0) continue
 
@@ -1637,7 +1897,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             const timestamp = entry.timestamp ?? ''
             const dedupKey = `codex:${sessionId}:${timestamp}:est${estCounter++}`
 
-            if (seenKeys.has(dedupKey)) { pendingTools = []; pendingToolSequence = []; pendingNativeToolEvents = []; pendingSkills = []; pendingUserMessage = ''; pendingOutputChars = 0; pendingLocAdded = 0; pendingLocRemoved = 0; pendingEditFailed = 0; continue }
+            if (seenKeys.has(dedupKey)) { pendingTools = []; pendingToolSequence = []; pendingNativeToolEvents = []; pendingSkills = []; pendingUserMessage = ''; pendingEstChars = 0; pendingOutputChars = 0; pendingLocAdded = 0; pendingLocRemoved = 0; pendingEditFailed = 0; continue }
             seenKeys.add(dedupKey)
 
             // An estimated prompt can cross a long-context threshold and tier
@@ -1675,13 +1935,16 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               ...((() => { const effort = effortForTurn(entry.payload?.turn_id, model); return effort ? { effort } : {} })()),
             })
             pingEstimates.push(pendingTaskCalls.at(-1)!)
+            estimateBasis.set(pendingTaskCalls.at(-1)!, { turn: legacyTurnId, chars: pendingEstChars })
             taskGeneratedTokens += estOutput
+            turnHasCall = true
 
             pendingTools = []
             pendingToolSequence = []
             pendingNativeToolEvents = []
             pendingSkills = []
             pendingUserMessage = ''
+            pendingEstChars = 0
             pendingOutputChars = 0
             pendingLocAdded = 0
             pendingLocRemoved = 0

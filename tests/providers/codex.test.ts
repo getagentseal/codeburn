@@ -1349,7 +1349,7 @@ describe('codex provider - JSONL parsing', () => {
     expect(calls[0]!.tools.filter(t => t === 'mcp__github__get_issue')).toHaveLength(2)
   })
 
-  it('normalizes Codex subagent tool calls to Agent', async () => {
+  it('normalizes a Codex subagent spawn to Agent, not its wait or close', async () => {
     const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-agent.jsonl', [
       sessionMeta({ session_id: 'sess-agent', model: 'gpt-5.5' }),
       userMessage('delegate the review'),
@@ -1372,7 +1372,7 @@ describe('codex provider - JSONL parsing', () => {
     }
 
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.tools).toEqual(['Agent', 'Agent', 'Agent'])
+    expect(calls[0]!.tools).toEqual(['Agent', 'wait_agent', 'close_agent'])
   })
 
   it('skips duplicate token_count events', async () => {
