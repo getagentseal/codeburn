@@ -195,6 +195,32 @@ describe('notebook-only answers', () => {
   }, 300_000)
 })
 
+describe('a live tool', () => {
+  const file = archiveFixture()
+
+  it('reads the gateway report as the old path does, stale on both when the report fails', async () => {
+    await loadPricing()
+    writeFileSync(file('a'), jsonl(prompt('a1', at(3, 9)), reply('a1', 30, at(3, 10))))
+    vi.stubEnv('AI_GATEWAY_API_KEY', 'fixture')
+    const fetches = vi.fn(async () => new Response('unavailable', { status: 503 }))
+    vi.stubGlobal('fetch', fetches)
+    const { periodInfo, opts } = statusRequest(['--provider', 'all', '--no-optimize', '--no-timeline'], 'week')
+    clearSessionCache()
+    const old = await buildMenubarPayloadForRange(periodInfo, opts)
+    const oldFetches = fetches.mock.calls.length
+    expect(old.stale).toBe(true)
+    process.env.CODEBURN_ARCHIVE = 'only'
+    resetTripwire()
+    clearSessionCache()
+    const only = await buildMenubarPayloadForRange(periodInfo, opts)
+    expect(only.stale).toBe(true)
+    expect(rounded(only)).toEqual(rounded(old))
+    // The notebook keeps no copy of the report: the read fetched it again, counted as a live source.
+    expect(fetches.mock.calls.length).toBeGreaterThan(oldFetches)
+    expect(tripwireCounts()).toMatchObject({ oldParse: { answer: 0 }, liveSource: { 'vercel-gateway': expect.any(Number) } })
+  }, 120_000)
+})
+
 describe('serve', () => {
   it('compares nothing on the old path in notebook-only', async () => {
     const { readSampler } = await import('../src/shadow/sample.js')
