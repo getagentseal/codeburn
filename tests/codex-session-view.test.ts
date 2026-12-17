@@ -425,6 +425,20 @@ describe('codex session view', () => {
     expect(why.turns[0]!.steps.map(st => st.kind)).toEqual(['model', 'model'])
   })
 
+  it('marks the model step of a task that ended on a usage limit as a quota failure', async () => {
+    await writeRollout('a', [
+      meta(0),
+      taskStarted(2, 't1'),
+      user(3, 'go'),
+      usage(4, 'resp-1', 1000, 0, 10),
+      J({ type: 'event_msg', timestamp: at(5), payload: { type: 'task_complete', turn_id: 't1', error: { message: 'You have hit your usage limit.', codex_error_info: 'usage_limit_exceeded' } } }),
+    ])
+    const s = await reported()
+    const why = await view()
+    expectReportTotals(why, s)
+    expect(modelSteps(why.turns[0]!.steps).map(m => m.failure)).toEqual(['quota'])
+  })
+
   it('takes a prompt\'s wall time from the task length Codex recorded, when it is longer than its calls', async () => {
     await writeRollout('a', [
       meta(0),
