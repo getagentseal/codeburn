@@ -22,6 +22,11 @@ export type ModelCosts = {
   /// them by) must consult this before routing tokens to the cache-write
   /// bucket. Optional so an incomplete literal defaults to the safe answer.
   cacheWriteCostIsExplicit?: boolean
+  /// True only when the pricing source published a per-query web search
+  /// price (LiteLLM `search_context_cost_per_query`). When absent/false,
+  /// `webSearchCostPerRequest` is the default Anthropic rate, so a provider
+  /// that counts searches only where a price is published must check this.
+  webSearchCostIsExplicit?: boolean
   /// The vendor's long-context tier (LiteLLM `*_above_<n>k_tokens`), applied
   /// when a request's prompt tokens (input + cached input) reach the
   /// threshold. Each rate the source published for the tier replaces its base
@@ -83,16 +88,18 @@ type LiteLLMEntry = {
   cache_creation_input_token_cost?: number
   cache_read_input_token_cost?: number
   provider_specific_entry?: { fast?: number }
+  search_context_cost_per_query?: unknown
 }
 
-// [input, output, cacheWrite, cacheRead, fastMultiplier, longContextTier?, flex?, ultrafastMultiplier?].
+// [input, output, cacheWrite, cacheRead, fastMultiplier, longContextTier?, flex?, ultrafastMultiplier?, webSearch?].
 // The trailing fast multiplier is carried straight from LiteLLM's
 // provider_specific_entry.fast so new models pick it up automatically — no
 // hand-maintained per-model table. The optional sixth slot carries the
 // vendor's long-context tier; older bundles without it parse unchanged. The
 // optional seventh is the Flex tier's own tuple, present only where published.
+// The optional ninth is the published web search price per query.
 type SnapshotTier = { threshold: number, input: number, output: number, cacheWrite: number | null, cacheRead: number | null, fast?: number }
-type SnapshotEntry = [number, number, number | null, number | null, (number | null)?, (SnapshotTier | null)?, (SnapshotEntry | null)?, number?]
+type SnapshotEntry = [number, number, number | null, number | null, (number | null)?, (SnapshotTier | null)?, (SnapshotEntry | null)?, (number | null)?, (number | null)?]
 
 const LITELLM_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
@@ -113,7 +120,8 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 // row over a reseller's $0 one, so a cached map can still hold azure_ai's rate under `grok-4.6`.
 // 9: ModelCosts carries ultrafastMultiplier, derived from `<rate>_ultrafast` keys.
 // 10: the cache carries `tiered`, the gap-fill rows priced only through `tiered_pricing` (#1982).
-export const CACHE_SCHEMA_VERSION = 10
+// 11: ModelCosts carries the published web search price per query (`search_context_cost_per_query`).
+export const CACHE_SCHEMA_VERSION = 11
 const WEB_SEARCH_COST = 0.01
 const ONE_HOUR_CACHE_WRITE_MULTIPLIER_FROM_FIVE_MINUTE_RATE = 1.6
 
@@ -155,15 +163,18 @@ function buildCosts(
   tier?: SnapshotTier | null,
   flex?: SnapshotEntry | null,
   ultrafast?: number | null,
+  webSearch?: number | null,
 ): ModelCosts {
+  const webSearchPublished = webSearch !== null && webSearch !== undefined
   return {
     inputCostPerToken: input,
     outputCostPerToken: output,
     cacheWriteCostPerToken: cacheWrite ?? input * 1.25,
     cacheReadCostPerToken: cacheRead ?? input * 0.1,
-    webSearchCostPerRequest: WEB_SEARCH_COST,
+    webSearchCostPerRequest: webSearchPublished ? webSearch : WEB_SEARCH_COST,
     fastMultiplier: fast ?? 1,
     cacheWriteCostIsExplicit: cacheWrite !== null && cacheWrite !== undefined,
+    webSearchCostIsExplicit: webSearchPublished,
     ...(tier ? { longContextTier: {
       thresholdTokens: tier.threshold,
       inputCostPerToken: tier.input,
@@ -231,8 +242,8 @@ export function tieredCostsFor(model: string, baseCosts: ModelCosts, promptToken
 
 
 function tupleToCosts(raw: SnapshotEntry): ModelCosts {
-  const [input, output, cacheWrite, cacheRead, fast, tier, flex, ultrafast] = raw
-  return buildCosts(input, output, cacheWrite, cacheRead, fast, tier, flex, ultrafast)
+  const [input, output, cacheWrite, cacheRead, fast, tier, flex, ultrafast, webSearch] = raw
+  return buildCosts(input, output, cacheWrite, cacheRead, fast, tier, flex, ultrafast, webSearch)
 }
 
 function applyBuiltinPriceOverrides(pricing: Map<string, ModelCosts>): Map<string, ModelCosts> {
@@ -486,7 +497,18 @@ export function parseLiteLLMEntry(rawEntry: LiteLLMEntry): ModelCosts | null {
     tier,
     flexOf(entry, cacheWrite, cacheRead, tier),
     priorityMultiplierOf(entry, '_ultrafast'),
+    webSearchPriceOf(entry),
   )
+}
+
+// LiteLLM publishes a web search price per query for each search context
+// size. A request that names no size runs at medium, so that is the price
+// carried. Mirrored in scripts/bundle-litellm.mjs.
+function webSearchPriceOf(entry: LiteLLMEntry): number | null {
+  const sizes = entry.search_context_cost_per_query
+  if (!sizes || typeof sizes !== 'object') return null
+  const medium = (sizes as Record<string, unknown>)['search_context_size_medium']
+  return typeof medium === 'number' && Number.isFinite(medium) && medium >= 0 ? medium : null
 }
 
 // Timestamp of whichever live LiteLLM data (freshly fetched or read back from

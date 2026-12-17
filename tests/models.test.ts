@@ -1726,6 +1726,46 @@ describe('live fetch tiered_pricing rows (#1982)', () => {
   })
 })
 
+describe('web search price per query', () => {
+  const perQuery = (price: number) => ({ search_context_size_low: price, search_context_size_medium: price, search_context_size_high: price })
+
+  it('reads the published per-query search price off a live LiteLLM row', () => {
+    const costs = parseLiteLLMEntry({ input_cost_per_token: 2e-6, output_cost_per_token: 8e-6, search_context_cost_per_query: perQuery(0.025) } as never)!
+    expect(costs.webSearchCostPerRequest).toBe(0.025)
+    expect(costs.webSearchCostIsExplicit).toBe(true)
+  })
+
+  it('takes the medium search context price, the size a request uses when it names none', () => {
+    const costs = parseLiteLLMEntry({
+      input_cost_per_token: 1e-6, output_cost_per_token: 1e-6,
+      search_context_cost_per_query: { search_context_size_low: 0.005, search_context_size_medium: 0.008, search_context_size_high: 0.012 },
+    } as never)!
+    expect(costs.webSearchCostPerRequest).toBe(0.008)
+  })
+
+  it('keeps the default for a row that publishes no usable search price, and says it is not published', () => {
+    for (const search of [undefined, {}, { search_context_size_medium: -1 }, { search_context_size_medium: 'x' }, 'nope']) {
+      const costs = parseLiteLLMEntry({ input_cost_per_token: 1e-6, output_cost_per_token: 1e-6, search_context_cost_per_query: search } as never)!
+      expect(costs.webSearchCostPerRequest).toBe(0.01)
+      expect(costs.webSearchCostIsExplicit).toBe(false)
+    }
+  })
+
+  it('carries the published price in the bundled snapshot for the Codex models', () => {
+    for (const model of ['gpt-5.5', 'gpt-5.2', 'gpt-5.4-mini', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-6.3-astra']) {
+      expect(getModelCosts(model), model).toMatchObject({ webSearchCostPerRequest: 0.01, webSearchCostIsExplicit: true })
+    }
+    // LiteLLM publishes no search price for these rows.
+    expect(getModelCosts('gpt-5.4')?.webSearchCostIsExplicit).toBe(false)
+    expect(getModelCosts('gpt-5-codex')?.webSearchCostIsExplicit).toBe(false)
+  })
+
+  it('leaves the price of a Claude web search where it was', () => {
+    expect(calculateCost('claude-sonnet-4-5', 0, 0, 0, 0, 3)).toBeCloseTo(0.03, 12)
+    expect(calculateCost('claude-haiku-4-5', 0, 0, 0, 0, 3)).toBeCloseTo(0.03, 12)
+  })
+})
+
 describe('pricing cache schema version (#1075/#1078 follow-up)', () => {
   it('discards a cache written by a pre-#1078 binary instead of reading its missing cacheWriteCostIsExplicit as false', async () => {
     const cacheRoot = await mkdtemp(join(tmpdir(), 'codeburn-pricing-cache-'))
