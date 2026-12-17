@@ -7,6 +7,7 @@ import { basename, dirname, join, sep } from 'node:path'
 import { getClaudeConfigDirs, getDesktopSessionsDirs, claudeConfigSourceId, claudeDesktopSourceId } from './providers/claude.js'
 import { kimicodeHomes, projectFromWorkDir, readState as readKimicodeState } from './providers/kimicode.js'
 import { reportedContextWindow } from './context-tree.js'
+import { reportRawSource } from './fs-utils.js'
 import { modelRowKey } from './models.js'
 import type { ApiUsage, AssistantMessageContent, JournalEntry } from './types.js'
 
@@ -94,6 +95,7 @@ export function buildLiveSessions(
 }
 
 async function readTail(filePath: string, maxBytes: number, end?: number): Promise<string> {
+  reportRawSource('live-sessions')
   const handle = await open(filePath, 'r')
   try {
     const size = end ?? (await handle.stat()).size

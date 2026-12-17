@@ -1,7 +1,7 @@
 import { open, stat } from 'node:fs/promises'
 import { StringDecoder } from 'node:string_decoder'
 
-import { createTextReadStream } from './fs-utils.js'
+import { createTextReadStream, reportRawSource } from './fs-utils.js'
 import { billableOutputTokens } from './models.js'
 import { isCodexForkReplay, startCodexForkReplay, type CodexForkReplayState } from './codex-fork-replay.js'
 
@@ -484,6 +484,7 @@ export class CodexThroughputReader {
 
   async update(filePath: string, limit = 10, finalize = false): Promise<CodexThroughputPoint[]> {
     const info = await stat(filePath)
+    reportRawSource('codex-tps')
     if (info.size < this.offset) this.reset()
     // A compressed rollout is immutable and its byte offsets are not text
     // offsets, so it is decoded whole, once.

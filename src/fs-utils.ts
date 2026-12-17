@@ -70,6 +70,20 @@ function notice(msg: string): void {
   process.stderr.write(`codeburn: ${msg}\n`)
 }
 
+/// A feature that reads session logs straight from disk, not from the notebook,
+/// names itself here once per read so a notebook-only run can count it. Nothing
+/// listens until a sink is set, and a sink can never break the read.
+let rawSourceSink: ((tag: string) => void) | undefined
+
+export function setRawSourceSink(sink: ((tag: string) => void) | undefined): void {
+  rawSourceSink = sink
+}
+
+export function reportRawSource(caller: string): void {
+  if (!rawSourceSink) return
+  try { rawSourceSink(`raw-source:${caller}`) } catch { /* counting only */ }
+}
+
 export async function readSessionFile(
   filePath: string,
   encoding: BufferEncoding = 'utf-8'

@@ -3,7 +3,7 @@ import { existsSync } from 'fs'
 import { basename, join } from 'path'
 import { homedir } from 'os'
 
-import { readSessionLines, readTextHeadSync } from './fs-utils.js'
+import { readSessionLines, readTextHeadSync, reportRawSource } from './fs-utils.js'
 import { isRolloutFileName } from './launcher-homes.js'
 import { estimateTokensFromChars } from './token-estimate.js'
 import {
@@ -173,6 +173,7 @@ export async function buildCodexContextTree(session: SessionRef): Promise<Contex
   let segmentStartReasoning = 0
   let lastUsage: { input_tokens?: number; output_tokens?: number; total_tokens?: number } | null = null
 
+  reportRawSource('context')
   for await (const line of readSessionLines(session.filePath, undefined, { largeLineAsBuffer: true })) {
     const text = lineToText(line)
     if (!text || text.charCodeAt(0) !== 123) continue
@@ -301,6 +302,7 @@ export async function findCodexSession(idPrefix: string): Promise<SessionRef | n
 // Codex stores no session name; use the head chunk for the cwd (project) and
 // the first real user message as a stand-in title.
 async function readCodexHeadInfo(ref: SessionRef): Promise<{ project: string; title: string }> {
+  reportRawSource('context')
   let chunk: string
   try {
     chunk = ref.filePath.endsWith('.zst')
