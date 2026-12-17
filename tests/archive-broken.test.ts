@@ -78,7 +78,7 @@ it.each(Object.keys(breaks))('answers from the old path over %s, then sets it as
 
   // What the same requests cost with the archive switched off.
   const timed = async (env: NodeJS.ProcessEnv) => {
-    const serve = await startServe({ ...env, ...buildTraceEnv() })
+    const serve = await startServe(env)
     const times: number[] = []
     try {
       for (const period of periods) {
