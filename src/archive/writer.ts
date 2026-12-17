@@ -18,6 +18,7 @@ import { olderFormat } from './queries.js'
 import { replayFrames } from './replay.js'
 import { dateOf, readRanges, type Coverage } from './coverage.js'
 import { existsSync } from 'node:fs'
+import { computeEnvFingerprint } from '../session-cache.js'
 import { repriceCalls, unpriceableCalls, writtenCalls } from './reprice.js'
 
 /** What a derivation depends on. Index 4 is the price data; every other part changes facts. */
@@ -26,6 +27,9 @@ export function derivationParts(adapter: ArchiveAdapter = defaultAdapter, pricin
     adapter.provider, adapter.filterVersion, adapter.translatorVersion,
     currentTzKey(), pricing, getPriceOverridesConfigHash(), getModelAliasesConfigHash(),
     getLocalModelSavingsConfigHash(), getFlatRateModelsConfigHash(), getProxyPathsConfigHash(),
+    // A tool's stored sessions are parsed under its own environment (a home folder, a parse version): a change
+    // derives them again. Claude's parse does not depend on it.
+    ...adapter.provider === 'claude' ? [] : [computeEnvFingerprint(adapter.provider)],
   ]
 }
 const PRICES = 4
