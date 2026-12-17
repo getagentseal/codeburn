@@ -28,6 +28,20 @@ export type ReadFrame = (frame: FrameRow) => string[]
 const columns = `rowid AS id, provider, event_id, timestamp, model, input_tokens, output_tokens, cache_read_tokens,
   cache_write_tokens, cache_write_1h, web_search_requests, speed, cost, frame_id, position`
 
+/** The calls a step wrote or changed, for checking only those. */
+export const writtenCalls = 'AND rowid IN (SELECT id FROM temp.priced_calls)'
+
+export function pricedSql(only = '') {
+  // A step's few calls are found by row id; an index on the provider would scan every call.
+  const where = `${only ? '+' : ''}provider=$provider ${only}`
+  return {
+    calls: `SELECT ${columns} FROM calls WHERE ${where}`,
+    shared: `SELECT ${columns} FROM calls WHERE ${where} AND (source_id, frame_id, position) IN (
+      SELECT source_id, frame_id, position FROM calls WHERE ${where} GROUP BY 1, 2, 3 HAVING count(*) > 1)
+    ORDER BY frame_id, position, rowid`,
+  }
+}
+
 /**
  * A call's cost at the current prices, from the fields its row stores, through the same
  * pricing path the translator used. Output is stored already billable, so it carries no
@@ -82,10 +96,7 @@ function sharedLineCosts(db: DatabaseSync, provider: string, read: ReadFrame, on
     }
     group = []
   }
-  for (const row of rows(db.prepare(`
-    SELECT ${columns} FROM calls WHERE provider=$provider ${only} AND (source_id, frame_id, position) IN (
-      SELECT source_id, frame_id, position FROM calls WHERE provider=$provider ${only} GROUP BY 1, 2, 3 HAVING count(*) > 1)
-    ORDER BY frame_id, position, rowid`), { provider }) as unknown as Iterable<StoredCall>) {
+  for (const row of rows(db.prepare(pricedSql(only).shared), { provider }) as unknown as Iterable<StoredCall>) {
     if (group.length && (group[0]!.frame_id !== row.frame_id || group[0]!.position !== row.position)) flush()
     group.push(row)
   }
@@ -95,7 +106,7 @@ function sharedLineCosts(db: DatabaseSync, provider: string, read: ReadFrame, on
 
 function* priced(db: DatabaseSync, provider: string, read: ReadFrame, only = '') {
   const shared = sharedLineCosts(db, provider, read, only)
-  for (const row of rows(db.prepare(`SELECT ${columns} FROM calls WHERE provider=$provider ${only}`), { provider }) as unknown as Iterable<StoredCall>) {
+  for (const row of rows(db.prepare(pricedSql(only).calls), { provider }) as unknown as Iterable<StoredCall>) {
     yield { row, cost: shared.get(row.id) ?? storedCallCost(row) }
   }
 }

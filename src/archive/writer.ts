@@ -17,7 +17,7 @@ import { olderFormat } from './queries.js'
 import { replayFrames } from './replay.js'
 import { dateOf, readRanges, type Coverage } from './coverage.js'
 import { existsSync } from 'node:fs'
-import { repriceCalls, unpriceableCalls } from './reprice.js'
+import { repriceCalls, unpriceableCalls, writtenCalls } from './reprice.js'
 
 /** What a derivation depends on. Index 4 is the price data; every other part changes facts. */
 export function derivationParts(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingGenerationKey()) {
@@ -58,6 +58,8 @@ export class ArchiveWriter {
   private readonly sql: ReturnType<typeof prepareSql>
   private readonly path: string
   private superseded = 0
+  /** Ranks of the sources stored before this step, by source id. */
+  private readonly ranked = new Map<number, number>()
 
   constructor(path: string, adapter: ArchiveAdapter = defaultAdapter) {
     this.adapter = adapter
@@ -73,6 +75,7 @@ export class ArchiveWriter {
       let missingState = false
       for (const row of rows(this.db.prepare('SELECT * FROM sources WHERE provider=$provider'), { provider: adapter.provider })) {
         this.sources.set(String(row.path), row as SourceRow)
+        this.ranked.set(Number(row.id), Number(row.ordinal))
         missingState ||= row.translator_state === null
       }
       const older = db.prepare(`SELECT DISTINCT s.path FROM frames f JOIN sources s ON s.id=f.source_id
@@ -241,12 +244,22 @@ export class ArchiveWriter {
       reserved.add(source.ordinal)
       gone++
     }
-    let ordinal = 0
-    for (const path of paths) {
-      while (reserved.has(ordinal)) ordinal++
-      const source = this.sources.get(path)
-      if (source && source.ordinal !== ordinal) { rank.run({ ordinal, id: source.id }); reordered = true }
-      ordinal++
+    const present = [...paths].flatMap(path => this.sources.get(path) ?? [])
+    // A new log that keeps the order of the stored logs takes a rank between its neighbours', so no stored rank
+    // and no stored row changes; its own copies are ranked through changed_events.
+    let placed = this.between(present)
+    if (!placed) {
+      let ordinal = 0
+      const dense = placed = new Map<number, number>()
+      for (const source of present) {
+        while (reserved.has(ordinal)) ordinal++
+        dense.set(source.id, ordinal++)
+      }
+      reordered = orderChanged(this.ranked, new Map([...this.ranked].map(([id, rank]) => [id, dense.get(id) ?? rank])))
+    }
+    for (const source of present) {
+      const value = placed.get(source.id)!
+      if (source.ordinal !== value) rank.run({ ordinal: value, id: source.id })
     }
     const backfill = this.adapter.provider === 'claude' && this.db.prepare(`SELECT 1 FROM sources
       WHERE provider='claude' AND id NOT IN (SELECT source_id FROM status_sources) LIMIT 1`).get()
@@ -318,6 +331,33 @@ export class ArchiveWriter {
   }
 
   /**
+   * The stored ranks, and ranks for logs new in this step between their neighbours'; undefined when the
+   * stored logs changed order or a new one does not fit.
+   */
+  private between(present: SourceRow[]) {
+    const placed = new Map<number, number>()
+    let next: number | undefined
+    const after: (number | undefined)[] = []
+    for (let index = present.length - 1; index >= 0; index--) {
+      after[index] = next
+      const rank = this.ranked.get(present[index]!.id)
+      if (rank !== undefined) next = rank
+    }
+    let previous: number | undefined
+    for (const [index, source] of present.entries()) {
+      let rank = this.ranked.get(source.id)
+      const high = rank === undefined ? after[index] : undefined
+      if (rank === undefined) {
+        rank = previous === undefined ? (high === undefined ? 0 : high - 1)
+          : high === undefined ? Math.floor(previous) + 1 : (previous + high) / 2
+      }
+      if ((previous !== undefined && rank <= previous) || (high !== undefined && rank >= high)) return undefined
+      placed.set(source.id, previous = rank)
+    }
+    return placed
+  }
+
+  /**
    * Calls whose cost the stored columns do not give back. A full derivation checks every
    * call; a later step adds the calls it wrote. An archive never checked is checked once.
    */
@@ -327,7 +367,7 @@ export class ArchiveWriter {
     const previous = this.db.prepare('SELECT unpriceable_calls AS n FROM state WHERE provider=$provider').get({ provider })?.n
     const read = (frame: FrameRow) => this.file.lines(frame)
     if (this.replay || previous === null || previous === undefined) return unpriceableCalls(this.db, provider, read)
-    return Number(previous) + unpriceableCalls(this.db, provider, read, 'AND rowid IN (SELECT id FROM temp.priced_calls)')
+    return Number(previous) + unpriceableCalls(this.db, provider, read, writtenCalls)
   }
 
   olderFormat() {
@@ -338,6 +378,18 @@ export class ArchiveWriter {
     this.file.close()
     this.db.close()
   }
+}
+
+/** Whether two rankings of the same sources order any pair differently; ties fall back to the id as ownership does. */
+export function orderChanged(before: ReadonlyMap<number, number>, after: ReadonlyMap<number, number>) {
+  const ids = [...before.keys()].sort((a, b) => before.get(a)! - before.get(b)! || a - b)
+  for (let index = 1; index < ids.length; index++) {
+    const previous = ids[index - 1]!
+    const id = ids[index]!
+    const order = after.get(previous)! - after.get(id)! || previous - id
+    if (order > 0) return true
+  }
+  return false
 }
 
 function blobRefs(node: unknown, refs: Set<string>) {

@@ -80,7 +80,6 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
     try {
       const file = statSync(path)
       if (!file.isFile()) throw new Error(`Not a regular file: ${path}`)
-      accessSync(path, constants.R_OK)
       const inode = `${file.dev}:${file.ino}`
       const stored = sources.get(path)
       const previous: Cursor | undefined = stored && parseCursor(stored.cursor)
@@ -93,8 +92,8 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
         offset: reset ? 0 : previous?.offset ?? 0,
         modified: file.mtimeMs, lastStoredAt: reset ? null : previous?.lastStoredAt ?? null,
       }
-      plannedSources.push(source)
       if (!reset && previous?.size === file.size) {
+        plannedSources.push(source)
         if (previous.offset < file.size) pending.set(path, {
           affectedFrom: previous.lastStoredAt ? dateOf(previous.lastStoredAt) : null,
           affectedThrough: null, reason: 'unread',
@@ -102,6 +101,9 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
         skipped++
         continue
       }
+      // Only a log this step reads is checked for access: the check costs more than the stat on every log.
+      accessSync(path, constants.R_OK)
+      plannedSources.push(source)
       const offset = source.offset
       bytes += file.size - offset
       const lastStoredAt = source.lastStoredAt
