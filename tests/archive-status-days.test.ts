@@ -56,7 +56,7 @@ it('reads a turn that crosses midnight once for both days it is stored under', a
   expect(days.map(day => Object.keys(day.spans).length)).toEqual([1, 1])
   const { db } = openWriter(':memory:')
   db.exec(`INSERT INTO sources (id, provider, path, ordinal, cursor) VALUES (1, 'claude', 'first', 0, '{}')`)
-  dayWriter(db)(1, 0, days)
+  dayWriter(db, 'claude')(1, 0, days)
   const read = readStatusDays(db, new Set([1]), new Map(), days[0].date, days[1].date)
   db.close()
   const [first, second] = read.map(day => Object.values(day.spans)[0])
