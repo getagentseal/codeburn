@@ -104,7 +104,10 @@ import { isWslUncPath } from './wsl.js'
 // already counted elsewhere takes its searches with it; oversized user and
 // spawn messages keep every text block; an MCP call is counted once across its
 // request, end event and item, per task; patch files come from patch blocks.
-export const CODEX_CACHE_VERSION = 31
+// v32: a child rollout's opening burst is copied history only when it opens
+// like a copy (the parent's start line, or a record the parent holds); a
+// helper or fork that copied nothing has its first calls counted.
+export const CODEX_CACHE_VERSION = 32
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`

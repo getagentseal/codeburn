@@ -273,6 +273,8 @@ describe('codex web search is priced per search', () => {
     await writeRollout('thread-sess-p', [meta('sess-p', {}, ts(0)), taskStarted('p1'), user('parent'), searchItem(OPEN, ts(5)), usage({ timestamp: ts(10) }), taskComplete('p1')], '01')
     await writeRollout('fork', [
       meta('sess-f', { id: 'thread-fork', forked_from_id: 'thread-sess-p' }, ts(60_000)),
+      // The parent's own start line opens the copy.
+      JSON.stringify({ type: 'session_meta', timestamp: ts(60_000), payload: { id: 'thread-sess-p', session_id: 'sess-p', cwd: '/Users/test/proj', model: 'gpt-5.5' } }),
       searchItem(SEARCH, ts(60_001)),
       taskStarted('f1'), user('fork'), usage({ timestamp: ts(70_000) }), taskComplete('f1'),
     ], '02')
@@ -356,6 +358,7 @@ describe('codex effort changed mid-turn', () => {
     await writeRollout('parent', [meta('sess-p', {}, ts(0)), ctx(ts(1)), user('parent'), usage({ timestamp: ts(10) })], '01')
     await writeRollout('fork', [
       meta('sess-f', { id: 'thread-fork', forked_from_id: 'thread-sess-p' }, ts(60_000)),
+      JSON.stringify({ type: 'session_meta', timestamp: ts(60_000), payload: { id: 'thread-sess-p', session_id: 'sess-p', cwd: '/Users/test/proj', model: 'gpt-5.5' } }),
       ctx(ts(60_001)), update(ts(60_002)),
       taskStarted('f1'), user('fork'), usage({ timestamp: ts(70_000) }), taskComplete('f1'),
     ], '02')
@@ -527,6 +530,7 @@ describe('codex reviewer usage written into the parent rollout', () => {
     ], '01')
     await writeRollout('fork', [
       meta('sess-f', { id: 'thread-fork', forked_from_id: 'thread-sess-p' }, ts(60_000)),
+      JSON.stringify({ type: 'session_meta', timestamp: ts(60_000), payload: { id: 'thread-sess-p', session_id: 'sess-p', cwd: '/Users/test/proj', model: 'gpt-5.5' } }),
       reviewUsage('resp-copied', { timestamp: ts(60_001) }),
       taskStarted('f1'), user('fork'), usage({ timestamp: ts(70_000) }), taskComplete('f1'),
     ], '02')
@@ -627,10 +631,81 @@ describe('codex copy boundary of paginated helper rollouts', () => {
       return (await parseAll(join(tmpDir, `cache-${name}`))).map(call => [call.deduplicationKey, call.costUSD, call.userMessage])
     }
     const today = await baseline(helper({ ordinals: false }), 'today')
+    // This parent file is not named by its thread id, so the child cannot
+    // check the burst against it and keeps treating it as copied.
     expect(today.some(([key]) => String(key).includes('resp-helper'))).toBe(false)
     expect(await baseline(helper({ historyMode: 'paginated', startOrdinal: 7 }), 'past-end')).toEqual(today)
     expect(await baseline(helper({ startOrdinal: 3 }), 'legacy')).toEqual(today)
     expect(await baseline(helper({ historyMode: 'paginated', startOrdinal: 3, ordinals: false }), 'no-ordinals')).toEqual(today)
+  })
+
+  describe('a helper or fork that copied no history', () => {
+    const at = (ms: number) => ts(60_000 + ms)
+    const own = (extra: Record<string, unknown>, firstUsage = 400) => [
+      JSON.stringify({ type: 'session_meta', timestamp: at(0), payload: {
+        id: 'thread-child', session_id: 'sess-c', cwd: '/Users/test/proj', originator: 'codex_exec', model: 'gpt-5.5', cli_version: '0.130.0', ...extra,
+      } }),
+      JSON.stringify({ type: 'event_msg', timestamp: at(1), payload: { type: 'task_started', turn_id: 'c1' } }),
+      JSON.stringify({ type: 'response_item', timestamp: at(2), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'check the docs' }] } }),
+      JSON.stringify({ type: 'token_usage_record', timestamp: at(firstUsage), payload: { response_id: 'resp-quick', usage: { input_tokens: 2000, cached_input_tokens: 0, output_tokens: 200, reasoning_output_tokens: 0 } } }),
+      JSON.stringify({ type: 'event_msg', timestamp: at(firstUsage + 100), payload: { type: 'task_complete', turn_id: 'c1', duration_ms: 500 } }),
+    ]
+    const quick = (calls: ParsedProviderCall[]) => calls.filter(call => call.deduplicationKey.includes('resp-quick'))
+    // Named by its thread id, as Codex names rollouts, so the child finds it.
+    const parent = () => writeRollout('thread-sess-p', [
+      meta('sess-p', {}, ts(0)), taskStarted('p1'), user('parent work'),
+      JSON.stringify({ type: 'token_usage_record', timestamp: ts(10), payload: { response_id: 'resp-parent', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0 } } }),
+      taskComplete('p1'),
+    ], '01')
+
+    for (const [name, extra] of [
+      ['a helper spawned without history', { source: { subagent: { thread_spawn: { parent_thread_id: 'thread-sess-p' } } } }],
+      ['an older helper naming its parent', { parent_thread_id: 'thread-sess-p' }],
+      ['a fork that wrote no copy', { forked_from_id: 'thread-sess-p' }],
+    ] as const) {
+      it(`counts the own first call of ${name}, with its prompt and turn`, async () => {
+        await parent()
+        await writeRollout('child', own(extra), '02')
+        const calls = await parseAll()
+        expect(quick(calls).map(call => [call.userMessage, call.turnId])).toEqual([['check the docs', 'sess-c:c1']])
+        expect(quick(calls)[0]!.costUSD).toBeGreaterThan(0)
+        expect(calls.filter(call => call.deduplicationKey.includes('resp-parent'))).toHaveLength(1)
+      })
+    }
+
+    it('still drops a copy that opens with the parent\'s records, without the parent\'s start line', async () => {
+      await parent()
+      await writeRollout('child', [
+        JSON.stringify({ type: 'session_meta', timestamp: at(0), payload: { id: 'thread-child', session_id: 'sess-c', cwd: '/Users/test/proj', model: 'gpt-5.5', forked_from_id: 'thread-sess-p' } }),
+        JSON.stringify({ type: 'event_msg', timestamp: at(1), payload: { type: 'task_started', turn_id: 'p1' } }),
+        JSON.stringify({ type: 'response_item', timestamp: at(1), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'parent work' }] } }),
+        JSON.stringify({ type: 'token_usage_record', timestamp: at(2), payload: { response_id: 'resp-parent', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0 } } }),
+        ...own({}).slice(1).map(row => { const parsed = JSON.parse(row); parsed.timestamp = at(20_000 + Date.parse(parsed.timestamp) - (t0 + 60_000)); return JSON.stringify(parsed) }),
+      ], '02')
+      const calls = await parseAll()
+      expect(calls.filter(call => call.deduplicationKey.includes('resp-parent'))).toHaveLength(1)
+      expect(quick(calls).map(call => call.userMessage)).toEqual(['check the docs'])
+    })
+
+    it('still drops a burst that opens with the parent\'s start line', async () => {
+      await parent()
+      const rows = own({ forked_from_id: 'thread-sess-p' })
+      rows.splice(1, 0, JSON.stringify({ type: 'session_meta', timestamp: at(1), payload: { id: 'thread-sess-p', session_id: 'sess-p', cwd: '/Users/test/proj', model: 'gpt-5.5' } }))
+      await writeRollout('child', rows, '02')
+      expect(quick(await parseAll())).toHaveLength(0)
+    })
+
+    it('resumes an appended tail of such a helper the way a full parse reads it', async () => {
+      await parent()
+      const rows = own({ source: { subagent: { thread_spawn: { parent_thread_id: 'thread-sess-p' } } } })
+      const path = await writeRollout('child', rows.slice(0, 3), '02')
+      const warm = join(tmpDir, 'warm')
+      await parseAll(warm)
+      await appendFile(path, rows.slice(3).join('\n') + '\n')
+      const resumed = await parseAll(warm)
+      expect(quick(resumed)).toHaveLength(1)
+      expect(JSON.stringify(resumed)).toBe(JSON.stringify(await parseAll(join(tmpDir, 'cold'))))
+    })
   })
 
   it('reads the boundary off oversized lines the way the full decoder does', async () => {

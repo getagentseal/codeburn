@@ -234,6 +234,7 @@ type CodexEntry = {
     subagent_history_start_ordinal?: number
     /// session_meta: the Codex build that wrote the rollout.
     cli_version?: string
+    history_base?: unknown
     model?: string
     name?: string
     /// function_call: the tool's namespace (`mcp__<server>__` for an MCP tool).
@@ -453,6 +454,14 @@ function getRawPayloadObjectStart(source: Buffer): number | undefined {
 function getRawPayloadFieldWindow(source: Buffer, field: string, windowBytes = 4096): string | undefined {
   const payloadStart = getRawPayloadObjectStart(source)
   return payloadStart === undefined ? undefined : getRawObjectFieldWindow(source, payloadStart, field, windowBytes)
+}
+
+/// Whether the payload's `field` is present and not null, read without decoding it.
+function rawPayloadFieldIsSet(source: Buffer, field: string): boolean {
+  const payloadStart = getRawPayloadObjectStart(source)
+  if (payloadStart === undefined) return false
+  const bounds = findRawObjectField(source, payloadStart, field)
+  return !!bounds && source[bounds.valueStart] !== 0x6e
 }
 
 /// Whether the payload item's `field` holds an array, read without decoding it.
@@ -813,6 +822,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       ...(type === 'session_meta' ? {
         thread_source: payloadString('thread_source'),
         cli_version: payloadString('cli_version'),
+        ...(rawPayloadFieldIsSet(line, 'history_base') ? { history_base: true } : {}),
         source: { subagent: { other: getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'other') } },
       } : {}),
       model: compactModel,
@@ -865,6 +875,40 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   }
 
   return entry
+}
+
+/// Whether the timestamp burst after a child rollout's meta line is history
+/// copied from its parent. A helper spawned without history, and a fork that
+/// wrote no copy, open with their own lines, and those must count. A copy
+/// opens with the parent's session_meta line (newer builds) or with the
+/// parent's own records: the first usage record of the burst is one the
+/// parent file holds. A burst with no usage record copied nothing that is
+/// priced. Where the parent cannot be read, its file holds no usage record, or
+/// the file ends inside the burst, there is nothing to tell by, and the burst
+/// stays a copy as before, so nothing is counted twice.
+async function codexBurstIsCopy(path: string, threadId: string, parentId: string, state: CodexForkReplayState): Promise<boolean> {
+  const burst = { ...state }
+  let sawMeta = false
+  for await (const raw of readSessionLines(path, undefined, { largeLineAsBuffer: true })) {
+    const entry = parseCodexLine(raw)
+    if (!entry) continue
+    if (!sawMeta) { sawMeta = entry.type === 'session_meta'; continue }
+    if (entry.type === 'session_meta') {
+      const id = entry.payload?.id ?? entry.payload?.session_id
+      if (id && id !== threadId) return true
+      continue
+    }
+    if (!isCodexForkReplay(burst, entry.timestamp)) return false
+    const responseId = entry.type === 'token_usage_record' ? entry.payload?.response_id : undefined
+    const info = entry.type === 'event_msg' && entry.payload?.type === 'token_count' ? entry.payload.info : undefined
+    const identity = typeof responseId === 'string' && responseId ? codexReplayResponseIdentity(responseId)
+      : info ? codexReplayUsageIdentity(info)
+      : undefined
+    if (identity === undefined) continue
+    const index = await loadCodexParentReplayIndex(path, parentId, state.startedAtMs)
+    return !index?.usageIdentities.size || index.usageIdentities.has(identity)
+  }
+  return true
 }
 
 async function discoverSessionFile(filePath: string): Promise<SessionSource | null> {
@@ -1766,6 +1810,12 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           parentReplayAnchored = false
           if (forkedFromId) {
             forkReplayState = startCodexForkReplay(entry.timestamp)
+            // Newer helpers mark the copy by ordinal, and a history base names
+            // it; otherwise the burst is a copy only if it opens like one.
+            if (forkReplayState && !historyFromStart && entry.payload?.history_base == null
+              && !await codexBurstIsCopy(source.path, threadId, forkedFromId, forkReplayState)) {
+              forkReplayState = { ...forkReplayState, active: false }
+            }
             // Byte identity only collapses consecutive records inside one
             // stream. A fork's first real no-cumulative request may have the
             // same token breakdown as its last copied parent request.

@@ -1755,11 +1755,23 @@ describe('codex provider - fork replay masking against the parent rollout', () =
     expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([700])
   })
 
-  it('drops the whole burst when its first record is not in the parent', async () => {
+  it('counts the whole burst when its first record is not in the parent: nothing was copied', async () => {
     await rollout(PARENT, [sessionMeta({ session_id: PARENT }), call(PARENT, '00:01', { input: 1_000 })])
     cumulative[CHILD] = { input: 5, output: 0 }
     const childPath = await rollout(CHILD, [
       sessionMeta({ session_id: CHILD, forked_from_id: PARENT, timestamp: at('01:00') }),
+      call(CHILD, '01:00.005', { input: 500 }),
+      call(CHILD, '01:30', { input: 700 }),
+    ])
+    expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([500, 700])
+  })
+
+  it('drops a burst that opens with the parent\'s start line, even when its first record is not in the parent', async () => {
+    await rollout(PARENT, [sessionMeta({ session_id: PARENT }), call(PARENT, '00:01', { input: 1_000 })])
+    cumulative[CHILD] = { input: 5, output: 0 }
+    const childPath = await rollout(CHILD, [
+      sessionMeta({ session_id: CHILD, forked_from_id: PARENT, timestamp: at('01:00') }),
+      sessionMeta({ session_id: PARENT, timestamp: at('01:00.001') }),
       call(CHILD, '01:00.005', { input: 500 }),
       call(CHILD, '01:30', { input: 700 }),
     ])
