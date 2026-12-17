@@ -76,21 +76,35 @@ function contentLines(content: unknown): number {
   return content.endsWith('\n') ? lines - 1 : lines
 }
 
-/// A diff's `+`/`-` lines. Outside a hunk, `---`/`+++` lines name files; in a
-/// hunk every `+`/`-` line is a changed line, whatever follows the marker.
+const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/
+
+/// A diff's `+`/`-` lines. A hunk header gives how many old and new lines the
+/// hunk holds, so every line in it counts whatever follows its marker (`--- `
+/// is a removed `-- ` line there); outside a hunk `---`/`+++` lines name
+/// files. A bare `@@` with no lengths runs until the next file header pair.
 function diffLines(diff: unknown): { added: number; removed: number } {
   let added = 0
   let removed = 0
   if (typeof diff !== 'string') return { added, removed }
   const lines = diff.split('\n')
-  let inHunk = false
+  let oldLeft = 0
+  let newLeft = 0
+  let open = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
-    if (line.startsWith('@@')) { inHunk = true; continue }
-    if (line.startsWith('diff --git ')) { inHunk = false; continue }
-    // A new file header pair ends the hunk before it.
-    if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ') && lines[i + 2]?.startsWith('@@')) { inHunk = false; i++; continue }
-    if (!inHunk && (line.startsWith('--- ') || line.startsWith('+++ '))) continue
+    if (oldLeft > 0 || newLeft > 0) {
+      if (line.startsWith('\\')) continue
+      if (line.startsWith('+')) { added++; newLeft-- }
+      else if (line.startsWith('-')) { removed++; oldLeft-- }
+      else { oldLeft--; newLeft-- }
+      continue
+    }
+    const hunk = HUNK.exec(line)
+    if (hunk) { oldLeft = Number(hunk[1] ?? 1); newLeft = Number(hunk[2] ?? 1); open = false; continue }
+    if (line.startsWith('@@')) { open = true; continue }
+    if (line.startsWith('diff --git ')) { open = false; continue }
+    if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ') && lines[i + 2]?.startsWith('@@')) { open = false; i++; continue }
+    if (!open && (line.startsWith('--- ') || line.startsWith('+++ '))) continue
     if (line.startsWith('+')) added++
     else if (line.startsWith('-')) removed++
   }

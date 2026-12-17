@@ -527,6 +527,43 @@ function getRawPayloadItemFieldWindow(source: Buffer, field: string, windowBytes
   return getRawObjectFieldWindow(source, item.valueStart, field, windowBytes)
 }
 
+/// Where the JSON value starting at `start` ends (exclusive), strings and
+/// nesting respected, without decoding it.
+function rawJsonValueEnd(source: Buffer, start: number): number | undefined {
+  const first = source[start]
+  if (first === 0x22) {
+    let escaped = false
+    for (let i = start + 1; i < source.length; i++) {
+      const byte = source[i]!
+      if (escaped) escaped = false
+      else if (byte === 0x5c) escaped = true
+      else if (byte === 0x22) return i + 1
+    }
+    return undefined
+  }
+  if (first !== 0x7b && first !== 0x5b) {
+    let i = start
+    while (i < source.length && source[i] !== 0x2c && source[i] !== 0x7d && source[i] !== 0x5d) i++
+    return i
+  }
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = start; i < source.length; i++) {
+    const byte = source[i]!
+    if (inString) {
+      if (escaped) escaped = false
+      else if (byte === 0x5c) escaped = true
+      else if (byte === 0x22) inString = false
+      continue
+    }
+    if (byte === 0x22) inString = true
+    else if (byte === 0x7b || byte === 0x5b) depth++
+    else if (byte === 0x7d || byte === 0x5d) { depth--; if (depth === 0) return i + 1 }
+  }
+  return undefined
+}
+
 function getRawDurationMs(head: string): number | undefined {
   const objectMatch = /"duration"\s*:\s*\{\s*"secs"\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*"nanos"\s*:\s*(-?\d+(?:\.\d+)?)\s*\}/.exec(head)
   if (objectMatch) {
@@ -721,17 +758,37 @@ function compactToolInput(line: Buffer): string | undefined {
 /// tool call) records about its step, read off a full decode, which the cap
 /// keeps bounded: its id, status, exit code, length, command and folder, and
 /// for a file change the files it names and the lines it changed. Past the
-/// cap only the short fields are read. Outputs and file contents stay behind.
+/// cap each field is decoded alone. Outputs and file contents stay behind.
 function compactStepItem(line: Buffer): Record<string, unknown> {
   if (line.length > TOOL_INPUT_DECODE_CAP) {
     const field = (name: string): string => getRawPayloadItemFieldWindow(line, name, 256) ?? ''
     const exit = getRawJsonNumberField(field('exit_code'), 'exit_code')
     const success = /"success"\s*:\s*(true|false)/.exec(field('success'))?.[1]
+    // The big part is an output or a file's content: the fields around it
+    // are decoded one at a time, a file change's lines counted off its own
+    // decode, and nothing kept but the counts.
+    const value = (name: string, maxBytes: number): unknown => {
+      const payloadStart = getRawPayloadObjectStart(line)
+      const item = payloadStart === undefined ? undefined : findRawObjectField(line, payloadStart, 'item')
+      if (!item || line[item.valueStart] !== 0x7b) return undefined
+      const bounds = findRawObjectField(line, item.valueStart, name)
+      const end = bounds ? rawJsonValueEnd(line, bounds.valueStart) : undefined
+      if (!bounds || end === undefined || end - bounds.valueStart > maxBytes) return undefined
+      try { return JSON.parse(line.subarray(bounds.valueStart, end).toString('utf-8')) } catch { return undefined }
+    }
+    const command = codexArgvCommand(value('command', 1024 * 1024))
+    const cwd = value('cwd', 64 * 1024)
+    const changes = value('changes', Number.MAX_SAFE_INTEGER)
     return {
       ...(getRawJsonStringField(field('id'), 'id') ? { id: getRawJsonStringField(field('id'), 'id') } : {}),
       ...(getRawJsonStringField(field('status'), 'status') ? { status: getRawJsonStringField(field('status'), 'status') } : {}),
       ...(exit !== undefined ? { exit_code: exit } : {}),
       ...(success ? { success: success === 'true' } : {}),
+      ...(command ? { command } : {}),
+      ...(typeof cwd === 'string' && cwd ? { cwd } : {}),
+      ...(changes && typeof changes === 'object' && !Array.isArray(changes)
+        ? { changes: Object.fromEntries(Object.keys(changes).map(file => [file, {}])), lines: codexFileChangeLines(changes) }
+        : {}),
     }
   }
   try {

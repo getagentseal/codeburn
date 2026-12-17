@@ -618,5 +618,33 @@ describe('codex review fixes', () => {
     expect(calls[0]!.sessionTitle).not.toContain(secret.slice(0, 8))
   })
 
+  it('reads hunk lengths, so changed lines that look like file headers still count', () => {
+    const diff = '@@ -1,3 +1,3 @@\n x\n--- a\n+++ b\n@@ -9 +9 @@\n-y\n+z\n'
+    expect(codexFileChangeLines({ '/a.sql': { type: 'update', unified_diff: diff } })).toEqual({ added: 2, removed: 2, newFiles: 0 })
+    const headed = '--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-old\n+new\n ctx\n--- a/g\n+++ b/g\n@@ -1 +1 @@\n-p\n+q\n'
+    expect(codexFileChangeLines({ '/f': { type: 'update', unified_diff: headed } })).toEqual({ added: 2, removed: 2, newFiles: 0 })
+  })
+
+  it('counts the lines of a file change too big to decode whole', async () => {
+    const content = 'x\n'.repeat(2_200_000)
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('edit'),
+      customCall('apply_patch', 'p1', '*** Begin Patch\n*** Add File: big.txt\n+x\n*** End Patch'),
+      usage(),
+      item({ type: 'FileChange', id: 'p1', status: 'completed', changes: { '/Users/test/proj/big.txt': { type: 'add', content } } }),
+      customOut('p1', 'ok'),
+      customCall('exec', 'c2', 'await tools.exec_command({cmd: "make"})'),
+      usage(),
+      item({ type: 'CommandExecution', id: 'z', command: ['/bin/zsh', '-lc', 'make big'], cwd: 'file:///Users/test/other', source: 'unified_exec_startup', status: 'completed', aggregated_output: 'y'.repeat(4_300_000), exit_code: 0 }),
+      customOut('c2', [{ type: 'input_text', text: 'ok' }]),
+      usage(), taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    const steps = calls.flatMap(c => c.toolSteps ?? [])
+    expect(steps[0]).toMatchObject({ added: 2_200_000, newFiles: 1 })
+    const sequence = calls.flatMap(c => (c.toolSequence ?? []).flat())
+    expect(sequence.find(t => t.tool === 'Bash')).toMatchObject({ command: 'make big', cwd: '/Users/test/other' })
+  })
+
 })
 
