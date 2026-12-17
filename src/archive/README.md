@@ -526,6 +526,10 @@ captured: `captures` says so and `stats` prints "not captured".
 
 ## Reading another tool from the archive
 
+The Vercel AI Gateway is in `LIVE_TOOLS`: its report is a network fetch the
+old way makes on every read, with nothing on disk to store. A notebook read of
+it runs that same fetch; the archive holds none of it.
+
 `tools.ts` holds `ARCHIVED_TOOLS`, the one set every read gate checks (serve
 routing, the status command, shadow capture). It holds Claude, Antigravity,
 Copilot and the tools `tests/archive-tool-served.test.ts` proves on their served

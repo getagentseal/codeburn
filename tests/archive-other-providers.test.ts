@@ -1,6 +1,7 @@
 import { appendFileSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { LIVE_TOOLS } from '../src/archive/tools.js'
 import { clearSessionCache, withArchiveRead } from '../src/parser.js'
 import { sessionCacheDir } from '../src/session-cache.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
@@ -58,7 +59,8 @@ function envelopeIndexes(): Record<string, string> {
 it('loads each other tool once across archive reads and again only when its cache or config changes', async () => {
   await menubarFixture(file)
   vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
-  const others = Object.keys(envelopeIndexes()).filter(name => name !== 'claude')
+  // A live tool is read the old way on every read, so it holds no copy of its own.
+  const others = Object.keys(envelopeIndexes()).filter(name => name !== 'claude' && !LIVE_TOOLS.has(name))
   expect(others).toEqual(expect.arrayContaining(['codex', 'copilot']))
 
   const expected = []

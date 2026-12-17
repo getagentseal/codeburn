@@ -92,7 +92,8 @@ async function load(tool: string) {
 type Modules = Awaited<ReturnType<typeof load>>
 
 /// Writes the tool's served fixture and returns the days its calls fall on, as the normal path reads them.
-async function logs(tool: string, fixture = fixtures[tool]!) {
+/// `range` is for a tool that reads only within a range asked for (a network report).
+async function logs(tool: string, fixture = fixtures[tool]!, range?: { start: Date; end: Date }) {
   vi.stubEnv('CODEBURN_PRICING_SNAPSHOT_ONLY', '1')
   vi.stubEnv('CODEBURN_CURSOR_SYNC', '0')
   for (const [name, value] of Object.entries(fixture(home()) ?? {})) vi.stubEnv(name, value)
@@ -100,7 +101,7 @@ async function logs(tool: string, fixture = fixtures[tool]!) {
   const { clearSessionCache, parseAllSessions, toDateString } = m
   await m.loadPricing()
   clearSessionCache()
-  const calls = (await parseAllSessions(undefined, tool)).flatMap(project => project.sessions)
+  const calls = (await parseAllSessions(range, tool)).flatMap(project => project.sessions)
     .flatMap(session => session.turns.flatMap(turn => turn.assistantCalls))
   const times = calls.map(call => Date.parse(call.timestamp)).filter(Number.isFinite).sort((a, b) => a - b)
   expect(times.length, `${tool} fixture produced no dated calls`).toBeGreaterThan(0)
@@ -297,6 +298,64 @@ it('qwen: releasing the archive sums lets go of the held tool entries', async ()
   expect(m.archiveMemory().tools).toBe(1)
   m.releaseArchiveSums()
   expect(m.archiveMemory().tools).toBe(0)
+}, 240_000)
+
+// The gateway's report is a network fetch, made on every read the old way: the notebook stores none of it and
+// its read runs the same fetch, so both answer from the same report.
+const gatewayRows = [
+  { day: '2026-04-14', model: 'anthropic/claude-sonnet-4.5', total_cost: 1.25, input_tokens: 40000, output_tokens: 3000, cached_input_tokens: 1000, request_count: 12 },
+  { day: '2026-04-15', model: 'openai/gpt-5', total_cost: 0.5, input_tokens: 9000, output_tokens: 800, request_count: 3 },
+  { day: '2026-04-15', model: 'anthropic/claude-sonnet-4.5', total_cost: 2, input_tokens: 70000, output_tokens: 4000, request_count: 1 },
+]
+
+/// The gateway's report served by a stubbed fetch (no network), its key a fixture value, and an archive built.
+async function gateway() {
+  const report = { status: 200, fetched: 0 }
+  vi.stubGlobal('fetch', async (url: string) => {
+    report.fetched++
+    const query = new URL(url).searchParams
+    const results = gatewayRows.filter(row => row.day >= query.get('start_date')! && row.day <= query.get('end_date')!)
+    return new Response(report.status === 200 ? JSON.stringify({ results }) : 'busy', { status: report.status })
+  })
+  const { m, now, day, days } = await logs('vercel-gateway', () => ({ AI_GATEWAY_API_KEY: 'fixture-gateway-key' }),
+    { start: new Date('2026-04-01T00:00:00Z'), end: new Date('2026-04-30T00:00:00Z') })
+  vi.useFakeTimers({ now, toFake: ['Date'] })
+  try {
+    expect((await m.buildArchive()).complete).toBe(true)
+    const { periodInfo, opts } = m.statusRequest(['--provider', 'all'], 'lifetime')
+    await m.buildMenubarPayloadForRange(periodInfo, opts)
+    await m.buildArchivedTools()
+  } finally { vi.useRealTimers() }
+  return { m, now, day, days, report }
+}
+
+it('vercel-gateway: a notebook read fetches the report as the old way does and answers equally, storing none of it', async () => {
+  try {
+    const { m, now, day, days, report } = await gateway()
+    expect(m.readsArchive('vercel-gateway')).toBe(true)
+    let live = 0
+    // With no parse memo from the old read before it, as in a fresh process.
+    const counted = async <T>(read: () => Promise<T>) => {
+      m.clearSessionCache()
+      const before = report.fetched
+      try { return await read() } finally { if (report.fetched > before) live++ }
+    }
+    expect(await m.equalToolPayloads('vercel-gateway', { day, days, now, aroundArchive: counted })).toBe(28)
+    // Each notebook read fetched the report itself.
+    expect(live).toBe(28)
+    expect(m.readSnapshot(m.archivePath(), db => db.prepare(`SELECT count(*) AS n FROM sources WHERE provider='vercel-gateway'`).get()!.n, 0)).toBe(0)
+  } finally { vi.unstubAllGlobals() }
+}, 240_000)
+
+// The old way saves the rows and the retry count of each fetch, and after three failed fetches in a day serves the
+// saved rows as complete. Fails until the notebook read takes a live tool from the old way's read (the parser hunk
+// in the only-mode lane); then this becomes a plain `it`.
+it.fails('vercel-gateway: failed fetches answer as the old way does, saved rows and retry count included', async () => {
+  try {
+    const { m, now, day, days, report } = await gateway()
+    report.status = 503
+    expect(await m.equalToolPayloads('vercel-gateway', { day, days, now })).toBe(28)
+  } finally { vi.unstubAllGlobals() }
 }, 240_000)
 
 // A session read again after it grew replaces its stored copy: one live copy per entry, so a step decodes one copy

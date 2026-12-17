@@ -12,7 +12,11 @@ export const ARCHIVED_TOOLS = new Set<string>([
   'codex',
 ])
 
-/// Whether a provider filter reads from the archive: 'all' does, for the tools in the set.
+/// Tools a notebook read reads live, as the old way does on every read: the Vercel AI Gateway report is a
+/// network fetch with nothing on disk to store, so the read runs the same fetch and the notebook keeps none of it.
+export const LIVE_TOOLS: ReadonlySet<string> = new Set(['vercel-gateway'])
+
+/// Whether a provider filter reads from the archive: 'all' does, for the tools in the set and the live ones.
 export function readsArchive(provider: string | undefined): boolean {
-  return !provider || provider === 'all' || ARCHIVED_TOOLS.has(provider)
+  return !provider || provider === 'all' || ARCHIVED_TOOLS.has(provider) || LIVE_TOOLS.has(provider)
 }
