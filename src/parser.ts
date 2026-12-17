@@ -76,7 +76,7 @@ import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import type { StatusDay } from './archive/status-days.js'
 import { mergeParts, sumSlices, type SessionPart, type SessionRun } from './archive/status-sessions.js'
-import { ARCHIVED_TOOLS } from './archive/tools.js'
+import { ARCHIVED_TOOLS, LIVE_TOOLS } from './archive/tools.js'
 import type { LiveIndex } from './live-sessions.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
@@ -107,6 +107,7 @@ import { classifyTurn, BASH_TOOLS, EDIT_TOOLS, type MessageSignals } from './cla
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
+import { answerFromArchive, archiveOnly, noteOldParse, oldPathPurpose, withOldPathPurpose } from './archive/only.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -2659,6 +2660,7 @@ async function scanProjectDirs(
   try {
     for (const { filePath, info, append } of changedFiles) {
       filesParsedFromSource++
+      if (noteOldParse() && archiveReads.getStore()) throw new ArchiveDeclined('old-parse')
       // Marked here, not after the re-parse: an unreadable file `continue`s out
       // below, and the deletion would otherwise live only in memory.
       if (!append) noteCacheReplacement(diskCache, 'claude', filePath, section.files[filePath])
@@ -4615,6 +4617,7 @@ export async function parseProviderSources(
         }
       }
       filesParsedFromSource++
+      if (noteOldParse() && archiveReads.getStore()) throw new ArchiveDeclined('old-parse')
 
       // Clear stale entry before parse — but only once per path so that
       // multiple sources mapping to the same file path can merge their turns.
@@ -7672,6 +7675,16 @@ export async function readSessionsInMemory(providerName: string): Promise<Projec
   return parseProviderSources(providerName, sources, new Set(), await loadCache(undefined, true, providerName), undefined, undefined, false, true)
 }
 
+/// Brings every tool's stored sessions up to its logs, the way the old path writes them, so a step can
+/// copy them into the archive: the archive's only source for tools other than Claude.
+export async function feedArchivedTools(): Promise<void> {
+  clearSessionCache()
+  for (const { name } of await getAllProviders()) {
+    if (name === 'claude' || LIVE_TOOLS.has(name)) continue
+    await withOldPathPurpose({ kind: 'feed', name }, () => parseAllSessionsUnfiltered(undefined, name))
+  }
+}
+
 export type ArchiveInputs = {
   fingerprint: string
   tails: Map<string, FileFingerprint>
@@ -8054,8 +8067,13 @@ async function archivedTool(archive: ArchiveRead, name: string, scope: CacheLoad
   if (held) return held
   const stored = archive.tool(name)
   if ('reason' in stored) {
+    // Notebook-only: a step stores the tool, then the read is made again. A tool never built that holds
+    // nothing stored reads its own empty sessions; a source it then parses declines through the tripwire.
+    if (archiveOnly() && stored.reason !== 'tool-not-built') throw new ArchiveDeclined(stored.reason)
     archive.toolFallbacks.set(name, stored.reason)
-    return loadHeldProvider(name, scope)
+    const held = await loadHeldProvider(name, scope)
+    if (archiveOnly() && hasCachedEntries(held, name)) throw new ArchiveDeclined(stored.reason)
+    return held
   }
   archive.toolSections.set(name, stored)
   return stored
@@ -8094,9 +8112,21 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   if (archive) {
     const providers = providerFilter && providerFilter !== 'all' ? [providerFilter] : (await getAllProviders()).map(p => p.name)
     const scope = dateRange ? withinLoadWindow(monthScopeForRange(dateRange.start, dateRange.end)) : undefined
-    const others = new Map(await Promise.all(providers.filter(name => !archive.cache.providers[name])
+    // A live tool (a network report) is read the old way, outside the archive read: the same fetch, its rows and
+    // retry count saved as that way saves them, and a deferred fetch leaving the read incomplete.
+    const live = new Map<string, { projects: ProjectSummary[]; complete: boolean }>()
+    for (const name of providers.filter(name => LIVE_TOOLS.has(name))) {
+      const projects = await archiveReads.exit(() => withOldPathPurpose({ kind: 'live', name }, () => parseAllSessionsUnfiltered(dateRange, name)))
+      live.set(name, { projects, complete: sessionHydrationComplete })
+    }
+    const others = new Map(await Promise.all(providers.filter(name => !archive.cache.providers[name] && !live.has(name))
       .map(async name => [name, ARCHIVED_TOOLS.has(name) ? await archivedTool(archive, name, scope) : await loadHeldProvider(name, scope)] as const)))
-    return runParse('', archive.cache, dateRange, providerFilter, { archive, others, burstSig: '', parseStartedAt })
+    return runParse('', archive.cache, dateRange, providerFilter, { archive, others, live, burstSig: '', parseStartedAt })
+  }
+  // Notebook-only: every parse outside an archive read is answered by one, stepping the archive until it
+  // can; only a feed for a step or a live tool reads the old way.
+  if (archiveOnly() && !oldPathPurpose()) {
+    return (await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter)))).value
   }
   const claudeDiscoveryRoots = await getClaudeConfigDirs()
   const key = cacheKey(dateRange, providerFilter, claudeDiscoveryRoots)
@@ -8245,6 +8275,8 @@ type RunParseOptions = {
   archive?: ArchiveRead
   // Each other tool's own cache when an archive read serves it from a held copy.
   others?: Map<string, SessionCache>
+  // A live tool's sessions an archive read took from the old way, and whether that read was complete.
+  live?: Map<string, { projects: ProjectSummary[]; complete: boolean }>
   isCold?: boolean
   readOnly?: boolean
   snapshotOnly?: boolean
@@ -8391,6 +8423,12 @@ async function runParseInner(
   const cacheOf = (providerName: string): SessionCache => others?.get(providerName) ?? diskCache
   const otherProjects: ProjectSummary[] = []
   for (const [providerName, sources] of providerGroups) {
+    const live = options.live?.get(providerName)
+    if (live) {
+      otherProjects.push(...live.projects)
+      if (!live.complete) deferredRetryableSource = true
+      continue
+    }
     emitScanProgress({ kind: 'provider', provider: providerName, state: 'start' })
     try {
       const projects = await parseProviderSources(providerName, sources, seenKeys, cacheOf(providerName), dateRange, saveProgress, readOnly, !!archive)

@@ -15,6 +15,7 @@ import type { FileFingerprint } from './session-cache.js'
 import { archivePath, readSnapshot } from './archive/database.js'
 import { archiveReadiness } from './archive/status.js'
 import { readsArchive } from './archive/tools.js'
+import { archiveOnly, writeTripwire, writeTripwireOnExit } from './archive/only.js'
 import { applyPricingConfig, getPricingGenerationKey, loadPricing } from './models.js'
 import { getCodeburnCacheDir } from './cache-dir.js'
 import { identityLogPath } from './claude-identity.js'
@@ -528,6 +529,8 @@ export function todayFromArchive(args: string[]): boolean {
 
 export function serveRoute(args: string[]): 'archive-in-process' | 'archive-child' | 'normal' | 'other' {
   if (args[0] !== 'status') return 'other'
+  // Notebook-only: every status shape, today included, reads the archive (src/archive/only.ts).
+  if (archiveOnly()) return turnlessShape(args) ? 'archive-in-process' : 'archive-child'
   if (!provenShape(args) || currentDayOnly(args)) return 'normal'
   return turnlessShape(args) ? 'archive-in-process' : 'archive-child'
 }
@@ -981,6 +984,7 @@ async function startRootWatchers(): Promise<RootWatcherState | null> {
 }
 
 export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Command): Promise<void> {
+  writeTripwireOnExit('serve')
   const config = await readConfig()
   const shadow: ShadowCapture = shadowSettings(config)
   const archiveChange = archiveChangeNumber()
@@ -1450,7 +1454,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       const route = fromArchiveToday ? turnlessShape(request.args) ? 'archive-in-process' : 'archive-child' : serveRoute(request.args)
       const turnless = route === 'archive-in-process'
       shadow.normal = shadow.readEnabled && route === 'normal'
-      const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback && !shadow.normal
+      // Notebook-only reads past a readiness fallback: the read steps the archive itself.
+      const reading = shadow.readEnabled && request.args[0] === 'status' && (shadow.only || (!shadow.readFallback && !memoHit?.fallback)) && !shadow.normal
       if (reading) await watcherSetup
       const change = reading ? archiveChange() : undefined
       if (
@@ -1473,7 +1478,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       // rest are indexed behind it. Same cold test as the TUI (session-cache
       // envelope missing or complete !== true), same floor, and the answer says
       // so in-band via `hydration.complete: false`.
-      const paintFrom = reading || firstPaintSettled ? null : coldFirstPaintRangeStart(request.args, getDateRange)
+      const paintFrom = reading || firstPaintSettled || shadow.only ? null : coldFirstPaintRangeStart(request.args, getDateRange)
       let floor: Date | null = null
       if (paintFrom) {
         const { isColdCacheOnDisk } = await import('./session-cache.js')
@@ -1587,6 +1592,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       }
       await shedIfPressured()
       if (!silent) answerAhead(request.args)
+      if (!silent) writeTripwire('serve')
   }
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })

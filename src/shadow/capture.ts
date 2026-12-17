@@ -4,11 +4,14 @@ import type { AggregateOpts } from '../usage-aggregator.js'
 import type { ArchiveInputs } from '../parser.js'
 import type { ShadowDay, ShadowSample } from './compare.js'
 import { readsArchive } from '../archive/tools.js'
+import { archiveOnlyWanted, setArchiveOnly } from '../archive/only.js'
 
 export type ShadowCapture = {
   enabled: boolean
   sample?: ShadowSample
   readEnabled?: boolean
+  /// Notebook-only: no answer comes from the old path.
+  only?: boolean
   readFallback?: string
   stepMs?: number
   // This helper already has its own normal answer for the request's period.
@@ -25,11 +28,15 @@ export function stepIntervalMs(config?: CodeburnConfig): number {
 }
 
 /// CODEBURN_ARCHIVE=off is the rollback switch: every reader, builder and
-/// sampler stays on the old path whatever config.json says.
+/// sampler stays on the old path whatever config.json says. Notebook-only
+/// (`experimentalArchiveOnly`, or CODEBURN_ARCHIVE=only) turns reads and
+/// steps on and answers nothing from the old path (src/archive/only.ts).
 export function shadowSettings(config: CodeburnConfig) {
-  if (process.env.CODEBURN_ARCHIVE?.trim().toLowerCase() === 'off') return { enabled: false, readEnabled: false, stepMs: stepIntervalMs(config) }
-  const readEnabled = config?.experimentalArchiveRead === true
-  return { enabled: readEnabled || config?.experimentalArchiveShadow === true, readEnabled, stepMs: stepIntervalMs(config) }
+  const only = archiveOnlyWanted(config)
+  setArchiveOnly(only)
+  if (process.env.CODEBURN_ARCHIVE?.trim().toLowerCase() === 'off') return { enabled: false, readEnabled: false, stepMs: stepIntervalMs(config), only }
+  const readEnabled = only || config?.experimentalArchiveRead === true
+  return { enabled: readEnabled || config?.experimentalArchiveShadow === true, readEnabled, stepMs: stepIntervalMs(config), only }
 }
 
 export function captureDays(
