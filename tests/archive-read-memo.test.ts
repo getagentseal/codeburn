@@ -152,7 +152,7 @@ it('reuses the resident answer without archive queries until an append or derive
       committed = await request()
     }
     expect(committed.calls).toBe(3)
-    expect(committed.queries, `before ${stampBefore}\nafter  ${stamp()}`).toContain('s')
+    expect(committed.queries, `before ${stampBefore}\nafter  ${stamp()}\nlog reads ${readFileSync(reads, 'utf8')}\nread ${JSON.stringify(readShadowStatus().read)}`).toContain('s')
     expect(await request()).toEqual({ ...committed, queries: '' })
     const db = openSqlite(archivePath(), false)
     try { db.exec("UPDATE state SET derivation_key='stale'") } finally { db.close() }

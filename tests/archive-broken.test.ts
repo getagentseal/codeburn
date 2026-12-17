@@ -10,6 +10,7 @@ import { archivePath } from '../src/archive/database.js'
 import { framePath } from '../src/archive/frame-file.js'
 import { loadPricing } from '../src/models.js'
 import { readShadowStatus, recordBuild } from '../src/shadow/stats.js'
+import { isSqliteBusyError } from '../src/sqlite.js'
 import { archiveFixture, cli, jsonl, prompt, reply } from './fixtures/archive.js'
 import { expectClean } from './helpers/archive-checks.js'
 import { configure, menubarArgs, startServe } from './helpers/serve-client.js'
@@ -52,6 +53,27 @@ const archiveFiles = () => readdirSync(dirname(archivePath())).filter(name => /^
 const hashes = (folder: string, names: string[]) => Object.fromEntries(names.filter(name => existsSync(join(folder, name)))
   .map(name => [name, createHash('sha256').update(readFileSync(join(folder, name))).digest('hex')]))
 const asideFolders = () => readdirSync(dirname(archivePath())).filter(name => name.startsWith('broken-'))
+
+/// Whether no process holds the archive's write lock or a live repair lock. A closed
+/// helper's step can finish a moment of work before it stops, holding the lock meanwhile.
+function writerFree(): boolean {
+  const lock = join(dirname(archivePath()), 'repair.lock')
+  if (existsSync(lock)) {
+    const pid = Number(readFileSync(lock, 'utf8'))
+    if (pid > 0) {
+      try { process.kill(pid, 0); return false } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false }
+    }
+  }
+  if (!existsSync(archivePath())) return true
+  let db: DatabaseSync | undefined
+  try {
+    db = new DatabaseSync(archivePath())
+    db.exec('PRAGMA busy_timeout = 0; BEGIN IMMEDIATE; ROLLBACK')
+    return true
+  } catch (error) {
+    return !isSqliteBusyError(error)
+  } finally { db?.close() }
+}
 
 /// Calls and cost as the old path gives them; the archive may sum the same costs in another order.
 const same = (current: Record<string, unknown>, expected: { calls: number; cost: number }, label: string) => {
@@ -107,6 +129,12 @@ it.each(Object.keys(breaks))('answers from the old path over %s, then sets it as
 
   // The logs grow, as they do between steps.
   appendFileSync(file('a'), jsonl(prompt('late', new Date().toISOString()), reply('late', 9, new Date().toISOString())))
+  // The next helper's step would be turned away as busy and wait a whole step interval.
+  let free = 0
+  await vi.waitFor(() => {
+    free = writerFree() ? free + 1 : 0
+    expect(free, 'a closed helper\'s step still holds the archive').toBeGreaterThanOrEqual(5)
+  }, { timeout: 30_000, interval: 100 })
   const serve = await startServe(buildTraceEnv())
   try {
     // The step runs in a child through tsx, which a loaded Windows runner can take most of a minute to start and finish.
