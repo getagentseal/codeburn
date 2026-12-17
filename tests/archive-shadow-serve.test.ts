@@ -10,6 +10,7 @@ import { getConfigFilePath } from '../src/config.js'
 import { readShadowStatus } from '../src/shadow/stats.js'
 import { archive, archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 import { readCacheOnDisk } from './fixtures/session-cache-io.js'
+import { buildTrace, buildTraceEnv } from './helpers/build-trace.js'
 
 const file = archiveFixture()
 // Each helper starts its build in a child through tsx, which a loaded Windows runner takes many seconds to start.
@@ -74,20 +75,25 @@ if (process.env.CODEBURN_TEST_BUILD_GATE_ACTIVE === '1' && process.argv[1]?.incl
 const buildGateImport = 'data:text/javascript,' + encodeURIComponent(buildGateRoot)
 
 const shutdown: (() => Promise<void>)[] = []
+// Each helper's stderr, for a failure message.
+const helperLogs: (() => string)[] = []
 async function shutdownHelpers() {
+  helperLogs.length = 0
   await Promise.all(shutdown.splice(0).map(close => close()))
 }
 afterEach(shutdownHelpers)
 
 async function helper(quiet = false, fixedClock = false) {
   const preload = quiet ? ['--import', 'data:text/javascript,' + encodeURIComponent(quietRoot)] : []
+  const traced = buildTraceEnv()
   const env = fixedClock
-    ? { ...process.env, NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import', fixedClockImport, '--import', buildExitImport,
+    ? { ...process.env, ...traced, NODE_OPTIONS: [traced.NODE_OPTIONS, '--import', fixedClockImport, '--import', buildExitImport,
       process.env.CODEBURN_TEST_SHADOW_GATE ? '--import' : '', process.env.CODEBURN_TEST_SHADOW_GATE ? progressClockImport : '',
       process.env.CODEBURN_TEST_SHADOW_GATE ? '--import' : '', process.env.CODEBURN_TEST_SHADOW_GATE ? buildGateImport : ''].filter(Boolean).join(' ') }
-    : undefined
+    : { ...process.env, ...traced }
   const child = spawn(process.execPath, ['--import', 'tsx', ...preload, 'src/cli.ts', 'serve', '--stdio'], { env })
   let stderr = ''
+  helperLogs.push(() => stderr)
   let resolveBuildExit: (code: number) => void = () => undefined
   const buildExited = new Promise<number>(resolve => { resolveBuildExit = resolve })
   let resolveBuildGated: () => void = () => undefined
@@ -120,9 +126,11 @@ async function helper(quiet = false, fixedClock = false) {
   }, { buildExited, buildGated, exited, kill: () => child.kill('SIGKILL') })
 }
 
+const diagnosis = () => `steps:\n${buildTrace()}\nhelper stderr:\n${helperLogs.map(log => log()).join('\n---\n')}`
+
 async function built(filesRead = 1) {
   await vi.waitFor(() => {
-    expect(readShadowStatus().lastBuild).toMatchObject({ complete: true, filesRead })
+    expect(readShadowStatus().lastBuild, diagnosis()).toMatchObject({ complete: true, filesRead })
   }, { timeout: 75_000 })
 }
 
