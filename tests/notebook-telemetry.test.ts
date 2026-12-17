@@ -12,7 +12,8 @@ import { archiveFixture, cli, jsonl, prompt, reply } from './fixtures/archive.js
 
 const file = archiveFixture()
 const DAY = 86_400_000
-const answered = [['--period', 'today'], ['--period', 'week'], ['--period', '30days']]
+// Today alone answers on the normal path, so the archive's answers are longer periods.
+const answered = [['--period', 'week'], ['--period', '30days'], ['--period', 'month']]
 // Serve routes another provider's request to the normal path.
 const declined = [['--provider', 'codex'], ['--provider', 'codex', '--period', 'week']]
 
