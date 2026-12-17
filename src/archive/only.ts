@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { appendFileSync } from 'node:fs'
+import { setRawSourceSink } from '../fs-utils.js'
 
 /// Notebook-only mode: every answer comes from the archive. A read the archive declines steps the
 /// archive (the same build the background step runs) and reads again; what a step cannot fix is a
@@ -21,6 +22,7 @@ export function archiveOnlyWanted(config?: { experimentalArchiveOnly?: boolean }
 /// Set from the config each time a command or a serve request reads it.
 export function setArchiveOnly(on: boolean): void {
   configured = on
+  setRawSourceSink(archiveOnly() ? noteRawSource : undefined)
 }
 
 export function archiveOnly(): boolean {

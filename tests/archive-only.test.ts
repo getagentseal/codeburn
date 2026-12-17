@@ -157,6 +157,28 @@ describe('notebook-only answers', () => {
     expect(tripwireCounts().steps).toBeGreaterThan(0)
   }, 120_000)
 
+  it('hands out the same session ids as the old path, the set compare scans for self-corrections', async () => {
+    await loadPricing()
+    menubarSessions(file)
+    const ids = async (period: string, provider: string) => {
+      clearSessionCache()
+      const projects = await parseAllSessions(getDateRange(period).range, provider)
+      return projects.flatMap(project => project.sessions.map(session => `${project.project}:${session.sessionId}`)).sort()
+    }
+    const cache = process.env.CODEBURN_CACHE_DIR!
+    const expected: Record<string, string[]> = {}
+    vi.stubEnv('CODEBURN_CACHE_DIR', join(process.env.HOME!, 'old-cache'))
+    for (const period of ['today', 'week', 'all']) for (const provider of ['all', 'claude']) expected[`${period} ${provider}`] = await ids(period, provider)
+    vi.stubEnv('CODEBURN_CACHE_DIR', cache)
+    process.env.CODEBURN_ARCHIVE = 'only'
+    resetTripwire()
+    for (const period of ['today', 'week', 'all']) for (const provider of ['all', 'claude']) {
+      expect(await ids(period, provider), `${period} ${provider}`).toEqual(expected[`${period} ${provider}`])
+    }
+    expect(expected['all all']!.length).toBeGreaterThan(3)
+    expect(tripwireCounts().oldParse.answer).toBe(0)
+  }, 120_000)
+
   it('answers one-shot commands from the notebook with no old-path parse, as the old path would', async () => {
     writeFileSync(file('a'), jsonl(prompt('a1', at(3, 9)), reply('a1', 30, at(3, 10)), prompt('a2', at(0, 0, 1)), reply('a2', 20, at(0, 0, 2))))
     const tripwire = join(process.env.HOME!, 'tripwire.jsonl')
@@ -205,18 +227,29 @@ describe('a live tool', () => {
     const fetches = vi.fn(async () => new Response('unavailable', { status: 503 }))
     vi.stubGlobal('fetch', fetches)
     const { periodInfo, opts } = statusRequest(['--provider', 'all', '--no-optimize', '--no-timeline'], 'week')
-    clearSessionCache()
-    const old = await buildMenubarPayloadForRange(periodInfo, opts)
+    // Four reads in a row on each path from its own cache: stale while the day's fetches keep failing,
+    // then the saved failure count gives the report up, the same on both.
+    const reads = async () => {
+      const seen = []
+      for (let n = 0; n < 4; n++) {
+        clearSessionCache()
+        seen.push(rounded(await buildMenubarPayloadForRange(periodInfo, opts)) as { stale?: boolean })
+      }
+      return seen
+    }
+    const cache = process.env.CODEBURN_CACHE_DIR!
+    vi.stubEnv('CODEBURN_CACHE_DIR', join(process.env.HOME!, 'old-cache'))
+    const old = await reads()
     const oldFetches = fetches.mock.calls.length
-    expect(old.stale).toBe(true)
+    vi.stubEnv('CODEBURN_CACHE_DIR', cache)
     process.env.CODEBURN_ARCHIVE = 'only'
     resetTripwire()
-    clearSessionCache()
-    const only = await buildMenubarPayloadForRange(periodInfo, opts)
-    expect(only.stale).toBe(true)
-    expect(rounded(only)).toEqual(rounded(old))
-    // The notebook keeps no copy of the report: the read fetched it again, counted as a live source.
-    expect(fetches.mock.calls.length).toBeGreaterThan(oldFetches)
+    const only = await reads()
+    expect(old.map(read => read.stale)).toContain(true)
+    expect(only.map(read => read.stale)).toEqual(old.map(read => read.stale))
+    expect(only).toEqual(old)
+    // The notebook keeps no copy of the report: each read fetched it, counted as a live source.
+    expect(fetches.mock.calls.length).toBe(2 * oldFetches)
     expect(tripwireCounts()).toMatchObject({ oldParse: { answer: 0 }, liveSource: { 'vercel-gateway': expect.any(Number) } })
   }, 120_000)
 })
