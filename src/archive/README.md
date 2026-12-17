@@ -416,6 +416,31 @@ the logs that changed since the old path last wrote it, and equals a fresh
 parse (`tests/archive-rollback.test.ts`). The normal-path sampler child
 refreshes the session cache while read mode is on.
 
+### Notebook only
+
+`"experimentalArchiveOnly": true` in `config.json`, or `CODEBURN_ARCHIVE=only`,
+answers everything from the archive (`only.ts`); `CODEBURN_ARCHIVE=off` wins
+over both. Every `parseAllSessions` outside an archive read opens one, so every
+command, `serve` request, `web`, `mcp`, `share` and `sync` reads the archive, and
+`status` reads it for every shape, today included. A decline steps the archive
+in this process (Claude's build, each other tool's stored sessions brought up to
+its logs and copied in) and reads again, up to four times; another process's
+build holds the writer lock and is waited for. A source the archive cannot hold
+(`desktop-ledger`, `oversized-source`, `unsupported-provider`) or a read that
+still declines ends in one error line, never an old-path answer. A tool's own
+stored sessions answer only while it stores none; an old-parser read during an
+answer declines (`old-parse`). The Vercel AI Gateway report is fetched on each
+read as the old path does (`LIVE_TOOLS`). Prices load as the old path loads
+them. The sampler compares nothing, and no cold first paint or today load runs.
+
+`CODEBURN_TRIPWIRE_FILE=<path>` makes each process append its counts as one
+JSON line at exit, and `serve` after every reply: `oldParse.answer` (must be 0),
+`oldParse.build` with `feed` per tool (reads that bring stored sessions up to
+the logs for a step), `rawSource` per caller (`fs-utils.ts` readers that read
+logs themselves), `liveSource`, `declines`, `steps`, `answered` and `errors`.
+`tests/archive-only.test.ts` holds the switch, the routes, each decline reason
+and the answers against the old path.
+
 ### Privacy at rest
 
 `keepPrivate` creates the archive folder 0700 and `archive.sqlite` and
