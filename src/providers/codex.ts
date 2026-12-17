@@ -168,7 +168,13 @@ type CodexEntry = {
     /// history like a fork does, but names the parent under `source`, not
     /// `forked_from_id`.
     parent_thread_id?: string
-    source?: { subagent?: { thread_spawn?: { parent_thread_id?: string } } }
+    source?: { subagent?: { thread_spawn?: { parent_thread_id?: string }; other?: string } }
+    /// session_meta: who started the thread (`guardian_review` for a reviewer).
+    thread_source?: string
+    /// event_msg/raw_response_completed: a reviewer response forwarded into
+    /// its parent's rollout, with the reviewer's model and usage.
+    guardian?: { parent_turn_id?: unknown; model?: unknown; incomplete_error?: unknown }
+    token_usage?: unknown
     /// session_meta: `paginated` when every line carries its ordinal.
     history_mode?: string
     /// session_meta of a helper: the ordinal of its first own line.
@@ -693,6 +699,10 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       parent_thread_id: type === 'session_meta'
         ? getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'parent_thread_id')
         : undefined,
+      ...(type === 'session_meta' ? {
+        thread_source: payloadString('thread_source'),
+        source: { subagent: { other: getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'other') } },
+      } : {}),
       model: compactModel,
       name: payloadString('name'),
       namespace: type === 'response_item' && payloadType === 'function_call'
@@ -842,6 +852,34 @@ function resolveModel(info: CodexEntry['payload'], sessionModel?: string): strin
   return firstModelString(info?.model, info?.model_name, info?.info?.model, info?.info?.model_name, sessionModel) ?? 'gpt-5'
 }
 
+/// Key of a response counted by its id alone: a reviewer's rollout and its
+/// parent's both record the reviewer's responses.
+const codexResponseKey = (responseId: string): string => `codex:response:${responseId}`
+
+/// Tokens and cost of one response's usage, normalized the way every Codex
+/// call is: cached input carved out of input, cache writes billed only where
+/// the pricing source publishes a rate, reasoning inside output.
+function priceCodexUsage(model: string, timestamp: string, usage: CodexTokenUsage, speed: 'standard' | 'fast') {
+  const inputTokens = usage.input_tokens ?? 0
+  const cachedInputTokens = usage.cached_input_tokens ?? 0
+  const outputTokens = usage.output_tokens ?? 0
+  const reasoningTokens = usage.reasoning_output_tokens ?? 0
+  const uncachedInputTokens = Math.max(0, inputTokens - cachedInputTokens)
+  const cacheWriteInputTokens = Math.max(0, Math.min(usage.cache_write_input_tokens ?? 0, uncachedInputTokens))
+  const pricingModel = pricingModelAt(model, timestamp)
+  const cacheCreationInputTokens = cacheWriteInputTokens > 0 && getModelCosts(pricingModel)?.cacheWriteCostIsExplicit ? cacheWriteInputTokens : 0
+  const billedInputTokens = uncachedInputTokens - cacheCreationInputTokens
+  return {
+    inputTokens: billedInputTokens,
+    outputTokens,
+    cacheCreationInputTokens,
+    cacheReadInputTokens: cachedInputTokens,
+    cachedInputTokens,
+    reasoningTokens,
+    costUSD: calculateCost(pricingModel, billedInputTokens, billableOutputTokens('codex', outputTokens, reasoningTokens), cacheCreationInputTokens, cachedInputTokens, 0, speed, 0, 'codex'),
+  }
+}
+
 function isValidCodexTokenUsage(value: unknown): value is CodexTokenUsage {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const usage = value as Record<string, unknown>
@@ -912,6 +950,9 @@ type CodexResumeState = {
   historyStartOrdinal?: number
   historyBoundaryReached?: boolean
   awaitSpawnPrompt?: boolean
+  /// The rollout of a reviewer (guardian) thread, whose responses its parent
+  /// may also record. Optional so older states decode.
+  reviewerRollout?: boolean
   /// Optional so a resume state written before skills attribution existed still
   /// decodes (isResumeState does not require it); absent reads as "no skills".
   pendingSkills?: string[]
@@ -1014,6 +1055,7 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && (v['historyStartOrdinal'] === undefined || (typeof v['historyStartOrdinal'] === 'number' && Number.isInteger(v['historyStartOrdinal'])))
     && (v['historyBoundaryReached'] === undefined || typeof v['historyBoundaryReached'] === 'boolean')
     && (v['awaitSpawnPrompt'] === undefined || typeof v['awaitSpawnPrompt'] === 'boolean')
+    && (v['reviewerRollout'] === undefined || typeof v['reviewerRollout'] === 'boolean')
     && typeof v['pendingUserMessage'] === 'string'
     && (v['pendingEstChars'] === undefined || typeof v['pendingEstChars'] === 'number')
     && (v['legacyTurnId'] === undefined || typeof v['legacyTurnId'] === 'string')
@@ -1080,6 +1122,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let historyBoundaryReached = resume?.state.historyBoundaryReached ?? false
       let awaitSpawnPrompt = resume?.state.awaitSpawnPrompt ?? false
       let sawSessionMeta = resume !== null
+      // A reviewer's responses can also reach its parent's rollout; both key
+      // them by response id alone so either file counts each one once.
+      let reviewerRollout = resume?.state.reviewerRollout ?? false
       const loadParentReplay = async (): Promise<void> => {
         if (parentReplay !== undefined) return
         const index = forkedFromId && forkReplayState
@@ -1498,6 +1543,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             }
           }
           sessionId = entry.payload?.session_id ?? rolloutStem(basename(source.path))
+          reviewerRollout = entry.payload?.thread_source === 'guardian_review' || entry.payload?.source?.subagent?.other === 'guardian'
           // `id` is the thread UUID a fork names in `forked_from_id` (older
           // rollouts carry only `id`). Dedup keys use it so a fork's replayed
           // history collides with the parent's own records.
@@ -1705,6 +1751,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             nativeToolEventIdentities: [...nativeToolEventIdentities],
             ...(pendingWebSearches > 0 ? { pendingWebSearches } : {}),
             ...(historyStartOrdinal !== undefined ? { historyStartOrdinal, historyBoundaryReached, awaitSpawnPrompt } : {}),
+            ...(reviewerRollout ? { reviewerRollout } : {}),
             pendingSkills: [...pendingSkills],
             pendingUserMessage,
             pendingEstChars,
@@ -2001,9 +2048,44 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           hasTokenUsageRecord = true
 
           const dedupKey = typeof responseId === 'string' && responseId
-            ? `codex:${forkedFromId || threadId}:response:${responseId}`
+            ? reviewerRollout ? codexResponseKey(responseId) : `codex:${forkedFromId || threadId}:response:${responseId}`
             : `codex:usage-record:${JSON.stringify([source.path, tracker.lastCompleteLineOffset])}`
           accountUsage(entry, usage, dedupKey)
+          continue
+        }
+
+        // Codex 0.178+ writes every response of a reviewer (guardian) into the
+        // parent's rollout with the reviewer's model and usage. A review that
+        // keeps no rollout of its own leaves only this. It is the reviewer's
+        // call, not the parent's: it takes none of the pending tools or prompt.
+        if (entry.type === 'event_msg' && entry.payload?.type === 'raw_response_completed') {
+          if (isForkReplay) continue
+          const guardian = entry.payload.guardian
+          const usage: unknown = entry.payload.token_usage
+          const responseId = entry.payload.response_id
+          const reviewModel = guardian && typeof guardian === 'object' ? guardian.model : undefined
+          if (typeof reviewModel !== 'string' || !reviewModel || typeof responseId !== 'string' || !responseId) continue
+          if (!isValidCodexTokenUsage(usage)) continue
+          const dedupKey = codexResponseKey(responseId)
+          if (seenKeys.has(dedupKey)) continue
+          seenKeys.add(dedupKey)
+          const timestamp = entry.timestamp ?? ''
+          const priced = priceCodexUsage(reviewModel, timestamp, usage, 'standard')
+          results.push({
+            provider: 'codex',
+            model: reviewModel,
+            ...priced,
+            webSearchRequests: 0,
+            tools: [],
+            bashCommands: [],
+            timestamp,
+            speed: 'standard',
+            deduplicationKey: dedupKey,
+            turnId: currentTurnId,
+            userMessage: '',
+            sessionId,
+            ...(sessionCwd ? { projectPath: sessionCwd, workingDirectory: sessionCwd } : {}),
+          })
           continue
         }
 

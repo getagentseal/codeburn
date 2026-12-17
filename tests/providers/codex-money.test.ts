@@ -58,6 +58,10 @@ const usage = (opts: { input?: number; output?: number; turnId?: string; timesta
     usage: { input_tokens: opts.input ?? 1000, cached_input_tokens: 0, output_tokens: opts.output ?? 100, reasoning_output_tokens: 0 },
   },
 })
+const fnCall = (name: string, args: unknown = {}) => JSON.stringify({
+  type: 'response_item', timestamp: at(),
+  payload: { type: 'function_call', name, call_id: `fc-${clock}`, arguments: JSON.stringify(args) },
+})
 let ids = 0
 const searchItem = (action: Record<string, unknown>, timestamp = at()) => JSON.stringify({
   type: 'event_msg', timestamp, payload: { type: 'item_completed', item: { type: 'WebSearch', id: `ws-item-${++ids}`, query: 'q', action } },
@@ -299,6 +303,84 @@ describe('codex empty-counter records', () => {
     const calls = await parseAll()
     expect(calls.map(call => call.inputTokens + call.cacheReadInputTokens)).toEqual([1000, 2000, 500])
     expect(calls.map(call => call.outputTokens)).toEqual([100, 200, 50])
+  })
+})
+
+describe('codex reviewer usage written into the parent rollout', () => {
+  const reviewUsage = (responseId: string, opts: { model?: string; input?: number; guardian?: boolean; usage?: boolean; incomplete?: boolean; timestamp?: string } = {}) => JSON.stringify({
+    type: 'event_msg', timestamp: opts.timestamp ?? at(),
+    payload: {
+      type: 'raw_response_completed', response_id: responseId,
+      ...(opts.guardian === false ? {} : { guardian: { parent_turn_id: 't1', model: opts.model ?? 'gpt-5.4-mini', incomplete_error: opts.incomplete ?? false } }),
+      token_usage: opts.usage === false ? null : { input_tokens: opts.input ?? 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 100, total_tokens: (opts.input ?? 4000) + 300 },
+      usage_metadata: null,
+    },
+  })
+  const reviewCost = (model = 'gpt-5.4-mini', input = 4000) => calculateCost(model, input - 1000, 300, 0, 1000, 0, 'standard', 0, 'codex')
+  const reviewer = (responseId: string) => [
+    JSON.stringify({ type: 'session_meta', timestamp: at(), payload: {
+      id: 'thread-review', session_id: 'sess-review', cwd: '/Users/test/proj', originator: 'codex_exec', model: 'gpt-5.4-mini',
+      thread_source: 'guardian_review', parent_thread_id: 'thread-sess-1', source: { subagent: { other: 'guardian' } },
+    } }),
+    taskStarted('r1'),
+    JSON.stringify({ type: 'token_usage_record', timestamp: at(), payload: { response_id: responseId, usage: { input_tokens: 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 100 } } }),
+    taskComplete('r1'),
+  ]
+
+  it('prices each reviewer response at the reviewer model, apart from the parent\'s own calls', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('delete the build folder'),
+      fnCall('exec_command'), reviewUsage('resp-review-1'), reviewUsage('resp-review-2', { incomplete: true }),
+      usage(), taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    const review = calls.filter(call => call.model === 'gpt-5.4-mini')
+    const own = calls.filter(call => call.model === 'gpt-5.5')
+    expect(review).toHaveLength(2)
+    expect(review.map(call => call.costUSD)).toEqual([reviewCost(), reviewCost()])
+    expect(review.every(call => call.tools.length === 0 && !call.userMessage)).toBe(true)
+    expect(review.every(call => call.turnId === own[0]!.turnId && call.sessionId === 'sess-1')).toBe(true)
+    expect(own).toHaveLength(1)
+    expect(own[0]!.tools).toEqual(['Bash'])
+    expect(own[0]!.userMessage).toBe('delete the build folder')
+  })
+
+  it('counts a response the reviewer\'s own rollout also records once, in either file order', async () => {
+    for (const [parentName, reviewName] of [['a', 'b'], ['b', 'a']]) {
+      await rm(join(tmpDir, 'sessions'), { recursive: true, force: true })
+      await writeRollout(parentName!, [meta(), taskStarted('t1'), user('go'), reviewUsage('resp-shared'), usage(), taskComplete('t1')])
+      await writeRollout(reviewName!, reviewer('resp-shared'))
+      const calls = await parseAll(join(tmpDir, `cache-${parentName}`))
+      expect(calls.filter(call => call.model === 'gpt-5.4-mini')).toHaveLength(1)
+      expect(calls).toHaveLength(2)
+    }
+  })
+
+  it('ignores a response with no reviewer or no usage, and one inside copied history', async () => {
+    const t0 = Date.UTC(2026, 9, 5, 10, 0, 0)
+    const ts = (ms: number) => new Date(t0 + ms).toISOString()
+    await writeRollout('parent', [
+      meta('sess-p', {}, ts(0)), taskStarted('p1'), user('parent'),
+      reviewUsage('resp-no-guardian', { guardian: false }), reviewUsage('resp-no-usage', { usage: false }),
+      usage({ timestamp: ts(10) }), taskComplete('p1'),
+    ], '01')
+    await writeRollout('fork', [
+      meta('sess-f', { id: 'thread-fork', forked_from_id: 'thread-sess-p' }, ts(60_000)),
+      reviewUsage('resp-copied', { timestamp: ts(60_001) }),
+      taskStarted('f1'), user('fork'), usage({ timestamp: ts(70_000) }), taskComplete('f1'),
+    ], '02')
+    const calls = await parseAll()
+    expect(calls.map(call => call.model)).toEqual(['gpt-5.5', 'gpt-5.5'])
+  })
+
+  it('resumes an appended tail with the reviewer usage a full parse gives', async () => {
+    const path = await writeRollout('a', [meta(), taskStarted('t1'), user('go'), usage(), taskComplete('t1'), taskStarted('t2'), user('next')])
+    const warm = join(tmpDir, 'warm')
+    await parseAll(warm)
+    await appendFile(path, [reviewUsage('resp-tail'), usage(), taskComplete('t2')].join('\n') + '\n')
+    const resumed = await parseAll(warm)
+    expect(resumed.filter(call => call.model === 'gpt-5.4-mini')).toHaveLength(1)
+    expect(JSON.stringify(resumed)).toBe(JSON.stringify(await parseAll(join(tmpDir, 'cold'))))
   })
 })
 
