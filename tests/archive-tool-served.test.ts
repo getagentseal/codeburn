@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, statSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
@@ -275,6 +275,50 @@ for (const tool of ['cursor', 'cursor-agent', 'grokbot'] as const) {
     expect(m.unchangedTails(later)).toBe(false)
   }, 240_000)
 }
+
+// A session read again after it grew replaces its stored copy: one live copy per entry, so a step decodes one copy
+// and the frame file holds, once compacted, what a fresh archive of the grown session holds.
+it('qwen: a session that grows six times keeps one live copy of its entry, so disk and each step stay flat', async () => {
+  const { m, now, day, days } = await logs('qwen')
+  const { compactArchive } = await import('../src/archive/compact.js')
+  const { frameGeneration, framePath } = await import('../src/archive/frame-file.js')
+  const log = join(process.env['QWEN_DATA_DIR']!, '-tmp-demo', 'chats', 's2.jsonl')
+  const frames = () => m.readSnapshot(m.archivePath(), db => db.prepare(`SELECT f.superseded, count(*) AS n, sum(f.file_bytes) AS bytes
+    FROM frames f JOIN sources s ON s.id=f.source_id WHERE s.path LIKE '%:entry:%s2.jsonl' GROUP BY f.superseded ORDER BY f.superseded`).all()
+    .map(row => ({ superseded: Number(row.superseded), n: Number(row.n), bytes: Number(row.bytes) })), 0)
+  const disk = () => statSync(framePath(m.archivePath(), m.readSnapshot(m.archivePath(), frameGeneration, 0))).size
+  await build(m, 'qwen', now)
+  const steps: number[] = []
+  for (let i = 0; i < 6; i++) {
+    const at = (minute: number) => new Date(Date.parse('2026-04-15T13:10:00.000Z') + (i * 2 + minute) * 60_000).toISOString()
+    appendFileSync(log, rows(
+      { uuid: `gu${i}`, sessionId: 's2', timestamp: at(0), type: 'user', message: { role: 'user', parts: [{ text: `grow ${i}` }] } },
+      { uuid: `ga${i}`, sessionId: 's2', timestamp: at(1), type: 'assistant', model: 'qwen3-coder-flash', message: { role: 'model', parts: [{ text: 'done' }] },
+        usageMetadata: { promptTokenCount: 1000 + i, candidatesTokenCount: 50, thoughtsTokenCount: 0, totalTokenCount: 1050 + i, cachedContentTokenCount: 0 } }))
+    m.clearSessionCache()
+    const started = performance.now()
+    await build(m, 'qwen', now)
+    steps.push(performance.now() - started)
+    const [active, ...retired] = frames()
+    // The step reads the one live copy; every older copy is retired and holds nothing a read needs.
+    expect(active).toMatchObject({ superseded: 0, n: 1 })
+    expect(retired).toEqual([expect.objectContaining({ superseded: 3, n: i + 1 })])
+  }
+  expect(await m.equalToolPayloads('qwen', { day, days, now })).toBe(28)
+  expect(compactArchive(m.archivePath(), { minReclaimBytes: 0 })?.framesKept).toBe(0)
+  const [kept] = frames()
+  expect(frames()).toEqual([kept])
+  const grown = disk()
+  // A fresh archive of the grown session: the entry's copy is the same size, and the whole file
+  // differs only by the session's calls, stored as seven small frames instead of one.
+  rmSync(join(m.archivePath(), '..'), { recursive: true, force: true })
+  await build(m, 'qwen', now)
+  compactArchive(m.archivePath(), { minReclaimBytes: 0 })
+  expect(kept!.bytes).toBeLessThanOrEqual(frames()[0]!.bytes * 1.05)
+  expect(grown).toBeLessThan(disk() * 2)
+  // The last step costs about what the first did: six more copies would not be decoded.
+  expect(steps.at(-1)!).toBeLessThan(steps[0]! * 3 + 1000)
+}, 240_000)
 
 it('steps only the tools in the set that have logs or stored sources, so a tool never used costs a step nothing', async () => {
   const m = await load('amp')

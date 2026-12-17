@@ -233,7 +233,7 @@ export class ArchiveWriter {
     const { path, ordinal, cursor, frame, reset, translator } = input
     const previous = this.sources.get(path)
     if (input.first) this.indexer.claims?.startSource()
-    if (previous && reset) this.supersede(previous.id, input.older && input.sameFile ? 3 : 1)
+    if (previous && reset) this.supersede(previous.id, (input.older && input.sameFile) || input.whole ? 3 : 1)
     if (frame && !reset && previous && !this.adapter.validCursor(previous.cursor, frame.start)) {
       throw new Error(`Non-contiguous frame for ${path}`)
     }

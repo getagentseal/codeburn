@@ -25,6 +25,8 @@ export type Change = {
   reset: boolean
   older?: boolean
   sameFile?: boolean
+  /// The new frames hold the source whole, so the old ones hold nothing a read needs and compaction drops them.
+  whole?: boolean
   bytes: number
   translator: ArchiveTranslator
 } & ({ error: string } | {

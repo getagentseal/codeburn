@@ -359,15 +359,14 @@ export function servedAdapter(provider: string): ServedAdapter {
       }
       function entryChange(path: string, ordinal: number, entry: Entry): Change | undefined {
         const source = sources.get(path)
-        const reset = !!source?.older
         const line = filterEntry(entry)
         const digest = sha(line.serialized)
-        const previous: Cursor | undefined = source && !reset ? JSON.parse(source.cursor) : undefined
+        const previous: Cursor | undefined = source && !source.older ? JSON.parse(source.cursor) : undefined
         if (previous?.hash === digest) return
-        const start = previous?.end ?? 0
-        const cursor = JSON.stringify({ end: start + 1, hash: digest, ...'removed' in entry ? { removed: true } : {} })
-        return { path, ordinal, first: true, last: true, reset, older: reset, translator: new EntryTranslator(), cursor,
-          ...framed(start, start + 1, [['removed' in entry ? 'removed-entry' : 'cache-entry', line]]) }
+        // The new copy replaces the stored one whole: one live copy per entry, the old one retired for compaction.
+        const cursor = JSON.stringify({ end: 1, hash: digest, ...'removed' in entry ? { removed: true } : {} })
+        return { path, ordinal, first: true, last: true, reset: !!source, older: !!source?.older, whole: true, translator: new EntryTranslator(), cursor,
+          ...framed(0, 1, [['removed' in entry ? 'removed-entry' : 'cache-entry', line]]) }
       }
       async function* changes() { yield* pending }
       return { paths: [...served.map(([path]) => path), ...entryPaths], skipped, errors: [], changes: changes() }

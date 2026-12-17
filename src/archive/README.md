@@ -209,6 +209,9 @@ every present source again, and until it has a read falls back. Served filter
 version 4 redacts only an entry's or a served call's free text (prompts,
 titles, command text); paths, folders, project names, ids and keys stay as
 logged, since a read names projects and finds entries by them.
+A changed entry is stored again whole and replaces its old copy, which is
+marked superseded 3 so compaction drops it: each entry source keeps one live
+frame, and a step decodes one copy per entry.
 
 Version 17 adds `frame_file`, the generation of the frame file in use.
 A status record whose line the frame stores unchanged is that line's
