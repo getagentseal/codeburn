@@ -84,6 +84,8 @@ it('answers every read during a build like the old path', async () => {
   writeLogs(30, 60, 30)
   const periods = ['today', 'week', 'month', '30days']
   const expected = Object.fromEntries(periods.map(period => [period, normal(period)]))
+  // A build was just recorded, so the helper starts no step of its own to take the write lock from the build below.
+  recordBuild({ time: new Date().toISOString(), seconds: 0, filesRead: 1, complete: true })
   const serve = await startServe()
   try {
     const building = build()
