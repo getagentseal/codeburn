@@ -504,7 +504,8 @@ import type { DateRange, ProjectSummary } from './types.js'
 // entry is needed.
 // v105: a Codex web search that runs a query is priced at the per-query rate
 // LiteLLM publishes for the call's model, and an effort chosen mid-turn labels
-// the calls after it. Only cost rises; call counts are unchanged, so no
+// the calls after it, and a paginated helper's first turn takes its spawn
+// message as the prompt. Only cost rises; call counts are unchanged, so no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed, and a settled day whose
 // rollouts are gone keeps the cost it holds.
 export const DAILY_CACHE_VERSION = 105

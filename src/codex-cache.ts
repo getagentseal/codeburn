@@ -91,8 +91,10 @@ import { isWslUncPath } from './wsl.js'
 // raw tool names.
 // v29: a web search that runs a query is priced at the per-query rate the
 // pricing source publishes for the call's model, and an effort chosen mid-turn
-// labels the calls after it. v28 entries hold unpriced searches and the turn's
-// first effort.
+// labels the calls after it. A paginated helper's own lines start at its
+// copy boundary once a line reaches it, with the spawn message as the first
+// prompt. v28 entries hold unpriced searches, the turn's first effort and
+// helper turns split by timestamps alone.
 export const CODEX_CACHE_VERSION = 29
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
