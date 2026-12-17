@@ -89,7 +89,11 @@ import { isWslUncPath } from './wsl.js'
 // code-mode scripts and namespaced MCP calls count as what they run, Agent is
 // spawns only, and edits name their files. v27 entries hold counter turns and
 // raw tool names.
-export const CODEX_CACHE_VERSION = 28
+// v29: a web search that runs a query is priced at the per-query rate the
+// pricing source publishes for the call's model, and an effort chosen mid-turn
+// labels the calls after it. v28 entries hold unpriced searches and the turn's
+// first effort.
+export const CODEX_CACHE_VERSION = 29
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`

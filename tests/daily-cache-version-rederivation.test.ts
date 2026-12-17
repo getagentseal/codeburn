@@ -692,3 +692,34 @@ describe('Codex turns and tools re-derive from a v103 cache (v104)', () => {
     expect(hydrated.pendingRederive).toBeUndefined()
   })
 })
+
+describe('Codex web search prices re-derive from a v104 cache (v105)', () => {
+  const codexDay = (date: string, calls: number, cost: number): DailyEntry => {
+    const base = day(date, cost)
+    return { ...base, calls, providers: { codex: { ...base.providers.grok!, calls, cost } }, models: {} }
+  }
+  const writeV104 = async (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v104.json'), JSON.stringify({
+    version: 104,
+    savingsConfigHash: 'cfg',
+    tzKey: currentTzKey(),
+    lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    days,
+    complete: true,
+    watermarkTrusted: true,
+  }))
+
+  it('re-derives a settled day a v104 build priced, with the same calls and the searches priced', async () => {
+    const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+    await writeV104([codexDay(date, 4, 1)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [codexDay(date, 4, 1.03)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.providers.codex?.cost).toBe(1.03)
+  })
+
+  it('keeps the cost of a settled day whose rollouts are gone', async () => {
+    const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+    await writeV104([codexDay(date, 5, 2)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [codexDay(date, 3, 1)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.providers.codex?.cost).toBe(2)
+    expect(hydrated.pendingRederive).toBeUndefined()
+  })
+})
