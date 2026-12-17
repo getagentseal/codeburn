@@ -5,6 +5,7 @@
 // desktop app runs. They are deliberately left untouched by this change; the
 // two trees will be deduped in a follow-up once every surface reads the CLI.
 
+import { ArchiveOnlyError, archiveOnly } from '../archive/only.js'
 import { existsSync } from 'node:fs'
 import os from 'node:os'
 
@@ -300,7 +301,7 @@ async function withClaudePlan(configDir: string | undefined, quota: QuotaProvide
 export async function claudeTodayBySource(sources: ClaudeConfigSource[]): Promise<Map<string, ClaudeProfileToday>> {
   const now = new Date()
   const range: DateRange = { start: new Date(now.getFullYear(), now.getMonth(), now.getDate()), end: now }
-  const projects = await parseAllSessions(range, 'claude').catch(() => null)
+  const projects = await parseAllSessions(range, 'claude').catch(error => { if (error instanceof ArchiveOnlyError) throw error; return null })
   const bySource = new Map<string, ClaudeProfileToday>()
   if (projects === null) return bySource
   for (const source of sources) {
@@ -405,9 +406,10 @@ export async function collectQuota(options: {
             return toProfileRow(source, quota)
           })),
           Promise.race([
-            (options.claudeToday ?? claudeTodayBySource)(profileSources).catch(() => emptyToday),
-            new Promise<Map<string, ClaudeProfileToday>>(resolve => {
-              setTimeout(() => resolve(emptyToday), timeoutMs)
+            // Notebook-only: a notebook that cannot answer stops the command, it never drops today's totals.
+            (options.claudeToday ?? claudeTodayBySource)(profileSources).catch(error => { if (error instanceof ArchiveOnlyError) throw error; return emptyToday }),
+            new Promise<Map<string, ClaudeProfileToday>>((resolve, reject) => {
+              setTimeout(() => archiveOnly() ? reject(new ArchiveOnlyError('quota-today-timeout')) : resolve(emptyToday), timeoutMs)
             }),
           ]),
         ])
