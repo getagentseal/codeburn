@@ -968,6 +968,9 @@ type CodexResumeState = {
   /// The boundary decides copied lines from the first line on (Codex 0.156+
   /// helpers, whose meta line comes first). Optional so older states decode.
   historyFromStart?: boolean
+  /// Level the latest turn_context recorded, which a successful compaction
+  /// restores after a mid-turn update. Optional so older states decode.
+  effortBase?: string | null
   /// Optional so a resume state written before skills attribution existed still
   /// decodes (isResumeState does not require it); absent reads as "no skills".
   pendingSkills?: string[]
@@ -1072,6 +1075,7 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && (v['awaitSpawnPrompt'] === undefined || typeof v['awaitSpawnPrompt'] === 'boolean')
     && (v['reviewerRollout'] === undefined || typeof v['reviewerRollout'] === 'boolean')
     && (v['historyFromStart'] === undefined || typeof v['historyFromStart'] === 'boolean')
+    && (v['effortBase'] === undefined || v['effortBase'] === null || typeof v['effortBase'] === 'string')
     && typeof v['pendingUserMessage'] === 'string'
     && (v['pendingEstChars'] === undefined || typeof v['pendingEstChars'] === 'number')
     && (v['legacyTurnId'] === undefined || typeof v['legacyTurnId'] === 'string')
@@ -1192,6 +1196,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let effortContext: [string | null, string | null, string | null] | undefined = resume?.state.effortContext
         ? [...resume.state.effortContext] as [string | null, string | null, string | null]
         : undefined
+      let effortBase: string | null = resume?.state.effortBase !== undefined ? resume.state.effortBase : effortContext?.[2] ?? null
       const effortContexts = new Map<string, [string | null, string | null]>(
         resume?.state.effortContexts
           ? Object.entries(resume.state.effortContexts).map(([k, pair]) => [k, [...pair] as [string | null, string | null]])
@@ -1643,6 +1648,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const ctxTurnId = typeof entry.payload.turn_id === 'string' && entry.payload.turn_id && entry.payload.turn_id.length <= 512 ? entry.payload.turn_id : null
           const ctxLevel = codexRecordedEffort(entry.payload) ?? null
           effortContext = [ctxTurnId, entry.payload.model, ctxLevel]
+          effortBase = ctxLevel
           if (ctxTurnId) {
             effortContexts.delete(ctxTurnId)
             effortContexts.set(ctxTurnId, [entry.payload.model, ctxLevel])
@@ -1656,15 +1662,28 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         }
 
         // A reasoning effort chosen mid-turn applies to the calls after it, in
-        // the turn the latest context opened. An update naming no known level
-        // leaves the level as it was.
+        // the turn the latest context opened, until the next update or a
+        // successful compaction. An update naming no known level leaves the
+        // level as it was; one copied with a parent's history is the parent's.
         if (entry.type === 'response_item' && entry.payload?.type === 'configuration_update') {
+          if (isForkReplay) continue
           const effort = entry.payload.reasoning?.effort
           const level = typeof effort === 'string' ? codexRecordedEffort({ effort }) : undefined
           if (level) {
             const [ctxTurnId, ctxModel] = effortContext ?? [null, sessionModel ?? null]
             effortContext = [ctxTurnId, ctxModel, level]
             if (ctxTurnId && ctxModel !== null) effortContexts.set(ctxTurnId, [ctxModel, level])
+          }
+          continue
+        }
+
+        // A successful compaction retires mid-turn updates: the next requests
+        // run at the level the step itself selected, which its context records.
+        if (entry.type === 'compacted') {
+          if (!isForkReplay && effortContext) {
+            const [ctxTurnId, ctxModel] = effortContext
+            effortContext = [ctxTurnId, ctxModel, effortBase]
+            if (ctxTurnId && ctxModel !== null && effortContexts.has(ctxTurnId)) effortContexts.set(ctxTurnId, [ctxModel, effortBase])
           }
           continue
         }
@@ -1779,6 +1798,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(historyStartOrdinal !== undefined ? { historyStartOrdinal, historyBoundaryReached, awaitSpawnPrompt } : {}),
             ...(reviewerRollout ? { reviewerRollout } : {}),
             ...(historyFromStart ? { historyFromStart } : {}),
+            ...(effortContext ? { effortBase } : {}),
             pendingSkills: [...pendingSkills],
             pendingUserMessage,
             pendingEstChars,

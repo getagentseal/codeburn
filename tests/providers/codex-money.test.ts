@@ -233,6 +233,47 @@ describe('codex effort changed mid-turn', () => {
     expect(calls.map(call => call.effort)).toEqual(['xhigh', 'xhigh', 'xhigh'])
   })
 
+  it('goes back to the turn\'s level after a successful compaction', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), turnContext('t1', 'high'), user('go'),
+      configurationUpdate({ effort: 'low' }), usage({ turnId: 't1' }),
+      JSON.stringify({ type: 'compacted', timestamp: at(), payload: { message: '', replacement_history: [] } }),
+      usage({ turnId: 't1' }), usage(),
+      configurationUpdate({ effort: 'minimal' }), usage({ turnId: 't1' }),
+      taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    expect(calls.map(call => call.effort)).toEqual(['low', 'high', 'high', 'minimal'])
+  })
+
+  it('ignores an update copied into a fork with the parent\'s history', async () => {
+    const t0 = Date.UTC(2026, 9, 6, 10, 0, 0)
+    const ts = (ms: number) => new Date(t0 + ms).toISOString()
+    const ctx = (timestamp: string) => JSON.stringify({ type: 'turn_context', timestamp, payload: { turn_id: 'p1', model: 'gpt-5.5', effort: 'high' } })
+    const update = (timestamp: string) => JSON.stringify({ type: 'response_item', timestamp, payload: { type: 'configuration_update', reasoning: { effort: 'low' } } })
+    await writeRollout('parent', [meta('sess-p', {}, ts(0)), ctx(ts(1)), user('parent'), usage({ timestamp: ts(10) })], '01')
+    await writeRollout('fork', [
+      meta('sess-f', { id: 'thread-fork', forked_from_id: 'thread-sess-p' }, ts(60_000)),
+      ctx(ts(60_001)), update(ts(60_002)),
+      taskStarted('f1'), user('fork'), usage({ timestamp: ts(70_000) }), taskComplete('f1'),
+    ], '02')
+    const calls = await parseAll()
+    expect(calls.map(call => call.effort)).toEqual(['high', 'high'])
+  })
+
+  it('resumes an appended tail after a compaction with the levels a full parse gives', async () => {
+    const path = await writeRollout('a', [
+      meta(), taskStarted('t1'), turnContext('t1', 'high'), user('go'), configurationUpdate({ effort: 'low' }), usage({ turnId: 't1' }), taskComplete('t1'),
+      taskStarted('t1b'),
+    ])
+    const warm = join(tmpDir, 'warm')
+    await parseAll(warm)
+    await appendFile(path, [usage(), JSON.stringify({ type: 'compacted', timestamp: at(), payload: { message: '' } }), usage(), taskComplete('t1b')].join('\n') + '\n')
+    const resumed = await parseAll(warm)
+    expect(resumed.map(call => call.effort)).toEqual(['low', 'low', 'high'])
+    expect(JSON.stringify(resumed)).toBe(JSON.stringify(await parseAll(join(tmpDir, 'cold'))))
+  })
+
   it('moves no tokens or cost', async () => {
     const lines = (update: string[]) => [
       meta(), taskStarted('t1'), turnContext('t1', 'high'), user('go'),
