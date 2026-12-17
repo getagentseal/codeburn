@@ -7748,11 +7748,13 @@ export function withArchiveTurnless<T>(fn: () => Promise<T>): Promise<T> {
 
 /// `turnless` sums Claude sessions from day facts instead of their turns, for
 /// callers that read no per-call detail (timeline, optimize, config, identity or day filters).
-export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string> }> {
+/// Without `dayFacts` the read hands out no day facts, so days are summed from the read's
+/// sessions as the old path sums them (a range past today, which day facts would fill with today).
+export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false, dayFacts = true): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string> }> {
   const prepared = await prepareArchiveRead().catch(() => ({ reason: 'archive-unavailable' }))
   if ('reason' in prepared) return prepared
   try {
-    const value = await archiveReads.run({ ...prepared, turnless }, fn)
+    const value = await archiveReads.run({ ...prepared, turnless, ...dayFacts ? {} : { days: () => undefined } }, fn)
     const { version, fingerprint, tails, recent, inactive, toolFallbacks } = prepared
     return { version, fingerprint, tails, recent, inactive, value, ...toolFallbacks.size ? { toolFallbacks: Object.fromEntries(toolFallbacks) } : {} }
   } catch (error) {

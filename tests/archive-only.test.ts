@@ -169,7 +169,16 @@ describe('notebook-only answers', () => {
     }
     const old = { CODEBURN_CACHE_DIR: join(process.env.HOME!, 'old-cache') }
     const only = { CODEBURN_ARCHIVE: 'only', CODEBURN_TRIPWIRE_FILE: tripwire }
+    const day = (daysAgo: number) => at(daysAgo, 12).slice(0, 10)
+    const mb = ['status', '--format', 'menubar-json']
     const commands = [
+      // The shapes status sent to the old path: terminal, optimize on, another provider, a past Claude range, a day past today.
+      ['status'],
+      [...mb, '--period', 'week', '--no-timeline'],
+      [...mb, '--provider', 'codex', '--no-timeline', '--no-optimize'],
+      [...mb, '--provider', 'claude', '--day', day(3), '--no-timeline', '--no-optimize'],
+      [...mb, '--day', day(-1), '--no-timeline', '--no-optimize'],
+      [...mb, '--period', 'today', '--no-timeline', '--no-optimize'],
       ['status', '--format', 'json'],
       ['status', '--format', 'menubar-json', '--period', 'week'],
       ['report', '--format', 'json', '--period', 'week'],
@@ -177,7 +186,7 @@ describe('notebook-only answers', () => {
       ['sessions', '--format', 'json', '--period', 'all'],
     ]
     for (const args of commands) {
-      const strip = (text: string) => text.replace(/"(generated|generatedAt|exportedAt|liveSessions)":\s*("[^"]*"|\[[^\]]*\])/g, '')
+      const strip = (text: string) => { try { return JSON.stringify(rounded(JSON.parse(text))) } catch { return text } }
       expect(strip(run(only, ...args)), args.join(' ')).toBe(strip(run(old, ...args)))
     }
     const lines = readFileSync(tripwire, 'utf8').trim().split('\n').map(line => JSON.parse(line))

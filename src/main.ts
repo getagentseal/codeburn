@@ -1354,7 +1354,8 @@ program
 
 /// Notebook-only status: every shape reads the archive, stepping it until it can answer, priced as the
 /// old path prices. Day facts answer the shapes the served route sums from them; a past Claude range or
-/// a range past today reads turns, which split a turn at the range end as the old path does.
+/// a range past today reads turns, which split a turn at the range end as the old path does, and a range
+/// past today sums its days from those turns too, so today stays out of it as on the old path.
 async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture): Promise<void> {
   await loadPricing()
   const range = statusSelection(opts).periodInfo.range
@@ -1363,7 +1364,7 @@ async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture)
     && !opts.claudeConfigSource && !opts.days && !opts.project.length && !opts.exclude.length
     && range.end <= today.end && !(opts.provider === 'claude' && range.end < today.start)
   try {
-    const result = await answerFromArchive(() => withArchiveRead(() => renderStatus(opts), turnless))
+    const result = await answerFromArchive(() => withArchiveRead(() => renderStatus(opts), turnless, range.end <= today.end))
     if (shadow) shadow.read = result
   } catch (error) {
     if (!(error instanceof ArchiveOnlyError)) throw error
