@@ -116,11 +116,14 @@ it.each(Object.keys(breaks))('answers from the old path over %s, then sets it as
   recordBuild({ time: new Date(Date.now() - 3600_000).toISOString(), seconds: 0, filesRead: 0, complete: true })
   const since = new Date().toISOString()
   const reading = [await timed({})]
-  // A repeat inside one helper is answered from memory, so each round starts fresh helpers, taking turns.
+  // A repeat inside one helper is answered from memory, so each round starts fresh helpers, taking turns. These start
+  // no step: a closed helper stops its step midway, and one that had set the archive aside would leave no record of it.
+  recordBuild({ time: new Date().toISOString(), seconds: 0, filesRead: 0, complete: true })
   for (let round = 1; round < 3; round++) {
     off.push(await timed({ CODEBURN_ARCHIVE: 'off' }))
     reading.push(await timed({}))
   }
+  recordBuild({ time: new Date(Date.now() - 3600_000).toISOString(), seconds: 0, filesRead: 0, complete: true })
   // One slow read on a busy runner says nothing; the median of each request over the rounds does.
   const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!
   const typical = (rounds: number[][]) => periods.reduce((sum, _, index) => sum + median(rounds.map(times => times[index]!)), 0)
