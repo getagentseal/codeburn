@@ -1158,6 +1158,16 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     await checkArchiveReadiness(config)
   }
   write({ ready: true, pid: process.pid })
+  // After a reboot the archive is out of the OS cache; one pass over it spares the first archive answer its
+  // scattered reads. It waits for the first answer, usually today's from the normal path, so the two do not
+  // compete for the disk, or a second when nothing is asked.
+  let warmStarted = false
+  const startWarm = () => {
+    if (warmStarted || !shadow.readEnabled) return
+    warmStarted = true
+    void import('./archive/warm.js').then(({ warmFile }) => warmFile(archivePath(), { onlyIfCold: true }))
+  }
+  setTimeout(startWarm, 1000).unref()
   if (shadow.readFallback) scheduleArchiveReadiness()
   const startupShadowTimer = shadow.enabled ? setTimeout(() => refreshShadow(), 100).unref() : undefined
 
@@ -1601,6 +1611,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         return
       }
       await handle(request)
+      startWarm()
     }).finally(() => {
       if (waitingId !== null) awaiting.delete(waitingId)
     })
