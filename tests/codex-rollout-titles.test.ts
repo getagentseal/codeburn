@@ -16,22 +16,32 @@ const root = vi.hoisted(() => {
 
 const home = join(root, 'codex')
 const id = (n: number) => `019a0000-3333-7000-8000-${String(n).padStart(12, '0')}`
-const EXEC = id(1), GUARDIAN = id(2), HELPER = id(3), FORK = id(4), OLD_HELPER = id(5), GUARDIAN_FORK = id(7)
+const EXEC = id(1), GUARDIAN = id(2), HELPER = id(3), FORK = id(4), OLD_HELPER = id(5), COPIED_HELPER = id(6), GUARDIAN_FORK = id(7)
 const PROMPT = 'Please fix the flaky parser test and then run the whole suite again until every single test passes'
 
 const line = (timestamp: string, type: string, payload: Record<string, unknown>) => JSON.stringify({ type, timestamp, payload })
 
-async function rollout(threadId: string, hour: number, meta: Record<string, unknown>, prompt: string): Promise<void> {
+// `copied`: a helper from a build before 0.156 writes its parent's history
+// (a prompt and a usage record the parent holds) and then its task, all within
+// a second of session_meta. Its boundary
+// ordinal is the file's length, so only the timestamps mark the copy.
+async function rollout(threadId: string, hour: number, meta: Record<string, unknown>, prompt: string, copied?: string): Promise<void> {
+  const quick = copied !== undefined
   const dir = join(home, 'sessions', '2026', '10', '01')
   await mkdir(dir, { recursive: true })
-  const t = (sec: number) => `2026-10-01T${String(hour).padStart(2, '0')}:00:${String(sec).padStart(2, '0')}Z`
+  const t = (sec: number) => `2026-10-01T${String(hour).padStart(2, '0')}:00:${String(sec).padStart(2, '0')}${quick && sec < 10 ? '.000' : ''}Z`
+  const ms = (n: number) => `2026-10-01T${String(hour).padStart(2, '0')}:00:00.${String(n).padStart(3, '0')}Z`
   await writeFile(join(dir, `rollout-2026-10-01T${hour}-00-00-${threadId}.jsonl`), [
     line(t(0), 'session_meta', { id: threadId, session_id: threadId, cwd: '/test/project', model: 'gpt-5.5', ...meta }),
-    line(t(10), 'event_msg', { type: 'task_started', turn_id: 't1' }),
-    line(t(11), 'response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] }),
+    ...(quick ? [
+      line(ms(1), 'response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: copied }] }),
+      line(ms(1), 'token_usage_record', { response_id: `r-${EXEC}`, usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0 } }),
+    ] : []),
+    line(quick ? ms(2) : t(10), 'event_msg', { type: 'task_started', turn_id: 't1' }),
+    line(quick ? ms(5) : t(11), 'response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] }),
     line(t(12), 'token_usage_record', { response_id: `r-${threadId}`, usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0 } }),
     line(t(13), 'event_msg', { type: 'task_complete', turn_id: 't1' }),
-  ].join('\n') + '\n')
+  ].map((text, ordinal) => meta['history_mode'] === 'paginated' ? JSON.stringify({ ordinal, ...JSON.parse(text) }) : text).join('\n') + '\n')
 }
 
 beforeAll(async () => {
@@ -40,7 +50,10 @@ beforeAll(async () => {
   await rollout(HELPER, 12, { originator: 'codex_exec', source: { subagent: { thread_spawn: { parent_thread_id: EXEC, depth: 1, agent_nickname: 'Ada', agent_role: 'explorer' } } }, agent_nickname: 'Ada', agent_role: 'explorer' }, 'look around')
   await rollout(FORK, 13, { originator: 'codex-tui', source: 'cli', forked_from_id: EXEC }, 'continue from here')
   await rollout(OLD_HELPER, 14, { originator: 'codex_exec', parent_thread_id: EXEC }, 'older helper task')
-  await rollout(GUARDIAN_FORK, 16, { originator: 'codex_exec', source: { subagent: { other: 'guardian' } }, thread_source: 'guardian_review', forked_from_id: EXEC }, 'Review this')
+  await rollout(COPIED_HELPER, 15, { originator: 'codex_exec', cli_version: '0.130.0-alpha.5', history_mode: 'paginated', subagent_history_start_ordinal: 7,
+    source: { subagent: { thread_spawn: { parent_thread_id: EXEC, depth: 1, agent_nickname: 'Bo', agent_role: 'worker' } } } }, 'Count the cache misses per provider', 'the parent prompt, copied')
+  await rollout(GUARDIAN_FORK, 16, { originator: 'codex_exec', cli_version: '0.135.0-alpha.1', history_mode: 'paginated', subagent_history_start_ordinal: 7,
+    source: { subagent: { other: 'guardian' } }, thread_source: 'guardian_review', forked_from_id: EXEC }, 'Review this', 'the parent prompt, copied')
 })
 
 beforeEach(() => {
@@ -71,6 +84,7 @@ it('titles exec, guardian and helper runs and links helpers and forks to their p
     const parentOf = (sid: string) => session(sid)?.lineage?.parentSessionId
     expect(parentOf(HELPER)).toBe(EXEC)
     expect(parentOf(OLD_HELPER)).toBe(EXEC)
+    expect(parentOf(COPIED_HELPER)).toBe(EXEC)
     expect(parentOf(GUARDIAN_FORK)).toBe(EXEC)
     expect(parentOf(EXEC)).toBeUndefined()
     // A user fork links to where it came from but stays its own row.
@@ -78,6 +92,9 @@ it('titles exec, guardian and helper runs and links helpers and forks to their p
     expect(session(FORK)?.forkedFrom).toBe(EXEC)
     const folded = foldedSessionRows(projects)
     expect(folded.map(r => r.sessionId).sort()).toEqual([EXEC, GUARDIAN, FORK].sort())
+    // An old helper's task is the last prompt of the copy burst.
+    expect(session(COPIED_HELPER)?.turns[0]?.userMessage).toBe('Count the cache misses per provider')
+    expect(session(GUARDIAN_FORK)?.turns[0]?.userMessage).toBe('Review this')
     clearSessionCache()
   }
 })

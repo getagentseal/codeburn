@@ -1301,6 +1301,8 @@ type CodexResumeState = {
   /// while its first turn still waits for that message ('' when the helper
   /// records no address).
   spawnRecipient?: string
+  burstPrompt?: string
+  oldPaginatedHelper?: boolean
   /// What titles the rollout's own session: a label for a guardian or helper
   /// run, or that it is an exec run (titled by its first prompt).
   rolloutTitle?: { label?: string; exec?: boolean }
@@ -1426,6 +1428,8 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && (v['historyBoundaryReached'] === undefined || typeof v['historyBoundaryReached'] === 'boolean')
     && (v['awaitSpawnPrompt'] === undefined || typeof v['awaitSpawnPrompt'] === 'boolean')
     && (v['spawnRecipient'] === undefined || typeof v['spawnRecipient'] === 'string')
+    && (v['burstPrompt'] === undefined || typeof v['burstPrompt'] === 'string')
+    && (v['oldPaginatedHelper'] === undefined || typeof v['oldPaginatedHelper'] === 'boolean')
     && (v['rolloutTitle'] === undefined || (!!v['rolloutTitle'] && typeof v['rolloutTitle'] === 'object'))
     && (v['reviewerRollout'] === undefined || typeof v['reviewerRollout'] === 'boolean')
     && (v['historyFromStart'] === undefined || typeof v['historyFromStart'] === 'boolean')
@@ -1554,6 +1558,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let historyBoundaryReached = resume?.state.historyBoundaryReached ?? false
       let awaitSpawnPrompt = resume?.state.awaitSpawnPrompt ?? false
       let spawnRecipient: string | undefined = resume?.state.spawnRecipient
+      // A helper or guardian from a build before 0.156 whose burst the copy
+      // check calls copied wrote its task last inside that burst: the burst's
+      // last prompt is the task. A burst that is its own needs nothing here.
+      let oldPaginatedHelper = resume?.state.oldPaginatedHelper ?? false
+      let burstPrompt: string | undefined = resume?.state.burstPrompt
       let rolloutTitle: { label?: string; exec?: boolean } | undefined = resume?.state.rolloutTitle
       let sawSessionMeta = resume !== null && resume.state.sessionId !== ''
       // A reviewer's responses can also reach its parent's rollout; both key
@@ -2324,6 +2333,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               : helperLabel ? { label: helperLabel.slice(0, 200) }
                 : sourceKind === 'exec' ? { exec: true } : undefined
           spawnRecipient = parentThread && historyStartOrdinal === undefined && results.length === 0 && pendingTaskCalls.length === 0 ? (path ?? '') : undefined
+          oldPaginatedHelper = (!!parentThread || reviewerRollout) && historyStartOrdinal !== undefined && !historyFromStart
+          burstPrompt = undefined
           // Small lines arrive fully parsed (nested `source`), oversized ones
           // through the compact head decoder (flattened `parent_thread_id`).
           forkedFromId = entry.payload?.forked_from_id
@@ -2387,6 +2398,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         if (searchMirror) {
           if (nativeEvent.completed === false) unpriceSearch(lastSearchItemEvent)
           continue
+        }
+
+        if (burstPrompt !== undefined && !isForkReplay) {
+          if (!turnHasCall && !turnPromptSeen) {
+            pendingUserMessage = burstPrompt
+            turnPromptSeen = true
+          }
+          burstPrompt = undefined
         }
 
         if (nativeEvent && isForkReplay && await isParentNativeReplay(nativeEvent.identity)) continue
@@ -2473,7 +2492,16 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           entry.payload?.type === 'patch_apply_end'
         )) continue
 
-        if (isForkReplay && entry.type === 'response_item' && entry.payload?.type === 'message') continue
+        if (isForkReplay && entry.type === 'response_item' && entry.payload?.type === 'message') {
+          if (oldPaginatedHelper && entry.payload.role === 'user') {
+            const prompt = codexPromptText(normalizeContentBlocks(entry.payload.content)
+              .filter(c => c.type === 'input_text')
+              .map(c => c.text ?? '')
+              .filter(Boolean)).slice(0, 500).trim()
+            if (prompt) burstPrompt = prompt
+          }
+          continue
+        }
         if (isForkReplay && entry.type === 'event_msg' && entry.payload?.type === 'token_count'
           && await isParentReplay(entry.payload.info ? codexReplayUsageIdentity(entry.payload.info) : undefined)) {
           const info = entry.payload.info
@@ -2564,6 +2592,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(pendingWebSearches > 0 ? { pendingWebSearches } : {}),
             ...(historyStartOrdinal !== undefined ? { historyStartOrdinal, historyBoundaryReached, awaitSpawnPrompt } : {}),
             ...(spawnRecipient !== undefined ? { spawnRecipient } : {}),
+            ...(oldPaginatedHelper ? { oldPaginatedHelper } : {}),
+            ...(burstPrompt !== undefined ? { burstPrompt } : {}),
             ...(rolloutTitle !== undefined ? { rolloutTitle } : {}),
             ...(reviewerRollout ? { reviewerRollout } : {}),
             ...(historyFromStart ? { historyFromStart } : {}),
