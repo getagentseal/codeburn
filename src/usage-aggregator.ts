@@ -1,3 +1,4 @@
+import { ArchiveOnlyError } from './archive/only.js'
 import { homedir } from 'node:os'
 import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCategory, type DateRange, type CostBasis } from './types.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
@@ -771,6 +772,8 @@ async function hydrateCache(): Promise<DailyCache> {
       (projects, tz) => aggregateProjectsIntoDays(projects, (iso) => dateKeyInTz(iso, tz)),
     )
   } catch (err) {
+    // Notebook-only: a notebook that cannot answer stops the command rather than hand out an empty history.
+    if (err instanceof ArchiveOnlyError) throw err
     // Previously swallowed silently, which turned any backfill failure into an
     // empty trend/history with no signal (issue #441). Per-file parse errors no
     // longer reach here (they're isolated in parseProviderSources), so anything

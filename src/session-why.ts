@@ -1,3 +1,4 @@
+import { archiveOnly } from './archive/only.js'
 import { readdir, readFile } from 'fs/promises'
 import { basename, join } from 'path'
 
@@ -1234,6 +1235,17 @@ async function storedSessionWhy(id: string): Promise<SessionWhy | null> {
     const viewers = (await getAllProviders()).filter(provider => provider.sessionView)
     // Every provider's stored sessions first, so a stored session never costs
     // another provider's read of its files.
+    // Notebook-only: the notebook's own sessions answer, never the old stored sessions or a parse of the logs.
+    if (archiveOnly()) {
+      const { parseAllSessions } = await import('./parser.js')
+      const { getDateRange } = await import('./cli-date.js')
+      for (const provider of viewers) {
+        const sessions = (await parseAllSessions(getDateRange('all').range, provider.name)).flatMap(p => p.sessions)
+        const session = sessions.find(s => s.sessionId === id)
+        if (session) return await provider.sessionView!(session, sessions)
+      }
+      return null
+    }
     for (const read of [readStoredSessions, readSessionsInMemory]) {
       for (const provider of viewers) {
         const sessions = (await read(provider.name)).flatMap(p => p.sessions)

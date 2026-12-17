@@ -21,11 +21,11 @@ type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
 /// is stepped, a read for it or for all declines. A tool with no stored sessions and
 /// nothing in the archive is not stepped: it reads its own (empty) sessions, as a tool
 /// outside the set does, and each step would hold the archive for nothing.
-export async function buildArchivedTools(maxSeconds = Infinity, background = false) {
+export async function buildArchivedTools(maxSeconds = Infinity, background = false, only?: string) {
   const results = []
   const stored = storedProviders()
   for (const name of ARCHIVED_TOOLS) {
-    if (name === 'claude') continue
+    if (name === 'claude' || (only && name !== only)) continue
     if (stored && !stored.has(name) && !hasCachedEntries(await loadCache(undefined, false, name), name)) continue
     results.push({ name, ...await buildArchive(maxSeconds, { ...getAdapter(name), background }) })
   }

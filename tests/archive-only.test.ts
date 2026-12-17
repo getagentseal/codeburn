@@ -76,11 +76,19 @@ describe('a decline', () => {
     expect(step).not.toHaveBeenCalled()
   })
 
-  it('that a step cannot clear ends in an error after four reads', async () => {
+  it('reads again after the last step', async () => {
+    const step = vi.fn(async () => {})
+    const reads = [{ reason: 'source-changed' }, { reason: 'source-changed' }, { reason: 'source-changed' }, { reason: 'source-changed' }, { version: 'v', value: 1 }]
+    expect(await answerFromArchive(async () => reads.shift()!, step, () => {})).toEqual({ version: 'v', value: 1 })
+    expect(step).toHaveBeenCalledTimes(4)
+  })
+
+  it('that a step cannot clear ends in an error after four steps and a last read', async () => {
     const step = vi.fn(async () => {})
     const read = vi.fn(async () => ({ reason: 'source-changed' }))
     await expect(answerFromArchive(read, step, () => {})).rejects.toThrow(/notebook cannot answer yet \(source-changed\)/)
-    expect(read).toHaveBeenCalledTimes(4)
+    expect(read).toHaveBeenCalledTimes(5)
+    expect(step).toHaveBeenCalledTimes(4)
     expect(tripwireCounts().errors).toEqual({ 'source-changed': 1 })
   })
 })

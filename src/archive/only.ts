@@ -121,7 +121,7 @@ export class ArchiveOnlyError extends Error {
   }
 }
 
-type Step = (reason: string, progress: (text: string) => void) => Promise<void>
+type Step = (reason: string, progress: (text: string) => void, only?: string) => Promise<void>
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 /// Reads the archive; on a decline steps it and reads again. Throws ArchiveOnlyError when the archive
@@ -132,7 +132,8 @@ export async function answerFromArchive<R extends { version: string }>(
   progress: (text: string) => void = text => process.stderr.write(text),
 ): Promise<R> {
   let reason = ''
-  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+  // ATTEMPTS steps, each followed by a read: the read after the last step still answers.
+  for (let attempt = 0; attempt <= ATTEMPTS; attempt++) {
     const result = await read()
     if (!('reason' in result)) {
       tripwire.answered++
@@ -140,7 +141,7 @@ export async function answerFromArchive<R extends { version: string }>(
     }
     reason = result.reason
     bump(tripwire.declines, reason)
-    if (UNFIXABLE.has(reason)) break
+    if (UNFIXABLE.has(reason) || attempt === ATTEMPTS) break
     if (WRITING.has(reason)) await sleep(250 * (attempt + 1))
     const started = performance.now()
     await step(reason, progress)
@@ -157,7 +158,7 @@ const BUSY_LIMIT_MS = 10 * 60_000
 /// The background step's build, run here to completion: Claude, then every other archived tool, each
 /// fed first from its own logs into its stored sessions. Another process building waits for it: the
 /// archive's writer lock decides, so menu bar, desktop, CLI and MCP never build at once.
-export async function stepArchive(reason: string, progress: (text: string) => void): Promise<void> {
+export async function stepArchive(reason: string, progress: (text: string) => void, only?: string): Promise<void> {
   const { buildArchive, buildArchivedTools } = await import('./build.js')
   const { feedArchivedTools } = await import('../parser.js')
   const { isSqliteBusyError } = await import('../sqlite.js')
@@ -174,12 +175,12 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     }
   }
   let shown = 0
-  await retry(() => buildArchive(Infinity, undefined, built => {
+  if (!only) await retry(() => buildArchive(Infinity, undefined, built => {
     if (built.filesRemaining > 0 && Date.now() - shown > 1000) {
       shown = Date.now()
       progress(`codeburn: building the notebook (${reason}): ${built.filesRead}/${built.filesRead + built.filesRemaining} files\n`)
     }
   }))
-  await feedArchivedTools()
-  await retry(() => buildArchivedTools(Infinity))
+  await feedArchivedTools(only)
+  await retry(() => buildArchivedTools(Infinity, false, only))
 }
