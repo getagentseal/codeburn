@@ -100,7 +100,11 @@ import { isWslUncPath } from './wsl.js'
 // or copied web search is not priced; a compaction or a fork copy no longer
 // moves the mid-turn effort; newer helpers mark copied lines by ordinal from
 // the first line. v29 entries hold none of the reviewer calls and the old keys.
-export const CODEX_CACHE_VERSION = 30
+// v31: a copied session_meta keeps the rollout's own identity; a response
+// already counted elsewhere takes its searches with it; oversized user and
+// spawn messages keep every text block; an MCP call is counted once across its
+// request, end event and item, per task; patch files come from patch blocks.
+export const CODEX_CACHE_VERSION = 31
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`

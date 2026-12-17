@@ -511,6 +511,8 @@ import type { DateRange, ProjectSummary } from './types.js'
 // reviewer's responses priced from the parent rollout (cost rises) and failed
 // or copied searches left unpriced (none on measured data); neither moves a
 // call count, so a day whose rollouts are gone still keeps what it holds.
+// Searches of a response already counted from another rollout are left
+// unpriced too (cost only falls where it was counted twice).
 export const DAILY_CACHE_VERSION = 105
 const MIN_SUPPORTED_VERSION = 28
 
