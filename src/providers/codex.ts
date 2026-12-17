@@ -1354,20 +1354,27 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         }
       }
 
-      // Search items still waiting for the call record that gives their
-      // status, by identity, and the latest one for an id-less mirror.
-      const searchItemEvents = new Map<string, CodexPendingNativeToolEvent>()
+      // Web search records by identity, so a later record of the same search
+      // (a status change, or the item a call record repeats) can settle its
+      // price: the latest call status wins, and a completed search is priced
+      // once. The latest search item also stands for an id-less mirror.
+      const searchEvents = new Map<string, CodexPendingNativeToolEvent>()
       let lastSearchItemEvent: CodexPendingNativeToolEvent | undefined
       const unpriceSearch = (pending: CodexPendingNativeToolEvent | undefined): void => {
         if (!pending?.search || !pendingNativeToolEvents.includes(pending)) return
         delete pending.search
         if (pendingWebSearches > 0) pendingWebSearches--
       }
+      const priceSearch = (pending: CodexPendingNativeToolEvent | undefined): void => {
+        if (!pending || pending.search || !pendingNativeToolEvents.includes(pending)) return
+        pending.search = true
+        pendingWebSearches++
+      }
       const attributeNativeToolEvent = (event: CodexNativeToolEvent): void => {
         if (event.identity && nativeToolEventIdentities.has(event.identity)) {
-          const item = searchItemEvents.get(event.identity)
-          searchItemEvents.delete(event.identity)
-          if (event.completed === false) unpriceSearch(item)
+          // Only a call record carries a status; an item never changes it.
+          if (event.completed === true && event.search) priceSearch(searchEvents.get(event.identity))
+          else if (event.completed === false) unpriceSearch(searchEvents.get(event.identity))
           return
         }
         if (event.identity) nativeToolEventIdentities.add(event.identity)
@@ -1378,10 +1385,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const pending: CodexPendingNativeToolEvent = { tool: event.tool, toolIndex, sequenceIndex, ...(event.search ? { search: true as const } : {}) }
         pendingNativeToolEvents.push(pending)
         if (event.search) pendingWebSearches++
-        if (event.searchItem && event.search) {
-          lastSearchItemEvent = pending
-          if (event.identity) searchItemEvents.set(event.identity, pending)
-        }
+        if (event.tool === 'WebSearch' && event.identity) searchEvents.set(event.identity, pending)
+        if (event.searchItem && event.search) lastSearchItemEvent = pending
       }
       let pendingUserMessage = resume?.state.pendingUserMessage ?? ''
       let pendingEstChars = resume?.state.pendingEstChars ?? pendingUserMessage.length

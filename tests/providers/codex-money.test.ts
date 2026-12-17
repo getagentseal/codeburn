@@ -224,6 +224,35 @@ describe('codex web search is priced per search', () => {
     expect(call!.webSearchRequests).toBe(1)
   })
 
+  it('takes the latest status of a search call and prices a completed one once', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('look it up'),
+      callWith(SEARCH, 'searching', 'ws-1'), callWith(SEARCH, 'completed', 'ws-1'),
+      JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', item: { type: 'WebSearch', id: 'ws-1', query: 'q', action: SEARCH } } }),
+      callWith(SEARCH, 'completed', 'ws-1'),
+      callWith(SEARCH, 'completed', 'ws-2'), callWith(SEARCH, 'failed', 'ws-2'),
+      callWith(SEARCH, 'in_progress', 'ws-3'),
+      JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', item: { type: 'WebSearch', id: 'ws-3', query: 'q', action: SEARCH } } }),
+      usage(), taskComplete('t1'),
+    ])
+    const [call] = await parseAll()
+    expect(call!.tools).toEqual(['WebSearch', 'WebSearch', 'WebSearch'])
+    expect(call!.webSearchRequests).toBe(1)
+    expect(call!.costUSD).toBeCloseTo(tokenCost() + searchPrice(), 12)
+  })
+
+  it('prices a search whose call is first written while it runs, then completed, then as an item', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('look it up'),
+      callWith(SEARCH, 'searching', 'ws-run'), callWith(SEARCH, 'completed', 'ws-run'),
+      JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', item: { type: 'WebSearch', id: 'ws-run', query: 'q', action: SEARCH } } }),
+      usage(), taskComplete('t1'),
+    ])
+    const [call] = await parseAll()
+    expect(call!.tools).toEqual(['WebSearch'])
+    expect(call!.webSearchRequests).toBe(1)
+  })
+
   it('prices a standalone search only when it came back with results', async () => {
     const standalone = (results?: unknown[]) => JSON.stringify({
       type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', item: { type: 'Extension', kind: 'web.search', id: `ext-${++ids}`, query: 'q', action: SEARCH, ...(results ? { results } : {}) } },
