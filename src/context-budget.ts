@@ -3,7 +3,7 @@ import { existsSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 
-import { readSessionFile } from './fs-utils.js'
+import { noteRawSource, readSessionFile } from './fs-utils.js'
 import { estimateTokensFromChars } from './token-estimate.js'
 
 const SYSTEM_BASE_TOKENS = 10400
@@ -146,6 +146,7 @@ export async function discoverProjectCwd(sessionDir: string): Promise<string | n
     files = (await readdir(sessionDir)).filter(f => f.endsWith('.jsonl'))
   } catch { return null }
   if (files.length === 0) return null
+  noteRawSource('context-budget')
   const content = await readSessionFile(join(sessionDir, files[0]))
   if (content === null) return null
   for (const line of content.split('\n')) {

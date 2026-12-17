@@ -70,6 +70,21 @@ function notice(msg: string): void {
   process.stderr.write(`codeburn: ${msg}\n`)
 }
 
+/// A feature that reads session logs straight from disk, not from the notebook,
+/// names itself here once per read so a notebook-only run can count it as
+/// raw-source:<caller>. Nothing listens until a sink is set (the only-mode
+/// tripwire's noteRawSource), and a sink can never break the read.
+let rawSourceSink: ((caller: string) => void) | undefined
+
+export function setRawSourceSink(sink: ((caller: string) => void) | undefined): void {
+  rawSourceSink = sink
+}
+
+export function noteRawSource(caller: string): void {
+  if (!rawSourceSink) return
+  try { rawSourceSink(caller) } catch { /* counting only */ }
+}
+
 export async function readSessionFile(
   filePath: string,
   encoding: BufferEncoding = 'utf-8'
