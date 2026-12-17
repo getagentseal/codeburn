@@ -1360,11 +1360,13 @@ async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture)
   await loadPricing()
   const range = statusSelection(opts).periodInfo.range
   const today = getDateRange('today').range
+  // A Claude turn running past the end of a past range is split at that end by its turns, not by day facts.
+  const claudeRead = !opts.provider || opts.provider === 'all' || opts.provider === 'claude'
   const turnless = opts.format === 'menubar-json' && opts.timeline === false && readsArchive(opts.provider)
     && !opts.claudeConfigSource && !opts.days && !opts.project.length && !opts.exclude.length
-    && range.end <= today.end && !(opts.provider === 'claude' && range.end < today.start)
+    && range.end <= today.end && !(claudeRead && range.end < today.start)
   try {
-    const result = await answerFromArchive(() => withArchiveRead(() => renderStatus(opts), turnless, range.end <= today.end))
+    const result = await answerFromArchive(() => withArchiveRead(() => renderStatus(opts), turnless, range.end <= today.end && !(claudeRead && range.end < today.start)))
     await rescueGoneTools(result.toolPaths)
     if (shadow) shadow.read = result
   } catch (error) {
