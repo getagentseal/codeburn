@@ -2,7 +2,7 @@ import { existsSync, statSync, watch, type FSWatcher } from 'fs'
 import { readFile, stat } from 'fs/promises'
 import { join } from 'path'
 import { createHash } from 'crypto'
-import { execFile, spawn, type ChildProcess } from 'child_process'
+import { spawn, type ChildProcess } from 'child_process'
 import { constants, setPriority } from 'os'
 import { createInterface } from 'readline'
 import { getHeapStatistics } from 'v8'
@@ -514,13 +514,19 @@ function currentDayOnly(args: string[], now: Date = new Date()): boolean {
 /// this process, or turns (config, day list) in the archive child. The current
 /// day alone (`--period today` or its default, `--day` or `--days` naming only
 /// today) stays on the normal path, which answers it warm in a quarter of the
-/// archive's time with equal numbers. Every other status shape (terminal, json,
+/// archive's time with equal numbers; only while that path has nothing loaded
+/// for today does the helper answer it from the archive (`coldToday`). Every other status shape (terminal, json,
 /// timeline, optimize, other providers, project filters, --from/--to,
 /// yesterday, combined details) is answered on the normal path too. Nothing
 /// outside `serve` reads the archive in this release: one-shot commands
 /// (status, report, models, sessions, export, ...) build their program without
 /// a shadow capture, and `web`, `mcp`, `share` and the status snapshot call the
 /// aggregators directly.
+/// A current-day request the archive may answer while the normal path has nothing loaded for today.
+export function todayFromArchive(args: string[]): boolean {
+  return args[0] === 'status' && provenShape(args) && currentDayOnly(args)
+}
+
 export function serveRoute(args: string[]): 'archive-in-process' | 'archive-child' | 'normal' | 'other' {
   if (args[0] !== 'status') return 'other'
   if (!provenShape(args) || currentDayOnly(args)) return 'normal'
@@ -981,11 +987,9 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const archiveChange = archiveChangeNumber()
   let closing = false
   let queue: Promise<void> = Promise.resolve()
-  // Periods this helper has answered on the normal path. They never read the archive again.
-  const normalPeriods = new Set<string>()
-  const normalJobs = new Set<string>()
-  let normalChild: ChildProcess | undefined
-  const takeoverDelayMs = Number(readServeOption(process.argv.slice(2), '--takeover-delay') ?? DEFAULT_FILL_DELAY_MS)
+  // Progressive cold start (#1110). Ids of requests received but not yet
+  // answered, so work that holds the queue can heartbeat them.
+  const awaiting = new Set<string | number>()
   // Each copy of the history lives in a child with its own heap. The normal-path
   // computation and the sampler take turns, after any archive answer in flight.
   let heavy: Promise<unknown> = Promise.resolve()
@@ -999,6 +1003,40 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     return turn
   }
   const sampler = readSampler(archiveChange, exclusive)
+  // Today stays on the normal path. Only while that path has nothing loaded for today (no session cache complete
+  // for it) does the archive answer it, and a low-priority one-shot child loads today on the normal path meanwhile.
+  // Once the session cache covers today, today goes back to the normal path for the life of this helper.
+  let todayWarm = false
+  let todayLoader: ChildProcess | undefined
+  let todayLoadStarted = false
+  const coldToday = async (args: string[]): Promise<boolean> => {
+    if (todayWarm || !shadow.readEnabled || shadow.readFallback || !todayFromArchive(args)) return false
+    const { isCacheCompleteOnDisk } = await import('./session-cache.js')
+    const midnight = new Date()
+    midnight.setHours(0, 0, 0, 0)
+    todayWarm = await isCacheCompleteOnDisk(readServeOption(args, '--provider'), midnight.getTime())
+    return !todayWarm
+  }
+  const loadToday = (args: string[]): void => {
+    // One load per helper: a failing one is not retried on every poll, and the archive keeps answering today.
+    if (todayLoadStarted || todayWarm || closing) return
+    todayLoadStarted = true
+    const cli = process.argv[1]!
+    const loader = cli.endsWith('.ts') ? ['--import', 'tsx'] : []
+    void exclusive(() => new Promise<void>(resolve => {
+      if (closing) return resolve()
+      const child = todayLoader = spawn(process.execPath, [...loader, cli, ...args], { stdio: 'ignore' })
+      child.once('error', () => resolve())
+      child.once('exit', code => {
+        // The load wrote today's session cache, which the normal path in this helper reads from here on.
+        if (code === 0) todayWarm = true
+        resolve()
+      })
+      if (child.pid) {
+        try { setPriority(child.pid, constants.priority.PRIORITY_LOW) } catch { /* unsupported */ }
+      }
+    })).finally(() => { todayLoader = undefined })
+  }
   const answers = archiveAnswerer()
   const fallback = fallbackMaintenance(shadow, run => { queue = queue.then(run) })
   let checkedChange: number | undefined | null = null
@@ -1158,6 +1196,23 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     await checkArchiveReadiness(config)
   }
   write({ ready: true, pid: process.pid })
+  // After a reboot the archive is out of the OS cache; one pass over it spares the first archive answer its
+  // scattered reads. It waits for the first answer, usually today's from the normal path, so the two do not
+  // compete for the disk, or a second when nothing is asked. Then, between requests, the archive is opened and
+  // every log looked at once, so the first archive answer finds that done.
+  let warmStarted = false
+  const startWarm = () => {
+    if (warmStarted || !shadow.readEnabled) return
+    warmStarted = true
+    void import('./archive/warm.js').then(({ warmFile }) => warmFile(archivePath(), { onlyIfCold: true }))
+    queue = queue.then(async () => {
+      if (closing || awaiting.size || !shadow.readEnabled || shadow.readFallback) return
+      const started = Date.now()
+      const ready = await import('./parser.js').then(({ prepareArchiveSetup }) => prepareArchiveSetup())
+      if (process.env['CODEBURN_VERBOSE'] === '1') process.stderr.write(`codeburn: archive setup ready=${ready} ms=${Date.now() - started}\n`)
+    }).catch(() => {})
+  }
+  setTimeout(startWarm, 1000).unref()
   if (shadow.readFallback) scheduleArchiveReadiness()
   const startupShadowTimer = shadow.enabled ? setTimeout(() => refreshShadow(), 100).unref() : undefined
 
@@ -1213,9 +1268,6 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     return applied
   })
 
-  // Progressive cold start (#1110). Ids of requests received but not yet
-  // answered, so work that holds the queue can heartbeat them.
-  const awaiting = new Set<string | number>()
   const beat = (progress: string): void => {
     for (const id of awaiting) write({ id, progress })
   }
@@ -1335,39 +1387,6 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     fillTimer.unref?.()
   }
 
-  // An archive answer fills the gap until the normal path has its own. That
-  // computation runs as a one-shot child at low priority after the opening
-  // burst, and its answer enters the memo between requests like any normal one.
-  const computeNormally = (args: string[], key: string): void => {
-    if (normalPeriods.has(key) || normalJobs.has(key) || closing) return
-    normalJobs.add(key)
-    void new Promise(resolve => setTimeout(resolve, takeoverDelayMs).unref())
-      .then(() => exclusive(() => new Promise<void>(resolve => {
-        if (closing) return resolve()
-        const startedAt = Date.now()
-        const cli = process.argv[1]!
-        const loader = cli.endsWith('.ts') ? ['--import', 'tsx'] : []
-        const child = normalChild = execFile(process.execPath, [...loader, cli, ...args], {
-          maxBuffer: 64 * 1024 * 1024,
-        }, (error, stdout) => {
-          normalChild = undefined
-          if (error || closing) return resolve()
-          queue = queue.then(async () => {
-            const fingerprint = await getConfigFingerprint()
-            if (fingerprint === null || closing) return
-            const entry = createOutputMemoEntry(startedAt, Date.now(), stdout, fingerprint, { n: ++generationCounter, at: new Date().toISOString() })
-            entry.fallback = { reason: 'normal-path' }
-            outputMemo.set(key, entry)
-            normalPeriods.add(key)
-          }).finally(resolve)
-        })
-        if (child.pid) {
-          try { setPriority(child.pid, constants.priority.PRIORITY_LOW) } catch { /* unsupported */ }
-        }
-      })))
-      .finally(() => { normalJobs.delete(key) })
-  }
-
   // The menu bar's period switches, answered ahead from the archive while idle:
   // the request the client sent with only its period swapped. Not while the
   // client is only polling the same few argv: then nobody is switching. A today
@@ -1428,17 +1447,10 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       const memoKey = outputMemoKey(request.args)
       const memoHit = outputMemo.get(memoKey)
       // Day facts answer as fast as a warm session cache, so the archive answers whenever it is current.
-      const route = serveRoute(request.args)
+      const fromArchiveToday = !silent && serveRoute(request.args) === 'normal' && await coldToday(request.args)
+      const route = fromArchiveToday ? turnlessShape(request.args) ? 'archive-in-process' : 'archive-child' : serveRoute(request.args)
       const turnless = route === 'archive-in-process'
-      if (shadow.readEnabled && route === 'archive-child' && !normalPeriods.has(memoKey)) {
-        // A session cache complete for the request answers as fast as the archive, without a second copy of the history.
-        const { isCacheCompleteOnDisk } = await import('./session-cache.js')
-        let since: number | undefined
-        const custom = ['--day', '--from', '--to', '--days'].some(flag => readServeOption(request.args, flag) !== undefined)
-        try { since = custom ? undefined : getDateRange(readServeOption(request.args, '--period') ?? 'today').range.start.getTime() } catch { since = undefined }
-        if (await isCacheCompleteOnDisk(readServeOption(request.args, '--provider'), since)) normalPeriods.add(memoKey)
-      }
-      shadow.normal = shadow.readEnabled && (route === 'normal' || (route === 'archive-child' && normalPeriods.has(memoKey)))
+      shadow.normal = shadow.readEnabled && route === 'normal'
       const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback && !shadow.normal
       if (reading) await watcherSetup
       const change = reading ? archiveChange() : undefined
@@ -1450,15 +1462,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         && Math.abs((Date.now() - memoHit.createdAt) - (performance.now() - memoHit.createdMono)) <= MEMO_SUSPEND_SLACK_MS
         && (memoHit.archive?.poll === poller.current() || rootReuseValidation?.(memoHit.validatedFrom) === 'clean')
         && (!shadow.readFallback || !memoHit.archive)
+        && (!shadow.normal || !memoHit.archive)
         && (!reading || (memoHit.archive && memoHit.archive.change === change && unchangedTails(memoHit.archive.read)))
       ) {
         reply(request, memoHit.output, memoHit.generation, memoHit.fallback ?? memoHit.archive?.read, memoHit.archive?.change, true)
         refreshShadow(memoHit.shadowSample)
-        return
-      }
-      // A second copy of the history would sit beside the one the normal path is building.
-      if (reading && normalChild && memoHit?.archive && memoHit.configFingerprint === configFingerprint) {
-        reply(request, memoHit.output, memoHit.generation, memoHit.archive.read, memoHit.archive.change, true)
         return
       }
       // Progressive cold start (#1110): on a cold cache the menubar payload is
@@ -1564,10 +1572,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
             if (oldest) outputMemo.delete(oldest[0])
           }
-          if (shadow.read && 'version' in shadow.read && !silent && !turnless) computeNormally(request.args, memoKey)
+          const archiveAnswered = !!shadow.read && 'version' in shadow.read
           reply(request, output, generation, shadow.read, change)
           shadow.read = undefined
           servedSample = shadow.sample
+          if (fromArchiveToday && archiveAnswered) loadToday(request.args)
           if (deferredFiles > 0 && !silent) scheduleBackgroundFill(request.args)
         }
         else write({ id: request.id, ok: false, error: `exit ${code}`, output })
@@ -1601,6 +1610,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         return
       }
       await handle(request)
+      startWarm()
     }).finally(() => {
       if (waitingId !== null) awaiting.delete(waitingId)
     })
@@ -1619,7 +1629,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   } finally {
     closing = true
     clearInterval(recycleTimer)
-    normalChild?.kill()
+    todayLoader?.kill()
     answers.stop()
     clearTimeout(archiveReadinessTimer)
     archiveReadinessTimer = undefined

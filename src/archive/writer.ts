@@ -41,6 +41,48 @@ function pricesOnly(stored: unknown, current: unknown[]) {
     && parts.every((part, index) => index === PRICES || part === current[index])
 }
 
+// Frames are visited first so the partial version index finds the few older ones.
+export const olderSourcesSql = `SELECT DISTINCT s.path FROM frames f CROSS JOIN sources s ON s.id=f.source_id
+  WHERE s.provider=$provider AND f.superseded=0 AND f.filter_version<$version`
+
+// The unary plus keeps SQLite from checking each id against the status rows themselves.
+export const missingStatusSql = `SELECT 1 FROM sources
+  WHERE provider='claude' AND id NOT IN (SELECT +source_id FROM status_sources) LIMIT 1`
+
+// Translator states are large and a step needs only those of the logs it reads; the rest of a row comes from an index.
+export const sourcesSql = 'SELECT id, provider, path, ordinal, cursor FROM sources WHERE provider=$provider'
+export const statelessSql = 'SELECT 1 FROM sources WHERE provider=$provider AND translator_state IS NULL LIMIT 1'
+
+function withLazyState(row: SourceRow, load: () => string | null): SourceRow {
+  let state: string | null | undefined
+  Object.defineProperty(row, 'translator_state', {
+    enumerable: true, configurable: true,
+    get: () => state === undefined ? (state = load() ?? null) : state,
+    set: (value: string | null) => { state = value },
+  })
+  return row
+}
+
+// Each account's first and last call through the account index: a few pages, where grouping read every call.
+export const accountsSql = `
+  WITH RECURSIVE seen(account) AS (
+    SELECT min(account) FROM calls WHERE account IS NOT NULL
+    UNION ALL
+    SELECT (SELECT min(account) FROM calls WHERE account > seen.account) FROM seen WHERE seen.account IS NOT NULL
+  )
+  INSERT INTO accounts (account, email, first_seen, last_seen)
+  SELECT account, (SELECT value FROM json_each($emails) WHERE key=account),
+    (SELECT min(timestamp) FROM calls c WHERE c.account=seen.account),
+    (SELECT max(timestamp) FROM calls c WHERE c.account=seen.account)
+  FROM seen WHERE account IS NOT NULL
+  ON CONFLICT(account) DO UPDATE SET email=coalesce(excluded.email, accounts.email),
+    first_seen=excluded.first_seen, last_seen=excluded.last_seen`
+
+/** An email learned once is kept after the account signs out. */
+export function updateAccounts(db: DatabaseSync, emails: Map<string, string>) {
+  db.prepare(accountsSql).run({ emails: JSON.stringify(Object.fromEntries(emails)) })
+}
+
 export class ArchiveWriter {
   private readonly stepStartedAt = new Date().toISOString()
   readonly sources = new Map<string, KnownSource>()
@@ -72,14 +114,13 @@ export class ArchiveWriter {
       this.rowsWritten.state = Number(created)
       this.rowsWritten.frame_file = Number(created)
       const state = db.prepare('SELECT derivation_key, derivation_parts, unpriceable_calls FROM state WHERE provider=$provider').get({ provider: adapter.provider })
-      let missingState = false
-      for (const row of rows(this.db.prepare('SELECT * FROM sources WHERE provider=$provider'), { provider: adapter.provider })) {
-        this.sources.set(String(row.path), row as SourceRow)
+      const stateOf = db.prepare('SELECT translator_state FROM sources WHERE id=$id')
+      for (const row of rows(this.db.prepare(sourcesSql), { provider: adapter.provider })) {
+        this.sources.set(String(row.path), withLazyState(row as SourceRow, () => stateOf.get({ id: row.id })?.translator_state as string | null))
         this.ranked.set(Number(row.id), Number(row.ordinal))
-        missingState ||= row.translator_state === null
       }
-      const older = db.prepare(`SELECT DISTINCT s.path FROM frames f JOIN sources s ON s.id=f.source_id
-        WHERE s.provider=$provider AND f.superseded=0 AND f.filter_version<$version`)
+      const missingState = !!db.prepare(statelessSql).get({ provider: adapter.provider })
+      const older = db.prepare(olderSourcesSql)
       for (const row of rows(older, { provider: adapter.provider, version: adapter.filterVersion })) this.sources.get(String(row.path))!.older = true
       const stale = this.sources.size > 0 && state?.derivation_key !== this.key
       // Only Claude calls are priced from columns the archive stores, and only once every stored call was shown to price back.
@@ -261,8 +302,7 @@ export class ArchiveWriter {
       const value = placed.get(source.id)!
       if (source.ordinal !== value) rank.run({ ordinal: value, id: source.id })
     }
-    const backfill = this.adapter.provider === 'claude' && this.db.prepare(`SELECT 1 FROM sources
-      WHERE provider='claude' AND id NOT IN (SELECT source_id FROM status_sources) LIMIT 1`).get()
+    const backfill = this.adapter.provider === 'claude' && this.db.prepare(missingStatusSql).get()
     const compact = new Map<string, Coverage>()
     for (const value of pending.values()) {
       const direction = value.affectedFrom ? 'from' : value.affectedThrough ? 'through' : 'unknown'
@@ -312,14 +352,7 @@ export class ArchiveWriter {
       from: value.affectedFrom, through: value.affectedThrough, reason: value.reason })
     this.rowsWritten.source_coverage = compact.size
     this.rowsWritten.state = Number(result.changes)
-    // An email learned once is kept after the account signs out.
-    this.db.prepare(`
-      INSERT INTO accounts (account, email, first_seen, last_seen)
-      SELECT account, (SELECT value FROM json_each($emails) WHERE key=account), min(timestamp), max(timestamp)
-      FROM calls WHERE account IS NOT NULL GROUP BY account
-      ON CONFLICT(account) DO UPDATE SET email=coalesce(excluded.email, accounts.email),
-        first_seen=excluded.first_seen, last_seen=excluded.last_seen
-    `).run({ emails: JSON.stringify(Object.fromEntries(emails)) })
+    updateAccounts(this.db, emails)
     this.file.flush()
     // Even an unchanged scan advances the shadow boundary without changing logical row counts.
     this.db.prepare(`UPDATE state SET step_started_at=$started, step_completed_at=$completed

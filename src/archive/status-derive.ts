@@ -152,6 +152,9 @@ export function statusProjector(db: DatabaseSync) {
   }
 }
 
+export const changedStatusSql = `SELECT id, path, cursor FROM sources WHERE provider='claude' AND (id IN (SELECT id FROM written_sources)
+  OR id IN (SELECT id FROM changed_owners) OR id NOT IN (SELECT +source_id FROM status_sources))`
+
 export async function deriveStatus(db: DatabaseSync, counts: Record<string, number>, fresh: boolean,
   frameLines: (frame: Pick<FrameRow, 'compression' | 'file_offset' | 'file_bytes'>) => string[]) {
   const frames = db.prepare(`SELECT status, compression, start, end, filter_version, file_offset, file_bytes FROM frames
@@ -203,9 +206,7 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
     return { metadata, turns, first, carry, entries, resume: openInputs(entries, input.toolResultMeta) }
   }
 
-  const changed = fresh ? '' : `AND (id IN (SELECT id FROM written_sources)
-    OR id IN (SELECT id FROM changed_owners) OR id NOT IN (SELECT source_id FROM status_sources))`
-  for (const row of db.prepare(`SELECT id, path, cursor FROM sources WHERE provider='claude' ${changed}`).all()) {
+  for (const row of db.prepare(fresh ? `SELECT id, path, cursor FROM sources WHERE provider='claude'` : changedStatusSql).all()) {
     const id = Number(row.id)
     const stored = checkpoint && checkpoint.get({ id })
     const previous: SourceStatus | undefined = stored && stored.metadata ? JSON.parse(String(stored.metadata)) : undefined

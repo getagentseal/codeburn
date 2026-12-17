@@ -18,7 +18,7 @@ const file = archiveFixture()
 const shape = ['status', '--provider', 'all', '--format', 'menubar-json', '--no-timeline', '--no-optimize']
 /// The menu bar's covered shape, answered from day facts in the helper itself. Today alone stays on the normal path.
 const covered = [...shape, '--period', 'week']
-/// A proven shape that reads turns (a day list), so the archive answers it in a child and a warm session cache takes it over.
+/// A proven shape that reads turns (a day list), so the archive answers it in a child, as it does every proven shape.
 const turns = [...shape, '--days', [1, 0].map(back => new Date(Date.now() - back * 86400_000).toLocaleDateString('sv')).join(',')]
 
 function startHelper(preload: string, options: string[] = [], args = covered, env: NodeJS.ProcessEnv = {}) {
@@ -227,10 +227,12 @@ it.each(['off', 'old schema', 'stale key', 'new prices'])(
       await vi.waitFor(() => expect(readShadowStatus().read.fallbacksByReason[reason]).toBeGreaterThan(0))
       expect(readShadowStatus().read).toMatchObject({ answered: 0, sampled: 0, failed: 0 })
       build()
-      expect((await request()).calls).toBe(2)
-      // The fallback left a warm session cache, so the normal path keeps answering after the repair.
-      await vi.waitFor(() => expect(readShadowStatus().read.fallbacksByReason['normal-path']).toBeGreaterThan(0))
-      expect(readShadowStatus().read).toMatchObject({ answered: 0, sampled: 0, failed: 0 })
+      // The repaired archive answers again, though the fallback left a warm session cache.
+      await vi.waitFor(async () => {
+        expect((await request()).calls).toBe(2)
+        expect(readShadowStatus().read.answered).toBeGreaterThan(0)
+      }, { timeout: 10_000 })
+      expect(readShadowStatus().read.fallbacksByReason['normal-path'] ?? 0).toBe(0)
     } finally {
       await helper.close()
     }
@@ -296,27 +298,24 @@ it('reuses the converged background fill during fallback and counts only deliver
   expect(readShadowStatus().read).toMatchObject({ answered: 0, sampled: 0, fallbacksByReason: { 'archive-missing': 2 } })
 })
 
-it('answers a cold period from the archive, then hands it to the normal path for good', async () => {
+// The real-data matrix proves day lists and config sources equal, so like the other proven shapes they stay on the
+// archive: no normal-path child takes them over and a second copy of the history is never loaded beside it.
+it('keeps answering a turn-reading period from the archive, never handing it to the normal path', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
   await buildArchive()
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
-  const helper = startHelper('', [], turns)
+  const helper = startHelper('', ['--takeover-delay', '10'], turns)
   const { request, next } = helper
-  const normal = () => archive('shadow').read?.fallbacksByReason?.['normal-path'] ?? 0
-  let answered = 0
   try {
     expect(await next()).toMatchObject({ ready: true })
     expect((await request()).calls).toBe(1)
-    for (let tries = 0; tries < 30 && !normal(); tries++) {
+    for (let tries = 0; tries < 6; tries++) {
       await new Promise(resolve => setTimeout(resolve, 500))
       expect((await request()).calls).toBe(1)
     }
-    answered = archive('shadow').read.answered
-    expect(answered).toBeGreaterThan(0)
-    expect(normal()).toBeGreaterThan(0)
     appendFileSync(file(), jsonl(reply('second', 2, now)))
     await buildArchive()
     let after = await request()
@@ -328,7 +327,8 @@ it('answers a cold period from the archive, then hands it to the normal path for
   } finally {
     await helper.close()
   }
-  expect(archive('shadow').read.answered).toBe(answered)
+  expect(archive('shadow').read.answered).toBeGreaterThan(1)
+  expect(archive('shadow').read.fallbacksByReason?.['normal-path'] ?? 0).toBe(0)
 })
 
 it('reads answers that need turns in a child process, never in the helper', async () => {
@@ -358,7 +358,7 @@ it('reads answers that need turns in a child process, never in the helper', asyn
   expect(readFileSync(readers, 'utf8')).toMatch(/^(child )+$/)
 })
 
-it('answers a turn-reading request the normal way from a warm session cache without starting an archive answer', async () => {
+it('answers a turn-reading request from the archive even when the session cache is warm', async () => {
   const now = new Date().toISOString()
   writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
   await buildArchive()
@@ -367,15 +367,7 @@ it('answers a turn-reading request the normal way from a warm session cache with
   const config = getConfigFilePath()
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
-  const readers = join(process.env.HOME!, 'readers')
-  writeFileSync(readers, '')
-  const helper = startHelper(`
-    const prepare = sqlite.DatabaseSync.prototype.prepare
-    sqlite.DatabaseSync.prototype.prepare = function (sql, ...rest) {
-      if (sql.includes('status_days') && !sql.includes('INSERT')) appendFileSync(${JSON.stringify(readers)}, 'read ')
-      return prepare.call(this, sql, ...rest)
-    }
-  `, ['--takeover-delay', '10'], turns)
+  const helper = startHelper('', ['--takeover-delay', '10'], turns)
   try {
     expect(await helper.next()).toMatchObject({ ready: true })
     expect((await helper.request()).calls).toBe(1)
@@ -384,6 +376,58 @@ it('answers a turn-reading request the normal way from a warm session cache with
   } finally {
     await helper.close()
   }
-  expect(readFileSync(readers, 'utf8')).toBe('')
+  expect(archive('shadow').read.answered).toBe(2)
+  expect(archive('shadow').read.fallbacksByReason?.['normal-path'] ?? 0).toBe(0)
+})
+
+const today = [...shape, '--period', 'today']
+
+// Today stays on the normal path, except when the old path has nothing loaded for it yet: then the archive
+// answers while the normal path loads today in the background, and today goes back to it once that is done.
+it('answers today from the archive only while the old path is cold, and hands today back once it has loaded', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
+  await buildArchive()
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+  const helper = startHelper('', [], today)
+  const normal = () => archive('shadow').read?.fallbacksByReason?.['normal-path'] ?? 0
+  try {
+    expect(await helper.next()).toMatchObject({ ready: true })
+    const first = await helper.request()
+    expect(first.calls).toBe(1)
+    expect(first.queries).not.toBe('')
+    expect(archive('shadow').read.answered).toBe(1)
+    expect(normal()).toBe(0)
+    await vi.waitFor(async () => {
+      expect((await helper.request()).calls).toBe(1)
+      expect(normal()).toBeGreaterThan(0)
+    }, { timeout: 20_000, interval: 300 })
+    const answered = archive('shadow').read.answered
+    expect((await helper.request()).queries).toBe('')
+    expect(archive('shadow').read.answered).toBe(answered)
+  } finally {
+    await helper.close()
+  }
+}, 60_000)
+
+it('answers today on the normal path when the old path is already warm', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
+  await buildArchive()
+  const warm = cli(...today)
+  expect(warm.status, warm.stderr).toBe(0)
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+  const helper = startHelper('', [], today)
+  try {
+    expect(await helper.next()).toMatchObject({ ready: true })
+    expect((await helper.request()).calls).toBe(1)
+    expect((await helper.request()).calls).toBe(1)
+  } finally {
+    await helper.close()
+  }
   expect(archive('shadow').read).toMatchObject({ answered: 0, fallbacksByReason: { 'normal-path': 2 } })
 })
