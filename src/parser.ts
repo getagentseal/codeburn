@@ -13,7 +13,7 @@ import { normalizeContentBlocks, flatSlice, flatString } from './content-utils.j
 import { estimateTokensFromChars } from './token-estimate.js'
 import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider, safeDiscoverSessions } from './providers/index.js'
 import { CLI_TOOL_NAMES, copilotChatStorageKey } from './providers/copilot.js'
-import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
+import { evictCachedCodexResults, flushCodexCache, getCachedCodexProject, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
 import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, resetAntigravitySideData, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
 import { markSeenUsage } from './providers/session-message.js'
@@ -4275,10 +4275,12 @@ export async function parseProviderSources(
         stubServed.add(path)
         continue
       }
+      // Codex calls carry no project: discovery names it, and keeps it in the
+      // codex cache's project index.
       servedSources.push({
         provider: providerName,
         path,
-        project: cached.turns[0]?.calls[0]?.project ?? providerName,
+        project: cached.turns[0]?.calls[0]?.project ?? (providerName === 'codex' ? await getCachedCodexProject(path) : null) ?? providerName,
       })
       allDiscoveredFiles.add(path)
       unchangedSources.push({ source: servedSources[servedSources.length - 1]!, cached })
