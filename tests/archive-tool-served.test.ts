@@ -76,6 +76,7 @@ async function load(tool: string) {
     ...await import('../src/archive/build.js'),
     ...await import('../src/archive/database.js'),
     ...await import('../src/archive/tool-status.js'),
+    ...await import('../src/archive/status.js'),
     ...await import('../src/cursor-import.js'),
     ...await import('../src/shadow/memo.js'),
     ...await import('../src/archive/tools.js'),
@@ -286,6 +287,16 @@ for (const tool of ['cursor', 'cursor-agent', 'grokbot'] as const) {
     expect(m.unchangedTails(later)).toBe(false)
   }, 240_000)
 }
+
+// A served tool's stored entries are held between reads like Claude's sums, and let go with them.
+it('qwen: releasing the archive sums lets go of the held tool entries', async () => {
+  const { m, now } = await logs('qwen')
+  await build(m, 'qwen', now)
+  await archiveRead(m, 'qwen', now)
+  expect(m.archiveMemory().tools).toBe(1)
+  m.releaseArchiveSums()
+  expect(m.archiveMemory().tools).toBe(0)
+}, 240_000)
 
 // A session read again after it grew replaces its stored copy: one live copy per entry, so a step decodes one copy
 // and the frame file holds, once compacted, what a fresh archive of the grown session holds.

@@ -45,7 +45,7 @@ it('keeps sums but no detail rows or tool inventories between reads, for the 12 
     expect((await read(3))?.mcpInventory).toEqual(['mcp__srv__lookup'])
   }
   expect(settledSumsBuilt() - built, 'the period read most often is never started over').toBe(14)
-  expect(archiveMemory()).toEqual({ periods: 12, detailRows: 0, inventories: 0, decodedSources: 1 })
+  expect(archiveMemory()).toEqual({ periods: 12, detailRows: 0, inventories: 0, decodedSources: 1, tools: 0 })
 })
 
 it('drops period sums and decoded turns after five idle minutes', async () => {

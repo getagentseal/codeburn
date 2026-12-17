@@ -149,6 +149,7 @@ export function releaseArchiveSums() {
   releaseDecodedTurns()
   releaseSettledSlices()
   sourceIndex = undefined
+  toolIndex = undefined
 }
 /// How often settled sums were started over, for tests of what a step recomputes.
 export const settledSumsBuilt = () => sumsBuilt
@@ -159,6 +160,7 @@ export function archiveMemory() {
     detailRows: [...sumsByPeriod.values()].filter(sums => 'turns' in sums).length,
     inventories: [...sourceIndex?.sources.values() ?? []].filter(source => source.metadata?.file?.mcpInventory?.length).length,
     decodedSources: decodedBySource.size,
+    tools: toolIndex?.held.size ?? 0,
   }
 }
 
