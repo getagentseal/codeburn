@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm, stat } from 'fs/promises'
+import { chmod, mkdtemp, mkdir, writeFile, rm, stat } from 'fs/promises'
 import { basename, join } from 'path'
 import { tmpdir } from 'os'
 import zlib from 'zlib'
@@ -1755,6 +1755,24 @@ describe('codex provider - fork replay masking against the parent rollout', () =
       call(CHILD, '01:30', { input: 700 }),
     ])
     expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([1_000, 500, 700])
+  })
+
+  it('drops the burst when the parent rollout exists but cannot be read', async () => {
+    const p = [call(PARENT, '00:01', { input: 1_000 })]
+    const parentPath = await rollout(PARENT, [sessionMeta({ session_id: PARENT }), ...p])
+    cumulative[CHILD] = { ...cumulative[PARENT] }
+    const childPath = await rollout(CHILD, [
+      sessionMeta({ session_id: CHILD, forked_from_id: PARENT, timestamp: at('01:00') }),
+      p[0]!.replace(at('00:01'), at('01:00.005')),
+      call(CHILD, '01:00.010', { input: 500 }),
+      call(CHILD, '01:30', { input: 700 }),
+    ])
+    await chmod(parentPath, 0o000)
+    try {
+      expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([700])
+    } finally {
+      await chmod(parentPath, 0o644)
+    }
   })
 
   it('counts the whole burst when the parent recorded no usage before the fork', async () => {

@@ -1,7 +1,8 @@
-import { stat } from 'fs/promises'
+import { constants } from 'fs'
+import { access, stat } from 'fs/promises'
 import { basename, dirname } from 'path'
 
-import { readSessionLines } from './fs-utils.js'
+import { MAX_STREAM_SESSION_FILE_BYTES, readSessionLines } from './fs-utils.js'
 import { findRawObjectField, getRawJsonStringFieldAtObject } from './codex-jsonl-fields.js'
 import { rolloutStem, walkRolloutFiles } from './launcher-homes.js'
 
@@ -224,11 +225,18 @@ export async function loadCodexParentReplayIndex(forkPath: string, parentId: str
   const path = home ? findRollout(home, parentId) : undefined
   if (path === forkPath) return null
   if (!path) return { usageIdentities: new Set(), nativeIdentities: new Set(), missing: true }
+  // The line reader skips what it cannot open or will not read and yields
+  // nothing, which would pass for a parent with no usage. A parent that is
+  // there but cannot be read now is unknown, not empty.
   let sig: string
   try {
     const st = await stat(path)
+    if (st.size > MAX_STREAM_SESSION_FILE_BYTES) return null
+    await access(path, constants.R_OK)
     sig = `${st.size}:${st.mtimeMs}`
-  } catch {
+  } catch (err) {
+    // Gone since the index was built: absent, as if never found.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { usageIdentities: new Set(), nativeIdentities: new Set(), missing: true }
     return null
   }
   let cached = parentReplayRecords.get(path)

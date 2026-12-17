@@ -109,7 +109,9 @@ import { isWslUncPath } from './wsl.js'
 // helper or fork that copied nothing has its first calls counted.
 // v33: the same for a child whose parent rollout is missing or recorded no
 // usage before the child started.
-export const CODEX_CACHE_VERSION = 33
+// v34: a parent that exists but cannot be read is unknown, not missing; v33
+// entries may hold a copied burst counted against such a parent.
+export const CODEX_CACHE_VERSION = 34
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`
