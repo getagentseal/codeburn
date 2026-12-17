@@ -1,10 +1,20 @@
+import { existsSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { deserialize } from 'node:v8'
 import { Worker } from 'node:worker_threads'
 import { snapshotPricingState } from '../models.js'
 import { adapters, defaultAdapter, type JsonlAdapter } from './adapter.js'
 import { batches, RESULT_BYTES, type Source, type Window } from './plan.js'
 import { readFrame, type ReadResult, type RetryResult } from './read.js'
+
+// The bundle has entry files at two depths: dist/main.js, and dist/archive/*.js or dist/shadow/*.js.
+// The worker sits in dist/archive, so the right relative path depends on which entry loaded this code.
+export function archiveWorkerUrl(base: string, exists: (path: string) => boolean = existsSync): URL {
+  const sameLevel = new URL('./archive/worker.js', base)
+  if (exists(fileURLToPath(sameLevel))) return sameLevel
+  return new URL('../archive/worker.js', base)
+}
 
 type WorkerReply = { kind: 'too-large' } | { data: Uint8Array }
 type WorkerState = { worker: Worker; pending?: (result: WorkerReply | Error) => void; error?: Error; close: () => void }
@@ -18,7 +28,7 @@ function startWorker(provider: string): Worker {
       eval: true, ...options,
     })
   }
-  return new Worker(new URL('../archive/worker.js', import.meta.url), options)
+  return new Worker(archiveWorkerUrl(import.meta.url), options)
 }
 
 function monitor(worker: Worker): WorkerState {
