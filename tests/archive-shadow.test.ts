@@ -245,6 +245,24 @@ it('records a build and reserves the next while another process reads the status
   await done
 })
 
+it('reads the status after another process finishes writing it, not an empty one', async () => {
+  const build = { time: '2020-01-01T00:00:00.000Z', seconds: 1, filesRead: 1, complete: true }
+  recordBuild(build)
+  const path = join(dirname(archivePath()), 'shadow.sqlite')
+  const writer = spawn(process.execPath, ['-e', `
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(${JSON.stringify(path)})
+    db.exec('BEGIN EXCLUSIVE')
+    console.log('held')
+    setTimeout(() => { db.exec('COMMIT'); db.close() }, 400)
+  `])
+  const exited = once(writer, 'exit')
+  await once(writer.stdout!, 'data')
+  const status = readShadowStatus()
+  await exited
+  expect(status).toMatchObject({ lastBuild: build, incomplete: false })
+})
+
 it('retains aggregate mismatches while a contended diagnostic writer abandons its tail once', () => {
   seed([first.date])
   compareStatus({ ...range, productDays: [{ ...first, calls: 2 }] })

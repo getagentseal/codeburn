@@ -249,7 +249,11 @@ export function readShadowStatus(): Omit<ShadowStatus, 'startedAt' | 'startedBy'
   } else {
     try {
       const db = openSqlite(path, true)
-      try { status = readRow(db) } finally { db.close() }
+      // A build's start or result holds the file while it commits; reading then would see an empty status.
+      try {
+        db.exec(`PRAGMA busy_timeout = ${BUILD_WRITE_WAIT_MS}`)
+        status = readRow(db)
+      } finally { db.close() }
     } catch {
       status = { ...emptyStatus(), incomplete: true }
     }
