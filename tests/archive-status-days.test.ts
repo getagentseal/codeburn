@@ -46,6 +46,33 @@ it('reads back stored day names that join their parts with a NUL', async () => {
   expect(Object.keys(read.projects!)).toEqual(Object.keys(day.projects!))
 })
 
+it("reads only Claude's day rows, whatever other tools stored on the same days", async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('first', 50, now)))
+  const [day] = buildStatusDays(await parseAllSessions(undefined, 'claude'))
+  const { db } = openWriter(':memory:')
+  db.exec(`INSERT INTO sources (id, provider, path, ordinal, cursor) VALUES (1, 'claude', 'first', 0, '{}')`)
+  dayWriter(db, 'claude')(1, 0, [day])
+  const tool = dayWriter(db, 'qwen')
+  for (let id = 2; id < 52; id++) {
+    db.exec(`INSERT INTO sources (id, provider, path, ordinal, cursor) VALUES (${id}, 'qwen', 'qwen:entry:${id}', ${id}, '{}')`)
+    tool(id, 0, [day])
+  }
+  // Rows the read is handed, counted as SQLite gives them.
+  let handed = 0
+  const counting = new Proxy(db, { get: (target, key) => key !== 'prepare' ? Reflect.get(target, key).bind?.(target) ?? Reflect.get(target, key)
+    : (sql: string) => {
+      const statement = target.prepare(sql)
+      return new Proxy(statement, { get: (inner, name) => name !== 'iterate' ? Reflect.get(inner, name).bind(inner)
+        : function* (params: Record<string, string>) { for (const row of inner.iterate(params)) { handed++; yield row } } })
+    } })
+  const [read] = readStatusDays(counting, new Set([1]), new Map(), day.date, day.date)
+  const own = Number(db.prepare(`SELECT count(*) AS n FROM status_days WHERE provider='claude'`).get()!.n)
+  db.close()
+  expect(read).toEqual(day)
+  expect(handed).toBe(own)
+})
+
 it('reads a turn that crosses midnight once for both days it is stored under', async () => {
   const late = new Date()
   late.setDate(late.getDate() - 2)

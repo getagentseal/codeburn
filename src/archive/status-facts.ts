@@ -36,7 +36,8 @@ export function readStatusDays(
 ) {
   const sources = new Map<number, StatusDay[]>()
   // Node 22.15 cuts a TEXT value at its first NUL, and names join their parts with one.
-  const select = db.prepare(`SELECT *, CAST(name AS BLOB) AS name_bytes FROM status_days WHERE date BETWEEN $from AND $to
+  // The sources read are Claude's: other tools' rows on the same days stay in SQLite.
+  const select = db.prepare(`SELECT *, CAST(name AS BLOB) AS name_bytes FROM status_days WHERE date BETWEEN $from AND $to AND provider='claude'
     ORDER BY date, source_id, first_turn, dimension, position`)
   const one = db.prepare(`SELECT *, CAST(name AS BLOB) AS name_bytes FROM status_days WHERE source_id=$id AND date BETWEEN $from AND $to
     ORDER BY date, first_turn, dimension, position`)
