@@ -151,17 +151,34 @@ it('restarts after a catch-up child is killed', async () => {
   expect(children[0]?.kill).toHaveBeenCalledTimes(1)
 })
 
-it('bounds busy-child retries', async () => {
+it('retries a busy child with growing pauses for ten seconds, then every thirty, never waiting the step interval', async () => {
   scheduleBuild()
   await vi.advanceTimersByTimeAsync(0)
-  for (let attempt = 0; attempt < 5; attempt++) {
+  const busy = () => {
     children.at(-1)?.emit('message', 'busy')
     children.at(-1)?.emit('close', 0)
-    await vi.advanceTimersByTimeAsync(250)
   }
-  expect(children).toHaveLength(5)
+  for (const pause of [250, 500, 1000, 2000, 4000, 4000]) {
+    const launched = children.length
+    busy()
+    await vi.advanceTimersByTimeAsync(pause - 1)
+    expect(children).toHaveLength(launched)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(children).toHaveLength(launched + 1)
+  }
+  // Ten seconds of turns away: the next try waits thirty seconds, then the quick retries start over.
+  busy()
+  await vi.advanceTimersByTimeAsync(29_999)
+  expect(children).toHaveLength(7)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(children).toHaveLength(8)
+  busy()
+  await vi.advanceTimersByTimeAsync(250)
+  expect(children).toHaveLength(9)
+  // A step that ran waits the interval again.
+  closeBuild(true)
   await vi.advanceTimersByTimeAsync(60_000)
-  expect(children).toHaveLength(5)
+  expect(children).toHaveLength(9)
 })
 
 it('waits the configured step interval, five minutes by default', async () => {

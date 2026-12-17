@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { afterEach, expect, it, vi } from 'vitest'
+import { buildArchive } from '../src/archive/build.js'
 import { archivePath, openWriter, readSnapshot } from '../src/archive/database.js'
 import { verify } from '../src/archive/verify.js'
 import { getConfigFilePath } from '../src/config.js'
@@ -241,6 +242,25 @@ it('records a failed build and keeps answering requests', async () => {
   await request(['status', '--format', 'json'])
   expect(readShadowStatus().mismatches).toBe(0)
 })
+
+it('steps again soon after a held archive turned its steps away, well before the next interval', async () => {
+  writeFileSync(file(), jsonl(prompt('p'), reply('m')))
+  expect((await buildArchive()).complete).toBe(true)
+  configure(true)
+  // Another process holds the archive's write lock: each step child meets it and says busy.
+  const { db } = openWriter(archivePath())
+  try {
+    await helper()
+    // Past the four quick retries a step used to get; a Windows runner starts each child slowly.
+    await vi.waitFor(() => expect(buildTrace().match(/message "busy"/g)?.length ?? 0, diagnosis()).toBeGreaterThanOrEqual(5),
+      { timeout: 110_000 })
+  } finally {
+    db.exec('ROLLBACK')
+    db.close()
+  }
+  // The step interval is five minutes; a freed lock is stepped within a minute.
+  await vi.waitFor(() => expect(readShadowStatus().lastBuild, diagnosis()).toMatchObject({ complete: true }), { timeout: 50_000 })
+}, 200_000)
 
 it('shares a single build between two helpers and retains both comparisons', async () => {
   configure(true)
