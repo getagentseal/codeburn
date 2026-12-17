@@ -184,6 +184,10 @@ type CodexEntry = {
     /// against the known level vocabulary where it is bound to a call.
     effort?: string
     item?: Record<string, unknown>
+    /// web_search_call: what the call did (`search`, `open_page`, `find_in_page`).
+    action?: { type?: string }
+    /// configuration_update: a reasoning effort chosen mid-turn.
+    reasoning?: { effort?: unknown }
     invocation?: { server?: string; tool?: string }
     content?: Array<{ type?: string; text?: string }>
     info?: {
@@ -199,13 +203,20 @@ type CodexEntry = {
 type CodexNativeToolEvent = {
   tool: 'WebSearch' | 'ToolSearch' | 'ImageGeneration'
   identity?: string
+  /// A web search that ran a query. Opening or reading a page is tool use
+  /// but not a search, so it is not priced per search.
+  search?: true
 }
 
 type CodexPendingNativeToolEvent = {
   tool: CodexNativeToolEvent['tool']
   toolIndex: number
   sequenceIndex: number
+  search?: true
 }
+
+const isSearchAction = (action: unknown): boolean =>
+  !!action && typeof action === 'object' && (action as Record<string, unknown>)['type'] === 'search'
 
 function nativeToolEvent(entry: CodexEntry): CodexNativeToolEvent | null {
   const payload = entry.payload
@@ -213,6 +224,7 @@ function nativeToolEvent(entry: CodexEntry): CodexNativeToolEvent | null {
 
   let tool: CodexNativeToolEvent['tool'] | null = null
   let identity: string | undefined
+  let search = false
   if (entry.type === 'response_item') {
     if (payload.type === 'web_search_call') tool = 'WebSearch'
     else if (payload.type === 'tool_search_call') tool = 'ToolSearch'
@@ -223,16 +235,18 @@ function nativeToolEvent(entry: CodexEntry): CodexNativeToolEvent | null {
       : typeof payload.call_id === 'string' && payload.call_id
         ? payload.call_id
         : undefined
+    search = tool === 'WebSearch' && isSearchAction(payload.action)
   } else if (entry.type === 'event_msg' && payload.type === 'item_completed') {
     const item = payload.item
     if (!item) return null
     if (item['type'] !== 'WebSearch' && !(item['type'] === 'Extension' && item['kind'] === 'web.search')) return null
     tool = 'WebSearch'
     identity = typeof item['id'] === 'string' && item['id'] ? item['id'] : undefined
+    search = isSearchAction(item['action'])
   }
 
   if (!tool) return null
-  return { tool, ...(identity ? { identity: codexReplayNativeToolIdentity(tool, identity) } : {}) }
+  return { tool, ...(identity ? { identity: codexReplayNativeToolIdentity(tool, identity) } : {}), ...(search ? { search: true as const } : {}) }
 }
 
 type CodexTokenUsage = {
@@ -610,6 +624,8 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   const isFileItem = compactItemType === 'FileChange'
   const itemIdWindow = isSearchItem || isFileItem ? getRawPayloadItemFieldWindow(line, 'id') : undefined
   const itemKindWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'kind') : undefined
+  const itemActionWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'action') : undefined
+  const compactItemAction = itemActionWindow ? getRawJsonStringField(itemActionWindow, 'type') : undefined
   const compactItemId = itemIdWindow ? getRawJsonStringField(itemIdWindow, 'id') : undefined
   const compactItemKind = itemKindWindow ? getRawJsonStringField(itemKindWindow, 'kind') : undefined
   // An MCP item's server and tool, and the first file a file change names,
@@ -624,6 +640,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       type: compactItemType,
       ...(compactItemId ? { id: compactItemId } : {}),
       ...(compactItemKind ? { kind: compactItemKind } : {}),
+      ...(compactItemAction ? { action: { type: compactItemAction } } : {}),
       ...(compactItemServer ? { server: compactItemServer } : {}),
       ...(compactItemTool ? { tool: compactItemTool } : {}),
       ...(changedFiles?.length ? { changes: Object.fromEntries(changedFiles.map(file => [file, {}])) } : {}),
@@ -634,6 +651,8 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   )
   const nativeIdWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'id') : undefined
   const nativeCallIdWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'call_id') : undefined
+  const nativeActionWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'action') : undefined
+  const compactAction = nativeActionWindow ? getRawJsonStringField(nativeActionWindow, 'type') : undefined
   const compactId = nativeIdWindow ? getRawJsonStringField(nativeIdWindow, 'id') : undefined
   const compactCallId = isNativeResponseTool
     ? nativeCallIdWindow ? getRawJsonStringField(nativeCallIdWindow, 'call_id') : undefined
@@ -666,6 +685,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
         : undefined,
       toolInput: type === 'response_item' && payloadType === 'custom_tool_call' ? compactToolInput(line) : undefined,
       item: compactItem,
+      ...(compactAction ? { action: { type: compactAction } } : {}),
       invocation,
       call_id: compactCallId,
       turn_id: getRawJsonStringField(pHead, 'turn_id'),
@@ -867,6 +887,8 @@ type CodexResumeState = {
   /// attribution after an append resume or a task-boundary checkpoint.
   pendingNativeToolEvents?: CodexPendingNativeToolEvent[]
   nativeToolEventIdentities?: string[]
+  /// Web searches not yet priced on a call. Optional so older states decode.
+  pendingWebSearches?: number
   /// Optional so a resume state written before skills attribution existed still
   /// decodes (isResumeState does not require it); absent reads as "no skills".
   pendingSkills?: string[]
@@ -965,6 +987,7 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && Array.isArray(pendingToolSequence)
     && validPendingNativeToolEvents
     && (nativeToolEventIdentities === undefined || (Array.isArray(nativeToolEventIdentities) && nativeToolEventIdentities.every(id => typeof id === 'string')))
+    && (v['pendingWebSearches'] === undefined || (typeof v['pendingWebSearches'] === 'number' && Number.isInteger(v['pendingWebSearches']) && v['pendingWebSearches'] >= 0))
     && typeof v['pendingUserMessage'] === 'string'
     && (v['pendingEstChars'] === undefined || typeof v['pendingEstChars'] === 'number')
     && (v['legacyTurnId'] === undefined || typeof v['legacyTurnId'] === 'string')
@@ -1093,6 +1116,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         ? resume.state.pendingNativeToolEvents.map(event => ({ ...event }))
         : []
       const nativeToolEventIdentities = new Set(resume?.state.nativeToolEventIdentities ?? [])
+      // Searches since the last call, priced on the next one (or, written
+      // after a task's last call, on that call).
+      let pendingWebSearches = resume?.state.pendingWebSearches ?? 0
+      // Searches are priced only where the pricing source publishes a price
+      // for the call's model; elsewhere they stay tool use.
+      const pricedSearches = (pricingModel: string, searches: number): number =>
+        searches > 0 && getModelCosts(pricingModel)?.webSearchCostIsExplicit ? searches : 0
       let afterSearchItem = false
       let pendingSkills: string[] = resume?.state.pendingSkills ? [...resume.state.pendingSkills] : []
       // Attribution names already emitted from a `response_item` tool call.
@@ -1194,7 +1224,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const sequenceIndex = pendingToolSequence.length
         pendingTools.push(event.tool)
         pendingToolSequence.push([{ tool: event.tool }])
-        pendingNativeToolEvents.push({ tool: event.tool, toolIndex, sequenceIndex })
+        pendingNativeToolEvents.push({ tool: event.tool, toolIndex, sequenceIndex, ...(event.search ? { search: true as const } : {}) })
+        if (event.search) pendingWebSearches++
       }
       let pendingUserMessage = resume?.state.pendingUserMessage ?? ''
       let pendingEstChars = resume?.state.pendingEstChars ?? pendingUserMessage.length
@@ -1257,6 +1288,15 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       const attachPendingNativeToolEvents = (target: ParsedProviderCall | undefined): void => {
         if (!target || pendingNativeToolEvents.length === 0) return
         const ordered = [...pendingNativeToolEvents].sort((a, b) => a.sequenceIndex - b.sequenceIndex)
+        const searches = Math.min(pendingWebSearches, ordered.filter(event => event.search).length)
+        if (searches > 0) {
+          pendingWebSearches -= searches
+          const priced = pricedSearches(pricingModelAt(target.model, target.timestamp), searches)
+          if (priced > 0) {
+            target.webSearchRequests += priced
+            target.costUSD += calculateCost(pricingModelAt(target.model, target.timestamp), 0, 0, 0, 0, priced, target.speed, 0, 'codex')
+          }
+        }
         target.tools.push(...ordered.map(event => event.tool))
         target.toolSequence = [
           ...(target.toolSequence ?? []),
@@ -1295,6 +1335,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             pendingLocAdded += est.locAdded ?? 0
             pendingLocRemoved += est.locRemoved ?? 0
             pendingEditFailed += est.editFailed ?? 0
+            pendingWebSearches += est.webSearchRequests
           }
         }
         if (seenKeys.has(dedupKey)) return
@@ -1328,13 +1369,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         // #1616: a turn running under the priority service tier (Codex's Fast
         // speed setting) bills at the priority rates via the fast multiplier.
         const speed = speedForServiceTier(serviceTier)
+        const webSearchRequests = pricedSearches(pricingModel, pendingWebSearches)
         const costUSD = calculateCost(
           pricingModel,
           billedInputTokens,
           billableOutputTokens('codex', outputTokens, reasoningTokens),
           billedCacheWriteTokens,
           cachedInputTokens,
-          0,
+          webSearchRequests,
           speed,
           0,
           'codex',
@@ -1349,7 +1391,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           cacheReadInputTokens: cachedInputTokens,
           cachedInputTokens,
           reasoningTokens,
-          webSearchRequests: 0,
+          webSearchRequests,
           costUSD,
           tools: pendingTools,
           bashCommands: [],
@@ -1374,6 +1416,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         pendingTools = []
         pendingToolSequence = []
         pendingNativeToolEvents = []
+        pendingWebSearches = 0
         pendingSkills = []
         pendingUserMessage = ''
         pendingEstChars = 0
@@ -1588,6 +1631,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             pendingToolSequence: [...pendingToolSequence],
             pendingNativeToolEvents: pendingNativeToolEvents.map(event => ({ ...event })),
             nativeToolEventIdentities: [...nativeToolEventIdentities],
+            ...(pendingWebSearches > 0 ? { pendingWebSearches } : {}),
             pendingSkills: [...pendingSkills],
             pendingUserMessage,
             pendingEstChars,
@@ -1897,14 +1941,15 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             const timestamp = entry.timestamp ?? ''
             const dedupKey = `codex:${sessionId}:${timestamp}:est${estCounter++}`
 
-            if (seenKeys.has(dedupKey)) { pendingTools = []; pendingToolSequence = []; pendingNativeToolEvents = []; pendingSkills = []; pendingUserMessage = ''; pendingEstChars = 0; pendingOutputChars = 0; pendingLocAdded = 0; pendingLocRemoved = 0; pendingEditFailed = 0; continue }
+            if (seenKeys.has(dedupKey)) { pendingTools = []; pendingToolSequence = []; pendingNativeToolEvents = []; pendingWebSearches = 0; pendingSkills = []; pendingUserMessage = ''; pendingEstChars = 0; pendingOutputChars = 0; pendingLocAdded = 0; pendingLocRemoved = 0; pendingEditFailed = 0; continue }
             seenKeys.add(dedupKey)
 
             // An estimated prompt can cross a long-context threshold and tier
             // itself; measured corpora hold no estimated calls that cross. The
             // service tier applies to it exactly as to a measured turn (#1616).
             const speed = speedForServiceTier(serviceTier)
-            const costUSD = calculateCost(pricingModelAt(model, timestamp), estInput, estOutput, 0, 0, 0, speed, 0, 'codex')
+            const webSearchRequests = pricedSearches(pricingModelAt(model, timestamp), pendingWebSearches)
+            const costUSD = calculateCost(pricingModelAt(model, timestamp), estInput, estOutput, 0, 0, webSearchRequests, speed, 0, 'codex')
 
             pendingTaskCalls.push({
               provider: 'codex',
@@ -1915,7 +1960,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               cacheReadInputTokens: 0,
               cachedInputTokens: 0,
               reasoningTokens: 0,
-              webSearchRequests: 0,
+              webSearchRequests,
               costUSD,
               costIsEstimated: true,
               tools: pendingTools,
@@ -1942,6 +1987,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             pendingTools = []
             pendingToolSequence = []
             pendingNativeToolEvents = []
+            pendingWebSearches = 0
             pendingSkills = []
             pendingUserMessage = ''
             pendingEstChars = 0

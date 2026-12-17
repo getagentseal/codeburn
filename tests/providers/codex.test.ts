@@ -1827,7 +1827,7 @@ describe('codex provider - native tool events', () => {
     return calls
   }
 
-  it('attributes built-in response tools without changing recorded usage or cost', async () => {
+  it('attributes built-in response tools and prices the search at its published rate', async () => {
     const nativePath = await writeSession(tmpDir, '2026-04-14', 'rollout-native-tools.jsonl', [
       sessionMeta({ session_id: 'sess-native-tools' }),
       userMessage('use the built-in tools'),
@@ -1847,8 +1847,9 @@ describe('codex provider - native tool events', () => {
     expect(native).toBeDefined()
     expect(native!.tools).toEqual(['WebSearch', 'ToolSearch', 'ImageGeneration'])
     expect(native!.toolSequence?.map(step => step[0]?.tool)).toEqual(native!.tools)
-    expect(native).toMatchObject({ inputTokens: 800, cachedInputTokens: 200, outputTokens: 100, webSearchRequests: 0 })
-    expect(native!.costUSD).toBe(control!.costUSD)
+    expect(native).toMatchObject({ inputTokens: 800, cachedInputTokens: 200, outputTokens: 100, webSearchRequests: 1 })
+    expect(native!.costUSD).toBeCloseTo(control!.costUSD + calculateCost('gpt-5.3-codex', 0, 0, 0, 0, 1, 'standard', 0, 'codex'), 12)
+    expect(native!.costUSD).toBeGreaterThan(control!.costUSD)
   })
 
   it('deduplicates partial, completed, and mirrored WebSearch events by item identity', async () => {
