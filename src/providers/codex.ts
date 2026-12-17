@@ -2374,7 +2374,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             || entry.payload?.parent_thread_id
             || entry.payload?.source?.subagent?.thread_spawn?.parent_thread_id
             || (entry.payload?.id ?? entry.payload?.session_id ?? keySessionId)
-          if (sawSessionMeta && metaThreadId && metaThreadId !== threadId) continue
+          if (sawSessionMeta && metaThreadId && metaThreadId !== threadId) {
+            copiedItems++
+            continue
+          }
           if (!sawSessionMeta) {
             sawSessionMeta = true
             const start = entry.payload?.subagent_history_start_ordinal
