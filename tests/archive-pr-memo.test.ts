@@ -89,7 +89,12 @@ it('recomputes when a PR link today re-attributes a settled session folder-near 
   expect((await buildArchive()).complete).toBe(true)
   expect((await counted()).prs).toBeUndefined()
 
-  writeFileSync(file('fresh'), jsonl(said('fresh', 'f', 'open it', at(0, 0, 20), work), answered('fresh', 'f1', at(0, 0, 21), work), link('fresh', 13, at(0, 0, 22))))
+  // Just after midnight, but never after now: in the first minutes of a day 00:20 has not happened yet.
+  const midnight = Date.parse(at(0, 0))
+  const start = Math.min(Date.parse(at(0, 0, 20)), midnight + (Date.now() - midnight) / 2)
+  const step = Math.min(60_000, (Date.now() - start) / 4)
+  const after = (n: number) => new Date(start + n * step).toISOString()
+  writeFileSync(file('fresh'), jsonl(said('fresh', 'f', 'open it', after(0), work), answered('fresh', 'f1', after(1), work), link('fresh', 13, after(2))))
   expect((await buildArchive()).complete).toBe(true)
   const week = await counted()
   expect(week).toMatchObject({ correlated: 1, attributed: 1 })
