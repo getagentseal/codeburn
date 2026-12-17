@@ -1086,10 +1086,10 @@ type CodexResumeState = {
   sessionCwd?: string
   forkedFromId: string
   /// The thread and session ids dedup keys are built from, as 0.9.29 read
-  /// them: from the last session_meta line, copied ones included. Optional so
-  /// older states decode (then forkedFromId || threadId and sessionId).
-  keyThread?: string
-  keySessionId?: string
+  /// them: from the last session_meta line, copied ones included. Required: a
+  /// state without them cannot rebuild the keys, so its file is read whole.
+  keyThread: string
+  keySessionId: string
   forkReplayState?: CodexForkReplayState
   prevCumulativeTotal: number | null
   /// Counter restarts seen so far; keys a repeated cumulative state after one.
@@ -1210,8 +1210,8 @@ function isResumeState(value: unknown): value is CodexResumeState {
   return typeof v['sessionId'] === 'string'
     && (v['threadId'] === undefined || typeof v['threadId'] === 'string')
     && typeof v['forkedFromId'] === 'string'
-    && (v['keyThread'] === undefined || typeof v['keyThread'] === 'string')
-    && (v['keySessionId'] === undefined || typeof v['keySessionId'] === 'string')
+    && typeof v['keyThread'] === 'string'
+    && typeof v['keySessionId'] === 'string'
     && (v['forkReplayState'] === undefined || isCodexForkReplayState(v['forkReplayState']))
     && (v['prevCumulativeTotal'] === null || typeof v['prevCumulativeTotal'] === 'number')
     && (v['restartEpoch'] === undefined || typeof v['restartEpoch'] === 'number')

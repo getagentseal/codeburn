@@ -117,7 +117,9 @@ import { isWslUncPath } from './wsl.js'
 // v36: a missing parent keeps the old rule again (the burst is dropped): a
 // parent deleted after the child copied it, or a chain whose middle is gone,
 // would otherwise have its history counted twice.
-export const CODEX_CACHE_VERSION = 36
+// v37: dedup keys follow every start line again, as 0.9.29 built them; v36
+// entries hold keys a full read no longer gives.
+export const CODEX_CACHE_VERSION = 37
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`
