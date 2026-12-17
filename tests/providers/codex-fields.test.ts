@@ -66,10 +66,13 @@ const tokenCount = (rateLimits: Record<string, unknown>) => JSON.stringify({
 const exited = (code: number, body = 'done') => `Chunk ID: a1\nWall time: 0.2 seconds\nProcess exited with code ${code}\nOriginal token count: 3\nOutput:\n${body}`
 const running = (id: number) => `Chunk ID: a2\nWall time: 1.0 seconds\nProcess running with session ID ${id}\nOriginal token count: 3\nOutput:\nstarted`
 
+// Named by the thread id, as Codex names rollouts, so a child finds its parent.
 async function writeRollout(name: string, lines: string[]): Promise<string> {
   const dir = join(tmpDir, 'sessions', '2026', '10', '01')
   await mkdir(dir, { recursive: true })
-  const path = join(dir, `rollout-2026-10-01T10-00-00-${name}.jsonl`)
+  const first = JSON.parse(lines[0] ?? '{}') as { type?: string; payload?: { id?: string; session_id?: string } }
+  const threadId = first.type === 'session_meta' ? first.payload?.id ?? first.payload?.session_id : undefined
+  const path = join(dir, `rollout-2026-10-01T10-00-00-${threadId ?? name}.jsonl`)
   await writeFile(path, lines.join('\n') + '\n')
   return path
 }
