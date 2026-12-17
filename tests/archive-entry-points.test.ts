@@ -94,11 +94,13 @@ describe('archive read call sites', () => {
     [...readFileSync(path, 'utf8').matchAll(pattern)].map(() => relative(root, path).split('\\').join('/')))
 
   it('decides which tools read the archive from the one set', () => {
-    expect(calls(/readsArchive\(/g).sort()).toEqual(['src/archive/tools.ts', 'src/main.ts', 'src/serve.ts', 'src/serve.ts', 'src/shadow/capture.ts'])
+    // main.ts twice: the status route and its notebook-only twin.
+    expect(calls(/readsArchive\(/g).sort()).toEqual(['src/archive/tools.ts', 'src/main.ts', 'src/main.ts', 'src/serve.ts', 'src/serve.ts', 'src/shadow/capture.ts'])
   })
 
-  it('enters an archive read only from the status command', () => {
-    expect(calls(/withArchiveRead\(\(\)/g)).toEqual(['src/main.ts'])
+  it('enters an archive read only from the status command, and in notebook-only from every parse', () => {
+    expect(calls(/withArchiveRead\(\(\)/g).sort()).toEqual(['src/main.ts', 'src/main.ts', 'src/parser.ts'])
+    expect(readFileSync(join(root, 'src', 'parser.ts'), 'utf8')).toMatch(/if \(archiveOnly\(\) && !oldPathPurpose\(\)\) \{\n    return \(await answerFromArchive\(\(\) => withArchiveRead\(/)
   })
 
   it('hands a shadow capture, which enables the read, only to served programs', () => {
