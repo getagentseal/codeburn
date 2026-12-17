@@ -302,6 +302,41 @@ describe('codex empty-counter records', () => {
   })
 })
 
+describe('codex counter resets and hidden files', () => {
+  const tokenCount = (timestamp: string, total: Record<string, number>, last: Record<string, number>) => JSON.stringify({
+    type: 'event_msg', timestamp, payload: { type: 'token_count', info: { total_token_usage: total, last_token_usage: last } },
+  })
+  const counters = (input: number, output: number) => ({ input_tokens: input, cached_input_tokens: 0, output_tokens: output, reasoning_output_tokens: 0, total_tokens: input + output })
+
+  it('prices nothing for a context-window reset that zeroes the counters', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('go'),
+      tokenCount(at(), counters(1000, 100), counters(1000, 100)),
+      tokenCount(at(), counters(3000, 300), counters(2000, 200)),
+      // Context window exceeded: the total becomes the window with empty
+      // counters, and the per-call counter holds only a total.
+      tokenCount(at(), { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: 258_400 }, { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: 255_100 }),
+      tokenCount(at(), { input_tokens: 500, cached_input_tokens: 0, output_tokens: 50, reasoning_output_tokens: 0, total_tokens: 258_950 }, counters(500, 50)),
+      taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    expect(calls.map(call => [call.inputTokens, call.outputTokens])).toEqual([[1000, 100], [2000, 200], [500, 50]])
+  })
+
+  it('skips the hidden files Codex stages while it migrates or compresses a rollout', async () => {
+    const path = await writeRollout('a', [meta(), taskStarted('t1'), user('go'), usage(), taskComplete('t1')])
+    const dir = join(path, '..')
+    const name = path.slice(dir.length + 1)
+    const body = [meta('sess-2'), taskStarted('t9'), user('copy'), usage(), taskComplete('t9')].join('\n') + '\n'
+    for (const hidden of [`.${name}.paginated.tmp`, `.${name}.paginated.zst.tmp`, `.${name}.decompressed.tmp`, '.rollout-materialize-x1y2z3', 'rollout-compress-locked-abc123.tmp']) {
+      await writeFile(join(dir, hidden), body)
+    }
+    const calls = await parseAll()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.sessionId).toBe('sess-1')
+  })
+})
+
 describe('codex copy boundary of paginated helper rollouts', () => {
   const t0 = Date.UTC(2026, 9, 4, 10, 0, 0)
   const ts = (ms: number) => new Date(t0 + ms).toISOString()

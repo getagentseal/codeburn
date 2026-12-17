@@ -1352,9 +1352,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const reasoningTokens = usage.reasoning_output_tokens ?? 0
         const totalTokens = inputTokens + cachedInputTokens + outputTokens + reasoningTokens
         // A record with empty counters prices nothing, even when the running
-        // total jumped past it. On real rollouts every such jump equals usage
-        // another rollout already holds (the parent's calls after the copy, or
-        // a helper's copied burst), so pricing the jump would count it twice.
+        // total jumped past it. Codex writes one after it recounts the context
+        // (compaction, a cut of the history) and when the context window
+        // overflows. On real rollouts every jump of the first kind comes at a
+        // turn start, before any response, and equals the usage of turns cut
+        // from this file that another rollout still holds (the parent's calls
+        // after a fork point, or the fork taken before a cut), so pricing it
+        // would count those calls twice. An overflow resets the total.
         if (totalTokens === 0) return
 
         const ests = pingEstimates.filter(est => estimateBasis.get(est)?.turn === legacyTurnId && pendingTaskCalls.includes(est))
