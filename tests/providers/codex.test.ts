@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { chmod, mkdtemp, mkdir, writeFile, rm, stat } from 'fs/promises'
+import { chmod, mkdtemp, mkdir, rename, writeFile, rm, stat } from 'fs/promises'
 import { basename, join } from 'path'
 import { tmpdir } from 'os'
 import zlib from 'zlib'
@@ -1755,6 +1755,71 @@ describe('codex provider - fork replay masking against the parent rollout', () =
       call(CHILD, '01:30', { input: 700 }),
     ])
     expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([1_000, 500, 700])
+  })
+
+  describe('a parent rollout that moves or arrives while the process runs', () => {
+    const PARENT_NAME = `rollout-2026-04-14T10-00-00-${PARENT}.jsonl`
+    const parentLines = () => [sessionMeta({ session_id: PARENT }), call(PARENT, '00:01', { input: 1_000 })]
+    // The child copies the parent's call in its opening burst, then makes one of its own.
+    const childLines = (copied: string, childId: string) => {
+      cumulative[childId] = { ...cumulative[PARENT] }
+      return [
+        sessionMeta({ session_id: childId, forked_from_id: PARENT, timestamp: at('01:00') }),
+        copied.replace(at('00:01'), at('01:00.005')),
+        call(childId, '01:00.010', { input: 500 }),
+        call(childId, '01:30', { input: 700 }),
+      ]
+    }
+    const SIBLING = '019e0000-0000-7000-8000-000000000004'
+
+    it('finds the parent again after Codex archives it', async () => {
+      const p = parentLines()
+      const parentPath = await rollout(PARENT, p)
+      const childPath = await rollout(CHILD, childLines(p[1]!, CHILD))
+      expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([500, 700])
+      const archived = join(tmpDir, 'archived_sessions')
+      await mkdir(archived, { recursive: true })
+      await rename(parentPath, join(archived, PARENT_NAME))
+      const siblingPath = await rollout(SIBLING, childLines(p[1]!, SIBLING))
+      expect((await parseFile(siblingPath)).map(x => x.inputTokens)).toEqual([500, 700])
+    })
+
+    it('finds the parent again after it is compressed to .zst', async () => {
+      const p = parentLines()
+      const parentPath = await rollout(PARENT, p)
+      const childPath = await rollout(CHILD, childLines(p[1]!, CHILD))
+      expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([500, 700])
+      await writeFile(`${parentPath}.zst`, zlib.zstdCompressSync(Buffer.from(p.join('\n') + '\n')))
+      await rm(parentPath)
+      const siblingPath = await rollout(SIBLING, childLines(p[1]!, SIBLING))
+      expect((await parseFile(siblingPath)).map(x => x.inputTokens)).toEqual([500, 700])
+    })
+
+    it('agrees warm and full when a read ended inside the burst and the parent then moved', async () => {
+      const p = parentLines()
+      const parentPath = await rollout(PARENT, p)
+      const lines = childLines(p[1]!, CHILD)
+      const childPath = await rollout(CHILD, lines.slice(0, 2))
+      expect(await parseFile(childPath)).toEqual([])
+      const archived = join(tmpDir, 'archived_sessions')
+      await mkdir(archived, { recursive: true })
+      await rename(parentPath, join(archived, PARENT_NAME))
+      await rollout(CHILD, lines)
+      const warm = (await parseFile(childPath)).map(x => x.inputTokens)
+      const fullPath = await rollout(SIBLING, lines)
+      expect(warm).toEqual([500, 700])
+      expect((await parseFile(fullPath)).map(x => x.inputTokens)).toEqual(warm)
+    })
+
+    it('stops counting the burst once a parent seen missing arrives, after the next discovery', async () => {
+      const p = parentLines()
+      const childPath = await rollout(CHILD, childLines(p[1]!, CHILD))
+      expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([1_000, 500, 700])
+      await rollout(PARENT, p)
+      const siblingPath = await rollout(SIBLING, childLines(p[1]!, SIBLING))
+      await createCodexProvider(tmpDir).discoverSessions()
+      expect((await parseFile(siblingPath)).map(x => x.inputTokens)).toEqual([500, 700])
+    })
   })
 
   it('drops the burst when the parent rollout exists but cannot be read', async () => {

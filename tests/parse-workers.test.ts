@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { availableParallelism, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -533,6 +533,45 @@ describe('ParseWorkerPool', () => {
       expect(worker.calls.map(c => c.tools)).toEqual([['WebSearch'], []])
       expect(worker).toEqual(JSON.parse(JSON.stringify(await parseCodexFileFull(source, new Set()))))
     }
+  })
+
+  // A resident process keeps the parent lookup: once Codex archives the parent,
+  // the remembered path is gone and must be looked up again, not read as absent.
+  it('finds a fork parent again after it moves to archived_sessions', async () => {
+    const parentId = '019e0000-0000-7000-8000-0000000000ab'
+    const codexHome = join(home, '.codex')
+    const meta = (id: string, timestamp: string, forked?: string) => JSON.stringify({
+      type: 'session_meta', timestamp,
+      payload: { cwd: '/tmp/cxf', originator: 'codex-cli', session_id: id, model: 'gpt-5.3-codex', ...(forked ? { forked_from_id: forked } : {}) },
+    })
+    const tokens = (timestamp: string, input: number, total: number) => JSON.stringify({
+      type: 'event_msg', timestamp,
+      payload: { type: 'token_count', info: { last_token_usage: { input_tokens: input, total_tokens: input }, total_token_usage: { input_tokens: total, total_tokens: total } } },
+    })
+    const parentName = `rollout-2026-05-04T09-00-00-${parentId}.jsonl`
+    const parentPath = await writeCodexRollout(codexHome, '04', `2026-05-04T09-00-00-${parentId}`, [
+      meta(parentId, '2026-05-04T09:00:00.000Z'),
+      tokens('2026-05-04T09:00:02.000Z', 1000, 1000),
+    ].join('\n') + '\n')
+    const fork = (n: number) => writeCodexRollout(codexHome, '04', `fork-move-${n}`, [
+      meta(`fork-move-${n}`, '2026-05-04T10:00:00.000Z', parentId),
+      tokens('2026-05-04T10:00:00.005Z', 1000, 1000),
+      tokens('2026-05-04T10:00:00.010Z', 500, 1500),
+      tokens('2026-05-04T10:00:30.000Z', 700, 2200),
+    ].join('\n') + '\n')
+    const parseOne = async (path: string) => {
+      const pool = new ParseWorkerPool(2)
+      const results = []
+      for await (const r of parseFilesInOrder<CodexFullParse & { keys: string[] }>(pool, [{ kind: 'codex' as const, source: { provider: 'codex', path, project: 'tmp-cxf' } }])) results.push(r)
+      await pool.close()
+      const r = results[0]!
+      if (!r.ok || !r.parsed) throw new Error('expected a parsed result')
+      return r.parsed.calls.map(c => c.inputTokens)
+    }
+    expect(await parseOne(await fork(1))).toEqual([500, 700])
+    await mkdir(join(codexHome, 'archived_sessions'), { recursive: true })
+    await rename(parentPath, join(codexHome, 'archived_sessions', parentName))
+    expect(await parseOne(await fork(2))).toEqual([500, 700])
   })
 
   // The resident `serve` child parses over and over in one process; a thread

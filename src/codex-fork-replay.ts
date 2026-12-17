@@ -1,4 +1,4 @@
-import { constants } from 'fs'
+import { constants, existsSync } from 'fs'
 import { access, stat } from 'fs/promises'
 import { basename, dirname } from 'path'
 
@@ -91,20 +91,33 @@ export const codexReplayNativeToolIdentity = (tool: string, itemId: string): str
 const ROLLOUT_ID_OFFSET = 'rollout-YYYY-MM-DDTHH-MM-SS-'.length
 const rolloutIndexes = new Map<string, Map<string, string | null>>()
 
-function findRollout(home: string, id: string): string | undefined {
+// A remembered path is checked before use: Codex archives rollouts into
+// archived_sessions and compresses .jsonl to .zst, so a long-running process
+// would otherwise keep reading a file that has moved. A parent found missing
+// stays missing only until the next discovery (forgetMissingCodexRollouts).
+function findRollout(home: string, id: string, fresh = false): string | undefined {
   let index = rolloutIndexes.get(home)
-  if (!index?.has(id)) {
-    index = new Map()
-    walkRolloutFiles(home, path => {
-      const id = rolloutStem(basename(path)).slice(ROLLOUT_ID_OFFSET)
-      // Plain wins over its .zst twin, as in discovery.
-      if (path.endsWith('.zst') && index!.get(id)?.endsWith('.jsonl')) return
-      index!.set(id, path)
-    })
-    if (!index.has(id)) index.set(id, null)
-    rolloutIndexes.set(home, index)
-  }
+  const known = fresh ? undefined : index?.get(id)
+  if (known && existsSync(known)) return known
+  if (known === null) return undefined
+  index = new Map()
+  walkRolloutFiles(home, path => {
+    const id = rolloutStem(basename(path)).slice(ROLLOUT_ID_OFFSET)
+    // Plain wins over its .zst twin, as in discovery.
+    if (path.endsWith('.zst') && index!.get(id)?.endsWith('.jsonl')) return
+    index!.set(id, path)
+  })
+  if (!index.has(id)) index.set(id, null)
+  rolloutIndexes.set(home, index)
   return index.get(id) ?? undefined
+}
+
+/// Called at each Codex discovery: a parent seen missing in an earlier scan may
+/// have arrived since, and a copy must not keep counting against it.
+export function forgetMissingCodexRollouts(): void {
+  for (const index of rolloutIndexes.values()) {
+    for (const [id, path] of index) if (path === null) index.delete(id)
+  }
 }
 
 function codexHomeOf(path: string): string | undefined {
@@ -212,6 +225,20 @@ export function routeCodexParentReplay(request: ParentReplayLoader): void {
   parentReplayRequest = request
 }
 
+// The line reader skips what it cannot open or will not read and yields
+// nothing, which would pass for a parent with no usage. A parent that is there
+// but cannot be read now is unknown (null), not empty.
+async function readableSignature(path: string): Promise<string | null | 'gone'> {
+  try {
+    const st = await stat(path)
+    if (st.size > MAX_STREAM_SESSION_FILE_BYTES) return null
+    await access(path, constants.R_OK)
+    return `${st.size}:${st.mtimeMs}`
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'gone' : null
+  }
+}
+
 /**
  * Usage and native item identities the parent rollout recorded up to the fork,
  * read from the parent's raw file (its own copied history included, so a chain
@@ -222,23 +249,18 @@ export function routeCodexParentReplay(request: ParentReplayLoader): void {
 export async function loadCodexParentReplayIndex(forkPath: string, parentId: string, forkedAtMs: number): Promise<CodexParentReplayIndex | null> {
   if (parentReplayRequest) return parentReplayRequest(forkPath, parentId, forkedAtMs)
   const home = codexHomeOf(forkPath)
-  const path = home ? findRollout(home, parentId) : undefined
-  if (path === forkPath) return null
-  if (!path) return { usageIdentities: new Set(), nativeIdentities: new Set(), missing: true }
-  // The line reader skips what it cannot open or will not read and yields
-  // nothing, which would pass for a parent with no usage. A parent that is
-  // there but cannot be read now is unknown, not empty.
-  let sig: string
-  try {
-    const st = await stat(path)
-    if (st.size > MAX_STREAM_SESSION_FILE_BYTES) return null
-    await access(path, constants.R_OK)
-    sig = `${st.size}:${st.mtimeMs}`
-  } catch (err) {
-    // Gone since the index was built: absent, as if never found.
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { usageIdentities: new Set(), nativeIdentities: new Set(), missing: true }
-    return null
+  const missing: CodexParentReplayIndex = { usageIdentities: new Set(), nativeIdentities: new Set(), missing: true }
+  if (!home) return missing
+  // A parent that vanished between lookup and read has moved: look again
+  // before calling it absent.
+  let path = findRollout(home, parentId)
+  let sig = path ? await readableSignature(path) : null
+  if (sig === 'gone') {
+    path = findRollout(home, parentId, true)
+    sig = path ? await readableSignature(path) : null
   }
+  if (!path) return missing
+  if (path === forkPath || sig === null || sig === 'gone') return null
   let cached = parentReplayRecords.get(path)
   if (cached?.sig !== sig) {
     cached = { sig, records: readParentReplayRecords(path) }

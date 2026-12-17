@@ -7,7 +7,7 @@ import { createTextReadStream, FS_SCAN_CONCURRENCY, mapWithConcurrency, readSess
 import { billableOutputTokens, calculateCost, getModelCosts, ownValue, pricingModelAt } from '../models.js'
 import { readCachedCodexResults, writeCachedCodexResults, getCachedCodexProject, fingerprintFile, type CodexFileFingerprint } from '../codex-cache.js'
 import { mergeToolIntervals } from '../codex-throughput.js'
-import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState, type CodexParentReplayIndex } from '../codex-fork-replay.js'
+import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, forgetMissingCodexRollouts, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState, type CodexParentReplayIndex } from '../codex-fork-replay.js'
 import { findRawObjectField, getRawJsonStringFieldAtObject, getRawObjectFieldWindow } from '../codex-jsonl-fields.js'
 import { codeModeToolCalls, codexPromptText, isCodexWrapperText, patchFilePaths, scriptPatchFiles } from '../codex-code-mode.js'
 import { normalizeContentBlocks } from '../content-utils.js'
@@ -2699,6 +2699,7 @@ export function createCodexProvider(
       // Same physical tree via two factories is complete overlap, not a
       // distinct nest. isNestedLauncherCodexHome is false in that case.
       if (duplicateHome) return []
+      forgetMissingCodexRollouts()
       const sources = await discoverSessionsInDir(dir)
       const wslSources = (
         await Promise.all(wslCodexDirs().map(d => discoverSessionsInDir(d)))

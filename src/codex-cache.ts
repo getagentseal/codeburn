@@ -111,7 +111,10 @@ import { isWslUncPath } from './wsl.js'
 // usage before the child started.
 // v34: a parent that exists but cannot be read is unknown, not missing; v33
 // entries may hold a copied burst counted against such a parent.
-export const CODEX_CACHE_VERSION = 34
+// v35: a parent rollout that moved (archived, compressed) or arrived after a
+// scan is looked up again; a long-running process could have stored a burst
+// decided against the stale lookup.
+export const CODEX_CACHE_VERSION = 35
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`
