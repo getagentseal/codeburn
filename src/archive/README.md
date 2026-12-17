@@ -320,7 +320,10 @@ those sources. The helper answers these statuses itself and answers the other
 periods ahead while idle; it does not start the normal-path child for them.
 Config-source and day-list statuses read turns, so the archive answers them in
 a child process; the real-data matrix proves them equal too, so they also stay
-on the archive, even when the session cache is warm.
+on the archive, even when the session cache is warm. Today stays on the
+normal path, except while no session cache covers it: then the archive answers
+today and a low-priority one-shot child loads it on the normal path, once per
+helper. After that load, today is answered on the normal path again.
 
 Workers save compact entries and tool and session metadata alongside each
 frame. Small projections are JSON text. Larger projections use the frame

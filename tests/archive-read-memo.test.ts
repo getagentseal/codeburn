@@ -379,3 +379,55 @@ it('answers a turn-reading request from the archive even when the session cache 
   expect(archive('shadow').read.answered).toBe(2)
   expect(archive('shadow').read.fallbacksByReason?.['normal-path'] ?? 0).toBe(0)
 })
+
+const today = [...shape, '--period', 'today']
+
+// Today stays on the normal path, except when the old path has nothing loaded for it yet: then the archive
+// answers while the normal path loads today in the background, and today goes back to it once that is done.
+it('answers today from the archive only while the old path is cold, and hands today back once it has loaded', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
+  await buildArchive()
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+  const helper = startHelper('', [], today)
+  const normal = () => archive('shadow').read?.fallbacksByReason?.['normal-path'] ?? 0
+  try {
+    expect(await helper.next()).toMatchObject({ ready: true })
+    const first = await helper.request()
+    expect(first.calls).toBe(1)
+    expect(first.queries).not.toBe('')
+    expect(archive('shadow').read.answered).toBe(1)
+    expect(normal()).toBe(0)
+    await vi.waitFor(async () => {
+      expect((await helper.request()).calls).toBe(1)
+      expect(normal()).toBeGreaterThan(0)
+    }, { timeout: 20_000, interval: 300 })
+    const answered = archive('shadow').read.answered
+    expect((await helper.request()).queries).toBe('')
+    expect(archive('shadow').read.answered).toBe(answered)
+  } finally {
+    await helper.close()
+  }
+}, 60_000)
+
+it('answers today on the normal path when the old path is already warm', async () => {
+  const now = new Date().toISOString()
+  writeFileSync(file(), jsonl(prompt('p', now), reply('first', 1, now)))
+  await buildArchive()
+  const warm = cli(...today)
+  expect(warm.status, warm.stderr).toBe(0)
+  const config = getConfigFilePath()
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ experimentalArchiveRead: true }))
+  const helper = startHelper('', [], today)
+  try {
+    expect(await helper.next()).toMatchObject({ ready: true })
+    expect((await helper.request()).calls).toBe(1)
+    expect((await helper.request()).calls).toBe(1)
+  } finally {
+    await helper.close()
+  }
+  expect(archive('shadow').read).toMatchObject({ answered: 0, fallbacksByReason: { 'normal-path': 2 } })
+})

@@ -3,6 +3,7 @@ import { readFile, stat } from 'fs/promises'
 import { join } from 'path'
 import { createHash } from 'crypto'
 import { spawn, type ChildProcess } from 'child_process'
+import { constants, setPriority } from 'os'
 import { createInterface } from 'readline'
 import { getHeapStatistics } from 'v8'
 
@@ -513,13 +514,19 @@ function currentDayOnly(args: string[], now: Date = new Date()): boolean {
 /// this process, or turns (config, day list) in the archive child. The current
 /// day alone (`--period today` or its default, `--day` or `--days` naming only
 /// today) stays on the normal path, which answers it warm in a quarter of the
-/// archive's time with equal numbers. Every other status shape (terminal, json,
+/// archive's time with equal numbers; only while that path has nothing loaded
+/// for today does the helper answer it from the archive (`coldToday`). Every other status shape (terminal, json,
 /// timeline, optimize, other providers, project filters, --from/--to,
 /// yesterday, combined details) is answered on the normal path too. Nothing
 /// outside `serve` reads the archive in this release: one-shot commands
 /// (status, report, models, sessions, export, ...) build their program without
 /// a shadow capture, and `web`, `mcp`, `share` and the status snapshot call the
 /// aggregators directly.
+/// A current-day request the archive may answer while the normal path has nothing loaded for today.
+export function todayFromArchive(args: string[]): boolean {
+  return args[0] === 'status' && provenShape(args) && currentDayOnly(args)
+}
+
 export function serveRoute(args: string[]): 'archive-in-process' | 'archive-child' | 'normal' | 'other' {
   if (args[0] !== 'status') return 'other'
   if (!provenShape(args) || currentDayOnly(args)) return 'normal'
@@ -993,6 +1000,40 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     return turn
   }
   const sampler = readSampler(archiveChange, exclusive)
+  // Today stays on the normal path. Only while that path has nothing loaded for today (no session cache complete
+  // for it) does the archive answer it, and a low-priority one-shot child loads today on the normal path meanwhile.
+  // Once the session cache covers today, today goes back to the normal path for the life of this helper.
+  let todayWarm = false
+  let todayLoader: ChildProcess | undefined
+  let todayLoadStarted = false
+  const coldToday = async (args: string[]): Promise<boolean> => {
+    if (todayWarm || !shadow.readEnabled || shadow.readFallback || !todayFromArchive(args)) return false
+    const { isCacheCompleteOnDisk } = await import('./session-cache.js')
+    const midnight = new Date()
+    midnight.setHours(0, 0, 0, 0)
+    todayWarm = await isCacheCompleteOnDisk(readServeOption(args, '--provider'), midnight.getTime())
+    return !todayWarm
+  }
+  const loadToday = (args: string[]): void => {
+    // One load per helper: a failing one is not retried on every poll, and the archive keeps answering today.
+    if (todayLoadStarted || todayWarm || closing) return
+    todayLoadStarted = true
+    const cli = process.argv[1]!
+    const loader = cli.endsWith('.ts') ? ['--import', 'tsx'] : []
+    void exclusive(() => new Promise<void>(resolve => {
+      if (closing) return resolve()
+      const child = todayLoader = spawn(process.execPath, [...loader, cli, ...args], { stdio: 'ignore' })
+      child.once('error', () => resolve())
+      child.once('exit', code => {
+        // The load wrote today's session cache, which the normal path in this helper reads from here on.
+        if (code === 0) todayWarm = true
+        resolve()
+      })
+      if (child.pid) {
+        try { setPriority(child.pid, constants.priority.PRIORITY_LOW) } catch { /* unsupported */ }
+      }
+    })).finally(() => { todayLoader = undefined })
+  }
   const answers = archiveAnswerer()
   const fallback = fallbackMaintenance(shadow, run => { queue = queue.then(run) })
   let checkedChange: number | undefined | null = null
@@ -1399,7 +1440,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       const memoKey = outputMemoKey(request.args)
       const memoHit = outputMemo.get(memoKey)
       // Day facts answer as fast as a warm session cache, so the archive answers whenever it is current.
-      const route = serveRoute(request.args)
+      const fromArchiveToday = !silent && serveRoute(request.args) === 'normal' && await coldToday(request.args)
+      const route = fromArchiveToday ? turnlessShape(request.args) ? 'archive-in-process' : 'archive-child' : serveRoute(request.args)
       const turnless = route === 'archive-in-process'
       shadow.normal = shadow.readEnabled && route === 'normal'
       const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback && !shadow.normal
@@ -1413,6 +1455,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         && Math.abs((Date.now() - memoHit.createdAt) - (performance.now() - memoHit.createdMono)) <= MEMO_SUSPEND_SLACK_MS
         && (memoHit.archive?.poll === poller.current() || rootReuseValidation?.(memoHit.validatedFrom) === 'clean')
         && (!shadow.readFallback || !memoHit.archive)
+        && (!shadow.normal || !memoHit.archive)
         && (!reading || (memoHit.archive && memoHit.archive.change === change && unchangedTails(memoHit.archive.read)))
       ) {
         reply(request, memoHit.output, memoHit.generation, memoHit.fallback ?? memoHit.archive?.read, memoHit.archive?.change, true)
@@ -1522,9 +1565,11 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
             if (oldest) outputMemo.delete(oldest[0])
           }
+          const archiveAnswered = !!shadow.read && 'version' in shadow.read
           reply(request, output, generation, shadow.read, change)
           shadow.read = undefined
           servedSample = shadow.sample
+          if (fromArchiveToday && archiveAnswered) loadToday(request.args)
           if (deferredFiles > 0 && !silent) scheduleBackgroundFill(request.args)
         }
         else write({ id: request.id, ok: false, error: `exit ${code}`, output })
@@ -1577,6 +1622,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   } finally {
     closing = true
     clearInterval(recycleTimer)
+    todayLoader?.kill()
     answers.stop()
     clearTimeout(archiveReadinessTimer)
     archiveReadinessTimer = undefined
