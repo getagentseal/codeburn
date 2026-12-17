@@ -2,8 +2,7 @@ import { existsSync, statSync, watch, type FSWatcher } from 'fs'
 import { readFile, stat } from 'fs/promises'
 import { join } from 'path'
 import { createHash } from 'crypto'
-import { execFile, spawn, type ChildProcess } from 'child_process'
-import { constants, setPriority } from 'os'
+import { spawn, type ChildProcess } from 'child_process'
 import { createInterface } from 'readline'
 import { getHeapStatistics } from 'v8'
 
@@ -981,11 +980,6 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const archiveChange = archiveChangeNumber()
   let closing = false
   let queue: Promise<void> = Promise.resolve()
-  // Periods this helper has answered on the normal path. They never read the archive again.
-  const normalPeriods = new Set<string>()
-  const normalJobs = new Set<string>()
-  let normalChild: ChildProcess | undefined
-  const takeoverDelayMs = Number(readServeOption(process.argv.slice(2), '--takeover-delay') ?? DEFAULT_FILL_DELAY_MS)
   // Each copy of the history lives in a child with its own heap. The normal-path
   // computation and the sampler take turns, after any archive answer in flight.
   let heavy: Promise<unknown> = Promise.resolve()
@@ -1345,39 +1339,6 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     fillTimer.unref?.()
   }
 
-  // An archive answer fills the gap until the normal path has its own. That
-  // computation runs as a one-shot child at low priority after the opening
-  // burst, and its answer enters the memo between requests like any normal one.
-  const computeNormally = (args: string[], key: string): void => {
-    if (normalPeriods.has(key) || normalJobs.has(key) || closing) return
-    normalJobs.add(key)
-    void new Promise(resolve => setTimeout(resolve, takeoverDelayMs).unref())
-      .then(() => exclusive(() => new Promise<void>(resolve => {
-        if (closing) return resolve()
-        const startedAt = Date.now()
-        const cli = process.argv[1]!
-        const loader = cli.endsWith('.ts') ? ['--import', 'tsx'] : []
-        const child = normalChild = execFile(process.execPath, [...loader, cli, ...args], {
-          maxBuffer: 64 * 1024 * 1024,
-        }, (error, stdout) => {
-          normalChild = undefined
-          if (error || closing) return resolve()
-          queue = queue.then(async () => {
-            const fingerprint = await getConfigFingerprint()
-            if (fingerprint === null || closing) return
-            const entry = createOutputMemoEntry(startedAt, Date.now(), stdout, fingerprint, { n: ++generationCounter, at: new Date().toISOString() })
-            entry.fallback = { reason: 'normal-path' }
-            outputMemo.set(key, entry)
-            normalPeriods.add(key)
-          }).finally(resolve)
-        })
-        if (child.pid) {
-          try { setPriority(child.pid, constants.priority.PRIORITY_LOW) } catch { /* unsupported */ }
-        }
-      })))
-      .finally(() => { normalJobs.delete(key) })
-  }
-
   // The menu bar's period switches, answered ahead from the archive while idle:
   // the request the client sent with only its period swapped. Not while the
   // client is only polling the same few argv: then nobody is switching. A today
@@ -1440,15 +1401,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       // Day facts answer as fast as a warm session cache, so the archive answers whenever it is current.
       const route = serveRoute(request.args)
       const turnless = route === 'archive-in-process'
-      if (shadow.readEnabled && route === 'archive-child' && !normalPeriods.has(memoKey)) {
-        // A session cache complete for the request answers as fast as the archive, without a second copy of the history.
-        const { isCacheCompleteOnDisk } = await import('./session-cache.js')
-        let since: number | undefined
-        const custom = ['--day', '--from', '--to', '--days'].some(flag => readServeOption(request.args, flag) !== undefined)
-        try { since = custom ? undefined : getDateRange(readServeOption(request.args, '--period') ?? 'today').range.start.getTime() } catch { since = undefined }
-        if (await isCacheCompleteOnDisk(readServeOption(request.args, '--provider'), since)) normalPeriods.add(memoKey)
-      }
-      shadow.normal = shadow.readEnabled && (route === 'normal' || (route === 'archive-child' && normalPeriods.has(memoKey)))
+      shadow.normal = shadow.readEnabled && route === 'normal'
       const reading = shadow.readEnabled && request.args[0] === 'status' && !shadow.readFallback && !memoHit?.fallback && !shadow.normal
       if (reading) await watcherSetup
       const change = reading ? archiveChange() : undefined
@@ -1464,11 +1417,6 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       ) {
         reply(request, memoHit.output, memoHit.generation, memoHit.fallback ?? memoHit.archive?.read, memoHit.archive?.change, true)
         refreshShadow(memoHit.shadowSample)
-        return
-      }
-      // A second copy of the history would sit beside the one the normal path is building.
-      if (reading && normalChild && memoHit?.archive && memoHit.configFingerprint === configFingerprint) {
-        reply(request, memoHit.output, memoHit.generation, memoHit.archive.read, memoHit.archive.change, true)
         return
       }
       // Progressive cold start (#1110): on a cold cache the menubar payload is
@@ -1574,7 +1522,6 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
             if (oldest) outputMemo.delete(oldest[0])
           }
-          if (shadow.read && 'version' in shadow.read && !silent && !turnless) computeNormally(request.args, memoKey)
           reply(request, output, generation, shadow.read, change)
           shadow.read = undefined
           servedSample = shadow.sample
@@ -1630,7 +1577,6 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   } finally {
     closing = true
     clearInterval(recycleTimer)
-    normalChild?.kill()
     answers.stop()
     clearTimeout(archiveReadinessTimer)
     archiveReadinessTimer = undefined

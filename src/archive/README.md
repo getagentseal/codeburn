@@ -318,6 +318,9 @@ Sources untouched today keep their sums per period, keyed by their cursor and
 stored metadata, so a step or tail that touched only today recomputes only
 those sources. The helper answers these statuses itself and answers the other
 periods ahead while idle; it does not start the normal-path child for them.
+Config-source and day-list statuses read turns, so the archive answers them in
+a child process; the real-data matrix proves them equal too, so they also stay
+on the archive, even when the session cache is warm.
 
 Workers save compact entries and tool and session metadata alongside each
 frame. Small projections are JSON text. Larger projections use the frame
@@ -396,8 +399,8 @@ the completeness stamp when it reads the archive), while the daily cache keeps
 advancing from archive days. Turning the archive off therefore leaves a
 complete but older session cache: the first old-path answer re-parses only
 the logs that changed since the old path last wrote it, and equals a fresh
-parse (`tests/archive-rollback.test.ts`). Normal-path children (takeover and
-sampler) refresh the session cache while read mode is on.
+parse (`tests/archive-rollback.test.ts`). The normal-path sampler child
+refreshes the session cache while read mode is on.
 
 ### Privacy at rest
 
