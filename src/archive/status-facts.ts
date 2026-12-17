@@ -41,10 +41,20 @@ export function readStatusDays(
   const one = db.prepare(`SELECT *, CAST(name AS BLOB) AS name_bytes FROM status_days WHERE source_id=$id AND date BETWEEN $from AND $to
     ORDER BY date, first_turn, dimension, position`)
   let day: StatusDay
+  // A turn that crosses midnight is stored whole under each of its days; it is read once and shared, and nothing changes it.
+  const spans = new Map<string, { text: string; value: ReturnType<typeof JSON.parse> }>()
+  const span = (key: string, text: string) => {
+    const held = spans.get(key)
+    if (held?.text === text) return held.value
+    const value = JSON.parse(text)
+    spans.set(key, { text, value })
+    return value
+  }
   for (const row of bySource ? [...active].flatMap(id => [...rows(one, { id, from, to })]) : rows(select, { from, to })) {
     const id = Number(row.source_id)
     if (!active.has(id) || Number(row.first_turn) >= (tails.get(id)?.replaceFrom ?? Infinity)) continue
-    const value = JSON.parse(String(row.facts))
+    const text = String(row.facts)
+    const value = row.dimension === 'spans' ? span(`${id}\u0000${decoder.decode(row.name_bytes as Uint8Array)}`, text) : JSON.parse(text)
     if (row.dimension === '') {
       const { provider, ...totals } = value
       const slice = { ...totals, models: Object.create(null), categories: {}, projects: {} }

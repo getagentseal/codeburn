@@ -9,15 +9,21 @@ import { dayCoverage, oldestAffectedDay, readRanges } from './coverage.js'
 const currentFilter = (provider: string) =>
   `(CASE ${provider} ${adapters.map(adapter => `WHEN '${adapter.provider}' THEN ${adapter.filterVersion}`).join(' ')} END)`
 
+const maxFilter = Math.max(...adapters.map(adapter => adapter.filterVersion))
+
+// $max bounds the version from above, so the partial version index finds the older frames without reading the rest.
+export const olderFormatSql = (schema: string) => `
+  SELECT s.path, count(*) AS frames FROM ${schema}.frames f CROSS JOIN ${schema}.sources s ON s.id=f.source_id
+  WHERE f.superseded=0 AND f.filter_version < $max AND ($provider IS NULL OR s.provider=$provider)
+    AND f.filter_version < coalesce($version, ${currentFilter('s.provider')})
+  GROUP BY s.id`
+
 // Active frames written by an older filter version, optionally only those whose source still exists.
 export function olderFormat(db: DatabaseSync, adapter?: Pick<ArchiveAdapter, 'provider' | 'filterVersion'>,
   schema = 'main', present?: (path: string) => boolean) {
-  const rows = db.prepare(`
-    SELECT s.path, count(*) AS frames FROM ${schema}.frames f JOIN ${schema}.sources s ON s.id=f.source_id
-    WHERE f.superseded=0 AND ($provider IS NULL OR s.provider=$provider)
-      AND f.filter_version < coalesce($version, ${currentFilter('s.provider')})
-    GROUP BY s.id
-  `).all({ provider: adapter?.provider ?? null, version: adapter?.filterVersion ?? null })
+  const rows = db.prepare(olderFormatSql(schema)).all({
+    provider: adapter?.provider ?? null, version: adapter?.filterVersion ?? null, max: adapter?.filterVersion ?? maxFilter,
+  })
   const held = present ? rows.filter(row => present(String(row.path))) : rows
   return { sources: held.length, frames: held.reduce((sum, row) => sum + Number(row.frames), 0) }
 }

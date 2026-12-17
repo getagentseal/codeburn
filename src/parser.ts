@@ -7743,6 +7743,14 @@ export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false)
   } finally { prepared.close() }
 }
 
+/// Opens the archive and looks at every log once, so the first request a helper gets finds that done.
+export async function prepareArchiveSetup(): Promise<boolean> {
+  const prepared = await prepareArchiveRead().catch(() => ({ reason: 'archive-unavailable' }))
+  if ('reason' in prepared) return false
+  prepared.close()
+  return true
+}
+
 async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
   // In the helper the root watchers vouch for the last sweep: nothing named since
   // it began reuses it whole, and an event re-reads only the paths it named and

@@ -360,6 +360,18 @@ export const migrateV21 = `
   PRAGMA user_version = 21;
 `
 
+/// Indexes for the lookups every step makes, so a step on an archive the OS has not cached reads a few
+/// pages instead of whole tables. An archive written before them gets them when a step opens it.
+export const stepIndexes = `
+  CREATE INDEX IF NOT EXISTS calls_accounts ON calls(account, timestamp) WHERE account IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS frames_redactor ON frames(coalesce(metrics->>'$.redactedBy', filter_version)) WHERE superseded IN (0, 2);
+  CREATE INDEX IF NOT EXISTS frames_version ON frames(filter_version) WHERE superseded=0;
+  CREATE INDEX IF NOT EXISTS frames_superseded ON frames(superseded) WHERE superseded IN (1, 3);
+  CREATE INDEX IF NOT EXISTS status_sources_ids ON status_sources(source_id);
+  CREATE INDEX IF NOT EXISTS sources_listing ON sources(provider, id, path, ordinal, cursor);
+  CREATE INDEX IF NOT EXISTS sources_stateless ON sources(provider) WHERE translator_state IS NULL;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -462,4 +474,5 @@ export const schema = `
   ${migrateV19}
   ${migrateV20}
   ${migrateV21}
+  ${stepIndexes}
 `

@@ -46,6 +46,24 @@ it('reads back stored day names that join their parts with a NUL', async () => {
   expect(Object.keys(read.projects!)).toEqual(Object.keys(day.projects!))
 })
 
+it('reads a turn that crosses midnight once for both days it is stored under', async () => {
+  const late = new Date()
+  late.setDate(late.getDate() - 2)
+  late.setHours(23, 50, 0, 0)
+  const early = new Date(late.getTime() + 20 * 60 * 1000)
+  writeFileSync(file(), jsonl(prompt('p', late.toISOString()), reply('a1', 10, late.toISOString()), reply('a2', 20, early.toISOString())))
+  const days = buildStatusDays(await parseAllSessions(undefined, 'claude'))
+  expect(days.map(day => Object.keys(day.spans).length)).toEqual([1, 1])
+  const { db } = openWriter(':memory:')
+  db.exec(`INSERT INTO sources (id, provider, path, ordinal, cursor) VALUES (1, 'claude', 'first', 0, '{}')`)
+  dayWriter(db)(1, 0, days)
+  const read = readStatusDays(db, new Set([1]), new Map(), days[0].date, days[1].date)
+  db.close()
+  const [first, second] = read.map(day => Object.values(day.spans)[0])
+  expect(first).toEqual(Object.values(days[0].spans)[0])
+  expect(second).toBe(first)
+})
+
 it('matches parsed days in each menu period when the first session turn predates the range', async () => {
   const now = new Date().toISOString()
   const old = new Date(Date.now() - 40 * 86400_000).toISOString()
