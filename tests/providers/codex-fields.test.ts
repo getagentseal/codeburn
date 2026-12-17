@@ -618,6 +618,78 @@ describe('codex review fixes', () => {
     expect(calls[0]!.sessionTitle).not.toContain(secret.slice(0, 8))
   })
 
+  it('counts lines only for a change Codex applied', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('edit'),
+      customCall('apply_patch', 'p1', '*** Begin Patch\n*** Add File: a.ts\n+a\n+b\n*** End Patch'),
+      usage(),
+      item({ type: 'FileChange', id: 'p1', status: 'declined', changes: { '/Users/test/proj/a.ts': { type: 'add', content: 'a\nb\n' } } }),
+      customOut('p1', 'rejected by user'),
+      usage(), taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    const step = calls[0]!.toolSteps![0]!
+    expect(step.cause).toBe('denied')
+    expect(step.added).toBeUndefined()
+    expect(step.newFiles).toBeUndefined()
+    expect(calls.reduce((sum, c) => sum + (c.locAdded ?? 0), 0)).toBe(0)
+  })
+
+  it('reads exit codes only from a command tool\'s own status lines', async () => {
+    expect(codexOutputOutcome('Job 1 log\nExit code: 1\nretrying\n')).toEqual({})
+    expect(codexOutputOutcome('line\nProcess exited with code 3\n')).toEqual({})
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('logs'),
+      fnCall('get_job_log', 'm1', { job: 1 }, 'mcp__ci'),
+      usage(),
+      fnOut('m1', 'Exit code: 1\nWall time: 0 seconds\nOutput:\nretrying\n'),
+      fnCall('read_file', 'r1', { path: 'x' }),
+      usage(),
+      fnOut('r1', 'line\nProcess exited with code 3\n'),
+      usage(), taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    for (const call of calls) {
+      expect(call.toolErrors).toBeUndefined()
+      for (const step of call.toolSteps ?? []) expect(step.exitCode).toBeUndefined()
+    }
+  })
+
+  it('never gives a user shell command\'s outcome to a script step', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('check'),
+      customCall('exec', 'c1', 'await tools.exec_command({cmd: "make"}); await tools.exec_command({cmd: "ls"})'),
+      usage(),
+      item({ type: 'CommandExecution', id: 'u1', command: ['/bin/zsh', '-lc', 'git log'], status: 'failed', exit_code: 1, source: 'user_shell' }),
+      item({ type: 'CommandExecution', id: 'x1', command: ['/bin/zsh', '-lc', 'make build'], status: 'completed', exit_code: 0, source: 'unified_exec_startup' }),
+      item({ type: 'CommandExecution', id: 'x2', command: ['/bin/zsh', '-lc', 'ls -la'], status: 'failed', exit_code: 2, source: 'unified_exec_startup' }),
+      customOut('c1', [{ type: 'input_text', text: 'ok' }]),
+      usage(), taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    const steps = calls.flatMap(c => c.toolSteps ?? [])
+    const commands = calls.flatMap(c => (c.toolSequence ?? []).flat().map(t => t.command)).filter(Boolean)
+    expect(commands).toEqual(['make build', 'ls -la'])
+    expect(steps.map(s => s.exitCode)).toEqual([undefined, 2])
+    expect(calls.reduce((n, c) => n + (c.toolErrors ?? 0), 0)).toBe(1)
+  })
+
+  it('labels a declined command denied, whatever exit code Codex wrote', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('run'),
+      fnCall('exec_command', 'e1', { cmd: 'rm -rf x' }),
+      fnCall('exec_command', 'e2', { cmd: 'rm -rf y' }),
+      usage(),
+      item({ type: 'CommandExecution', id: 'e1', command: ['/bin/zsh', '-lc', 'rm -rf x'], status: 'declined', exit_code: -1, source: 'agent' }),
+      item({ type: 'CommandExecution', id: 'e2', command: ['/bin/zsh', '-lc', 'rm -rf y'], status: 'declined', exit_code: 0, source: 'agent' }),
+      usage(), taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    const steps = calls.flatMap(c => c.toolSteps ?? [])
+    expect(steps.map(s => [s.cause, s.exitCode])).toEqual([['denied', undefined], ['denied', undefined]])
+    expect(calls.reduce((n, c) => n + (c.toolErrors ?? 0), 0)).toBe(2)
+  })
+
   it('reads hunk lengths, so changed lines that look like file headers still count', () => {
     const diff = '@@ -1,3 +1,3 @@\n x\n--- a\n+++ b\n@@ -9 +9 @@\n-y\n+z\n'
     expect(codexFileChangeLines({ '/a.sql': { type: 'update', unified_diff: diff } })).toEqual({ added: 2, removed: 2, newFiles: 0 })
@@ -646,5 +718,18 @@ describe('codex review fixes', () => {
     expect(sequence.find(t => t.tool === 'Bash')).toMatchObject({ command: 'make big', cwd: '/Users/test/other' })
   })
 
+  it('counts no lines for a patch the user declined', async () => {
+    const end = (callId: string, success: boolean, status?: string) => JSON.stringify({
+      type: 'event_msg', timestamp: at(),
+      payload: { type: 'patch_apply_end', call_id: callId, success, ...(status ? { status } : {}), changes: { '/Users/test/proj/a.ts': { type: 'update', unified_diff: '@@ -1 +1 @@\n-a\n+b\n' } } },
+    })
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('edit'),
+      end('p1', false, 'failed'), end('p2', false, 'declined'), end('p3', true, 'completed'),
+      usage(), taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    expect(calls.reduce((n, c) => n + (c.locAdded ?? 0), 0)).toBe(2)
+  })
 })
 

@@ -1720,14 +1720,16 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // Patches whose lines a classic patch event already counted.
       const patchEndIds = new Set<string>()
       // Steps of code-mode scripts waiting for the item that completes them,
-      // oldest first: a command item, a file change, an MCP call.
-      let scriptQueue: Array<{ kind: string; step: ToolStep; call?: ToolCall }> = []
+      // oldest first, one queue per item kind (commands, MCP calls) so an
+      // item never scans steps of the other kind.
+      type ScriptEntry = { kind: string; step: ToolStep; call?: ToolCall }
+      let scriptQueues: Record<'Bash' | 'mcp', { entries: ScriptEntry[]; head: number }> = { Bash: { entries: [], head: 0 }, mcp: { entries: [], head: 0 } }
       // Edit steps of the running task waiting for their file change, oldest
       // first: code-mode edits, and patches made directly. A change whose id
       // names no patch completes the oldest code-mode edit, else the oldest
       // direct patch; a patch completed so is not completed again by its own id.
       let openScriptEdits: ToolStep[] = []
-      let openDirectEdits: ToolStep[] = []
+      let openDirectEdits = new Set<ToolStep>()
       const doneEdits = new WeakSet<ToolStep>()
       let pendingCompactions: string[] = resume?.state.pendingCompactions ? [...resume.state.pendingCompactions] : []
       let pendingLimitHits: LimitHit[] = resume?.state.pendingLimitHits ? resume.state.pendingLimitHits.map(hit => ({ ...hit })) : []
@@ -1834,7 +1836,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const step = tool.step
         if (!step) return
         if (step.ms === undefined && ended !== undefined && tool.started !== undefined && ended >= tool.started) step.ms = ended - tool.started
-        if (outcome.exitCode !== undefined) applyExitCode(step, tool.name, outcome.exitCode)
+        // Exit codes come from the exec wrapper of Codex's shell and patch
+        // tools only; another tool's output may quote one.
+        if (outcome.exitCode !== undefined) { if (tool.name === 'Bash' || tool.name === 'Edit') applyExitCode(step, tool.name, outcome.exitCode) }
         else if (outcome.stopped) step.cause ??= outcome.stopped
         else if (outcome.parseFailed) step.cause ??= 'step error'
         else if (outcome.running && tool.name === 'Bash') execSessions.set(outcome.running, step)
@@ -1857,30 +1861,36 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         if (kind === 'Edit') {
           if (direct?.step && direct.name === 'Edit') {
             step = doneEdits.has(direct.step) ? undefined : direct.step
-            openDirectEdits = openDirectEdits.filter(open => open !== direct.step)
+            openDirectEdits.delete(direct.step)
             if (!step) return
           } else if (!direct) {
-            step = openScriptEdits.shift() ?? openDirectEdits.shift()
+            step = openScriptEdits.shift()
+            if (!step) {
+              step = openDirectEdits.values().next().value
+              if (step) openDirectEdits.delete(step)
+            }
           }
           if (step) doneEdits.add(step)
         } else if (direct?.step) {
           step = direct.step
           stepName = direct.name
-        } else if (!direct && kind !== 'dynamic') {
-          const at = scriptQueue.findIndex(entry => kind === 'mcp' ? entry.kind.startsWith('mcp__') : entry.kind === kind)
-          if (at !== -1) {
-            ({ step, call } = scriptQueue[at]!)
-            stepName = scriptQueue[at]!.kind
-            scriptQueue.splice(at, 1)
+        } else if (!direct && kind !== 'dynamic' && item['source'] !== 'user_shell') {
+          // A command the user ran from the prompt is no step of the model's.
+          const queue = kind === 'Bash' || kind === 'mcp' ? scriptQueues[kind] : undefined
+          const entry = queue ? queue.entries[queue.head] : undefined
+          if (queue && entry) {
+            ({ step, call } = entry)
+            stepName = entry.kind
+            queue.head++
           }
         }
         if (kind === 'Edit' && !(id && patchEndIds.has(id))) {
           const changes = item['changes']
           const lines = item['lines'] as CodexFileChangeLines | undefined
             ?? (changes && typeof changes === 'object' && !Array.isArray(changes) ? codexFileChangeLines(changes) : undefined)
-          // A failed change wrote nothing.
+          // Only an applied change wrote lines; a failed one counts as failed.
           if (item['status'] === 'failed') addEditFailed(step)
-          else if (lines) addLines(step, lines)
+          else if (lines && (item['status'] === undefined || item['status'] === 'completed')) addLines(step, lines)
         }
         if (!step) return
         // The item's own start and completion times are exact to the ms.
@@ -1888,7 +1898,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           ? completedAtMs - startedAtMs
           : codexDurationMs(item['duration'])
         if (ms !== undefined) step.ms = ms
-        const exitCode = item['exit_code']
+        // A declined command never ran: Codex writes a placeholder exit code.
+        const exitCode = item['status'] === 'declined' ? undefined : item['exit_code']
+        if (item['status'] === 'declined') step.cause ??= 'denied'
         if (typeof exitCode === 'number') applyExitCode(step, stepName === 'mcp' ? 'failure' : stepName, exitCode)
         const cause = item['success'] === false ? 'failure' : statusCause(item['status'])
         if (cause && !step.cause) step.cause = stepName === 'Bash' && typeof exitCode === 'number' ? 'non-zero exit' : cause
@@ -2008,7 +2020,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           }
           if (kind.startsWith('mcp__')) { claimItem(kind, false); claimEnd(kind) }
           const call: ToolCall = { tool: kind }
-          if (kind === 'Bash' || kind.startsWith('mcp__')) scriptQueue.push({ kind, step: toolStep, call })
+          if (kind === 'Bash' || kind.startsWith('mcp__')) scriptQueues[kind === 'Bash' ? 'Bash' : 'mcp'].entries.push({ kind, step: toolStep, call })
           pendingToolSequence.push([call])
         }
         if (!counted && !kinds.includes('stdin')) {
@@ -2607,9 +2619,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           stepCalls.clear()
           execSessions.clear()
           patchEndIds.clear()
-          scriptQueue = []
+          scriptQueues = { Bash: { entries: [], head: 0 }, mcp: { entries: [], head: 0 } }
           openScriptEdits = []
-          openDirectEdits = []
+          openDirectEdits = new Set()
           pathlessEdits = []
           directEditCallIds.clear()
           itemDedup.clear()
@@ -2731,7 +2743,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const mapped = codexToolName(rawName, entry.payload.namespace)
           const step = pushTool(mapped, startedAt !== undefined ? { at: startedAt } : {})
           if (callId) stepCalls.set(callId, { name: mapped, step, ...(startedAt !== undefined ? { started: startedAt } : {}) })
-          if (mapped === 'Edit') openDirectEdits.push(step)
+          if (mapped === 'Edit') openDirectEdits.add(step)
           const call: ToolCall = { tool: mapped }
           if (mapped.startsWith('mcp__')) { claimItem(mapped, false); claimEnd(mapped) }
           if (args) {
@@ -2851,11 +2863,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const changes = p['changes']
           const changesObj = typeof changes === 'object' && changes ? changes as Record<string, unknown> : {}
           const filePaths = Object.keys(changesObj)
+          // A declined patch never ran. A failed one may have written files
+          // before it stopped, so its lines still count.
+          const applied = p['status'] !== 'declined'
           if (filePaths.length > 0) {
             for (const fp of filePaths) {
               pendingToolSequence.push([{ tool: 'Edit', file: fp }])
               const diff = (changesObj[fp] as Record<string, unknown> | undefined)?.['unified_diff']
-              const loc = countUnifiedDiffLoc(diff)
+              const loc = applied ? countUnifiedDiffLoc(diff) : { added: 0, removed: 0 }
               pendingLocAdded += loc.added
               pendingLocRemoved += loc.removed
               if (loc.added) patchStep.added = (patchStep.added ?? 0) + loc.added

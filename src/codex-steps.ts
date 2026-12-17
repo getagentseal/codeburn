@@ -37,8 +37,11 @@ export function codexOutputOutcome(head: string, metadataExitCode?: number): Cod
       return {}
     }
   }
+  // Only a command tool's own wrapper has the header; any other text may
+  // mention an exit code.
   const cut = head.indexOf('\nOutput:')
-  const header = cut === -1 ? head : head.slice(0, cut)
+  if (cut === -1) return {}
+  const header = head.slice(0, cut)
   const exited = EXITED.exec(header) ?? EXIT_LINE.exec(header)
   if (exited) return { exitCode: Number(exited[1]) }
   const running = RUNNING.exec(header)
