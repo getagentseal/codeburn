@@ -4,7 +4,7 @@ import { delimiter, join } from 'path'
 import { homedir } from 'os'
 import chalk from 'chalk'
 
-import { readSessionLines, reportRawSource, type SessionLine } from './fs-utils.js'
+import { readSessionLines, noteRawSource, type SessionLine } from './fs-utils.js'
 import { formatTokens } from './format.js'
 import { estimateTokensFromChars } from './token-estimate.js'
 
@@ -417,7 +417,7 @@ export function reportedContextWindow(model: string, maxSeenTokens: number): num
 }
 
 export async function buildContextTree(session: SessionRef): Promise<ContextTreeResult> {
-  reportRawSource('context')
+  noteRawSource('context')
   const boundary = await findLastBoundary(session.filePath)
   const builder = new TreeBuilder()
   builder.maxSeenTokens = boundary.maxPreTokens
@@ -571,7 +571,7 @@ export async function readChunk(filePath: string, start: number, length: number)
 }
 
 export async function readSessionTitle(ref: SessionRef): Promise<string> {
-  reportRawSource('context')
+  noteRawSource('context')
   try {
     const tailStart = Math.max(0, ref.sizeBytes - TITLE_CHUNK_BYTES)
     let title = titleFromChunk(await readChunk(ref.filePath, tailStart, TITLE_CHUNK_BYTES))

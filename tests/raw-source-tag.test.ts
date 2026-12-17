@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
-import { reportRawSource, setRawSourceSink } from '../src/fs-utils.js'
+import { noteRawSource, setRawSourceSink } from '../src/fs-utils.js'
 import { loadPricing } from '../src/models.js'
 
 // Features that keep reading session logs straight from disk in notebook-only
@@ -61,75 +61,75 @@ function listen(): void {
 const ref = () => ({ filePath: claudeFile, sessionId: SID, project: 'proj', mtimeMs: 0, sizeBytes: 1 })
 
 describe('raw-source tag', () => {
-  it('reaches the sink as raw-source:<caller>, and goes nowhere without one', () => {
-    reportRawSource('nobody-listening')
+  it('reaches the sink as the caller name, and goes nowhere without one', () => {
+    noteRawSource('nobody-listening')
     listen()
-    reportRawSource('session-why')
-    expect(seen).toEqual(['raw-source:session-why'])
+    noteRawSource('session-why')
+    expect(seen).toEqual(['session-why'])
   })
 
   it('a sink that throws never breaks the reading feature', () => {
     setRawSourceSink(() => { throw new Error('boom') })
-    expect(() => reportRawSource('context')).not.toThrow()
+    expect(() => noteRawSource('context')).not.toThrow()
   })
 
   it('session --why', async () => {
     const { buildSessionWhy } = await import('../src/session-why.js')
     listen()
     await buildSessionWhy(claudeFile)
-    expect(seen).toContain('raw-source:session-why')
+    expect(seen).toContain('session-why')
   })
 
   it('context (Claude transcript and title chunk)', async () => {
     const { buildContextTree, readSessionTitle } = await import('../src/context-tree.js')
     listen()
     await buildContextTree(ref())
-    expect(seen).toContain('raw-source:context')
+    expect(seen).toContain('context')
     seen.length = 0
     await readSessionTitle(ref())
-    expect(seen).toEqual(['raw-source:context'])
+    expect(seen).toEqual(['context'])
   })
 
   it('context --provider codex', async () => {
     const { buildCodexContextTree } = await import('../src/context-tree-codex.js')
     listen()
     await buildCodexContextTree({ filePath: codexFile, sessionId: 'codex-a', project: '', mtimeMs: 0, sizeBytes: 1 })
-    expect(seen).toContain('raw-source:context')
+    expect(seen).toContain('context')
   })
 
   it('optimize transcript scan', async () => {
     const { scanJsonlFile } = await import('../src/optimize.js')
     listen()
     await scanJsonlFile(claudeFile, 'proj', undefined)
-    expect(seen).toContain('raw-source:optimize')
+    expect(seen).toContain('optimize')
   })
 
   it('compare self-correction scan', async () => {
     const { scanSelfCorrections } = await import('../src/compare-stats.js')
     listen()
     await scanSelfCorrections([join(dir, 'proj')])
-    expect(seen).toContain('raw-source:compare')
+    expect(seen).toContain('compare')
   })
 
   it('codex-tps', async () => {
     const { readCodexThroughput } = await import('../src/codex-throughput.js')
     listen()
     await readCodexThroughput(codexFile)
-    expect(seen).toContain('raw-source:codex-tps')
+    expect(seen).toContain('codex-tps')
   })
 
   it('live sessions tail', async () => {
     const { scanTranscript } = await import('../src/live-sessions.js')
     listen()
     await scanTranscript(claudeFile)
-    expect(seen).toContain('raw-source:live-sessions')
+    expect(seen).toContain('live-sessions')
   })
 
   it('Codex thread names', async () => {
     const { readCodexSessionNames } = await import('../src/codex-session-index.js')
     listen()
     await readCodexSessionNames([codexHome])
-    expect(seen).toContain('raw-source:codex-session-index')
+    expect(seen).toContain('codex-session-index')
   })
 
   it('Codex fork parent replay', async () => {
@@ -138,7 +138,14 @@ describe('raw-source tag', () => {
     await writeFile(fork, codexLines.map(l => JSON.stringify(l)).join('\n') + '\n')
     listen()
     await loadCodexParentReplayIndex(fork, 'codex-a', Date.parse('2026-12-10T10:05:00.000Z'))
-    expect(seen).toContain('raw-source:codex-fork-replay')
+    expect(seen).toContain('codex-fork-replay')
+  })
+
+  it('context budget project cwd from a transcript', async () => {
+    const { discoverProjectCwd } = await import('../src/context-budget.js')
+    listen()
+    expect(await discoverProjectCwd(join(dir, 'proj'))).toBe('/work/demo')
+    expect(seen).toEqual(['context-budget'])
   })
 
   it('doctor parse sample', async () => {
@@ -150,6 +157,6 @@ describe('raw-source tag', () => {
     }
     listen()
     await collectDoctorReport('all', { providers: [provider as never], cache: { version: 0, providers: {} } as never, dailyCacheDays: [], launchers: [] })
-    expect(seen).toContain('raw-source:doctor')
+    expect(seen).toContain('doctor')
   })
 })

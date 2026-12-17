@@ -2,7 +2,7 @@ import { readdir } from 'fs/promises'
 import { basename, join } from 'path'
 
 import type { ClassifiedTurn, DateRange, ProjectSummary } from './types.js'
-import { readSessionLines, reportRawSource } from './fs-utils.js'
+import { readSessionLines, noteRawSource } from './fs-utils.js'
 import { fileFacts, type FactsPass, type FactsResume } from './scan-facts.js'
 import { behavioralCallWeight, isBehavioralCall } from './behavioral-weight.js'
 import { modelRowKey } from './models.js'
@@ -398,7 +398,7 @@ async function scanFileCorrections(file: string, resume?: FactsResume<Correction
   const seen = new Set(hits.map(([model, ts]) => `${model}:${ts}`))
   const tracker = { lastCompleteLineOffset: resume?.fromOffset ?? 0 }
   // Streamed: a whole-file string read throws past V8's ~512 MiB string limit.
-  reportRawSource('compare')
+  noteRawSource('compare')
   const lines = readSessionLines(file, undefined, {
     byteOffsetTracker: tracker,
     ...(resume ? { startByteOffset: resume.fromOffset } : {}),

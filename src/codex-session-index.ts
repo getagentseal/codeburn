@@ -2,7 +2,7 @@ import { createReadStream } from 'fs'
 import { stat } from 'fs/promises'
 import { dirname, join } from 'path'
 import { createInterface } from 'readline'
-import { reportRawSource } from './fs-utils.js'
+import { noteRawSource } from './fs-utils.js'
 import { codex } from './providers/codex.js'
 import { sanitizeModelForDisplay } from './models.js'
 import { inferSessionProvider } from './session-output.js'
@@ -45,7 +45,7 @@ export async function readCodexSessionNames(homes: string[]): Promise<Map<string
     try {
       const info = await stat(path)
       if (!info.isFile() || info.size > MAX_INDEX_BYTES) continue
-      reportRawSource('codex-session-index')
+      noteRawSource('codex-session-index')
       const stream = createReadStream(path, { encoding: 'utf8', end: MAX_INDEX_BYTES - 1 })
       const lines = createInterface({ input: stream, crlfDelay: Infinity })
       try {

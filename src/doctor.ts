@@ -17,7 +17,7 @@ import {
 } from './session-cache.js'
 import { renderTable } from './text-table.js'
 import { collectLauncherNotes, type LauncherNote } from './launcher-homes.js'
-import { reportRawSource } from './fs-utils.js'
+import { noteRawSource } from './fs-utils.js'
 import { wslDoctorNote } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -309,7 +309,7 @@ async function collectOneProvider(
     }
 
     if (sources.length > 0) {
-      reportRawSource('doctor')
+      noteRawSource('doctor')
       const sample = sources.slice(0, sampleLimit)
       base.bounded = sample.length < sources.length
       const seenKeys = new Set<string>()
