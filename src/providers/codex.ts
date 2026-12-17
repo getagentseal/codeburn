@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import { readdir, stat } from 'fs/promises'
 import { createInterface } from 'readline'
 import { basename, join, resolve } from 'path'
@@ -10,10 +11,12 @@ import { mergeToolIntervals } from '../codex-throughput.js'
 import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, forgetMissingCodexRollouts, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState, type CodexParentReplayIndex } from '../codex-fork-replay.js'
 import { findRawObjectField, getRawJsonStringFieldAtObject, getRawObjectFieldWindow } from '../codex-jsonl-fields.js'
 import { codeModeToolCalls, codexPromptText, isCodexWrapperText, patchFilePaths, scriptPatchFiles } from '../codex-code-mode.js'
+import { codexArgvCommand, codexDurationMs, codexFileChangeLines, codexFolderPath, codexOutputOutcome, type CodexFileChangeLines, type CodexOutputOutcome } from '../codex-steps.js'
+import { extractBashCommands } from '../bash-utils.js'
 import { normalizeContentBlocks } from '../content-utils.js'
 import { estimateTokensFromChars } from '../token-estimate.js'
 import { wslHomes } from '../wsl.js'
-import type { ToolCall } from '../types.js'
+import { BASH_COMMAND_CAP, FILE_PATH_CAP, type LimitHit, type SessionLineage, type ToolCall, type ToolStep } from '../types.js'
 import type { Provider, ProbeRoot, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
 import { defaultBilledCodexHome, defaultLauncherRoots, FIRST_LINE_READ_CAP, isNestedLauncherCodexHome, isRolloutFileName, listRolloutSessionIds, rolloutFileSessionId, rolloutStem, sameCodexHome } from '../launcher-homes.js'
 
@@ -221,7 +224,24 @@ type CodexEntry = {
     /// history like a fork does, but names the parent under `source`, not
     /// `forked_from_id`.
     parent_thread_id?: string
-    source?: { subagent?: { thread_spawn?: { parent_thread_id?: string }; other?: string } }
+    source?: { subagent?: { thread_spawn?: { parent_thread_id?: string; agent_role?: unknown; agent_path?: unknown }; other?: string } }
+    /// session_meta: the helper's role (`agent_type` in older builds).
+    agent_role?: unknown
+    /// session_meta: the helper's address, which its spawn message names.
+    agent_path?: unknown
+    /// agent_message: the address the message went to.
+    recipient?: unknown
+    /// session_meta: the repository state the thread started in.
+    git?: { branch?: unknown }
+    /// task_complete: how long the first token took.
+    time_to_first_token_ms?: number
+    /// function_call_output / custom_tool_call_output: the tool's output.
+    output?: unknown
+    /// An oversized output line: how its step ended, read off the head of
+    /// the output by the compact decoder.
+    outcome?: CodexOutputOutcome
+    /// token_count: the account's rate-limit state.
+    rate_limits?: unknown
     /// session_meta: who started the thread (`guardian_review` for a reviewer).
     thread_source?: string
     /// event_msg/raw_response_completed: a reviewer response forwarded into
@@ -399,6 +419,19 @@ async function readFirstLine(filePath: string): Promise<CodexEntry | null> {
   } catch {
     return null
   }
+}
+
+/// A helper Codex runs as a session of its own names the thread that spawned
+/// it. A helper filed under its parent's session (its session id is the
+/// parent's) is part of that session, not a child of it.
+export async function codexLineageForSource(filePath: string): Promise<SessionLineage | undefined> {
+  const meta = await readFirstLine(filePath)
+  if (meta?.type !== 'session_meta' || !meta.payload) return undefined
+  const { id, session_id: sessionId } = meta.payload
+  if (typeof sessionId === 'string' && sessionId && typeof id === 'string' && id && sessionId !== id) return undefined
+  const parent = meta.payload.source?.subagent?.thread_spawn?.parent_thread_id || meta.payload.parent_thread_id
+  if (typeof parent !== 'string' || !parent || parent === (sessionId || id)) return undefined
+  return { parentSessionId: parent.slice(0, 256), role: 'child', evidence: 'provider-recorded' }
 }
 
 // Validation is STRUCTURAL, never string-matching on `payload.originator`.
@@ -672,16 +705,88 @@ function compactToolInput(line: Buffer): string | undefined {
   }
 }
 
-/// The files an oversized file-change item names: the keys of its `changes`,
-/// read off a full decode, which the cap keeps bounded.
-function compactChangedFiles(line: Buffer): string[] | undefined {
-  if (line.length > TOOL_INPUT_DECODE_CAP) return undefined
-  try {
-    const changes = (JSON.parse(line.toString('utf-8')) as { payload?: { item?: { changes?: unknown } } }).payload?.item?.changes
-    return changes && typeof changes === 'object' && !Array.isArray(changes) ? Object.keys(changes) : undefined
-  } catch {
-    return undefined
+/// What an oversized tool item (a command, MCP call, file change or dynamic
+/// tool call) records about its step, read off a full decode, which the cap
+/// keeps bounded: its id, status, exit code, length, command and folder, and
+/// for a file change the files it names and the lines it changed. Past the
+/// cap only the short fields are read. Outputs and file contents stay behind.
+function compactStepItem(line: Buffer): Record<string, unknown> {
+  if (line.length > TOOL_INPUT_DECODE_CAP) {
+    const field = (name: string): string => getRawPayloadItemFieldWindow(line, name, 256) ?? ''
+    const exit = getRawJsonNumberField(field('exit_code'), 'exit_code')
+    const success = /"success"\s*:\s*(true|false)/.exec(field('success'))?.[1]
+    return {
+      ...(getRawJsonStringField(field('id'), 'id') ? { id: getRawJsonStringField(field('id'), 'id') } : {}),
+      ...(getRawJsonStringField(field('status'), 'status') ? { status: getRawJsonStringField(field('status'), 'status') } : {}),
+      ...(exit !== undefined ? { exit_code: exit } : {}),
+      ...(success ? { success: success === 'true' } : {}),
+    }
   }
+  try {
+    const item = (JSON.parse(line.toString('utf-8')) as { payload?: { item?: Record<string, unknown> } }).payload?.item
+    if (!item || typeof item !== 'object') return {}
+    const out: Record<string, unknown> = {}
+    for (const key of ['id', 'status', 'exit_code', 'duration', 'cwd', 'success'] as const) {
+      if (item[key] !== undefined && item[key] !== null) out[key] = item[key]
+    }
+    const command = codexArgvCommand(item['command'])
+    if (command) out['command'] = command
+    if (item['error']) out['error'] = true
+    const changes = item['changes']
+    if (changes && typeof changes === 'object' && !Array.isArray(changes)) {
+      out['changes'] = Object.fromEntries(Object.keys(changes).map(file => [file, {}]))
+      out['lines'] = codexFileChangeLines(changes)
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+// How much of an oversized output is decoded to read how its step ended. The
+// status lines Codex writes come first.
+const OUTPUT_HEAD_CHARS = 2048
+
+/// The start of a JSON string value, decoded, from a window that begins at
+/// its key; undefined when the value is not a string.
+function jsonStringPrefix(window: string, maxChars: number): string | undefined {
+  const open = /^"[^"]*"\s*:\s*"/.exec(window)
+  if (!open) return undefined
+  let out = ''
+  for (let i = open[0].length; i < window.length && out.length < maxChars; i++) {
+    const ch = window[i]!
+    if (ch === '"') break
+    if (ch !== '\\') { out += ch; continue }
+    const next = window[++i]
+    if (next === undefined) break
+    if (next === 'n') out += '\n'
+    else if (next === 't') out += '\t'
+    else if (next === 'r') out += '\r'
+    else if (next === 'b') out += '\b'
+    else if (next === 'f') out += '\f'
+    else if (next === 'u') {
+      const code = parseInt(window.slice(i + 1, i + 5), 16)
+      if (!Number.isFinite(code)) break
+      out += String.fromCharCode(code)
+      i += 4
+    } else out += next
+  }
+  return out
+}
+
+/// How the step of an oversized output line ended, from the head of its
+/// output; a JSON-shaped output keeps its exit code at the end.
+function compactOutputOutcome(line: Buffer): CodexOutputOutcome | undefined {
+  const window = getRawPayloadFieldWindow(line, 'output', OUTPUT_HEAD_CHARS * 6 + 64)
+  const head = window ? jsonStringPrefix(window, OUTPUT_HEAD_CHARS) : undefined
+  if (head === undefined) return undefined
+  let metadataExitCode: number | undefined
+  if (head.startsWith('{"output"')) {
+    const tail = line.subarray(Math.max(0, line.length - 4096)).toString('utf-8')
+    const code = /\\"exit_code\\"\s*:\s*(-?\d+)/.exec(tail)?.[1]
+    if (code !== undefined) metadataExitCode = Number(code)
+  }
+  return codexOutputOutcome(head, metadataExitCode)
 }
 
 function parseCodexLine(line: string | Buffer): CodexEntry | null {
@@ -750,8 +855,9 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   const compactItemType = itemTypeWindow ? getRawJsonStringField(itemTypeWindow, 'type') : undefined
   const isSearchItem = compactItemType === 'WebSearch' || compactItemType === 'Extension'
   const isMcpItem = compactItemType === 'McpToolCall'
-  const isFileItem = compactItemType === 'FileChange'
-  const itemIdWindow = isSearchItem || isFileItem ? getRawPayloadItemFieldWindow(line, 'id') : undefined
+  const isStepItem = isMcpItem || compactItemType === 'FileChange' || compactItemType === 'CommandExecution' || compactItemType === 'DynamicToolCall'
+  const stepItem = isStepItem ? compactStepItem(line) : undefined
+  const itemIdWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'id') : undefined
   const itemKindWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'kind') : undefined
   const itemActionWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'action') : undefined
   const compactItemAction = itemActionWindow ? getRawJsonStringField(itemActionWindow, 'type') : undefined
@@ -764,9 +870,9 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   const itemToolWindow = isMcpItem ? getRawPayloadItemFieldWindow(line, 'tool') : undefined
   const compactItemServer = itemServerWindow ? getRawJsonStringField(itemServerWindow, 'server') : undefined
   const compactItemTool = itemToolWindow ? getRawJsonStringField(itemToolWindow, 'tool') : undefined
-  const changedFiles = isFileItem ? compactChangedFiles(line) : undefined
   const compactItem = compactItemType
     ? {
+      ...stepItem,
       type: compactItemType,
       ...(compactItemId ? { id: compactItemId } : {}),
       ...(compactItemKind ? { kind: compactItemKind } : {}),
@@ -774,7 +880,6 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       ...(compactItemHasResults ? { results: [] } : {}),
       ...(compactItemServer ? { server: compactItemServer } : {}),
       ...(compactItemTool ? { tool: compactItemTool } : {}),
-      ...(changedFiles?.length ? { changes: Object.fromEntries(changedFiles.map(file => [file, {}])) } : {}),
     }
     : undefined
   const isNativeResponseTool = type === 'response_item' && (
@@ -823,8 +928,23 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
         thread_source: payloadString('thread_source'),
         cli_version: payloadString('cli_version'),
         ...(rawPayloadFieldIsSet(line, 'history_base') ? { history_base: true } : {}),
-        source: { subagent: { other: getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'other') } },
+        source: { subagent: {
+          other: getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'other'),
+          thread_spawn: {
+            agent_role: getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'agent_role'),
+            agent_path: getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'agent_path'),
+          },
+        } },
+        agent_role: payloadString('agent_role'),
+        agent_path: payloadString('agent_path'),
+        git: { branch: getRawJsonStringField(getRawPayloadFieldWindow(line, 'git') ?? '', 'branch') },
       } : {}),
+      ...(type === 'response_item' && (payloadType === 'function_call_output' || payloadType === 'custom_tool_call_output')
+        ? { outcome: compactOutputOutcome(line) }
+        : {}),
+      ...(type === 'event_msg' && payloadType === 'task_complete'
+        ? { time_to_first_token_ms: timingNumber('time_to_first_token_ms') }
+        : {}),
       model: compactModel,
       name: payloadString('name'),
       namespace: type === 'response_item' && payloadType === 'function_call'
@@ -870,6 +990,10 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
 
   if (type === 'response_item' && ((payloadType === 'message' && role === 'user') || payloadType === 'agent_message')) {
     entry.payload!.content = extractJsonTexts(line).map(text => ({ type: 'input_text', text }))
+    if (payloadType === 'agent_message') {
+      const recipient = getRawJsonStringField(getRawPayloadFieldWindow(line, 'recipient', 600) ?? '', 'recipient')
+      if (recipient) entry.payload!.recipient = recipient
+    }
   } else if (type === 'response_item' && payloadType === 'message' && role === 'assistant') {
     entry.payload!.content = [{ type: 'output_text', text: 'x'.repeat(Math.min(countFirstJsonText(line), LARGE_TEXT_CAP)) }]
   }
@@ -1121,6 +1245,19 @@ type CodexResumeState = {
   prevReasoning: number
   pendingTools: string[]
   pendingToolSequence: ToolCall[][]
+  /// What each pending tool recorded so far, in the order of pendingTools.
+  /// Optional so older states decode (each tool then has recorded nothing).
+  pendingToolSteps?: ToolStep[]
+  /// Compactions and limit hits not yet stamped on a call. Optional so older
+  /// states decode.
+  pendingCompactions?: string[]
+  pendingLimitHits?: LimitHit[]
+  /// From the rollout's own session_meta: its branch, client, helper run id
+  /// and helper role. Optional so older states decode.
+  gitBranch?: string
+  client?: string
+  helperRun?: string
+  helperRole?: string
   /// Native tool identities make response_item / item_completed mirrors one
   /// attribution after an append resume or a task-boundary checkpoint.
   pendingNativeToolEvents?: CodexPendingNativeToolEvent[]
@@ -1132,6 +1269,10 @@ type CodexResumeState = {
   historyStartOrdinal?: number
   historyBoundaryReached?: boolean
   awaitSpawnPrompt?: boolean
+  /// A helper with no copy boundary: the address its spawn message goes to
+  /// while its first turn still waits for that message ('' when the helper
+  /// records no address).
+  spawnRecipient?: string
   /// The rollout of a reviewer (guardian) thread, whose responses its parent
   /// may also record. Optional so older states decode.
   reviewerRollout?: boolean
@@ -1239,12 +1380,21 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && typeof v['prevReasoning'] === 'number'
     && Array.isArray(pendingTools)
     && Array.isArray(pendingToolSequence)
+    && (v['pendingToolSteps'] === undefined || (Array.isArray(v['pendingToolSteps']) && v['pendingToolSteps'].length === pendingTools.length
+      && v['pendingToolSteps'].every(step => !!step && typeof step === 'object' && !Array.isArray(step))))
+    && (v['pendingCompactions'] === undefined || (Array.isArray(v['pendingCompactions']) && v['pendingCompactions'].every(stamp => typeof stamp === 'string')))
+    && (v['pendingLimitHits'] === undefined || (Array.isArray(v['pendingLimitHits']) && v['pendingLimitHits'].every(hit => !!hit && typeof hit === 'object' && typeof (hit as Record<string, unknown>)['at'] === 'string')))
+    && (v['gitBranch'] === undefined || typeof v['gitBranch'] === 'string')
+    && (v['client'] === undefined || typeof v['client'] === 'string')
+    && (v['helperRun'] === undefined || typeof v['helperRun'] === 'string')
+    && (v['helperRole'] === undefined || typeof v['helperRole'] === 'string')
     && validPendingNativeToolEvents
     && (nativeToolEventIdentities === undefined || (Array.isArray(nativeToolEventIdentities) && nativeToolEventIdentities.every(id => typeof id === 'string')))
     && (v['pendingWebSearches'] === undefined || (typeof v['pendingWebSearches'] === 'number' && Number.isInteger(v['pendingWebSearches']) && v['pendingWebSearches'] >= 0))
     && (v['historyStartOrdinal'] === undefined || (typeof v['historyStartOrdinal'] === 'number' && Number.isInteger(v['historyStartOrdinal'])))
     && (v['historyBoundaryReached'] === undefined || typeof v['historyBoundaryReached'] === 'boolean')
     && (v['awaitSpawnPrompt'] === undefined || typeof v['awaitSpawnPrompt'] === 'boolean')
+    && (v['spawnRecipient'] === undefined || typeof v['spawnRecipient'] === 'string')
     && (v['reviewerRollout'] === undefined || typeof v['reviewerRollout'] === 'boolean')
     && (v['historyFromStart'] === undefined || typeof v['historyFromStart'] === 'boolean')
     && (v['effortBase'] === undefined || v['effortBase'] === null || typeof v['effortBase'] === 'string')
@@ -1262,6 +1412,48 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && typeof v['estCounter'] === 'number'
     && typeof v['turnCounter'] === 'number'
     && typeof v['currentTurnId'] === 'string'
+}
+
+/// The rate-limit records of a token_count that say a limit was reached: a
+/// window at 100% or more, or a reason Codex names.
+function codexLimitHits(raw: unknown, at: string | undefined): LimitHit[] {
+  if (!at || !raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+  const limits = raw as Record<string, unknown>
+  const hits: LimitHit[] = []
+  for (const name of ['primary', 'secondary']) {
+    const window = limits[name]
+    if (!window || typeof window !== 'object') continue
+    const { used_percent: used, window_minutes: minutes } = window as Record<string, unknown>
+    if (typeof used === 'number' && used >= 100) hits.push({ at, ...(typeof minutes === 'number' && Number.isFinite(minutes) ? { window: minutes } : {}) })
+  }
+  const reached = limits['rate_limit_reached_type']
+  if (typeof reached === 'string' && reached) hits.push({ at, reached: reached.slice(0, 64) })
+  if (limits['spend_control_reached'] === true) hits.push({ at, reached: 'spend_control' })
+  return hits
+}
+
+const limitHitKey = (hit: LimitHit): string => `${hit.window ?? ''}\0${hit.reached ?? ''}`
+
+/// Add hits to a list, once per window or reason.
+function addLimitHits(list: LimitHit[], hits: LimitHit[]): void {
+  for (const hit of hits) if (!list.some(seen => limitHitKey(seen) === limitHitKey(hit))) list.push(hit)
+}
+
+/// An opaque id for a helper rollout's run: its thread id, hashed.
+const codexHelperRunId = (threadId: string): string => createHash('sha256').update(`helper\0${threadId}`).digest('hex').slice(0, 16)
+
+/// A step's exit code: a non-zero one is a failure (for a shell, a non-zero exit).
+function applyExitCode(step: ToolStep, tool: string, code: number): void {
+  if (!Number.isInteger(code) || code === 0) return
+  step.exitCode = code
+  step.cause ??= tool === 'Bash' ? 'non-zero exit' : 'failure'
+}
+
+/// A completed item's status as a step cause.
+function statusCause(status: unknown): ToolStep['cause'] | undefined {
+  if (status === 'failed') return 'failure'
+  if (status === 'declined') return 'denied'
+  return undefined
 }
 
 /** What the serial path would have written to the codex cache for one file. */
@@ -1329,6 +1521,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let sawEntry = resume !== null
       let historyBoundaryReached = resume?.state.historyBoundaryReached ?? false
       let awaitSpawnPrompt = resume?.state.awaitSpawnPrompt ?? false
+      let spawnRecipient: string | undefined = resume?.state.spawnRecipient
       let sawSessionMeta = resume !== null && resume.state.sessionId !== ''
       // A reviewer's responses can also reach its parent's rollout; both key
       // them by response id alone so either file counts each one once.
@@ -1403,6 +1596,195 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let prevReasoning = resume?.state.prevReasoning ?? 0
       let pendingTools: string[] = resume ? [...resume.state.pendingTools] : []
       let pendingToolSequence: ToolCall[][] = resume ? [...resume.state.pendingToolSequence] : []
+      // What each pending tool recorded (pendingTools order): how it ended,
+      // when it started, how long it ran, the lines an edit changed.
+      let pendingToolSteps: ToolStep[] = resume?.state.pendingToolSteps
+        ? resume.state.pendingToolSteps.map(step => ({ ...step }))
+        : pendingTools.map(() => ({}))
+      const pushTool = (name: string, step: ToolStep = {}): ToolStep => {
+        pendingTools.push(name)
+        pendingToolSteps.push(step)
+        return step
+      }
+      // The steps of each call this decode made, and the call each step went
+      // to. A step's outcome can arrive after its call; it is written there.
+      const stepsOf = new WeakMap<ParsedProviderCall, ToolStep[]>()
+      const stepOwner = new WeakMap<ToolStep, ParsedProviderCall>()
+      // Tool calls of the running task by call id: the tool's name and step.
+      // Cleared at each task start, where a resumed decode starts too.
+      const stepCalls = new Map<string, { name: string; step?: ToolStep; started?: number; scriptSteps?: ToolStep[]; stdin?: string }>()
+      // Commands still running, by the id their stdin writes name.
+      const execSessions = new Map<string, ToolStep>()
+      // Patches whose lines a classic patch event already counted.
+      const patchEndIds = new Set<string>()
+      // Steps of code-mode scripts waiting for the item that completes them,
+      // oldest first: a command item, a file change, an MCP call.
+      let scriptQueue: Array<{ kind: string; step: ToolStep; call?: ToolCall }> = []
+      let pendingCompactions: string[] = resume?.state.pendingCompactions ? [...resume.state.pendingCompactions] : []
+      let pendingLimitHits: LimitHit[] = resume?.state.pendingLimitHits ? resume.state.pendingLimitHits.map(hit => ({ ...hit })) : []
+      // A compaction writes a `compacted` line and a ContextCompaction item
+      // next to each other: one compaction.
+      let lastCompaction: { kind: 'line' | 'item'; line: number } | undefined
+      let lineNo = 0
+      let gitBranch: string | undefined = resume?.state.gitBranch
+      let client: string | undefined = resume?.state.client
+      let helperRun: string | undefined = resume?.state.helperRun
+      let helperRole: string | undefined = resume?.state.helperRole
+      const noteCompaction = (kind: 'line' | 'item', timestamp: string | undefined): void => {
+        if (lastCompaction && lastCompaction.kind !== kind && lineNo - lastCompaction.line <= 5) {
+          lastCompaction = undefined
+          return
+        }
+        lastCompaction = { kind, line: lineNo }
+        if (timestamp) pendingCompactions.push(timestamp)
+      }
+      // A limit hit follows the call it came after; before any call of the
+      // task it waits for the next one.
+      const noteLimitHits = (hits: LimitHit[]): void => {
+        if (hits.length === 0) return
+        const target = pendingTaskCalls.at(-1)
+        if (target) addLimitHits(target.limitHits ??= [], hits)
+        else addLimitHits(pendingLimitHits, hits)
+      }
+      // Lines an edit changed: on its step, and on the call that holds the
+      // step, or the next call while the step waits for one.
+      const addLines = (step: ToolStep | undefined, lines: CodexFileChangeLines): void => {
+        if (step) {
+          if (lines.added) step.added = (step.added ?? 0) + lines.added
+          if (lines.removed) step.removed = (step.removed ?? 0) + lines.removed
+          if (lines.newFiles) step.newFiles = (step.newFiles ?? 0) + lines.newFiles
+        }
+        const owner = step ? stepOwner.get(step) : undefined
+        if (owner) {
+          if (lines.added) owner.locAdded = (owner.locAdded ?? 0) + lines.added
+          if (lines.removed) owner.locRemoved = (owner.locRemoved ?? 0) + lines.removed
+        } else {
+          pendingLocAdded += lines.added
+          pendingLocRemoved += lines.removed
+        }
+      }
+      const addEditFailed = (step: ToolStep | undefined): void => {
+        const owner = step ? stepOwner.get(step) : undefined
+        if (owner) owner.editFailed = (owner.editFailed ?? 0) + 1
+        else pendingEditFailed++
+      }
+      // Fields every call of this rollout carries, and what a new call takes
+      // of the pending steps, compactions and limit hits.
+      const rolloutFields = (): Partial<ParsedProviderCall> => ({
+        ...(gitBranch ? { gitBranch } : {}),
+        ...(client ? { client } : {}),
+        ...(helperRun ? { helperRun } : {}),
+        ...(helperRole ? { subagentTypes: [helperRole] } : {}),
+      })
+      const takePending = (call: ParsedProviderCall): void => {
+        stepsOf.set(call, pendingToolSteps)
+        for (const step of pendingToolSteps) stepOwner.set(step, call)
+        if (pendingCompactions.length > 0) call.compactions = pendingCompactions
+        if (pendingLimitHits.length > 0) call.limitHits = pendingLimitHits
+        pendingToolSteps = []
+        pendingCompactions = []
+        pendingLimitHits = []
+      }
+      // A call's step record, failure count and interrupted flag, and the
+      // commands its shell steps ran, once its task is over.
+      const finishCall = (call: ParsedProviderCall): void => {
+        const steps = stepsOf.get(call)
+        if (steps && steps.length === call.tools.length && steps.some(step => Object.keys(step).length > 0)) {
+          call.toolSteps = steps
+          const failed = steps.filter(step => step.cause && step.cause !== 'interrupted' && step.cause !== 'canceled').length
+          if (failed > 0) call.toolErrors = failed
+          if (steps.some(step => step.cause === 'interrupted' || step.cause === 'canceled')) call.interrupted = true
+        }
+        const commands = (call.toolSequence ?? []).flat().flatMap(tool => tool.tool === 'Bash' && tool.command ? extractBashCommands(tool.command) : [])
+        if (commands.length > 0) call.bashCommands = commands
+      }
+      // What a tool's output says about its step. Input written to a running
+      // command reports for that command; a script's output speaks for the
+      // steps of the script that have no outcome of their own.
+      const recordOutput = (tool: { name: string; step?: ToolStep; started?: number; scriptSteps?: ToolStep[]; stdin?: string }, outcome: CodexOutputOutcome, ended: number | undefined): void => {
+        if (tool.stdin !== undefined) {
+          const target = execSessions.get(tool.stdin)
+          if (!target) return
+          if (outcome.exitCode !== undefined) {
+            applyExitCode(target, 'Bash', outcome.exitCode)
+            if (ended !== undefined && target.at !== undefined && ended >= target.at) target.ms = ended - target.at
+            execSessions.delete(tool.stdin)
+          } else if (outcome.stopped) {
+            target.cause ??= outcome.stopped
+          }
+          return
+        }
+        if (tool.scriptSteps) {
+          if (outcome.stopped) for (const step of tool.scriptSteps) if (!step.cause && step.ms === undefined) step.cause = outcome.stopped
+          return
+        }
+        const step = tool.step
+        if (!step) return
+        if (step.ms === undefined && ended !== undefined && tool.started !== undefined && ended >= tool.started) step.ms = ended - tool.started
+        if (outcome.exitCode !== undefined) applyExitCode(step, tool.name, outcome.exitCode)
+        else if (outcome.stopped) step.cause ??= outcome.stopped
+        else if (outcome.parseFailed) step.cause ??= 'step error'
+        else if (outcome.running && tool.name === 'Bash') execSessions.set(outcome.running, step)
+      }
+      // What a completed tool item records about its step. An item whose id is
+      // a direct call's id completes that call's step; any other completes the
+      // oldest waiting code-mode step of its kind.
+      const recordStepItem = (item: Record<string, unknown>): void => {
+        const type = item['type']
+        const kind = type === 'CommandExecution' ? 'Bash'
+          : type === 'FileChange' ? 'Edit'
+            : type === 'McpToolCall' ? 'mcp'
+              : type === 'DynamicToolCall' ? 'dynamic' : undefined
+        if (!kind) return
+        const id = typeof item['id'] === 'string' ? item['id'] : undefined
+        const direct = id ? stepCalls.get(id) : undefined
+        let step: ToolStep | undefined
+        let call: ToolCall | undefined
+        let stepName = kind
+        if (direct?.step) {
+          step = direct.step
+          stepName = direct.name
+        } else if (!direct && kind !== 'dynamic') {
+          const at = scriptQueue.findIndex(entry => kind === 'mcp' ? entry.kind.startsWith('mcp__') : entry.kind === kind)
+          if (at !== -1) {
+            ({ step, call } = scriptQueue[at]!)
+            stepName = scriptQueue[at]!.kind
+            scriptQueue.splice(at, 1)
+          }
+        }
+        if (kind === 'Edit' && !(id && patchEndIds.has(id))) {
+          const changes = item['changes']
+          const lines = item['lines'] as CodexFileChangeLines | undefined
+            ?? (changes && typeof changes === 'object' && !Array.isArray(changes) ? codexFileChangeLines(changes) : undefined)
+          // A failed change wrote nothing.
+          if (item['status'] === 'failed') addEditFailed(step)
+          else if (lines) addLines(step, lines)
+        }
+        if (!step) return
+        const ms = codexDurationMs(item['duration'])
+        if (ms !== undefined) step.ms = ms
+        const exitCode = item['exit_code']
+        if (typeof exitCode === 'number') applyExitCode(step, stepName === 'mcp' ? 'failure' : stepName, exitCode)
+        const cause = item['success'] === false ? 'failure' : statusCause(item['status'])
+        if (cause && !step.cause) step.cause = stepName === 'Bash' && typeof exitCode === 'number' ? 'non-zero exit' : cause
+        if (call && kind === 'Bash') {
+          const command = codexArgvCommand(item['command'])
+          if (command) call.command = command
+          const folder = codexFolderPath(item['cwd'])
+          if (folder && folder !== sessionCwd) call.cwd = folder
+        }
+      }
+      // Flush the running task's calls: stamps still waiting go to its last call.
+      const flushTask = (): void => {
+        const last = pendingTaskCalls.at(-1)
+        attachPendingNativeToolEvents(last)
+        if (last && pendingCompactions.length > 0) { last.compactions = [...(last.compactions ?? []), ...pendingCompactions]; pendingCompactions = [] }
+        if (last && pendingLimitHits.length > 0) { addLimitHits(last.limitHits ??= [], pendingLimitHits); pendingLimitHits = [] }
+        for (const call of pendingTaskCalls) finishCall(call)
+        results.push(...pendingTaskCalls, ...pendingReviewCalls)
+        pendingTaskCalls = []
+        pendingReviewCalls = []
+      }
       let pendingNativeToolEvents: CodexPendingNativeToolEvent[] = resume?.state.pendingNativeToolEvents
         ? resume.state.pendingNativeToolEvents.map(event => ({ ...event }))
         : []
@@ -1459,13 +1841,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const claim = (name: string): boolean => claimItem(name, viaItem)
         const mcpTool = mcpToolFromShellCommand(text)
         if (mcpTool && claim(mcpTool)) {
-          pendingTools.push(mcpTool)
+          pushTool(mcpTool)
           pendingToolSequence.push([{ tool: mcpTool }])
         }
         const skill = skillFromShellCommand(text)
         if (skill && claim(`skill:${skill}`)) {
           pendingSkills.push(skill)
-          pendingTools.push('Skill')
+          pushTool('Skill')
           pendingToolSequence.push([{ tool: 'Skill', file: skill }])
         }
       }
@@ -1475,17 +1857,20 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       /// MCP call that tool and each plan update a TodoWrite. Writing to a
       /// running command adds nothing. A script that calls none of these stays
       /// one Bash call.
-      const attributeCodeModeScript = (source: string): void => {
+      const attributeCodeModeScript = (source: string, started: number | undefined): ToolStep[] => {
         const kinds = codeModeToolCalls(source).map(codeModeToolKind)
         const editCount = kinds.filter(kind => kind === 'Edit').length
         const editFiles = editCount > 0 ? scriptPatchFiles(source, editCount) : []
         let edit = 0
         let counted = false
+        const steps: ToolStep[] = []
         for (const kind of kinds) {
           if (kind === null || kind === 'stdin') continue
           counted = true
-          pendingTools.push(kind)
+          const toolStep = pushTool(kind, started !== undefined ? { at: started } : {})
+          steps.push(toolStep)
           if (kind === 'Edit') {
+            scriptQueue.push({ kind, step: toolStep })
             const files = editFiles[edit++] ?? []
             if (files.length > 0) {
               for (const file of files) pendingToolSequence.push([{ tool: 'Edit', file }])
@@ -1497,12 +1882,15 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             continue
           }
           if (kind.startsWith('mcp__')) { claimItem(kind, false); claimEnd(kind) }
-          pendingToolSequence.push([{ tool: kind }])
+          const call: ToolCall = { tool: kind }
+          if (kind === 'Bash' || kind.startsWith('mcp__')) scriptQueue.push({ kind, step: toolStep, call })
+          pendingToolSequence.push([call])
         }
         if (!counted && !kinds.includes('stdin')) {
-          pendingTools.push('Bash')
+          steps.push(pushTool('Bash', started !== undefined ? { at: started } : {}))
           pendingToolSequence.push([{ tool: 'Bash' }])
         }
+        return steps
       }
 
       /// A task that carries its id is one turn. A prompt left over from the
@@ -1553,7 +1941,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         if (event.identity) nativeToolEventIdentities.add(event.identity)
         const toolIndex = pendingTools.length
         const sequenceIndex = pendingToolSequence.length
-        pendingTools.push(event.tool)
+        pushTool(event.tool)
         pendingToolSequence.push([{ tool: event.tool }])
         const pending: CodexPendingNativeToolEvent = { tool: event.tool, toolIndex, sequenceIndex, ...(event.search ? { search: true as const } : {}) }
         pendingNativeToolEvents.push(pending)
@@ -1636,12 +2024,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           }
         }
         target.tools.push(...ordered.map(event => event.tool))
+        stepsOf.get(target)?.push(...ordered.map(() => ({})))
         target.toolSequence = [
           ...(target.toolSequence ?? []),
           ...ordered.map(event => [{ tool: event.tool }]),
         ]
         for (const event of [...pendingNativeToolEvents].sort((a, b) => b.toolIndex - a.toolIndex)) {
           pendingTools.splice(event.toolIndex, 1)
+          pendingToolSteps.splice(event.toolIndex, 1)
         }
         for (const event of [...pendingNativeToolEvents].sort((a, b) => b.sequenceIndex - a.sequenceIndex)) {
           pendingToolSequence.splice(event.sequenceIndex, 1)
@@ -1672,6 +2062,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           pendingTaskCalls = pendingTaskCalls.filter(call => !ests.includes(call))
           for (const est of ests) taskGeneratedTokens -= est.outputTokens
           pendingTools = [...ests.flatMap(est => est.tools), ...pendingTools]
+          const estSteps = ests.flatMap(est => stepsOf.get(est) ?? est.tools.map(() => ({})))
+          for (const step of estSteps) stepOwner.delete(step)
+          pendingToolSteps = [...estSteps, ...pendingToolSteps]
+          pendingCompactions = [...ests.flatMap(est => est.compactions ?? []), ...pendingCompactions]
+          addLimitHits(pendingLimitHits, ests.flatMap(est => est.limitHits ?? []))
           pendingToolSequence = [...ests.flatMap(est => est.toolSequence ?? []), ...pendingToolSequence]
           pendingSkills = [...ests.flatMap(est => est.skills ?? []), ...pendingSkills]
           pendingUserMessage = ests.find(est => est.userMessage)?.userMessage || pendingUserMessage
@@ -1735,7 +2130,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           'codex',
         )
 
-        pendingTaskCalls.push({
+        const call: ParsedProviderCall = {
           provider: 'codex',
           model,
           inputTokens: billedInputTokens,
@@ -1762,10 +2157,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           ...(pendingEditFailed ? { editFailed: pendingEditFailed } : {}),
           ...(model.toLowerCase() === 'gpt-reserve' ? { costIsEstimated: true } : {}),
           ...(recordedEffort ? { effort: recordedEffort } : {}),
-        })
+          ...rolloutFields(),
+        }
+        pendingTaskCalls.push(call)
+        takePending(call)
         taskGeneratedTokens += billableOutputTokens('codex', outputTokens, reasoningTokens)
         turnHasCall = true
         awaitSpawnPrompt = false
+        spawnRecipient = undefined
 
         pendingTools = []
         pendingToolSequence = []
@@ -1799,6 +2198,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         sawAnyLine = true
         const entry = parseCodexLine(rawLine)
         if (!entry) continue
+        lineNo++
         const firstEntry = !sawEntry
         sawEntry = true
 
@@ -1839,6 +2239,21 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // string methods on it.
           const rawSessionCwd: unknown = entry.payload?.cwd
           if (typeof rawSessionCwd === 'string' && rawSessionCwd) sessionCwd = rawSessionCwd
+          // The branch, the client, and for a helper its role; a helper whose
+          // calls Codex files under its parent's session gets an opaque run id.
+          const branch = entry.payload?.git?.branch
+          gitBranch = typeof branch === 'string' && branch ? branch.slice(0, 256) : undefined
+          const originator = entry.payload?.originator
+          client = typeof originator === 'string' && originator ? originator.slice(0, 128) : undefined
+          const spawn = entry.payload?.source?.subagent?.thread_spawn
+          const parentThread = entry.payload?.parent_thread_id || spawn?.parent_thread_id
+          const role = [entry.payload?.agent_role, spawn?.agent_role].find((value): value is string => typeof value === 'string' && value.length > 0)
+          helperRole = parentThread && role ? role.slice(0, 128) : undefined
+          helperRun = (parentThread || reviewerRollout) && threadId && threadId !== sessionId ? codexHelperRunId(threadId) : undefined
+          // A helper with no copy boundary still receives the message that
+          // spawned it, addressed to its path.
+          const path = [entry.payload?.agent_path, spawn?.agent_path].find((value): value is string => typeof value === 'string' && value.length > 0)
+          spawnRecipient = parentThread && historyStartOrdinal === undefined && results.length === 0 && pendingTaskCalls.length === 0 ? (path ?? '') : undefined
           // Small lines arrive fully parsed (nested `source`), oversized ones
           // through the compact head decoder (flattened `parent_thread_id`).
           forkedFromId = entry.payload?.forked_from_id
@@ -1946,6 +2361,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         // A successful compaction retires mid-turn updates: the next requests
         // run at the level the step itself selected, which its context records.
         if (entry.type === 'compacted') {
+          if (!isForkReplay) noteCompaction('line', entry.timestamp)
           if (!isForkReplay && effortContext) {
             const [ctxTurnId, ctxModel] = effortContext
             effortContext = [ctxTurnId, ctxModel, effortBase]
@@ -2020,10 +2436,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         if (entry.type === 'event_msg' && entry.payload?.type === 'task_started') {
           // Emit the previous task. If it never reached task_complete its timing
           // fields simply stay unset, matching the un-buffered behaviour.
-          attachPendingNativeToolEvents(pendingTaskCalls.at(-1))
-          results.push(...pendingTaskCalls, ...pendingReviewCalls)
-          pendingTaskCalls = []
-          pendingReviewCalls = []
+          flushTask()
           pingEstimates = []
           taskGeneratedTokens = 0
           taskToolIntervals = []
@@ -2031,6 +2444,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           taskStartedAt = Number.isFinite(startedAt) ? startedAt : undefined
           taskActiveStartedAt = undefined
           openToolStarts.clear()
+          stepCalls.clear()
+          execSessions.clear()
+          patchEndIds.clear()
+          scriptQueue = []
           pathlessEdits = []
           directEditCallIds.clear()
           itemDedup.clear()
@@ -2063,10 +2480,18 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             prevReasoning,
             pendingTools: [...pendingTools],
             pendingToolSequence: [...pendingToolSequence],
+            pendingToolSteps: pendingToolSteps.map(step => ({ ...step })),
+            ...(pendingCompactions.length > 0 ? { pendingCompactions: [...pendingCompactions] } : {}),
+            ...(pendingLimitHits.length > 0 ? { pendingLimitHits: pendingLimitHits.map(hit => ({ ...hit })) } : {}),
+            ...(gitBranch !== undefined ? { gitBranch } : {}),
+            ...(client !== undefined ? { client } : {}),
+            ...(helperRun !== undefined ? { helperRun } : {}),
+            ...(helperRole !== undefined ? { helperRole } : {}),
             pendingNativeToolEvents: pendingNativeToolEvents.map(event => ({ ...event })),
             nativeToolEventIdentities: [...nativeToolEventIdentities],
             ...(pendingWebSearches > 0 ? { pendingWebSearches } : {}),
             ...(historyStartOrdinal !== undefined ? { historyStartOrdinal, historyBoundaryReached, awaitSpawnPrompt } : {}),
+            ...(spawnRecipient !== undefined ? { spawnRecipient } : {}),
             ...(reviewerRollout ? { reviewerRollout } : {}),
             ...(historyFromStart ? { historyFromStart } : {}),
             ...(effortContext ? { effortBase } : {}),
@@ -2121,25 +2546,35 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // carries a custom tool's input separately so the ping estimate
           // above reads the same size it always did.
           const toolInput = typeof rawInput === 'string' ? rawInput : entry.payload.toolInput
-          // Input typed into a running command belongs to that command.
-          if (rawName === 'write_stdin') continue
+          const startedAt = Number.isFinite(started) ? started : undefined
+          const args = typeof rawArgs === 'string'
+            ? (() => { try { return JSON.parse(rawArgs) as Record<string, unknown> } catch { return null } })()
+            : typeof rawArgs === 'object' && rawArgs ? rawArgs as Record<string, unknown> : null
+          // Input typed into a running command belongs to that command; its
+          // output can say how the command ended.
+          if (rawName === 'write_stdin') {
+            const stdin = args?.['session_id']
+            if (callId && (typeof stdin === 'number' || typeof stdin === 'string')) stepCalls.set(callId, { name: rawName, stdin: String(stdin) })
+            continue
+          }
           if (rawName === 'exec' && typeof toolInput === 'string') {
-            attributeCodeModeScript(toolInput)
+            const scriptSteps = attributeCodeModeScript(toolInput, startedAt)
+            if (callId) stepCalls.set(callId, { name: rawName, scriptSteps, ...(startedAt !== undefined ? { started: startedAt } : {}) })
             attributeShellCommand(toolInput, false)
             continue
           }
           const mapped = codexToolName(rawName, entry.payload.namespace)
-          pendingTools.push(mapped)
+          const step = pushTool(mapped, startedAt !== undefined ? { at: startedAt } : {})
+          if (callId) stepCalls.set(callId, { name: mapped, step, ...(startedAt !== undefined ? { started: startedAt } : {}) })
           const call: ToolCall = { tool: mapped }
           if (mapped.startsWith('mcp__')) { claimItem(mapped, false); claimEnd(mapped) }
-          const args = typeof rawArgs === 'string'
-            ? (() => { try { return JSON.parse(rawArgs) as Record<string, unknown> } catch { return null } })()
-            : typeof rawArgs === 'object' && rawArgs ? rawArgs as Record<string, unknown> : null
           if (args) {
             const fp = args['file_path'] ?? args['path']
-            if (typeof fp === 'string') call.file = fp
+            if (typeof fp === 'string') call.file = fp.slice(0, FILE_PATH_CAP)
             const cmd = args['command'] ?? args['cmd']
-            if (typeof cmd === 'string') call.command = cmd
+            if (typeof cmd === 'string') call.command = cmd.slice(0, BASH_COMMAND_CAP)
+            const folder = mapped === 'Bash' ? codexFolderPath(args['workdir']) : undefined
+            if (folder && folder !== sessionCwd) call.cwd = folder
             attributeShellCommand(shellCommandText(cmd), false)
           }
           // A `custom_tool_call` has no `arguments`: the shell tool's payload is
@@ -2178,6 +2613,22 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const started = callId ? openToolStarts.get(callId) : undefined
           if (started !== undefined && Number.isFinite(ended) && ended > started) taskToolIntervals.push([started, ended])
           if (callId) openToolStarts.delete(callId)
+          const tool = callId ? stepCalls.get(callId) : undefined
+          if (tool) {
+            const rawOutput = entry.payload.output
+            const outcome = entry.payload.outcome ?? (typeof rawOutput === 'string' ? codexOutputOutcome(rawOutput) : undefined)
+            recordOutput(tool, outcome ?? {}, Number.isFinite(ended) ? ended : undefined)
+          }
+          continue
+        }
+
+        // A task the user stopped: its last call was interrupted.
+        if (entry.type === 'event_msg' && entry.payload?.type === 'turn_aborted') {
+          if (isForkReplay) continue
+          const last = pendingTaskCalls.at(-1)
+          if (last) last.interrupted = true
+          const abortedMs = durationValueMs(entry.payload.duration_ms)
+          if (pendingTaskCalls[0] && typeof abortedMs === 'number' && abortedMs >= 0) pendingTaskCalls[0].taskMs = abortedMs
           continue
         }
 
@@ -2187,6 +2638,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // this same durationValueMs helper); read it the same permissive way
           // instead of only the plain-number `duration_ms` field.
           const durationMs = durationValueMs(entry.payload.duration_ms) ?? durationValueMs(entry.payload.duration)
+          // The task's length and first-token time, on its first call.
+          const firstCall = pendingTaskCalls[0]
+          if (firstCall && typeof durationMs === 'number' && durationMs >= 0) firstCall.taskMs = durationMs
+          const firstToken = entry.payload.time_to_first_token_ms
+          if (firstCall && typeof firstToken === 'number' && Number.isFinite(firstToken) && firstToken >= 0) firstCall.firstTokenMs = firstToken
           if (typeof durationMs === 'number' && durationMs > 0 && taskGeneratedTokens > 0 && pendingTaskCalls.length > 0) {
             const completedAt = entry.timestamp ? Date.parse(entry.timestamp) : NaN
             // #1088 BUG-1: Codex fires task_started before it assembles the
@@ -2219,8 +2675,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         }
 
         if (entry.type === 'event_msg' && entry.payload?.type === 'patch_apply_end') {
-          pendingTools.push('Edit')
+          const patchStep = pushTool('Edit')
           const p = entry.payload as Record<string, unknown>
+          if (typeof p['call_id'] === 'string') patchEndIds.add(p['call_id'])
           const changes = p['changes']
           const changesObj = typeof changes === 'object' && changes ? changes as Record<string, unknown> : {}
           const filePaths = Object.keys(changesObj)
@@ -2231,12 +2688,17 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               const loc = countUnifiedDiffLoc(diff)
               pendingLocAdded += loc.added
               pendingLocRemoved += loc.removed
+              if (loc.added) patchStep.added = (patchStep.added ?? 0) + loc.added
+              if (loc.removed) patchStep.removed = (patchStep.removed ?? 0) + loc.removed
             }
           } else {
             pendingToolSequence.push([{ tool: 'Edit' }])
           }
           // Only an explicit failure counts; a missing `success` is treated as ok.
-          if (p['success'] === false) pendingEditFailed++
+          if (p['success'] === false) {
+            pendingEditFailed++
+            patchStep.cause = 'failure'
+          }
           continue
         }
 
@@ -2257,7 +2719,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             const name = `mcp__${server}__${tool}`
             if (!endIsRepeat(name)) {
               claimItem(name, false)
-              pendingTools.push(name)
+              pushTool(name, typeof durationMs === 'number' && durationMs >= 0 ? { ms: durationMs } : {})
               pendingToolSequence.push([{ tool: name }])
             }
           }
@@ -2273,6 +2735,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         // as `exec_command_end` is left alone for the classic transport.
         if (entry.type === 'event_msg' && entry.payload?.type === 'item_completed') {
           const item = (entry.payload as Record<string, unknown>)['item'] as Record<string, unknown> | undefined
+          if (item && item['type'] === 'ContextCompaction') noteCompaction('item', entry.timestamp)
+          if (item) recordStepItem(item)
           if (item && item['type'] === 'CommandExecution') {
             attributeShellCommand(shellCommandText(item['command']), true)
           }
@@ -2285,7 +2749,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               const name = `mcp__${server}__${tool}`
               if (claimItem(name, true)) {
                 claimEnd(name)
-                pendingTools.push(name)
+                const step = pushTool(name)
+                const cause = statusCause(item['status'])
+                if (cause) step.cause = cause
+                const ms = codexDurationMs(item['duration'])
+                if (ms !== undefined) step.ms = ms
                 pendingToolSequence.push([{ tool: name }])
               }
             }
@@ -2314,9 +2782,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
         // The message that spawned the helper, right past its copy boundary,
         // is its first turn's prompt unless the turn already has one.
-        if (awaitSpawnPrompt && entry.type === 'response_item' && entry.payload?.type === 'agent_message') {
+        const spawnMessage = entry.type === 'response_item' && entry.payload?.type === 'agent_message' && (awaitSpawnPrompt || (
+          spawnRecipient !== undefined && typeof entry.payload.recipient === 'string'
+          && (spawnRecipient ? entry.payload.recipient === spawnRecipient : entry.payload.recipient !== '/root')))
+        if (spawnMessage) {
           awaitSpawnPrompt = false
-          const texts = normalizeContentBlocks(entry.payload.content)
+          spawnRecipient = undefined
+          const texts = normalizeContentBlocks(entry.payload?.content)
             .filter(c => c.type === 'input_text')
             .map(c => c.text ?? '')
             .filter(Boolean)
@@ -2416,11 +2888,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             userMessage: '',
             sessionId,
             ...(sessionCwd ? { projectPath: sessionCwd, workingDirectory: sessionCwd } : {}),
+            ...(gitBranch ? { gitBranch } : {}),
+            ...(client ? { client } : {}),
           })
           continue
         }
 
         if (entry.type === 'event_msg' && entry.payload?.type === 'token_count') {
+          if (!isForkReplay) noteLimitHits(codexLimitHits(entry.payload.rate_limits, entry.timestamp))
           // Newer rollouts pair each response record with a token_count event.
           // The response record is authoritative; all subsequent twins and
           // re-emissions stay out of usage, while pre-handover legacy events
@@ -2443,7 +2918,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             const timestamp = entry.timestamp ?? ''
             const dedupKey = `codex:${keySessionId}:${timestamp}:est${estCounter++}`
 
-            if (seenKeys.has(dedupKey)) { pendingTools = []; pendingToolSequence = []; pendingNativeToolEvents = []; pendingWebSearches = 0; pendingSkills = []; pendingUserMessage = ''; pendingEstChars = 0; pendingOutputChars = 0; pendingLocAdded = 0; pendingLocRemoved = 0; pendingEditFailed = 0; continue }
+            if (seenKeys.has(dedupKey)) { pendingTools = []; pendingToolSteps = []; pendingToolSequence = []; pendingNativeToolEvents = []; pendingWebSearches = 0; pendingSkills = []; pendingUserMessage = ''; pendingEstChars = 0; pendingOutputChars = 0; pendingLocAdded = 0; pendingLocRemoved = 0; pendingEditFailed = 0; continue }
             seenKeys.add(dedupKey)
 
             // An estimated prompt can cross a long-context threshold and tier
@@ -2480,12 +2955,15 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               ...(pendingLocRemoved ? { locRemoved: pendingLocRemoved } : {}),
               ...(pendingEditFailed ? { editFailed: pendingEditFailed } : {}),
               ...((() => { const effort = effortForTurn(entry.payload?.turn_id, model); return effort ? { effort } : {} })()),
+              ...rolloutFields(),
             })
+            takePending(pendingTaskCalls.at(-1)!)
             pingEstimates.push(pendingTaskCalls.at(-1)!)
             estimateBasis.set(pendingTaskCalls.at(-1)!, { turn: legacyTurnId, chars: pendingEstChars })
             taskGeneratedTokens += estOutput
             turnHasCall = true
             awaitSpawnPrompt = false
+            spawnRecipient = undefined
 
             pendingTools = []
             pendingToolSequence = []
@@ -2635,8 +3113,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       }
 
       // Flush the final task, which has no following task_started to trigger it.
-      attachPendingNativeToolEvents(pendingTaskCalls.at(-1))
-      results.push(...pendingTaskCalls, ...pendingReviewCalls)
+      flushTask()
 
       // Offsets into decompressed text cannot pass the cache's raw-byte append
       // check, and a compressed rollout is never appended to anyway.

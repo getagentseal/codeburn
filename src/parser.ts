@@ -83,6 +83,7 @@ import type {
   DateRange,
   JournalEntry,
   ParsedApiCall,
+  LimitHit,
   ParsedTurn,
   ProjectSummary,
   SessionLineage,
@@ -3088,6 +3089,10 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.apiCallId ? { apiCallId: call.apiCallId } : {}),
     ...(call.interactionKey ? { interactionKey: call.interactionKey } : {}),
     ...(call.helperRun ? { helperRun: call.helperRun } : {}),
+    ...(call.taskMs !== undefined ? { taskMs: call.taskMs } : {}),
+    ...(call.firstTokenMs !== undefined ? { firstTokenMs: call.firstTokenMs } : {}),
+    ...(call.limitHits?.length ? { limitHits: call.limitHits } : {}),
+    ...(call.client ? { client: call.client } : {}),
     ...(call.supplementaryAccounting ? { supplementaryAccounting: true } : {}),
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
@@ -3225,12 +3230,14 @@ function providerCallsToCachedTurns(calls: ParsedProviderCall[]): CachedTurn[] {
   return turns
 }
 
-// Copilot stamps a served call records, for the session view only: the
+// Stamps a served call records, for the session view only. Copilot: the
 // compactions (a store compaction row its own time, a CLI journal call its
-// session's events) and when the prompt it takes was sent. They stay off the
-// call, so no output of calls carries them.
-const callStamps = new WeakMap<ParsedApiCall, { compactions?: string[]; promptAt?: string }>()
-export const viewStampsOf = (call: ParsedApiCall): { compactions?: string[]; promptAt?: string } => callStamps.get(call) ?? {}
+// session's events) and when the prompt it takes was sent. Codex: its
+// compactions, task length, first-token time, limit hits and client. They stay
+// off the call, so no output of calls carries them.
+export type ViewStamps = { compactions?: string[]; promptAt?: string; taskMs?: number; firstTokenMs?: number; limitHits?: LimitHit[]; client?: string }
+const callStamps = new WeakMap<ParsedApiCall, ViewStamps>()
+export const viewStampsOf = (call: ParsedApiCall): ViewStamps => callStamps.get(call) ?? {}
 
 export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   const u = call.usage
@@ -3320,7 +3327,16 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   }
   if (costUSD < listCostUSD && !apiCall.isLocalSavings) apiCall.listCostUSD = listCostUSD
   const compactions = call.initiator === 'compaction' ? [call.timestamp] : call.compactions
-  if (compactions || call.promptAt) callStamps.set(apiCall, { compactions, promptAt: call.promptAt })
+  if (compactions || call.promptAt || call.taskMs !== undefined || call.firstTokenMs !== undefined || call.limitHits || call.client) {
+    callStamps.set(apiCall, {
+      ...(compactions ? { compactions } : {}),
+      ...(call.promptAt ? { promptAt: call.promptAt } : {}),
+      ...(call.taskMs !== undefined ? { taskMs: call.taskMs } : {}),
+      ...(call.firstTokenMs !== undefined ? { firstTokenMs: call.firstTokenMs } : {}),
+      ...(call.limitHits ? { limitHits: call.limitHits } : {}),
+      ...(call.client ? { client: call.client } : {}),
+    })
+  }
   return apiCall
 }
 
@@ -3855,6 +3871,7 @@ async function resolveProviderLineage(
   source: SessionSource,
 ): Promise<SessionLineage | undefined> {
   if (providerName === 'antigravity') return antigravityLineageForSource(source.path)
+  if (providerName === 'codex') return (await import('./providers/codex.js')).codexLineageForSource(source.path)
   if (providerName !== 'kimicode') return undefined
   const agentId = source.sourceId || basename(dirname(source.path))
   return kimicodeLineageForSource(source.path, agentId)
@@ -4432,8 +4449,8 @@ export async function parseProviderSources(
         const canonicalCalls = await Promise.all(providerCalls.map(canonicalizeProviderCallProject))
         const turns = providerCallsToCachedTurns(canonicalCalls)
         const prLinks = [...new Set(canonicalCalls.flatMap(call => call.prLinks ?? []))]
-        // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code and
-        // Antigravity are the non-Claude providers that record evidence on disk;
+        // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code,
+        // Antigravity and Codex are the non-Claude providers that record evidence on disk;
         // every other provider returns `undefined` here, so the install path
         // stays a no-op for them.
         const sourceLineage = await resolveProviderLineage(providerName, source)

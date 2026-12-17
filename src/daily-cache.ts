@@ -514,7 +514,13 @@ import type { DateRange, ProjectSummary } from './types.js'
 // Searches of a response already counted from another rollout are left
 // unpriced too (cost only falls where it was counted twice). The first calls
 // of a helper or fork that copied no history now count (cost only rises).
-export const DAILY_CACHE_VERSION = 105
+// v106: Codex code-mode shell steps keep the command lines their items record,
+// so a read-shaped command no longer counts as a check between edits and
+// retries and one-shot counts move, and a helper filed under its parent's
+// session takes its spawn message as its first prompt, so categories move.
+// Calls and cost are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry
+// is needed.
+export const DAILY_CACHE_VERSION = 106
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

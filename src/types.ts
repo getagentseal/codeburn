@@ -227,7 +227,14 @@ export type ParsedApiCall = {
 /// `chars`: the size in bytes a file read recorded (Copilot CLI: the length of
 /// any step's result); `cause`: why the step
 /// failed or stopped, one of TOOL_STEP_CAUSES, with the exit code it recorded.
-export type ToolStep = { at?: number; ms?: number; chars?: number; exitCode?: number; cause?: ToolStepCause }
+export type ToolStep = {
+  at?: number; ms?: number; chars?: number; exitCode?: number; cause?: ToolStepCause
+  /// Codex edits: lines the step added and removed, and the files it created.
+  added?: number; removed?: number; newFiles?: number
+}
+/// Codex: a rate-limit record that said a limit was reached: when, the window
+/// (minutes) that reached 100%, or the reason Codex named.
+export type LimitHit = { at: string; window?: number; reached?: string }
 export const TOOL_STEP_CAUSES = ['non-zero exit', 'timed out', 'step error', 'canceled', 'interrupted', 'denied', 'failure'] as const
 export type ToolStepCause = typeof TOOL_STEP_CAUSES[number]
 export const CALL_FAILURES = ['quota', 'unavailable', 'API error'] as const

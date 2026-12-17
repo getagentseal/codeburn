@@ -9,7 +9,7 @@ import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cach
 import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep, type LimitHit } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -92,6 +92,11 @@ export type CachedCall = {
   apiCallId?: string
   interactionKey?: string
   helperRun?: string
+  // Codex. See ParsedProviderCall.taskMs, firstTokenMs, limitHits and client.
+  taskMs?: number
+  firstTokenMs?: number
+  limitHits?: LimitHit[]
+  client?: string
   // Copilot store rows, at serve time only: the served call the row pairs with.
   twinOf?: string
   // Hermes observation-time deltas persist this so a warm read does not
@@ -526,7 +531,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // codex-money-v9: so does a parent holding no usage record at all.
   // codex-money-v10: dedup keys are again those 0.9.29 gave (copied start
   // lines and reviewer responses had moved them).
-  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1-recorded-effort-v2-codex-counts-v1-codex-money-v10',
+  // codex-fields-v1: tool steps, commands, branch, client, helper runs, task
+  // times, compactions, limit hits, helper lineage and helper spawn prompts.
+  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1-recorded-effort-v2-codex-counts-v1-codex-money-v10-codex-fields-v1',
   // reported-cost-v1: cached Crush calls stored costUSD: undefined and must
   // re-parse to keep the recorded session cost.
   crush: 'reported-cost-v1',
@@ -1394,6 +1401,13 @@ function isToolStep(v: unknown): boolean {
   const o = v as Record<string, unknown>
   return isOptionalNum(o['at']) && isOptionalNum(o['ms']) && isOptionalNum(o['chars']) && isOptionalNum(o['exitCode'])
     && (o['cause'] === undefined || (TOOL_STEP_CAUSES as readonly unknown[]).includes(o['cause']))
+    && isOptionalNum(o['added']) && isOptionalNum(o['removed']) && isOptionalNum(o['newFiles'])
+}
+
+function isLimitHit(v: unknown): boolean {
+  if (!v || typeof v !== 'object') return false
+  const o = v as Record<string, unknown>
+  return typeof o['at'] === 'string' && isOptionalNum(o['window']) && isOptionalString(o['reached'])
 }
 
 function isToolCallArray(v: unknown): boolean {
@@ -1442,6 +1456,10 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalString(o['apiCallId'])
     && isOptionalString(o['interactionKey'])
     && isOptionalString(o['helperRun'])
+    && isOptionalNum(o['taskMs'])
+    && isOptionalNum(o['firstTokenMs'])
+    && (o['limitHits'] === undefined || (Array.isArray(o['limitHits']) && (o['limitHits'] as unknown[]).every(isLimitHit)))
+    && isOptionalString(o['client'])
     && isOptionalString(o['twinOf'])
     && isStringArray(o['tools'])
     && isStringArray(o['bashCommands'])
