@@ -99,6 +99,8 @@ export type CachedCall = {
   client?: string
   // Codex: parent lines a fork or helper copied in, a count only.
   copiedItems?: number
+  // Codex: a reviewer's response, for the session view.
+  reviewer?: boolean
   // Copilot store rows, at serve time only: the served call the row pairs with.
   twinOf?: string
   // Hermes observation-time deltas persist this so a warm read does not
@@ -543,7 +545,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // codex-fields-v4: titles masked before the cut, lines only for applied
   // changes, exit codes only from shell and patch tools, declined is denied.
 
-  // codex-view-v1: fork and helper calls carry the count of copied parent lines.
+  // codex-view-v1: fork and helper calls carry the count of copied parent
+  // lines, and a reviewer's responses are marked.
   codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1-recorded-effort-v2-codex-counts-v1-codex-money-v10-codex-fields-v4-codex-view-v1',
   // reported-cost-v1: cached Crush calls stored costUSD: undefined and must
   // re-parse to keep the recorded session cost.
@@ -1472,6 +1475,7 @@ function validateCall(c: unknown): c is CachedCall {
     && (o['limitHits'] === undefined || (Array.isArray(o['limitHits']) && (o['limitHits'] as unknown[]).every(isLimitHit)))
     && isOptionalString(o['client'])
     && isOptionalNum(o['copiedItems'])
+    && (o['reviewer'] === undefined || o['reviewer'] === true)
     && isOptionalString(o['twinOf'])
     && isStringArray(o['tools'])
     && isStringArray(o['bashCommands'])

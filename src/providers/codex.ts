@@ -1803,6 +1803,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         ...(helperRun ? { helperRun } : {}),
         ...(helperRole ? { subagentTypes: [helperRole] } : {}),
         ...(copiedItems > 0 ? { copiedItems } : {}),
+        ...(reviewerRollout ? { reviewer: true } : {}),
       })
       const takePending = (call: ParsedProviderCall): void => {
         stepsOf.set(call, pendingToolSteps)
@@ -3105,6 +3106,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(sessionCwd ? { projectPath: sessionCwd, workingDirectory: sessionCwd } : {}),
             ...(gitBranch ? { gitBranch } : {}),
             ...(client ? { client } : {}),
+            reviewer: true,
           })
           continue
         }

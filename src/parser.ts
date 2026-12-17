@@ -3095,6 +3095,7 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.limitHits?.length ? { limitHits: call.limitHits } : {}),
     ...(call.client ? { client: call.client } : {}),
     ...(call.copiedItems ? { copiedItems: call.copiedItems } : {}),
+    ...(call.reviewer ? { reviewer: true } : {}),
     ...(call.supplementaryAccounting ? { supplementaryAccounting: true } : {}),
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
@@ -3238,7 +3239,7 @@ function providerCallsToCachedTurns(calls: ParsedProviderCall[]): CachedTurn[] {
 // compactions, task length, first-token time, limit hits, client and the
 // parent lines a fork copied in. They stay
 // off the call, so no output of calls carries them.
-export type ViewStamps = { compactions?: string[]; promptAt?: string; taskMs?: number; firstTokenMs?: number; limitHits?: LimitHit[]; client?: string; copiedItems?: number }
+export type ViewStamps = { compactions?: string[]; promptAt?: string; taskMs?: number; firstTokenMs?: number; limitHits?: LimitHit[]; client?: string; copiedItems?: number; reviewer?: boolean }
 const callStamps = new WeakMap<ParsedApiCall, ViewStamps>()
 export const viewStampsOf = (call: ParsedApiCall): ViewStamps => callStamps.get(call) ?? {}
 
@@ -3330,7 +3331,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   }
   if (costUSD < listCostUSD && !apiCall.isLocalSavings) apiCall.listCostUSD = listCostUSD
   const compactions = call.initiator === 'compaction' ? [call.timestamp] : call.compactions
-  if (compactions || call.promptAt || call.taskMs !== undefined || call.firstTokenMs !== undefined || call.limitHits || call.client || call.copiedItems) {
+  if (compactions || call.promptAt || call.taskMs !== undefined || call.firstTokenMs !== undefined || call.limitHits || call.client || call.copiedItems || call.reviewer) {
     callStamps.set(apiCall, {
       ...(compactions ? { compactions } : {}),
       ...(call.promptAt ? { promptAt: call.promptAt } : {}),
@@ -3339,6 +3340,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
       ...(call.limitHits ? { limitHits: call.limitHits } : {}),
       ...(call.client ? { client: call.client } : {}),
       ...(call.copiedItems ? { copiedItems: call.copiedItems } : {}),
+      ...(call.reviewer ? { reviewer: true } : {}),
     })
   }
   return apiCall

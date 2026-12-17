@@ -20,14 +20,10 @@ const priced = (c: ParsedApiCall): ParsedApiCall => ({
   usage: { ...c.usage, outputTokens: callBillableOutputTokens(c) },
 })
 
-// A reviewer's response written into this rollout keys by its response id
-// alone (codex.ts codexResponseKey).
-const REVIEW_KEY = 'codex:response:'
-
 /** A call made by a helper, not by the prompt's own agent: a reviewer's (from
  * its own rollout or written into the parent's), or a helper rollout's. */
 function helperOf(c: ParsedApiCall): string | undefined {
-  if (c.deduplicationKey.startsWith(REVIEW_KEY)) return 'reviewer'
+  if (viewStampsOf(c).reviewer) return 'reviewer'
   return c.helperRun
 }
 
