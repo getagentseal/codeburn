@@ -1,0 +1,367 @@
+// The session view of a Codex session, built from stored session data.
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { clearCodexMemCaches } from '../src/codex-cache.js'
+import { clearSessionCache, parseAllSessions } from '../src/parser.js'
+import { redact, redactField, runSessionWhy, shellCommandDetail, toolLabel, type SessionWhy, type WhyStep } from '../src/session-why.js'
+import type { SessionSummary } from '../src/types.js'
+
+const SID = '019e0a1b-2c3d-7e4f-8a5b-6c7d8e9f0a1b'
+const SECRET = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
+const base = Date.UTC(2026, 9, 1, 10, 0, 0)
+const at = (sec: number) => new Date(base + sec * 1000).toISOString()
+
+// The provider is built at import from CODEX_HOME, so the home is fixed for the file.
+const root = vi.hoisted(() => {
+  const root = `${process.env['TMPDIR'] || '/tmp'}/codeburn-codex-why-${process.pid}-${Date.now()}`
+  process.env['HOME'] = root
+  process.env['USERPROFILE'] = root
+  process.env['CODEX_HOME'] = `${root}/.codex`
+  process.env['CODEBURN_CACHE_DIR'] = `${root}/cache`
+  return root
+})
+const folder = join(root, 'work', 'app')
+
+beforeEach(async () => {
+  await rm(root, { recursive: true, force: true })
+  vi.stubEnv('HOME', root)
+  vi.stubEnv('USERPROFILE', root)
+  vi.stubEnv('CODEX_HOME', join(root, '.codex'))
+  vi.stubEnv('CODEBURN_CACHE_DIR', join(root, 'cache'))
+  vi.stubEnv('CLAUDE_CONFIG_DIR', join(root, 'no-claude'))
+  vi.stubEnv('CODEBURN_DESKTOP_SESSIONS_DIR', join(root, 'no-desktop'))
+  vi.stubEnv('CODEBURN_COPILOT_SESSION_STATE_DIR', join(root, 'no-copilot'))
+  vi.stubEnv('CODEBURN_COPILOT_SESSION_STORE_DB', join(root, 'no-store.db'))
+  vi.stubEnv('CODEBURN_COPILOT_DISABLE_OTEL', '1')
+  vi.stubEnv('CODEBURN_COPILOT_WS_STORAGE_DIR', join(root, 'no-ws'))
+  vi.stubEnv('CODEBURN_COPILOT_GLOBAL_STORAGE_DIR', join(root, 'no-global'))
+  vi.stubEnv('CODEBURN_COPILOT_JETBRAINS_DIR', join(root, 'no-jb'))
+  clearSessionCache()
+  clearCodexMemCaches()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  clearSessionCache()
+  clearCodexMemCaches()
+  vi.unstubAllEnvs()
+})
+
+afterAll(async () => { await rm(root, { recursive: true, force: true }) })
+
+const J = (row: Record<string, unknown>) => JSON.stringify(row)
+const meta = (sec: number, payload: Record<string, unknown> = {}) =>
+  J({ type: 'session_meta', timestamp: at(sec), payload: { id: SID, session_id: SID, cwd: folder, originator: 'codex_exec', model: 'gpt-5.5', cli_version: '0.178.0', ...payload } })
+const taskStarted = (sec: number, turnId: string) => J({ type: 'event_msg', timestamp: at(sec), payload: { type: 'task_started', turn_id: turnId } })
+const taskComplete = (sec: number, turnId: string) => J({ type: 'event_msg', timestamp: at(sec), payload: { type: 'task_complete', turn_id: turnId, duration_ms: 1000 } })
+const user = (sec: number, ...texts: string[]) =>
+  J({ type: 'response_item', timestamp: at(sec), payload: { type: 'message', role: 'user', content: texts.map(text => ({ type: 'input_text', text })) } })
+const assistant = (sec: number, text: string) =>
+  J({ type: 'response_item', timestamp: at(sec), payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } })
+const fnCall = (sec: number, name: string, args: unknown, namespace?: string) =>
+  J({ type: 'response_item', timestamp: at(sec), payload: { type: 'function_call', name, ...(namespace ? { namespace } : {}), call_id: `fc-${sec}`, arguments: JSON.stringify(args) } })
+const fnOut = (sec: number, output: string) =>
+  J({ type: 'response_item', timestamp: at(sec), payload: { type: 'function_call_output', call_id: `fc-${sec - 1}`, output } })
+const customCall = (sec: number, name: string, input: string) =>
+  J({ type: 'response_item', timestamp: at(sec), payload: { type: 'custom_tool_call', name, call_id: `cc-${sec}`, input } })
+const usage = (sec: number, id: string, input: number, cached: number, output: number) =>
+  J({ type: 'token_usage_record', timestamp: at(sec), payload: { response_id: id, usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output, reasoning_output_tokens: 0 } } })
+const tokenCount = (sec: number, total: [number, number], last: [number, number]) => J({
+  type: 'event_msg', timestamp: at(sec), payload: { type: 'token_count', info: {
+    total_token_usage: { input_tokens: total[0], cached_input_tokens: 0, output_tokens: total[1], reasoning_output_tokens: 0, total_tokens: total[0] + total[1] },
+    last_token_usage: { input_tokens: last[0], cached_input_tokens: 0, output_tokens: last[1], reasoning_output_tokens: 0, total_tokens: last[0] + last[1] },
+  } },
+})
+const review = (sec: number, id: string) => J({
+  type: 'event_msg', timestamp: at(sec), payload: {
+    type: 'raw_response_completed', response_id: id, guardian: { parent_turn_id: 't1', model: 'gpt-5.4-mini', incomplete_error: false },
+    token_usage: { input_tokens: 4000, cached_input_tokens: 1000, output_tokens: 300, reasoning_output_tokens: 0, total_tokens: 4300 }, usage_metadata: null,
+  },
+})
+
+const ENV = `<environment_context>\n  <cwd>${folder}</cwd>\n</environment_context>`
+const PATCH = '*** Begin Patch\n*** Update File: src/login.ts\n@@\n-old\n+new\n*** Add File: src/login.test.ts\n+test\n*** End Patch'
+
+// A rollout without a session id is named by its file.
+const OLD = `rollout-2026-10-01T10-00-00-${SID}`
+
+async function writeRollout(name: string, lines: string[]): Promise<void> {
+  const dir = join(root, '.codex', 'sessions', '2026', '10', '01')
+  await mkdir(dir, { recursive: true })
+  await mkdir(folder, { recursive: true })
+  await writeFile(join(dir, `rollout-2026-10-01T10-00-00-${name}.jsonl`), lines.join('\n') + '\n')
+}
+
+// Prompt 1: a shell command, a two-file patch and an MCP call in one call, then
+// a helper spawn (and a reviewer response); prompt 2: one call.
+function parent(opts: { review?: boolean } = {}): string[] {
+  return [
+    meta(0),
+    user(1, ENV),
+    taskStarted(2, 't1'),
+    user(3, `fix login ${SECRET} please`),
+    fnCall(4, 'exec_command', { cmd: `git status && echo ${SECRET}` }),
+    fnOut(5, 'OUTPUT-SENTINEL'),
+    customCall(6, 'apply_patch', PATCH),
+    fnCall(7, 'list_issues', { repo: 'app' }, 'mcp__github'),
+    usage(8, 'resp-1', 12_000, 10_000, 400),
+    assistant(9, 'REPLY-SENTINEL'),
+    fnCall(10, 'spawn_agent', { message: 'look for the login bug', agent_type: 'explorer' }),
+    usage(11, 'resp-2', 13_000, 12_000, 100),
+    ...(opts.review ? [review(12, 'resp-review')] : []),
+    taskComplete(13, 't1'),
+    taskStarted(60, 't2'),
+    user(61, 'now the tests'),
+    fnCall(62, 'exec_command', { cmd: 'npm test' }),
+    usage(63, 'resp-3', 15_000, 14_000, 200),
+    taskComplete(64, 't2'),
+  ]
+}
+
+// A helper that keeps the parent's session id: its copied history first (the
+// parent's prompt and usage, within the fork burst), then its own task.
+function helper(): string[] {
+  return [
+    meta(20, { id: 'thread-helper', source: { subagent: { thread_spawn: { parent_thread_id: SID, depth: 1, agent_role: 'explorer' } } }, thread_source: 'subagent' }),
+    user(20.2, `fix login ${SECRET} please`),
+    usage(20.4, 'resp-1', 12_000, 10_000, 400),
+    taskStarted(30, 'h1'),
+    user(31, 'look for the login bug'),
+    fnCall(32, 'exec_command', { cmd: 'rg login src' }),
+    usage(33, 'resp-h1', 5_000, 4_000, 80),
+    taskComplete(34, 'h1'),
+  ]
+}
+
+async function run(id: string): Promise<{ code: number; out: string; err: string }> {
+  let out = ''
+  let err = ''
+  vi.spyOn(process.stdout, 'write').mockImplementation(chunk => { out += String(chunk); return true })
+  vi.spyOn(process.stderr, 'write').mockImplementation(chunk => { err += String(chunk); return true })
+  const code = await runSessionWhy(id, 'json')
+  vi.restoreAllMocks()
+  return { code, out, err }
+}
+
+async function view(id = SID): Promise<SessionWhy> {
+  const { code, out, err } = await run(id)
+  expect(err).toBe('')
+  expect(code).toBe(0)
+  return JSON.parse(out) as SessionWhy
+}
+
+async function reported(id = SID): Promise<SessionSummary> {
+  clearSessionCache()
+  clearCodexMemCaches()
+  return (await parseAllSessions(undefined, 'codex')).flatMap(p => p.sessions).find(s => s.sessionId === id)!
+}
+
+const modelSteps = (steps: WhyStep[]) => steps.filter((s): s is Extract<WhyStep, { kind: 'model' }> => s.kind === 'model')
+const toolSteps = (steps: WhyStep[]) => steps.filter((s): s is Extract<WhyStep, { kind: 'tool' }> => s.kind === 'tool')
+const allSteps = (why: SessionWhy) => why.turns.flatMap(t => [...t.steps, ...t.helpers.flatMap(h => h.steps)])
+const numbersIn = (value: unknown): number[] =>
+  typeof value === 'number' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(numbersIn) : []
+
+// Every money and count total of the view against the sessions report.
+function expectReportTotals(why: SessionWhy, s: SessionSummary): void {
+  const helpers = why.turns.flatMap(t => t.helpers)
+  expect(why.cost + why.helperCost).toBeCloseTo(s.totalCostUSD, 12)
+  expect(modelSteps(allSteps(why)).reduce((n, m) => n + m.cost, 0)).toBeCloseTo(s.totalCostUSD, 12)
+  expect(why.turns.reduce((n, t) => n + t.cost + t.helperCost, 0)).toBeCloseTo(s.totalCostUSD, 12)
+  expect(why.calls + helpers.reduce((n, h) => n + h.calls, 0)).toBe(s.apiCalls)
+  const tokens = [why.tokens, ...helpers.map(h => h.tokens)]
+  expect(tokens.reduce((n, t) => n + t.input, 0)).toBe(s.totalInputTokens)
+  expect(tokens.reduce((n, t) => n + t.output, 0)).toBe(s.totalOutputTokens)
+  expect(tokens.reduce((n, t) => n + t.cacheRead, 0)).toBe(s.totalCacheReadTokens)
+  expect(tokens.reduce((n, t) => n + t.cacheWrite, 0)).toBe(s.totalCacheWriteTokens)
+  expect(toolSteps(allSteps(why)).length).toBe(s.turns.flatMap(t => t.assistantCalls).reduce((n, c) => n + c.tools.length, 0))
+  expect(numbersIn(why).every(n => Number.isFinite(n) && n >= 0)).toBe(true)
+}
+
+describe('codex session view', () => {
+  it('opens a Codex session with the report\'s totals, and gives a missing id the no-match error', async () => {
+    await writeRollout('a', parent())
+    const s = await reported()
+    const why = await view()
+    expect(why).toMatchObject({ sessionId: SID, project: s.project, startedAt: s.firstTimestamp, endedAt: s.lastTimestamp })
+    expectReportTotals(why, s)
+    expect(why.turns.map(t => t.prompt)).toEqual([
+      { text: 'fix login ghp_•••• please', kind: 'text' },
+      { text: 'now the tests', kind: 'text' },
+    ])
+    expect(why.models.map(m => m.model).sort()).toEqual(['GPT-5.5'])
+    expect((await run('no-such-session')).code).toBe(1)
+    expect((await run('no-such-session')).err).toContain('no session that --why can read matches')
+  })
+
+  it('draws each call as a model step with its tools, the command and the files they name', async () => {
+    await writeRollout('a', parent())
+    const why = await view()
+    const steps = why.turns[0]!.steps
+    expect(steps.map(st => st.kind)).toEqual(['model', 'tool', 'tool', 'tool', 'model', 'tool'])
+    const [shell, edit, mcp] = toolSteps(steps)
+    expect(shell).toMatchObject({ name: 'Bash', isError: false, parent: 0, detail: { command: shellCommandDetail(`git status && echo ${SECRET}`) } })
+    expect(shell!.label).toBe(redactField(toolLabel('Bash', { command: `git status && echo ${SECRET}` })))
+    // One patch is one step, named by the first file it changes.
+    expect(edit).toMatchObject({ name: 'Edit', label: 'login.ts', detail: { path: 'src/login.ts' } })
+    expect(mcp).toMatchObject({ name: 'mcp__github__list_issues', label: '', detail: null })
+    expect(toolSteps(steps)[3]).toMatchObject({ name: 'Agent', parent: 4 })
+    expect(modelSteps(steps).map(m => m.toolCalls)).toEqual([3, 1])
+    expect(modelSteps(steps)[0]!.tokens).toEqual({ input: 2000, output: 400, cacheRead: 10_000, cacheWrite: 0 })
+    expect(why.turns[1]!.steps.map(st => st.kind)).toEqual(['model', 'tool'])
+    expect(toolSteps(why.turns[1]!.steps)[0]!.detail).toEqual({ command: shellCommandDetail('npm test') })
+
+    const text = JSON.stringify(why)
+    for (const hidden of ['OUTPUT-SENTINEL', 'REPLY-SENTINEL', SECRET]) expect(text).not.toContain(hidden)
+  })
+
+  it('shows a reviewer\'s responses as a helper of the prompt, not as the prompt\'s own steps', async () => {
+    await writeRollout('a', parent({ review: true }))
+    const s = await reported()
+    const why = await view()
+    const first = why.turns[0]!
+    expect(modelSteps(first.steps)).toHaveLength(2)
+    expect(first.helpers.map(h => [h.agentType, h.calls, h.models, h.task])).toEqual([['reviewer', 1, ['GPT-5.4 Mini'], '']])
+    expect(first.helperCost).toBeCloseTo(first.helpers[0]!.cost, 12)
+    expect(why.helperCount).toBe(1)
+    expectReportTotals(why, s)
+  })
+
+  it('folds a helper that shares the session id into the prompt it ran under, never as a prompt, and its copied history is not new work', async () => {
+    await writeRollout('a', parent())
+    await writeRollout('b', helper())
+    const s = await reported()
+    // The report holds the helper's own call once; the copied response is the parent's.
+    expect(s.turns.flatMap(t => t.assistantCalls).filter(c => c.deduplicationKey.includes('resp-1'))).toHaveLength(1)
+    const why = await view()
+    expectReportTotals(why, s)
+    expect(why.turns.map(t => t.prompt.text)).toEqual(['fix login ghp_•••• please', 'now the tests'])
+    expect(JSON.stringify(why)).not.toContain('look for the login bug')
+    const helpers = why.turns[0]!.helpers
+    expect(helpers.map(h => [h.id, h.agentType, h.calls, h.description, h.task])).toEqual([['thread-helper', '', 1, '', '']])
+    const run = helpers.find(h => h.id === 'thread-helper')!
+    expect(run.delegatedAt).toBe(at(33))
+    expect(run.steps.map(st => st.kind)).toEqual(['model', 'tool'])
+    expect(toolSteps(run.steps)[0]!.detail).toEqual({ command: shellCommandDetail('rg login src') })
+    expect(why.turns[1]!.helpers).toEqual([])
+  })
+
+  it('reads a paginated helper\'s copy boundary: lines before it are the parent\'s, the spawn message is no prompt', async () => {
+    await writeRollout('a', parent())
+    const line = (ordinal: number, row: Record<string, unknown>) => J({ ordinal, ...row })
+    await writeRollout('b', [
+      line(0, { type: 'session_meta', timestamp: at(20), payload: { id: 'thread-pg', session_id: SID, cwd: folder, model: 'gpt-5.5', cli_version: '0.178.0',
+        history_mode: 'paginated', subagent_history_start_ordinal: 4, thread_source: 'subagent', source: { subagent: { thread_spawn: { parent_thread_id: SID } } } } }),
+      line(1, { type: 'event_msg', timestamp: at(2), payload: { type: 'task_started', turn_id: 't1' } }),
+      line(2, { type: 'response_item', timestamp: at(3), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'fix login please' }] } }),
+      line(3, { type: 'response_item', timestamp: at(4), payload: { type: 'function_call', name: 'exec_command', call_id: 'fc-copied', arguments: '{"cmd":"COPIED-SENTINEL"}' } }),
+      line(4, { type: 'event_msg', timestamp: at(40), payload: { type: 'task_started', turn_id: 'h1' } }),
+      line(5, { type: 'response_item', timestamp: at(41), payload: { type: 'agent_message', id: 'amsg-1', author: '/root', recipient: '/root/audit', content: [{ type: 'input_text', text: 'SPAWN-SENTINEL audit the parser' }] } }),
+      line(6, { type: 'token_usage_record', timestamp: at(42), payload: { response_id: 'resp-pg', usage: { input_tokens: 2000, cached_input_tokens: 0, output_tokens: 200, reasoning_output_tokens: 0 } } }),
+      line(7, { type: 'event_msg', timestamp: at(43), payload: { type: 'task_complete', turn_id: 'h1', duration_ms: 10 } }),
+    ])
+    const s = await reported()
+    const why = await view()
+    expectReportTotals(why, s)
+    expect(why.turns).toHaveLength(2)
+    const text = JSON.stringify(why)
+    for (const hidden of ['COPIED-SENTINEL', 'SPAWN-SENTINEL']) expect(text).not.toContain(hidden)
+    expect(why.turns[0]!.helpers.find(h => h.id === 'thread-pg')).toMatchObject({ calls: 1, toolCalls: 0 })
+  })
+
+  it('never shows wrapper text as the prompt, in a rollout without task ids too', async () => {
+    await writeRollout(SID, [
+      J({ type: 'session_meta', timestamp: at(0), payload: { id: SID, cwd: folder, model: 'gpt-5', cli_version: '0.30.0' } }),
+      user(1, ENV),
+      tokenCount(2, [1000, 50], [1000, 50]),
+      user(3, `# AGENTS.md instructions for ${folder}\n\n<INSTRUCTIONS>\nbe terse\n</INSTRUCTIONS>`, 'rename the helper'),
+      tokenCount(4, [3000, 100], [2000, 50]),
+      user(5, '<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>'),
+      tokenCount(6, [6000, 200], [3000, 100]),
+    ])
+    const s = await reported(OLD)
+    const why = await view(OLD)
+    expectReportTotals(why, s)
+    for (const t of why.turns) expect(t.prompt.text).not.toMatch(/environment_context|AGENTS\.md|INSTRUCTIONS|turn_aborted|interrupted/)
+    expect(why.turns.map(t => t.prompt.kind)).toContain('system')
+    expect(why.turns.map(t => t.prompt.text)).toContain('rename the helper')
+  })
+
+  it('masks secrets in prompts, commands, paths and tool names, and a secret cut by the stored prompt\'s length', async () => {
+    const long = 'word '.repeat(96) + SECRET
+    await writeRollout('a', [
+      meta(0),
+      taskStarted(1, 't1'),
+      user(2, long),
+      fnCall(3, 'exec_command', { cmd: `export API_KEY=${SECRET.slice(4)}\ncurl -H "Authorization: Bearer ${SECRET}" x` }),
+      fnCall(4, 'read_file', { path: `/tmp/${SECRET}/a.ts` }),
+      fnCall(5, SECRET, {}, 'mcp__vault'),
+      usage(6, 'resp-1', 1000, 0, 10),
+      taskComplete(7, 't1'),
+    ])
+    const why = await view()
+    const text = JSON.stringify(why)
+    expect(text).not.toContain(SECRET)
+    expect(text).not.toContain(SECRET.slice(4, 20))
+    expect(why.turns[0]!.prompt).toEqual({ text: 'word '.repeat(96).trimEnd() + '…', kind: 'text' })
+  })
+
+  it('opens a token_count-only rollout of an old CLI with its totals', async () => {
+    await writeRollout(SID, [
+      J({ type: 'session_meta', timestamp: at(0), payload: { id: SID, cwd: folder, model: 'gpt-5', cli_version: '0.30.0' } }),
+      J({ type: 'turn_context', timestamp: at(1), payload: { model: 'gpt-5', cwd: folder } }),
+      user(2, 'first'),
+      fnCall(3, 'shell', { command: ['bash', '-lc', 'ls -la'] }),
+      tokenCount(4, [1000, 50], [1000, 50]),
+      user(5, 'second'),
+      tokenCount(6, [2500, 120], [1500, 70]),
+    ])
+    const s = await reported(OLD)
+    const why = await view(OLD)
+    expectReportTotals(why, s)
+    expect(why.turns.map(t => t.prompt.text)).toEqual(['first', 'second'])
+  })
+
+  it('stays fast and bounded on an oversized prompt, a huge command and a script with thousands of calls', async () => {
+    const script = Array.from({ length: 20_000 }, (_, i) => `await tools.exec_command({ cmd: "echo ${i}" })`).join('\n')
+    const hugeCmd = 'A=1; '.repeat(200_000) + 'echo done\n' + 'line\n'.repeat(100_000)
+    await writeRollout('a', [
+      meta(0),
+      taskStarted(1, 't1'),
+      user(2, 'p'.repeat(3_000_000)),
+      fnCall(3, 'exec_command', { cmd: hugeCmd }),
+      customCall(4, 'exec', script),
+      usage(5, 'resp-1', 1000, 0, 10),
+      taskComplete(6, 't1'),
+    ])
+    const s = await reported()
+    const started = performance.now()
+    const why = await view()
+    expect(performance.now() - started).toBeLessThan(10_000)
+    expectReportTotals(why, s)
+    expect(why.turns[0]!.prompt.text.length).toBeLessThanOrEqual(2001)
+    const tools = toolSteps(why.turns[0]!.steps)
+    expect(tools.length).toBe(20_001)
+    for (const t of tools.slice(0, 3)) {
+      expect(t.label.length).toBeLessThanOrEqual(101)
+      expect((t.detail?.command ?? '').length).toBeLessThan(40 * 402 + 100)
+    }
+  }, 60_000)
+
+  it('serves the same view from stored data and from a read in memory', async () => {
+    await writeRollout('a', parent())
+    await writeRollout('b', helper())
+    const s = await reported()
+    const stored = await view()
+    await rm(join(root, 'cache'), { recursive: true, force: true })
+    clearSessionCache()
+    clearCodexMemCaches()
+    const fresh = await view()
+    expect(fresh.cost + fresh.helperCost).toBeCloseTo(s.totalCostUSD, 12)
+    expect({ ...fresh, findings: [] }).toEqual({ ...stored, findings: [] })
+    expect(redact(fresh.title)).toBe(fresh.title)
+  })
+})

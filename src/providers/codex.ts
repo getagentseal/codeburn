@@ -3434,6 +3434,10 @@ export function createCodexProvider(
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
       return createParser(source, seenKeys)
     },
+
+    async sessionView(session) {
+      return (await import('./codex-session-view.js')).codexSessionWhy(session)
+    },
   }
 }
 

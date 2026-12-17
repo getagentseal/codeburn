@@ -357,9 +357,18 @@ describe('SessionView story', () => {
 describe('SessionView', () => {
   it('opens only for Claude Code main sessions', () => {
     expect(hasSessionView(row)).toBe(true)
-    expect(hasSessionView({ ...row, provider: 'codex' })).toBe(false)
+    expect(hasSessionView({ ...row, provider: 'cursor' })).toBe(false)
     expect(hasSessionView({ ...row, sessionId: 'agent-a1b2c3' })).toBe(false)
     expect(hasSessionView({ ...row, isSidechain: true })).toBe(false)
+  })
+
+  it('opens a Codex session by its id, or by the rollout name an older Codex names it with', () => {
+    const codex = { ...row, provider: 'codex' }
+    expect(hasSessionView(codex)).toBe(true)
+    expect(hasSessionView({ ...codex, sessionId: `rollout-2026-10-01T10-00-00-${SID}` })).toBe(true)
+    expect(hasSessionView({ ...codex, isSidechain: true })).toBe(false)
+    expect(hasSessionView({ ...codex, sessionId: 'codex-session-1' })).toBe(false)
+    expect(hasSessionView({ ...codex, sessionId: `rollout-2026-10-01T10-00-00-${SID}`, provider: 'claude' })).toBe(false)
   })
 
   it('opens an Antigravity session under the same conditions as a Claude Code one', () => {

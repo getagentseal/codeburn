@@ -1,0 +1,150 @@
+import { isCodexWrapperText } from '../codex-code-mode.js'
+import { pricingModelAt } from '../models.js'
+import { redact, type SessionWhy, type WhyFinding, type WhyTurn } from '../session-why.js'
+import { callBillableOutputTokens } from '../session-output.js'
+import { byTime, storedSessionWhy, type StoredHelperRun } from '../stored-session-why.js'
+import type { ParsedApiCall, SessionSummary, ToolCall } from '../types.js'
+
+// The Copilot view's findings: stored Codex calls keep no result text,
+// cache-write split, error text or step times either.
+const FINDINGS = new Set<WhyFinding['kind']>(['hotspot', 'coordination', 'reread', 'helpers', 'idle', 'slowCall'])
+
+const ms = (iso: string) => Date.parse(iso)
+
+// The call as its stored cost was priced: its model at its time, reasoning in output.
+const priced = (c: ParsedApiCall): ParsedApiCall => ({
+  ...c,
+  model: pricingModelAt(c.model, c.timestamp),
+  usage: { ...c.usage, outputTokens: callBillableOutputTokens(c) },
+})
+
+// A reviewer's response written into this rollout keys by its response id
+// alone (codex.ts codexResponseKey).
+const REVIEW_KEY = 'codex:response:'
+
+/** A call made by a helper, not by the prompt's own agent: a helper rollout's, or a reviewer's. */
+function helperOf(c: ParsedApiCall): string | undefined {
+  if (c.helperRun) return c.helperRun
+  return c.deduplicationKey.startsWith(REVIEW_KEY) ? 'reviewer' : undefined
+}
+
+// Only the first line of a command names what ran; past this it is cut before
+// the shared label code walks it, which strips one setup prefix at a time.
+const FIRST_LINE_CHARS = 4000
+
+function boundedCommand(command: string): string {
+  const nl = command.indexOf('\n')
+  const first = nl === -1 ? command : command.slice(0, nl)
+  return first.length <= FIRST_LINE_CHARS ? command : first.slice(0, FIRST_LINE_CHARS) + (nl === -1 ? '' : command.slice(nl))
+}
+
+// Codex stores one entry per file a patch names, so a patch of three files is
+// one tool and three entries. The view draws one step per tool: each takes the
+// next entry of its name, a patch the first of its files, and a run of further
+// entries right after it while there are more entries of that name than tools.
+function aligned(c: ParsedApiCall): ParsedApiCall {
+  const seq = (c.toolSequence ?? []).flat()
+  if (!seq.length) return c
+  const queues = new Map<string, Array<{ step: ToolCall; at: number }>>()
+  seq.forEach((step, at) => {
+    const q = queues.get(step.tool)
+    if (q) q.push({ step, at })
+    else queues.set(step.tool, [{ step, at }])
+  })
+  const toolsLeft = new Map<string, number>()
+  for (const name of c.tools) toolsLeft.set(name, (toolsLeft.get(name) ?? 0) + 1)
+  const heads = new Map<string, number>()
+  const out = c.tools.map(name => {
+    const q = queues.get(name) ?? []
+    let head = heads.get(name) ?? 0
+    const left = (toolsLeft.get(name) ?? 1) - 1
+    toolsLeft.set(name, left)
+    const entry = q[head]
+    if (!entry) return [{ tool: name }]
+    head++
+    for (let last = entry.at; head < q.length && q.length - head > left && q[head]!.at === last + 1; head++) last = q[head]!.at
+    heads.set(name, head)
+    const step = entry.step.command === undefined ? entry.step : { ...entry.step, command: boundedCommand(entry.step.command) }
+    return [step]
+  })
+  return { ...c, toolSequence: out }
+}
+
+// The reader cuts a stored prompt at 500 characters (2,000 in the cache): a
+// secret cut there is no longer whole for the masks to find, so a prompt at
+// that length drops its last word.
+const STORED_PROMPT_CUT = 500
+
+// The typed part of a stored prompt. The reader stores none of Codex's wrapper
+// blocks, except in a rollout without task ids, where a message is stored as
+// read: closed wrapper blocks at its start are dropped, and a message that is
+// wrapper text only is no typed prompt.
+const LEADING_BLOCK = /^\s*(?:<([A-Za-z][\w-]*)(?=[\s>/])[^>]*>[\s\S]*?<\/\1>|# AGENTS\.md instructions[\s\S]*?<\/INSTRUCTIONS>)/
+function typedPrompt(text: string): WhyTurn['prompt'] {
+  let rest = text
+  for (let block = LEADING_BLOCK.exec(rest); block && isCodexWrapperText(rest); block = LEADING_BLOCK.exec(rest)) rest = rest.slice(block[0].length)
+  rest = rest.trim()
+  if (!rest || isCodexWrapperText(rest)) return { text: '', kind: rest || text ? 'system' : 'text' }
+  if (text.length >= STORED_PROMPT_CUT) rest = rest.replace(/\S+$/, '').trimEnd() + '…'
+  return { text: redact(rest), kind: 'text' }
+}
+
+export function codexSessionWhy(session: SessionSummary): SessionWhy {
+  const turnStart = (t: SessionSummary['turns'][number]) =>
+    Math.min(...[t.timestamp, ...t.assistantCalls.map(c => c.timestamp)].map(ms).filter(Number.isFinite))
+  // A turn made only of helper calls is a helper's task, not a prompt; in a
+  // session of helper calls only, every turn is drawn as a prompt.
+  const isPrompt = (t: SessionSummary['turns'][number]) => t.assistantCalls.length === 0 || t.assistantCalls.some(c => !helperOf(c))
+  const folds = session.turns.some(isPrompt)
+  const prompts = folds ? session.turns.filter(isPrompt) : session.turns
+  const helperCalls = folds ? (c: ParsedApiCall) => helperOf(c) : () => undefined
+  const starts = prompts.map(turnStart)
+
+  // Each helper call goes to its prompt: the turn it sits in, else the last
+  // prompt that started by its time. A helper run is placed on the prompt of
+  // its first call; reviewer responses form one run per prompt.
+  const owner = (c: ParsedApiCall, inTurn: number | null): number => {
+    if (inTurn !== null) return inTurn
+    const t = ms(c.timestamp)
+    let i = 0
+    for (let k = 0; k < starts.length; k++) if (starts[k]! <= t) i = k
+    return i
+  }
+  const runs = new Map<string, { turn: number; calls: ParsedApiCall[] }>()
+  const promptIndex = new Map(prompts.map((t, i) => [t, i]))
+  for (const t of session.turns) {
+    const inTurn = promptIndex.get(t) ?? null
+    for (const c of byTime(t.assistantCalls)) {
+      const helper = helperCalls(c)
+      if (!helper) continue
+      const turn = owner(c, inTurn)
+      const key = helper === 'reviewer' ? `reviewer:${turn}` : helper
+      const run = runs.get(key)
+      if (run) run.calls.push(c)
+      else runs.set(key, { turn, calls: [c] })
+    }
+  }
+
+  const why = storedSessionWhy({ ...session, turns: prompts.map(t => ({ ...t, userMessage: '' })) }, {
+    priced,
+    isCompaction: () => false,
+    findings: FINDINGS,
+    ownCalls: calls => calls.filter(c => !helperCalls(c)).map(aligned),
+    helpers: (turns: WhyTurn[]) => [...runs].sort((a, b) => ms(byTime(a[1].calls)[0]!.timestamp) - ms(byTime(b[1].calls)[0]!.timestamp)).map(([key, run]): { turn: WhyTurn; run: StoredHelperRun } => {
+      const calls = byTime(run.calls)
+      return {
+        turn: turns[run.turn]!,
+        run: {
+          id: key.startsWith('reviewer:') ? `reviewer-${run.turn + 1}` : key,
+          description: '',
+          agentType: key.startsWith('reviewer:') ? 'reviewer' : '',
+          calls: calls.map(aligned),
+          lastTimestamp: calls.at(-1)!.timestamp,
+        },
+      }
+    }),
+  })
+  why.turns.forEach((t, i) => { t.prompt = typedPrompt(prompts[i]!.userMessage) })
+  // The session starts where the list starts it, at its first call of any kind.
+  return { ...why, startedAt: session.firstTimestamp }
+}
