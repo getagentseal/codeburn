@@ -100,6 +100,7 @@ function findRollout(home: string, id: string, fresh = false): string | undefine
   const known = fresh ? undefined : index?.get(id)
   if (known && existsSync(known)) return known
   if (known === null) return undefined
+  const earlier = index
   index = new Map()
   walkRolloutFiles(home, path => {
     const id = rolloutStem(basename(path)).slice(ROLLOUT_ID_OFFSET)
@@ -108,8 +109,20 @@ function findRollout(home: string, id: string, fresh = false): string | undefine
     index!.set(id, path)
   })
   if (!index.has(id)) index.set(id, null)
+  // Ids already seen missing in this scan stay missing until the next
+  // discovery, so a few absent parents do not walk the tree once each.
+  for (const [other, path] of earlier ?? []) if (path === null && !index.has(other)) index.set(other, null)
   rolloutIndexes.set(home, index)
   return index.get(id) ?? undefined
+}
+
+/// True when a child's cache entry recorded `copyOrigin` as counting its burst
+/// against an absent parent, and that parent's rollout is now on disk: the
+/// entry must be re-parsed so the copy is dropped, not counted twice.
+export function codexAbsentParentArrived(forkPath: string, absentParent: unknown): boolean {
+  if (typeof absentParent !== 'string' || absentParent === '') return false
+  const home = codexHomeOf(forkPath)
+  return home !== undefined && findRollout(home, absentParent) !== undefined
 }
 
 /// Called at each Codex discovery: a parent seen missing in an earlier scan may

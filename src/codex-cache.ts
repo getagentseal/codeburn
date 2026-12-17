@@ -7,6 +7,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { getCodeburnCacheDir, readExistingTextFile } from './cache-dir.js'
 import { callsView, continues, rescueEntries } from './history-rescue.js'
 import type { ParsedProviderCall } from './providers/types.js'
+import { codexAbsentParentArrived } from './codex-fork-replay.js'
 import { isWslUncPath } from './wsl.js'
 
 // v4: attribute MCP calls emitted as event_msg/mcp_tool_call_end (issue #478).
@@ -143,12 +144,15 @@ type FileEntry = {
   resumeState?: unknown
   /** How many of `calls` were decoded before `resumeOffset`. */
   resumeCallCount?: number
+  /** A fork that counted its opening burst because this parent thread had no
+   *  rollout. Once the parent's rollout appears the entry is not served. */
+  absentParent?: string
 }
 
 /** An exact fingerprint match, or an append the parser can resume into. */
 export type CodexCacheHit =
   | { kind: 'exact'; calls: ParsedProviderCall[] }
-  | { kind: 'resume'; calls: ParsedProviderCall[]; offset: number; state: unknown; callCount: number }
+  | { kind: 'resume'; calls: ParsedProviderCall[]; offset: number; state: unknown; callCount: number; absentParent?: string }
 
 type ResultCache = {
   version: number
@@ -363,12 +367,14 @@ export async function readCachedCodexResults(
     const cache = await loadCache(currentCacheDir())
     const fp = fingerprintFromStat(filePath, s)
     const entry = getEntry(cache.files, filePath, fp)
+    if (entry && codexAbsentParentArrived(filePath, entry.absentParent)) return null
     if (entry) return { kind: 'exact', calls: entry.calls }
     // Rollouts are append-only: the same inode, grown past a boundary we
     // recorded, can be picked up from that boundary instead of re-read whole.
     const stale = cache.files[filePath]
     if (
       stale
+      && !codexAbsentParentArrived(filePath, stale.absentParent)
       && stale.dev === fp.dev
       && stale.ino === fp.ino
       && stale.resumeOffset !== undefined
@@ -378,7 +384,7 @@ export async function readCachedCodexResults(
       && stale.resumeOffset <= fp.sizeBytes
       && await endsLineAt(filePath, stale.resumeOffset)
     ) {
-      return { kind: 'resume', calls: stale.calls, offset: stale.resumeOffset, state: stale.resumeState, callCount: stale.resumeCallCount }
+      return { kind: 'resume', calls: stale.calls, offset: stale.resumeOffset, state: stale.resumeState, callCount: stale.resumeCallCount, ...(stale.absentParent ? { absentParent: stale.absentParent } : {}) }
     }
   } catch {}
   return null
@@ -413,6 +419,7 @@ export async function writeCachedCodexResults(
   calls: ParsedProviderCall[],
   fingerprint: FileFingerprint,
   resume?: { offset: number; state: unknown; callCount: number },
+  absentParent?: string,
 ): Promise<void> {
   try {
     const cacheDir = currentCacheDir()
@@ -429,8 +436,17 @@ export async function writeCachedCodexResults(
       project,
       calls,
       ...(resume ? { resumeOffset: resume.offset, resumeState: resume.state, resumeCallCount: resume.callCount } : {}),
+      ...(absentParent ? { absentParent } : {}),
     }
   } catch {}
+}
+
+/// The absent parent the stored entry of `filePath` counted its burst against,
+/// for the session cache to record (Provider.copyOrigin). Read after the parse
+/// that wrote or served the entry, so the in-memory cache is loaded.
+export function cachedCodexAbsentParent(filePath: string): string | undefined {
+  const files = memCaches.get(currentCacheDir())?.files
+  return files && Object.hasOwn(files, filePath) ? files[filePath]?.absentParent : undefined
 }
 
 /// Remove exact source paths after the session-cache reconciliation has proved

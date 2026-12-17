@@ -13,6 +13,7 @@ import { normalizeContentBlocks, flatSlice, flatString } from './content-utils.j
 import { estimateTokensFromChars } from './token-estimate.js'
 import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider, safeDiscoverSessions } from './providers/index.js'
 import { CLI_TOOL_NAMES, copilotChatStorageKey } from './providers/copilot.js'
+import { codexAbsentParentArrived } from './codex-fork-replay.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
 import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, resetAntigravitySideData, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
@@ -3827,6 +3828,13 @@ function cachedFileNeedsProviderReparse(providerName: string, sourcePath: string
   // truncated past it, the dir has to count again.
   if (providerName === 'grok') return cached.turns.length === 0
 
+  // A Codex fork that counted its opening burst against an absent parent: once
+  // the parent's rollout appears, the copy must be dropped, not counted twice.
+  if (providerName === 'codex') {
+    const origin = cached.copyOrigin as { absentParent?: unknown } | undefined
+    return codexAbsentParentArrived(sourcePath, origin?.absentParent)
+  }
+
   if (providerName !== 'gemini') return false
 
   return cached.turns.some(turn =>
@@ -4408,7 +4416,7 @@ export async function parseProviderSources(
             // The worker never touches the codex cache; publish its entry here,
             // in install order, so flushCodexCache writes what serial would.
             const write = result.parsed.write
-            if (write) await writeCachedCodexResults(source.path, write.project, providerCalls, write.fingerprint, write.resume)
+            if (write) await writeCachedCodexResults(source.path, write.project, providerCalls, write.fingerprint, write.resume, write.absentParent)
           }
         }
       }

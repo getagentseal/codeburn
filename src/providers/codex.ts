@@ -5,7 +5,7 @@ import { homedir } from 'os'
 
 import { createTextReadStream, FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines } from '../fs-utils.js'
 import { billableOutputTokens, calculateCost, getModelCosts, ownValue, pricingModelAt } from '../models.js'
-import { readCachedCodexResults, writeCachedCodexResults, getCachedCodexProject, fingerprintFile, type CodexFileFingerprint } from '../codex-cache.js'
+import { cachedCodexAbsentParent, readCachedCodexResults, writeCachedCodexResults, getCachedCodexProject, fingerprintFile, type CodexFileFingerprint } from '../codex-cache.js'
 import { mergeToolIntervals } from '../codex-throughput.js'
 import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, forgetMissingCodexRollouts, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState, type CodexParentReplayIndex } from '../codex-fork-replay.js'
 import { findRawObjectField, getRawJsonStringFieldAtObject, getRawObjectFieldWindow } from '../codex-jsonl-fields.js'
@@ -1254,6 +1254,7 @@ export type CodexCacheWrite = {
   project: string
   fingerprint: CodexFileFingerprint
   resume?: { offset: number; state: unknown; callCount: number }
+  absentParent?: string
 }
 
 // When `capture` is passed the parse is a whole-file decode that never touches
@@ -1286,6 +1287,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let sessionCwd: string | undefined = resume?.state.sessionCwd
       let forkedFromId = resume?.state.forkedFromId ?? ''
       let forkReplayState = resume?.state.forkReplayState ? { ...resume.state.forkReplayState } : undefined
+      // The parent thread this fork counted its opening burst against because
+      // it had no rollout; stored so the entry re-parses once the parent shows.
+      let absentParent = hit?.kind === 'resume' && resume ? hit.absentParent : undefined
       // What the parent rollout recorded before the fork. Usage records use
       // their conservative replay anchor; native items use exact ID membership.
       // Loaded on the first relevant record; null drops the whole replay burst.
@@ -1824,6 +1828,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             if (forkReplayState && firstEntry && !historyFromStart && entry.payload?.history_base == null
               && !await codexBurstIsCopy(source.path, threadId, forkReplayState, parentIndex)) {
               forkReplayState = { ...forkReplayState, active: false }
+              if ((await parentIndex())?.missing) absentParent = forkedFromId
             }
             // Byte identity only collapses consecutive records inside one
             // stream. A fork's first real no-cumulative request may have the
@@ -2605,9 +2610,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // check, and a compressed rollout is never appended to anyway.
       const resumeWrite = resumeState && !source.path.endsWith('.zst') ? { offset: resumeOffset, state: resumeState, callCount: resumeCallCount } : undefined
       if (capture) {
-        capture.write = { project: source.project, fingerprint: fp, ...(resumeWrite ? { resume: resumeWrite } : {}) }
+        capture.write = { project: source.project, fingerprint: fp, ...(resumeWrite ? { resume: resumeWrite } : {}), ...(absentParent ? { absentParent } : {}) }
       } else {
-        await writeCachedCodexResults(source.path, source.project, results, fp, resumeWrite)
+        await writeCachedCodexResults(source.path, source.project, results, fp, resumeWrite, absentParent)
       }
 
       for (const call of results) {
@@ -2674,6 +2679,13 @@ export function createCodexProvider(
   return {
     name: 'codex',
     displayName: 'Codex',
+
+    // A fork that counted its burst because its parent had no rollout records
+    // that parent here, so the session cache re-parses it once the parent shows.
+    copyOrigin(sourcePath: string): unknown {
+      const absentParent = cachedCodexAbsentParent(sourcePath)
+      return absentParent ? { absentParent } : undefined
+    },
 
     modelDisplayName(model: string): string {
       for (const [key, name] of modelDisplayEntries) {

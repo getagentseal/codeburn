@@ -569,6 +569,20 @@ describe('ParseWorkerPool', () => {
       return r.parsed.calls.map(c => c.inputTokens)
     }
     expect(await parseOne(await fork(1))).toEqual([500, 700])
+    // With no parent rollout at all the burst counts, and the worker's cache
+    // entry names the absent parent so the main thread can store it.
+    const orphan = await writeCodexRollout(codexHome, '04', 'fork-orphan', [
+      meta('fork-orphan', '2026-05-04T10:00:00.000Z', '019e0000-0000-7000-8000-0000000000ff'),
+      tokens('2026-05-04T10:00:00.005Z', 1000, 1000),
+      tokens('2026-05-04T10:00:30.000Z', 700, 1700),
+    ].join('\n') + '\n')
+    const pool = new ParseWorkerPool(2)
+    const orphanResults = []
+    for await (const r of parseFilesInOrder<CodexFullParse & { keys: string[] }>(pool, [{ kind: 'codex' as const, source: { provider: 'codex', path: orphan, project: 'tmp-cxf' } }])) orphanResults.push(r)
+    await pool.close()
+    const orphanParsed = orphanResults[0]!.ok ? orphanResults[0]!.parsed : undefined
+    expect(orphanParsed?.calls.map(c => c.inputTokens)).toEqual([1000, 700])
+    expect(orphanParsed?.write?.absentParent).toBe('019e0000-0000-7000-8000-0000000000ff')
     await mkdir(join(codexHome, 'archived_sessions'), { recursive: true })
     await rename(parentPath, join(codexHome, 'archived_sessions', parentName))
     expect(await parseOne(await fork(2))).toEqual([500, 700])

@@ -292,3 +292,52 @@ describe('codex parser change invalidates stale session-cache (#478/#513)', () =
     expect(refreshedSession?.toolBreakdown['WebSearch']?.calls).toBe(1)
   })
 })
+
+describe('a fork that counted its burst because its parent was absent', () => {
+  it('re-parses from both caches once the parent rollout appears, dropping the copy', async () => {
+    const parentId = '019e0000-0000-7000-8000-0000000000c1'
+    const childId = '019e0000-0000-7000-8000-0000000000c2'
+    const sessionDir = join(CODEX_HOME, 'sessions', '2026', '05', '04')
+    await mkdir(sessionDir, { recursive: true })
+    await mkdir(CACHE_DIR, { recursive: true })
+    const meta = (id: string, timestamp: string, forked?: string) => JSON.stringify({
+      type: 'session_meta', timestamp,
+      payload: { cwd: '/Users/test/proj', originator: 'codex_cli_rs', session_id: id, model: 'gpt-5.5', ...(forked ? { forked_from_id: forked } : {}) },
+    })
+    const tokens = (timestamp: string, input: number, total: number) => JSON.stringify({
+      type: 'event_msg', timestamp,
+      payload: { type: 'token_count', info: { last_token_usage: { input_tokens: input, total_tokens: input }, total_token_usage: { input_tokens: total, total_tokens: total } } },
+    })
+    const childFile = `rollout-2026-05-04T10-00-00-${childId}.jsonl`
+    await writeFile(join(sessionDir, childFile), [
+      meta(childId, '2026-05-04T10:00:00.000Z', parentId),
+      tokens('2026-05-04T10:00:00.005Z', 1000, 1000),
+      tokens('2026-05-04T10:00:00.010Z', 500, 1500),
+      tokens('2026-05-04T10:00:30.000Z', 700, 2200),
+    ].join('\n') + '\n')
+    const childInput = (projects: Awaited<ReturnType<typeof parseAllSessions>>) =>
+      projects.flatMap(p => p.sessions).filter(s => s.sessionId === childId).reduce((n, s) => n + s.totalInputTokens, 0)
+
+    clearSessionCache()
+    clearCodexMemCaches()
+    expect(childInput(await parseAllSessions(undefined, 'codex'))).toBe(2200)
+    const cache = await readCacheOnDisk() as SessionCache
+    const entry = Object.entries(cache.providers['codex']!.files).find(([path]) => path.endsWith(childFile))?.[1]
+    expect(entry?.copyOrigin).toEqual({ absentParent: parentId })
+    const codexCache = JSON.parse(await readFile(join(CACHE_DIR, codexCacheFileName()), 'utf8'))
+    expect(Object.entries(codexCache.files).find(([path]) => path.endsWith(childFile))?.[1]).toMatchObject({ absentParent: parentId })
+
+    await writeFile(join(sessionDir, `rollout-2026-05-04T09-00-00-${parentId}.jsonl`), [
+      meta(parentId, '2026-05-04T09:00:00.000Z'),
+      tokens('2026-05-04T09:00:02.000Z', 1000, 1000),
+    ].join('\n') + '\n')
+    // Same process, both caches warm: the child file itself never changed.
+    // Only the in-memory report memo is dropped, as a file-watch event does.
+    clearSessionCache()
+    expect(childInput(await parseAllSessions(undefined, 'codex'))).toBe(1200)
+    // And from disk in a fresh process.
+    clearSessionCache()
+    clearCodexMemCaches()
+    expect(childInput(await parseAllSessions(undefined, 'codex'))).toBe(1200)
+  })
+})
