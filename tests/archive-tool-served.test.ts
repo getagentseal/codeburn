@@ -10,6 +10,7 @@ const TOOLS = [
   'cline', 'cline-cli', 'codebuff', 'codewhale', 'droid', 'dsh', 'ibm-bob', 'open-design',
   'gemini', 'grok', 'kimi', 'kiro', 'lingtai-tui', 'mistral-vibe',
   'crush', 'forge', 'goose', 'kilo-code', 'opencode', 'openclaw', 'zcode', 'zed',
+  'devin', 'hermes', 'warp',
 ] as const
 
 // No reader may start a process or reach the network during the test.
