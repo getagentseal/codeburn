@@ -7685,6 +7685,32 @@ export async function feedArchivedTools(): Promise<void> {
   }
 }
 
+/// Notebook-only keeps the old stored sessions only as the feed's input, so nothing reads them to see a log
+/// gone. The old way's read evicts such an entry into the history rescue area; so that a rollback finds the
+/// same history, a tool whose stored path is gone from disk while the old stored sessions still hold it gets
+/// its feed (the old way's own read, which evicts and rescues). Offline WSL shares and durable tools are
+/// skipped, as the old read skips them.
+async function rescueGoneTools(toolPaths: Map<string, string[]> | undefined): Promise<void> {
+  if (!toolPaths) return
+  for (const [name, paths] of toolPaths) {
+    if (name === 'claude' || LIVE_TOOLS.has(name)) continue
+    const gone: string[] = []
+    for (const path of paths) {
+      if (isWslUncPath(path)) continue
+      try { await stat(path) } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT' || code === 'ENOTDIR') gone.push(path)
+      }
+    }
+    if (gone.length === 0) continue
+    const provider = await getProvider(name)
+    if (!provider || provider.durableSources) continue
+    const stored = (await loadCache(undefined, true, name)).providers[name]
+    if (!stored || !gone.some(path => Object.hasOwn(stored.files, path))) continue
+    await withOldPathPurpose({ kind: 'feed', name }, () => parseAllSessionsUnfiltered(undefined, name))
+  }
+}
+
 export type ArchiveInputs = {
   fingerprint: string
   tails: Map<string, FileFingerprint>
@@ -7716,6 +7742,8 @@ type ArchiveRead = ArchiveInputs & {
   toolSections: Map<string, SessionCache>
   /// Archived tools this read took from their own stored sessions, with the reason the archive gave.
   toolFallbacks: Map<string, string>
+  /// Notebook-only: each taken tool section's stored paths, noted before the read drops the ones gone from disk.
+  toolPaths: Map<string, string[]>
 }
 
 const archiveReads = new AsyncLocalStorage<ArchiveRead>()
@@ -7750,13 +7778,15 @@ export function withArchiveTurnless<T>(fn: () => Promise<T>): Promise<T> {
 /// callers that read no per-call detail (timeline, optimize, config, identity or day filters).
 /// Without `dayFacts` the read hands out no day facts, so days are summed from the read's
 /// sessions as the old path sums them (a range past today, which day facts would fill with today).
-export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false, dayFacts = true): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string> }> {
+export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false, dayFacts = true): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }> {
   const prepared = await prepareArchiveRead().catch(() => ({ reason: 'archive-unavailable' }))
   if ('reason' in prepared) return prepared
   try {
     const value = await archiveReads.run({ ...prepared, turnless, ...dayFacts ? {} : { days: () => undefined } }, fn)
     const { version, fingerprint, tails, recent, inactive, toolFallbacks } = prepared
-    return { version, fingerprint, tails, recent, inactive, value, ...toolFallbacks.size ? { toolFallbacks: Object.fromEntries(toolFallbacks) } : {} }
+    // Notebook-only: the stored paths of each archived tool this read took, for the history rescue after the answer.
+    const toolPaths = archiveOnly() ? prepared.toolPaths : undefined
+    return { version, fingerprint, tails, recent, inactive, value, ...toolFallbacks.size ? { toolFallbacks: Object.fromEntries(toolFallbacks) } : {}, ...toolPaths ? { toolPaths } : {} }
   } catch (error) {
     if (error === invalidArchiveData) return { reason: 'archive-unavailable' }
     if (error === prSetMissed) return { reason: 'pr-set-missed' }
@@ -7822,7 +7852,7 @@ async function prepareArchiveRead(): Promise<(ArchiveRead & { version: string })
   for (const filePath of result.retained.keys()) files.push({ filePath, dirName: basename(dirname(filePath)), source: undefined })
   const cache = emptyCache()
   getOrCreateProviderSection(cache, 'claude')
-  return { ...result, files, paths, cache, toolSections: new Map(), toolFallbacks: new Map() }
+  return { ...result, files, paths, cache, toolSections: new Map(), toolFallbacks: new Map(), toolPaths: new Map() }
 }
 
 // Sums of settled sources keep the identity of their stored parts across requests.
@@ -8078,6 +8108,7 @@ async function archivedTool(archive: ArchiveRead, name: string, scope: CacheLoad
     return held
   }
   archive.toolSections.set(name, stored)
+  if (archiveOnly()) archive.toolPaths.set(name, Object.keys(stored.providers[name]?.files ?? {}))
   return stored
 }
 
@@ -8131,7 +8162,9 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   // Notebook-only: every parse outside an archive read is answered by one, stepping the archive until it
   // can; only a feed for a step or a live tool reads the old way.
   if (archiveOnly() && !oldPathPurpose()) {
-    return (await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter)))).value
+    const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter)))
+    await rescueGoneTools(read.toolPaths)
+    return read.value
   }
   const claudeDiscoveryRoots = await getClaudeConfigDirs()
   const key = cacheKey(dateRange, providerFilter, claudeDiscoveryRoots)
