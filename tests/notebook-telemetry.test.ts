@@ -8,6 +8,8 @@ import { buildArchive } from '../src/archive/build.js'
 import { archivePath, openWriter } from '../src/archive/database.js'
 import { getConfigFilePath } from '../src/config.js'
 import { toDateString } from '../src/daily-cache.js'
+import type { MenubarPayload } from '../src/menubar-json.js'
+import { sanitizeForSharing } from '../src/sharing/sanitize.js'
 import { archiveFixture, cli, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
@@ -168,6 +170,16 @@ it('with the setting off, a kept file is neither read nor sent, by a fresh run o
     { encoding: 'utf8', timeout: 20_000, env: { ...process.env, CODEBURN_ARCHIVE: 'off' } })
   expect(env.status, env.stderr).toBe(0)
   expect(env.stdout).not.toContain('"notebook"')
+})
+
+it('share never carries the notebook block, even with the setting on and consent kept', () => {
+  configure({ experimentalArchiveRead: true })
+  keptCounts()
+  const payload = JSON.parse(oneShot()) as MenubarPayload
+  expect(payload.telemetrySnapshot?.notebook).toMatchObject({ on: true })
+  const shared = sanitizeForSharing(payload)
+  expect(shared.telemetrySnapshot).toBeTruthy()
+  expect(JSON.stringify(shared)).not.toContain('"notebook"')
 })
 
 it('answers a request carrying fields it does not know, as an older serve does', async () => {
