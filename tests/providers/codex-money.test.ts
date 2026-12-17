@@ -202,3 +202,65 @@ describe('codex web search is priced per search', () => {
     expect(JSON.stringify(resumed)).toBe(JSON.stringify(await parseAll(join(tmpDir, 'cold'))))
   })
 })
+
+describe('codex effort changed mid-turn', () => {
+  it('labels the calls after the change with the new level', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), turnContext('t1', 'high'), user('go'),
+      usage({ turnId: 't1' }),
+      configurationUpdate({ effort: 'medium' }),
+      usage({ turnId: 't1' }), usage(),
+      taskComplete('t1'),
+      taskStarted('t2'), turnContext('t2', 'low'), user('next'), usage({ turnId: 't2' }), taskComplete('t2'),
+    ])
+    const calls = await parseAll()
+    expect(calls.map(call => call.effort)).toEqual(['high', 'medium', 'medium', 'low'])
+  })
+
+  it('keeps the level when the update names no known effort', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), turnContext('t1', 'xhigh'), user('go'),
+      configurationUpdate({ summary: 'auto' }), usage({ turnId: 't1' }),
+      configurationUpdate({ effort: 'ludicrous' }), usage({ turnId: 't1' }),
+      configurationUpdate(null), usage({ turnId: 't1' }),
+      taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    expect(calls.map(call => call.effort)).toEqual(['xhigh', 'xhigh', 'xhigh'])
+  })
+
+  it('moves no tokens or cost', async () => {
+    const lines = (update: string[]) => [
+      meta(), taskStarted('t1'), turnContext('t1', 'high'), user('go'),
+      usage({ turnId: 't1' }), ...update, usage({ turnId: 't1' }), taskComplete('t1'),
+    ]
+    resp = 0
+    await writeRollout('a', lines([configurationUpdate({ effort: 'low' })]))
+    const changed = await parseAll()
+    await rm(join(tmpDir, 'sessions'), { recursive: true, force: true })
+    resp = 0
+    await writeRollout('a', lines([]))
+    const plain = await parseAll(join(tmpDir, 'cache2'))
+    expect(changed.map(call => call.costUSD)).toEqual(plain.map(call => call.costUSD))
+    expect(changed.map(call => call.effort)).toEqual(['high', 'low'])
+  })
+})
+
+describe('codex oversized lines', () => {
+  const bulk = 'fixture result body '.repeat(3_000)
+
+  it('reads the search action and the mid-turn effort the way the full decoder does', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), turnContext('t1', 'high'), user('go'),
+      JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'item_completed', item: { type: 'WebSearch', id: 'ws-big', query: 'q', action: SEARCH, results: [{ body: bulk }] } } }),
+      JSON.stringify({ type: 'response_item', timestamp: at(), payload: { type: 'web_search_call', id: 'ws-big-call', status: 'completed', action: OPEN, results: [{ body: bulk }] } }),
+      JSON.stringify({ type: 'response_item', timestamp: at(), payload: { type: 'web_search_call', id: 'ws-big-search', status: 'completed', action: SEARCH, results: [{ body: bulk }] } }),
+      JSON.stringify({ type: 'response_item', timestamp: at(), payload: { type: 'configuration_update', reasoning: { effort: 'low' }, note: bulk } }),
+      usage({ turnId: 't1' }), taskComplete('t1'),
+    ])
+    const [call] = await parseAll()
+    expect(call!.tools).toEqual(['WebSearch', 'WebSearch', 'WebSearch'])
+    expect(call!.webSearchRequests).toBe(2)
+    expect(call!.effort).toBe('low')
+  })
+})

@@ -686,6 +686,9 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       toolInput: type === 'response_item' && payloadType === 'custom_tool_call' ? compactToolInput(line) : undefined,
       item: compactItem,
       ...(compactAction ? { action: { type: compactAction } } : {}),
+      ...(type === 'response_item' && payloadType === 'configuration_update'
+        ? { reasoning: { effort: getRawJsonStringField(getRawPayloadFieldWindow(line, 'reasoning') ?? '', 'effort') } }
+        : {}),
       invocation,
       call_id: compactCallId,
       turn_id: getRawJsonStringField(pHead, 'turn_id'),
@@ -1521,6 +1524,20 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               if (oldest === undefined) break
               effortContexts.delete(oldest)
             }
+          }
+          continue
+        }
+
+        // A reasoning effort chosen mid-turn applies to the calls after it, in
+        // the turn the latest context opened. An update naming no known level
+        // leaves the level as it was.
+        if (entry.type === 'response_item' && entry.payload?.type === 'configuration_update') {
+          const effort = entry.payload.reasoning?.effort
+          const level = typeof effort === 'string' ? codexRecordedEffort({ effort }) : undefined
+          if (level) {
+            const [ctxTurnId, ctxModel] = effortContext ?? [null, sessionModel ?? null]
+            effortContext = [ctxTurnId, ctxModel, level]
+            if (ctxTurnId && ctxModel !== null) effortContexts.set(ctxTurnId, [ctxModel, level])
           }
           continue
         }
