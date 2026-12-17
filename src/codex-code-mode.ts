@@ -203,10 +203,12 @@ export function scriptPatchFiles(source: string, count: number): string[][] {
 
 // Blocks Codex adds to a user message on its own: session context, agent and
 // skill instructions, notices from helpers and the harness, aborted-turn
-// markers, automation heartbeats, a `!` shell command with its output, and
-// image placeholders. A message made only of these is not a prompt the user
-// typed. The tags are the ones the Codex binary writes, plus the
-// slash-command blocks of transcripts carried over from other tools.
+// markers, automation heartbeats, a `!` shell command with its output, hook
+// and goal context, voice delegation, and image placeholders. A message made
+// only of these is not a prompt the user typed. The tags are the ones the
+// Codex binary writes, plus the slash-command blocks of transcripts carried
+// over from other tools. A question reply
+// (`<send_user_message_question_reply>`) is the user's own answer and stays.
 const WRAPPER_TAGS = [
   'environment_context', 'user_instructions', 'subagent_notification', 'turn_aborted',
   'recommended_plugins', 'heartbeat', 'task-notification', 'codex_internal_context',
@@ -217,8 +219,26 @@ const WRAPPER_TAGS = [
   'user_verification_notice', 'startup_context', 'agent_message_board_notification',
   'skills_instructions', 'plugins_instructions', 'apps_instructions',
   'environments_instructions', 'collaboration_mode', 'realtime_conversation',
+  'hook_prompt', 'goal_context', 'realtime_delegation', 'guardian_context_omission',
 ]
-const WRAPPER_BLOCK = new RegExp(`^\\s*(?:<\\/?(?:${WRAPPER_TAGS.join('|')})(?=[\\s>/])|# AGENTS\\.md instructions)`)
+// Text Codex writes without a tag: older harness warnings, the summary that
+// replaces history after a compaction, the catch-up prompt, and the sender
+// block a reviewer gets.
+const WRAPPER_PREFIXES = [
+  'Warning: The maximum number of unified exec processes you can keep open is',
+  'Warning: Your account was flagged for potentially high-risk cyber activity',
+  'Another language model started to solve this problem and produced a summary of its thinking process.',
+  'Write a brief catch-up for a user returning to this task.',
+  '>>> SENDER USER MESSAGES START',
+]
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const WRAPPER_BLOCK = new RegExp([
+  `^\\s*(?:<\\/?(?:${WRAPPER_TAGS.join('|')})(?=[\\s>/])|# AGENTS\\.md instructions)`,
+  `^\\s*(?:${WRAPPER_PREFIXES.map(escapeRegExp).join('|')})`,
+  // Additional context: `<external_KEY>` closed by `</external_KEY>` at the end.
+  `^\\s*<external_([^>\\s]+)>[\\s\\S]*<\\/external_\\1>\\s*$`,
+  `^\\s*Warning: apply_patch was requested via [\\s\\S]*Use the apply_patch tool instead of exec_command\\.\\s*$`,
+].join('|'))
 
 export function isCodexWrapperText(text: string): boolean {
   return WRAPPER_BLOCK.test(text)
