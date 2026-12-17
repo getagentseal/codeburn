@@ -7,6 +7,7 @@ import { StringDecoder } from 'string_decoder'
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
+import type { MessageSignals } from './classifier.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
@@ -133,6 +134,9 @@ export type CachedTurn = {
   // A spawned sidechain session is folded into the launching turn by matching its
   // resolved spawn id against these. Stored per-turn directly. Optional.
   spawnToolUseIds?: string[]
+  // Archive copies only: the classifier's reading of the prompt before redaction,
+  // kept when redaction changed that reading. The prompt itself stays redacted.
+  classifierSignals?: MessageSignals
 }
 
 export type FileFingerprint = {

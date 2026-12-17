@@ -200,7 +200,12 @@ the status tables, which version 13 held in an earlier layout; the next build
 fills them from stored frames. Version 15 adds `status_sessions` the same way.
 Claude filter version 10 redacts credentials given to command-line tools as
 flags (`-u user:password`, `--password value`, `--token value`, the mysql
-family's `-pvalue`, `-p` for sshpass and registry logins).
+family's `-pvalue`, `-p` for sshpass and registry logins). Claude filter
+version 11 marks a shell command whose redaction changes whether it reads as
+a lookup with that reading (`readShaped`), so a retry counts as before
+redaction. Version 21 records the same labels on served tools' entries
+(served filter version 3); the newer filter versions make the next build read
+every present source again, and until it has a read falls back.
 
 Version 17 adds `frame_file`, the generation of the frame file in use.
 A status record whose line the frame stores unchanged is that line's
@@ -518,7 +523,10 @@ not carry the turn prompts and file facts a report classifies from, so the
 served adapter also stores every session cache entry whole, through the same
 redactor but untrimmed, as a `<tool>:entry:<path>` source (schema 20). A
 changed entry appends a frame, a dropped one appends a removal, and the last
-line is the entry. Then the tool is added to the set once
+line is the entry. Where redaction changes how a prompt or a command
+classifies, the stored entry keeps the classifier's reading of the text before
+it, labels only (`classifierSignals` on the turn, `readShaped` on the
+command), never that text. Then the tool is added to the set once
 `tests/helpers/tool-equality.ts` proves its menu bar and desktop payloads equal
 for the tool and for all, over the six periods, a day and a day list.
 

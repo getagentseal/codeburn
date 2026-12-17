@@ -2,7 +2,7 @@ import { mkdirSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync }
 import { basename, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
-import type { ServedFixture } from './fixtures/served/index.js'
+import { jsonl as rows, write, type ServedFixture } from './fixtures/served/index.js'
 
 // Tools whose reader keeps nothing outside its session cache entries, proven on each one's served fixture.
 const TOOLS = [
@@ -11,6 +11,7 @@ const TOOLS = [
   'gemini', 'grok', 'kimi', 'kiro', 'lingtai-tui', 'mistral-vibe',
   'crush', 'forge', 'goose', 'kilo-code', 'opencode', 'openclaw', 'zcode', 'zed',
   'devin', 'hermes', 'warp',
+  'kimicode',
 ] as const
 
 // No reader may start a process or reach the network during the test.
@@ -72,6 +73,8 @@ async function load(tool: string) {
   })
   return {
     ...await import('../src/archive/build.js'),
+    ...await import('../src/archive/database.js'),
+    ...await import('../src/archive/tool-status.js'),
     ...await import('../src/archive/tools.js'),
     ...await import('../src/daily-cache.js'),
     ...await import('../src/models.js'),
@@ -84,10 +87,10 @@ async function load(tool: string) {
 type Modules = Awaited<ReturnType<typeof load>>
 
 /// Writes the tool's served fixture and returns the days its calls fall on, as the normal path reads them.
-async function logs(tool: string) {
+async function logs(tool: string, fixture = fixtures[tool]!) {
   vi.stubEnv('CODEBURN_PRICING_SNAPSHOT_ONLY', '1')
   vi.stubEnv('CODEBURN_CURSOR_SYNC', '0')
-  for (const [name, value] of Object.entries(fixtures[tool]!(home()) ?? {})) vi.stubEnv(name, value)
+  for (const [name, value] of Object.entries(fixture(home()) ?? {})) vi.stubEnv(name, value)
   const m = await load(tool)
   const { clearSessionCache, parseAllSessions, toDateString } = m
   await m.loadPricing()
@@ -164,6 +167,44 @@ for (const tool of TOOLS) {
     expect(await after.equalToolPayloads(tool, { day, days, now })).toBe(28)
   }, 240_000)
 }
+
+// The redactor takes the email out of the first prompt and the key out of the command, which changes how each reads:
+// the prompt no longer names a debug task and the command no longer runs `rm`, so the edit after it is no retry.
+const COMMAND = 'grep -----BEGIN PRIVATE KEY----- k.pem; rm k.pem; grep -----END PRIVATE KEY----- x'
+const redactedKimicode: ServedFixture = home => {
+  const root = join(home, 'kimicode')
+  const dir = join(root, 'sessions', 'wd_proj_0123456789ab', 'session_r')
+  const base = 1782900000000
+  write(join(dir, 'state.json'), JSON.stringify({ createdAt: new Date(base).toISOString(), workDir: '/workspace/proj', agents: { main: { type: 'main', parentAgentId: null } } }))
+  const tool = (name: string, args: object) => ({ type: 'context.append_loop_event', event: { type: 'tool.call', name, args } })
+  const turn = (i: number, text: string, tools: object[]) => [
+    { type: 'turn.prompt', input: [{ type: 'text', text }], origin: { kind: 'user' }, time: base + i * 60000 },
+    { type: 'llm.request', kind: 'loop', provider: 'p', model: 'kimi-k3', modelAlias: 'k3', turnStep: `${i}.1`, time: base + i * 60000 + 1000 },
+    ...tools,
+    { type: 'usage.record', model: 'k3', usage: { inputOther: 1000, output: 200, inputCacheRead: 0, inputCacheCreation: 0 }, usageScope: 'turn', time: base + i * 60000 + 2000 },
+  ]
+  write(join(dir, 'agents', 'main', 'wire.jsonl'), rows({ type: 'metadata', protocol_version: '1.4', created_at: base },
+    ...turn(0, 'ask debug@x.io', []),
+    ...turn(1, 'tidy the notes', [tool('Edit', { path: 'notes.md' }), tool('Bash', { command: COMMAND }), tool('Edit', { path: 'notes.md' })])))
+  return { KIMI_CODE_HOME: root }
+}
+
+it('kimicode: reads a prompt and a command the redactor changed as they read before it, storing neither', async () => {
+  const { m, now, day, days } = await logs('kimicode', redactedKimicode)
+  m.clearSessionCache()
+  const turns = (await m.parseAllSessions(undefined, 'kimicode')).flatMap(project => project.sessions).flatMap(session => session.turns)
+  expect(turns.map(turn => [turn.category, turn.retries])).toEqual([['debugging', 0], ['coding', 1]])
+  rmSync(process.env['CODEBURN_CACHE_DIR']!, { recursive: true, force: true })
+  m.clearSessionCache()
+  await build(m, 'kimicode', now)
+  expect(await m.equalToolPayloads('kimicode', { day, days, now })).toBe(28)
+  const stored = m.readSnapshot(m.archivePath(), db => m.storedToolCache(db, 'kimicode'), 0)
+  if ('reason' in stored) throw new Error(stored.reason)
+  const [file] = Object.values(stored.providers['kimicode']!.files)
+  expect(JSON.stringify(file)).not.toMatch(/debug@x\.io|PRIVATE KEY/)
+  expect(file!.turns[0]!.classifierSignals?.conversation).toBe('debugging')
+  expect(file!.turns[1]!.calls[0]!.toolSequence![1]![0]!.readShaped).toBe(false)
+}, 240_000)
 
 it('steps only the tools in the set that have logs or stored sources, so a tool never used costs a step nothing', async () => {
   const m = await load('amp')

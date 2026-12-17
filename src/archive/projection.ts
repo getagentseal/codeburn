@@ -1,4 +1,5 @@
 import { LARGE_STREAM_LINE_BYTES } from '../fs-utils.js'
+import { isReadShapedBashCommand } from '../bash-utils.js'
 import { messageSignals } from '../classifier.js'
 import { flatSlice } from '../content-utils.js'
 import {
@@ -50,6 +51,7 @@ function logged(original: RecordInput, filtered: RecordInput): RecordInput {
   if (prompt !== undefined && prompt !== claudePrompt(filtered.entry)) {
     (result.entry as SignalledEntry).classifierSignals = messageSignals(turnText(prompt))
   }
+  readings(original.entry, result.entry)
   if (original.results) result.results = original.results
   else delete result.results
   const chars = (original.entry.message as { estimatedOutputChars?: number } | undefined)?.estimatedOutputChars
@@ -59,6 +61,26 @@ function logged(original: RecordInput, filtered: RecordInput): RecordInput {
     result.entry.message = (chars === undefined ? rest : { ...rest, estimatedOutputChars: chars }) as JournalEntry['message']
   }
   return result
+}
+
+// A shell command whose redaction changes whether it reads as a lookup keeps the reading taken before it.
+function readings(original: JournalEntry, filtered: JournalEntry) {
+  const before = (original.message as { content?: unknown } | undefined)?.content
+  const message = filtered.message as { content?: unknown } | undefined
+  if (!Array.isArray(before) || !Array.isArray(message?.content)) return
+  const command = (block: unknown) => (block as { type?: string; input?: { command?: unknown } } | undefined)?.type === 'tool_use'
+    ? (block as { input?: { command?: unknown } }).input?.command : undefined
+  let content: unknown[] | undefined
+  message.content.forEach((block, i) => {
+    const logged = command(before[i])
+    const kept = command(block)
+    if (typeof logged !== 'string' || logged === kept) return
+    const readShaped = isReadShapedBashCommand(logged)
+    if (readShaped === (typeof kept === 'string' && isReadShapedBashCommand(kept))) return
+    content ??= [...message.content as unknown[]]
+    content[i] = { ...block as object, readShaped }
+  })
+  if (content) filtered.message = { ...message, content } as JournalEntry['message']
 }
 
 /**

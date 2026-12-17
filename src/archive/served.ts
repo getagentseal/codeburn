@@ -1,5 +1,7 @@
 import { hash } from 'node:crypto'
+import { isReadShapedBashCommand } from '../bash-utils.js'
 import { behavioralCallWeight } from '../behavioral-weight.js'
+import { messageSignals } from '../classifier.js'
 import { billableOutputTokens } from '../models.js'
 import { apiCallToCachedCall, cachedCallToApiCall, readStoredSessions } from '../parser.js'
 import { allProviderNames } from '../providers/index.js'
@@ -15,7 +17,8 @@ export type Captures = Record<'sessions' | 'turns' | 'calls' | 'tool_uses' | 'ed
 export type ServedAdapter = ArchiveAdapter & { captures: Captures }
 
 export const SERVED_RULES = ['stub-images', 'trim-long-output', 'redact-secrets', 'limit-line-size'] as const
-const SERVED_FILTER_VERSION = 2
+// 3: a stored entry keeps the classifier's reading of a prompt or command that redaction changed.
+const SERVED_FILTER_VERSION = 3
 const SERVED_TRANSLATOR_VERSION = 2
 const TRIM_LIMIT = 16 * 1024
 const TRIM_END = 8 * 1024
@@ -62,7 +65,35 @@ function trimStrings(value: unknown, deltas: Record<string, RuleDelta>): unknown
 function filterEntry(entry: Entry) {
   const raw = Buffer.from(JSON.stringify(entry))
   const line = filterLine(raw, new Map())
-  return { parsed: line.parsed as Entry, serialized: line.serialized!, bytesIn: raw.length + 1, ruleDeltas: line.ruleDeltas as Record<string, RuleDelta>, redactions: line.redactions }
+  const parsed = line.parsed as Entry
+  const serialized = 'file' in entry && 'file' in parsed && labelRedacted(entry.file, parsed.file) ? JSON.stringify(parsed) : line.serialized!
+  return { parsed, serialized, bytesIn: raw.length + 1, ruleDeltas: line.ruleDeltas as Record<string, RuleDelta>, redactions: line.redactions }
+}
+
+/// Where redaction changed how a prompt or a command classifies, the stored turn keeps the reading taken
+/// from the text before it, as labels only. True when any label was added.
+function labelRedacted(original: CachedFile, stored: CachedFile) {
+  let labelled = false
+  stored.turns.forEach((turn, t) => {
+    const before = original.turns[t]
+    if (!before) return
+    if (turn.userMessage !== before.userMessage) {
+      const signals = messageSignals(before.userMessage)
+      if (JSON.stringify(signals) !== JSON.stringify(messageSignals(turn.userMessage))) {
+        turn.classifierSignals = signals
+        labelled = true
+      }
+    }
+    turn.calls.forEach((call, c) => call.toolSequence?.forEach((step, s) => step.forEach((tool, i) => {
+      const command = before.calls[c]?.toolSequence?.[s]?.[i]?.command
+      if (command === undefined || tool.command === command) return
+      const readShaped = isReadShapedBashCommand(command)
+      if (readShaped === (!!tool.command && isReadShapedBashCommand(tool.command))) return
+      tool.readShaped = readShaped
+      labelled = true
+    })))
+  })
+  return labelled
 }
 
 /// Entry sources index one empty line per stored entry; the calls come from the session records.

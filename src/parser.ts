@@ -1802,6 +1802,9 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
         if (commits) call.commits = commits
         if (printed && runsGitCommit(call.command)) call.printed = printed
       }
+      // An archive copy of a redacted command: the reading taken before redaction.
+      const readShaped = (b as { readShaped?: unknown }).readShaped
+      if (typeof readShaped === 'boolean') call.readShaped = readShaped
       return [call]
     })
 
@@ -3534,7 +3537,7 @@ export function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string
     ...(prRefs.length ? { prRefs } : {}),
     ...(turn.spawnToolUseIds?.length ? { spawnToolUseIds: turn.spawnToolUseIds } : {}),
   }
-  return classifyTurn(parsed, signals)
+  return classifyTurn(parsed, signals ?? turn.classifierSignals)
 }
 
 // Copilot behavioral-weight assignment + turn folding, applied per session at

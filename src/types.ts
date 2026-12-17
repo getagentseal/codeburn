@@ -253,6 +253,9 @@ export type ToolCall = {
   commits?: string[]
   /// Claude `git commit` calls: short hex ids printed to stdout (at most 16, ids only).
   printed?: string[]
+  /// Archive copies only: whether the command read as a lookup before redaction,
+  /// kept when redaction changed that reading. The command text stays redacted.
+  readShaped?: boolean
 }
 
 export type TaskCategory =

@@ -100,7 +100,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 20
+export const SCHEMA_VERSION = 21
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -354,6 +354,12 @@ export const migrateV20 = `
   PRAGMA user_version = 20;
 `
 
+/** A stored turn or command keeps the classifier's reading from before redaction when redaction changed it. Newer
+ *  filter versions make the next build read present sources again, so a build before this must not undo that. */
+export const migrateV21 = `
+  PRAGMA user_version = 21;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -455,4 +461,5 @@ export const schema = `
   ${migrateV18}
   ${migrateV19}
   ${migrateV20}
+  ${migrateV21}
 `

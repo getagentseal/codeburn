@@ -77,6 +77,22 @@ it('classifies a turn from the prompt before redaction without storing it', asyn
   expect(turn.userMessage).not.toContain('error')
 })
 
+it('counts a retry from a command as it read before redaction without storing the command', async () => {
+  // Redacted, the key swallows the `rm`, and the command would read as a lookup instead of a check of the edit.
+  const command = 'grep -----BEGIN PRIVATE KEY----- k.pem; rm k.pem; grep -----END PRIVATE KEY----- x'
+  const edit = (id: string) => ({ type: 'tool_use', id, name: 'Edit', input: { file_path: '/notes.md' } })
+  writeFileSync(file(), jsonl(prompt('a'), reply('a', 10, undefined, [edit('e1')]),
+    reply('b', 10, undefined, [{ type: 'tool_use', id: 'bash', name: 'Bash', input: { command } }]), reply('c', 10, undefined, [edit('e2')])))
+  await buildArchive()
+  const expected = await parseAllSessions(undefined, 'claude')
+  expect(expected[0]!.sessions[0]!.turns[0]!.retries).toBe(1)
+  const result = await withArchiveRead(() => parseAllSessions(undefined, 'claude'))
+  if ('reason' in result) throw new Error(result.reason)
+  const turn = result.value[0]!.sessions[0]!.turns[0]!
+  expect(turn.retries).toBe(1)
+  expect(JSON.stringify(turn)).not.toContain('PRIVATE KEY')
+})
+
 it('answers bash commands with redacted secrets and long trimmed command output like a full parse', async () => {
   const now = new Date().toISOString()
   const secret = 'sk-ant-api03-' + 'x'.repeat(90)
