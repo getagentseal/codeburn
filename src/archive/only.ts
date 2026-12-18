@@ -296,7 +296,8 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
   const { feedArchivedTools } = await import('../parser.js')
   const { isSqliteBusyError } = await import('../sqlite.js')
   const { availableParallelism } = await import('node:os')
-  const workers = Math.max(1, Math.min(3, Math.floor(availableParallelism() / 2)))
+  // Someone waits on this build: every core but one, up to the eight results the read queue holds.
+  const workers = Math.max(1, Math.min(7, availableParallelism() - 1))
   const stepped = {
     ...defaultAdapter, newestFirst: true, wholeFiles: true,
     plan: (sources: Parameters<typeof defaultAdapter.plan>[0]) => defaultAdapter.plan(sources, { newestFirst: true, maxWorkers: workers }),
