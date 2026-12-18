@@ -77,11 +77,11 @@ it('answers a period as soon as the notebook holds its days, with the old way\'s
   expect(tripwireCounts().oldParse.answer).toBe(0)
 }, 120_000)
 
-it('declines a read that asks for days before the ones it declared, even from a whole notebook', async () => {
+it('reads again declaring the days a read asked for before the ones it declared, so it never answers short', async () => {
   await loadPricing()
   menubarSessions(file)
   vi.stubEnv('CODEBURN_ARCHIVE_STEP_SECONDS', '0')
   expect(await stepArchive('archive-missing', () => {})).toBe('built')
-  expect(await readFrom('week', firstDay('today'))).toEqual({ reason: 'archive-incomplete' })
+  expect(await readFrom('week', firstDay('today'))).toEqual(await readFrom('week'))
   expect(await readFrom('week')).toHaveProperty('value')
 }, 120_000)

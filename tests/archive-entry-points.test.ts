@@ -99,7 +99,8 @@ describe('archive read call sites', () => {
   })
 
   it('enters an archive read only from the status command, and in notebook-only from every parse', () => {
-    expect(calls(/withArchiveRead\(\(\)/g).sort()).toEqual(['src/main.ts', 'src/main.ts', 'src/parser.ts'])
+    expect(calls(/withArchiveRead\(\(\)/g).sort()).toEqual(['src/main.ts', 'src/main.ts', 'src/mcp/server.ts', 'src/parser.ts'])
+    expect(readFileSync(join(root, 'src', 'mcp', 'server.ts'), 'utf8')).toMatch(/if \(!archiveOnly\(\)\) return aggregate\([^]*?return answerFromArchive\(\(\) => withArchiveRead\(/)
     expect(readFileSync(join(root, 'src', 'parser.ts'), 'utf8')).toMatch(/if \(archiveOnly\(\) && !oldPathPurpose\(\)\) \{[^]*?const read = await answerFromArchive\(\(\) => withArchiveRead\(/)
   })
 
