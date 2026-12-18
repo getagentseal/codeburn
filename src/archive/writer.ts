@@ -13,7 +13,7 @@ import { markMemory, timeAsync, timeSync } from './timings.js'
 import { deriveToolStatus } from './tool-status.js'
 import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
 import { derivedTables, factTables, tables, type FrameInput, type FrameRow, type KnownSource, type SourceRow } from './schema.js'
-import { prepareSql } from './commit-sql.js'
+import { InsertLog, prepareSql } from './commit-sql.js'
 import { Indexer } from './indexer.js'
 import { olderFormat } from './queries.js'
 import { replayFrames } from './replay.js'
@@ -112,6 +112,7 @@ export class ArchiveWriter {
   private readonly indexer: Indexer
   private readonly fresh: boolean
   private readonly sql: ReturnType<typeof prepareSql>
+  private readonly log: InsertLog
   private readonly path: string
   private superseded = 0
   /** Ranks of the sources stored before this step, by source id. */
@@ -149,8 +150,9 @@ export class ArchiveWriter {
         .get({ provider: adapter.provider, reason: REPRICING })
       this.repriceThrough = this.fresh ? undefined : this.repricing ? null
         : fence ? String(fence.affected_through) : undefined
-      if (!this.fresh) trackChanges(this.db)
-      this.sql = prepareSql(this.db, this.rowsWritten)
+      if (!this.fresh) trackChanges(this.db, false)
+      this.log = new InsertLog(db, !this.fresh, adapter.provider === 'claude')
+      this.sql = prepareSql(this.db, this.rowsWritten, this.log)
       // Out-of-order reads need SQL to resolve duplicates by discovery rank.
       const claims = this.sources.size || adapter.newestFirst ? undefined : new DiscoveryClaims()
       this.indexer = new Indexer(this.sql, this.rowsWritten, adapter.translatorVersion, this.replay ? 0 : undefined, claims)
@@ -158,10 +160,9 @@ export class ArchiveWriter {
       removeStaleFrameFiles(path, frameGeneration(db))
       if (adapter.provider === 'claude') {
         // Every call written or repriced here is checked once against the columns a price change reads.
+        // Inserts are recorded by the insert log.
         db.exec(`CREATE TEMP TABLE IF NOT EXISTS priced_calls (id INTEGER PRIMARY KEY);
           DELETE FROM priced_calls;
-          CREATE TEMP TRIGGER IF NOT EXISTS priced_insert AFTER INSERT ON main.calls WHEN NEW.provider='claude'
-            BEGIN INSERT OR IGNORE INTO priced_calls VALUES (NEW.rowid); END;
           CREATE TEMP TRIGGER IF NOT EXISTS priced_update AFTER UPDATE ON main.calls WHEN NEW.provider='claude'
             BEGIN INSERT OR IGNORE INTO priced_calls VALUES (NEW.rowid); END;`)
       }
@@ -186,10 +187,12 @@ export class ArchiveWriter {
     const previous = this.sources.get(path)
     const end = this.file.end
     const counts = { ...this.rowsWritten }
+    this.log.flush()
     this.db.exec('SAVEPOINT source')
     return (ok: boolean) => {
       if (!ok) {
         this.db.exec('ROLLBACK TO source')
+        this.log.clear()
         this.indexer.claims = undefined
         this.file.truncate(end)
         if (previous) this.sources.set(path, previous)
@@ -257,6 +260,7 @@ export class ArchiveWriter {
     }
     const source = this.sql.source.get({ provider: this.adapter.provider, path, ordinal, cursor,
       translator_state: null }) as SourceRow
+    if (!previous) this.indexer.startNewSource(source.id)
     this.sources.set(path, source)
     this.rowsWritten.sources += Number(this.sql.writtenSource.run({ source_id: source.id }).changes)
     if (frame) timeSync('main.commitFrame', () => this.append(source, frame, translator))
@@ -295,6 +299,7 @@ export class ArchiveWriter {
 
   async finish(complete: boolean, discoveryOrder?: string[], pending = new Map<string, Coverage>(), emails = new Map<string, string>(),
     expired?: () => boolean) {
+    this.log.flush()
     let reordered = false
     const rank = this.db.prepare('UPDATE sources SET ordinal=$ordinal WHERE id=$id')
     const paths = new Set(discoveryOrder)
