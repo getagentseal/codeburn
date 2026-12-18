@@ -7701,9 +7701,11 @@ export async function feedArchivedTools(only?: string): Promise<void> {
 /// gone. The old way's read evicts such an entry into the history rescue area; so that a rollback finds the
 /// same history, a tool whose stored path is gone from disk while the old stored sessions still hold it gets
 /// its feed (the old way's own read, which evicts and rescues). Offline WSL shares and durable tools are
-/// skipped, as the old read skips them.
+/// skipped, as the old read skips them. The feed is build work: it runs only holding the notebook's writer lock,
+/// and while another process holds it this one reads no log; that builder's feed, or the next answer, rescues it.
 export async function rescueGoneTools(toolPaths: Map<string, string[]> | undefined): Promise<void> {
   if (!toolPaths) return
+  const feeds: string[] = []
   for (const [name, paths] of toolPaths) {
     if (name === 'claude' || LIVE_TOOLS.has(name)) continue
     const gone: string[] = []
@@ -7726,8 +7728,13 @@ export async function rescueGoneTools(toolPaths: Map<string, string[]> | undefin
     if (!provider || provider.durableSources) continue
     const stored = (await loadCache(undefined, true, name)).providers[name]
     if (!stored || !gone.some(path => Object.hasOwn(stored.files, path))) continue
-    await withOldPathPurpose({ kind: 'feed', name }, () => parseAllSessionsUnfiltered(undefined, name))
+    feeds.push(name)
   }
+  if (!feeds.length) return
+  const { archivePath, withWriterLease } = await import('./archive/database.js')
+  await withWriterLease(archivePath(), async () => {
+    for (const name of feeds) await withOldPathPurpose({ kind: 'feed', name }, () => parseAllSessionsUnfiltered(undefined, name))
+  })
 }
 
 export type ArchiveInputs = {
