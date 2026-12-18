@@ -30,6 +30,19 @@ export function archiveOnly(): boolean {
   return mode === 'only' || (mode !== 'off' && configured)
 }
 
+let paintFloor: () => string | undefined = () => undefined
+
+/// The parser names the first day of the first-paint floor it holds (undefined outside one).
+export function setNotebookPaintFloor(floor: () => string | undefined): void {
+  paintFloor = floor
+}
+
+/// Notebook-only: the first day a labelled first paint reads, while one is being made. Reads from earlier days are
+/// cut there and nothing it reads is written to the day history.
+export function notebookPaintFloor(): string | undefined {
+  return archiveOnly() ? paintFloor() : undefined
+}
+
 /// Why a parse outside an archive read is allowed in this mode. `feed` refreshes a tool's stored
 /// sessions so a step can copy them into the archive; `live` is a tool with nothing on disk to
 /// store (a network report), read as the old way reads it on every request.
@@ -153,15 +166,28 @@ const QUIET_MS = 3000
 /// reads again, until the read answers. Throws ArchiveOnlyError when nothing can make it answer: a decline no step
 /// fixes, a build with nothing left to read, or another builder that has not moved the notebook for ten minutes. No
 /// caller ever falls through to the old path.
+/// `periods` (name to first day, as notebookProgress takes them): while the read waits, each period's readiness
+/// and share done is told through `progress`, once a second at most and only when it moved.
 export async function answerFromArchive<R extends { version: string }>(
   read: () => Promise<{ reason: string } | R>,
   step: Step = (reason, progress, ready) => stepArchive(reason, progress, undefined, ready),
-  progress: (text: string) => void = text => process.stderr.write(text),
+  progress: (text: string) => void = toStderr,
+  periods?: Record<string, string>,
 ): Promise<R> {
   const { archiveChangeNumber } = await import('../shadow/memo.js')
   const change = archiveChangeNumber()
   let reason = ''
   let answer: R | undefined
+  let told = ''
+  let toldAt = 0
+  const tell = async () => {
+    if (!periods || (quiet && progress === toStderr) || Date.now() - toldAt < 1000) return
+    const line = periodsLine(await notebookProgress(periods))
+    toldAt = Date.now()
+    if (line === told) return
+    told = line
+    progress(line)
+  }
   const attempt = async () => {
     const result = await read()
     if (!('reason' in result)) {
@@ -170,6 +196,7 @@ export async function answerFromArchive<R extends { version: string }>(
     }
     reason = result.reason
     bump(tripwire.declines, reason)
+    await tell()
     return false
   }
   let writing = 0
@@ -229,6 +256,23 @@ export async function answerFromArchive<R extends { version: string }>(
   throw new ArchiveOnlyError(reason)
 }
 
+let quiet = false
+
+/// An interactive screen owns the terminal: notebook progress lines would draw over it.
+export function setNotebookProgressQuiet(on: boolean): void {
+  quiet = on
+}
+
+function toStderr(text: string): void {
+  if (!quiet) process.stderr.write(text)
+}
+
+/// One progress line for the periods a command waits on: `ready` or the share done.
+export function periodsLine(progress: Record<string, PeriodProgress>): string {
+  const parts = Object.entries(progress).map(([name, { ready, percent }]) => `${name} ${ready ? 'ready' : `${percent}%`}`)
+  return `codeburn: building the notebook from your logs: ${parts.join(', ')}\n`
+}
+
 const STEP_SECONDS = 5
 
 /// Seconds per committed step; `CODEBURN_ARCHIVE_STEP_SECONDS` sets it (0: one log per step).
@@ -263,7 +307,10 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     const tools = async () => {
       fed = true
       await feedArchivedTools(only)
-      for (const built of await buildArchivedTools(Infinity, false, only)) read += built.filesRead
+      for (const built of await buildArchivedTools(Infinity, false, only)) {
+        read += built.filesRead
+        tripwire.built += built.filesRead
+      }
     }
     if (only) return tools()
     for (;;) {
@@ -277,6 +324,8 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
         progress(`codeburn: building the notebook (${reason}): ${state.filesRead}/${state.filesRead + left} files\n`)
       })
       read += built.filesRead
+      // Counted as each step lands, so a surface showing files read sees the build move.
+      tripwire.built += built.filesRead
       if (!fed) await tools()
       if (built.complete || !built.filesRead || !remained) return
       if (ready && await outsideWriterLease(ready)) return
@@ -289,7 +338,6 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     // Another process took the lock in the moment between two transactions: it builds on from the last commit.
     if (!isSqliteBusyError(error) && (error as Error | undefined)?.message !== 'Another archive build is already running') throw error
   }
-  tripwire.built += read
   if (!held && !read) return 'busy'
   return read ? 'built' : 'still'
 }
@@ -340,5 +388,35 @@ export async function notebookProgress(periods: Record<string, string>): Promise
     }, 0)
   } catch {
     return empty()
+  }
+}
+
+/// Claude logs on disk and how many of them the notebook holds to their end: the file counts a surface shows beside
+/// a labelled first paint. Reads the notebook and the logs' sizes only.
+export async function notebookLogCounts(): Promise<{ read: number; total: number }> {
+  const { statSync, existsSync } = await import('node:fs')
+  const { defaultAdapter } = await import('./adapter.js')
+  const { archivePath, readSnapshot, rows } = await import('./database.js')
+  const { parseCursor } = await import('./coverage.js')
+  const logs = (await defaultAdapter.discover()).flatMap(log => {
+    try {
+      const info = statSync(log)
+      return [{ key: `${log}\u0000${info.dev}:${info.ino}`, size: info.size }]
+    } catch { return [] }
+  })
+  const path = archivePath()
+  if (!existsSync(path)) return { read: 0, total: logs.length }
+  try {
+    const held = readSnapshot(path, db => {
+      const offsets = new Map<string, number>()
+      for (const row of rows(db.prepare("SELECT path, cursor FROM sources WHERE provider='claude'"))) {
+        const cursor = parseCursor(String(row.cursor))
+        if (cursor) offsets.set(`${row.path}\u0000${cursor.inode}`, cursor.offset)
+      }
+      return offsets
+    }, 0)
+    return { read: logs.filter(log => (held.get(log.key) ?? -1) >= log.size).length, total: logs.length }
+  } catch {
+    return { read: 0, total: logs.length }
   }
 }

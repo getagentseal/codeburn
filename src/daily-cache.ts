@@ -3,6 +3,7 @@ import { existsSync } from 'fs'
 import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from 'fs/promises'
 import { join } from 'path'
 
+import { notebookPaintFloor } from './archive/only.js'
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { sweepSupersededCacheFiles } from './cache-sweep.js'
 import { coverageFor, coversLocalDay, loadCursorImport } from './cursor-import.js'
@@ -1120,6 +1121,8 @@ function stampOrigins(days: DailyEntry[]): DailyEntry[] {
 }
 
 export async function saveDailyCache(cache: DailyCache, createOnly = false): Promise<boolean> {
+  // A first paint from a notebook still being built holds only its recent days: the day history stays as it was.
+  if (notebookPaintFloor() !== undefined) return true
   const dir = getCodeburnCacheDir()
   if (!existsSync(dir)) await mkdir(dir, { recursive: true })
   const finalPath = getCachePath()

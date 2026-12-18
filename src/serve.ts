@@ -1560,7 +1560,10 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             outputMemo.clear()
             poller.stop()
           }
-          if (configFingerprint !== null && deferredFiles === 0) {
+          // Notebook-only answers a first paint in the command itself (main.ts), from the notebook's recent days:
+          // its payload says so in `hydration`, and like the old way's it is never memoized.
+          const partialPaint = shadow.only === true && output.includes('"hydration":{"complete":false')
+          if (configFingerprint !== null && deferredFiles === 0 && !partialPaint) {
             const entry = createOutputMemoEntry(parseStartedAt, Date.now(), output, configFingerprint, generation, shadow.sample)
             if (change !== undefined && shadow.read && 'version' in shadow.read) {
               const watcher = watcherLifecycle.state

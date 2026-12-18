@@ -1,4 +1,5 @@
 import { ArchiveOnlyError } from './archive/only.js'
+import { OutsideDeclaredDays } from './archive/coverage.js'
 import { homedir } from 'node:os'
 import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCategory, type DateRange, type CostBasis } from './types.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
@@ -774,6 +775,8 @@ async function hydrateCache(): Promise<DailyCache> {
   } catch (err) {
     // Notebook-only: a notebook that cannot answer stops the command rather than hand out an empty history.
     if (err instanceof ArchiveOnlyError) throw err
+    // A read declared from a later day: it is read again declaring the days this backfill asked for.
+    if (err instanceof OutsideDeclaredDays) throw err
     // Previously swallowed silently, which turned any backfill failure into an
     // empty trend/history with no signal (issue #441). Per-file parse errors no
     // longer reach here (they're isolated in parseProviderSources), so anything

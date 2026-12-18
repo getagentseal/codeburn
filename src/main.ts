@@ -8,7 +8,7 @@ import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { getVercelGatewayApiKey } from './providers/vercel-gateway.js'
 import { BILLING_FILTER_VALUES, ROUTE_FILTER_VALUES, filterProjectsByBillingRoute } from './billing-filter.js'
-import { AGGREGATE_ONLY_PROVIDER, aggregateOnlyCostUSD, excludesAggregateOnlyProviders, parseAllSessions, filterProjectsByIdentity, filterProjectsByName, filterProjectsByDateRange, mergeProjectSplits, clearSessionCache, setInteractiveScanUI, computeCorpusFingerprint, isSessionHydrationComplete, startProgressKeepalive, stopProgressKeepalive, withLoadWindow, withArchiveRead, rescueGoneTools, setExactProjectPaths } from './parser.js'
+import { AGGREGATE_ONLY_PROVIDER, aggregateOnlyCostUSD, excludesAggregateOnlyProviders, parseAllSessions, filterProjectsByIdentity, filterProjectsByName, filterProjectsByDateRange, mergeProjectSplits, clearSessionCache, setInteractiveScanUI, computeCorpusFingerprint, isSessionHydrationComplete, startProgressKeepalive, stopProgressKeepalive, withLoadWindow, withArchiveRead, rescueGoneTools, setExactProjectPaths, withColdFirstPaintFloor } from './parser.js'
 import { allProviderNames, getAllProviders, safeDiscoverSessions } from './providers/index.js'
 import { getProvider } from './providers/index.js'
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
@@ -1365,8 +1365,17 @@ async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture)
   const turnless = opts.format === 'menubar-json' && opts.timeline === false && readsArchive(opts.provider)
     && !opts.claudeConfigSource && !opts.days && !opts.project.length && !opts.exclude.length
     && range.end <= today.end && !(claudeRead && range.end < today.start)
+  // Each shape declares the first day it shows, so it answers once the notebook holds those days; a read that
+  // needs earlier ones (the day history's backfill) widens itself to them.
+  const periods: Record<string, string> = opts.format === 'menubar-json'
+    ? { [opts.days || opts.day || opts.from || opts.to ? 'selected days' : opts.period]: toDateString(range.start) }
+    : { today: toDateString(today.start), month: toDateString(getDateRange('month').range.start) }
+  const from = Object.values(periods).reduce((first, day) => day < first ? day : first)
+  const answer = () => answerFromArchive(() => withArchiveRead(() => renderStatus(opts), turnless, range.end <= today.end && !(claudeRead && range.end < today.start), true, from),
+    undefined, undefined, periods)
   try {
-    const result = await answerFromArchive(() => withArchiveRead(() => renderStatus(opts), turnless, range.end <= today.end && !(claudeRead && range.end < today.start)))
+    const floor = await notebookPaintStart(opts, range)
+    const result = floor ? (await withColdFirstPaintFloor(floor, answer)).result : await answer()
     await rescueGoneTools(result.toolPaths)
     if (shadow) shadow.read = result
   } catch (error) {
@@ -1376,6 +1385,20 @@ async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture)
     process.exit(1)
   }
 }
+
+/// Notebook-only first paint in the helper: while the notebook does not hold every day, a menu bar payload for a
+/// named period, on a client that labels a partial answer (the progressive opt-in), is answered from the period's
+/// days (its start minus the old way's 48 hour margin) and says so in `hydration`, with the notebook's file counts.
+async function notebookPaintStart(opts: OptionValues, range: { start: Date }): Promise<Date | null> {
+  if (notebookWhole || process.env[SERVE_HYDRATION_ENV] !== '1' || opts.format !== 'menubar-json') return null
+  const { SERVE_PROGRESSIVE_ENV } = await import('./serve.js')
+  if (process.env[SERVE_PROGRESSIVE_ENV] !== '1' || opts.days || opts.day || opts.from || opts.to) return null
+  const { notebookProgress } = await import('./archive/only.js')
+  // Once whole, what a later read lacks is the latest writes, which its own short step reads.
+  notebookWhole = (await notebookProgress({ all: '' })).all!.ready
+  return notebookWhole ? null : range.start
+}
+let notebookWhole = false
 
 let failLoud = false
 /// A command whose parse the notebook cannot answer stops with one plain line, never an old-path answer.

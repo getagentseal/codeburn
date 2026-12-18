@@ -108,7 +108,7 @@ import { classifyTurn, BASH_TOOLS, EDIT_TOOLS, type MessageSignals } from './cla
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
-import { answerFromArchive, archiveOnly, stepArchive, noteOldParse, oldPathPurpose, withOldPathPurpose } from './archive/only.js'
+import { answerFromArchive, archiveOnly, notebookLogCounts, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -4167,6 +4167,7 @@ function yieldToEventLoop(): Promise<void> {
 let interactiveScanUI = false
 export function setInteractiveScanUI(active = true): void {
   interactiveScanUI = active
+  setNotebookProgressQuiet(active)
 }
 
 export function isInteractiveScanUI(): boolean {
@@ -7211,7 +7212,7 @@ export function filterProjectsByDateRange(projects: ProjectSummary[], dateRange:
 // runParse that reaches completion; a killed run leaves it false.
 let sessionHydrationComplete = false
 export function isSessionHydrationComplete(): boolean {
-  return sessionHydrationComplete
+  return sessionHydrationComplete && !notebookPaintCut()
 }
 
 // Why the most recent parse was incomplete, when it was: true only when the
@@ -7525,7 +7526,29 @@ let firstPaintDeferredThisRun = 0
  *  The background-fill indicator reads it to show live N/M progress. */
 let filesParsedFromSource = 0
 export function filesParsedFromSourceCount(): number {
-  return filesParsedFromSource
+  // Notebook-only reads no log for an answer: the files the notebook's steps read in this process stand for them.
+  return filesParsedFromSource + (archiveOnly() ? tripwireCounts().built : 0)
+}
+
+// Notebook-only first paint: a read in a floor scope declares the floor's day and cuts earlier periods there.
+// This marks the scope as cut, the way a deferred file marks an old-way first paint.
+const NOTEBOOK_CUT = '\u0000notebook'
+// The notebook's Claude logs read to their end and on disk, taken when a cut read starts.
+let notebookLogs = { read: 0, total: 0 }
+
+setNotebookPaintFloor(() => {
+  if (firstPaintFloorMs === null) return undefined
+  const day = new Date(firstPaintFloorMs)
+  return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`
+})
+
+function notebookPaintCut(): boolean {
+  return archiveOnly() && firstPaintDeferredPaths?.has(NOTEBOOK_CUT) === true
+}
+
+function noteNotebookCut(): void {
+  firstPaintDeferredPaths?.add(NOTEBOOK_CUT)
+  firstPaintDeferredThisRun++
 }
 
 /** What the most recent parse left behind, for consumers that must present
@@ -7542,6 +7565,9 @@ export function sessionHydrationSnapshot(): {
   indexedFiles: number
   pendingFiles: number
 } {
+  if (notebookPaintCut()) {
+    return { complete: false, deferredForFirstPaint: true, indexedFiles: notebookLogs.read, pendingFiles: Math.max(1, notebookLogs.total - notebookLogs.read) }
+  }
   return {
     complete: sessionHydrationComplete,
     deferredForFirstPaint: sessionFirstPaintDeferred,
@@ -7570,7 +7596,8 @@ export async function withColdFirstPaintFloor<T>(
   firstPaintPrefersCompleteSnapshot = preferCompleteSnapshot
   try {
     const result = await fn()
-    return { result, deferredFiles: firstPaintDeferredPaths.size }
+    const deferredFiles = notebookPaintCut() ? Math.max(1, notebookLogs.total - notebookLogs.read) : firstPaintDeferredPaths.size
+    return { result, deferredFiles }
   } finally {
     firstPaintFloorMs = outer
     firstPaintDeferredPaths = outerPaths
@@ -7751,6 +7778,8 @@ type ArchiveRead = ArchiveInputs & {
     derived: Map<CachedTurn, ClassifiedTurn>
     context: Map<string, ClaudeCarry>
   }
+  /// The earliest day the read was asked for before its declared first day, if any.
+  outside: () => string | undefined
   close: () => void
   files: ClaudeProjectFile[]
   paths: Set<string>
@@ -7797,24 +7826,42 @@ export function withArchiveTurnless<T>(fn: () => Promise<T>): Promise<T> {
 /// callers that read no per-call detail (timeline, optimize, config, identity or day filters).
 /// Without `dayFacts` the read hands out no day facts, so days are summed from the read's
 /// sessions as the old path sums them (a range past today, which day facts would fill with today).
-/// `from`: the first local day `fn` reads (YYYY-MM-DD); the read answers once those days are in the notebook,
-/// and declines if `fn` asks for an earlier one. '' reads every day.
+/// `from`: the first local day `fn` reads (YYYY-MM-DD); the read answers once those days are in the notebook.
+/// When `fn` asks for an earlier day, even one whose throw it swallowed, it is read again declaring that day,
+/// so an answer covers every day it read. '' reads every day. Inside a notebook-only first-paint floor the
+/// read declares the floor's day instead of any earlier one and cuts earlier periods there; the floor's scope
+/// then reports a partial hydration, as an old-way first paint does.
 export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false, dayFacts = true, claude: boolean | string = true, from = ''): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }> {
-  const prepared = await prepareArchiveRead(claude, from).catch(() => ({ reason: 'archive-unavailable' }))
-  if ('reason' in prepared) return prepared
-  try {
-    const value = await archiveReads.run({ ...prepared, turnless, ...dayFacts ? {} : { days: () => undefined } }, fn)
-    const { version, fingerprint, tails, recent, inactive, toolFallbacks } = prepared
-    // Notebook-only: the stored paths of each archived tool this read took, for the history rescue after the answer.
-    const toolPaths = archiveOnly() ? prepared.toolPaths : undefined
-    return { version, fingerprint, tails, recent, inactive, value, ...toolFallbacks.size ? { toolFallbacks: Object.fromEntries(toolFallbacks) } : {}, ...toolPaths ? { toolPaths } : {} }
-  } catch (error) {
-    if (error === invalidArchiveData) return { reason: 'archive-unavailable' }
-    if (error === prSetMissed) return { reason: 'pr-set-missed' }
-    if (error instanceof OutsideDeclaredDays) return { reason: error.reason }
-    if (error instanceof ArchiveDeclined) return { reason: error.reason }
-    throw error
-  } finally { prepared.close() }
+  const floor = notebookPaintFloor()
+  let cut = false
+  const declare = async (day: string) => {
+    if (floor === undefined || (day && day >= floor)) return void (from = day)
+    from = floor
+    if (!cut) notebookLogs = await notebookLogCounts()
+    cut = true
+  }
+  await declare(from)
+  for (;;) {
+    const prepared = await prepareArchiveRead(claude, from, cut ? noteNotebookCut : undefined).catch(() => ({ reason: 'archive-unavailable' }))
+    if ('reason' in prepared) return prepared
+    let answer: { reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }
+    try {
+      const value = await archiveReads.run({ ...prepared, turnless, ...dayFacts ? {} : { days: () => undefined } }, fn)
+      const { version, fingerprint, tails, recent, inactive, toolFallbacks } = prepared
+      // Notebook-only: the stored paths of each archived tool this read took, for the history rescue after the answer.
+      const toolPaths = archiveOnly() ? prepared.toolPaths : undefined
+      answer = { version, fingerprint, tails, recent, inactive, value, ...toolFallbacks.size ? { toolFallbacks: Object.fromEntries(toolFallbacks) } : {}, ...toolPaths ? { toolPaths } : {} }
+    } catch (error) {
+      if (error === invalidArchiveData) answer = { reason: 'archive-unavailable' }
+      else if (error === prSetMissed) answer = { reason: 'pr-set-missed' }
+      else if (error instanceof OutsideDeclaredDays) answer = { reason: error.reason }
+      else if (error instanceof ArchiveDeclined) answer = { reason: error.reason }
+      else throw error
+    } finally { prepared.close() }
+    const needs = prepared.outside()
+    if (needs === undefined) return answer
+    await declare(needs)
+  }
 }
 
 /// Opens the archive and looks at every log once, so the first request a helper gets finds that done.
@@ -7825,7 +7872,7 @@ export async function prepareArchiveSetup(): Promise<boolean> {
   return true
 }
 
-async function prepareArchiveRead(claude: boolean | string = true, from = ''): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
+async function prepareArchiveRead(claude: boolean | string = true, from = '', cut?: () => void): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
   // In the helper the root watchers vouch for the last sweep: nothing named since
   // it began reuses it whole, and an event re-reads only the paths it named and
   // the folders that could hold them. Past the reuse cap everything is read again.
@@ -7866,7 +7913,7 @@ async function prepareArchiveRead(claude: boolean | string = true, from = ''): P
     return { dev: fingerprint.dev, ino: fingerprint.ino, mtimeMs: fingerprint.mtimeMs, size: fingerprint.sizeBytes }
   }
   const { openArchiveStatus } = await import('./archive/status.js')
-  const result = await openArchiveStatus([...paths], true, stat, typeof claude === 'string' ? (await import('./archive/adapter.js')).getAdapter(claude) : undefined, from)
+  const result = await openArchiveStatus([...paths], true, stat, typeof claude === 'string' ? (await import('./archive/adapter.js')).getAdapter(claude) : undefined, from, cut)
   // Only a sweep every folder of which sits under an armed root can be vouched for.
   // A read scoped to another tool lists no Claude folder; its empty listing must not stand for the next Claude read.
   archiveSweep = claude === true && gate && dirs.every(dir => sweepCovers(gate, dir.path)) && stats.size === paths.size
@@ -8200,7 +8247,7 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
     if (tool && await toolHoldsNothing(tool)) return []
     const from = dateRange ? (await import('./daily-cache.js')).toDateString(dateRange.start) : ''
     const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter), false, true, tool ?? true, from),
-      tool ? (reason, progress, ready) => stepArchive(reason, progress, tool, ready) : undefined)
+      tool ? (reason, progress, ready) => stepArchive(reason, progress, tool, ready) : undefined, undefined, { [from ? `days from ${from}` : 'all history']: from })
     await rescueGoneTools(read.toolPaths)
     return read.value
   }

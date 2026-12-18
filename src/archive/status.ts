@@ -251,7 +251,7 @@ async function agentType(path: string, folderTime: (folder: string) => number) {
 
 export type StatOf = (path: string) => Pick<Stats, 'dev' | 'ino' | 'mtimeMs' | 'size'>
 
-async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number, stat: StatOf = statSync, ready?: ArchiveAdapter, from = '') {
+async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number, stat: StatOf = statSync, ready?: ArchiveAdapter, from = '', clamp?: () => void) {
   const readiness = archiveReadiness(db, pricing, ready, from)
   if ('reason' in readiness) return readiness
   const { version, today } = readiness
@@ -423,9 +423,19 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   }
   const held = (from: string, to: string) => settledSums(version, settled, from, to)
   // A period that starts before the declared first day may lean on logs this read skipped: never a partial number.
-  const declared = (range?: DateRange) => {
-    if (from && (!range || toDateString(range.start) < from)) throw new OutsideDeclaredDays()
-    return range
+  // The earliest day asked for is kept, so a caller that swallowed the throw still declines, and can widen to it.
+  // With `clamp` (a labelled first paint) such a period is cut to the declared days instead.
+  let needs: string | undefined
+  const declared = (range?: DateRange): DateRange | undefined => {
+    if (!from || (range && toDateString(range.start) >= from)) return range
+    if (clamp) {
+      clamp()
+      const [year, month, day] = from.split('-').map(Number) as [number, number, number]
+      return { start: new Date(year, month - 1, day), end: range?.end ?? new Date(9999, 11, 31) }
+    }
+    const asked = range ? toDateString(range.start) : ''
+    if (needs === undefined || asked < needs) needs = asked
+    throw new OutsideDeclaredDays()
   }
   const partsOf = (only: Set<number>, from: string, to: string, bySource: boolean) => {
     const parts = new Map<string, SessionPart[]>()
@@ -473,6 +483,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
       const ready = archiveReadiness(db, pricing, adapter)
       return 'reason' in ready ? ready : toolCache(db, provider, change)
     },
+    /// The earliest day this read was asked for before its declared first day ('' for every day), if any.
+    outside: () => needs,
     close: () => db.close(),
   }
 }
@@ -496,7 +508,8 @@ export function archivedClaudeFiles(): { files: number; noTurn: string[] } {
 
 /// `ready`: a read scoped to one tool answers on that tool's own step, with no Claude source in `paths`.
 /// `from`: the first local day the read needs; '' needs every day.
-export async function openArchiveStatus(paths: string[], pricing = true, stat?: StatOf, ready?: ArchiveAdapter, from = '') {
+/// `clamp`: periods asked for before `from` are cut to start there, and it is called each time (a labelled first paint).
+export async function openArchiveStatus(paths: string[], pricing = true, stat?: StatOf, ready?: ArchiveAdapter, from = '', clamp?: () => void) {
   const path = archivePath()
   if (!existsSync(path)) return { reason: 'archive-missing' }
   let db: DatabaseSync | undefined
@@ -504,7 +517,7 @@ export async function openArchiveStatus(paths: string[], pricing = true, stat?: 
     const before = archiveChange()
     db = openSnapshot(path, 0)
     // A concurrent commit while pinning the snapshot makes its generation ambiguous.
-    const result = await readFiles(db, paths, pricing, before === archiveChange() ? before : undefined, stat, ready, from)
+    const result = await readFiles(db, paths, pricing, before === archiveChange() ? before : undefined, stat, ready, from, clamp)
     if ('reason' in result) db.close()
     return result
   } catch {
