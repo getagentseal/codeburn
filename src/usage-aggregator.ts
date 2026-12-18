@@ -5,7 +5,7 @@ import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCat
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { type PeriodData, type ProviderCost, type BreakdownArrays, type MenubarPayload, type ClaudeConfigSelector, type HydrationState, buildMenubarPayload } from './menubar-json.js'
 import { type SessionCountBasis } from './session-count-label.js'
-import { currentArchiveDays, currentArchiveLive, descriptionsHold, insideArchiveRead, prKeysOf, prMemoKey, sharesPrKey, withArchiveDaysOnly, withArchiveTurnless, parseAllSessions, settledTemplate, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
+import { notebookHoldsDays, currentArchiveDays, currentArchiveLive, descriptionsHold, insideArchiveRead, prKeysOf, prMemoKey, sharesPrKey, withArchiveDaysOnly, withArchiveTurnless, parseAllSessions, settledTemplate, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
 type ProjectFilter = (entry: ProjectFilterTarget) => boolean
 
 import { findUnpricedModels, getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getShortModelName, isExpectedFreeModel, billableOutputTokens, modelRowKey, ownValue } from './models.js'
@@ -743,7 +743,20 @@ function withSessionProjects(days: StatusDay[] | undefined, projects: ProjectSum
   days.sort((a, b) => a.date.localeCompare(b.date))
 }
 
-async function hydrateCache(): Promise<DailyCache> {
+function backfillStart() {
+  const now = new Date()
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS)
+}
+
+/// `history`: the caller shows days before its period from the cache (the menu bar's day history), so the
+/// cache is filled first. Without it, in notebook-only mode, while the notebook does not hold the backfill's
+/// days and the cache has no day stored to carry, the cache is left as it is for now: the period's own parse
+/// fills each of its days, as the union does for any day the cache lacks, and a later read backfills.
+async function hydrateCache(history = true): Promise<DailyCache> {
+  if (!history && !await notebookHoldsDays(toDateString(backfillStart()))) {
+    const cache = await loadDailyCache()
+    if (!cache.days.length) return cache
+  }
   let archive: StatusDay[] | undefined
   try {
     return await ensureCacheHydrated(
@@ -868,6 +881,8 @@ export type AggregateOpts = {
   /// Build `current.pullRequests`. Defaults to true; the desktop Overview poll
   /// passes `--no-pull-requests` and asks for the list only on its own page.
   pullRequests?: boolean
+  /// The caller reads days before its period from the returned cache (the menu bar's day history).
+  history?: boolean
 }
 
 type ConfigOption = { id: string; label: string; path: string }
@@ -1511,7 +1526,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   // migrating cache; it loads the durable cache as-is (unless that provider is
   // pending re-derive or the zone changed) and overlays the selected
   // provider's surviving source data below.
-  const cache = pf === 'all' ? await hydrateCache() : await loadDailyCacheForProvider(pf)
+  const cache = pf === 'all' ? await hydrateCache(opts.history ?? false) : await loadDailyCacheForProvider(pf)
 
   // The unscoped path parses all providers. A provider-scoped path parses only
   // that provider and overlays its fresh slices onto the durable cache below.
@@ -2698,6 +2713,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
       exclude: opts.exclude,
       daysSelection,
       shadow: opts.shadow,
+      history: true,
     })
     hydration = sessionHydrationSnapshot()
     currentData = durable.data

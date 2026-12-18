@@ -485,6 +485,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     },
     /// The earliest day this read was asked for before its declared first day ('' for every day), if any.
     outside: () => needs,
+    /// Whether the read declared `day`, so asking for it neither declines nor widens the read.
+    declares: (day: string) => !from || day >= from,
     close: () => db.close(),
   }
 }

@@ -6924,6 +6924,15 @@ export function prMemoTag(session: SessionSummary): string | undefined {
 }
 
 export const insideArchiveRead = (): boolean => archiveReads.getStore() !== undefined
+/// Whether asking for the days from `day` on answers without waiting on the notebook: inside a notebook read,
+/// whether it declared them; outside one, in notebook-only mode, whether the notebook holds them now.
+export async function notebookHoldsDays(day: string): Promise<boolean> {
+  const read = archiveReads.getStore()
+  if (read) return read.declares(day)
+  if (!archiveOnly() || oldPathPurpose()) return true
+  const { notebookProgress } = await import('./archive/only.js')
+  return (await notebookProgress({ day })).day!.ready
+}
 
 export function releasePrMemos(): void {
   correlations.clear()
@@ -7787,6 +7796,7 @@ type ArchiveRead = ArchiveInputs & {
   }
   /// The earliest day the read was asked for before its declared first day, if any.
   outside: () => string | undefined
+  declares: (day: string) => boolean
   close: () => void
   files: ClaudeProjectFile[]
   paths: Set<string>
