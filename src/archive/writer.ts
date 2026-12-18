@@ -362,7 +362,8 @@ export class ArchiveWriter {
         this.repricedSources = repriced.checked
         if (repriced.left !== undefined) compact.set(REPRICING, { reason: REPRICING, affectedFrom: null, affectedThrough: repriced.left })
       }
-      if (this.adapter.provider === 'claude' && discoveryOrder) await timeAsync('finish.statusProjection.claude', () => deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame)))
+      if (this.adapter.provider === 'claude' && discoveryOrder) await timeAsync('finish.statusProjection.claude', () => deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame),
+        this.path === ':memory:' ? undefined : { path: this.path, generation: frameGeneration(this.db) }))
       else if (this.adapter.cachedFiles && discoveryOrder) await timeAsync(`finish.statusProjection.${this.adapter.provider}`, () => deriveToolStatus(this.db, this.adapter, this.rowsWritten, this.fresh, frame => this.file.lines(frame)))
       markMemory(`after-status.${this.adapter.provider}`)
       if (changed) timeSync(`finish.dropBlobs.${this.adapter.provider}`, () => this.dropUnreferencedBlobs())
