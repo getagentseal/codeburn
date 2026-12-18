@@ -9,6 +9,7 @@ import {
 import { commitWriter, openWriter, rows } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
 import { changedStatusSql, deriveStatus } from './status-derive.js'
+import { markMemory, timeAsync, timeSync } from './timings.js'
 import { deriveToolStatus } from './tool-status.js'
 import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
 import { derivedTables, factTables, tables, type FrameInput, type FrameRow, type KnownSource, type SourceRow } from './schema.js'
@@ -258,7 +259,7 @@ export class ArchiveWriter {
       translator_state: null }) as SourceRow
     this.sources.set(path, source)
     this.rowsWritten.sources += Number(this.sql.writtenSource.run({ source_id: source.id }).changes)
-    if (frame) this.append(source, frame, translator)
+    if (frame) timeSync('main.commitFrame', () => this.append(source, frame, translator))
     if (input.first && input.last) this.checkpoint(source, translator)
   }
 
@@ -277,7 +278,7 @@ export class ArchiveWriter {
       metrics: JSON.stringify({ ...frame.metrics, blobs: [...frame.blobs.keys()] }), ...this.file.append(frame.data),
     })
     this.rowsWritten.frames++
-    this.indexer.write(source, Number(result.lastInsertRowid), this.adapter.filterVersion, translator, frame.lines)
+    timeSync('main.indexing', () => this.indexer.write(source, Number(result.lastInsertRowid), this.adapter.filterVersion, translator, frame.lines))
   }
 
   private reindex(reader: FrameReader) {
@@ -333,14 +334,15 @@ export class ArchiveWriter {
       else if (direction === 'through') previous.affectedThrough = [previous.affectedThrough!, value.affectedThrough!].sort().at(-1)!
     }
     // A call that no longer prices leaves the key unset, so the next step derives everything again.
-    const unpriced = this.repricing ? repriceCalls(this.db, this.adapter.provider, frame => this.file.lines(frame)) : 0
+    const unpriced = this.repricing ? timeSync(`finish.reprice.${this.adapter.provider}`, () => repriceCalls(this.db, this.adapter.provider, frame => this.file.lines(frame))) : 0
     const changed = this.replay || this.repricing || this.rowsWritten.frames || this.rowsWritten.sources || reordered || backfill
     const repriceStatusSums = this.repriceThrough !== undefined && !unpriced && this.adapter.provider === 'claude' && !!discoveryOrder
     if (changed || repriceStatusSums) {
       if (changed) {
         this.rowsWritten.days = this.indexer.claims && !reordered
-          ? updateDays(this.db, true, this.adapter.provider)
-          : derive(this.db, this.fresh, reordered, this.adapter.provider)
+          ? timeSync(`finish.days.${this.adapter.provider}`, () => updateDays(this.db, true, this.adapter.provider))
+          : timeSync(`finish.ownershipAndDays.${this.adapter.provider}`, () => derive(this.db, this.fresh, reordered, this.adapter.provider))
+        markMemory(`after-ownership.${this.adapter.provider}`)
       }
       if (this.repricing) {
         this.db.prepare('DELETE FROM days WHERE provider=$provider').run({ provider: this.adapter.provider })
@@ -355,9 +357,10 @@ export class ArchiveWriter {
         this.repricedSources = repriced.checked
         if (repriced.left !== undefined) compact.set(REPRICING, { reason: REPRICING, affectedFrom: null, affectedThrough: repriced.left })
       }
-      if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
-      else if (this.adapter.cachedFiles && discoveryOrder) await deriveToolStatus(this.db, this.adapter, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
-      if (changed) this.dropUnreferencedBlobs()
+      if (this.adapter.provider === 'claude' && discoveryOrder) await timeAsync('finish.statusProjection.claude', () => deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame)))
+      else if (this.adapter.cachedFiles && discoveryOrder) await timeAsync(`finish.statusProjection.${this.adapter.provider}`, () => deriveToolStatus(this.db, this.adapter, this.rowsWritten, this.fresh, frame => this.file.lines(frame)))
+      markMemory(`after-status.${this.adapter.provider}`)
+      if (changed) timeSync(`finish.dropBlobs.${this.adapter.provider}`, () => this.dropUnreferencedBlobs())
     } else if (this.adapter.newestFirst || this.adapter.background) {
       // A background poll within the same moving day must not invalidate resident answers.
       const provider = this.adapter.provider
@@ -386,7 +389,7 @@ export class ArchiveWriter {
     this.rowsWritten.source_coverage = compact.size
     this.rowsWritten.state = Number(result.changes)
     updateAccounts(this.db, emails)
-    this.file.flush()
+    timeSync(`finish.flush.${this.adapter.provider}`, () => this.file.flush())
     // Even an unchanged scan advances the shadow boundary without changing logical row counts.
     this.db.prepare(`UPDATE state SET step_started_at=$started, step_completed_at=$completed
       WHERE provider=$provider`).run({
