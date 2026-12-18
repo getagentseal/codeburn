@@ -41,6 +41,9 @@ export interface ArchiveAdapter {
   newestFirst?: boolean
   /// A background poll: a step that changes nothing within the same moving day commits nothing.
   background?: boolean
+  /// A timed step stops only between logs, after at least one, so no log is left half read: a half-read log
+  /// leaves an open-ended range that would hold back every day.
+  wholeFiles?: boolean
   filterVersion: number
   translatorVersion: number
   filterRules: readonly string[]

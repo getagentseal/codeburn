@@ -94,14 +94,15 @@ async function buildStep(maxSeconds: number, adapter: ArchiveAdapter, onProgress
       olderFormat: { sources: 0, frames: 0 },
       rowsWritten: writer.rowsWritten,
       seconds: 0,
-      complete: paths.length === skipped || !expired(),
+      // A whole-file step reads one log however long planning took, so every step moves.
+      complete: paths.length === skipped || !!adapter.wholeFiles || !expired(),
       errors,
       ...(writer.repricing ? { repriced: true } : {}),
     }
     let endSource: ((ok: boolean) => void) | undefined
     if (result.complete) {
       for await (const input of changes) {
-        if (expired()) {
+        if (expired() && (!adapter.wholeFiles || (input.first && result.filesRead > 0))) {
           endSource?.(true)
           result.complete = false
           break

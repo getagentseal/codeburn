@@ -62,7 +62,7 @@ describe('the switch', () => {
 
 describe('a decline', () => {
   it.each(STEPPED)('%s steps the archive and reads again', async reason => {
-    const step = vi.fn(async () => {})
+    const step = vi.fn(async () => 'built' as const)
     const reads = [{ reason }, { version: 'v', value: 1 }]
     const read = await answerFromArchive(async () => reads.shift()!, step, () => {})
     expect(read).toEqual({ version: 'v', value: 1 })
@@ -71,24 +71,24 @@ describe('a decline', () => {
   })
 
   it.each(UNFIXABLE)('%s is a loud error, never an answer', async reason => {
-    const step = vi.fn(async () => {})
+    const step = vi.fn(async () => 'built' as const)
     await expect(answerFromArchive(async () => ({ reason }), step, () => {})).rejects.toBeInstanceOf(ArchiveOnlyError)
     expect(step).not.toHaveBeenCalled()
   })
 
   it('reads again after the last step', async () => {
-    const step = vi.fn(async () => {})
+    const step = vi.fn(async () => 'built' as const)
     const reads = [{ reason: 'source-changed' }, { reason: 'source-changed' }, { reason: 'source-changed' }, { reason: 'source-changed' }, { version: 'v', value: 1 }]
     expect(await answerFromArchive(async () => reads.shift()!, step, () => {})).toEqual({ version: 'v', value: 1 })
     expect(step).toHaveBeenCalledTimes(4)
   })
 
-  it('that a step cannot clear ends in an error after four steps and a last read', async () => {
-    const step = vi.fn(async () => {})
+  it('that a step cannot clear ends in an error once a step reads nothing, after a last read', async () => {
+    const step = vi.fn(async () => 'still' as const)
     const read = vi.fn(async () => ({ reason: 'source-changed' }))
     await expect(answerFromArchive(read, step, () => {})).rejects.toThrow(/notebook cannot answer yet \(source-changed\)/)
-    expect(read).toHaveBeenCalledTimes(5)
-    expect(step).toHaveBeenCalledTimes(4)
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(step).toHaveBeenCalledTimes(1)
     expect(tripwireCounts().errors).toEqual({ 'source-changed': 1 })
   })
 })

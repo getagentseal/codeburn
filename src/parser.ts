@@ -75,6 +75,7 @@ import { decideParseWorkers, parseFilesInOrder, ParseWorkerPool, type ClaudeWork
 import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import type { StatusDay } from './archive/status-days.js'
+import { OutsideDeclaredDays } from './archive/coverage.js'
 import { mergeParts, sumSlices, type SessionPart, type SessionRun } from './archive/status-sessions.js'
 import { ARCHIVED_TOOLS, LIVE_TOOLS } from './archive/tools.js'
 import type { LiveIndex } from './live-sessions.js'
@@ -7778,7 +7779,7 @@ export function currentArchiveLive(): LiveIndex | undefined {
 
 export function currentArchiveDays(range?: DateRange): StatusDay[] | undefined {
   try { return archiveReads.getStore()?.days(range) }
-  catch { throw invalidArchiveData }
+  catch (error) { throw error instanceof OutsideDeclaredDays ? error : invalidArchiveData }
 }
 
 export function withArchiveDaysOnly<T>(fn: () => Promise<T>): Promise<T> {
@@ -7796,8 +7797,10 @@ export function withArchiveTurnless<T>(fn: () => Promise<T>): Promise<T> {
 /// callers that read no per-call detail (timeline, optimize, config, identity or day filters).
 /// Without `dayFacts` the read hands out no day facts, so days are summed from the read's
 /// sessions as the old path sums them (a range past today, which day facts would fill with today).
-export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false, dayFacts = true, claude: boolean | string = true): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }> {
-  const prepared = await prepareArchiveRead(claude).catch(() => ({ reason: 'archive-unavailable' }))
+/// `from`: the first local day `fn` reads (YYYY-MM-DD); the read answers once those days are in the notebook,
+/// and declines if `fn` asks for an earlier one. '' reads every day.
+export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false, dayFacts = true, claude: boolean | string = true, from = ''): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }> {
+  const prepared = await prepareArchiveRead(claude, from).catch(() => ({ reason: 'archive-unavailable' }))
   if ('reason' in prepared) return prepared
   try {
     const value = await archiveReads.run({ ...prepared, turnless, ...dayFacts ? {} : { days: () => undefined } }, fn)
@@ -7808,6 +7811,7 @@ export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false,
   } catch (error) {
     if (error === invalidArchiveData) return { reason: 'archive-unavailable' }
     if (error === prSetMissed) return { reason: 'pr-set-missed' }
+    if (error instanceof OutsideDeclaredDays) return { reason: error.reason }
     if (error instanceof ArchiveDeclined) return { reason: error.reason }
     throw error
   } finally { prepared.close() }
@@ -7821,7 +7825,7 @@ export async function prepareArchiveSetup(): Promise<boolean> {
   return true
 }
 
-async function prepareArchiveRead(claude: boolean | string = true): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
+async function prepareArchiveRead(claude: boolean | string = true, from = ''): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
   // In the helper the root watchers vouch for the last sweep: nothing named since
   // it began reuses it whole, and an event re-reads only the paths it named and
   // the folders that could hold them. Past the reuse cap everything is read again.
@@ -7862,7 +7866,7 @@ async function prepareArchiveRead(claude: boolean | string = true): Promise<(Arc
     return { dev: fingerprint.dev, ino: fingerprint.ino, mtimeMs: fingerprint.mtimeMs, size: fingerprint.sizeBytes }
   }
   const { openArchiveStatus } = await import('./archive/status.js')
-  const result = await openArchiveStatus([...paths], true, stat, typeof claude === 'string' ? (await import('./archive/adapter.js')).getAdapter(claude) : undefined)
+  const result = await openArchiveStatus([...paths], true, stat, typeof claude === 'string' ? (await import('./archive/adapter.js')).getAdapter(claude) : undefined, from)
   // Only a sweep every folder of which sits under an armed root can be vouched for.
   // A read scoped to another tool lists no Claude folder; its empty listing must not stand for the next Claude read.
   archiveSweep = claude === true && gate && dirs.every(dir => sweepCovers(gate, dir.path)) && stats.size === paths.size
@@ -8092,7 +8096,7 @@ async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange, reus
         : archive.details(dateRange)
     }
   } catch (error) {
-    throw error === invalidArchiveData ? error : invalidArchiveData
+    throw error === invalidArchiveData || error instanceof OutsideDeclaredDays ? error : invalidArchiveData
   }
   const { files, derived, context } = details
   const section = getOrCreateProviderSection(emptyCache(), 'claude')
@@ -8194,8 +8198,9 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
     const tool = providerFilter && providerFilter !== 'all' && providerFilter !== 'claude' && ARCHIVED_TOOLS.has(providerFilter) ? providerFilter : undefined
     // A tool with no logs here, nothing stored and no stored sessions has nothing to answer from, as in the old way.
     if (tool && await toolHoldsNothing(tool)) return []
-    const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter), false, true, tool ?? true),
-      tool ? (reason, progress) => stepArchive(reason, progress, tool) : undefined)
+    const from = dateRange ? (await import('./daily-cache.js')).toDateString(dateRange.start) : ''
+    const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter), false, true, tool ?? true, from),
+      tool ? (reason, progress, ready) => stepArchive(reason, progress, tool, ready) : undefined)
     await rescueGoneTools(read.toolPaths)
     return read.value
   }

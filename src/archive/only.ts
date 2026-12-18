@@ -55,11 +55,15 @@ export type Tripwire = {
   declines: Record<string, number>
   steps: number
   stepMs: number
+  /// Logs this process read into the notebook: only a process holding the writer lock reads any.
+  built: number
+  /// Steps that found another process building and read the notebook instead.
+  waits: number
   answered: number
   errors: Record<string, number>
 }
 
-const tripwire: Tripwire = { oldParse: { answer: 0, build: 0 }, feed: {}, rawSource: {}, liveSource: {}, declines: {}, steps: 0, stepMs: 0, answered: 0, errors: {} }
+const tripwire: Tripwire = { oldParse: { answer: 0, build: 0 }, feed: {}, rawSource: {}, liveSource: {}, declines: {}, steps: 0, stepMs: 0, built: 0, waits: 0, answered: 0, errors: {} }
 const bump = (map: Record<string, number>, key: string, by = 1) => { map[key] = (map[key] ?? 0) + by }
 
 /// One log file read by the old parser. Counted in every mode. True when only-mode refuses it: a read
@@ -89,7 +93,7 @@ export function tripwireCounts(): Tripwire {
 }
 
 export function resetTripwire(): void {
-  Object.assign(tripwire, { oldParse: { answer: 0, build: 0 }, feed: {}, rawSource: {}, liveSource: {}, declines: {}, steps: 0, stepMs: 0, answered: 0, errors: {} })
+  Object.assign(tripwire, { oldParse: { answer: 0, build: 0 }, feed: {}, rawSource: {}, liveSource: {}, declines: {}, steps: 0, stepMs: 0, built: 0, waits: 0, answered: 0, errors: {} })
 }
 
 /// `CODEBURN_TRIPWIRE_FILE=<path>`: each process appends one JSON line with its cumulative counts
@@ -113,6 +117,7 @@ export function writeTripwireOnExit(role: string): void {
 const UNFIXABLE = new Set(['desktop-ledger', 'oversized-source', 'unsupported-provider'])
 /// A log being written right now: wait a moment, step, read again.
 const WRITING = new Set(['partial-tail', 'undated-tail', 'resumed-tail', 'tool-result-tail', 'streaming-conflict'])
+/// Reads of a log being written that a step leaves as they were, before the decline is an error.
 const ATTEMPTS = 4
 
 export class ArchiveOnlyError extends Error {
@@ -121,66 +126,210 @@ export class ArchiveOnlyError extends Error {
   }
 }
 
-type Step = (reason: string, progress: (text: string) => void, only?: string) => Promise<void>
+/// `built`: this process held the writer lock and its steps read logs; `still`: it held the lock and nothing was
+/// left to read; `busy`: another process is building, and this one read nothing.
+export type StepOutcome = 'built' | 'still' | 'busy'
+/// `ready` reads again; true when the read now answers, which ends the build early.
+type Step = (reason: string, progress: (text: string) => void, ready: () => Promise<boolean>) => Promise<StepOutcome>
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-/// Reads the archive; on a decline steps it and reads again. Throws ArchiveOnlyError when the archive
-/// still cannot answer, so no caller ever falls through to the old path.
+const BUSY_LIMIT_MS = 10 * 60_000
+/// How often a process waiting on another's build looks at the notebook.
+const POLL_MS = 500
+/// How long the notebook stands still before a waiting process tries for the lock: longer than the moment between
+/// two of a builder's steps, so it takes over only from a builder that stopped.
+const QUIET_MS = 3000
+
+/// Reads the archive; on a decline builds it (or, while another process builds, reads its commits as they land) and
+/// reads again, until the read answers. Throws ArchiveOnlyError when nothing can make it answer: a decline no step
+/// fixes, a build with nothing left to read, or another builder that has not moved the notebook for ten minutes. No
+/// caller ever falls through to the old path.
 export async function answerFromArchive<R extends { version: string }>(
   read: () => Promise<{ reason: string } | R>,
-  step: Step = stepArchive,
+  step: Step = (reason, progress, ready) => stepArchive(reason, progress, undefined, ready),
   progress: (text: string) => void = text => process.stderr.write(text),
 ): Promise<R> {
+  const { archiveChangeNumber } = await import('../shadow/memo.js')
+  const change = archiveChangeNumber()
   let reason = ''
-  // ATTEMPTS steps, each followed by a read: the read after the last step still answers.
-  for (let attempt = 0; attempt <= ATTEMPTS; attempt++) {
+  let answer: R | undefined
+  const attempt = async () => {
     const result = await read()
     if (!('reason' in result)) {
-      tripwire.answered++
-      return result
+      answer = result
+      return true
     }
     reason = result.reason
     bump(tripwire.declines, reason)
-    if (UNFIXABLE.has(reason) || attempt === ATTEMPTS) break
-    if (WRITING.has(reason)) await sleep(250 * (attempt + 1))
+    return false
+  }
+  let writing = 0
+  let waiting = false
+  let readAt: number | undefined
+  let seen: number | undefined
+  let movedAt = Date.now()
+  for (;;) {
+    const stamp = change()
+    // A waiting process reads again only when the notebook has moved.
+    if (!waiting || stamp !== readAt) {
+      readAt = stamp
+      if (await attempt()) break
+      if (UNFIXABLE.has(reason)) break
+    }
+    if (waiting) {
+      if (stamp !== seen) {
+        seen = stamp
+        movedAt = Date.now()
+      }
+      const still = Date.now() - movedAt
+      if (still > BUSY_LIMIT_MS) break
+      if (still < QUIET_MS) {
+        await sleep(POLL_MS)
+        continue
+      }
+    }
+    if (WRITING.has(reason)) await sleep(250 * (writing + 1))
     const started = performance.now()
-    await step(reason, progress)
+    const outcome = await step(reason, progress, attempt)
     tripwire.steps++
     tripwire.stepMs += performance.now() - started
+    if (answer) break
+    if (outcome === 'busy') {
+      tripwire.waits++
+      if (!waiting) {
+        progress('codeburn: another CodeBurn is building the notebook; answering as soon as it holds the days asked for\n')
+        seen = change()
+        movedAt = Date.now()
+      }
+      waiting = true
+      await sleep(POLL_MS)
+      continue
+    }
+    waiting = false
+    if (outcome === 'still' && (!WRITING.has(reason) || ++writing >= ATTEMPTS)) {
+      // The read after the last step still answers.
+      await attempt()
+      break
+    }
+  }
+  if (answer) {
+    tripwire.answered++
+    return answer
   }
   bump(tripwire.errors, reason)
   throw new ArchiveOnlyError(reason)
 }
 
-const BUSY_WAIT_MS = 250
-const BUSY_LIMIT_MS = 10 * 60_000
+const STEP_SECONDS = 5
 
-/// The background step's build, run here to completion: Claude, then every other archived tool, each
-/// fed first from its own logs into its stored sessions. Another process building waits for it: the
-/// archive's writer lock decides, so menu bar, desktop, CLI and MCP never build at once.
-export async function stepArchive(reason: string, progress: (text: string) => void, only?: string): Promise<void> {
+/// Seconds per committed step; `CODEBURN_ARCHIVE_STEP_SECONDS` sets it (0: one log per step).
+function stepSeconds(): number {
+  const text = process.env.CODEBURN_ARCHIVE_STEP_SECONDS?.trim()
+  const value = text ? Number(text) : NaN
+  return Number.isFinite(value) && value >= 0 ? value : STEP_SECONDS
+}
+
+/// Builds the notebook holding its one writer lock (SQLite's) the whole time: Claude in committed steps of a few
+/// seconds, newest logs first and whole logs only, then every other archived tool, fed first from its own logs into
+/// its stored sessions, right after the first step. After each step `ready` reads again and an answer ends the build;
+/// otherwise it goes on until nothing is left or a step reads nothing. A process that finds the lock taken returns
+/// `busy` without reading a log: menu bar, desktop, CLI and MCP never build at once, and when the builder exits the
+/// next one to step takes the lock and resumes from the last commit.
+export async function stepArchive(reason: string, progress: (text: string) => void, only?: string, ready?: () => Promise<boolean>): Promise<StepOutcome> {
   const { buildArchive, buildArchivedTools } = await import('./build.js')
+  const { defaultAdapter } = await import('./adapter.js')
+  const { archivePath, outsideWriterLease, withWriterLease } = await import('./database.js')
   const { feedArchivedTools } = await import('../parser.js')
   const { isSqliteBusyError } = await import('../sqlite.js')
-  const busy = (error: unknown) => isSqliteBusyError(error) || (error as Error | undefined)?.message === 'Another archive build is already running'
-  const started = Date.now()
-  const retry = async <T>(work: () => Promise<T>): Promise<T | undefined> => {
-    for (;;) {
-      try {
-        return await work()
-      } catch (error) {
-        if (!busy(error) || Date.now() - started > BUSY_LIMIT_MS) throw error
-        await sleep(BUSY_WAIT_MS)
-      }
-    }
+  const { availableParallelism } = await import('node:os')
+  const workers = Math.max(1, Math.min(3, Math.floor(availableParallelism() / 2)))
+  const stepped = {
+    ...defaultAdapter, newestFirst: true, wholeFiles: true,
+    plan: (sources: Parameters<typeof defaultAdapter.plan>[0]) => defaultAdapter.plan(sources, { newestFirst: true, maxWorkers: workers }),
   }
+  let read = 0
   let shown = 0
-  if (!only) await retry(() => buildArchive(Infinity, undefined, built => {
-    if (built.filesRemaining > 0 && Date.now() - shown > 1000) {
-      shown = Date.now()
-      progress(`codeburn: building the notebook (${reason}): ${built.filesRead}/${built.filesRead + built.filesRemaining} files\n`)
+  const build = () => withWriterLease(archivePath(), async () => {
+    let fed = false
+    const tools = async () => {
+      fed = true
+      await feedArchivedTools(only)
+      for (const built of await buildArchivedTools(Infinity, false, only)) read += built.filesRead
     }
-  }))
-  await feedArchivedTools(only)
-  await retry(() => buildArchivedTools(Infinity, false, only))
+    if (only) return tools()
+    for (;;) {
+      let left = 0
+      let remained = false
+      const built = await buildArchive(stepSeconds(), stepped, (state, workRemained) => {
+        left = state.filesRemaining
+        remained = workRemained
+        if (!left || Date.now() - shown < 1000) return
+        shown = Date.now()
+        progress(`codeburn: building the notebook (${reason}): ${state.filesRead}/${state.filesRead + left} files\n`)
+      })
+      read += built.filesRead
+      if (!fed) await tools()
+      if (built.complete || !built.filesRead || !remained) return
+      if (ready && await outsideWriterLease(ready)) return
+    }
+  })
+  let held
+  try {
+    held = await build()
+  } catch (error) {
+    // Another process took the lock in the moment between two transactions: it builds on from the last commit.
+    if (!isSqliteBusyError(error) && (error as Error | undefined)?.message !== 'Another archive build is already running') throw error
+  }
+  tripwire.built += read
+  if (!held && !read) return 'busy'
+  return read ? 'built' : 'still'
+}
+
+export type PeriodProgress = { ready: boolean; percent: number }
+
+/// Per period, keyed by any name and valued by its first local day (YYYY-MM-DD, '' for all history): whether the
+/// notebook answers it now, and the share of the Claude log bytes it needs that the notebook already holds. Reads the
+/// notebook and the logs' sizes only, never their contents, so a surface can call it while another process builds.
+/// Other tools are copied in one go right after the first step; a copied tool must answer too for a period to be ready.
+export async function notebookProgress(periods: Record<string, string>): Promise<Record<string, PeriodProgress>> {
+  const { statSync, existsSync } = await import('node:fs')
+  const { adapters, defaultAdapter } = await import('./adapter.js')
+  const { archivePath, readSnapshot, rows } = await import('./database.js')
+  const { archiveReadiness } = await import('./status.js')
+  const { dateOf, parseCursor } = await import('./coverage.js')
+  const path = archivePath()
+  const logs = (await defaultAdapter.discover()).flatMap(log => {
+    try {
+      const info = statSync(log)
+      return [{ log, inode: `${info.dev}:${info.ino}`, size: info.size, day: dateOf(info.mtimeMs) ?? '' }]
+    } catch { return [] }
+  })
+  const empty = () => Object.fromEntries(Object.keys(periods).map(name => [name, { ready: false, percent: logs.length ? 0 : 100 }]))
+  if (!existsSync(path)) return empty()
+  try {
+    return readSnapshot(path, db => {
+      const held = new Map<string, number>()
+      for (const row of rows(db.prepare("SELECT path, cursor FROM sources WHERE provider='claude'"))) {
+        const cursor = parseCursor(String(row.cursor))
+        if (cursor) held.set(`${row.path}\u0000${cursor.inode}`, cursor.offset)
+      }
+      const tools = adapters.filter(adapter => adapter.provider !== 'claude'
+        && db.prepare('SELECT 1 FROM state WHERE provider=$provider').get({ provider: adapter.provider }))
+      return Object.fromEntries(Object.entries(periods).map(([name, from]) => {
+        const ready = !('reason' in archiveReadiness(db, true, defaultAdapter, from))
+          && tools.every(adapter => !('reason' in archiveReadiness(db, true, adapter)))
+        let total = 0
+        let done = 0
+        for (const log of logs) {
+          if (from && log.day < from) continue
+          total += log.size
+          done += Math.min(log.size, held.get(`${log.log}\u0000${log.inode}`) ?? 0)
+        }
+        const percent = ready || !total ? 100 : Math.min(99, Math.floor(done / total * 100))
+        return [name, { ready, percent }]
+      }))
+    }, 0)
+  } catch {
+    return empty()
+  }
 }
