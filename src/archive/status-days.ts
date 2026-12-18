@@ -134,11 +134,12 @@ export function buildStatusDays(projects: ProjectSummary[], continuation = false
         add(day.byCategory, turn.category, totals)
         for (const tool of extractCoreTools(call.tools)) add(day.byTool, tool, totals)
       }
-      if (parts.size < 2) continue
+      const anchor = dateKey(turn.timestamp || turn.assistantCalls[0]!.timestamp)
+      if (parts.size < 2 && (!parts.size || parts.has(anchor))) continue
       // Only a partial turn changes its anchor. Keep the small cross-midnight
       // split beside each affected day so a range never needs adjacent detail.
       const boundary: Boundary = {
-        anchor: dateKey(turn.timestamp || turn.assistantCalls[0]!.timestamp), category: turn.category,
+        anchor, category: turn.category,
         editTurns: Number(turn.hasEdits), oneShotTurns: Number(turn.hasEdits && !turn.retries),
         parts: [...parts.values()],
       }
