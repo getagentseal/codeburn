@@ -121,6 +121,15 @@ export class ArchiveOnlyError extends Error {
   }
 }
 
+/// The notebook was last written by a newer CodeBurn. An ArchiveOnlyError so notebook-only mode stops with this
+/// line; in the other modes every read declines it as archive-unavailable and the old way answers.
+export class NewerNotebookError extends ArchiveOnlyError {
+  constructor(readonly stored: number, readonly own: number) {
+    super('newer-notebook')
+    this.message = `codeburn: the notebook was written by a newer CodeBurn (notebook version ${stored}, this CodeBurn ${own}). Update CodeBurn to use it.`
+  }
+}
+
 type Step = (reason: string, progress: (text: string) => void, only?: string) => Promise<void>
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
