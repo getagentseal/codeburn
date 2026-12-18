@@ -1,12 +1,12 @@
 import { mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { getEditorDataDir } from '../../../src/editor-data-dir.js'
 import type { ServedFixture } from './index.js'
 
 const fixture: ServedFixture = home => {
-  // Where the reader looks: APPDATA or XDG_CONFIG_HOME, when the test environment sets them, before the home folder.
-  const dbPath = join(getEditorDataDir('Cursor', home, process.platform), 'User', 'globalStorage', 'state.vscdb')
+  const base = process.platform === 'darwin' ? join(home, 'Library', 'Application Support')
+    : process.platform === 'win32' ? join(home, 'AppData', 'Roaming') : join(home, '.config')
+  const dbPath = join(base, 'Cursor', 'User', 'globalStorage', 'state.vscdb')
   mkdirSync(dirname(dbPath), { recursive: true })
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
   const db = new DatabaseSync(dbPath)
@@ -24,6 +24,8 @@ const fixture: ServedFixture = home => {
   bubble('comp-2', 'b5', 1, 'rename the config loader', '2026-10-15T13:00:00.000Z', 0, 0, 'req-3')
   bubble('comp-2', 'b6', 2, 'Renamed it and updated the imports.', '2026-10-15T13:00:25.000Z', 900, 300, 'req-3')
   db.close()
+  // The reader prefers these over the home folder; the test environment points them at its own sandbox.
+  return { XDG_CONFIG_HOME: join(home, '.config'), APPDATA: join(home, 'AppData', 'Roaming') }
 }
 
 export default fixture
