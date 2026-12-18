@@ -6,7 +6,7 @@ import {
   getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash,
   getPriceOverridesConfigHash, getPricingGenerationKey, getProxyPathsConfigHash,
 } from '../models.js'
-import { openWriter, rows } from './database.js'
+import { commitWriter, openWriter, rows } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
 import { deriveStatus } from './status-derive.js'
 import { deriveToolStatus } from './tool-status.js'
@@ -340,7 +340,7 @@ export class ArchiveWriter {
       if (state && Number(state.complete) === +complete && state.derivation_key === this.key
         && dateOf(String(state.step_started_at)) === dateOf(this.stepStartedAt)
         && ranges(readRanges(this.db, provider)) === ranges([...compact.values()])) {
-        this.db.exec('COMMIT')
+        commitWriter(this.db)
         return gone
       }
     }
@@ -366,7 +366,7 @@ export class ArchiveWriter {
       WHERE provider=$provider`).run({
       provider: this.adapter.provider, started: this.stepStartedAt, completed: new Date().toISOString(),
     })
-    this.db.exec('COMMIT')
+    commitWriter(this.db)
     return gone
   }
 

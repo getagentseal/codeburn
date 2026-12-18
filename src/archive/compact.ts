@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { isSqliteBusyError } from '../sqlite.js'
 import { adapters, type ArchiveAdapter } from './adapter.js'
-import { openWriter, readSnapshot, rows } from './database.js'
+import { commitWriter, execOutsideTransaction, openWriter, readSnapshot, rows } from './database.js'
 import { FrameReader, frameGeneration, framePath, invalidLocations, removeStaleFrameFiles } from './frame-file.js'
 import { factTables, type FrameRow } from './schema.js'
 import { compression, decompress, FrameEncoder } from './codec.js'
@@ -393,14 +393,14 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
       for (const provider of replay) forget.run({ provider })
       generation++
     }
-    db.exec('COMMIT')
+    commitWriter(db)
     if (framesReclaimed || framesRedacted) removeStaleFrameFiles(path, generation)
     const page = Number(db.prepare('PRAGMA page_size').get()!.page_size)
     const free = Number(db.prepare('PRAGMA freelist_count').get()!.freelist_count) * page
     const total = Number(db.prepare('PRAGMA page_count').get()!.page_count) * page
     if (!redactOnly && free && free >= minFreeBytes && free >= total * minFreeShare) {
       try {
-        db.exec('VACUUM')
+        execOutsideTransaction(db, 'VACUUM')
         vacuumed = true
       } catch (error) {
         if (!isSqliteBusyError(error)) throw error
@@ -408,7 +408,7 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
       }
     }
     // An idle build must leave the files alone: readers key their resident answers on them.
-    if (framesReclaimed || framesRedacted || shared.frames || vacuumed) db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    if (framesReclaimed || framesRedacted || shared.frames || vacuumed) execOutsideTransaction(db, 'PRAGMA wal_checkpoint(TRUNCATE)')
     return { statusFramesShared: shared.frames, statusBytesSaved: shared.bytes, framesReclaimed, bytesReclaimed, framesKept, framesRedacted, vacuumed, skipped, before, after: archiveSizes(path, generation) }
   } catch (error) {
     try { db.exec('ROLLBACK') } catch { /* already committed */ }

@@ -1,4 +1,5 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, statSync } from 'node:fs'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
@@ -113,7 +114,9 @@ function refuseNewer(path: string) {
 }
 
 /** Compaction turns off foreign keys: none of the fact tables index frame ids, so it checks references once per table instead. */
-export function openWriter(path: string, foreignKeys = true) {
+export function openWriter(path: string, foreignKeys = true, waitMs = WRITER_WAIT_MS) {
+  const leased = leasedWriter(path, foreignKeys)
+  if (leased) return leased
   refuseNewer(path)
   if (path !== ':memory:') keepPrivate(path)
   const db = openSqlite(path, false)
@@ -121,7 +124,7 @@ export function openWriter(path: string, foreignKeys = true) {
     // Long enough to ride out another writer switching a new file to WAL or
     // checkpointing as it closes, short enough that a running build still turns
     // this one away within a second.
-    db.exec(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}; PRAGMA busy_timeout = ${WRITER_WAIT_MS}`)
+    db.exec(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}; PRAGMA busy_timeout = ${waitMs}`)
     validate(db, path)
     // FAST would leave the text of deleted overflow pages in the file; ON zeroes those too.
     db.exec('PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA temp_store = FILE; BEGIN IMMEDIATE')
@@ -204,4 +207,136 @@ export function readSnapshot<T>(path: string, query: (db: DatabaseSync) => T, bu
   } finally {
     db.close()
   }
+}
+
+type Lease = { path: string; db: DatabaseSync; created: boolean; held: boolean; dropped?: boolean }
+const leases = new AsyncLocalStorage<Lease>()
+const leasedHandles = new WeakMap<object, Lease>()
+
+/// Starts the held connection's next transaction in one call, so the lock is never free in between: whatever the last
+/// writer left is rolled back (as its own close would), and its temporary tables go.
+function rebegin(lease: Lease, foreignKeys: boolean) {
+  const { db } = lease
+  const begin = `PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}; BEGIN IMMEDIATE`
+  try {
+    const open = (db as { isTransaction?: boolean }).isTransaction
+    if (open === undefined) {
+      try { db.exec(`ROLLBACK; ${begin}`) } catch { db.exec(begin) }
+    } else db.exec(open ? `ROLLBACK; ${begin}` : begin)
+    const temp = db.prepare("SELECT type, name FROM temp.sqlite_schema WHERE type IN ('trigger', 'table')").all()
+    for (const { type, name } of temp.sort((a, b) => a.type === 'trigger' ? -1 : b.type === 'trigger' ? 1 : 0)) {
+      db.exec(`DROP ${type === 'trigger' ? 'TRIGGER' : 'TABLE'} temp."${String(name).replace(/"/g, '""')}"`)
+    }
+  } catch (error) {
+    endLease(lease)
+    if (!isSqliteBusyError(error)) throw error
+  }
+}
+
+function endLease(lease: Lease) {
+  if (!lease.held) return
+  lease.held = false
+  try { lease.db.exec('ROLLBACK') } catch { /* nothing open */ }
+  lease.db.close()
+}
+
+/// Inside `withWriterLease`, a writer on the leased archive takes the held connection; its close starts the next
+/// transaction instead of letting the lock go.
+function leasedWriter(path: string, foreignKeys: boolean): { db: DatabaseSync; created: boolean } | undefined {
+  const lease = leases.getStore()
+  if (lease?.path !== path || lease.dropped) return undefined
+  if (lease.held) rebegin(lease, foreignKeys)
+  // Another process holds the lock now: this build stops and that one goes on from the last commit.
+  if (!lease.held) throw new Error('Another archive build is already running')
+  const created = lease.created
+  lease.created = false
+  const db = new Proxy(lease.db, {
+    get(target, key) {
+      if (key === 'close') return () => { if (lease.held) rebegin(lease, true) }
+      const value = Reflect.get(target, key) as unknown
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  leasedHandles.set(db, lease)
+  return { db, created }
+}
+
+/// Commits a writer's transaction. Under a lease the next one starts in the same call.
+export function commitWriter(db: DatabaseSync) {
+  db.exec(leasedHandles.get(db)?.held ? 'COMMIT; BEGIN IMMEDIATE' : 'COMMIT')
+}
+
+/// Runs a statement SQLite refuses inside a transaction (VACUUM, a checkpoint) after a writer's commit. Under a lease
+/// the held empty transaction is let go only for that statement.
+export function execOutsideTransaction(db: DatabaseSync, sql: string) {
+  db.exec(leasedHandles.get(db)?.held ? `ROLLBACK; ${sql}; BEGIN IMMEDIATE` : sql)
+}
+
+/// Takes the writer lock for judging the archive's files, without waiting: a build that holds it may be growing the
+/// file past what its header says (a checkpoint writes the header first). Undefined when another process holds it;
+/// nothing to hold for a missing or empty file or one SQLite cannot open, which no build can be writing.
+export function holdWriterLock(path: string): { release(): void } | undefined {
+  const free = { release() {} }
+  const lease = leases.getStore()
+  if (lease?.path === path && lease.held) return free
+  if (!statSync(path, { throwIfNoEntry: false })?.size) return free
+  const db = openSqlite(path, false)
+  try {
+    db.exec('PRAGMA busy_timeout = 0; BEGIN IMMEDIATE')
+  } catch (error) {
+    db.close()
+    return isSqliteBusyError(error) ? undefined : free
+  }
+  let open = true
+  return {
+    release() {
+      if (!open) return
+      open = false
+      try { db.exec('ROLLBACK') } catch { /* nothing open */ }
+      db.close()
+    },
+  }
+}
+
+/// Lets the held lock go before the archive's files are moved aside, so nothing writes into the moved copy.
+export function dropWriterLease(path: string) {
+  const lease = leases.getStore()
+  if (lease?.path !== path) return
+  lease.dropped = true
+  endLease(lease)
+}
+
+/// Runs `work` holding the archive's one writer lock (SQLite's) for its whole length: each writer it opens commits on
+/// the held connection, which takes the lock again in the same call, so no other process builds between two steps
+/// and a process that waits for it reads the commits as they land. Undefined, without running `work`, when another
+/// process holds the lock. A process that exits or is killed lets it go with its open transaction rolled back.
+export async function withWriterLease<T>(path: string, work: () => Promise<T>): Promise<{ value: T } | undefined> {
+  let opened: { db: DatabaseSync; created: boolean }
+  try {
+    // One try, no wait: a process that waited here would take the lock in the moment between two of the builder's
+    // transactions and build alongside it.
+    opened = openWriter(path, true, 0)
+  } catch (error) {
+    if ((error as Error).message === 'Another archive build is already running') return undefined
+    throw error
+  }
+  const lease: Lease = { path, db: opened.db, created: opened.created, held: true }
+  try {
+    // An upgrade made while opening is kept before any step.
+    opened.db.exec(`PRAGMA busy_timeout = ${WRITER_WAIT_MS}; COMMIT; BEGIN IMMEDIATE`)
+  } catch (error) {
+    endLease(lease)
+    if (isSqliteBusyError(error)) return undefined
+    throw error
+  }
+  try {
+    return { value: await leases.run(lease, work) }
+  } finally {
+    endLease(lease)
+  }
+}
+
+/// Runs `fn` outside any lease, as an answer read must: it never writes through the held connection.
+export function outsideWriterLease<T>(fn: () => T): T {
+  return leases.exit(fn)
 }

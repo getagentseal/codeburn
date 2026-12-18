@@ -1,6 +1,6 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { openSqlite, rows, validate } from './database.js'
+import { dropWriterLease, holdWriterLock, openSqlite, rows, validate } from './database.js'
 import { FrameReader, frameGeneration, framePath } from './frame-file.js'
 import { SCHEMA_VERSION, type FrameRow } from './schema.js'
 
@@ -201,7 +201,11 @@ export function setAside(path: string, suspected?: BrokenReason): SetAside | und
     }
   }
   writeSync(fd, String(process.pid))
+  // Only the process holding the writer lock judges the files: a build writing them can show a header ahead of the
+  // file for a moment. Another process reads the last commit or waits for the build.
+  const writer = holdWriterLock(path)
   try {
+    if (!writer) return undefined
     // Judged again under the lock: another process may have rebuilt the archive meanwhile.
     const reason = suspected ? confirmed(path, suspected) : brokenArchive(path)
     if (!reason) return undefined
@@ -210,6 +214,9 @@ export function setAside(path: string, suspected?: BrokenReason): SetAside | und
     // The WAL goes first: a WAL left beside a new database would be read into it. On
     // Windows a file SQLite holds open cannot be moved, so a reader still holding the
     // archive stops the move before anything has moved.
+    // A held writer lock would keep writing into the moved files.
+    writer.release()
+    dropWriterLease(path)
     const files = [path + '-wal', path + '-shm', path + '-journal', path, ...frameFiles(path)].filter(file => existsSync(file))
     let moved = 0
     try {
@@ -226,6 +233,7 @@ export function setAside(path: string, suspected?: BrokenReason): SetAside | und
     writeFileSync(join(target, 'reason.txt'), reason + '\n', { mode: 0o600 })
     return { reason, keptAs }
   } finally {
+    writer?.release()
     closeSync(fd)
     try { unlinkSync(lock) } catch { /* the next repair treats it as stale */ }
   }
