@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { appendFileSync } from 'node:fs'
 import { setRawSourceSink } from '../fs-utils.js'
+import { markMemory, timeAsync } from './timings.js'
 
 /// Notebook-only mode: every answer comes from the archive. A read the archive declines steps the
 /// archive (the same build the background step runs) and reads again; what a step cannot fix is a
@@ -175,12 +176,15 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     }
   }
   let shown = 0
-  if (!only) await retry(() => buildArchive(Infinity, undefined, built => {
+  if (!only) await timeAsync('claude.buildArchive', () => retry(() => buildArchive(Infinity, undefined, built => {
     if (built.filesRemaining > 0 && Date.now() - shown > 1000) {
       shown = Date.now()
       progress(`codeburn: building the notebook (${reason}): ${built.filesRead}/${built.filesRead + built.filesRemaining} files\n`)
     }
-  }))
-  await feedArchivedTools(only)
-  await retry(() => buildArchivedTools(Infinity, false, only))
+  })))
+  markMemory('before-feed')
+  await timeAsync('feed.total', () => feedArchivedTools(only))
+  markMemory('after-feed')
+  await timeAsync('copy.total', () => retry(() => buildArchivedTools(Infinity, false, only)))
+  markMemory('after-copy')
 }

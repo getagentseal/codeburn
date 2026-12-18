@@ -8,6 +8,7 @@ import { archiveProgress, type ArchiveProgress } from './plan.js'
 import { claudeAccountEmails } from '../claude-identity.js'
 import { hasCachedEntries, loadCache } from '../session-cache.js'
 import { compactArchive, redactStale, type CompactResult } from './compact.js'
+import { markMemory, timeAsync, timeSync, timedIterator } from './timings.js'
 import { brokenBy, framesUnreadable, setAside, type SetAside } from './repair.js'
 
 type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
@@ -27,7 +28,7 @@ export async function buildArchivedTools(maxSeconds = Infinity, background = fal
   for (const name of ARCHIVED_TOOLS) {
     if (name === 'claude' || (only && name !== only)) continue
     if (stored && !stored.has(name) && !hasCachedEntries(await loadCache(undefined, false, name), name)) continue
-    results.push({ name, ...await buildArchive(maxSeconds, { ...getAdapter(name), background }) })
+    results.push({ name, ...await timeAsync(`tool.copy.${name}`, () => buildArchive(maxSeconds, { ...getAdapter(name), background })) })
   }
   return results
 }
@@ -69,14 +70,14 @@ async function buildStep(maxSeconds: number, adapter: ArchiveAdapter, onProgress
   // Frames no reread will replace are stored under the current redactor before the writer reads facts from them.
   let redaction: CompactResult | { error: string } | null = null
   try {
-    redaction = redactStale(path)
+    redaction = timeSync('step.redactStale', () => redactStale(path))
   } catch (error) {
     redaction = { error: (error as Error).message }
   }
   const writer = new ArchiveWriter(path, adapter)
   let built
   try {
-    const { paths, changes, skipped, errors, pending: planned, sources: plannedSources = [] } = await adapter.plan(writer.sources)
+    const { paths, changes, skipped, errors, pending: planned, sources: plannedSources = [] } = await timeAsync(`step.plan.${adapter.provider}`, () => adapter.plan(writer.sources))
     const pending = new Map(planned ?? [])
     const result = {
       filesFound: paths.length,
@@ -100,7 +101,7 @@ async function buildStep(maxSeconds: number, adapter: ArchiveAdapter, onProgress
     }
     let endSource: ((ok: boolean) => void) | undefined
     if (result.complete) {
-      for await (const input of changes) {
+      for await (const input of timedIterator(`main.waitForWorkers.${adapter.provider}`, changes)) {
         if (expired()) {
           endSource?.(true)
           result.complete = false
@@ -164,7 +165,8 @@ async function buildStep(maxSeconds: number, adapter: ArchiveAdapter, onProgress
     }
     const workRemained = !result.complete && [...pending.values()].some(value => value.reason !== 'failed')
     result.complete &&= !errors.length
-    result.filesGone = await writer.finish(result.complete, paths, pending, emails)
+    markMemory(`before-finish.${adapter.provider}`)
+    result.filesGone = await timeAsync(`finish.total.${adapter.provider}`, () => writer.finish(result.complete, paths, pending, emails))
     result.olderFormat = writer.olderFormat()
     result.seconds = (performance.now() - started) / 1000
     onProgress?.(archiveProgress(plannedSources, writer.sources), workRemained)
@@ -177,7 +179,8 @@ async function buildStep(maxSeconds: number, adapter: ArchiveAdapter, onProgress
   // A finished reread or replay leaves superseded frames and free pages behind.
   let compaction: CompactResult | { error: string } | null
   try {
-    compaction = compactArchive(path)
+    compaction = timeSync(`step.compaction.${adapter.provider}`, () => compactArchive(path))
+    markMemory(`after-compaction.${adapter.provider}`)
   } catch (error) {
     compaction = { error: (error as Error).message }
   }
