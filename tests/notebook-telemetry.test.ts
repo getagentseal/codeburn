@@ -16,8 +16,8 @@ const file = archiveFixture()
 const DAY = 86_400_000
 // Today alone answers on the normal path, so the archive's answers are longer periods.
 const answered = [['--period', 'week'], ['--period', '30days'], ['--period', 'month']]
-// Serve routes another provider's request to the normal path.
-const declined = [['--provider', 'codex'], ['--provider', 'codex', '--period', 'week']]
+// Every tool reads the archive now; serve still routes a project filter to the normal path.
+const declined = [['--project', 'sample'], ['--project', 'sample', '--period', 'week']]
 
 const store = () => join(process.env.CODEBURN_CACHE_DIR!, 'notebook-telemetry.json')
 

@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
+import { archiveFixture, at, codexRollout, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
+const codexHome = join(process.env.HOME!, '.codex')
 const day = (back: number) => new Date(Date.now() - back * 86_400_000).toISOString()
 
 it.each([
@@ -45,4 +46,25 @@ it.each([
   }
   expect(strip(only.stdout)).toBe(strip(off.stdout))
   if (args[0] === 'report') expect(JSON.parse(off.stdout).daily.length).toBeGreaterThan(3)
+}, 300_000)
+
+it('shows a Codex session whose log is gone from the rescued history as the old way shows it', () => {
+  const home = process.env.HOME!
+  const env = (mode: string) => ({ ...process.env, CODEX_HOME: codexHome, AI_GATEWAY_API_KEY: '', CODEBURN_ARCHIVE: mode, CODEBURN_CACHE_DIR: join(home, 'cache-' + mode) })
+  const run = (mode: string, ...a: string[]) => spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...a], { encoding: 'utf8', timeout: 200_000, env: env(mode) })
+  const read = ['report', '--format', 'json', '--period', 'all']
+  codexRollout('gone1', at(40, 11), home, 'old codex work')
+  codexRollout('kept1', at(2, 11), home, 'new codex work')
+  expect(run('off', ...read).status).toBe(0)
+  rmSync(join(codexHome, 'sessions', ...new Date(at(40, 11)).toISOString().slice(0, 10).split('-')), { recursive: true, force: true })
+  // The old way evicts the entry of the gone log into its rescue area on its next read.
+  const first = run('off', ...read)
+  expect(first.status, first.stderr).toBe(0)
+  cpSync(join(home, 'cache-off'), join(home, 'cache-only'), { recursive: true })
+  const off = run('off', ...read)
+  const only = run('only', ...read)
+  expect(only.status, only.stderr).toBe(0)
+  const strip = (text: string) => text.replace(/"(generated|generatedAt)":[^,\n}]*/g, '')
+  expect(strip(only.stdout)).toBe(strip(off.stdout))
+  expect(JSON.parse(off.stdout).daily.length).toBe(2)
 }, 300_000)

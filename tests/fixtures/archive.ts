@@ -115,6 +115,8 @@ export function at(daysAgo: number, hour: number, minute = 0) {
   const date = new Date()
   date.setDate(date.getDate() - daysAgo)
   date.setHours(hour, minute, 0, 0)
+  // An hour later than the clock stands at is a time the old path ignores; earlier in the day the order of the hours holds.
+  if (daysAgo === 0 && date.getTime() > Date.now()) date.setHours(0, hour, minute, 0)
   return date.toISOString()
 }
 
