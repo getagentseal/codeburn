@@ -1,8 +1,11 @@
 import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { answerFromArchive, archiveOnly, notebookProgress, type PeriodProgress } from '../archive/only.js'
 import { getDateRange } from '../cli-date.js'
+import { toDateString } from '../daily-cache.js'
 import { loadPricing } from '../models.js'
+import { rescueGoneTools, withArchiveRead } from '../parser.js'
 import { buildMenubarPayloadForRange, type PeriodInfo } from '../usage-aggregator.js'
 import type { MenubarPayload } from '../menubar-json.js'
 import { redactProjectNames } from './redact.js'
@@ -13,6 +16,26 @@ type McpPeriod = keyof typeof PERIOD
 const periodSchema = z.enum(['today', 'last_7_days', 'last_30_days', 'month_to_date', 'last_6_months'])
 
 type Aggregate = (periodInfo: PeriodInfo, opts: { provider?: string; optimize?: boolean }) => Promise<MenubarPayload>
+
+/// Notebook-only: how long a tool waits for a period the notebook is still being built for before it answers with
+/// the build's progress instead. The read goes on behind it, and the next call takes its answer.
+const NOTEBOOK_WAIT_MS = 3000
+/// How long a payload the notebook answered after its tool call had already returned progress is handed out.
+const LATE_ANSWER_MS = 60_000
+
+type Building = { period: string; percent: number; ready: string[]; periods: Record<string, PeriodProgress> }
+
+const buildingSchema = z.object({
+  period: z.string(),
+  percent: z.number(),
+  ready: z.array(z.string()),
+  periods: z.record(z.string(), z.object({ ready: z.boolean(), percent: z.number() })),
+}).optional()
+
+function buildingText(building: Building): string {
+  const ready = building.ready.length ? ` Ready now: ${building.ready.join(', ')}.` : ''
+  return `CodeBurn is still building its notebook from your logs: ${building.period} is ${building.percent}% done.${ready} Ask again in a moment.`
+}
 
 const INSTRUCTIONS =
   'CodeBurn exposes local AI-coding spend data. Use get_usage for spend/usage and breakdowns (fast); ' +
@@ -28,18 +51,61 @@ function breakdownRows(p: MenubarPayload, by: BreakdownBy, limit: number): Array
   return Object.entries(c.providers).sort(([, a], [, b]) => b - a).slice(0, limit).map(([name, cost]) => ({ name, costUSD: cost }))
 }
 
-export function createServer(deps: { version: string; aggregate?: Aggregate }): McpServer {
+export function createServer(deps: { version: string; aggregate?: Aggregate; notebookWaitMs?: number }): McpServer {
   const aggregate = deps.aggregate ?? buildMenubarPayloadForRange
   const inflight = new Map<string, Promise<MenubarPayload>>()
+  const late = new Map<string, { payload: MenubarPayload; at: number }>()
+
+  const read = (period: McpPeriod, optimize: boolean): Promise<MenubarPayload> => {
+    const { range, label } = getDateRange(PERIOD[period])
+    if (!archiveOnly()) return aggregate({ range, label }, { provider: 'all', optimize })
+    // One notebook read for the whole payload, declared from the period's first day, as `status` reads it.
+    return answerFromArchive(() => withArchiveRead(() => aggregate({ range, label }, { provider: 'all', optimize }), false, true, true, toDateString(range.start)), undefined, () => {})
+      .then(async read => {
+        await rescueGoneTools(read.toolPaths)
+        return read.value
+      })
+  }
 
   const getPayload = (period: McpPeriod, optimize: boolean): Promise<MenubarPayload> => {
     const key = `${optimize ? 'sav' : 'use'}:${period}`
     const existing = inflight.get(key)
     if (existing) return existing
-    const { range, label } = getDateRange(PERIOD[period])
-    const p = aggregate({ range, label }, { provider: 'all', optimize }).finally(() => inflight.delete(key))
+    const p = read(period, optimize).finally(() => inflight.delete(key))
     inflight.set(key, p)
     return p
+  }
+
+  /// The payload, or in notebook-only mode while the notebook is still being built and the read takes longer than
+  /// a few seconds, the build's progress: never a number from days the notebook does not hold yet.
+  const payloadOrBuilding = async (period: McpPeriod, optimize: boolean): Promise<{ payload: MenubarPayload } | { building: Building }> => {
+    const key = `${optimize ? 'sav' : 'use'}:${period}`
+    if (!archiveOnly()) return { payload: await getPayload(period, optimize) }
+    const kept = late.get(key)
+    if (kept && !inflight.has(key) && Date.now() - kept.at < LATE_ANSWER_MS) {
+      late.delete(key)
+      return { payload: kept.payload }
+    }
+    const firstDays = Object.fromEntries(Object.entries(PERIOD).map(([name, named]) => [name, toDateString(getDateRange(named).range.start)]))
+    const progress = await notebookProgress({ ...firstDays, all: '' })
+    const pending = getPayload(period, optimize)
+    if (progress.all!.ready) return { payload: await pending }
+    const timer = new Promise<'waiting'>(resolve => setTimeout(() => resolve('waiting'), deps.notebookWaitMs ?? NOTEBOOK_WAIT_MS).unref())
+    const first = await Promise.race([pending, timer])
+    if (first !== 'waiting') return { payload: first }
+    // The read goes on; its answer waits for the next call.
+    pending.then(payload => { late.set(key, { payload, at: Date.now() }) }, () => {})
+    const { all: _all, ...periods } = progress
+    const own = periods[period]!
+    return {
+      building: {
+        period,
+        // A period whose days are in still waits on the read itself.
+        percent: Math.min(own.percent, 99),
+        ready: Object.entries(periods).filter(([, state]) => state.ready).map(([name]) => name),
+        periods,
+      },
+    }
   }
 
   const server = new McpServer({ name: 'codeburn', version: deps.version }, { instructions: INSTRUCTIONS })
@@ -60,14 +126,22 @@ export function createServer(deps: { version: string; aggregate?: Aggregate }): 
       outputSchema: {
         period: z.string(),
         empty: z.boolean(),
-        totals: z.object({ costUSD: z.number(), estimatedCostUSD: z.number(), costBasis: z.object({ recorded: z.number().optional(), calculated: z.number().optional(), estimated: z.number().optional() }).optional(), calls: z.number(), sessions: z.number(), cacheHitPercent: z.number(), oneShotRate: z.number().nullable() }),
+        totals: z.object({ costUSD: z.number(), estimatedCostUSD: z.number(), costBasis: z.object({ recorded: z.number().optional(), calculated: z.number().optional(), estimated: z.number().optional() }).optional(), calls: z.number(), sessions: z.number(), cacheHitPercent: z.number(), oneShotRate: z.number().nullable() }).nullable(),
         breakdown: z.array(z.object({ name: z.string(), costUSD: z.number(), estimatedCostUSD: z.number().optional() })).nullable(),
+        building: buildingSchema,
       },
       annotations: { title: 'CodeBurn — usage & cost', readOnlyHint: true, openWorldHint: false, idempotentHint: true },
     },
     async ({ period, by, limit, include_project_names }) => {
       try {
-        const payload = redactProjectNames(await getPayload(period, false), include_project_names)
+        const answer = await payloadOrBuilding(period, false)
+        if ('building' in answer) {
+          return {
+            content: [{ type: 'text' as const, text: buildingText(answer.building) }],
+            structuredContent: { period, empty: true, totals: null, breakdown: null, building: answer.building },
+          }
+        }
+        const payload = redactProjectNames(answer.payload, include_project_names)
         const c = payload.current
         const totals = { costUSD: c.cost, estimatedCostUSD: c.estimatedCostUSD ?? 0, ...(c.costBasis ? { costBasis: c.costBasis } : {}), calls: c.calls, sessions: c.sessions, cacheHitPercent: c.cacheHitPercent, oneShotRate: c.oneShotRate }
         if (c.calls === 0) {
@@ -102,15 +176,23 @@ export function createServer(deps: { version: string; aggregate?: Aggregate }): 
       inputSchema: { period: periodSchema.default('last_7_days'), include_project_names: z.boolean().default(false) },
       outputSchema: {
         period: z.string(),
-        optimize: z.object({ findingCount: z.number(), savingsUSD: z.number(), topFindings: z.array(z.object({ title: z.string(), impact: z.string(), savingsUSD: z.number() })) }),
-        retryTaxUSD: z.number(),
-        routingWasteUSD: z.number(),
+        optimize: z.object({ findingCount: z.number(), savingsUSD: z.number(), topFindings: z.array(z.object({ title: z.string(), impact: z.string(), savingsUSD: z.number() })) }).nullable(),
+        retryTaxUSD: z.number().nullable(),
+        routingWasteUSD: z.number().nullable(),
+        building: buildingSchema,
       },
       annotations: { title: 'CodeBurn — savings opportunities', readOnlyHint: true, openWorldHint: false, idempotentHint: true },
     },
     async ({ period, include_project_names }) => {
       try {
-        const payload = redactProjectNames(await getPayload(period, true), include_project_names)
+        const answer = await payloadOrBuilding(period, true)
+        if ('building' in answer) {
+          return {
+            content: [{ type: 'text' as const, text: buildingText(answer.building) }],
+            structuredContent: { period, optimize: null, retryTaxUSD: null, routingWasteUSD: null, building: answer.building },
+          }
+        }
+        const payload = redactProjectNames(answer.payload, include_project_names)
         const c = payload.current
         return {
           content: [{ type: 'text' as const, text: renderSavingsTable(payload) }],
