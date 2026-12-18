@@ -69,8 +69,10 @@ it('resumes a builder killed mid-build to the notebook an uninterrupted build ma
   const deadline = Date.now() + 90_000
   while (stored() < 10 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
   process.kill(child.pid!, 'SIGKILL')
-  const [, signal] = await exit
-  expect(signal).toBe('SIGKILL')
+  const [code, signal] = await exit
+  // Windows has no signals: the kill is TerminateProcess with exit code 1, and the exit reports no signal.
+  if (process.platform === 'win32') expect([code, signal]).toEqual([1, null])
+  else expect(signal).toBe('SIGKILL')
   const left = stored()
   // Killed with some logs committed and others still to read.
   expect(left).toBeGreaterThanOrEqual(10)
