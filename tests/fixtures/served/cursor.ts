@@ -1,12 +1,12 @@
 import { mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
+import { getEditorDataDir } from '../../../src/editor-data-dir.js'
 import type { ServedFixture } from './index.js'
 
 const fixture: ServedFixture = home => {
-  const base = process.platform === 'darwin' ? join(home, 'Library', 'Application Support')
-    : process.platform === 'win32' ? join(home, 'AppData', 'Roaming') : join(home, '.config')
-  const dbPath = join(base, 'Cursor', 'User', 'globalStorage', 'state.vscdb')
+  // Where the reader looks: APPDATA or XDG_CONFIG_HOME, when the test environment sets them, before the home folder.
+  const dbPath = join(getEditorDataDir('Cursor', home, process.platform), 'User', 'globalStorage', 'state.vscdb')
   mkdirSync(dirname(dbPath), { recursive: true })
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
   const db = new DatabaseSync(dbPath)
