@@ -6,7 +6,7 @@ import { buildArchive } from '../src/archive/build.js'
 import { compress, compression } from '../src/archive/codec.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
 import { planFiles, validFileCursor } from '../src/archive/plan.js'
-import { dayCoverage, readRanges } from '../src/archive/coverage.js'
+import { readRanges } from '../src/archive/coverage.js'
 import { days, show } from '../src/archive/queries.js'
 import { verify } from '../src/archive/verify.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
@@ -161,21 +161,25 @@ it('keeps a copied stream uncounted after a correction in the same initial build
   expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
 })
 
-it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a log that exists but is denied is recorded as failed coverage, so the period is not complete', async () => {
+// The session path skips a log it may not read and answers, its history counted complete: the notebook skips it the
+// same way, and reads it once it may.
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a log that exists but is denied adds nothing and no coverage entry, and is read once allowed', async () => {
   const path = file('denied')
   writeFileSync(path, jsonl(prompt('p'), reply('m', 10)))
   chmodSync(path, 0)
   try {
     const plan = await planFiles.call(split(path, 1), new Map())
-    expect([...plan.pending.get(path) ? [plan.pending.get(path)!.reason] : []]).toEqual(['failed'])
+    expect(plan.pending.size).toBe(0)
     expect(plan.errors).toEqual([])
-    await buildArchive(Infinity, split(path, 1))
-    const ranges = readSnapshot(archivePath(), db => readRanges(db, 'split'))
-    expect(ranges.map(range => range.reason)).toEqual(['failed'])
-    expect(dayCoverage(ranges, '2026-04-10', true).comparable).toBe(false)
+    expect((await buildArchive(Infinity, split(path, 1))).complete).toBe(true)
+    expect(readSnapshot(archivePath(), db => readRanges(db, 'split'))).toEqual([])
   } finally {
     chmodSync(path, 0o600)
   }
+  const stored = () => readSnapshot(archivePath(), db => db.prepare("SELECT path FROM sources WHERE provider='split'").all().map(row => row.path))
+  expect(stored()).toEqual([])
+  await buildArchive(Infinity, split(path, 1))
+  expect(stored()).toEqual([path])
 })
 
 it('a log that vanished adds nothing and no coverage entry', async () => {
