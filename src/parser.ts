@@ -7863,7 +7863,8 @@ async function prepareArchiveRead(claude: boolean | string = true): Promise<(Arc
   const { openArchiveStatus } = await import('./archive/status.js')
   const result = await openArchiveStatus([...paths], true, stat, typeof claude === 'string' ? (await import('./archive/adapter.js')).getAdapter(claude) : undefined)
   // Only a sweep every folder of which sits under an armed root can be vouched for.
-  archiveSweep = gate && dirs.every(dir => sweepCovers(gate, dir.path)) && stats.size === paths.size
+  // A read scoped to another tool lists no Claude folder; its empty listing must not stand for the next Claude read.
+  archiveSweep = claude === true && gate && dirs.every(dir => sweepCovers(gate, dir.path)) && stats.size === paths.size
     ? { at: quiet ? held.at : sweptAt, oldest: reuse ? reuse.oldest : sweptAt, discovery, listings, stats }
     : null
   if ('reason' in result) return { reason: result.reason! }
