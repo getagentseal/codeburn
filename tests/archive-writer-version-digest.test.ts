@@ -1,0 +1,60 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { adapters } from '../src/archive/adapter.js'
+import { WRITER_VERSION } from '../src/archive/database.js'
+import { SCHEMA_VERSION } from '../src/archive/schema.js'
+
+// The code whose output the notebook stores: frame bytes, the filter and its redactor, the translator and the facts
+// it indexes, the status projection, the served tools' records, coverage cursors and what a derivation depends on.
+// An older CodeBurn reads and writes a notebook only while WRITER_VERSION is not above its own, so a change here that
+// an older one would store or read differently must add one to WRITER_VERSION (src/archive/database.ts). A change
+// that stores the same bytes (a speed or comment change, shown by the notebook equality tests) may add its digest to
+// the current version's list instead.
+const STORED = [
+  'src/archive/schema.ts', 'src/archive/frame-file.ts', 'src/archive/codec.ts', 'src/archive/filter.ts', 'src/archive/secrets.ts',
+  'src/archive/translate.ts', 'src/archive/indexer.ts', 'src/archive/commit-sql.ts', 'src/archive/derive.ts',
+  'src/archive/projection.ts', 'src/archive/status-derive.ts', 'src/archive/tool-status.ts', 'src/archive/served.ts',
+  'src/archive/coverage.ts',
+]
+// From writer.ts only what a derivation is keyed on: the rest of it is how a step runs.
+const DECLARATIONS = [{ file: 'src/archive/writer.ts', names: ['export function derivationParts'] }]
+
+/// Per writer version: the schema, each filter and translator version (`filter/translator`, Claude's and the served
+/// tools'), and the digests of the stored-shape code that version stores under.
+const PINNED: Record<number, { schema: number; versions: Record<string, string[]>; digests: string[] }> = {
+  1: {
+    schema: 22,
+    versions: { claude: ['12/7'], served: ['5/2'] },
+    digests: ['0df839ad2ee957af8700ca3a1a38a1310f26d8423befd416b87b4e02a8e235be'],
+  },
+}
+
+function declaration(source: string, name: string): string {
+  const start = source.indexOf(name)
+  if (start === -1) throw new Error(`${name} not found`)
+  const end = source.indexOf('\n}', start)
+  return source.slice(start, end + 2)
+}
+
+function digest() {
+  const hash = createHash('sha256')
+  const read = (file: string) => readFileSync(join(__dirname, '..', file), 'utf-8').replace(/\r\n/g, '\n')
+  for (const file of STORED) hash.update(file).update('\0').update(read(file)).update('\0')
+  for (const { file, names } of DECLARATIONS) for (const name of names) hash.update(declaration(read(file), name)).update('\0')
+  return hash.digest('hex')
+}
+
+describe('WRITER_VERSION', () => {
+  it('is raised whenever the stored shape changes', () => {
+    const pinned = PINNED[WRITER_VERSION]
+    const of = (claude: boolean) => [...new Set(adapters.filter(adapter => (adapter.provider === 'claude') === claude)
+      .map(adapter => `${adapter.filterVersion}/${adapter.translatorVersion}`))].sort()
+    const versions = { claude: of(true), served: of(false) }
+    const why = 'the notebook\'s stored shape changed: raise WRITER_VERSION in src/archive/database.ts and record it here (see the comment above STORED)'
+    expect({ schema: SCHEMA_VERSION, versions }, why).toEqual({ schema: pinned?.schema, versions: pinned?.versions })
+    const now = digest()
+    expect(pinned?.digests, `${why}; digest ${now}`).toContain(now)
+  })
+})
