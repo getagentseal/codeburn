@@ -14,7 +14,10 @@ afterEach(async () => {
 })
 
 let stamp = Date.now() - 60_000
-async function refresh(data: Record<string, unknown> = {}) {
+// A list that brings back the same prices changes nothing; one model's new price is a price change.
+const changed = { 'gpt-4o': { inputCostPerToken: 1e-5, outputCostPerToken: 4e-5, cacheWriteCostPerToken: 0, cacheReadCostPerToken: 5e-6,
+  webSearchCostPerRequest: 0, fastMultiplier: 1 } }
+async function refresh(data: Record<string, unknown> = changed) {
   mkdirSync(getCodeburnCacheDir(), { recursive: true })
   writeFileSync(join(getCodeburnCacheDir(), 'litellm-pricing.json'), JSON.stringify({ version: CACHE_SCHEMA_VERSION, timestamp: stamp++, data, tiered: {} }))
   await loadPricing()

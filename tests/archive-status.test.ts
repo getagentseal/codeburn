@@ -7,7 +7,7 @@ import { decompress } from '../src/archive/codec.js'
 import { archivePath, openSqlite, openWriter, readSnapshot } from '../src/archive/database.js'
 import { openArchiveStatus, readArchiveStatus } from '../src/archive/status.js'
 import { scanTranscript, TAIL_BYTES } from '../src/live-sessions.js'
-import { CACHE_SCHEMA_VERSION, getPricingGenerationKey, loadPricing } from '../src/models.js'
+import { CACHE_SCHEMA_VERSION, getPricingContentKey, getPricingGenerationKey, loadPricing } from '../src/models.js'
 import { currentArchiveDays, parseAllSessions, parseClaudeFileFull, withArchiveRead } from '../src/parser.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
 
@@ -210,16 +210,24 @@ it('finishes an unread current-day suffix after the writer left a partial line',
   expect(await readArchiveStatus([file()])).toHaveProperty('version')
 })
 
-it('reprices a bundled-price archive with a locally cached pricing generation', async () => {
+it('reprices a bundled-price archive with a locally cached price list that changed a price', async () => {
   writeFileSync(file(), jsonl(prompt('a'), reply('a')))
   await buildArchive()
   const path = join(process.env.CODEBURN_CACHE_DIR!, 'litellm-pricing.json')
+  // The same prices fetched again leave the archive answering.
+  writeFileSync(path, JSON.stringify({ version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: {} }))
+  await loadPricing()
+  expect(getPricingGenerationKey()).not.toBe(getPricingGenerationKey('bundled'))
+  const same = await openArchiveStatus([file()])
+  if ('reason' in same) throw new Error(same.reason)
+  same.close()
   writeFileSync(path, JSON.stringify({
-    version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: {},
+    version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: { 'claude-sonnet-4-5': { inputCostPerToken: 6e-6, outputCostPerToken: 3e-5,
+      cacheWriteCostPerToken: 7.5e-6, cacheReadCostPerToken: 6e-7, webSearchCostPerRequest: 0.01, fastMultiplier: 1, cacheWriteCostIsExplicit: true } },
   }))
   try {
     await loadPricing()
-    expect(getPricingGenerationKey()).not.toBe(getPricingGenerationKey('bundled'))
+    expect(getPricingContentKey()).not.toBe(getPricingContentKey('bundled'))
     expect(await readArchiveStatus([file()])).toHaveProperty('version')
     expect(await openArchiveStatus([file()])).toEqual({ reason: 'stale-derivation' })
     expect((await buildArchive()).bytesRead).toBe(0)

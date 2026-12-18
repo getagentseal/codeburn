@@ -182,8 +182,10 @@ it.each(['off', 'old schema', 'stale key', 'new prices'])(
     const build = () => expect(archive('build', '--provider', 'claude').complete).toBe(true)
     build()
     if (mode === 'new prices') {
+      // A fetched list that changed the fixture model's price; the same prices fetched again change nothing.
       writeFileSync(join(process.env.CODEBURN_CACHE_DIR!, 'litellm-pricing.json'), JSON.stringify({
-        version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: {},
+        version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: { 'claude-sonnet-4-5': { inputCostPerToken: 6e-6, outputCostPerToken: 3e-5,
+          cacheWriteCostPerToken: 7.5e-6, cacheReadCostPerToken: 6e-7, webSearchCostPerRequest: 0.01, fastMultiplier: 1, cacheWriteCostIsExplicit: true } },
       }))
     } else if (mode !== 'off') {
       const db = openSqlite(archivePath(), false)
