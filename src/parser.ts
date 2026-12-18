@@ -8154,6 +8154,15 @@ export async function isCompleteSessionSnapshotAvailable(dateRange: DateRange, p
   return canServeCompleteSnapshot(diskCache, providerFilter, dateRange.start.getTime())
 }
 
+async function toolHoldsNothing(name: string): Promise<boolean> {
+  const provider = await getProvider(name)
+  if (!provider || (await safeDiscoverSessions(provider)).length) return false
+  const { storedProviders } = await import('./archive/build.js')
+  const stored = storedProviders()
+  if (!stored || stored.has(name)) return false
+  return !hasCachedEntries(await loadCache(undefined, false, name), name)
+}
+
 async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
   // Anchor freshness before any config, cache, or session input is read. A
   // watched-root event that lands while this parse is in flight must remain
@@ -8181,6 +8190,8 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   // can; only a feed for a step or a live tool reads the old way.
   if (archiveOnly() && !oldPathPurpose()) {
     const tool = providerFilter && providerFilter !== 'all' && providerFilter !== 'claude' && ARCHIVED_TOOLS.has(providerFilter) ? providerFilter : undefined
+    // A tool with no logs here, nothing stored and no stored sessions has nothing to answer from, as in the old way.
+    if (tool && await toolHoldsNothing(tool)) return []
     const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter), false, true, tool ?? true),
       tool ? (reason, progress) => stepArchive(reason, progress, tool) : undefined)
     await rescueGoneTools(read.toolPaths)

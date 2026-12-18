@@ -33,7 +33,7 @@ export async function buildArchivedTools(maxSeconds = Infinity, background = fal
 }
 
 /// The tools the archive holds sources for, or undefined when it cannot say.
-function storedProviders(): Set<string> | undefined {
+export function storedProviders(): Set<string> | undefined {
   const path = archivePath()
   if (!existsSync(path)) return new Set()
   try {
