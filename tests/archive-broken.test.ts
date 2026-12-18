@@ -166,7 +166,9 @@ it.each(Object.keys(breaks))('answers from the old path over %s, then sets it as
   expect(command.status, command.stderr).toBe(0)
   expect(command.stderr).toContain(reason)
   expect(command.stderr + command.stdout).not.toContain(process.env.HOME!)
-  expect(asideFolders()).toHaveLength(2)
+  // Only the newest copy is kept.
+  expect(asideFolders()).toHaveLength(1)
+  expect(asideFolders()).not.toContain(aside)
   expectClean(dirname(file()))
 }, 200_000)
 

@@ -367,8 +367,7 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
     let reclaiming = drop.size > 0 && reclaim >= minimum
     // The kept frames go to a new file beside the old one: without room for it the files stay as they are.
     const need = before.frames - (reclaiming ? reclaim : 0) + COMPACT_MARGIN
-    const room = (reclaiming || redo.size > 0) && freeBytes(path) >= need
-    if ((reclaiming || redo.size > 0) && !room) {
+    if ((reclaiming || redo.size > 0) && freeBytes(path) < need) {
       skipped.push(`no room for the new frame file: ${Math.ceil(need / MiB)} MiB needed`)
       reclaiming = false
       redo.clear()
