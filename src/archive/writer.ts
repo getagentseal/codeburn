@@ -395,7 +395,8 @@ export class ArchiveWriter {
       WHERE provider=$provider`).run({
       provider: this.adapter.provider, started: this.stepStartedAt, completed: new Date().toISOString(),
     })
-    commitWriter(this.db)
+    timeSync(`finish.commit.${this.adapter.provider}`, () => commitWriter(this.db))
+    markMemory(`after-commit.${this.adapter.provider}`)
     return gone
   }
 
