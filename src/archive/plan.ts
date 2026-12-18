@@ -114,14 +114,11 @@ export async function planFiles(this: JsonlAdapter, sources: ReadonlyMap<string,
       })
       changed.push(source)
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      // A vanished or dangling log adds nothing, as on the session path. A log that exists but is locked
-      // or denied is skipped unread, so it is recorded as a failed range and the period is not complete.
-      if (unreadableSource(error) && code !== 'EACCES' && code !== 'EPERM') continue
+      if (unreadableSource(error)) continue
       const previous = sources.get(path) && parseCursor(sources.get(path)!.cursor)
       pending.set(path, { affectedFrom: previous?.lastStoredAt ? dateOf(previous.lastStoredAt) : null,
         affectedThrough: null, reason: 'failed' })
-      if (!unreadableSource(error)) errors.push((error as Error).message)
+      errors.push((error as Error).message)
     }
   }
   // Sources written by an older filter are read again last, newest first, so a time limit keeps new data and recent days.

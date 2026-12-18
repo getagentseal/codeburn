@@ -100,7 +100,7 @@ export type Day = {
 }
 
 export const ARCHIVE_APPLICATION_ID = 0x43424152
-export const SCHEMA_VERSION = 21
+export const SCHEMA_VERSION = 22
 
 export const detailColumns = {
   git_ops: 'kind TEXT, action TEXT, host TEXT, repository TEXT, pr_number INTEGER, branch TEXT',
@@ -360,6 +360,12 @@ export const migrateV21 = `
   PRAGMA user_version = 21;
 `
 
+/** A turn asked on one day whose calls all land on another keeps the day it was asked beside its day facts; older
+ *  status tables are dropped and refilled from the stored frames. */
+export const migrateV22 = `
+  PRAGMA user_version = 22;
+`
+
 /// Indexes for the lookups every step makes, so a step on an archive the OS has not cached reads a few
 /// pages instead of whole tables. An archive written before them gets them when a step opens it.
 export const stepIndexes = `
@@ -474,5 +480,6 @@ export const schema = `
   ${migrateV19}
   ${migrateV20}
   ${migrateV21}
+  ${migrateV22}
   ${stepIndexes}
 `

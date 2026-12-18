@@ -7,7 +7,7 @@ import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameReader, frameGeneration, FrameWriter } from './frame-file.js'
 import { NewerNotebookError } from './only.js'
-import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, migrateV16, migrateV18, migrateV19, migrateV20, migrateV21, statusTables, SCHEMA_VERSION, schema, stepIndexes, tablesBefore, type FrameRow } from './schema.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, migrateV16, migrateV18, migrateV19, migrateV20, migrateV21, migrateV22, statusTables, SCHEMA_VERSION, schema, stepIndexes, tablesBefore, type FrameRow } from './schema.js'
 
 /// This CodeBurn's place in the order of notebook writers. Add one in every release that changes what a
 /// build stores or derives (the schema, any filter or translator version, the status projection, the
@@ -191,7 +191,7 @@ export function openWriter(path: string, foreignKeys = true, waitMs = WRITER_WAI
         if (!has('git_ops')) db.exec(migrateV9)
         if (!has('accounts')) db.exec(migrateV10)
         if (!has('frames', 'status')) db.exec(migrateV11)
-        if (version < 19) {
+        if (version < 22) {
           // Only the status projection changed. Keep the translated facts and immutable frame inputs.
           for (const table of statusTables) db.exec(`DROP TABLE IF EXISTS ${table}`)
           db.exec(migrateV13)
@@ -201,6 +201,7 @@ export function openWriter(path: string, foreignKeys = true, waitMs = WRITER_WAI
         db.exec(migrateV19)
         db.exec(migrateV20)
         db.exec(migrateV21)
+        db.exec(migrateV22)
       }
       db.exec(stepIndexes)
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
