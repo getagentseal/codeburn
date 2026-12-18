@@ -38,14 +38,20 @@ describe('notebook-only while a log is being written', () => {
     await payload('today')
     delete process.env.CODEBURN_ARCHIVE
     // A writer that adds a prompt and a reply every few milliseconds, like a live Claude Code session.
+    // The lines go through a file: a 150 KB argument is past what Linux and Windows let a spawn pass.
+    const templates = join(process.env.HOME!, 'writer-lines.json')
+    writeFileSync(templates, JSON.stringify([
+      JSON.stringify({ ...prompt('ID', at(0, 0, 3)), message: { role: 'user', content: 'x'.repeat(150_000) } }) + '\n',
+      JSON.stringify(reply('ID', 20, at(0, 0, 4))) + '\n',
+    ]))
     const writer = spawn(process.execPath, ['-e', `
-      const { appendFileSync } = require('node:fs')
-      const [path, p, r] = process.argv.slice(1)
+      const { appendFileSync, readFileSync } = require('node:fs')
+      const [path, templates] = process.argv.slice(1)
+      const [p, r] = JSON.parse(readFileSync(templates, 'utf8'))
       for (let i = 0; ; i++) {
         appendFileSync(path, p.replace('ID', 'wp' + i) + r.replace('ID', 'wr' + i))
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1)
-      }`, log,
-      JSON.stringify({ ...prompt('ID', at(0, 0, 3)), message: { role: 'user', content: 'x'.repeat(150_000) } }) + '\n', JSON.stringify(reply('ID', 20, at(0, 0, 4))) + '\n'], { stdio: 'ignore' })
+      }`, log, templates], { stdio: 'ignore' })
     try {
       await new Promise(resolve => setTimeout(resolve, 300))
       process.env.CODEBURN_ARCHIVE = 'only'
