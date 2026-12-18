@@ -599,6 +599,7 @@ function setPricingCache(pricing: Map<string, ModelCosts>, tiered: Map<string, M
   knownNamespaces = null
   shortNameMemo.clear()
   priceMemo.clear()
+  pricingContentDigest = null
 }
 
 export function applyPricingConfig(config: CodeburnConfig): void {
@@ -666,6 +667,27 @@ function getBundledPricingDigest(): string {
 export function getPricingGenerationKey(source: 'active' | 'bundled' = 'active'): string {
   const generation = source === 'active' ? livePricingTimestamp : null
   return `${CACHE_SCHEMA_VERSION}:${generation ?? 'bundled'}:${getBundledPricingDigest()}`
+}
+
+function pricingTablesDigest(pricing: Map<string, ModelCosts>, fallback: Map<string, ModelCosts>): string {
+  // Insertion order is kept: prefix matching breaks ties between equal-length keys by it.
+  return createHash('sha256')
+    .update(String(CACHE_SCHEMA_VERSION))
+    .update(JSON.stringify([...pricing]))
+    .update(JSON.stringify([...fallback]))
+    .digest('hex')
+}
+
+let pricingContentDigest: string | null = null
+let bundledContentDigest: string | null = null
+
+/// Like getPricingGenerationKey, but from the price tables themselves: a fetch that brings back the same prices
+/// gives the same key, so whatever was priced with them needs nothing done again.
+export function getPricingContentKey(source: 'active' | 'bundled' = 'active'): string {
+  if (source === 'bundled') {
+    return bundledContentDigest ??= pricingTablesDigest(applyBuiltinPriceOverrides(loadSnapshot()), bundledFallbackCosts)
+  }
+  return pricingContentDigest ??= pricingTablesDigest(pricingCache, fallbackCosts)
 }
 
 // Known model name variants that providers emit but LiteLLM/fallback don't index under.
@@ -2380,6 +2402,7 @@ export function snapshotPricingState(): PricingSnapshot {
 export function restorePricingState(snapshot: PricingSnapshot): void {
   pricingCache = snapshot.pricing
   if (snapshot.fallback) fallbackCosts = snapshot.fallback
+  pricingContentDigest = null
   sortedPricingKeys = null
   lowercasePricingIndex = null
   knownNamespaces = null

@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { currentTzKey } from '../daily-cache.js'
 import {
   getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash,
-  getPriceOverridesConfigHash, getPricingGenerationKey, getProxyPathsConfigHash,
+  getPriceOverridesConfigHash, getPricingContentKey, getProxyPathsConfigHash,
 } from '../models.js'
 import { commitWriter, openWriter, rows } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
@@ -22,7 +22,7 @@ import { computeEnvFingerprint } from '../session-cache.js'
 import { repriceCalls, unpriceableCalls, writtenCalls } from './reprice.js'
 
 /** What a derivation depends on. Index 4 is the price data; every other part changes facts. */
-export function derivationParts(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingGenerationKey()) {
+export function derivationParts(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingContentKey()) {
   return [
     adapter.provider, adapter.filterVersion, adapter.translatorVersion,
     currentTzKey(), pricing, getPriceOverridesConfigHash(), getModelAliasesConfigHash(),
@@ -34,7 +34,7 @@ export function derivationParts(adapter: ArchiveAdapter = defaultAdapter, pricin
 }
 const PRICES = 4
 
-export function derivationKey(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingGenerationKey()) {
+export function derivationKey(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingContentKey()) {
   return hash('sha256', JSON.stringify(derivationParts(adapter, pricing)))
 }
 

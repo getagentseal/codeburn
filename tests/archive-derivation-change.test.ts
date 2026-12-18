@@ -123,6 +123,20 @@ it('answers every poll through the rebuilds after a price change and then a filt
   expect(refiltered.sourcesReread).toBe(refiltered.filesRead)
 }, 120_000)
 
+/** The live price list now charges twice as much for the fixture's Claude models. */
+const doubled = {
+  'claude-sonnet-4-5': { inputCostPerToken: 6e-6, outputCostPerToken: 3e-5, cacheWriteCostPerToken: 7.5e-6, cacheReadCostPerToken: 6e-7,
+    webSearchCostPerRequest: 0.01, fastMultiplier: 1, cacheWriteCostIsExplicit: true },
+  'claude-opus-4-5': { inputCostPerToken: 1e-5, outputCostPerToken: 5e-5, cacheWriteCostPerToken: 1.25e-5, cacheReadCostPerToken: 1e-6,
+    webSearchCostPerRequest: 0.02, fastMultiplier: 1, cacheWriteCostIsExplicit: true },
+}
+
+/** A price refresh: the daily fetch writes the list with a new fetch time. */
+async function refreshPrices(data: object) {
+  writeFileSync(join(getCodeburnCacheDir(), 'litellm-pricing.json'), JSON.stringify({ version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data }))
+  await loadPricing()
+}
+
 /** Every row of every table that holds a cost or a cost sum. */
 function costRows() {
   return readSnapshot(archivePath(), db => Object.fromEntries(['calls', 'days', 'status_turns', 'status_sessions', 'status_days'].map(table => [table,
@@ -155,14 +169,7 @@ it('reprices from stored token counts when only prices change, equal to a fresh 
   expect(storedCallCost(advisor as never)).not.toBe(advisor.cost)
   const before = costRows()
   const parts = derivationParts()
-  // A price refresh: the live price list now charges twice as much for the fixture's Claude model.
-  writeFileSync(join(getCodeburnCacheDir(), 'litellm-pricing.json'), JSON.stringify({ version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: {
-    'claude-sonnet-4-5': { inputCostPerToken: 6e-6, outputCostPerToken: 3e-5, cacheWriteCostPerToken: 7.5e-6, cacheReadCostPerToken: 6e-7,
-      webSearchCostPerRequest: 0.01, fastMultiplier: 1, cacheWriteCostIsExplicit: true },
-    'claude-opus-4-5': { inputCostPerToken: 1e-5, outputCostPerToken: 5e-5, cacheWriteCostPerToken: 1.25e-5, cacheReadCostPerToken: 1e-6,
-      webSearchCostPerRequest: 0.02, fastMultiplier: 1, cacheWriteCostIsExplicit: true },
-  } }))
-  await loadPricing()
+  await refreshPrices(doubled)
   expect(derivationParts().map((part, index) => part === parts[index])).toEqual(parts.map((_, index) => index !== 4))
 
   const repriced = await buildArchive()
@@ -190,8 +197,7 @@ it('derives every fact again on a price change when a stored call does not price
   await buildArchive()
   expect(readSnapshot(archivePath(), db => db.prepare("SELECT unpriceable_calls AS n FROM state WHERE provider='claude'").get()!.n)).toBe(1)
 
-  writeFileSync(join(getCodeburnCacheDir(), 'litellm-pricing.json'), JSON.stringify({ version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: {} }))
-  await loadPricing()
+  await refreshPrices(doubled)
   const rebuilt = await buildArchive()
   expect(rebuilt).not.toHaveProperty('repriced')
   expect(rebuilt.rowsWritten.calls).toBeGreaterThan(0)
@@ -206,8 +212,7 @@ it('leaves the key unset when a call no longer prices during a price change, so 
     const columns = db.prepare("SELECT group_concat(name) AS names FROM pragma_table_info('calls')").get()!.names
     db.exec(`INSERT INTO calls (${columns}) SELECT ${columns} FROM calls WHERE rowid=(SELECT min(rowid) FROM calls WHERE provider='claude')`)
   } finally { db.close() }
-  writeFileSync(join(getCodeburnCacheDir(), 'litellm-pricing.json'), JSON.stringify({ version: CACHE_SCHEMA_VERSION, timestamp: Date.now(), data: {} }))
-  await loadPricing()
+  await refreshPrices(doubled)
   expect(await buildArchive()).toMatchObject({ repriced: true })
   expect(readSnapshot(archivePath(), db => db.prepare("SELECT derivation_key AS key FROM state WHERE provider='claude'").get()!.key)).toBeNull()
   const next = await buildArchive()

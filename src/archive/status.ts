@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, statSync, type Stats } from 'node:fs
 import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { toDateString } from '../daily-cache.js'
-import { getPricingGenerationKey } from '../models.js'
+import { getPricingContentKey } from '../models.js'
 import { MAX_STREAM_SESSION_FILE_BYTES } from '../fs-utils.js'
 import { addLiveLine, type LivePrefixes, type TranscriptTail } from '../live-sessions.js'
 import {
@@ -121,7 +121,7 @@ export function archiveReadiness(db: DatabaseSync, pricing = false, adapter: Arc
   if (!state) return { reason: 'archive-incomplete' }
   const today = dateOf(Date.now())!
   if (state.boundary.movingFromDay !== today) return { reason: 'moving-day' }
-  if (state.key !== derivationKey(adapter) && (pricing || state.key !== derivationKey(adapter, getPricingGenerationKey('bundled')))) {
+  if (state.key !== derivationKey(adapter) && (pricing || state.key !== derivationKey(adapter, getPricingContentKey('bundled')))) {
     return { reason: 'stale-derivation' }
   }
   const ranges = readRanges(db, provider)
