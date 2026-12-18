@@ -25,6 +25,12 @@ export function dateOf(value: string | number | null | undefined): string | null
   return Number.isFinite(time) ? toDateString(new Date(time)) : null
 }
 
+/// A read declared to need only the days from a given date on was asked for an earlier day.
+export class OutsideDeclaredDays extends Error {
+  readonly reason = 'archive-incomplete'
+  constructor() { super('archive-incomplete') }
+}
+
 export type Coverage = {
   affectedFrom: string | null
   affectedThrough: string | null

@@ -11,7 +11,7 @@ import {
 import { computeEnvFingerprint, type CachedTurn, type FileFingerprint, type SessionCache } from '../session-cache.js'
 import { archiveChangeNumber, sourceFingerprint } from '../shadow/memo.js'
 import type { ClassifiedTurn, DateRange, JournalEntry } from '../types.js'
-import { dateOf, parseCursor, readRanges, type Cursor } from './coverage.js'
+import { dateOf, OutsideDeclaredDays, parseCursor, readRanges, type Coverage, type Cursor } from './coverage.js'
 import { archivePath, openSnapshot, readSnapshot, rows } from './database.js'
 import { unreadableSource } from './plan.js'
 import { StatusInputs } from './projection.js'
@@ -113,7 +113,9 @@ function details(db: DatabaseSync, active: Map<number, Source>, keys: Map<number
   return { files, derived, context }
 }
 
-export function archiveReadiness(db: DatabaseSync, pricing = false, adapter: ArchiveAdapter = defaultAdapter): { version: string; today: string } | { reason: string } {
+/// A read that needs only the days from `from` (a local date) on answers once no coverage range touches those days;
+/// '' needs every day. A range left by today's tail of a log the read parses itself never blocks.
+export function archiveReadiness(db: DatabaseSync, pricing = false, adapter: ArchiveAdapter = defaultAdapter, from = ''): { version: string; today: string } | { reason: string } {
   const { provider } = adapter
   const state = readStep(db, provider)
   if (!state) return { reason: 'archive-incomplete' }
@@ -123,7 +125,9 @@ export function archiveReadiness(db: DatabaseSync, pricing = false, adapter: Arc
     return { reason: 'stale-derivation' }
   }
   const ranges = readRanges(db, provider)
-  if ((!state.complete && !ranges.length) || ranges.some(range => range.reason !== 'unread' || range.affectedFrom !== today)) {
+  const blocks = (range: Coverage) => !(range.reason === 'unread' && range.affectedFrom === today)
+    && (!range.affectedThrough || range.affectedThrough >= from)
+  if ((!state.complete && !ranges.length) || ranges.some(blocks)) {
     return { reason: 'archive-incomplete' }
   }
   return { version: state.key, today }
@@ -247,8 +251,8 @@ async function agentType(path: string, folderTime: (folder: string) => number) {
 
 export type StatOf = (path: string) => Pick<Stats, 'dev' | 'ino' | 'mtimeMs' | 'size'>
 
-async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number, stat: StatOf = statSync, ready?: ArchiveAdapter) {
-  const readiness = archiveReadiness(db, pricing, ready)
+async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number, stat: StatOf = statSync, ready?: ArchiveAdapter, from = '') {
+  const readiness = archiveReadiness(db, pricing, ready, from)
   if ('reason' in readiness) return readiness
   const { version, today } = readiness
 
@@ -302,6 +306,9 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     }
     inputs.add(path, info)
     const { dev, ino, mtimeMs, size } = info
+    // A log the notebook has not read yet, last written before the first day the read needs, holds none of
+    // those days: the old way skips it the same way.
+    if (!source && from && dateOf(mtimeMs)! < from) continue
     if (size > MAX_STREAM_SESSION_FILE_BYTES) return { reason: 'oversized-source' }
     if (cursor && (cursor.inode !== `${dev}:${ino}` || size < cursor.size || cursor.offset > cursor.size
       || (size === cursor.size && mtimeMs !== cursor.mtimeMs))) return { reason: 'source-changed' }
@@ -415,6 +422,11 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     if (source) keys.set(id, `${version}\u0000${source.key}`)
   }
   const held = (from: string, to: string) => settledSums(version, settled, from, to)
+  // A period that starts before the declared first day may lean on logs this read skipped: never a partial number.
+  const declared = (range?: DateRange) => {
+    if (from && (!range || toDateString(range.start) < from)) throw new OutsideDeclaredDays()
+    return range
+  }
   const partsOf = (only: Set<number>, from: string, to: string, bySource: boolean) => {
     const parts = new Map<string, SessionPart[]>()
     const add = (id: number, part: SessionPart, date: string) => {
@@ -440,15 +452,15 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     settledKey: (path: string) => settledPaths.get(path),
     /// Each active source's stored file facts and carry, by path.
     sources: () => new Map([...active.values()].map(source => [source.path, source])),
-    details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => details(db, active, keys, range, only, keep),
+    details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => details(db, active, keys, declared(range), only, keep),
     sessions(range?: DateRange) {
-      const { from, to } = bounds(range)
+      const { from, to } = bounds(declared(range))
       const sums = held(from, to)
       sums.parts ??= partsOf(new Set(settled.keys()), from, to, false)
       return new Map([...sums.parts, ...partsOf(hot, from, to, true)])
     },
     days(range?: DateRange) {
-      const { from, to } = bounds(range)
+      const { from, to } = bounds(declared(range))
       const sums = held(from, to)
       sums.days ??= readStatusDays(db, new Set(settled.keys()), new Map(), from, to)
       sums.merged ??= mergeStatusDays(sums.days, from, to)
@@ -483,7 +495,8 @@ export function archivedClaudeFiles(): { files: number; noTurn: string[] } {
 }
 
 /// `ready`: a read scoped to one tool answers on that tool's own step, with no Claude source in `paths`.
-export async function openArchiveStatus(paths: string[], pricing = true, stat?: StatOf, ready?: ArchiveAdapter) {
+/// `from`: the first local day the read needs; '' needs every day.
+export async function openArchiveStatus(paths: string[], pricing = true, stat?: StatOf, ready?: ArchiveAdapter, from = '') {
   const path = archivePath()
   if (!existsSync(path)) return { reason: 'archive-missing' }
   let db: DatabaseSync | undefined
@@ -491,7 +504,7 @@ export async function openArchiveStatus(paths: string[], pricing = true, stat?: 
     const before = archiveChange()
     db = openSnapshot(path, 0)
     // A concurrent commit while pinning the snapshot makes its generation ambiguous.
-    const result = await readFiles(db, paths, pricing, before === archiveChange() ? before : undefined, stat, ready)
+    const result = await readFiles(db, paths, pricing, before === archiveChange() ? before : undefined, stat, ready, from)
     if ('reason' in result) db.close()
     return result
   } catch {
