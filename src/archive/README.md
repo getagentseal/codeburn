@@ -169,8 +169,13 @@ that points at damage moves the files only after a full check confirms it.
 Moves run under `repair.lock` and move the WAL first; on Windows a reader
 still holding the database stops the move before anything moved, and the next
 step tries again. The step's result and the build status carry the reason and
-the folder name. An archive a newer CodeBurn wrote is never judged, moved or
-opened for writing. Reads of a broken archive decline and the old path answers.
+the folder name. Only the newest `broken-<time>` folder is kept: a new one
+removes the older ones this code made. An archive a newer CodeBurn wrote is
+never judged, moved or opened for writing; meeting one turns notebook-only off
+for the rest of that process, which says so once and answers the old way.
+`tests/archive-writer-version-digest.test.ts` fails when the stored-shape code
+changes without a new `WRITER_VERSION`. Reads of a broken archive decline and
+the old path answers.
 
 The earliest source in discovery order owns an ID. Missing IDs always count.
 On first import the writer tracks claims in memory. It charges 128 bytes
@@ -238,9 +243,13 @@ copied in id order to `archive.sqlite.frames.<generation + 1>`, flushed,
 and the commit that deletes the dropped rows and moves the offsets also
 switches the generation. The frame file is never changed in place, so a
 crash leaves the old or the new file complete and referenced; the next
-writer deletes the other one. There is no disk space check: a full disk or
-a read-only folder makes the step fail, the archive stays as it was, and the
-next build tries again.
+writer deletes the other one. A step starts only with 128 MiB free on the
+archive's disk, and a compaction or vacuum only with room for what it writes
+plus 64 MiB; otherwise it is skipped with the reason (`space.ts`). A step that
+still meets a full disk (ENOSPC, SQLITE_FULL) or a read-only folder fails and
+rolls back, the archive stays as it was, and the next build tries again. In
+notebook-only mode a read after such a step answers from the last commit when
+that holds what was asked, and otherwise stops with a disk-full line.
 
 Archives written while this work lived on separate branches used versions 6
 to 10 for different steps. After version 5 a build therefore adds each
