@@ -138,6 +138,8 @@ type ReadSessionLinesOptions = {
   largeLineAsBuffer?: boolean
   largeLineThresholdBytes?: number
   startByteOffset?: number
+  // Read no further than this byte (exclusive): a log that is being written is read as it was at a stat.
+  endByteOffset?: number
   // unterminatedLineEnd is set to the end of a last line that has no newline
   // yet, just before it is yielded.
   byteOffsetTracker?: { lastCompleteLineOffset: number; unterminatedLineEnd?: number }
@@ -177,7 +179,12 @@ export async function* readSessionLines(
 
   const stream = createTextReadStream(
     filePath,
-    options.startByteOffset !== undefined ? { start: options.startByteOffset } : undefined,
+    options.startByteOffset !== undefined || options.endByteOffset !== undefined
+      ? {
+        ...(options.startByteOffset !== undefined ? { start: options.startByteOffset } : {}),
+        ...(options.endByteOffset !== undefined ? { end: options.endByteOffset - 1 } : {}),
+      }
+      : undefined,
   )
   const SKIP_HEAD = 2048
   const largeLineThreshold = options.largeLineThresholdBytes ?? LARGE_STREAM_LINE_BYTES
