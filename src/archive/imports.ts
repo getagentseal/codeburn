@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
-import { dailyCachePath, toDateString, type DailyEntry } from '../daily-cache.js'
+import { currentTzKey, dailyCachePath, toDateString, type DailyEntry } from '../daily-cache.js'
 import { dateKey } from '../day-aggregator.js'
 import { rescueRoot } from '../history-rescue.js'
 import { adapters } from './adapter.js'
@@ -71,8 +71,17 @@ function savedFiles(): Saved[] {
   return files
 }
 
-function importDays(db: DatabaseSync, path: string) {
-  const cache = JSON.parse(readFileSync(path, 'utf8')) as { days?: DailyEntry[] }
+// The old way's rules for a saved daily cache: a file that does not parse, or is not a cache, serves nothing
+// and costs no earlier history (loadDailyCache falls through); a file written in another time zone is not used
+// as it stands (adoptOlderDailyCaches drops it). undefined means the file was skipped and is tried again.
+function importDays(db: DatabaseSync, path: string): number | undefined {
+  let cache: { version?: unknown; tzKey?: string; days?: DailyEntry[] }
+  try { cache = JSON.parse(readFileSync(path, 'utf8')) } catch { return undefined }
+  if (!cache || typeof cache !== 'object' || typeof cache.version !== 'number' || !Array.isArray(cache.days)) return undefined
+  if (cache.tzKey !== undefined && cache.tzKey !== currentTzKey()) {
+    db.exec('UPDATE imported_days SET stale=1')
+    return undefined
+  }
   db.exec('UPDATE imported_days SET stale=1')
   const upsert = db.prepare(`
     INSERT INTO imported_days (provider, date, calls, cost, savings, sessions, inputTokens, outputTokens,
@@ -150,8 +159,11 @@ export function importSaved(path: string) {
     for (const file of files) {
       const previous = known.get({ name: file.name })
       if (previous && Number(previous.size) === file.size && Number(previous.mtime) === file.mtime) continue
-      if (file.kind === 'daily-cache') result.daySlices += importDays(db, file.path)
-      else result.calls += importRescue(db, file.path)
+      if (file.kind === 'daily-cache') {
+        const slices = importDays(db, file.path)
+        if (slices === undefined) continue
+        result.daySlices += slices
+      } else result.calls += importRescue(db, file.path)
       mark.run({ name: file.name, kind: file.kind, size: file.size, mtime: file.mtime, at: new Date().toISOString() })
       result.files++
     }

@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'no
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { getCodeburnCacheDir } from '../src/cache-dir.js'
-import { DAILY_CACHE_VERSION, dailyCachePath, toDateString } from '../src/daily-cache.js'
+import { DAILY_CACHE_VERSION, currentTzKey, dailyCachePath, toDateString } from '../src/daily-cache.js'
 import { rescueRoot } from '../src/history-rescue.js'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
@@ -80,3 +80,30 @@ it('imports rescued calls as detail that never counts toward days', async () => 
   })
   expect(daysWithImported(archivePath(), '2000-01-01', '9999-12-31', 'codex').days).toEqual([])
 })
+
+function savedCache(extra: Record<string, unknown>) {
+  mkdirSync(getCodeburnCacheDir(), { recursive: true })
+  writeFileSync(dailyCachePath(), JSON.stringify({ version: DAILY_CACHE_VERSION, savingsConfigHash: '', lastComputedDate: null,
+    days: [day('2026-04-09', { claude: slice(2, 0.2) })], ...extra }))
+}
+
+it('does not import a saved daily cache written in another time zone', async () => {
+  writeFileSync(file(), jsonl(prompt('p'), reply('m1', 10)))
+  await buildArchive()
+  savedCache({ tzKey: 'Pacific/Kiritimati-not-this-one' })
+  expect(importSaved(archivePath())).toMatchObject({ daySlices: 0 })
+  expect(readSnapshot(archivePath(), db => db.prepare('SELECT count(*) AS n FROM imported_days WHERE stale=0').get()!.n)).toBe(0)
+  savedCache({ tzKey: currentTzKey() })
+  expect(importSaved(archivePath())).toMatchObject({ daySlices: 1 })
+})
+
+it.each([['half-written', '{"version":'], ['not a cache', '{"hello":1}'], ['an array', '[1,2]'], ['null', 'null']])(
+  'a damaged saved daily cache (%s) is skipped without failing and keeps earlier history', async (_, text) => {
+    writeFileSync(file(), jsonl(prompt('p'), reply('m1', 10)))
+    await buildArchive()
+    savedCache({})
+    expect(importSaved(archivePath())).toMatchObject({ daySlices: 1 })
+    writeFileSync(dailyCachePath(), text)
+    expect(() => importSaved(archivePath())).not.toThrow()
+    expect(readSnapshot(archivePath(), db => db.prepare('SELECT count(*) AS n FROM imported_days WHERE stale=0').get()!.n)).toBe(1)
+  })

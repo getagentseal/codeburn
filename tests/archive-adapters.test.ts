@@ -1,4 +1,4 @@
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change, type JsonlAdapter } from '../src/archive/adapter.js'
@@ -6,6 +6,7 @@ import { buildArchive } from '../src/archive/build.js'
 import { compress, compression } from '../src/archive/codec.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
 import { planFiles, validFileCursor } from '../src/archive/plan.js'
+import { dayCoverage, readRanges } from '../src/archive/coverage.js'
 import { days, show } from '../src/archive/queries.js'
 import { verify } from '../src/archive/verify.js'
 import { archiveFixture, jsonl, prompt, reply } from './fixtures/archive.js'
@@ -158,4 +159,26 @@ it('keeps a copied stream uncounted after a correction in the same initial build
   expect((await buildArchive()).rowsWritten.calls).toBe(2)
   expect(days(archivePath()).totals).toMatchObject({ calls: 1, outputTokens: 10 })
   expect(Object.values(verify(archivePath())).every(n => n === 0)).toBe(true)
+})
+
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a log that exists but is denied is recorded as failed coverage, so the period is not complete', async () => {
+  const path = file('denied')
+  writeFileSync(path, jsonl(prompt('p'), reply('m', 10)))
+  chmodSync(path, 0)
+  try {
+    const plan = await planFiles.call(split(path, 1), new Map())
+    expect([...plan.pending.get(path) ? [plan.pending.get(path)!.reason] : []]).toEqual(['failed'])
+    expect(plan.errors).toEqual([])
+    await buildArchive(Infinity, split(path, 1))
+    const ranges = readSnapshot(archivePath(), db => readRanges(db, 'split'))
+    expect(ranges.map(range => range.reason)).toEqual(['failed'])
+    expect(dayCoverage(ranges, '2026-04-10', true).comparable).toBe(false)
+  } finally {
+    chmodSync(path, 0o600)
+  }
+})
+
+it('a log that vanished adds nothing and no coverage entry', async () => {
+  const plan = await planFiles.call(split(file('absent'), 1), new Map())
+  expect(plan.pending.size).toBe(0)
 })
