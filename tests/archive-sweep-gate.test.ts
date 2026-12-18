@@ -118,3 +118,14 @@ it('sweeps everything again after an event without a path', async () => {
   const second = await read()
   expect(second.fingerprint).not.toBe(first.fingerprint)
 })
+
+it('a read scoped to another tool leaves the Claude listing as it was', async () => {
+  await built()
+  event(file())
+  await new Promise(resolve => setTimeout(resolve, 5))
+  const first = await read()
+  await withArchiveRead(async () => 0, true, true, 'codex')
+  const again = await read()
+  expect(again.fingerprint).toBe(first.fingerprint)
+  expect(again.recent.size + again.inactive.size + again.tails.size).toBe(first.recent.size + first.inactive.size + first.tails.size)
+})

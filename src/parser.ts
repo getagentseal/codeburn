@@ -1449,6 +1449,7 @@ export function compactEntry(raw: JournalEntry): JournalEntry {
     content: compactContent,
     ...(msg.id ? { id: msg.id } : {}),
     ...(estimatedOutputChars !== undefined ? { estimatedOutputChars } : {}),
+    ...(Array.isArray(msg.pinnedBashCommands) ? { pinnedBashCommands: msg.pinnedBashCommands } : {}),
   }
 
   return entry
@@ -1488,6 +1489,11 @@ function extractSubagentTypes(content: ContentBlock[]): string[] {
 
 export function extractCoreTools(tools: string[]): string[] {
   return tools.filter(t => !t.startsWith('mcp__'))
+}
+
+export function bashCommandsOfEntry(entry: unknown): string[] {
+  const message = (entry as JournalEntry | undefined)?.message as AssistantMessageContent | undefined
+  return message ? extractBashCommandsFromContent(normalizeContentBlocks(message.content)) : []
 }
 
 function extractBashCommandsFromContent(content: ContentBlock[]): string[] {
@@ -1783,7 +1789,7 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
     'claude',
   )
 
-  const bashCmds = extractBashCommandsFromContent(contentBlocks)
+  const bashCmds = msg.pinnedBashCommands ?? extractBashCommandsFromContent(contentBlocks)
 
   // Subagent-spawn `tool_use` ids in this message (`Agent`/`Task` blocks). Kept so
   // groupIntoTurns can attach them to the turn and by-PR attribution can fold each
@@ -7857,7 +7863,8 @@ async function prepareArchiveRead(claude: boolean | string = true): Promise<(Arc
   const { openArchiveStatus } = await import('./archive/status.js')
   const result = await openArchiveStatus([...paths], true, stat, typeof claude === 'string' ? (await import('./archive/adapter.js')).getAdapter(claude) : undefined)
   // Only a sweep every folder of which sits under an armed root can be vouched for.
-  archiveSweep = gate && dirs.every(dir => sweepCovers(gate, dir.path)) && stats.size === paths.size
+  // A read scoped to another tool lists no Claude folder; its empty listing must not stand for the next Claude read.
+  archiveSweep = claude === true && gate && dirs.every(dir => sweepCovers(gate, dir.path)) && stats.size === paths.size
     ? { at: quiet ? held.at : sweptAt, oldest: reuse ? reuse.oldest : sweptAt, discovery, listings, stats }
     : null
   if ('reason' in result) return { reason: result.reason! }
@@ -8148,6 +8155,15 @@ export async function isCompleteSessionSnapshotAvailable(dateRange: DateRange, p
   return canServeCompleteSnapshot(diskCache, providerFilter, dateRange.start.getTime())
 }
 
+async function toolHoldsNothing(name: string): Promise<boolean> {
+  const provider = await getProvider(name)
+  if (!provider || (await safeDiscoverSessions(provider)).length) return false
+  const { storedProviders } = await import('./archive/build.js')
+  const stored = storedProviders()
+  if (!stored || stored.has(name)) return false
+  return !hasCachedEntries(await loadCache(undefined, false, name), name)
+}
+
 async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
   // Anchor freshness before any config, cache, or session input is read. A
   // watched-root event that lands while this parse is in flight must remain
@@ -8175,6 +8191,8 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   // can; only a feed for a step or a live tool reads the old way.
   if (archiveOnly() && !oldPathPurpose()) {
     const tool = providerFilter && providerFilter !== 'all' && providerFilter !== 'claude' && ARCHIVED_TOOLS.has(providerFilter) ? providerFilter : undefined
+    // A tool with no logs here, nothing stored and no stored sessions has nothing to answer from, as in the old way.
+    if (tool && await toolHoldsNothing(tool)) return []
     const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter), false, true, tool ?? true),
       tool ? (reason, progress) => stepArchive(reason, progress, tool) : undefined)
     await rescueGoneTools(read.toolPaths)

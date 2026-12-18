@@ -1,11 +1,11 @@
 import { hash } from 'node:crypto'
-import { compactEntry, parseJsonlLine } from '../parser.js'
+import { bashCommandsOfEntry, compactEntry, parseJsonlLine } from '../parser.js'
 import type { AssistantMessageContent, JournalEntry } from '../types.js'
 import { redact, redactEmails } from './secrets.js'
 import { image, stubBinaryRuns } from './images.js'
 import type { FilteredLine, RuleDelta } from './schema.js'
 
-export const FILTER_VERSION = 11
+export const FILTER_VERSION = 12
 export const FILTER_RULES = [
   'drop-request-dumps', 'stub-images', 'drop-signatures', 'share-boilerplate',
   'stub-file-reads', 'trim-long-output', 'redact-secrets', 'redact-emails',
@@ -260,6 +260,14 @@ export function filterLine(raw: Buffer, readPaths: ReadonlyMap<string, string>):
     const parsed = line.parsed as Fields
     if (chars !== undefined && chars !== estimatedChars(parsed) && object(parsed.message)) {
       line.parsed = { ...parsed, message: { ...parsed.message, estimatedOutputChars: chars } }
+    }
+  }
+  if (record.type === 'assistant' && line.parsed !== root) {
+    // Redaction can change a command's name or split it; the report counts the names as logged.
+    const names = bashCommandsOfEntry(root)
+    const parsed = line.parsed as Fields
+    if (names.length && JSON.stringify(names) !== JSON.stringify(bashCommandsOfEntry(parsed)) && object(parsed.message)) {
+      line.parsed = { ...parsed, message: { ...parsed.message, pinnedBashCommands: names } }
     }
   }
   if (typeof record.type === 'string') line.kind = record.type

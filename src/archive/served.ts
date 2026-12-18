@@ -20,7 +20,8 @@ export type ServedAdapter = ArchiveAdapter & { captures: Captures }
 export const SERVED_RULES = ['stub-images', 'trim-long-output', 'redact-secrets', 'limit-line-size'] as const
 // 3: a stored entry keeps the classifier's reading of a prompt or command that redaction changed.
 // 4: the redactor masks only an entry's free text; paths, folders and keys stay as logged.
-const SERVED_FILTER_VERSION = 4
+// 5: a stored entry keeps its shell command names as logged.
+const SERVED_FILTER_VERSION = 5
 const SERVED_TRANSLATOR_VERSION = 2
 const TRIM_LIMIT = 16 * 1024
 const TRIM_END = 8 * 1024
@@ -34,7 +35,7 @@ export type ServedRecord = CachedCall & {
 type Tombstone = { deduplicationKey: string; session: string; tombstone: true }
 /// A whole session cache entry, prompts and file facts included, or the note that the cache dropped it.
 /// `durable` is the section's own flag: a tool whose entries outlive their sources reads them with no source left.
-type Entry = { entry: string; file: CachedFile; durable?: true } | { entry: string; removed: true }
+export type Entry = { entry: string; file: CachedFile; durable?: true } | { entry: string; removed: true }
 const ENTRY = ':entry:'
 const isEntrySource = (path: string) => path.includes(ENTRY)
 type State = { keys: [string, string][]; turns: [string, number][]; anchor: string | null }
@@ -81,8 +82,9 @@ function textCleaner(ruleDeltas: Record<string, RuleDelta>, redactions: Record<s
     return masked
   }
   // A call's command text: its shell commands and each tool step's command.
-  const call = <T extends { bashCommands?: unknown; toolSequence?: ToolCall[][] }>(value: T): T => {
-    const commands = Array.isArray(value.bashCommands) ? value.bashCommands.map(command => typeof command === 'string' ? clean(command, 'command') : command) : undefined
+  // A stored entry keeps its command names as logged, since a read reports them as the logs gave them.
+  const call = <T extends { bashCommands?: unknown; toolSequence?: ToolCall[][] }>(value: T, names = false): T => {
+    const commands = !names && Array.isArray(value.bashCommands) ? value.bashCommands.map(command => typeof command === 'string' ? clean(command, 'command') : command) : undefined
     const steps = value.toolSequence?.map(step => step.map(tool => typeof tool.command === 'string' ? { ...tool, command: clean(tool.command, 'command') } : tool))
     return { ...value, ...commands ? { bashCommands: commands } : {}, ...steps ? { toolSequence: steps } : {} }
   }
@@ -91,7 +93,7 @@ function textCleaner(ruleDeltas: Record<string, RuleDelta>, redactions: Record<s
 
 // An entry is stored whole and untrimmed: a trimmed prompt or dropped tool list would classify differently.
 // Its free text is redacted; a read takes nothing from it beyond the labels kept below.
-function filterEntry(entry: Entry) {
+export function filterEntry(entry: Entry) {
   const raw = Buffer.from(JSON.stringify(entry))
   const ruleDeltas: Record<string, RuleDelta> = {}
   const redactions: Record<string, number> = {}
@@ -99,7 +101,7 @@ function filterEntry(entry: Entry) {
   if ('file' in entry) {
     const { clean, call } = textCleaner(ruleDeltas, redactions)
     const { file } = entry
-    const turns = file.turns.map(turn => ({ ...turn, userMessage: clean(turn.userMessage, 'userMessage'), calls: turn.calls.map(call) }))
+    const turns = file.turns.map(turn => ({ ...turn, userMessage: clean(turn.userMessage, 'userMessage'), calls: turn.calls.map(c => call(c, true)) }))
     const stored: CachedFile = { ...file, turns, ...file.title === undefined ? {} : { title: clean(file.title, 'title') } }
     labelRedacted(file, stored)
     parsed = { ...entry, file: stored }

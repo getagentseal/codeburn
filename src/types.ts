@@ -75,6 +75,8 @@ export type AssistantMessageContent = {
   usage: ApiUsage
   stop_reason?: string
   estimatedOutputChars?: number
+  /** Shell command names read from the line as logged, kept where the stored line's text was redacted. */
+  pinnedBashCommands?: string[]
 }
 
 export type JournalEntry = {

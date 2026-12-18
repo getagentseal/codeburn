@@ -3,7 +3,7 @@ import { isReadShapedBashCommand } from '../bash-utils.js'
 import { messageSignals } from '../classifier.js'
 import { flatSlice } from '../content-utils.js'
 import {
-  claudePrompt, collectSessionMeta, collectToolResultMeta, compactEntry, emptySessionMeta, parseJsonlLine, parseLargeJsonl,
+  bashCommandsOfEntry, claudePrompt, collectSessionMeta, collectToolResultMeta, compactEntry, emptySessionMeta, parseJsonlLine, parseLargeJsonl,
   type ClaudeFileParse, type SessionMeta, type ToolResultMeta,
 } from '../parser.js'
 import type { JournalEntry } from '../types.js'
@@ -52,6 +52,15 @@ function logged(original: RecordInput, filtered: RecordInput): RecordInput {
     (result.entry as SignalledEntry).classifierSignals = messageSignals(turnText(prompt))
   }
   readings(original.entry, result.entry)
+  // The tool names a deferred-tools line lists are read as logged, as a shared-only line keeps them.
+  const added = (original.entry as { attachment?: { type?: string } }).attachment
+  if (added?.type === 'deferred_tools_delta') (result.entry as { attachment?: unknown }).attachment = added
+  // Shell command names are read from the logged line too: redaction can change a name or split a command.
+  const names = bashCommandsOfEntry(original.entry)
+  const kept = result.entry.message as { pinnedBashCommands?: string[] } | undefined
+  if (names.length && kept && JSON.stringify(names) !== JSON.stringify(kept.pinnedBashCommands ?? bashCommandsOfEntry(result.entry))) {
+    result.entry.message = { ...kept, pinnedBashCommands: names } as JournalEntry['message']
+  }
   if (original.results) result.results = original.results
   else delete result.results
   const chars = (original.entry.message as { estimatedOutputChars?: number } | undefined)?.estimatedOutputChars
