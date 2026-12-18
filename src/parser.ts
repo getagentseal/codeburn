@@ -1449,6 +1449,7 @@ export function compactEntry(raw: JournalEntry): JournalEntry {
     content: compactContent,
     ...(msg.id ? { id: msg.id } : {}),
     ...(estimatedOutputChars !== undefined ? { estimatedOutputChars } : {}),
+    ...(Array.isArray(msg.pinnedBashCommands) ? { pinnedBashCommands: msg.pinnedBashCommands } : {}),
   }
 
   return entry
@@ -1488,6 +1489,11 @@ function extractSubagentTypes(content: ContentBlock[]): string[] {
 
 export function extractCoreTools(tools: string[]): string[] {
   return tools.filter(t => !t.startsWith('mcp__'))
+}
+
+export function bashCommandsOfEntry(entry: unknown): string[] {
+  const message = (entry as JournalEntry | undefined)?.message as AssistantMessageContent | undefined
+  return message ? extractBashCommandsFromContent(normalizeContentBlocks(message.content)) : []
 }
 
 function extractBashCommandsFromContent(content: ContentBlock[]): string[] {
@@ -1783,7 +1789,7 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
     'claude',
   )
 
-  const bashCmds = extractBashCommandsFromContent(contentBlocks)
+  const bashCmds = msg.pinnedBashCommands ?? extractBashCommandsFromContent(contentBlocks)
 
   // Subagent-spawn `tool_use` ids in this message (`Agent`/`Task` blocks). Kept so
   // groupIntoTurns can attach them to the turn and by-PR attribution can fold each
