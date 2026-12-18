@@ -462,16 +462,20 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
   }
 }
 
-/// Claude logs on disk the notebook holds with no turn, where the old way's session cache lists them as `no-turns`.
-export function archivedNoTurnSources(): string[] {
+/// The Claude logs on disk the notebook holds, and those with no turn: what the old way's session cache
+/// counts as cached files and lists as `no-turns`.
+export function archivedClaudeFiles(): { files: number; noTurn: string[] } {
   const path = archivePath()
-  if (!existsSync(path)) return []
+  if (!existsSync(path)) return { files: 0, noTurn: [] }
   try {
-    return readSnapshot(path, db => (db.prepare(`SELECT path, json_extract(metadata, '$.closed') AS closed, json_extract(metadata, '$.open') AS open
-      FROM sources JOIN status_sources ON source_id=id WHERE provider='claude'`).all() as { path: string; closed: number | null; open: number | boolean | null }[])
-      .filter(row => !row.closed && !row.open && existsSync(row.path)).map(row => row.path), 0)
+    return readSnapshot(path, db => {
+      const held = (db.prepare(`SELECT path, json_extract(metadata, '$.closed') AS closed, json_extract(metadata, '$.open') AS open
+        FROM sources JOIN status_sources ON source_id=id WHERE provider='claude'`).all() as { path: string; closed: number | null; open: number | boolean | null }[])
+        .filter(row => existsSync(row.path))
+      return { files: held.length, noTurn: held.filter(row => !row.closed && !row.open).map(row => row.path) }
+    }, 0)
   } catch {
-    return []
+    return { files: 0, noTurn: [] }
   }
 }
 

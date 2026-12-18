@@ -277,6 +277,10 @@ async function collectOneProvider(
     const files = Object.values(section.files)
     base.cachedFiles = files.length
     base.cachedFailed = files.filter(f => f.failed).length
+  } else if (provider.name === 'claude' && archiveOnly()) {
+    // Notebook-only keeps no Claude session cache; the notebook's own sources stand in for its entries.
+    const { archivedClaudeFiles } = await import('./archive/status.js')
+    base.cachedFiles = archivedClaudeFiles().files
   }
 
   // Any single provider throwing (probe, discovery, or a parser) must never
@@ -389,8 +393,8 @@ export async function collectDoctorReport(
     const sessionCacheIssues = collectSessionCacheIssues(cache)
     // Notebook-only keeps no Claude session cache; the notebook's own sources with no turn stand in for its entries.
     if (archiveOnly() && !opts.cache && (!providerFilter || providerFilter === 'all' || providerFilter === 'claude')) {
-      const { archivedNoTurnSources } = await import('./archive/status.js')
-      for (const path of archivedNoTurnSources()) sessionCacheIssues.push({ provider: 'claude', path, reason: 'no-turns' })
+      const { archivedClaudeFiles } = await import('./archive/status.js')
+      for (const path of archivedClaudeFiles().noTurn) sessionCacheIssues.push({ provider: 'claude', path, reason: 'no-turns' })
     }
     if (residueOnlyDays.length > 0 || sessionCacheIssues.length > 0) {
       report.cacheHealth = { residueOnlyDays, sessionCacheIssues }

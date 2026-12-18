@@ -17,9 +17,13 @@ it('doctor lists the Claude logs with no turn in notebook-only as the old way li
     run(mode, 'report', '--format', 'json', '--period', 'all', '--provider', 'claude')
     const out = run(mode, 'doctor', '--json')
     expect(out.status, out.stderr).toBe(0)
-    return (JSON.parse(out.stdout).cacheHealth?.sessionCacheIssues ?? []) as { provider: string; path: string; reason: string }[]
+    const report = JSON.parse(out.stdout)
+    cached[mode] = report.providers.find((p: { provider: string }) => p.provider === 'claude').cachedFiles
+    return (report.cacheHealth?.sessionCacheIssues ?? []) as { provider: string; path: string; reason: string }[]
   }
+  const cached: Record<string, number> = {}
   const off = issues('off')
   expect(off.length).toBeGreaterThan(0)
   expect(issues('only')).toEqual(off)
+  expect(cached['only']).toBe(cached['off'])
 }, 300_000)
