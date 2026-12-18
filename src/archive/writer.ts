@@ -8,7 +8,7 @@ import {
 } from '../models.js'
 import { commitWriter, openWriter, rows } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
-import { deriveStatus } from './status-derive.js'
+import { changedStatusSql, deriveStatus } from './status-derive.js'
 import { deriveToolStatus } from './tool-status.js'
 import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
 import { derivedTables, factTables, tables, type FrameInput, type FrameRow, type KnownSource, type SourceRow } from './schema.js'
@@ -19,7 +19,7 @@ import { replayFrames } from './replay.js'
 import { dateOf, readRanges, type Coverage } from './coverage.js'
 import { existsSync } from 'node:fs'
 import { computeEnvFingerprint } from '../session-cache.js'
-import { repriceCalls, unpriceableCalls, writtenCalls } from './reprice.js'
+import { repriceCalls, repriceStatus, unpriceableCalls, writtenCalls } from './reprice.js'
 
 /** What a derivation depends on. Index 4 is the price data; every other part changes facts. */
 export function derivationParts(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingContentKey()) {
@@ -33,6 +33,9 @@ export function derivationParts(adapter: ArchiveAdapter = defaultAdapter, pricin
   ]
 }
 const PRICES = 4
+
+/** The coverage reason of the days whose status sums still hold the prices before a price change. */
+export const REPRICING = 'repricing'
 
 export function derivationKey(adapter: ArchiveAdapter = defaultAdapter, pricing = getPricingContentKey()) {
   return hash('sha256', JSON.stringify(derivationParts(adapter, pricing)))
@@ -100,6 +103,11 @@ export class ArchiveWriter {
   private readonly replay: boolean
   /** Only prices changed: costs are recomputed from stored token counts instead of every fact. */
   readonly repricing: boolean
+  /** The newest day whose status sums are still at the old prices; null: every day; undefined: none. */
+  private readonly repriceThrough: string | null | undefined
+  /** After finish: the newest day left at the old prices for a later step, and how many sources this step checked. */
+  repriceLeft: string | undefined
+  repricedSources = 0
   private readonly indexer: Indexer
   private readonly fresh: boolean
   private readonly sql: ReturnType<typeof prepareSql>
@@ -135,6 +143,11 @@ export class ArchiveWriter {
         && pricesOnly(state.derivation_parts, this.parts)
       this.replay = missingState || stale && !this.repricing
       this.fresh = this.replay || !this.sources.size
+      // A price change is redone over several steps; a full derivation redoes it with everything else.
+      const fence = db.prepare('SELECT affected_through FROM source_coverage WHERE provider=$provider AND reason=$reason')
+        .get({ provider: adapter.provider, reason: REPRICING })
+      this.repriceThrough = this.fresh ? undefined : this.repricing ? null
+        : fence ? String(fence.affected_through) : undefined
       if (!this.fresh) trackChanges(this.db)
       this.sql = prepareSql(this.db, this.rowsWritten)
       // Out-of-order reads need SQL to resolve duplicates by discovery rank.
@@ -279,7 +292,8 @@ export class ArchiveWriter {
     }
   }
 
-  async finish(complete: boolean, discoveryOrder?: string[], pending = new Map<string, Coverage>(), emails = new Map<string, string>()) {
+  async finish(complete: boolean, discoveryOrder?: string[], pending = new Map<string, Coverage>(), emails = new Map<string, string>(),
+    expired?: () => boolean) {
     let reordered = false
     const rank = this.db.prepare('UPDATE sources SET ordinal=$ordinal WHERE id=$id')
     const paths = new Set(discoveryOrder)
@@ -320,18 +334,30 @@ export class ArchiveWriter {
     }
     // A call that no longer prices leaves the key unset, so the next step derives everything again.
     const unpriced = this.repricing ? repriceCalls(this.db, this.adapter.provider, frame => this.file.lines(frame)) : 0
-    if (this.replay || this.repricing || this.rowsWritten.frames || this.rowsWritten.sources || reordered || backfill) {
-      this.rowsWritten.days = this.indexer.claims && !reordered
-        ? updateDays(this.db, true, this.adapter.provider)
-        : derive(this.db, this.fresh, reordered, this.adapter.provider)
+    const changed = this.replay || this.repricing || this.rowsWritten.frames || this.rowsWritten.sources || reordered || backfill
+    const repriceStatusSums = this.repriceThrough !== undefined && !unpriced && this.adapter.provider === 'claude' && !!discoveryOrder
+    if (changed || repriceStatusSums) {
+      if (changed) {
+        this.rowsWritten.days = this.indexer.claims && !reordered
+          ? updateDays(this.db, true, this.adapter.provider)
+          : derive(this.db, this.fresh, reordered, this.adapter.provider)
+      }
       if (this.repricing) {
         this.db.prepare('DELETE FROM days WHERE provider=$provider').run({ provider: this.adapter.provider })
         this.rowsWritten.days = updateDays(this.db, true, this.adapter.provider)
       }
-      // Status sums are priced as they are projected, so a price change projects every source again.
-      if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh || this.repricing, frame => this.file.lines(frame))
+      if (repriceStatusSums) {
+        // Status sums hold prices: their stored turns are priced again, newest first, and a log this step projects
+        // further is priced first, so no source holds both prices.
+        const now = new Set(this.db.prepare(changedStatusSql).all().map(row => Number(row.id)))
+        const repriced = await repriceStatus(this.db, this.rowsWritten, this.repriceThrough!, now, expired)
+        this.repriceLeft = repriced.left
+        this.repricedSources = repriced.checked
+        if (repriced.left !== undefined) compact.set(REPRICING, { reason: REPRICING, affectedFrom: null, affectedThrough: repriced.left })
+      }
+      if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
       else if (this.adapter.cachedFiles && discoveryOrder) await deriveToolStatus(this.db, this.adapter, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
-      this.dropUnreferencedBlobs()
+      if (changed) this.dropUnreferencedBlobs()
     } else if (this.adapter.newestFirst || this.adapter.background) {
       // A background poll within the same moving day must not invalidate resident answers.
       const provider = this.adapter.provider

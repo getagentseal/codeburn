@@ -4,6 +4,8 @@ import type { Speed } from '../types.js'
 import { rows } from './database.js'
 import type { FrameRow } from './schema.js'
 import { translateLine } from './translate.js'
+import { decodeDetail, encode, sourceDays, type Detail, type SourceStatus } from './status-derive.js'
+import { dayWriter } from './status-facts.js'
 
 type StoredCall = {
   id: number
@@ -135,4 +137,76 @@ export function repriceCalls(db: DatabaseSync, provider: string, read: ReadFrame
   }
   for (const [id, cost] of changes) update.run({ id, cost })
   return failed
+}
+
+/** Each Claude source with stored turns and the last day a turn of it falls on, newest first, through `through`. */
+const pricedSourcesSql = `SELECT s.id, s.path, max(d.day) AS day FROM (
+    SELECT source_id, max(first_day) AS day FROM status_turns INDEXED BY status_turns_date GROUP BY source_id
+    UNION ALL
+    SELECT source_id, max(last_day) FROM status_turns INDEXED BY status_turns_span WHERE first_day<>last_day GROUP BY source_id
+  ) d JOIN sources s ON s.id=d.source_id
+  WHERE s.provider='claude' GROUP BY s.id HAVING $through IS NULL OR max(d.day) <= $through ORDER BY max(d.day) DESC, s.id`
+
+/**
+ * Prices the stored status turns again from the token counts they keep, newest sources first, and sums the days
+ * and sessions again only for a source with a turn whose priced fields moved; nothing is projected from the
+ * frames. `through` is the newest day still at the old prices (null: every source). Sources in `now` are done in
+ * this call whatever the time; the rest until `expired`, at least one day's. Returns how many sources were checked and
+ * the newest day left at the old prices (undefined: none).
+ */
+export async function repriceStatus(db: DatabaseSync, counts: Record<string, number>, through: string | null,
+  now: ReadonlySet<number>, expired: () => boolean = () => false) {
+  const sources = db.prepare(pricedSourcesSql).all({ through }).map(row => ({ id: Number(row.id), path: String(row.path), day: String(row.day) }))
+  const turnsOf = db.prepare('SELECT ordinal, data FROM status_turns WHERE source_id=$id ORDER BY ordinal')
+  const metadataOf = db.prepare('SELECT metadata FROM status_sources WHERE source_id=$id')
+  const setTurn = db.prepare('UPDATE status_turns SET data=$data WHERE source_id=$id AND ordinal=$ordinal')
+  const clearDays = db.prepare('DELETE FROM status_days WHERE source_id=$id')
+  const clearSessions = db.prepare('DELETE FROM status_sessions WHERE source_id=$id')
+  const writeDays = dayWriter(db, 'claude')
+
+  async function reprice(id: number, path: string) {
+    const stored = turnsOf.all({ id }).map(row => ({ ordinal: Number(row.ordinal), detail: decodeDetail<Detail>(row.data as string | Uint8Array) }))
+    let moved = false
+    for (const entry of stored) {
+      const calls = entry.detail.turn.calls.map(cachedCallToApiCall)
+      if (JSON.stringify(calls) === JSON.stringify(entry.detail.classified.assistantCalls)) continue
+      entry.detail = { ...entry.detail, classified: { ...entry.detail.classified, assistantCalls: calls } }
+      setTurn.run({ id, ordinal: entry.ordinal, data: encode(entry.detail) })
+      counts.status_turns++
+      moved = true
+    }
+    const text = moved && metadataOf.get({ id })?.metadata
+    if (!text) return
+    // The sums of a source are made again as a projection from its first turn makes them.
+    const metadata = JSON.parse(String(text)) as SourceStatus
+    const derived = new Map(stored.map(({ detail }) => [detail.turn, detail.classified]))
+    clearDays.run({ id })
+    clearSessions.run({ id })
+    counts.status_sources++
+    for (const open of [false, true]) {
+      const subset = stored.filter(({ ordinal }) => open === ordinal >= metadata.closed)
+      if (!subset.length) continue
+      const start = subset[0]!.ordinal
+      const days = await sourceDays(path, { ...metadata.file, turns: subset.map(({ detail }) => detail.turn) }, derived, start,
+        open ? metadata.before : undefined)
+      counts.status_days += writeDays(id, start, days)
+    }
+  }
+
+  let checked = 0
+  for (const source of sources) {
+    if (!now.has(source.id)) continue
+    await reprice(source.id, source.path)
+    checked++
+  }
+  let last: string | undefined
+  for (const source of sources) {
+    if (now.has(source.id)) continue
+    // A step ends between two days, so the fence leaves out every source it redid.
+    if (last !== undefined && source.day !== last && expired()) return { checked, left: source.day }
+    await reprice(source.id, source.path)
+    last = source.day
+    checked++
+  }
+  return { checked, left: undefined }
 }

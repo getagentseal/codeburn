@@ -301,6 +301,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     plan: (sources: Parameters<typeof defaultAdapter.plan>[0]) => defaultAdapter.plan(sources, { newestFirst: true, maxWorkers: workers }),
   }
   let read = 0
+  let repriced = 0
   let shown = 0
   const build = () => withWriterLease(archivePath(), async () => {
     let fed = false
@@ -324,10 +325,11 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
         progress(`codeburn: building the notebook (${reason}): ${state.filesRead}/${state.filesRead + left} files\n`)
       })
       read += built.filesRead
+      repriced += built.repricedSources ?? 0
       // Counted as each step lands, so a surface showing files read sees the build move.
       tripwire.built += built.filesRead
       if (!fed) await tools()
-      if (built.complete || !built.filesRead || !remained) return
+      if (built.complete || !(built.filesRead || built.repricedSources) || !remained) return
       if (ready && await outsideWriterLease(ready)) return
     }
   })
@@ -338,8 +340,8 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     // Another process took the lock in the moment between two transactions: it builds on from the last commit.
     if (!isSqliteBusyError(error) && (error as Error | undefined)?.message !== 'Another archive build is already running') throw error
   }
-  if (!held && !read) return 'busy'
-  return read ? 'built' : 'still'
+  if (!held && !read && !repriced) return 'busy'
+  return read || repriced ? 'built' : 'still'
 }
 
 export type PeriodProgress = { ready: boolean; percent: number }

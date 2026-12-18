@@ -98,6 +98,8 @@ async function buildStep(maxSeconds: number, adapter: ArchiveAdapter, onProgress
       complete: paths.length === skipped || !!adapter.wholeFiles || !expired(),
       errors,
       ...(writer.repricing ? { repriced: true } : {}),
+      /** Sources whose status sums a step checked against new prices. */
+      repricedSources: undefined as number | undefined,
     }
     let endSource: ((ok: boolean) => void) | undefined
     if (result.complete) {
@@ -163,12 +165,18 @@ async function buildStep(maxSeconds: number, adapter: ArchiveAdapter, onProgress
         }
       }
     }
-    const workRemained = !result.complete && [...pending.values()].some(value => value.reason !== 'failed')
+    let workRemained = !result.complete && [...pending.values()].some(value => value.reason !== 'failed')
     result.complete &&= !errors.length
-    result.filesGone = await writer.finish(result.complete, paths, pending, emails)
+    result.filesGone = await writer.finish(result.complete, paths, pending, emails, expired)
     result.olderFormat = writer.olderFormat()
     result.seconds = (performance.now() - started) / 1000
+    // A price change not yet redone for every day goes on in the next step.
+    if (writer.repriceLeft !== undefined) {
+      result.complete = false
+      workRemained = true
+    }
     onProgress?.(archiveProgress(plannedSources, writer.sources), workRemained)
+    if (writer.repricedSources) result.repricedSources = writer.repricedSources
     built = result
   } finally {
     writer.close()
