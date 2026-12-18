@@ -6,7 +6,33 @@ import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameReader, frameGeneration, FrameWriter } from './frame-file.js'
+import { NewerNotebookError } from './only.js'
 import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, migrateV16, migrateV18, migrateV19, migrateV20, migrateV21, statusTables, SCHEMA_VERSION, schema, stepIndexes, tablesBefore, type FrameRow } from './schema.js'
+
+/// This CodeBurn's place in the order of notebook writers. Add one in every release that changes what a
+/// build stores or derives (the schema, any filter or translator version, the status projection, the
+/// bundled prices or anything else in derivationParts): an older CodeBurn then neither writes nor reads
+/// a notebook this one wrote, instead of replaying it under its own rules.
+export const WRITER_VERSION = 1
+
+/** The version of the CodeBurn that last wrote the notebook; 0 for one written before versions were kept. */
+export function writerVersion(db: DatabaseSync, schemaName: 'main' | 'stored' = 'main') {
+  if (!db.prepare(`SELECT 1 FROM ${schemaName}.sqlite_schema WHERE type='table' AND name='last_writer'`).get()) return 0
+  return Number(db.prepare(`SELECT version FROM ${schemaName}.last_writer WHERE id=0`).get()?.version ?? 0)
+}
+
+function refuseNewerWriter(db: DatabaseSync, schemaName: 'main' | 'stored' = 'main') {
+  const stored = writerVersion(db, schemaName)
+  if (stored > WRITER_VERSION) throw new NewerNotebookError(stored, WRITER_VERSION)
+}
+
+/** Raises the stored version inside the writer's transaction; an equal one is left untouched, so a step writes no page for it. */
+function stampWriter(db: DatabaseSync) {
+  const stored = writerVersion(db)
+  if (stored > WRITER_VERSION) throw new NewerNotebookError(stored, WRITER_VERSION)
+  if (stored < WRITER_VERSION) db.exec(`CREATE TABLE IF NOT EXISTS last_writer (id INTEGER PRIMARY KEY CHECK (id = 0), version INTEGER NOT NULL);
+    INSERT OR REPLACE INTO last_writer (id, version) VALUES (0, ${WRITER_VERSION})`)
+}
 
 function backfillLastStoredAt(db: DatabaseSync, path: string) {
   const reader = new FrameReader(path, frameGeneration(db))
@@ -77,6 +103,7 @@ export function validateSnapshot(db: DatabaseSync, path: string, schemaName: 'ma
   const version = validate(db, path, schemaName)
   if (version === 0) throw new Error(`Not a CodeBurn archive: ${path}`)
   if (version < SCHEMA_VERSION) throw new Error('Run archive build to update the old archive schema')
+  refuseNewerWriter(db, schemaName)
   return version
 }
 
@@ -108,6 +135,7 @@ function refuseNewer(path: string) {
     db.exec(`PRAGMA busy_timeout = ${WRITER_WAIT_MS}`)
     const version = Number(db.prepare('PRAGMA user_version').get()!.user_version)
     if (version > SCHEMA_VERSION) throw new Error(`Archive schema is newer than this CodeBurn version: ${version}`)
+    refuseNewerWriter(db)
   } finally {
     db.close()
   }
@@ -179,6 +207,8 @@ export function openWriter(path: string, foreignKeys = true, waitMs = WRITER_WAI
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
       }
     }
+    // Checked again under the lock: a newer CodeBurn may have written since refuseNewer looked.
+    stampWriter(db)
     return { db, created }
   } catch (error) {
     db.close()

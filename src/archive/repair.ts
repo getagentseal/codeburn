@@ -1,6 +1,6 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { dropWriterLease, holdWriterLock, openSqlite, rows, validate } from './database.js'
+import { dropWriterLease, holdWriterLock, openSqlite, rows, validate, writerVersion, WRITER_VERSION } from './database.js'
 import { FrameReader, frameGeneration, framePath } from './frame-file.js'
 import { SCHEMA_VERSION, type FrameRow } from './schema.js'
 
@@ -45,7 +45,7 @@ function header(path: string, size: number): BrokenReason | undefined {
 /**
  * What is wrong with the archive's files, from a header read, two stats and one
  * query. Nothing for a whole or missing archive, and nothing for one a newer
- * CodeBurn wrote: that one is not this version's to judge.
+ * CodeBurn wrote (a newer schema or last writer): that one is not this version's to judge.
  */
 export function brokenArchive(path: string): BrokenReason | undefined {
   const info = statSync(path, { throwIfNoEntry: false })
@@ -58,7 +58,7 @@ export function brokenArchive(path: string): BrokenReason | undefined {
     db = openSqlite(path, true)
     const version = Number(db.prepare('PRAGMA user_version').get()!.user_version)
     // Before version 5 the frames sat in the database.
-    if (version > SCHEMA_VERSION || version < 5) return undefined
+    if (version > SCHEMA_VERSION || version < 5 || writerVersion(db) > WRITER_VERSION) return undefined
     const end = Number(db.prepare('SELECT file_offset + file_bytes AS end FROM frames ORDER BY id DESC LIMIT 1').get()?.end ?? 0)
     const frames = statSync(framePath(path, frameGeneration(db)), { throwIfNoEntry: false })
     if (end > 0 && !frames) return 'frames-missing'
@@ -84,7 +84,7 @@ export function framesUnreadable(path: string, budget = CHECK_BYTES): boolean {
   try {
     db = openSqlite(path, true)
     const version = Number(db.prepare('PRAGMA user_version').get()!.user_version)
-    if (version > SCHEMA_VERSION || version < 5) return false
+    if (version > SCHEMA_VERSION || version < 5 || writerVersion(db) > WRITER_VERSION) return false
     const generation = frameGeneration(db)
     let saved = { generation: -1, through: 0 }
     try { saved = JSON.parse(readFileSync(marker, 'utf8')) as typeof saved } catch { /* none yet */ }
@@ -135,6 +135,7 @@ function confirmed(path: string, reason: BrokenReason): BrokenReason | undefined
   try {
     db = openSqlite(path, true)
     validate(db, path)
+    if (writerVersion(db) > WRITER_VERSION) return undefined
     const check = db.prepare('PRAGMA quick_check(1)').get()
     if (check && Object.values(check)[0] !== 'ok') return 'corrupt-database'
     if (reason === 'corrupt-database' || reason === 'not-a-database') return undefined
