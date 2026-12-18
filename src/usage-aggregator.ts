@@ -1,4 +1,4 @@
-import { ArchiveOnlyError } from './archive/only.js'
+import { ArchiveOnlyError, notebookPaintFloor } from './archive/only.js'
 import { OutsideDeclaredDays } from './archive/coverage.js'
 import { homedir } from 'node:os'
 import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCategory, type DateRange, type CostBasis } from './types.js'
@@ -751,9 +751,10 @@ function backfillStart() {
 /// `history`: the caller shows days before its period from the cache (the menu bar's day history), so the
 /// cache is filled first. Without it, in notebook-only mode, while the notebook does not hold the backfill's
 /// days and the cache has no day stored to carry, the cache is left as it is for now: the period's own parse
-/// fills each of its days, as the union does for any day the cache lacks, and a later read backfills.
+/// fills each of its days, as the union does for any day the cache lacks, and a later read backfills. A
+/// labelled first paint keeps its own rule: the backfill is cut at its floor, which tells the files left.
 async function hydrateCache(history = true): Promise<DailyCache> {
-  if (!history && !await notebookHoldsDays(toDateString(backfillStart()))) {
+  if (!history && notebookPaintFloor() === undefined && !await notebookHoldsDays(toDateString(backfillStart()))) {
     const cache = await loadDailyCache()
     if (!cache.days.length) return cache
   }

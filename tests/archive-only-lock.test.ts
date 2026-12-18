@@ -60,7 +60,8 @@ it('resumes a builder killed mid-build to the notebook an uninterrupted build ma
   const logs = whole.sources!.filter(row => JSON.parse(row).provider === 'claude').length
   vi.stubEnv('CODEBURN_CACHE_DIR', cache)
 
-  const child = cli(['status', '--format', 'json'], { CODEBURN_ARCHIVE: 'only', CODEBURN_ARCHIVE_STEP_SECONDS: '0' })
+  // The menu bar's day history needs every log of the year, so this build does not stop early on its own.
+  const child = cli(['status', '--format', 'menubar-json', '--period', 'today'], { CODEBURN_ARCHIVE: 'only', CODEBURN_ARCHIVE_STEP_SECONDS: '0' })
   const exit = once(child, 'exit')
   const stored = () => {
     if (!existsSync(archivePath())) return 0
