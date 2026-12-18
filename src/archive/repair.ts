@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { dropWriterLease, holdWriterLock, openSqlite, rows, validate, writerVersion, WRITER_VERSION } from './database.js'
 import { FrameReader, frameGeneration, framePath } from './frame-file.js'
@@ -174,9 +174,23 @@ function staleLock(lock: string): boolean {
   return Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= STALE_LOCK_MS
 }
 
+const KEPT_AS = /^broken-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/
+
+/// One broken copy is kept, the newest: each holds a whole notebook of redacted transcripts, and a notebook that
+/// breaks again and again would otherwise fill the disk with them. Only folders this code set aside go.
+function removeOlderCopies(folder: string, newest: string) {
+  let names: string[] = []
+  try { names = readdirSync(folder) } catch { return }
+  for (const name of names) {
+    if (name === newest || !KEPT_AS.test(name) || !existsSync(join(folder, name, 'reason.txt'))) continue
+    // A copy still held open (Windows) goes on a later set-aside.
+    try { rmSync(join(folder, name), { recursive: true, force: true }) } catch { /* tried again next time */ }
+  }
+}
+
 /**
  * Moves a broken archive's files into a folder beside it, so the next build
- * starts from the logs and nothing the archive held is deleted. Without a
+ * starts from the logs; the newest such copy is kept. Without a
  * suspected reason it moves only what the quick check finds. Returns nothing
  * when the archive is whole after all or the files cannot be moved yet (on
  * Windows while a process holds the database open); the next step tries again.
@@ -232,6 +246,7 @@ export function setAside(path: string, suspected?: BrokenReason): SetAside | und
       return undefined
     }
     writeFileSync(join(target, 'reason.txt'), reason + '\n', { mode: 0o600 })
+    removeOlderCopies(folder, keptAs)
     return { reason, keptAs }
   } finally {
     writer?.release()

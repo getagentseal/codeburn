@@ -9,6 +9,7 @@ import { claudeAccountEmails } from '../claude-identity.js'
 import { hasCachedEntries, loadCache } from '../session-cache.js'
 import { compactArchive, redactStale, type CompactResult } from './compact.js'
 import { brokenBy, framesUnreadable, setAside, type SetAside } from './repair.js'
+import { ensureRoom } from './space.js'
 
 type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
 
@@ -45,6 +46,8 @@ export function storedProviders(): Set<string> | undefined {
 
 export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapter = defaultAdapter, onProgress?: Progress) {
   const path = archivePath()
+  // A step starts only with room for it; a write that still meets a full disk rolls back to the last commit.
+  ensureRoom(path)
   const before = setAside(path) ?? (framesUnreadable(path) ? setAside(path, 'frames-unreadable') : undefined)
   let moved: SetAside | undefined
   try {

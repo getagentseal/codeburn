@@ -10,6 +10,7 @@ import { factTables, type FrameRow } from './schema.js'
 import { compression, decompress, FrameEncoder } from './codec.js'
 import { redactStored } from './filter.js'
 import { encodeStatus, storedRecord } from './projection.js'
+import { COMPACT_MARGIN, freeBytes } from './space.js'
 
 export type CompactOptions = {
   /** Only store again, under the current redactor, the frames no reread will replace. */
@@ -363,7 +364,16 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
       redo.add(row.id)
       if (row.active) replay.add(row.provider)
     }
-    const reclaiming = drop.size > 0 && reclaim >= minimum
+    let reclaiming = drop.size > 0 && reclaim >= minimum
+    // The kept frames go to a new file beside the old one: without room for it the files stay as they are.
+    const need = before.frames - (reclaiming ? reclaim : 0) + COMPACT_MARGIN
+    const room = (reclaiming || redo.size > 0) && freeBytes(path) >= need
+    if ((reclaiming || redo.size > 0) && !room) {
+      skipped.push(`no room for the new frame file: ${Math.ceil(need / MiB)} MiB needed`)
+      reclaiming = false
+      redo.clear()
+      replay.clear()
+    }
     if (!reclaiming && !redo.size) {
       if (framesKept) skipped.push('superseded frames hold lines the active frames lack')
     } else {
@@ -398,7 +408,11 @@ export function compactArchive(path: string, options: CompactOptions = {}): Comp
     const page = Number(db.prepare('PRAGMA page_size').get()!.page_size)
     const free = Number(db.prepare('PRAGMA freelist_count').get()!.freelist_count) * page
     const total = Number(db.prepare('PRAGMA page_count').get()!.page_count) * page
-    if (!redactOnly && free && free >= minFreeBytes && free >= total * minFreeShare) {
+    // VACUUM writes a copy of the database and then the database again through the WAL.
+    const vacuumRoom = 2 * total + COMPACT_MARGIN
+    const vacuum = !redactOnly && free && free >= minFreeBytes && free >= total * minFreeShare
+    if (vacuum && freeBytes(path) < vacuumRoom) skipped.push(`no room to vacuum: ${Math.ceil(vacuumRoom / MiB)} MiB needed`)
+    else if (vacuum) {
       try {
         execOutsideTransaction(db, 'VACUUM')
         vacuumed = true

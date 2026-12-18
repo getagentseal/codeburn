@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { appendFileSync } from 'node:fs'
 import { setRawSourceSink } from '../fs-utils.js'
+import { freeBytes, isDiskFull } from './space.js'
 
 /// Notebook-only mode: every answer comes from the archive. A read the archive declines steps the
 /// archive (the same build the background step runs) and reads again; what a step cannot fix is a
@@ -171,9 +172,18 @@ export function resetNewerNotebook(): void {
   newerNotebook = undefined
 }
 
+/// The disk holding the notebook had no room for a step: the notebook keeps its last commit.
+export class NotebookDiskFullError extends ArchiveOnlyError {
+  constructor(free: number) {
+    super('disk-full')
+    this.message = `codeburn: notebook-only mode: the disk holding the notebook is full (${Math.floor(free / (1024 * 1024))} MiB free). The notebook keeps what it last saved, which does not hold what was asked; free some space and try again.`
+  }
+}
+
 /// `built`: this process held the writer lock and its steps read logs; `still`: it held the lock and nothing was
-/// left to read; `busy`: another process is building, and this one read nothing.
-export type StepOutcome = 'built' | 'still' | 'busy'
+/// left to read; `busy`: another process is building, and this one read nothing; `full`: a step found no room on the
+/// disk, and what was committed before it stays.
+export type StepOutcome = 'built' | 'still' | 'busy' | 'full'
 /// `ready` reads again; true when the read now answers, which ends the build early.
 type Step = (reason: string, progress: (text: string) => void, ready: () => Promise<boolean>) => Promise<StepOutcome>
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -253,6 +263,11 @@ export async function answerFromArchive<R extends { version: string }>(
     tripwire.steps++
     tripwire.stepMs += performance.now() - started
     if (answer) break
+    if (outcome === 'full') {
+      // The last commit answers when it holds what was asked; nothing else can until there is room.
+      if (!await attempt()) reason = 'disk-full'
+      break
+    }
     if (outcome === 'busy') {
       tripwire.waits++
       if (!waiting) {
@@ -276,6 +291,10 @@ export async function answerFromArchive<R extends { version: string }>(
     return answer
   }
   bump(tripwire.errors, reason)
+  if (reason === 'disk-full') {
+    const { archivePath } = await import('./database.js')
+    throw new NotebookDiskFullError(freeBytes(archivePath()))
+  }
   throw new ArchiveOnlyError(reason)
 }
 
@@ -360,6 +379,8 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
   try {
     held = await build()
   } catch (error) {
+    // A step the disk had no room for rolled back; the commits before it stay and the read after it says what they hold.
+    if (isDiskFull(error, archivePath())) return 'full'
     // Another process took the lock in the moment between two transactions: it builds on from the last commit.
     if (!isSqliteBusyError(error) && (error as Error | undefined)?.message !== 'Another archive build is already running') throw error
   }
