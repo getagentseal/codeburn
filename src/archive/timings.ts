@@ -6,7 +6,7 @@ const file = process.env.CODEBURN_ARCHIVE_TIMINGS
 export const timingsOn = !!file
 
 const MB = 1024 * 1024
-const maxRss = () => Math.round(process.resourceUsage().maxRSS / (process.platform === 'darwin' ? MB : 1024))
+const maxRss = () => Math.round(process.resourceUsage().maxRSS / 1024)
 
 function emit(event: Record<string, unknown>) {
   appendFileSync(file!, JSON.stringify({ t: Date.now(), thread: isMainThread ? 'main' : 'worker', ...event }) + '\n')
@@ -48,3 +48,5 @@ export async function* timedIterator<T>(name: string, source: AsyncIterable<T>):
     await iterator.return?.()
   }
 }
+
+if (timingsOn && isMainThread) process.on('exit', () => markMemory('process-exit'))
