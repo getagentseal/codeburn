@@ -1,5 +1,5 @@
 import { appendFileSync } from 'node:fs'
-import { isMainThread } from 'node:worker_threads'
+import { isMainThread, Worker } from 'node:worker_threads'
 
 /// Measuring only: CODEBURN_ARCHIVE_TIMINGS=<file> appends one JSON line per event. Unset, every helper is a pass-through.
 const file = process.env.CODEBURN_ARCHIVE_TIMINGS
@@ -50,3 +50,14 @@ export async function* timedIterator<T>(name: string, source: AsyncIterable<T>):
 }
 
 if (timingsOn && isMainThread) process.on('exit', () => markMemory('process-exit'))
+
+// A sampler thread keeps counting while the main thread is busy; its lines are the memory-by-time series.
+if (timingsOn && isMainThread) {
+  const sampler = new Worker(`
+    const { appendFileSync } = require('node:fs')
+    const { workerData } = require('node:worker_threads')
+    setInterval(() => appendFileSync(workerData.file, JSON.stringify({ t: Date.now(), thread: 'sampler', name: 'rss-sample',
+      rssMb: Math.round(process.memoryUsage().rss / 1048576) }) + '\\n'), 500)
+  `, { eval: true, workerData: { file } })
+  sampler.unref()
+}
