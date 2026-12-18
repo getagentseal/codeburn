@@ -345,6 +345,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
       const tail = await parseClaudeEntries(path, tracker, offset, {
         sessionMeta: input.sessionMeta, toolResultMeta: input.toolResultMeta,
         onLine: line => addLiveLine(transcript, line, tracker.lastCompleteLineOffset),
+        // The log as it was at the stat: a session still writing adds lines the next read takes.
+        endByteOffset: size,
       }, false)
       if (!tail || tracker.lastCompleteLineOffset !== size) return { reason: 'partial-tail' }
       // Some record kinds carry no timestamp and never start, end or price a turn. A
@@ -353,7 +355,8 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
       const dated = (entry: JournalEntry) => entry.timestamp !== undefined || affectsTurn(entry)
       if (tail.some(entry => dated(entry) && !dateOf(entry.timestamp))) return { reason: 'undated-tail' }
       const after = statSync(path)
-      if (after.dev !== dev || after.ino !== ino || after.size !== size || after.mtimeMs !== mtimeMs) {
+      // Appended since the stat is fine, the read stopped at it; a log replaced or cut short is not.
+      if (after.dev !== dev || after.ino !== ino || after.size < size) {
         return { reason: 'source-changed' }
       }
       const tools = [...input.toolResultMeta.keys()].filter(tool => archivedTool.get({ id, tool }))

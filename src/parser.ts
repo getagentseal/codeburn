@@ -3821,7 +3821,7 @@ export async function parseClaudeEntries(
   startByteOffset?: number,
   // Rich-capture collectors, populated from the RAW entry before compaction
   // strips toolUseResult / ai-title / pr-link / isSidechain.
-  collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta; onLine?: (line: string | Buffer) => void },
+  collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta; onLine?: (line: string | Buffer) => void; endByteOffset?: number },
   narrowPrinted = true,
   skipRequests = true,
 ): Promise<JournalEntry[] | null> {
@@ -3852,6 +3852,7 @@ export async function parseClaudeEntries(
     largeLineAsBuffer: true,
     byteOffsetTracker: tracker,
     ...(startByteOffset !== undefined ? { startByteOffset } : {}),
+    ...(collectors?.endByteOffset !== undefined ? { endByteOffset: collectors.endByteOffset } : {}),
   })) {
     hasLines = true
     collectors?.onLine?.(line)
