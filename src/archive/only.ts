@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { appendFileSync } from 'node:fs'
 import { setRawSourceSink } from '../fs-utils.js'
+import { markMemory, timeAsync } from './timings.js'
 
 /// Notebook-only mode: every answer comes from the archive. A read the archive declines steps the
 /// archive (the same build the background step runs) and reads again; what a step cannot fix is a
@@ -307,8 +308,10 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     let fed = false
     const tools = async () => {
       fed = true
-      await feedArchivedTools(only)
-      for (const built of await buildArchivedTools(Infinity, false, only)) {
+      markMemory('before-feed')
+      await timeAsync('feed.total', () => feedArchivedTools(only))
+      markMemory('after-feed')
+      for (const built of await timeAsync('copy.total', () => buildArchivedTools(Infinity, false, only))) {
         read += built.filesRead
         tripwire.built += built.filesRead
       }
@@ -317,20 +320,20 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     for (;;) {
       let left = 0
       let remained = false
-      const built = await buildArchive(stepSeconds(), stepped, (state, workRemained) => {
+      const built = await timeAsync('claude.buildArchive', () => buildArchive(stepSeconds(), stepped, (state, workRemained) => {
         left = state.filesRemaining
         remained = workRemained
         if (!left || Date.now() - shown < 1000) return
         shown = Date.now()
         progress(`codeburn: building the notebook (${reason}): ${state.filesRead}/${state.filesRead + left} files\n`)
-      })
+      }))
       read += built.filesRead
       repriced += built.repricedSources ?? 0
       // Counted as each step lands, so a surface showing files read sees the build move.
       tripwire.built += built.filesRead
       if (!fed) await tools()
       if (built.complete || !(built.filesRead || built.repricedSources) || !remained) return
-      if (ready && await outsideWriterLease(ready)) return
+      if (ready && await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) return
     }
   })
   let held

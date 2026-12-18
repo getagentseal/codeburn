@@ -78,6 +78,7 @@ import type { StatusDay } from './archive/status-days.js'
 import { OutsideDeclaredDays } from './archive/coverage.js'
 import { mergeParts, sumSlices, type SessionPart, type SessionRun } from './archive/status-sessions.js'
 import { ARCHIVED_TOOLS, LIVE_TOOLS } from './archive/tools.js'
+import { markMemory, timeAsync } from './archive/timings.js'
 import type { LiveIndex } from './live-sessions.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
@@ -7729,7 +7730,8 @@ export async function feedArchivedTools(only?: string): Promise<void> {
   clearSessionCache()
   for (const { name } of await getAllProviders()) {
     if (name === 'claude' || LIVE_TOOLS.has(name) || (only && name !== only)) continue
-    await withOldPathPurpose({ kind: 'feed', name }, () => parseAllSessionsUnfiltered(undefined, name))
+    await timeAsync(`feed.${name}`, () => withOldPathPurpose({ kind: 'feed', name }, () => parseAllSessionsUnfiltered(undefined, name)))
+    markMemory(`after-feed.${name}`)
   }
 }
 
