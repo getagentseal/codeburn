@@ -1,16 +1,18 @@
+import { spawnSync } from 'node:child_process'
 import { appendFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
 import { archivePath, openSnapshot, openWriter, WRITER_VERSION } from '../src/archive/database.js'
-import { ArchiveOnlyError, NewerNotebookError } from '../src/archive/only.js'
+import { archiveOnly, NewerNotebookError, resetNewerNotebook } from '../src/archive/only.js'
 import { frameGeneration, framePath } from '../src/archive/frame-file.js'
 import { verify } from '../src/archive/verify.js'
 import { getDateRange } from '../src/cli-date.js'
 import { loadPricing } from '../src/models.js'
 import { clearSessionCache, parseAllSessions, withArchiveRead } from '../src/parser.js'
 import { archiveFixture, at, jsonl, prompt, reply } from './fixtures/archive.js'
+import { rounded } from './helpers/menubar-equality.js'
 
 const file = archiveFixture()
 
@@ -56,6 +58,7 @@ describe('the last writer version', () => {
 
   afterEach(() => {
     delete process.env.CODEBURN_ARCHIVE
+    resetNewerNotebook()
     clearSessionCache()
   })
 
@@ -85,16 +88,37 @@ describe('the last writer version', () => {
     expect(contents()).toEqual(before)
   })
 
-  it('in notebook-only mode gives one error naming both versions, and changes nothing', async () => {
+  it('in notebook-only mode answers the old way and changes nothing', async () => {
     stamp(WRITER_VERSION + 1)
     const before = contents()
+    const expected = calls(await parseAllSessions(week(), 'claude'))
     process.env.CODEBURN_ARCHIVE = 'only'
-    const error = await parseAllSessions(week(), 'claude').then(() => undefined, (thrown: unknown) => thrown)
-    expect(error).toBeInstanceOf(NewerNotebookError)
-    expect(error).toBeInstanceOf(ArchiveOnlyError)
-    expect((error as Error).message).toBe(`codeburn: the notebook was written by a newer CodeBurn (notebook version ${WRITER_VERSION + 1}, this CodeBurn ${WRITER_VERSION}). Update CodeBurn to use it.`)
+    clearSessionCache()
+    expect(calls(await parseAllSessions(week(), 'claude'))).toBe(expected)
+    clearSessionCache()
+    expect(calls(await parseAllSessions(getDateRange('all').range, 'all'))).toBeGreaterThanOrEqual(expected)
+    expect(archiveOnly()).toBe(false)
+    expect(expected).toBe(2)
     expect(contents()).toEqual(before)
   })
+
+  it('a one-shot command in notebook-only mode answers as with the notebook off, and writes nothing to it', () => {
+    stamp(WRITER_VERSION + 1)
+    const before = contents()
+    const run = (mode: string, ...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], {
+      encoding: 'utf8', timeout: 90_000, env: { ...process.env, CODEBURN_ARCHIVE: mode },
+    })
+    for (const args of [['status', '--format', 'menubar-json', '--period', 'week', '--no-optimize'], ['report', '--format', 'json', '--period', 'week']]) {
+      const off = run('off', ...args)
+      const only = run('only', ...args)
+      expect(only.status, only.stderr).toBe(0)
+      const strip = (text: string) => JSON.stringify(rounded({ ...JSON.parse(text), generated: '' }))
+      expect(strip(only.stdout), args.join(' ')).toBe(strip(off.stdout))
+      // One line, once: the old way answers and the notebook stays the newer CodeBurn's.
+      expect(only.stderr.split('\n').filter(line => line.includes('newer CodeBurn')), only.stderr).toEqual([`codeburn: the notebook was written by a newer CodeBurn (notebook version ${WRITER_VERSION + 1}, this CodeBurn ${WRITER_VERSION}). Answering the old way and leaving the notebook as it is; update CodeBurn to use it.`])
+    }
+    expect(contents()).toEqual(before)
+  }, 240_000)
 
   it('with the notebook off or not only, the old way answers as it does with no notebook', async () => {
     stamp(WRITER_VERSION + 1)

@@ -25,7 +25,7 @@ import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
 import { readsArchive } from './archive/tools.js'
-import { answerFromArchive, archiveOnly, ArchiveOnlyError, writeTripwireOnExit } from './archive/only.js'
+import { answerFromArchive, archiveOnly, ArchiveOnlyError, NewerNotebookError, writeTripwireOnExit } from './archive/only.js'
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
@@ -1381,6 +1381,8 @@ async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture)
   } catch (error) {
     if (!(error instanceof ArchiveOnlyError)) throw error
     if (shadow) shadow.read = { reason: error.reason }
+    // A newer CodeBurn's notebook turned notebook-only off: the old way answers.
+    if (error instanceof NewerNotebookError) return renderStatus(opts, shadow)
     process.stderr.write(`${error.message}\n`)
     process.exit(1)
   }

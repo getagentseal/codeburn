@@ -27,7 +27,16 @@ export function setArchiveOnly(on: boolean): void {
 
 export function archiveOnly(): boolean {
   const mode = archiveModeFromEnv()
-  return mode === 'only' || (mode !== 'off' && configured)
+  const on = mode === 'only' || (mode !== 'off' && configured)
+  // A notebook a newer CodeBurn wrote is that one's: this process answers the old way and never writes it.
+  if (on && newerNotebook) {
+    if (!newerNotebook.told) {
+      newerNotebook.told = true
+      toStderr(`codeburn: the notebook was written by a newer CodeBurn (notebook version ${newerNotebook.stored}, this CodeBurn ${newerNotebook.own}). Answering the old way and leaving the notebook as it is; update CodeBurn to use it.\n`)
+    }
+    return false
+  }
+  return on
 }
 
 let paintFloor: () => string | undefined = () => undefined
@@ -139,13 +148,27 @@ export class ArchiveOnlyError extends Error {
   }
 }
 
-/// The notebook was last written by a newer CodeBurn. An ArchiveOnlyError so notebook-only mode stops with this
-/// line; in the other modes every read declines it as archive-unavailable and the old way answers.
+/// The notebook was last written by a newer CodeBurn (a desktop-bundled CLI beside a newer npm one). Every read
+/// declines it as archive-unavailable and every writer is refused before it writes. Meeting one turns notebook-only
+/// off for the rest of the process, with one line saying so: the old way answers, as it does with the notebook off.
+/// A notebook-only answer already waiting on the notebook ends in this error, which its caller answers the old way.
 export class NewerNotebookError extends ArchiveOnlyError {
   constructor(readonly stored: number, readonly own: number) {
     super('newer-notebook')
     this.message = `codeburn: the notebook was written by a newer CodeBurn (notebook version ${stored}, this CodeBurn ${own}). Update CodeBurn to use it.`
+    noteNewerNotebook(stored, own)
   }
+}
+
+let newerNotebook: { stored: number; own: number; told: boolean } | undefined
+
+function noteNewerNotebook(stored: number, own: number) {
+  newerNotebook ??= { stored, own, told: false }
+}
+
+/// Tests only: forget a newer notebook met earlier in the process.
+export function resetNewerNotebook(): void {
+  newerNotebook = undefined
 }
 
 /// `built`: this process held the writer lock and its steps read logs; `still`: it held the lock and nothing was

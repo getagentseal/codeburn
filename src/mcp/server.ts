@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { answerFromArchive, archiveOnly, notebookProgress, type PeriodProgress } from '../archive/only.js'
+import { answerFromArchive, archiveOnly, NewerNotebookError, notebookProgress, type PeriodProgress } from '../archive/only.js'
 import { getDateRange } from '../cli-date.js'
 import { toDateString } from '../daily-cache.js'
 import { loadPricing } from '../models.js'
@@ -64,6 +64,10 @@ export function createServer(deps: { version: string; aggregate?: Aggregate; not
       .then(async read => {
         await rescueGoneTools(read.toolPaths)
         return read.value
+      }, (error: unknown) => {
+        // A newer CodeBurn's notebook turned notebook-only off: the old way answers.
+        if (error instanceof NewerNotebookError) return aggregate({ range, label }, { provider: 'all', optimize })
+        throw error
       })
   }
 

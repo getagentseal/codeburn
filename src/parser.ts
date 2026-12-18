@@ -108,7 +108,7 @@ import { classifyTurn, BASH_TOOLS, EDIT_TOOLS, type MessageSignals } from './cla
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
-import { answerFromArchive, archiveOnly, notebookLogCounts, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
+import { answerFromArchive, archiveOnly, NewerNotebookError, notebookLogCounts, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -8265,8 +8265,12 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
     const from = dateRange ? (await import('./daily-cache.js')).toDateString(dateRange.start) : ''
     const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter), false, true, tool ?? true, from),
       tool ? (reason, progress, ready) => stepArchive(reason, progress, tool, ready) : undefined, undefined, { [from ? `days from ${from}` : 'all history']: from })
-    await rescueGoneTools(read.toolPaths)
-    return read.value
+      // A newer CodeBurn's notebook turned notebook-only off: the old way below answers.
+      .catch((error: unknown) => { if (error instanceof NewerNotebookError) return undefined; throw error })
+    if (read) {
+      await rescueGoneTools(read.toolPaths)
+      return read.value
+    }
   }
   const claudeDiscoveryRoots = await getClaudeConfigDirs()
   const key = cacheKey(dateRange, providerFilter, claudeDiscoveryRoots)
