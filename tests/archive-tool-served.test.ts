@@ -20,12 +20,23 @@ const TOOLS = [
 const reached = vi.hoisted(() => [] as string[])
 vi.mock('child_process', async original => {
   const real = await original<typeof import('child_process')>()
+  // Windows lists its WSL distros whenever Claude's folders are resolved; that probe belongs to no tool's reader.
+  const isWslProbe = (program: unknown) => /(^|[\\/])wsl(\.exe)?$/i.test(String(program))
   const block = (name: string) => (...args: unknown[]) => {
-    reached.push(`${name} ${String(args[0])}`)
+    if (!isWslProbe(args[0])) reached.push(`${name} ${String(args[0])}`)
     const done = args.find(arg => typeof arg === 'function') as ((err: Error, out: string, err2: string) => void) | undefined
     queueMicrotask(() => done?.(new Error('no processes in tests'), '', ''))
   }
-  return { ...real, execFile: block('execFile'), exec: block('exec'), spawn: block('spawn'), execFileSync: block('execFileSync'), spawnSync: block('spawnSync') }
+  // A blocked synchronous call fails the way a missing program does; one that returned nothing would break callers that read its output.
+  const blockSync = (name: string) => (...args: unknown[]) => {
+    if (!isWslProbe(args[0])) reached.push(`${name} ${String(args[0])}`)
+    throw new Error('no processes in tests')
+  }
+  const blockSpawnSync = (...args: unknown[]) => {
+    if (!isWslProbe(args[0])) reached.push(`spawnSync ${String(args[0])}`)
+    return { status: null, signal: null, pid: 0, output: [null, Buffer.alloc(0), Buffer.alloc(0)], stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), error: new Error('no processes in tests') }
+  }
+  return { ...real, execFile: block('execFile'), exec: block('exec'), spawn: block('spawn'), execFileSync: blockSync('execFileSync'), spawnSync: blockSpawnSync }
 })
 vi.mock('https', async original => {
   const real = await original<typeof import('https')>()
