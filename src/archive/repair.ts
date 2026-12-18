@@ -175,22 +175,99 @@ function staleLock(lock: string): boolean {
 }
 
 const KEPT_AS = /^broken-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/
+const MiB = 1024 * 1024
+/// Above this much in kept copies, or with less than LOW_FREE on the disk, the user is told once which to look at.
+export const BROKEN_COPIES_CAP = 1024 * MiB
+export const LOW_FREE = 1024 * MiB
+/// A copy stays at least this long after it was set aside, for a look at what broke.
+export const BROKEN_COPY_DAYS = 7
 
-/// One broken copy is kept, the newest: each holds a whole notebook of redacted transcripts, and a notebook that
-/// breaks again and again would otherwise fill the disk with them. Only folders this code set aside go.
-function removeOlderCopies(folder: string, newest: string) {
-  let names: string[] = []
-  try { names = readdirSync(folder) } catch { return }
-  for (const name of names) {
-    if (name === newest || !KEPT_AS.test(name) || !existsSync(join(folder, name, 'reason.txt'))) continue
-    // A copy still held open (Windows) goes on a later set-aside.
-    try { rmSync(join(folder, name), { recursive: true, force: true }) } catch { /* tried again next time */ }
+type Held = { inode?: string; end: number; lines: number }
+
+/// What each source of a notebook holds in its active frames, by provider and path; undefined when it cannot be read.
+function heldSources(file: string): Map<string, Held> | undefined {
+  let db
+  try {
+    db = openSqlite(file, true)
+    const held = new Map<string, Held>()
+    for (const row of rows(db.prepare(`SELECT s.provider, s.path, s.cursor, coalesce(max(f.end), 0) AS end, coalesce(sum(f.line_count), 0) AS lines
+      FROM sources s LEFT JOIN frames f ON f.source_id=s.id AND f.superseded=0 GROUP BY s.id`))) {
+      let inode: string | undefined
+      try { inode = (JSON.parse(String(row.cursor)) as { inode?: unknown }).inode as string | undefined } catch { /* none */ }
+      held.set(`${row.provider}\u0000${row.path}`, { inode: typeof inode === 'string' ? inode : undefined, end: Number(row.end), lines: Number(row.lines) })
+    }
+    return held
+  } catch {
+    return undefined
+  } finally {
+    db?.close()
   }
+}
+
+/// True when every source `copy` holds a line of is held as far, from the same file, by one of `others`.
+function covered(copy: Map<string, Held>, others: Map<string, Held>[]) {
+  for (const [key, held] of copy) {
+    if (!held.lines) continue
+    if (!others.some(other => {
+      const next = other.get(key)
+      return next !== undefined && next.inode === held.inode && next.end >= held.end && next.lines >= held.lines
+    })) return false
+  }
+  return true
+}
+
+function folderBytes(folder: string): number {
+  let bytes = 0
+  try {
+    for (const name of readdirSync(folder)) bytes += statSync(join(folder, name), { throwIfNoEntry: false })?.size ?? 0
+  } catch { /* gone */ }
+  return bytes
+}
+
+export type BrokenCopies = { removed: string[]; kept: { name: string; bytes: number }[]; notice?: string }
+
+/// A broken copy may hold the only stored lines of logs the tools have since deleted, so it is removed only when every
+/// source it holds is held as far by the live notebook or by a newer kept copy, and BROKEN_COPY_DAYS after it was set
+/// aside; a copy that cannot be read is kept.
+/// When the kept copies pass BROKEN_COPIES_CAP or the disk is low, `notice` names them and their size: deleting them
+/// is the user's choice. Only folders setAside made are looked at.
+export function pruneBrokenCopies(path: string, free = Infinity, now = Date.now()): BrokenCopies {
+  const folder = dirname(path)
+  const result: BrokenCopies = { removed: [], kept: [] }
+  let names: string[]
+  try {
+    names = readdirSync(folder).filter(name => KEPT_AS.test(name) && existsSync(join(folder, name, 'reason.txt'))).sort().reverse()
+  } catch {
+    return result
+  }
+  if (!names.length) return result
+  const live = existsSync(path) ? heldSources(path) : undefined
+  const coverers = live ? [live] : []
+  for (const name of names) {
+    const copy = heldSources(join(folder, name, basename(path)))
+    const setAsideAt = Date.parse(name.slice('broken-'.length).replace(/T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/, 'T$1:$2:$3.$4Z'))
+    const old = now - setAsideAt >= BROKEN_COPY_DAYS * 86_400_000
+    if (copy && old && covered(copy, coverers)) {
+      try {
+        rmSync(join(folder, name), { recursive: true, force: true })
+        result.removed.push(name)
+        continue
+      } catch { /* held open (Windows): kept until a later look */ }
+    }
+    if (copy) coverers.push(copy)
+    result.kept.push({ name, bytes: folderBytes(join(folder, name)) })
+  }
+  const bytes = result.kept.reduce((sum, copy) => sum + copy.bytes, 0)
+  if (result.kept.length && (bytes > BROKEN_COPIES_CAP || free < LOW_FREE)) {
+    const list = result.kept.map(copy => `${join(folder, copy.name)} (${Math.ceil(copy.bytes / MiB)} MiB)`).join(', ')
+    result.notice = `codeburn: ${list} ${result.kept.length > 1 ? 'are earlier notebooks' : 'is an earlier notebook'} set aside as broken, holding history the live notebook lacks. Delete ${result.kept.length > 1 ? 'them' : 'it'} if you do not need that history.`
+  }
+  return result
 }
 
 /**
  * Moves a broken archive's files into a folder beside it, so the next build
- * starts from the logs; the newest such copy is kept. Without a
+ * starts from the logs; pruneBrokenCopies removes it once the live notebook holds all it held. Without a
  * suspected reason it moves only what the quick check finds. Returns nothing
  * when the archive is whole after all or the files cannot be moved yet (on
  * Windows while a process holds the database open); the next step tries again.
@@ -246,7 +323,6 @@ export function setAside(path: string, suspected?: BrokenReason): SetAside | und
       return undefined
     }
     writeFileSync(join(target, 'reason.txt'), reason + '\n', { mode: 0o600 })
-    removeOlderCopies(folder, keptAs)
     return { reason, keptAs }
   } finally {
     writer?.release()

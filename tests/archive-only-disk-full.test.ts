@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, statSync, truncateSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,7 @@ import { archivePath, readSnapshot } from '../src/archive/database.js'
 import { frameGeneration, framePath } from '../src/archive/frame-file.js'
 import { ArchiveOnlyError, resetTripwire } from '../src/archive/only.js'
 import { setFreeSpaceProbe, isDiskFull, DiskFullError } from '../src/archive/space.js'
+import { pruneBrokenCopies } from '../src/archive/repair.js'
 import { ArchiveWriter } from '../src/archive/writer.js'
 import { getDateRange } from '../src/cli-date.js'
 import { loadPricing } from '../src/models.js'
@@ -128,25 +129,39 @@ describe('compaction', () => {
 })
 
 describe('broken copies', () => {
-  it('keeps only the newest one', async () => {
+  const folder = () => dirname(archivePath())
+  const aside = () => readdirSync(folder()).filter(name => name.startsWith('broken-')).sort()
+  /// Breaks the notebook's frame file and builds: the notebook is set aside whole and built again from the logs.
+  async function breakAndRebuild() {
+    // Distinct folder names: each set-aside is stamped to the millisecond.
+    await new Promise(resolve => setTimeout(resolve, 5))
+    truncateSync(framePath(archivePath(), readSnapshot(archivePath(), db => frameGeneration(db))), 10)
+    const built = await buildArchive()
+    expect(built.setAside?.reason).toBe('frames-truncated')
+    return built.setAside!.keptAs
+  }
+
+  it('keeps an older copy holding the only lines of a deleted log, removes one the notebook holds all of, and names what it keeps', async () => {
     await loadPricing()
     writeFileSync(file('a'), jsonl(prompt('a1', at(1, 9)), reply('a1', 20, at(1, 10))))
-    const folder = () => dirname(archivePath())
-    const aside = () => readdirSync(folder()).filter(name => name.startsWith('broken-')).sort()
-    for (let round = 0; round < 3; round++) {
-      await buildArchive()
-      truncateSync(archivePath(), Math.floor(statSync(archivePath()).size / 2))
-      const built = await buildArchive()
-      expect(built.setAside?.reason).toBe('truncated-database')
-      expect(aside()).toEqual([built.setAside!.keptAs])
-      // Distinct folder names: each set-aside is stamped to the millisecond.
-      await new Promise(resolve => setTimeout(resolve, 5))
-    }
-    // A folder CodeBurn did not set aside stays.
-    mkdirSync(join(folder(), 'broken-mine'))
+    writeFileSync(file('b'), jsonl(prompt('b1', at(2, 9)), reply('b1', 30, at(2, 10))))
     await buildArchive()
-    truncateSync(archivePath(), Math.floor(statSync(archivePath()).size / 2))
-    const built = await buildArchive()
-    expect(aside()).toEqual(['broken-mine', built.setAside!.keptAs].sort())
+    // The tool deletes log b; the notebook breaks before its next step: b's lines now live only in the first copy.
+    rmSync(file('b'))
+    const first = await breakAndRebuild()
+    const second = await breakAndRebuild()
+    expect(aside()).toEqual([first, second])
+    // Both stay their first week, for a look at what broke.
+    expect(pruneBrokenCopies(archivePath()).removed).toEqual([])
+    const later = Date.now() + 8 * 86_400_000
+    const result = pruneBrokenCopies(archivePath(), Infinity, later)
+    expect(result.removed).toEqual([second])
+    expect(aside()).toEqual([first])
+    expect(result.notice).toBeUndefined()
+    // Low on space: one line names the kept copy and its size, and the choice stays the user's.
+    const low = pruneBrokenCopies(archivePath(), 0, later)
+    expect(low.removed).toEqual([])
+    expect(low.notice).toMatch(new RegExp(`${first} \\(\\d+ MiB\\) is an earlier notebook set aside as broken`))
+    expect(aside()).toEqual([first])
   }, 120_000)
 })

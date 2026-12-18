@@ -169,8 +169,13 @@ that points at damage moves the files only after a full check confirms it.
 Moves run under `repair.lock` and move the WAL first; on Windows a reader
 still holding the database stops the move before anything moved, and the next
 step tries again. The step's result and the build status carry the reason and
-the folder name. Only the newest `broken-<time>` folder is kept: a new one
-removes the older ones this code made. An archive a newer CodeBurn wrote is
+the folder name. A `broken-<time>` folder can hold the only stored lines of
+logs the tools have since deleted, so it is removed only a week after it was
+set aside and only when the live notebook, or a newer kept copy, holds every
+source it held as far, from the same file; one that cannot be read stays.
+When kept copies pass 1 GiB or the disk has under 1 GiB free, a complete step
+names them and their size once per process and leaves the choice to the user
+(`pruneBrokenCopies`). An archive a newer CodeBurn wrote is
 never judged, moved or opened for writing; meeting one turns notebook-only off
 for the rest of that process, which says so once and answers the old way.
 `tests/archive-writer-version-digest.test.ts` fails when the stored-shape code

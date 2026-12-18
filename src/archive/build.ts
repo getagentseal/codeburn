@@ -8,8 +8,8 @@ import { archiveProgress, type ArchiveProgress } from './plan.js'
 import { claudeAccountEmails } from '../claude-identity.js'
 import { hasCachedEntries, loadCache } from '../session-cache.js'
 import { compactArchive, redactStale, type CompactResult } from './compact.js'
-import { brokenBy, framesUnreadable, setAside, type SetAside } from './repair.js'
-import { ensureRoom } from './space.js'
+import { brokenBy, framesUnreadable, pruneBrokenCopies, setAside, type SetAside } from './repair.js'
+import { ensureRoom, freeBytes } from './space.js'
 
 type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
 
@@ -62,6 +62,24 @@ export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapte
     if (!moved) throw error
   }
   return { ...await buildStep(maxSeconds, adapter, onProgress), setAside: moved }
+}
+
+const LOOK_EVERY_MS = 60 * 60_000
+let lookedAt = -Infinity
+let told = false
+
+/// After a complete step, at most once an hour: removes broken copies the live notebook now holds all of, and says
+/// once per process which kept ones are large or crowd a low disk.
+function lookAtBrokenCopies(path: string) {
+  if (Date.now() - lookedAt < LOOK_EVERY_MS) return
+  lookedAt = Date.now()
+  try {
+    const { notice } = pruneBrokenCopies(path, freeBytes(path))
+    if (notice && !told) {
+      told = true
+      process.stderr.write(notice + '\n')
+    }
+  } catch { /* the next look tries again */ }
 }
 
 async function buildStep(maxSeconds: number, adapter: ArchiveAdapter, onProgress?: Progress) {
@@ -193,5 +211,6 @@ async function buildStep(maxSeconds: number, adapter: ArchiveAdapter, onProgress
   } catch (error) {
     compaction = { error: (error as Error).message }
   }
+  lookAtBrokenCopies(path)
   return compaction && ('error' in compaction || compaction.framesReclaimed || compaction.framesRedacted || compaction.statusFramesShared || compaction.vacuumed) ? { ...built, ...redacted, compaction } : { ...built, ...redacted }
 }
