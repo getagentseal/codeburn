@@ -18,6 +18,7 @@ import {
 import { renderTable } from './text-table.js'
 import { collectLauncherNotes, type LauncherNote } from './launcher-homes.js'
 import { noteRawSource } from './fs-utils.js'
+import { archiveOnly } from './archive/only.js'
 import { wslDoctorNote } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -386,6 +387,11 @@ export async function collectDoctorReport(
     }
     const residueOnlyDays = collectResidueOnlyDays(opts.dailyCacheDays ?? await readDailyCacheDays())
     const sessionCacheIssues = collectSessionCacheIssues(cache)
+    // Notebook-only keeps no Claude session cache; the notebook's own sources with no turn stand in for its entries.
+    if (archiveOnly() && !opts.cache && (!providerFilter || providerFilter === 'all' || providerFilter === 'claude')) {
+      const { archivedNoTurnSources } = await import('./archive/status.js')
+      for (const path of archivedNoTurnSources()) sessionCacheIssues.push({ provider: 'claude', path, reason: 'no-turns' })
+    }
     if (residueOnlyDays.length > 0 || sessionCacheIssues.length > 0) {
       report.cacheHealth = { residueOnlyDays, sessionCacheIssues }
     }
