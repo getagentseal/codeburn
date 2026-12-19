@@ -57,6 +57,19 @@ None.
 
 Per `<sessionId>:<messageId>`.
 
+## Plan quota and Capacity Dock
+
+CodeBurn reads OpenCode session history to report token usage and costs. A
+successful `codeburn doctor --provider opencode --json` check confirms that
+CodeBurn can find sessions and parse a sample. It does not confirm access to
+subscription limits or reset times.
+
+CodeBurn currently has no quota reader for OpenCode or OpenCode Go, so
+`codeburn quota --format json` omits OpenCode from `providers`. The Windows
+Capacity Dock uses that list to display rings, so it shows no OpenCode ring.
+Changing `OPENCODE_DATA_DIR` changes where CodeBurn looks for sessions and
+cannot enable quota reporting.
+
 ## Billing routes
 
 OpenCode stores the transport in each assistant message's `providerID`. CodeBurn
