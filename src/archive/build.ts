@@ -9,7 +9,7 @@ import { claudeAccountEmails } from '../claude-identity.js'
 import { cursorImportPath, replacedProviders } from '../cursor-import.js'
 import { hasCachedEntries, loadCache, storedSectionIds } from '../session-cache.js'
 import { dateOf } from './coverage.js'
-import { derivationKey, missingStatusSql, olderSourcesSql, statelessSql } from './writer.js'
+import { derivationKey, missingStatusSql, statelessSql } from './writer.js'
 import { compactArchive, redactStale, type CompactResult } from './compact.js'
 import { brokenBy, framesUnreadable, pruneBrokenCopies, setAside, type SetAside } from './repair.js'
 import { ensureRoom, freeBytes, isDiskFull } from './space.js'
@@ -117,14 +117,13 @@ function toolSteps(inputs: Map<string, string> | undefined): Map<string, ToolSte
   try {
     return readSnapshot(path, db => {
       const ranges = db.prepare('SELECT 1 FROM source_coverage WHERE provider=$provider LIMIT 1')
-      const older = db.prepare(olderSourcesSql)
       const stateless = db.prepare(statelessSql)
       const missing = db.prepare(missingStatusSql)
-      const settled = (provider: string) => {
-        const version = adapters.find(adapter => adapter.provider === provider)?.filterVersion
-        return version !== undefined && !ranges.get({ provider }) && !older.get({ provider, version })
-          && !stateless.get({ provider }) && !missing.get({ provider })
-      }
+      // Lines stored under an older filter are not looked at: the step's derivation key holds the filter version, and
+      // a complete copy under it rewrote every such source its plan reads. One left (a log gone from the stored
+      // sessions) no copy reads again, and would have the tool copied on every step.
+      const settled = (provider: string) => adapters.some(adapter => adapter.provider === provider)
+        && !ranges.get({ provider }) && !stateless.get({ provider }) && !missing.get({ provider })
       const note = hasCopyNote(db) ? 'copy_note' : 'NULL AS copy_note'
       return new Map(db.prepare(`SELECT provider, complete, derivation_key, step_started_at, ${note} FROM state`).all()
         .filter(row => typeof row.step_started_at === 'string')
