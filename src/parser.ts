@@ -7839,6 +7839,11 @@ class ArchiveDeclined extends Error {
 const invalidArchiveData = new Error('Invalid archive data')
 const prSetMissed = new Error('PR set missed a linked session')
 
+/// An error by which a notebook read declines: the read answers with its reason and a step or another read follows.
+export function isArchiveDecline(error: unknown): boolean {
+  return error instanceof ArchiveDeclined || error === invalidArchiveData || error === prSetMissed
+}
+
 export function currentArchiveLive(): LiveIndex | undefined {
   return archiveReads.getStore()?.live
 }

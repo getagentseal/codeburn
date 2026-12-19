@@ -5,7 +5,7 @@ import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCat
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { type PeriodData, type ProviderCost, type BreakdownArrays, type MenubarPayload, type ClaudeConfigSelector, type HydrationState, buildMenubarPayload } from './menubar-json.js'
 import { type SessionCountBasis } from './session-count-label.js'
-import { notebookHoldsDays, currentArchiveDays, currentArchiveLive, descriptionsHold, insideArchiveRead, prKeysOf, prMemoKey, sharesPrKey, withArchiveDaysOnly, withArchiveTurnless, parseAllSessions, settledTemplate, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
+import { notebookHoldsDays, currentArchiveDays, isArchiveDecline, currentArchiveLive, descriptionsHold, insideArchiveRead, prKeysOf, prMemoKey, sharesPrKey, withArchiveDaysOnly, withArchiveTurnless, parseAllSessions, settledTemplate, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
 type ProjectFilter = (entry: ProjectFilterTarget) => boolean
 
 import { findUnpricedModels, getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getShortModelName, isExpectedFreeModel, billableOutputTokens, modelRowKey, ownValue } from './models.js'
@@ -791,6 +791,9 @@ async function hydrateCache(history = true): Promise<DailyCache> {
     if (err instanceof ArchiveOnlyError) throw err
     // A read declared from a later day: it is read again declaring the days this backfill asked for.
     if (err instanceof OutsideDeclaredDays) throw err
+    // A notebook read that declines (a tool on the day before, a log that moved) is the read's to answer: a step or
+    // another read follows, and the trace records it.
+    if (isArchiveDecline(err)) throw err
     // Previously swallowed silently, which turned any backfill failure into an
     // empty trend/history with no signal (issue #441). Per-file parse errors no
     // longer reach here (they're isolated in parseProviderSources), so anything
