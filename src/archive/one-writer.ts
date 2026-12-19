@@ -338,7 +338,7 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
   const { stepArchive } = await import('./only.js')
   const { releaseArchiveSums } = await import('./status.js')
   const { withWriterLease, openWriter } = await import('./database.js')
-  const { fillMarkedDays } = await import('./day-sums.js')
+  const { daysLeftMarked, fillMarkedDays } = await import('./day-sums.js')
   const { loadPricing, applyPricingConfig, getPricingGenerationKey } = await import('../models.js')
   const { readConfig } = await import('../config.js')
   const { adapters } = await import('./adapter.js')
@@ -493,7 +493,8 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
       trace('writer.step', { scope: scope === 'all' ? 'all' : [...scope].sort(), outcomes, filesRead, committed, ms: lastStepAt - began, rssMB: Math.round(rss / MB), heapMB: Math.round(heapUsed / MB) })
       noteWriter('step')
       settle(0, SETTLE_FIRST_MS)
-      fillAt = Date.now() + FILL_GAP_MS
+      // A fill is looked for only while a commit may have left days marked.
+      fillAt = daysLeftMarked() === false ? 0 : Date.now() + FILL_GAP_MS
       // Another process took the lock between two transactions: it is the writer now.
       if (outcomes.includes('busy')) stopping = true
     }

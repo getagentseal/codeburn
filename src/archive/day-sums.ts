@@ -19,9 +19,20 @@ function commitBudget() {
   return Number.isFinite(value) && value > 0 ? value : BUDGET_MS
 }
 
+/// Whether this process's last summing left days marked; undefined before it summed or after it failed.
+let left: boolean | undefined
+
+export function daysLeftMarked(): boolean | undefined {
+  return left
+}
+
 /// Sums marked days again, newest first; days left over stay marked for the next commit. The number of days summed.
 export function sumMarkedDays(db: DatabaseSync, budgetMs = commitBudget()): number {
-  if (!db.prepare('SELECT 1 FROM status_day_marks LIMIT 1').get()) return 0
+  if (!db.prepare('SELECT 1 FROM status_day_marks LIMIT 1').get()) {
+    left = false
+    return 0
+  }
+  left = undefined
   const started = performance.now()
   db.exec('SAVEPOINT day_sums')
   try {
@@ -57,6 +68,7 @@ export function sumMarkedDays(db: DatabaseSync, budgetMs = commitBudget()): numb
       summed++
     }
     db.exec('RELEASE day_sums')
+    left = summed < dates.length
     trace('daySums', { summed, left: dates.length - summed, ms: Math.round(performance.now() - started) })
     return summed
   } catch (error) {
@@ -77,7 +89,10 @@ beforeWriterCommit(db => {
 /// For a writer with nothing else to do: sums marked days, newest first, for about `budgetMs` (at least one day), and
 /// commits them on their own. The dates still marked; 0 also when summing failed, so an idle writer does not retry.
 export function fillMarkedDays(db: DatabaseSync, budgetMs: number): number {
-  if (!keepsSums(db) || !db.prepare('SELECT 1 FROM status_day_marks LIMIT 1').get()) return 0
+  if (!keepsSums(db) || !db.prepare('SELECT 1 FROM status_day_marks LIMIT 1').get()) {
+    left = false
+    return 0
+  }
   filling = true
   let summed: number
   try {
