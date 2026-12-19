@@ -70,13 +70,14 @@ async function oldAnswer(argv: string[], period: Period) {
   }
 }
 
-it('the first read of a new day steps Claude once, copies only the tool that moved, and answers as the old way does', async () => {
+/// A notebook built yesterday, then midnight: Claude went on in one log over it, Codex took one more request, Copilot
+/// did nothing.
+async function crossMidnight() {
   await loadPricing()
   menubarSessions(file)
   expect(await stepArchive('archive-missing', () => {})).toBe('built')
   expect(Object.keys(stepDays()).sort()).toEqual(['claude', 'codex', 'copilot'])
 
-  // Midnight passes. Claude went on in one log over it, Codex took one more request, Copilot did nothing.
   stepsMadeYesterday()
   appendFileSync(file('second'), jsonl(
     { ...prompt('m1', at(1, 23, 58)), message: { role: 'user', content: 'one more' } }, reply('m1r', 33, at(0, 0, 3)),
@@ -85,6 +86,10 @@ it('the first read of a new day steps Claude once, copies only the tool that mov
   appendFileSync(join(codexHome, 'sessions', ...day.split('-'), `rollout-${day}T00-00-00-shared.jsonl`), jsonl(
     { type: 'event_msg', timestamp: at(0, 0, 1), payload: { type: 'token_count', info: {
       last_token_usage: { input_tokens: 500, output_tokens: 100 }, total_token_usage: { total_tokens: 1800 } } } }))
+}
+
+it('the first read of a new day steps Claude once, copies only the tool that moved, and answers as the old way does', async () => {
+  await crossMidnight()
 
   // The old way's answers over the same logs, each from its own cache: yesterday's and today's totals, week, 30 days.
   const yesterday = dayShape(toDateString(new Date(at(1, 12))))
@@ -112,4 +117,32 @@ it('the first read of a new day steps Claude once, copies only the tool that mov
   }
   expect(tripwireCounts().claudeSteps).toBe(1)
   expect(tripwireCounts().oldParse.answer).toBe(0)
+}, 120_000)
+
+/// What a read writes to stderr.
+async function stderrOf<T>(read: () => Promise<T>) {
+  const written: string[] = []
+  const spy = vi.spyOn(process.stderr, 'write').mockImplementation(chunk => { written.push(String(chunk)); return true })
+  try {
+    await read()
+  } finally {
+    spy.mockRestore()
+  }
+  return written.join('')
+}
+
+it('the first read of a new day says nothing the old way does not', async () => {
+  await crossMidnight()
+  for (const [argv, period] of [[shapes.all, 'week'], [shapes.all, 'today']] as const) {
+    const old = await stderrOf(() => oldAnswer([...argv], period))
+    expect(old, `${argv.join(' ')} ${period}`).toBe('')
+  }
+  resetTripwire()
+  vi.stubEnv('CODEBURN_TRACE', '1')
+  // The first read declines on the day before; the step it makes moves the day and the read answers.
+  expect(await stderrOf(() => onlyAnswer(shapes.all, 'week'))).toBe('')
+  vi.stubEnv('CODEBURN_TRACE', '0')
+  expect(tripwireCounts().claudeSteps).toBe(1)
+  // The decline stays in the trace.
+  expect(traced().filter(line => line.ev === 'read' && line.reason === 'moving-day').length).toBeGreaterThan(0)
 }, 120_000)
