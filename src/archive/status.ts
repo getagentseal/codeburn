@@ -38,7 +38,15 @@ type Decoded = { id: number; ordinal: number; detail: Detail }
 // (derivation, cursor and metadata size) holds; a source a step changed decodes again.
 const decodedBySource = new Map<number, { key: string; turns: Map<number, Decoded> }>()
 let decodedIdle: ReturnType<typeof setTimeout> | undefined
+// Only a long-lived process (serve and its answer child) reads the same turns again; a one-shot command keeping every
+// decoded turn to its exit held them beside the copies its answer is made of.
+let keepingDecoded = false
+export function keepDecodedTurns(on: boolean) {
+  keepingDecoded = on
+  if (!on) releaseDecodedTurns()
+}
 function keepDecoded() {
+  if (!keepingDecoded) return
   clearTimeout(decodedIdle)
   decodedIdle = setTimeout(() => decodedBySource.clear(), SUMS_IDLE_MS)
   decodedIdle.unref?.()
@@ -57,6 +65,7 @@ function details(db: DatabaseSync, active: Map<number, Source>, keys: Map<number
   const stored = (id: number): Decoded[] => {
     const key = keys.get(id)
     if (key === undefined) return []
+    if (!keepingDecoded) return [...rows(withData, { id, ...period })].map(row => decode(id, Number(row.ordinal), row.data))
     let held = decodedBySource.get(id)
     if (held?.key !== key) {
       held = { key, turns: new Map() }
@@ -77,21 +86,23 @@ function details(db: DatabaseSync, active: Map<number, Source>, keys: Map<number
   }
   keepDecoded()
   const ids = only ? [...active].filter(([, source]) => only.has(source.path)).map(([id]) => id) : [...active.keys()].sort((a, b) => a - b)
-  const selected = ids.flatMap(stored)
-  for (const { id, ordinal, detail } of selected) {
-    const source = active.get(id)
-    if (!source || (source.tail && ordinal >= source.closed)) continue
-    const { carry } = detail
-    // Decoded turns outlive the read; the session path assigns fields on the turns it is given.
-    const turn = { ...detail.turn }
-    const classified = { ...detail.classified }
-    if (!context.has(source.path)) context.set(source.path, {
-      spawnPrSets: source.carry?.spawnPrSets, everHadBranch: source.carry?.everHadBranch, ...carry,
-    })
-    const file = files.get(source.path) ?? { ...source.file, turns: [] }
-    files.set(source.path, file)
-    file.turns.push(turn)
-    derived.set(turn, classified)
+  // Source by source, so a one-shot read drops each source's decoded turns once their copies are made.
+  for (const sourceId of ids) {
+    for (const { id, ordinal, detail } of stored(sourceId)) {
+      const source = active.get(id)
+      if (!source || (source.tail && ordinal >= source.closed)) continue
+      const { carry } = detail
+      // Decoded turns outlive the read; the session path assigns fields on the turns it is given.
+      const turn = { ...detail.turn }
+      const classified = { ...detail.classified }
+      if (!context.has(source.path)) context.set(source.path, {
+        spawnPrSets: source.carry?.spawnPrSets, everHadBranch: source.carry?.everHadBranch, ...carry,
+      })
+      const file = files.get(source.path) ?? { ...source.file, turns: [] }
+      files.set(source.path, file)
+      file.turns.push(turn)
+      derived.set(turn, classified)
+    }
   }
   for (const { path, file, tail, carry } of active.values()) {
     if (only && !only.has(path)) {

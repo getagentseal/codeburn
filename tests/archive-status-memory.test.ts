@@ -1,14 +1,14 @@
 import { utimesSync, writeFileSync } from 'node:fs'
 import { afterEach, expect, it, vi } from 'vitest'
 import { buildArchive } from '../src/archive/build.js'
-import { archiveMemory, openArchiveStatus, releaseArchiveSums, settledSumsBuilt } from '../src/archive/status.js'
+import { archiveMemory, keepDecodedTurns, openArchiveStatus, releaseArchiveSums, settledSumsBuilt } from '../src/archive/status.js'
 import { parseDayFlag } from '../src/cli-date.js'
 import { toDateString } from '../src/daily-cache.js'
 import { loadPricing } from '../src/models.js'
 import { archiveFixture, at, jsonl, prompt, reply } from './fixtures/archive.js'
 
 const file = archiveFixture()
-afterEach(() => { releaseArchiveSums(); vi.useRealTimers() })
+afterEach(() => { releaseArchiveSums(); keepDecodedTurns(false); vi.useRealTimers() })
 
 async function settledSession() {
   await loadPricing()
@@ -37,6 +37,7 @@ async function read(daysAgo: number) {
 }
 
 it('keeps sums but no detail rows or tool inventories between reads, for the 12 periods used last', async () => {
+  keepDecodedTurns(true)
   await settledSession()
   expect((await read(3))?.mcpInventory, 'a read still sees the inventory').toEqual(['mcp__srv__lookup'])
   const built = settledSumsBuilt()
@@ -49,6 +50,7 @@ it('keeps sums but no detail rows or tool inventories between reads, for the 12 
 })
 
 it('drops period sums and decoded turns after five idle minutes', async () => {
+  keepDecodedTurns(true)
   await settledSession()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const status = await openArchiveStatus([file('tools')])
@@ -61,4 +63,15 @@ it('drops period sums and decoded turns after five idle minutes', async () => {
   expect(archiveMemory()).toMatchObject({ periods: 1, decodedSources: 1 })
   vi.advanceTimersByTime(60_000)
   expect(archiveMemory()).toMatchObject({ periods: 0, decodedSources: 0 })
+})
+
+it('keeps no decoded turns in a one-shot process, and reads the same details', async () => {
+  await settledSession()
+  keepDecodedTurns(true)
+  const kept = await read(3)
+  releaseArchiveSums()
+  keepDecodedTurns(false)
+  const once = await read(3)
+  expect(archiveMemory().decodedSources).toBe(0)
+  expect(once).toEqual(kept)
 })

@@ -13,7 +13,7 @@ import { getConfigFilePath, readConfig, type CodeburnConfig } from './config.js'
 import type { ParseReuseValidation } from './parser.js'
 import type { FileFingerprint } from './session-cache.js'
 import { archivePath, readSnapshot } from './archive/database.js'
-import { archiveReadiness } from './archive/status.js'
+import { archiveReadiness, keepDecodedTurns } from './archive/status.js'
 import { readsArchive } from './archive/tools.js'
 import { archiveOnly, writeTripwire, writeTripwireOnExit } from './archive/only.js'
 import { applyPricingConfig, getPricingGenerationKey, loadPricing } from './models.js'
@@ -701,6 +701,7 @@ function archiveAnswerer() {
 
 /// The archive answer child: each request runs the status command reading the archive.
 export async function runArchiveAnswers(buildProgram: (shadow?: ShadowCapture) => Command): Promise<void> {
+  keepDecodedTurns(true)
   let queue: Promise<void> = Promise.resolve()
   process.on('message', (message: { id: number; args: string[] }) => {
     queue = queue.then(async () => {
@@ -986,6 +987,7 @@ async function startRootWatchers(): Promise<RootWatcherState | null> {
 }
 
 export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Command): Promise<void> {
+  keepDecodedTurns(true)
   writeTripwireOnExit('serve')
   const config = await readConfig()
   const shadow: ShadowCapture = shadowSettings(config)
