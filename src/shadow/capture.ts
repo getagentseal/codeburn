@@ -5,6 +5,7 @@ import type { ArchiveInputs } from '../parser.js'
 import type { ShadowDay, ShadowSample } from './compare.js'
 import { readsArchive } from '../archive/tools.js'
 import { archiveAutoWanted, archiveOnlyWanted, setArchiveOnly } from '../archive/only.js'
+import { setTraceConfig } from '../archive/trace.js'
 
 export type ShadowCapture = {
   enabled: boolean
@@ -39,6 +40,7 @@ export function shadowSettings(config: CodeburnConfig) {
   const only = archiveOnlyWanted(config)
   const auto = archiveAutoWanted(config)
   setArchiveOnly(only, auto)
+  setTraceConfig(config)
   if (process.env.CODEBURN_ARCHIVE?.trim().toLowerCase() === 'off') return { enabled: false, readEnabled: false, stepMs: stepIntervalMs(config), only, auto: false }
   const readEnabled = only || auto || config?.experimentalArchiveRead === true
   return { enabled: readEnabled || config?.experimentalArchiveShadow === true, readEnabled, stepMs: stepIntervalMs(config), only, auto }

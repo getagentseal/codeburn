@@ -30,6 +30,8 @@ export type CodeburnConfig = {
   /// `auto`: the notebook builds quietly in the background and answers once it holds what is asked; until then, and
   /// whenever it cannot, the old way answers (src/archive/only.ts).
   experimentalArchive?: 'auto'
+  /// Appends what each CodeBurn process did to <cache dir>/logs/notebook-trace.jsonl (src/archive/trace.ts).
+  notebookTrace?: boolean
   // Minutes between background archive steps (1 to 360, default 5).
   archiveStepIntervalMinutes?: number
   currency?: {
