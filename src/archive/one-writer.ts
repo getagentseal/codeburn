@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { constants, setPriority } from 'node:os'
 import { dirname, join } from 'node:path'
 import { archivePath } from './database.js'
-import { trace, traceError } from './trace.js'
+import { argvSummary, trace, traceError } from './trace.js'
 
 /// The notebook writer: one long-lived process holds the notebook's writer lock (SQLite's) for its whole life, keeps
 /// the notebook current as logs move, and says so in a lease file beside it. While it is alive every other process
@@ -31,9 +31,8 @@ const STALE_MS = 90_000
 const INTERVAL_MS = 5_000
 const DEBOUNCE_MS = 500
 const FULL_STEP_MS = 5 * 60_000
-/// Wanted answers the writer keeps rendered: asked for in the last ten minutes. Older ones are dropped after an hour.
-const WANT_FRESH_MS = 10 * 60_000
-const WANT_DROP_MS = 60 * 60_000
+/// A stored answer or claim not touched for an hour is dropped.
+const ANSWER_DROP_MS = 60 * 60_000
 const CANDIDATE_MS = 2_000
 
 const numberEnv = (name: string, fallback: number) => {
@@ -150,8 +149,8 @@ function answerKey(args: string[], env: Record<string, string | undefined>, now 
   return createHash('sha256').update(JSON.stringify([canonical(args), day, zone, KEY_ENV.map(name => env[name] ?? '')])).digest('hex').slice(0, 32)
 }
 
-type Want = { args: string[]; env: Record<string, string> }
 type Answer = { key: string; stamp: string; asOf: string; config: string; output: string }
+type Claim = { pid: number; stamp: string; at: number }
 
 function readJson<T>(path: string): T | undefined {
   try { return JSON.parse(readFileSync(path, 'utf8')) as T } catch { return undefined }
@@ -162,45 +161,142 @@ async function configFingerprint(): Promise<string | null> {
   return getConfigFingerprint()
 }
 
-/// A status answer the writer rendered from the commit the notebook holds now, for this command and configuration.
-/// A miss asks the writer to keep this shape rendered. Undefined without a live writer, or on a miss.
-export async function renderedAnswer(writer: WriterRead): Promise<{ output: string; asOf: string } | undefined> {
+/// The longest a reader waits on another process rendering the same shape before it reads on its own.
+const CLAIM_WAIT_MS = 120_000
+
+/// The answer stored for this commit and configuration, its `asOf` moved to the lease's latest beat.
+async function storedAnswer(path: string, writer: WriterRead): Promise<{ output: string; asOf: string } | undefined> {
+  const answer = readJson<Answer>(path)
+  if (!answer || answer.stamp !== writer.stamp) return undefined
+  const config = await configFingerprint()
+  if (config === null || answer.config !== config) return undefined
+  // The answer is this commit's; nothing moved since, so it holds as of the lease's latest beat.
+  const at = answer.output.lastIndexOf(`"asOf":"${answer.asOf}"`)
+  const output = at < 0 || writer.asOf === answer.asOf ? answer.output
+    : answer.output.slice(0, at) + `"asOf":"${writer.asOf}"` + answer.output.slice(at + `"asOf":"${answer.asOf}"`.length)
+  return { output, asOf: writer.asOf }
+}
+
+/// Takes the claim to render one shape, or says who holds it. A claim whose holder is gone is taken over.
+function takeClaim(path: string, stamp: string): Claim | { held: Claim } {
+  const mine: Claim = { pid: process.pid, stamp, at: Date.now() }
+  for (let tries = 0; tries < 3; tries++) {
+    try {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      writeFileSync(path, JSON.stringify(mine), { flag: 'wx', mode: 0o600 })
+      return mine
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+    let text: string
+    try { text = readFileSync(path, 'utf8') } catch { continue }
+    let held: Claim | undefined
+    try { held = JSON.parse(text) as Claim } catch { held = undefined }
+    // A claim still being written is its holder's.
+    if (!held) {
+      if (Date.now() - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0) < 1000) return { held: { pid: -1, stamp, at: 0 } }
+    } else if (pidAlive(held.pid) && Date.now() - held.at < CLAIM_WAIT_MS) return { held }
+    // Its holder died mid-render: it is nobody's.
+    try { if (readFileSync(path, 'utf8') === text) unlinkSync(path) } catch { /* gone */ }
+  }
+  return { held: { pid: -1, stamp, at: 0 } }
+}
+
+function dropClaim(path: string, claim: Claim) {
+  try { if (readFileSync(path, 'utf8') === JSON.stringify(claim)) unlinkSync(path) } catch { /* gone */ }
+}
+
+/// Runs `render` with what it prints to stdout kept as well.
+async function capturing(render: () => Promise<void>): Promise<string> {
+  const chunks: string[] = []
+  const write = process.stdout.write
+  process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))
+    return (write as (...args: unknown[]) => boolean).call(process.stdout, chunk, ...rest)
+  }) as typeof process.stdout.write
+  try {
+    await render()
+  } finally {
+    process.stdout.write = write
+  }
+  return chunks.join('')
+}
+
+export type WriterAnswer = { hit: { output: string; asOf: string } } | { rendered: true }
+
+/// A machine-read status while another process is the live writer: rendered at most once per commit and shape, by the
+/// first reader that asks for it, and only when one asks.
+/// - This commit's answer is stored: it is the answer (`hit`), printed by the caller.
+/// - Nobody renders it: `render` runs here, and what it printed is stored when it answered from this commit.
+/// - Another process renders it: this one waits for that render and takes its answer.
+/// Undefined with no live writer, a shape not kept, or a commit landing as the lease is read; the caller reads as before.
+export async function writerAnswer(render: () => Promise<void>): Promise<WriterAnswer | undefined> {
   const args = currentArgs()
-  if (!writer.stamp || !keepable(args)) return undefined
+  if (!keepable(args)) return undefined
   const key = answerKey(args, process.env)
   const dir = answersDir()
-  const wantPath = join(dir, `${key}.want`)
-  const answer = readJson<Answer>(join(dir, `${key}.json`))
-  const config = answer && answer.stamp === writer.stamp ? await configFingerprint() : undefined
-  if (answer && config && answer.config === config) {
-    try {
-      const age = Date.now() - statSync(wantPath).mtimeMs
-      if (age > 60_000) utimesSync(wantPath, new Date(), new Date())
-    } catch { /* the writer dropped the want: it renders this commit's answer still */ }
-    // The answer is this commit's; nothing moved since, so it holds as of the lease's latest beat.
-    const at = answer.output.lastIndexOf(`"asOf":"${answer.asOf}"`)
-    const output = at < 0 || writer.asOf === answer.asOf ? answer.output
-      : answer.output.slice(0, at) + `"asOf":"${writer.asOf}"` + answer.output.slice(at + `"asOf":"${answer.asOf}"`.length)
-    return { output, asOf: writer.asOf }
-  }
-  try {
-    const held = statSync(wantPath, { throwIfNoEntry: false })
-    if (!held || Date.now() - held.mtimeMs > 60_000) {
-      const env = Object.fromEntries(KEY_ENV.flatMap(name => process.env[name] !== undefined ? [[name, process.env[name]!]] : []))
-      writeAtomic(wantPath, JSON.stringify({ args, env } satisfies Want))
+  const answerPath = join(dir, `${key}.json`)
+  const claimPath = join(dir, `${key}.claim`)
+  const deadline = Date.now() + CLAIM_WAIT_MS
+  let waitedMs = 0
+  for (;;) {
+    const writer = writerRead()
+    if (!writer?.stamp) return undefined
+    const stored = await storedAnswer(answerPath, writer)
+    if (stored) return { hit: stored }
+    const claim = takeClaim(claimPath, writer.stamp)
+    if ('held' in claim) {
+      if (Date.now() > deadline) return undefined
+      const started = Date.now()
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 25))
+        const held = readJson<Claim>(claimPath)
+        if (!held || held.at !== claim.held.at || !pidAlive(held.pid)) break
+      }
+      waitedMs += Date.now() - started
+      continue
     }
-  } catch { /* the writer renders what it was asked before */ }
-  return undefined
+    try {
+      // Another reader stored this commit's answer between the look above and the claim.
+      const raced = await storedAnswer(answerPath, writer)
+      if (raced) return { hit: raced }
+      const started = performance.now()
+      const output = await capturing(render)
+      const config = await configFingerprint()
+      // Kept only when it is this commit's answer, whole: a commit that landed while rendering, a decline answered
+      // another way, or a partial first paint is not.
+      const kept = config !== null && archiveStamp() === writer.stamp && output.includes(`"asOf":"${writer.asOf}"`)
+        && !output.includes('"hydration":{"complete":false')
+      if (kept) writeAtomic(answerPath, JSON.stringify({ key, stamp: writer.stamp, asOf: writer.asOf, config, output } satisfies Answer))
+      trace('answer.render', {
+        key: key.slice(0, 12), commit: createHash('sha256').update(writer.stamp).digest('hex').slice(0, 12), ...argvSummary(args),
+        kept, ms: Math.round(performance.now() - started), ...waitedMs ? { waitedMs } : {},
+      })
+      return { rendered: true }
+    } finally {
+      dropClaim(claimPath, claim)
+    }
+  }
+}
+
+/// Stored answers and claims nobody asked for within the hour.
+function sweepAnswers(now = Date.now()) {
+  const dir = answersDir()
+  let names: string[]
+  try { names = readdirSync(dir) } catch { return }
+  for (const name of names) {
+    const path = join(dir, name)
+    try { if (now - statSync(path).mtimeMs > ANSWER_DROP_MS) unlinkSync(path) } catch { /* gone */ }
+  }
 }
 
 // ---------------------------------------------------------------------------
 // The writer.
 
-type Render = (args: string[]) => Promise<{ output: string; code: number }>
 type Scope = 'all' | Set<string>
 
 /// Runs the writer until its parent goes or it is told to stop. Returns `busy` when another process holds the lock.
-export async function runNotebookWriter(render: Render): Promise<'busy' | 'stopped'> {
+export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
   const { stepArchive } = await import('./only.js')
   const { withWriterLease } = await import('./database.js')
   const { loadPricing, applyPricingConfig, getPricingGenerationKey } = await import('../models.js')
@@ -250,7 +346,6 @@ export async function runNotebookWriter(render: Render): Promise<'busy' | 'stopp
     let dueAt = 0
     let lastStepAt = 0
     let eventSince = false
-    let renderWanted = true
     const ask = (scope: Scope, soon = DEBOUNCE_MS) => {
       if (pending === 'all' || scope === 'all') pending = 'all'
       else pending = new Set([...pending ?? [], ...scope])
@@ -265,10 +360,6 @@ export async function runNotebookWriter(render: Render): Promise<'busy' | 'stopp
       eventSince = true
       ask(new Set([provider]))
     })
-    const answersWatch = watchAnswers(() => {
-      renderWanted = true
-      wake()
-    })
     const beat = setInterval(() => {
       // Nothing moved since the last step: the notebook still holds every log as it stands now.
       const quiet = !eventSince && !pending && watching.healthy()
@@ -276,7 +367,12 @@ export async function runNotebookWriter(render: Render): Promise<'busy' | 'stopp
     }, beatMs)
     // Without working watchers a log that moved is found by its stat, once per interval.
     const poll = setInterval(() => { if (!watching.healthy()) ask(new Set(['claude']), 0) }, intervalMs)
-    const full = setInterval(() => ask('all', 0), numberEnv('CODEBURN_NOTEBOOK_WRITER_FULL_MS', FULL_STEP_MS))
+    const full = setInterval(() => {
+      ask('all', 0)
+      sweepAnswers()
+    }, numberEnv('CODEBURN_NOTEBOOK_WRITER_FULL_MS', FULL_STEP_MS))
+    sweepAnswers()
+
     let midnight: ReturnType<typeof setTimeout> | undefined
     const atMidnight = () => {
       const next = new Date()
@@ -314,7 +410,6 @@ export async function runNotebookWriter(render: Render): Promise<'busy' | 'stopp
       lastStepAt = Date.now()
       trace('writer.step', { scope: scope === 'all' ? 'all' : [...scope].sort(), outcomes, filesRead, committed, ms: lastStepAt - began })
       noteWriter('step')
-      if (committed) renderWanted = true
       // Another process took the lock between two transactions: it is the writer now.
       if (outcomes.includes('busy')) stopping = true
     }
@@ -332,11 +427,6 @@ export async function runNotebookWriter(render: Render): Promise<'busy' | 'stopp
           }
           continue
         }
-        if (renderWanted) {
-          renderWanted = false
-          try { await renderAnswers(render, lease) } catch (error) { traceError('writer-render', error) }
-          continue
-        }
         const next = woken()
         const timer = pending ? setTimeout(() => wake(), Math.max(0, dueAt - Date.now())) : undefined
         await next
@@ -348,7 +438,6 @@ export async function runNotebookWriter(render: Render): Promise<'busy' | 'stopp
       clearInterval(full)
       clearTimeout(midnight)
       watching.close()
-      answersWatch?.close()
       if (readLease()?.pid === process.pid) {
         try { unlinkSync(leasePath()) } catch { /* gone */ }
       }
@@ -361,50 +450,6 @@ export async function runNotebookWriter(render: Render): Promise<'busy' | 'stopp
   trace('writer', { state: 'stop' })
   noteWriter('stop')
   return 'stopped'
-}
-
-async function renderAnswers(render: Render, lease: WriterLease) {
-  const dir = answersDir()
-  let names: string[]
-  try { names = readdirSync(dir) } catch { return }
-  const { withCommittedRead } = await import('./only.js')
-  const config = await configFingerprint()
-  if (config === null || !lease.stamp) return
-  const now = Date.now()
-  for (const name of names) {
-    if (!name.endsWith('.want')) continue
-    const key = name.slice(0, -'.want'.length)
-    const wantPath = join(dir, name)
-    const age = now - (statSync(wantPath, { throwIfNoEntry: false })?.mtimeMs ?? 0)
-    if (age > WANT_DROP_MS) {
-      for (const path of [wantPath, join(dir, `${key}.json`)]) try { unlinkSync(path) } catch { /* gone */ }
-      continue
-    }
-    if (age > WANT_FRESH_MS) continue
-    const want = readJson<Want>(wantPath)
-    if (!want || !Array.isArray(want.args) || !keepable(want.args) || answerKey(want.args, want.env) !== key) continue
-    const held = readJson<Answer>(join(dir, `${key}.json`))
-    if (held?.stamp === lease.stamp && held.config === config) continue
-    const started = performance.now()
-    const saved = Object.fromEntries(KEY_ENV.map(name => [name, process.env[name]]))
-    for (const name of KEY_ENV) {
-      if (want.env[name] === undefined) delete process.env[name]
-      else process.env[name] = want.env[name]
-    }
-    let result: { output: string; code: number }
-    try {
-      result = await withCommittedRead({ asOf: lease.asOf, stamp: lease.stamp }, () => render(want.args))
-    } finally {
-      for (const name of KEY_ENV) {
-        if (saved[name] === undefined) delete process.env[name]
-        else process.env[name] = saved[name]
-      }
-    }
-    // A commit that landed while rendering, or a partial first paint, is not kept.
-    const kept = result.code === 0 && archiveStamp() === lease.stamp && !result.output.includes('"hydration":{"complete":false')
-    if (kept) writeAtomic(join(dir, `${key}.json`), JSON.stringify({ key, stamp: lease.stamp, asOf: lease.asOf, config, output: result.output } satisfies Answer))
-    trace('writer.render', { kept, code: result.code, ms: Math.round(performance.now() - started) })
-  }
 }
 
 type Watching = { healthy: () => boolean; close: () => void }
@@ -445,16 +490,6 @@ async function watchSources(onEvent: (provider: string, path: string | undefined
     healthy = false
   }
   return { healthy: () => healthy && watchers.length > 0, close: () => { for (const watcher of watchers) watcher.close() } }
-}
-
-function watchAnswers(onWant: () => void): FSWatcher | undefined {
-  const dir = answersDir()
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    return watch(dir, (_event, name) => { if (typeof name === 'string' && name.endsWith('.want')) onWant() })
-  } catch {
-    return undefined
-  }
 }
 
 // ---------------------------------------------------------------------------

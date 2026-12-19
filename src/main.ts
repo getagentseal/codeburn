@@ -1372,7 +1372,10 @@ program
 /// past today sums its days from those turns too, so today stays out of it as on the old path.
 async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture): Promise<void> {
   await loadPricing()
-  if (await writerRendered(shadow)) return
+  if (!await viaWriter(shadow, () => notebookOnlyStatus(opts, shadow))) await notebookOnlyStatus(opts, shadow)
+}
+
+async function notebookOnlyStatus(opts: OptionValues, shadow?: ShadowCapture): Promise<void> {
   const { range, answer } = notebookStatus(opts)
   try {
     const floor = await notebookPaintStart(opts, range)
@@ -1397,26 +1400,31 @@ async function statusAuto(opts: OptionValues, shadow?: ShadowCapture): Promise<v
   const held = shadow?.readFallback
   if (!held) {
     await loadPricing()
-    if (await writerRendered(shadow)) {
+    let declined: string | undefined
+    const notebook = async () => {
+      const { answer } = notebookStatus(opts)
+      const result = await autoNotebook(async () => {
+        const read = await answer()
+        try { await rescueGoneTools(read.toolPaths) } catch { /* the builder's feed rescues it */ }
+        return read
+      })
+      if ('value' in result) {
+        statusFromNotebook = true
+        if (shadow) shadow.read = result.value
+      } else declined = result.reason
+    }
+    const writer = await viaWriter(shadow, notebook)
+    if (writer === 'stored') {
       statusFromNotebook = true
       const { noteAutoAnswer } = await import('./archive/telemetry.js')
       noteAutoAnswer()
       return
     }
-    const { answer } = notebookStatus(opts)
-    const result = await autoNotebook(async () => {
-      const read = await answer()
-      try { await rescueGoneTools(read.toolPaths) } catch { /* the builder's feed rescues it */ }
-      return read
-    })
-    if ('value' in result) {
-      statusFromNotebook = true
-      if (shadow) shadow.read = result.value
-      return
-    }
+    if (!writer) await notebook()
+    if (declined === undefined) return
     if (shadow) {
-      shadow.read = { reason: result.reason }
-      shadow.readFallback = result.reason
+      shadow.read = { reason: declined }
+      shadow.readFallback = declined
     }
   } else {
     shadow.read = { reason: held }
@@ -1430,15 +1438,16 @@ async function statusAuto(opts: OptionValues, shadow?: ShadowCapture): Promise<v
 
 let statusFromNotebook = false
 
-/// A live notebook writer keeps the status shapes surfaces ask for rendered from its last commit: when this one's is
-/// there for this commit and configuration it is the answer, printed as it is. True when it answered.
-async function writerRendered(shadow?: ShadowCapture): Promise<boolean> {
+/// While another process is the live notebook writer, a machine-read status is rendered once per commit for every
+/// process asking: `stored` when this commit's answer was there and is printed as it is, `rendered` when `render` made
+/// it here (or a read that cannot be stored answered), false when the writer has no part in this answer.
+async function viaWriter(shadow: ShadowCapture | undefined, render: () => Promise<void>): Promise<'stored' | 'rendered' | false> {
   const started = performance.now()
-  const { renderedAnswer, writerRead } = await import('./archive/one-writer.js')
-  const writer = writerRead()
-  if (!writer) return false
-  const hit = await renderedAnswer(writer)
-  if (!hit) return false
+  const { writerAnswer } = await import('./archive/one-writer.js')
+  const answer = await writerAnswer(render)
+  if (!answer) return false
+  if ('rendered' in answer) return 'rendered'
+  const { hit } = answer
   process.stdout.write(hit.output)
   const { noteAnsweredAsOf } = await import('./archive/only.js')
   noteAnsweredAsOf(hit.asOf)
@@ -1447,7 +1456,7 @@ async function writerRendered(shadow?: ShadowCapture): Promise<boolean> {
   const { noteAsOfAge } = await import('./archive/telemetry.js')
   noteAsOfAge(asOfAgeMs)
   if (shadow) shadow.read = { version: 'writer', fingerprint: '', tails: new Map(), recent: new Map(), inactive: new Map() }
-  return true
+  return 'stored'
 }
 
 /// The notebook-only answer to a status: each shape declares the first day it shows and reads the archive, stepping
@@ -3782,8 +3791,7 @@ if (process.argv[2] === 'serve') {
   if (process.argv.includes('--notebook-writer')) {
     writeTripwireOnExit('notebook-writer')
     const { runNotebookWriter } = await import('./archive/one-writer.js')
-    const { runCaptured } = await import('./serve.js')
-    await runNotebookWriter(args => runCaptured(() => buildProgram(), args, () => undefined))
+    await runNotebookWriter()
     hardExit(0)
   }
   if (process.argv.includes('--archive-answers')) {

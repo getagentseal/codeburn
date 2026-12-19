@@ -82,7 +82,10 @@ it('with a writer running, two other processes read its last commit without a st
   for (const each of answers) expect(alignNumbers(old, rounded(withoutAsOf(each)))).toEqual(old)
   const counts = readFileSync(tripwire, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   expect(counts).toHaveLength(2)
-  for (const count of counts) expect(count).toMatchObject({ steps: 0, waits: 0, built: 0, claudeSteps: 0, oldParse: { answer: 0, build: 0 }, feed: {}, answered: 1 })
+  for (const count of counts) expect(count).toMatchObject({ steps: 0, waits: 0, built: 0, claudeSteps: 0, oldParse: { answer: 0, build: 0 }, feed: {} })
+  // One of them rendered the shape from that commit; the other, asking as it rendered, took that render.
+  expect(counts.map(count => count.answered).sort()).toEqual([0, 1])
+  expect(traced().filter(line => line.ev === 'answer.render')).toMatchObject([{ kept: true }])
   // Neither reader took the writer lock, even for a moment.
   const pids = new Set(counts.map(count => count.pid))
   expect(traced().filter(line => pids.has(line.pid) && line.ev === 'lock')).toEqual([])
@@ -160,7 +163,7 @@ function manyLogs(count: number) {
   }
 }
 
-it('with a writer, a read over 10k logs takes under 100 ms once the writer keeps its shape rendered, and equals the read it renders', async () => {
+it('with a writer, a read over 10k logs takes under 100 ms once a reader rendered its shape for this commit, and equals that render', async () => {
   manyLogs(10_000)
   await startWriter()
   const timed = async () => {
@@ -168,10 +171,10 @@ it('with a writer, a read over 10k logs takes under 100 ms once the writer keeps
     const line = traced().filter(entry => entry.ev === 'answer' && entry.writer === true).at(-1)!
     return { read, line }
   }
-  // The first read of a shape reads the last commit and asks the writer to keep the shape rendered.
+  // The first read of a shape renders it from the last commit and keeps it for every reader of that commit.
   const first = await timed()
   expect(first.line.rendered).toBeUndefined()
-  await until('the shape rendered', () => traced().some(entry => entry.ev === 'writer.render' && entry.kept === true))
+  expect(traced().filter(entry => entry.ev === 'answer.render')).toMatchObject([{ kept: true, period: 'week' }])
   const reads = [await timed(), await timed(), await timed()]
   for (const { read, line } of reads) {
     expect(line.rendered).toBe(true)
@@ -199,3 +202,35 @@ it('a CLI with no writer alive steps the notebook itself, as before, and a dead 
   expect(count.steps).toBeGreaterThan(0)
   expect(count.built).toBeGreaterThan(0)
 }, 180_000)
+
+it('renders a shape only when a reader asks for it, once per commit whoever asks, and never one nobody asks for again', async () => {
+  logs()
+  const writer = await startWriter({ CODEBURN_NOTEBOOK_WRITER_INTERVAL_MS: '1000' })
+  const today = week.map(token => token === 'week' ? 'today' : token)
+  // Asked once, before every commit below.
+  await answer(week.map(token => token === 'week' ? '30days' : token), only())
+  const asked = new Date().toISOString()
+  const rounds = 5
+  let polls = 0
+  for (let round = 0; round < rounds; round++) {
+    const appended = Date.now()
+    appendFileSync(file('b'), jsonl(prompt(`p${round}`, at(0, 0, 10 + round)), reply(`r${round}`, 30 + round, at(0, 0, 11 + round))))
+    await until('the commit', () => traced().some(line => line.ev === 'writer.step' && line.committed === true && Date.parse(String(line.t)) > appended), 20_000)
+    // Two surfaces polling the same two shapes.
+    const reads = await Promise.all([answer(week, only()), answer(today, only()), answer(week, only()), answer(today, only())])
+    polls += reads.length
+    for (const read of reads) expect(read.asOf).toBe(readLease()!.asOf)
+    expect(rounded(reads[0])).toEqual(rounded(reads[2]))
+    expect(rounded(reads[1])).toEqual(rounded(reads[3]))
+  }
+  const lines = traced().filter(line => String(line.t) >= asked)
+  // A render is a read of the last commit, in the writer or in a reader.
+  const renders = lines.filter(line => line.ev === 'writer.render' || (line.ev === 'answer' && line.writer === true && line.rendered !== true && line.pid !== writer.pid))
+  expect(polls).toBe(rounds * 4)
+  expect(renders.length).toBeLessThanOrEqual(rounds * 2)
+  const kept = lines.filter(line => line.ev === 'answer.render').map(line => `${line.key}:${line.commit}`)
+  expect(new Set(kept).size).toBe(kept.length)
+  expect(lines.filter(line => line.ev === 'writer.render' || (line.ev === 'answer.render' && line.period === '30days'))).toEqual([])
+  const old = rounded(await oldWay())
+  expect(alignNumbers(old, rounded(withoutAsOf(await answer(week, only()))))).toEqual(old)
+}, 300_000)
