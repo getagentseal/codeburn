@@ -24,9 +24,10 @@ import { configure, startServe } from './helpers/serve-client.js'
 const STEPPED = [
   'archive-missing', 'archive-incomplete', 'archive-unavailable', 'moving-day', 'stale-derivation', 'source-changed',
   'invalid-cursor', 'source-without-status', 'resumed-owner', 'project-changed', 'tool-not-built', 'stale-tool-parse',
-  'pr-set-missed', 'discovery-failed', 'old-parse', 'partial-tail', 'undated-tail', 'resumed-tail', 'tool-result-tail',
+  'pr-set-missed', 'discovery-failed', 'old-parse', 'undated-tail', 'resumed-tail', 'tool-result-tail',
   'streaming-conflict',
 ]
+// A half-written last line is read again a moment later instead (archive-only-speed.test.ts).
 const UNFIXABLE = ['desktop-ledger', 'oversized-source', 'unsupported-provider']
 
 afterEach(() => {

@@ -2,7 +2,7 @@ import { appendFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
-import { resetTripwire, stepArchive, tripwireCounts } from '../src/archive/only.js'
+import { answerFromArchive, resetTripwire, stepArchive, tripwireCounts } from '../src/archive/only.js'
 import { toDateString } from '../src/daily-cache.js'
 import { loadPricing } from '../src/models.js'
 import { clearSessionCache } from '../src/parser.js'
@@ -109,4 +109,25 @@ describe('notebook-only answers while a tool writes', () => {
     const expected = await payload()
     expect(alignNumbers(expected, answer)).toEqual(expected)
   }, 120_000)
+})
+
+describe('a log caught mid-line', () => {
+  it('is read again a moment later, with no step', async () => {
+    const step = vi.fn(async () => 'built' as const)
+    const reads = [{ reason: 'partial-tail' }, { version: 'v', value: 1 }]
+    const read = vi.fn(async () => reads.shift()!)
+    expect(await answerFromArchive(read, step, () => {})).toEqual({ version: 'v', value: 1 })
+    expect(step).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('still cut on the second read ends the read, with no step', async () => {
+    const step = vi.fn(async () => 'still' as const)
+    const read = vi.fn(async () => ({ reason: 'partial-tail' }))
+    const began = Date.now()
+    await expect(answerFromArchive(read, step, () => {})).rejects.toThrow(/notebook cannot answer yet \(partial-tail\)/)
+    expect(step).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(Date.now() - began).toBeLessThan(2000)
+  })
 })

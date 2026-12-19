@@ -257,6 +257,8 @@ const MOVED_STEPS = 4
 const WRITING = new Set(['partial-tail', 'undated-tail', 'resumed-tail', 'tool-result-tail', 'streaming-conflict'])
 /// Reads of a log being written that a step leaves as they were, before the decline is an error.
 const ATTEMPTS = 4
+/// How long a read that met a half-written last line waits before it reads again.
+const PARTIAL_TAIL_MS = 250
 
 export class ArchiveOnlyError extends Error {
   constructor(readonly reason: string) {
@@ -396,6 +398,13 @@ async function answerSteps<R extends { version: string }>(
         await sleep(POLL_MS)
         continue
       }
+    }
+    if (reason === 'partial-tail' && !waiting) {
+      // A line another process is still writing: a step reads whole lines only and cannot finish it. The read is
+      // made again a moment later, once; a log still cut there ends the read.
+      await sleep(PARTIAL_TAIL_MS)
+      if (await attempt()) break
+      if (UNFIXABLE.has(reason) || reason === 'partial-tail') break
     }
     if (WRITING.has(reason)) await sleep(250 * (writing + 1))
     const started = performance.now()
