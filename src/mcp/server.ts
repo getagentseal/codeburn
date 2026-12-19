@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { answerFromArchive, archiveOnly, NewerNotebookError, notebookProgress, type PeriodProgress } from '../archive/only.js'
+import { answerFromArchive, archiveAuto, archiveOnly, autoAnswering, autoNotebook, NewerNotebookError, notebookProgress, withOldWay, type PeriodProgress } from '../archive/only.js'
 import { getDateRange } from '../cli-date.js'
 import { toDateString } from '../daily-cache.js'
 import { loadPricing } from '../models.js'
@@ -58,9 +58,18 @@ export function createServer(deps: { version: string; aggregate?: Aggregate; not
 
   const read = (period: McpPeriod, optimize: boolean): Promise<MenubarPayload> => {
     const { range, label } = getDateRange(PERIOD[period])
-    if (!archiveOnly()) return aggregate({ range, label }, { provider: 'all', optimize })
     // One notebook read for the whole payload, declared from the period's first day, as `status` reads it.
-    return answerFromArchive(() => withArchiveRead(() => aggregate({ range, label }, { provider: 'all', optimize }), false, true, true, toDateString(range.start)), undefined, () => {})
+    const notebook = () => answerFromArchive(() => withArchiveRead(() => aggregate({ range, label }, { provider: 'all', optimize }), false, true, true, toDateString(range.start)), undefined, () => {})
+    // Auto: the built notebook answers the payload, else the old way, with nothing said either way.
+    if (archiveAuto() && !autoAnswering()) {
+      return autoNotebook(async () => {
+        const read = await notebook()
+        try { await rescueGoneTools(read.toolPaths) } catch { /* the builder's feed rescues it */ }
+        return read.value
+      }).then(answer => 'value' in answer ? answer.value : withOldWay(() => aggregate({ range, label }, { provider: 'all', optimize })))
+    }
+    if (!archiveOnly()) return aggregate({ range, label }, { provider: 'all', optimize })
+    return notebook()
       .then(async read => {
         await rescueGoneTools(read.toolPaths)
         return read.value

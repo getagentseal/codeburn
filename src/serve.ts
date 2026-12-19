@@ -15,7 +15,7 @@ import type { FileFingerprint } from './session-cache.js'
 import { archivePath, readSnapshot } from './archive/database.js'
 import { archiveReadiness, keepDecodedTurns } from './archive/status.js'
 import { readsArchive } from './archive/tools.js'
-import { archiveOnly, writeTripwire, writeTripwireOnExit } from './archive/only.js'
+import { archiveAuto, archiveOnly, notebookBuilt, writeTripwire, writeTripwireOnExit } from './archive/only.js'
 import { applyPricingConfig, getPricingGenerationKey, loadPricing } from './models.js'
 import { getCodeburnCacheDir } from './cache-dir.js'
 import { identityLogPath } from './claude-identity.js'
@@ -529,8 +529,9 @@ export function todayFromArchive(args: string[]): boolean {
 
 export function serveRoute(args: string[]): 'archive-in-process' | 'archive-child' | 'normal' | 'other' {
   if (args[0] !== 'status') return 'other'
-  // Notebook-only: every status shape, today included, reads the archive (src/archive/only.ts).
-  if (archiveOnly()) return turnlessShape(args) ? 'archive-in-process' : 'archive-child'
+  // Notebook-only: every status shape, today included, reads the archive (src/archive/only.ts). Auto mode routes as
+  // notebook-only does; while the notebook is not built the request is not `reading` and the old way answers it here.
+  if (archiveOnly() || archiveAuto()) return turnlessShape(args) ? 'archive-in-process' : 'archive-child'
   if (!provenShape(args) || currentDayOnly(args)) return 'normal'
   return turnlessShape(args) ? 'archive-in-process' : 'archive-child'
 }
@@ -1062,10 +1063,14 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     }
     try {
       if (process.env.CODEBURN_TZ) process.env.TZ = process.env.CODEBURN_TZ
-      await loadPricing({ localOnly: true })
+      // Auto mode prices as its answers and its builder do; read mode as its archive answers do.
+      await loadPricing({ localOnly: !shadow.auto })
       applyPricingConfig(settings ?? await readConfig())
-      const result = readSnapshot(archivePath(), db => archiveReadiness(db, true), 0)
-      shadow.readFallback = 'reason' in result ? result.reason : undefined
+      if (shadow.auto) shadow.readFallback = await notebookBuilt()
+      else {
+        const result = readSnapshot(archivePath(), db => archiveReadiness(db, true), 0)
+        shadow.readFallback = 'reason' in result ? result.reason : undefined
+      }
       if (!shadow.readFallback) outputMemo.clear()
     } catch (error) {
       // A lock can clear without a commit. An incompatible schema cannot.

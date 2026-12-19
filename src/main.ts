@@ -25,7 +25,10 @@ import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
 import { readsArchive } from './archive/tools.js'
-import { answerFromArchive, archiveOnly, ArchiveOnlyError, NewerNotebookError, writeTripwireOnExit } from './archive/only.js'
+import { answerFromArchive, archiveAuto, archiveOnly, ArchiveOnlyError, autoAnswering, autoNotebook, NewerNotebookError, setAutoBuildRequest, withOldWay, writeTripwireOnExit } from './archive/only.js'
+
+/// The zone this process started in, before a `--timezone` option sets one for this command alone.
+const launchTimezone = process.env.TZ
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
@@ -614,6 +617,8 @@ program.hook('preAction', async (thisCommand) => {
   const settings = shadowSettings(config)
   if (shadow) Object.assign(shadow, settings)
   if (settings.only && !shadow) failLoudlyInOnlyMode()
+  // Auto mode outside serve: an answer the notebook could not give starts the quiet builder (serve runs its own).
+  if (settings.auto && !shadow) setAutoBuildRequest(() => import('./shadow/build.js').then(build => build.startDetachedBuilder(launchTimezone)))
   if (thisCommand.opts<{ verbose?: boolean }>().verbose) {
     process.env['CODEBURN_VERBOSE'] = '1'
   }
@@ -1325,9 +1330,10 @@ program
       process.exit(1)
     }
     if (opts.format === 'menubar-json') {
-      noteOneShotStatus(['status', '--period', opts.period], () => archiveOnly() || (!!shadow?.read && 'version' in shadow.read))
+      noteOneShotStatus(['status', '--period', opts.period], () => archiveOnly() || statusFromNotebook || (!!shadow?.read && 'version' in shadow.read))
     }
     if (archiveOnly()) return statusFromArchiveOnly(opts, shadow)
+    if (archiveAuto() && !autoAnswering()) return statusAuto(opts, shadow)
     // Archive builds and their post-reply comparison process both use local prices.
     const localOnly = shadow ? shadow.readEnabled && !shadow.readFallback && !shadow.normal : process.env[SERVE_HYDRATION_ENV] === '1'
     await loadPricing({ localOnly })
@@ -1361,6 +1367,59 @@ program
 /// past today sums its days from those turns too, so today stays out of it as on the old path.
 async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture): Promise<void> {
   await loadPricing()
+  const { range, answer } = notebookStatus(opts)
+  try {
+    const floor = await notebookPaintStart(opts, range)
+    const result = floor ? (await withColdFirstPaintFloor(floor, answer)).result : await answer()
+    await rescueGoneTools(result.toolPaths)
+    if (shadow) shadow.read = result
+  } catch (error) {
+    if (!(error instanceof ArchiveOnlyError)) throw error
+    if (shadow) shadow.read = { reason: error.reason }
+    // A newer CodeBurn's notebook turned notebook-only off: the old way answers.
+    if (error instanceof NewerNotebookError) return renderStatus(opts, shadow)
+    process.stderr.write(`${error.message}\n`)
+    process.exit(1)
+  }
+}
+
+/// Auto-mode status: once the notebook is built it answers as notebook-only does, without a step or a first paint;
+/// otherwise the old way answers exactly as with the notebook off, and nothing is said. In serve, while the helper's
+/// readiness check fails (`readFallback`), the old way answers without trying the notebook.
+async function statusAuto(opts: OptionValues, shadow?: ShadowCapture): Promise<void> {
+  const held = shadow?.readFallback
+  if (!held) {
+    await loadPricing()
+    const { answer } = notebookStatus(opts)
+    const result = await autoNotebook(async () => {
+      const read = await answer()
+      try { await rescueGoneTools(read.toolPaths) } catch { /* the builder's feed rescues it */ }
+      return read
+    })
+    if ('value' in result) {
+      statusFromNotebook = true
+      if (shadow) shadow.read = result.value
+      return
+    }
+    if (shadow) {
+      shadow.read = { reason: result.reason }
+      shadow.readFallback = result.reason
+    }
+  } else {
+    shadow.read = { reason: held }
+    const { noteAutoAnswer } = await import('./archive/telemetry.js')
+    noteAutoAnswer(held)
+  }
+  // The old way, priced as it is with the notebook off.
+  await loadPricing({ localOnly: !shadow && process.env[SERVE_HYDRATION_ENV] === '1' })
+  return withOldWay(() => renderStatus(opts, shadow))
+}
+
+let statusFromNotebook = false
+
+/// The notebook-only answer to a status: each shape declares the first day it shows and reads the archive, stepping
+/// it until it can answer (one read, no step, in auto mode).
+function notebookStatus(opts: OptionValues) {
   const range = statusSelection(opts).periodInfo.range
   const today = getDateRange('today').range
   // A Claude turn running past the end of a past range is split at that end by its turns, not by day facts.
@@ -1376,19 +1435,7 @@ async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture)
   const from = Object.values(periods).reduce((first, day) => day < first ? day : first)
   const answer = () => answerFromArchive(() => withArchiveRead(() => renderStatus(opts), turnless, range.end <= today.end && !(claudeRead && range.end < today.start), true, from),
     undefined, undefined, periods)
-  try {
-    const floor = await notebookPaintStart(opts, range)
-    const result = floor ? (await withColdFirstPaintFloor(floor, answer)).result : await answer()
-    await rescueGoneTools(result.toolPaths)
-    if (shadow) shadow.read = result
-  } catch (error) {
-    if (!(error instanceof ArchiveOnlyError)) throw error
-    if (shadow) shadow.read = { reason: error.reason }
-    // A newer CodeBurn's notebook turned notebook-only off: the old way answers.
-    if (error instanceof NewerNotebookError) return renderStatus(opts, shadow)
-    process.stderr.write(`${error.message}\n`)
-    process.exit(1)
-  }
+  return { range, answer }
 }
 
 /// Notebook-only first paint in the helper: while the notebook does not hold every day, a menu bar payload for a

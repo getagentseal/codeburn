@@ -109,7 +109,7 @@ import { classifyTurn, BASH_TOOLS, EDIT_TOOLS, type MessageSignals } from './cla
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
-import { answerFromArchive, archiveOnly, fedThisAnswer, NewerNotebookError, notebookLogCounts, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
+import { answerFromArchive, archiveAuto, archiveOnly, autoAnswering, autoNotebook, fedThisAnswer, NewerNotebookError, notebookLogCounts, withOldWay, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -8251,6 +8251,29 @@ async function toolHoldsNothing(name: string): Promise<boolean> {
   return !hasCachedEntries(await loadCache(undefined, false, name), name)
 }
 
+/// A parse answered by the notebook, as notebook-only answers it. Undefined when a newer CodeBurn's notebook turned
+/// notebook-only off: the old way answers.
+async function notebookParse(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[] | undefined> {
+  const tool = providerFilter && providerFilter !== 'all' && providerFilter !== 'claude' && ARCHIVED_TOOLS.has(providerFilter) ? providerFilter : undefined
+  // A tool with no logs here, nothing stored and no stored sessions has nothing to answer from, as in the old way.
+  if (tool && await toolHoldsNothing(tool)) return []
+  const from = dateRange ? (await import('./daily-cache.js')).toDateString(dateRange.start) : ''
+  const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter), false, true, tool ?? true, from),
+    tool ? (reason, progress, ready) => stepArchive(reason, progress, tool, ready) : undefined, undefined, { [from ? `days from ${from}` : 'all history']: from })
+    // A newer CodeBurn's notebook turned notebook-only off: the old way answers.
+    .catch((error: unknown) => { if (error instanceof NewerNotebookError && !autoAnswering()) return undefined; throw error })
+  if (!read) return undefined
+  await rescueAfterAnswer(read.toolPaths)
+  return read.value
+}
+
+/// The history rescue after a notebook answer. In auto mode it is the builder's to do when it cannot run here: it
+/// never fails or holds up an answer.
+async function rescueAfterAnswer(toolPaths: Map<string, string[]> | undefined): Promise<void> {
+  if (!autoAnswering()) return rescueGoneTools(toolPaths)
+  try { await rescueGoneTools(toolPaths) } catch { /* the next answer or the builder's feed rescues it */ }
+}
+
 async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
   // Anchor freshness before any config, cache, or session input is read. A
   // watched-root event that lands while this parse is in flight must remain
@@ -8277,18 +8300,13 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   // Notebook-only: every parse outside an archive read is answered by one, stepping the archive until it
   // can; only a feed for a step or a live tool reads the old way.
   if (archiveOnly() && !oldPathPurpose()) {
-    const tool = providerFilter && providerFilter !== 'all' && providerFilter !== 'claude' && ARCHIVED_TOOLS.has(providerFilter) ? providerFilter : undefined
-    // A tool with no logs here, nothing stored and no stored sessions has nothing to answer from, as in the old way.
-    if (tool && await toolHoldsNothing(tool)) return []
-    const from = dateRange ? (await import('./daily-cache.js')).toDateString(dateRange.start) : ''
-    const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter), false, true, tool ?? true, from),
-      tool ? (reason, progress, ready) => stepArchive(reason, progress, tool, ready) : undefined, undefined, { [from ? `days from ${from}` : 'all history']: from })
-      // A newer CodeBurn's notebook turned notebook-only off: the old way below answers.
-      .catch((error: unknown) => { if (error instanceof NewerNotebookError) return undefined; throw error })
-    if (read) {
-      await rescueGoneTools(read.toolPaths)
-      return read.value
-    }
+    const read = await notebookParse(dateRange, providerFilter)
+    if (read) return read
+  } else if (archiveAuto() && !autoAnswering() && !oldPathPurpose()) {
+    // Auto: the built notebook answers as notebook-only would, without a step; else the old way, as if it were off.
+    const answer = await autoNotebook(() => notebookParse(dateRange, providerFilter))
+    if ('value' in answer && answer.value) return answer.value
+    return withOldWay(() => parseAllSessionsInCacheScope(dateRange, providerFilter))
   }
   const claudeDiscoveryRoots = await getClaudeConfigDirs()
   const key = cacheKey(dateRange, providerFilter, claudeDiscoveryRoots)
