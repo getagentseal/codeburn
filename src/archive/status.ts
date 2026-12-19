@@ -114,7 +114,8 @@ function details(db: DatabaseSync, active: Map<number, Source>, keys: Map<number
 }
 
 /// A read that needs only the days from `from` (a local date) on answers once no coverage range touches those days;
-/// '' needs every day. A range left by today's tail of a log the read parses itself never blocks.
+/// '' needs every day. An unread range is the tail of a log (or a whole new log) that the read parses itself from the
+/// stored cursor: it never blocks when it holds only today, nor a read of today alone, whatever earlier days it holds.
 export function archiveReadiness(db: DatabaseSync, pricing = false, adapter: ArchiveAdapter = defaultAdapter, from = ''): { version: string; today: string } | { reason: string } {
   const { provider } = adapter
   const state = readStep(db, provider)
@@ -125,7 +126,7 @@ export function archiveReadiness(db: DatabaseSync, pricing = false, adapter: Arc
     return { reason: 'stale-derivation' }
   }
   const ranges = readRanges(db, provider)
-  const blocks = (range: Coverage) => !(range.reason === 'unread' && range.affectedFrom === today)
+  const blocks = (range: Coverage) => !(range.reason === 'unread' && (range.affectedFrom === today || from === today))
     && (!range.affectedThrough || range.affectedThrough >= from)
   if ((!state.complete && !ranges.length) || ranges.some(blocks)) {
     return { reason: 'archive-incomplete' }
