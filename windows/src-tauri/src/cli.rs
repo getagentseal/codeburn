@@ -463,6 +463,9 @@ impl CodeburnCli {
         for (name, value) in env {
             cmd.env(name, value);
         }
+        if let Some(flag) = crate::telemetry::cli_consent_flag() {
+            cmd.env("CODEBURN_TELEMETRY", flag);
+        }
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x08000000;

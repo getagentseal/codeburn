@@ -118,6 +118,16 @@ impl Consent {
     fn can_track(&self) -> bool {
         self.enabled && self.onboarded
     }
+
+    /// CODEBURN_TELEMETRY for the CLI this app spawns: `1` or `0` when this app decides, so
+    /// the CLI keeps its notebook counts only under this consent; nothing when the desktop
+    /// app decides, whose own helper keeps them.
+    pub fn cli_flag(&self) -> Option<&'static str> {
+        match self.source {
+            ConsentSource::App => Some(if self.can_track() { "1" } else { "0" }),
+            ConsentSource::Desktop => None,
+        }
+    }
 }
 
 /// What the settings pane renders. `source` decides whether the toggle is live or a readout
@@ -1150,6 +1160,12 @@ pub fn instance() -> Option<&'static Telemetry> {
     INSTANCE.get()
 }
 
+/// The consent the CLI is told about, or none before `init`.
+pub fn cli_consent_flag() -> Option<&'static str> {
+    let inner = instance()?.inner.lock().ok()?;
+    inner.consent.cli_flag()
+}
+
 /// The call every surface uses. Silent before `init`, which is what a tray icon built before
 /// setup finishes would otherwise trip over.
 pub fn track(name: &str, props: Value) {
@@ -1795,6 +1811,16 @@ mod tests {
             enabled: true,
             onboarded: true,
         }
+    }
+
+    #[test]
+    fn the_cli_is_told_this_apps_consent_and_nothing_when_the_desktop_decides() {
+        assert_eq!(consented(ConsentSource::App).cli_flag(), Some("1"));
+        let declined = Consent { enabled: false, ..consented(ConsentSource::App) };
+        assert_eq!(declined.cli_flag(), Some("0"));
+        let undecided = Consent { onboarded: false, ..consented(ConsentSource::App) };
+        assert_eq!(undecided.cli_flag(), Some("0"));
+        assert_eq!(consented(ConsentSource::Desktop).cli_flag(), None);
     }
 
     #[test]
