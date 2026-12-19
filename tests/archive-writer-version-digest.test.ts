@@ -58,6 +58,8 @@ const PINNED: Record<number, { schema: number; versions: Record<string, string[]
       // A change marks its source's days from the changed one on and its first day with calls, as day-only marks (source
       // 0) that a version-4 writer sums as it sums any mark; the idle writer sums what commits left.
       'edae1a8a67d042d80fd4535bda2818fd4a7f213a7097e7dcc9f9d07c81fdd366',
+      // The writer is told whether a commit left days marked, so it looks for them only then: the same sums stored.
+      '3927eaaecad4f42082f9751c08a1d48f1995b972c5e83902b8c2b50e7f93af6f',
     ],
   },
 }
