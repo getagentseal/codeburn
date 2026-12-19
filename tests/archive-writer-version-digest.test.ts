@@ -55,6 +55,9 @@ const PINNED: Record<number, { schema: number; versions: Record<string, string[]
     digests: [
       // Claude's status days summed per day (status_day_sums), marked by triggers and summed again in each commit.
       '18d71e0a1ffd4239cb0d816b10077fe48a0c5d0b7c8c9be6f3e8647faceb8971',
+      // A change marks its source's days from the changed one on and its first day with calls, as day-only marks (source
+      // 0) that a version-4 writer sums as it sums any mark; the idle writer sums what commits left.
+      'edae1a8a67d042d80fd4535bda2818fd4a7f213a7097e7dcc9f9d07c81fdd366',
     ],
   },
 }

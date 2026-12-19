@@ -42,6 +42,9 @@ const SETTLE_MS = 30_000
 const SETTLE_PASSES = 4
 const SETTLE_GAIN_BYTES = 32 * MB
 const CANDIDATE_MS = 2_000
+/// Day sums a step's commit left marked are summed while no step is due, in commits of about this long, this far apart.
+const FILL_MS = 50
+const FILL_GAP_MS = 250
 
 const numberEnv = (name: string, fallback: number) => {
   const value = Number(process.env[name])
@@ -324,7 +327,8 @@ type Scope = 'all' | Set<string>
 export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
   const { stepArchive } = await import('./only.js')
   const { releaseArchiveSums } = await import('./status.js')
-  const { withWriterLease } = await import('./database.js')
+  const { withWriterLease, openWriter } = await import('./database.js')
+  const { fillMarkedDays } = await import('./day-sums.js')
   const { loadPricing, applyPricingConfig, getPricingGenerationKey } = await import('../models.js')
   const { readConfig } = await import('../config.js')
   const { adapters } = await import('./adapter.js')
@@ -372,6 +376,7 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
     let dueAt = 0
     let lastStepAt = 0
     let eventSince = false
+    let fillAt = 0
     const ask = (scope: Scope, soon = DEBOUNCE_MS) => {
       if (pending === 'all' || scope === 'all') pending = 'all'
       else pending = new Set([...pending ?? [], ...scope])
@@ -455,8 +460,28 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
       trace('writer.step', { scope: scope === 'all' ? 'all' : [...scope].sort(), outcomes, filesRead, committed, ms: lastStepAt - began, rssMB: Math.round(rss / MB), heapMB: Math.round(heapUsed / MB) })
       noteWriter('step')
       settle(0, SETTLE_FIRST_MS)
+      fillAt = Date.now() + FILL_GAP_MS
       // Another process took the lock between two transactions: it is the writer now.
       if (outcomes.includes('busy')) stopping = true
+    }
+
+    // Commits sum the days they mark within a budget; what they leave is summed here, a short commit at a time, so
+    // the sums fill up without waiting for the next step. It reads no logs: the lease keeps its asOf, takes the stamp.
+    const fill = () => {
+      const began = performance.now()
+      const before = archiveStamp()
+      let left = 0
+      try {
+        const { db } = openWriter(archivePath())
+        try { left = fillMarkedDays(db, FILL_MS) } finally { db.close() }
+      } catch (error) {
+        traceError('writer-fill', error)
+      }
+      const stamp = archiveStamp()
+      if (stamp !== before) publish({ stamp, commitAt: new Date().toISOString() })
+      fillAt = left ? Date.now() + FILL_GAP_MS : 0
+      trace('writer.fill', { left, ms: Math.round(performance.now() - began) })
+      if (!left) settle(0, SETTLE_FIRST_MS)
     }
 
     try {
@@ -472,8 +497,15 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
           }
           continue
         }
+        // Never into a step that is due before a fill commit would end.
+        const fillsAt = (when: number) => !pending || dueAt - when > 2 * FILL_MS
+        if (fillAt && now >= fillAt && fillsAt(now)) {
+          fill()
+          continue
+        }
         const next = woken()
-        const timer = pending ? setTimeout(() => wake(), Math.max(0, dueAt - Date.now())) : undefined
+        const due = [pending ? dueAt : 0, fillAt && fillsAt(Math.max(now, fillAt)) ? fillAt : 0].filter(at => at > 0)
+        const timer = due.length ? setTimeout(() => wake(), Math.max(0, Math.min(...due) - Date.now())) : undefined
         await next
         clearTimeout(timer)
       }

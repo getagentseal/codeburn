@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { beforeWriterCommit, rows } from './database.js'
+import { beforeWriterCommit, commitWriter, rows } from './database.js'
 import { mergeStatusDays, type StatusDay } from './status-days.js'
 import { countedSourceDays, readStatusDays } from './status-facts.js'
 import { trace } from './trace.js'
@@ -66,10 +66,28 @@ export function sumMarkedDays(db: DatabaseSync, budgetMs = commitBudget()): numb
   }
 }
 
+const keepsSums = (db: DatabaseSync) => !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='status_day_marks'").get()
+let filling = false
+
 beforeWriterCommit(db => {
   // A writer that opened a notebook without the sums (a test's own schema) leaves it as it was.
-  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='status_day_marks'").get()) sumMarkedDays(db)
+  if (!filling && keepsSums(db)) sumMarkedDays(db)
 })
+
+/// For a writer with nothing else to do: sums marked days, newest first, for about `budgetMs` (at least one day), and
+/// commits them on their own. The dates still marked; 0 also when summing failed, so an idle writer does not retry.
+export function fillMarkedDays(db: DatabaseSync, budgetMs: number): number {
+  if (!keepsSums(db) || !db.prepare('SELECT 1 FROM status_day_marks LIMIT 1').get()) return 0
+  filling = true
+  let summed: number
+  try {
+    summed = sumMarkedDays(db, budgetMs)
+    commitWriter(db)
+  } finally {
+    filling = false
+  }
+  return summed ? Number(db.prepare('SELECT count(DISTINCT date) AS n FROM status_day_marks').get()!.n) : 0
+}
 
 /// The settled sources' days of a range, merged as `mergeStatusDays(readStatusDays(settled))` merges them: from the
 /// day sums where a day's sum holds exactly what the range counts, the other days from status_days. Undefined when
