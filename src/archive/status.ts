@@ -20,6 +20,7 @@ import { mergeStatusDays, overlayStatusDays, type StatusDay } from './status-day
 import type { SessionPart } from './status-sessions.js'
 import { affectsTurn, classify, decodeDetail, sourceDays, statusProjector, type Detail, type SourceStatus } from './status-derive.js'
 import { readStatusDays } from './status-facts.js'
+import { overlayMergedDays, summedStatusDays } from './day-sums.js'
 import { adapters, defaultAdapter, type ArchiveAdapter } from './adapter.js'
 import { storedToolCache } from './tool-status.js'
 import { derivationKey } from './writer.js'
@@ -147,7 +148,7 @@ export function archiveReadiness(db: DatabaseSync, pricing = false, adapter: Arc
 
 // Per period sums of settled sources, without their turn details, for the
 // periods used last; an idle period is dropped.
-type Sums = { version: string; settled: Map<number, string>; days?: StatusDay[]; merged?: StatusDay[]; parts?: Map<string, SessionPart[]>; idle?: ReturnType<typeof setTimeout> }
+type Sums = { version: string; settled: Map<number, string>; days?: StatusDay[]; merged?: StatusDay[]; summed?: StatusDay[] | null; parts?: Map<string, SessionPart[]>; idle?: ReturnType<typeof setTimeout> }
 const SUMS_PERIODS = 12
 const SUMS_IDLE_MS = 5 * 60_000
 const sumsByPeriod = new Map<string, Sums>()
@@ -497,9 +498,12 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     days(range?: DateRange) {
       const { from, to } = bounds(declared(range))
       const sums = held(from, to)
+      const fresh = readStatusDays(db, hot, additions, from, to, true)
+      if (sums.summed === undefined) sums.summed = summedStatusDays(db, new Set(settled.keys()), from, to) ?? null
+      if (sums.summed) return overlayMergedDays(sums.summed, fresh, from, to)
       sums.days ??= readStatusDays(db, new Set(settled.keys()), new Map(), from, to)
       sums.merged ??= mergeStatusDays(sums.days, from, to)
-      return overlayStatusDays(sums.merged, sums.days, readStatusDays(db, hot, additions, from, to, true), from, to)
+      return overlayStatusDays(sums.merged, sums.days, fresh, from, to)
     },
     tool(provider: string) {
       const adapter = adapters.find(candidate => candidate.provider === provider)

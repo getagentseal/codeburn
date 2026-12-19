@@ -8180,6 +8180,13 @@ async function settledMemo(archive: ArchiveRead, dateRange: DateRange | undefine
   }
 }
 
+/// Whether a session's runs overlap in turn order, sorted as `mergeParts` sorts them.
+function overlapping(runs: SessionRun[]): boolean {
+  const sorted = [...runs].sort((a, b) => a.first - b.first)
+  for (let i = 1; i < sorted.length; i++) if (sorted[i]!.first <= sorted[i - 1]!.last) return true
+  return false
+}
+
 async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange, reuse = true): Promise<ProjectSummary[]> {
   // Folder assignment follows the disk as it is now: a `.git` made since the last read moves runs.
   canonicalPathCache.clear()
@@ -8193,7 +8200,8 @@ async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange, reus
         let runs = flatRuns.get(parts)
         if (runs === undefined) {
           const flat = parts.every(Array.isArray) ? (parts as SessionRun[][]).flat() : undefined
-          runs = flat && mergeParts([...flat]) ? flat : null
+          // `mergeParts` declines only runs that overlap in turn order; that test alone decides here.
+          runs = flat && (flat.length ? !overlapping(flat) : mergeParts([...flat])) ? flat : null
           flatRuns.set(parts, runs)
         }
         if (runs) prebuilt.set(path, runs)

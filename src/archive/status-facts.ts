@@ -34,6 +34,15 @@ export function readStatusDays(
   db: DatabaseSync, active: Set<number>, tails: Map<number, { days: StatusDay[]; replaceFrom?: number }>, from: string, to: string,
   bySource = false, inSelection?: InSelection,
 ) {
+  return mergeStatusDays([...countedSourceDays(db, active, tails, from, to, bySource, inSelection).values()].flat(), from, to, inSelection)
+}
+
+/// Each active source's days in the range, in `active` order, as a range read counts them: a source counts one
+/// session on its first day in the range with calls, and once in each project it worked in.
+export function countedSourceDays(
+  db: DatabaseSync, active: Set<number>, tails: Map<number, { days: StatusDay[]; replaceFrom?: number }>, from: string, to: string,
+  bySource = false, inSelection?: InSelection,
+): Map<number, StatusDay[]> {
   const sources = new Map<number, StatusDay[]>()
   // Node 22.15 cuts a TEXT value at its first NUL, and names join their parts with one.
   // The sources read are Claude's: other tools' rows on the same days stay in SQLite.
@@ -71,8 +80,10 @@ export function readStatusDays(
       Object.defineProperty(day![row.dimension as Dimension], decoder.decode(row.name_bytes as Uint8Array), { enumerable: true, value })
     }
   }
-  const days: StatusDay[] = []
+  const counted = new Map<number, StatusDay[]>()
   for (const id of active) {
+    const days: StatusDay[] = []
+    counted.set(id, days)
     let group = sources.get(id) ?? []
     const tail = tails.get(id)
     if (tail) group.push(...structuredClone(tail.days.filter(day => day.date >= from && day.date <= to)))
@@ -96,5 +107,5 @@ export function readStatusDays(
       days.push(day)
     }
   }
-  return mergeStatusDays(days, from, to, inSelection)
+  return counted
 }

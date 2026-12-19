@@ -8,13 +8,13 @@ import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameReader, frameGeneration, FrameWriter } from './frame-file.js'
 import { NewerNotebookError } from './only.js'
 import { trace } from './trace.js'
-import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, migrateV16, migrateV18, migrateV19, migrateV20, migrateV21, migrateV22, copyNote, statusTables, SCHEMA_VERSION, schema, stepIndexes, tablesBefore, type FrameRow } from './schema.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, migrateV16, migrateV18, migrateV19, migrateV20, migrateV21, migrateV22, copyNote, daySums, daySumsTriggers, statusTables, SCHEMA_VERSION, schema, stepIndexes, tablesBefore, type FrameRow } from './schema.js'
 
 /// This CodeBurn's place in the order of notebook writers. Add one in every release that changes what a
 /// build stores or derives (the schema, any filter or translator version, the status projection, the
 /// bundled prices or anything else in derivationParts): an older CodeBurn then neither writes nor reads
 /// a notebook this one wrote, instead of replaying it under its own rules.
-export const WRITER_VERSION = 3
+export const WRITER_VERSION = 4
 
 /** Whether the notebook's state keeps tools' copy notes; a notebook no step of this CodeBurn wrote has none. */
 export function hasCopyNote(db: DatabaseSync) {
@@ -216,6 +216,7 @@ export function openWriter(path: string, foreignKeys = true, waitMs = WRITER_WAI
         trace('alter', { what: 'state.copy_note' })
         db.exec(copyNote)
       }
+      keepDaySums(db)
       db.exec(stepIndexes)
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
@@ -305,9 +306,28 @@ function leasedWriter(path: string, foreignKeys: boolean): { db: DatabaseSync; c
   return { db, created }
 }
 
+const commitHooks: ((db: DatabaseSync) => void)[] = []
+/// Work a writer does in every transaction just before it commits (day-sums.ts registers the day sums).
+export function beforeWriterCommit(hook: (db: DatabaseSync) => void) {
+  if (!commitHooks.includes(hook)) commitHooks.push(hook)
+}
+
 /// Commits a writer's transaction. Under a lease the next one starts in the same call.
 export function commitWriter(db: DatabaseSync) {
+  for (const hook of commitHooks) hook(db)
   db.exec(leasedHandles.get(db)?.held ? 'COMMIT; BEGIN IMMEDIATE' : 'COMMIT')
+}
+
+/// The day sums and the triggers that mark their days. Without the triggers (a notebook no step of this CodeBurn
+/// wrote, or status tables made again) the sums are not known to hold: every day with Claude status rows is marked.
+function keepDaySums(db: DatabaseSync) {
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='status_days_mark_insert'").get()) return
+  trace('alter', { what: 'status_day_sums' })
+  db.exec(`${daySums}
+    DELETE FROM status_day_sums;
+    INSERT OR IGNORE INTO status_day_marks (date, source_id)
+      SELECT date, source_id FROM status_days WHERE provider='claude' AND dimension='';
+    ${daySumsTriggers}`)
 }
 
 /// Runs a statement SQLite refuses inside a transaction (VACUUM, a checkpoint) after a writer's commit. Under a lease
