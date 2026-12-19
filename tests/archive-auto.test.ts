@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, truncateSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { archivePath } from '../src/archive/database.js'
 import {
-  archiveAuto, archiveOnly, autoNotebook, resetNewerNotebook, resetTripwire, setAutoBuildRequest, stepArchive, tripwireCounts,
+  archiveAuto, archiveOnly, autoBuild, autoNotebook, resetNewerNotebook, resetTripwire, setAutoBuildRequest, stepArchive, tripwireCounts,
 } from '../src/archive/only.js'
 import { setFreeSpaceProbe } from '../src/archive/space.js'
 import { noteConsent, resetNotebookConsent } from '../src/archive/telemetry.js'
@@ -16,7 +16,8 @@ import { clearSessionCache, parseAllSessions } from '../src/parser.js'
 import { serveRoute } from '../src/serve.js'
 import { shadowSettings } from '../src/shadow/capture.js'
 import { archiveFixture, at, codexRollout, jsonl, prompt, reply } from './fixtures/archive.js'
-import { rounded } from './helpers/menubar-equality.js'
+import { rounded, statusRequest } from './helpers/menubar-equality.js'
+import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { configure, menubarArgs, startServe } from './helpers/serve-client.js'
 
 afterEach(() => {
@@ -241,6 +242,64 @@ describe('auto answers', () => {
     const lines = readFileSync(tripwire, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     expect(lines.map(line => line.answered > 0 && line.oldParse.answer === 0)).toEqual([false, false, false, true, true, true])
   }, 300_000)
+})
+
+describe('a fallback after the notebook answered for a while', () => {
+  const file = archiveFixture()
+
+  it.each([['and the builder ran after it grew', true], ['before the builder ran again', false]])('answers what a user who never left the old way sees, after Claude deleted one log and another grew, %s', async (_, builderRan) => {
+    await loadPricing()
+    const always = join(process.env.HOME!, 'always-old')
+    const own = process.env.CODEBURN_CACHE_DIR!
+    const answer = async () => {
+      clearSessionCache()
+      const projects = await parseAllSessions(getDateRange('all').range, 'all')
+      const { periodInfo, opts } = statusRequest(['--provider', 'all', '--no-optimize', '--no-timeline'], 'all' as never)
+      clearSessionCache()
+      return { sessions: shape(projects), payload: rounded(await buildMenubarPayloadForRange(periodInfo, opts)) }
+    }
+    /// The user who never switched: the old way, its caches refreshed by every answer.
+    const neverSwitched = async () => {
+      vi.stubEnv('CODEBURN_CACHE_DIR', always)
+      process.env.CODEBURN_ARCHIVE = 'off'
+      try { return await answer() } finally {
+        vi.stubEnv('CODEBURN_CACHE_DIR', own)
+        delete process.env.CODEBURN_ARCHIVE
+      }
+    }
+    /// The user who switched: the old way until the switch, auto after it.
+    const switched = async (mode: 'off' | 'auto') => {
+      process.env.CODEBURN_ARCHIVE = mode
+      resetTripwire()
+      try { return await answer() } finally { delete process.env.CODEBURN_ARCHIVE }
+    }
+
+    writeFileSync(file('a'), jsonl(prompt('a1', at(6, 9)), reply('a1', 30, at(6, 10))))
+    writeFileSync(file('b'), jsonl(prompt('b1', at(5, 9)), reply('b1', 70, at(5, 10))))
+    await neverSwitched()
+    await switched('off')
+    // The switch: the background builder builds the notebook.
+    expect(await autoBuild()).toBe('built')
+    // A log grows while the notebook answers, and the builder runs again a few minutes later.
+    appendFileSync(file('a'), jsonl(prompt('a2', at(4, 9)), reply('a2', 45, at(4, 10))))
+    await neverSwitched()
+    expect(await switched('auto')).toEqual(await neverSwitched())
+    expect(tripwireCounts().answered, 'the notebook answered').toBeGreaterThan(0)
+    if (builderRan) await autoBuild()
+    // Weeks on, Claude deletes that log and another one grows.
+    rmSync(file('a'))
+    appendFileSync(file('b'), jsonl(prompt('b2', at(1, 9)), reply('b2', 20, at(1, 10))))
+    const expected = await neverSwitched()
+    // Anything that makes the old way answer: here a newer CodeBurn's notebook.
+    const db = new DatabaseSync(archivePath())
+    db.exec('CREATE TABLE IF NOT EXISTS last_writer (id INTEGER PRIMARY KEY CHECK (id = 0), version INTEGER NOT NULL); INSERT OR REPLACE INTO last_writer (id, version) VALUES (0, 99)')
+    db.close()
+    const fallback = await switched('auto')
+    expect(tripwireCounts().answered, 'the old way answered').toBe(0)
+    // The deleted log's days still count, from the day history, for the never-switched user.
+    expect((expected.payload as { current: { calls: number } }).current.calls).toBeGreaterThan(2)
+    expect(fallback).toEqual(expected)
+  }, 180_000)
 })
 
 describe('a served menu bar in auto mode', () => {

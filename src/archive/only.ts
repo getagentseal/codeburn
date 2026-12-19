@@ -545,6 +545,11 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
   return read || repriced ? 'built' : 'still'
 }
 
+/// Auto mode's background builder: notebook-only's step, quiet (`options`). What it stores is what auto answers read.
+export async function autoBuild(options: StepOptions = {}): Promise<StepOutcome> {
+  return stepArchive('background', () => undefined, undefined, undefined, options)
+}
+
 export type PeriodProgress = { ready: boolean; percent: number }
 
 /// Per period, keyed by any name and valued by its first local day (YYYY-MM-DD, '' for all history): whether the

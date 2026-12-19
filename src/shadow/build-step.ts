@@ -102,11 +102,11 @@ async function autoBuild(config: CodeburnConfig) {
   await loadPricing()
   applyPricingConfig(config)
   try { setPriority(constants.priority.PRIORITY_LOW) } catch { /* not supported on every platform */ }
-  const { stepArchive } = await import('../archive/only.js')
+  const { autoBuild: step } = await import('../archive/only.js')
   let filesRead = 0
   let complete = false
   const record = () => recordBuild({ time: new Date().toISOString(), seconds: (performance.now() - started) / 1000, filesRead, complete })
-  const outcome = await stepArchive('background', () => undefined, undefined, undefined, {
+  const outcome = await step({
     workers: BACKGROUND_WORKERS, seconds: 2, pauseMs: AUTO_PAUSE_MS,
     onStep: step => {
       filesRead += step.filesRead
