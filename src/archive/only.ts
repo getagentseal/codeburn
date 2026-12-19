@@ -473,7 +473,7 @@ function stepSeconds(): number {
 
 /// Builds the notebook holding its one writer lock (SQLite's) the whole time: Claude in committed steps of a few
 /// seconds, newest logs first and whole logs only, then every other archived tool, fed first from its own logs into
-/// its stored sessions, right after the first step unless `ready` answers then. After each step `ready` reads again and an answer ends the build;
+/// its stored sessions, right after the first step; they are copied unless `ready` answers once they are fed. After each step `ready` reads again and an answer ends the build;
 /// otherwise it goes on until nothing is left or a step reads nothing. A process that finds the lock taken returns
 /// `busy` without reading a log: menu bar, desktop, CLI and MCP never build at once, and when the builder exits the
 /// next one to step takes the lock and resumes from the last commit.
@@ -498,19 +498,24 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
   let repriced = 0
   let shown = 0
   const build = () => withWriterLease(archivePath(), async () => {
-    let fed = false
-    const tools = async () => {
-      fed = true
+    let copied = false
+    const feed = async () => {
       markMemory('before-feed')
       await timeAsync('feed.total', () => feedArchivedTools(only))
       markMemory('after-feed')
+    }
+    const copy = async () => {
+      copied = true
       for (const built of await timeAsync('copy.total', () => buildArchivedTools(Infinity, false, only))) {
         read += built.filesRead
         tripwire.built += built.filesRead
       }
       answering.getStore()?.add(only ?? '*')
     }
-    if (only) return tools()
+    if (only) {
+      await feed()
+      return copy()
+    }
     for (;;) {
       let left = 0
       let remained = false
@@ -527,9 +532,11 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
       tripwire.built += built.filesRead
       const step = { filesRead: built.filesRead, complete: built.complete }
       let checked = false
-      if (!fed) {
-        // A read that answers after the Claude step needs no other tool stepped. One that still declines (a tool's
-        // log moved or is new, a tool not stepped today) steps them all.
+      if (!copied) {
+        await feed()
+        // Fed, every tool's stored sessions hold its logs, so the read declines on a tool without parsing its logs.
+        // A read that answers then needs no tool copied; one that still declines (a tool's log moved or is new, a
+        // tool not stepped today) copies them all.
         if (ready) {
           checked = true
           if (await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) {
@@ -537,7 +544,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
             return
           }
         }
-        await tools()
+        await copy()
       }
       options.onStep?.(step)
       if (built.complete || !(built.filesRead || built.repricedSources) || !remained) return
