@@ -50,6 +50,17 @@ export function notebookPaintFloor(): string | undefined {
 export type OldPathPurpose = { kind: 'feed' | 'live'; name: string }
 const purposes = new AsyncLocalStorage<OldPathPurpose>()
 
+/// The tools a step of the answer being made fed and copied into the notebook ('*' for every one). Their stored
+/// sessions show each log as that step read it, a moment into this answer.
+const answering = new AsyncLocalStorage<Set<string>>()
+
+/// True while an answer is made whose own step fed `tool`: a log of it that moved since may be answered as the step
+/// stored it, which is what the old way, reading a moment earlier, would have read.
+export function fedThisAnswer(tool: string): boolean {
+  const fed = answering.getStore()
+  return !!fed && (fed.has('*') || fed.has(tool))
+}
+
 export function withOldPathPurpose<T>(purpose: OldPathPurpose, fn: () => Promise<T>): Promise<T> {
   return purposes.run(purpose, fn)
 }
@@ -129,6 +140,9 @@ export function writeTripwireOnExit(role: string): void {
 
 /// What a step cannot fix: the archive does not hold this kind of source.
 const UNFIXABLE = new Set(['desktop-ledger', 'oversized-source', 'unsupported-provider'])
+/// Steps in a row that each read logs and still left the read declining for a source that moved: past this the
+/// read is an error, never a loop that lasts as long as a tool writes.
+const MOVED_STEPS = 4
 /// A log being written right now: wait a moment, step, read again.
 const WRITING = new Set(['partial-tail', 'undated-tail', 'resumed-tail', 'tool-result-tail', 'streaming-conflict'])
 /// Reads of a log being written that a step leaves as they were, before the decline is an error.
@@ -175,6 +189,15 @@ export async function answerFromArchive<R extends { version: string }>(
   progress: (text: string) => void = toStderr,
   periods?: Record<string, string>,
 ): Promise<R> {
+  return answering.run(new Set(), () => answerSteps(read, step, progress, periods))
+}
+
+async function answerSteps<R extends { version: string }>(
+  read: () => Promise<{ reason: string } | R>,
+  step: Step,
+  progress: (text: string) => void,
+  periods?: Record<string, string>,
+): Promise<R> {
   const { archiveChangeNumber } = await import('../shadow/memo.js')
   const change = archiveChangeNumber()
   let reason = ''
@@ -201,6 +224,7 @@ export async function answerFromArchive<R extends { version: string }>(
     return false
   }
   let writing = 0
+  let moved = 0
   let waiting = false
   let readAt: number | undefined
   let seen: number | undefined
@@ -243,6 +267,9 @@ export async function answerFromArchive<R extends { version: string }>(
       continue
     }
     waiting = false
+    if (outcome === 'built' && reason === 'source-changed') {
+      if (++moved >= MOVED_STEPS) break
+    } else moved = 0
     if (outcome === 'still' && (!WRITING.has(reason) || ++writing >= ATTEMPTS)) {
       // The read after the last step still answers.
       await attempt()
@@ -316,6 +343,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
         read += built.filesRead
         tripwire.built += built.filesRead
       }
+      answering.getStore()?.add(only ?? '*')
     }
     if (only) return tools()
     for (;;) {
