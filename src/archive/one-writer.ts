@@ -45,6 +45,16 @@ const CANDIDATE_MS = 2_000
 /// Day sums a step's commit left marked are summed while no step is due, in commits of about this long, this far apart.
 const FILL_MS = 50
 const FILL_GAP_MS = 250
+/// A tool other than Claude is stepped at most this often; its logs are read whole or by session, Claude's by line.
+const TOOL_GAP_MS = 15_000
+/// The writer hands over to a fresh process when a full collection leaves its resident set above this. A fresh writer
+/// on a large history settles near 300 MB after its first steps; one past twice that holds pages a collection no longer
+/// returns (the allocator's, the database's), and a restart costs a second or so while a serve helper starts another.
+const RSS_CAP_MB = 600
+/// Never sooner than this after it started, so a writer whose first build peaks above the cap is not restarted in a loop.
+const RECYCLE_AFTER_MS = 10 * 60_000
+/// While above the cap, a collection is tried at most this often.
+const RECYCLE_CHECK_MS = 60_000
 
 const numberEnv = (name: string, fallback: number) => {
   const value = Number(process.env[name])
@@ -346,6 +356,10 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
   const beatMs = numberEnv('CODEBURN_NOTEBOOK_WRITER_BEAT_MS', BEAT_MS)
   const workers = Math.max(1, Math.min(3, Math.floor(availableParallelism() / 2)))
   const tools = new Set(adapters.map(adapter => adapter.provider).filter(provider => provider !== 'claude'))
+  const toolGapMs = numberEnv('CODEBURN_NOTEBOOK_WRITER_TOOL_GAP_MS', TOOL_GAP_MS)
+  const rssCap = numberEnv('CODEBURN_NOTEBOOK_WRITER_RSS_CAP_MB', RSS_CAP_MB) * MB
+  const recycleAfterMs = numberEnv('CODEBURN_NOTEBOOK_WRITER_RECYCLE_AFTER_MS', RECYCLE_AFTER_MS)
+  const startedAt = Date.now()
 
   let stopping = false
   let wake: () => void = () => undefined
@@ -375,6 +389,8 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
     let pending: Scope | undefined = 'all'
     let dueAt = 0
     let lastStepAt = 0
+    /// When each tool other than Claude was last stepped.
+    const toolSteppedAt = new Map<string, number>()
     let eventSince = false
     let fillAt = 0
     const ask = (scope: Scope, soon = DEBOUNCE_MS) => {
@@ -430,15 +446,17 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
     }
     atMidnight()
 
-    const step = async (scope: Scope) => {
+    /// `held`: tools left pending for their gap; the notebook does not hold their logs as they stand at the step.
+    const step = async (scope: Scope, held: boolean) => {
       const began = Date.now()
       const before = archiveStamp()
       eventSince = false
       let filesRead = 0
       const outcomes: string[] = []
+      const asOf = held ? {} : { asOf: new Date(began).toISOString() }
       const onStep = (done: { filesRead: number }) => {
         filesRead += done.filesRead
-        publish({ stamp: archiveStamp(), commitAt: new Date().toISOString(), asOf: new Date(began).toISOString() })
+        publish({ stamp: archiveStamp(), commitAt: new Date().toISOString(), ...asOf })
       }
       const options = { workers, seconds: 2, pauseMs: 250, onStep }
       if (scope === 'all') {
@@ -446,13 +464,18 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
         applyPricingConfig(await readConfig())
         if (getPricingGenerationKey() !== pricing) pricing = getPricingGenerationKey()
         outcomes.push(await stepArchive('writer', () => undefined, undefined, undefined, options))
+        for (const tool of tools) toolSteppedAt.set(tool, began)
       } else {
         if (scope.has('claude')) outcomes.push(await stepArchive('writer', () => undefined, undefined, undefined, { ...options, claudeOnly: true }))
-        for (const tool of scope) if (tool !== 'claude') outcomes.push(await stepArchive('writer', () => undefined, tool, undefined, options))
+        for (const tool of scope) {
+          if (tool === 'claude') continue
+          toolSteppedAt.set(tool, Date.now())
+          outcomes.push(await stepArchive('writer', () => undefined, tool, undefined, options))
+        }
       }
       const stamp = archiveStamp()
       const committed = stamp !== before
-      publish({ stamp, asOf: new Date(began).toISOString(), ...committed ? { commitAt: new Date().toISOString() } : {} })
+      publish({ stamp, ...asOf, ...committed ? { commitAt: new Date().toISOString() } : {} })
       lastStepAt = Date.now()
       // The writer answers nothing: what a step read to check its commit is not read again before the next one.
       releaseArchiveSums()
@@ -488,10 +511,18 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
       while (!stopping) {
         const now = Date.now()
         if (pending && now >= dueAt) {
-          const scope = pending
+          let scope: Scope = pending
           pending = undefined
           dueAt = 0
-          try { await step(scope) } catch (error) {
+          // A tool other than Claude stepped within its gap waits for the gap's end; the rest of the scope steps now.
+          const held: string[] = scope === 'all' ? [] : [...scope].filter(tool => tool !== 'claude' && now < (toolSteppedAt.get(tool) ?? -Infinity) + toolGapMs)
+          if (held.length) {
+            for (const tool of held) ask(new Set([tool]), toolSteppedAt.get(tool)! + toolGapMs - now)
+            const rest = new Set([...scope].filter(tool => !held.includes(tool)))
+            if (!rest.size) continue
+            scope = rest
+          }
+          try { await step(scope, held.length > 0) } catch (error) {
             traceError('writer-step', error)
             if ((error as { reason?: string }).reason === 'newer-notebook') break
           }
