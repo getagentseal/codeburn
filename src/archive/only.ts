@@ -177,8 +177,34 @@ const answering = new AsyncLocalStorage<Set<string>>()
 /// True while an answer is made whose own step fed `tool`: a log of it that moved since may be answered as the step
 /// stored it, which is what the old way, reading a moment earlier, would have read.
 export function fedThisAnswer(tool: string): boolean {
+  if (committedReads.getStore()) return true
   const fed = answering.getStore()
   return !!fed && (fed.has('*') || fed.has(tool))
+}
+
+/// A read made from the notebook writer's last commit: no log is stat'ed or read, each stored log answers as its cursor
+/// says, a log not stored yet is left out, and a tool's logs answer as its last feed stored them.
+export type CommittedRead = { asOf: string; stamp?: string }
+const committedReads = new AsyncLocalStorage<CommittedRead>()
+
+export function committedRead(): CommittedRead | undefined {
+  return committedReads.getStore()
+}
+
+/// The writer renders its answers from its own commit, never stepping inside them.
+export function withCommittedRead<T>(read: CommittedRead, fn: () => Promise<T>): Promise<T> {
+  return committedReads.run(read, fn)
+}
+
+/// The `asOf` of the last answer this process made from a writer's commit, taken once by whoever replies with it.
+let answeredAsOf: string | undefined
+export function noteAnsweredAsOf(asOf: string | undefined): void {
+  answeredAsOf = asOf
+}
+export function takeAnsweredAsOf(): string | undefined {
+  const asOf = answeredAsOf
+  answeredAsOf = undefined
+  return asOf
 }
 
 /// Per read of an answer: the archived tool whose read declined it, set only once Claude's part of the read answered.
@@ -353,6 +379,14 @@ export async function answerFromArchive<R extends { version: string }>(
   progress: (text: string) => void = toStderr,
   periods?: Record<string, string>,
 ): Promise<R> {
+  const held = committedReads.getStore()
+  const writer = held ?? (await import('./one-writer.js')).writerRead()
+  if (writer) {
+    const answer = await committedAnswer(read, writer)
+    if (answer) return answer
+    // The writer rendering its own answers never steps inside one.
+    if (held) throw new ArchiveOnlyError('writer-declined')
+  }
   if (autoAnswers.getStore() === 'notebook') return answerOnce(read)
   if (!traceOn()) return answering.run(new Set(), () => answerSteps(read, step, progress, periods))
   const started = performance.now()
@@ -377,6 +411,25 @@ export async function answerFromArchive<R extends { version: string }>(
     }
     throw error
   })
+}
+
+/// A live writer holds the notebook: one read of its last commit, no step, no lock. Undefined on a decline (days not
+/// built yet, a new day, new prices), which today's path then answers, waiting on the writer's commits.
+async function committedAnswer<R extends { version: string }>(read: () => Promise<{ reason: string } | R>, writer: CommittedRead): Promise<R | undefined> {
+  const started = performance.now()
+  const result = await committedReads.run(writer, () => declines.run({}, read))
+  const ms = Math.round(performance.now() - started)
+  const asOfAgeMs = Date.now() - Date.parse(writer.asOf)
+  if ('reason' in result) {
+    bump(tripwire.declines, result.reason)
+    trace('answer.committed', { answered: false, reason: result.reason, ms })
+    return undefined
+  }
+  tripwire.answered++
+  trace('answer', { mode: autoAnswers.getStore() === 'notebook' ? 'auto' : 'only', by: 'notebook', writer: true, ms, asOfAgeMs, ...writer.stamp ? {} : { stampMoved: true } })
+  noteAnsweredAsOf(writer.asOf)
+  try { (await import('./telemetry.js')).noteAsOfAge(asOfAgeMs) } catch { /* telemetry never fails an answer */ }
+  return result
 }
 
 /// Auto mode: one read, no step and no progress line; a decline is the caller's cue to answer the old way.
@@ -553,7 +606,8 @@ function stepSeconds(): number {
 /// between them, and `onStep` after each Claude step.
 /// `tool`: the archived tool whose read declined after Claude's part answered; its tools are fed and copied first, and
 /// Claude is stepped only if the read still declines.
-export type StepOptions = { workers?: number; seconds?: number; pauseMs?: number; onStep?: (step: { filesRead: number; complete: boolean }) => void; tool?: string }
+/// `claudeOnly`: the notebook writer steps Claude alone when only Claude's logs moved; no tool is fed or copied.
+export type StepOptions = { workers?: number; seconds?: number; pauseMs?: number; onStep?: (step: { filesRead: number; complete: boolean }) => void; tool?: string; claudeOnly?: boolean }
 
 export async function stepArchive(reason: string, progress: (text: string) => void, only?: string, ready?: () => Promise<boolean>, options: StepOptions = {}): Promise<StepOutcome> {
   const { buildArchive, buildArchivedTools, toolsStepped } = await import('./build.js')
@@ -618,7 +672,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
       tripwire.built += built.filesRead
       const step = { filesRead: built.filesRead, complete: built.complete }
       let checked = false
-      if (!copied) {
+      if (!copied && !options.claudeOnly) {
         await feed()
         // Fed, every tool's stored sessions hold its logs, so the read declines on a tool without parsing its logs.
         // A read that answers then needs no tool copied; one that still declines (a tool's log moved or is new, a

@@ -110,7 +110,7 @@ import { classifyTurn, BASH_TOOLS, EDIT_TOOLS, type MessageSignals } from './cla
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
-import { answerFromArchive, archiveAuto, archiveOnly, autoAnswering, autoNotebook, fedThisAnswer, NewerNotebookError, noteToolDecline, notebookLogCounts, withOldWay, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
+import { answerFromArchive, archiveAuto, archiveOnly, autoAnswering, autoNotebook, committedRead, fedThisAnswer, NewerNotebookError, noteToolDecline, notebookLogCounts, withOldWay, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -7984,7 +7984,7 @@ async function prepareArchiveRead(claude: boolean | string = true, from = '', cu
     return { dev: fingerprint.dev, ino: fingerprint.ino, mtimeMs: fingerprint.mtimeMs, size: fingerprint.sizeBytes }
   }
   const { openArchiveStatus } = await import('./archive/status.js')
-  const result = await openArchiveStatus([...paths], true, stat, typeof claude === 'string' ? (await import('./archive/adapter.js')).getAdapter(claude) : undefined, from, cut)
+  const result = await openArchiveStatus([...paths], true, stat, typeof claude === 'string' ? (await import('./archive/adapter.js')).getAdapter(claude) : undefined, from, cut, !!committedRead())
   // Only a sweep every folder of which sits under an armed root can be vouched for.
   // A read scoped to another tool lists no Claude folder; its empty listing must not stand for the next Claude read.
   archiveSweep = claude === true && gate && dirs.every(dir => sweepCovers(gate, dir.path)) && stats.size === paths.size

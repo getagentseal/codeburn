@@ -263,7 +263,7 @@ async function agentType(path: string, folderTime: (folder: string) => number) {
 
 export type StatOf = (path: string) => Pick<Stats, 'dev' | 'ino' | 'mtimeMs' | 'size'>
 
-async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number, stat: StatOf = statSync, ready?: ArchiveAdapter, from = '', clamp?: () => void) {
+async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, change?: number, stat: StatOf = statSync, ready?: ArchiveAdapter, from = '', clamp?: () => void, committed = false) {
   const readiness = archiveReadiness(db, pricing, ready, from)
   if ('reason' in readiness) return readiness
   const { version, today } = readiness
@@ -311,10 +311,17 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     const cursor = source?.cursor
     if (source && !cursor) return { reason: 'invalid-cursor' }
     let info: ReturnType<StatOf>
-    try { info = stat(path) } catch (error) {
-      if (!unreadableSource(error)) throw error
-      inputs.add(path, { dev: 0, ino: 0, mtimeMs: 0, size: -1 })
-      continue
+    if (committed) {
+      // The writer's last commit: a log answers as its cursor says, and one not stored yet came after that commit.
+      if (!cursor) continue
+      const [dev = 0, ino = 0] = cursor.inode.split(':').map(Number)
+      info = { dev, ino, mtimeMs: cursor.mtimeMs ?? 0, size: cursor.offset }
+    } else {
+      try { info = stat(path) } catch (error) {
+        if (!unreadableSource(error)) throw error
+        inputs.add(path, { dev: 0, ino: 0, mtimeMs: 0, size: -1 })
+        continue
+      }
     }
     inputs.add(path, info)
     const { dev, ino, mtimeMs, size } = info
@@ -322,7 +329,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
     // those days: the old way skips it the same way.
     if (!source && from && dateOf(mtimeMs)! < from) continue
     if (size > MAX_STREAM_SESSION_FILE_BYTES) return { reason: 'oversized-source' }
-    if (cursor && (cursor.inode !== `${dev}:${ino}` || size < cursor.size || cursor.offset > cursor.size
+    if (!committed && cursor && (cursor.inode !== `${dev}:${ino}` || size < cursor.size || cursor.offset > cursor.size
       || (size === cursor.size && mtimeMs !== cursor.mtimeMs))) return { reason: 'source-changed' }
     const offset = cursor?.offset ?? 0
     // The parser adds links and child agents to session metadata in place.
@@ -529,7 +536,8 @@ export function archivedClaudeFiles(): { files: number; noTurn: string[] } {
 /// `ready`: a read scoped to one tool answers on that tool's own step, with no Claude source in `paths`.
 /// `from`: the first local day the read needs; '' needs every day.
 /// `clamp`: periods asked for before `from` are cut to start there, and it is called each time (a labelled first paint).
-export async function openArchiveStatus(paths: string[], pricing = true, stat?: StatOf, ready?: ArchiveAdapter, from = '', clamp?: () => void) {
+/// `committed`: answer from the last commit alone (the notebook writer keeps it current); no log is stat'ed or read.
+export async function openArchiveStatus(paths: string[], pricing = true, stat?: StatOf, ready?: ArchiveAdapter, from = '', clamp?: () => void, committed = false) {
   const path = archivePath()
   if (!existsSync(path)) return { reason: 'archive-missing' }
   let db: DatabaseSync | undefined
@@ -537,7 +545,7 @@ export async function openArchiveStatus(paths: string[], pricing = true, stat?: 
     const before = archiveChange()
     db = openSnapshot(path, 0)
     // A concurrent commit while pinning the snapshot makes its generation ambiguous.
-    const result = await readFiles(db, paths, pricing, before === archiveChange() ? before : undefined, stat, ready, from, clamp)
+    const result = await readFiles(db, paths, pricing, before === archiveChange() ? before : undefined, stat, ready, from, clamp, committed)
     if ('reason' in result) db.close()
     return result
   } catch {
