@@ -27,7 +27,11 @@ const PINNED: Record<number, { schema: number; versions: Record<string, string[]
   1: {
     schema: 22,
     versions: { claude: ['12/7'], served: ['5/2'] },
-    digests: ['0df839ad2ee957af8700ca3a1a38a1310f26d8423befd416b87b4e02a8e235be'],
+    digests: [
+      '0df839ad2ee957af8700ca3a1a38a1310f26d8423befd416b87b4e02a8e235be',
+      // Indexing without insert triggers and status inputs read by workers: every stored table equal to the build before.
+      'deb9910774cea884607230310439d66491a7b54a6789e506409a5cebab333c56',
+    ],
   },
 }
 
