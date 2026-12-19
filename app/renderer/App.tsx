@@ -1042,6 +1042,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         <div className={refreshing ? 'switch-line on' : 'switch-line'} aria-hidden="true" />
         <UpdateBanner />
         <IndexingBanner payload={overview.degraded ?? overview.data ?? null} />
+        <AsOfNote payload={overview.data ?? null} />
         <DailyBudgetBanner payload={overview.data ?? null} provider={provider} />
         <ErrorBoundary key={section}>
         {section === 'plans' ? (
@@ -1187,6 +1188,14 @@ function IndexingBanner({ payload }: { payload: MenubarPayload | null }) {
       {t('shell.indexing.progress', { indexed: Math.min(hydration.indexedFiles, hydration.totalFiles), total: hydration.totalFiles })}
     </div>
   )
+}
+
+/** The notebook writer's answers say which moment they hold; every surface shows the same one. */
+function AsOfNote({ payload }: { payload: MenubarPayload | null }) {
+  const at = payload?.asOf ? new Date(payload.asOf) : null
+  if (!at || Number.isNaN(at.getTime())) return null
+  const time = at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+  return <div className="as-of">{t('shell.asOf', { time })}</div>
 }
 
 /** App-wide daily-budget alert: reads today's usage from the overview payload and

@@ -420,6 +420,7 @@ body { overflow: hidden; background: var(--bg); color: var(--ink); }
 /* Notices — placeholder note, stale-data banner, daily-budget banner. */
 .empty-note { color: var(--mut); margin: 0; font-size: var(--fs-body); }
 .stale-banner { font-size: var(--fs-meta); color: var(--mut); border-left: 2px solid var(--warn); padding: 3px 8px; margin: 0 0 8px; line-height: 1.4; }
+.as-of { font-size: var(--fs-meta); color: var(--mut); margin: 0 0 8px; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .budget-banner { display: flex; align-items: center; gap: 10px; padding: 6px 16px; font-size: var(--fs-body); font-weight: var(--fw-medium); color: var(--warn); border-left: 3px solid var(--warn); border-bottom: 1px solid var(--line); line-height: 1.4; }
 .budget-banner.exceeded { color: var(--bad); border-left-color: var(--bad); }
 .budget-banner > span { flex: 1; }

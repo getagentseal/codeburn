@@ -198,6 +198,8 @@ export type MenubarPayload = {
   // older CLI, or any one-shot spawn including the spawn fallback — must be
   // read as complete.
   hydration?: HydrationState
+  /** The moment the notebook writer's last commit holds (ISO time). Only answers from a live writer carry it. */
+  asOf?: string
   /** Cursor's usage sync from cursor.com (src/cursor-sync.ts). Absent on older
    *  CLIs and whenever Cursor is not on this machine. */
   cursorSync?: CursorSyncStatus
