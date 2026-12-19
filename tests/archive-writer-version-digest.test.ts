@@ -41,6 +41,14 @@ const PINNED: Record<number, { schema: number; versions: Record<string, string[]
       'e2729a704a62c3290837a9ac609bb22923b3cb7afe68101519043876bfa7f11a',
     ],
   },
+  3: {
+    schema: 22,
+    versions: { claude: ['13/7'], served: ['6/2'] },
+    digests: [
+      // A tool's state keeps a note of the stored-sessions section its last copy read (state.copy_note).
+      '9f9c2274025e5c304d5ac2f54e1159fa7badb24d5dee67b4bbc928db9b2d87e3',
+    ],
+  },
 }
 
 function declaration(source: string, name: string): string {

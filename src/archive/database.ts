@@ -7,13 +7,18 @@ import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameReader, frameGeneration, FrameWriter } from './frame-file.js'
 import { NewerNotebookError } from './only.js'
-import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, migrateV16, migrateV18, migrateV19, migrateV20, migrateV21, migrateV22, statusTables, SCHEMA_VERSION, schema, stepIndexes, tablesBefore, type FrameRow } from './schema.js'
+import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, migrateV16, migrateV18, migrateV19, migrateV20, migrateV21, migrateV22, copyNote, statusTables, SCHEMA_VERSION, schema, stepIndexes, tablesBefore, type FrameRow } from './schema.js'
 
 /// This CodeBurn's place in the order of notebook writers. Add one in every release that changes what a
 /// build stores or derives (the schema, any filter or translator version, the status projection, the
 /// bundled prices or anything else in derivationParts): an older CodeBurn then neither writes nor reads
 /// a notebook this one wrote, instead of replaying it under its own rules.
-export const WRITER_VERSION = 2
+export const WRITER_VERSION = 3
+
+/** Whether the notebook's state keeps tools' copy notes; a notebook no step of this CodeBurn wrote has none. */
+export function hasCopyNote(db: DatabaseSync) {
+  return db.prepare("SELECT 1 FROM pragma_table_info('state') WHERE name='copy_note'").get() !== undefined
+}
 
 /** The version of the CodeBurn that last wrote the notebook; 0 for one written before versions were kept. */
 export function writerVersion(db: DatabaseSync, schemaName: 'main' | 'stored' = 'main') {
@@ -203,6 +208,7 @@ export function openWriter(path: string, foreignKeys = true, waitMs = WRITER_WAI
         db.exec(migrateV21)
         db.exec(migrateV22)
       }
+      if (!hasCopyNote(db)) db.exec(copyNote)
       db.exec(stepIndexes)
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)

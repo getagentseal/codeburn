@@ -1,7 +1,7 @@
 import { ArchiveWriter } from './writer.js'
 import { compression } from './codec.js'
 import { existsSync, statSync } from 'node:fs'
-import { archivePath, readSnapshot } from './database.js'
+import { archivePath, hasCopyNote, readSnapshot } from './database.js'
 import { adapters, defaultAdapter, getAdapter, type ArchiveAdapter } from './adapter.js'
 import { ARCHIVED_TOOLS } from './tools.js'
 import { archiveProgress, type ArchiveProgress } from './plan.js'
@@ -27,45 +27,29 @@ type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
 /// is stepped, a read for it or for all declines. A tool with no stored sessions and
 /// nothing in the archive is not stepped: it reads its own (empty) sessions, as a tool
 /// outside the set does, and each step would hold the archive for nothing.
-/// A tool's copy that this process last made is skipped while nothing it read can have changed: the tool's
-/// stored sessions are the same section, the notebook's last step of it is that copy, made today, under the
-/// current derivation and with nothing left to read. Its plan would find every source as stored.
+/// A tool's copy is skipped while nothing it read can have changed: the notebook's last step of the tool noted, in
+/// the same commit, the stored-sessions section it copied, that section is the one stored now, and the step was made
+/// today under the current derivation with nothing left to read. Its plan would find every source as stored.
 export async function buildArchivedTools(maxSeconds = Infinity, background = false, only?: string) {
   const results = []
   const stored = storedProviders()
-  const before = await toolInputs()
-  const steps = toolSteps(name => copies.has(copyKey(name)))
+  const inputs = await toolInputs()
+  const steps = toolSteps(inputs)
   for (const name of ARCHIVED_TOOLS) {
     if (name === 'claude' || (only && name !== only)) continue
     if (stored && !stored.has(name) && !hasCachedEntries(await loadCache(undefined, false, name), name)) continue
     const adapter = getAdapter(name)
-    if (copiedAsIs(name, adapter, before?.get(name), steps.get(name))) continue
-    results.push({ name, ...await timeAsync(`tool.copy.${name}`, () => buildArchive(maxSeconds, { ...adapter, background })) })
-  }
-  // A copy is remembered only when no save changed its section while it read it.
-  const after = await toolInputs()
-  const now = toolSteps(() => false)
-  for (const built of results) {
-    const key = copyKey(built.name)
-    const input = before?.get(built.name)
-    const step = now.get(built.name)
-    if (built.complete && !('setAside' in built) && input !== undefined && input === after?.get(built.name) && step) copies.set(key, { input, started: step.started })
-    else copies.delete(key)
+    const step = steps.get(name)
+    if (step?.settled && step.key === derivationKey(adapter) && dateOf(step.started) === dateOf(Date.now())) continue
+    // A save that changes the section while the copy reads it names a new one, which the next step finds unnoted.
+    const copyNote = inputs?.get(name)
+    results.push({ name, ...await timeAsync(`tool.copy.${name}`, () => buildArchive(maxSeconds, { ...adapter, background, copyNote })) })
   }
   return results
 }
 
-const copies = new Map<string, { input: string; started: string }>()
-const copyKey = (name: string) => `${archivePath()}\u0000${name}`
-
-/// `settled`: the last step left nothing for a step to read or redo (checked only when asked).
+/// `settled`: the step's note names the section stored now and the step left nothing for a step to read or redo.
 type ToolStep = { started: string; key: string | null; settled: boolean }
-
-function copiedAsIs(name: string, adapter: ArchiveAdapter, input: string | undefined, step: ToolStep | undefined) {
-  const copy = copies.get(copyKey(name))
-  return !!copy && !!step && input !== undefined && copy.input === input && copy.started === step.started
-    && step.settled && step.key === derivationKey(adapter) && dateOf(step.started) === dateOf(Date.now())
-}
 
 /// What a tool's copy reads besides the notebook, by tool: its stored-sessions section, and the Cursor import for
 /// the tools it replaces calls of.
@@ -81,8 +65,8 @@ async function toolInputs(): Promise<Map<string, string> | undefined> {
   return new Map([...sections].map(([name, section]) => [name, replaced.has(name) ? `${section}\u0000${imported}` : section]))
 }
 
-/// Each tool's last step as the notebook holds it; `check` names the tools whose `settled` is looked at.
-function toolSteps(check: (name: string) => boolean): Map<string, ToolStep> {
+/// Each tool's last step as the notebook holds it; `settled` is looked at only for a tool whose note names its input.
+function toolSteps(inputs: Map<string, string> | undefined): Map<string, ToolStep> {
   const path = archivePath()
   if (!existsSync(path)) return new Map()
   try {
@@ -96,13 +80,17 @@ function toolSteps(check: (name: string) => boolean): Map<string, ToolStep> {
         return version !== undefined && !ranges.get({ provider }) && !older.get({ provider, version })
           && !stateless.get({ provider }) && !missing.get({ provider })
       }
-      return new Map(db.prepare('SELECT provider, complete, derivation_key, step_started_at FROM state').all()
+      const note = hasCopyNote(db) ? 'copy_note' : 'NULL AS copy_note'
+      return new Map(db.prepare(`SELECT provider, complete, derivation_key, step_started_at, ${note} FROM state`).all()
         .filter(row => typeof row.step_started_at === 'string')
         .map(row => {
           const provider = String(row.provider)
+          const started = String(row.step_started_at)
+          const input = inputs?.get(provider)
+          const noted = input !== undefined && row.copy_note === JSON.stringify([input, started])
           return [provider, {
-            started: String(row.step_started_at), key: row.derivation_key == null ? null : String(row.derivation_key),
-            settled: !!row.complete && check(provider) && settled(provider),
+            started, key: row.derivation_key == null ? null : String(row.derivation_key),
+            settled: !!row.complete && noted && settled(provider),
           }]
         }))
     }, 0)

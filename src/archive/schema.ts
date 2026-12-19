@@ -366,6 +366,12 @@ export const migrateV22 = `
   PRAGMA user_version = 22;
 `
 
+/** A tool's step keeps what its copy read beside its state, so a later process skips a copy that would read the same.
+ *  Added without a schema version: readers treat a missing column as no note, and a step adds it. */
+export const copyNote = `
+  ALTER TABLE state ADD COLUMN copy_note TEXT;
+`
+
 /// Indexes for the lookups every step makes, so a step on an archive the OS has not cached reads a few
 /// pages instead of whole tables. An archive written before them gets them when a step opens it.
 export const stepIndexes = `
@@ -481,5 +487,6 @@ export const schema = `
   ${migrateV20}
   ${migrateV21}
   ${migrateV22}
+  ${copyNote}
   ${stepIndexes}
 `

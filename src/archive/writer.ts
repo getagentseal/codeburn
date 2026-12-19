@@ -402,10 +402,12 @@ export class ArchiveWriter {
     this.rowsWritten.state = Number(result.changes)
     updateAccounts(this.db, emails)
     timeSync(`finish.flush.${this.adapter.provider}`, () => this.file.flush())
-    // Even an unchanged scan advances the shadow boundary without changing logical row counts.
-    this.db.prepare(`UPDATE state SET step_started_at=$started, step_completed_at=$completed
+    // Even an unchanged scan advances the shadow boundary without changing logical row counts. A complete copy keeps
+    // what it read with the step it made, in this commit; any other step clears the note.
+    const note = complete && this.adapter.copyNote !== undefined ? JSON.stringify([this.adapter.copyNote, this.stepStartedAt]) : null
+    this.db.prepare(`UPDATE state SET step_started_at=$started, step_completed_at=$completed, copy_note=$note
       WHERE provider=$provider`).run({
-      provider: this.adapter.provider, started: this.stepStartedAt, completed: new Date().toISOString(),
+      provider: this.adapter.provider, started: this.stepStartedAt, completed: new Date().toISOString(), note,
     })
     timeSync(`finish.commit.${this.adapter.provider}`, () => commitWriter(this.db))
     markMemory(`after-commit.${this.adapter.provider}`)

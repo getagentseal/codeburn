@@ -1,5 +1,6 @@
 import { appendFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildArchivedTools } from '../src/archive/build.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
@@ -96,6 +97,72 @@ describe('a step while only some logs moved', () => {
     const second = toolSteps()
     expect(second.codex).not.toBe(first.codex)
     expect(second.gemini).toBe(first.gemini)
+  }, 60_000)
+
+  /// A one-shot CLI's feed and tool copy: a new process, nothing kept in memory from an earlier copy.
+  async function freshTools() {
+    vi.resetModules()
+    // The Codex provider resolves its folder from HOME at import.
+    const home = process.env.HOME!
+    vi.stubEnv('HOME', dirname(codexHome))
+    let fresh: typeof import('../src/archive/build.js')
+    let parser: typeof import('../src/parser.js')
+    try {
+      fresh = await import('../src/archive/build.js')
+      parser = await import('../src/parser.js')
+      await (await import('../src/models.js')).loadPricing()
+    } finally {
+      vi.stubEnv('HOME', home)
+    }
+    return async () => {
+      await parser.feedArchivedTools()
+      return fresh.buildArchivedTools()
+    }
+  }
+
+  const note = (provider: string, value: string | null) => {
+    const db = new DatabaseSync(archivePath())
+    try { db.prepare('UPDATE state SET copy_note=$value WHERE provider=$provider').run({ provider, value }) } finally { db.close() }
+  }
+
+  it('a new process copies only the tool whose stored sessions moved', async () => {
+    await loadPricing()
+    logs()
+    await feedArchivedTools()
+    expect((await buildArchivedTools()).map(built => built.name).sort()).toEqual(['codex', 'gemini'])
+    const first = toolSteps()
+    await tick()
+    expect(await (await freshTools())()).toEqual([])
+    expect(toolSteps()).toEqual(first)
+    codexRequest(codexLog())
+    expect((await (await freshTools())()).map(built => built.name)).toEqual(['codex'])
+    const second = toolSteps()
+    expect(second.codex).not.toBe(first.codex)
+    expect(second.gemini).toBe(first.gemini)
+  }, 60_000)
+
+  it('a lost, corrupt or stale note still copies the tool', async () => {
+    await loadPricing()
+    logs()
+    await feedArchivedTools()
+    await buildArchivedTools()
+    await tick()
+    note('gemini', null)
+    expect((await (await freshTools())()).map(built => built.name)).toEqual(['gemini'])
+    await tick()
+    note('gemini', '["half')
+    expect((await (await freshTools())()).map(built => built.name)).toEqual(['gemini'])
+    await tick()
+    // A note of an earlier step than the notebook's last one, as an older CodeBurn would leave it.
+    const stored = readSnapshot(archivePath(), db => String(db.prepare("SELECT copy_note FROM state WHERE provider='gemini'").get()!.copy_note))
+    const [input] = JSON.parse(stored) as [string, string]
+    note('gemini', JSON.stringify([input, '2000-01-01T00:00:00.000Z']))
+    expect((await (await freshTools())()).map(built => built.name)).toEqual(['gemini'])
+    // A note of another section than the one stored now.
+    await tick()
+    note('codex', JSON.stringify(['other', readSnapshot(archivePath(), db => String(db.prepare("SELECT step_started_at FROM state WHERE provider='codex'").get()!.step_started_at))]))
+    expect((await (await freshTools())()).map(built => built.name)).toEqual(['codex'])
+    expect(await (await freshTools())()).toEqual([])
   }, 60_000)
 })
 
