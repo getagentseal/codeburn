@@ -125,6 +125,31 @@ describe('a step while only some logs moved', () => {
     try { db.prepare('UPDATE state SET copy_note=$value WHERE provider=$provider').run({ provider, value }) } finally { db.close() }
   }
 
+  it('a step for a tool\'s decline steps Claude only when the read still declines, and then reads a moved Claude log', async () => {
+    await loadPricing()
+    logs()
+    expect(await stepArchive('archive-missing', () => {})).toBe('built')
+    const before = toolSteps()
+    codexRequest(codexLog())
+    writeFileSync(file('b'), jsonl(prompt('b1', at(0, 0, 1)), reply('b1', 20, at(0, 0, 2))))
+    await tick()
+    resetTripwire()
+    const answers = vi.fn(async () => true)
+    expect(await stepArchive('source-changed', () => {}, undefined, answers, { tool: 'codex' })).toBe('built')
+    expect(answers).toHaveBeenCalledTimes(1)
+    expect(tripwireCounts().claudeSteps).toBe(0)
+    expect(toolSteps().codex).not.toBe(before.codex)
+    expect(toolSteps().gemini).toBe(before.gemini)
+    const claudeLogs = () => readSnapshot(archivePath(), db => Number(db.prepare("SELECT count(*) AS n FROM sources WHERE provider='claude'").get()!.n))
+    expect(claudeLogs()).toBe(1)
+    codexRequest(codexLog())
+    await tick()
+    const declines = vi.fn(async () => false)
+    expect(await stepArchive('source-changed', () => {}, undefined, declines, { tool: 'codex' })).toBe('built')
+    expect(tripwireCounts().claudeSteps).toBe(1)
+    expect(claudeLogs()).toBe(2)
+  }, 60_000)
+
   it('reads again after the tools are copied, before another Claude step', async () => {
     await loadPricing()
     logs()
@@ -211,6 +236,9 @@ describe('notebook-only answers while a tool writes', () => {
     const answer = await only()
     expect(answer.current.calls).toBe(2)
     expect(tripwireCounts().oldParse.answer).toBe(0)
+    // One step, which copied the tool and made no Claude step.
+    expect(tripwireCounts().steps).toBe(1)
+    expect(tripwireCounts().claudeSteps).toBe(0)
     vi.stubEnv('CODEBURN_CACHE_DIR', join(process.env.HOME!, 'old-cache'))
     const expected = await payload()
     expect(alignNumbers(expected, answer)).toEqual(expected)

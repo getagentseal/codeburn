@@ -109,7 +109,7 @@ import { classifyTurn, BASH_TOOLS, EDIT_TOOLS, type MessageSignals } from './cla
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
-import { answerFromArchive, archiveAuto, archiveOnly, autoAnswering, autoNotebook, fedThisAnswer, NewerNotebookError, notebookLogCounts, withOldWay, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
+import { answerFromArchive, archiveAuto, archiveOnly, autoAnswering, autoNotebook, fedThisAnswer, NewerNotebookError, noteToolDecline, notebookLogCounts, withOldWay, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -4496,7 +4496,7 @@ export async function parseProviderSources(
   // (Antigravity's statusline events, a conversation that parsed empty) is read again, as the old path does.
   const archived = archiveReads.getStore()
   if (archived?.toolSections.get(providerName) === diskCache) {
-    if (movedSources) throw new ArchiveDeclined('source-changed')
+    if (movedSources) throw new ArchiveDeclined('source-changed', providerName)
     const same = (a: FileFingerprint | null | undefined, b: FileFingerprint) =>
       !!a && a.dev === b.dev && a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.sizeBytes === b.sizeBytes
     for (const [i, source] of sources.entries()) {
@@ -4512,7 +4512,7 @@ export async function parseProviderSources(
       // The checks are taken after the fingerprint the read used: a source that moved in between declines,
       // so no remembered answer holds one the read never saw.
       if (fp && !(tails.length === 1 && tails[0]![0] === source.path && same(tails[0]![1], fp)) && !same(await fingerprintFile(source.path), fp)) {
-        throw new ArchiveDeclined('source-changed')
+        throw new ArchiveDeclined('source-changed', providerName)
       }
       for (const [path, tail] of tails) archived.tails.set(path, tail)
     }
@@ -7831,8 +7831,9 @@ const archiveReads = new AsyncLocalStorage<ArchiveRead>()
 /// A memo tail no file's stat equals, present or missing.
 const NO_TAIL: FileFingerprint = { dev: -2, ino: -2, mtimeMs: -2, sizeBytes: -2 }
 /// The archive cannot answer this read; the normal path does.
+/// `tool`: the archived tool whose read declined, after Claude's part of the read answered.
 class ArchiveDeclined extends Error {
-  constructor(readonly reason: string) { super(reason) }
+  constructor(readonly reason: string, readonly tool?: string) { super(reason) }
 }
 const invalidArchiveData = new Error('Invalid archive data')
 const prSetMissed = new Error('PR set missed a linked session')
@@ -7878,6 +7879,7 @@ export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false,
   await declare(from)
   for (;;) {
     const prepared = await prepareArchiveRead(claude, from, cut ? noteNotebookCut : undefined).catch(() => ({ reason: 'archive-unavailable' }))
+    noteToolDecline(undefined)
     if ('reason' in prepared) return prepared
     let answer: { reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }
     try {
@@ -7890,8 +7892,10 @@ export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false,
       if (error === invalidArchiveData) answer = { reason: 'archive-unavailable' }
       else if (error === prSetMissed) answer = { reason: 'pr-set-missed' }
       else if (error instanceof OutsideDeclaredDays) answer = { reason: error.reason }
-      else if (error instanceof ArchiveDeclined) answer = { reason: error.reason }
-      else throw error
+      else if (error instanceof ArchiveDeclined) {
+        answer = { reason: error.reason }
+        noteToolDecline(error.tool)
+      } else throw error
     } finally { prepared.close() }
     const needs = prepared.outside()
     if (needs === undefined) return answer
@@ -8207,10 +8211,10 @@ async function archivedTool(archive: ArchiveRead, name: string, scope: CacheLoad
   if ('reason' in stored) {
     // Notebook-only: a step stores the tool, then the read is made again. A tool never built that holds
     // nothing stored reads its own empty sessions; a source it then parses declines through the tripwire.
-    if (archiveOnly() && stored.reason !== 'tool-not-built') throw new ArchiveDeclined(stored.reason)
+    if (archiveOnly() && stored.reason !== 'tool-not-built') throw new ArchiveDeclined(stored.reason, name)
     archive.toolFallbacks.set(name, stored.reason)
     const held = await loadHeldProvider(name, scope)
-    if (archiveOnly() && hasCachedEntries(held, name)) throw new ArchiveDeclined(stored.reason)
+    if (archiveOnly() && hasCachedEntries(held, name)) throw new ArchiveDeclined(stored.reason, name)
     return held
   }
   archive.toolSections.set(name, stored)

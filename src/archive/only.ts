@@ -171,6 +171,15 @@ export function fedThisAnswer(tool: string): boolean {
   return !!fed && (fed.has('*') || fed.has(tool))
 }
 
+/// Per read of an answer: the archived tool whose read declined it, set only once Claude's part of the read answered.
+const declines = new AsyncLocalStorage<{ tool?: string }>()
+
+/// The read being made declined on `tool`'s part (undefined: on Claude's, or it answered).
+export function noteToolDecline(tool: string | undefined): void {
+  const decline = declines.getStore()
+  if (decline) decline.tool = tool
+}
+
 export function withOldPathPurpose<T>(purpose: OldPathPurpose, fn: () => Promise<T>): Promise<T> {
   return purposes.run(purpose, fn)
 }
@@ -306,8 +315,9 @@ export class NotebookDiskFullError extends ArchiveOnlyError {
 /// left to read; `busy`: another process is building, and this one read nothing; `full`: a step found no room on the
 /// disk, and what was committed before it stays.
 export type StepOutcome = 'built' | 'still' | 'busy' | 'full'
-/// `ready` reads again; true when the read now answers, which ends the build early.
-type Step = (reason: string, progress: (text: string) => void, ready: () => Promise<boolean>) => Promise<StepOutcome>
+/// `ready` reads again; true when the read now answers, which ends the build early. `tool`: the archived tool whose
+/// read declined, after Claude's part answered.
+type Step = (reason: string, progress: (text: string) => void, ready: () => Promise<boolean>, tool?: string) => Promise<StepOutcome>
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 const BUSY_LIMIT_MS = 10 * 60_000
@@ -325,7 +335,7 @@ const QUIET_MS = 3000
 /// and share done is told through `progress`, once a second at most and only when it moved.
 export async function answerFromArchive<R extends { version: string }>(
   read: () => Promise<{ reason: string } | R>,
-  step: Step = (reason, progress, ready) => stepArchive(reason, progress, undefined, ready),
+  step: Step = (reason, progress, ready, tool) => stepArchive(reason, progress, undefined, ready, { tool }),
   progress: (text: string) => void = toStderr,
   periods?: Record<string, string>,
 ): Promise<R> {
@@ -364,8 +374,10 @@ async function answerSteps<R extends { version: string }>(
     told = line
     progress(line)
   }
+  const decline: { tool?: string } = {}
   const attempt = async () => {
-    const result = await read()
+    decline.tool = undefined
+    const result = await declines.run(decline, read)
     if (!('reason' in result)) {
       answer = result
       return true
@@ -410,7 +422,7 @@ async function answerSteps<R extends { version: string }>(
     }
     if (WRITING.has(reason)) await sleep(250 * (writing + 1))
     const started = performance.now()
-    const outcome = await step(reason, progress, attempt)
+    const outcome = await step(reason, progress, attempt, decline.tool)
     tripwire.steps++
     tripwire.stepMs += performance.now() - started
     if (answer) break
@@ -490,7 +502,9 @@ function stepSeconds(): number {
 /// never build at once, and when the builder exits the next one to step takes the lock and resumes from the last commit.
 /// `options` set a quiet background build apart from one someone waits on: fewer workers, shorter steps, a pause
 /// between them, and `onStep` after each Claude step.
-export type StepOptions = { workers?: number; seconds?: number; pauseMs?: number; onStep?: (step: { filesRead: number; complete: boolean }) => void }
+/// `tool`: the archived tool whose read declined after Claude's part answered; its tools are fed and copied first, and
+/// Claude is stepped only if the read still declines.
+export type StepOptions = { workers?: number; seconds?: number; pauseMs?: number; onStep?: (step: { filesRead: number; complete: boolean }) => void; tool?: string }
 
 export async function stepArchive(reason: string, progress: (text: string) => void, only?: string, ready?: () => Promise<boolean>, options: StepOptions = {}): Promise<StepOutcome> {
   const { buildArchive, buildArchivedTools, toolsStepped } = await import('./build.js')
@@ -526,6 +540,11 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     if (only) {
       await feed()
       return copy()
+    }
+    if (options.tool && ready && toolsStepped()) {
+      await feed()
+      await copy()
+      if (await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) return
     }
     for (;;) {
       let left = 0
