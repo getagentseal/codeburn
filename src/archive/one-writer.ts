@@ -287,11 +287,12 @@ export async function writerAnswer(render: () => Promise<void>): Promise<WriterA
       const started = performance.now()
       const output = await capturing(render)
       const config = await configFingerprint()
+      // The read takes the lease again: a beat since may have moved its asOf, never its commit.
+      const asOf = [...output.matchAll(/"asOf":"([^"]+)"/g)].at(-1)?.[1]
       // Kept only when it is this commit's answer, whole: a commit that landed while rendering, a decline answered
       // another way, or a partial first paint is not.
-      const kept = config !== null && archiveStamp() === writer.stamp && output.includes(`"asOf":"${writer.asOf}"`)
-        && !output.includes('"hydration":{"complete":false')
-      if (kept) writeAtomic(answerPath, JSON.stringify({ key, stamp: writer.stamp, asOf: writer.asOf, config, output } satisfies Answer))
+      const kept = config !== null && !!asOf && archiveStamp() === writer.stamp && !output.includes('"hydration":{"complete":false')
+      if (kept) writeAtomic(answerPath, JSON.stringify({ key, stamp: writer.stamp, asOf, config, output } satisfies Answer))
       trace('answer.render', {
         key: key.slice(0, 12), commit: createHash('sha256').update(writer.stamp).digest('hex').slice(0, 12), ...argvSummary(args),
         kept, ms: Math.round(performance.now() - started), ...waitedMs ? { waitedMs } : {},
