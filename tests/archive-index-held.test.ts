@@ -83,6 +83,25 @@ it('a log new to a later step, holding a copy of an earlier log, is counted once
   expect(Object.values(archive('verify')).every(n => n === 0)).toBe(true)
 })
 
+it('a zone change redoes every log from its frames into the facts a fresh build in that zone stores', () => {
+  vi.stubEnv('CODEBURN_TZ', 'UTC')
+  writeFileSync(file(), jsonl(...head))
+  build()
+  appendFileSync(file(), jsonl(...tail))
+  writeFileSync(file('resumed'), jsonl(...head, ...tail, stream('m3', '2026-04-11T01:00:00Z', { type: 'text', text: 'more' })))
+  build()
+  // The new zone moves the streamed message across local midnight: the whole notebook is derived again.
+  vi.stubEnv('CODEBURN_TZ', 'America/Los_Angeles')
+  build()
+  const replayed = facts()
+  vi.stubEnv('CODEBURN_CACHE_DIR', join(process.env.HOME!, 'cache-whole'))
+  build()
+  expect(replayed).toEqual(facts())
+  expect(new Set(replayed.calls.map(call => call.date))).toEqual(new Set(['2026-04-10']))
+  expect(replayed.calls.filter(call => call.counted === 1).map(call => call.group_id)).toEqual(['m1', 'm2', 'm3'])
+  expect(Object.values(archive('verify')).every(n => n === 0)).toBe(true)
+})
+
 it('a step records the facts it inserts without a row trigger on any fact table', () => {
   writeFileSync(file(), jsonl(prompt('p'), reply('m')))
   build()

@@ -291,7 +291,13 @@ export class ArchiveWriter {
       this.rowsWritten[table] = 0
     }
     const sources = new Map(Array.from(this.sources.values(), source => [source.id, source]))
-    replayFrames(this.db, this.indexer, sources, this.adapter, reader)
+    // Every fact was just deleted: each source starts empty, as a new one does.
+    for (const id of sources.keys()) this.indexer.startNewSource(id)
+    this.indexer.lastFrames = new Map(Array.from(rows(this.db.prepare(`SELECT f.source_id, max(f.id) AS last FROM frames f
+      JOIN sources s ON s.id=f.source_id WHERE s.provider=$provider AND f.superseded=0 GROUP BY f.source_id`), { provider: this.adapter.provider }),
+      row => [Number(row.source_id), Number(row.last)]))
+    timeSync(`replay.frames.${this.adapter.provider}`, () => replayFrames(this.db, this.indexer, sources, this.adapter, reader))
+    this.indexer.lastFrames = undefined
     for (const source of sources.values()) {
       this.sql.checkpoint.run({ id: source.id, state: source.translator_state })
     }

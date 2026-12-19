@@ -138,6 +138,9 @@ export class Indexer {
     this.newSources.set(source_id, { groups: new Set(), events: new Set() })
   }
 
+  /** A replay's last frame per source: past it the source is never written again, and what it stored is let go. */
+  lastFrames?: Map<number, number>
+
   write(source: SourceRow, frameId: number, filterVersion: number, translator: ArchiveTranslator, events: unknown[]) {
     const previousFrame = this.previousFrame ??= frameId - 1
     const { sql, counts } = this
@@ -211,6 +214,7 @@ export class Indexer {
     if (position !== events.length) throw new Error('Expected one translation per archived line')
     hold?.flush()
     this.hold = undefined
+    if (this.lastFrames?.get(source_id) === frameId) this.newSources.delete(source_id)
     flushRange()
     for (const session of sessions.values()) {
       sql.session.run({ ...session, provider })
