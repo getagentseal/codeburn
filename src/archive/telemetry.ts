@@ -98,15 +98,15 @@ function readConfigSync(): CodeburnConfig {
   try { return JSON.parse(readFileSync(getConfigFilePath(), 'utf8')) as CodeburnConfig } catch { return {} }
 }
 
-const answering = (mode: NotebookMode | undefined) => mode === 'read' || mode === 'only'
+const answering = (mode: NotebookMode | undefined) => mode === 'read' || mode === 'only' || mode === 'auto'
 
 /// The mode statuses are answered in, and whether a setting or the environment chose it.
 export function notebookMode(config: CodeburnConfig = readConfigSync()): { mode: NotebookMode; modeSet: 'user' | 'env' | 'default' } {
   const settings = shadowSettings(config)
-  const mode = settings.only ? 'only' : settings.readEnabled ? 'read' : settings.enabled ? 'shadow' : 'off'
+  const mode = settings.only ? 'only' : settings.auto ? 'auto' : settings.readEnabled ? 'read' : settings.enabled ? 'shadow' : 'off'
   const env = process.env.CODEBURN_ARCHIVE?.trim().toLowerCase()
-  const modeSet = env === 'only' || env === 'off' ? 'env'
-    : config.experimentalArchiveOnly !== undefined || config.experimentalArchiveRead !== undefined || config.experimentalArchiveShadow !== undefined ? 'user'
+  const modeSet = env === 'only' || env === 'off' || env === 'auto' ? 'env'
+    : config.experimentalArchiveOnly !== undefined || config.experimentalArchive !== undefined || config.experimentalArchiveRead !== undefined || config.experimentalArchiveShadow !== undefined ? 'user'
     : 'default'
   return { mode, modeSet }
 }
@@ -143,13 +143,32 @@ function counting(): boolean {
 
 export function noteRead(read: object): void {
   if (consented !== true) return
-  update(store => {
-    if ('reason' in read && typeof read.reason === 'string') {
-      const reason = notebookReason(read.reason)
-      store.current.declined[reason] = (store.current.declined[reason] ?? 0) + 1
-      store.current.fallbacks = bump(store.current.fallbacks, 'declined')
-    } else store.current.answered++
-  })
+  update(store => countRead(store, 'reason' in read && typeof read.reason === 'string' ? read.reason : undefined))
+}
+
+function countRead(store: Store, declined: string | undefined) {
+  if (declined === undefined) {
+    store.current.answered++
+    return
+  }
+  const reason = notebookReason(declined)
+  store.current.declined[reason] = (store.current.declined[reason] ?? 0) + 1
+  store.current.fallbacks = bump(store.current.fallbacks, fallbackKind(declined))
+}
+
+/// The fallback a declined read counts as: a newer CodeBurn's notebook, a full disk, an error, or any other decline.
+export function fallbackKind(reason: string): typeof FALLBACK_REASONS[number] {
+  if (reason === 'newer-notebook') return 'older-codeburn'
+  if (reason === 'disk-full') return 'disk-full'
+  if (reason === 'error') return 'other'
+  return 'declined'
+}
+
+/// An auto-mode answer outside serve: from the notebook (no reason) or the old way's in its place. Serve counts its
+/// replies itself (noteRead), its answer child included.
+export function noteAutoAnswer(declined?: string): void {
+  if (process.env.CODEBURN_SERVE_HYDRATION === '1' || !counting()) return
+  update(store => countRead(store, declined))
 }
 
 /// `args` are the compared request's, for the period kind a mismatch was in.

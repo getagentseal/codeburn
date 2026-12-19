@@ -27,6 +27,9 @@ export type CodeburnConfig = {
   experimentalArchiveRead?: boolean
   /// Every answer from the archive; never the old path (src/archive/only.ts).
   experimentalArchiveOnly?: boolean
+  /// `auto`: the notebook builds quietly in the background and answers once it holds what is asked; until then, and
+  /// whenever it cannot, the old way answers (src/archive/only.ts).
+  experimentalArchive?: 'auto'
   // Minutes between background archive steps (1 to 360, default 5).
   archiveStepIntervalMinutes?: number
   currency?: {

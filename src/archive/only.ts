@@ -8,27 +8,55 @@ import { markMemory, timeAsync } from './timings.js'
 /// archive (the same build the background step runs) and reads again; what a step cannot fix is a
 /// loud error, never an answer from the old path. On with `"experimentalArchiveOnly": true` in
 /// config.json or `CODEBURN_ARCHIVE=only`; `CODEBURN_ARCHIVE=off` wins over both.
+///
+/// Auto mode (`"experimentalArchive": "auto"` or `CODEBURN_ARCHIVE=auto`): each answer is tried as notebook-only
+/// makes it, without a step, and stands when the notebook holds what was asked. Otherwise (not built yet, a redo, an
+/// older CodeBurn, no room, a full disk, a damaged notebook, any error) the old way makes it, silently, and a quiet
+/// background builder is asked to step. The environment wins over config.json, and `experimentalArchiveOnly` over auto.
 
 let configured = false
+let autoConfigured = false
 
-export function archiveModeFromEnv(): 'only' | 'off' | undefined {
+export function archiveModeFromEnv(): 'only' | 'off' | 'auto' | undefined {
   const mode = process.env.CODEBURN_ARCHIVE?.trim().toLowerCase()
-  return mode === 'only' || mode === 'off' ? mode : undefined
+  return mode === 'only' || mode === 'off' || mode === 'auto' ? mode : undefined
 }
 
 export function archiveOnlyWanted(config?: { experimentalArchiveOnly?: boolean }): boolean {
   const mode = archiveModeFromEnv()
-  return mode === 'only' || (mode !== 'off' && config?.experimentalArchiveOnly === true)
+  return mode === 'only' || (mode === undefined && config?.experimentalArchiveOnly === true)
+}
+
+export function archiveAutoWanted(config?: { experimentalArchiveOnly?: boolean; experimentalArchive?: string }): boolean {
+  const mode = archiveModeFromEnv()
+  if (mode) return mode === 'auto'
+  return config?.experimentalArchiveOnly !== true && config?.experimentalArchive === 'auto'
 }
 
 /// Set from the config each time a command or a serve request reads it.
-export function setArchiveOnly(on: boolean): void {
+export function setArchiveOnly(on: boolean, auto = false): void {
   configured = on
+  autoConfigured = auto && !on
   setRawSourceSink(archiveOnly() ? noteRawSource : undefined)
+}
+
+/// Auto mode is on for this process.
+export function archiveAuto(): boolean {
+  const mode = archiveModeFromEnv()
+  return mode ? mode === 'auto' : autoConfigured
+}
+
+/// In auto mode, who is making the answer in progress: `notebook` while it is tried from the notebook (notebook-only
+/// rules, no steps), `old` once the old way makes it. Undefined outside an answer.
+const autoAnswers = new AsyncLocalStorage<'notebook' | 'old'>()
+
+export function autoAnswering(): 'notebook' | 'old' | undefined {
+  return archiveAuto() ? autoAnswers.getStore() : undefined
 }
 
 export function archiveOnly(): boolean {
   const mode = archiveModeFromEnv()
+  if (mode === 'auto' || (mode === undefined && autoConfigured)) return autoAnswers.getStore() === 'notebook' && !newerNotebook
   const on = mode === 'only' || (mode !== 'off' && configured)
   // A notebook a newer CodeBurn wrote is that one's: this process answers the old way and never writes it.
   if (on && newerNotebook) {
@@ -39,6 +67,78 @@ export function archiveOnly(): boolean {
     return false
   }
   return on
+}
+
+async function countAuto(declined?: string) {
+  try {
+    const telemetry = await import('./telemetry.js')
+    telemetry.noteAutoAnswer(declined)
+  } catch { /* telemetry never fails an answer */ }
+}
+
+/// Auto mode answers from the notebook only once it is built: Claude and every tool it holds current over every day
+/// at the prices loaded now, and the last step's check passed (a damaged notebook is set aside and built again).
+/// Undefined when built, else why not. Reads the notebook's state only.
+export async function notebookBuilt(): Promise<string | undefined> {
+  try {
+    const { existsSync } = await import('node:fs')
+    const { adapters, defaultAdapter } = await import('./adapter.js')
+    const { archivePath, readSnapshot } = await import('./database.js')
+    const { archiveReadiness } = await import('./status.js')
+    const path = archivePath()
+    if (!existsSync(path)) return 'archive-missing'
+    return readSnapshot(path, db => {
+      const claude = archiveReadiness(db, true, defaultAdapter, '')
+      if ('reason' in claude) return claude.reason
+      for (const adapter of adapters) {
+        if (adapter.provider === 'claude' || !db.prepare('SELECT 1 FROM state WHERE provider=$provider').get({ provider: adapter.provider })) continue
+        const tool = archiveReadiness(db, true, adapter)
+        if ('reason' in tool) return tool.reason
+      }
+      return undefined
+    }, 0)
+  } catch {
+    return 'archive-unavailable'
+  }
+}
+
+/// The old way makes `fn`'s answer, whatever the mode: nothing inside it tries the notebook.
+export function withOldWay<T>(fn: () => Promise<T>): Promise<T> {
+  return autoAnswers.run('old', fn)
+}
+
+/// What the background builder is asked to do when an auto answer could not come from the notebook. A long-lived
+/// helper schedules its own builder; a one-shot process starts a detached one (src/shadow/build.ts).
+let buildRequest: (reason: string) => void | Promise<void> = () => undefined
+
+export function setAutoBuildRequest(request: (reason: string) => void | Promise<void>): void {
+  buildRequest = request
+}
+
+/// Reasons no step changes: the notebook does not hold this kind of source, or another CodeBurn owns it.
+const NO_BUILD = new Set(['desktop-ledger', 'oversized-source', 'unsupported-provider', 'newer-notebook'])
+
+/// Auto mode: `answer` (made as notebook-only makes it) stands when the notebook answers it without a step. Anything
+/// else returns the reason, says nothing, counts it among the telemetry fallbacks and asks the builder to step; the
+/// caller then answers the old way inside `withOldWay`.
+export async function autoNotebook<T>(answer: () => Promise<T>): Promise<{ value: T } | { reason: string }> {
+  let reason = newerNotebook ? 'newer-notebook' : await notebookBuilt()
+  if (!reason) {
+    try {
+      const value = await autoAnswers.run('notebook', answer)
+      await countAuto()
+      return { value }
+    } catch (error) {
+      reason = error instanceof ArchiveOnlyError ? error.reason : 'error'
+    }
+  }
+  // Opening the notebook is where a newer CodeBurn's is met, whatever the read then said.
+  if (newerNotebook) reason = 'newer-notebook'
+  await countAuto(reason)
+  if (!NO_BUILD.has(reason)) {
+    try { await buildRequest(reason) } catch { /* the next answer asks again */ }
+  }
+  return { reason }
 }
 
 let paintFloor: () => string | undefined = () => undefined
@@ -181,8 +281,8 @@ let newerNotebook: { stored: number; own: number; told: boolean } | undefined
 function noteNewerNotebook(stored: number, own: number) {
   if (newerNotebook) return
   newerNotebook = { stored, own, told: false }
-  // Once per process: this CodeBurn answers the old way from here on.
-  import('./telemetry.js').then(telemetry => telemetry.noteFallback('older-codeburn')).catch(() => undefined)
+  // Once per process: this CodeBurn answers the old way from here on. Auto mode counts each answer it falls back on.
+  if (!archiveAuto()) import('./telemetry.js').then(telemetry => telemetry.noteFallback('older-codeburn')).catch(() => undefined)
 }
 
 /// Tests only: forget a newer notebook met earlier in the process.
@@ -225,7 +325,19 @@ export async function answerFromArchive<R extends { version: string }>(
   progress: (text: string) => void = toStderr,
   periods?: Record<string, string>,
 ): Promise<R> {
+  if (autoAnswers.getStore() === 'notebook') return answerOnce(read)
   return answering.run(new Set(), () => answerSteps(read, step, progress, periods))
+}
+
+/// Auto mode: one read, no step and no progress line; a decline is the caller's cue to answer the old way.
+async function answerOnce<R extends { version: string }>(read: () => Promise<{ reason: string } | R>): Promise<R> {
+  const result = await read()
+  if (!('reason' in result)) {
+    tripwire.answered++
+    return result
+  }
+  bump(tripwire.declines, result.reason)
+  throw new ArchiveOnlyError(result.reason)
 }
 
 async function answerSteps<R extends { version: string }>(
@@ -341,7 +453,7 @@ export function setNotebookProgressQuiet(on: boolean): void {
 }
 
 function toStderr(text: string): void {
-  if (!quiet) process.stderr.write(text)
+  if (!quiet && !archiveAuto()) process.stderr.write(text)
 }
 
 /// One progress line for the periods a command waits on: `ready` or the share done.
@@ -365,7 +477,11 @@ function stepSeconds(): number {
 /// otherwise it goes on until nothing is left or a step reads nothing. A process that finds the lock taken returns
 /// `busy` without reading a log: menu bar, desktop, CLI and MCP never build at once, and when the builder exits the
 /// next one to step takes the lock and resumes from the last commit.
-export async function stepArchive(reason: string, progress: (text: string) => void, only?: string, ready?: () => Promise<boolean>): Promise<StepOutcome> {
+/// `options` set a quiet background build apart from one someone waits on: fewer workers, shorter steps, a pause
+/// between them, and `onStep` after each Claude step.
+export type StepOptions = { workers?: number; seconds?: number; pauseMs?: number; onStep?: (step: { filesRead: number; complete: boolean }) => void }
+
+export async function stepArchive(reason: string, progress: (text: string) => void, only?: string, ready?: () => Promise<boolean>, options: StepOptions = {}): Promise<StepOutcome> {
   const { buildArchive, buildArchivedTools } = await import('./build.js')
   const { defaultAdapter } = await import('./adapter.js')
   const { archivePath, outsideWriterLease, withWriterLease } = await import('./database.js')
@@ -373,7 +489,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
   const { isSqliteBusyError } = await import('../sqlite.js')
   const { availableParallelism } = await import('node:os')
   // Someone waits on this build: every core but one, up to the eight results the read queue holds.
-  const workers = Math.max(1, Math.min(7, availableParallelism() - 1))
+  const workers = options.workers ?? Math.max(1, Math.min(7, availableParallelism() - 1))
   const stepped = {
     ...defaultAdapter, newestFirst: true, wholeFiles: true,
     plan: (sources: Parameters<typeof defaultAdapter.plan>[0]) => defaultAdapter.plan(sources, { newestFirst: true, maxWorkers: workers }),
@@ -398,7 +514,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     for (;;) {
       let left = 0
       let remained = false
-      const built = await timeAsync('claude.buildArchive', () => buildArchive(stepSeconds(), stepped, (state, workRemained) => {
+      const built = await timeAsync('claude.buildArchive', () => buildArchive(options.seconds ?? stepSeconds(), stepped, (state, workRemained) => {
         left = state.filesRemaining
         remained = workRemained
         if (!left || Date.now() - shown < 1000) return
@@ -410,8 +526,10 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
       // Counted as each step lands, so a surface showing files read sees the build move.
       tripwire.built += built.filesRead
       if (!fed) await tools()
+      options.onStep?.({ filesRead: built.filesRead, complete: built.complete })
       if (built.complete || !(built.filesRead || built.repricedSources) || !remained) return
       if (ready && await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) return
+      if (options.pauseMs) await sleep(options.pauseMs)
     }
   })
   let held

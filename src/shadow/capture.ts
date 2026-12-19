@@ -4,7 +4,7 @@ import type { AggregateOpts } from '../usage-aggregator.js'
 import type { ArchiveInputs } from '../parser.js'
 import type { ShadowDay, ShadowSample } from './compare.js'
 import { readsArchive } from '../archive/tools.js'
-import { archiveOnlyWanted, setArchiveOnly } from '../archive/only.js'
+import { archiveAutoWanted, archiveOnlyWanted, setArchiveOnly } from '../archive/only.js'
 
 export type ShadowCapture = {
   enabled: boolean
@@ -13,6 +13,8 @@ export type ShadowCapture = {
   /// Notebook-only: no answer comes from the old path.
   only?: boolean
   readFallback?: string
+  /// Auto mode: an answer comes from the notebook once it is built, else the old way's (src/archive/only.ts).
+  auto?: boolean
   stepMs?: number
   // This helper already has its own normal answer for the request's period.
   normal?: boolean
@@ -31,12 +33,15 @@ export function stepIntervalMs(config?: CodeburnConfig): number {
 /// sampler stays on the old path whatever config.json says. Notebook-only
 /// (`experimentalArchiveOnly`, or CODEBURN_ARCHIVE=only) turns reads and
 /// steps on and answers nothing from the old path (src/archive/only.ts).
+/// Auto mode reads as read mode does in serve (a readiness check, the old way while it fails, a background builder)
+/// and answers each status as notebook-only would, without a step.
 export function shadowSettings(config: CodeburnConfig) {
   const only = archiveOnlyWanted(config)
-  setArchiveOnly(only)
-  if (process.env.CODEBURN_ARCHIVE?.trim().toLowerCase() === 'off') return { enabled: false, readEnabled: false, stepMs: stepIntervalMs(config), only }
-  const readEnabled = only || config?.experimentalArchiveRead === true
-  return { enabled: readEnabled || config?.experimentalArchiveShadow === true, readEnabled, stepMs: stepIntervalMs(config), only }
+  const auto = archiveAutoWanted(config)
+  setArchiveOnly(only, auto)
+  if (process.env.CODEBURN_ARCHIVE?.trim().toLowerCase() === 'off') return { enabled: false, readEnabled: false, stepMs: stepIntervalMs(config), only, auto: false }
+  const readEnabled = only || auto || config?.experimentalArchiveRead === true
+  return { enabled: readEnabled || config?.experimentalArchiveShadow === true, readEnabled, stepMs: stepIntervalMs(config), only, auto }
 }
 
 export function captureDays(

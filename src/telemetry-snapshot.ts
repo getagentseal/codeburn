@@ -115,8 +115,9 @@ const SIZE_BUCKETS = new Set(['none', '<0.5GB', '0.5-1GB', '1-2GB', '2-4GB', '4G
 const BUILD_BUCKETS = new Set(['none', 'failed', '<10s', '10-60s', '1-5m', '5-15m', '15m+'])
 
 /// Who decides how statuses are answered. `shadow` builds the notebook while the old way answers, `read` answers from
-/// the notebook and lets the old way answer what it declines, `only` answers from the notebook alone.
-export const NOTEBOOK_MODES = ['off', 'shadow', 'read', 'only'] as const
+/// the notebook and lets the old way answer what it declines, `only` answers from the notebook alone, `auto` builds it
+/// quietly and answers from it once built, the old way answering whatever it cannot.
+export const NOTEBOOK_MODES = ['off', 'shadow', 'read', 'only', 'auto'] as const
 export type NotebookMode = typeof NOTEBOOK_MODES[number]
 /// `user`: a setting in config.json; `env`: CODEBURN_ARCHIVE; `default`: neither.
 export const NOTEBOOK_MODE_SOURCES = ['user', 'env', 'default'] as const
