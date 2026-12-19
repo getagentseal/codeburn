@@ -1,9 +1,11 @@
+import { ArchiveOnlyError, notebookPaintFloor } from './archive/only.js'
+import { OutsideDeclaredDays } from './archive/coverage.js'
 import { homedir } from 'node:os'
-import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCategory, type DateRange } from './types.js'
+import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCategory, type DateRange, type CostBasis } from './types.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { type PeriodData, type ProviderCost, type BreakdownArrays, type MenubarPayload, type ClaudeConfigSelector, type HydrationState, buildMenubarPayload } from './menubar-json.js'
 import { type SessionCountBasis } from './session-count-label.js'
-import { parseAllSessions, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
+import { notebookHoldsDays, currentArchiveDays, currentArchiveLive, descriptionsHold, insideArchiveRead, prKeysOf, prMemoKey, sharesPrKey, withArchiveDaysOnly, withArchiveTurnless, parseAllSessions, settledTemplate, filterProjectsByName, mergeProjectSplits, filterProjectsByDays, filterProjectsByClaudeConfigSource, filterProjectsByIdentity, filterProjectsByDateRange, isSessionHydrationComplete, makeProjectFilter, type ProjectFilterTarget, sessionHydrationSnapshot } from './parser.js'
 type ProjectFilter = (entry: ProjectFilterTarget) => boolean
 
 import { findUnpricedModels, getFlatRateModelsConfigHash, getLocalModelSavingsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getShortModelName, isExpectedFreeModel, billableOutputTokens, modelRowKey, ownValue } from './models.js'
@@ -12,18 +14,20 @@ import { loadPlugins, pluginPayloadSections } from './plugins/loader.js'
 import { buildLiveSessions, collectLiveSessions } from './live-sessions.js'
 import { claude, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { stat } from 'node:fs/promises'
-import { aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKeyInTz } from './day-aggregator.js'
-import { aggregateModelEfficiency, buildRetryTax } from './model-efficiency.js'
-import { aggregateModels } from './models-report.js'
-import { aggregateModelTaskTurns, sessionDurationMinutes } from './telemetry-snapshot.js'
-import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage } from './workflow-insights.js'
-import { buildPrAttribution, aggregateByBranch, foldedSessionRows } from './sessions-report.js'
+import { addDay, rangeTurnFacts, statusDay, type StatusDay } from './archive/status-days.js'
+import { emptyEntry, emptySlice, aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKey, dateKeyInTz } from './day-aggregator.js'
+import { accumulateModelEfficiency, efficiencyPartialOf, finishEfficiency, mergeModelEfficiency, type MutableModelEfficiency } from './model-efficiency.js'
+import { accModels, aggregateModels, bySeen, finishModels, mergeModels, sessionOrder, type Seen, type SessionOrder } from './models-report.js'
+import { aggregateModelTaskTurns, sessionDurationMinutes, type ModelTaskTurns } from './telemetry-snapshot.js'
+import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage, accumulateWorkflow, mergeWorkflow, finishWorkflow, type WorkflowPartial } from './workflow-insights.js'
+import { buildPrAttribution, hasPrCommands, type PrAttribution, aggregateByBranch, accumulateBranches, mergeBranchPartials, finishBranches, aggregateSessions, foldCompactRows, type BranchPartial, type CompactSessionRow } from './sessions-report.js'
 import { scanAndDetect } from './optimize.js'
-import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider } from './session-output.js'
+import { callBillableOutputTokens, costBasisSharesOf, costBasisSums, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider, type CostBasisSums } from './session-output.js'
 import { getDateRange } from './cli-date.js'
 import { activityStreak } from './streak.js'
-import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
+import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, projectDayKey, emptyCache, mergeDayEntries, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory, extendGranularHistory } from './granular-history.js'
+import { captureDays, type ShadowCapture } from './shadow/capture.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
@@ -120,82 +124,425 @@ function cacheReadForProviderDays(days: DailyEntry[], provider: string): Pick<Pr
 }
 
 
-export function buildPeriodData(label: string, projects: ProjectSummary[]): PeriodData {
-  const sessions = projects.flatMap(p => p.sessions)
-  const catTotals: Record<string, { turns: number; cost: number; savingsUSD: number; editTurns: number; oneShotTurns: number }> = {}
-  const modelTotals: Record<string, {
-    calls: number
-    cost: number
-    savingsUSD: number
-    estimatedCostUSD: number
-    tokens: number
-    inputTokens: number
-    outputTokens: number
-    cacheReadTokens: number
-    cacheWriteTokens: number
-  }> = Object.create(null)
-  let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0
+// A settled session's ranked-list row, per project name and folder; every read tags it with its own project.
+const settledRows = new WeakMap<SessionSummary, Map<string, Omit<CompactSessionRow['row'], 'summary'>>>()
+let rowsBuilt = 0
+/// Ranked-list rows built rather than kept, for tests of what a read recomputes.
+export const sessionRowsBuilt = () => rowsBuilt
 
-  for (const sess of sessions) {
-    inputTokens += sess.totalInputTokens
-    // Per-model output uses the same billable-output rule as the headline:
-    // reasoning tokens are added only where the provider reports them
-    // separately from output (never twice where output already includes
-    // them, #1075). modelBreakdown's raw token counters cannot be summed
-    // for display without it. A bucket no surviving call maps to falls
-    // back to its own counters under the session's provider.
-    //
-    // One walk yields both: the headline total and the per-model split come
-    // out of the same pass over this session's assistant calls.
-    const { total: sessionOut, byModel: sessionModelOut } = sessionBillableOutput(sess)
-    outputTokens += sessionOut
-    cacheReadTokens += sess.totalCacheReadTokens
-    cacheWriteTokens += sess.totalCacheWriteTokens
-    for (const [cat, d] of Object.entries(sess.categoryBreakdown)) {
-      if (!catTotals[cat]) catTotals[cat] = { turns: 0, cost: 0, savingsUSD: 0, editTurns: 0, oneShotTurns: 0 }
-      catTotals[cat].turns += d.turns
-      catTotals[cat].cost += d.costUSD
-      catTotals[cat].savingsUSD += d.savingsUSD
-      catTotals[cat].editTurns += d.editTurns
-      catTotals[cat].oneShotTurns += d.oneShotTurns
+/// compactSessionRows, keeping each settled session's row between reads.
+function compactRowsOf(projects: ProjectSummary[]): CompactSessionRow[] {
+  return projects.flatMap(summary => {
+    const key = `${summary.project}\u0000${summary.projectPath}`
+    return summary.sessions.map(session => {
+      const template = unchangedTemplate(session)
+      let row = template && settledRows.get(template)?.get(key)
+      if (!row) {
+        rowsBuilt++
+        row = aggregateSessions([{ ...summary, sessions: [session] }])[0]!
+        if (template) {
+          const byProject = settledRows.get(template) ?? new Map()
+          byProject.set(key, row)
+          settledRows.set(template, byProject)
+        }
+      }
+      return { row: { ...row, summary }, unit: { sessionId: session.sessionId, provider: row.provider, lineage: session.lineage } }
+    })
+  })
+}
+
+/// The kept slice behind a settled session, when no cross-session step of this read changed it.
+function unchangedTemplate(session: SessionSummary): SessionSummary | undefined {
+  const template = settledTemplate(session)
+  return template && session.prLinks === template.prLinks && session.prAttributionSource === template.prAttributionSource
+    && session.turns[0]?.prRefs === template.turns[0]?.prRefs ? template : undefined
+}
+
+/// A request's projects cut in two: the kept slices behind sessions of settled
+/// sources (none a later step changed), and everything else. `digest` names
+/// the settled half by its kept slices and their projects, in any order, so a
+/// partial summed over it holds for as long as the digest does.
+export type SettledSplit = { settled: ProjectSummary[]; hot: ProjectSummary[]; digest: string }
+const settledSplits = new WeakMap<ProjectSummary[], SettledSplit | null>()
+const templateIds = new WeakMap<SessionSummary, number>()
+let nextTemplateId = 0
+
+export function settledSplit(projects: ProjectSummary[]): SettledSplit | undefined {
+  let split = settledSplits.get(projects)
+  if (split === undefined) {
+    split = splitSettled(projects)
+    settledSplits.set(projects, split)
+  }
+  return split ?? undefined
+}
+
+function splitSettled(projects: ProjectSummary[]): SettledSplit | null {
+  const settled: ProjectSummary[] = []
+  const hot: ProjectSummary[] = []
+  const digest: string[] = []
+  for (const project of projects) {
+    const kept: SessionSummary[] = []
+    const ids: number[] = []
+    const rest: SessionSummary[] = []
+    for (const session of project.sessions) {
+      // Cross-session steps of this read (PR correlation) may have linked it since.
+      const template = unchangedTemplate(session)
+      if (template) {
+        let id = templateIds.get(template)
+        if (id === undefined) templateIds.set(template, id = nextTemplateId++)
+        kept.push(template)
+        ids.push(id)
+      } else rest.push(session)
     }
-    for (const [model, d] of Object.entries(sess.modelBreakdown)) {
-      if (!Object.hasOwn(modelTotals, model)) modelTotals[model] = { calls: 0, cost: 0, savingsUSD: 0, estimatedCostUSD: 0, tokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
-      const acc = modelTotals[model]
-      acc.calls += d.calls
-      acc.cost += d.costUSD
-      acc.savingsUSD += d.savingsUSD
-      acc.estimatedCostUSD += d.estimatedCostUSD ?? 0
-      acc.tokens += d.tokens.inputTokens + d.tokens.outputTokens + d.tokens.cacheReadInputTokens + d.tokens.cacheCreationInputTokens
-      acc.inputTokens += d.tokens.inputTokens
-      acc.outputTokens += ownValue(sessionModelOut, model) ?? billableOutputTokens(inferSessionProvider(sess), d.tokens.outputTokens, d.tokens.reasoningTokens)
-      acc.cacheReadTokens += d.tokens.cacheReadInputTokens
-      acc.cacheWriteTokens += d.tokens.cacheCreationInputTokens
+    if (!kept.length) {
+      hot.push(project)
+      continue
+    }
+    // Both halves hold sessions, so no reader falls back to the project's own totals; anchors are read from the whole set.
+    settled.push({ ...project, sessions: kept, subagentAnchors: undefined })
+    digest.push(`${project.project}\u0000${project.projectPath}\u0000${ids.join(',')}`)
+    if (rest.length) hot.push({ ...project, sessions: rest, subagentAnchors: undefined })
+  }
+  return settled.length ? { settled, hot, digest: digest.sort().join('\n') } : null
+}
+
+// Partials over the settled half of a request, by section and digest; the ones used last.
+const settledPartials = new Map<string, unknown>()
+const SETTLED_PARTIALS = 48
+let partialsBuilt = 0
+/// Settled partials built rather than kept, for tests of what a read recomputes.
+export const settledPartialsBuilt = () => partialsBuilt
+export function settledPartial<T>(section: string, split: SettledSplit, build: (projects: ProjectSummary[]) => T): T {
+  const key = `${section}\u0000${split.digest}`
+  const held = settledPartials.get(key) as T | undefined
+  settledPartials.delete(key)
+  if (held === undefined) partialsBuilt++
+  const value = held ?? build(split.settled)
+  while (settledPartials.size >= SETTLED_PARTIALS) settledPartials.delete(settledPartials.keys().next().value!)
+  settledPartials.set(key, value)
+  return value
+}
+export function releaseSettledPartials(): void {
+  settledPartials.clear()
+  prAttributions.clear()
+}
+
+// PR attributions over kept sessions, by what they read; the ones used last.
+const prAttributions = new Map<string, { attribution: PrAttribution; keys: Set<string>; descriptions: Map<string, string> }>()
+let prAttributionsBuilt = 0
+/// PR attributions an archive read built rather than kept, for tests of what a read recomputes.
+export const prAttributionsBuiltCount = () => prAttributionsBuilt
+
+// Attribution reads a session's links, parent and key, and every push and PR
+// state change; a session with none of these adds nothing to it.
+const attributionKeyed = (session: SessionSummary): boolean => !!(session.prLinks?.length || session.parentSessionId)
+const attributionReads = (session: SessionSummary): boolean => attributionKeyed(session) || !!session.projectSplit || hasPrCommands(session)
+
+/// buildPrAttribution, kept inside an archive read while the sessions it reads
+/// are the same kept slices in the same order and every other session is one
+/// it skips.
+function prAttributionOf(projects: ProjectSummary[]): PrAttribution {
+  const archived = insideArchiveRead()
+  const memo = archived ? prMemoKey(projects, attributionReads) : undefined
+  const held = memo && prAttributions.get(memo.key)
+  if (memo && held) {
+    prAttributions.delete(memo.key)
+    if (!sharesPrKey(memo.loose, held.keys) && descriptionsHold(held.descriptions)) {
+      prAttributions.set(memo.key, held)
+      return held.attribution
     }
   }
+  if (archived) prAttributionsBuilt++
+  const descriptions = new Map<string, string>()
+  const attribution = buildPrAttribution(projects, descriptions)
+  if (!memo) return attribution
+  const keys = prKeysOf(projects, attributionKeyed)
+  if (sharesPrKey(memo.loose, keys)) return attribution
+  while (prAttributions.size >= 12) prAttributions.delete(prAttributions.keys().next().value!)
+  prAttributions.set(memo.key, { attribution, keys, descriptions })
+  return attribution
+}
 
-  const unpricedModels = findUnpricedModels(Object.entries(modelTotals)
+/// The request's walk order, with each kept slice at the place of its copy, so
+/// first-seen picks over a kept partial follow this read's order.
+function settledOrder(projects: ProjectSummary[]): SessionOrder {
+  const order = sessionOrder(projects)
+  for (const [session, index] of [...order]) {
+    const template = unchangedTemplate(session)
+    if (template && !order.has(template)) order.set(template, index)
+  }
+  return order
+}
+
+async function aggregateModelsOf(projects: ProjectSummary[]): Promise<Awaited<ReturnType<typeof aggregateModels>>> {
+  const split = settledSplit(projects)
+  if (!split) return aggregateModels(projects)
+  return finishModels(mergeModels(settledPartial('models', split, settled => accModels(settled)), accModels(split.hot)), settledOrder(projects))
+}
+
+function buildPayloadProjectsOf(scanProjects: ProjectSummary[], cacheDays: DailyEntry[] | null, home: string, sessionCountCacheDays: DailyEntry[] | null): PayloadProject[] {
+  const split = settledSplit(scanProjects)
+  if (!split) return buildPayloadProjects(scanProjects, cacheDays, home, sessionCountCacheDays)
+  const partial = mergeProjects(settledPartial('projects', split, accProjects), accProjects(split.hot))
+  return finishProjects(partial, projectOrder(scanProjects), cacheDays, home, sessionCountCacheDays)
+}
+
+/// Distinct session keys, the settled half's kept.
+function sessionKeysOf(projects: ProjectSummary[]): SessionKeysPartial {
+  const split = settledSplit(projects)
+  return split ? mergeSessionKeys(settledPartial('sessionKeys', split, accSessionKeys), accSessionKeys(split.hot)) : accSessionKeys(projects)
+}
+
+function branchRowsOf(projects: ProjectSummary[]): ReturnType<typeof aggregateByBranch> {
+  const split = settledSplit(projects)
+  if (!split) return aggregateByBranch(projects)
+  const settled = settledPartial<BranchPartial>('branches', split, accumulateBranches)
+  return finishBranches(accumulateBranches(split.hot, mergeBranchPartials(new Map(), settled)))
+}
+
+function breakdownsOf(projects: ProjectSummary[], archiveDays: StatusDay[] | undefined): Omit<BreakdownArrays, 'telemetry'> {
+  const split = settledSplit(projects)
+  if (!split) return buildBreakdowns(projects, archiveDays)
+  // Day rows join the rest; the settled half only needs to know they exist.
+  const settled = settledPartial(`breakdowns\u0000${!!archiveDays}`, split, kept => accBreakdowns(kept, archiveDays && []))
+  return finishBreakdowns(mergeBreakdowns(settled, accBreakdowns(split.hot, archiveDays)), settledOrder(projects))
+}
+
+/// buildPeriodData over a settled split: the settled sums are kept, the rest summed again.
+function buildPeriodDataOf(label: string, projects: ProjectSummary[]): PeriodData {
+  const split = settledSplit(projects)
+  if (!split) return buildPeriodData(label, projects)
+  const period = mergePeriod(settledPartial('period', split, accPeriod), accPeriod(split.hot))
+  const workflow = finishWorkflow(
+    mergeWorkflow(settledPartial<WorkflowPartial>('workflow', split, accumulateWorkflow), accumulateWorkflow(split.hot)),
+    projects.map(project => project.projectPath),
+  )
+  return finishPeriod(label, period, {
+    workflow: { corrections: workflow.corrections, correctionRate: workflow.correctionRate, medianTimeToFirstEditMs: workflow.medianTimeToFirstEditMs },
+    topReworkedFiles: workflow.topReworkedFiles,
+  })
+}
+
+export function buildPeriodData(label: string, projects: ProjectSummary[]): PeriodData {
+  const corrections = scanUserCorrections(projects)
+  return finishPeriod(label, accPeriod(projects), {
+    workflow: {
+      corrections: corrections.corrections,
+      correctionRate: corrections.correctionRate,
+      medianTimeToFirstEditMs: medianTimeToFirstEditMs(projects),
+    },
+    topReworkedFiles: aggregateFileChurn(projects),
+  })
+}
+
+const byText = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0
+
+type CategoryTotals = { turns: number; cost: number; savingsUSD: number; editTurns: number; oneShotTurns: number }
+type ModelTotals = {
+  calls: number
+  cost: number
+  savingsUSD: number
+  estimatedCostUSD: number
+  tokens: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+}
+
+/// Distinct session keys per provider (`canonicalSessionCountKey`, which
+/// starts with the provider) plus sessions with no id, which always count.
+export type SessionKeysPartial = Map<string, { keys: Set<string>; anonymous: number }>
+
+function addSessionKey(into: SessionKeysPartial, session: SessionSummary, projectPath?: string): void {
+  const provider = inferSessionProvider(session)
+  let entry = into.get(provider)
+  if (!entry) {
+    entry = { keys: new Set(), anonymous: 0 }
+    into.set(provider, entry)
+  }
+  if (session.sessionId) entry.keys.add(canonicalSessionCountKey(session, projectPath))
+  else entry.anonymous += 1
+}
+
+export function accSessionKeys(projects: Iterable<ProjectSummary>): SessionKeysPartial {
+  const keys: SessionKeysPartial = new Map()
+  for (const project of projects) for (const session of project.sessions) addSessionKey(keys, session, project.projectPath)
+  return keys
+}
+
+export function mergeSessionKeys(a: SessionKeysPartial, b: SessionKeysPartial): SessionKeysPartial {
+  const out: SessionKeysPartial = new Map()
+  for (const part of [a, b]) {
+    for (const [provider, entry] of part) {
+      const into = out.get(provider)
+      if (!into) out.set(provider, { keys: new Set(entry.keys), anonymous: entry.anonymous })
+      else {
+        for (const key of entry.keys) into.keys.add(key)
+        into.anonymous += entry.anonymous
+      }
+    }
+  }
+  return out
+}
+
+/// Distinct sessions of one provider, or of all of them.
+export function sessionKeyCount(keys: SessionKeysPartial, provider?: string): number {
+  let count = 0
+  for (const [name, entry] of keys) if (provider === undefined || name === provider) count += entry.keys.size + entry.anonymous
+  return count
+}
+
+/// The sums behind `buildPeriodData` before anything is ranked: totals, cost
+/// basis, per-category and per-model sums and session keys. Sums and sets
+/// only, so partials over disjoint sessions merge in any order.
+export type PeriodPartial = {
+  cost: number
+  savingsUSD: number
+  estimatedCostUSD: number
+  calls: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  basis: CostBasisSums
+  categories: Map<string, CategoryTotals>
+  models: Map<string, ModelTotals>
+  sessions: SessionKeysPartial
+}
+
+function emptyModelTotals(): ModelTotals {
+  return { calls: 0, cost: 0, savingsUSD: 0, estimatedCostUSD: 0, tokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+}
+
+export function accPeriod(projects: ProjectSummary[]): PeriodPartial {
+  const out: PeriodPartial = {
+    cost: 0, savingsUSD: 0, estimatedCostUSD: 0, calls: 0,
+    inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+    basis: costBasisSums([]), categories: new Map(), models: new Map(), sessions: new Map(),
+  }
+  for (const project of projects) {
+    // A project's totals are the sums of its sessions; one with no sessions
+    // left keeps its own.
+    if (project.sessions.length === 0) {
+      out.cost += project.totalCostUSD
+      out.savingsUSD += project.totalSavingsUSD ?? 0
+      out.estimatedCostUSD += project.totalEstimatedCostUSD ?? 0
+      out.calls += project.totalApiCalls
+    }
+    for (const sess of project.sessions) {
+      out.cost += sess.totalCostUSD
+      out.savingsUSD += sess.totalSavingsUSD
+      out.estimatedCostUSD += sess.totalEstimatedCostUSD ?? 0
+      out.calls += sess.apiCalls
+      addSessionKey(out.sessions, sess, project.projectPath)
+      out.inputTokens += sess.totalInputTokens
+      // Per-model output uses the same billable-output rule as the headline:
+      // reasoning tokens are added only where the provider reports them
+      // separately from output (never twice where output already includes
+      // them, #1075). modelBreakdown's raw token counters cannot be summed
+      // for display without it. A bucket no surviving call maps to falls
+      // back to its own counters under the session's provider.
+      //
+      // One walk yields both: the headline total and the per-model split come
+      // out of the same pass over this session's assistant calls.
+      const { total: sessionOut, byModel: sessionModelOut } = sessionBillableOutput(sess)
+      out.outputTokens += sessionOut
+      out.cacheReadTokens += sess.totalCacheReadTokens
+      out.cacheWriteTokens += sess.totalCacheWriteTokens
+      for (const [cat, d] of Object.entries(sess.categoryBreakdown)) {
+        const acc = out.categories.get(cat) ?? { turns: 0, cost: 0, savingsUSD: 0, editTurns: 0, oneShotTurns: 0 }
+        acc.turns += d.turns
+        acc.cost += d.costUSD
+        acc.savingsUSD += d.savingsUSD
+        acc.editTurns += d.editTurns
+        acc.oneShotTurns += d.oneShotTurns
+        out.categories.set(cat, acc)
+      }
+      for (const [model, d] of Object.entries(sess.modelBreakdown)) {
+        const acc = out.models.get(model) ?? emptyModelTotals()
+        acc.calls += d.calls
+        acc.cost += d.costUSD
+        acc.savingsUSD += d.savingsUSD
+        acc.estimatedCostUSD += d.estimatedCostUSD ?? 0
+        acc.tokens += d.tokens.inputTokens + d.tokens.outputTokens + d.tokens.cacheReadInputTokens + d.tokens.cacheCreationInputTokens
+        acc.inputTokens += d.tokens.inputTokens
+        acc.outputTokens += ownValue(sessionModelOut, model) ?? billableOutputTokens(inferSessionProvider(sess), d.tokens.outputTokens, d.tokens.reasoningTokens)
+        acc.cacheReadTokens += d.tokens.cacheReadInputTokens
+        acc.cacheWriteTokens += d.tokens.cacheCreationInputTokens
+        out.models.set(model, acc)
+      }
+      if (!sess.archive) costBasisSums(sess.turns.flatMap(turn => turn.assistantCalls), out.basis)
+      else {
+        for (const [basis, usd] of Object.entries(sess.archive.basis.shares) as [CostBasis, number][]) out.basis.shares[basis] = (out.basis.shares[basis] ?? 0) + usd
+        out.basis.total += sess.archive.basis.total
+      }
+    }
+  }
+  return out
+}
+
+function sumInto<T extends Record<string, number>>(into: T, add: T): T {
+  for (const key of Object.keys(add) as (keyof T)[]) (into[key] as number) += add[key] as number
+  return into
+}
+
+function mergeSums<T extends Record<string, number>>(a: Map<string, T>, b: Map<string, T>): Map<string, T> {
+  const out = new Map<string, T>()
+  for (const [key, value] of a) out.set(key, { ...value })
+  for (const [key, value] of b) {
+    const into = out.get(key)
+    if (into) sumInto(into, value)
+    else out.set(key, { ...value })
+  }
+  return out
+}
+
+/// A new partial holding both; neither input is changed.
+export function mergePeriod(a: PeriodPartial, b: PeriodPartial): PeriodPartial {
+  const shares = { ...a.basis.shares }
+  for (const [basis, usd] of Object.entries(b.basis.shares) as [CostBasis, number][]) shares[basis] = (shares[basis] ?? 0) + usd
+  return {
+    cost: a.cost + b.cost,
+    savingsUSD: a.savingsUSD + b.savingsUSD,
+    estimatedCostUSD: a.estimatedCostUSD + b.estimatedCostUSD,
+    calls: a.calls + b.calls,
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+    cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+    basis: { shares, total: a.basis.total + b.basis.total },
+    categories: mergeSums(a.categories, b.categories),
+    models: mergeSums(a.models, b.models),
+    sessions: mergeSessionKeys(a.sessions, b.sessions),
+  }
+}
+
+/// `buildPeriodData` from a partial. The correction, first-edit and file
+/// churn fields come from their own partials, so the caller passes them in.
+export function finishPeriod(label: string, partial: PeriodPartial, insights: Pick<PeriodData, 'workflow' | 'topReworkedFiles'>): PeriodData {
+  const unpricedModels = findUnpricedModels([...partial.models]
     .map(([model, d]) => ({ model, calls: d.calls, cost: d.cost, tokens: d.tokens })))
-  const costBearingCalls = Object.entries(modelTotals)
+  const costBearingCalls = [...partial.models]
     .reduce((s, [model, d]) => s + (model === '<synthetic>' || isExpectedFreeModel(model) ? 0 : d.calls), 0)
   const unpricedCalls = unpricedModels.reduce((s, m) => s + m.calls, 0)
-  const corrections = scanUserCorrections(projects)
+  const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = partial
 
   return {
     label,
-    cost: projects.reduce((s, p) => s + p.totalCostUSD, 0),
-    savingsUSD: projects.reduce((s, p) => s + p.totalSavingsUSD, 0),
-    estimatedCostUSD: projects.reduce((s, p) => s + (p.totalEstimatedCostUSD ?? 0), 0),
-    costBasis: costBasisShares(sessions.flatMap(sess => sess.turns.flatMap(turn => turn.assistantCalls))),
-    calls: projects.reduce((s, p) => s + p.totalApiCalls, 0),
-    sessions: uniqueCanonicalSessionCountFromProjects(projects),
+    cost: partial.cost,
+    savingsUSD: partial.savingsUSD,
+    estimatedCostUSD: partial.estimatedCostUSD,
+    costBasis: costBasisSharesOf(partial.basis),
+    calls: partial.calls,
+    sessions: sessionKeyCount(partial.sessions),
     sessionCountBasis: 'identity',
     inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-    categories: Object.entries(catTotals)
-      .sort(([, a], [, b]) => b.cost - a.cost)
+    categories: [...partial.categories]
+      .sort(([ka, a], [kb, b]) => b.cost - a.cost || byText(ka, kb))
       .map(([cat, d]) => ({ name: CATEGORY_LABELS[cat as TaskCategory] ?? cat, rawCategory: cat, ...d })),
-    models: Object.entries(modelTotals)
-      .sort(([, a], [, b]) => b.cost - a.cost)
+    models: [...partial.models]
+      .sort(([ka, a], [kb, b]) => b.cost - a.cost || byText(ka, kb))
       .map(([name, d]) => ({
         name,
         calls: d.calls,
@@ -208,12 +555,8 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
         cacheWriteTokens: d.cacheWriteTokens,
       })),
     unpricedModels,
-    workflow: {
-      corrections: corrections.corrections,
-      correctionRate: corrections.correctionRate,
-      medianTimeToFirstEditMs: medianTimeToFirstEditMs(projects),
-    },
-    topReworkedFiles: aggregateFileChurn(projects),
+    workflow: insights.workflow,
+    topReworkedFiles: insights.topReworkedFiles,
     pricingCoverage: computePricingCoverage(costBearingCalls, unpricedCalls),
   }
 }
@@ -225,14 +568,215 @@ export function getDailyCacheConfigHash(): string {
   return `localModelSavings=${savingsHash}\u0002priceOverrides=${overridesHash}\u0002flatRateModels=${flatRateHash}\u0002modelAliases=${getModelAliasesConfigHash()}`
 }
 
-async function hydrateCache(): Promise<DailyCache> {
+function otherProviders(projects: ProjectSummary[]): ProjectSummary[] {
+  return projects.flatMap(project => {
+    const sessions = project.sessions.filter(session => inferSessionProvider(session) !== 'claude')
+    return sessions.length ? [{ ...project, sessions }] : []
+  })
+}
+
+function claudeProjects(projects: ProjectSummary[]): ProjectSummary[] {
+  return projects.flatMap(project => {
+    const sessions = project.sessions.filter(session => inferSessionProvider(session) === 'claude')
+    return sessions.length ? [{ ...project, sessions }] : []
+  })
+}
+
+function includeArchiveDays(live: DailyEntry[], archive?: StatusDay[]): DailyEntry[] {
+  if (!archive?.length) return live
+  const days = new Map(live.map(day => [day.date, day]))
+  // Provider rows follow the first appearance in cost-ranked projects.
+  const costs = new Map<string, number>()
+  if (live.length) for (const day of [...live, ...archive]) {
+    for (const [key, project] of Object.entries(day.projects ?? {})) {
+      costs.set(key, (costs.get(key) ?? 0) + project.cost)
+    }
+  }
+  function rank(slice: ProviderDaySlice) {
+    return Object.keys(slice.projects ?? {}).reduce((max, key) => Math.max(max, costs.get(key) ?? 0), 0)
+  }
+  for (const archived of archive) {
+    const day = emptyEntry(archived.date)
+    const other = days.get(day.date)
+    if (other && rank(other) > rank(archived)) {
+      addDay(day, other)
+      addDay(day, archived)
+    } else {
+      addDay(day, archived)
+      if (other) addDay(day, other)
+    }
+    if (other) day.providers = Object.fromEntries(Object.entries(day.providers).sort(([, a], [, b]) => rank(b) - rank(a)))
+    days.set(day.date, day)
+  }
+  return [...days.values()].sort((a, b) => a.date.localeCompare(b.date))
+}
+
+type SessionDayRows = {
+  survives: boolean
+  cost: number
+  dates: string[]
+  cells: Array<{ date: string; key: string; path?: string; cost: number; calls: number; savingsUSD: number; sessions: number }>
+}
+const settledDayRows = new WeakMap<SessionSummary, Map<string, SessionDayRows>>()
+let dayRowsBuilt = 0
+/// Sessions whose sliced day rows were built rather than kept, for tests of what a read recomputes.
+export const sessionDayRowsBuilt = () => dayRowsBuilt
+const settledTurnDates = new WeakMap<SessionSummary, string[]>()
+
+/// One session's project rows per day, sliced to `dates` as filterProjectsByDays
+/// slices it; kept per settled slice, period days and project folder.
+function sessionDayRows(session: SessionSummary, project: ProjectSummary, dates: Set<string>, datesKey: string): SessionDayRows {
+  const template = settledTemplate(session)
+  const key = `${project.projectPath}\u0000${datesKey}`
+  const held = template && settledDayRows.get(template)?.get(key)
+  if (held) return held
+  dayRowsBuilt++
+  const [kept] = filterProjectsByDays([{ ...project, sessions: [session], subagentAnchors: undefined }], dates)
+  const survives = !!kept?.sessions.length
+  const rows: SessionDayRows = { survives, cost: kept?.totalCostUSD ?? 0, dates: [], cells: [] }
+  if (survives) for (const day of aggregateProjectsIntoDays([kept!])) {
+    rows.dates.push(day.date)
+    for (const [cellKey, cell] of Object.entries(day.projects ?? {})) {
+      rows.cells.push({ date: day.date, key: cellKey, path: cell.path, cost: cell.cost, calls: cell.calls, savingsUSD: cell.savingsUSD, sessions: cell.sessions })
+    }
+  }
+  if (template) {
+    const byKey = settledDayRows.get(template) ?? new Map<string, SessionDayRows>()
+    byKey.set(key, rows)
+    settledDayRows.set(template, byKey)
+  }
+  return rows
+}
+
+function sessionTurnDates(session: SessionSummary): string[] {
+  const template = settledTemplate(session)
+  const held = template && settledTurnDates.get(template)
+  if (held) return held
+  const dates = [...new Set(session.turns.map(turn => dateKey(turn.timestamp)))]
+  if (template) settledTurnDates.set(template, dates)
+  return dates
+}
+
+/// Claude's project rows on archived days, from the period's sessions: the folder
+/// rule depends on which folders the period holds, while stored day facts placed
+/// each source's folders once for its whole log.
+function withSessionProjects(days: StatusDay[] | undefined, projects: ProjectSummary[], range: DateRange): void {
+  const claude = projects.flatMap(project => {
+    const sessions = project.sessions.filter(session => inferSessionProvider(session) === 'claude')
+    return sessions.length ? [{ ...project, sessions }] : []
+  })
+  if (!days?.length) return
+  const archived = claude.some(project => project.sessions.some(session => session.archive))
+  const from = toDateString(range.start)
+  const to = toDateString(range.end)
+  const withTurns = claude.flatMap(project => {
+    const sessions = project.sessions.filter(session => !session.archive)
+    return sessions.length ? [{ ...project, sessions }] : []
+  })
+  const dates = new Set(days.map(day => day.date))
+  const datesKey = [...dates].join(',')
+  // The day rows of these sessions sliced to the period's days, built per
+  // session (a settled one keeps its rows) and placed in the order the sliced
+  // projects rank, so each row is created where the whole-set walk would.
+  const sliced = withTurns.map(project => {
+    const parts = project.sessions.map(session => sessionDayRows(session, project, dates, datesKey))
+    return { parts, cost: parts.reduce((sum, part) => sum + (part.survives ? part.cost : 0), 0), survives: parts.some(part => part.survives) }
+  }).filter(project => project.survives).sort((a, b) => b.cost - a.cost)
+  const rows = new Map<string, Record<string, ProjectDayStats>>()
+  // A turn asked before midnight anchors its turn facts on the earlier day, which the session path keeps as an empty day.
+  const asked = new Set<string>()
+  for (const { parts } of sliced) for (const part of parts) {
+    for (const date of part.dates) {
+      asked.add(date)
+      if (!rows.has(date)) rows.set(date, {})
+    }
+    for (const cell of part.cells) {
+      const held = rows.get(cell.date)!
+      if (!Object.hasOwn(held, cell.key)) {
+        const originKey = projectOriginKey(cell.path)
+        Object.defineProperty(held, cell.key, { enumerable: true, writable: true, configurable: true,
+          value: { cost: 0, calls: 0, savingsUSD: 0, sessions: 0, ...(cell.path ? { path: cell.path } : {}), ...(originKey ? { originKey } : {}) } })
+      }
+      const into = held[cell.key]!
+      into.cost += cell.cost
+      into.calls += cell.calls
+      into.savingsUSD += cell.savingsUSD
+      into.sessions += cell.sessions
+    }
+  }
+  const row = (date: string, project: string, path: string) => {
+    const held = rows.get(date) ?? {}
+    rows.set(date, held)
+    const key = projectDayKey(project, path)
+    if (!Object.hasOwn(held, key)) {
+      const originKey = projectOriginKey(path)
+      Object.defineProperty(held, key, { enumerable: true, writable: true, configurable: true,
+        value: { cost: 0, calls: 0, savingsUSD: 0, sessions: 0, ...(path ? { path } : {}), ...(originKey ? { originKey } : {}) } })
+    }
+    return held[key]!
+  }
+  for (const project of withTurns) for (const session of project.sessions) {
+    for (const date of sessionTurnDates(session)) asked.add(date)
+  }
+  for (const project of claude) for (const session of project.sessions) {
+    const inRange = Object.entries(session.archive?.days ?? {}).filter(([date]) => date >= from && date <= to).sort(([a], [b]) => a.localeCompare(b))
+    if (!inRange.length) continue
+    if (session.archive!.start) asked.add(dateKey(session.archive!.start))
+    row(inRange[0]![0], session.project, project.projectPath).sessions += 1
+    for (const [date, totals] of inRange) {
+      const into = row(date, session.project, project.projectPath)
+      into.cost += totals.cost
+      into.calls += totals.calls
+      into.savingsUSD += totals.savingsUSD
+    }
+  }
+  if (archived) for (const day of days) {
+    day.projects = rows.get(day.date) ?? {}
+    if (day.providers.claude) day.providers.claude.projects = structuredClone(day.projects)
+  }
+  for (const date of asked) {
+    if (date >= from || days.some(day => day.date === date)) continue
+    const day = statusDay(emptyEntry(date))
+    day.providers.claude = emptySlice()
+    days.push(day)
+  }
+  days.sort((a, b) => a.date.localeCompare(b.date))
+}
+
+function backfillStart() {
+  const now = new Date()
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS)
+}
+
+/// `history`: the caller shows days before its period from the cache (the menu bar's day history), so the
+/// cache is filled first. Without it, in notebook-only mode, while the notebook does not hold the backfill's
+/// days and the cache has no day stored to carry, the cache is left as it is for now: the period's own parse
+/// fills each of its days, as the union does for any day the cache lacks, and a later read backfills. A
+/// labelled first paint keeps its own rule: the backfill is cut at its floor, which tells the files left.
+async function hydrateCache(history = true): Promise<DailyCache> {
+  if (!history && notebookPaintFloor() === undefined && !await notebookHoldsDays(toDateString(backfillStart()))) {
+    const cache = await loadDailyCache()
+    if (!cache.days.length) return cache
+  }
+  let archive: StatusDay[] | undefined
   try {
     return await ensureCacheHydrated(
       // The cache writer seals whole days, gateway slice included: a past
       // day's aggregate row can never be fetched again, so the opt-in has to
       // work retroactively off what was stored.
-      (range) => parseAllSessions(range, 'all', { includeAggregateOnly: true }),
-      aggregateProjectsIntoDays,
+      async range => {
+        // The extra pass through today re-buckets in the cache's former timezone.
+        archive = range.end < getDateRange('today').range.start ? currentArchiveDays(range) : undefined
+        const parse = () => parseAllSessions(range, 'all', { includeAggregateOnly: true })
+        if (!archive) return parse()
+        // Day facts place each log's folders alone; a folder's name comes from
+        // the first log of the range that reaches it, so Claude's project rows
+        // are placed from the range's sessions, as a period read places them.
+        const projects = await withArchiveTurnless(parse)
+        withSessionProjects(archive, projects, range)
+        return otherProviders(projects)
+      },
+      projects => includeArchiveDays(aggregateProjectsIntoDays(projects), archive),
       getDailyCacheConfigHash(),
       // Never finalize the daily history off a partial (interrupted) session
       // hydration — that is what froze empty older days into the chart.
@@ -243,6 +787,10 @@ async function hydrateCache(): Promise<DailyCache> {
       (projects, tz) => aggregateProjectsIntoDays(projects, (iso) => dateKeyInTz(iso, tz)),
     )
   } catch (err) {
+    // Notebook-only: a notebook that cannot answer stops the command rather than hand out an empty history.
+    if (err instanceof ArchiveOnlyError) throw err
+    // A read declared from a later day: it is read again declaring the days this backfill asked for.
+    if (err instanceof OutsideDeclaredDays) throw err
     // Previously swallowed silently, which turned any backfill failure into an
     // empty trend/history with no signal (issue #441). Per-file parse errors no
     // longer reach here (they're isolated in parseProviderSources), so anything
@@ -317,6 +865,7 @@ function hydrationStateFor(hydration: ReturnType<typeof sessionHydrationSnapshot
 
 export type PeriodInfo = { range: DateRange; label: string }
 export type AggregateOpts = {
+  shadow?: ShadowCapture
   provider?: string
   project?: string[]
   exclude?: string[]
@@ -333,12 +882,14 @@ export type AggregateOpts = {
   /// Build `current.pullRequests`. Defaults to true; the desktop Overview poll
   /// passes `--no-pull-requests` and asks for the list only on its own page.
   pullRequests?: boolean
+  /// The caller reads days before its period from the returned cache (the menu bar's day history).
+  history?: boolean
 }
 
 type ConfigOption = { id: string; label: string; path: string }
 
 function buildSelector(byId: Map<string, ConfigOption>, selectedId?: string | null): ClaudeConfigSelector | undefined {
-  const options = [...byId.values()].sort((a, b) => a.label.localeCompare(b.label))
+  const options = [...byId.values()].sort((a, b) => a.label.localeCompare(b.label) || byText(a.id, b.id))
   if (options.length <= 1) return undefined
   const validSelectedId = selectedId && options.some(option => option.id === selectedId) ? selectedId : null
   return { selectedId: validSelectedId, options }
@@ -351,12 +902,37 @@ function buildSelector(byId: Map<string, ConfigOption>, selectedId?: string | nu
 // project-derived path (which also surfaces a Claude Desktop bucket with data)
 // stand.
 async function claudeConfigSelector(projects: ProjectSummary[], selectedId?: string | null): Promise<ClaudeConfigSelector | undefined> {
-  const byId = new Map<string, ConfigOption>()
+  return finishConfigs(accConfigs(projects), selectedId)
+}
+
+/// The Claude config sources seen in sessions, by id.
+export type ConfigsPartial = Map<string, ConfigOption>
+
+// The id hashes the path, so one id has one option; the label order only
+// keeps the pick independent of walk order should two ever differ.
+const keepConfig = (into: ConfigsPartial, option: ConfigOption) => {
+  const held = into.get(option.id)
+  if (!held || byText(option.label, held.label) < 0 || (option.label === held.label && byText(option.path, held.path) < 0)) into.set(option.id, option)
+}
+
+export function accConfigs(projects: ProjectSummary[]): ConfigsPartial {
+  const byId: ConfigsPartial = new Map()
   for (const session of projects.flatMap(project => project.sessions)) {
     const source = session.source
     if (source?.kind !== 'claude-config' && source?.kind !== 'claude-desktop') continue
-    if (!byId.has(source.id)) byId.set(source.id, { id: source.id, label: source.label, path: source.path })
+    keepConfig(byId, { id: source.id, label: source.label, path: source.path })
   }
+  return byId
+}
+
+export function mergeConfigs(a: ConfigsPartial, b: ConfigsPartial): ConfigsPartial {
+  const out: ConfigsPartial = new Map(a)
+  for (const option of b.values()) keepConfig(out, option)
+  return out
+}
+
+export async function finishConfigs(partial: ConfigsPartial, selectedId?: string | null): Promise<ClaudeConfigSelector | undefined> {
+  const byId = new Map(partial)
   // The discovery walk lists sources that have no data in the period (so an
   // idle config or Claude Desktop is still selectable). Only worth it when a
   // second source is possible: more than one config dir, or a Claude Desktop
@@ -906,9 +1482,9 @@ export type DurablePeriod = {
   /// Fresh per-period parse (provider + name filtered) for detail views that
   /// still need surviving session files.
   liveProjects: ProjectSummary[]
-  /// `aggregateProjectsIntoDays(liveProjects)`, set on the provider-scoped path
-  /// only, where the daily history needs it again.
+  /// Live days when the history or headline can reuse them.
   liveDays?: DailyEntry[]
+  archiveDays?: StatusDay[]
   /// Shared durable cache. All-provider requests hydrate it; provider-scoped
   /// requests load it without triggering unrelated provider scans.
   cache: DailyCache
@@ -951,7 +1527,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   // migrating cache; it loads the durable cache as-is (unless that provider is
   // pending re-derive or the zone changed) and overlays the selected
   // provider's surviving source data below.
-  const cache = pf === 'all' ? await hydrateCache() : await loadDailyCacheForProvider(pf)
+  const cache = pf === 'all' ? await hydrateCache(opts.history ?? false) : await loadDailyCacheForProvider(pf)
 
   // The unscoped path parses all providers. A provider-scoped path parses only
   // that provider and overlays its fresh slices onto the durable cache below.
@@ -961,14 +1537,32 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   let freshProviderDays: DailyEntry[] = []
   let liveDays: DailyEntry[] | undefined
   let scanRange: DateRange
+  const hasProjectFilter = (opts.project?.length ?? 0) > 0 || (opts.exclude?.length ?? 0) > 0
+  // Day facts are Claude's: a read of another tool alone sums none of them.
+  const claudeDays = pf === 'all' || pf === 'claude'
+  const archive = hasProjectFilter || daysSelection || !claudeDays ? undefined : currentArchiveDays(isTodayOnly ? todayRange : periodInfo.range)
+  const todayArchive = archive && (isTodayOnly ? archive : currentArchiveDays(todayRange))
+  function liveDaysFor(projects: ProjectSummary[], facts?: StatusDay[]) {
+    return includeArchiveDays(aggregateProjectsIntoDays(facts ? otherProviders(projects) : projects), facts)
+  }
+  function todaySlice(projects: ProjectSummary[]) {
+    const other = todayArchive ? otherProviders(projects) : projects
+    return includeArchiveDays(aggregateProjectsIntoDays(filterProjectsByDays(other, new Set([todayStr]))), todayArchive)
+      .filter(d => d.date === todayStr)
+  }
   if (pf === 'all') {
     if (isTodayOnly) {
       const raw = fp(await parseAllSessions(todayRange, 'all', { includeAggregateOnly: true }))
       liveProjects = raw
       scanRange = todayRange
-      todayAllDays = aggregateProjectsIntoDays(raw).filter(d => d.date === todayStr)
+      withSessionProjects(todayArchive, raw, todayRange)
+      const todayDays = liveDaysFor(raw, todayArchive)
+      todayAllDays = todayDays.filter(d => d.date === todayStr)
+      if (archive) liveDays = todayDays
     } else {
       const raw = fp(await parseAllSessions(periodInfo.range, 'all', { includeAggregateOnly: true }))
+      withSessionProjects(archive, raw, periodInfo.range)
+      if (rangeEndStr >= todayStr && todayArchive !== archive) withSessionProjects(todayArchive, raw, todayRange)
       liveProjects = daysSelection ? filterProjectsByDays(raw, daysSelection.days) : raw
       scanRange = periodInfo.range
       // A period that reaches today contains today's turns already, so derive the
@@ -978,9 +1572,12 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
       // lands on today rather than staying anchored on the turn's yesterday
       // start. Otherwise the post-midnight half vanishes from By Activity and the
       // JSON daily turn count while the per-call cost/calls still bucket to today.
-      todayAllDays = rangeEndStr >= todayStr
-        ? aggregateProjectsIntoDays(filterProjectsByDays(raw, new Set([todayStr]))).filter(d => d.date === todayStr)
-        : aggregateProjectsIntoDays(fp(await parseAllSessions(todayRange, 'all', { includeAggregateOnly: true }))).filter(d => d.date === todayStr)
+      if (rangeEndStr >= todayStr) todayAllDays = todaySlice(raw)
+      else {
+        const parse = () => parseAllSessions(todayRange, 'all', { includeAggregateOnly: true })
+        const today = fp(await (todayArchive ? withArchiveDaysOnly(parse) : parse()))
+        todayAllDays = includeArchiveDays(aggregateProjectsIntoDays(today), todayArchive).filter(d => d.date === todayStr)
+      }
     }
   } else {
     // Provider-filtered: one provider-scoped parse feeds both today's union
@@ -988,9 +1585,11 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
     // here made a first hover deserialize the entire multi-gigabyte cache even
     // though the returned payload contains only `pf`.
     const rawProv = fp(await parseAllSessions(isTodayOnly ? todayRange : periodInfo.range, pf))
-    freshProviderDays = aggregateProjectsIntoDays(rawProv)
+    withSessionProjects(archive, rawProv, isTodayOnly ? todayRange : periodInfo.range)
+    if (todayArchive !== archive) withSessionProjects(todayArchive, rawProv, todayRange)
+    freshProviderDays = liveDaysFor(rawProv, archive)
     todayAllDays = rangeEndStr >= todayStr
-      ? aggregateProjectsIntoDays(filterProjectsByDays(rawProv, new Set([todayStr]))).filter(d => d.date === todayStr)
+      ? todaySlice(rawProv)
       : []
     liveProjects = daysSelection && !isTodayOnly ? filterProjectsByDays(rawProv, daysSelection.days) : rawProv
     liveDays = liveProjects === rawProv ? freshProviderDays : aggregateProjectsIntoDays(liveProjects)
@@ -1001,7 +1600,6 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   // name-filtered above (`fp`), but the historical remainder comes straight out
   // of the day cache, so without this slice a --project/--exclude headline
   // counted every expired-source day whole while the detail panels did not.
-  const hasProjectFilter = (opts.project?.length ?? 0) > 0 || (opts.exclude?.length ?? 0) > 0
   const matchesFilter = makeProjectFilter(opts.project, opts.exclude)
   // What a filtered total cannot claim, and therefore has to leave out: a cached
   // day with no project split at all, or — with a provider filter also active,
@@ -1025,7 +1623,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   // The period parse above already read these dates; today is excluded because
   // the union takes it from `todayAllDays`, which re-anchors a turn straddling
   // midnight (see the todayAllDays note above) and must stay the today source.
-  const liveHistoricalDays = (liveDays ?? aggregateProjectsIntoDays(liveProjects)).filter(d => d.date < todayStr)
+  const liveHistoricalDays = (liveDays ?? liveDaysFor(liveProjects, archive)).filter(d => d.date < todayStr)
   // Day derivation above needed the whole corpus (the cache seals the gateway
   // slice). Everything downstream of here is a DETAIL view of the same period
   // the headline reports, so it drops the aggregate-only provider under the
@@ -1044,13 +1642,17 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
     pf === 'all' ? allDays : overlayProviderDaySlices(allDays, freshDaysInSelection, pf),
     pf,
   )
+  if (opts.shadow?.enabled) {
+    const hydration = sessionHydrationSnapshot()
+    opts.shadow.sample = captureDays(days, rangeStartStr, rangeEndStr, opts, hydration.complete && !hydration.deferredForFirstPaint)
+  }
   const data = buildPeriodDataFromDays(days, periodInfo.label)
 
   // Enrich the cache-authoritative headline with fields DailyEntry cannot carry.
   // These are all derivable only from surviving sessions (estimated-cost markers,
   // unpriced-model detection, per-turn workflow intelligence), so they describe
   // the live population, a subset of the carried headline.
-  const scanData = buildPeriodData(periodInfo.label, liveProjects)
+  const scanData = buildPeriodDataOf(periodInfo.label, liveProjects)
   data.estimatedCostUSD = scanData.estimatedCostUSD
   data.costBasis = scanData.costBasis
   data.unpricedModels = scanData.unpricedModels
@@ -1120,7 +1722,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
         }]
       })) as PeriodTotals
     : undefined
-  const durable = { data, days, sessionCountCacheDays, carriedCostUSD, unattributedCostUSD, excludedGateway: excludedGatewayTotals(days, pf), liveProjects, liveDays, knownProjects, cache, todayAllDays, scanRange, periodTotals }
+  const durable = { data, days, sessionCountCacheDays, carriedCostUSD, unattributedCostUSD, excludedGateway: excludedGatewayTotals(days, pf), liveProjects, liveDays, archiveDays: archive, knownProjects, cache, todayAllDays, scanRange, periodTotals }
   if (!opts.identity) return durable
   const scoped = filterProjectsByIdentity(await applyClaudeIdentities(liveProjects, true), opts.identity)
   return { ...durable, data: buildPeriodData(periodInfo.label, scoped), days: aggregateProjectsIntoDays(scoped), sessionCountCacheDays: [], carriedCostUSD: 0, unattributedCostUSD: 0, excludedGateway: { costUSD: 0, calls: 0, tokens: 0 }, liveProjects: scoped, liveDays: undefined, periodTotals: undefined }
@@ -1151,31 +1753,14 @@ export function uniqueCanonicalSessionCount(
 }
 
 export function uniqueCanonicalSessionCountFromProjects(projects: Iterable<ProjectSummary>): number {
-  const ids = new Set<string>()
-  let anonymous = 0
-  for (const project of projects) {
-    for (const session of project.sessions) {
-      if (session.sessionId) ids.add(canonicalSessionCountKey(session, project.projectPath))
-      else anonymous += 1
-    }
-  }
-  return ids.size + anonymous
+  return sessionKeyCount(accSessionKeys(projects))
 }
 
 export function uniqueCanonicalSessionCountForProvider(
   projects: Iterable<ProjectSummary>,
   provider: string,
 ): number {
-  const ids = new Set<string>()
-  let anonymous = 0
-  for (const project of projects) {
-    for (const session of project.sessions) {
-      if (inferSessionProvider(session) !== provider) continue
-      if (session.sessionId) ids.add(canonicalSessionCountKey(session, project.projectPath))
-      else anonymous += 1
-    }
-  }
-  return ids.size + anonymous
+  return sessionKeyCount(accSessionKeys(projects), provider)
 }
 
 /// Live unique IDs are a lower bound. Per-day cache ticks are another.
@@ -1239,18 +1824,25 @@ export function uniquePeriodSessionCount(
   liveProjects: ProjectSummary[],
   days: DailyEntry[],
 ): { sessions: number, basis: SessionCountBasis } {
-  const liveUnique = uniqueCanonicalSessionCountFromProjects(liveProjects)
+  return uniquePeriodSessionCountOf(sessionKeysOf(liveProjects), days)
+}
+
+export function uniquePeriodSessionCountOf(
+  keys: SessionKeysPartial,
+  days: DailyEntry[],
+): { sessions: number, basis: SessionCountBasis } {
+  const liveUnique = sessionKeyCount(keys)
   const unknownCache = days.some(dayLacksSessionIdentities)
   return boundSessionCount(liveUnique, maxDaySessionBound(days), unknownCache)
 }
 
-function applyProviderSessionCounts(
+export function applyProviderSessionCounts(
   providers: ProviderCost[],
-  liveProjects: ProjectSummary[],
+  keys: SessionKeysPartial,
   unknownCache: boolean,
 ): void {
   for (const provider of providers) {
-    const liveUnique = uniqueCanonicalSessionCountForProvider(liveProjects, provider.name)
+    const liveUnique = sessionKeyCount(keys, provider.name)
     if (!unknownCache) {
       if (liveUnique > 0 || provider.sessions !== undefined) {
         provider.sessions = liveUnique
@@ -1274,7 +1866,7 @@ function applyProviderSessionCounts(
 
 function sessionDetailsOf(sessions: SessionSummary[]): PayloadSessionDetail[] {
   return [...sessions]
-    .sort((a, b) => b.totalCostUSD - a.totalCostUSD)
+    .sort(bySessionCost)
     .slice(0, 10)
     .map(s => ({
       cost: s.totalCostUSD,
@@ -1342,6 +1934,154 @@ function disambiguatedProjectName(
 /// live folder path or name.
 export function buildPayloadProjects(
   scanProjects: ProjectSummary[],
+  cacheDays: DailyEntry[] | null,
+  home: string,
+  sessionCountCacheDays: DailyEntry[] | null = cacheDays,
+): PayloadProject[] {
+  return finishProjects(accProjects(scanProjects), projectOrder(scanProjects), cacheDays, home, sessionCountCacheDays)
+}
+
+const projectNameKey = (project: string, projectPath: string | undefined) => `${project}\0${projectPath ?? ''}`
+
+/// Each (project, projectPath) pair's first place in the request's project
+/// list. The first pair of an identity names its row, as one pass does.
+export type ProjectOrder = Map<string, number>
+
+export function projectOrder(projects: ProjectSummary[]): ProjectOrder {
+  const order: ProjectOrder = new Map()
+  for (const p of projects) {
+    const key = projectNameKey(p.project, p.projectPath)
+    if (!order.has(key)) order.set(key, order.size)
+  }
+  return order
+}
+
+type LiveSlug = { sessions: SessionSummary[]; cost: number; savingsUSD: number; calls: number }
+type LiveProject = {
+  /// Each (project, projectPath) pair that resolved to this identity, with the
+  /// slugs its sessions carry (its own slug when it has no sessions).
+  names: Map<string, { project: string; projectPath: string | undefined; slugs: Set<string> }>
+  /// Sessions and their money by the session's own slug.
+  slugs: Map<string, LiveSlug>
+  /// Totals of projects with no sessions, by project slug.
+  empty: Map<string, { cost: number; savingsUSD: number; calls: number }>
+}
+
+/// The live side of `buildPayloadProjects`: per project identity, the names
+/// that resolved to it and its sessions and money by slug, plus the identities
+/// each slug was seen with. Cache days, policies and folding stay in
+/// `finishProjects`, so partials over disjoint sessions merge in any order.
+export type ProjectsPartial = {
+  live: Map<string, LiveProject>
+  livePathsBySlug: Map<string, Set<string>>
+}
+
+export function accProjects(scanProjects: ProjectSummary[]): ProjectsPartial {
+  const live = new Map<string, LiveProject>()
+  const livePathsBySlug = new Map<string, Set<string>>()
+  const rememberLiveSlug = (slug: string, projectPath: string | undefined): void => {
+    if (!projectPath) return
+    const id = spendProjectIdentity({ project: slug, projectPath }).id
+    let paths = livePathsBySlug.get(slug)
+    if (!paths) {
+      paths = new Set()
+      livePathsBySlug.set(slug, paths)
+    }
+    paths.add(id)
+  }
+  for (const p of scanProjects) {
+    rememberLiveSlug(p.project, p.projectPath)
+    for (const s of p.sessions) rememberLiveSlug(s.project, p.projectPath)
+    const liveId = spendProjectIdentity({ project: p.project, projectPath: p.projectPath }).id
+    let entry = live.get(liveId)
+    if (!entry) {
+      entry = { names: new Map(), slugs: new Map(), empty: new Map() }
+      live.set(liveId, entry)
+    }
+    const nameKey = projectNameKey(p.project, p.projectPath)
+    let name = entry.names.get(nameKey)
+    if (!name) {
+      name = { project: p.project, projectPath: p.projectPath, slugs: new Set() }
+      entry.names.set(nameKey, name)
+    }
+    if (p.sessions.length === 0) {
+      name.slugs.add(p.project)
+      const totals = entry.empty.get(p.project) ?? { cost: 0, savingsUSD: 0, calls: 0 }
+      totals.cost += p.totalCostUSD
+      totals.savingsUSD += p.totalSavingsUSD ?? 0
+      totals.calls += p.totalApiCalls
+      entry.empty.set(p.project, totals)
+      continue
+    }
+    for (const s of p.sessions) {
+      name.slugs.add(s.project)
+      const slug = entry.slugs.get(s.project) ?? { sessions: [], cost: 0, savingsUSD: 0, calls: 0 }
+      slug.sessions.push(s)
+      slug.cost += s.totalCostUSD
+      slug.savingsUSD += s.totalSavingsUSD
+      slug.calls += s.apiCalls
+      entry.slugs.set(s.project, slug)
+    }
+  }
+  return { live, livePathsBySlug }
+}
+
+/// A new partial holding both; neither input is changed.
+export function mergeProjects(a: ProjectsPartial, b: ProjectsPartial): ProjectsPartial {
+  const live = new Map<string, LiveProject>()
+  for (const part of [a.live, b.live]) {
+    for (const [liveId, entry] of part) {
+      let into = live.get(liveId)
+      if (!into) {
+        into = { names: new Map(), slugs: new Map(), empty: new Map() }
+        live.set(liveId, into)
+      }
+      for (const [key, name] of entry.names) {
+        const held = into.names.get(key)
+        if (held) for (const slug of name.slugs) held.slugs.add(slug)
+        else into.names.set(key, { ...name, slugs: new Set(name.slugs) })
+      }
+      for (const [key, slug] of entry.slugs) {
+        const held = into.slugs.get(key)
+        if (held) {
+          held.sessions.push(...slug.sessions)
+          held.cost += slug.cost
+          held.savingsUSD += slug.savingsUSD
+          held.calls += slug.calls
+        } else into.slugs.set(key, { ...slug, sessions: [...slug.sessions] })
+      }
+      into.empty = mergeSums(into.empty, entry.empty)
+    }
+  }
+  const livePathsBySlug = new Map<string, Set<string>>()
+  for (const part of [a.livePathsBySlug, b.livePathsBySlug]) {
+    for (const [slug, ids] of part) {
+      const held = livePathsBySlug.get(slug)
+      if (held) for (const id of ids) held.add(id)
+      else livePathsBySlug.set(slug, new Set(ids))
+    }
+  }
+  return { live, livePathsBySlug }
+}
+
+/// Orders sessions by cost, then by fields that tell two sessions apart, so a
+/// tie never depends on walk order.
+function bySessionCost(a: SessionSummary, b: SessionSummary): number {
+  return b.totalCostUSD - a.totalCostUSD
+    || byText(a.sessionId ?? '', b.sessionId ?? '')
+    || byText(inferSessionProvider(a), inferSessionProvider(b))
+    || byText(a.firstTimestamp ?? '', b.firstTimestamp ?? '')
+    || b.apiCalls - a.apiCalls
+    || b.totalSavingsUSD - a.totalSavingsUSD
+    || byText(a.project, b.project)
+    || byText(a.workingDirectory ?? '', b.workingDirectory ?? '')
+}
+
+const byEntryKey = <T,>([a]: [string, T], [b]: [string, T]) => byText(a, b)
+
+export function finishProjects(
+  partial: ProjectsPartial,
+  order: ProjectOrder,
   cacheDays: DailyEntry[] | null,
   home: string,
   sessionCountCacheDays: DailyEntry[] | null = cacheDays,
@@ -1437,21 +2177,7 @@ export function buildPayloadProjects(
     return acc
   }
 
-  const livePathsBySlug = new Map<string, Set<string>>()
-  const rememberLiveSlug = (slug: string, projectPath: string | undefined): void => {
-    if (!projectPath) return
-    const id = spendProjectIdentity({ project: slug, projectPath }).id
-    let paths = livePathsBySlug.get(slug)
-    if (!paths) {
-      paths = new Set()
-      livePathsBySlug.set(slug, paths)
-    }
-    paths.add(id)
-  }
-  for (const p of scanProjects) {
-    rememberLiveSlug(p.project, p.projectPath)
-    for (const s of p.sessions) rememberLiveSlug(s.project, p.projectPath)
-  }
+  const { livePathsBySlug } = partial
 
   type Totals = { cost: number; savingsUSD: number; sessions: number; sessionDays: number; maxDaySessions: number; calls: number; unknownSessions: boolean; originKey?: string }
   const knownBySlug = new Map<string, Map<string, Totals>>()
@@ -1531,37 +2257,40 @@ export function buildPayloadProjects(
     return 'use-live'
   }
 
-  for (const p of scanProjects) {
-    const liveId = spendProjectIdentity({ project: p.project, projectPath: p.projectPath }).id
-    if (p.sessions.length === 0) {
-      const policy = policyFor(p.project, liveId)
-      if (policy === 'suppress') continue
-      const acc = take(p.project, p.projectPath, p.project)
-      if (policy === 'use-live' && !cacheDays) {
-        const c = contribOf(acc, p.project)
-        c.liveCost += p.totalCostUSD
-        c.liveSavings += p.totalSavingsUSD
-        c.liveCalls += p.totalApiCalls
-      }
-      continue
+  // Names that resolved to one identity go in request order, so the first
+  // names the row. Identities and slugs go in key order: only ties among
+  // equal costs could see their order, and those rank by id.
+  const nameRank = ([a]: [string, unknown], [b]: [string, unknown]) => ((order.get(a) ?? Infinity) - (order.get(b) ?? Infinity)) || byText(a, b)
+  for (const [liveId, live] of [...partial.live].sort(byEntryKey)) {
+    let acc: Acc | undefined
+    for (const [, name] of [...live.names].sort(nameRank)) {
+      if ([...name.slugs].some(slug => policyFor(slug, liveId) !== 'suppress')) acc = take(name.project, name.projectPath, name.project)
     }
-    for (const s of p.sessions) {
-      const policy = policyFor(s.project, liveId)
+    for (const [slug, totals] of [...live.empty].sort(byEntryKey)) {
+      const policy = policyFor(slug, liveId)
+      if (policy === 'suppress' || !acc) continue
+      if (policy === 'use-live' && !cacheDays) {
+        const c = contribOf(acc, slug)
+        c.liveCost += totals.cost
+        c.liveSavings += totals.savingsUSD
+        c.liveCalls += totals.calls
+      }
+    }
+    for (const [slug, bucket] of [...live.slugs].sort(byEntryKey)) {
+      const policy = policyFor(slug, liveId)
       if (policy === 'suppress') {
-        const cacheAcc = byKey.get(s.project)
-        if (cacheAcc) addSessionOnce(cacheAcc, s)
+        const cacheAcc = byKey.get(slug)
+        if (cacheAcc) for (const s of bucket.sessions) addSessionOnce(cacheAcc, s)
         continue
       }
-      const acc = take(p.project, p.projectPath, p.project)
-      addSessionOnce(acc, s)
-      const c = contribOf(acc, s.project)
+      if (!acc) continue
+      for (const s of bucket.sessions) addSessionOnce(acc, s)
+      const c = contribOf(acc, slug)
+      c.liveSessions += bucket.sessions.length
       if (policy === 'use-live' && !cacheDays) {
-        c.liveCost += s.totalCostUSD
-        c.liveSavings += s.totalSavingsUSD
-        c.liveSessions += 1
-        c.liveCalls += s.apiCalls
-      } else {
-        c.liveSessions += 1
+        c.liveCost += bucket.cost
+        c.liveSavings += bucket.savingsUSD
+        c.liveCalls += bucket.calls
       }
     }
   }
@@ -1620,7 +2349,7 @@ export function buildPayloadProjects(
   for (const key of groups.keys()) if (!key.startsWith('\0')) repoNames.set(originRepoName(key), (repoNames.get(originRepoName(key)) ?? 0) + 1)
 
   return [...groups].map(([key, members]) => {
-    members.sort((a, b) => b.cost - a.cost)
+    members.sort((a, b) => b.cost - a.cost || byText(a.acc.id, b.acc.id))
     const lead = members[0]!
     const repo = key.startsWith('\0') ? null : key
     const temporary = key === TEMPORARY_KEY
@@ -1656,7 +2385,7 @@ export function buildPayloadProjects(
       ...(members.length > 1 ? { checkouts: members.slice(0, MAX_CHECKOUTS).map(m => ({ id: m.acc.id, cost: m.cost, ...(byFolderName.has(m) ? { matchedByFolderName: true } : {}) })), checkoutCount: members.length } : {}),
       ...(details.length ? { sessionDetails: details } : {}),
     }
-  }).sort((a, b) => b.cost - a.cost)
+  }).sort((a, b) => b.cost - a.cost || byText(a.id, b.id))
 }
 
 /**
@@ -1685,6 +2414,217 @@ export function advancePayloadClock(payload: MenubarPayload, timelineRange: Date
  * Pricing must already be loaded (callers run loadPricing first). When opts.optimize is
  * false, the expensive scanAndDetect pass is skipped (retryTax/routingWaste still computed).
  */
+type OmpSubagentEntry = {
+  agentName: string
+  model: string
+  startedAt: string
+  calls: number
+  cost: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+}
+// `baselines` holds the first baseline each merged part saw; the earliest in walk order wins.
+type SavingsModelEntry = { calls: number; actualUSD: number; savingsUSD: number; baselines: Array<Seen & { baseline: string }>; inputTokens: number; outputTokens: number }
+
+/// The sums behind the tools, skills, subagents, MCP servers and local-model
+/// savings panels, plus the estimated cost of Claude sessions summed from day
+/// facts. Sums and sets only, so partials over disjoint sessions (and disjoint
+/// day rows) merge in any order.
+export type BreakdownsPartial = {
+  tools: Map<string, number>
+  skills: Map<string, { turns: number; cost: number }>
+  subagents: Map<string, { calls: number; cost: number }>
+  omp: Map<string, OmpSubagentEntry>
+  mcp: Map<string, number>
+  savingsByModel: Map<string, SavingsModelEntry>
+  savingsByProvider: Map<string, { calls: number; savingsUSD: number }>
+  totalSavings: number
+  totalSavingsCalls: number
+  archivedEstimatedUSD: number
+}
+
+/// `archiveDays` is the day set the archive read summed Claude sessions from
+/// (undefined on the normal path). Its tool counts replace those sessions' own;
+/// a part of a split day set passes the rows it holds, or [] for none.
+export function accBreakdowns(projects: ProjectSummary[], archiveDays: StatusDay[] | undefined): BreakdownsPartial {
+  const out: BreakdownsPartial = {
+    tools: new Map(), skills: new Map(), subagents: new Map(), omp: new Map(), mcp: new Map(),
+    savingsByModel: new Map(), savingsByProvider: new Map(), totalSavings: 0, totalSavingsCalls: 0, archivedEstimatedUSD: 0,
+  }
+  const addModelSavings = (seen: Seen, modelKey: string, calls: number, actualUSD: number, savingsUSD: number, baseline: string, inputTokens: number, outputTokens: number) => {
+    const acc = out.savingsByModel.get(modelKey) ?? { calls: 0, actualUSD: 0, savingsUSD: 0, baselines: [], inputTokens: 0, outputTokens: 0 }
+    acc.calls += calls
+    acc.actualUSD += actualUSD
+    acc.savingsUSD += savingsUSD
+    if (baseline && acc.baselines.length === 0) acc.baselines.push({ ...seen, baseline })
+    acc.inputTokens += inputTokens
+    acc.outputTokens += outputTokens
+    out.savingsByModel.set(modelKey, acc)
+  }
+  const addProviderSavings = (provider: string, calls: number, savingsUSD: number) => {
+    const acc = out.savingsByProvider.get(provider) ?? { calls: 0, savingsUSD: 0 }
+    acc.calls += calls
+    acc.savingsUSD += savingsUSD
+    out.savingsByProvider.set(provider, acc)
+  }
+  for (const p of projects) for (const s of p.sessions) {
+    let saving = 0
+    if (s.archive) out.archivedEstimatedUSD += s.totalEstimatedCostUSD ?? 0
+    const archived = archiveDays && inferSessionProvider(s) === 'claude'
+    // An archived session adds no calls but keeps its tool listed; the day rows below add its calls.
+    for (const [t, d] of Object.entries(s.toolBreakdown)) {
+      if (!t.startsWith('lang:')) out.tools.set(t, (out.tools.get(t) ?? 0) + (archived ? 0 : d.calls))
+    }
+    for (const [sk, d] of Object.entries(s.skillBreakdown)) { const e = out.skills.get(sk) ?? { turns: 0, cost: 0 }; e.turns += d.turns; e.cost += d.costUSD; out.skills.set(sk, e) }
+    for (const [sa, d] of Object.entries(s.subagentBreakdown)) { const e = out.subagents.get(sa) ?? { calls: 0, cost: 0 }; e.calls += d.calls; e.cost += d.costUSD; out.subagents.set(sa, e) }
+    if (s.agentName && s.turns.some(turn => turn.assistantCalls.some(call => call.provider === 'omp'))) {
+      const calls = s.turns.flatMap(turn => turn.assistantCalls)
+      const models = Array.from(new Set(calls.map(call => call.model))).sort()
+      const model = models.join(', ') || 'unknown'
+      const startedAt = s.agentStartedAt ?? s.firstTimestamp
+      const key = `${s.agentName}\u0000${model}\u0000${startedAt}`
+      const entry = out.omp.get(key) ?? {
+        agentName: s.agentName,
+        model,
+        startedAt,
+        calls: 0,
+        cost: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      }
+      entry.calls += s.apiCalls
+      entry.cost += s.totalCostUSD
+      entry.inputTokens += s.totalInputTokens
+      entry.outputTokens += s.totalOutputTokens
+      entry.cacheReadTokens += s.totalCacheReadTokens
+      entry.cacheWriteTokens += s.totalCacheWriteTokens
+      out.omp.set(key, entry)
+    }
+    for (const [m, d] of Object.entries(s.mcpBreakdown)) out.mcp.set(m, (out.mcp.get(m) ?? 0) + d.calls)
+    const saved = s.archive?.savings
+    if (saved) {
+      out.totalSavings += saved.total
+      out.totalSavingsCalls += saved.calls
+      for (const [modelKey, row] of Object.entries(saved.byModel)) addModelSavings({ session: s, call: saving++ }, modelKey, row.calls, row.actualUSD, row.savingsUSD, row.baselineModel, row.inputTokens, row.outputTokens)
+      for (const [provider, row] of Object.entries(saved.byProvider)) addProviderSavings(provider, row.calls, row.savingsUSD)
+    }
+    // Local-model savings rollup: avoided spend (cost forced to $0, baseline
+    // recorded) grouped by model and provider. Mirrors the per-call savingsUSD
+    // that applyLocalModelSavings stamps in the parser.
+    for (const turn of s.turns) for (const call of turn.assistantCalls) {
+      if (!call.savingsUSD || call.savingsUSD <= 0) continue
+      // Saved DOLLARS/tokens keep every call, but the `calls` figures are
+      // request counts: a supplementary accounting call (copilot rollup /
+      // paired store row) can carry configured model-savings too and must
+      // not count as a request.
+      const callWeight = behavioralCallWeight(call)
+      out.totalSavings += call.savingsUSD
+      out.totalSavingsCalls += callWeight
+      addModelSavings({ session: s, call: saving++ }, modelRowKey(call.model, call.route), callWeight, call.costUSD, call.savingsUSD, call.savingsBaselineModel ?? '', call.usage.inputTokens, callBillableOutputTokens(call))
+      addProviderSavings(call.provider, callWeight, call.savingsUSD)
+    }
+  }
+  for (const day of archiveDays ?? []) {
+    for (const [tool, totals] of Object.entries(day.byTool)) {
+      if (!tool.startsWith('lang:')) out.tools.set(tool, (out.tools.get(tool) ?? 0) + totals.calls)
+    }
+  }
+  return out
+}
+
+/// A new partial holding both; neither input is changed.
+export function mergeBreakdowns(a: BreakdownsPartial, b: BreakdownsPartial): BreakdownsPartial {
+  const counts = (x: Map<string, number>, y: Map<string, number>) => {
+    const out = new Map(x)
+    for (const [key, n] of y) out.set(key, (out.get(key) ?? 0) + n)
+    return out
+  }
+  const savingsByModel = new Map<string, SavingsModelEntry>()
+  for (const part of [a.savingsByModel, b.savingsByModel]) {
+    for (const [key, row] of part) {
+      const into = savingsByModel.get(key)
+      if (!into) savingsByModel.set(key, { ...row, baselines: [...row.baselines] })
+      else {
+        into.calls += row.calls
+        into.actualUSD += row.actualUSD
+        into.savingsUSD += row.savingsUSD
+        into.baselines.push(...row.baselines)
+        into.inputTokens += row.inputTokens
+        into.outputTokens += row.outputTokens
+      }
+    }
+  }
+  const omp = new Map<string, OmpSubagentEntry>()
+  for (const part of [a.omp, b.omp]) {
+    for (const [key, entry] of part) {
+      const into = omp.get(key)
+      if (!into) omp.set(key, { ...entry })
+      else {
+        into.calls += entry.calls
+        into.cost += entry.cost
+        into.inputTokens += entry.inputTokens
+        into.outputTokens += entry.outputTokens
+        into.cacheReadTokens += entry.cacheReadTokens
+        into.cacheWriteTokens += entry.cacheWriteTokens
+      }
+    }
+  }
+  return {
+    tools: counts(a.tools, b.tools),
+    skills: mergeSums(a.skills, b.skills),
+    subagents: mergeSums(a.subagents, b.subagents),
+    omp,
+    mcp: counts(a.mcp, b.mcp),
+    savingsByModel,
+    savingsByProvider: mergeSums(a.savingsByProvider, b.savingsByProvider),
+    totalSavings: a.totalSavings + b.totalSavings,
+    totalSavingsCalls: a.totalSavingsCalls + b.totalSavingsCalls,
+    archivedEstimatedUSD: a.archivedEstimatedUSD + b.archivedEstimatedUSD,
+  }
+}
+
+/// The ranked panels. Equal values rank by name; a model's savings baseline is
+/// the first one named in `order`, as one pass over the sessions keeps it.
+export function finishBreakdowns(partial: BreakdownsPartial, order: SessionOrder): Omit<BreakdownArrays, 'telemetry'> {
+  const seen = bySeen(order)
+  const localModelSavings = {
+    totalUSD: partial.totalSavings,
+    calls: partial.totalSavingsCalls,
+    byModel: Array.from(partial.savingsByModel.entries())
+      .sort(([ka, a], [kb, b]) => b.savingsUSD - a.savingsUSD || byText(ka, kb)).slice(0, 5)
+      .map(([name, { baselines, ...d }]) => ({ name, calls: d.calls, actualUSD: d.actualUSD, savingsUSD: d.savingsUSD, baselineModel: [...baselines].sort(seen)[0]?.baseline ?? '', inputTokens: d.inputTokens, outputTokens: d.outputTokens })),
+    byProvider: Array.from(partial.savingsByProvider.entries())
+      .sort(([ka, a], [kb, b]) => b.savingsUSD - a.savingsUSD || byText(ka, kb)).slice(0, 5)
+      .map(([name, d]) => ({ name, ...d })),
+  }
+  const subagents: SubagentRow[] = [
+    ...Array.from(partial.subagents.entries()).map(([name, d]) => ({ name, ...d })),
+    ...Array.from(partial.omp.values()).map(entry => ({
+      name: entry.agentName,
+      ...entry,
+      totalTokens: entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens,
+    })),
+  ]
+  const ranked = (map: Map<string, number>) => Array.from(map.entries())
+    .sort(([ka, a], [kb, b]) => b - a || byText(ka, kb)).slice(0, 10).map(([name, calls]) => ({ name, calls }))
+  return {
+    tools: ranked(partial.tools),
+    skills: Array.from(partial.skills.entries()).sort(([ka, a], [kb, b]) => b.cost - a.cost || byText(ka, kb)).slice(0, 10).map(([name, d]) => ({ name, ...d })),
+    subagents: subagents.sort((a, b) => b.cost - a.cost || (b.totalTokens ?? 0) - (a.totalTokens ?? 0)
+      || byText(a.name, b.name) || byText(a.model ?? '', b.model ?? '') || byText(a.startedAt ?? '', b.startedAt ?? '')),
+    mcpServers: ranked(partial.mcp),
+    localModelSavings,
+  }
+}
+
+export function buildBreakdowns(projects: ProjectSummary[], archiveDays: StatusDay[] | undefined): Omit<BreakdownArrays, 'telemetry'> {
+  return finishBreakdowns(accBreakdowns(projects, archiveDays), sessionOrder(projects))
+}
+
 export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: AggregateOpts = {}): Promise<MenubarPayload> {
   const pf = opts.provider ?? 'all'
   const daysSelection = opts.daysSelection ?? null
@@ -1731,6 +2671,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   let cacheDaysForPeriod: DailyEntry[] | null = null
   let sessionCountCacheDays: DailyEntry[] | null = null
   let scanDays: DailyEntry[] | undefined
+  let archiveDays: StatusDay[] | undefined
   let claudeConfigs: ClaudeConfigSelector | undefined
   const requestedClaudeConfigSourceId = opts.claudeConfigSourceId?.trim() || null
   const isClaudeConfigScoped = requestedClaudeConfigSourceId !== null
@@ -1752,6 +2693,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     const selectedSourceId = claudeConfigs?.selectedId ?? null
     if (selectedSourceId) {
       effectivelyScoped = true
+      if (opts.shadow?.enabled) opts.shadow.sample = captureDays([], rangeStartStr, rangeEndStr, opts, hydration.complete)
       scanProjects = filterProjectsByClaudeConfigSource(fullProjects, selectedSourceId)
       scanRange = periodInfo.range
       currentData = buildPeriodData(periodInfo.label, scanProjects)
@@ -1771,6 +2713,8 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
       project: opts.project,
       exclude: opts.exclude,
       daysSelection,
+      shadow: opts.shadow,
+      history: true,
     })
     hydration = sessionHydrationSnapshot()
     currentData = durable.data
@@ -1781,6 +2725,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     cache = durable.cache
     todayAllDays = durable.todayAllDays
     scanDays = durable.liveDays
+    archiveDays = durable.archiveDays
     durablePeriodTotals = durable.periodTotals
   }
   claudeConfigs = claudeConfigs ?? await claudeConfigSelector(scanProjects, null)
@@ -1788,7 +2733,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Codex credits for the period. Reuses the models aggregation (billable output
   // already includes reasoning for codex, keeps non-cached input + cached-read
   // separate) so the figure matches the official credit rates.
-  const modelRows = await aggregateModels(scanProjects)
+  const modelRows = await aggregateModelsOf(scanProjects)
   currentData.codexCredits = modelRows.reduce(
     (sum, r) => sum + (r.provider === 'codex' && r.credits != null ? r.credits : 0),
     0,
@@ -1804,8 +2749,16 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   const providers: ProviderCost[] = []
   if (isClaudeConfigScoped) {
     const providerTotals: Record<string, ProviderSliceTotal> = {}
-    for (const d of aggregateProjectsIntoDays(scanProjects)) {
+    const archived = scanProjects.some(p => p.sessions.some(s => s.archive))
+    for (const d of aggregateProjectsIntoDays(archived ? otherProviders(scanProjects) : scanProjects)) {
       for (const [name, p] of Object.entries(d.providers)) addProviderSlice(providerTotals, name, p)
+    }
+    if (archived) {
+      // Sessions summed from day facts have no turns to bucket, so Claude's slice comes from their totals.
+      const claude = claudeProjects(scanProjects)
+      const { cost, calls, savingsUSD, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = buildPeriodData('', claude)
+      const sessions = Math.max(0, ...aggregateProjectsIntoDays(claude).map(d => d.sessions))
+      addProviderSlice(providerTotals, 'claude', { cost, calls, savingsUSD, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, sessions, models: {}, categories: {} })
     }
     for (const [name, total] of Object.entries(providerTotals)) {
       providers.push({ name, displayName: displayNameByName.get(name) ?? name, ...total })
@@ -1874,7 +2827,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   if (isAllProviders || (isClaudeConfigScoped && effectivelyScoped)) {
     applyProviderSessionCounts(
       providers,
-      scanProjects,
+      sessionKeysOf(scanProjects),
       !(isClaudeConfigScoped && effectivelyScoped)
         && (sessionCountCacheDays ?? []).some(dayLacksSessionIdentities),
     )
@@ -1883,6 +2836,9 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // same overlay the per-model rows get in buildDurablePeriod.
   const estimatedByProvider = new Map<string, number>()
   for (const r of modelRows) estimatedByProvider.set(r.provider, (estimatedByProvider.get(r.provider) ?? 0) + r.estimatedCostUSD)
+  for (const s of scanProjects.flatMap(p => p.sessions)) {
+    if (s.archive) estimatedByProvider.set('claude', (estimatedByProvider.get('claude') ?? 0) + (s.totalEstimatedCostUSD ?? 0))
+  }
   for (const p of providers) {
     const estimated = estimatedByProvider.get(p.name)
     if (estimated) p.estimatedCostUSD = estimated
@@ -1943,18 +2899,22 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // (cache ?? live) otherwise. Days recorded before the projects rollup existed
   // have totals but no project split, so this list can sum to less than the
   // headline — an honest gap.
-  currentData.projects = buildPayloadProjects(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays)
+  currentData.projects = buildPayloadProjectsOf(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays)
 
-  const effMap = aggregateModelEfficiency(scanProjects)
-  currentData.modelEfficiency = [...effMap.entries()].map(([name, eff]) => ({
-    name,
-    costPerEdit: eff.costPerEditUSD,
-    oneShotRate: eff.oneShotRate,
-  }))
+  // Sessions summed from day facts carry no turns; their turn facts come from the same days.
+  const turnFacts = archiveDays && scanProjects.some(p => p.sessions.some(s => s.archive)) ? rangeTurnFacts(archiveDays, scanRange) : undefined
+  const turnProjects = turnFacts ? otherProviders(scanProjects) : scanProjects
+  // Claude sessions summed from day facts carry their edit counters there, not on turns.
+  const efficiencyOfTurns = accumulateModelEfficiency(turnProjects.flatMap(project => project.sessions))
+  const efficiency = finishEfficiency(turnFacts
+    ? mergeModelEfficiency(efficiencyOfTurns, efficiencyPartialOf(turnFacts.efficiency as Record<string, Omit<MutableModelEfficiency, 'model'>>))
+    : efficiencyOfTurns)
+  currentData.modelEfficiency = efficiency.modelEfficiency
+  const retryTax = efficiency.retryTax
 
-  const retryTax = buildRetryTax(effMap.values())
-
-  currentData.topSessions = foldedSessionRows(mergeProjectSplits(scanProjects)).map(row => ({
+  // One merge feeds both the ranked sessions and PR attribution; neither changes what it reads.
+  const mergedProjects = mergeProjectSplits(scanProjects)
+  currentData.topSessions = foldCompactRows(compactRowsOf(mergedProjects)).map(row => ({
     project: friendlyProject(row.summary),
     cost: row.cost,
     savingsUSD: row.savingsUSD,
@@ -1981,7 +2941,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   if (isAllProviders && !effectivelyScoped) {
     if (opts.pullRequests !== false) {
       // One pass yields both rows and totals, so they never disagree.
-      const { rows: prRows, totals: prTotals } = buildPrAttribution(mergeProjectSplits(scanProjects))
+      const { rows: prRows, totals: prTotals } = prAttributionOf(mergedProjects)
       if (prRows.length > 0) {
         currentData.pullRequests = {
           // PRs are user-auditable spend records, so never collapse the tail into
@@ -1995,148 +2955,23 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
         }
       }
     }
-    const branchRows = aggregateByBranch(scanProjects)
+    const branchRows = branchRowsOf(scanProjects)
     if (branchRows.length > 0) currentData.byBranch = branchRows.slice(0, TOP_BRANCHES)
   }
   const identities = identitySplit(scanProjects)
   if (identities) currentData.identities = identities
 
-  // Routing waste: find cheapest reliable model (≥90% 1-shot, ≥5 edits),
-  // then compute how much each pricier model overpaid.
-  const reliableModels = [...effMap.values()]
-    .filter(m => m.oneShotRate !== null && m.oneShotRate >= 90 && m.editTurns >= 5
-      && (m.costPerEditUSD ?? 0) >= 0.01)
-    .sort((a, b) => (a.costPerEditUSD ?? Infinity) - (b.costPerEditUSD ?? Infinity))
-  const baseline = reliableModels[0]
-  const routingWasteByModel = baseline
-    ? [...effMap.values()]
-        .filter(m => m.model !== baseline.model && m.editTurns > 0 && (m.costPerEditUSD ?? 0) > (baseline.costPerEditUSD ?? 0))
-        .map(m => {
-          const counterfactual = m.editTurns * (baseline.costPerEditUSD ?? 0)
-          return {
-            name: m.model,
-            costPerEdit: m.costPerEditUSD ?? 0,
-            editTurns: m.editTurns,
-            actualUSD: m.editCostUSD,
-            counterfactualUSD: counterfactual,
-            savingsUSD: m.editCostUSD - counterfactual,
-          }
-        })
-        .filter(m => m.savingsUSD > 0)
-        .sort((a, b) => b.savingsUSD - a.savingsUSD)
-    : []
-  const routingWaste = {
-    totalSavingsUSD: routingWasteByModel.reduce((s, m) => s + m.savingsUSD, 0),
-    baselineModel: baseline?.model ?? '',
-    baselineCostPerEdit: baseline?.costPerEditUSD ?? 0,
-    byModel: routingWasteByModel.slice(0, 5),
-  }
+  const routingWaste = efficiency.routingWaste
 
-  const breakdowns: BreakdownArrays = (() => {
-    const toolMap: Record<string, number> = Object.create(null)
-    const skillMap: Record<string, { turns: number; cost: number }> = Object.create(null)
-    const subagentMap: Record<string, { calls: number; cost: number }> = Object.create(null)
-    const ompSubagentMap = new Map<string, {
-      agentName: string
-      model: string
-      startedAt: string
-      calls: number
-      cost: number
-      inputTokens: number
-      outputTokens: number
-      cacheReadTokens: number
-      cacheWriteTokens: number
-    }>()
-    const mcpMap: Record<string, number> = Object.create(null)
-    // Local-model savings rollup: avoided spend (cost forced to $0, baseline
-    // recorded) grouped by model and provider. Mirrors the per-call savingsUSD
-    // that applyLocalModelSavings stamps in the parser.
-    const savingsByModel = new Map<string, { calls: number; actualUSD: number; savingsUSD: number; baselineModel: string; inputTokens: number; outputTokens: number }>()
-    const savingsByProvider = new Map<string, { calls: number; savingsUSD: number }>()
-    let totalSavings = 0
-    let totalSavingsCalls = 0
-    for (const p of scanProjects) for (const s of p.sessions) {
-      for (const [t, d] of Object.entries(s.toolBreakdown)) { if (!t.startsWith('lang:')) toolMap[t] = (ownValue(toolMap, t) ?? 0) + d.calls }
-      for (const [sk, d] of Object.entries(s.skillBreakdown)) { const e = ownValue(skillMap, sk) ?? { turns: 0, cost: 0 }; e.turns += d.turns; e.cost += d.costUSD; skillMap[sk] = e }
-      for (const [sa, d] of Object.entries(s.subagentBreakdown)) { const e = ownValue(subagentMap, sa) ?? { calls: 0, cost: 0 }; e.calls += d.calls; e.cost += d.costUSD; subagentMap[sa] = e }
-      if (s.agentName && s.turns.some(turn => turn.assistantCalls.some(call => call.provider === 'omp'))) {
-        const calls = s.turns.flatMap(turn => turn.assistantCalls)
-        const models = Array.from(new Set(calls.map(call => call.model))).sort()
-        const model = models.join(', ') || 'unknown'
-        const startedAt = s.agentStartedAt ?? s.firstTimestamp
-        const key = `${s.agentName}\u0000${model}\u0000${startedAt}`
-        const entry = ompSubagentMap.get(key) ?? {
-          agentName: s.agentName,
-          model,
-          startedAt,
-          calls: 0,
-          cost: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-        }
-        entry.calls += s.apiCalls
-        entry.cost += s.totalCostUSD
-        entry.inputTokens += s.totalInputTokens
-        entry.outputTokens += s.totalOutputTokens
-        entry.cacheReadTokens += s.totalCacheReadTokens
-        entry.cacheWriteTokens += s.totalCacheWriteTokens
-        ompSubagentMap.set(key, entry)
-      }
-      for (const [m, d] of Object.entries(s.mcpBreakdown)) { mcpMap[m] = (ownValue(mcpMap, m) ?? 0) + d.calls }
-      for (const turn of s.turns) for (const call of turn.assistantCalls) {
-        if (!call.savingsUSD || call.savingsUSD <= 0) continue
-        // Saved DOLLARS/tokens keep every call, but the `calls` figures are
-        // request counts: a supplementary accounting call (copilot rollup /
-        // paired store row) can carry configured model-savings too and must
-        // not count as a request.
-        const callWeight = behavioralCallWeight(call)
-        totalSavings += call.savingsUSD
-        totalSavingsCalls += callWeight
-        const modelKey = modelRowKey(call.model, call.route)
-        const acc = savingsByModel.get(modelKey) ?? { calls: 0, actualUSD: 0, savingsUSD: 0, baselineModel: call.savingsBaselineModel ?? '', inputTokens: 0, outputTokens: 0 }
-        acc.calls += callWeight
-        acc.actualUSD += call.costUSD
-        acc.savingsUSD += call.savingsUSD
-        acc.baselineModel = acc.baselineModel || (call.savingsBaselineModel ?? '')
-        acc.inputTokens += call.usage.inputTokens
-        acc.outputTokens += callBillableOutputTokens(call)
-        savingsByModel.set(modelKey, acc)
-        const provAcc = savingsByProvider.get(call.provider) ?? { calls: 0, savingsUSD: 0 }
-        provAcc.calls += callWeight
-        provAcc.savingsUSD += call.savingsUSD
-        savingsByProvider.set(call.provider, provAcc)
-      }
-    }
-    const localModelSavings = {
-      totalUSD: totalSavings,
-      calls: totalSavingsCalls,
-      byModel: Array.from(savingsByModel.entries()).sort(([, a], [, b]) => b.savingsUSD - a.savingsUSD).slice(0, 5).map(([name, d]) => ({ name, ...d })),
-      byProvider: Array.from(savingsByProvider.entries()).sort(([, a], [, b]) => b.savingsUSD - a.savingsUSD).slice(0, 5).map(([name, d]) => ({ name, ...d })),
-    }
-    const subagents: SubagentRow[] = [
-      ...Object.entries(subagentMap).map(([name, d]) => ({ name, ...d })),
-      ...Array.from(ompSubagentMap.values()).map(entry => ({
-        name: entry.agentName,
-        ...entry,
-        totalTokens: entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens,
-      })),
-    ]
-    return {
-      // Telemetry-only inputs: the model x task cross and session lengths, which
-      // the payload itself does not carry. Bucketed inside the snapshot builder.
-      telemetry: {
-        modelTasks: aggregateModelTaskTurns(scanProjects),
-        sessionMinutes: sessionDurationMinutes(scanProjects),
-      },
-      tools: Object.entries(toolMap).sort(([, a], [, b]) => b - a).slice(0, 10).map(([name, calls]) => ({ name, calls })),
-      skills: Object.entries(skillMap).sort(([, a], [, b]) => b.cost - a.cost).slice(0, 10).map(([name, d]) => ({ name, ...d })),
-      subagents: subagents.sort((a, b) => b.cost - a.cost || (b.totalTokens ?? 0) - (a.totalTokens ?? 0)),
-      mcpServers: Object.entries(mcpMap).sort(([, a], [, b]) => b - a).slice(0, 10).map(([name, calls]) => ({ name, calls })),
-      localModelSavings,
-    }
-  })()
+  const breakdowns: BreakdownArrays = {
+    // Telemetry-only inputs: the model x task cross and session lengths, which
+    // the payload itself does not carry. Bucketed inside the snapshot builder.
+    telemetry: {
+      modelTasks: [...aggregateModelTaskTurns(turnProjects), ...Object.values(turnFacts?.modelTasks ?? {}) as ModelTaskTurns[]],
+      sessionMinutes: sessionDurationMinutes(scanProjects),
+    },
+    ...breakdownsOf(scanProjects, archiveDays),
+  }
 
   const optimize = opts.optimize === false ? null : await scanAndDetect(scanProjects, scanRange, opts.provider)
   const granularRange = opts.daysSelection?.range ?? scanRange
@@ -2168,7 +3003,10 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Add-only live-session block. Its own disk pass is independent of the
   // aggregation above, so a failure here must leave the rest of the payload
   // intact rather than blank the menubar.
-  const liveSessions = await collectLiveSessions().catch(() => null)
+  const archive = currentArchiveLive()
+  // An older copy can expire between probes and change which transcript supplies a session's identity.
+  const liveAt = archive ? payload.generated : process.env[SERVE_HYDRATION_ENV] === '1' && process.env.CODEBURN_SAMPLE_LIVE_AT
+  const liveSessions = await collectLiveSessions(liveAt ? Date.parse(liveAt) : undefined, undefined, archive).catch(() => null)
   if (liveSessions) payload.liveSessions = liveSessions
   return payload
 }

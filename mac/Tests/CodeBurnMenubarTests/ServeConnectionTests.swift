@@ -102,6 +102,16 @@ private actor ManualTimeoutClock {
     }
 }
 
+private final class ConsentBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = false
+
+    var value: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); stored = newValue; lock.unlock() }
+    }
+}
+
 private final class QualityOfServiceRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [QualityOfService] = []
@@ -282,6 +292,42 @@ struct ServeConnectionTests {
 
         #expect(recorder.snapshot() == [.userInitiated])
         await connection.shutdown()
+    }
+
+    @Test("a request carries telemetry only while the menu bar's consent is on")
+    func telemetryFieldFollowsConsent() async throws {
+        let dir = NSTemporaryDirectory() + "serve-connection-consent-test-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let linesFile = dir + "/lines"
+        let consent = ConsentBox()
+        let connection = ServeConnection(
+            pidFile: scratchPidFile(),
+            makeProcess: { _, _ in
+                let child = Process()
+                child.executableURL = URL(fileURLWithPath: "/bin/sh")
+                child.arguments = ["-c", """
+                    while IFS= read -r line; do
+                      printf '%s\n' "$line" >> "$1"
+                      id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\\1/')
+                      printf '{"id":%s,"ok":true,"output":"reply"}\n' "$id"
+                    done
+                    """, "serve-fixture", linesFile]
+                return child
+            },
+            telemetryConsent: { consent.value })
+
+        _ = try await connection.request(args: ["status", "--off"])
+        consent.value = true
+        _ = try await connection.request(args: ["status", "--on"])
+        await connection.shutdown()
+
+        let sent = try String(contentsOfFile: linesFile, encoding: .utf8)
+            .split(separator: "\n")
+            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] ?? [:] }
+        #expect(sent.count == 2)
+        #expect(sent.first?["telemetry"] == nil)
+        #expect(sent.last?["telemetry"] as? Bool == true)
     }
 
     @Test("cancelling a hung request returns promptly")

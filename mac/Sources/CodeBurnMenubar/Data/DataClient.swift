@@ -16,6 +16,13 @@ actor SpawnWarmth {
     func markWarm() { warm = true }
 }
 
+/// CLIs before 0.9.16 reject `--no-timeline`. Once one has, this app run stops
+/// sending it; the CLI then builds the timeline the app ignores, as before.
+actor NoTimelineSupport {
+    private(set) var rejected = false
+    func markRejected() { rejected = true }
+}
+
 enum DataClientError: Error {
     case spawn(String)
     case nonZeroExit(code: Int32, stderr: String)
@@ -76,13 +83,22 @@ struct DataClient {
             provider: provider,
             includeOptimize: includeOptimize,
             scope: scope,
-            claudeConfigSourceId: claudeConfigSourceId
+            claudeConfigSourceId: claudeConfigSourceId,
+            noTimeline: !(await noTimelineSupport.rejected)
         )
-        let result = try await runCLI(
+        var result = try await runCLI(
             subcommand: subcommand,
             bypassResident: bypassResident,
             qualityOfService: qualityOfService
         )
+        if let retry = argvWithoutRejectedNoTimeline(result, subcommand: subcommand) {
+            await noTimelineSupport.markRejected()
+            result = try await runCLI(
+                subcommand: retry,
+                bypassResident: bypassResident,
+                qualityOfService: qualityOfService
+            )
+        }
         guard result.exitCode == 0 else {
             throw DataClientError.nonZeroExit(
                 code: result.exitCode,
@@ -110,7 +126,8 @@ struct DataClient {
                                  provider: ProviderFilter,
                                  includeOptimize: Bool,
                                  scope: MenubarScope = .local,
-                                 claudeConfigSourceId: String? = nil) -> [String] {
+                                 claudeConfigSourceId: String? = nil,
+                                 noTimeline: Bool = true) -> [String] {
         let effectiveScope: MenubarScope = days.count > 1 ? .local : scope
         let effectiveProvider: ProviderFilter = effectiveScope == .combined ? .all : provider
         var subcommand = [
@@ -133,10 +150,23 @@ struct DataClient {
         } else {
             subcommand.append(contentsOf: ["--period", period.cliArg])
         }
+        if noTimeline {
+            subcommand.append("--no-timeline")
+        }
         if !includeOptimize {
             subcommand.append("--no-optimize")
         }
         return subcommand
+    }
+
+    static let noTimelineSupport = NoTimelineSupport()
+
+    /// The same request without `--no-timeline`, when an older CLI refused the flag.
+    static func argvWithoutRejectedNoTimeline(_ result: ProcessResult, subcommand: [String]) -> [String]? {
+        guard result.exitCode != 0,
+              subcommand.contains("--no-timeline"),
+              result.stderr.contains("unknown option '--no-timeline'") else { return nil }
+        return subcommand.filter { $0 != "--no-timeline" }
     }
 
     struct ProcessResult {

@@ -1,17 +1,18 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { homedir } from 'node:os'
-import { existsSync } from 'fs'
+import { existsSync, statSync } from 'fs'
 import { lstat, readFile, readdir, stat } from 'fs/promises'
 import { createHash } from 'crypto'
 import { performance } from 'node:perf_hooks'
 import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines } from './fs-utils.js'
 import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, speedPriceIsEstimated, promptTokensOf, findUnpricedModels, hasPriceDiscounts } from './models.js'
-import { resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
+import { agentDescriptionAt, prSessionKey, resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
 import { applyCodexSessionNames } from './codex-session-index.js'
-import { applyClaudeIdentities, identityLogPath, observeClaudeIdentities } from './claude-identity.js'
+import { applyClaudeIdentities, identityDecodeSessions, identityLogPath, observeClaudeIdentities, readIdentityLog } from './claude-identity.js'
 import { normalizeContentBlocks, flatSlice, flatString } from './content-utils.js'
 import { estimateTokensFromChars } from './token-estimate.js'
-import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider, safeDiscoverSessions } from './providers/index.js'
+import { discoverAllSessions, discoverAllSessionsWithFailures, getAllProviders, getProvider, safeDiscoverSessions } from './providers/index.js'
 import { CLI_TOOL_NAMES, copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
 import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, resetAntigravitySideData, shouldReparseAntigravitySource } from './providers/antigravity.js'
@@ -42,6 +43,7 @@ import {
   cleanupOrphanedTempFiles,
   computeEnvFingerprint,
   DURABLE_PROVIDER_NAMES,
+  emptyCache,
   evictCacheStub,
   fingerprintFile,
   hasCachedEntries,
@@ -59,16 +61,25 @@ import {
   monthScopeForRange,
   noteCacheEviction,
   noteCacheReplacement,
+  loadHeldProvider,
   type CacheLoadScope,
   reconcileFile,
   saveCache,
   sourcePathStatCandidates,
+  fileTail,
+  fingerprintParts,
 } from './session-cache.js'
 import { acquireCacheRefreshLock, type RefreshLockHandle, type RefreshLockOutcome } from './cache-refresh-lock.js'
 import { classifyWslCachePath, isWslUncPath, refreshWslHomes, wslMode } from './wsl.js'
 import { decideParseWorkers, parseFilesInOrder, ParseWorkerPool, type ClaudeWorkerParse, type ParseJob } from './parse-workers.js'
 import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
+import type { StatusDay } from './archive/status-days.js'
+import { OutsideDeclaredDays } from './archive/coverage.js'
+import { mergeParts, sumSlices, type SessionPart, type SessionRun } from './archive/status-sessions.js'
+import { ARCHIVED_TOOLS, LIVE_TOOLS } from './archive/tools.js'
+import { markMemory, timeAsync } from './archive/timings.js'
+import type { LiveIndex } from './live-sessions.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
 import { creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from './copilot-aiu.js'
@@ -84,6 +95,7 @@ import type {
   JournalEntry,
   ParsedApiCall,
   ParsedTurn,
+  PrFacts,
   ProjectSummary,
   SessionLineage,
   SessionSummary,
@@ -93,10 +105,11 @@ import type {
   ToolUseBlock,
 } from './types.js'
 import { BASH_COMMAND_CAP, FILE_PATH_CAP } from './types.js'
-import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
+import { classifyTurn, BASH_TOOLS, EDIT_TOOLS, type MessageSignals } from './classifier.js'
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
+import { answerFromArchive, archiveAuto, archiveOnly, autoAnswering, autoNotebook, fedThisAnswer, NewerNotebookError, noteToolDecline, notebookLogCounts, withOldWay, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -147,8 +160,8 @@ function projectNameFromPath(projectPath: string, fallback: string): string {
 
 type CallProject = { key: string; path: string; name: string }
 
-async function resolveClaudeCallProject(cwd: string, filePath: string): Promise<CallProject | null> {
-  if (isCoworkSession(cwd, filePath)) return null
+async function resolveClaudeCallProject(cwd: string, filePath: string, cowork = isCoworkSession(cwd, filePath)): Promise<CallProject | null> {
+  if (cowork) return null
   const canonical = await resolveCanonicalProjectPath(cwd)
   return {
     key: normalizeProjectPathKey(canonical.path),
@@ -157,6 +170,70 @@ async function resolveClaudeCallProject(cwd: string, filePath: string): Promise<
     // character of its cwd with '-', so a slice lands under the same label.
     name: canonical.isWorktree ? projectNameFromPath(canonical.path, cwd) : canonical.path.replace(/[^a-zA-Z0-9]/g, '-'),
   }
+}
+
+/// Each call cwd's project for one source: its own folder's project, or the
+/// outermost folder this source worked in that holds the cwd without a `.git`
+/// between them, so `cd app` inside a repo is not a move.
+async function assignFolders(filePath: string, fileProject: CallProject, cwds: string[], cowork: boolean[]): Promise<Map<string, CallProject>> {
+  const callProjects = new Map<string, CallProject>()
+  for (const [index, cwd] of cwds.entries()) {
+    const resolved = await resolveClaudeCallProject(cwd, filePath, cowork[index])
+    callProjects.set(cwd, resolved && resolved.key !== fileProject.key ? resolved : fileProject)
+  }
+  const roots = [...new Map([fileProject, ...callProjects.values()].map(p => [p.key, p])).values()]
+    .sort((a, b) => a.path.length - b.path.length)
+  for (const [cwd, project] of callProjects) {
+    if (project === fileProject) continue
+    for (const root of roots) {
+      if (await insideProjectTree(root.path, cwd)) {
+        callProjects.set(cwd, root)
+        break
+      }
+    }
+  }
+  return callProjects
+}
+
+function folderSignature(fileProject: CallProject, callProjects: Map<string, CallProject>): string {
+  return JSON.stringify([fileProject.key, fileProject.path, fileProject.name, ...[...callProjects].flatMap(([cwd, p]) => [cwd, p.key, p.path, p.name])])
+}
+
+/// A source's own project from its trusted working directory, as claudeCachedFile and groupClaudeProjects derive it.
+async function claudeFileProject(workingDirectory: string | undefined, dirName: string): Promise<CallProject> {
+  const canonical = workingDirectory ? await resolveCanonicalProjectPath(workingDirectory) : undefined
+  const canonicalCwd = canonical?.path
+  return {
+    key: canonicalCwd ? normalizeProjectPathKey(canonicalCwd) : `slug:${dirName}`,
+    path: canonicalCwd ?? claudeSlugFallbackPath(dirName),
+    name: (canonical?.isWorktree ? projectNameFromPath(canonical.path, dirName) : undefined) ?? dirName,
+  }
+}
+
+/// One settled source's session slices for one range, kept across reads while
+/// its stored key, decode choice and folder assignment hold. Every read gets
+/// copies, since later steps add PR links to the sessions they are given.
+type SettledSlice = { project: CallProject; resolved: string; session: SessionSummary; anchor: boolean; own: boolean }
+type SettledFile = { key: string; wd?: string; cwds: string[]; cowork: boolean[]; folders: string; slices: SettledSlice[] }
+type SettledMemo = { hits: Map<string, SettledFile>; keyOf: (path: string) => string | undefined; record: (path: string, file: SettledFile) => void }
+const settledNameMoved = new Error('A settled slice would take another project name')
+
+function copySettledSession(session: SessionSummary): SessionSummary {
+  return { ...session, turns: session.turns.length ? [{ ...session.turns[0]! }, ...session.turns.slice(1)] : [] }
+}
+
+// The kept slice each handed-out settled session was copied from. Only the copy
+// itself maps: any session rebuilt or respread from it is a different session.
+const settledTemplates = new WeakMap<SessionSummary, SessionSummary>()
+/// The stable slice behind a settled session of this read, which stays the same
+/// object for as long as the source stays settled; undefined for other sessions.
+export function settledTemplate(session: SessionSummary): SessionSummary | undefined {
+  return settledTemplates.get(session)
+}
+function handOutSettled(template: SessionSummary): SessionSummary {
+  const copy = copySettledSession(template)
+  settledTemplates.set(copy, template)
+  return copy
 }
 
 // True when cwd lies below projectPath without crossing into another repository
@@ -212,13 +289,24 @@ function splitTurnsByProject(turns: ClassifiedTurn[], projectOf: (call: ParsedAp
 // In both cases the grouping key comes from the Cowork space name resolved in
 // claude.ts::discoverSessions().
 function isCoworkSession(cwd: string, filePath: string): boolean {
-  const resolvedCwd = resolve(cwd)
-  const resolvedFilePath = resolve(filePath)
-  return getDesktopSessionsDirs().some(base => {
-    const resolvedBase = resolve(base)
-    const inBase = (p: string) => p.startsWith(resolvedBase + sep) || p.startsWith(resolvedBase + '/')
-    return inBase(resolvedCwd) || inBase(resolvedFilePath)
-  })
+  const dirs = getDesktopSessionsDirs()
+  const key = `${process.cwd()}\0${dirs.join('\0')}`
+  if (desktopSessions?.key !== key) desktopSessions = { key, bases: dirs.map(base => resolve(base)), inside: new Map() }
+  return inDesktopSessions(desktopSessions, cwd) || inDesktopSessions(desktopSessions, filePath)
+}
+
+// Whether a path lies inside a desktop sessions directory, remembered per path
+// for the current directory list and process cwd (resolve reads both).
+type DesktopSessions = { key: string; bases: string[]; inside: Map<string, boolean> }
+let desktopSessions: DesktopSessions | undefined
+function inDesktopSessions(state: DesktopSessions, path: string): boolean {
+  let inside = state.inside.get(path)
+  if (inside === undefined) {
+    const resolved = resolve(path)
+    inside = state.bases.some(base => resolved.startsWith(base + sep) || resolved.startsWith(base + '/'))
+    state.inside.set(path, inside)
+  }
+  return inside
 }
 
 // Memoizes resolveCanonicalProjectPath: every ParsedProviderCall with a
@@ -288,6 +376,10 @@ async function resolveCanonicalProjectPathUncached(cwd: string): Promise<{ path:
 }
 
 const LARGE_JSONL_LINE_BYTES = 32 * 1024
+// Source bytes of worker parses that may run ahead of the install order. A parse
+// result is a few percent of its file, so this keeps the results waiting to be
+// installed to a few hundred MB.
+const CLAUDE_MAX_HELD_SOURCE_BYTES = 4 * 1024 * 1024 * 1024
 
 // `toolResults`, when given, receives a large user line as collectToolResultMeta
 // needs it: its tool_result blocks and the few result fields it reads.
@@ -779,7 +871,7 @@ function largeContentOutputChars(source: JsonSource, contentBounds: JsonValueBou
   return chars
 }
 
-function parseLargeJsonl(line: string | Buffer, toolResults: { entry?: JournalEntry } | undefined): JournalEntry | null {
+export function parseLargeJsonl(line: string | Buffer, toolResults: { entry?: JournalEntry } | undefined): JournalEntry | null {
   const source = createJsonSource(line)
   const rootStart = skipJsonWhitespace(source, 0)
   const rootEnd = findJsonContainerEnd(source, rootStart, 0x7b, 0x7d)
@@ -922,33 +1014,29 @@ function findJsonValueBoundsString(source: string, start: number, limit = source
   return { start: i, end, kind: 'scalar' }
 }
 
-function findJsonStringEndBuffer(source: Buffer, start: number, limit = source.length): number {
-  for (let i = start + 1; i < limit; i++) {
-    const ch = source[i]
-    if (ch === 0x5c) {
-      i++
-      continue
-    }
-    if (ch === 0x22) return i
+// A quote ends the string unless an odd run of backslashes precedes it, so the
+// scan jumps from quote to quote with the native indexOf instead of stepping
+// through every byte of a long value.
+export function findJsonStringEndBuffer(source: Buffer, start: number, limit = source.length): number {
+  let from = start + 1
+  while (from < limit) {
+    const quote = source.indexOf(0x22, from)
+    if (quote === -1 || quote >= limit) return -1
+    let b = quote - 1
+    while (b > start && source[b] === 0x5c) b--
+    if ((quote - 1 - b) % 2 === 0) return quote
+    from = quote + 1
   }
   return -1
 }
 
-function findJsonContainerEndBuffer(source: Buffer, start: number, open: number, close: number, limit = source.length): number {
+export function findJsonContainerEndBuffer(source: Buffer, start: number, open: number, close: number, limit = source.length): number {
   let depth = 0
-  let inString = false
   for (let i = start; i < limit; i++) {
     const ch = source[i]
-    if (inString) {
-      if (ch === 0x5c) {
-        i++
-      } else if (ch === 0x22) {
-        inString = false
-      }
-      continue
-    }
     if (ch === 0x22) {
-      inString = true
+      i = findJsonStringEndBuffer(source, i, limit)
+      if (i === -1) return -1
     } else if (ch === open) {
       depth++
     } else if (ch === close) {
@@ -1175,6 +1263,18 @@ export function shouldSkipLine(line: string, threshold: string): boolean {
   return ts < threshold
 }
 
+// Claude Code's record of each raw API request, often a third of a log's bytes.
+// No reader acts on these kinds: by type only user, assistant, attachment and
+// pr-link lines count, and these lines never carry the fields read from any
+// line (cwd, attachment, isSidechain, toolUseResult). Claude Code writes a
+// line's own type as its first key, so only that exact start is skipped; an
+// assistant line's first "type" belongs to its inner message and is not one.
+const API_REQUEST_LINE_STARTS = ['{"type":"api-request",', '{"type":"api-request-blob",', '{"type":"api-request-shape",']
+
+export function isApiRequestLine(head: string): boolean {
+  return API_REQUEST_LINE_STARTS.some(start => head.startsWith(start))
+}
+
 const USER_TEXT_CAP = 2000
 // A notebook edit names its file `notebook_path`.
 const FILE_PATH_KEYS = ['file_path', 'notebook_path'] as const
@@ -1351,6 +1451,7 @@ export function compactEntry(raw: JournalEntry): JournalEntry {
     content: compactContent,
     ...(msg.id ? { id: msg.id } : {}),
     ...(estimatedOutputChars !== undefined ? { estimatedOutputChars } : {}),
+    ...(Array.isArray(msg.pinnedBashCommands) ? { pinnedBashCommands: msg.pinnedBashCommands } : {}),
   }
 
   return entry
@@ -1388,8 +1489,13 @@ function extractSubagentTypes(content: ContentBlock[]): string[] {
     .filter(name => name.length > 0)
 }
 
-function extractCoreTools(tools: string[]): string[] {
+export function extractCoreTools(tools: string[]): string[] {
   return tools.filter(t => !t.startsWith('mcp__'))
+}
+
+export function bashCommandsOfEntry(entry: unknown): string[] {
+  const message = (entry as JournalEntry | undefined)?.message as AssistantMessageContent | undefined
+  return message ? extractBashCommandsFromContent(normalizeContentBlocks(message.content)) : []
 }
 
 function extractBashCommandsFromContent(content: ContentBlock[]): string[] {
@@ -1414,7 +1520,7 @@ function getUserMessageText(entry: JournalEntry): string {
   return ''
 }
 
-function getMessageId(entry: JournalEntry): string | null {
+export function getMessageId(entry: JournalEntry): string | null {
   if (entry.type !== 'assistant') return null
   const msg = entry.message as AssistantMessageContent | undefined
   return msg?.id ?? null
@@ -1685,7 +1791,7 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
     'claude',
   )
 
-  const bashCmds = extractBashCommandsFromContent(contentBlocks)
+  const bashCmds = msg.pinnedBashCommands ?? extractBashCommandsFromContent(contentBlocks)
 
   // Subagent-spawn `tool_use` ids in this message (`Agent`/`Task` blocks). Kept so
   // groupIntoTurns can attach them to the turn and by-PR attribution can fold each
@@ -1707,6 +1813,9 @@ export function parseApiCall(entry: JournalEntry, toolResultMeta?: Map<string, T
         if (commits) call.commits = commits
         if (printed && runsGitCommit(call.command)) call.printed = printed
       }
+      // An archive copy of a redacted command: the reading taken before redaction.
+      const readShaped = (b as { readShaped?: unknown }).readShaped
+      if (typeof readShaped === 'boolean') call.readShaped = readShaped
       return [call]
     })
 
@@ -1895,29 +2004,41 @@ function withEarlierToolUses(entries: JournalEntry[], idxs: number[]): Assistant
   return { ...last, content: [...missing, ...lastContent] }
 }
 
-export function groupIntoTurns(entries: JournalEntry[], seenMsgIds: Set<string>, toolResultMeta?: Map<string, ToolResultMeta>): ParsedTurn[] {
+export function claudePrompt(entry: JournalEntry): string | undefined {
+  if (entry.type === 'attachment') return queuedHumanPromptText(entry)
+  if (entry.type !== 'user') return
+  const text = getUserMessageText(entry)
+  return text.trim() ? text : undefined
+}
+
+export type TurnContinuation = { current?: ParsedTurn }
+
+export function groupIntoTurns(
+  entries: JournalEntry[], seenMsgIds: Set<string>, toolResultMeta?: Map<string, ToolResultMeta>, continuation?: TurnContinuation,
+): ParsedTurn[] {
+  const seed = continuation?.current
   const turns: ParsedTurn[] = []
-  let currentUserMessage = ''
-  let currentCalls: ParsedApiCall[] = []
-  let currentTimestamp = ''
-  let currentSessionId = ''
+  let currentUserMessage = seed?.userMessage ?? ''
+  let currentCalls: ParsedApiCall[] = seed?.assistantCalls.slice() ?? []
+  let currentTimestamp = seed?.timestamp ?? ''
+  let currentSessionId = seed?.sessionId ?? ''
   // Git branch of the turn currently being accumulated. Captured at turn start
   // from the user entry (gitBranch is on every user/assistant entry); a
   // continuation turn with no leading user text falls back to its first call.
-  let currentBranch: string | undefined
+  let currentBranch = seed?.gitBranch
   // GitHub PR URLs referenced within the turn currently being accumulated. A
   // `pr-link` entry is emitted after the assistant creates/references a PR, so it
   // lands inside the same turn (before the next user message) and attaches here.
-  let currentPrRefs: string[] = []
+  let currentPrRefs = seed?.prRefs?.slice() ?? []
   // Subagent-spawn `tool_use` ids emitted within the current turn (deduped),
   // carried from each call's `spawnToolUseIds`.
-  let currentSpawnIds: string[] = []
+  let currentSpawnIds = seed?.spawnToolUseIds?.slice() ?? []
 
   const pushCurrentTurn = (): void => {
     // Report turns only when they contain assistant API usage. An ordinary
     // user-only entry and a queued prompt with no response are omitted alike.
-    if (currentCalls.length === 0) return
-    turns.push({
+    if (!continuation && currentCalls.length === 0) return
+    const turn = {
       userMessage: currentUserMessage,
       assistantCalls: currentCalls,
       timestamp: currentTimestamp,
@@ -1925,35 +2046,23 @@ export function groupIntoTurns(entries: JournalEntry[], seenMsgIds: Set<string>,
       ...(currentBranch ? { gitBranch: currentBranch } : {}),
       ...(currentPrRefs.length > 0 ? { prRefs: [...currentPrRefs].sort() } : {}),
       ...(currentSpawnIds.length > 0 ? { spawnToolUseIds: currentSpawnIds } : {}),
-    })
+    }
+    if (continuation) continuation.current = turn
+    if (currentCalls.length) turns.push(turn)
   }
 
   for (const entry of entries) {
     const entryBranch = typeof entry.gitBranch === 'string' && entry.gitBranch ? entry.gitBranch : undefined
-    if (entry.type === 'user') {
-      const text = getUserMessageText(entry)
-      if (text.trim()) {
-        pushCurrentTurn()
-        currentUserMessage = text
-        currentCalls = []
-        currentTimestamp = entry.timestamp ?? ''
-        currentSessionId = entry.sessionId ?? ''
-        currentBranch = entryBranch
-        currentPrRefs = extractPrUrlsFromText(text)
-        currentSpawnIds = []
-      }
-    } else if (entry.type === 'attachment') {
-      const queuedPrompt = queuedHumanPromptText(entry)
-      if (queuedPrompt) {
-        pushCurrentTurn()
-        currentUserMessage = queuedPrompt
-        currentCalls = []
-        currentTimestamp = entry.timestamp ?? ''
-        currentSessionId = entry.sessionId ?? ''
-        currentBranch = entryBranch
-        currentPrRefs = extractPrUrlsFromText(queuedPrompt)
-        currentSpawnIds = []
-      }
+    const prompt = claudePrompt(entry)
+    if (prompt) {
+      pushCurrentTurn()
+      currentUserMessage = prompt
+      currentCalls = []
+      currentTimestamp = entry.timestamp ?? ''
+      currentSessionId = entry.sessionId ?? ''
+      currentBranch = entryBranch
+      currentPrRefs = extractPrUrlsFromText(prompt)
+      currentSpawnIds = []
     } else if (entry.type === 'assistant') {
       if (entryBranch && !currentBranch) currentBranch = entryBranch
       const msgId = getMessageId(entry)
@@ -2062,7 +2171,7 @@ function extractCanonicalCwd(entries: JournalEntry[]): string | undefined {
   return undefined
 }
 
-function buildSessionSummary(
+export function buildSessionSummary(
   sessionId: string,
   project: string,
   turns: ClassifiedTurn[],
@@ -2275,7 +2384,7 @@ async function parseSessionFile(
     })
     if (turns.length === 0) return null
   }
-  const classified = turns.map(classifyTurn)
+  const classified = turns.map(turn => classifyTurn(turn))
 
   // Inventory is extracted from the full entry stream, not just the
   // turns we kept after date filtering: tool availability is set up
@@ -2336,8 +2445,45 @@ export async function readAgentType(filePath: string): Promise<string | undefine
   return /[\\/]subagents[\\/]workflows[\\/]/.test(filePath) ? 'workflow-subagent' : undefined
 }
 
+type ClaudeProjectFile = { filePath: string; dirName: string; source?: SessionSourceMetadata }
+type ClaudeProjectDir = { path: string; name: string; source?: SessionSourceMetadata }
+
+function claudeProjectDirs(sources: SessionSource[]): ClaudeProjectDir[] {
+  return sources.map(s => ({
+    path: s.path,
+    name: s.project,
+    source: s.sourceId && s.sourceLabel && s.sourcePath && s.sourceKind
+      ? { id: s.sourceId, label: s.sourceLabel, path: s.sourcePath, kind: s.sourceKind }
+      : undefined,
+  }))
+}
+
+async function claudeCachedFile(filePath: string, dirName: string, fingerprint: FileFingerprint, parsed: ClaudeFileParse): Promise<CachedFile> {
+  const cwd = parsed.workingDirectory
+  const trustedCwd = cwd && !isCoworkSession(cwd, filePath) ? cwd : undefined
+  const canonical = trustedCwd ? await resolveCanonicalProjectPath(trustedCwd) : undefined
+  const lineage = claudeLineageForParse(parsed.parentSessionId, parsed.agentSpawnLinks)
+  return {
+    fingerprint,
+    lastCompleteLineOffset: parsed.lastCompleteLineOffset,
+    canonicalCwd: canonical?.path,
+    ...(trustedCwd ? { workingDirectory: trustedCwd } : {}),
+    canonicalProjectName: canonical?.isWorktree ? projectNameFromPath(canonical.path, dirName) : undefined,
+    mcpInventory: parsed.mcpInventory,
+    turns: parsed.turns,
+    agentType: parsed.agentType,
+    ...(parsed.title ? { title: parsed.title } : {}),
+    ...(parsed.prLinks?.length ? { prLinks: parsed.prLinks } : {}),
+    ...(parsed.isSidechain ? { isSidechain: true } : {}),
+    ...(parsed.parentSessionId ? { parentSessionId: parsed.parentSessionId } : {}),
+    ...(Object.keys(parsed.agentSpawnLinks ?? {}).length > 0 ? { agentSpawnLinks: parsed.agentSpawnLinks } : {}),
+    ...(parsed.ambiguousSpawnAgentIds?.length ? { ambiguousSpawnAgentIds: parsed.ambiguousSpawnAgentIds } : {}),
+    ...(lineage ? { lineage } : {}),
+  }
+}
+
 async function scanProjectDirs(
-  dirs: Array<{ path: string; name: string; source?: SessionSourceMetadata }>,
+  dirs: ClaudeProjectDir[],
   seenMsgIds: Set<string>,
   diskCache: SessionCache,
   dateRange?: DateRange,
@@ -2372,7 +2518,7 @@ async function scanProjectDirs(
     await discoverProgress.tick(dirsDone)
     return jsonlFiles
   })
-  const discovered: Array<{ filePath: string; dirName: string; source?: SessionSourceMetadata }> = []
+  const discovered: ClaudeProjectFile[] = []
   for (let i = 0; i < dirs.length; i++) {
     const { name: dirName, source } = dirs[i]!
     for (const filePath of walked[i]!) discovered.push({ filePath, dirName, source })
@@ -2490,7 +2636,8 @@ async function scanProjectDirs(
 
   // Only whole-file re-parses go off-thread. Appends are the warm path: they read
   // a few KB past the cached offset, so a thread hop would cost more than it saves.
-  const fullReparsePaths = changedFiles.filter(f => !f.append).map(f => f.filePath)
+  const fullReparses = changedFiles.filter(f => !f.append)
+  const fullReparsePaths = fullReparses.map(f => f.filePath)
   const pendingBytes = changedFiles.reduce((n, f) => f.append ? n : n + f.info.fp.sizeBytes, 0)
   const decision = decideParseWorkers({ files: fullReparsePaths.length, bytes: pendingBytes })
   if (process.env['CODEBURN_VERBOSE'] === '1') {
@@ -2507,7 +2654,10 @@ async function scanProjectDirs(
     }
   }
   const offThread = pool
-    ? parseFilesInOrder<ClaudeWorkerParse>(pool, fullReparsePaths.map(filePath => ({ kind: 'claude', filePath })))
+    ? parseFilesInOrder<ClaudeWorkerParse>(pool, fullReparsePaths.map(filePath => ({ kind: 'claude', filePath })), {
+      sizes: fullReparses.map(f => f.info.fp.sizeBytes),
+      maxHeldBytes: CLAUDE_MAX_HELD_SOURCE_BYTES,
+    })
     : null
   // Files whose worker result had to be thrown away because an earlier file had
   // already claimed one of its message ids. Expected to stay near zero; a large
@@ -2515,34 +2665,10 @@ async function scanProjectDirs(
   // double work.
   let workerDiscards = 0
 
-  const installClaudeFile = async (filePath: string, info: FileInfo, parsed: ClaudeFileParse): Promise<void> => {
-    const cwd = parsed.workingDirectory
-    const trustedCwd = cwd && !isCoworkSession(cwd, filePath) ? cwd : undefined
-    const canonical = trustedCwd ? await resolveCanonicalProjectPath(trustedCwd) : undefined
-    const lineage = claudeLineageForParse(parsed.parentSessionId, parsed.agentSpawnLinks)
-    section.files[filePath] = {
-      fingerprint: info.fp,
-      lastCompleteLineOffset: parsed.lastCompleteLineOffset,
-      canonicalCwd: canonical?.path,
-      ...(trustedCwd ? { workingDirectory: trustedCwd } : {}),
-      canonicalProjectName: canonical?.isWorktree ? projectNameFromPath(canonical.path, info.dirName) : undefined,
-      mcpInventory: parsed.mcpInventory,
-      turns: parsed.turns,
-      agentType: parsed.agentType,
-      ...(parsed.title ? { title: parsed.title } : {}),
-      ...(parsed.prLinks?.length ? { prLinks: parsed.prLinks } : {}),
-      ...(parsed.isSidechain ? { isSidechain: true } : {}),
-      ...(parsed.parentSessionId ? { parentSessionId: parsed.parentSessionId } : {}),
-      ...(Object.keys(parsed.agentSpawnLinks ?? {}).length > 0 ? { agentSpawnLinks: parsed.agentSpawnLinks } : {}),
-      ...(parsed.ambiguousSpawnAgentIds?.length ? { ambiguousSpawnAgentIds: parsed.ambiguousSpawnAgentIds } : {}),
-      ...(lineage ? { lineage } : {}),
-    }
-    markCacheDirty(diskCache, 'claude', filePath)
-  }
-
   try {
     for (const { filePath, info, append } of changedFiles) {
       filesParsedFromSource++
+      if (noteOldParse() && archiveReads.getStore()) throw new ArchiveDeclined('old-parse')
       // Marked here, not after the re-parse: an unreadable file `continue`s out
       // below, and the deletion would otherwise live only in memory.
       if (!append) noteCacheReplacement(diskCache, 'claude', filePath, section.files[filePath])
@@ -2721,7 +2847,8 @@ async function scanProjectDirs(
         if (parsed === undefined) parsed = await parseClaudeFileFull(filePath, seenMsgIds)
         if (!parsed) { filesDone++; await parseProgress.tick(filesDone); continue }
 
-        await installClaudeFile(filePath, info, parsed)
+        section.files[filePath] = await claudeCachedFile(filePath, info.dirName, info.fp, parsed)
+        markCacheDirty(diskCache, 'claude', filePath)
       } catch (err) {
         // A single malformed Claude session file must not abort the whole run — that
         // would empty the daily-cache backfill and wipe the trend/history (issue #441,
@@ -2774,27 +2901,84 @@ async function scanProjectDirs(
     }
   }
 
-  const projectMap = new Map<string, { project: string; projectPath: string; sessions: SessionSummary[]; anchors: SessionSummary[]; dirNames: Set<string> }>()
-
   const allFiles = [
     ...unchangedFiles.map(f => ({ filePath: f.filePath, dirName: f.dirName, source: f.source })),
     ...changedFiles.map(f => ({ filePath: f.filePath, dirName: f.info.dirName, source: f.info.source })),
   ]
+  // A shared project takes the name of the first file that reaches it, so group in
+  // discovery order rather than by which files changed since the last parse.
+  const rank = new Map(discovered.map(({ filePath }, i) => [filePath, i]))
+  allFiles.sort((a, b) => (rank.get(a.filePath) ?? rank.size) - (rank.get(b.filePath) ?? rank.size))
+  return groupClaudeProjects(allFiles, section, allDiscoveredFiles, dateRange)
+}
+
+export type ClaudeCarry = {
+  branch?: string
+  cwd?: string
+  prRefs?: string[]
+  spawnPrSets?: Record<string, string[]>
+  everHadBranch?: boolean
+}
+
+export async function archiveSourceProjects(
+  filePath: string, dirName: string, parsed: ClaudeFileParse, derived: Map<CachedTurn, ClassifiedTurn>, carry?: ClaudeCarry,
+) {
+  const section = getOrCreateProviderSection(emptyCache(), 'claude')
+  section.files[filePath] = await claudeCachedFile(filePath, dirName,
+    { dev: 0, ino: 0, sizeBytes: parsed.lastCompleteLineOffset, mtimeMs: 0 }, parsed)
+  return groupClaudeProjects([{ filePath, dirName }], section, new Set([filePath]), undefined, derived, carry && new Map([[filePath, carry]]))
+}
+
+async function groupClaudeProjects(
+  allFiles: ClaudeProjectFile[],
+  section: ProviderSection,
+  allDiscoveredFiles: Set<string>,
+  dateRange?: DateRange,
+  derived?: Map<CachedTurn, ClassifiedTurn>,
+  context?: Map<string, ClaudeCarry>,
+  prebuilt?: Map<string, SessionRun[]>,
+  settled?: SettledMemo,
+): Promise<ProjectSummary[]> {
+  const projectMap = new Map<string, { project: string; projectPath: string; sessions: SessionSummary[]; anchors: SessionSummary[]; dirNames: Set<string> }>()
+  const add = (project: CallProject, session: SessionSummary, anchor: boolean, own: boolean, dirName: string): void => {
+    const existing = projectMap.get(project.key)
+    // An anchor (no in-range spend) goes into a separate bucket, never `sessions`.
+    const target = existing ?? { project: project.name, projectPath: project.path, sessions: [], anchors: [], dirNames: new Set<string>() }
+    if (anchor) target.anchors.push(session)
+    else target.sessions.push(session)
+    // Only the transcript's own directory may later absorb its slug-keyed rows.
+    if (own) target.dirNames.add(dirName)
+    if (!existing) projectMap.set(project.key, target)
+  }
 
   for (const { filePath, dirName, source } of allFiles) {
+    const hit = settled?.hits.get(filePath)
+    if (hit) {
+      // A slice outside the source's own folder takes the name of the project already holding that folder.
+      const moved = hit.slices.some(slice => !slice.own && (projectMap.get(slice.project.key)?.project ?? slice.resolved) !== slice.project.name)
+      if (moved) throw settledNameMoved
+      for (const slice of hit.slices) add(slice.project, handOutSettled(slice.session), slice.anchor, slice.own, dirName)
+      continue
+    }
+    const key = settled?.keyOf(filePath)
+    const recorded: SettledSlice[] | undefined = key ? [] : undefined
+    let inputs: Omit<SettledFile, 'key' | 'slices'> | undefined
+    const one = async (): Promise<void> => {
     const cachedFile = section.files[filePath]
-    if (!cachedFile || cachedFile.turns.length === 0) continue
+    const carry = context?.get(filePath)
+    const pre = prebuilt?.get(filePath)
+    if (!cachedFile || (!cachedFile.turns.length && !carry?.spawnPrSets && !pre)) return
 
     // Carry the git branch forward BEFORE the date filter below: the cache
     // stores a turn's branch only when it changes, so resolving here (over the
     // full ordered turn list) means a later date slice can drop the anchor turn
     // without the surviving turns losing their branch.
-    let carriedBranch: string | undefined
+    let carriedBranch = carry?.branch
     // The PR set active going into the report range: carried across the FULL turn
     // list, frozen the moment the first in-range turn is reached. Lets per-turn PR
     // attribution seed from a reference made before the window (see
     // attributeSessionPrSpend); the branch carry above solves the same problem.
-    let carriedPrRefs: string[] | undefined
+    let carriedPrRefs = carry?.prRefs
     let prRefsAtRangeStart: string[] | undefined
     let frozePrRefs = !dateRange
     // The keep/drop decision is taken on the RAW turn, before classifying it:
@@ -2805,7 +2989,7 @@ async function scanProjectDirs(
     const classifiedTurns: ClassifiedTurn[] = []
     // Each call's own cwd, carried forward over the full turn list like the
     // branch (the cache stores it only when it changes).
-    let carriedCwd = cachedFile.workingDirectory
+    let carriedCwd = carry?.cwd ?? cachedFile.workingDirectory
     const callCwds = new Map<ParsedApiCall, string>()
     for (const turn of cachedFile.turns) {
       if (turn.gitBranch) carriedBranch = turn.gitBranch
@@ -2819,7 +3003,7 @@ async function scanProjectDirs(
       }
       if (turn.prRefs?.length) carriedPrRefs = turn.prRefs
       if (dateRange && !callsInRange(turn.calls, dateRange)) continue
-      const classified = cachedTurnToClassified(turn, carriedBranch)
+      const classified = derived?.get(turn) ?? cachedTurnToClassified(turn, carriedBranch)
       if (cachedFile.canonicalCwd) {
         classified.assistantCalls.forEach((call, i) => {
           const cwd = turnCwds[i]
@@ -2835,13 +3019,13 @@ async function scanProjectDirs(
     // Captured from the FULL turn list, which the date slice above can strip of
     // the turn a branch was first seen on. Lets the by-branch report keep this
     // session's in-range unbranched spend as `null` instead of discarding it.
-    const everHadBranch = carriedBranch !== undefined
+    const everHadBranch = !!carry?.everHadBranch || carriedBranch !== undefined
 
     // Built from the FULL (pre-slice) turn list: each subagent-spawn tool_use id ->
     // the PR set active at the turn that emitted it. Lets a subagent fold into the
     // right PR even when its launching turn is later sliced out of range. Only for
     // sessions that both spawned subagents and referenced a PR.
-    const spawnPrSets = cachedFile.prLinks?.length ? buildSpawnPrSets(cachedFile.turns) : {}
+    const spawnPrSets = cachedFile.prLinks?.length ? { ...carry?.spawnPrSets, ...buildSpawnPrSets(cachedFile.turns) } : {}
 
     // A PR-linked parent that spawned subagents is kept even when its OWN turns all
     // fall out of range, as a 0-cost fold ANCHOR: an in-range child (an async agent
@@ -2850,8 +3034,8 @@ async function scanProjectDirs(
     // and is stored OUTSIDE `sessions` (see subagentAnchors) so it never
     // contaminates session counts, averages, or any other per-session report.
     const isSpawnAnchor = Object.keys(spawnPrSets).length > 0 && cachedFile.isSidechain !== true
-    const anchorOnly = classifiedTurns.length === 0 && isSpawnAnchor
-    if (classifiedTurns.length === 0 && !isSpawnAnchor) continue
+    const anchorOnly = classifiedTurns.length === 0 && isSpawnAnchor && !pre
+    if (classifiedTurns.length === 0 && !isSpawnAnchor && !pre) return
 
     const sessionId = basename(filePath, '.jsonl')
     const projectPath = cachedFile.canonicalCwd ?? claudeSlugFallbackPath(dirName)
@@ -2897,36 +3081,44 @@ async function scanProjectDirs(
       if (cachedFile.lineage) session.lineage = cachedFile.lineage
       return session
     }
-    const addToProject = (project: CallProject, session: SessionSummary, anchor: boolean): void => {
-      const existing = projectMap.get(project.key)
-      // An anchor (no in-range spend) goes into a separate bucket, never `sessions`.
-      const target = existing ?? { project: project.name, projectPath: project.path, sessions: [], anchors: [], dirNames: new Set<string>() }
-      if (anchor) target.anchors.push(session)
-      else target.sessions.push(session)
-      // Only the transcript's own directory may later absorb its slug-keyed rows.
-      if (project.key === projectKey) target.dirNames.add(dirName)
-      if (!existing) projectMap.set(project.key, target)
+    const addToProject = (project: CallProject, session: SessionSummary, anchor: boolean, resolved = project.name): void => {
+      const own = project.key === projectKey
+      if (recorded) {
+        const template = copySettledSession(session)
+        settledTemplates.set(session, template)
+        recorded.push({ project: { key: project.key, path: project.path, name: project.name }, resolved, session: template, anchor, own })
+      }
+      add(project, session, anchor, own, dirName)
     }
 
-    // A session that moved folders splits per call: each call goes to the
-    // project of its own cwd, and every slice keeps the session's metadata.
-    const callProjects = new Map<string, CallProject>()
-    for (const cwd of new Set(callCwds.values())) {
-      const resolved = await resolveClaudeCallProject(cwd, filePath)
-      callProjects.set(cwd, resolved && resolved.key !== projectKey ? resolved : fileProject)
-    }
-    // A subfolder of a folder this session worked in joins that folder's
-    // project (the outermost one), so `cd app` inside a repo is not a move.
-    const roots = [...new Map([fileProject, ...callProjects.values()].map(p => [p.key, p])).values()]
-      .sort((a, b) => a.path.length - b.path.length)
-    for (const [cwd, project] of callProjects) {
-      if (project === fileProject) continue
-      for (const root of roots) {
-        if (await insideProjectTree(root.path, cwd)) {
-          callProjects.set(cwd, root)
-          break
-        }
+    const cwds = [...new Set(!pre ? callCwds.values() : cachedFile.canonicalCwd ? pre.flatMap(run => run.cwd ? [run.cwd] : []) : [])]
+    const cowork = cwds.map(cwd => isCoworkSession(cwd, filePath))
+    const callProjects = await assignFolders(filePath, fileProject, cwds, cowork)
+    if (recorded) inputs = { wd: cachedFile.workingDirectory, cwds, cowork, folders: folderSignature(fileProject, callProjects) }
+    if (pre) {
+      const byKey = new Map<string, { project: CallProject; runs: SessionRun[] }>()
+      for (const run of [...pre].sort((a, b) => a.first - b.first)) {
+        const project = (run.cwd && callProjects.get(run.cwd)) || fileProject
+        const group = byKey.get(project.key) ?? { project, runs: [] }
+        group.runs.push(run)
+        byKey.set(project.key, group)
       }
+      const slices = [...byKey.values()].map(({ project, runs }) => {
+        const name = project.key === projectKey ? projectName : projectMap.get(project.key)?.project ?? project.name
+        const merged = mergedRuns.get(pre) ?? new Map<string, ReturnType<typeof mergeParts>>()
+        mergedRuns.set(pre, merged)
+        const key = `${project.key}\u0000${runs.map(run => run.first).join(',')}`
+        const summed = merged.get(key) ?? mergeParts(runs)
+        merged.set(key, summed)
+        const session = decorate({ ...summed!, sessionId, project: name, mcpInventory: mcpInv, source, turns: [] })
+        return { project: { ...project, name }, session, resolved: project.name }
+      })
+      const primary = slices.reduce((best, slice) => slice.session.totalCostUSD > best.session.totalCostUSD ? slice : best)
+      for (const { project, session, resolved } of slices) {
+        if (slices.length > 1) session.projectSplit = { primaryProject: primary.project.name, primaryProjectPath: primary.project.path, primary: session === primary.session }
+        if (session.apiCalls > 0) addToProject(project, session, false, resolved)
+      }
+      return
     }
     const groups = [...callProjects.values()].some(p => p !== fileProject)
       ? splitTurnsByProject(classifiedTurns, call => {
@@ -2938,20 +3130,23 @@ async function scanProjectDirs(
       const only = groups[0]!
       const name = only === fileProject || only.key === projectKey ? projectName : projectMap.get(only.key)?.project ?? only.name
       const session = decorate(buildSessionSummary(sessionId, name, classifiedTurns, mcpInv, source))
-      if (session.apiCalls > 0 || anchorOnly) addToProject({ ...only, name }, session, anchorOnly)
-      continue
+      if (session.apiCalls > 0 || anchorOnly) addToProject({ ...only, name }, session, anchorOnly, only.name)
+      return
     }
     const slices = groups.map(group => {
       const name = group.key === projectKey ? projectName : projectMap.get(group.key)?.project ?? group.name
-      return { project: { ...group, name }, session: decorate(buildSessionSummary(sessionId, name, group.turns, mcpInv, source)) }
+      return { project: { ...group, name }, session: decorate(buildSessionSummary(sessionId, name, group.turns, mcpInv, source)), resolved: group.name }
     })
     // Primary = the slice holding the most cost, so the session row sits where
     // the money went and a late `cd` cannot move it. Ties keep the earlier slice.
     const primary = slices.reduce((best, slice) => slice.session.totalCostUSD > best.session.totalCostUSD ? slice : best)
-    for (const { project, session } of slices) {
+    for (const { project, session, resolved } of slices) {
       session.projectSplit = { primaryProject: primary.project.name, primaryProjectPath: primary.project.path, primary: session === primary.session }
-      if (session.apiCalls > 0) addToProject(project, session, false)
+      if (session.apiCalls > 0) addToProject({ key: project.key, path: project.path, name: project.name }, session, false, resolved)
     }
+    }
+    await one()
+    if (recorded && inputs && key) settled!.record(filePath, { key, ...inputs, slices: recorded })
   }
 
   // Fold slug-keyed entries into cwd-keyed entries
@@ -3115,7 +3310,7 @@ async function canonicalizeProviderCallProject(call: ParsedProviderCall): Promis
   }
 }
 
-function apiCallToCachedCall(call: ParsedApiCall): CachedCall {
+export function apiCallToCachedCall(call: ParsedApiCall): CachedCall {
   return {
     provider: call.provider,
     model: call.model,
@@ -3342,7 +3537,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
 // turns in order carry the last stored value forward and pass it here, so each
 // reconstructed turn regains the "branch active for this turn" the cache elided —
 // and downstream date/day filtering can slice turns without losing the anchor.
-function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string): ClassifiedTurn {
+export function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string, signals?: MessageSignals): ClassifiedTurn {
   const branch = turn.gitBranch ?? resolvedBranch
   const prRefs = turn.prRefs?.length ? turn.prRefs : extractPrUrlsFromText(turn.userMessage)
   const parsed: ParsedTurn = {
@@ -3354,7 +3549,7 @@ function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string): Clas
     ...(prRefs.length ? { prRefs } : {}),
     ...(turn.spawnToolUseIds?.length ? { spawnToolUseIds: turn.spawnToolUseIds } : {}),
   }
-  return classifyTurn(parsed)
+  return classifyTurn(parsed, signals ?? turn.classifierSignals)
 }
 
 // Copilot behavioral-weight assignment + turn folding, applied per session at
@@ -3622,14 +3817,15 @@ function mergeBoundaryCalls(cachedCalls: CachedCall[], newCalls: CachedCall[]): 
   return result
 }
 
-async function parseClaudeEntries(
+export async function parseClaudeEntries(
   filePath: string,
   tracker: { lastCompleteLineOffset: number },
   startByteOffset?: number,
   // Rich-capture collectors, populated from the RAW entry before compaction
   // strips toolUseResult / ai-title / pr-link / isSidechain.
-  collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta },
+  collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta; onLine?: (line: string | Buffer) => void; endByteOffset?: number },
   narrowPrinted = true,
+  skipRequests = true,
 ): Promise<JournalEntry[] | null> {
   const entries: JournalEntry[] = []
   const startOffset = tracker.lastCompleteLineOffset
@@ -3646,12 +3842,22 @@ async function parseClaudeEntries(
     return false
   }
   let hasLines = false
-  for await (const line of readSessionLines(filePath, undefined, {
+  let skippedRequests = false
+  const skipRequest = skipRequests
+    ? (head: string): boolean => {
+      if (!isApiRequestLine(head)) return false
+      skippedRequests = true
+      return true
+    }
+    : undefined
+  for await (const line of readSessionLines(filePath, skipRequest, {
     largeLineAsBuffer: true,
     byteOffsetTracker: tracker,
     ...(startByteOffset !== undefined ? { startByteOffset } : {}),
+    ...(collectors?.endByteOffset !== undefined ? { endByteOffset: collectors.endByteOffset } : {}),
   })) {
     hasLines = true
+    collectors?.onLine?.(line)
     const large: { entry?: JournalEntry } = {}
     const entry = parseJsonlLine(line, large)
     if (!entry) continue
@@ -3677,7 +3883,13 @@ async function parseClaudeEntries(
       for (const key of Object.keys(collectors.sessionMeta)) delete (collectors.sessionMeta as Record<string, unknown>)[key]
       Object.assign(collectors.sessionMeta, emptySessionMeta())
     }
-    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, false)
+    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, false, skipRequests)
+  }
+  // Whether a skipped line would have parsed decides null against an empty
+  // list, so a file with nothing else is read again in full.
+  if (entries.length === 0 && skippedRequests) {
+    tracker.lastCompleteLineOffset = startOffset
+    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, narrowPrinted, false)
   }
   if (!hasLines || entries.length === 0) return null
   return entries
@@ -3732,15 +3944,32 @@ export async function parseClaudeFileFull(
   const sessionMeta = emptySessionMeta()
   const entries = await parseClaudeEntries(filePath, tracker, undefined, { toolResultMeta, sessionMeta })
   if (!entries) return null
+  return finishClaudeFile(filePath, seenMsgIds, tracker.lastCompleteLineOffset, entries, toolResultMeta, sessionMeta)
+}
 
-  const turns = groupIntoTurns(dedupeStreamingMessageIds(entries), seenMsgIds, toolResultMeta)
+export async function finishClaudeFile(
+  filePath: string,
+  seenMsgIds: Set<string>,
+  lastCompleteLineOffset: number,
+  entries: JournalEntry[],
+  toolResultMeta: Map<string, ToolResultMeta>,
+  sessionMeta: SessionMeta,
+): Promise<ClaudeFileParse> {
+  const parsed = projectClaudeFile(seenMsgIds, lastCompleteLineOffset, entries, toolResultMeta, sessionMeta)
+  return { ...parsed, agentType: await readAgentType(filePath) }
+}
+
+export function projectClaudeFile(
+  seenMsgIds: Set<string>, lastCompleteLineOffset: number, entries: JournalEntry[],
+  toolResultMeta: Map<string, ToolResultMeta>, sessionMeta: SessionMeta, continuation?: TurnContinuation,
+): ClaudeFileParse {
+  const turns = groupIntoTurns(dedupeStreamingMessageIds(entries), seenMsgIds, toolResultMeta, continuation)
   const cwd = extractCanonicalCwd(entries)
   return {
-    lastCompleteLineOffset: tracker.lastCompleteLineOffset,
+    lastCompleteLineOffset,
     ...(cwd ? { workingDirectory: cwd } : {}),
     mcpInventory: extractMcpInventory(entries),
     turns: parsedTurnsToCachedTurns(turns),
-    agentType: await readAgentType(filePath),
     ...(sessionMeta.title ? { title: sessionMeta.title } : {}),
     ...(sessionMeta.prLinks.length > 0 ? { prLinks: sessionMeta.prLinks } : {}),
     ...(sessionMeta.isSidechain ? { isSidechain: true } : {}),
@@ -3939,6 +4168,7 @@ function yieldToEventLoop(): Promise<void> {
 let interactiveScanUI = false
 export function setInteractiveScanUI(active = true): void {
   interactiveScanUI = active
+  setNotebookProgressQuiet(active)
 }
 
 export function isInteractiveScanUI(): boolean {
@@ -4145,6 +4375,8 @@ export async function parseProviderSources(
   type SourceInfo = { source: SessionSource; fp: NonNullable<Awaited<ReturnType<typeof fingerprintFile>>> }
   const unchangedSources: Array<{ source: SessionSource; cached: CachedFile }> = []
   const changedSources: SourceInfo[] = []
+  // Sources whose file differs from its entry, apart from those the tool reparses at the same fingerprint.
+  let movedSources = 0
 
   // Same shape as scanProjectDirs: overlap the stat syscalls, then reconcile in
   // discovery order. Network sources on a write run never reach fingerprintFile
@@ -4167,6 +4399,7 @@ export async function parseProviderSources(
   // a full load. An unchanged one only ever contributes its dedup keys.
   const stubs = cacheStubs(diskCache, providerName)
   const stubServed = new Set<string>()
+  const fedSinceMoved = new Set<string>()
   if (stubs?.size && !readOnly) {
     await loadCacheStubs(diskCache, providerName, sources.flatMap((s, i) => {
       const stub = stubs.get(s.path)
@@ -4224,6 +4457,18 @@ export async function parseProviderSources(
     const cached = section.files[source.path]
     const stub = cached ? undefined : stubs?.get(source.path)
     const action = reconcileFile(fp, cached ?? stub)
+    // Notebook-only: a source the old way always parses again (an empty conversation, a transcript enriched from
+    // a database) is served from the notebook's stored entry, which the last step's feed parsed the old way; an
+    // old-parse decline would repeat forever, as the step stores the same entry.
+    const notebookServed = archiveOnly() && archiveReads.getStore()?.toolSections.get(providerName) === diskCache
+    // Notebook-only: a log that moved since this answer's own step fed the tool (a session still writing) is answered
+    // as that step stored it, a moment into this answer, as the Claude read stops at the bytes it stat'ed. A log new
+    // since that step is left out as the old way, reading at that moment, would have.
+    if (notebookServed && action.action !== 'unchanged' && !(stub && !cached) && fedThisAnswer(providerName)) {
+      if (cached) unchangedSources.push({ source, cached })
+      fedSinceMoved.add(source.path)
+      continue
+    }
     // A cached parse failure at this same fingerprint stays skipped — don't
     // re-read a file that already threw and hasn't changed. It re-parses only
     // when the file changes (then `reconcileFile` reports non-'unchanged').
@@ -4234,15 +4479,45 @@ export async function parseProviderSources(
       stubServed.add(source.path)
     } else if (cached && (readOnly || (action.action === 'unchanged' && (cached.failed
       ? Date.now() - Date.parse(cached.failedAt ?? '') < FAILED_SOURCE_RETRY_MS
-      : !cachedFileNeedsProviderReparse(providerName, source.path, cached))))) {
+      : notebookServed || !cachedFileNeedsProviderReparse(providerName, source.path, cached))))) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
       unchangedSources.push({ source, cached })
     } else if (!readOnly) {
       changedSources.push({ source, fp })
+      if (!cached || action.action !== 'unchanged') movedSources++
     } else {
       // Read-only with no cache entry at all — see scanProjectDirs.
       readOnlyServedStale = true
     }
+  }
+
+  // A tool served from the archive answers only while every source is as the archive stored it,
+  // and a memoized answer only while each stays as read. A source the tool always reparses
+  // (Antigravity's statusline events, a conversation that parsed empty) is read again, as the old path does.
+  const archived = archiveReads.getStore()
+  if (archived?.toolSections.get(providerName) === diskCache) {
+    if (movedSources) throw new ArchiveDeclined('source-changed', providerName)
+    const same = (a: FileFingerprint | null | undefined, b: FileFingerprint) =>
+      !!a && a.dev === b.dev && a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.sizeBytes === b.sizeBytes
+    for (const [i, source] of sources.entries()) {
+      // Answered as the step stored it: a remembered answer holds for no stat the log can have.
+      if (fedSinceMoved.has(source.path)) {
+        for (const path of fingerprintParts(source.path)) archived.tails.set(path, NO_TAIL)
+        continue
+      }
+      // Each file the source's fingerprint reads, as a plain stat: a composite fingerprint (a database
+      // and its WAL, a Cline task's two files) never equals one file's stat.
+      const tails = fingerprintParts(source.path).map(path => [path, fileTail(path)] as const)
+      const fp = sourceFingerprints[i]
+      // The checks are taken after the fingerprint the read used: a source that moved in between declines,
+      // so no remembered answer holds one the read never saw.
+      if (fp && !(tails.length === 1 && tails[0]![0] === source.path && same(tails[0]![1], fp)) && !same(await fingerprintFile(source.path), fp)) {
+        throw new ArchiveDeclined('source-changed', providerName)
+      }
+      for (const [path, tail] of tails) archived.tails.set(path, tail)
+    }
+    // The Cursor import replaces these tools' calls when a read serves them, so an answer holds only while it stays as read.
+    if (replacedProviders().includes(providerName)) archived.tails.set(cursorImportPath(), fileTail(cursorImportPath()))
   }
 
   const wslHomesForOrphans = refreshWslHomesForOrphans(Object.keys(section.files), allDiscoveredFiles)
@@ -4370,6 +4645,7 @@ export async function parseProviderSources(
         }
       }
       filesParsedFromSource++
+      if (noteOldParse() && archiveReads.getStore()) throw new ArchiveDeclined('old-parse')
 
       // Clear stale entry before parse — but only once per path so that
       // multiple sources mapping to the same file path can merge their turns.
@@ -5585,7 +5861,20 @@ export function setSweepWatchSource(source: SweepWatchSource | null): void {
   sweepDirMemo = new Map()
   sweepFpMemo = new Map()
   sweepClockMark = null
+  archiveSweep = null
 }
+
+// The archive read's whole sweep, held for the next read. `at` is when it began,
+// `oldest` when the oldest listing or stat in it was taken: entries carried over
+// by an incremental sweep keep their age, so nothing outlives the reuse cap.
+type ArchiveSweep = {
+  at: number
+  oldest: number
+  discovery: Awaited<ReturnType<typeof discoverAllSessionsWithFailures>>
+  listings: Map<string, string[]>
+  stats: Map<string, FileFingerprint>
+}
+let archiveSweep: ArchiveSweep | null = null
 
 type SweepGate = { minAt: number; changed: Set<string>; touched: Set<string>; roots: readonly string[] }
 
@@ -5606,6 +5895,7 @@ function openSweepGate(): SweepGate | null {
     // visible once — so drop it all rather than let the next gate bless it.
     sweepDirMemo.clear()
     sweepFpMemo.clear()
+    archiveSweep = null
     return null
   }
   if (!src || !src.healthy()) return null
@@ -5968,9 +6258,12 @@ export function mergeProjectSplits(projects: ProjectSummary[]): ProjectSummary[]
     const base = slices.find(s => s.projectSplit!.primary) ?? slices[0]!
     const turns = slices.flatMap(s => s.turns)
       .sort((a, b) => turnStart(a) - turnStart(b) || Number(!!a.projectContinuation) - Number(!!b.projectContinuation))
-    const session = buildSessionSummary(base.sessionId, base.projectSplit!.primaryProject, turns, base.mcpInventory, base.source)
+    const session = slices.every(slice => slice.archive)
+      ? { ...sumSlices(slices), sessionId: base.sessionId, project: base.projectSplit!.primaryProject, mcpInventory: base.mcpInventory, source: base.source, turns: [] }
+      : buildSessionSummary(base.sessionId, base.projectSplit!.primaryProject, turns, base.mcpInventory, base.source)
     carryLinkageFields(session, base)
     delete session.projectSplit
+    mergedSlices.set(session, slices)
     if (base.prRefsAtRangeStart?.length) session.prRefsAtRangeStart = base.prRefsAtRangeStart
     const links = new Set(slices.flatMap(s => s.prLinks ?? []))
     if (links.size) session.prLinks = [...links].sort()
@@ -6289,6 +6582,89 @@ function assignCorrelatedPrs(
   if (session.turns[0] && !session.turns[0].prRefs?.length) session.turns[0].prRefs = refs
 }
 
+type Launch = { atMs: number; provider: string; refs: string[]; call: ParsedApiCall; commands?: string[] }
+type CwdAnchor = { refs: string[]; startMs: number; endMs: number }
+type CorrelatedLinks = { refs: string[]; source: 'working-directory' | 'launcher-prompt' } | null
+/// What one correlation decided: the launches and folder anchors any other
+/// session is matched against, the links of every candidate, and the sub-agent
+/// side files it read.
+type Correlation = { launches: Launch[]; anchors: Map<string, Map<string, CwdAnchor>>; links: Map<SessionSummary, CorrelatedLinks>; descriptions: Map<string, string> }
+
+const PROMPT_PREFIX = 160
+const PROMPT_MIN = 80
+const LAUNCH_WINDOW_MS = 15 * 60 * 1000
+const CWD_WINDOW_PAD_MS = 6 * 60 * 60 * 1000
+
+const hasCommand = (call: ParsedApiCall): boolean =>
+  (call.toolSequence ?? []).some(step => step.some(tool => typeof tool.command === 'string' && /\S/.test(tool.command)))
+// A launch's commands are normalized only when a candidate's window reaches
+// it; most launches are never compared.
+const commandsOf = (launch: Launch): string[] => launch.commands ??= (launch.call.toolSequence ?? [])
+  .flat()
+  .map(tool => typeof tool.command === 'string' ? normalizedPrompt(tool.command) : '')
+  .filter(command => command.length > 0)
+
+function firstLaunchAtOrAfter(launches: Launch[], atMs: number): number {
+  let lo = 0
+  let hi = launches.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (launches[mid]!.atMs < atMs) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+/// The one PR set whose launch command carries this candidate's opening prompt.
+function promptLinks(session: SessionSummary, launches: Launch[]): string[] | undefined {
+  const startedMs = Date.parse(session.firstTimestamp)
+  if (!Number.isFinite(startedMs)) return undefined
+  const from = firstLaunchAtOrAfter(launches, startedMs - LAUNCH_WINDOW_MS)
+  if (from === launches.length || launches[from]!.atMs - startedMs > LAUNCH_WINDOW_MS) return undefined
+  const provider = summaryProvider(session)
+  let prompt: string | undefined
+  for (const turn of session.turns) {
+    const text = normalizedPrompt(turn.userMessage)
+    if (text.length >= PROMPT_MIN) { prompt = text; break }
+  }
+  if (!prompt) return undefined
+  const prefix = prompt.slice(0, PROMPT_PREFIX)
+  const refSets = new Map<string, string[]>()
+  for (let i = from; i < launches.length; i++) {
+    const launch = launches[i]!
+    if (launch.atMs - startedMs > LAUNCH_WINDOW_MS) break
+    if (launch.provider === provider) continue
+    if (!commandsOf(launch).some(command => command.includes(prefix))) continue
+    refSets.set(launch.refs.slice().sort().join('\0'), launch.refs)
+  }
+  return refSets.size === 1 ? [...refSets.values()][0]! : undefined
+}
+
+/// The folder anchor an evidence session with these refs adds, if any.
+function anchorOf(session: SessionSummary, evidenceRefs: readonly string[]): { cwd: string; refs: string[]; startMs: number; endMs: number } | undefined {
+  const cwd = normalizedWorkingDirectory(session.workingDirectory)
+  if (!cwd || evidenceRefs.length !== 1) return undefined
+  const startMs = Date.parse(session.firstTimestamp)
+  const endMs = Date.parse(session.lastTimestamp)
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return undefined
+  return { cwd, refs: evidenceRefs.slice().sort(), startMs, endMs }
+}
+
+/// The one PR set an exact folder shares with this session's working stretch.
+function folderLinks(session: SessionSummary, refsByCwd: Map<string, Map<string, CwdAnchor>>): string[] | undefined {
+  if (session.prLinks?.length || session.parentSessionId) return undefined
+  const cwd = normalizedWorkingDirectory(session.workingDirectory)
+  if (!cwd) return undefined
+  const sets = refsByCwd.get(cwd)
+  if (sets?.size !== 1) return undefined
+  const anchor = [...sets.values()][0]!
+  const sessionStart = Date.parse(session.firstTimestamp)
+  const sessionEnd = Date.parse(session.lastTimestamp)
+  if (!Number.isFinite(sessionStart) || !Number.isFinite(sessionEnd)) return undefined
+  if (sessionEnd < anchor.startMs - CWD_WINDOW_PAD_MS || sessionStart > anchor.endMs + CWD_WINDOW_PAD_MS) return undefined
+  return anchor.refs
+}
+
 /**
  * Correlate saved sessions across AI providers without timestamp guessing.
  *
@@ -6298,14 +6674,42 @@ function assignCorrelatedPrs(
  *
  * Timestamps only narrow prompt comparisons for performance; they can never
  * create attribution. Conflicting PR evidence is deliberately left unassigned.
+ *
+ * Inside an archive read, a correlation over the same kept sessions is reused:
+ * the rest are matched one by one against its launches and folder anchors.
  */
 export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): void {
+  const archived = archiveReads.getStore() !== undefined
+  const memo = archived ? prMemoKey(projects, correlationReads) : undefined
+  const held = memo && correlations.get(memo.key)
+  if (memo && held) {
+    correlations.delete(memo.key)
+    if (!sharesPrKey(memo.loose, held.keys) && descriptionsHold(held.descriptions) && reapplyCorrelation(projects, held)) {
+      correlations.set(memo.key, held)
+      return
+    }
+  }
+  if (archived) correlationsBuilt++
+  const keys = memo && prKeysOf(projects, correlationKeyed)
+  const correlation = correlate(projects)
+  if (!memo || !keys || sharesPrKey(memo.loose, keys)) return
+  const links = new Map<SessionSummary, CorrelatedLinks>()
+  for (const [session, link] of correlation.links) {
+    const template = settledTemplates.get(session)
+    if (template) links.set(template, link)
+  }
+  while (correlations.size >= PR_MEMOS) correlations.delete(correlations.keys().next().value!)
+  correlations.set(memo.key, { ...correlation, links, keys })
+}
+
+function correlate(projects: ProjectSummary[]): Correlation {
   const sessions = projects.flatMap(p => p.sessions)
   const linked = sessions.filter(s => s.prLinks?.length)
   // Claude sidechains retain their existing fold semantics. They may provide
   // evidence for a tool they launched, but must not become standalone PR rows.
   const candidates = sessions.filter(s => !s.prLinks?.length && !s.parentSessionId)
   const evidence = new Map<SessionSummary, string[]>(linked.map(s => [s, s.prLinks!]))
+  const descriptions = new Map<string, string>()
 
   // Resolve Claude's native parent->sidechain linkage as evidence without
   // mutating the child. This lets a Codex/Gemini/etc. review launched inside a
@@ -6321,7 +6725,7 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     if (bucket) bucket.push(s)
     else unlinkedByAgentId.set(s.agentId, [s])
   }
-  for (const resolved of resolveSubagentAttribution(mergeProjectSplits(projects), false).values()) {
+  for (const resolved of resolveSubagentAttribution(mergeProjectSplits(projects), false, descriptions).values()) {
     for (const child of resolved) {
       // A multi-PR spawn set is valid for folding the child's own cost, but is
       // too broad to identify which PR an independently saved nested review was
@@ -6332,7 +6736,6 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     }
   }
 
-  type Launch = { atMs: number; provider: string; refs: string[]; commands: string[] }
   const launches: Launch[] = []
   for (const [session, evidenceRefs] of evidence) {
     // A native PR-linked session's session-level union is NOT the active PR at
@@ -6344,56 +6747,23 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
       if (turn.prRefs?.length) active = turn.prRefs
       if (active.length === 0) continue
       for (const call of turn.assistantCalls) {
-        const commands = (call.toolSequence ?? [])
-          .flat()
-          .map(tool => typeof tool.command === 'string' ? normalizedPrompt(tool.command) : '')
-          .filter(command => command.length > 0)
-        if (commands.length === 0) continue
+        if (!hasCommand(call)) continue
         const atMs = Date.parse(call.timestamp || turn.timestamp)
-        if (Number.isFinite(atMs)) launches.push({ atMs, provider: call.provider, refs: active, commands })
+        if (Number.isFinite(atMs)) launches.push({ atMs, provider: call.provider, refs: active, call })
       }
     }
   }
 
-  const PROMPT_PREFIX = 160
-  const PROMPT_MIN = 80
-  const LAUNCH_WINDOW_MS = 15 * 60 * 1000
   // Sorted once so each candidate scans only the launches inside its own
   // window instead of the whole array. Launch order is not observable: the
   // match set is collapsed into a Map keyed by the sorted ref list, and
   // assignCorrelatedPrs re-sorts what it is handed.
   launches.sort((a, b) => a.atMs - b.atMs)
-  const firstLaunchAtOrAfter = (atMs: number): number => {
-    let lo = 0
-    let hi = launches.length
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      if (launches[mid]!.atMs < atMs) lo = mid + 1
-      else hi = mid
-    }
-    return lo
-  }
   for (const session of candidates) {
-    const provider = summaryProvider(session)
-    const prompt = session.turns
-      .map(t => normalizedPrompt(t.userMessage))
-      .find(text => text.length >= PROMPT_MIN)
-    if (!prompt) continue
-    const prefix = prompt.slice(0, PROMPT_PREFIX)
-    const startedMs = Date.parse(session.firstTimestamp)
-    if (!Number.isFinite(startedMs)) continue
-    const refSets = new Map<string, string[]>()
-    for (let i = firstLaunchAtOrAfter(startedMs - LAUNCH_WINDOW_MS); i < launches.length; i++) {
-      const launch = launches[i]!
-      if (launch.atMs - startedMs > LAUNCH_WINDOW_MS) break
-      if (launch.provider === provider) continue
-      if (!launch.commands.some(command => command.includes(prefix))) continue
-      refSets.set(launch.refs.slice().sort().join('\0'), launch.refs)
-    }
-    if (refSets.size === 1) {
-      assignCorrelatedPrs(session, [...refSets.values()][0]!, 'launcher-prompt')
-      if (session.prLinks?.length) evidence.set(session, session.prLinks)
-    }
+    const refs = promptLinks(session, launches)
+    if (!refs) continue
+    assignCorrelatedPrs(session, refs, 'launcher-prompt')
+    if (session.prLinks?.length) evidence.set(session, session.prLinks)
   }
 
   // Prompt-linked sessions become valid cwd anchors too. Attribute only when an
@@ -6408,16 +6778,11 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
   // (129 of 131 sessions, ~$7.4K direct, observed on real data). The rule's
   // charter is "a tool session launched around PR work in this checkout",
   // which is inherently a same-working-stretch claim.
-  const CWD_WINDOW_PAD_MS = 6 * 60 * 60 * 1000
-  type CwdAnchor = { refs: string[]; startMs: number; endMs: number }
   const refsByCwd = new Map<string, Map<string, CwdAnchor>>()
   for (const [session, evidenceRefs] of evidence) {
-    const cwd = normalizedWorkingDirectory(session.workingDirectory)
-    if (!cwd || evidenceRefs.length !== 1) continue
-    const startMs = Date.parse(session.firstTimestamp)
-    const endMs = Date.parse(session.lastTimestamp)
-    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue
-    const refs = evidenceRefs.slice().sort()
+    const anchor = anchorOf(session, evidenceRefs)
+    if (!anchor) continue
+    const { cwd, refs, startMs, endMs } = anchor
     const key = refs.join('\0')
     const sets = refsByCwd.get(cwd) ?? new Map<string, CwdAnchor>()
     const existing = sets.get(key)
@@ -6427,18 +6792,165 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     refsByCwd.set(cwd, sets)
   }
   for (const session of sessions) {
-    if (session.prLinks?.length || session.parentSessionId) continue
-    const cwd = normalizedWorkingDirectory(session.workingDirectory)
-    if (!cwd) continue
-    const sets = refsByCwd.get(cwd)
-    if (sets?.size !== 1) continue
-    const anchor = [...sets.values()][0]!
-    const sessionStart = Date.parse(session.firstTimestamp)
-    const sessionEnd = Date.parse(session.lastTimestamp)
-    if (!Number.isFinite(sessionStart) || !Number.isFinite(sessionEnd)) continue
-    if (sessionEnd < anchor.startMs - CWD_WINDOW_PAD_MS || sessionStart > anchor.endMs + CWD_WINDOW_PAD_MS) continue
-    assignCorrelatedPrs(session, anchor.refs, 'working-directory')
+    const refs = folderLinks(session, refsByCwd)
+    if (refs) assignCorrelatedPrs(session, refs, 'working-directory')
   }
+  const links = new Map<SessionSummary, CorrelatedLinks>()
+  for (const session of candidates) {
+    links.set(session, session.prLinks?.length ? { refs: session.prLinks, source: session.prAttributionSource as 'working-directory' | 'launcher-prompt' } : null)
+  }
+  return { launches, anchors: refsByCwd, links, descriptions }
+}
+
+// Correlations over kept sessions, by what they read; the ones used last.
+const correlations = new Map<string, Correlation & { keys: Set<string> }>()
+const PR_MEMOS = 12
+let correlationsBuilt = 0
+let correlationsMatchedAlone = 0
+/// Correlations an archive read ran in full, and sessions it matched alone against a kept one, for tests of what a read recomputes.
+export const correlationCounts = () => ({ built: correlationsBuilt, matchedAlone: correlationsMatchedAlone })
+
+/// A PR memo key: the tags of every kept session and anchor in walk order, and
+/// the loose sessions besides them. Undefined when a loose session or an anchor
+/// is one `relevant` picks, since its result could change with it.
+export function prMemoKey(projects: ProjectSummary[], relevant: (session: SessionSummary) => boolean): { key: string; loose: SessionSummary[] } | undefined {
+  const parts: string[] = []
+  const loose: SessionSummary[] = []
+  for (const project of projects) {
+    const tags: string[] = []
+    for (const session of project.sessions) {
+      const tag = prMemoTag(session)
+      if (tag !== undefined) tags.push(tag)
+      else if (relevant(session)) return undefined
+      else loose.push(session)
+    }
+    for (const anchor of project.subagentAnchors ?? []) {
+      const tag = prMemoTag(anchor)
+      if (tag === undefined) return undefined
+      tags.push(`a${tag}`)
+    }
+    if (tags.length) parts.push(tags.join(','))
+  }
+  return { key: parts.join(';'), loose }
+}
+
+/// The keys of the sessions `keyed` picks and of every anchor: a loose session
+/// sharing one would make that key ambiguous to sub-agent folding.
+export function prKeysOf(projects: ProjectSummary[], keyed: (session: SessionSummary) => boolean): Set<string> {
+  const keys = new Set<string>()
+  for (const project of projects) {
+    for (const session of project.sessions) if (keyed(session)) keys.add(keptPrKey(session))
+    for (const anchor of project.subagentAnchors ?? []) keys.add(keptPrKey(anchor))
+  }
+  return keys
+}
+
+export const sharesPrKey = (loose: SessionSummary[], keys: Set<string>): boolean => loose.some(session => keys.has(prSessionKey(session)))
+
+// Correlation reads a session's links, parent, split and key, and an agent id
+// matches a resolved child; a session with none of these is only a candidate.
+const correlationKeyed = (session: SessionSummary): boolean => !!(session.prLinks?.length || session.parentSessionId || session.projectSplit)
+const correlationReads = (session: SessionSummary): boolean => correlationKeyed(session) || !!session.agentId
+
+const prKeys = new WeakMap<SessionSummary, string>()
+function keptPrKey(session: SessionSummary): string {
+  const template = settledTemplates.get(session)
+  if (!template) return prSessionKey(session)
+  let key = prKeys.get(template)
+  if (key === undefined) prKeys.set(template, key = prSessionKey(template))
+  return key
+}
+
+/// Applies a kept correlation: kept sessions take the links it gave them, the
+/// rest are matched alone against its launches and anchors. False, with nothing
+/// changed, when a session matched alone would become a folder anchor itself.
+function reapplyCorrelation(projects: ProjectSummary[], held: Correlation): boolean {
+  const plan: Array<[SessionSummary, string[], 'working-directory' | 'launcher-prompt']> = []
+  let alone = 0
+  for (const project of projects) for (const session of project.sessions) {
+    if (session.prLinks?.length || session.parentSessionId) continue
+    const template = settledTemplates.get(session)
+    if (template) {
+      const link = held.links.get(template)
+      if (link === undefined) return false
+      if (link) plan.push([session, link.refs, link.source])
+      continue
+    }
+    alone++
+    const prompt = promptLinks(session, held.launches)
+    if (prompt) {
+      if (anchorOf(session, [...new Set(prompt)])) return false
+      plan.push([session, prompt, 'launcher-prompt'])
+      continue
+    }
+    const folder = folderLinks(session, held.anchors)
+    if (folder) plan.push([session, folder, 'working-directory'])
+  }
+  for (const [session, refs, source] of plan) assignCorrelatedPrs(session, refs, source)
+  correlationsMatchedAlone += alone
+  return true
+}
+
+// Side files already checked by this archive read, by path.
+const checkedDescriptions = new WeakMap<ArchiveRead, Map<string, string>>()
+/// Whether every sub-agent side file a kept result read still says the same;
+/// each file is checked once per archive read.
+export function descriptionsHold(descriptions: Map<string, string>): boolean {
+  const read = archiveReads.getStore()
+  let checked = read && checkedDescriptions.get(read)
+  if (read && !checked) checkedDescriptions.set(read, checked = new Map())
+  for (const [path, description] of descriptions) {
+    let now = checked?.get(path)
+    if (now === undefined) {
+      now = agentDescriptionAt(path)
+      checked?.set(path, now)
+    }
+    if (now !== description) return false
+  }
+  return true
+}
+
+const prMemoIds = new WeakMap<SessionSummary, number>()
+let nextPrMemoId = 0
+// Each split session merged only from kept slices, by the slices it came from.
+const mergedSlices = new WeakMap<SessionSummary, SessionSummary[]>()
+
+/// A tag naming everything PR correlation and attribution read from this
+/// session, while it is a kept settled slice (as handed out, or with the links
+/// correlation gave it) or a split merged from kept slices; undefined otherwise.
+export function prMemoTag(session: SessionSummary): string | undefined {
+  const template = settledTemplates.get(session)
+  if (template) {
+    let id = prMemoIds.get(template)
+    if (id === undefined) prMemoIds.set(template, id = nextPrMemoId++)
+    if (session.prLinks === template.prLinks && session.prAttributionSource === template.prAttributionSource
+      && session.turns[0]?.prRefs === template.turns[0]?.prRefs) return String(id)
+    return `${id}${JSON.stringify([session.prLinks ?? null, session.prAttributionSource ?? null, session.turns[0]?.prRefs ?? null])}`
+  }
+  const slices = mergedSlices.get(session)
+  if (!slices) return undefined
+  const tags: string[] = []
+  for (const slice of slices) {
+    const tag = prMemoTag(slice)
+    if (tag === undefined) return undefined
+    tags.push(tag)
+  }
+  return `m(${tags.join(',')})`
+}
+
+export const insideArchiveRead = (): boolean => archiveReads.getStore() !== undefined
+/// Whether asking for the days from `day` on answers without waiting on the notebook: inside a notebook read,
+/// whether it declared them; outside one, in notebook-only mode, whether the notebook holds them now.
+export async function notebookHoldsDays(day: string): Promise<boolean> {
+  const read = archiveReads.getStore()
+  if (read) return read.declares(day)
+  if (!archiveOnly() || oldPathPurpose()) return true
+  const { notebookProgress } = await import('./archive/only.js')
+  return (await notebookProgress({ day })).day!.ready
+}
+
+export function releasePrMemos(): void {
+  correlations.clear()
 }
 
 export function filterProjectsByIdentity(projects: ProjectSummary[], hashes: string[]): ProjectSummary[] {
@@ -6484,6 +6996,12 @@ export function filterProjectsByCall(projects: ProjectSummary[], keep: (call: Pa
     const anchors: SessionSummary[] = [...(project.subagentAnchors ?? [])]
     const survivingIdentities = new Set<string>()
     for (const session of project.sessions) {
+      // A Claude session summed from day facts has no calls to filter; its calls are all Claude's.
+      if (session.archive && !session.turns.length && keep({ provider: 'claude' } as ParsedApiCall)) {
+        survivingIdentities.add(sessionIdentity(session))
+        sessions.push(session)
+        continue
+      }
       const turns = session.turns.flatMap(turn => {
         const sliced = classifiedTurnSlicedToCalls(turn, keep)
         return sliced ? [sliced] : []
@@ -6718,7 +7236,7 @@ export function filterProjectsByDateRange(projects: ProjectSummary[], dateRange:
 // runParse that reaches completion; a killed run leaves it false.
 let sessionHydrationComplete = false
 export function isSessionHydrationComplete(): boolean {
-  return sessionHydrationComplete
+  return sessionHydrationComplete && !notebookPaintCut()
 }
 
 // Why the most recent parse was incomplete, when it was: true only when the
@@ -6977,7 +7495,8 @@ export async function withSinglePassParse<T>(range: DateRange, fn: () => Promise
 
 function singlePassParse(dateRange: DateRange | undefined, providerFilter: string | undefined): Promise<ProjectSummary[]> | null {
   const scope = singlePassScope
-  if (!scope || !dateRange) return null
+  // A narrower slice walks turns, which sessions summed from day facts lack.
+  if (!scope || !dateRange || archiveReads.getStore()?.turnless) return null
   if (dateRange.start.getTime() !== scope.range.start.getTime()) return null
   if (dateRange.end.getTime() > scope.range.end.getTime()) return null
   const wide = monthScopeForRange(scope.range.start, scope.range.end)
@@ -7031,7 +7550,29 @@ let firstPaintDeferredThisRun = 0
  *  The background-fill indicator reads it to show live N/M progress. */
 let filesParsedFromSource = 0
 export function filesParsedFromSourceCount(): number {
-  return filesParsedFromSource
+  // Notebook-only reads no log for an answer: the files the notebook's steps read in this process stand for them.
+  return filesParsedFromSource + (archiveOnly() ? tripwireCounts().built : 0)
+}
+
+// Notebook-only first paint: a read in a floor scope declares the floor's day and cuts earlier periods there.
+// This marks the scope as cut, the way a deferred file marks an old-way first paint.
+const NOTEBOOK_CUT = '\u0000notebook'
+// The notebook's Claude logs read to their end and on disk, taken when a cut read starts.
+let notebookLogs = { read: 0, total: 0 }
+
+setNotebookPaintFloor(() => {
+  if (firstPaintFloorMs === null) return undefined
+  const day = new Date(firstPaintFloorMs)
+  return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`
+})
+
+function notebookPaintCut(): boolean {
+  return archiveOnly() && firstPaintDeferredPaths?.has(NOTEBOOK_CUT) === true
+}
+
+function noteNotebookCut(): void {
+  firstPaintDeferredPaths?.add(NOTEBOOK_CUT)
+  firstPaintDeferredThisRun++
 }
 
 /** What the most recent parse left behind, for consumers that must present
@@ -7048,6 +7589,9 @@ export function sessionHydrationSnapshot(): {
   indexedFiles: number
   pendingFiles: number
 } {
+  if (notebookPaintCut()) {
+    return { complete: false, deferredForFirstPaint: true, indexedFiles: notebookLogs.read, pendingFiles: Math.max(1, notebookLogs.total - notebookLogs.read) }
+  }
   return {
     complete: sessionHydrationComplete,
     deferredForFirstPaint: sessionFirstPaintDeferred,
@@ -7076,7 +7620,8 @@ export async function withColdFirstPaintFloor<T>(
   firstPaintPrefersCompleteSnapshot = preferCompleteSnapshot
   try {
     const result = await fn()
-    return { result, deferredFiles: firstPaintDeferredPaths.size }
+    const deferredFiles = notebookPaintCut() ? Math.max(1, notebookLogs.total - notebookLogs.read) : firstPaintDeferredPaths.size
+    return { result, deferredFiles }
   } finally {
     firstPaintFloorMs = outer
     firstPaintDeferredPaths = outerPaths
@@ -7193,6 +7738,490 @@ export async function readSessionsInMemory(providerName: string): Promise<Projec
   return parseProviderSources(providerName, sources, new Set(), await loadCache(undefined, true, providerName), undefined, undefined, false, true)
 }
 
+/// Brings every tool's stored sessions up to its logs, the way the old path writes them, so a step can
+/// copy them into the archive: the archive's only source for tools other than Claude.
+export async function feedArchivedTools(only?: string): Promise<void> {
+  clearSessionCache()
+  for (const { name } of await getAllProviders()) {
+    if (name === 'claude' || LIVE_TOOLS.has(name) || (only && name !== only)) continue
+    await timeAsync(`feed.${name}`, () => withOldPathPurpose({ kind: 'feed', name }, () => parseAllSessionsUnfiltered(undefined, name)))
+    markMemory(`after-feed.${name}`)
+  }
+}
+
+/// Notebook-only keeps the old stored sessions only as the feed's input, so nothing reads them to see a log
+/// gone. The old way's read evicts such an entry into the history rescue area; so that a rollback finds the
+/// same history, a tool whose stored path is gone from disk while the old stored sessions still hold it gets
+/// its feed (the old way's own read, which evicts and rescues). Offline WSL shares and durable tools are
+/// skipped, as the old read skips them. The feed is build work: it runs only holding the notebook's writer lock,
+/// and while another process holds it this one reads no log; that builder's feed, or the next answer, rescues it.
+export async function rescueGoneTools(toolPaths: Map<string, string[]> | undefined): Promise<void> {
+  if (!toolPaths) return
+  const feeds: string[] = []
+  for (const [name, paths] of toolPaths) {
+    if (name === 'claude' || LIVE_TOOLS.has(name)) continue
+    const gone: string[] = []
+    for (const path of paths) {
+      if (isWslUncPath(path)) continue
+      // A virtual path (`db#id`, `db:id`) is a row inside a database: the file the old read stats is the
+      // database, and the old read never evicts the row while the database is there.
+      const [own, ...databases] = sourcePathStatCandidates(path)
+      let missing = true
+      for (const candidate of [own!, ...databases]) {
+        try { await stat(candidate); missing = false; break } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') missing = false
+        }
+      }
+      if (missing) gone.push(path)
+    }
+    if (gone.length === 0) continue
+    const provider = await getProvider(name)
+    if (!provider || provider.durableSources) continue
+    const stored = (await loadCache(undefined, true, name)).providers[name]
+    if (!stored || !gone.some(path => Object.hasOwn(stored.files, path))) continue
+    feeds.push(name)
+  }
+  if (!feeds.length) return
+  const { archivePath, withWriterLease } = await import('./archive/database.js')
+  await withWriterLease(archivePath(), async () => {
+    for (const name of feeds) await withOldPathPurpose({ kind: 'feed', name }, () => parseAllSessionsUnfiltered(undefined, name))
+  })
+}
+
+export type ArchiveInputs = {
+  fingerprint: string
+  tails: Map<string, FileFingerprint>
+  recent: Map<string, FileFingerprint>
+  inactive: Map<string, FileFingerprint>
+}
+
+type ArchiveRead = ArchiveInputs & {
+  live: LiveIndex
+  daysOnly?: boolean
+  turnless?: boolean
+  days: (range?: DateRange) => StatusDay[] | undefined
+  sessions: (range?: DateRange) => Map<string, SessionPart[]>
+  sources: () => Map<string, { file: Omit<ClaudeFileParse, 'turns'>; carry?: ClaudeCarry }>
+  settledKey: (path: string) => string | undefined
+  retained: Map<string, string>
+  details: (range?: DateRange, only?: Set<string>, keep?: Set<string>) => {
+    files: Map<string, ClaudeFileParse & { fingerprint: FileFingerprint }>
+    derived: Map<CachedTurn, ClassifiedTurn>
+    context: Map<string, ClaudeCarry>
+  }
+  /// The earliest day the read was asked for before its declared first day, if any.
+  outside: () => string | undefined
+  declares: (day: string) => boolean
+  close: () => void
+  files: ClaudeProjectFile[]
+  paths: Set<string>
+  cache: SessionCache
+  /// An archived tool's session cache section, or why the archive cannot answer for it.
+  tool: (provider: string) => SessionCache | { reason: string }
+  /// The sections this read took from the archive, so a changed source is caught.
+  toolSections: Map<string, SessionCache>
+  /// Archived tools this read took from their own stored sessions, with the reason the archive gave.
+  toolFallbacks: Map<string, string>
+  /// Notebook-only: each taken tool section's stored paths, noted before the read drops the ones gone from disk.
+  toolPaths: Map<string, string[]>
+}
+
+const archiveReads = new AsyncLocalStorage<ArchiveRead>()
+/// A memo tail no file's stat equals, present or missing.
+const NO_TAIL: FileFingerprint = { dev: -2, ino: -2, mtimeMs: -2, sizeBytes: -2 }
+/// The archive cannot answer this read; the normal path does.
+/// `tool`: the archived tool whose read declined, after Claude's part of the read answered.
+class ArchiveDeclined extends Error {
+  constructor(readonly reason: string, readonly tool?: string) { super(reason) }
+}
+const invalidArchiveData = new Error('Invalid archive data')
+const prSetMissed = new Error('PR set missed a linked session')
+
+export function currentArchiveLive(): LiveIndex | undefined {
+  return archiveReads.getStore()?.live
+}
+
+export function currentArchiveDays(range?: DateRange): StatusDay[] | undefined {
+  try { return archiveReads.getStore()?.days(range) }
+  catch (error) { throw error instanceof OutsideDeclaredDays ? error : invalidArchiveData }
+}
+
+export function withArchiveDaysOnly<T>(fn: () => Promise<T>): Promise<T> {
+  const scope = archiveReads.getStore()
+  return scope ? archiveReads.run({ ...scope, daysOnly: true }, fn) : fn()
+}
+
+/// Claude sessions summed from day facts, whatever the caller's read asked for.
+export function withArchiveTurnless<T>(fn: () => Promise<T>): Promise<T> {
+  const scope = archiveReads.getStore()
+  return scope ? archiveReads.run({ ...scope, daysOnly: false, turnless: true }, fn) : fn()
+}
+
+/// `turnless` sums Claude sessions from day facts instead of their turns, for
+/// callers that read no per-call detail (timeline, optimize, config, identity or day filters).
+/// Without `dayFacts` the read hands out no day facts, so days are summed from the read's
+/// sessions as the old path sums them (a range past today, which day facts would fill with today).
+/// `from`: the first local day `fn` reads (YYYY-MM-DD); the read answers once those days are in the notebook.
+/// When `fn` asks for an earlier day, even one whose throw it swallowed, it is read again declaring that day,
+/// so an answer covers every day it read. '' reads every day. Inside a notebook-only first-paint floor the
+/// read declares the floor's day instead of any earlier one and cuts earlier periods there; the floor's scope
+/// then reports a partial hydration, as an old-way first paint does.
+export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false, dayFacts = true, claude: boolean | string = true, from = ''): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }> {
+  const floor = notebookPaintFloor()
+  let cut = false
+  const declare = async (day: string) => {
+    if (floor === undefined || (day && day >= floor)) return void (from = day)
+    from = floor
+    if (!cut) notebookLogs = await notebookLogCounts()
+    cut = true
+  }
+  await declare(from)
+  for (;;) {
+    const prepared = await prepareArchiveRead(claude, from, cut ? noteNotebookCut : undefined).catch(() => ({ reason: 'archive-unavailable' }))
+    noteToolDecline(undefined)
+    if ('reason' in prepared) return prepared
+    let answer: { reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }
+    try {
+      const value = await archiveReads.run({ ...prepared, turnless, ...dayFacts ? {} : { days: () => undefined } }, fn)
+      const { version, fingerprint, tails, recent, inactive, toolFallbacks } = prepared
+      // Notebook-only: the stored paths of each archived tool this read took, for the history rescue after the answer.
+      const toolPaths = archiveOnly() ? prepared.toolPaths : undefined
+      answer = { version, fingerprint, tails, recent, inactive, value, ...toolFallbacks.size ? { toolFallbacks: Object.fromEntries(toolFallbacks) } : {}, ...toolPaths ? { toolPaths } : {} }
+    } catch (error) {
+      if (error === invalidArchiveData) answer = { reason: 'archive-unavailable' }
+      else if (error === prSetMissed) answer = { reason: 'pr-set-missed' }
+      else if (error instanceof OutsideDeclaredDays) answer = { reason: error.reason }
+      else if (error instanceof ArchiveDeclined) {
+        answer = { reason: error.reason }
+        noteToolDecline(error.tool)
+      } else throw error
+    } finally { prepared.close() }
+    const needs = prepared.outside()
+    if (needs === undefined) return answer
+    await declare(needs)
+  }
+}
+
+/// Opens the archive and looks at every log once, so the first request a helper gets finds that done.
+export async function prepareArchiveSetup(): Promise<boolean> {
+  const prepared = await prepareArchiveRead().catch(() => ({ reason: 'archive-unavailable' }))
+  if ('reason' in prepared) return false
+  prepared.close()
+  return true
+}
+
+async function prepareArchiveRead(claude: boolean | string = true, from = '', cut?: () => void): Promise<(ArchiveRead & { version: string }) | { reason: string }> {
+  // In the helper the root watchers vouch for the last sweep: nothing named since
+  // it began reuses it whole, and an event re-reads only the paths it named and
+  // the folders that could hold them. Past the reuse cap everything is read again.
+  const gate = openSweepGate()
+  const sweptAt = Date.now()
+  const held = gate && archiveSweep && archiveSweep.oldest >= gate.minAt ? archiveSweep : null
+  const named = held ? sweepWatchSource?.changedSince(held.at) ?? null : null
+  const quiet = held && named?.length === 0
+  const changed = new Set(named ?? [])
+  const touched = new Set<string>()
+  for (const path of changed) {
+    for (let dir = path; ;) {
+      touched.add(dir)
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+  }
+  const reuse = held && named ? held : null
+  // A read scoped to one other tool takes no Claude source, so one the notebook cannot hold does not block it.
+  const discovery = claude === false || typeof claude === 'string' ? { sources: [], failedProviders: [] } as Awaited<ReturnType<typeof discoverAllSessionsWithFailures>> : quiet ? held.discovery : await discoverAllSessionsWithFailures('claude')
+  if (discovery.failedProviders.length) return { reason: 'discovery-failed' }
+  if (discovery.sources.some(s => s.sourceKind === 'claude-desktop-ledger')) return { reason: 'desktop-ledger' }
+  const dirs = claudeProjectDirs(discovery.sources)
+  const listings = new Map<string, string[]>()
+  const files = (await mapWithConcurrency(dirs, FS_SCAN_CONCURRENCY, async dir => {
+    const kept = reuse && !touched.has(dir.path) ? reuse.listings.get(dir.path) : undefined
+    const listed = kept ?? await collectJsonlFiles(dir.path)
+    listings.set(dir.path, listed)
+    return listed.map(filePath => ({ filePath, dirName: dir.name, source: dir.source }))
+  })).flat()
+  const paths = new Set(files.map(f => f.filePath))
+  const stats = new Map<string, FileFingerprint>()
+  const stat = (path: string) => {
+    const kept = reuse && !changed.has(path) ? reuse.stats.get(path) : undefined
+    const fingerprint = kept ?? (info => ({ dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, sizeBytes: info.size }))(statSync(path))
+    stats.set(path, fingerprint)
+    return { dev: fingerprint.dev, ino: fingerprint.ino, mtimeMs: fingerprint.mtimeMs, size: fingerprint.sizeBytes }
+  }
+  const { openArchiveStatus } = await import('./archive/status.js')
+  const result = await openArchiveStatus([...paths], true, stat, typeof claude === 'string' ? (await import('./archive/adapter.js')).getAdapter(claude) : undefined, from, cut)
+  // Only a sweep every folder of which sits under an armed root can be vouched for.
+  // A read scoped to another tool lists no Claude folder; its empty listing must not stand for the next Claude read.
+  archiveSweep = claude === true && gate && dirs.every(dir => sweepCovers(gate, dir.path)) && stats.size === paths.size
+    ? { at: quiet ? held.at : sweptAt, oldest: reuse ? reuse.oldest : sweptAt, discovery, listings, stats }
+    : null
+  if ('reason' in result) return { reason: result.reason! }
+  for (const filePath of result.retained.keys()) files.push({ filePath, dirName: basename(dirname(filePath)), source: undefined })
+  const cache = emptyCache()
+  getOrCreateProviderSection(cache, 'claude')
+  return { ...result, files, paths, cache, toolSections: new Map(), toolFallbacks: new Map(), toolPaths: new Map() }
+}
+
+// Sums of settled sources keep the identity of their stored parts across requests.
+const flatRuns = new WeakMap<SessionPart[], SessionRun[] | null>()
+const mergedRuns = new WeakMap<SessionRun[], Map<string, ReturnType<typeof mergeParts>>>()
+
+const CWD_WINDOW_MS = 6 * 60 * 60 * 1000
+
+/// Sources whose turns PR attribution reads (the PR set): sources PR-linked in
+/// range (PR links or turn refs) and sessions folder correlation may link. Their
+/// child agents and sources with a push or `gh pr` command join only when their
+/// runs lack stored PR signals. Every copy of a session id joins when one does. The folder test follows
+/// correlation's own rule (one pass, never from a folder-linked session, nothing in
+/// a folder with two single-PR anchors) but treats child agents and sources with
+/// several or unknown PR urls as anchors of any PR, so it can only be wider.
+/// Launch-prompt correlation never links a Claude session to a Claude launch, and
+/// a non-Claude launch is caught after correlation.
+function prSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[]>, complex: Map<string, SessionPart[]>, range?: DateRange): Set<string> {
+  const sources = archive.sources()
+  type Span = { first: number; last: number }
+  const spans = new Map<string, Span>()
+  const facts = new Map<string, PrFacts[]>()
+  const runSpan = (runs: SessionRun[], first = Infinity, last = -Infinity) => ({
+    first: Math.min(first, ...runs.map(run => Date.parse(run.facts.run.firstTs))),
+    last: Math.max(last, ...runs.map(run => Date.parse(run.facts.run.lastTs))),
+  })
+  for (const [path, runs] of prebuilt) {
+    spans.set(path, runSpan(runs))
+    facts.set(path, runs.flatMap(run => run.facts.pr ? [run.facts.pr] : []))
+  }
+  // A complex day is known only by its date, or not at all for older rows.
+  const dayMs = (date: string | undefined, end: boolean) => date
+    ? new Date(`${date}T${end ? '23:59:59.999' : '00:00:00'}`).getTime()
+    : end ? range?.end.getTime() ?? Infinity : range?.start.getTime() ?? -Infinity
+  for (const [path, parts] of complex) {
+    let span = { first: Infinity, last: -Infinity }
+    const pr: PrFacts[] = []
+    for (const part of parts) {
+      if (Array.isArray(part)) {
+        span = runSpan(part, span.first, span.last)
+        pr.push(...part.flatMap(run => run.facts.pr ? [run.facts.pr] : []))
+      } else {
+        span = { first: Math.min(span.first, dayMs(part.date, false)), last: Math.max(span.last, dayMs(part.date, true)) }
+        if (part.pr) pr.push(part.pr)
+      }
+    }
+    spans.set(path, span)
+    facts.set(path, pr)
+  }
+  const paths = [...spans.keys()]
+  const id = (path: string) => basename(path, '.jsonl')
+  const has = (path: string, key: keyof PrFacts) => facts.get(path)!.some(pr => pr[key] !== undefined)
+  const cwd = (path: string) => {
+    const dir = sources.get(path)?.file.workingDirectory?.trim()
+    return dir ? dir.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : undefined
+  }
+  const hull = (held: Span | undefined, span: Span): Span => held
+    ? { first: Math.min(held.first, span.first), last: Math.max(held.last, span.last) }
+    : { ...span }
+  const withChildren = (set: Set<string>) => {
+    for (let size = -1; size !== set.size;) {
+      size = set.size
+      const parents = new Set([...set].map(id))
+      const children = new Set<string>()
+      for (const path of set) for (const agent of Object.values(sources.get(path)?.file.agentSpawnLinks ?? {})) children.add(`agent-${agent}`)
+      for (const path of paths) {
+        const parent = sources.get(path)?.file.parentSessionId
+        if (!set.has(path) && ((parent && parents.has(parent)) || children.has(id(path)))) set.add(path)
+      }
+    }
+    return set
+  }
+  const linked = new Set(paths.filter(path => sources.get(path)?.file.prLinks?.length || has(path, 'refs')))
+  const reached = withChildren(new Set(linked))
+  // Anchors per folder: single-PR sources by their url, the rest as any PR.
+  const keyed = new Map<string, Map<string, Span>>()
+  const any = new Map<string, Span>()
+  for (const path of reached) {
+    const dir = cwd(path)
+    if (!dir) continue
+    const span = spans.get(path)!
+    const pr = facts.get(path)!
+    const urls = new Set([...sources.get(path)?.file.prLinks ?? [], ...pr.flatMap(p => p.urls ?? [])])
+    if (linked.has(path) && urls.size === 1 && !pr.some(p => p.refs && !p.urls)) {
+      const url = [...urls][0]!
+      const held = keyed.get(dir) ?? new Map<string, Span>()
+      held.set(url, hull(held.get(url), span))
+      keyed.set(dir, held)
+    } else any.set(dir, hull(any.get(dir), span))
+  }
+  const windows = new Map<string, Span>()
+  for (const dir of new Set([...keyed.keys(), ...any.keys()])) {
+    const keys = keyed.get(dir)
+    if (keys && keys.size > 1) continue
+    windows.set(dir, keys ? hull(any.get(dir), [...keys.values()][0]!) : any.get(dir)!)
+  }
+  const near = paths.filter(path => {
+    if (reached.has(path) || sources.get(path)?.file.parentSessionId) return false
+    const dir = cwd(path)
+    const window = dir && windows.get(dir)
+    const span = spans.get(path)!
+    return !!window && span.first <= window.last + CWD_WINDOW_MS && span.last >= window.first - CWD_WINDOW_MS
+  })
+  const tree = withChildren(new Set([...reached, ...near]))
+  // Children and command-only sources fold and scan from their runs' stored
+  // signals; runs stored before those signals existed are decoded.
+  const stored = (path: string) => prebuilt.get(path)?.every(run => run.facts.run.signals) ?? false
+  const own = new Set([...linked, ...near])
+  const R = new Set([...own, ...[...tree].filter(path => !stored(path)), ...paths.filter(path => has(path, 'cmds') && !stored(path))])
+  // A duplicate id folds by comparing its records turn by turn, so every copy of
+  // an id the attribution reads is decoded.
+  const counts = new Map<string, number>()
+  for (const path of paths) counts.set(id(path), (counts.get(id(path)) ?? 0) + 1)
+  const touched = new Set([...R, ...[...tree].filter(path => counts.get(id(path))! > 1)].map(id))
+  for (const path of paths) if (touched.has(id(path))) R.add(path)
+  if (process.env['CODEBURN_VERBOSE'] === '1') {
+    process.stderr.write(`codeburn: archive PR set linked=${linked.size} children=${reached.size - linked.size} folder=${near.length} decoded=${R.size} unstored=${R.size - own.size}\n`)
+  }
+  return R
+}
+
+/// Sources a turnless read decodes: turns that cross midnight or folders, runs an
+/// account switch falls inside, and the PR set.
+async function decodeSet(archive: ArchiveRead, prebuilt: Map<string, SessionRun[]>, complex: Map<string, SessionPart[]>, range?: DateRange) {
+  const decode = new Set([...prSet(archive, prebuilt, complex, range), ...complex.keys()])
+  const log = await readIdentityLog().catch(() => null)
+  if (log?.entries.length) {
+    const pseudo = archive.files.flatMap(({ filePath, source }) => {
+      const runs = prebuilt.get(filePath)
+      return runs && !decode.has(filePath) ? [{ filePath, source, archive: { runs: runs.map(run => run.facts.run) } } as unknown as SessionSummary & { filePath: string }] : []
+    })
+    for (const session of identityDecodeSessions(log, pseudo)) decode.add((session as SessionSummary & { filePath: string }).filePath)
+  }
+  return decode
+}
+
+// Settled sources' session slices per range (see SettledFile); the periods used last, dropped when idle.
+const settledFiles = new Map<string, Map<string, SettledFile>>()
+const SETTLED_RANGES = 12
+const SETTLED_IDLE_MS = 5 * 60_000
+let settledIdle: ReturnType<typeof setTimeout> | undefined
+let settledBuilt = 0
+/// Settled sources whose slices were built rather than reused, for tests of what a step recomputes.
+export const settledSlicesBuilt = () => settledBuilt
+export function releaseSettledSlices(): void {
+  clearTimeout(settledIdle)
+  settledFiles.clear()
+  releasePrMemos()
+}
+
+async function settledMemo(archive: ArchiveRead, dateRange: DateRange | undefined, modeOf: (path: string) => string): Promise<SettledMemo> {
+  const rangeKey = `${!!archive.turnless}\u0000${dateRange?.start.getTime() ?? ''}\u0000${dateRange?.end.getTime() ?? ''}\u0000${getDesktopSessionsDirs().join('\u0000')}`
+  const held = settledFiles.get(rangeKey)
+  settledFiles.delete(rangeKey)
+  while (settledFiles.size >= SETTLED_RANGES) settledFiles.delete(settledFiles.keys().next().value!)
+  const next = new Map<string, SettledFile>()
+  settledFiles.set(rangeKey, next)
+  clearTimeout(settledIdle)
+  settledIdle = setTimeout(() => settledFiles.clear(), SETTLED_IDLE_MS)
+  settledIdle.unref?.()
+  const keys = new Map<string, string>()
+  const hits = new Map<string, SettledFile>()
+  const sources = archive.sources()
+  for (const { filePath, dirName, source } of archive.files) {
+    const stored = archive.settledKey(filePath)
+    if (!stored) continue
+    // A subagent's type comes from its sidecar, which can appear without a step.
+    const agent = sources.get(filePath)?.file.agentType ?? ''
+    const key = `${stored}\u0000${modeOf(filePath)}\u0000${dirName}\u0000${agent}\u0000${JSON.stringify(source ?? null)}`
+    keys.set(filePath, key)
+    const entry = held?.get(filePath)
+    if (entry?.key !== key) continue
+    // Folder assignment follows the disk as it is now, so it is checked on every read.
+    const fileProject = await claudeFileProject(entry.wd, dirName)
+    if (folderSignature(fileProject, await assignFolders(filePath, fileProject, entry.cwds, entry.cowork)) !== entry.folders) continue
+    hits.set(filePath, entry)
+    next.set(filePath, entry)
+  }
+  return {
+    hits,
+    keyOf: path => keys.get(path),
+    record: (path, file) => { settledBuilt++; next.set(path, file) },
+  }
+}
+
+async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange, reuse = true): Promise<ProjectSummary[]> {
+  // Folder assignment follows the disk as it is now: a `.git` made since the last read moves runs.
+  canonicalPathCache.clear()
+  let details: ReturnType<ArchiveRead['details']>
+  let settled: SettledMemo | undefined
+  const prebuilt = new Map<string, SessionRun[]>()
+  try {
+    if (archive.turnless) {
+      const complex = new Map<string, SessionPart[]>()
+      for (const [path, parts] of archive.sessions(dateRange)) {
+        let runs = flatRuns.get(parts)
+        if (runs === undefined) {
+          const flat = parts.every(Array.isArray) ? (parts as SessionRun[][]).flat() : undefined
+          runs = flat && mergeParts([...flat]) ? flat : null
+          flatRuns.set(parts, runs)
+        }
+        if (runs) prebuilt.set(path, runs)
+        else complex.set(path, parts)
+      }
+      const decode = await decodeSet(archive, prebuilt, complex, dateRange)
+      if (process.env['CODEBURN_VERBOSE'] === '1') {
+        process.stderr.write(`codeburn: archive decode sources=${prebuilt.size + complex.size} complex=${complex.size} decoded=${decode.size}\n`)
+      }
+      for (const path of decode) prebuilt.delete(path)
+      if (reuse) settled = await settledMemo(archive, dateRange, path => decode.has(path) ? 'decoded' : prebuilt.has(path) ? 'runs' : 'anchor')
+      const hit = (path: string) => !!settled?.hits.has(path)
+      details = archive.details(dateRange, new Set([...decode].filter(path => !hit(path))), new Set([...prebuilt.keys()].filter(path => !hit(path))))
+    } else {
+      if (reuse) settled = await settledMemo(archive, dateRange, () => 'turns')
+      details = settled?.hits.size
+        ? archive.details(dateRange, new Set(archive.files.map(f => f.filePath).filter(path => !settled!.hits.has(path))))
+        : archive.details(dateRange)
+    }
+  } catch (error) {
+    throw error === invalidArchiveData || error instanceof OutsideDeclaredDays ? error : invalidArchiveData
+  }
+  const { files, derived, context } = details
+  const section = getOrCreateProviderSection(emptyCache(), 'claude')
+  for (const { filePath, dirName } of archive.files) {
+    const parsed = files.get(filePath)
+    if (parsed && !settled?.hits.has(filePath)) {
+      section.files[filePath] = await claudeCachedFile(filePath, dirName, parsed.fingerprint, parsed)
+      const since = archive.retained.get(filePath)
+      if (since) section.files[filePath]!.retainedSince = since
+    }
+  }
+  try {
+    return await groupClaudeProjects(archive.files, section, archive.paths, dateRange, derived, context, prebuilt, settled)
+  } catch (error) {
+    if (error !== settledNameMoved) throw error
+    return archiveProjects(archive, dateRange, false)
+  }
+}
+
+// A tool the archive cannot answer yet (not stepped since a price, zone or parse change, or never
+// stored) reads its own stored sessions, as a tool outside the set does; Claude still reads the archive.
+async function archivedTool(archive: ArchiveRead, name: string, scope: CacheLoadScope | undefined): Promise<SessionCache> {
+  const held = archive.toolSections.get(name)
+  if (held) return held
+  const stored = archive.tool(name)
+  if ('reason' in stored) {
+    // Notebook-only: a step stores the tool, then the read is made again. A tool never built that holds
+    // nothing stored reads its own empty sessions; a source it then parses declines through the tripwire.
+    if (archiveOnly() && stored.reason !== 'tool-not-built') throw new ArchiveDeclined(stored.reason, name)
+    archive.toolFallbacks.set(name, stored.reason)
+    const held = await loadHeldProvider(name, scope)
+    if (archiveOnly() && hasCachedEntries(held, name)) throw new ArchiveDeclined(stored.reason, name)
+    return held
+  }
+  archive.toolSections.set(name, stored)
+  if (archiveOnly()) archive.toolPaths.set(name, Object.keys(stored.providers[name]?.files ?? {}))
+  return stored
+}
+
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
   const scoped = singlePassParse(dateRange, providerFilter)
   if (scoped) return scoped
@@ -7217,11 +8246,72 @@ export async function isCompleteSessionSnapshotAvailable(dateRange: DateRange, p
   return canServeCompleteSnapshot(diskCache, providerFilter, dateRange.start.getTime())
 }
 
+async function toolHoldsNothing(name: string): Promise<boolean> {
+  const provider = await getProvider(name)
+  if (!provider || (await safeDiscoverSessions(provider)).length) return false
+  const { storedProviders } = await import('./archive/build.js')
+  const stored = storedProviders()
+  if (!stored || stored.has(name)) return false
+  return !hasCachedEntries(await loadCache(undefined, false, name), name)
+}
+
+/// A parse answered by the notebook, as notebook-only answers it. Undefined when a newer CodeBurn's notebook turned
+/// notebook-only off: the old way answers.
+async function notebookParse(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[] | undefined> {
+  const tool = providerFilter && providerFilter !== 'all' && providerFilter !== 'claude' && ARCHIVED_TOOLS.has(providerFilter) ? providerFilter : undefined
+  // A tool with no logs here, nothing stored and no stored sessions has nothing to answer from, as in the old way.
+  if (tool && await toolHoldsNothing(tool)) return []
+  const from = dateRange ? (await import('./daily-cache.js')).toDateString(dateRange.start) : ''
+  const read = await answerFromArchive(() => withArchiveRead(() => parseAllSessionsInCacheScope(dateRange, providerFilter), false, true, tool ?? true, from),
+    tool ? (reason, progress, ready) => stepArchive(reason, progress, tool, ready) : undefined, undefined, { [from ? `days from ${from}` : 'all history']: from })
+    // A newer CodeBurn's notebook turned notebook-only off: the old way answers.
+    .catch((error: unknown) => { if (error instanceof NewerNotebookError && !autoAnswering()) return undefined; throw error })
+  if (!read) return undefined
+  await rescueAfterAnswer(read.toolPaths)
+  return read.value
+}
+
+/// The history rescue after a notebook answer. In auto mode it is the builder's to do when it cannot run here: it
+/// never fails or holds up an answer.
+async function rescueAfterAnswer(toolPaths: Map<string, string[]> | undefined): Promise<void> {
+  if (!autoAnswering()) return rescueGoneTools(toolPaths)
+  try { await rescueGoneTools(toolPaths) } catch { /* the next answer or the builder's feed rescues it */ }
+}
+
 async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
   // Anchor freshness before any config, cache, or session input is read. A
   // watched-root event that lands while this parse is in flight must remain
   // newer than the resulting memo instead of being blessed retroactively.
   const parseStartedAt = Date.now()
+  const archive = archiveReads.getStore()
+  if (archive) {
+    const providers = providerFilter && providerFilter !== 'all' ? [providerFilter] : (await getAllProviders()).map(p => p.name)
+    const scope = dateRange ? withinLoadWindow(monthScopeForRange(dateRange.start, dateRange.end)) : undefined
+    // A live tool (a network report) is read the old way, outside the archive read: the same fetch, its rows and
+    // retry count saved as that way saves them, and a deferred fetch leaving the read incomplete.
+    const live = new Map<string, { projects: ProjectSummary[]; complete: boolean }>()
+    for (const name of providers.filter(name => LIVE_TOOLS.has(name))) {
+      // Nothing to fetch (no credential): nothing to read, and nothing written beside the archive read.
+      const provider = await getProvider(name)
+      if (!provider || !(await safeDiscoverSessions(provider)).length) continue
+      const projects = await archiveReads.exit(() => withOldPathPurpose({ kind: 'live', name }, () => parseAllSessionsUnfiltered(dateRange, name)))
+      live.set(name, { projects, complete: sessionHydrationComplete })
+    }
+    const others = new Map(await Promise.all(providers.filter(name => !archive.cache.providers[name] && !live.has(name))
+      .map(async name => [name, ARCHIVED_TOOLS.has(name) ? await archivedTool(archive, name, scope) : await loadHeldProvider(name, scope)] as const)))
+    return runParse('', archive.cache, dateRange, providerFilter, { archive, others, live, burstSig: '', parseStartedAt })
+  }
+  // Notebook-only: every parse outside an archive read is answered by one, stepping the archive until it
+  // can; only a feed for a step or a live tool reads the old way.
+  if (archiveOnly() && !oldPathPurpose()) {
+    const read = await notebookParse(dateRange, providerFilter)
+    if (read) return read
+  } else if (archiveAuto() && !autoAnswering() && !oldPathPurpose()) {
+    // Auto: the built notebook answers as notebook-only would, without a step; else the old way, as if it were off.
+    const answer = await autoNotebook(() => notebookParse(dateRange, providerFilter))
+    if ('value' in answer && answer.value) return answer.value
+    return withOldWay(() => parseAllSessionsInCacheScope(dateRange, providerFilter))
+  }
   const claudeDiscoveryRoots = await getClaudeConfigDirs()
   const key = cacheKey(dateRange, providerFilter, claudeDiscoveryRoots)
   const cached = sessionCache.get(key)
@@ -7343,10 +8433,34 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   }
 }
 
+async function canonicalOtherProject(p: ProjectSummary): Promise<ProjectSummary> {
+  const absPath = p.projectPath.startsWith('/') || p.projectPath.startsWith('\\')
+    ? p.projectPath
+    : '/' + p.projectPath
+  const canonical = await resolveCanonicalProjectPath(absPath)
+  // Skip if path is unchanged: same location, not a worktree, not a subdir
+  if (!canonical.isWorktree && canonical.path === absPath.replace(/[/\\]+$/, '')) return p
+  return { ...p, project: projectNameFromPath(canonical.path, p.project), projectPath: canonical.path }
+}
+
+/// The projects a report serves from one tool's cache entries, reading no source
+/// and leaving the parse state of a report in progress alone.
+export async function cachedProjects(providerName: string, files: Record<string, CachedFile>): Promise<ProjectSummary[]> {
+  const cache = emptyCache()
+  getOrCreateProviderSection(cache, providerName).files = files
+  const projects = await parseProviderSources(providerName, [], new Set(), cache, undefined, undefined, true)
+  return [...mergeProjectsByCrossProviderKey(await Promise.all(projects.map(canonicalOtherProject))).values()]
+}
+
 class RefreshFenceLostError extends Error {}
 class RefreshPublicationUnavailableError extends Error {}
 
 type RunParseOptions = {
+  archive?: ArchiveRead
+  // Each other tool's own cache when an archive read serves it from a held copy.
+  others?: Map<string, SessionCache>
+  // A live tool's sessions an archive read took from the old way, and whether that read was complete.
+  live?: Map<string, { projects: ProjectSummary[]; complete: boolean }>
   isCold?: boolean
   readOnly?: boolean
   snapshotOnly?: boolean
@@ -7379,7 +8493,7 @@ async function runParseInner(
   providerFilter: string | undefined,
   options: RunParseOptions,
 ): Promise<ProjectSummary[]> {
-  const { isCold = false, readOnly = false, snapshotOnly = false, refreshLock } = options
+  const { isCold = false, readOnly = false, snapshotOnly = false, refreshLock, archive } = options
   const timingStarted = performance.now()
   let timingPrevious = timingStarted
   const traceTiming = (stage: string, extra = ''): void => {
@@ -7447,13 +8561,7 @@ async function runParseInner(
     ...providerGroups.keys(),
   ] })
 
-  const claudeDirs = claudeProjectSources.map(s => ({
-    path: s.path,
-    name: s.project,
-    source: s.sourceId && s.sourceLabel && s.sourcePath && s.sourceKind
-      ? { id: s.sourceId, label: s.sourceLabel, path: s.sourcePath, kind: s.sourceKind }
-      : undefined,
-  }))
+  const claudeDirs = claudeProjectDirs(claudeProjectSources)
   // Claude is scanned through scanProjectDirs rather than parseProviderSources, so
   // it needs the same provider-filter guard the durable-orphan loop below applies at
   // its own level. Without it a --provider <other> run still enters scanProjectDirs
@@ -7465,17 +8573,11 @@ async function runParseInner(
   const claudeInScope = !providerFilter || providerFilter === 'all' || providerFilter === 'claude'
   if (claudeSources.length > 0) emitScanProgress({ kind: 'provider', provider: 'claude', state: 'start' })
   let claudeProjects: ProjectSummary[] = []
-  if (claudeInScope) {
+  if (claudeInScope && !archive?.daysOnly) {
     try {
-      claudeProjects = await scanProjectDirs(
-        claudeDirs,
-        seenMsgIds,
-        diskCache,
-        dateRange,
-        saveProgress,
-        readOnly,
-        claudeLedgerSources.map(source => source.path),
-      )
+      claudeProjects = archive
+        ? await archiveProjects(archive, dateRange)
+        : await scanProjectDirs(claudeDirs, seenMsgIds, diskCache, dateRange, saveProgress, readOnly, claudeLedgerSources.map(source => source.path))
       if (claudeLedgerSources.length > 0) {
         const ledgerProjects = await parseProviderSources(
           'claude',
@@ -7485,6 +8587,7 @@ async function runParseInner(
           dateRange,
           saveProgress,
           readOnly,
+          !!archive,
         )
         claudeProjects.push(...deduplicateClaudeDesktopLedger(oneCopyPerClaudeLedgerRow(ledgerProjects, claudeLedgerSources), claudeProjects))
       }
@@ -7500,11 +8603,19 @@ async function runParseInner(
   }
   traceTiming('claude')
 
+  const others = options.others
+  const cacheOf = (providerName: string): SessionCache => others?.get(providerName) ?? diskCache
   const otherProjects: ProjectSummary[] = []
   for (const [providerName, sources] of providerGroups) {
+    const live = options.live?.get(providerName)
+    if (live) {
+      otherProjects.push(...live.projects)
+      if (!live.complete) deferredRetryableSource = true
+      continue
+    }
     emitScanProgress({ kind: 'provider', provider: providerName, state: 'start' })
     try {
-      const projects = await parseProviderSources(providerName, sources, seenKeys, diskCache, dateRange, saveProgress, readOnly)
+      const projects = await parseProviderSources(providerName, sources, seenKeys, cacheOf(providerName), dateRange, saveProgress, readOnly, !!archive)
       emitScanProgress({ kind: 'provider', provider: providerName, state: 'done', files: sources.length })
       clearProviderIssue(providerName, 'parse', 'eacces')
       otherProjects.push(...projects)
@@ -7527,7 +8638,11 @@ async function runParseInner(
   // any such provider found in the disk cache.
   const processedProviders = new Set(providerGroups.keys())
   if (claudeInScope) processedProviders.add('claude')
-  for (const providerName of Object.keys(diskCache.providers)) {
+  const cachedProviders = [
+    ...Object.keys(diskCache.providers),
+    ...[...others ?? []].flatMap(([name, cache]) => cache.providers[name] && !diskCache.providers[name] ? [name] : []),
+  ]
+  for (const providerName of cachedProviders) {
     if (processedProviders.has(providerName)) continue
     // Claude is reconciled by scanProjectDirs above (including its WSL-only
     // orphan pass), not by the generic provider parser. Running the new WSL
@@ -7536,8 +8651,9 @@ async function runParseInner(
     if (providerName === 'claude') continue
     // Skip if filtered to a different provider
     if (providerFilter && providerFilter !== 'all' && providerFilter !== providerName) continue
-    const section = diskCache.providers[providerName]
-    if (!section || !hasCachedEntries(diskCache, providerName)) continue
+    const providerCache = cacheOf(providerName)
+    const section = providerCache.providers[providerName]
+    if (!section || !hasCachedEntries(providerCache, providerName)) continue
     const hasWslCachedSources = Object.keys(section.files).some(isWslUncPath)
     // Use the persisted durable flag (set by parseProviderSources when it first
     // processes a durableSources provider) OR the static DURABLE_PROVIDER_NAMES
@@ -7547,7 +8663,7 @@ async function runParseInner(
     // distro intentionally disappears from discovery, but its cached usage is
     // still part of the report until the root is reachable again.
     if (!snapshotOnly && !section.durable && !DURABLE_PROVIDER_NAMES.has(providerName) && !hasWslCachedSources) continue
-    const projects = await parseProviderSources(providerName, [], seenKeys, diskCache, dateRange, saveProgress, readOnly)
+    const projects = await parseProviderSources(providerName, [], seenKeys, providerCache, dateRange, saveProgress, readOnly, !!archive)
     otherProjects.push(...projects)
   }
 
@@ -7577,7 +8693,7 @@ async function runParseInner(
   const scopedRun = !!providerFilter && providerFilter !== 'all'
   const discoveryFailed = new Set([...discovery.failedProviders, ...permissionSkippedProviders])
   let completenessChanged = false
-  if (!readOnly && !deferredForFirstPaint) {
+  if (!readOnly && !archive && !deferredForFirstPaint) {
     const walked = scopedRun ? [providerFilter!] : Object.keys(diskCache.providers)
     for (const provider of walked) {
       if (discoveryFailed.has(provider)) continue
@@ -7589,7 +8705,7 @@ async function runParseInner(
       completenessChanged = true
     }
   }
-  if (!readOnly && (isCacheDirty(diskCache) || completenessChanged)) {
+  if (!readOnly && !archive && (isCacheDirty(diskCache) || completenessChanged)) {
     // A superseded pre-image is dropped rather than carried: another process
     // published, so this object's months were reloaded into a different one,
     // and what the old one held is simply re-parsed.
@@ -7636,15 +8752,7 @@ async function runParseInner(
   //    function only operates on call.projectPath, which Codex doesn't set.
   //    Resolve at the ProjectSummary level here: prepend '/' if needed to get
   //    an absolute path, then run the same worktree-detection logic.
-  const resolvedOtherProjects = await Promise.all(otherProjects.map(async p => {
-    const absPath = p.projectPath.startsWith('/') || p.projectPath.startsWith('\\')
-      ? p.projectPath
-      : '/' + p.projectPath
-    const canonical = await resolveCanonicalProjectPath(absPath)
-    // Skip if path is unchanged: same location, not a worktree, not a subdir
-    if (!canonical.isWorktree && canonical.path === absPath.replace(/[/\\]+$/, '')) return p
-    return { ...p, project: projectNameFromPath(canonical.path, p.project), projectPath: canonical.path }
-  }))
+  const resolvedOtherProjects = await Promise.all(otherProjects.map(canonicalOtherProject))
 
   const mergedMap = mergeProjectsByCrossProviderKey([...claudeProjects, ...resolvedOtherProjects])
 
@@ -7661,13 +8769,15 @@ async function runParseInner(
 
   const result = Array.from(mergedMap.values()).sort((a, b) => b.totalCostUSD - a.totalCostUSD)
   correlateCrossProviderPrSessions(result)
+  // A session summed without turns cannot be attributed per turn; the PR set missed it.
+  if (archive?.turnless && result.some(p => p.sessions.some(s => s.archive && !s.turns.length && s.prLinks?.length))) throw prSetMissed
   // Learn each checkout's repository while its folder still exists.
   for (const p of result) projectOriginKey(p.projectPath)
-  if (!readOnly) saveGitOrigins()
+  if (!readOnly && !archive) saveGitOrigins()
   // A snapshot is an explicitly stale, source-unvalidated view. Publishing it
   // into either exact-key or burst reuse can suppress the reconciliation that
   // the mounted dashboard starts immediately afterward for the full TTL.
-  if (!snapshotOnly) {
+  if (!snapshotOnly && !archive) {
     if (dateRange) setCachePutMeta({ startMs: dateRange.start.getTime(), endMs: dateRange.end.getTime(), sig: options.burstSig })
     cachePut(key, result, options.parseStartedAt)
   }

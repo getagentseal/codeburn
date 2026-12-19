@@ -506,6 +506,21 @@ describe('buildPeriodDataFromDays', () => {
     expect(pd.models[1]!.cost).toBeCloseTo(6)
   })
 
+  it('orders categories and models of equal cost by name, whichever day held them first', () => {
+    const row = { turns: 1, cost: 5, savingsUSD: 0, editTurns: 0, oneShotTurns: 0 }
+    const model = { calls: 1, cost: 5, savingsUSD: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+    const day = (categories: string[], models: string[]) => ({
+      ...makeDay('2026-04-09', 10),
+      categories: Object.fromEntries(categories.map(name => [name, row])),
+      models: Object.fromEntries(models.map(name => [name, model])),
+    })
+    for (const order of [['testing', 'debugging'], ['debugging', 'testing']]) {
+      const pd = buildPeriodDataFromDays([day(order, [...order].reverse())], 'Today')
+      expect(pd.categories.map(c => c.rawCategory)).toEqual(['debugging', 'testing'])
+      expect(pd.models.map(m => m.name)).toEqual(['debugging', 'testing'])
+    }
+  })
+
   it('merges per-category totals and keeps editTurns + oneShotTurns per category', () => {
     const days = [makeDay('2026-04-09', 10), makeDay('2026-04-10', 20)]
     const pd = buildPeriodDataFromDays(days, 'Today')

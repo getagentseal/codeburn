@@ -541,6 +541,7 @@ alongside those bucketed counts.
 | `mcpServers`, `skills`, `tools` | Up to 12 names each with a call-count bucket: `0`, `1-10`, `10-100`, `100-1k`, `1k+` |
 | `sessions` | Session count bucket, and median session length as a bucket: `<5`, `5-15`, `15-60`, `60-240`, `240+` minutes |
 | `efficiency` | Cache hit rate and retry tax as shares of the total, to two decimals |
+| `notebook` | How CodeBurn's local notebook did yesterday. With the notebook off, only the mode, how long the old way took to answer, and, once, that you turned the notebook off. Which mode answers (`off`, `shadow`, `read`, `only`, `auto`) and whether you, `CODEBURN_ARCHIVE` or the default chose it. Counts of answers the notebook gave, answers the old way gave in its place and why (a fixed list such as `older-codeburn`, `no-room`, `disk-full`, `damaged`, `declined`), and spot checks that disagreed, by period kind (`today`, `week`, `month`, `longer`). How long answers took as a range (`<0.25s` to `30s+`), by period kind and by notebook or old way. Whether the notebook is still building, how long its first build and its last catch-up took as ranges, how many log files it holds as a range, and the size of its database, its compressed copy, kept broken copies and the free disk as ranges |
 
 The other events are name-only:
 
@@ -559,8 +560,8 @@ The other events are name-only:
 | `settings_change` | Setting name and its new boolean or enum value |
 
 **Never collected:** prompts, code, file contents, file or folder names, project names, branch names,
-working directories, session titles, PR links, API keys, exact dollar amounts, exact counts, clock
-times, or IP-based location beyond the country.
+working directories, session titles, PR links, API keys, exact dollar amounts, exact counts (the
+notebook's own answer counts aside), clock times, or IP-based location beyond the country.
 The names of the models, tools, skills and MCP servers you use are collected, as the table above
 sets out, and a whitelist sanitizer drops anything that is not a short string, a finite number or a
 boolean before it leaves the machine.

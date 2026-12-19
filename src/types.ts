@@ -75,6 +75,8 @@ export type AssistantMessageContent = {
   usage: ApiUsage
   stop_reason?: string
   estimatedOutputChars?: number
+  /** Shell command names read from the line as logged, kept where the stored line's text was redacted. */
+  pinnedBashCommands?: string[]
 }
 
 export type JournalEntry = {
@@ -253,6 +255,9 @@ export type ToolCall = {
   commits?: string[]
   /// Claude `git commit` calls: short hex ids printed to stdout (at most 16, ids only).
   printed?: string[]
+  /// Archive copies only: whether the command read as a lookup before redaction,
+  /// kept when redaction changed that reading. The command text stays redacted.
+  readShaped?: boolean
 }
 
 export type TaskCategory =
@@ -435,7 +440,58 @@ export type SessionSummary = {
   /// Claude only, set when sessions are read and the identity log holds two
   /// or more accounts: the account active when the session started.
   identity?: { hash: string; label: string; plan?: string }
+  /// Set only on a session the archive summed from day facts; it then has no turns.
+  archive?: SessionFacts
 }
+
+/// What the turn-level readers of a session need when the archive summed it from day facts.
+export type SessionFacts = {
+  output: { total: number; byModel: Record<string, number> }
+  basis: { shares: Partial<Record<CostBasis, number>>; total: number }
+  prompts: number
+  corrections: number
+  firstEditMs: number | null
+  files: Record<string, number>
+  /// When the first turn in the period was asked, which can be the day before its calls.
+  start?: string
+  /// Cost, requests and savings per local day of the session's calls.
+  days: Record<string, { cost: number; calls: number; savingsUSD: number }>
+  /// Spend per carried git branch, in the order the session first reached each.
+  branches?: BranchFacts[]
+  /// One entry per run (consecutive turns on one day in one folder), in turn order.
+  runs?: RunFacts[]
+  pr?: PrFacts
+  savings?: {
+    total: number
+    calls: number
+    byModel: Record<string, { calls: number; actualUSD: number; savingsUSD: number; baselineModel: string; inputTokens: number; outputTokens: number }>
+    byProvider: Record<string, { calls: number; savingsUSD: number }>
+  }
+}
+
+/// A branch's turns with calls: `cost` sums their calls' costUSD, `calls` their behavioral weight. `null` before any branch.
+export type BranchFacts = { branch: string | null; cost: number; calls: number }
+/// A run's first and last call times, its calls' summed costUSD and behavioral weight,
+/// and the PR signals of its calls.
+export type RunFacts = { firstTs: string; lastTs: string; cost: number; calls: number; signals?: RunPrSignals }
+/// What PR attribution reads from a run's calls when its session is summed from
+/// runs: cost by model and by turn category in first-seen order, every `git push`
+/// in call order with its call time (null when unparseable) and the branches it
+/// names, `gh pr` state changes, and whether any call commits, reads code, reads a
+/// PR by number or names PR numbers.
+export type RunPrSignals = {
+  models: Record<string, number>
+  categories: Record<string, number>
+  pushes?: Array<{ ms: number | null; branches: string[] }>
+  events?: Array<{ ms: number; number: number; repo?: string; verb: 'merge' | 'close' | 'ready' | 'reopen' }>
+  committed?: true
+  reads?: true
+  readPrs?: number[]
+  prNumbers?: number[]
+}
+/// What decides whether PR attribution must read a session's turns: a turn with PR
+/// refs, a call that pushes or runs `gh pr`, and the PR urls its turns referenced.
+export type PrFacts = { refs?: true; cmds?: true; urls?: string[] }
 
 export type ProjectSummary = {
   project: string

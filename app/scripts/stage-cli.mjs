@@ -19,13 +19,14 @@
 // fresh — the app `stage-cli` script does exactly that.
 
 import { execFileSync, spawn } from 'node:child_process'
-import { cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
 
 import { topLevelPackagesFromNpmLs } from './stage-cli-packages.mjs'
+import { stageCliFiles } from '../../scripts/check-cli-artifacts.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)) // app/scripts
 const appDir = join(here, '..') // app
@@ -34,22 +35,10 @@ const dist = join(root, 'dist')
 const rootModules = join(root, 'node_modules')
 const stage = join(appDir, 'build', 'cli')
 
-for (const f of ['cli.js', 'main.js', 'parse-worker.js']) {
-  if (!existsSync(join(dist, f))) {
-    throw new Error(`stage-cli: ${join(dist, f)} is missing — build the root CLI first`)
-  }
-}
-
 rmSync(stage, { recursive: true, force: true })
-mkdirSync(join(stage, 'dist'), { recursive: true })
 
+stageCliFiles(dist, join(stage, 'dist'))
 copyFileSync(join(root, 'package.json'), join(stage, 'package.json'))
-copyFileSync(join(dist, 'cli.js'), join(stage, 'dist', 'cli.js'))
-copyFileSync(join(dist, 'main.js'), join(stage, 'dist', 'main.js'))
-// The cold-parse worker pool resolves this as a sibling of the bundle it runs
-// from, so it has to be staged alongside main.js or a packaged app silently
-// loses every parse thread.
-copyFileSync(join(dist, 'parse-worker.js'), join(stage, 'dist', 'parse-worker.js'))
 
 // Desktop-app launch shim (the app spawns this, not cli.js). Packaged
 // Electron makes Commander treat argv[1] as a user argument, so ordinary CLI

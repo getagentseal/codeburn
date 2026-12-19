@@ -1,5 +1,5 @@
 import { readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
-import { existsSync, readFileSync, unlinkSync } from 'fs'
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
 import { basename, dirname, join } from 'path'
 import { StringDecoder } from 'string_decoder'
@@ -7,6 +7,7 @@ import { StringDecoder } from 'string_decoder'
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
+import type { MessageSignals } from './classifier.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
@@ -133,6 +134,9 @@ export type CachedTurn = {
   // A spawned sidechain session is folded into the launching turn by matching its
   // resolved spawn id against these. Stored per-turn directly. Optional.
   spawnToolUseIds?: string[]
+  // Archive copies only: the classifier's reading of the prompt before redaction,
+  // kept when redaction changed that reading. The prompt itself stays redacted.
+  classifierSignals?: MessageSignals
 }
 
 export type FileFingerprint = {
@@ -1270,7 +1274,9 @@ export function emptyCache(): SessionCache {
  *  `complete` of its own inherits the whole-cache flag, which is what keeps a
  *  cache written before per-provider stamps (and one an unscoped scan wrote)
  *  reading exactly as it did. */
-export function isCacheComplete(cache: SessionCache, providerFilter?: string, sinceMs?: number): boolean {
+type Completeness = { complete?: boolean; providers: Record<string, { complete?: boolean; completeFrom?: number }> }
+
+export function isCacheComplete(cache: Completeness, providerFilter?: string, sinceMs?: number): boolean {
   const sectionComplete = (provider: string): boolean => {
     const section = cache.providers[provider]
     if ((section?.complete ?? cache.complete) !== true) return false
@@ -1317,6 +1323,12 @@ export function markProviderComplete(cache: SessionCache, provider: string, comp
  *  hydration through `isCacheComplete` on its own. */
 export async function isColdCacheOnDisk(): Promise<boolean> {
   return (await readEnvelope(sessionCacheDir()))?.complete !== true
+}
+
+/** `isCacheComplete` for one request, read from the envelope before any load. */
+export async function isCacheCompleteOnDisk(providerFilter?: string, sinceMs?: number): Promise<boolean> {
+  const envelope = await readEnvelope(sessionCacheDir())
+  return !!envelope && isCacheComplete(envelope, providerFilter, sinceMs)
 }
 
 function isNum(v: unknown): v is number {
@@ -1610,6 +1622,55 @@ let cacheMemo: { dir: string; nonce: string; scope: string; cache: SessionCache 
 export function clearLoadCacheMemo(): void {
   cacheMemo = null
   clearShardMemo()
+  releaseHeldProviders()
+}
+
+// One provider's section as reads that never save it (the archive reads) see
+// it, held across them. It is read again only when a publish rewrites that
+// provider's index (an unchanged index keeps its file name), its config
+// fingerprint moves, or a read reaches past the months held, which then loads
+// the whole section. A source such a read parses stays in the held copy.
+// Dropped with the load memo and after ten idle minutes.
+type HeldProvider = { key: string; scope: CacheLoadScope | undefined; cache: SessionCache }
+const heldProviders = new Map<string, Promise<HeldProvider>>()
+const HELD_PROVIDERS_IDLE_MS = 10 * 60 * 1000
+let heldProvidersIdle: ReturnType<typeof setTimeout> | undefined
+
+function releaseHeldProviders(): void {
+  heldProviders.clear()
+  clearTimeout(heldProvidersIdle)
+  heldProvidersIdle = undefined
+}
+
+function scopeHolds(held: CacheLoadScope | undefined, wanted: CacheLoadScope | undefined): boolean {
+  if (!held) return true
+  return !!wanted && held.fromMonth <= wanted.fromMonth && held.toMonth >= wanted.toMonth
+}
+
+export async function loadHeldProvider(provider: string, scope?: CacheLoadScope): Promise<SessionCache> {
+  if (process.env['CODEBURN_CACHE_SCOPE'] === 'all') scope = undefined
+  clearTimeout(heldProvidersIdle)
+  heldProvidersIdle = setTimeout(releaseHeldProviders, HELD_PROVIDERS_IDLE_MS)
+  heldProvidersIdle.unref?.()
+  let prior = heldProviders.get(provider)
+  const next = (async (): Promise<HeldProvider> => {
+    let held = await prior?.catch(() => undefined)
+    prior = undefined
+    const dir = sessionCacheDir()
+    const meta = (await readEnvelope(dir))?.providers[provider] ?? null
+    const key = JSON.stringify([dir, CACHE_VERSION, meta, computeEnvFingerprint(provider)])
+    if (held && held.key === key && scopeHolds(held.scope, scope)) {
+      if (held.scope && scope) await coverRange(held.cache, scope.startMs ?? -Infinity, scope.endMs ?? Infinity)
+      return held
+    }
+    const wanted = held && held.key === key ? undefined : scope
+    // Released before the new copy is read, so the two are never held at once.
+    held = undefined
+    return { key, scope: wanted, cache: await loadCache(wanted, true, provider) }
+  })()
+  heldProviders.set(provider, next)
+  next.catch(() => { if (heldProviders.get(provider) === next) heldProviders.delete(provider) })
+  return (await next).cache
 }
 
 /// Is this in-memory cache still the one the published envelope describes? A
@@ -1667,6 +1728,15 @@ function isEnvelope(raw: unknown): raw is CacheEnvelope {
     const e = p as Record<string, unknown>
     return typeof e['envFingerprint'] === 'string' && typeof e['index'] === 'string'
   })
+}
+
+/// Each provider's stored section as the published envelope names it. A save that changes a section's entries writes
+/// its index under a new name, so the text stays the same exactly while the section does. Undefined with no envelope.
+export async function storedSectionIds(): Promise<Map<string, string> | undefined> {
+  const dir = sessionCacheDir()
+  const envelope = await readEnvelope(dir)
+  if (!envelope) return undefined
+  return new Map(Object.entries(envelope.providers).map(([provider, meta]) => [provider, JSON.stringify([dir, meta])]))
 }
 
 async function readEnvelope(dir: string): Promise<CacheEnvelope | null> {
@@ -2983,6 +3053,45 @@ export async function fingerprintFile(filePath: string): Promise<FileFingerprint
     }
     return null
   }
+}
+
+/// The fingerprint a memo keeps for a file that did not exist when it was read: no real file matches it.
+export const ABSENT_FILE: FileFingerprint = { dev: -1, ino: -1, mtimeMs: -1, sizeBytes: -1 }
+
+/// Whether a kept fingerprint marks a missing file. By value: kept fingerprints cross process boundaries as JSON.
+export function isAbsentFile(fp: FileFingerprint): boolean {
+  return fp.dev === -1 && fp.ino === -1 && fp.mtimeMs === -1 && fp.sizeBytes === -1
+}
+
+/// A file's plain stat as a memo compares it, or ABSENT_FILE when it is missing.
+export function fileTail(path: string): FileFingerprint {
+  try {
+    const { dev, ino, mtimeMs, size } = statSync(path)
+    return { dev, ino, mtimeMs, sizeBytes: size }
+  } catch {
+    return ABSENT_FILE
+  }
+}
+
+/// The plain files whose stats make up `fingerprintFile(filePath)`, mirroring its cases: a memo
+/// checks each with a plain stat, so it holds exactly while the fingerprint a read used would.
+export function fingerprintParts(filePath: string): string[] {
+  if (!existsSync(filePath)) {
+    // A virtual source (`<db>#...`, `<db>:<id>`) is held by the database it names and that database's WAL.
+    const database = sourcePathStatCandidates(filePath).slice(1).find(path => existsSync(path))
+    return database ? [database, database + '-wal'] : [filePath]
+  }
+  if (basename(filePath) === 'CURRENT' && basename(dirname(dirname(filePath))) === 'unified') {
+    const dir = dirname(filePath)
+    const journal = join(dir, 'journal')
+    let names: string[] = []
+    try { names = readdirSync(journal).filter(name => /^\d{16}\.jsonl$/.test(name)).sort() } catch {}
+    // The journal folder itself, so a segment added or removed shows.
+    return [filePath, join(dir, 'meta.json'), journal, ...names.map(name => join(journal, name))]
+  }
+  if (basename(filePath) === 'ui_messages.json') return [filePath, join(dirname(filePath), 'api_conversation_history.json')]
+  if (SQLITE_DB_PATH.test(filePath)) return [filePath, filePath + '-wal']
+  return [filePath]
 }
 
 // The on-disk paths a source path may resolve to, mirroring fingerprintFile's

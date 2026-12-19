@@ -7,9 +7,9 @@ import { maxOf } from './math-utils.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPr, namedPrNumber, prNumbersIn, pushes, readPrNumbers, readsCode, reviewVerdict, roundStarts, type NamedPr } from './pr-signals.js'
 import { costBasisShares, inferSessionProvider, sessionBillableOutputTokens, type CostBasisShares } from './session-output.js'
 import { CATEGORY_LABELS } from './types.js'
-import type { CostBasis, ProjectSummary, SessionSummary, TaskCategory } from './types.js'
+import type { CostBasis, ProjectSummary, RunPrSignals, SessionSummary, TaskCategory } from './types.js'
 import { resolveWorkUnits, workUnitSessionKey } from './work-units.js'
-import type { WorkUnit, WorkUnitResolution } from './work-units.js'
+import type { WorkUnit, WorkUnitResolution, WorkUnitSession } from './work-units.js'
 
 export type SessionRow = {
   sessionId: string
@@ -449,12 +449,27 @@ export function foldSubagentRows<T extends SessionRow>(rows: T[], resolution: Wo
 /// lists (top sessions) use this so a parent's cost includes its subagents and
 /// a folded subagent never shows as its own row.
 export function foldedSessionRows(projects: ProjectSummary[]): Array<SessionRow & { summary: ProjectSummary }> {
-  const resolution = resolveWorkUnits(projects.flatMap(summary => summary.sessions.map(session => ({
-    sessionId: session.sessionId,
-    provider: inferSessionProvider(session),
-    lineage: session.lineage,
-  }))))
-  return foldSubagentRows(projects.flatMap(summary => aggregateSessions([summary]).map(row => ({ ...row, summary }))), resolution)
+  return foldCompactRows(compactSessionRows(projects))
+}
+
+/// One session's ranked-list row tagged with its project, and the lineage the
+/// work-unit fold reads. Built once per session; the fold runs per request over
+/// every row, since a child can join a parent whose row was built earlier.
+export type CompactSessionRow = { row: SessionRow & { summary: ProjectSummary }; unit: WorkUnitSession }
+
+export function compactSessionRows(projects: ProjectSummary[]): CompactSessionRow[] {
+  return projects.flatMap(summary => {
+    const rows = aggregateSessions([summary])
+    return summary.sessions.map((session, i) => ({
+      row: { ...rows[i]!, summary },
+      unit: { sessionId: session.sessionId, provider: rows[i]!.provider, lineage: session.lineage },
+    }))
+  })
+}
+
+/// `foldedSessionRows` over compact rows, in their order.
+export function foldCompactRows(rows: CompactSessionRow[]): Array<SessionRow & { summary: ProjectSummary }> {
+  return foldSubagentRows(rows.map(entry => entry.row), resolveWorkUnits(rows.map(entry => entry.unit)))
 }
 
 /// The `sessions --by-work-unit` table: one row per multi-session work unit
@@ -820,6 +835,9 @@ export function sessionIdentity(session: SessionSummary): string {
   return `${providerSessionKey(session)}${KEY_SEP}${sessionFingerprint(session)}`
 }
 
+/// The provider + id key attribution indexes parents, children and duplicates by.
+export const prSessionKey = (session: SessionSummary): string => providerSessionKey(session)
+
 /// Index every sidechain (subagent) session by the parent that spawned it, keyed
 /// by provider + `parentSessionId`. A child whose parent is absent from the scan
 /// is never looked up, so it stays a standalone orphan.
@@ -838,7 +856,7 @@ export function buildSubagentIndex(projects: ProjectSummary[]): Map<string, Sess
 
 // Read on demand rather than at parse: only folded runs and runs that push need
 // it. Keyed by mtime so a long-lived `serve` re-reads only a changed sidecar.
-const agentDescriptions = new Map<string, { mtimeMs: number; description: string }>()
+const agentDescriptions = new Map<string, { mtimeMs: number; size: number; description: string }>()
 // `seen` holds what one attribution already read, so a sub-agent that both
 // folds and pushes stats its side file once.
 function agentDescriptionOf(session: SessionSummary, seen?: Map<string, string>): string {
@@ -851,18 +869,37 @@ function agentDescriptionOf(session: SessionSummary, seen?: Map<string, string>)
   return description
 }
 
+/// The description a sub-agent side file holds now, as attribution reads it.
+export const agentDescriptionAt = (path: string): string => readAgentDescription(path)
+
 function readAgentDescription(path: string): string {
   try {
-    const { mtimeMs } = statSync(path)
+    // Most sub-agents have no side file; a missing one is not worth an exception.
+    const info = statSync(path, { throwIfNoEntry: false })
+    if (!info) return ''
+    const { mtimeMs, size } = info
     const hit = agentDescriptions.get(path)
-    if (hit?.mtimeMs === mtimeMs) return hit.description
+    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.description
     const d = (JSON.parse(readFileSync(path, 'utf8')) as { description?: unknown }).description
     const description = typeof d === 'string' && d.trim() ? flatString(d.trim().slice(0, 200)) : ''
-    agentDescriptions.set(path, { mtimeMs, description })
+    agentDescriptions.set(path, { mtimeMs, size, description })
     return description
   } catch {
     return ''
   }
+}
+
+/// The stored PR signals of a session summed from runs, in run order; undefined
+/// for a decoded session, or a summed one from an archive without them (which the
+/// PR set decodes instead).
+function storedSignals(session: SessionSummary): RunPrSignals[] | undefined {
+  if (session.turns.length || !session.archive?.runs?.length) return undefined
+  const out: RunPrSignals[] = []
+  for (const run of session.archive.runs) {
+    if (!run.signals) return undefined
+    out.push(run.signals)
+  }
+  return out
 }
 
 // Aggregate a child session and its non-self-linking descendants, depth-first.
@@ -882,7 +919,22 @@ function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary
   const prNumbers = new Set<number>()
   const branches = new Set<string>()
   let upstream: string | undefined
-  for (const turn of child.turns) {
+  const runs = storedSignals(child)
+  for (const run of runs ?? []) {
+    for (const [m, c] of Object.entries(run.models)) addToMap(models, m, c)
+    for (const [cat, c] of Object.entries(run.categories)) addToMap(categories, cat, c)
+    if (!scanCommands) continue
+    for (const push of run.pushes ?? []) {
+      pushed = true
+      if (push.branches.length) upstream = push.branches.at(-1)
+      for (const b of push.branches.length ? push.branches : upstream ? [upstream] : []) branches.add(b)
+    }
+    if (run.committed) committed = true
+    if (run.reads) reads = true
+    for (const n of run.readPrs ?? []) readPrs.add(n)
+    for (const n of run.prNumbers ?? []) prNumbers.add(n)
+  }
+  for (const turn of runs ? [] : child.turns) {
     let turnCost = 0
     for (const call of turn.assistantCalls) {
       turnCost += call.costUSD
@@ -961,7 +1013,40 @@ const AMBIGUOUS_SPAWN_GRACE_MS = 30 * 60 * 1000
 ///      (mixed UTC offsets order correctly). Activity strictly AFTER the parent's
 ///      last timestamp is unlinked (contributes nothing); before the first turn it
 ///      carries the pre-range set (or unattributed).
-function resolveChild(parent: SessionSummary, fold: ChildFold): ResolvedChild {
+/// A parent's turn PR carry, read once for all its children: `reach[i]` is the
+/// latest turn time among the first i+1 timed turns and `carry[i]` the PR set
+/// after them. The in-order walk stops at the first turn starting after the
+/// child, which is the first index whose running latest time passes it.
+type TurnCarry = { reach: number[]; carry: Array<string[] | null> }
+
+function turnCarry(parent: SessionSummary): TurnCarry {
+  const reach: number[] = []
+  const carry: Array<string[] | null> = []
+  let latest = -Infinity
+  let current: string[] | null = parent.prRefsAtRangeStart?.length ? parent.prRefsAtRangeStart : null
+  for (const turn of parent.turns) {
+    const tMs = parseMs(turnStartTs(turn))
+    if (Number.isNaN(tMs)) continue
+    latest = Math.max(latest, tMs)
+    if (turn.prRefs?.length) current = turn.prRefs
+    reach.push(latest)
+    carry.push(current)
+  }
+  return { reach, carry }
+}
+
+function carriedAt(parent: SessionSummary, turns: TurnCarry, ms: number): string[] | null {
+  let lo = 0
+  let hi = turns.reach.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (turns.reach[mid]! <= ms) lo = mid + 1
+    else hi = mid
+  }
+  return lo > 0 ? turns.carry[lo - 1]! : parent.prRefsAtRangeStart?.length ? parent.prRefsAtRangeStart : null
+}
+
+function resolveChild(parent: SessionSummary, fold: ChildFold, turns: () => TurnCarry): ResolvedChild {
   const spawnId = parent.agentSpawnLinks?.[fold.agentId]
   if (spawnId !== undefined && parent.spawnPrSets && Object.prototype.hasOwnProperty.call(parent.spawnPrSets, spawnId)) {
     const prs = parent.spawnPrSets[spawnId]!
@@ -983,13 +1068,7 @@ function resolveChild(parent: SessionSummary, fold: ChildFold): ResolvedChild {
     // Fall through: every turn has start <= lastMs <= ms, so the walk below carries
     // `current` to the last turn's PR set.
   }
-  let current: string[] | null = parent.prRefsAtRangeStart?.length ? parent.prRefsAtRangeStart : null
-  for (const turn of parent.turns) {
-    const tMs = parseMs(turnStartTs(turn))
-    if (Number.isNaN(tMs)) continue
-    if (tMs <= ms) { if (turn.prRefs?.length) current = turn.prRefs }
-    else break
-  }
+  const current = carriedAt(parent, turns(), ms)
   return { fold, prSet: current ? namedPrSet(current, fold.named) : null, unlinked: false }
 }
 
@@ -1026,19 +1105,19 @@ export function resolveSubagentAttribution(projects: ProjectSummary[], scanComma
   // cannot tell which record spawned it. Such a key folds into NEITHER parent and
   // its subtree is skipped (correctness over coverage). Identical duplicates share
   // a fingerprint, so they are not ambiguous and fold once.
-  const fpByKey = new Map<string, Set<string>>()
+  const byKey = new Map<string, SessionSummary[]>()
   const note = (s: SessionSummary): void => {
     const k = providerSessionKey(s)
-    const set = fpByKey.get(k)
-    if (set) set.add(sessionFingerprint(s))
-    else fpByKey.set(k, new Set([sessionFingerprint(s)]))
+    const list = byKey.get(k)
+    if (list) list.push(s)
+    else byKey.set(k, [s])
   }
   for (const project of projects) {
     for (const s of project.sessions) note(s)
     for (const a of project.subagentAnchors ?? []) note(a)
   }
   const ambiguous = new Set<string>()
-  for (const [k, fps] of fpByKey) if (fps.size > 1) ambiguous.add(k)
+  for (const [k, list] of byKey) if (list.length > 1 && new Set(list.map(sessionFingerprint)).size > 1) ambiguous.add(k)
 
   const out: SubagentAttribution = new Map()
   const resolveParent = (parent: SessionSummary): void => {
@@ -1050,9 +1129,11 @@ export function resolveSubagentAttribution(projects: ProjectSummary[], scanComma
     if (!direct?.length) return
     const claimed = new Set<string>()               // one claimed set across all direct children
     const resolved: ResolvedChild[] = []
+    let carry: TurnCarry | undefined
+    const turns = () => carry ??= turnCarry(parent)
     for (const child of direct) {
       if (claimed.has(child.sessionId) || selfLinks(child) || ambiguous.has(providerSessionKey(child))) continue
-      resolved.push(resolveChild(parent, buildChildFold(child, index, claimed, ambiguous, scanCommands, descriptions)))
+      resolved.push(resolveChild(parent, buildChildFold(child, index, claimed, ambiguous, scanCommands, descriptions), turns))
     }
     if (resolved.length) out.set(k, resolved)
   }
@@ -1164,14 +1245,15 @@ export type PrAttribution = { rows: PrRow[]; totals: PrTotals }
 /// once and read both. Rows carry ATTRIBUTED cost/calls and ARE summable; `approx`
 /// marks legacy even-split rows; `models`/`categories` are the attributed
 /// breakdowns. Sorted by cost, descending.
-export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
+///
+/// `descriptions` collects each sub-agent side file this read, by path.
+export function buildPrAttribution(projects: ProjectSummary[], descriptions = new Map<string, string>()): PrAttribution {
   const byUrl = new Map<string, {
     cost: number; savingsUSD: number; calls: number; approx: boolean
     legacyCost: number
     sessions: Set<string>; ownSessions: Set<string>; foldedRuns: number; firstStarted: string; lastEnded: string
     models: Map<string, number>; categories: Map<string, number>
   }>()
-  const descriptions = new Map<string, string>()
   const attribution = resolveSubagentAttribution(projects, true, descriptions)
   const signals = new Map<string, PrSignals>()
   const sig = (url: string): PrSignals => {
@@ -1479,6 +1561,17 @@ function turnSignals(session: SessionSummary, sessionKey: string, tc: TurnComman
   })
 }
 
+/// Whether scanPrCommands finds a push or a PR state change in this session.
+export function hasPrCommands(session: SessionSummary): boolean {
+  for (const run of storedSignals(session) ?? []) if (run.pushes?.some(push => push.ms !== null) || run.events?.length) return true
+  for (const turn of session.turns) for (const call of turn.assistantCalls) {
+    const cmds = callCommands(call)
+    if (!cmds.length || Number.isNaN(parseMs(call.timestamp))) continue
+    for (const cmd of cmds) if (pushes(cmd).length || ghPrCommands(cmd).some(g => STATE_EVENTS.has(g.verb) && g.number !== undefined)) return true
+  }
+  return false
+}
+
 type PrCommandScan = {
   pushes: Array<{ ms: number; branches: string[]; mentioned: number | null }>
   events: Array<{ ms: number; number: number; repo?: string; verb: 'merge' | 'close' | 'ready' | 'reopen' }>
@@ -1495,6 +1588,15 @@ function scanPrCommands(projects: ProjectSummary[], descriptions: Map<string, st
     const side = !!session.isSidechain
     let mentioned: number | null | undefined
     let upstream: string | undefined
+    for (const run of storedSignals(session) ?? []) {
+      for (const push of run.pushes ?? []) {
+        if (push.ms === null) continue
+        if (side && mentioned === undefined) mentioned = namedPrNumber(agentDescriptionOf(session, descriptions))
+        if (side && push.branches.length) upstream = push.branches.at(-1)
+        out.pushes.push({ ms: push.ms, branches: push.branches.length ? push.branches : upstream ? [upstream] : [], mentioned: mentioned ?? null })
+      }
+      for (const event of run.events ?? []) out.events.push({ ...event })
+    }
     for (const turn of session.turns) for (const call of turn.assistantCalls) {
       const cmds = callCommands(call)
       if (!cmds.length) continue
@@ -1627,31 +1729,65 @@ export type BranchRow = {
 /// the by-PR by-reference attribution), so rows must never be summed into a grand
 /// total. Sorted by cost, descending.
 export function aggregateByBranch(projects: ProjectSummary[]): BranchRow[] {
-  const byBranch = new Map<string | null, { cost: number; calls: number; sessions: Set<string> }>()
+  return finishBranches(accumulateBranches(projects))
+}
+
+/// Branch spend of some sessions, before ranking: sums and session-id sets, so
+/// partials of disjoint source sets merge in any order.
+export type BranchPartial = Map<string | null, { cost: number; calls: number; sessions: Set<string> }>
+
+export function accumulateBranches(projects: ProjectSummary[], byBranch: BranchPartial = new Map()): BranchPartial {
+  const add = (branch: string | null, cost: number, calls: number, sessionId: string): void => {
+    const row = byBranch.get(branch) ?? { cost: 0, calls: 0, sessions: new Set<string>() }
+    row.cost += cost
+    row.calls += calls
+    row.sessions.add(sessionId)
+    byBranch.set(branch, row)
+  }
   for (const project of projects) {
     for (const session of project.sessions) {
+      const branches = session.archive?.branches
       // Participate when the session observed a branch anywhere in its full
       // transcript (`everHadBranch`, set pre-date-filter) — falling back to the
       // turns in hand for producers/fixtures that don't set the flag. A session
       // that never observed a branch (every non-Claude provider) is skipped so
       // it can't pile into the null bucket.
-      if (!session.everHadBranch && !session.turns.some(turn => turn.gitBranch)) continue
+      if (!session.everHadBranch && !(branches ? branches.some(b => b.branch) : session.turns.some(turn => turn.gitBranch))) continue
+      if (branches) {
+        for (const b of branches) add(b.branch, b.cost, b.calls, session.sessionId)
+        continue
+      }
       let current: string | null = null
       for (const turn of session.turns) {
         if (turn.gitBranch) current = turn.gitBranch
         // Raw gate: a supplementary-only turn still carries cost to attribute,
         // even though it adds no behavioral calls.
         if (turn.assistantCalls.length === 0) continue
-        const turnCost = turn.assistantCalls.reduce((sum, call) => sum + call.costUSD, 0)
-        const row = byBranch.get(current) ?? { cost: 0, calls: 0, sessions: new Set<string>() }
-        row.cost += turnCost
-        row.calls += behavioralCallCount(turn.assistantCalls)
-        row.sessions.add(session.sessionId)
-        byBranch.set(current, row)
+        add(current, turn.assistantCalls.reduce((sum, call) => sum + call.costUSD, 0), behavioralCallCount(turn.assistantCalls), session.sessionId)
       }
     }
   }
+  return byBranch
+}
+
+export function mergeBranchPartials(into: BranchPartial, from: BranchPartial): BranchPartial {
+  for (const [branch, row] of from) {
+    const held = into.get(branch)
+    if (!held) into.set(branch, { cost: row.cost, calls: row.calls, sessions: new Set(row.sessions) })
+    else {
+      held.cost += row.cost
+      held.calls += row.calls
+      for (const id of row.sessions) held.sessions.add(id)
+    }
+  }
+  return into
+}
+
+/// Rows by cost, descending; equal costs by branch name (the null row first), so
+/// the order never depends on which session was walked first.
+export function finishBranches(byBranch: BranchPartial): BranchRow[] {
+  const byName = (a: string | null, b: string | null): number => a === b ? 0 : a === null ? -1 : b === null ? 1 : a < b ? -1 : 1
   return [...byBranch.entries()]
     .map(([branch, d]) => ({ branch, cost: d.cost, calls: d.calls, sessions: d.sessions.size }))
-    .sort((a, b) => b.cost - a.cost)
+    .sort((a, b) => b.cost - a.cost || byName(a.branch, b.branch))
 }

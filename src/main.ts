@@ -1,14 +1,14 @@
 import { isAbsolute, resolve as resolvePath } from 'path'
-import { Command, Option } from 'commander'
+import { Command, Option, type OptionValues } from 'commander'
 import { installMenubarApp, uninstallMenubarApp } from './menubar-installer.js'
 import { COMPONENTS, defaultUpdateDeps, runUpdate, type Component } from './update.js'
 import { exportCsv, exportJson, type PeriodExport } from './export.js'
-import { findUnpricedModels, modelRowKey, loadPricing, ownValue, sanitizeModelForDisplay, setModelAliases, setPriceOverrides, setPriceDiscounts, isValidDiscountPercent, DISCOUNT_KINDS, getModelCosts, setLocalModelSavings, setFlatRateModels, setFlatRateRemoved, setProxyPaths, normalizeProxyPath, unpricedModelHint, isBuiltInFlatRateModel, isSameFlatRateModel, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, getFlatRateModelsConfigHash, getPricingGenerationKey } from './models.js'
+import { findUnpricedModels, modelRowKey, loadPricing, ownValue, sanitizeModelForDisplay, applyPricingConfig, isValidDiscountPercent, DISCOUNT_KINDS, getModelCosts, normalizeProxyPath, unpricedModelHint, isBuiltInFlatRateModel, isSameFlatRateModel, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, getFlatRateModelsConfigHash, getPricingGenerationKey } from './models.js'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { getVercelGatewayApiKey } from './providers/vercel-gateway.js'
 import { BILLING_FILTER_VALUES, ROUTE_FILTER_VALUES, filterProjectsByBillingRoute } from './billing-filter.js'
-import { AGGREGATE_ONLY_PROVIDER, aggregateOnlyCostUSD, excludesAggregateOnlyProviders, parseAllSessions, filterProjectsByIdentity, filterProjectsByName, filterProjectsByDateRange, mergeProjectSplits, clearSessionCache, setInteractiveScanUI, computeCorpusFingerprint, isSessionHydrationComplete, startProgressKeepalive, stopProgressKeepalive, withLoadWindow, setExactProjectPaths } from './parser.js'
+import { AGGREGATE_ONLY_PROVIDER, aggregateOnlyCostUSD, excludesAggregateOnlyProviders, parseAllSessions, filterProjectsByIdentity, filterProjectsByName, filterProjectsByDateRange, mergeProjectSplits, clearSessionCache, setInteractiveScanUI, computeCorpusFingerprint, isSessionHydrationComplete, startProgressKeepalive, stopProgressKeepalive, withLoadWindow, withArchiveRead, rescueGoneTools, setExactProjectPaths, withColdFirstPaintFloor } from './parser.js'
 import { allProviderNames, getAllProviders, safeDiscoverSessions } from './providers/index.js'
 import { getProvider } from './providers/index.js'
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
@@ -23,10 +23,15 @@ import { behavioralCallWeight } from './behavioral-weight.js'
 import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory } from './types.js'
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
+import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
+import { readsArchive } from './archive/tools.js'
+import { answerFromArchive, archiveAuto, archiveOnly, ArchiveOnlyError, autoAnswering, autoNotebook, NewerNotebookError, setAutoBuildRequest, withOldWay, writeTripwireOnExit } from './archive/only.js'
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
 import { loadStatusSnapshot, saveStatusSnapshot } from './session-cache.js'
+import { noteOneShotStatus, readNotebookTelemetry } from './archive/telemetry.js'
+import { withNotebook } from './telemetry-snapshot.js'
 import { renderDashboard } from './dashboard.js'
 import { renderOverview } from './overview.js'
 import { runWebDashboard } from './web-dashboard.js'
@@ -70,6 +75,9 @@ const STATUS_SNAPSHOT_SEMANTIC_KEY = statusSnapshotSemanticKey(version)
 import { loadCurrency, getCurrency, isValidCurrencyCode } from './currency.js'
 import { sessionCountIsExact } from './session-count-label.js'
 import { CodexThroughputReader, newestCodexSession, renderCodexThroughput } from './codex-throughput.js'
+
+/// The zone this process started in, before a `--timezone` option sets one for this command alone.
+const launchTimezone = process.env.TZ
 
 // A downstream reader that closes the pipe early (`| head`, quitting `less`, or
 // a missing command) makes stdout writes fail with EPIPE. Exit cleanly rather
@@ -547,7 +555,7 @@ async function runIdentityList(): Promise<void> {
 // parses: `codeburn serve` executes many requests in one process and must
 // build a FRESH program per request or one request's --period would leak
 // into the next one's defaults. The normal CLI path builds it exactly once.
-function buildProgram(): Command {
+function buildProgram(shadow?: ShadowCapture): Command {
 
 async function runJsonReport(period: Period, provider: string, project: string[], exclude: string[], identity?: string[]): Promise<void> {
   await loadPricing()
@@ -603,15 +611,14 @@ program.hook('preAction', async (thisCommand) => {
     process.env.TZ = tz
   }
   const config = await readConfig()
-  setModelAliases(config.modelAliases ?? {})
-  setPriceOverrides(config.priceOverrides ?? {})
-  setPriceDiscounts(config.discounts ?? {})
-  setLocalModelSavings(config.localModelSavings ?? {})
-  setFlatRateModels(config.flatRateModels ?? [])
-  setFlatRateRemoved(config.flatRateModelsRemoved ?? [])
-  setProxyPaths(config.proxyPaths ?? [])
+  applyPricingConfig(config)
   setProjectLinks(config.projectLinks)
   setIncludeGatewayInTotals(config.includeGatewayInTotals === true)
+  const settings = shadowSettings(config)
+  if (shadow) Object.assign(shadow, settings)
+  if (settings.only && !shadow) failLoudlyInOnlyMode()
+  // Auto mode outside serve: an answer the notebook could not give starts the quiet builder (serve runs its own).
+  if (settings.auto && !shadow) setAutoBuildRequest(() => import('./shadow/build.js').then(build => build.startDetachedBuilder(launchTimezone)))
   if (thisCommand.opts<{ verbose?: boolean }>().verbose) {
     process.env['CODEBURN_VERBOSE'] = '1'
   }
@@ -1322,19 +1329,159 @@ program
       process.stderr.write('error: --scope combined cannot be combined with --provider, --project, or --exclude (paired devices report unfiltered usage)\n')
       process.exit(1)
     }
+    if (opts.format === 'menubar-json') {
+      noteOneShotStatus(['status', '--period', opts.period], () => archiveOnly() || statusFromNotebook || (!!shadow?.read && 'version' in shadow.read))
+    }
+    if (archiveOnly()) return statusFromArchiveOnly(opts, shadow)
+    if (archiveAuto() && !autoAnswering()) return statusAuto(opts, shadow)
+    // Archive builds and their post-reply comparison process both use local prices.
+    const localOnly = shadow ? shadow.readEnabled && !shadow.readFallback && !shadow.normal : process.env[SERVE_HYDRATION_ENV] === '1'
+    await loadPricing({ localOnly })
+    if (!shadow?.readEnabled) return renderStatus(opts, shadow)
+    if (shadow.normal) shadow.read = { reason: 'normal-path' }
+    else if (shadow.readFallback) shadow.read = { reason: shadow.readFallback }
+    else if (!readsArchive(opts.provider)) shadow.read = { reason: 'unsupported-provider' }
+    else if (opts.format === 'terminal') shadow.read = { reason: 'terminal' }
+    else if (opts.format === 'menubar-json' && opts.optimize !== false) shadow.read = { reason: 'optimize' }
+    else if (opts.format === 'menubar-json' && statusSelection(opts).periodInfo.range.end > getDateRange('today').range.end) {
+      shadow.read = { reason: 'moving-day' }
+    } else if (opts.format === 'menubar-json' && opts.provider === 'claude' && !opts.days
+      && statusSelection(opts).periodInfo.range.end < getDateRange('today').range.start) {
+      // A Claude turn running past the end of a past range is not split at that end.
+      shadow.read = { reason: 'past-range' }
+    } else {
+      // A config scope or a day list is read from the archive's turns.
+      const turnless = opts.format === 'menubar-json' && opts.timeline === false
+        && !opts.claudeConfigSource && !opts.days && !opts.project.length && !opts.exclude.length
+      const result = await withArchiveRead(() => renderStatus(opts), turnless)
+      shadow.read = result
+      if ('version' in result) return
+      shadow.readFallback = result.reason
+    }
+    await renderStatus(opts)
+  })
+
+/// Notebook-only status: every shape reads the archive, stepping it until it can answer, priced as the
+/// old path prices. Day facts answer the shapes the served route sums from them; a past Claude range or
+/// a range past today reads turns, which split a turn at the range end as the old path does, and a range
+/// past today sums its days from those turns too, so today stays out of it as on the old path.
+async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture): Promise<void> {
+  await loadPricing()
+  const { range, answer } = notebookStatus(opts)
+  try {
+    const floor = await notebookPaintStart(opts, range)
+    const result = floor ? (await withColdFirstPaintFloor(floor, answer)).result : await answer()
+    await rescueGoneTools(result.toolPaths)
+    if (shadow) shadow.read = result
+  } catch (error) {
+    if (!(error instanceof ArchiveOnlyError)) throw error
+    if (shadow) shadow.read = { reason: error.reason }
+    // A newer CodeBurn's notebook turned notebook-only off: the old way answers.
+    if (error instanceof NewerNotebookError) return renderStatus(opts, shadow)
+    process.stderr.write(`${error.message}\n`)
+    process.exit(1)
+  }
+}
+
+/// Auto-mode status: once the notebook is built it answers as notebook-only does, without a step or a first paint;
+/// otherwise the old way answers exactly as with the notebook off, and nothing is said. In serve, while the helper's
+/// readiness check fails (`readFallback`), the old way answers without trying the notebook.
+async function statusAuto(opts: OptionValues, shadow?: ShadowCapture): Promise<void> {
+  const held = shadow?.readFallback
+  if (!held) {
     await loadPricing()
+    const { answer } = notebookStatus(opts)
+    const result = await autoNotebook(async () => {
+      const read = await answer()
+      try { await rescueGoneTools(read.toolPaths) } catch { /* the builder's feed rescues it */ }
+      return read
+    })
+    if ('value' in result) {
+      statusFromNotebook = true
+      if (shadow) shadow.read = result.value
+      return
+    }
+    if (shadow) {
+      shadow.read = { reason: result.reason }
+      shadow.readFallback = result.reason
+    }
+  } else {
+    shadow.read = { reason: held }
+    const { noteAutoAnswer } = await import('./archive/telemetry.js')
+    noteAutoAnswer(held)
+  }
+  // The old way, priced as it is with the notebook off.
+  await loadPricing({ localOnly: !shadow && process.env[SERVE_HYDRATION_ENV] === '1' })
+  return withOldWay(() => renderStatus(opts, shadow))
+}
+
+let statusFromNotebook = false
+
+/// The notebook-only answer to a status: each shape declares the first day it shows and reads the archive, stepping
+/// it until it can answer (one read, no step, in auto mode).
+function notebookStatus(opts: OptionValues) {
+  const range = statusSelection(opts).periodInfo.range
+  const today = getDateRange('today').range
+  // A Claude turn running past the end of a past range is split at that end by its turns, not by day facts.
+  const claudeRead = !opts.provider || opts.provider === 'all' || opts.provider === 'claude'
+  const turnless = opts.format === 'menubar-json' && opts.timeline === false && readsArchive(opts.provider)
+    && !opts.claudeConfigSource && !opts.days && !opts.project.length && !opts.exclude.length
+    && range.end <= today.end && !(claudeRead && range.end < today.start)
+  // Each shape declares the first day it shows, so it answers once the notebook holds those days; a read that
+  // needs earlier ones (the day history's backfill) widens itself to them.
+  const periods: Record<string, string> = opts.format === 'menubar-json'
+    ? { [opts.days || opts.day || opts.from || opts.to ? 'selected days' : opts.period]: toDateString(range.start) }
+    : { today: toDateString(today.start), month: toDateString(getDateRange('month').range.start) }
+  const from = Object.values(periods).reduce((first, day) => day < first ? day : first)
+  const answer = () => answerFromArchive(() => withArchiveRead(() => renderStatus(opts), turnless, range.end <= today.end && !(claudeRead && range.end < today.start), true, from),
+    undefined, undefined, periods)
+  return { range, answer }
+}
+
+/// Notebook-only first paint in the helper: while the notebook does not hold every day, a menu bar payload for a
+/// named period, on a client that labels a partial answer (the progressive opt-in), is answered from the period's
+/// days (its start minus the old way's 48 hour margin) and says so in `hydration`, with the notebook's file counts.
+async function notebookPaintStart(opts: OptionValues, range: { start: Date }): Promise<Date | null> {
+  if (notebookWhole || process.env[SERVE_HYDRATION_ENV] !== '1' || opts.format !== 'menubar-json') return null
+  const { SERVE_PROGRESSIVE_ENV } = await import('./serve.js')
+  if (process.env[SERVE_PROGRESSIVE_ENV] !== '1' || opts.days || opts.day || opts.from || opts.to) return null
+  const { notebookProgress } = await import('./archive/only.js')
+  // Once whole, what a later read lacks is the latest writes, which its own short step reads.
+  notebookWhole = (await notebookProgress({ all: '' })).all!.ready
+  return notebookWhole ? null : range.start
+}
+let notebookWhole = false
+
+let failLoud = false
+/// A command whose parse the notebook cannot answer stops with one plain line, never an old-path answer.
+function failLoudlyInOnlyMode(): void {
+  if (failLoud) return
+  failLoud = true
+  process.on('unhandledRejection', error => {
+    if (!(error instanceof ArchiveOnlyError)) throw error
+    process.stderr.write(`${error.message}\n`)
+    process.exit(1)
+  })
+}
+
+function statusSelection(opts: OptionValues) {
+  const daysSelection = parseDaysFlag(opts.days)
+  const customRange = daysSelection ? null : parseDateRangeFlags(opts.from, opts.to)
+  const daySelection = parseDayFlag(opts.day)
+  const periodInfo = daysSelection
+    ? { range: daysSelection.range, label: daysSelection.label }
+    : customRange
+    ? { range: customRange, label: formatDateRangeLabel(opts.from, opts.to) }
+    : daySelection ?? getDateRange(opts.period)
+  return { daysSelection, customRange, daySelection, periodInfo }
+}
+
+async function renderStatus(opts: OptionValues, shadow?: ShadowCapture) {
     const pf = opts.provider
     const fp = (p: ProjectSummary[]) => filterProjectsByName(p, opts.project, opts.exclude)
     if (opts.format === 'menubar-json') {
       await syncCursor(pf, true)
-      const daysSelection = parseDaysFlag(opts.days)
-      const customRange = daysSelection ? null : parseDateRangeFlags(opts.from, opts.to)
-      const daySelection = parseDayFlag(opts.day)
-      const periodInfo = daysSelection
-        ? { range: daysSelection.range, label: daysSelection.label }
-        : customRange
-        ? { range: customRange, label: formatDateRangeLabel(opts.from, opts.to) }
-        : daySelection ?? getDateRange(opts.period)
+      const { daysSelection, customRange, daySelection, periodInfo } = statusSelection(opts)
       // Fast path: the menubar app spawns this exact command fresh on every
       // poll tick, so nothing in-process (parser.ts's TTL/burst caches,
       // session-cache.ts's cacheMemo) ever survives between polls. A cheap
@@ -1432,12 +1579,14 @@ program
       // already holds the incremental parse state and an output memo, so the
       // snapshot buys no work back. One-shot invocations (a terminal run, the
       // menubar's spawn fallback) keep the snapshot.
-      const useSnapshot = !queryScope.optimize && process.env[SERVE_HYDRATION_ENV] !== '1'
+      const useSnapshot = !queryScope.optimize && process.env[SERVE_HYDRATION_ENV] !== '1' && !archiveOnly()
       const corpus = useSnapshot ? await computeCorpusFingerprint(pf) : null
       const snapshot = corpus ? await loadStatusSnapshot(corpus.hash, queryKey, STATUS_SNAPSHOT_SEMANTIC_KEY) : null
       const payload = snapshot
         ? advancePayloadClock(snapshot as Awaited<ReturnType<typeof buildMenubarPayloadForRange>>, daysSelection?.range ?? periodInfo.range)
-        : await buildMenubarPayloadForRange(periodInfo, { ...queryScope, daysSelection })
+        : await buildMenubarPayloadForRange(periodInfo, { ...queryScope, daysSelection, shadow })
+      // A saved answer keeps the notebook block of the run that saved it; the setting or consent may have changed since.
+      if (snapshot && payload.telemetrySnapshot) payload.telemetrySnapshot = withNotebook(payload.telemetrySnapshot, readNotebookTelemetry())
       // A read-only parse that had to serve stale/skip real files
       // (isSessionHydrationComplete() === false) is a knowingly-degraded
       // result. Persisting it under the CURRENT (already-advanced) corpus
@@ -1510,7 +1659,7 @@ program
       // Durable totals so the compact status matches the menubar / report.
       const [todayDurable, monthDurable] = await withLoadWindow(getDateRange('month').range, async () => [
         await buildDurablePeriod(getDateRange('today'), { provider: pf, project: opts.project, exclude: opts.exclude }),
-        await buildDurablePeriod(getDateRange('month'), { provider: pf, project: opts.project, exclude: opts.exclude }),
+        await buildDurablePeriod(getDateRange('month'), { provider: pf, project: opts.project, exclude: opts.exclude, shadow }),
       ] as const)
       const todayData = todayDurable.data
       const todayProjects = todayDurable.liveProjects
@@ -1549,14 +1698,14 @@ program
 
     const [todayDurable, monthDurable] = await withLoadWindow(getDateRange('month').range, async () => [
       await buildDurablePeriod(getDateRange('today'), { provider: pf, project: opts.project, exclude: opts.exclude }),
-      await buildDurablePeriod(getDateRange('month'), { provider: pf, project: opts.project, exclude: opts.exclude }),
+      await buildDurablePeriod(getDateRange('month'), { provider: pf, project: opts.project, exclude: opts.exclude, shadow }),
     ] as const)
     await reportUnmatchedProjectPatterns([...todayDurable.knownProjects, ...monthDurable.knownProjects], opts.project, opts.exclude)
     console.log(renderStatusBar([], {
       today: { cost: todayDurable.data.cost, calls: todayDurable.data.calls },
       month: { cost: monthDurable.data.cost, calls: monthDurable.data.calls },
     }))
-  })
+}
 
 program
   .command('today')
@@ -2374,6 +2523,30 @@ program
     console.log(included
       ? '\n  Vercel AI Gateway spend is INCLUDED in headline totals.\n  Its daily aggregates may duplicate spend your local tools already report.\n  Exclude it with: codeburn gateway-totals exclude'
       : '\n  Vercel AI Gateway spend is EXCLUDED from headline totals (default).\n  It is still shown as its own provider row.\n  Include it with: codeburn gateway-totals include')
+    console.log(`  Config: ${getConfigFilePath()}\n`)
+  })
+
+program
+  .command('history-archive [mode]')
+  .description('Answer the menu bar and desktop from the local history archive, which is faster on a long history (experimental, off by default). Modes: on, off. Off keeps the archive on disk.')
+  .option('--format <format>', 'Output format: text, json', 'text')
+  .action(async (mode?: string, opts?: { format?: string }) => {
+    const format = opts?.format ?? 'text'
+    assertFormat(format, ['text', 'json'], 'history-archive')
+    if (mode !== undefined && mode !== 'on' && mode !== 'off') {
+      console.error(`\n  Usage: codeburn history-archive [on|off] (got: ${mode})\n`)
+      process.exitCode = 1
+      return
+    }
+    const { historyArchiveSetting, formatBytes } = await import('./archive/setting.js')
+    const { on, bytes } = await historyArchiveSetting(mode)
+    if (format === 'json') {
+      console.log(JSON.stringify({ on, bytes }))
+      return
+    }
+    console.log(`\n  History archive: ${on ? 'on' : 'off (default)'}`)
+    console.log(`  Size on disk: ${formatBytes(bytes)}`)
+    console.log(on ? '  Turn off with: codeburn history-archive off' : '  Turn on with: codeburn history-archive on')
     console.log(`  Config: ${getConfigFilePath()}\n`)
   })
 
@@ -3568,6 +3741,12 @@ if (process.argv[2] === 'serve') {
   // the drain bound expires never restores it - so the exit below would throw
   // instead of exiting, which is exactly the orphan this line prevents.
   const hardExit = process.exit.bind(process)
+  if (process.argv.includes('--archive-answers')) {
+    writeTripwireOnExit('answer-child')
+    const { runArchiveAnswers } = await import('./serve.js')
+    await runArchiveAnswers(buildProgram)
+    hardExit(0)
+  }
   await runStdioServe(buildProgram)
   // stdin closed, so the owning app is gone. Exit outright: any handle that
   // outlives the transport (a watcher, a pending timer) would otherwise leave
@@ -3580,6 +3759,7 @@ if (process.argv[2] === 'serve') {
   // unref'd and the process exits when the command does. Serve beats per
   // request instead, so it must not take this.
   startProgressKeepalive()
+  writeTripwireOnExit('cli')
   const program = buildProgram()
   await registerLoadedPluginCommands(program)
   // A background Cursor sync applies its download once the command is done,

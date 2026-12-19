@@ -8,7 +8,8 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The parallel suite takes 9 to 14 minutes on a hosted runner; 15 cut slow runs off.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -84,6 +85,32 @@ jobs:
       - name: Slowest tests
         if: always()
         run: node scripts/slowest-tests.mjs test-report.json
+
+  # What `npm publish` would ship. Source maps once added about 32 MB to it; the
+  # budget sits a little above the 0.9.29 package (3,286,450 bytes packed).
+  package-size:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Package contents and size
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e '
+            const [pack] = JSON.parse(require("fs").readFileSync("pack.json", "utf8"))
+            const budget = 3_500_000
+            const maps = pack.files.filter(file => file.path.endsWith(".map")).map(file => file.path)
+            console.log(`packed ${pack.size} bytes (budget ${budget}), unpacked ${pack.unpackedSize}, ${pack.entryCount} files`)
+            if (maps.length) { console.log(`::error::source maps in the package: ${maps.join(", ")}`); process.exitCode = 1 }
+            if (pack.size > budget) { console.log(`::error::package is ${pack.size} bytes, over the ${budget} budget`); process.exitCode = 1 }
+          '
 
   desktop:
     runs-on: ubuntu-latest

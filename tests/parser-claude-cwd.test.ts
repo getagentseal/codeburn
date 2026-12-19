@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm, utimes } from 'fs/promises'
 import { join, relative } from 'path'
 import { tmpdir, homedir } from 'os'
 
-import { parseAllSessions } from '../src/parser.js'
+import { clearSessionCache, parseAllSessions } from '../src/parser.js'
 import { collectUnsentCalls } from '../src/sync/push.js'
 import { buildOtlpPayload } from '../src/sync/otlp.js'
 import type { DateRange } from '../src/types.js'
@@ -227,6 +227,20 @@ describe('Claude cwd project paths', () => {
     expect(wire).not.toContain('ai.project')
   })
 
+  it('re-checks a cwd against the desktop sessions folder when that folder changes', async () => {
+    const cwd = join(tmpDir, 'spaces', 'one')
+    await mkdir(cwd, { recursive: true })
+    await writeClaudeSession('spaces-one', 'moving-base', cwd, '2099-05-12T10:00:00.000Z')
+
+    const before = await parseAllSessions(dayRange('2099-05-12'), 'claude')
+    expect(before[0]!.sessions[0]!.workingDirectory).toBe(cwd)
+
+    clearSessionCache()
+    process.env['CODEBURN_DESKTOP_SESSIONS_DIR'] = join(tmpDir, 'spaces')
+    const after = await parseAllSessions(dayRange('2099-05-12'), 'claude')
+    expect(after[0]!.sessions[0]!.workingDirectory).toBeUndefined()
+  })
+
   it('does not group sibling projects under a parent directory that merely contains .git', async () => {
     const projectsRoot = join(tmpDir, 'Projects')
     const swiftbar = join(projectsRoot, 'Swiftbar')
@@ -291,6 +305,24 @@ describe('Claude cwd project paths', () => {
       'worktree-a-session',
       'worktree-b-session',
     ])
+  })
+
+  it('names a repository shared by a checkout and its worktree the same after either session changes', async () => {
+    const mainRepo = join(tmpDir, 'repos', 'codeburn')
+    const worktree = join(tmpDir, 'worktrees', 'codeburn-feature')
+    await mkdir(join(mainRepo, '.git', 'worktrees', 'feature'), { recursive: true })
+    await mkdir(worktree, { recursive: true })
+    await writeFile(join(worktree, '.git'), `gitdir: ${join(mainRepo, '.git', 'worktrees', 'feature')}\n`)
+    await writeClaudeSession('a-checkout', 'checkout-session', mainRepo, '2099-05-09T10:00:00.000Z')
+    await writeClaudeSession('b-worktree', 'worktree-session', worktree, '2099-05-09T11:00:00.000Z')
+    const names = async () => (await parseAllSessions(dayRange('2099-05-09'), 'claude')).map(p => [p.project, p.sessions.length])
+
+    const first = await names()
+    expect(first).toHaveLength(1)
+    const file = join(tmpDir, 'projects', 'a-checkout', 'checkout-session.jsonl')
+    await writeFile(file, JSON.stringify({ type: 'summary', summary: 'later' }) + '\n', { flag: 'a' })
+    clearSessionCache()
+    expect(await names()).toEqual(first)
   })
 
   it('does not group separate-git-dir projects that are not git worktrees', async () => {

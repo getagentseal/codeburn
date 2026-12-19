@@ -17,6 +17,7 @@ import {
   type CachedFile,
 } from '../src/session-cache.js'
 import { releaseResidentMemos } from '../src/serve.js'
+import { settledPartial, settledPartialsBuilt } from '../src/usage-aggregator.js'
 import { readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
 
 // The resident serve child releases every memo it can re-read from disk once
@@ -154,5 +155,16 @@ describe('resident memo release', () => {
 
     const reloaded = await loadCache({ fromMonth: '2026-05', toMonth: '2026-05' })
     expect(Object.keys(reloaded.providers[provider]?.files ?? {})).toEqual(['pruned-source.json'])
+  })
+
+  it('releases the partials an archive read kept over settled sessions', async () => {
+    const split = { settled: [], hot: [], digest: 'released' }
+    settledPartial('period', split, () => ({ calls: 1 }))
+    const built = settledPartialsBuilt()
+    settledPartial('period', split, () => ({ calls: 1 }))
+    expect(settledPartialsBuilt(), 'kept between reads').toBe(built)
+    await releaseResidentMemos()
+    settledPartial('period', split, () => ({ calls: 1 }))
+    expect(settledPartialsBuilt(), 'built again after a release').toBe(built + 1)
   })
 })

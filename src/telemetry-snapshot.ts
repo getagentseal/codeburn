@@ -1,6 +1,6 @@
 import { isBehavioralTurn } from './behavioral-weight.js'
 import { getShortModelName, modelRowKey } from './models.js'
-import { CATEGORY_LABELS, type ProjectSummary } from './types.js'
+import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary } from './types.js'
 import type { MenubarPayload } from './menubar-json.js'
 
 /// The anonymised daily aggregate that both the desktop app and the Windows
@@ -19,6 +19,12 @@ import type { MenubarPayload } from './menubar-json.js'
 ///   two containers deep, so the desktop's whitelist sanitizer passes the block
 ///   through unchanged.
 /// - Arrays are capped (see the limits below) so the block stays small.
+/// - One exception to buckets: the `notebook` block carries exact counts of how
+///   the local archive answered serve requests on one day, and of the times the
+///   old way answered in its place. They describe the tool's own behaviour, not
+///   the user's work. Its strings are all from the fixed lists below, its times
+///   and sizes are buckets, and every object in it has at most 16 keys, the
+///   sanitizers' cap.
 
 export const TELEMETRY_SNAPSHOT_SCHEMA = 2
 
@@ -67,6 +73,299 @@ export function minutesBucket(minutes: number): string {
   return '240+'
 }
 
+/// Why the archive did not answer a request: the codes the read path sets.
+/// Anything else is counted as `other`, so no unlisted string is ever sent.
+export const NOTEBOOK_REASONS: ReadonlySet<string> = new Set([
+  'archive-missing', 'archive-unavailable', 'archive-incomplete', 'archive-child-failed', 'moving-day',
+  'stale-derivation', 'past-range', 'normal-path', 'unsupported-provider', 'terminal', 'optimize',
+  'invalid-cursor', 'oversized-source', 'source-changed', 'source-without-status', 'resumed-owner',
+  'resumed-tail', 'partial-tail', 'undated-tail',
+])
+const MAX_REASONS = 12
+const MAX_NOTEBOOK_COUNT = 1_000_000
+
+export function notebookReason(reason: string): string {
+  return NOTEBOOK_REASONS.has(reason) ? reason : 'other'
+}
+
+/// Bytes in the archive folder. `none` is no archive on disk.
+export function archiveSizeBucket(bytes: number): string {
+  const gb = bytes / 1024 ** 3
+  if (!Number.isFinite(bytes) || bytes <= 0) return 'none'
+  if (gb < 0.5) return '<0.5GB'
+  if (gb < 1) return '0.5-1GB'
+  if (gb < 2) return '1-2GB'
+  if (gb < 4) return '2-4GB'
+  return '4GB+'
+}
+
+/// The last archive build. `none` is no build yet, `failed` one that stopped on an error.
+export function buildBucket(build: { seconds: number; error?: string } | null | undefined): string {
+  if (!build) return 'none'
+  if (build.error) return 'failed'
+  const seconds = build.seconds
+  if (!Number.isFinite(seconds) || seconds < 10) return '<10s'
+  if (seconds < 60) return '10-60s'
+  if (seconds < 300) return '1-5m'
+  if (seconds < 900) return '5-15m'
+  return '15m+'
+}
+
+const SIZE_BUCKETS = new Set(['none', '<0.5GB', '0.5-1GB', '1-2GB', '2-4GB', '4GB+'])
+const BUILD_BUCKETS = new Set(['none', 'failed', '<10s', '10-60s', '1-5m', '5-15m', '15m+'])
+
+/// Who decides how statuses are answered. `shadow` builds the notebook while the old way answers, `read` answers from
+/// the notebook and lets the old way answer what it declines, `only` answers from the notebook alone, `auto` builds it
+/// quietly and answers from it once built, the old way answering whatever it cannot.
+export const NOTEBOOK_MODES = ['off', 'shadow', 'read', 'only', 'auto'] as const
+export type NotebookMode = typeof NOTEBOOK_MODES[number]
+/// `user`: a setting in config.json; `env`: CODEBURN_ARCHIVE; `default`: neither.
+export const NOTEBOOK_MODE_SOURCES = ['user', 'env', 'default'] as const
+/// How a user went from the notebook answering back to the old way.
+export const SWITCH_SOURCES = ['config', 'env'] as const
+export const BUILD_STATES = ['none', 'building', 'ready'] as const
+/// Why the old way answered, or a build could not run, while the notebook was on.
+export const FALLBACK_REASONS = ['older-codeburn', 'no-room', 'disk-full', 'damaged', 'declined', 'other'] as const
+export const PERIOD_KINDS = ['today', 'week', 'month', 'longer'] as const
+export const ANSWERERS = ['old', 'notebook'] as const
+
+/// The `--period` a request asked for, as one of four kinds.
+export function periodKind(period: string | undefined): typeof PERIOD_KINDS[number] {
+  if (period === undefined || period === 'today') return 'today'
+  if (period === 'week' || period === '7days') return 'week'
+  if (period === 'month' || period === '30days') return 'month'
+  return 'longer'
+}
+
+/// A build's duration: the first build from all logs, or a catch-up after the notebook had been ready.
+export const DURATION_BUCKETS = ['<10s', '10-60s', '1-5m', '5-15m', '15-60m', '1h+'] as const
+export function durationBucket(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 10) return '<10s'
+  if (seconds < 60) return '10-60s'
+  if (seconds < 300) return '1-5m'
+  if (seconds < 900) return '5-15m'
+  if (seconds < 3600) return '15-60m'
+  return '1h+'
+}
+
+/// The time from a request to its answer.
+export const ANSWER_TIME_BUCKETS = ['<0.25s', '0.25-1s', '1-3s', '3-10s', '10-30s', '30s+'] as const
+export function answerTimeBucket(ms: number): typeof ANSWER_TIME_BUCKETS[number] {
+  if (!Number.isFinite(ms) || ms < 250) return '<0.25s'
+  if (ms < 1000) return '0.25-1s'
+  if (ms < 3000) return '1-3s'
+  if (ms < 10_000) return '3-10s'
+  if (ms < 30_000) return '10-30s'
+  return '30s+'
+}
+
+/// Log files the notebook holds.
+export const FILES_BUCKETS = ['0', '1-100', '100-1k', '1k-10k', '10k+'] as const
+export function filesBucket(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  if (n < 100) return '1-100'
+  if (n < 1000) return '100-1k'
+  if (n < 10_000) return '1k-10k'
+  return '10k+'
+}
+
+/// Bytes of one part of the notebook on disk: finer at the low end than `archiveSizeBucket`.
+export const DISK_BUCKETS = ['none', '<100MB', '100-500MB', '0.5-1GB', '1-2GB', '2-4GB', '4GB+'] as const
+export function diskBucket(bytes: number): string {
+  const mb = bytes / 1024 ** 2
+  if (!Number.isFinite(bytes) || bytes <= 0) return 'none'
+  if (mb < 100) return '<100MB'
+  if (mb < 500) return '100-500MB'
+  if (mb < 1024) return '0.5-1GB'
+  if (mb < 2048) return '1-2GB'
+  if (mb < 4096) return '2-4GB'
+  return '4GB+'
+}
+
+/// Free bytes on the disk holding the notebook. `unknown` when the system cannot say.
+export const FREE_BUCKETS = ['unknown', '<1GB', '1-5GB', '5-20GB', '20-100GB', '100GB+'] as const
+export function freeBucket(bytes: number): string {
+  const gb = bytes / 1024 ** 3
+  if (!Number.isFinite(bytes) || bytes < 0) return 'unknown'
+  if (gb < 1) return '<1GB'
+  if (gb < 5) return '1-5GB'
+  if (gb < 20) return '5-20GB'
+  if (gb < 100) return '20-100GB'
+  return '100GB+'
+}
+
+function notebookCount(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? Math.min(value, MAX_NOTEBOOK_COUNT) : 0
+}
+
+function listed<T extends string>(list: readonly T[], value: unknown): T | undefined {
+  return typeof value === 'string' && (list as readonly string[]).includes(value) ? value as T : undefined
+}
+
+/// Counts under the listed keys only, in list order; unlisted keys go to `other` when the list has one, else are dropped.
+export function listedCounts(list: readonly string[], raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  const sums = new Map<string, number>()
+  for (const [key, value] of Object.entries(raw)) {
+    const count = notebookCount(value)
+    if (!count) continue
+    const into = list.includes(key) ? key : list.includes('other') ? 'other' : undefined
+    if (into) sums.set(into, Math.min((sums.get(into) ?? 0) + count, MAX_NOTEBOOK_COUNT))
+  }
+  for (const key of list) if (sums.has(key)) out[key] = sums.get(key)!
+  return out
+}
+
+/// Speed keys: a period kind and who answered, `today-old` to `longer-notebook`.
+export const SPEED_KEYS: readonly string[] = PERIOD_KINDS.flatMap(kind => ANSWERERS.map(who => `${kind}-${who}`))
+
+/// One answer-time histogram per speed key, listed keys and buckets only.
+export function speedCounts(raw: unknown): Record<string, Record<string, number>> {
+  const out: Record<string, Record<string, number>> = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const key of SPEED_KEYS) {
+    const histogram = listedCounts(ANSWER_TIME_BUCKETS, (raw as Record<string, unknown>)[key])
+    if (Object.keys(histogram).length) out[key] = histogram
+  }
+  return out
+}
+
+/// The bucket holding the median answer.
+function medianBucket(histogram: Record<string, number>): string | undefined {
+  const total = Object.values(histogram).reduce((a, b) => a + b, 0)
+  let seen = 0
+  for (const bucket of ANSWER_TIME_BUCKETS) {
+    seen += histogram[bucket] ?? 0
+    if (total && seen * 2 >= total) return bucket
+  }
+  return undefined
+}
+
+/// One day's counts, kept only under telemetry consent (src/archive/telemetry.ts).
+export type NotebookCounts = {
+  answered: number
+  declined: Record<string, number>
+  sampled: number
+  mismatches: number
+  /// Mismatched comparisons by the period kind compared.
+  mismatchPeriods?: Record<string, number>
+  fallbacks?: Record<string, number>
+  /// Answer-time histograms by speed key.
+  speed?: Record<string, Record<string, number>>
+  /// The day the notebook stopped answering because the user turned it off.
+  switchedBack?: typeof SWITCH_SOURCES[number]
+}
+export type NotebookBuild = { state: string; first?: string; catchUp?: string; files?: string }
+export type NotebookDisk = { database: string; frames: string; broken: string; free: string }
+export type NotebookTelemetry = {
+  on: boolean
+  mode?: NotebookMode
+  modeSet?: typeof NOTEBOOK_MODE_SOURCES[number]
+  sizeBucket?: string
+  buildBucket?: string
+  build?: NotebookBuild
+  disk?: NotebookDisk
+  counts?: NotebookCounts
+}
+export type SnapshotNotebook = {
+  on: boolean
+  mode?: string
+  modeSet?: string
+  switchedBack?: string
+  answered?: number
+  declined?: Record<string, number>
+  sampled?: number
+  mismatches?: number
+  mismatchPeriods?: Record<string, number>
+  fallbacks?: Record<string, number>
+  /// The median answer-time bucket by speed key.
+  speed?: Record<string, string>
+  build?: NotebookBuild
+  disk?: NotebookDisk
+  sizeBucket?: string
+  buildBucket?: string
+}
+
+/// Declined counts under listed codes only, the largest first, the rest folded into `other`.
+export function notebookDeclined(raw: unknown): Record<string, number> {
+  const sums = new Map<string, number>()
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [reason, value] of Object.entries(raw)) {
+      const count = notebookCount(value)
+      if (!count) continue
+      const key = notebookReason(reason)
+      sums.set(key, Math.min((sums.get(key) ?? 0) + count, MAX_NOTEBOOK_COUNT))
+    }
+  }
+  const ranked = [...sums].filter(([key]) => key !== 'other').sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  let other = sums.get('other') ?? 0
+  for (const [, count] of ranked.slice(MAX_REASONS - 1)) other += count
+  const declined = Object.fromEntries(ranked.slice(0, MAX_REASONS - 1))
+  if (other > 0) declined.other = Math.min(other, MAX_NOTEBOOK_COUNT)
+  return declined
+}
+
+function buildBlock(raw: NotebookBuild | undefined): NotebookBuild | undefined {
+  const state = listed(BUILD_STATES, raw?.state)
+  if (!state) return undefined
+  const first = listed(DURATION_BUCKETS, raw?.first)
+  const catchUp = listed(DURATION_BUCKETS, raw?.catchUp)
+  const files = listed(FILES_BUCKETS, raw?.files)
+  return { state, ...(first ? { first } : {}), ...(catchUp ? { catchUp } : {}), ...(files ? { files } : {}) }
+}
+
+function diskBlock(raw: NotebookDisk | undefined): NotebookDisk | undefined {
+  if (!raw) return undefined
+  const database = listed(DISK_BUCKETS, raw.database)
+  const frames = listed(DISK_BUCKETS, raw.frames)
+  const broken = listed(DISK_BUCKETS, raw.broken)
+  const free = listed(FREE_BUCKETS, raw.free)
+  return database && frames && broken && free ? { database, frames, broken, free } : undefined
+}
+
+function notebookBlock(input: NotebookTelemetry): SnapshotNotebook {
+  const counts = input.counts
+  const mode = listed(NOTEBOOK_MODES, input.mode)
+  const modeSet = listed(NOTEBOOK_MODE_SOURCES, input.modeSet)
+  const switchedBack = listed(SWITCH_SOURCES, counts?.switchedBack)
+  const mismatchPeriods = listedCounts(PERIOD_KINDS, counts?.mismatchPeriods)
+  const fallbacks = listedCounts(FALLBACK_REASONS, counts?.fallbacks)
+  const speed = Object.fromEntries(Object.entries(speedCounts(counts?.speed)).flatMap(([key, histogram]) => {
+    const bucket = medianBucket(histogram)
+    return bucket ? [[key, bucket]] : []
+  }))
+  const build = buildBlock(input.build)
+  const disk = diskBlock(input.disk)
+  // The notebook's own answers are sent only while it answers; with it off, only the mode, a switch back and old-way speed.
+  const answering = input.on === true
+  return {
+    on: answering,
+    ...(mode ? { mode } : {}),
+    ...(modeSet ? { modeSet } : {}),
+    ...(switchedBack ? { switchedBack } : {}),
+    ...(counts && answering ? {
+      answered: notebookCount(counts.answered),
+      declined: notebookDeclined(counts.declined),
+      sampled: notebookCount(counts.sampled),
+      mismatches: notebookCount(counts.mismatches),
+      ...(Object.keys(mismatchPeriods).length ? { mismatchPeriods } : {}),
+    } : {}),
+    ...(Object.keys(fallbacks).length ? { fallbacks } : {}),
+    ...(Object.keys(speed).length ? { speed } : {}),
+    ...(build ? { build } : {}),
+    ...(disk ? { disk } : {}),
+    ...(input.sizeBucket && SIZE_BUCKETS.has(input.sizeBucket) ? { sizeBucket: input.sizeBucket } : {}),
+    ...(input.buildBucket && BUILD_BUCKETS.has(input.buildBucket) ? { buildBucket: input.buildBucket } : {}),
+  }
+}
+
+/// A snapshot carrying the notebook block a fresh build would carry now, or none.
+export function withNotebook(snapshot: TelemetrySnapshot, notebook: NotebookTelemetry | undefined): TelemetrySnapshot {
+  const { notebook: _kept, ...rest } = snapshot
+  return notebook ? { ...rest, notebook: notebookBlock(notebook) } : rest
+}
+
 function round2(n: number): number {
   return Math.round(n * 100) / 100
 }
@@ -98,6 +397,8 @@ export type TelemetrySnapshotInput = {
   modelTasks?: ModelTaskTurns[]
   /// Session wall-clock durations in minutes. Only the median's bucket is sent.
   sessionMinutes?: number[]
+  /// Present only while the client's telemetry consent is on.
+  notebook?: NotebookTelemetry
 }
 
 export type SnapshotTask = { name: string; turnBucket: string; share: number }
@@ -130,52 +431,90 @@ export type TelemetrySnapshot = {
   tools: SnapshotNamedCalls[]
   sessions: { countBucket: string; medianMinutesBucket?: string }
   efficiency: { cacheHitRate?: number; retryTaxShare?: number }
+  notebook?: SnapshotNotebook
 }
 
-/// Walks parsed turns once and buckets each behavioural turn under its primary
-/// model and its task category. The primary model is the turn's first
-/// non-synthetic assistant call, matching how `aggregateModelEfficiency`
-/// attributes a turn, and it is shortened with `getShortModelName` so the keys
-/// line up with the payload's `topModels[].name`.
-export function aggregateModelTaskTurns(projects: ProjectSummary[]): ModelTaskTurns[] {
-  const rows = new Map<string, ModelTaskTurns>()
-  for (const project of projects) {
-    for (const session of project.sessions) {
-      for (const turn of session.turns) {
-        if (!isBehavioralTurn(turn)) continue
-        const primary = turn.assistantCalls.find(call => getShortModelName(call.model) !== SYNTHETIC_MODEL_NAME)
-        if (!primary) continue
-        const model = modelRowKey(primary.model, primary.route)
-        const category = CATEGORY_LABELS[turn.category] ?? turn.category
-        const key = `${model}\u0000${category}`
-        let row = rows.get(key)
-        if (!row) {
-          row = { model, category, turns: 0, editTurns: 0, oneShotTurns: 0 }
-          rows.set(key, row)
-        }
-        row.turns++
-        if (turn.hasEdits) {
-          row.editTurns++
-          if (turn.retries === 0) row.oneShotTurns++
-        }
-      }
+/// The telemetry inputs as sums and a sample list, so partials of disjoint
+/// sessions merge in any order.
+export type TelemetryPartial = { modelTasks: Map<string, ModelTaskTurns>; sessionMinutes: number[] }
+
+/// Buckets each behavioural turn under its primary model and its task
+/// category. The primary model is the turn's first non-synthetic assistant
+/// call, matching how `aggregateModelEfficiency` attributes a turn, and it is
+/// shortened with `getShortModelName` so the keys line up with the payload's
+/// `topModels[].name`.
+function addModelTasks(rows: Map<string, ModelTaskTurns>, session: SessionSummary) {
+  for (const turn of session.turns) {
+    if (!isBehavioralTurn(turn)) continue
+    const primary = turn.assistantCalls.find(call => getShortModelName(call.model) !== SYNTHETIC_MODEL_NAME)
+    if (!primary) continue
+    const model = modelRowKey(primary.model, primary.route)
+    const category = CATEGORY_LABELS[turn.category] ?? turn.category
+    const key = `${model}\u0000${category}`
+    let row = rows.get(key)
+    if (!row) {
+      row = { model, category, turns: 0, editTurns: 0, oneShotTurns: 0 }
+      rows.set(key, row)
+    }
+    row.turns++
+    if (turn.hasEdits) {
+      row.editTurns++
+      if (turn.retries === 0) row.oneShotTurns++
     }
   }
+}
+
+/// Wall-clock length in minutes; undefined when the times do not parse or run backwards.
+function sessionMinutes(session: SessionSummary): number | undefined {
+  const start = Date.parse(session.firstTimestamp)
+  const end = Date.parse(session.lastTimestamp)
+  return !Number.isFinite(start) || !Number.isFinite(end) || end < start ? undefined : (end - start) / 60_000
+}
+
+/// `countTurns` leaves out sessions whose turn facts come from elsewhere (Claude day facts on an archive read); their minutes still count.
+export function accumulateTelemetry(sessions: Iterable<SessionSummary>, countTurns: (session: SessionSummary) => boolean = () => true): TelemetryPartial {
+  const partial: TelemetryPartial = { modelTasks: new Map(), sessionMinutes: [] }
+  for (const session of sessions) {
+    if (countTurns(session)) addModelTasks(partial.modelTasks, session)
+    const minutes = sessionMinutes(session)
+    if (minutes !== undefined) partial.sessionMinutes.push(minutes)
+  }
+  return partial
+}
+
+/// A new partial; neither input is changed.
+export function mergeTelemetry(a: TelemetryPartial, b: TelemetryPartial): TelemetryPartial {
+  const rows = new Map([...a.modelTasks].map(([key, row]) => [key, { ...row }]))
+  for (const [key, row] of b.modelTasks) {
+    const into = rows.get(key)
+    if (!into) {
+      rows.set(key, { ...row })
+      continue
+    }
+    into.turns += row.turns
+    into.editTurns += row.editTurns
+    into.oneShotTurns += row.oneShotTurns
+  }
+  return { modelTasks: rows, sessionMinutes: [...a.sessionMinutes, ...b.sessionMinutes] }
+}
+
+/// The snapshot input, rows by key and minutes ascending, so it does not depend on walk order.
+export function finishTelemetry(partial: TelemetryPartial): Required<Omit<TelemetrySnapshotInput, 'notebook'>> {
+  return {
+    modelTasks: [...partial.modelTasks].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, row]) => ({ ...row })),
+    sessionMinutes: [...partial.sessionMinutes].sort((a, b) => a - b),
+  }
+}
+
+export function aggregateModelTaskTurns(projects: ProjectSummary[]): ModelTaskTurns[] {
+  const rows = new Map<string, ModelTaskTurns>()
+  for (const project of projects) for (const session of project.sessions) addModelTasks(rows, session)
   return [...rows.values()]
 }
 
 /// Session wall-clock lengths in minutes, for the median duration bucket.
 export function sessionDurationMinutes(projects: ProjectSummary[]): number[] {
-  const minutes: number[] = []
-  for (const project of projects) {
-    for (const session of project.sessions) {
-      const start = Date.parse(session.firstTimestamp)
-      const end = Date.parse(session.lastTimestamp)
-      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue
-      minutes.push((end - start) / 60_000)
-    }
-  }
-  return minutes
+  return projects.flatMap(project => project.sessions.flatMap(session => sessionMinutes(session) ?? []))
 }
 
 function median(values: number[]): number | null {
@@ -226,7 +565,7 @@ export function buildTelemetrySnapshot(
     const rollup = byModel.get(name)
     const tasks: SnapshotTask[] = rollup
       ? [...rollup.tasks.entries()]
-          .sort((a, b) => b[1] - a[1])
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
           .slice(0, MAX_TASKS_PER_MODEL)
           .map(([category, turns]) => ({
             name: category,
@@ -252,15 +591,16 @@ export function buildTelemetrySnapshot(
       name,
       turnBucket: countBucket(activity.turns),
       oneShotRate: activity.oneShotRate == null ? -1 : round2(activity.oneShotRate),
+      // Ties by name: day facts and sessions meet models in different orders.
       topModels: [...(byCategory.get(name) ?? new Map<string, number>()).entries()]
-        .sort((a, b) => b[1] - a[1])
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .slice(0, MAX_MODELS_PER_CATEGORY)
         .map(([model]) => model),
     })
   }
 
   const providers: SnapshotProvider[] = Object.entries(current.providers ?? {})
-    .sort((a, b) => b[1] - a[1])
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, MAX_PROVIDERS)
     .map(([name, cost]) => ({ name: safeName(name), costBucket: costBucket(cost) }))
     .filter(entry => entry.name !== '')
@@ -294,5 +634,6 @@ export function buildTelemetrySnapshot(
       ...(cacheDenominator > 0 ? { cacheHitRate: round2(current.cacheHitPercent / 100) } : {}),
       ...(current.cost > 0 ? { retryTaxShare: round2(retryTaxUSD / current.cost) } : {}),
     },
+    ...(input.notebook ? { notebook: notebookBlock(input.notebook) } : {}),
   }
 }

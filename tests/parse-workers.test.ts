@@ -418,6 +418,86 @@ describe('ParseWorkerPool', () => {
     return process.getActiveResourcesInfo().filter(r => r === 'Worker').length
   }
 
+  // A scripted pool: jobs finish only when the test says so, which pins the
+  // start order and how far parses may run ahead of the yielded order.
+  function scriptedPool(size: number) {
+    const started: string[] = []
+    const finish = new Map<string, () => void>()
+    const pool = {
+      size,
+      submit: (job: { kind: 'claude'; filePath: string }) => new Promise(resolve => {
+        started.push(job.filePath)
+        finish.set(job.filePath, () => resolve({ ok: true, parsed: { path: job.filePath } }))
+      }),
+    } as unknown as ParseWorkerPool
+    return { pool, started, finish: (p: string) => finish.get(p)!() }
+  }
+
+  async function drain(names: string[], sizes: number[], maxHeldBytes: number, poolSize: number, finishOrder: (started: string[]) => string | undefined) {
+    const { pool, started, finish } = scriptedPool(poolSize)
+    const yielded: string[] = []
+    const startedAtYield: number[] = []
+    const gen = parseFilesInOrder<{ path: string }>(pool, names.map(filePath => ({ kind: 'claude' as const, filePath })), { sizes, maxHeldBytes })
+    let next = gen.next()
+    const finished = new Set<string>()
+    while (yielded.length < names.length) {
+      const settled = await Promise.race([next, new Promise(r => setTimeout(r, 0, 'pending'))])
+      if (settled === 'pending') {
+        const p = finishOrder(started.filter(s => !finished.has(s)))
+        if (!p) throw new Error('stalled')
+        finished.add(p)
+        finish(p)
+        continue
+      }
+      const r = (settled as IteratorResult<{ ok: true; parsed: { path: string } }>).value
+      yielded.push(r.parsed.path)
+      startedAtYield.push(started.length)
+      next = gen.next()
+    }
+    return { yielded, started, startedAtYield }
+  }
+
+  it('starts the largest files first but yields in the given order', async () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f']
+    const sizes = [1, 50, 2, 100, 3, 4]
+    const out = await drain(names, sizes, 1000, 2, s => s[s.length - 1])
+    expect(out.yielded).toEqual(names)
+    // d and b fill the pool; a starts at once because it is the one awaited.
+    expect(out.started).toEqual(['d', 'b', 'a', 'f', 'c', 'e'])
+  })
+
+  it('past the held cap only the next pool-size files in order may start', async () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f']
+    const sizes = [1, 50, 2, 100, 3, 4]
+    const out = await drain(names, sizes, 120, 2, s => s[0])
+    expect(out.yielded).toEqual(names)
+    // d (100) and b (50) put it over 120, so a, then c, start in order.
+    expect(out.started.slice(0, 3)).toEqual(['d', 'b', 'a'])
+    expect(new Set(out.started)).toEqual(new Set(names))
+  })
+
+  it('without sizes keeps the old window of pool-size files in order', async () => {
+    const { pool, started, finish } = scriptedPool(2)
+    const names = ['a', 'b', 'c', 'd']
+    const gen = parseFilesInOrder<{ path: string }>(pool, names.map(filePath => ({ kind: 'claude' as const, filePath })))
+    const first = gen.next()
+    await new Promise(r => setTimeout(r, 0))
+    expect(started).toEqual(['a', 'b'])
+    finish('b')
+    await new Promise(r => setTimeout(r, 0))
+    expect(started).toEqual(['a', 'b'])
+    finish('a')
+    expect((await first).value).toEqual({ ok: true, parsed: { path: 'a' } })
+    expect(started).toEqual(['a', 'b', 'c'])
+    expect((await gen.next()).value).toEqual({ ok: true, parsed: { path: 'b' } })
+    expect(started).toEqual(['a', 'b', 'c', 'd'])
+    finish('d')
+    finish('c')
+    const rest = []
+    for await (const r of gen) rest.push((r as { ok: true; parsed: { path: string } }).parsed.path)
+    expect(rest).toEqual(['c', 'd'])
+  })
+
   it('returns results in submission order and terminates every thread on close', async () => {
     const before = liveWorkers()
     const pool = new ParseWorkerPool(3)

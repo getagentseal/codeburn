@@ -11,7 +11,7 @@ export const FORWARDED_METHODS = [
   'getAudit', 'getPriceOverrides', 'getProjectFilter', 'setProjectFilter', 'getUnfilteredProjects',
   'setPriceOverride', 'removePriceOverride', 'setCurrency', 'resetCurrency', 'addAlias', 'removeAlias',
   'removeDevice', 'setPlan', 'resetPlan', 'exportData', 'chooseDirectory', 'cliStatus',
-  'getLanguage', 'setLanguage', 'getCursorSync', 'setCursorSync',
+  'getLanguage', 'setLanguage', 'getCursorSync', 'setCursorSync', 'getHistoryArchive', 'setHistoryArchive',
   'pluginList', 'pluginInfo', 'pluginAdd', 'pluginRemove', 'pluginVerify',
   'syncAutoStatus', 'syncAutoEnable', 'syncAutoDisable',
   'openExternal', 'openIdeSettings', 'setIdeScope',

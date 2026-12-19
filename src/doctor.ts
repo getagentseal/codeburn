@@ -17,6 +17,8 @@ import {
 } from './session-cache.js'
 import { renderTable } from './text-table.js'
 import { collectLauncherNotes, type LauncherNote } from './launcher-homes.js'
+import { noteRawSource } from './fs-utils.js'
+import { archiveOnly } from './archive/only.js'
 import { wslDoctorNote } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -275,6 +277,10 @@ async function collectOneProvider(
     const files = Object.values(section.files)
     base.cachedFiles = files.length
     base.cachedFailed = files.filter(f => f.failed).length
+  } else if (provider.name === 'claude' && archiveOnly()) {
+    // Notebook-only keeps no Claude session cache; the notebook's own sources stand in for its entries.
+    const { archivedClaudeFiles } = await import('./archive/status.js')
+    base.cachedFiles = archivedClaudeFiles().files
   }
 
   // Any single provider throwing (probe, discovery, or a parser) must never
@@ -308,6 +314,7 @@ async function collectOneProvider(
     }
 
     if (sources.length > 0) {
+      noteRawSource('doctor')
       const sample = sources.slice(0, sampleLimit)
       base.bounded = sample.length < sources.length
       const seenKeys = new Set<string>()
@@ -384,6 +391,11 @@ export async function collectDoctorReport(
     }
     const residueOnlyDays = collectResidueOnlyDays(opts.dailyCacheDays ?? await readDailyCacheDays())
     const sessionCacheIssues = collectSessionCacheIssues(cache)
+    // Notebook-only keeps no Claude session cache; the notebook's own sources with no turn stand in for its entries.
+    if (archiveOnly() && !opts.cache && (!providerFilter || providerFilter === 'all' || providerFilter === 'claude')) {
+      const { archivedClaudeFiles } = await import('./archive/status.js')
+      for (const path of archivedClaudeFiles().noTurn) sessionCacheIssues.push({ provider: 'claude', path, reason: 'no-turns' })
+    }
     if (residueOnlyDays.length > 0 || sessionCacheIssues.length > 0) {
       report.cacheHealth = { residueOnlyDays, sessionCacheIssues }
     }

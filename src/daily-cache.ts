@@ -3,6 +3,7 @@ import { existsSync } from 'fs'
 import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from 'fs/promises'
 import { join } from 'path'
 
+import { notebookPaintFloor } from './archive/only.js'
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { sweepSupersededCacheFiles } from './cache-sweep.js'
 import { coverageFor, coversLocalDay, loadCursorImport } from './cursor-import.js'
@@ -495,7 +496,12 @@ import type { DateRange, ProjectSummary } from './types.js'
 // Astra) and a model whose rate moved are costed at the new list. Only cost
 // moves; call counts are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
 // entry is needed.
-export const DAILY_CACHE_VERSION = 103
+// v104: a daily cache hydrated under an archive read kept Claude's per-source
+// project rows, so a call that moved into a folder another log reached first
+// sat under its own folder's name instead of that log's. Days are re-derived;
+// totals and call counts are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
+// entry is needed, and a day whose logs are gone keeps its saved rows.
+export const DAILY_CACHE_VERSION = 104
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -1115,6 +1121,8 @@ function stampOrigins(days: DailyEntry[]): DailyEntry[] {
 }
 
 export async function saveDailyCache(cache: DailyCache, createOnly = false): Promise<boolean> {
+  // A first paint from a notebook still being built holds only its recent days: the day history stays as it was.
+  if (notebookPaintFloor() !== undefined) return true
   const dir = getCodeburnCacheDir()
   if (!existsSync(dir)) await mkdir(dir, { recursive: true })
   const finalPath = getCachePath()
@@ -1189,7 +1197,7 @@ function isOpaqueDay(day: DailyEntry): boolean {
   return (day.cost > 0 || day.calls > 0) && Object.keys(day.providers).length === 0
 }
 
-function emptyModelStats(): ModelDayStats {
+export function emptyModelStats(): ModelDayStats {
   return { calls: 0, cost: 0, savingsUSD: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
 }
 
@@ -1295,7 +1303,7 @@ function addSliceIntoDay(day: DailyEntry, provider: string, slice: ProviderDaySl
   }
 }
 
-function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
+export function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
   for (const key of ['calls', 'cost', 'savingsUSD', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'editTurns', 'oneShotTurns'] as const) {
     target[key] = (target[key] ?? 0) + (add[key] ?? 0)
   }

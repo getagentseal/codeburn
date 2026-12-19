@@ -48,12 +48,17 @@ function fullSession(primary: boolean): SessionSummary {
 const project = (name: string, session: SessionSummary): ProjectSummary =>
   ({ project: name, projectPath: `/tmp/${name}`, sessions: [session] }) as unknown as ProjectSummary
 
+// Set only on a session the archive summed from day facts, which has no turns to rebuild from.
+const TURNLESS_ONLY = ['archive']
+
 describe('a rebuilt session keeps every field of the original', () => {
-  const fields = sessionSummaryFields(TYPES_SOURCE)
+  const declared = sessionSummaryFields(TYPES_SOURCE)
+  const fields = declared.filter(f => !TURNLESS_ONLY.includes(f))
 
   it('the fixture sets every field the type declares', () => {
     expect(fields.length).toBeGreaterThan(40)
-    expect(sessionSummaryFields(TYPES_SOURCE.replace(/\r?\n/g, '\r\n'))).toEqual(fields)
+    expect(declared).toEqual(expect.arrayContaining(TURNLESS_ONLY))
+    expect(sessionSummaryFields(TYPES_SOURCE.replace(/\r?\n/g, '\r\n'))).toEqual(declared)
     expect(fields.filter(f => !(f in fullSession(true)))).toEqual([])
   })
 

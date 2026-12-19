@@ -45,6 +45,7 @@ export function resolveModelBreakdownKey(
  * source they came from.
  */
 export function sessionBillableOutput(session: SessionSummary): { total: number, byModel: Record<string, number> } {
+  if (session.archive) return { total: session.archive.output.total, byModel: { ...session.archive.output.byModel } }
   const breakdown = session.modelBreakdown ?? {}
   const byModel: Record<string, number> = Object.create(null)
   let total = 0
@@ -87,6 +88,7 @@ export function sessionModelBillableOutputTokens(session: SessionSummary): Recor
 
 /** First on-call provider, then a model-name fallback. Sessions are usually one provider. */
 export function inferSessionProvider(session: SessionSummary): string {
+  if (session.archive) return 'claude'
   for (const turn of session.turns ?? []) {
     const provider = turn.assistantCalls?.[0]?.provider
     if (provider) return provider
@@ -132,9 +134,10 @@ export function countSessions(projects: ReadonlyArray<{ sessions: SessionSummary
 
 export type CostBasisShares = Partial<Record<CostBasis, number>>
 
-export function costBasisShares(calls: Iterable<{ costBasis?: CostBasis; costUSD: number; estimatedCostUSD?: number }>): CostBasisShares | undefined {
-  const shares: CostBasisShares = {}
-  let total = 0
+export type CostBasisSums = { shares: CostBasisShares; total: number }
+
+export function costBasisSums(calls: Iterable<{ costBasis?: CostBasis; costUSD: number; estimatedCostUSD?: number }>, sums: CostBasisSums = { shares: {}, total: 0 }): CostBasisSums {
+  const { shares } = sums
   const add = (basis: CostBasis, usd: number) => { if (usd > 0) shares[basis] = (shares[basis] ?? 0) + usd }
   for (const { costBasis, costUSD, estimatedCostUSD } of calls) {
     if (!costBasis || costUSD <= 0) continue
@@ -142,9 +145,18 @@ export function costBasisShares(calls: Iterable<{ costBasis?: CostBasis; costUSD
       add('estimated', estimatedCostUSD)
       add('calculated', costUSD - estimatedCostUSD)
     } else add(costBasis, costUSD)
-    total += costUSD
+    sums.total += costUSD
   }
+  return sums
+}
+
+export function costBasisSharesOf({ shares: sums, total }: CostBasisSums): CostBasisShares | undefined {
   if (total <= 0) return undefined
-  for (const basis of Object.keys(shares) as CostBasis[]) shares[basis] = shares[basis]! / total
+  const shares: CostBasisShares = {}
+  for (const basis of Object.keys(sums) as CostBasis[]) shares[basis] = sums[basis]! / total
   return shares
+}
+
+export function costBasisShares(calls: Iterable<{ costBasis?: CostBasis; costUSD: number; estimatedCostUSD?: number }>): CostBasisShares | undefined {
+  return costBasisSharesOf(costBasisSums(calls))
 }

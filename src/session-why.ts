@@ -1,7 +1,8 @@
+import { archiveOnly } from './archive/only.js'
 import { readdir, readFile } from 'fs/promises'
 import { basename, join } from 'path'
 
-import { readSessionLines } from './fs-utils.js'
+import { readSessionLines, noteRawSource } from './fs-utils.js'
 import { calculateCost, discountFactors, getShortModelName, NO_DISCOUNT } from './models.js'
 import {
   collectSessionMeta,
@@ -400,6 +401,7 @@ async function readTranscript(filePath: string): Promise<Read> {
   const toolMeta = new Map<string, ToolResultMeta>()
   const sessionMeta = emptySessionMeta()
   const r: Read = { calls: [], turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [], handBacks: new Map() }
+  noteRawSource('session-why')
   for await (const line of readSessionLines(filePath, undefined, { largeLineAsBuffer: true })) {
     const parsed = parseJsonlLine(line)
     if (!parsed) continue
@@ -1233,6 +1235,17 @@ async function storedSessionWhy(id: string): Promise<SessionWhy | null> {
     const viewers = (await getAllProviders()).filter(provider => provider.sessionView)
     // Every provider's stored sessions first, so a stored session never costs
     // another provider's read of its files.
+    // Notebook-only: the notebook's own sessions answer, never the old stored sessions or a parse of the logs.
+    if (archiveOnly()) {
+      const { parseAllSessions } = await import('./parser.js')
+      const { getDateRange } = await import('./cli-date.js')
+      for (const provider of viewers) {
+        const sessions = (await parseAllSessions(getDateRange('all').range, provider.name)).flatMap(p => p.sessions)
+        const session = sessions.find(s => s.sessionId === id)
+        if (session) return await provider.sessionView!(session, sessions)
+      }
+      return null
+    }
     for (const read of [readStoredSessions, readSessionsInMemory]) {
       for (const provider of viewers) {
         const sessions = (await read(provider.name)).flatMap(p => p.sessions)

@@ -152,6 +152,7 @@ import { sessionCacheHitPercent, type PrRow, type BranchRow } from './sessions-r
 import type { LiveSessionsBlock } from './live-sessions.js'
 import type { CursorSyncStatus } from './cursor-sync.js'
 import { buildTelemetrySnapshot, type TelemetrySnapshot, type TelemetrySnapshotInput } from './telemetry-snapshot.js'
+import { readNotebookTelemetry } from './archive/telemetry.js'
 import type { SessionCountBasis } from './session-count-label.js'
 import type { IdentitySplitRow } from './claude-identity.js'
 
@@ -872,7 +873,7 @@ export function buildMenubarPayload(
   }
   // Derived from the payload that was just assembled, so the snapshot can never
   // report something the payload does not already say.
-  payload.telemetrySnapshot = buildTelemetrySnapshot(payload, breakdowns?.telemetry)
+  payload.telemetrySnapshot = buildTelemetrySnapshot(payload, { ...breakdowns?.telemetry, notebook: readNotebookTelemetry() })
   if (claudeConfigs && claudeConfigs.options.length > 1) {
     payload.claudeConfigs = claudeConfigs
   }

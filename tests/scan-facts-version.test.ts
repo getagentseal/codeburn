@@ -34,6 +34,9 @@ const DIGEST_BY_VERSION: Record<number, string> = {
   3: 'cef8fe1f6fe6686c824cbd2feaee78a4877e3da55399ccb4cd92704ac8eef4a4',
   4: '56ede88f85d216ba318d96d56f2116ff58bbf8f517bee5cca72be821099a7a23',
   5: '4a6db3cf72e900acc2e3124949e2f6a30828814b6f73550652b77075e9b3bfe3',
+  // 6: raw-source counters added inside scanFileCorrections, scanFileRecord and readSessionLines; the facts they write are unchanged.
+  // Then readSessionLines took an optional end offset that no fact writer passes, before 6 shipped.
+  6: '378a82b7c257e7e09ef62afa6c00ba10fc94eb2272b5c5fbd1c6172d61bf38ec',
 }
 
 /// A top-level declaration, from its name to the column-0 bracket closing it,

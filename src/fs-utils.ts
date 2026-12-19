@@ -70,6 +70,21 @@ function notice(msg: string): void {
   process.stderr.write(`codeburn: ${msg}\n`)
 }
 
+/// A feature that reads session logs straight from disk, not from the notebook,
+/// names itself here once per read so a notebook-only run can count it as
+/// raw-source:<caller>. Nothing listens until a sink is set (the only-mode
+/// tripwire's noteRawSource), and a sink can never break the read.
+let rawSourceSink: ((caller: string) => void) | undefined
+
+export function setRawSourceSink(sink: ((caller: string) => void) | undefined): void {
+  rawSourceSink = sink
+}
+
+export function noteRawSource(caller: string): void {
+  if (!rawSourceSink) return
+  try { rawSourceSink(caller) } catch { /* counting only */ }
+}
+
 export async function readSessionFile(
   filePath: string,
   encoding: BufferEncoding = 'utf-8'
@@ -123,6 +138,8 @@ type ReadSessionLinesOptions = {
   largeLineAsBuffer?: boolean
   largeLineThresholdBytes?: number
   startByteOffset?: number
+  // Read no further than this byte (exclusive): a log that is being written is read as it was at a stat.
+  endByteOffset?: number
   // unterminatedLineEnd is set to the end of a last line that has no newline
   // yet, just before it is yielded.
   byteOffsetTracker?: { lastCompleteLineOffset: number; unterminatedLineEnd?: number }
@@ -162,7 +179,12 @@ export async function* readSessionLines(
 
   const stream = createTextReadStream(
     filePath,
-    options.startByteOffset !== undefined ? { start: options.startByteOffset } : undefined,
+    options.startByteOffset !== undefined || options.endByteOffset !== undefined
+      ? {
+        ...(options.startByteOffset !== undefined ? { start: options.startByteOffset } : {}),
+        ...(options.endByteOffset !== undefined ? { end: options.endByteOffset - 1 } : {}),
+      }
+      : undefined,
   )
   const SKIP_HEAD = 2048
   const largeLineThreshold = options.largeLineThresholdBytes ?? LARGE_STREAM_LINE_BYTES

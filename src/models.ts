@@ -2,6 +2,7 @@ import { readFile, writeFile, mkdir } from 'fs/promises'
 import { join } from 'path'
 import { createHash } from 'crypto'
 
+import type { CodeburnConfig } from './config.js'
 import { getCodeburnCacheDir } from './cache-dir.js'
 import snapshotData from './data/litellm-snapshot.json' with { type: 'json' }
 import fallbackData from './data/pricing-fallback.json' with { type: 'json' }
@@ -598,9 +599,20 @@ function setPricingCache(pricing: Map<string, ModelCosts>, tiered: Map<string, M
   knownNamespaces = null
   shortNameMemo.clear()
   priceMemo.clear()
+  pricingContentDigest = null
 }
 
-export async function loadPricing(): Promise<void> {
+export function applyPricingConfig(config: CodeburnConfig): void {
+  setModelAliases(config.modelAliases ?? {})
+  setPriceOverrides(config.priceOverrides ?? {})
+  setPriceDiscounts(config.discounts ?? {})
+  setLocalModelSavings(config.localModelSavings ?? {})
+  setFlatRateModels(config.flatRateModels ?? [])
+  setFlatRateRemoved(config.flatRateModelsRemoved ?? [])
+  setProxyPaths(config.proxyPaths ?? [])
+}
+
+export async function loadPricing(options?: { localOnly?: boolean }): Promise<void> {
   const cached = await loadCachedPricing()
   if (cached) {
     setPricingCache(mergeSnapshotFallbacks(cached.pricing), cached.tiered)
@@ -610,7 +622,7 @@ export async function loadPricing(): Promise<void> {
   // Test-only escape hatch, set for the whole suite in
   // tests/setup/env-isolation.ts: skip the live LiteLLM fetch and price purely
   // off the bundled snapshot, so an upstream reprice can't turn tests red.
-  if (process.env['CODEBURN_PRICING_SNAPSHOT_ONLY']) {
+  if (options?.localOnly || process.env['CODEBURN_PRICING_SNAPSHOT_ONLY']) {
     livePricingTimestamp = null
     setPricingCache(mergeSnapshotFallbacks(new Map()), new Map())
     return
@@ -652,8 +664,30 @@ function getBundledPricingDigest(): string {
 /// folds the four *ConfigHash getters above — those cover user-editable
 /// pricing CONFIG, this covers upstream/bundled pricing DATA and code version,
 /// a different staleness gap with no other invalidation path of its own.
-export function getPricingGenerationKey(): string {
-  return `${CACHE_SCHEMA_VERSION}:${livePricingTimestamp ?? 'bundled'}:${getBundledPricingDigest()}`
+export function getPricingGenerationKey(source: 'active' | 'bundled' = 'active'): string {
+  const generation = source === 'active' ? livePricingTimestamp : null
+  return `${CACHE_SCHEMA_VERSION}:${generation ?? 'bundled'}:${getBundledPricingDigest()}`
+}
+
+function pricingTablesDigest(pricing: Map<string, ModelCosts>, fallback: Map<string, ModelCosts>): string {
+  // Insertion order is kept: prefix matching breaks ties between equal-length keys by it.
+  return createHash('sha256')
+    .update(String(CACHE_SCHEMA_VERSION))
+    .update(JSON.stringify([...pricing]))
+    .update(JSON.stringify([...fallback]))
+    .digest('hex')
+}
+
+let pricingContentDigest: string | null = null
+let bundledContentDigest: string | null = null
+
+/// Like getPricingGenerationKey, but from the price tables themselves: a fetch that brings back the same prices
+/// gives the same key, so whatever was priced with them needs nothing done again.
+export function getPricingContentKey(source: 'active' | 'bundled' = 'active'): string {
+  if (source === 'bundled') {
+    return bundledContentDigest ??= pricingTablesDigest(applyBuiltinPriceOverrides(loadSnapshot()), bundledFallbackCosts)
+  }
+  return pricingContentDigest ??= pricingTablesDigest(pricingCache, fallbackCosts)
 }
 
 // Known model name variants that providers emit but LiteLLM/fallback don't index under.
@@ -2342,6 +2376,8 @@ function shortModelName(model: string, seen: Set<string>): string {
 // instead, so every thread prices a call exactly as the main thread would.
 export type PricingSnapshot = {
   pricing: Map<string, ModelCosts>
+  /// Gap-fill rows, which a live price list's tiered-only rows extend.
+  fallback?: Map<string, ModelCosts>
   aliases: Record<string, string>
   priceOverrides: Record<string, PriceOverrideRates>
   localModelSavings: Record<string, string>
@@ -2353,6 +2389,7 @@ export type PricingSnapshot = {
 export function snapshotPricingState(): PricingSnapshot {
   return {
     pricing: pricingCache,
+    fallback: fallbackCosts,
     aliases: userAliases,
     priceOverrides: userPriceOverridesConfig,
     localModelSavings: userLocalModelSavings,
@@ -2364,9 +2401,13 @@ export function snapshotPricingState(): PricingSnapshot {
 
 export function restorePricingState(snapshot: PricingSnapshot): void {
   pricingCache = snapshot.pricing
+  if (snapshot.fallback) fallbackCosts = snapshot.fallback
+  pricingContentDigest = null
   sortedPricingKeys = null
   lowercasePricingIndex = null
   knownNamespaces = null
+  shortNameMemo.clear()
+  priceMemo.clear()
   setModelAliases(snapshot.aliases)
   setPriceOverrides(snapshot.priceOverrides)
   setLocalModelSavings(snapshot.localModelSavings)

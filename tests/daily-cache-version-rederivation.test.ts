@@ -660,3 +660,42 @@ describe('a refreshed price list re-derives from a v102 cache (v103)', () => {
     expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(3)
   })
 })
+
+describe('Claude project rows a v103 archive hydration split by log re-derive (v104)', () => {
+  // Two calls on one settled day: one cost unit under the app's own folder name,
+  // one that a v103 archive hydration kept under the name of the log it came from.
+  const split = (date: string, rows: Record<string, number>): DailyEntry => {
+    const base = day(date, 2)
+    const projects = Object.fromEntries(Object.entries(rows).map(([name, calls]) =>
+      [`${name}\u0000/work/app`, { cost: calls, calls, savingsUSD: 0, sessions: 1, path: '/work/app' }]))
+    return { ...base, calls: 2, models: {}, projects, providers: { claude: { ...base.providers.grok!, cost: 2, calls: 2, projects: structuredClone(projects) } } }
+  }
+  const writeV103 = async (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v103.json'), JSON.stringify({
+    version: 103,
+    savingsConfigHash: 'cfg',
+    tzKey: currentTzKey(),
+    lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    days,
+    complete: true,
+    watermarkTrusted: true,
+  }))
+
+  it('replaces the saved rows of a settled day whose logs survive, keeping its totals', async () => {
+    const date = toDateString(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))
+    await writeV103([split(date, { 'a-app': 1, '-work-app': 1 })])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [split(date, { 'a-app': 2 })], 'cfg', () => true)
+    const saved = hydrated.days.find(entry => entry.date === date)!
+    expect(Object.keys(saved.projects!)).toEqual(['a-app\u0000/work/app'])
+    expect(Object.keys(saved.providers.claude!.projects!)).toEqual(['a-app\u0000/work/app'])
+    expect([saved.calls, saved.cost]).toEqual([2, 2])
+  })
+
+  it('keeps the saved rows of a settled day whose logs are gone', async () => {
+    const date = toDateString(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))
+    await writeV103([split(date, { 'a-app': 1, '-work-app': 1 })])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [], 'cfg', () => true)
+    const saved = hydrated.days.find(entry => entry.date === date)!
+    expect(Object.keys(saved.projects!).sort()).toEqual(['-work-app\u0000/work/app', 'a-app\u0000/work/app'])
+    expect(saved.calls).toBe(2)
+  })
+})

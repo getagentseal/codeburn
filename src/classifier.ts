@@ -59,7 +59,15 @@ function getAllSkills(turn: ParsedTurn): string[] {
   return turn.assistantCalls.flatMap(c => c.skills ?? [])
 }
 
-function classifyByToolPattern(turn: ParsedTurn): TaskCategory | null {
+function bashKeywordCategory(userMsg: string): TaskCategory | null {
+  if (TEST_PATTERNS.test(userMsg)) return 'testing'
+  if (GIT_PATTERNS.test(userMsg)) return 'git'
+  if (BUILD_PATTERNS.test(userMsg)) return 'build/deploy'
+  if (INSTALL_PATTERNS.test(userMsg)) return 'build/deploy'
+  return null
+}
+
+function classifyByToolPattern(turn: ParsedTurn, signals?: MessageSignals): TaskCategory | null {
   const tools = getAllTools(turn)
   if (tools.length === 0) return null
 
@@ -75,11 +83,8 @@ function classifyByToolPattern(turn: ParsedTurn): TaskCategory | null {
   const hasSkill = hasSkillTool(tools)
 
   if (hasBash && !hasEdits) {
-    const userMsg = turn.userMessage
-    if (TEST_PATTERNS.test(userMsg)) return 'testing'
-    if (GIT_PATTERNS.test(userMsg)) return 'git'
-    if (BUILD_PATTERNS.test(userMsg)) return 'build/deploy'
-    if (INSTALL_PATTERNS.test(userMsg)) return 'build/deploy'
+    const category = signals ? signals.bash : bashKeywordCategory(turn.userMessage)
+    if (category) return category
   }
 
   if (hasEdits) return 'coding'
@@ -176,7 +181,8 @@ function countRetries(turn: ParsedTurn): number {
         // verification of the previous edit: edit -> grep -> edit is research,
         // and counting it as a retry penalized bash-first workflows (#941).
         // A command we cannot classify keeps the old behavior.
-        if (!call.command || !isReadShapedBashCommand(call.command)) {
+        // An archive copy whose command redaction changed keeps the reading taken before it.
+        if (!(call.readShaped ?? (!!call.command && isReadShapedBashCommand(call.command)))) {
           lastVerifyStep = i
         }
       }
@@ -198,19 +204,32 @@ function turnHasEdits(turn: ParsedTurn): boolean {
   return turn.assistantCalls.some(c => c.tools.some(t => EDIT_TOOLS.has(t)))
 }
 
-export function classifyTurn(turn: ParsedTurn): ClassifiedTurn {
+/// Every way the message text steers a turn's category, for a stored turn whose
+/// text was redacted after these were taken from the original.
+export type MessageSignals = { conversation: TaskCategory; bash: TaskCategory | null; coding: TaskCategory; exploration: TaskCategory }
+
+export function messageSignals(userMessage: string): MessageSignals {
+  return {
+    conversation: classifyConversation(userMessage), bash: bashKeywordCategory(userMessage),
+    coding: refineByKeywords('coding', userMessage), exploration: refineByKeywords('exploration', userMessage),
+  }
+}
+
+export function classifyTurn(turn: ParsedTurn, signals?: MessageSignals): ClassifiedTurn {
   const tools = getAllTools(turn)
 
   let category: TaskCategory
 
   if (tools.length === 0) {
-    category = classifyConversation(turn.userMessage)
+    category = signals?.conversation ?? classifyConversation(turn.userMessage)
   } else {
-    const toolCategory = classifyByToolPattern(turn)
-    if (toolCategory) {
+    const toolCategory = classifyByToolPattern(turn, signals)
+    if (toolCategory && signals) {
+      category = toolCategory === 'coding' || toolCategory === 'exploration' ? signals[toolCategory] : toolCategory
+    } else if (toolCategory) {
       category = refineByKeywords(toolCategory, turn.userMessage)
     } else {
-      category = classifyConversation(turn.userMessage)
+      category = signals?.conversation ?? classifyConversation(turn.userMessage)
     }
   }
 

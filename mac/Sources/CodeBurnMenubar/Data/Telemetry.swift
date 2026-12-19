@@ -228,7 +228,8 @@ final class Telemetry {
     /// the desktop app's state file either, which is also what keeps `swift run`
     /// and `swift test` away from it — the suites inject their own everything.
     static let shared = Telemetry(
-        desktopStateURL: defaultMaySend() ? defaultDesktopStateURL : nil
+        desktopStateURL: defaultMaySend() ? defaultDesktopStateURL : nil,
+        onConsent: { ServeTelemetryConsent.set($0) }
     )
 
     static let endpoint = URL(string: "https://api.codeburn.app/v1/telemetry")!
@@ -292,6 +293,8 @@ final class Telemetry {
     private let maySend: Bool
     private let now: @Sendable () -> Date
     private let requiresExplicitDecision: Bool
+    /// Told the effective answer each time it is resolved, for the serve child.
+    private let onConsent: (@Sendable (Bool) -> Void)?
 
     private var consent: TelemetryConsent
 
@@ -324,8 +327,10 @@ final class Telemetry {
         transport: TelemetryTransport = URLSessionTelemetryTransport(),
         maySend: Bool = Telemetry.defaultMaySend(),
         now: @escaping @Sendable () -> Date = Date.init,
-        requiresExplicitDecision: Bool = Telemetry.standaloneRequiresExplicitDecision
+        requiresExplicitDecision: Bool = Telemetry.standaloneRequiresExplicitDecision,
+        onConsent: (@Sendable (Bool) -> Void)? = nil
     ) {
+        self.onConsent = onConsent
         self.defaults = defaults
         self.desktopStateURL = desktopStateURL
         self.country = Telemetry.normalizedCountry(region)
@@ -465,6 +470,7 @@ final class Telemetry {
             defaults.set(fresh.installID, forKey: Telemetry.installIDKey)
         }
         consent = fresh
+        onConsent?(fresh.canTrack(requiresExplicitDecision: requiresExplicitDecision))
         return fresh
     }
 

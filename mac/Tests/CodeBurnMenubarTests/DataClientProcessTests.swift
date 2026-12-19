@@ -18,6 +18,43 @@ struct DataClientProcessTests {
         #expect(args.contains("--no-optimize"))
     }
 
+    @Test("status argv always carries --no-timeline")
+    func statusSubcommandAlwaysNoTimeline() {
+        let shapes: [[String]] = [
+            DataClient.statusSubcommand(period: .today, provider: .all, includeOptimize: false),
+            DataClient.statusSubcommand(period: .month, provider: .claude, includeOptimize: true),
+            DataClient.statusSubcommand(period: .today, day: "2026-06-01", provider: .all, includeOptimize: false),
+            DataClient.statusSubcommand(period: .today, days: ["2026-06-01", "2026-06-02"], provider: .all, includeOptimize: false),
+            DataClient.statusSubcommand(period: .today, provider: .codex, includeOptimize: false, scope: .combined),
+            DataClient.statusSubcommand(period: .today, provider: .all, includeOptimize: false, claudeConfigSourceId: "claude-config:work"),
+        ]
+        for args in shapes { #expect(args.contains("--no-timeline")) }
+    }
+
+    @Test("status argv drops --no-timeline once the CLI has rejected it")
+    func statusSubcommandOmitsNoTimelineForOldCli() {
+        let args = DataClient.statusSubcommand(period: .today, provider: .all, includeOptimize: false, noTimeline: false)
+        #expect(!args.contains("--no-timeline"))
+        #expect(args.contains("--no-optimize"))
+    }
+
+    @Test("a CLI older than --no-timeline gets the same request again without it")
+    func retriesWithoutNoTimelineOnUnknownOption() {
+        let argv = DataClient.statusSubcommand(period: .month, provider: .claude, includeOptimize: false)
+        let rejected = DataClient.ProcessResult(
+            stdout: Data(), stderr: "error: unknown option '--no-timeline'\n", exitCode: 1)
+        let retry = DataClient.argvWithoutRejectedNoTimeline(rejected, subcommand: argv)
+        #expect(retry == argv.filter { $0 != "--no-timeline" })
+
+        let otherFailure = DataClient.ProcessResult(
+            stdout: Data(), stderr: "error: unknown option '--scope'\n", exitCode: 1)
+        #expect(DataClient.argvWithoutRejectedNoTimeline(otherFailure, subcommand: argv) == nil)
+        let ok = DataClient.ProcessResult(stdout: Data("{}".utf8), stderr: "", exitCode: 0)
+        #expect(DataClient.argvWithoutRejectedNoTimeline(ok, subcommand: argv) == nil)
+        let withoutFlag = argv.filter { $0 != "--no-timeline" }
+        #expect(DataClient.argvWithoutRejectedNoTimeline(rejected, subcommand: withoutFlag) == nil)
+    }
+
     @Test("status argv combined adds scope and forces provider all")
     func statusSubcommandCombinedAddsScopeAndForcesAllProvider() {
         let args = DataClient.statusSubcommand(
