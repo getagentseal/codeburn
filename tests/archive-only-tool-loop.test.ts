@@ -1,15 +1,19 @@
-import { readdirSync, rmSync } from 'node:fs'
+import { appendFileSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildArchivedTools } from '../src/archive/build.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
-import { resetTripwire } from '../src/archive/only.js'
+import { resetTripwire, stepArchive, tripwireCounts } from '../src/archive/only.js'
 import { toDateString } from '../src/daily-cache.js'
 import { loadPricing } from '../src/models.js'
-import { feedArchivedTools } from '../src/parser.js'
+import { clearSessionCache, feedArchivedTools, setShardPublishCoalescing } from '../src/parser.js'
+import { storedSectionIds } from '../src/session-cache.js'
 import { shadowSettings } from '../src/shadow/capture.js'
-import { archiveFixture, at, codexRollout } from './fixtures/archive.js'
+import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
+import { archiveFixture, at, codexRollout, jsonl } from './fixtures/archive.js'
+import gemini from './fixtures/served/gemini.js'
+import { alignNumbers, rounded, statusRequest } from './helpers/menubar-equality.js'
 
 // The Codex provider resolves its folder from HOME once, at import, as the fixture does.
 const codexHome = join(process.env.HOME!, '.codex')
@@ -21,6 +25,33 @@ afterEach(() => {
   shadowSettings({})
   resetTripwire()
 })
+
+/// One more Codex request in the log.
+function codexRequest() {
+  const log = join(codexDir(), readdirSync(codexDir())[0]!)
+  appendFileSync(log, jsonl({ type: 'event_msg', timestamp: at(0, 0, 1), payload: { type: 'token_count', info: {
+    last_token_usage: { input_tokens: 500, output_tokens: 100 }, total_token_usage: { total_tokens: 1800 } } } }))
+}
+
+const argv = ['--provider', 'all', '--no-optimize', '--no-timeline']
+
+async function payload() {
+  const { periodInfo, opts } = statusRequest(argv, 'today' as never)
+  clearSessionCache()
+  return rounded(await buildMenubarPayloadForRange(periodInfo, opts)) as { current: { calls: number } }
+}
+
+async function only() {
+  process.env.CODEBURN_ARCHIVE = 'only'
+  try { return await payload() } finally { delete process.env.CODEBURN_ARCHIVE }
+}
+
+/// The old way, reading the same logs into stored sessions of its own.
+async function old() {
+  const cache = process.env.CODEBURN_CACHE_DIR!
+  vi.stubEnv('CODEBURN_CACHE_DIR', join(process.env.HOME!, 'old-cache'))
+  try { return await payload() } finally { vi.stubEnv('CODEBURN_CACHE_DIR', cache) }
+}
 
 const toolSteps = () => readSnapshot(archivePath(), db => Object.fromEntries(db.prepare("SELECT provider, step_started_at FROM state WHERE provider<>'claude'")
   .all().map(row => [String(row.provider), String(row.step_started_at)])))
@@ -53,4 +84,62 @@ describe('a tool whose log is gone', () => {
     }
     expect(toolSteps()).toEqual(before)
   }, 60_000)
+})
+
+describe('a tool whose read declines while its copy note matches', () => {
+  archiveFixture()
+
+  function logs() {
+    vi.stubEnv('CODEBURN_TZ', 'UTC')
+    codexRollout('live', at(0, 0, 1), process.env.HOME!, 'codex prompt')
+    gemini(process.env.HOME!)
+  }
+
+  it('is copied by the step for its decline, and the read answers with its new request', async () => {
+    await loadPricing()
+    logs()
+    await feedArchivedTools()
+    await buildArchivedTools()
+    codexRequest()
+    await tick()
+    await feedArchivedTools()
+    // A note naming the stored sessions as they are now, as a step that copied them would leave it.
+    const input = (await storedSectionIds())!.get('codex')!
+    const db = new DatabaseSync(archivePath())
+    try {
+      db.prepare("UPDATE state SET copy_note=json_array($input, step_started_at) WHERE provider='codex'").run({ input })
+    } finally { db.close() }
+    const before = toolSteps()
+    await tick()
+    resetTripwire()
+    const ready = vi.fn(async () => true)
+    expect(await stepArchive('source-changed', () => {}, undefined, ready, { tool: 'codex' })).toBe('built')
+    expect(tripwireCounts().claudeSteps).toBe(0)
+    expect(toolSteps().codex).not.toBe(before.codex)
+    expect(toolSteps().gemini).toBe(before.gemini)
+  }, 60_000)
+
+  it('in a helper that holds back its stored sessions, answers a moved log once and then reads without a step', async () => {
+    await loadPricing()
+    logs()
+    setShardPublishCoalescing(true)
+    try {
+      expect((await only()).current.calls).toBe(1)
+      codexRequest()
+      await tick()
+      resetTripwire()
+      const answer = await only()
+      expect(tripwireCounts().steps).toBe(1)
+      expect(tripwireCounts().oldParse.answer).toBe(0)
+      expect(answer.current.calls).toBe(2)
+      const expected = await old()
+      expect(alignNumbers(expected, answer)).toEqual(expected)
+      // The step copied the tool: the next answer reads it with no step.
+      resetTripwire()
+      expect((await only()).current.calls).toBe(2)
+      expect(tripwireCounts().steps).toBe(0)
+    } finally {
+      setShardPublishCoalescing(false)
+    }
+  }, 120_000)
 })

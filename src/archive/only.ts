@@ -585,7 +585,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     }
     const copy = async () => {
       copied = true
-      for (const built of await timeAsync('copy.total', () => buildArchivedTools(Infinity, false, only))) {
+      for (const built of await timeAsync('copy.total', () => buildArchivedTools(Infinity, false, only, options.tool))) {
         read += built.filesRead
         tripwire.built += built.filesRead
         if (traced) copiedTools.push(built.name)

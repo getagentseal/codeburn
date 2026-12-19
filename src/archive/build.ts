@@ -32,9 +32,14 @@ type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
 /// the same commit, the stored-sessions section it copied, that section is the one stored now, and the step was made
 /// under the current derivation with nothing left to read. Its plan would find every source as stored. A step made on
 /// an earlier day only moves to today: the copy would write nothing but its step time and note.
-export async function buildArchivedTools(maxSeconds = Infinity, background = false, only?: string) {
+/// `declined`: the tool whose read declined; it is copied whatever its note says, since the read found it stale.
+export async function buildArchivedTools(maxSeconds = Infinity, background = false, only?: string, declined?: string) {
   const results = []
   const stored = storedProviders()
+  // A resident helper holds a feed's stored sessions back from the disk for a while; the note names what is on disk,
+  // so it would match while the copy has newer sessions to read. They are saved first.
+  const { flushPendingShardPublish, hasPendingShardPublish } = await import('../parser.js')
+  if (hasPendingShardPublish()) await timeAsync('tool.flushStored', flushPendingShardPublish)
   const inputs = await toolInputs()
   const steps = toolSteps(inputs)
   const skipped: Record<string, string> = {}
@@ -48,7 +53,7 @@ export async function buildArchivedTools(maxSeconds = Infinity, background = fal
     const adapter = getAdapter(name)
     const step = steps.get(name)
     const key = derivationKey(adapter)
-    if (step?.settled && step.key === key) {
+    if (step?.settled && step.key === key && name !== declined) {
       if (dateOf(step.started) === dateOf(Date.now())) {
         skipped[name] = 'copy-note'
         continue
