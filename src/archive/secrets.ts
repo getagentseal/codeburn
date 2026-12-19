@@ -152,7 +152,8 @@ export function redact(value: string, key: string, counts: Counts): string {
   return value
 }
 
-const email = /(?<![\w.%+-])(?!git@)[\w.%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}(?![\w-])/gi
+// An image's scale suffix (icon@2x.png, logo@1.5x.webp) is a file name, not an address.
+const email = /(?<![\w.%+-])(?!git@)[\w.%+-]+@(?!\d+(?:\.\d+)?x\.[a-z0-9]+(?![\w-]))[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}(?![\w-])/gi
 
 export function redactEmails(value: string, counts: Counts): string {
   if (!value.includes('@')) return value

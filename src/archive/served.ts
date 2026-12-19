@@ -21,7 +21,8 @@ export const SERVED_RULES = ['stub-images', 'trim-long-output', 'redact-secrets'
 // 3: a stored entry keeps the classifier's reading of a prompt or command that redaction changed.
 // 4: the redactor masks only an entry's free text; paths, folders and keys stay as logged.
 // 5: a stored entry keeps its shell command names as logged.
-const SERVED_FILTER_VERSION = 5
+// 6: an image file name with a scale suffix (icon@2x.png) stays as logged.
+const SERVED_FILTER_VERSION = 6
 const SERVED_TRANSLATOR_VERSION = 2
 const TRIM_LIMIT = 16 * 1024
 const TRIM_END = 8 * 1024

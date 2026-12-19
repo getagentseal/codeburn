@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resetTripwire, tripwireCounts } from '../src/archive/only.js'
+import { redact, redactEmails } from '../src/archive/secrets.js'
 import { getDateRange } from '../src/cli-date.js'
 import { loadDailyCache } from '../src/daily-cache.js'
 import { loadPricing } from '../src/models.js'
@@ -45,6 +46,14 @@ function appRepo() {
 }
 
 const PERIODS = ['today', 'week', '30days', 'month', 'all'] as const
+
+/// The notebook keeps a call's command text redacted, as it keeps every transcript line: secrets and addresses are
+/// masked, so the old way's calls are compared under the same masking. Nothing here is in the sent payload.
+function redacted(calls: Awaited<ReturnType<typeof wire>>['calls']) {
+  const mask = (command: string) => redactEmails(redact(command, 'command', {}), {})
+  return calls.map(entry => entry.call.toolSequence ? { ...entry, call: { ...entry.call,
+    toolSequence: entry.call.toolSequence.map(step => step.map(tool => typeof tool.command === 'string' ? { ...tool, command: mask(tool.command) } : tool)) } } : entry)
+}
 
 /// Every byte sync and share would send for one period, and the parts Teams keys on.
 async function wire(period: string) {
@@ -93,7 +102,7 @@ describe('sync and share from notebook-only', () => {
       const want = expected[period]!
       expect(actual.keys, `${period} dedup keys`).toEqual(want.keys)
       expect(actual.spanIds, `${period} span ids`).toEqual(want.spanIds)
-      expect(actual.calls, `${period} call fields`).toEqual(want.calls)
+      expect(actual.calls, `${period} call fields`).toEqual(redacted(want.calls))
       expect(actual.split, `${period} held and frozen`).toEqual(want.split)
       expect(actual.usage, `${period} usage payload`).toBe(want.usage)
       expect(actual.attributionKeys, `${period} attribution keys`).toEqual(want.attributionKeys)

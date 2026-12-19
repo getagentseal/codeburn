@@ -220,6 +220,18 @@ it('redacts email addresses in archived lines and counts them', () => {
   expect(line.ruleDeltas['redact-emails']).toMatchObject({ lines: 1 })
 })
 
+it('keeps image file names with a scale suffix and still redacts the address beside them', () => {
+  const command = 'cp icon@2x.png Logo@1.5X.webp ../out/ && git config user.email dev@example.com'
+  const raw = Buffer.from(JSON.stringify({
+    type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command } }] },
+  }))
+  const line = filterLine(raw, new Map())
+  expect(line.serialized).toContain('icon@2x.png')
+  expect(line.serialized).toContain('Logo@1.5X.webp')
+  expect(line.serialized).not.toContain('dev@example.com')
+  expect(line.redactions).toEqual({ email: 1 })
+})
+
 it('names an account by its email in origin only, learned without rereading logs and kept after sign-out', async () => {
   const OTHER = '33333333-3333-4333-8333-333333333333'
   const email = 'a@example.com'

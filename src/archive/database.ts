@@ -13,7 +13,7 @@ import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, mig
 /// build stores or derives (the schema, any filter or translator version, the status projection, the
 /// bundled prices or anything else in derivationParts): an older CodeBurn then neither writes nor reads
 /// a notebook this one wrote, instead of replaying it under its own rules.
-export const WRITER_VERSION = 1
+export const WRITER_VERSION = 2
 
 /** The version of the CodeBurn that last wrote the notebook; 0 for one written before versions were kept. */
 export function writerVersion(db: DatabaseSync, schemaName: 'main' | 'stored' = 'main') {

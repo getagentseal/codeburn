@@ -33,6 +33,14 @@ const PINNED: Record<number, { schema: number; versions: Record<string, string[]
       'deb9910774cea884607230310439d66491a7b54a6789e506409a5cebab333c56',
     ],
   },
+  2: {
+    schema: 22,
+    versions: { claude: ['13/7'], served: ['6/2'] },
+    digests: [
+      // An image file name with a scale suffix (icon@2x.png) stays as logged instead of being read as an address.
+      'e2729a704a62c3290837a9ac609bb22923b3cb7afe68101519043876bfa7f11a',
+    ],
+  },
 }
 
 function declaration(source: string, name: string): string {
