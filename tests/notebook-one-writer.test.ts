@@ -63,6 +63,35 @@ async function startWriter(env: Record<string, string> = {}) {
   return child
 }
 
+/// A serve helper as a surface runs one; `ask` resolves with the request's final frame.
+async function serveHelper(env: Record<string, string>) {
+  const helper = run(['serve'], env)
+  let buffer = ''
+  let ready = false
+  const waiting = new Map<number, (frame: Record<string, unknown>) => void>()
+  helper.stdout!.on('data', chunk => {
+    buffer += chunk
+    for (let at = buffer.indexOf('\n'); at >= 0; at = buffer.indexOf('\n')) {
+      const frame = JSON.parse(buffer.slice(0, at))
+      buffer = buffer.slice(at + 1)
+      if (frame.ready) ready = true
+      if ('ok' in frame) waiting.get(frame.id)?.(frame)
+    }
+  })
+  await until('serve ready', () => ready)
+  let id = 0
+  const ask = (args: string[]) => new Promise<Record<string, unknown>>(resolve => {
+    const at = ++id
+    waiting.set(at, resolve)
+    helper.stdin!.write(JSON.stringify({ id: at, args }) + '\n')
+  })
+  const close = async () => {
+    helper.stdin!.end()
+    await once(helper, 'exit')
+  }
+  return { ask, close }
+}
+
 function logs() {
   writeFileSync(file('a'), jsonl(prompt('a1', at(3, 9)), reply('a1r', 30, at(3, 10)), prompt('a2', at(0, 0, 1)), reply('a2r', 20, at(0, 0, 2))))
   writeFileSync(file('b'), jsonl(prompt('b1', at(1, 9)), reply('b1r', 40, at(1, 9, 1))))
@@ -234,3 +263,34 @@ it('renders a shape only when a reader asks for it, once per commit whoever asks
   const old = rounded(await oldWay())
   expect(alignNumbers(old, rounded(withoutAsOf(await answer(week, only()))))).toEqual(old)
 }, 300_000)
+
+it('after a killed writer, a helper\'s answers carry the new writer\'s asOf, never a memoized answer from the gap', async () => {
+  // Claude logs alone: the new writer's first step finds the notebook as the helper left it and commits nothing.
+  writeFileSync(file('a'), jsonl(prompt('a1', at(3, 9)), reply('a1r', 30, at(3, 10)), prompt('a2', at(0, 0, 1)), reply('a2r', 20, at(0, 0, 2))))
+  writeFileSync(file('b'), jsonl(prompt('b1', at(1, 9)), reply('b1r', 40, at(1, 9, 1))))
+  const helper = await serveHelper({ ...only(), CODEBURN_NOTEBOOK_WRITER: '0' })
+  const first = await startWriter({ CODEBURN_NOTEBOOK_WRITER_BEAT_MS: '600000' })
+  expect((await helper.ask(week.slice())).asOf).toBe(readLease()!.asOf)
+  process.kill(first.pid!, 'SIGKILL')
+  await once(first, 'exit')
+  // No writer: the helper steps the notebook itself and answers without an asOf; once its root watchers are armed a
+  // repeat comes from its memo.
+  let gap: Record<string, unknown>[] = []
+  for (let tries = 0; tries < 10; tries++) {
+    await sleep(1000)
+    gap = [await helper.ask(week.slice()), await helper.ask(week.slice())]
+    if ((gap[1]!.generation as { n: number }).n === (gap[0]!.generation as { n: number }).n) break
+  }
+  expect((gap[1]!.generation as { n: number }).n).toBe((gap[0]!.generation as { n: number }).n)
+  for (const reply of gap) expect(reply.asOf).toBeUndefined()
+  const next = await startWriter({ CODEBURN_NOTEBOOK_WRITER_BEAT_MS: '600000' })
+  expect(readLease()!.pid).toBe(next.pid)
+  for (let read = 0; read < 3; read++) {
+    const reply = await helper.ask(week.slice())
+    expect(reply.ok).toBe(true)
+    expect(reply.asOf).toBe(readLease()!.asOf)
+    expect(JSON.parse(String(reply.output)).asOf).toBe(reply.asOf)
+    expect(rounded(withoutAsOf(JSON.parse(String(reply.output))))).toEqual(rounded(withoutAsOf(JSON.parse(String(gap[0]!.output)))))
+  }
+  await helper.close()
+}, 180_000)

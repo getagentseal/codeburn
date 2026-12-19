@@ -733,7 +733,7 @@ export async function runArchiveAnswers(buildProgram: (shadow?: ShadowCapture) =
   await new Promise(resolve => process.once('disconnect', resolve))
 }
 
-export async function runCaptured(
+async function runCaptured(
   buildProgram: () => Command,
   args: string[],
   onProgress: (progress: string) => void,
@@ -1362,6 +1362,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       if (closing || awaiting.size) return
       await releaseResidentMemos()
       scheduleSettlingCollection()
+      if (liveWriter()) return
       for (const args of rewarmed(polled, polledAt, Date.now(), idle.idleMs)) {
         queue = queue.then(() => closing || awaiting.size ? undefined : handle({ id: 'warm', args }, true, true))
       }
@@ -1439,6 +1440,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const answerAhead = (args: string[]): void => {
     clearTimeout(ahead)
     if (closing || !shadow.readEnabled || serveRoute(withPeriod(args, 'week')) !== 'archive-in-process' || Date.now() - lastWideAt >= idle.idleMs) return
+    // A live writer's answers are rendered when a surface asks for them, never ahead.
+    if (liveWriter()) return
     const own = readServeOption(args, '--period') ?? 'today'
     ahead = setTimeout(() => {
       if (!shadow.readEnabled || shadow.readFallback) return
@@ -1522,8 +1525,12 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       const reading = shadow.readEnabled && request.args[0] === 'status' && (shadow.only || (!shadow.readFallback && !memoHit?.fallback)) && !shadow.normal
       if (reading) await watcherSetup
       const change = reading ? archiveChange() : undefined
+      // While a writer lives every read answers from its last commit, with the moment it holds: an answer memoized
+      // before it came up holds no such moment, and its commits land without touching a watched root.
+      const writing = reading && !!liveWriter()
       if (
         !refill
+        && !writing
         && configFingerprint !== null
         && memoHit?.configFingerprint === configFingerprint
         && Date.now() - memoHit.createdAt < OUTPUT_MEMO_CAP_MS
