@@ -111,6 +111,17 @@ function toolSteps(check: (name: string) => boolean): Map<string, ToolStep> {
   }
 }
 
+/// Whether the notebook holds a step of any tool other than Claude.
+export function toolsStepped(): boolean {
+  const path = archivePath()
+  if (!existsSync(path)) return false
+  try {
+    return readSnapshot(path, db => !!db.prepare("SELECT 1 FROM state WHERE provider<>'claude' LIMIT 1").get(), 0)
+  } catch {
+    return false
+  }
+}
+
 /// The tools the archive holds sources for, or undefined when it cannot say.
 export function storedProviders(): Set<string> | undefined {
   const path = archivePath()

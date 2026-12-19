@@ -482,16 +482,16 @@ function stepSeconds(): number {
 
 /// Builds the notebook holding its one writer lock (SQLite's) the whole time: Claude in committed steps of a few
 /// seconds, newest logs first and whole logs only, then every other archived tool, fed first from its own logs into
-/// its stored sessions, right after the first step; they are copied unless `ready` answers once they are fed. After each step `ready` reads again and an answer ends the build;
-/// otherwise it goes on until nothing is left or a step reads nothing. A process that finds the lock taken returns
-/// `busy` without reading a log: menu bar, desktop, CLI and MCP never build at once, and when the builder exits the
-/// next one to step takes the lock and resumes from the last commit.
+/// its stored sessions, right after the first step, and copied unless `ready` answers once they are fed. After each
+/// step `ready` reads again and an answer ends the build; otherwise it goes on until nothing is left or a step reads
+/// nothing. A process that finds the lock taken returns `busy` without reading a log: menu bar, desktop, CLI and MCP
+/// never build at once, and when the builder exits the next one to step takes the lock and resumes from the last commit.
 /// `options` set a quiet background build apart from one someone waits on: fewer workers, shorter steps, a pause
 /// between them, and `onStep` after each Claude step.
 export type StepOptions = { workers?: number; seconds?: number; pauseMs?: number; onStep?: (step: { filesRead: number; complete: boolean }) => void }
 
 export async function stepArchive(reason: string, progress: (text: string) => void, only?: string, ready?: () => Promise<boolean>, options: StepOptions = {}): Promise<StepOutcome> {
-  const { buildArchive, buildArchivedTools } = await import('./build.js')
+  const { buildArchive, buildArchivedTools, toolsStepped } = await import('./build.js')
   const { defaultAdapter } = await import('./adapter.js')
   const { archivePath, outsideWriterLease, withWriterLease } = await import('./database.js')
   const { feedArchivedTools } = await import('../parser.js')
@@ -545,8 +545,8 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
         await feed()
         // Fed, every tool's stored sessions hold its logs, so the read declines on a tool without parsing its logs.
         // A read that answers then needs no tool copied; one that still declines (a tool's log moved or is new, a
-        // tool not stepped today) copies them all.
-        if (ready) {
+        // tool not stepped today) copies them all. A notebook holding no tool yet copies them at once.
+        if (ready && toolsStepped()) {
           checked = true
           if (await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) {
             options.onStep?.(step)
