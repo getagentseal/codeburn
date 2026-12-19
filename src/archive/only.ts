@@ -473,7 +473,7 @@ function stepSeconds(): number {
 
 /// Builds the notebook holding its one writer lock (SQLite's) the whole time: Claude in committed steps of a few
 /// seconds, newest logs first and whole logs only, then every other archived tool, fed first from its own logs into
-/// its stored sessions, right after the first step. After each step `ready` reads again and an answer ends the build;
+/// its stored sessions, right after the first step unless `ready` answers then. After each step `ready` reads again and an answer ends the build;
 /// otherwise it goes on until nothing is left or a step reads nothing. A process that finds the lock taken returns
 /// `busy` without reading a log: menu bar, desktop, CLI and MCP never build at once, and when the builder exits the
 /// next one to step takes the lock and resumes from the last commit.
@@ -525,10 +525,23 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
       repriced += built.repricedSources ?? 0
       // Counted as each step lands, so a surface showing files read sees the build move.
       tripwire.built += built.filesRead
-      if (!fed) await tools()
-      options.onStep?.({ filesRead: built.filesRead, complete: built.complete })
+      const step = { filesRead: built.filesRead, complete: built.complete }
+      let checked = false
+      if (!fed) {
+        // A read that answers after the Claude step needs no other tool stepped. One that still declines (a tool's
+        // log moved or is new, a tool not stepped today) steps them all.
+        if (ready) {
+          checked = true
+          if (await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) {
+            options.onStep?.(step)
+            return
+          }
+        }
+        await tools()
+      }
+      options.onStep?.(step)
       if (built.complete || !(built.filesRead || built.repricedSources) || !remained) return
-      if (ready && await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) return
+      if (!checked && ready && await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) return
       if (options.pauseMs) await sleep(options.pauseMs)
     }
   })
