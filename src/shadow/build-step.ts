@@ -8,6 +8,7 @@ import { isSqliteBusyError } from '../sqlite.js'
 import { shadowSettings } from './capture.js'
 import { PROMPT_FLAG, shouldCatchUp, stepCooldown } from './build.js'
 import { readShadowStatus, recordBuild, tryStartBuild, type ShadowBuild } from './stats.js'
+import { trace, traceError } from '../archive/trace.js'
 
 const recent = new Error('Already built recently')
 let warmed: Promise<unknown> = Promise.resolve()
@@ -58,7 +59,10 @@ async function main() {
   process.env.CODEBURN_ARCHIVE_STATUS_WORKERS ??= String(BACKGROUND_WORKERS)
   if (settings.auto) return autoBuild(config)
   const last = readShadowStatus().lastBuild
-  if (inCooldown(last)) return
+  if (inCooldown(last)) {
+    trace('builder', { mode: 'shadow', outcome: 'cooldown' })
+    return
+  }
   const catchingUp = shouldCatchUp(last)
   await loadPricing({ localOnly: true })
   applyPricingConfig(config)
@@ -90,6 +94,7 @@ async function main() {
   // The other tools read from the archive step after Claude's build is recorded, so a helper
   // that checks the cooldown meanwhile sees it, from their stored sessions.
   await buildArchivedTools(2, true).catch(() => undefined)
+  trace('builder', { mode: 'shadow', outcome: shouldContinue ? 'catching-up' : 'keeping-up', filesRead: result.filesRead, complete: result.complete })
   if (shouldContinue) signal('catching-up')
 }
 
@@ -114,6 +119,7 @@ async function autoBuild(config: CodeburnConfig) {
       record()
     },
   })
+  trace('builder', { mode: 'auto', outcome, filesRead, complete })
   if (outcome === 'busy') return signal('busy')
   record()
 }
@@ -127,11 +133,16 @@ export function runStep(warm: Promise<unknown>, stop: AbortController): void {
 }
 
 function onError(error: unknown) {
-  if (error === recent) return
+  if (error === recent) {
+    trace('builder', { outcome: 'recent' })
+    return
+  }
   if (isSqliteBusyError(error) || (error as Error | undefined)?.message === 'Another archive build is already running') {
+    trace('builder', { outcome: 'busy' })
     signal('busy')
     return
   }
+  traceError('builder', error)
   recordBuild({
     time: new Date().toISOString(), seconds: (performance.now() - started) / 1000,
     filesRead: 0, complete: false, error: 'archive background build failed',

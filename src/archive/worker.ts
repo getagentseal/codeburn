@@ -5,11 +5,13 @@ import { getJsonlAdapter } from './adapter.js'
 import { RESULT_BYTES, type Window } from './plan.js'
 import { readFrame } from './read.js'
 import { addTiming, timeSync } from './timings.js'
+import { traceStart } from './trace.js'
 import { FrameReader } from './frame-file.js'
 import { statusInputs } from './status-derive.js'
 import type { StatusAnswer, StatusMessage } from './status-pool.js'
 
 const port = parentPort!
+traceStart('worker')
 restorePricingState({ ...snapshotPricingState(), ...workerData })
 const adapter = getJsonlAdapter(String(workerData.provider))
 let frames: { key: string; reader: FrameReader } | undefined

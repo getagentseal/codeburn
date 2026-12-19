@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { answerFromArchive, archiveAuto, archiveOnly, autoAnswering, autoNotebook, NewerNotebookError, notebookProgress, withOldWay, type PeriodProgress } from '../archive/only.js'
+import { trace, traceError, traceOn, withTraceContext } from '../archive/trace.js'
 import { getDateRange } from '../cli-date.js'
 import { toDateString } from '../daily-cache.js'
 import { loadPricing } from '../models.js'
@@ -91,7 +92,27 @@ export function createServer(deps: { version: string; aggregate?: Aggregate; not
 
   /// The payload, or in notebook-only mode while the notebook is still being built and the read takes longer than
   /// a few seconds, the build's progress: never a number from days the notebook does not hold yet.
-  const payloadOrBuilding = async (period: McpPeriod, optimize: boolean): Promise<{ payload: MenubarPayload } | { building: Building }> => {
+  let calls = 0
+  /// Each tool call in the trace: which tool and period, and whether it answered or showed the build's progress.
+  const payloadOrBuilding = (period: McpPeriod, optimize: boolean): Promise<{ payload: MenubarPayload } | { building: Building }> => {
+    if (!traceOn()) return payloadOrBuildingUntraced(period, optimize)
+    const call = ++calls
+    const started = performance.now()
+    const tool = optimize ? 'get_savings' : 'get_usage'
+    return withTraceContext({ call }, () => {
+      trace('mcp.call', { tool, period })
+      return payloadOrBuildingUntraced(period, optimize).then(answer => {
+        trace('mcp.reply', { tool, period, answer: 'building' in answer ? 'building' : 'payload', ms: Math.round(performance.now() - started) })
+        return answer
+      }, (error: unknown) => {
+        trace('mcp.reply', { tool, period, answer: 'error', ms: Math.round(performance.now() - started) })
+        traceError('mcp', error)
+        throw error
+      })
+    })
+  }
+
+  const payloadOrBuildingUntraced = async (period: McpPeriod, optimize: boolean): Promise<{ payload: MenubarPayload } | { building: Building }> => {
     const key = `${optimize ? 'sav' : 'use'}:${period}`
     if (!archiveOnly()) return { payload: await getPayload(period, optimize) }
     const kept = late.get(key)

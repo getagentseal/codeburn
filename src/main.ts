@@ -26,6 +26,7 @@ import { aggregateModelEfficiency } from './model-efficiency.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
 import { readsArchive } from './archive/tools.js'
 import { answerFromArchive, archiveAuto, archiveOnly, ArchiveOnlyError, autoAnswering, autoNotebook, NewerNotebookError, setAutoBuildRequest, withOldWay, writeTripwireOnExit } from './archive/only.js'
+import { traceError, traceStart } from './archive/trace.js'
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
@@ -1378,6 +1379,7 @@ async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture)
     if (shadow) shadow.read = { reason: error.reason }
     // A newer CodeBurn's notebook turned notebook-only off: the old way answers.
     if (error instanceof NewerNotebookError) return renderStatus(opts, shadow)
+    traceError('status', error)
     process.stderr.write(`${error.message}\n`)
     process.exit(1)
   }
@@ -1458,6 +1460,7 @@ function failLoudlyInOnlyMode(): void {
   if (failLoud) return
   failLoud = true
   process.on('unhandledRejection', error => {
+    traceError('unhandled', error)
     if (!(error instanceof ArchiveOnlyError)) throw error
     process.stderr.write(`${error.message}\n`)
     process.exit(1)
@@ -3734,6 +3737,7 @@ program
 return program
 }
 
+traceStart()
 if (process.argv[2] === 'serve') {
   const { runStdioServe } = await import('./serve.js')
   // Bind the REAL exit before serving. runCaptured() replaces process.exit with

@@ -16,6 +16,7 @@ import { archivePath, readSnapshot } from './archive/database.js'
 import { archiveReadiness, keepDecodedTurns } from './archive/status.js'
 import { readsArchive } from './archive/tools.js'
 import { archiveAuto, archiveOnly, notebookBuilt, writeTripwire, writeTripwireOnExit } from './archive/only.js'
+import { argvSummary, flushPhases, trace, traceError, traceOn, withTraceContext } from './archive/trace.js'
 import { applyPricingConfig, getPricingGenerationKey, loadPricing } from './models.js'
 import { getCodeburnCacheDir } from './cache-dir.js'
 import { identityLogPath } from './claude-identity.js'
@@ -705,7 +706,8 @@ export async function runArchiveAnswers(buildProgram: (shadow?: ShadowCapture) =
   keepDecodedTurns(true)
   let queue: Promise<void> = Promise.resolve()
   process.on('message', (message: { id: number; args: string[] }) => {
-    queue = queue.then(async () => {
+    queue = queue.then(() => withTraceContext({ req: message.id }, async () => {
+      trace('serve.request', argvSummary(message.args))
       const shadow: ShadowCapture = { enabled: false, readEnabled: true }
       const send = (reply: ArchiveReply) => { if (process.connected) process.send!(reply) }
       try {
@@ -718,11 +720,13 @@ export async function runArchiveAnswers(buildProgram: (shadow?: ShadowCapture) =
           },
         })
       } catch (error) {
+        traceError('answer-child', error)
         send({ id: message.id, output: error instanceof Error ? error.message : String(error), code: 1 })
       }
       // This child is stopped by a signal, which runs no exit hook.
+      flushPhases()
       writeTripwire('answer-child')
-    })
+    }))
   })
   await new Promise(resolve => process.once('disconnect', resolve))
 }
@@ -1433,7 +1437,23 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
 
   /// `refill` derives the answer even when the memo holds a valid one, to warm
   /// what a recycle released.
-  const handle = async (request: ServeRequest, silent = false, refill = false): Promise<void> => {
+  let traced = 0
+  /// Each request in the trace: its command shape, then how it was answered and how long it took.
+  const handle = (request: ServeRequest, silent = false, refill = false): Promise<void> => {
+    if (!traceOn()) return handleUntraced(request, silent, refill)
+    const req = ++traced
+    const started = performance.now()
+    return withTraceContext({ req }, async () => {
+      trace('serve.request', { ...argvSummary(request.args), ...silent ? { ahead: true } : {}, ...refill ? { refill } : {} })
+      try {
+        await handleUntraced(request, silent, refill)
+      } finally {
+        trace('serve.done', { ms: Math.round(performance.now() - started) })
+      }
+    })
+  }
+
+  const handleUntraced = async (request: ServeRequest, silent = false, refill = false): Promise<void> => {
       const reply = silent ? (() => {}) as typeof replyFrame : replyFrame
       const write = silent ? (() => {}) as typeof writeFrame : writeFrame
       if (!allowed(request.args)) {
@@ -1485,6 +1505,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         && (!shadow.normal || !memoHit.archive)
         && (!reading || (memoHit.archive && memoHit.archive.change === change && unchangedTails(memoHit.archive.read)))
       ) {
+        trace('serve.answer', { route, by: 'memo', ...memoHit.fallback ? { reason: memoHit.fallback.reason } : {} })
         reply(request, memoHit.output, memoHit.generation, memoHit.fallback ?? memoHit.archive?.read, memoHit.archive?.change, true)
         refreshShadow(memoHit.shadowSample)
         return
@@ -1596,14 +1617,22 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             if (oldest) outputMemo.delete(oldest[0])
           }
           const archiveAnswered = !!shadow.read && 'version' in shadow.read
+          trace('serve.answer', {
+            route, by: archiveAnswered ? 'notebook' : 'old', ...shadow.read && 'reason' in shadow.read ? { reason: shadow.read.reason } : {},
+            ...shadow.readFallback ? { readFallback: shadow.readFallback } : {}, ...deferredFiles ? { deferredFiles } : {},
+          })
           reply(request, output, generation, shadow.read, change)
           shadow.read = undefined
           servedSample = shadow.sample
           if (fromArchiveToday && archiveAnswered) loadToday(request.args)
           if (deferredFiles > 0 && !silent) scheduleBackgroundFill(request.args)
         }
-        else write({ id: request.id, ok: false, error: `exit ${code}`, output })
+        else {
+          trace('serve.answer', { route, by: 'none', code })
+          write({ id: request.id, ok: false, error: `exit ${code}`, output })
+        }
       } catch (err) {
+        traceError('serve', err)
         write({ id: request.id, ok: false, error: err instanceof Error ? err.message : String(err) })
       } finally {
         stopProgressKeepalive()
@@ -1611,7 +1640,10 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       }
       await shedIfPressured()
       if (!silent) answerAhead(request.args)
-      if (!silent) writeTripwire('serve')
+      if (!silent) {
+        flushPhases()
+        writeTripwire('serve')
+      }
   }
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })

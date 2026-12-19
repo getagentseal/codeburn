@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dateOf } from '../archive/coverage.js'
 import { archiveAuto } from '../archive/only.js'
+import { trace } from '../archive/trace.js'
 import { stepIntervalMs, type ShadowCapture } from './capture.js'
 import { flushComparisons, recordBuild, type ShadowBuild } from './stats.js'
 
@@ -83,6 +84,7 @@ function checkEntries(): boolean {
 
 function finish(result: StepResult) {
   child = undefined
+  trace('builder.child', { state: 'finished', result })
   const retry = result === 'busy' && busyRetries < BUSY_RETRY_LIMIT
   if (retry) busyRetries++
   else if (result !== 'busy') busyRetries = 0
@@ -106,6 +108,7 @@ function launch() {
     if (import.meta.url.endsWith('.ts')) execArgv.push('--import', 'tsx')
     const running = spawn(process.execPath, [...execArgv, entryPath, ...prompt ? [PROMPT_FLAG] : []], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] }) as ChildProcess
     child = running
+    trace('builder.child', { state: 'launched', childPid: running.pid, prompt })
     let result: StepResult = 'done'
     running.on('message', (message: unknown) => {
       if (message === 'catching-up' || message === 'busy') result = message
@@ -142,13 +145,17 @@ export async function startDetachedBuilder(tz: string | undefined): Promise<void
   detachedStarted = true
   const { readShadowStatus } = await import('./stats.js')
   const last = readShadowStatus().lastBuild
-  if (last && Date.now() - Date.parse(last.time) < DETACHED_GAP_MS) return
+  if (last && Date.now() - Date.parse(last.time) < DETACHED_GAP_MS) {
+    trace('builder.child', { state: 'not-started', why: 'recent-step', detached: true })
+    return
+  }
   const execArgv = [`--max-old-space-size=${AUTO_HEAP_MB}`]
   if (import.meta.url.endsWith('.ts')) execArgv.push('--import', 'tsx')
   const env = { ...process.env }
   if (tz === undefined) delete env.TZ
   else env.TZ = tz
   const child = spawn(process.execPath, [...execArgv, fileURLToPath(runtimeEntries().child)], { detached: true, stdio: 'ignore', env })
+  trace('builder.child', { state: 'launched', childPid: child.pid, detached: true })
   child.once('error', () => undefined)
   child.unref()
 }
