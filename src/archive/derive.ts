@@ -37,7 +37,9 @@ function identity(table: FactTable) {
   return table === 'calls' ? 'group_id' : 'event_id'
 }
 
-export function trackChanges(db: DatabaseSync) {
+/// With `insertTriggers` false the caller records its own inserts (`InsertLog`): a row trigger on an insert costs
+/// several times the insert.
+export function trackChanges(db: DatabaseSync, insertTriggers = true) {
   db.exec(`
     CREATE TEMP TABLE prior_frames AS SELECT max(id) AS last FROM frames;
     CREATE TEMP TABLE replaced_groups (
@@ -60,7 +62,7 @@ export function trackChanges(db: DatabaseSync) {
       kind TEXT, provider TEXT, event_id TEXT,
       PRIMARY KEY (kind, provider, event_id)
     ) WITHOUT ROWID;
-    ${factTables.map(table => ['INSERT', 'DELETE'].map(operation => {
+    ${factTables.map(table => (insertTriggers ? ['INSERT', 'DELETE'] : ['DELETE']).map(operation => {
       const row = operation === 'INSERT' ? 'NEW' : 'OLD'
       const id = `${row}.${identity(table)}`
       return `
@@ -70,9 +72,9 @@ export function trackChanges(db: DatabaseSync) {
           INSERT OR IGNORE INTO changed_events (kind, provider, event_id) VALUES ('${table}', ${row}.provider, ${id});
         END;`
     }).join('')).join('')}
-    CREATE TEMP TRIGGER call_added AFTER INSERT ON calls WHEN NEW.date IS NOT NULL BEGIN
+    ${insertTriggers ? `CREATE TEMP TRIGGER call_added AFTER INSERT ON calls WHEN NEW.date IS NOT NULL BEGIN
       INSERT OR IGNORE INTO changed_days (provider, date) VALUES (NEW.provider, NEW.date);
-    END;
+    END;` : ''}
     CREATE TEMP TRIGGER call_removed AFTER DELETE ON calls WHEN OLD.date IS NOT NULL BEGIN
       INSERT OR IGNORE INTO changed_days (provider, date) VALUES (OLD.provider, OLD.date);
     END;

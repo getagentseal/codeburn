@@ -9,10 +9,11 @@ import {
 import { commitWriter, openWriter, rows } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
 import { changedStatusSql, deriveStatus } from './status-derive.js'
+import { markMemory, timeAsync, timeSync } from './timings.js'
 import { deriveToolStatus } from './tool-status.js'
 import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
 import { derivedTables, factTables, tables, type FrameInput, type FrameRow, type KnownSource, type SourceRow } from './schema.js'
-import { prepareSql } from './commit-sql.js'
+import { InsertLog, prepareSql } from './commit-sql.js'
 import { Indexer } from './indexer.js'
 import { olderFormat } from './queries.js'
 import { replayFrames } from './replay.js'
@@ -111,6 +112,7 @@ export class ArchiveWriter {
   private readonly indexer: Indexer
   private readonly fresh: boolean
   private readonly sql: ReturnType<typeof prepareSql>
+  private readonly log: InsertLog
   private readonly path: string
   private superseded = 0
   /** Ranks of the sources stored before this step, by source id. */
@@ -148,8 +150,9 @@ export class ArchiveWriter {
         .get({ provider: adapter.provider, reason: REPRICING })
       this.repriceThrough = this.fresh ? undefined : this.repricing ? null
         : fence ? String(fence.affected_through) : undefined
-      if (!this.fresh) trackChanges(this.db)
-      this.sql = prepareSql(this.db, this.rowsWritten)
+      if (!this.fresh) trackChanges(this.db, false)
+      this.log = new InsertLog(db, !this.fresh, adapter.provider === 'claude')
+      this.sql = prepareSql(this.db, this.rowsWritten, this.log)
       // Out-of-order reads need SQL to resolve duplicates by discovery rank.
       const claims = this.sources.size || adapter.newestFirst ? undefined : new DiscoveryClaims()
       this.indexer = new Indexer(this.sql, this.rowsWritten, adapter.translatorVersion, this.replay ? 0 : undefined, claims)
@@ -157,10 +160,9 @@ export class ArchiveWriter {
       removeStaleFrameFiles(path, frameGeneration(db))
       if (adapter.provider === 'claude') {
         // Every call written or repriced here is checked once against the columns a price change reads.
+        // Inserts are recorded by the insert log.
         db.exec(`CREATE TEMP TABLE IF NOT EXISTS priced_calls (id INTEGER PRIMARY KEY);
           DELETE FROM priced_calls;
-          CREATE TEMP TRIGGER IF NOT EXISTS priced_insert AFTER INSERT ON main.calls WHEN NEW.provider='claude'
-            BEGIN INSERT OR IGNORE INTO priced_calls VALUES (NEW.rowid); END;
           CREATE TEMP TRIGGER IF NOT EXISTS priced_update AFTER UPDATE ON main.calls WHEN NEW.provider='claude'
             BEGIN INSERT OR IGNORE INTO priced_calls VALUES (NEW.rowid); END;`)
       }
@@ -185,10 +187,12 @@ export class ArchiveWriter {
     const previous = this.sources.get(path)
     const end = this.file.end
     const counts = { ...this.rowsWritten }
+    this.log.flush()
     this.db.exec('SAVEPOINT source')
     return (ok: boolean) => {
       if (!ok) {
         this.db.exec('ROLLBACK TO source')
+        this.log.clear()
         this.indexer.claims = undefined
         this.file.truncate(end)
         if (previous) this.sources.set(path, previous)
@@ -256,9 +260,10 @@ export class ArchiveWriter {
     }
     const source = this.sql.source.get({ provider: this.adapter.provider, path, ordinal, cursor,
       translator_state: null }) as SourceRow
+    if (!previous) this.indexer.startNewSource(source.id)
     this.sources.set(path, source)
     this.rowsWritten.sources += Number(this.sql.writtenSource.run({ source_id: source.id }).changes)
-    if (frame) this.append(source, frame, translator)
+    if (frame) timeSync('main.commitFrame', () => this.append(source, frame, translator))
     if (input.first && input.last) this.checkpoint(source, translator)
   }
 
@@ -277,7 +282,7 @@ export class ArchiveWriter {
       metrics: JSON.stringify({ ...frame.metrics, blobs: [...frame.blobs.keys()] }), ...this.file.append(frame.data),
     })
     this.rowsWritten.frames++
-    this.indexer.write(source, Number(result.lastInsertRowid), this.adapter.filterVersion, translator, frame.lines)
+    timeSync('main.indexing', () => this.indexer.write(source, Number(result.lastInsertRowid), this.adapter.filterVersion, translator, frame.lines))
   }
 
   private reindex(reader: FrameReader) {
@@ -286,7 +291,13 @@ export class ArchiveWriter {
       this.rowsWritten[table] = 0
     }
     const sources = new Map(Array.from(this.sources.values(), source => [source.id, source]))
-    replayFrames(this.db, this.indexer, sources, this.adapter, reader)
+    // Every fact was just deleted: each source starts empty, as a new one does.
+    for (const id of sources.keys()) this.indexer.startNewSource(id)
+    this.indexer.lastFrames = new Map(Array.from(rows(this.db.prepare(`SELECT f.source_id, max(f.id) AS last FROM frames f
+      JOIN sources s ON s.id=f.source_id WHERE s.provider=$provider AND f.superseded=0 GROUP BY f.source_id`), { provider: this.adapter.provider }),
+      row => [Number(row.source_id), Number(row.last)]))
+    timeSync(`replay.frames.${this.adapter.provider}`, () => replayFrames(this.db, this.indexer, sources, this.adapter, reader))
+    this.indexer.lastFrames = undefined
     for (const source of sources.values()) {
       this.sql.checkpoint.run({ id: source.id, state: source.translator_state })
     }
@@ -294,6 +305,7 @@ export class ArchiveWriter {
 
   async finish(complete: boolean, discoveryOrder?: string[], pending = new Map<string, Coverage>(), emails = new Map<string, string>(),
     expired?: () => boolean) {
+    this.log.flush()
     let reordered = false
     const rank = this.db.prepare('UPDATE sources SET ordinal=$ordinal WHERE id=$id')
     const paths = new Set(discoveryOrder)
@@ -333,14 +345,15 @@ export class ArchiveWriter {
       else if (direction === 'through') previous.affectedThrough = [previous.affectedThrough!, value.affectedThrough!].sort().at(-1)!
     }
     // A call that no longer prices leaves the key unset, so the next step derives everything again.
-    const unpriced = this.repricing ? repriceCalls(this.db, this.adapter.provider, frame => this.file.lines(frame)) : 0
+    const unpriced = this.repricing ? timeSync(`finish.reprice.${this.adapter.provider}`, () => repriceCalls(this.db, this.adapter.provider, frame => this.file.lines(frame))) : 0
     const changed = this.replay || this.repricing || this.rowsWritten.frames || this.rowsWritten.sources || reordered || backfill
     const repriceStatusSums = this.repriceThrough !== undefined && !unpriced && this.adapter.provider === 'claude' && !!discoveryOrder
     if (changed || repriceStatusSums) {
       if (changed) {
         this.rowsWritten.days = this.indexer.claims && !reordered
-          ? updateDays(this.db, true, this.adapter.provider)
-          : derive(this.db, this.fresh, reordered, this.adapter.provider)
+          ? timeSync(`finish.days.${this.adapter.provider}`, () => updateDays(this.db, true, this.adapter.provider))
+          : timeSync(`finish.ownershipAndDays.${this.adapter.provider}`, () => derive(this.db, this.fresh, reordered, this.adapter.provider))
+        markMemory(`after-ownership.${this.adapter.provider}`)
       }
       if (this.repricing) {
         this.db.prepare('DELETE FROM days WHERE provider=$provider').run({ provider: this.adapter.provider })
@@ -355,9 +368,11 @@ export class ArchiveWriter {
         this.repricedSources = repriced.checked
         if (repriced.left !== undefined) compact.set(REPRICING, { reason: REPRICING, affectedFrom: null, affectedThrough: repriced.left })
       }
-      if (this.adapter.provider === 'claude' && discoveryOrder) await deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
-      else if (this.adapter.cachedFiles && discoveryOrder) await deriveToolStatus(this.db, this.adapter, this.rowsWritten, this.fresh, frame => this.file.lines(frame))
-      if (changed) this.dropUnreferencedBlobs()
+      if (this.adapter.provider === 'claude' && discoveryOrder) await timeAsync('finish.statusProjection.claude', () => deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame),
+        this.path === ':memory:' ? undefined : { path: this.path, generation: frameGeneration(this.db) }))
+      else if (this.adapter.cachedFiles && discoveryOrder) await timeAsync(`finish.statusProjection.${this.adapter.provider}`, () => deriveToolStatus(this.db, this.adapter, this.rowsWritten, this.fresh, frame => this.file.lines(frame)))
+      markMemory(`after-status.${this.adapter.provider}`)
+      if (changed) timeSync(`finish.dropBlobs.${this.adapter.provider}`, () => this.dropUnreferencedBlobs())
     } else if (this.adapter.newestFirst || this.adapter.background) {
       // A background poll within the same moving day must not invalidate resident answers.
       const provider = this.adapter.provider
@@ -386,13 +401,14 @@ export class ArchiveWriter {
     this.rowsWritten.source_coverage = compact.size
     this.rowsWritten.state = Number(result.changes)
     updateAccounts(this.db, emails)
-    this.file.flush()
+    timeSync(`finish.flush.${this.adapter.provider}`, () => this.file.flush())
     // Even an unchanged scan advances the shadow boundary without changing logical row counts.
     this.db.prepare(`UPDATE state SET step_started_at=$started, step_completed_at=$completed
       WHERE provider=$provider`).run({
       provider: this.adapter.provider, started: this.stepStartedAt, completed: new Date().toISOString(),
     })
-    commitWriter(this.db)
+    timeSync(`finish.commit.${this.adapter.provider}`, () => commitWriter(this.db))
+    markMemory(`after-commit.${this.adapter.provider}`)
     return gone
   }
 

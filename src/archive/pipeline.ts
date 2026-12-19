@@ -19,7 +19,7 @@ export function archiveWorkerUrl(base: string, exists: (path: string) => boolean
 type WorkerReply = { kind: 'too-large' } | { data: Uint8Array }
 type WorkerState = { worker: Worker; pending?: (result: WorkerReply | Error) => void; error?: Error; close: () => void }
 
-function startWorker(provider: string): Worker {
+export function startWorker(provider: string): Worker {
   // Workers price with the main thread's price list, so a call costs the same whichever thread read it.
   const options = { workerData: { ...snapshotPricingState(), provider }, resourceLimits: { maxYoungGenerationSizeMb: 2 } }
   if (import.meta.url.endsWith('.ts')) {

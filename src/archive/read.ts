@@ -5,6 +5,7 @@ import type { Window } from './plan.js'
 import type { FilterMetrics, FrameInput } from './schema.js'
 export { MAX_RECORD_BYTES } from './window.js'
 import { readWindow } from './window.js'
+import { addTiming, timingsOn } from './timings.js'
 
 // A single record can require the input bytes, UTF-16 parser and output
 // strings, and compression buffers simultaneously. Reserve half the build
@@ -29,11 +30,13 @@ export function readFrame(window: Window, parallel?: false, adapter?: JsonlAdapt
 export function readFrame(window: Window, parallel: true, adapter: JsonlAdapter): ReadResult | RetryResult
 export function readFrame(window: Window, parallel = false, adapter: JsonlAdapter = defaultAdapter, translator?: ArchiveTranslator): ReadResult | RetryResult {
   let input
+  const t0 = timingsOn ? performance.now() : 0
   try {
     input = readWindow(window, parallel, adapter)
   } catch (error) {
     return { error: `${window.source.path}: ${(error as Error).message}` }
   }
+  const t1 = timingsOn ? performance.now() : 0
   const { filter, dependencies, status } = adapter.createFilter(translator)
   if (input && 'kind' in input) return input
   if (!input || (!input.body.length && !input.dropped && !input.skipped)) return { frame: null, dependencies }
@@ -43,6 +46,8 @@ export function readFrame(window: Window, parallel = false, adapter: JsonlAdapte
   const blobs = new Map<string, string>()
   const encoder = new FrameEncoder()
   let offset = 0
+  const t2 = timingsOn ? performance.now() : 0
+  let encodeMs = 0
   while (offset < body.length) {
     const lf = body.indexOf(10, offset)
     const raw = body.subarray(offset, lf)
@@ -56,7 +61,9 @@ export function readFrame(window: Window, parallel = false, adapter: JsonlAdapte
     for (const [rule, delta] of Object.entries(line.ruleDeltas)) addMetric(metrics.rules, rule, delta)
     const bytesIn = raw.length + 1
     const retained = line.unchanged ? raw : line.serialized
+    const e0 = timingsOn ? performance.now() : 0
     const bytesKept = retained === undefined ? 0 : encoder.add(retained)
+    if (timingsOn) encodeMs += performance.now() - e0
     addMetric(metrics.kinds, line.kind, { lines: 1, bytesIn, bytesKept, bytesDropped: Math.max(0, bytesIn - bytesKept) })
     if (retained === undefined) continue
     lines.push(adapter.extract(line.parsed))
@@ -72,7 +79,15 @@ export function readFrame(window: Window, parallel = false, adapter: JsonlAdapte
     addMetric(metrics.kinds, 'oversized', { lines, bytesIn: bytes, bytesKept: 0, bytesDropped: bytes })
   }
   const end = start + body.length + (input.dropped?.bytes ?? 0) + (input.skipped?.bytes ?? 0)
+  const t3 = timingsOn ? performance.now() : 0
   const data = encoder.finish()
+  if (timingsOn) {
+    const t4 = performance.now()
+    addTiming('worker.readFile', t1 - t0)
+    addTiming('worker.filterAndExtract', t3 - t2 - encodeMs)
+    addTiming('worker.frameBuffer', encodeMs)
+    addTiming('worker.compress', t4 - t3)
+  }
   return {
     frame: {
       start,

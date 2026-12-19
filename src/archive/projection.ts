@@ -153,10 +153,26 @@ export class StatusProjection {
   }
 }
 
+/** What `StatusInputs` gathered, in a form a worker can post back. */
+export type StatusInputsData = { entries: JournalEntry[]; sessionMeta: SessionMeta; toolResultMeta: [string, ToolResultMeta][] }
+
 export class StatusInputs {
   entries: JournalEntry[] = []
-  readonly sessionMeta = emptySessionMeta()
-  readonly toolResultMeta = new Map<string, ToolResultMeta>()
+  sessionMeta = emptySessionMeta()
+  toolResultMeta = new Map<string, ToolResultMeta>()
+
+  /** Inputs another thread gathered from the same frames, as this thread would have. */
+  static restore(previous: Omit<ClaudeFileParse, 'turns'> | undefined, data: StatusInputsData) {
+    const input = new StatusInputs(previous)
+    input.entries = data.entries
+    input.sessionMeta = data.sessionMeta
+    input.toolResultMeta = new Map(data.toolResultMeta)
+    return input
+  }
+
+  data(): StatusInputsData {
+    return { entries: this.entries, sessionMeta: this.sessionMeta, toolResultMeta: [...this.toolResultMeta] }
+  }
 
   constructor(private readonly previous?: Omit<ClaudeFileParse, 'turns'>) {
     if (!previous) return

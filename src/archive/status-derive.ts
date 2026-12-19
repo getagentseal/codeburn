@@ -10,7 +10,8 @@ import type { ClassifiedTurn, JournalEntry } from '../types.js'
 import { compress, decompress } from './codec.js'
 import { dateOf, parseCursor } from './coverage.js'
 import { FILTER_VERSION } from './filter.js'
-import { StatusInputs, turnText, type SignalledEntry } from './projection.js'
+import { StatusInputs, turnText, type SignalledEntry, type StatusInputsData } from './projection.js'
+import { POOL_SOURCES, StatusPool, statusWorkers } from './status-pool.js'
 import type { MessageSignals } from '../classifier.js'
 import type { FrameRow } from './schema.js'
 import { buildStatusDays } from './status-days.js'
@@ -152,11 +153,36 @@ export function statusProjector(db: DatabaseSync) {
   }
 }
 
+/** A stored frame's status projection and where its lines are. */
+export type StatusFrame = Pick<FrameRow, 'compression' | 'file_offset' | 'file_bytes'> & {
+  status: string | Uint8Array | null
+  start: number
+  end: number
+  filter_version: number
+}
+
+/**
+ * The inputs of a source's status from its frames after `start`: undefined when a frame is from another filter, out of
+ * order or without a projection, when a record asks for the log again, or when the frames stop short of `offset`.
+ */
+export function statusInputs(previous: SourceStatus['file'] | undefined, frames: Iterable<StatusFrame>, start: number, offset: number,
+  frameLines: (frame: Pick<FrameRow, 'compression' | 'file_offset' | 'file_bytes'>) => string[]) {
+  const input = new StatusInputs(previous)
+  let position = start
+  for (const frame of frames) {
+    if (frame.filter_version !== FILTER_VERSION || frame.start !== position || frame.status === null) return
+    if (!input.append(frame.status, frame.compression, () => frameLines(frame))) return
+    position = Number(frame.end)
+  }
+  if (position !== offset) return
+  return input
+}
+
 export const changedStatusSql = `SELECT id, path, cursor FROM sources WHERE provider='claude' AND (id IN (SELECT id FROM written_sources)
   OR id IN (SELECT id FROM changed_owners) OR id NOT IN (SELECT +source_id FROM status_sources))`
 
 export async function deriveStatus(db: DatabaseSync, counts: Record<string, number>, fresh: boolean,
-  frameLines: (frame: Pick<FrameRow, 'compression' | 'file_offset' | 'file_bytes'>) => string[]) {
+  frameLines: (frame: Pick<FrameRow, 'compression' | 'file_offset' | 'file_bytes'>) => string[], frameFile?: { path: string; generation: number }) {
   const frames = db.prepare(`SELECT status, compression, start, end, filter_version, file_offset, file_bytes FROM frames
     WHERE source_id=$id AND superseded=0 AND start >= $start ORDER BY start`)
   const projectTail = statusProjector(db)
@@ -175,16 +201,13 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
   const clearTurns = db.prepare('DELETE FROM status_turns WHERE source_id=$id AND ordinal >= $first')
   const clearSessions = db.prepare('DELETE FROM status_sessions WHERE source_id=$id AND first_turn >= $first')
 
-  function project(id: number, offset: number, previous?: SourceStatus) {
-    const input = new StatusInputs(previous?.file)
-    let position = previous?.file.lastCompleteLineOffset ?? 0
-    for (const frame of rows(frames, { id, start: position })) {
-      if (frame.filter_version !== FILTER_VERSION || frame.start !== position || frame.status === null) return
-      const located = frame as unknown as FrameRow
-      if (!input.append(frame.status as string | Uint8Array, located.compression, () => frameLines(located))) return
-      position = Number(frame.end)
-    }
-    if (position !== offset) return
+  const frameRows = (id: number, start: number) => rows(frames, { id, start }) as unknown as Iterable<StatusFrame>
+
+  // `gathered`: the inputs a worker read from the same frames; null when it found none, undefined when not asked.
+  function project(id: number, offset: number, previous?: SourceStatus, gathered?: StatusInputs | null) {
+    const start = previous?.file.lastCompleteLineOffset ?? 0
+    const input = gathered !== undefined ? gathered : statusInputs(previous?.file, frameRows(id, start), start, offset, frameLines)
+    if (!input) return
     const groups = previous && replaced ? replaced.all({ id }).map(row => String(row.group_id)) : []
     const tools = previous && oldTool ? [...input.toolResultMeta.keys()].filter(tool => oldTool.get({ id, tool })) : []
     const projected = projectTail(id, offset, previous, input, groups, tools)
@@ -206,50 +229,73 @@ export async function deriveStatus(db: DatabaseSync, counts: Record<string, numb
     return { metadata, turns, first, carry, entries, resume: openInputs(entries, input.toolResultMeta) }
   }
 
+  const work: { row: Record<string, unknown>; id: number; offset: number; previous?: SourceStatus }[] = []
   for (const row of db.prepare(fresh ? `SELECT id, path, cursor FROM sources WHERE provider='claude'` : changedStatusSql).all()) {
     const id = Number(row.id)
     const stored = checkpoint && checkpoint.get({ id })
     const previous: SourceStatus | undefined = stored && stored.metadata ? JSON.parse(String(stored.metadata)) : undefined
     const offset = parseCursor(String(row.cursor))?.offset ?? -1
     if (stored && (!previous || previous.file.lastCompleteLineOffset === offset)) continue
-    const result = project(id, offset, previous)
-    counts.status_sources++
-    if (result && result.resume === null) {
-      updateMeta.run({ id, metadata: JSON.stringify(result.metadata) })
-      continue
+    work.push({ row, id, offset, previous })
+  }
+  // Reading frames back into status inputs is most of the work; with many sources, workers do it ahead of this loop.
+  const pool = frameFile && work.length >= POOL_SOURCES && statusWorkers() ? new StatusPool(frameFile.path, frameFile.generation) : undefined
+  const ahead: Promise<StatusInputsData | null | Error>[] = []
+  const ask = (index: number) => {
+    const item = work[index]
+    if (!pool || !item) return
+    const start = item.previous?.file.lastCompleteLineOffset ?? 0
+    ahead[index] = pool.inputs({ previous: item.previous?.file, frames: [...frameRows(item.id, start)], start, offset: item.offset })
+  }
+  try {
+    for (let index = 0; index < Math.min(work.length, pool?.depth ?? 0); index++) ask(index)
+    for (const [at, { row, id, offset, previous }] of work.entries()) {
+      ask(at + (pool?.depth ?? 0))
+      const reply = pool ? await ahead[at] : undefined
+      delete ahead[at]
+      // A worker that failed leaves the source to this thread, which reads the frames itself.
+      const gathered = reply === undefined || reply instanceof Error ? undefined : reply && StatusInputs.restore(previous?.file, reply)
+      const result = project(id, offset, previous, gathered)
+      counts.status_sources++
+      if (result && result.resume === null) {
+        updateMeta.run({ id, metadata: JSON.stringify(result.metadata) })
+        continue
+      }
+      const first = result?.first ?? 0
+      clearDays.run({ id, first })
+      clearTurns.run({ id, first })
+      clearSessions.run({ id, first })
+      if (!result) {
+        save.run({ id, metadata: null, resume: null })
+        continue
+      }
+      const { metadata, turns } = result
+      const { file, closed } = metadata
+      const carry = { ...result.carry }
+      const derived = classify(turns, carry.branch, result.entries)
+      for (const [index, turn] of turns.entries()) {
+        const ordinal = first + index
+        const classified = derived.get(turn)!
+        const dates = turn.calls.map(call => dateOf(call.timestamp) ?? dateOf(turn.timestamp) ?? '').sort()
+        const data = encode({ turn, classified, carry })
+        detail.run({ id, ordinal, first: dates[0]!, last: dates.at(-1)!, data })
+        counts.status_turns++
+        if (ordinal === closed) metadata.before = { ...carry }
+        carry.branch = classified.gitBranch
+        if (turn.prRefs?.length) carry.prRefs = turn.prRefs
+        for (const call of turn.calls) if (call.cwd) carry.cwd = call.cwd
+      }
+      metadata.after = carry
+      for (const open of [false, true]) {
+        const subset = open ? turns.slice(closed - first) : turns.slice(0, closed - first)
+        if (!subset.length) continue
+        const start = open ? closed : first
+        const days = await sourceDays(String(row.path), { ...file, turns: subset }, derived, start, open ? metadata.before : result.carry)
+        counts.status_days += writeDays(id, start, days)
+      }
+      save.run({ id, metadata: JSON.stringify(metadata), resume: result.resume })
     }
-    const first = result?.first ?? 0
-    clearDays.run({ id, first })
-    clearTurns.run({ id, first })
-    clearSessions.run({ id, first })
-    if (!result) {
-      save.run({ id, metadata: null, resume: null })
-      continue
-    }
-    const { metadata, turns } = result
-    const { file, closed } = metadata
-    const carry = { ...result.carry }
-    const derived = classify(turns, carry.branch, result.entries)
-    for (const [index, turn] of turns.entries()) {
-      const ordinal = first + index
-      const classified = derived.get(turn)!
-      const dates = turn.calls.map(call => dateOf(call.timestamp) ?? dateOf(turn.timestamp) ?? '').sort()
-      const data = encode({ turn, classified, carry })
-      detail.run({ id, ordinal, first: dates[0]!, last: dates.at(-1)!, data })
-      counts.status_turns++
-      if (ordinal === closed) metadata.before = { ...carry }
-      carry.branch = classified.gitBranch
-      if (turn.prRefs?.length) carry.prRefs = turn.prRefs
-      for (const call of turn.calls) if (call.cwd) carry.cwd = call.cwd
-    }
-    metadata.after = carry
-    for (const open of [false, true]) {
-      const subset = open ? turns.slice(closed - first) : turns.slice(0, closed - first)
-      if (!subset.length) continue
-      const start = open ? closed : first
-      const days = await sourceDays(String(row.path), { ...file, turns: subset }, derived, start, open ? metadata.before : result.carry)
-      counts.status_days += writeDays(id, start, days)
-    }
-    save.run({ id, metadata: JSON.stringify(metadata), resume: result.resume })
+  } finally {
+    await pool?.close()
   }
 }

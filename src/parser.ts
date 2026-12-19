@@ -78,6 +78,7 @@ import type { StatusDay } from './archive/status-days.js'
 import { OutsideDeclaredDays } from './archive/coverage.js'
 import { mergeParts, sumSlices, type SessionPart, type SessionRun } from './archive/status-sessions.js'
 import { ARCHIVED_TOOLS, LIVE_TOOLS } from './archive/tools.js'
+import { markMemory, timeAsync } from './archive/timings.js'
 import type { LiveIndex } from './live-sessions.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
@@ -108,7 +109,7 @@ import { classifyTurn, BASH_TOOLS, EDIT_TOOLS, type MessageSignals } from './cla
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
-import { answerFromArchive, archiveOnly, NewerNotebookError, notebookLogCounts, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
+import { answerFromArchive, archiveOnly, fedThisAnswer, NewerNotebookError, notebookLogCounts, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -4398,6 +4399,7 @@ export async function parseProviderSources(
   // a full load. An unchanged one only ever contributes its dedup keys.
   const stubs = cacheStubs(diskCache, providerName)
   const stubServed = new Set<string>()
+  const fedSinceMoved = new Set<string>()
   if (stubs?.size && !readOnly) {
     await loadCacheStubs(diskCache, providerName, sources.flatMap((s, i) => {
       const stub = stubs.get(s.path)
@@ -4459,6 +4461,14 @@ export async function parseProviderSources(
     // a database) is served from the notebook's stored entry, which the last step's feed parsed the old way; an
     // old-parse decline would repeat forever, as the step stores the same entry.
     const notebookServed = archiveOnly() && archiveReads.getStore()?.toolSections.get(providerName) === diskCache
+    // Notebook-only: a log that moved since this answer's own step fed the tool (a session still writing) is answered
+    // as that step stored it, a moment into this answer, as the Claude read stops at the bytes it stat'ed. A log new
+    // since that step is left out as the old way, reading at that moment, would have.
+    if (notebookServed && action.action !== 'unchanged' && !(stub && !cached) && fedThisAnswer(providerName)) {
+      if (cached) unchangedSources.push({ source, cached })
+      fedSinceMoved.add(source.path)
+      continue
+    }
     // A cached parse failure at this same fingerprint stays skipped — don't
     // re-read a file that already threw and hasn't changed. It re-parses only
     // when the file changes (then `reconcileFile` reports non-'unchanged').
@@ -4490,6 +4500,11 @@ export async function parseProviderSources(
     const same = (a: FileFingerprint | null | undefined, b: FileFingerprint) =>
       !!a && a.dev === b.dev && a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.sizeBytes === b.sizeBytes
     for (const [i, source] of sources.entries()) {
+      // Answered as the step stored it: a remembered answer holds for no stat the log can have.
+      if (fedSinceMoved.has(source.path)) {
+        for (const path of fingerprintParts(source.path)) archived.tails.set(path, NO_TAIL)
+        continue
+      }
       // Each file the source's fingerprint reads, as a plain stat: a composite fingerprint (a database
       // and its WAL, a Cline task's two files) never equals one file's stat.
       const tails = fingerprintParts(source.path).map(path => [path, fileTail(path)] as const)
@@ -7729,7 +7744,8 @@ export async function feedArchivedTools(only?: string): Promise<void> {
   clearSessionCache()
   for (const { name } of await getAllProviders()) {
     if (name === 'claude' || LIVE_TOOLS.has(name) || (only && name !== only)) continue
-    await withOldPathPurpose({ kind: 'feed', name }, () => parseAllSessionsUnfiltered(undefined, name))
+    await timeAsync(`feed.${name}`, () => withOldPathPurpose({ kind: 'feed', name }, () => parseAllSessionsUnfiltered(undefined, name)))
+    markMemory(`after-feed.${name}`)
   }
 }
 
@@ -7812,6 +7828,8 @@ type ArchiveRead = ArchiveInputs & {
 }
 
 const archiveReads = new AsyncLocalStorage<ArchiveRead>()
+/// A memo tail no file's stat equals, present or missing.
+const NO_TAIL: FileFingerprint = { dev: -2, ino: -2, mtimeMs: -2, sizeBytes: -2 }
 /// The archive cannot answer this read; the normal path does.
 class ArchiveDeclined extends Error {
   constructor(readonly reason: string) { super(reason) }

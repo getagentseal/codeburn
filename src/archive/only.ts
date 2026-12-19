@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { appendFileSync } from 'node:fs'
 import { setRawSourceSink } from '../fs-utils.js'
 import { freeBytes, isDiskFull } from './space.js'
+import { markMemory, timeAsync } from './timings.js'
 
 /// Notebook-only mode: every answer comes from the archive. A read the archive declines steps the
 /// archive (the same build the background step runs) and reads again; what a step cannot fix is a
@@ -58,6 +59,17 @@ export function notebookPaintFloor(): string | undefined {
 /// store (a network report), read as the old way reads it on every request.
 export type OldPathPurpose = { kind: 'feed' | 'live'; name: string }
 const purposes = new AsyncLocalStorage<OldPathPurpose>()
+
+/// The tools a step of the answer being made fed and copied into the notebook ('*' for every one). Their stored
+/// sessions show each log as that step read it, a moment into this answer.
+const answering = new AsyncLocalStorage<Set<string>>()
+
+/// True while an answer is made whose own step fed `tool`: a log of it that moved since may be answered as the step
+/// stored it, which is what the old way, reading a moment earlier, would have read.
+export function fedThisAnswer(tool: string): boolean {
+  const fed = answering.getStore()
+  return !!fed && (fed.has('*') || fed.has(tool))
+}
 
 export function withOldPathPurpose<T>(purpose: OldPathPurpose, fn: () => Promise<T>): Promise<T> {
   return purposes.run(purpose, fn)
@@ -138,6 +150,9 @@ export function writeTripwireOnExit(role: string): void {
 
 /// What a step cannot fix: the archive does not hold this kind of source.
 const UNFIXABLE = new Set(['desktop-ledger', 'oversized-source', 'unsupported-provider'])
+/// Steps in a row that each read logs and still left the read declining for a source that moved: past this the
+/// read is an error, never a loop that lasts as long as a tool writes.
+const MOVED_STEPS = 4
 /// A log being written right now: wait a moment, step, read again.
 const WRITING = new Set(['partial-tail', 'undated-tail', 'resumed-tail', 'tool-result-tail', 'streaming-conflict'])
 /// Reads of a log being written that a step leaves as they were, before the decline is an error.
@@ -210,6 +225,15 @@ export async function answerFromArchive<R extends { version: string }>(
   progress: (text: string) => void = toStderr,
   periods?: Record<string, string>,
 ): Promise<R> {
+  return answering.run(new Set(), () => answerSteps(read, step, progress, periods))
+}
+
+async function answerSteps<R extends { version: string }>(
+  read: () => Promise<{ reason: string } | R>,
+  step: Step,
+  progress: (text: string) => void,
+  periods?: Record<string, string>,
+): Promise<R> {
   const { archiveChangeNumber } = await import('../shadow/memo.js')
   const change = archiveChangeNumber()
   let reason = ''
@@ -236,6 +260,7 @@ export async function answerFromArchive<R extends { version: string }>(
     return false
   }
   let writing = 0
+  let moved = 0
   let waiting = false
   let readAt: number | undefined
   let seen: number | undefined
@@ -283,6 +308,13 @@ export async function answerFromArchive<R extends { version: string }>(
       continue
     }
     waiting = false
+    if (outcome === 'built' && reason === 'source-changed') {
+      if (++moved >= MOVED_STEPS) {
+        // The read after the last step still answers.
+        await attempt()
+        break
+      }
+    } else moved = 0
     if (outcome === 'still' && (!WRITING.has(reason) || ++writing >= ATTEMPTS)) {
       // The read after the last step still answers.
       await attempt()
@@ -340,7 +372,8 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
   const { feedArchivedTools } = await import('../parser.js')
   const { isSqliteBusyError } = await import('../sqlite.js')
   const { availableParallelism } = await import('node:os')
-  const workers = Math.max(1, Math.min(3, Math.floor(availableParallelism() / 2)))
+  // Someone waits on this build: every core but one, up to the eight results the read queue holds.
+  const workers = Math.max(1, Math.min(7, availableParallelism() - 1))
   const stepped = {
     ...defaultAdapter, newestFirst: true, wholeFiles: true,
     plan: (sources: Parameters<typeof defaultAdapter.plan>[0]) => defaultAdapter.plan(sources, { newestFirst: true, maxWorkers: workers }),
@@ -352,30 +385,33 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     let fed = false
     const tools = async () => {
       fed = true
-      await feedArchivedTools(only)
-      for (const built of await buildArchivedTools(Infinity, false, only)) {
+      markMemory('before-feed')
+      await timeAsync('feed.total', () => feedArchivedTools(only))
+      markMemory('after-feed')
+      for (const built of await timeAsync('copy.total', () => buildArchivedTools(Infinity, false, only))) {
         read += built.filesRead
         tripwire.built += built.filesRead
       }
+      answering.getStore()?.add(only ?? '*')
     }
     if (only) return tools()
     for (;;) {
       let left = 0
       let remained = false
-      const built = await buildArchive(stepSeconds(), stepped, (state, workRemained) => {
+      const built = await timeAsync('claude.buildArchive', () => buildArchive(stepSeconds(), stepped, (state, workRemained) => {
         left = state.filesRemaining
         remained = workRemained
         if (!left || Date.now() - shown < 1000) return
         shown = Date.now()
         progress(`codeburn: building the notebook (${reason}): ${state.filesRead}/${state.filesRead + left} files\n`)
-      })
+      }))
       read += built.filesRead
       repriced += built.repricedSources ?? 0
       // Counted as each step lands, so a surface showing files read sees the build move.
       tripwire.built += built.filesRead
       if (!fed) await tools()
       if (built.complete || !(built.filesRead || built.repricedSources) || !remained) return
-      if (ready && await outsideWriterLease(ready)) return
+      if (ready && await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) return
     }
   })
   let held
