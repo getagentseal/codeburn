@@ -190,6 +190,8 @@ export type Tripwire = {
   declines: Record<string, number>
   steps: number
   stepMs: number
+  /// Claude steps this process made: a step for a tool's decline makes none unless the read still declines.
+  claudeSteps: number
   /// Logs this process read into the notebook: only a process holding the writer lock reads any.
   built: number
   /// Steps that found another process building and read the notebook instead.
@@ -198,7 +200,7 @@ export type Tripwire = {
   errors: Record<string, number>
 }
 
-const tripwire: Tripwire = { oldParse: { answer: 0, build: 0 }, feed: {}, rawSource: {}, liveSource: {}, declines: {}, steps: 0, stepMs: 0, built: 0, waits: 0, answered: 0, errors: {} }
+const tripwire: Tripwire = { oldParse: { answer: 0, build: 0 }, feed: {}, rawSource: {}, liveSource: {}, declines: {}, steps: 0, stepMs: 0, claudeSteps: 0, built: 0, waits: 0, answered: 0, errors: {} }
 const bump = (map: Record<string, number>, key: string, by = 1) => { map[key] = (map[key] ?? 0) + by }
 
 /// One log file read by the old parser. Counted in every mode. True when only-mode refuses it: a read
@@ -228,7 +230,7 @@ export function tripwireCounts(): Tripwire {
 }
 
 export function resetTripwire(): void {
-  Object.assign(tripwire, { oldParse: { answer: 0, build: 0 }, feed: {}, rawSource: {}, liveSource: {}, declines: {}, steps: 0, stepMs: 0, built: 0, waits: 0, answered: 0, errors: {} })
+  Object.assign(tripwire, { oldParse: { answer: 0, build: 0 }, feed: {}, rawSource: {}, liveSource: {}, declines: {}, steps: 0, stepMs: 0, claudeSteps: 0, built: 0, waits: 0, answered: 0, errors: {} })
 }
 
 /// `CODEBURN_TRIPWIRE_FILE=<path>`: each process appends one JSON line with its cumulative counts
@@ -528,6 +530,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     for (;;) {
       let left = 0
       let remained = false
+      tripwire.claudeSteps++
       const built = await timeAsync('claude.buildArchive', () => buildArchive(options.seconds ?? stepSeconds(), stepped, (state, workRemained) => {
         left = state.filesRemaining
         remained = workRemained
@@ -554,6 +557,8 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
           }
         }
         await copy()
+        // The copy moved the notebook: the read is made again before another Claude step.
+        checked = false
       }
       options.onStep?.(step)
       if (built.complete || !(built.filesRead || built.repricedSources) || !remained) return

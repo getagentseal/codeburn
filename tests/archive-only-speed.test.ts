@@ -125,6 +125,24 @@ describe('a step while only some logs moved', () => {
     try { db.prepare('UPDATE state SET copy_note=$value WHERE provider=$provider').run({ provider, value }) } finally { db.close() }
   }
 
+  it('reads again after the tools are copied, before another Claude step', async () => {
+    await loadPricing()
+    logs()
+    expect(await stepArchive('archive-missing', () => {})).toBe('built')
+    codexRequest(codexLog())
+    writeFileSync(file('b'), jsonl(prompt('b1', at(0, 0, 1)), reply('b1', 20, at(0, 0, 2))))
+    writeFileSync(file('c'), jsonl(prompt('c1', at(0, 0, 1)), reply('c1', 20, at(0, 0, 2))))
+    await tick()
+    // One log per Claude step: the first step leaves the other for the next.
+    vi.stubEnv('CODEBURN_ARCHIVE_STEP_SECONDS', '0')
+    resetTripwire()
+    const reads = [false, true]
+    const ready = vi.fn(async () => reads.shift()!)
+    expect(await stepArchive('source-changed', () => {}, undefined, ready)).toBe('built')
+    expect(ready).toHaveBeenCalledTimes(2)
+    expect(tripwireCounts().claudeSteps).toBe(1)
+  }, 60_000)
+
   it('a new process copies only the tool whose stored sessions moved', async () => {
     await loadPricing()
     logs()
