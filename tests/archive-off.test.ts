@@ -129,14 +129,24 @@ it('keeps no notebook file, block or archive read for clients that send their te
   // A desktop app sends its consent with every request; the editor extension sends none. Both share one helper.
   const { outputs, trace } = await poll(6, {}, 6, () => true, id => id % 3 === 2 ? {} : { telemetry: true })
   expect(trace).toEqual([])
-  expect(existsSync(store)).toBe(false)
+  // With consent and the notebook off the file keeps the mode and the old way's answer times only (README, the usage
+  // snapshot's `notebook` block): nothing the notebook did, since it did nothing.
+  const oldWayOnly = () => {
+    if (!existsSync(store)) return
+    const kept = JSON.parse(readFileSync(store, 'utf8'))
+    expect(kept).toMatchObject({ mode: 'off', on: false, current: { answered: 0, declined: {}, sampled: 0, mismatches: 0 } })
+    expect(kept.current.fallbacks ?? {}).toEqual({})
+    expect(kept.current.switchedBack).toBeUndefined()
+  }
+  oldWayOnly()
   expect(existsSync(dirname(archivePath()))).toBe(false)
   for (const output of outputs) expect(output).not.toContain('"notebook"')
   // The same holds for a one-shot run, the menu bar's spawn fallback.
   const run = cli('status', '--format', 'menubar-json', '--no-optimize', '--period', 'today')
   expect(run.status, run.stderr).toBe(0)
   expect(run.stdout).not.toContain('"notebook"')
-  expect(existsSync(store)).toBe(false)
+  oldWayOnly()
+  expect(existsSync(dirname(archivePath()))).toBe(false)
 }, 60_000)
 
 function files(folder: string): string[] {

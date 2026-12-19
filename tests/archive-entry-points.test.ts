@@ -98,10 +98,15 @@ describe('archive read call sites', () => {
     expect(calls(/readsArchive\(/g).sort()).toEqual(['src/archive/tools.ts', 'src/main.ts', 'src/main.ts', 'src/serve.ts', 'src/serve.ts', 'src/shadow/capture.ts'])
   })
 
-  it('enters an archive read only from the status command, and in notebook-only from every parse', () => {
+  it('enters an archive read only from the status command, and in notebook-only or auto mode from every parse', () => {
     expect(calls(/withArchiveRead\(\(\)/g).sort()).toEqual(['src/main.ts', 'src/main.ts', 'src/mcp/server.ts', 'src/parser.ts'])
-    expect(readFileSync(join(root, 'src', 'mcp', 'server.ts'), 'utf8')).toMatch(/if \(!archiveOnly\(\)\) return aggregate\([^]*?return answerFromArchive\(\(\) => withArchiveRead\(/)
-    expect(readFileSync(join(root, 'src', 'parser.ts'), 'utf8')).toMatch(/if \(archiveOnly\(\) && !oldPathPurpose\(\)\) \{[^]*?const read = await answerFromArchive\(\(\) => withArchiveRead\(/)
+    // MCP: the payload's notebook read runs in auto mode inside its fallback to the old way, else only in notebook-only.
+    expect(readFileSync(join(root, 'src', 'mcp', 'server.ts'), 'utf8')).toMatch(
+      /const notebook = \(\) => answerFromArchive\(\(\) => withArchiveRead\([^]*?if \(archiveAuto\(\) && !autoAnswering\(\)\) \{\s*return autoNotebook\([^]*?if \(!archiveOnly\(\)\) return aggregate\([^]*?return notebook\(\)/)
+    const parser = readFileSync(join(root, 'src', 'parser.ts'), 'utf8')
+    expect(parser).toMatch(/if \(archiveOnly\(\) && !oldPathPurpose\(\)\) \{\s*const read = await notebookParse\([^]*?\} else if \(archiveAuto\(\) && !autoAnswering\(\) && !oldPathPurpose\(\)\) \{[^}]*?const answer = await autoNotebook\(\(\) => notebookParse\(/)
+    expect(parser).toMatch(/async function notebookParse\([^]*?const read = await answerFromArchive\(\(\) => withArchiveRead\(/)
+    expect(calls(/notebookParse\(/g).sort()).toEqual(['src/parser.ts', 'src/parser.ts', 'src/parser.ts'])
   })
 
   it('hands a shadow capture, which enables the read, only to served programs', () => {

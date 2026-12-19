@@ -26,9 +26,6 @@ import { aggregateModelEfficiency } from './model-efficiency.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
 import { readsArchive } from './archive/tools.js'
 import { answerFromArchive, archiveAuto, archiveOnly, ArchiveOnlyError, autoAnswering, autoNotebook, NewerNotebookError, setAutoBuildRequest, withOldWay, writeTripwireOnExit } from './archive/only.js'
-
-/// The zone this process started in, before a `--timezone` option sets one for this command alone.
-const launchTimezone = process.env.TZ
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
@@ -78,6 +75,9 @@ const STATUS_SNAPSHOT_SEMANTIC_KEY = statusSnapshotSemanticKey(version)
 import { loadCurrency, getCurrency, isValidCurrencyCode } from './currency.js'
 import { sessionCountIsExact } from './session-count-label.js'
 import { CodexThroughputReader, newestCodexSession, renderCodexThroughput } from './codex-throughput.js'
+
+/// The zone this process started in, before a `--timezone` option sets one for this command alone.
+const launchTimezone = process.env.TZ
 
 // A downstream reader that closes the pipe early (`| head`, quitting `less`, or
 // a missing command) makes stdout writes fail with EPIPE. Exit cleanly rather
