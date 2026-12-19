@@ -1,7 +1,7 @@
 import { ArchiveWriter } from './writer.js'
 import { compression } from './codec.js'
 import { existsSync, statSync } from 'node:fs'
-import { archivePath, hasCopyNote, readSnapshot } from './database.js'
+import { archivePath, commitWriter, hasCopyNote, openWriter, readSnapshot } from './database.js'
 import { adapters, defaultAdapter, getAdapter, type ArchiveAdapter } from './adapter.js'
 import { ARCHIVED_TOOLS } from './tools.js'
 import { archiveProgress, type ArchiveProgress } from './plan.js'
@@ -30,13 +30,15 @@ type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
 /// outside the set does, and each step would hold the archive for nothing.
 /// A tool's copy is skipped while nothing it read can have changed: the notebook's last step of the tool noted, in
 /// the same commit, the stored-sessions section it copied, that section is the one stored now, and the step was made
-/// today under the current derivation with nothing left to read. Its plan would find every source as stored.
+/// under the current derivation with nothing left to read. Its plan would find every source as stored. A step made on
+/// an earlier day only moves to today: the copy would write nothing but its step time and note.
 export async function buildArchivedTools(maxSeconds = Infinity, background = false, only?: string) {
   const results = []
   const stored = storedProviders()
   const inputs = await toolInputs()
   const steps = toolSteps(inputs)
   const skipped: Record<string, string> = {}
+  const moving: { name: string; step: ToolStep; key: string; input: string }[] = []
   for (const name of ARCHIVED_TOOLS) {
     if (name === 'claude' || (only && name !== only)) continue
     if (stored && !stored.has(name) && !hasCachedEntries(await loadCache(undefined, false, name), name)) {
@@ -45,21 +47,50 @@ export async function buildArchivedTools(maxSeconds = Infinity, background = fal
     }
     const adapter = getAdapter(name)
     const step = steps.get(name)
-    if (step?.settled && step.key === derivationKey(adapter) && dateOf(step.started) === dateOf(Date.now())) {
-      skipped[name] = 'copy-note'
+    const key = derivationKey(adapter)
+    if (step?.settled && step.key === key) {
+      if (dateOf(step.started) === dateOf(Date.now())) {
+        skipped[name] = 'copy-note'
+        continue
+      }
+      moving.push({ name, step, key, input: inputs!.get(name)! })
       continue
     }
     // A save that changes the section while the copy reads it names a new one, which the next step finds unnoted.
     const copyNote = inputs?.get(name)
     results.push({ name, ...await timeAsync(`tool.copy.${name}`, () => buildArchive(maxSeconds, { ...adapter, background, copyNote })) })
   }
+  for (const name of moving.length ? timeSync('tool.dayMove', () => moveToToday(moving)) : []) skipped[name] = 'day-moved'
   if (traceOn()) {
     trace('tools', {
       copied: Object.fromEntries(results.map(built => [built.name, built.filesRead])), skipped,
-      copyNoteHits: Object.values(skipped).filter(why => why === 'copy-note').length, ...background ? { background } : {}, ...only ? { only } : {},
+      copyNoteHits: Object.values(skipped).filter(why => why === 'copy-note').length,
+      dayMoved: Object.values(skipped).filter(why => why === 'day-moved').length,
+      ...background ? { background } : {}, ...only ? { only } : {},
     })
   }
   return results
+}
+
+/// Moves the steps of tools whose copy would read nothing to today, in one commit: the step time and the note a copy
+/// of the same section would write. A tool another process stepped since `toolSteps` looked is left for its next step.
+function moveToToday(moving: { name: string; step: ToolStep; key: string; input: string }[]): string[] {
+  const { db } = openWriter(archivePath())
+  try {
+    const move = db.prepare(`UPDATE state SET step_started_at=$started, step_completed_at=$started, copy_note=$note
+      WHERE provider=$provider AND complete=1 AND derivation_key=$key AND step_started_at=$was AND copy_note=$noted`)
+    const moved = []
+    for (const { name, step, key, input } of moving) {
+      const started = new Date().toISOString()
+      const changes = move.run({ provider: name, started, key, was: step.started, noted: JSON.stringify([input, step.started]),
+        note: JSON.stringify([input, started]) }).changes
+      if (Number(changes)) moved.push(name)
+    }
+    commitWriter(db)
+    return moved
+  } finally {
+    db.close()
+  }
 }
 
 /// `settled`: the step's note names the section stored now and the step left nothing for a step to read or redo.
