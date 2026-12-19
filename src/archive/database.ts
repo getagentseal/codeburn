@@ -355,6 +355,13 @@ export function dropWriterLease(path: string) {
 /// and a process that waits for it reads the commits as they land. Undefined, without running `work`, when another
 /// process holds the lock. A process that exits or is killed lets it go with its open transaction rolled back.
 export async function withWriterLease<T>(path: string, work: () => Promise<T>): Promise<{ value: T } | undefined> {
+  // The notebook writer holds the lease for its life: a step inside it builds on the held connection.
+  const outer = leases.getStore()
+  if (outer?.path === path && outer.held && !outer.dropped) return { value: await work() }
+  if (outer?.path === path && !outer.held && !outer.dropped) {
+    trace('lock', { state: 'busy' })
+    return undefined
+  }
   let opened: { db: DatabaseSync; created: boolean }
   try {
     // One try, no wait: a process that waited here would take the lock in the moment between two of the builder's
