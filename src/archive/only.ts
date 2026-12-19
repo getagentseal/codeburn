@@ -427,11 +427,11 @@ async function answerSteps<R extends { version: string }>(
     progress(line)
   }
   const decline: { tool?: string; oldWay: Set<string> } = { oldWay: new Set() }
-  const { toolStamp } = await import('./build.js')
+  const toolStamp = async (tool: string) => (await import('./build.js')).toolStamp(tool)
   /// A tool the last step for could not bring up to, and nothing of which changed since: read as the old way does.
   const oldWay = async () => {
     const tool = decline.tool
-    if (!tool || decline.oldWay.has(tool) || stalled.get(tool) !== await toolStamp(tool)) return false
+    if (!tool || decline.oldWay.has(tool) || !stalled.has(tool) || stalled.get(tool) !== await toolStamp(tool)) return false
     decline.oldWay.add(tool)
     trace('stalled', { tool: scrub(tool, 80), reason })
     return true

@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildArchivedTools } from '../src/archive/build.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
-import { resetTripwire, stepArchive, tripwireCounts } from '../src/archive/only.js'
+import { resetStalledTools, resetTripwire, stepArchive, tripwireCounts } from '../src/archive/only.js'
 import { toDateString } from '../src/daily-cache.js'
 import { loadPricing } from '../src/models.js'
 import { clearSessionCache, feedArchivedTools, setShardPublishCoalescing } from '../src/parser.js'
@@ -25,6 +25,7 @@ afterEach(() => {
   delete process.env.CODEBURN_ARCHIVE
   shadowSettings({})
   resetTripwire()
+  resetStalledTools()
 })
 
 /// One more Codex request in the log.
