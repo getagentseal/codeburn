@@ -4,8 +4,9 @@ import { archivePath, readSnapshot } from '../../src/archive/database.js'
 import { tables } from '../../src/archive/schema.js'
 import { at, jsonl, prompt, reply } from '../fixtures/archive.js'
 
-// Columns that name where a row sits (row ids, file offsets, step times), not what it holds.
-const placement = new Set(['id', 'frame_id', 'file_offset', 'step_started_at', 'step_completed_at'])
+// Columns that name where a row sits (row ids, file offsets, step times and the cache section a tool's step copied),
+// not what it holds.
+const placement = new Set(['id', 'frame_id', 'file_offset', 'step_started_at', 'step_completed_at', 'copy_note'])
 
 /// Every table of the notebook, row for row, with sources named by path: two builds of the same logs hold the same.
 export function notebookContent(): Record<string, string[]> {
