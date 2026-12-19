@@ -622,7 +622,8 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
         await feed()
         // Fed, every tool's stored sessions hold its logs, so the read declines on a tool without parsing its logs.
         // A read that answers then needs no tool copied; one that still declines (a tool's log moved or is new, a
-        // tool not stepped today) copies them all. A notebook holding no tool yet copies them at once.
+        // tool not stepped today) copies the tools whose stored sessions moved and moves the others' steps to today.
+        // A notebook holding no tool yet copies them at once.
         if (ready && toolsStepped()) {
           checked = true
           if (await timeAsync('step.readyCheck', () => { readyChecks++; return outsideWriterLease(ready) })) {
