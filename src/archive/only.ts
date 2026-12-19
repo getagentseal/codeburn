@@ -207,8 +207,24 @@ export function takeAnsweredAsOf(): string | undefined {
   return asOf
 }
 
-/// Per read of an answer: the archived tool whose read declined it, set only once Claude's part of the read answered.
-const declines = new AsyncLocalStorage<{ tool?: string }>()
+/// Per read of an answer: the archived tool whose read declined it, set only once Claude's part of the read answered,
+/// and the tools the answer reads as the old way does.
+const declines = new AsyncLocalStorage<{ tool?: string; oldWay?: Set<string> }>()
+
+/// True while an answer reads `tool` from its own stored sessions, as the old way does: the last step for it could not
+/// bring the notebook up to it (a source the step cannot read), and nothing of it changed since.
+export function answersOldWay(tool: string): boolean {
+  return !!declines.getStore()?.oldWay?.has(tool)
+}
+
+/// By tool, what its inputs were after a step for its decline left the read declining on it again. Until they change a
+/// decline on it makes no step: another would read the same and change nothing.
+const stalled = new Map<string, string>()
+
+/// Tests only: forget the tools whose steps made no progress.
+export function resetStalledTools(): void {
+  stalled.clear()
+}
 
 /// The read being made declined on `tool`'s part (undefined: on Claude's, or it answered).
 export function noteToolDecline(tool: string | undefined): void {
@@ -463,7 +479,16 @@ async function answerSteps<R extends { version: string }>(
     told = line
     progress(line)
   }
-  const decline: { tool?: string } = {}
+  const decline: { tool?: string; oldWay: Set<string> } = { oldWay: new Set() }
+  const toolStamp = async (tool: string) => (await import('./build.js')).toolStamp(tool)
+  /// A tool the last step for could not bring up to, and nothing of which changed since: read as the old way does.
+  const oldWay = async () => {
+    const tool = decline.tool
+    if (!tool || decline.oldWay.has(tool) || !stalled.has(tool) || stalled.get(tool) !== await toolStamp(tool)) return false
+    decline.oldWay.add(tool)
+    trace('stalled', { tool: scrub(tool, 80), reason })
+    return true
+  }
   const attempt = async () => {
     decline.tool = undefined
     const result = await declines.run(decline, read)
@@ -490,6 +515,7 @@ async function answerSteps<R extends { version: string }>(
       readAt = stamp
       if (await attempt()) break
       if (UNFIXABLE.has(reason)) break
+      if (await oldWay()) continue
     }
     if (waiting) {
       if (stamp !== seen) {
@@ -521,11 +547,18 @@ async function answerSteps<R extends { version: string }>(
       trace('lock', { state: 'takeover-try', quietMs: Date.now() - movedAt })
     }
     const started = performance.now()
-    const outcome = await step(reason, progress, attempt, decline.tool)
+    const tool = decline.tool
+    let checks = 0
+    const outcome = await step(reason, progress, () => { checks++; return attempt() }, tool)
     tripwire.steps++
     tripwire.stepMs += performance.now() - started
     if (waiting && outcome !== 'busy') trace('lock', { state: 'taken-over', outcome })
     if (answer) break
+    // The step fed and copied the tool, and the read still declines on it: the step cannot bring the notebook up to it.
+    if (tool && checks && decline.tool === tool && (outcome === 'built' || outcome === 'still')) {
+      stalled.set(tool, await toolStamp(tool))
+      if (await oldWay() && await attempt()) break
+    }
     if (outcome === 'full') {
       // The last commit answers when it holds what was asked; nothing else can until there is room.
       if (!await attempt()) reason = 'disk-full'
@@ -639,7 +672,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     }
     const copy = async () => {
       copied = true
-      for (const built of await timeAsync('copy.total', () => buildArchivedTools(Infinity, false, only))) {
+      for (const built of await timeAsync('copy.total', () => buildArchivedTools(Infinity, false, only, options.tool))) {
         read += built.filesRead
         tripwire.built += built.filesRead
         if (traced) copiedTools.push(built.name)

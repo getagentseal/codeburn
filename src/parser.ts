@@ -110,7 +110,7 @@ import { classifyTurn, BASH_TOOLS, EDIT_TOOLS, type MessageSignals } from './cla
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
-import { answerFromArchive, archiveAuto, archiveOnly, autoAnswering, autoNotebook, committedRead, fedThisAnswer, NewerNotebookError, noteToolDecline, notebookLogCounts, withOldWay, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
+import { answerFromArchive, answersOldWay, archiveAuto, archiveOnly, autoAnswering, autoNotebook, committedRead, fedThisAnswer, NewerNotebookError, noteToolDecline, notebookLogCounts, withOldWay, notebookPaintFloor, setNotebookPaintFloor, setNotebookProgressQuiet, stepArchive, noteOldParse, oldPathPurpose, tripwireCounts, withOldPathPurpose } from './archive/only.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -8239,6 +8239,11 @@ async function archiveProjects(archive: ArchiveRead, dateRange?: DateRange, reus
 async function archivedTool(archive: ArchiveRead, name: string, scope: CacheLoadScope | undefined): Promise<SessionCache> {
   const held = archive.toolSections.get(name)
   if (held) return held
+  // Notebook-only: a tool a step cannot bring the notebook up to (a source it cannot read) answers as the old way does.
+  if (archiveOnly() && answersOldWay(name)) {
+    archive.toolFallbacks.set(name, 'stalled')
+    return loadHeldProvider(name, scope)
+  }
   const stored = archive.tool(name)
   if ('reason' in stored) {
     // Notebook-only: a step stores the tool, then the read is made again. A tool never built that holds

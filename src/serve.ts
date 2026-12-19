@@ -1450,8 +1450,15 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         return (!held?.archive || held.archive.change !== change) && tried.get(key) !== change
       })
       if (!next || awaiting.size || closing || !shadow.readEnabled || shadow.readFallback) return
-      tried.set(outputMemoKey(next), change)
-      queue = queue.then(() => awaiting.size ? undefined : handle({ id: 'ahead', args: next }, true)).then(() => answerAhead(args))
+      const key = outputMemoKey(next)
+      tried.set(key, change)
+      // An answer that stepped the notebook moved its change number, which its memo and this mark were taken before:
+      // the mark takes the number after it, so the period is asked again only once the notebook moves again.
+      queue = queue.then(async () => {
+        if (awaiting.size) return
+        await handle({ id: 'ahead', args: next }, true)
+        tried.set(key, archiveChange())
+      }).then(() => answerAhead(args))
     }, AHEAD_DELAY_MS)
     ahead.unref?.()
   }

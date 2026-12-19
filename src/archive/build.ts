@@ -9,7 +9,7 @@ import { claudeAccountEmails } from '../claude-identity.js'
 import { cursorImportPath, replacedProviders } from '../cursor-import.js'
 import { hasCachedEntries, loadCache, storedSectionIds } from '../session-cache.js'
 import { dateOf } from './coverage.js'
-import { derivationKey, missingStatusSql, olderSourcesSql, statelessSql } from './writer.js'
+import { derivationKey, missingStatusSql, statelessSql } from './writer.js'
 import { compactArchive, redactStale, type CompactResult } from './compact.js'
 import { brokenBy, framesUnreadable, pruneBrokenCopies, setAside, type SetAside } from './repair.js'
 import { ensureRoom, freeBytes, isDiskFull } from './space.js'
@@ -32,9 +32,14 @@ type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
 /// the same commit, the stored-sessions section it copied, that section is the one stored now, and the step was made
 /// under the current derivation with nothing left to read. Its plan would find every source as stored. A step made on
 /// an earlier day only moves to today: the copy would write nothing but its step time and note.
-export async function buildArchivedTools(maxSeconds = Infinity, background = false, only?: string) {
+/// `declined`: the tool whose read declined; it is copied whatever its note says, since the read found it stale.
+export async function buildArchivedTools(maxSeconds = Infinity, background = false, only?: string, declined?: string) {
   const results = []
   const stored = storedProviders()
+  // A resident helper holds a feed's stored sessions back from the disk for a while; the note names what is on disk,
+  // so it would match while the copy has newer sessions to read. They are saved first.
+  const { flushPendingShardPublish, hasPendingShardPublish } = await import('../parser.js')
+  if (hasPendingShardPublish()) await timeAsync('tool.flushStored', flushPendingShardPublish)
   const inputs = await toolInputs()
   const steps = toolSteps(inputs)
   const skipped: Record<string, string> = {}
@@ -48,7 +53,7 @@ export async function buildArchivedTools(maxSeconds = Infinity, background = fal
     const adapter = getAdapter(name)
     const step = steps.get(name)
     const key = derivationKey(adapter)
-    if (step?.settled && step.key === key) {
+    if (step?.settled && step.key === key && name !== declined) {
       if (dateOf(step.started) === dateOf(Date.now())) {
         skipped[name] = 'copy-note'
         continue
@@ -117,14 +122,13 @@ function toolSteps(inputs: Map<string, string> | undefined): Map<string, ToolSte
   try {
     return readSnapshot(path, db => {
       const ranges = db.prepare('SELECT 1 FROM source_coverage WHERE provider=$provider LIMIT 1')
-      const older = db.prepare(olderSourcesSql)
       const stateless = db.prepare(statelessSql)
       const missing = db.prepare(missingStatusSql)
-      const settled = (provider: string) => {
-        const version = adapters.find(adapter => adapter.provider === provider)?.filterVersion
-        return version !== undefined && !ranges.get({ provider }) && !older.get({ provider, version })
-          && !stateless.get({ provider }) && !missing.get({ provider })
-      }
+      // Lines stored under an older filter are not looked at: the step's derivation key holds the filter version, and
+      // a complete copy under it rewrote every such source its plan reads. One left (a log gone from the stored
+      // sessions) no copy reads again, and would have the tool copied on every step.
+      const settled = (provider: string) => adapters.some(adapter => adapter.provider === provider)
+        && !ranges.get({ provider }) && !stateless.get({ provider }) && !missing.get({ provider })
       const note = hasCopyNote(db) ? 'copy_note' : 'NULL AS copy_note'
       return new Map(db.prepare(`SELECT provider, complete, derivation_key, step_started_at, ${note} FROM state`).all()
         .filter(row => typeof row.step_started_at === 'string')
@@ -142,6 +146,23 @@ function toolSteps(inputs: Map<string, string> | undefined): Map<string, ToolSte
   } catch {
     return new Map()
   }
+}
+
+/// What a step for `tool` reads and leaves: its stored-sessions section and the notebook's state of it. Unchanged, a
+/// step for it would read the same and leave the same.
+export async function toolStamp(tool: string): Promise<string> {
+  const input = (await toolInputs())?.get(tool) ?? null
+  const path = archivePath()
+  let state: unknown = null
+  try {
+    if (existsSync(path)) {
+      state = readSnapshot(path, db => {
+        const row = db.prepare('SELECT complete, derivation_key FROM state WHERE provider=$tool').get({ tool })
+        return row ? [Number(row.complete), row.derivation_key ?? null] : null
+      }, 0)
+    }
+  } catch { /* unreadable: the stamp says so and a step is made */ }
+  return JSON.stringify([input, state])
 }
 
 /// Whether the notebook holds a step of any tool other than Claude.
