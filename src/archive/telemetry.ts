@@ -6,7 +6,7 @@ import { toDateString } from '../daily-cache.js'
 import { shadowSettings } from '../shadow/capture.js'
 import { readShadowStatus } from '../shadow/stats.js'
 import {
-  FALLBACK_REASONS, NOTEBOOK_MODES, PERIOD_KINDS, SWITCH_SOURCES,
+  FALLBACK_REASONS, NOTEBOOK_MODES, PERIOD_KINDS, SWITCH_SOURCES, WRITER_EVENTS, asOfAgeEvent,
   answerTimeBucket, archiveSizeBucket, buildBucket, diskBucket, durationBucket, filesBucket, freeBucket, listedCounts,
   notebookDeclined, notebookReason, periodKind, speedCounts,
   type NotebookBuild, type NotebookCounts, type NotebookDisk, type NotebookMode, type NotebookTelemetry,
@@ -53,6 +53,7 @@ function counts(raw: unknown): NotebookCounts {
     answered: count(value.answered), declined: notebookDeclined(value.declined), sampled: count(value.sampled), mismatches: count(value.mismatches),
     mismatchPeriods: listedCounts(PERIOD_KINDS, value.mismatchPeriods),
     fallbacks: listedCounts(FALLBACK_REASONS, value.fallbacks),
+    writer: listedCounts(WRITER_EVENTS, value.writer),
     speed: speedCounts(value.speed),
     ...(switchedBack ? { switchedBack } : {}),
   }
@@ -189,6 +190,19 @@ export function noteFallback(reason: string): void {
   if (!counting()) return
   const key = (FALLBACK_REASONS as readonly string[]).includes(reason) ? reason : 'other'
   update(store => { store.current.fallbacks = bump(store.current.fallbacks, key) })
+}
+
+/// The notebook writer started, stopped, took over from one that went away, or stepped. Counted like fallbacks: only
+/// into a file a consenting client keeps.
+export function noteWriter(event: 'start' | 'stop' | 'handover' | 'step'): void {
+  if (!counting()) return
+  update(store => { store.current.writer = bump(store.current.writer, event) })
+}
+
+/// A read answered from the writer's last commit, by how old that commit's `asOf` was.
+export function noteAsOfAge(ms: number): void {
+  if (!counting()) return
+  update(store => { store.current.writer = bump(store.current.writer, asOfAgeEvent(ms)) })
 }
 
 /// One status answer a client waited `ms` for, by the period it asked for and who answered.

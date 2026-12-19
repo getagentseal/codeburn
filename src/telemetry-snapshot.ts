@@ -126,6 +126,14 @@ export const SWITCH_SOURCES = ['config', 'env'] as const
 export const BUILD_STATES = ['none', 'building', 'ready'] as const
 /// Why the old way answered, or a build could not run, while the notebook was on.
 export const FALLBACK_REASONS = ['older-codeburn', 'no-room', 'disk-full', 'damaged', 'declined', 'other'] as const
+/// The notebook writer: starts, stops, takeovers from a writer that went away, steps, and how old a read's `asOf` was.
+export const WRITER_EVENTS = ['start', 'stop', 'handover', 'step', 'asof-<5s', 'asof-5-30s', 'asof-30-120s', 'asof-2m+'] as const
+export function asOfAgeEvent(ms: number): typeof WRITER_EVENTS[number] {
+  if (!Number.isFinite(ms) || ms < 5000) return 'asof-<5s'
+  if (ms < 30_000) return 'asof-5-30s'
+  if (ms < 120_000) return 'asof-30-120s'
+  return 'asof-2m+'
+}
 export const PERIOD_KINDS = ['today', 'week', 'month', 'longer'] as const
 export const ANSWERERS = ['old', 'notebook'] as const
 
@@ -251,6 +259,7 @@ export type NotebookCounts = {
   /// Mismatched comparisons by the period kind compared.
   mismatchPeriods?: Record<string, number>
   fallbacks?: Record<string, number>
+  writer?: Record<string, number>
   /// Answer-time histograms by speed key.
   speed?: Record<string, Record<string, number>>
   /// The day the notebook stopped answering because the user turned it off.
@@ -279,6 +288,7 @@ export type SnapshotNotebook = {
   mismatches?: number
   mismatchPeriods?: Record<string, number>
   fallbacks?: Record<string, number>
+  writer?: Record<string, number>
   /// The median answer-time bucket by speed key.
   speed?: Record<string, string>
   build?: NotebookBuild
@@ -331,6 +341,7 @@ function notebookBlock(input: NotebookTelemetry): SnapshotNotebook {
   const switchedBack = listed(SWITCH_SOURCES, counts?.switchedBack)
   const mismatchPeriods = listedCounts(PERIOD_KINDS, counts?.mismatchPeriods)
   const fallbacks = listedCounts(FALLBACK_REASONS, counts?.fallbacks)
+  const writer = listedCounts(WRITER_EVENTS, counts?.writer)
   const speed = Object.fromEntries(Object.entries(speedCounts(counts?.speed)).flatMap(([key, histogram]) => {
     const bucket = medianBucket(histogram)
     return bucket ? [[key, bucket]] : []
@@ -352,6 +363,7 @@ function notebookBlock(input: NotebookTelemetry): SnapshotNotebook {
       ...(Object.keys(mismatchPeriods).length ? { mismatchPeriods } : {}),
     } : {}),
     ...(Object.keys(fallbacks).length ? { fallbacks } : {}),
+    ...(Object.keys(writer).length ? { writer } : {}),
     ...(Object.keys(speed).length ? { speed } : {}),
     ...(build ? { build } : {}),
     ...(disk ? { disk } : {}),
