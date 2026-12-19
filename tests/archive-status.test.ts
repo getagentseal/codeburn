@@ -167,7 +167,7 @@ it('completes a build while a live session appends and answers its tail', async 
   expect(actual).toEqual(await parseClaudeFileFull(file(), new Set()))
 })
 
-it('answers an earlier-day tail and rejects partial writes, replacements, stale derivations and a moving prior day', async () => {
+it('answers an earlier-day tail and a half-written last line, and rejects replacements, stale derivations and a moving prior day', async () => {
   const path = file()
   expect(await readArchiveStatus([path])).toEqual({ reason: 'archive-missing' })
   writeFileSync(path, jsonl(prompt('a'), reply('a')))
@@ -176,7 +176,8 @@ it('answers an earlier-day tail and rejects partial writes, replacements, stale 
   expect(await readArchiveStatus([path])).toHaveProperty('version')
   await buildArchive()
   appendFileSync(path, '{')
-  expect(await readArchiveStatus([path])).toEqual({ reason: 'partial-tail' })
+  // A last line still being written answers from the whole lines before it.
+  expect(await readArchiveStatus([path])).toHaveProperty('version')
   await buildArchive()
   expect(await readArchiveStatus([path])).toEqual({ reason: 'archive-incomplete' })
   renameSync(path, path + '.old')
@@ -200,14 +201,23 @@ it('reimports old filtered frames when upgrading a v7 archive', async () => {
   expect(await readArchiveStatus([file()])).toHaveProperty('version')
 })
 
-it('finishes an unread current-day suffix after the writer left a partial line', async () => {
+it('answers a current-day log as the old way parses it while its last line is half written, and once it is whole', async () => {
   const now = new Date().toISOString()
   const tail = jsonl(reply('a', 10, now))
   writeFileSync(file(), jsonl(prompt('a', now)) + tail.slice(0, 20))
   await buildArchive()
-  expect(await readArchiveStatus([file()])).toEqual({ reason: 'partial-tail' })
+  const parsed = async () => {
+    const result = await readArchiveStatus([file()])
+    if ('reason' in result) throw new Error(result.reason)
+    const { fingerprint, ...actual } = result.files.get(file())!
+    return actual
+  }
+  expect(await parsed()).toEqual(await parseClaudeFileFull(file(), new Set()))
+  // Whole lines after the stored ones and a half-written last line.
+  appendFileSync(file(), tail.slice(20) + jsonl(prompt('b', now)) + tail.slice(0, 20))
+  expect(await parsed()).toEqual(await parseClaudeFileFull(file(), new Set()))
   appendFileSync(file(), tail.slice(20))
-  expect(await readArchiveStatus([file()])).toHaveProperty('version')
+  expect(await parsed()).toEqual(await parseClaudeFileFull(file(), new Set()))
 })
 
 it('reprices a bundled-price archive with a locally cached price list that changed a price', async () => {

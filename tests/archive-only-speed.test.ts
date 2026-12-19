@@ -199,6 +199,51 @@ describe('notebook-only answers while a tool writes', () => {
   }, 120_000)
 })
 
+describe('notebook-only answers while a Claude line is half written', () => {
+  const file = archiveFixture()
+  const argv = ['--provider', 'all', '--no-optimize', '--no-timeline']
+
+  async function payload() {
+    const { periodInfo, opts } = statusRequest(argv, 'today' as never)
+    clearSessionCache()
+    return rounded(await buildMenubarPayloadForRange(periodInfo, opts)) as { current: { calls: number } }
+  }
+
+  async function only() {
+    process.env.CODEBURN_ARCHIVE = 'only'
+    try { return await payload() } finally { delete process.env.CODEBURN_ARCHIVE }
+  }
+
+  async function old() {
+    const cache = process.env.CODEBURN_CACHE_DIR!
+    vi.stubEnv('CODEBURN_CACHE_DIR', join(process.env.HOME!, 'old-cache'))
+    try { return await payload() } finally { vi.stubEnv('CODEBURN_CACHE_DIR', cache) }
+  }
+
+  it('answers from the whole lines as the old way does, then counts the line once it is whole', async () => {
+    await loadPricing()
+    vi.stubEnv('CODEBURN_TZ', 'UTC')
+    writeFileSync(file('a'), jsonl(prompt('a1', at(0, 0, 1)), reply('a1', 30, at(0, 0, 2))))
+    expect((await only()).current.calls).toBe(1)
+    const line = jsonl(reply('a2', 40, at(0, 0, 3)))
+    appendFileSync(file('a'), line.slice(0, 40))
+    await tick()
+    resetTripwire()
+    const cut = await only()
+    expect(tripwireCounts().steps).toBe(0)
+    expect(tripwireCounts().oldParse.answer).toBe(0)
+    expect(cut.current.calls).toBe(1)
+    const cutOld = await old()
+    expect(alignNumbers(cutOld, cut)).toEqual(cutOld)
+    appendFileSync(file('a'), line.slice(40))
+    await tick()
+    const whole = await only()
+    expect(whole.current.calls).toBe(2)
+    const wholeOld = await old()
+    expect(alignNumbers(wholeOld, whole)).toEqual(wholeOld)
+  }, 120_000)
+})
+
 describe('a log caught mid-line', () => {
   it('is read again a moment later, with no step', async () => {
     const step = vi.fn(async () => 'built' as const)

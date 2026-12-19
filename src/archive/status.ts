@@ -367,7 +367,13 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
         // The log as it was at the stat: a session still writing adds lines the next read takes.
         endByteOffset: size,
       }, false)
-      if (!tail || tracker.lastCompleteLineOffset !== size) return { reason: 'partial-tail' }
+      // A last line still being written counts as the old way counts it: only once it parses. With nothing else
+      // after the cursor, the log answers as stored; a later read takes the line once it is whole.
+      if (!tail) {
+        if (tracker.lastCompleteLineOffset !== offset) return { reason: 'partial-tail' }
+        if (meta?.hasEntries) active.set(id, live)
+        continue
+      }
       // Some record kinds carry no timestamp and never start, end or price a turn. A
       // record stamped on an earlier day (a reply begun before midnight) is placed on
       // that day like any other; one that should carry a date and does not is not.
@@ -389,7 +395,7 @@ async function readFiles(db: DatabaseSync, paths: string[], pricing: boolean, ch
         groups.push(group)
       }
       input.entries = tail
-      const projected = projectTail(id, size, meta, input, groups, tools, seen)
+      const projected = projectTail(id, tracker.lastCompleteLineOffset, meta, input, groups, tools, seen)
       if ('reason' in projected) return { reason: projected.reason! }
       const { first, turns } = projected
       live.closed = first
