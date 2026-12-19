@@ -25,8 +25,8 @@ import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
 import { shadowSettings, type ShadowCapture } from './shadow/capture.js'
 import { readsArchive } from './archive/tools.js'
-import { answerFromArchive, archiveAuto, archiveOnly, ArchiveOnlyError, autoAnswering, autoNotebook, NewerNotebookError, setAutoBuildRequest, withOldWay, writeTripwireOnExit } from './archive/only.js'
-import { traceError, traceStart } from './archive/trace.js'
+import { answerFromArchive, archiveAuto, archiveOnly, ArchiveOnlyError, autoAnswering, autoNotebook, committedRead, NewerNotebookError, setAutoBuildRequest, withOldWay, writeTripwireOnExit } from './archive/only.js'
+import { trace, traceError, traceStart } from './archive/trace.js'
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
@@ -619,7 +619,11 @@ program.hook('preAction', async (thisCommand) => {
   if (shadow) Object.assign(shadow, settings)
   if (settings.only && !shadow) failLoudlyInOnlyMode()
   // Auto mode outside serve: an answer the notebook could not give starts the quiet builder (serve runs its own).
-  if (settings.auto && !shadow) setAutoBuildRequest(() => import('./shadow/build.js').then(build => build.startDetachedBuilder(launchTimezone)))
+  if (settings.auto && !shadow) setAutoBuildRequest(async () => {
+    // A live notebook writer is the builder: it steps what moved.
+    if ((await import('./archive/one-writer.js')).liveWriter()) return
+    await import('./shadow/build.js').then(build => build.startDetachedBuilder(launchTimezone))
+  })
   if (thisCommand.opts<{ verbose?: boolean }>().verbose) {
     process.env['CODEBURN_VERBOSE'] = '1'
   }
@@ -1368,6 +1372,7 @@ program
 /// past today sums its days from those turns too, so today stays out of it as on the old path.
 async function statusFromArchiveOnly(opts: OptionValues, shadow?: ShadowCapture): Promise<void> {
   await loadPricing()
+  if (await writerRendered(shadow)) return
   const { range, answer } = notebookStatus(opts)
   try {
     const floor = await notebookPaintStart(opts, range)
@@ -1392,6 +1397,12 @@ async function statusAuto(opts: OptionValues, shadow?: ShadowCapture): Promise<v
   const held = shadow?.readFallback
   if (!held) {
     await loadPricing()
+    if (await writerRendered(shadow)) {
+      statusFromNotebook = true
+      const { noteAutoAnswer } = await import('./archive/telemetry.js')
+      noteAutoAnswer()
+      return
+    }
     const { answer } = notebookStatus(opts)
     const result = await autoNotebook(async () => {
       const read = await answer()
@@ -1418,6 +1429,26 @@ async function statusAuto(opts: OptionValues, shadow?: ShadowCapture): Promise<v
 }
 
 let statusFromNotebook = false
+
+/// A live notebook writer keeps the status shapes surfaces ask for rendered from its last commit: when this one's is
+/// there for this commit and configuration it is the answer, printed as it is. True when it answered.
+async function writerRendered(shadow?: ShadowCapture): Promise<boolean> {
+  const started = performance.now()
+  const { renderedAnswer, writerRead } = await import('./archive/one-writer.js')
+  const writer = writerRead()
+  if (!writer) return false
+  const hit = await renderedAnswer(writer)
+  if (!hit) return false
+  process.stdout.write(hit.output)
+  const { noteAnsweredAsOf } = await import('./archive/only.js')
+  noteAnsweredAsOf(hit.asOf)
+  const asOfAgeMs = Date.now() - Date.parse(hit.asOf)
+  trace('answer', { mode: archiveAuto() ? 'auto' : 'only', by: 'notebook', writer: true, rendered: true, ms: Math.round(performance.now() - started), asOfAgeMs })
+  const { noteAsOfAge } = await import('./archive/telemetry.js')
+  noteAsOfAge(asOfAgeMs)
+  if (shadow) shadow.read = { version: 'writer', fingerprint: '', tails: new Map(), recent: new Map(), inactive: new Map() }
+  return true
+}
 
 /// The notebook-only answer to a status: each shape declares the first day it shows and reads the archive, stepping
 /// it until it can answer (one read, no step, in auto mode).
@@ -1650,10 +1681,13 @@ async function renderStatus(opts: OptionValues, shadow?: ShadowCapture) {
       const cursorSync = await cursorSyncStatus().catch(() => null)
       const { providerIssues } = await import('./provider-issues.js')
       const issues = providerIssues()
+      // An answer from the notebook writer's last commit says which moment it holds.
+      const asOf = committedRead()?.asOf
       console.log(JSON.stringify({
         ...payload,
         ...(cursorSync ? { cursorSync } : {}),
         ...(issues.length > 0 ? { providerIssues: issues } : {}),
+        ...(asOf ? { asOf } : {}),
       }))
       return
     }
@@ -3745,6 +3779,13 @@ if (process.argv[2] === 'serve') {
   // the drain bound expires never restores it - so the exit below would throw
   // instead of exiting, which is exactly the orphan this line prevents.
   const hardExit = process.exit.bind(process)
+  if (process.argv.includes('--notebook-writer')) {
+    writeTripwireOnExit('notebook-writer')
+    const { runNotebookWriter } = await import('./archive/one-writer.js')
+    const { runCaptured } = await import('./serve.js')
+    await runNotebookWriter(args => runCaptured(() => buildProgram(), args, () => undefined))
+    hardExit(0)
+  }
   if (process.argv.includes('--archive-answers')) {
     writeTripwireOnExit('answer-child')
     const { runArchiveAnswers } = await import('./serve.js')

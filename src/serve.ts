@@ -15,7 +15,8 @@ import type { FileFingerprint } from './session-cache.js'
 import { archivePath, readSnapshot } from './archive/database.js'
 import { archiveReadiness, keepDecodedTurns } from './archive/status.js'
 import { readsArchive } from './archive/tools.js'
-import { archiveAuto, archiveOnly, notebookBuilt, writeTripwire, writeTripwireOnExit } from './archive/only.js'
+import { archiveAuto, archiveOnly, notebookBuilt, takeAnsweredAsOf, writeTripwire, writeTripwireOnExit } from './archive/only.js'
+import { liveWriter, setCommandArgs, startWriterCandidate, writerWanted } from './archive/one-writer.js'
 import { argvSummary, flushPhases, trace, traceError, traceOn, withTraceContext } from './archive/trace.js'
 import { applyPricingConfig, getPricingGenerationKey, loadPricing } from './models.js'
 import { getCodeburnCacheDir } from './cache-dir.js'
@@ -639,7 +640,7 @@ function finishWrite(rest: unknown[]): void {
 /// inside a handler is converted to a thrown ExitSignal so a failing request
 /// can never take the server down.
 type EncodedRead = { version?: string; reason?: string; fingerprint?: string; tails?: [string, FileFingerprint][]; recent?: [string, FileFingerprint][]; inactive?: [string, FileFingerprint][] }
-type ArchiveReply = { id: number; progress?: string; output?: string; code?: number; read?: EncodedRead; readFallback?: string }
+type ArchiveReply = { id: number; progress?: string; output?: string; code?: number; read?: EncodedRead; readFallback?: string; asOf?: string }
 // Large enough for one archive answer over a long history, apart from the helper's own heap.
 const ANSWER_HEAP_MB = 4096
 const ANSWER_IDLE_MS = 30_000
@@ -684,10 +685,10 @@ function archiveAnswerer() {
       clearTimeout(idle)
       const id = ++seq
       const running = start()
-      return new Promise<{ output: string; code: number; read: ShadowCapture['read']; readFallback?: string }>((resolve, reject) => {
+      return new Promise<{ output: string; code: number; read: ShadowCapture['read']; readFallback?: string; asOf?: string }>((resolve, reject) => {
         waiting.set(id, {
           progress, reject,
-          resolve: reply => resolve({ output: reply.output ?? '', code: reply.code ?? 1, read: decodeRead(reply.read), readFallback: reply.readFallback }),
+          resolve: reply => resolve({ output: reply.output ?? '', code: reply.code ?? 1, read: decodeRead(reply.read), readFallback: reply.readFallback, asOf: reply.asOf }),
         })
         running.send({ id, args })
       }).finally(() => {
@@ -713,8 +714,9 @@ export async function runArchiveAnswers(buildProgram: (shadow?: ShadowCapture) =
       try {
         const { output, code } = await runCaptured(() => buildProgram(shadow), message.args, progress => send({ id: message.id, progress }))
         const read = shadow.read
+        const asOf = takeAnsweredAsOf()
         send({
-          id: message.id, output, code, readFallback: shadow.readFallback,
+          id: message.id, output, code, readFallback: shadow.readFallback, ...asOf ? { asOf } : {},
           read: !read ? undefined : 'reason' in read ? { reason: read.reason } : {
             version: read.version, fingerprint: read.fingerprint, tails: [...read.tails], recent: [...read.recent], inactive: [...read.inactive],
           },
@@ -731,7 +733,7 @@ export async function runArchiveAnswers(buildProgram: (shadow?: ShadowCapture) =
   await new Promise(resolve => process.once('disconnect', resolve))
 }
 
-async function runCaptured(
+export async function runCaptured(
   buildProgram: () => Command,
   args: string[],
   onProgress: (progress: string) => void,
@@ -753,6 +755,7 @@ async function runCaptured(
     return true
   }) as typeof process.stderr.write
   process.exit = ((code?: number) => { throw new ExitSignal(code ?? 0) }) as typeof process.exit
+  setCommandArgs(args)
 
   try {
     const program = buildProgram()
@@ -763,6 +766,7 @@ async function runCaptured(
     if (err instanceof ExitSignal) return { output: chunks.join(''), code: err.code }
     throw err
   } finally {
+    setCommandArgs(undefined)
     process.stdout.write = originalWrite
     process.stderr.write = originalErrorWrite
     process.exit = originalExit
@@ -1100,9 +1104,14 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     shadow.read = undefined
     return buildProgram(shadow)
   }
+  // One notebook writer for every surface: this helper starts it when none is alive, and while one is, no build of
+  // this helper's runs beside it.
+  let writer: ReturnType<typeof startWriterCandidate> | undefined
+  const writerUp = (): boolean => !!writer?.running() || !!liveWriter()
   const refreshShadow = (sample?: ShadowSample): void => {
     if (shadow.readFallback) scheduleArchiveReadiness()
-    if (shadow.enabled && !closing) {
+    if (shadow.enabled && !closing && writerUp()) stopBuild()
+    else if (shadow.enabled && !closing) {
       if (shadow.readFallback) fallback.schedule()
       else if (!scheduleBuild()) shadow.enabled = false
     }
@@ -1196,8 +1205,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   let lastReply: Promise<void> | undefined
   // When each client request arrived, for the answer times the usage snapshot carries.
   const asked = new WeakMap<ServeRequest, number>()
-  const replyFrame = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ArchiveAnswer | { reason: string }, change?: number, memo = false) => {
-    const frame = { id: request.id, ok: true, output, generation, usage: serveUsage() }
+  const replyFrame = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ArchiveAnswer | { reason: string }, change?: number, memo = false, asOf?: string) => {
+    const frame = { id: request.id, ok: true, output, generation, usage: serveUsage(), ...asOf ? { asOf } : {} }
     const at = asked.get(request)
     if (at !== undefined) noteAnswer(request.args, (!!read && 'version' in read) || archiveOnly(), performance.now() - at)
     if (!read) return write(frame)
@@ -1205,7 +1214,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
       protocolWrite(JSON.stringify(frame) + '\n', error => {
         if (!error) {
           sampler.afterReply(read, request.args, output, change, memo)
-          if ('reason' in read && !closing) fallback.schedule()
+          if ('reason' in read && !closing && !writerUp()) fallback.schedule()
         }
         resolve()
       })
@@ -1216,6 +1225,18 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     await checkArchiveReadiness(config)
   }
   write({ ready: true, pid: process.pid })
+  if (shadow.readEnabled && writerWanted()) {
+    writer = startWriterCandidate(() => {
+      if (closing) return undefined
+      const child = spawn(process.execPath, [...process.execArgv, `--max-old-space-size=${ANSWER_HEAP_MB}`, process.argv[1]!, 'serve', '--notebook-writer'], {
+        stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      })
+      child.once('error', () => undefined)
+      child.unref()
+      child.channel?.unref()
+      return child
+    }, async () => !closing && (shadow.only === true || (shadow.auto === true && !await notebookBuilt())))
+  }
   // After a reboot the archive is out of the OS cache; one pass over it spares the first archive answer its
   // scattered reads. It waits for the first answer, usually today's from the normal path, so the two do not
   // compete for the disk, or a second when nothing is asked. Then, between requests, the archive is opened and
@@ -1560,6 +1581,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
           }
         }
         let deferredFiles = 0
+        takeAnsweredAsOf()
         let result: Awaited<ReturnType<typeof run>>
         if (floor) {
           const painted = await withColdFirstPaintFloor(floor, run)
@@ -1569,6 +1591,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
           result = await run()
         }
         const { output, code } = result
+        // An answer from the notebook writer's last commit: the moment it holds rides on the reply.
+        const asOf = (result as { asOf?: string }).asOf ?? takeAnsweredAsOf()
         const generation: ServeGeneration = { n: ++generationCounter, at: new Date().toISOString() }
         if (code === 0) {
           // A partial answer is never memoized. The roots stay quiet while the
@@ -1598,7 +1622,8 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
           // Notebook-only answers a first paint in the command itself (main.ts), from the notebook's recent days:
           // its payload says so in `hydration`, and like the old way's it is never memoized.
           const partialPaint = shadow.only === true && output.includes('"hydration":{"complete":false')
-          if (configFingerprint !== null && deferredFiles === 0 && !partialPaint) {
+          // A writer's answer is read again each time: its next commit lands without touching a watched root.
+          if (configFingerprint !== null && deferredFiles === 0 && !partialPaint && !asOf) {
             const entry = createOutputMemoEntry(parseStartedAt, Date.now(), output, configFingerprint, generation, shadow.sample)
             if (change !== undefined && shadow.read && 'version' in shadow.read) {
               const watcher = watcherLifecycle.state
@@ -1621,7 +1646,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
             route, by: archiveAnswered ? 'notebook' : 'old', ...shadow.read && 'reason' in shadow.read ? { reason: shadow.read.reason } : {},
             ...shadow.readFallback ? { readFallback: shadow.readFallback } : {}, ...deferredFiles ? { deferredFiles } : {},
           })
-          reply(request, output, generation, shadow.read, change)
+          reply(request, output, generation, shadow.read, change, false, asOf)
           shadow.read = undefined
           servedSample = shadow.sample
           if (fromArchiveToday && archiveAnswered) loadToday(request.args)
@@ -1684,6 +1709,7 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
     await transportClosed
   } finally {
     closing = true
+    writer?.stop()
     clearInterval(recycleTimer)
     todayLoader?.kill()
     answers.stop()

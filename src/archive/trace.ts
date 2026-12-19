@@ -94,7 +94,7 @@ function detectSurface(): string {
   if (/build-child\.[cm]?[jt]s$/.test(process.argv[1] ?? '')) return 'build-child'
   const args = process.argv.slice(2)
   const command = args[0]
-  if (command === 'serve') return args.includes('--archive-answers') ? 'serve-answer-child' : 'serve'
+  if (command === 'serve') return args.includes('--archive-answers') ? 'serve-answer-child' : args.includes('--notebook-writer') ? 'notebook-writer' : 'serve'
   if (command === 'mcp') return 'mcp'
   if (command === 'archive') return 'archive-cli'
   if (command === 'status' && flagValue(args, '--format', '-f') === 'menubar-json') return 'menubar'
