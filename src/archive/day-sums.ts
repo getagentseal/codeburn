@@ -11,11 +11,16 @@ import { trace } from './trace.js'
 // and any day still marked, is summed from status_days as before.
 
 const EVERY = { from: '', to: '9999-12-31' }
-/// What a commit spends summing marked days beyond the newest one.
+/// What a commit spends summing marked days beyond the newest one (CODEBURN_DAY_SUMS_BUDGET_MS in tests).
 const BUDGET_MS = 200
 
+function commitBudget() {
+  const value = Number(process.env.CODEBURN_DAY_SUMS_BUDGET_MS)
+  return Number.isFinite(value) && value > 0 ? value : BUDGET_MS
+}
+
 /// Sums marked days again, newest first; days left over stay marked for the next commit. The number of days summed.
-export function sumMarkedDays(db: DatabaseSync, budgetMs = BUDGET_MS): number {
+export function sumMarkedDays(db: DatabaseSync, budgetMs = commitBudget()): number {
   if (!db.prepare('SELECT 1 FROM status_day_marks LIMIT 1').get()) return 0
   const started = performance.now()
   db.exec('SAVEPOINT day_sums')
