@@ -83,6 +83,14 @@ describe('a decline', () => {
     expect(step).toHaveBeenCalledTimes(4)
   })
 
+  it('a source that moves after every step that read logs ends in an error after four, never a loop', async () => {
+    const step = vi.fn(async () => 'built' as const)
+    const read = vi.fn(async () => ({ reason: 'source-changed' }))
+    await expect(answerFromArchive(read, step, () => {})).rejects.toThrow(/notebook cannot answer yet \(source-changed\)/)
+    expect(step).toHaveBeenCalledTimes(4)
+    expect(read).toHaveBeenCalledTimes(5)
+  })
+
   it('that a step cannot clear ends in an error once a step reads nothing, after a last read', async () => {
     const step = vi.fn(async () => 'still' as const)
     const read = vi.fn(async () => ({ reason: 'source-changed' }))

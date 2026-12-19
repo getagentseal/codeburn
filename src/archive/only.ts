@@ -268,7 +268,11 @@ async function answerSteps<R extends { version: string }>(
     }
     waiting = false
     if (outcome === 'built' && reason === 'source-changed') {
-      if (++moved >= MOVED_STEPS) break
+      if (++moved >= MOVED_STEPS) {
+        // The read after the last step still answers.
+        await attempt()
+        break
+      }
     } else moved = 0
     if (outcome === 'still' && (!WRITING.has(reason) || ++writing >= ATTEMPTS)) {
       // The read after the last step still answers.
