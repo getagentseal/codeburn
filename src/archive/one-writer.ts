@@ -432,9 +432,25 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
         collectGarbage()
         const { rss: after, heapTotal, heapUsed, external } = process.memoryUsage()
         trace('writer.collect', { pass, rssMB: Math.round(after / MB), freedMB: Math.round((before - after) / MB), heapMB: Math.round(heapUsed / MB), heapTotalMB: Math.round(heapTotal / MB), externalMB: Math.round(external / MB) })
+        recycle()
         if (pass + 1 < SETTLE_PASSES && (pass === 0 || before - after >= SETTLE_GAIN_BYTES)) settle(pass + 1, settleMs)
       }, delay)
       settling.unref?.()
+    }
+
+    // Past the cap after a full collection, the writer stops; the serve helper that started it starts a fresh one,
+    // which takes the lock and steps on from the last commit.
+    let recycleTriedAt = 0
+    function recycle() {
+      const now = Date.now()
+      if (stopping || now - startedAt < recycleAfterMs || process.memoryUsage().rss <= rssCap || now - recycleTriedAt < RECYCLE_CHECK_MS) return
+      recycleTriedAt = now
+      collectGarbage()
+      const rss = process.memoryUsage().rss
+      if (rss <= rssCap) return
+      trace('writer', { state: 'recycle', rssMB: Math.round(rss / MB), capMB: Math.round(rssCap / MB) })
+      stopping = true
+      wake()
     }
 
     let midnight: ReturnType<typeof setTimeout> | undefined
@@ -497,6 +513,7 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
       fillAt = daysLeftMarked() === false ? 0 : Date.now() + FILL_GAP_MS
       // Another process took the lock between two transactions: it is the writer now.
       if (outcomes.includes('busy')) stopping = true
+      recycle()
     }
 
     // Commits sum the days they mark within a budget; what they leave is summed here, a short commit at a time, so
@@ -516,6 +533,7 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
       fillAt = left ? Date.now() + FILL_GAP_MS : 0
       trace('writer.fill', { left, ms: Math.round(performance.now() - began) })
       if (!left) settle(0, SETTLE_FIRST_MS)
+      recycle()
     }
 
     try {

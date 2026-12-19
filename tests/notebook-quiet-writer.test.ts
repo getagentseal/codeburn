@@ -4,6 +4,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writ
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
+import { readLease } from '../src/archive/one-writer.js'
 import { HERMES_SESSION_LEDGER_FILENAME } from '../src/hermes-session-ledger.js'
 import { archiveFixture, at, jsonl, prompt, reply } from './fixtures/archive.js'
 import { alignNumbers, rounded } from './helpers/menubar-equality.js'
@@ -161,3 +162,73 @@ it('takes no step for a tool whose folder moved while the files its step reads d
     db.close()
   }
 }, 300_000)
+
+/// A serve helper as a surface runs one; `ask` resolves with the request's final frame.
+async function serveHelper(env: Record<string, string>) {
+  const helper = run(['serve'], env)
+  let buffer = ''
+  let ready = false
+  const waiting = new Map<number, (frame: Record<string, unknown>) => void>()
+  helper.stdout!.on('data', chunk => {
+    buffer += chunk
+    for (let at = buffer.indexOf('\n'); at >= 0; at = buffer.indexOf('\n')) {
+      const frame = JSON.parse(buffer.slice(0, at))
+      buffer = buffer.slice(at + 1)
+      if (frame.ready) ready = true
+      if ('ok' in frame) waiting.get(frame.id)?.(frame)
+    }
+  })
+  await until('serve ready', () => ready)
+  let id = 0
+  const ask = (args: string[]) => new Promise<Record<string, unknown>>(resolve => {
+    const at = ++id
+    waiting.set(at, resolve)
+    helper.stdin!.write(JSON.stringify({ id: at, args }) + '\n')
+  })
+  const close = async () => {
+    helper.stdin!.end()
+    await once(helper, 'exit')
+  }
+  return { ask, close }
+}
+
+const payload = (frame: Record<string, unknown>) => rounded(withoutAsOf(JSON.parse(String(frame.output))))
+
+it('hands over to a fresh writer once a collection leaves it above the memory cap, and the next answer is equal', async () => {
+  logs()
+  const helper = await serveHelper({
+    ...only(), CODEBURN_NOTEBOOK_WRITER: '1', CODEBURN_NOTEBOOK_WRITER_CHECK_MS: '500',
+    CODEBURN_NOTEBOOK_WRITER_RSS_CAP_MB: '1', CODEBURN_NOTEBOOK_WRITER_RECYCLE_AFTER_MS: '3000',
+  })
+  try {
+    const first = await until('a writer', () => { const lease = readLease(); return lease && traced().some(line => line.ev === 'writer.step' && line.pid === lease.pid) ? lease : undefined })
+    const before = await helper.ask(week.slice())
+    expect(before.asOf).toBeDefined()
+    const recycled = await until('the recycle', () => traced().find(line => line.ev === 'writer' && line.state === 'recycle' && line.pid === first.pid), 30_000)
+    expect(Number(recycled.rssMB)).toBeGreaterThan(1)
+    await until('the next writer', () => { const lease = readLease(); return lease && lease.pid !== first.pid && traced().some(line => line.ev === 'writer.step' && line.pid === lease.pid) ? lease : undefined }, 20_000)
+    expect(traced().find(line => line.ev === 'writer' && line.state === 'stop' && line.pid === first.pid)).toBeDefined()
+    const after = await helper.ask(week.slice())
+    expect(after.ok).toBe(true)
+    expect(after.asOf).toBeDefined()
+    expect(payload(after)).toEqual(payload(before))
+  } finally {
+    await helper.close()
+  }
+}, 180_000)
+
+it('polls for marked days only while a commit left some', async () => {
+  logs()
+  const writer = await startWriter({ CODEBURN_NOTEBOOK_WRITER_INTERVAL_MS: '1000' })
+  const started = Date.now()
+  for (let n = 0; n < 4; n++) {
+    const appended = Date.now()
+    appendFileSync(file('a'), jsonl(prompt(`f${n}`, at(0, 0, 5)), reply(`g${n}`, 10 + n, at(0, 0, 6))))
+    await until('the commit', () => traced().some(line => line.ev === 'writer.step' && line.pid === writer.pid && line.committed === true && Date.parse(String(line.t)) > appended), 20_000)
+  }
+  await sleep(1500)
+  const lines = traced().filter(line => line.pid === writer.pid && Date.parse(String(line.t)) > started)
+  // Each commit summed every day it marked.
+  expect(lines.filter(line => line.ev === 'daySums').every(line => line.left === 0)).toBe(true)
+  expect(lines.filter(line => line.ev === 'writer.fill')).toEqual([])
+}, 180_000)
