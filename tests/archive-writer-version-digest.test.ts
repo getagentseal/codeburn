@@ -16,7 +16,7 @@ const STORED = [
   'src/archive/schema.ts', 'src/archive/frame-file.ts', 'src/archive/codec.ts', 'src/archive/filter.ts', 'src/archive/secrets.ts',
   'src/archive/translate.ts', 'src/archive/indexer.ts', 'src/archive/commit-sql.ts', 'src/archive/derive.ts',
   'src/archive/projection.ts', 'src/archive/status-derive.ts', 'src/archive/tool-status.ts', 'src/archive/served.ts',
-  'src/archive/coverage.ts',
+  'src/archive/coverage.ts', 'src/archive/day-sums.ts', 'src/archive/status-facts.ts', 'src/archive/status-days.ts',
 ]
 // From writer.ts only what a derivation is keyed on: the rest of it is how a step runs.
 const DECLARATIONS = [{ file: 'src/archive/writer.ts', names: ['export function derivationParts'] }]
@@ -47,6 +47,14 @@ const PINNED: Record<number, { schema: number; versions: Record<string, string[]
     digests: [
       // A tool's state keeps a note of the stored-sessions section its last copy read (state.copy_note).
       '9f9c2274025e5c304d5ac2f54e1159fa7badb24d5dee67b4bbc928db9b2d87e3',
+    ],
+  },
+  4: {
+    schema: 22,
+    versions: { claude: ['13/7'], served: ['6/2'] },
+    digests: [
+      // Claude's status days summed per day (status_day_sums), marked by triggers and summed again in each commit.
+      '18d71e0a1ffd4239cb0d816b10077fe48a0c5d0b7c8c9be6f3e8647faceb8971',
     ],
   },
 }

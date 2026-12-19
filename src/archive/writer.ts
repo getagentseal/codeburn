@@ -7,6 +7,7 @@ import {
   getPriceOverridesConfigHash, getPricingContentKey, getProxyPathsConfigHash,
 } from '../models.js'
 import { commitWriter, openWriter, rows } from './database.js'
+import './day-sums.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
 import { changedStatusSql, deriveStatus } from './status-derive.js'
 import { markMemory, timeAsync, timeSync } from './timings.js'

@@ -384,6 +384,36 @@ export const stepIndexes = `
   CREATE INDEX IF NOT EXISTS sources_stateless ON sources(provider) WHERE translator_state IS NULL;
 `
 
+/// Claude's status days summed per day over every source with rows that day, the sources' list beside the sum
+/// (day-sums.ts). A trigger marks the day and source of each status row written or removed; the writer sums marked
+/// days again before its commit, and a read takes a day that is still marked from the rows themselves.
+export const daySums = `
+  CREATE TABLE IF NOT EXISTS status_day_sums (
+    date TEXT PRIMARY KEY,
+    sources TEXT NOT NULL,
+    day TEXT NOT NULL
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS status_day_marks (
+    date TEXT NOT NULL,
+    source_id INTEGER NOT NULL,
+    PRIMARY KEY (date, source_id)
+  ) WITHOUT ROWID;
+`
+
+/// Every write path of status rows marks its days, also one a later change adds. A source's rows on a day always
+/// include its totals row (dimension ''), so marking on that row alone marks every day it changes.
+export const daySumsTriggers = `
+  CREATE TRIGGER IF NOT EXISTS status_days_mark_insert AFTER INSERT ON status_days
+    WHEN NEW.provider='claude' AND NEW.dimension=''
+    BEGIN INSERT OR IGNORE INTO status_day_marks (date, source_id) VALUES (NEW.date, NEW.source_id); END;
+  CREATE TRIGGER IF NOT EXISTS status_days_mark_delete AFTER DELETE ON status_days
+    WHEN OLD.provider='claude' AND OLD.dimension=''
+    BEGIN INSERT OR IGNORE INTO status_day_marks (date, source_id) VALUES (OLD.date, OLD.source_id); END;
+  CREATE TRIGGER IF NOT EXISTS status_days_mark_update AFTER UPDATE ON status_days
+    WHEN OLD.provider='claude' OR NEW.provider='claude'
+    BEGIN INSERT OR IGNORE INTO status_day_marks (date, source_id) VALUES (OLD.date, OLD.source_id), (NEW.date, NEW.source_id); END;
+`
+
 export const schema = `
   PRAGMA application_id = ${ARCHIVE_APPLICATION_ID};
   CREATE TABLE state (
@@ -489,4 +519,6 @@ export const schema = `
   ${migrateV22}
   ${copyNote}
   ${stepIndexes}
+  ${daySums}
+  ${daySumsTriggers}
 `
