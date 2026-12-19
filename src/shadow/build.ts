@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dateOf } from '../archive/coverage.js'
+import { archiveAuto } from '../archive/only.js'
 import { stepIntervalMs, type ShadowCapture } from './capture.js'
 import { flushComparisons, recordBuild, type ShadowBuild } from './stats.js'
 
@@ -50,7 +51,8 @@ function nextMidnight(time: number) {
 function disable(reason: string) {
   if (disabled) return
   disabled = true
-  process.stderr.write(`codeburn: archive shadow disabled: ${reason.replace(/[\r\n]+/g, ' ')}\n`)
+  // Auto mode says nothing: the old way answers while no builder runs.
+  if (!archiveAuto()) process.stderr.write(`codeburn: archive shadow disabled: ${reason.replace(/[\r\n]+/g, ' ')}\n`)
 }
 
 function runtimeEntries() {
@@ -100,7 +102,7 @@ function launch() {
   try {
     // tsup bundles this module into main.js, keeping the child in shadow/.
     const entryPath = fileURLToPath(runtimeEntries().child)
-    const execArgv = ['--max-old-space-size=256']
+    const execArgv = [`--max-old-space-size=${archiveAuto() ? AUTO_HEAP_MB : 256}`]
     if (import.meta.url.endsWith('.ts')) execArgv.push('--import', 'tsx')
     const running = spawn(process.execPath, [...execArgv, entryPath, ...prompt ? [PROMPT_FLAG] : []], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] }) as ChildProcess
     child = running
@@ -123,6 +125,32 @@ function launch() {
     disable('unable to start shadow child')
     finish('failed')
   }
+}
+
+/// Auto mode's builder steps whole logs and feeds every other tool, as notebook-only's does: a shadow step's heap is too small.
+const AUTO_HEAP_MB = 4096
+
+/// Between two detached builders a one-shot process starts: a builder records each step, so one running is seen.
+const DETACHED_GAP_MS = 60_000
+let detachedStarted = false
+
+/// Auto mode in a one-shot process (a terminal run, a spawned status): starts the quiet builder detached, so it goes
+/// on after this process exits, unless one recorded a step in the last minute. `tz` is the zone the process started
+/// in: a `--timezone` given to one command must not redo the notebook in that zone.
+export async function startDetachedBuilder(tz: string | undefined): Promise<void> {
+  if (detachedStarted || process.env.VITEST || !checkEntries()) return
+  detachedStarted = true
+  const { readShadowStatus } = await import('./stats.js')
+  const last = readShadowStatus().lastBuild
+  if (last && Date.now() - Date.parse(last.time) < DETACHED_GAP_MS) return
+  const execArgv = [`--max-old-space-size=${AUTO_HEAP_MB}`]
+  if (import.meta.url.endsWith('.ts')) execArgv.push('--import', 'tsx')
+  const env = { ...process.env }
+  if (tz === undefined) delete env.TZ
+  else env.TZ = tz
+  const child = spawn(process.execPath, [...execArgv, fileURLToPath(runtimeEntries().child)], { detached: true, stdio: 'ignore', env })
+  child.once('error', () => undefined)
+  child.unref()
 }
 
 export function buildingArchive(): boolean {
