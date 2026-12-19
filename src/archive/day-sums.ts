@@ -25,10 +25,18 @@ export function sumMarkedDays(db: DatabaseSync, budgetMs = commitBudget()): numb
   const started = performance.now()
   db.exec('SAVEPOINT day_sums')
   try {
-    // A source whose rows changed on one day can count its session or a project on another of its days.
-    db.exec(`INSERT OR IGNORE INTO status_day_marks (date, source_id)
-      SELECT date, source_id FROM status_days WHERE provider='claude' AND dimension=''
-        AND source_id IN (SELECT DISTINCT source_id FROM status_day_marks)`)
+    // A source's count on a day hangs on its rows up to that day: a project counts on its first day, the session on
+    // the first day holding it, or else on the first day with calls. So rows that changed on one day can move the
+    // source's later days and its first day with calls, never another earlier day. Those days are marked for the day
+    // alone (source 0): a day still marked after this commit is not widened again by the next.
+    db.exec(`WITH changed AS (SELECT source_id, min(date) AS since FROM status_day_marks WHERE source_id <> 0 GROUP BY source_id),
+      called AS (SELECT source_id, min(date) AS first FROM status_days JOIN changed USING (source_id)
+        WHERE provider='claude' AND dimension='' AND facts->>'$.calls' > 0 GROUP BY source_id)
+      INSERT OR IGNORE INTO status_day_marks (date, source_id)
+        SELECT DISTINCT days.date, 0 FROM status_days days JOIN changed USING (source_id) LEFT JOIN called USING (source_id)
+        WHERE days.provider='claude' AND days.dimension='' AND (days.date >= changed.since OR days.date <= called.first)`)
+    db.exec(`INSERT OR IGNORE INTO status_day_marks (date, source_id) SELECT DISTINCT date, 0 FROM status_day_marks WHERE source_id <> 0;
+      DELETE FROM status_day_marks WHERE source_id <> 0`)
     const dates = db.prepare('SELECT DISTINCT date FROM status_day_marks ORDER BY date DESC').all().map(row => String(row.date))
     const contributors = db.prepare(`SELECT DISTINCT source_id FROM status_days WHERE date=$date AND provider='claude' AND dimension=''
       ORDER BY source_id`)
