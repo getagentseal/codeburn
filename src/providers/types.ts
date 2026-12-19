@@ -220,6 +220,13 @@ export type Provider = {
   // Optional: the session's title as the provider recorded it outside the
   // source (CachedFile.title).
   sessionTitle?(sourcePath: string): string | undefined
+  // Optional: the calls a source gained since this process last read it, read
+  // from the bytes appended since. Undefined unless the provider can tell that
+  // its last read made the cached entry (`cachedCalls` calls) and that only
+  // whole lines were appended since; the source is then read whole. Each call
+  // is its own turn, so the cached turns followed by these are what a whole
+  // read returns.
+  appendedCalls?(source: SessionSource, seenKeys: Set<string>, cachedCalls: number): Promise<{ calls: ParsedProviderCall[]; bytes: number } | undefined>
   // Optional: the keys of cached calls that copy a call another of these files
   // holds. The serve step drops them before counting.
   copiedCallKeys?(files: ReadonlyArray<[string, CachedFile]>): Set<string>

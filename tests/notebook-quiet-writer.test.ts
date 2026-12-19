@@ -232,3 +232,37 @@ it('polls for marked days only while a commit left some', async () => {
   expect(lines.filter(line => line.ev === 'daySums').every(line => line.left === 0)).toBe(true)
   expect(lines.filter(line => line.ev === 'writer.fill')).toEqual([])
 }, 180_000)
+
+/// A Cursor Agent turn whose prompt carries its time, as current transcripts do.
+const promptedTurn = (n: number) => jsonl(
+  { role: 'user', message: { content: [{ type: 'text', text: `<timestamp>Friday, Dec 18, 2026, 9:${String(10 + n).padStart(2, '0')} AM (UTC+1)</timestamp>\n<user_query>\nstep ${n}\n</user_query>` }] } },
+  { role: 'assistant', message: { content: [{ type: 'text', text: `done ${n} `.repeat(30) }, { type: 'tool_use', name: 'Read', input: { path: `/x/${n}.ts` } }] } },
+)
+
+it('reads only the bytes appended to a transcript that only grew, the whole file once it was rewritten, and ends equal to a full recount', async () => {
+  writeFileSync(file('a'), jsonl(prompt('a1', at(3, 9)), reply('a1r', 30, at(3, 10))))
+  mkdirSync(join(transcript(), '..'), { recursive: true })
+  writeFileSync(transcript(), promptedTurn(0) + promptedTurn(1) + promptedTurn(2))
+  const writer = await startWriter({ CODEBURN_NOTEBOOK_WRITER_INTERVAL_MS: '1000', CODEBURN_NOTEBOOK_WRITER_TOOL_GAP_MS: '1' })
+  const appendedLines = (since: number) => traced().filter(line => line.ev === 'feed.append' && line.pid === writer.pid && Date.parse(String(line.t)) > since)
+  for (const n of [3, 4]) {
+    const since = Date.now()
+    const turn = promptedTurn(n)
+    appendFileSync(transcript(), turn)
+    await until('the appended turn stepped', () => toolSteps(writer.pid!, 'cursor-agent', since).length > 0, 20_000)
+    expect(appendedLines(since)).toMatchObject([{ provider: 'cursor-agent', bytes: Buffer.byteLength(turn), calls: 1 }])
+  }
+  const old = rounded(await oldWay())
+  expect(alignNumbers(old, rounded(withoutAsOf(await answer(week, only()))))).toEqual(old)
+  // Rewritten in place, larger: its first turns changed, so it is read whole.
+  const rewritten = Date.now()
+  writeFileSync(transcript(), promptedTurn(7) + promptedTurn(1) + promptedTurn(2) + promptedTurn(3) + promptedTurn(4) + promptedTurn(5))
+  await until('the rewrite stepped', () => toolSteps(writer.pid!, 'cursor-agent', rewritten).length > 0, 20_000)
+  expect(appendedLines(rewritten)).toEqual([])
+  // The period's totals only: a transcript rewritten in place leaves its day in the notebook's daily history as it
+  // was, read whole or not (as on the commit this branch starts from).
+  const period = ({ current, periodTotals }: Record<string, unknown>) => ({ current, periodTotals })
+  const recount = rounded(period(await oldWay())) as Record<string, unknown>
+  expect(alignNumbers(recount, rounded(period(await answer(week, only()))))).toEqual(recount)
+  expect(recount).not.toEqual(rounded(period(old as Record<string, unknown>)))
+}, 300_000)

@@ -4648,6 +4648,22 @@ export async function parseProviderSources(
       filesParsedFromSource++
       if (noteOldParse() && archiveReads.getStore()) throw new ArchiveDeclined('old-parse')
 
+      // A source that only grew since this process read it is read from where that read stopped.
+      const grown = section.files[source.path]
+      if (provider.appendedCalls && grown && !isCacheStub(grown) && !grown.failed && !(source.durable ?? provider.durableSources)
+        && !clearedPaths.has(source.path) && !archiveReads.getStore()) {
+        const appended = await provider.appendedCalls(source, parserDedup, grown.turns.reduce((n, turn) => n + turn.calls.length, 0)).catch(() => undefined)
+        if (appended) {
+          const calls = await Promise.all(appended.calls.map(canonicalizeProviderCallProject))
+          grown.turns = [...grown.turns, ...providerCallsToCachedTurns(calls)]
+          grown.fingerprint = fp
+          didParse = true
+          markCacheDirty(diskCache, providerName, source.path)
+          if (traceOn()) trace('feed.append', { provider: providerName, bytes: appended.bytes, calls: calls.length })
+          continue
+        }
+      }
+
       // Clear stale entry before parse — but only once per path so that
       // multiple sources mapping to the same file path can merge their turns.
       // Durable providers (e.g. copilot OTel) never clear existing entries so

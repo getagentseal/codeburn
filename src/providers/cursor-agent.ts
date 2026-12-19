@@ -1,6 +1,6 @@
 import { createHash } from 'crypto'
 import { existsSync } from 'fs'
-import { readdir, readFile, stat } from 'fs/promises'
+import { open, readdir, readFile, stat } from 'fs/promises'
 import { join, basename, dirname } from 'path'
 import { homedir } from 'os'
 
@@ -259,16 +259,16 @@ function extractUserQuery(userBlock: string, maxLength: number = MAX_USER_TEXT_L
   return combined.slice(0, maxLength)
 }
 
-function parseJsonlTranscript(raw: string): { turns: ParsedTurn[]; recognized: boolean } {
+/// Where a JSONL transcript read stopped: what the next line's turn takes from the lines before it.
+type JsonlState = { lastUserDisplay: string; lastUserFull: string; seenUser: boolean; userBilled: boolean; recognized: boolean; promptAt?: string }
+
+const freshJsonlState = (): JsonlState => ({ lastUserDisplay: '', lastUserFull: '', seenUser: false, userBilled: false, recognized: false })
+
+function parseJsonlTranscript(raw: string, from: JsonlState = freshJsonlState()): { turns: ParsedTurn[]; recognized: boolean; state: JsonlState } {
   const lines = raw.split(/\r?\n/).filter(l => l.trim())
-  if (lines.length === 0) return { turns: [], recognized: false }
+  if (lines.length === 0) return { turns: [], recognized: from.recognized, state: from }
   const turns: ParsedTurn[] = []
-  let lastUserDisplay = ''
-  let lastUserFull = ''
-  let seenUser = false
-  let userBilled = false
-  let recognized = false
-  let promptAt: string | undefined
+  let { lastUserDisplay, lastUserFull, seenUser, userBilled, recognized, promptAt } = from
 
   for (const line of lines) {
     let entry: { role?: string; type?: string; message?: { content?: Array<{ type?: string; text?: string; name?: string; input?: unknown }> } }
@@ -333,7 +333,8 @@ function parseJsonlTranscript(raw: string): { turns: ParsedTurn[]; recognized: b
     }
   }
 
-  return { turns, recognized: recognized || turns.length > 0 }
+  recognized = recognized || turns.length > 0
+  return { turns, recognized, state: { lastUserDisplay, lastUserFull, seenUser, userBilled, recognized, ...(promptAt ? { promptAt } : {}) } }
 }
 
 function parseTranscript(raw: string): { turns: ParsedTurn[]; recognized: boolean } {
@@ -759,113 +760,190 @@ function sourceSessionId(source: SessionSource): string {
   return basename(source.path) === STORE_DB_NAME ? basename(dirname(source.path)) : toConversationId(source.path)
 }
 
+/// Where this process's last read of a JSONL transcript stopped, so a read of what was appended since returns what a
+/// whole read would: kept only while every turn read took its time from its prompt (a turn without one is stamped with
+/// the session's last write, which moves with every append) and the file ended on a whole line.
+type Resume = { ino: number; offset: number; tail: string; state: JsonlState; turns: number; calls: number; model: string }
+
+const RESUME_TAIL_BYTES = 4096
+const tailDigest = (bytes: Uint8Array) => createHash('sha256').update(bytes.subarray(Math.max(0, bytes.length - RESUME_TAIL_BYTES))).digest('hex')
+
+function lookupSummary(conversationId: string, dbPath: string, summariesByConversationId: Map<string, ConversationSummary>): ConversationSummary | undefined {
+  let summary = summariesByConversationId.get(conversationId)
+  if (summary || !existsSync(dbPath)) return summary
+  let db: SqliteDatabase | null = null
+  try {
+    db = openDatabase(dbPath)
+    const rows = db.query<{
+      conversationId: string
+      model: string | null
+      title: string | null
+      updatedAt: string | number | null
+    }>(CONVERSATION_SUMMARY_QUERY, [conversationId])
+
+    if (rows.length > 0) {
+      const row = rows[0]!
+      summary = {
+        conversationId: row.conversationId,
+        model: row.model,
+        title: row.title,
+        updatedAt: normalizeTimestamp(row.updatedAt),
+      }
+      summariesByConversationId.set(conversationId, summary)
+    }
+  } catch {
+    summary = undefined
+  } finally {
+    db?.close()
+  }
+  return summary
+}
+
+function* turnCalls(
+  turns: ParsedTurn[],
+  firstIndex: number,
+  conversationId: string,
+  model: string,
+  timestamp: string,
+  seenKeys: Set<string>,
+): Generator<ParsedProviderCall> {
+  for (let at = 0; at < turns.length; at++) {
+    const turn = turns[at]!
+    const turnIndex = firstIndex + at
+    const inputTokens = turn.carried ? 0 : estimateTokens(turn.userTextFull.length)
+    const outputTokens = estimateTokens(turn.assistant.body.length)
+    const reasoningTokens = estimateTokens(turn.assistant.reasoning.length)
+    const deduplicationKey = `cursor-agent:${conversationId}:${turnIndex}`
+
+    if (seenKeys.has(deduplicationKey)) continue
+    seenKeys.add(deduplicationKey)
+
+    const costUSD = calculateCost(
+      costModel(model),
+      inputTokens,
+      outputTokens + reasoningTokens,
+      0,
+      0,
+      0,
+    )
+
+    yield {
+      provider: 'cursor-agent',
+      model,
+      inputTokens,
+      outputTokens,
+      cacheCreationInputTokens: 0,
+      cacheReadInputTokens: 0,
+      cachedInputTokens: 0,
+      reasoningTokens,
+      webSearchRequests: 0,
+      costUSD,
+      costIsEstimated: true,
+      tools: turn.assistant.tools,
+      bashCommands: [],
+      // Not the session's last write: that lands work Cursor already
+      // billed after a synced export's newest event, counting it twice.
+      timestamp: turn.promptAt ?? timestamp,
+      speed: 'standard',
+      deduplicationKey,
+      userMessage: turn.userMessage,
+      sessionId: conversationId,
+    }
+  }
+}
+
 function createParser(
   source: SessionSource,
   seenKeys: Set<string>,
   dbPath: string,
   summariesByConversationId: Map<string, ConversationSummary>,
+  resumes: Map<string, Resume>,
 ): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
       const conversationId = toConversationId(source.path)
+      resumes.delete(source.path)
+      const summary = lookupSummary(conversationId, dbPath, summariesByConversationId)
 
-      let summary = summariesByConversationId.get(conversationId)
-      let db: SqliteDatabase | null = null
-
+      const handle = await open(source.path, 'r')
+      let bytes: Buffer
+      let fileStat: Awaited<ReturnType<typeof handle.stat>>
       try {
-        if (!summary) {
-          if (existsSync(dbPath)) {
-            try {
-              db = openDatabase(dbPath)
-              const rows = db.query<{
-                conversationId: string
-                model: string | null
-                title: string | null
-                updatedAt: string | number | null
-              }>(CONVERSATION_SUMMARY_QUERY, [conversationId])
-
-              if (rows.length > 0) {
-                const row = rows[0]!
-                summary = {
-                  conversationId: row.conversationId,
-                  model: row.model,
-                  title: row.title,
-                  updatedAt: normalizeTimestamp(row.updatedAt),
-                }
-                summariesByConversationId.set(conversationId, summary)
-              }
-            } catch {
-              summary = undefined
-            }
-          }
-        }
-
-        const transcript = await readFile(source.path, 'utf-8')
-        const isJsonl = source.path.endsWith('.jsonl')
-        const parsed = isJsonl ? parseJsonlTranscript(transcript) : parseTranscript(transcript)
-
-        if (!parsed.recognized) {
-          if (!warnedUnrecognizedTranscripts.has(source.path)) {
-            warnedUnrecognizedTranscripts.add(source.path)
-            process.stderr.write(`codeburn: skipped ${basename(source.path)}: unrecognized cursor-agent transcript format\n`)
-          }
-          return
-        }
-
-        let timestamp = summary?.updatedAt ?? null
-        if (!timestamp) {
-          const fileStat = await stat(source.path)
-          timestamp = fileStat.mtime.toISOString()
-        }
-
-        const model = resolveModel(summary?.model ?? null)
-
-        for (let turnIndex = 0; turnIndex < parsed.turns.length; turnIndex++) {
-          const turn = parsed.turns[turnIndex]!
-          const inputTokens = turn.carried ? 0 : estimateTokens(turn.userTextFull.length)
-          const outputTokens = estimateTokens(turn.assistant.body.length)
-          const reasoningTokens = estimateTokens(turn.assistant.reasoning.length)
-          const deduplicationKey = `cursor-agent:${conversationId}:${turnIndex}`
-
-          if (seenKeys.has(deduplicationKey)) continue
-          seenKeys.add(deduplicationKey)
-
-          const costUSD = calculateCost(
-            costModel(model),
-            inputTokens,
-            outputTokens + reasoningTokens,
-            0,
-            0,
-            0,
-          )
-
-          yield {
-            provider: 'cursor-agent',
-            model,
-            inputTokens,
-            outputTokens,
-            cacheCreationInputTokens: 0,
-            cacheReadInputTokens: 0,
-            cachedInputTokens: 0,
-            reasoningTokens,
-            webSearchRequests: 0,
-            costUSD,
-            costIsEstimated: true,
-            tools: turn.assistant.tools,
-            bashCommands: [],
-            // Not the session's last write: that lands work Cursor already
-            // billed after a synced export's newest event, counting it twice.
-            timestamp: turn.promptAt ?? timestamp,
-            speed: 'standard',
-            deduplicationKey,
-            userMessage: turn.userMessage,
-            sessionId: conversationId,
-          }
-        }
+        fileStat = await handle.stat()
+        bytes = await handle.readFile()
       } finally {
-        db?.close()
+        await handle.close()
+      }
+      const transcript = bytes.toString('utf-8')
+      const jsonl = source.path.endsWith('.jsonl') ? parseJsonlTranscript(transcript) : undefined
+      const parsed = jsonl ?? parseTranscript(transcript)
+
+      if (!parsed.recognized) {
+        if (!warnedUnrecognizedTranscripts.has(source.path)) {
+          warnedUnrecognizedTranscripts.add(source.path)
+          process.stderr.write(`codeburn: skipped ${basename(source.path)}: unrecognized cursor-agent transcript format\n`)
+        }
+        return
+      }
+
+      const timestamp = summary?.updatedAt || fileStat.mtime.toISOString()
+      const model = resolveModel(summary?.model ?? null)
+
+      let calls = 0
+      for (const call of turnCalls(parsed.turns, 0, conversationId, model, timestamp, seenKeys)) {
+        calls++
+        yield call
+      }
+      if (jsonl && transcript.endsWith('\n') && jsonl.turns.every(turn => turn.promptAt)) {
+        resumes.set(source.path, { ino: fileStat.ino, offset: bytes.length, tail: tailDigest(bytes), state: jsonl.state, turns: jsonl.turns.length, calls, model })
       }
     },
+  }
+}
+
+/// The calls appended to a JSONL transcript since this process's last read of it, when that read made the cached entry.
+async function appendedTranscriptCalls(
+  source: SessionSource,
+  seenKeys: Set<string>,
+  cachedCalls: number,
+  dbPath: string,
+  summariesByConversationId: Map<string, ConversationSummary>,
+  resumes: Map<string, Resume>,
+): Promise<{ calls: ParsedProviderCall[]; bytes: number } | undefined> {
+  const resume = resumes.get(source.path)
+  resumes.delete(source.path)
+  if (!resume || resume.calls !== cachedCalls) return undefined
+  const handle = await open(source.path, 'r')
+  let info: Awaited<ReturnType<typeof handle.stat>>
+  let bytes: Buffer
+  try {
+    info = await handle.stat()
+    if (info.ino !== resume.ino || info.size < resume.offset) return undefined
+    const start = Math.max(0, resume.offset - RESUME_TAIL_BYTES)
+    bytes = Buffer.alloc(info.size - start)
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, start)
+    if (bytesRead !== bytes.length) return undefined
+    if (tailDigest(bytes.subarray(0, resume.offset - start)) !== resume.tail) return undefined
+    bytes = bytes.subarray(0, bytesRead)
+    const added = bytes.subarray(resume.offset - start)
+    const text = added.toString('utf-8')
+    if (text && !text.endsWith('\n')) return undefined
+    const conversationId = toConversationId(source.path)
+    const summary = lookupSummary(conversationId, dbPath, summariesByConversationId)
+    const model = resolveModel(summary?.model ?? null)
+    if (model !== resume.model) return undefined
+    const parsed = parseJsonlTranscript(text, resume.state)
+    const timestamp = summary?.updatedAt || info.mtime.toISOString()
+    const calls = [...turnCalls(parsed.turns, resume.turns, conversationId, model, timestamp, seenKeys)]
+    if (parsed.turns.every(turn => turn.promptAt)) {
+      resumes.set(source.path, {
+        ino: info.ino, offset: info.size, tail: tailDigest(bytes), state: parsed.state,
+        turns: resume.turns + parsed.turns.length, calls: resume.calls + calls.length, model,
+      })
+    }
+    return { calls, bytes: added.length }
+  } finally {
+    await handle.close()
   }
 }
 
@@ -875,6 +953,7 @@ export function createCursorAgentProvider(baseDirOverride?: string, ideDbPathOve
   const chatsDir = getChatsDir(baseDir)
   const dbPath = getAttributionDbPath(baseDir)
   const summariesByConversationId = new Map<string, ConversationSummary>()
+  const resumes = new Map<string, Resume>()
 
   return {
     name: 'cursor-agent',
@@ -925,7 +1004,12 @@ export function createCursorAgentProvider(baseDirOverride?: string, ideDbPathOve
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
       if (basename(source.path) === STORE_DB_NAME) return createStoreParser(source, seenKeys)
-      return createParser(source, seenKeys, dbPath, summariesByConversationId)
+      return createParser(source, seenKeys, dbPath, summariesByConversationId, resumes)
+    },
+
+    async appendedCalls(source: SessionSource, seenKeys: Set<string>, cachedCalls: number) {
+      if (!source.path.endsWith('.jsonl') || basename(source.path) === STORE_DB_NAME) return undefined
+      return appendedTranscriptCalls(source, seenKeys, cachedCalls, dbPath, summariesByConversationId, resumes)
     },
   }
 }
