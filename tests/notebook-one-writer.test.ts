@@ -89,6 +89,30 @@ it('with a writer running, two other processes read its last commit without a st
   expect(traced().filter(line => pids.has(line.pid) && line.ev === 'answer').every(line => line.writer === true)).toBe(true)
 }, 180_000)
 
+it('serve answers from the writer\'s commit and its reply frame carries the same asOf as the payload', async () => {
+  logs()
+  await startWriter({ CODEBURN_NOTEBOOK_WRITER_BEAT_MS: '600000' })
+  const helper = run(['serve'], { ...only(), CODEBURN_NOTEBOOK_WRITER: '0' })
+  let buffer = ''
+  const frames: Record<string, unknown>[] = []
+  helper.stdout!.on('data', chunk => {
+    buffer += chunk
+    for (let at = buffer.indexOf('\n'); at >= 0; at = buffer.indexOf('\n')) {
+      frames.push(JSON.parse(buffer.slice(0, at)))
+      buffer = buffer.slice(at + 1)
+    }
+  })
+  await until('serve ready', () => frames.some(frame => frame.ready))
+  helper.stdin!.write(JSON.stringify({ id: 1, args: week.slice() }) + '\n')
+  const reply = await until('the reply', () => frames.find(frame => frame.id === 1 && 'ok' in frame))
+  expect(reply.ok).toBe(true)
+  const payload = JSON.parse(String(reply.output))
+  expect(reply.asOf).toBe(readLease()!.asOf)
+  expect(payload.asOf).toBe(reply.asOf)
+  helper.stdin!.end()
+  await once(helper, 'exit')
+}, 180_000)
+
 it('picks up a line appended to a log within its interval, and answers it as the old way does', async () => {
   logs()
   await startWriter({ CODEBURN_NOTEBOOK_WRITER_INTERVAL_MS: '1000' })
