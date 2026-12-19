@@ -148,6 +148,23 @@ function toolSteps(inputs: Map<string, string> | undefined): Map<string, ToolSte
   }
 }
 
+/// What a step for `tool` reads and leaves: its stored-sessions section and the notebook's state of it. Unchanged, a
+/// step for it would read the same and leave the same.
+export async function toolStamp(tool: string): Promise<string> {
+  const input = (await toolInputs())?.get(tool) ?? null
+  const path = archivePath()
+  let state: unknown = null
+  try {
+    if (existsSync(path)) {
+      state = readSnapshot(path, db => {
+        const row = db.prepare('SELECT complete, derivation_key FROM state WHERE provider=$tool').get({ tool })
+        return row ? [Number(row.complete), row.derivation_key ?? null] : null
+      }, 0)
+    }
+  } catch { /* unreadable: the stamp says so and a step is made */ }
+  return JSON.stringify([input, state])
+}
+
 /// Whether the notebook holds a step of any tool other than Claude.
 export function toolsStepped(): boolean {
   const path = archivePath()

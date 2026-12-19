@@ -1,4 +1,4 @@
-import { appendFileSync, readdirSync, rmSync } from 'node:fs'
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +13,7 @@ import { shadowSettings } from '../src/shadow/capture.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { archiveFixture, at, codexRollout, jsonl } from './fixtures/archive.js'
 import gemini from './fixtures/served/gemini.js'
+import warp from './fixtures/served/warp.js'
 import { alignNumbers, rounded, statusRequest } from './helpers/menubar-equality.js'
 
 // The Codex provider resolves its folder from HOME once, at import, as the fixture does.
@@ -140,6 +141,55 @@ describe('a tool whose read declines while its copy note matches', () => {
       expect(tripwireCounts().steps).toBe(0)
     } finally {
       setShardPublishCoalescing(false)
+    }
+  }, 120_000)
+})
+
+describe('a tool whose source cannot be read', () => {
+  archiveFixture()
+
+  /// Warp's database with its requests moved to yesterday, so today's answers count them.
+  function recentWarp() {
+    const env = warp(process.env.HOME!)!
+    const db = new DatabaseSync(env.WARP_DB_PATH!)
+    try {
+      db.prepare('UPDATE ai_queries SET start_ts=$at').run({ at: at(0, 0, 1).replace('T', ' ').replace('Z', '') })
+      db.prepare('UPDATE agent_conversations SET last_modified_at=$at').run({ at: at(0, 0, 1).replace('T', ' ').replace(/\.\d+Z$/, '') })
+    } finally { db.close() }
+    return env.WARP_DB_PATH!
+  }
+
+  it('answers as the old way does, and is not stepped again while nothing of it changes', async () => {
+    await loadPricing()
+    vi.stubEnv('CODEBURN_TZ', 'UTC')
+    codexRollout('live', at(0, 0, 1), process.env.HOME!, 'codex prompt')
+    const readable = recentWarp()
+    vi.stubEnv('WARP_DB_PATH', readable)
+    const first = await only() as { current: { providers: Record<string, number> } }
+    expect(first.current.providers.warp).toBeGreaterThan(0)
+    // The tool now reads a database the system will not open (here a new path, so the stored derivation is stale, as
+    // after a parse change), and its stored sessions cannot be brought up to it.
+    const blocked = join(process.env.HOME!, 'blocked', 'warp.sqlite')
+    mkdirSync(join(process.env.HOME!, 'blocked'))
+    copyFileSync(readable, blocked)
+    chmodSync(blocked, 0o000)
+    vi.stubEnv('WARP_DB_PATH', blocked)
+    try {
+      resetTripwire()
+      const answer = await only()
+      expect(tripwireCounts().oldParse.answer).toBe(0)
+      expect(tripwireCounts().steps).toBe(1)
+      const expected = await old()
+      expect(alignNumbers(expected, answer)).toEqual(expected)
+      // Nothing of it changed: the next answers make no step for it.
+      for (let again = 0; again < 2; again++) {
+        resetTripwire()
+        expect(alignNumbers(expected, await only())).toEqual(expected)
+        expect(tripwireCounts().steps).toBe(0)
+        expect(tripwireCounts().oldParse.answer).toBe(0)
+      }
+    } finally {
+      chmodSync(blocked, 0o644)
     }
   }, 120_000)
 })
