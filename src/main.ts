@@ -30,7 +30,7 @@ import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenuba
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
 import { loadStatusSnapshot, saveStatusSnapshot } from './session-cache.js'
-import { readNotebookTelemetry } from './archive/telemetry.js'
+import { noteOneShotStatus, readNotebookTelemetry } from './archive/telemetry.js'
 import { withNotebook } from './telemetry-snapshot.js'
 import { renderDashboard } from './dashboard.js'
 import { renderOverview } from './overview.js'
@@ -1323,6 +1323,9 @@ program
     if (opts.scope === 'combined' && (opts.provider !== 'all' || opts.project.length > 0 || opts.exclude.length > 0)) {
       process.stderr.write('error: --scope combined cannot be combined with --provider, --project, or --exclude (paired devices report unfiltered usage)\n')
       process.exit(1)
+    }
+    if (opts.format === 'menubar-json') {
+      noteOneShotStatus(['status', '--period', opts.period], () => archiveOnly() || (!!shadow?.read && 'version' in shadow.read))
     }
     if (archiveOnly()) return statusFromArchiveOnly(opts, shadow)
     // Archive builds and their post-reply comparison process both use local prices.

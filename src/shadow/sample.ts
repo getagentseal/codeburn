@@ -92,7 +92,7 @@ export function readSampler(
         if (!sample.retry) retry = JSON.stringify(sample.args)
       } else {
         recordRead('sampled', mismatch, { repliedAt: sample.repliedAt, startedAt, milliseconds: performance.now() - start })
-        noteSample(mismatch !== undefined)
+        noteSample(mismatch !== undefined, sample.args)
       }
     } catch {
       recordRead(preempted.aborted && !controller.signal.aborted ? 'skippedBudget' : 'failed')

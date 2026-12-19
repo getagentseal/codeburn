@@ -9,7 +9,8 @@ import { claudeAccountEmails } from '../claude-identity.js'
 import { hasCachedEntries, loadCache } from '../session-cache.js'
 import { compactArchive, redactStale, type CompactResult } from './compact.js'
 import { brokenBy, framesUnreadable, pruneBrokenCopies, setAside, type SetAside } from './repair.js'
-import { ensureRoom, freeBytes } from './space.js'
+import { ensureRoom, freeBytes, isDiskFull } from './space.js'
+import { noteBuildStep, noteFallback } from './telemetry.js'
 
 type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
 
@@ -47,21 +48,41 @@ export function storedProviders(): Set<string> | undefined {
 export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapter = defaultAdapter, onProgress?: Progress) {
   const path = archivePath()
   // A step starts only with room for it; a write that still meets a full disk rolls back to the last commit.
-  ensureRoom(path)
+  try {
+    ensureRoom(path)
+  } catch (error) {
+    noteFallback('no-room')
+    throw error
+  }
+  let remaining: number | undefined
+  const watched: Progress = (progress, workRemained) => {
+    remaining = progress.filesRemaining
+    onProgress?.(progress, workRemained)
+  }
+  const timed = (result: { seconds: number; filesRead: number; filesFound: number; complete: boolean }, rebuilt: boolean) => {
+    if (rebuilt) noteFallback('damaged')
+    if (adapter.provider === 'claude') noteBuildStep({ ...result, remaining: remaining ?? (result.complete ? 0 : 1), rebuilt })
+  }
   const before = setAside(path) ?? (framesUnreadable(path) ? setAside(path, 'frames-unreadable') : undefined)
   let moved: SetAside | undefined
   try {
-    const result = await buildStep(maxSeconds, adapter, onProgress)
+    const result = await buildStep(maxSeconds, adapter, watched)
     const failed = [result.redaction, 'compaction' in result ? result.compaction : null].find(step => step && 'error' in step) as { error: string } | undefined
     const reason = !before && failed && brokenBy(new Error(failed.error))
     moved = reason ? setAside(path, reason) : undefined
-    if (!moved) return before ? { ...result, setAside: before } : result
+    if (!moved) {
+      timed(result, !!before)
+      return before ? { ...result, setAside: before } : result
+    }
   } catch (error) {
+    if (isDiskFull(error, path)) noteFallback('disk-full')
     const reason = !before && brokenBy(error)
     moved = reason ? setAside(path, reason) : undefined
     if (!moved) throw error
   }
-  return { ...await buildStep(maxSeconds, adapter, onProgress), setAside: moved }
+  const rebuilt = await buildStep(maxSeconds, adapter, watched)
+  timed(rebuilt, true)
+  return { ...rebuilt, setAside: moved }
 }
 
 const LOOK_EVERY_MS = 60 * 60_000

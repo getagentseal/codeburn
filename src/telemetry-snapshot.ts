@@ -20,9 +20,11 @@ import type { MenubarPayload } from './menubar-json.js'
 ///   through unchanged.
 /// - Arrays are capped (see the limits below) so the block stays small.
 /// - One exception to buckets: the `notebook` block carries exact counts of how
-///   the local archive answered serve requests on one day. They describe the
-///   tool's own behaviour, not the user's work, and its strings are all from
-///   the fixed lists below.
+///   the local archive answered serve requests on one day, and of the times the
+///   old way answered in its place. They describe the tool's own behaviour, not
+///   the user's work. Its strings are all from the fixed lists below, its times
+///   and sizes are buckets, and every object in it has at most 16 keys, the
+///   sanitizers' cap.
 
 export const TELEMETRY_SNAPSHOT_SCHEMA = 2
 
@@ -112,19 +114,174 @@ export function buildBucket(build: { seconds: number; error?: string } | null | 
 const SIZE_BUCKETS = new Set(['none', '<0.5GB', '0.5-1GB', '1-2GB', '2-4GB', '4GB+'])
 const BUILD_BUCKETS = new Set(['none', 'failed', '<10s', '10-60s', '1-5m', '5-15m', '15m+'])
 
+/// Who decides how statuses are answered. `shadow` builds the notebook while the old way answers, `read` answers from
+/// the notebook and lets the old way answer what it declines, `only` answers from the notebook alone.
+export const NOTEBOOK_MODES = ['off', 'shadow', 'read', 'only'] as const
+export type NotebookMode = typeof NOTEBOOK_MODES[number]
+/// `user`: a setting in config.json; `env`: CODEBURN_ARCHIVE; `default`: neither.
+export const NOTEBOOK_MODE_SOURCES = ['user', 'env', 'default'] as const
+/// How a user went from the notebook answering back to the old way.
+export const SWITCH_SOURCES = ['config', 'env'] as const
+export const BUILD_STATES = ['none', 'building', 'ready'] as const
+/// Why the old way answered, or a build could not run, while the notebook was on.
+export const FALLBACK_REASONS = ['older-codeburn', 'no-room', 'disk-full', 'damaged', 'declined', 'other'] as const
+export const PERIOD_KINDS = ['today', 'week', 'month', 'longer'] as const
+export const ANSWERERS = ['old', 'notebook'] as const
+
+/// The `--period` a request asked for, as one of four kinds.
+export function periodKind(period: string | undefined): typeof PERIOD_KINDS[number] {
+  if (period === undefined || period === 'today') return 'today'
+  if (period === 'week' || period === '7days') return 'week'
+  if (period === 'month' || period === '30days') return 'month'
+  return 'longer'
+}
+
+/// A build's duration: the first build from all logs, or a catch-up after the notebook had been ready.
+export const DURATION_BUCKETS = ['<10s', '10-60s', '1-5m', '5-15m', '15-60m', '1h+'] as const
+export function durationBucket(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 10) return '<10s'
+  if (seconds < 60) return '10-60s'
+  if (seconds < 300) return '1-5m'
+  if (seconds < 900) return '5-15m'
+  if (seconds < 3600) return '15-60m'
+  return '1h+'
+}
+
+/// The time from a request to its answer.
+export const ANSWER_TIME_BUCKETS = ['<0.25s', '0.25-1s', '1-3s', '3-10s', '10-30s', '30s+'] as const
+export function answerTimeBucket(ms: number): typeof ANSWER_TIME_BUCKETS[number] {
+  if (!Number.isFinite(ms) || ms < 250) return '<0.25s'
+  if (ms < 1000) return '0.25-1s'
+  if (ms < 3000) return '1-3s'
+  if (ms < 10_000) return '3-10s'
+  if (ms < 30_000) return '10-30s'
+  return '30s+'
+}
+
+/// Log files the notebook holds.
+export const FILES_BUCKETS = ['0', '1-100', '100-1k', '1k-10k', '10k+'] as const
+export function filesBucket(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  if (n < 100) return '1-100'
+  if (n < 1000) return '100-1k'
+  if (n < 10_000) return '1k-10k'
+  return '10k+'
+}
+
+/// Bytes of one part of the notebook on disk: finer at the low end than `archiveSizeBucket`.
+export const DISK_BUCKETS = ['none', '<100MB', '100-500MB', '0.5-1GB', '1-2GB', '2-4GB', '4GB+'] as const
+export function diskBucket(bytes: number): string {
+  const mb = bytes / 1024 ** 2
+  if (!Number.isFinite(bytes) || bytes <= 0) return 'none'
+  if (mb < 100) return '<100MB'
+  if (mb < 500) return '100-500MB'
+  if (mb < 1024) return '0.5-1GB'
+  if (mb < 2048) return '1-2GB'
+  if (mb < 4096) return '2-4GB'
+  return '4GB+'
+}
+
+/// Free bytes on the disk holding the notebook. `unknown` when the system cannot say.
+export const FREE_BUCKETS = ['unknown', '<1GB', '1-5GB', '5-20GB', '20-100GB', '100GB+'] as const
+export function freeBucket(bytes: number): string {
+  const gb = bytes / 1024 ** 3
+  if (!Number.isFinite(bytes) || bytes < 0) return 'unknown'
+  if (gb < 1) return '<1GB'
+  if (gb < 5) return '1-5GB'
+  if (gb < 20) return '5-20GB'
+  if (gb < 100) return '20-100GB'
+  return '100GB+'
+}
+
 function notebookCount(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? Math.min(value, MAX_NOTEBOOK_COUNT) : 0
 }
 
+function listed<T extends string>(list: readonly T[], value: unknown): T | undefined {
+  return typeof value === 'string' && (list as readonly string[]).includes(value) ? value as T : undefined
+}
+
+/// Counts under the listed keys only, in list order; unlisted keys go to `other` when the list has one, else are dropped.
+export function listedCounts(list: readonly string[], raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  const sums = new Map<string, number>()
+  for (const [key, value] of Object.entries(raw)) {
+    const count = notebookCount(value)
+    if (!count) continue
+    const into = list.includes(key) ? key : list.includes('other') ? 'other' : undefined
+    if (into) sums.set(into, Math.min((sums.get(into) ?? 0) + count, MAX_NOTEBOOK_COUNT))
+  }
+  for (const key of list) if (sums.has(key)) out[key] = sums.get(key)!
+  return out
+}
+
+/// Speed keys: a period kind and who answered, `today-old` to `longer-notebook`.
+export const SPEED_KEYS: readonly string[] = PERIOD_KINDS.flatMap(kind => ANSWERERS.map(who => `${kind}-${who}`))
+
+/// One answer-time histogram per speed key, listed keys and buckets only.
+export function speedCounts(raw: unknown): Record<string, Record<string, number>> {
+  const out: Record<string, Record<string, number>> = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const key of SPEED_KEYS) {
+    const histogram = listedCounts(ANSWER_TIME_BUCKETS, (raw as Record<string, unknown>)[key])
+    if (Object.keys(histogram).length) out[key] = histogram
+  }
+  return out
+}
+
+/// The bucket holding the median answer.
+function medianBucket(histogram: Record<string, number>): string | undefined {
+  const total = Object.values(histogram).reduce((a, b) => a + b, 0)
+  let seen = 0
+  for (const bucket of ANSWER_TIME_BUCKETS) {
+    seen += histogram[bucket] ?? 0
+    if (total && seen * 2 >= total) return bucket
+  }
+  return undefined
+}
+
 /// One day's counts, kept only under telemetry consent (src/archive/telemetry.ts).
-export type NotebookCounts = { answered: number; declined: Record<string, number>; sampled: number; mismatches: number }
-export type NotebookTelemetry = { on: boolean; sizeBucket: string; buildBucket: string; counts?: NotebookCounts }
+export type NotebookCounts = {
+  answered: number
+  declined: Record<string, number>
+  sampled: number
+  mismatches: number
+  /// Mismatched comparisons by the period kind compared.
+  mismatchPeriods?: Record<string, number>
+  fallbacks?: Record<string, number>
+  /// Answer-time histograms by speed key.
+  speed?: Record<string, Record<string, number>>
+  /// The day the notebook stopped answering because the user turned it off.
+  switchedBack?: typeof SWITCH_SOURCES[number]
+}
+export type NotebookBuild = { state: string; first?: string; catchUp?: string; files?: string }
+export type NotebookDisk = { database: string; frames: string; broken: string; free: string }
+export type NotebookTelemetry = {
+  on: boolean
+  mode?: NotebookMode
+  modeSet?: typeof NOTEBOOK_MODE_SOURCES[number]
+  sizeBucket?: string
+  buildBucket?: string
+  build?: NotebookBuild
+  disk?: NotebookDisk
+  counts?: NotebookCounts
+}
 export type SnapshotNotebook = {
   on: boolean
+  mode?: string
+  modeSet?: string
+  switchedBack?: string
   answered?: number
   declined?: Record<string, number>
   sampled?: number
   mismatches?: number
+  mismatchPeriods?: Record<string, number>
+  fallbacks?: Record<string, number>
+  /// The median answer-time bucket by speed key.
+  speed?: Record<string, string>
+  build?: NotebookBuild
+  disk?: NotebookDisk
   sizeBucket?: string
   buildBucket?: string
 }
@@ -148,18 +305,57 @@ export function notebookDeclined(raw: unknown): Record<string, number> {
   return declined
 }
 
+function buildBlock(raw: NotebookBuild | undefined): NotebookBuild | undefined {
+  const state = listed(BUILD_STATES, raw?.state)
+  if (!state) return undefined
+  const first = listed(DURATION_BUCKETS, raw?.first)
+  const catchUp = listed(DURATION_BUCKETS, raw?.catchUp)
+  const files = listed(FILES_BUCKETS, raw?.files)
+  return { state, ...(first ? { first } : {}), ...(catchUp ? { catchUp } : {}), ...(files ? { files } : {}) }
+}
+
+function diskBlock(raw: NotebookDisk | undefined): NotebookDisk | undefined {
+  if (!raw) return undefined
+  const database = listed(DISK_BUCKETS, raw.database)
+  const frames = listed(DISK_BUCKETS, raw.frames)
+  const broken = listed(DISK_BUCKETS, raw.broken)
+  const free = listed(FREE_BUCKETS, raw.free)
+  return database && frames && broken && free ? { database, frames, broken, free } : undefined
+}
+
 function notebookBlock(input: NotebookTelemetry): SnapshotNotebook {
   const counts = input.counts
+  const mode = listed(NOTEBOOK_MODES, input.mode)
+  const modeSet = listed(NOTEBOOK_MODE_SOURCES, input.modeSet)
+  const switchedBack = listed(SWITCH_SOURCES, counts?.switchedBack)
+  const mismatchPeriods = listedCounts(PERIOD_KINDS, counts?.mismatchPeriods)
+  const fallbacks = listedCounts(FALLBACK_REASONS, counts?.fallbacks)
+  const speed = Object.fromEntries(Object.entries(speedCounts(counts?.speed)).flatMap(([key, histogram]) => {
+    const bucket = medianBucket(histogram)
+    return bucket ? [[key, bucket]] : []
+  }))
+  const build = buildBlock(input.build)
+  const disk = diskBlock(input.disk)
+  // The notebook's own answers are sent only while it answers; with it off, only the mode, a switch back and old-way speed.
+  const answering = input.on === true
   return {
-    on: input.on === true,
-    ...(counts ? {
+    on: answering,
+    ...(mode ? { mode } : {}),
+    ...(modeSet ? { modeSet } : {}),
+    ...(switchedBack ? { switchedBack } : {}),
+    ...(counts && answering ? {
       answered: notebookCount(counts.answered),
       declined: notebookDeclined(counts.declined),
       sampled: notebookCount(counts.sampled),
       mismatches: notebookCount(counts.mismatches),
+      ...(Object.keys(mismatchPeriods).length ? { mismatchPeriods } : {}),
     } : {}),
-    ...(SIZE_BUCKETS.has(input.sizeBucket) ? { sizeBucket: input.sizeBucket } : {}),
-    ...(BUILD_BUCKETS.has(input.buildBucket) ? { buildBucket: input.buildBucket } : {}),
+    ...(Object.keys(fallbacks).length ? { fallbacks } : {}),
+    ...(Object.keys(speed).length ? { speed } : {}),
+    ...(build ? { build } : {}),
+    ...(disk ? { disk } : {}),
+    ...(input.sizeBucket && SIZE_BUCKETS.has(input.sizeBucket) ? { sizeBucket: input.sizeBucket } : {}),
+    ...(input.buildBucket && BUILD_BUCKETS.has(input.buildBucket) ? { buildBucket: input.buildBucket } : {}),
   }
 }
 

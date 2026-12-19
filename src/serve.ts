@@ -29,7 +29,7 @@ import { compareStatus, type ShadowSample } from './shadow/compare.js'
 import { archiveChangeNumber, inactivePoller, pollInputs, unchangedTails, type ArchiveAnswer } from './shadow/memo.js'
 import { readSampler } from './shadow/sample.js'
 import { flushComparisonsUntil } from './shadow/stats.js'
-import { noteServeRequest } from './archive/telemetry.js'
+import { noteAnswer, noteServeRequest } from './archive/telemetry.js'
 
 // ---------------------------------------------------------------------------
 // codeburn serve --stdio: a resident query server for the desktop app.
@@ -1183,8 +1183,12 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
   const writeFrame = (value: unknown): void => { protocolWrite(JSON.stringify(value) + '\n') }
   const write = writeFrame
   let lastReply: Promise<void> | undefined
+  // When each client request arrived, for the answer times the usage snapshot carries.
+  const asked = new WeakMap<ServeRequest, number>()
   const replyFrame = (request: ServeRequest, output: string, generation: ServeGeneration, read?: ArchiveAnswer | { reason: string }, change?: number, memo = false) => {
     const frame = { id: request.id, ok: true, output, generation, usage: serveUsage() }
+    const at = asked.get(request)
+    if (at !== undefined) noteAnswer(request.args, (!!read && 'version' in read) || archiveOnly(), performance.now() - at)
     if (!read) return write(frame)
     lastReply = new Promise(resolve => {
       protocolWrite(JSON.stringify(frame) + '\n', error => {
@@ -1447,7 +1451,10 @@ export async function runStdioServe(buildProgram: (shadow?: ShadowCapture) => Co
         }
       }
       observedConfigFingerprint = configFingerprint
-      if (!silent) noteServeRequest(request.telemetry === true, shadow.readEnabled === true)
+      if (!silent) {
+        noteServeRequest(request.telemetry === true)
+        asked.set(request, performance.now())
+      }
 
       const memoKey = outputMemoKey(request.args)
       const memoHit = outputMemo.get(memoKey)

@@ -100,10 +100,15 @@ it('with consent, the next day\'s snapshot carries that day\'s answered and decl
   const [output] = await serve([['--period', 'today']], clock + DAY, true)
   expect(notebookOf(output!)).toMatchObject({
     on: true,
+    mode: 'read',
+    modeSet: 'user',
     answered: answered.length,
     declined: { 'normal-path': declined.length },
+    fallbacks: { declined: declined.length },
     mismatches: 0,
   })
+  // Answer times by period kind and who answered: the archive's answers and the old way's declines.
+  expect(Object.keys(notebookOf(output!).speed).sort()).toEqual(['month-notebook', 'today-old', 'week-notebook', 'week-old'])
   // The counts belong to one day and go out once: the day after, they are gone.
   const [later] = await serve([['--period', 'today']], clock + 2 * DAY, true)
   const { answered: next, declined: reasons } = notebookOf(later!)
@@ -138,10 +143,10 @@ it('sends only allow-listed strings, whatever the kept file holds', () => {
   expect(JSON.stringify(snapshot)).not.toMatch(/alice|secret/)
   const notebook = snapshot.notebook
   expect(notebook).toEqual({
-    on: true, answered: 4, declined: { 'moving-day': 1, other: 7 }, sampled: 2, mismatches: 1,
-    sizeBucket: 'none', buildBucket: 'none',
+    on: true, mode: 'read', modeSet: 'user', answered: 4, declined: { 'moving-day': 1, other: 7 }, sampled: 2, mismatches: 1,
+    build: { state: 'none' }, sizeBucket: 'none', buildBucket: 'none',
   })
-  const allowed = new Set(['on', 'answered', 'declined', 'sampled', 'mismatches', 'sizeBucket', 'buildBucket',
+  const allowed = new Set(['mode', 'read', 'modeSet', 'user', 'build', 'state', 'on', 'answered', 'declined', 'sampled', 'mismatches', 'sizeBucket', 'buildBucket',
     'archive-missing', 'archive-unavailable', 'archive-incomplete', 'archive-child-failed', 'moving-day', 'stale-derivation',
     'past-range', 'normal-path', 'unsupported-provider', 'terminal', 'optimize', 'invalid-cursor', 'oversized-source',
     'source-changed', 'source-without-status', 'resumed-owner', 'resumed-tail', 'partial-tail', 'undated-tail', 'other',

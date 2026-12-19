@@ -164,7 +164,10 @@ export class NewerNotebookError extends ArchiveOnlyError {
 let newerNotebook: { stored: number; own: number; told: boolean } | undefined
 
 function noteNewerNotebook(stored: number, own: number) {
-  newerNotebook ??= { stored, own, told: false }
+  if (newerNotebook) return
+  newerNotebook = { stored, own, told: false }
+  // Once per process: this CodeBurn answers the old way from here on.
+  import('./telemetry.js').then(telemetry => telemetry.noteFallback('older-codeburn')).catch(() => undefined)
 }
 
 /// Tests only: forget a newer notebook met earlier in the process.
