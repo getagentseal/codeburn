@@ -1,11 +1,12 @@
 import { appendFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { buildArchivedTools } from '../src/archive/build.js'
 import { archivePath, readSnapshot } from '../src/archive/database.js'
 import { answerFromArchive, resetTripwire, stepArchive, tripwireCounts } from '../src/archive/only.js'
 import { toDateString } from '../src/daily-cache.js'
 import { loadPricing } from '../src/models.js'
-import { clearSessionCache } from '../src/parser.js'
+import { clearSessionCache, feedArchivedTools } from '../src/parser.js'
 import { shadowSettings } from '../src/shadow/capture.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { archiveFixture, at, codexRollout, jsonl, prompt, reply } from './fixtures/archive.js'
@@ -75,6 +76,26 @@ describe('a step while only some logs moved', () => {
     expect(await stepArchive('source-changed', () => {}, undefined, ready)).toBe('built')
     expect(ready).toHaveBeenCalledTimes(1)
     expect(toolSteps().codex).not.toBe(before.codex)
+  }, 60_000)
+
+  it('copies again only the tools whose stored sessions changed', async () => {
+    await loadPricing()
+    logs()
+    await feedArchivedTools()
+    expect((await buildArchivedTools()).map(built => built.name).sort()).toEqual(['codex', 'gemini'])
+    const first = toolSteps()
+    await tick()
+    // Nothing moved: no tool is stepped again.
+    await feedArchivedTools()
+    expect(await buildArchivedTools()).toEqual([])
+    expect(toolSteps()).toEqual(first)
+    // A Codex log moved: Codex alone is copied, and the copy holds the new request.
+    codexRequest(codexLog())
+    await feedArchivedTools()
+    expect((await buildArchivedTools()).map(built => built.name)).toEqual(['codex'])
+    const second = toolSteps()
+    expect(second.codex).not.toBe(first.codex)
+    expect(second.gemini).toBe(first.gemini)
   }, 60_000)
 })
 

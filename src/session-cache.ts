@@ -1730,6 +1730,15 @@ function isEnvelope(raw: unknown): raw is CacheEnvelope {
   })
 }
 
+/// Each provider's stored section as the published envelope names it. A save that changes a section's entries writes
+/// its index under a new name, so the text stays the same exactly while the section does. Undefined with no envelope.
+export async function storedSectionIds(): Promise<Map<string, string> | undefined> {
+  const dir = sessionCacheDir()
+  const envelope = await readEnvelope(dir)
+  if (!envelope) return undefined
+  return new Map(Object.entries(envelope.providers).map(([provider, meta]) => [provider, JSON.stringify([dir, meta])]))
+}
+
 async function readEnvelope(dir: string): Promise<CacheEnvelope | null> {
   try {
     const parsed = JSON.parse(await readFile(join(dir, ENVELOPE_FILE), 'utf-8'))

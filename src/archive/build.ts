@@ -1,12 +1,15 @@
 import { ArchiveWriter } from './writer.js'
 import { compression } from './codec.js'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { archivePath, readSnapshot } from './database.js'
-import { defaultAdapter, getAdapter, type ArchiveAdapter } from './adapter.js'
+import { adapters, defaultAdapter, getAdapter, type ArchiveAdapter } from './adapter.js'
 import { ARCHIVED_TOOLS } from './tools.js'
 import { archiveProgress, type ArchiveProgress } from './plan.js'
 import { claudeAccountEmails } from '../claude-identity.js'
-import { hasCachedEntries, loadCache } from '../session-cache.js'
+import { cursorImportPath, replacedProviders } from '../cursor-import.js'
+import { hasCachedEntries, loadCache, storedSectionIds } from '../session-cache.js'
+import { dateOf } from './coverage.js'
+import { derivationKey, missingStatusSql, olderSourcesSql, statelessSql } from './writer.js'
 import { compactArchive, redactStale, type CompactResult } from './compact.js'
 import { brokenBy, framesUnreadable, pruneBrokenCopies, setAside, type SetAside } from './repair.js'
 import { ensureRoom, freeBytes, isDiskFull } from './space.js'
@@ -24,15 +27,88 @@ type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
 /// is stepped, a read for it or for all declines. A tool with no stored sessions and
 /// nothing in the archive is not stepped: it reads its own (empty) sessions, as a tool
 /// outside the set does, and each step would hold the archive for nothing.
+/// A tool's copy that this process last made is skipped while nothing it read can have changed: the tool's
+/// stored sessions are the same section, the notebook's last step of it is that copy, made today, under the
+/// current derivation and with nothing left to read. Its plan would find every source as stored.
 export async function buildArchivedTools(maxSeconds = Infinity, background = false, only?: string) {
   const results = []
   const stored = storedProviders()
+  const before = await toolInputs()
+  const steps = toolSteps(name => copies.has(copyKey(name)))
   for (const name of ARCHIVED_TOOLS) {
     if (name === 'claude' || (only && name !== only)) continue
     if (stored && !stored.has(name) && !hasCachedEntries(await loadCache(undefined, false, name), name)) continue
-    results.push({ name, ...await timeAsync(`tool.copy.${name}`, () => buildArchive(maxSeconds, { ...getAdapter(name), background })) })
+    const adapter = getAdapter(name)
+    if (copiedAsIs(name, adapter, before?.get(name), steps.get(name))) continue
+    results.push({ name, ...await timeAsync(`tool.copy.${name}`, () => buildArchive(maxSeconds, { ...adapter, background })) })
+  }
+  // A copy is remembered only when no save changed its section while it read it.
+  const after = await toolInputs()
+  const now = toolSteps(() => false)
+  for (const built of results) {
+    const key = copyKey(built.name)
+    const input = before?.get(built.name)
+    const step = now.get(built.name)
+    if (built.complete && !('setAside' in built) && input !== undefined && input === after?.get(built.name) && step) copies.set(key, { input, started: step.started })
+    else copies.delete(key)
   }
   return results
+}
+
+const copies = new Map<string, { input: string; started: string }>()
+const copyKey = (name: string) => `${archivePath()}\u0000${name}`
+
+/// `settled`: the last step left nothing for a step to read or redo (checked only when asked).
+type ToolStep = { started: string; key: string | null; settled: boolean }
+
+function copiedAsIs(name: string, adapter: ArchiveAdapter, input: string | undefined, step: ToolStep | undefined) {
+  const copy = copies.get(copyKey(name))
+  return !!copy && !!step && input !== undefined && copy.input === input && copy.started === step.started
+    && step.settled && step.key === derivationKey(adapter) && dateOf(step.started) === dateOf(Date.now())
+}
+
+/// What a tool's copy reads besides the notebook, by tool: its stored-sessions section, and the Cursor import for
+/// the tools it replaces calls of.
+async function toolInputs(): Promise<Map<string, string> | undefined> {
+  const sections = await storedSectionIds()
+  if (!sections) return undefined
+  let imported = 'none'
+  try {
+    const info = statSync(cursorImportPath())
+    imported = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`
+  } catch { /* no import */ }
+  const replaced = new Set(replacedProviders())
+  return new Map([...sections].map(([name, section]) => [name, replaced.has(name) ? `${section}\u0000${imported}` : section]))
+}
+
+/// Each tool's last step as the notebook holds it; `check` names the tools whose `settled` is looked at.
+function toolSteps(check: (name: string) => boolean): Map<string, ToolStep> {
+  const path = archivePath()
+  if (!existsSync(path)) return new Map()
+  try {
+    return readSnapshot(path, db => {
+      const ranges = db.prepare('SELECT 1 FROM source_coverage WHERE provider=$provider LIMIT 1')
+      const older = db.prepare(olderSourcesSql)
+      const stateless = db.prepare(statelessSql)
+      const missing = db.prepare(missingStatusSql)
+      const settled = (provider: string) => {
+        const version = adapters.find(adapter => adapter.provider === provider)?.filterVersion
+        return version !== undefined && !ranges.get({ provider }) && !older.get({ provider, version })
+          && !stateless.get({ provider }) && !missing.get({ provider })
+      }
+      return new Map(db.prepare('SELECT provider, complete, derivation_key, step_started_at FROM state').all()
+        .filter(row => typeof row.step_started_at === 'string')
+        .map(row => {
+          const provider = String(row.provider)
+          return [provider, {
+            started: String(row.step_started_at), key: row.derivation_key == null ? null : String(row.derivation_key),
+            settled: !!row.complete && check(provider) && settled(provider),
+          }]
+        }))
+    }, 0)
+  } catch {
+    return new Map()
+  }
 }
 
 /// The tools the archive holds sources for, or undefined when it cannot say.
