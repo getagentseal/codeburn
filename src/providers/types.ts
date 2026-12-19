@@ -227,6 +227,11 @@ export type Provider = {
   // is its own turn, so the cached turns followed by these are what a whole
   // read returns.
   appendedCalls?(source: SessionSource, seenKeys: Set<string>, cachedCalls: number): Promise<{ calls: ParsedProviderCall[]; bytes: number } | undefined>
+  // Optional: of sources whose file moved (a database many sessions share),
+  // those this process read before whose own records have not moved since and
+  // whose cached entry holds what that read returned. A read of them now
+  // returns the same, so they keep their entries.
+  unmovedSources?(sources: Array<{ source: SessionSource; cached: CachedFile }>): Promise<Set<string>>
   // Optional: the keys of cached calls that copy a call another of these files
   // holds. The serve step drops them before counting.
   copiedCallKeys?(files: ReadonlyArray<[string, CachedFile]>): Set<string>

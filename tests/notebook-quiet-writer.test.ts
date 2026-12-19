@@ -266,3 +266,23 @@ it('reads only the bytes appended to a transcript that only grew, the whole file
   expect(alignNumbers(recount, rounded(period(await answer(week, only()))))).toEqual(recount)
   expect(recount).not.toEqual(rounded(period(old as Record<string, unknown>)))
 }, 300_000)
+
+it('reads again only the Hermes sessions whose rows moved when their shared database did, and ends equal to a full recount', async () => {
+  writeFileSync(file('a'), jsonl(prompt('a1', at(3, 9)), reply('a1r', 30, at(3, 10))))
+  const db = hermesDb()
+  try {
+    const writer = await startWriter({ CODEBURN_NOTEBOOK_WRITER_INTERVAL_MS: '1000', CODEBURN_NOTEBOOK_WRITER_TOOL_GAP_MS: '1' })
+    for (const id of ['h0', 'h3']) {
+      const moved = Date.now()
+      db.prepare('UPDATE sessions SET input_tokens=input_tokens+500, output_tokens=output_tokens+50, api_call_count=api_call_count+1 WHERE id=?').run(id)
+      db.prepare('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run(id, 'assistant', 'more', Date.now() / 1000)
+      await until('a Hermes step after its database moved', () => toolSteps(writer.pid!, 'hermes', moved).length > 0, 20_000)
+      expect(traced().filter(line => line.ev === 'feed.unmoved' && line.pid === writer.pid && Date.parse(String(line.t)) > moved))
+        .toMatchObject([{ provider: 'hermes', kept: 4, read: 1 }])
+    }
+    const old = rounded(await oldWay(true))
+    expect(alignNumbers(old, rounded(withoutAsOf(await answer(week, only()))))).toEqual(old)
+  } finally {
+    db.close()
+  }
+}, 300_000)

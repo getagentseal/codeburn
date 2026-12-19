@@ -1,12 +1,14 @@
+import { createHash } from 'crypto'
 import { readdir, stat } from 'fs/promises'
 import { existsSync, readFileSync, statSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { homedir } from 'os'
 
 import { readGitOriginUrl } from '../git-origin.js'
-import { calculateCost, getShortModelName, ownValue, routeFromProviderField, type BillingMode } from '../models.js'
+import { calculateCost, getPricingGenerationKey, getShortModelName, ownValue, routeFromProviderField, type BillingMode } from '../models.js'
 import { isUserHomeRoot } from '../path-privacy.js'
 import { isSqliteAvailable, getSqliteLoadError, openDatabase, isSqliteBusyError, type SqliteDatabase } from '../sqlite.js'
+import type { CachedFile } from '../session-cache.js'
 import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
 import type { ToolCall } from '../types.js'
 import {
@@ -622,7 +624,43 @@ async function discoverFromDb(dbPath: string, profile: string): Promise<SessionS
   }
 }
 
-function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: string): SessionParser {
+
+/// What a session's read depends on in its database, as a digest per session: its row, how many messages it has and
+/// the last of them, its helper usage rows, and the prices in effect. `only` limits it to one session.
+function sessionStamps(db: SqliteDatabase, only?: string): Map<string, string> {
+  const where = only === undefined ? '' : ' WHERE session_id = ?'
+  const args = only === undefined ? [] : [only]
+  const parts = new Map<string, string[]>()
+  const add = (id: unknown, part: string) => {
+    const key = String(id)
+    const list = parts.get(key)
+    if (list) list.push(part)
+    else parts.set(key, [part])
+  }
+  for (const row of db.query<Record<string, unknown>>(`SELECT * FROM sessions${only === undefined ? '' : ' WHERE id = ?'}`, args)) add(row.id, JSON.stringify(row))
+  const messageColumns = getMessageColumns(db)
+  const last = messageColumns.has('timestamp') ? 'max(timestamp)' : 'NULL'
+  for (const row of db.query<Record<string, unknown>>(`SELECT session_id, count(*) AS n, max(rowid) AS last, ${last} AS at FROM messages${where} GROUP BY session_id`, args)) {
+    add(row.session_id, `m${row.n}:${row.last}:${row.at}`)
+  }
+  const usage = new Set(db.query<TableInfoRow>('PRAGMA table_info(session_model_usage)').map(row => row.name))
+  if (usage.has('session_id')) {
+    for (const row of db.query<Record<string, unknown>>(`SELECT * FROM session_model_usage${where} ORDER BY rowid`, args)) add(row.session_id, JSON.stringify(row))
+  }
+  const pricing = getPricingGenerationKey()
+  return new Map([...parts].map(([id, list]) => [id, createHash('sha256').update(pricing).update(list.join('\n')).digest('hex')]))
+}
+
+/// What this process's last read of a session returned, and the stamp its rows had then.
+type SessionRead = { stamp: string; keys: string }
+
+const callKeys = (keys: string[]) => keys.join('\n')
+
+function cachedKeys(cached: CachedFile): string {
+  return callKeys(cached.turns.flatMap(turn => turn.calls.map(call => call.deduplicationKey)))
+}
+
+function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: string, reads: Map<string, SessionRead>): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
       if (!isSqliteAvailable()) {
@@ -633,6 +671,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: 
       const decoded = decodeSourcePath(source.path)
       if (!decoded) return
       const profile = parseProfileName(decoded.dbPath, hermesHome)
+      reads.delete(source.path)
+      let stamp: string | undefined
 
       let db: SqliteDatabase
       try {
@@ -649,6 +689,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: 
       } | undefined
       try {
         if (!validateSchema(db)) return
+        // Taken before the rows are read: rows that move in between are read again next time.
+        stamp = sessionStamps(db, decoded.sessionId).get(decoded.sessionId) ?? ''
         const columns = getSessionColumns(db)
         const rows = db.query<HermesSessionRow>(
           `SELECT id,
@@ -851,12 +893,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: 
       if (result) {
         for (const call of result.calls) yield call
       }
+      if (stamp !== undefined) reads.set(source.path, { stamp, keys: callKeys((result?.calls ?? []).map(call => call.deduplicationKey)) })
     },
   }
 }
 
 export function createHermesProvider(hermesHomeOverride?: string): Provider {
   const hermesHome = getHermesHome(hermesHomeOverride)
+  const reads = new Map<string, SessionRead>()
   return {
     name: 'hermes',
     displayName: 'Hermes Agent',
@@ -884,7 +928,37 @@ export function createHermesProvider(hermesHomeOverride?: string): Provider {
     },
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
-      return createParser(source, seenKeys, hermesHome)
+      return createParser(source, seenKeys, hermesHome, reads)
+    },
+
+    async unmovedSources(sources: Array<{ source: SessionSource; cached: CachedFile }>): Promise<Set<string>> {
+      const same = new Set<string>()
+      const byDb = new Map<string, Array<{ source: SessionSource; cached: CachedFile; sessionId: string }>>()
+      for (const { source, cached } of sources) {
+        const decoded = decodeSourcePath(source.path)
+        if (!decoded || !reads.has(source.path)) continue
+        const list = byDb.get(decoded.dbPath) ?? []
+        list.push({ source, cached, sessionId: decoded.sessionId })
+        byDb.set(decoded.dbPath, list)
+      }
+      if (!byDb.size || !isSqliteAvailable()) return same
+      for (const [dbPath, list] of byDb) {
+        let db: SqliteDatabase
+        try { db = openDatabase(dbPath) } catch { continue }
+        try {
+          if (!validateSchema(db)) continue
+          const stamps = sessionStamps(db)
+          for (const { source, cached, sessionId } of list) {
+            const read = reads.get(source.path)!
+            if (read.stamp === (stamps.get(sessionId) ?? '') && read.keys === cachedKeys(cached)) same.add(source.path)
+          }
+        } catch {
+          continue
+        } finally {
+          db.close()
+        }
+      }
+      return same
     },
   }
 }

@@ -4492,6 +4492,28 @@ export async function parseProviderSources(
     }
   }
 
+  // A source in a database other sources share moved with any of them; one whose own records did not move keeps its
+  // entry, under the database's new stat.
+  if (provider.unmovedSources && !readOnly && !archiveReads.getStore() && changedSources.length) {
+    const kept = changedSources.flatMap(({ source }) => {
+      const cached = section.files[source.path]
+      return cached && !isCacheStub(cached) && !cached.failed ? [{ source, cached }] : []
+    })
+    const same = kept.length ? await provider.unmovedSources(kept).catch(() => new Set<string>()) : new Set<string>()
+    if (same.size) {
+      for (let at = changedSources.length - 1; at >= 0; at--) {
+        const { source, fp } = changedSources[at]!
+        if (!same.has(source.path)) continue
+        const cached = section.files[source.path]!
+        cached.fingerprint = fp
+        markCacheDirty(diskCache, providerName, source.path)
+        unchangedSources.push({ source, cached })
+        changedSources.splice(at, 1)
+      }
+      if (traceOn()) trace('feed.unmoved', { provider: providerName, kept: same.size, read: changedSources.length })
+    }
+  }
+
   // A tool served from the archive answers only while every source is as the archive stored it,
   // and a memoized answer only while each stays as read. A source the tool always reparses
   // (Antigravity's statusline events, a conversation that parsed empty) is read again, as the old path does.
