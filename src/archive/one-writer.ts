@@ -391,6 +391,8 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
     let lastStepAt = 0
     /// When each tool other than Claude was last stepped.
     const toolSteppedAt = new Map<string, number>()
+    /// What each tool's last step read, as `toolPrint` took it before the step: while it holds, a step reads nothing new.
+    const noted = new Map<string, string>()
     let eventSince = false
     let fillAt = 0
     const ask = (scope: Scope, soon = DEBOUNCE_MS) => {
@@ -469,8 +471,16 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
         if (scope.has('claude')) outcomes.push(await stepArchive('writer', () => undefined, undefined, undefined, { ...options, claudeOnly: true }))
         for (const tool of scope) {
           if (tool === 'claude') continue
+          const print = await toolPrint(tool)
+          if (print && noted.get(tool) === print) {
+            trace('writer.skip', { tool })
+            continue
+          }
           toolSteppedAt.set(tool, Date.now())
-          outcomes.push(await stepArchive('writer', () => undefined, tool, undefined, options))
+          const outcome = await stepArchive('writer', () => undefined, tool, undefined, options)
+          outcomes.push(outcome)
+          if (print && (outcome === 'built' || outcome === 'still')) noted.set(tool, print)
+          else noted.delete(tool)
         }
       }
       const stamp = archiveStamp()
@@ -559,6 +569,35 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
   trace('writer', { state: 'stop' })
   noteWriter('stop')
   return 'stopped'
+}
+
+/// What a step of `tool` reads, as stats: each source's files (a database with its WAL), the Cursor import for the
+/// tools it replaces calls of and, for a tool that takes titles from a store beside its logs, its probe roots that are
+/// files. Discovery is the step's own, so a source added or gone shows. Undefined when that cannot be told.
+async function toolPrint(tool: string): Promise<string | undefined> {
+  try {
+    const { discoverAllSessionsWithFailures, getProvider } = await import('../providers/index.js')
+    const { fingerprintParts } = await import('../session-cache.js')
+    const { cursorImportPath, replacedProviders } = await import('../cursor-import.js')
+    const provider = await getProvider(tool)
+    if (!provider || provider.network) return undefined
+    const discovery = await discoverAllSessionsWithFailures(tool)
+    if (discovery.failedProviders.length) return undefined
+    const paths = new Set<string>()
+    for (const source of discovery.sources) for (const path of fingerprintParts(source.path)) paths.add(path)
+    if (provider.sessionTitle) {
+      for (const root of await provider.probeRoots?.() ?? []) if (statSync(root.path, { throwIfNoEntry: false })?.isFile()) paths.add(root.path)
+    }
+    if (replacedProviders().includes(tool)) paths.add(cursorImportPath())
+    const hash = createHash('sha256').update(discovery.sources.map(source => source.path).join('\n'))
+    for (const path of [...paths].sort()) {
+      const info = statSync(path, { bigint: true, throwIfNoEntry: false })
+      hash.update(`\n${path}\0${info ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':') : '-'}`)
+    }
+    return hash.digest('hex')
+  } catch {
+    return undefined
+  }
 }
 
 type Watching = { healthy: () => boolean; close: () => void }

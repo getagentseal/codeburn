@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
+import { HERMES_SESSION_LEDGER_FILENAME } from '../src/hermes-session-ledger.js'
 import { archiveFixture, at, jsonl, prompt, reply } from './fixtures/archive.js'
 import { alignNumbers, rounded } from './helpers/menubar-equality.js'
 
@@ -38,7 +39,16 @@ async function answer(args: string[], env: Record<string, string> = {}) {
   return JSON.parse(out) as Record<string, unknown>
 }
 
-const oldWay = () => answer(week, { ...tools(), CODEBURN_ARCHIVE: 'off', CODEBURN_CACHE_DIR: join(process.env.HOME!, `old-${Date.now()}`) })
+/// The old way, from its own stored sessions. Hermes keeps a ledger of what it observed when, which a fresh read cannot
+/// know: `ledger` gives the old way the writer's.
+function oldWay(ledger = false) {
+  const cache = join(process.env.HOME!, `old-${Date.now()}`)
+  if (ledger) {
+    mkdirSync(cache, { recursive: true })
+    copyFileSync(join(process.env.CODEBURN_CACHE_DIR!, HERMES_SESSION_LEDGER_FILENAME), join(cache, HERMES_SESSION_LEDGER_FILENAME))
+  }
+  return answer(week, { ...tools(), CODEBURN_ARCHIVE: 'off', CODEBURN_CACHE_DIR: cache })
+}
 const withoutAsOf = ({ asOf: _asOf, ...rest }: Record<string, unknown>) => rest
 
 function traced(): Record<string, unknown>[] {
@@ -121,4 +131,33 @@ it('steps a tool other than Claude at most every 15 s while its log moves every 
   expect(claude.length).toBeGreaterThanOrEqual(10)
   const old = rounded(await oldWay())
   expect(alignNumbers(old, rounded(withoutAsOf(await answer(week, only()))))).toEqual(old)
+}, 300_000)
+
+it('takes no step for a tool whose folder moved while the files its step reads did not, steps it once they move, and ends equal to a full recount', async () => {
+  logs()
+  const db = hermesDb()
+  try {
+    const writer = await startWriter({ CODEBURN_NOTEBOOK_WRITER_INTERVAL_MS: '1000', CODEBURN_NOTEBOOK_WRITER_TOOL_GAP_MS: '1' })
+    const log = join(hermesHome(), 'logs', 'agent.log')
+    // The first event steps the tool and notes what it read.
+    appendFileSync(log, 'started\n')
+    await until('a first Hermes step', () => toolSteps(writer.pid!, 'hermes', 0).length > 0, 20_000)
+    await sleep(1500)
+    const quiet = Date.now()
+    for (let n = 0; n < 6; n++) {
+      appendFileSync(log, `line ${n}\n`)
+      await sleep(700)
+    }
+    await sleep(2000)
+    expect(toolSteps(writer.pid!, 'hermes', quiet)).toEqual([])
+    expect(traced().filter(line => line.ev === 'writer.skip' && line.pid === writer.pid && line.tool === 'hermes' && Date.parse(String(line.t)) > quiet).length).toBeGreaterThan(0)
+    const moved = Date.now()
+    db.prepare('UPDATE sessions SET input_tokens=input_tokens+500, output_tokens=output_tokens+50, api_call_count=api_call_count+1 WHERE id=?').run('h0')
+    db.prepare('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('h0', 'assistant', 'more', Date.now() / 1000)
+    await until('a Hermes step after its database moved', () => toolSteps(writer.pid!, 'hermes', moved).length > 0, 20_000)
+    const old = rounded(await oldWay(true))
+    expect(alignNumbers(old, rounded(withoutAsOf(await answer(week, only()))))).toEqual(old)
+  } finally {
+    db.close()
+  }
 }, 300_000)
