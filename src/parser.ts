@@ -79,6 +79,7 @@ import { OutsideDeclaredDays } from './archive/coverage.js'
 import { mergeParts, sumSlices, type SessionPart, type SessionRun } from './archive/status-sessions.js'
 import { ARCHIVED_TOOLS, LIVE_TOOLS } from './archive/tools.js'
 import { markMemory, timeAsync } from './archive/timings.js'
+import { periodKind, trace, traceError, traceOn } from './archive/trace.js'
 import type { LiveIndex } from './live-sessions.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
@@ -7868,6 +7869,29 @@ export function withArchiveTurnless<T>(fn: () => Promise<T>): Promise<T> {
 /// read declares the floor's day instead of any earlier one and cuts earlier periods there; the floor's scope
 /// then reports a partial hydration, as an old-way first paint does.
 export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false, dayFacts = true, claude: boolean | string = true, from = ''): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }> {
+  if (!traceOn()) return archiveRead(fn, turnless, dayFacts, claude, from)
+  const started = performance.now()
+  const declined: { tool?: string } = {}
+  const fields = { period: periodKind(from), ...typeof claude === 'string' ? { tool: claude } : {}, ...turnless ? { turnless } : {}, ...autoAnswering() ? { mode: 'auto' } : {} }
+  try {
+    const read = await archiveDeclines.run(declined, () => archiveRead(fn, turnless, dayFacts, claude, from))
+    trace('read', { ...fields, ms: Math.round(performance.now() - started), ...'reason' in read
+      ? { answered: false, reason: read.reason, ...declined.tool ? { declinedBy: declined.tool } : {} }
+      : { answered: true, ...read.toolFallbacks ? { toolFallbacks: countBy(Object.values(read.toolFallbacks)) } : {} } })
+    return read
+  } catch (error) {
+    trace('read', { ...fields, ms: Math.round(performance.now() - started), answered: false, reason: 'error' })
+    traceError('read', error)
+    throw error
+  }
+}
+
+const countBy = (values: string[]) => values.reduce<Record<string, number>>((counts, value) => ({ ...counts, [value]: (counts[value] ?? 0) + 1 }), {})
+
+/// The trace's view of a read's decline: the archived tool whose part declined it.
+const archiveDeclines = new AsyncLocalStorage<{ tool?: string }>()
+
+async function archiveRead<T>(fn: () => Promise<T>, turnless: boolean, dayFacts: boolean, claude: boolean | string, from: string): Promise<{ reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }> {
   const floor = notebookPaintFloor()
   let cut = false
   const declare = async (day: string) => {
@@ -7880,6 +7904,8 @@ export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false,
   for (;;) {
     const prepared = await prepareArchiveRead(claude, from, cut ? noteNotebookCut : undefined).catch(() => ({ reason: 'archive-unavailable' }))
     noteToolDecline(undefined)
+    const traced = archiveDeclines.getStore()
+    if (traced) traced.tool = undefined
     if ('reason' in prepared) return prepared
     let answer: { reason: string } | ArchiveInputs & { version: string; value: T; toolFallbacks?: Record<string, string>; toolPaths?: Map<string, string[]> }
     try {
@@ -7895,6 +7921,7 @@ export async function withArchiveRead<T>(fn: () => Promise<T>, turnless = false,
       else if (error instanceof ArchiveDeclined) {
         answer = { reason: error.reason }
         noteToolDecline(error.tool)
+        if (traced) traced.tool = error.tool
       } else throw error
     } finally { prepared.close() }
     const needs = prepared.outside()

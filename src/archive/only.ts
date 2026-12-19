@@ -3,6 +3,7 @@ import { appendFileSync } from 'node:fs'
 import { setRawSourceSink } from '../fs-utils.js'
 import { freeBytes, isDiskFull } from './space.js'
 import { markMemory, timeAsync } from './timings.js'
+import { scrub, setTraceExitFields, trace, traceError, traceOn } from './trace.js'
 
 /// Notebook-only mode: every answer comes from the archive. A read the archive declines steps the
 /// archive (the same build the background step runs) and reads again; what a step cannot fix is a
@@ -104,7 +105,12 @@ export async function notebookBuilt(): Promise<string | undefined> {
 
 /// The old way makes `fn`'s answer, whatever the mode: nothing inside it tries the notebook.
 export function withOldWay<T>(fn: () => Promise<T>): Promise<T> {
-  return autoAnswers.run('old', fn)
+  if (!traceOn()) return autoAnswers.run('old', fn)
+  const started = performance.now()
+  return autoAnswers.run('old', fn).then(value => {
+    trace('answer', { by: 'old', ms: Math.round(performance.now() - started) })
+    return value
+  })
 }
 
 /// What the background builder is asked to do when an auto answer could not come from the notebook. A long-lived
@@ -122,19 +128,23 @@ const NO_BUILD = new Set(['desktop-ledger', 'oversized-source', 'unsupported-pro
 /// else returns the reason, says nothing, counts it among the telemetry fallbacks and asks the builder to step; the
 /// caller then answers the old way inside `withOldWay`.
 export async function autoNotebook<T>(answer: () => Promise<T>): Promise<{ value: T } | { reason: string }> {
+  const started = performance.now()
   let reason = newerNotebook ? 'newer-notebook' : await notebookBuilt()
   if (!reason) {
     try {
       const value = await autoAnswers.run('notebook', answer)
       await countAuto()
+      trace('answer', { by: 'notebook', mode: 'auto', ms: Math.round(performance.now() - started) })
       return { value }
     } catch (error) {
       reason = error instanceof ArchiveOnlyError ? error.reason : 'error'
+      if (reason === 'error') traceError('auto-answer', error)
     }
   }
   // Opening the notebook is where a newer CodeBurn's is met, whatever the read then said.
   if (newerNotebook) reason = 'newer-notebook'
   await countAuto(reason)
+  trace('answer', { by: 'auto-fallback', mode: 'auto', reason, build: !NO_BUILD.has(reason), ms: Math.round(performance.now() - started) })
   if (!NO_BUILD.has(reason)) {
     try { await buildRequest(reason) } catch { /* the next answer asks again */ }
   }
@@ -210,6 +220,7 @@ export type Tripwire = {
 }
 
 const tripwire: Tripwire = { oldParse: { answer: 0, build: 0 }, feed: {}, rawSource: {}, liveSource: {}, declines: {}, steps: 0, stepMs: 0, claudeSteps: 0, built: 0, waits: 0, answered: 0, errors: {} }
+setTraceExitFields(() => ({ tripwire: { ...tripwireCounts(), stepMs: Math.round(tripwire.stepMs) } }))
 const bump = (map: Record<string, number>, key: string, by = 1) => { map[key] = (map[key] ?? 0) + by }
 
 /// One log file read by the old parser. Counted in every mode. True when only-mode refuses it: a read
@@ -245,6 +256,7 @@ export function resetTripwire(): void {
 /// `CODEBURN_TRIPWIRE_FILE=<path>`: each process appends one JSON line with its cumulative counts
 /// when it exits, and a serve helper also after every reply. The last line per pid is current.
 export function writeTripwire(role: string): void {
+  if (traceOn()) trace('tripwire', { role, ...tripwireCounts(), stepMs: Math.round(tripwire.stepMs) })
   const path = process.env.CODEBURN_TRIPWIRE_FILE
   if (!path) return
   try {
@@ -294,6 +306,7 @@ let newerNotebook: { stored: number; own: number; told: boolean } | undefined
 function noteNewerNotebook(stored: number, own: number) {
   if (newerNotebook) return
   newerNotebook = { stored, own, told: false }
+  trace('version', { kind: 'newer-notebook', stored, own, answers: 'old' })
   // Once per process: this CodeBurn answers the old way from here on. Auto mode counts each answer it falls back on.
   if (!archiveAuto()) import('./telemetry.js').then(telemetry => telemetry.noteFallback('older-codeburn')).catch(() => undefined)
 }
@@ -307,6 +320,7 @@ export function resetNewerNotebook(): void {
 export class NotebookDiskFullError extends ArchiveOnlyError {
   constructor(free: number) {
     super('disk-full')
+    trace('disk', { kind: 'disk-full', freeMiB: Math.floor(free / (1024 * 1024)) })
     this.message = `codeburn: notebook-only mode: the disk holding the notebook is full (${Math.floor(free / (1024 * 1024))} MiB free). The notebook keeps what it last saved, which does not hold what was asked; free some space and try again.`
   }
 }
@@ -340,7 +354,29 @@ export async function answerFromArchive<R extends { version: string }>(
   periods?: Record<string, string>,
 ): Promise<R> {
   if (autoAnswers.getStore() === 'notebook') return answerOnce(read)
-  return answering.run(new Set(), () => answerSteps(read, step, progress, periods))
+  if (!traceOn()) return answering.run(new Set(), () => answerSteps(read, step, progress, periods))
+  const started = performance.now()
+  const before = { steps: tripwire.steps, waits: tripwire.waits, claudeSteps: tripwire.claudeSteps, built: tripwire.built }
+  trace('answer.start', { mode: 'only', ...periods ? { periods: Object.keys(periods).map(name => scrub(name, 80)) } : {} })
+  const done = (fields: Record<string, unknown>) => trace('answer', {
+    mode: 'only', ...fields, ms: Math.round(performance.now() - started), steps: tripwire.steps - before.steps,
+    waits: tripwire.waits - before.waits, claudeSteps: tripwire.claudeSteps - before.claudeSteps, filesRead: tripwire.built - before.built,
+  })
+  const traced = (text: string) => {
+    trace('progress', { text: scrub(text.trim(), 300) })
+    progress(text)
+  }
+  return answering.run(new Set(), () => answerSteps(read, step, traced, periods)).then(value => {
+    done({ by: 'notebook' })
+    return value
+  }, (error: unknown) => {
+    if (error instanceof ArchiveOnlyError) done({ by: error instanceof NewerNotebookError ? 'old' : 'none', reason: error.reason })
+    else {
+      done({ by: 'none', reason: 'error' })
+      traceError('answer', error)
+    }
+    throw error
+  })
 }
 
 /// Auto mode: one read, no step and no progress line; a decline is the caller's cue to answer the old way.
@@ -390,6 +426,7 @@ async function answerSteps<R extends { version: string }>(
   let writing = 0
   let moved = 0
   let waiting = false
+  let triedTakeover = false
   let readAt: number | undefined
   let seen: number | undefined
   let movedAt = Date.now()
@@ -416,15 +453,25 @@ async function answerSteps<R extends { version: string }>(
     if (reason === 'partial-tail' && !waiting) {
       // A line another process is still writing: a step reads whole lines only and cannot finish it. The read is
       // made again a moment later, once; a log still cut there ends the read.
+      trace('wait', { kind: 'partial-tail', ms: PARTIAL_TAIL_MS })
       await sleep(PARTIAL_TAIL_MS)
       if (await attempt()) break
       if (UNFIXABLE.has(reason) || reason === 'partial-tail') break
     }
-    if (WRITING.has(reason)) await sleep(250 * (writing + 1))
+    if (WRITING.has(reason)) {
+      trace('wait', { kind: 'writing', reason, ms: 250 * (writing + 1) })
+      await sleep(250 * (writing + 1))
+    }
+    // A waiting process that saw the notebook stand still for QUIET_MS tries for the lock itself.
+    if (waiting && !triedTakeover) {
+      triedTakeover = true
+      trace('lock', { state: 'takeover-try', quietMs: Date.now() - movedAt })
+    }
     const started = performance.now()
     const outcome = await step(reason, progress, attempt, decline.tool)
     tripwire.steps++
     tripwire.stepMs += performance.now() - started
+    if (waiting && outcome !== 'busy') trace('lock', { state: 'taken-over', outcome })
     if (answer) break
     if (outcome === 'full') {
       // The last commit answers when it holds what was asked; nothing else can until there is room.
@@ -434,6 +481,7 @@ async function answerSteps<R extends { version: string }>(
     if (outcome === 'busy') {
       tripwire.waits++
       if (!waiting) {
+        trace('lock', { state: 'waiting', reason })
         progress('codeburn: another CodeBurn is building the notebook; answering as soon as it holds the days asked for\n')
         seen = change()
         movedAt = Date.now()
@@ -443,6 +491,7 @@ async function answerSteps<R extends { version: string }>(
       continue
     }
     waiting = false
+    triedTakeover = false
     if (outcome === 'built' && reason === 'source-changed') {
       if (++moved >= MOVED_STEPS) {
         // The read after the last step still answers.
@@ -522,6 +571,11 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
   let read = 0
   let repriced = 0
   let shown = 0
+  const traced = traceOn()
+  const stepStarted = performance.now()
+  const claudeBefore = tripwire.claudeSteps
+  const copiedTools: string[] = []
+  let readyChecks = 0
   const build = () => withWriterLease(archivePath(), async () => {
     let copied = false
     const feed = async () => {
@@ -534,6 +588,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
       for (const built of await timeAsync('copy.total', () => buildArchivedTools(Infinity, false, only))) {
         read += built.filesRead
         tripwire.built += built.filesRead
+        if (traced) copiedTools.push(built.name)
       }
       answering.getStore()?.add(only ?? '*')
     }
@@ -544,7 +599,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
     if (options.tool && ready && toolsStepped()) {
       await feed()
       await copy()
-      if (await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) return
+      if (await timeAsync('step.readyCheck', () => { readyChecks++; return outsideWriterLease(ready) })) return
     }
     for (;;) {
       let left = 0
@@ -570,7 +625,7 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
         // tool not stepped today) copies them all. A notebook holding no tool yet copies them at once.
         if (ready && toolsStepped()) {
           checked = true
-          if (await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) {
+          if (await timeAsync('step.readyCheck', () => { readyChecks++; return outsideWriterLease(ready) })) {
             options.onStep?.(step)
             return
           }
@@ -581,21 +636,34 @@ export async function stepArchive(reason: string, progress: (text: string) => vo
       }
       options.onStep?.(step)
       if (built.complete || !(built.filesRead || built.repricedSources) || !remained) return
-      if (!checked && ready && await timeAsync('step.readyCheck', () => outsideWriterLease(ready))) return
+      if (!checked && ready && await timeAsync('step.readyCheck', () => { readyChecks++; return outsideWriterLease(ready) })) return
       if (options.pauseMs) await sleep(options.pauseMs)
     }
   })
+  const traceStep = (outcome: StepOutcome | 'error') => {
+    if (traced) trace('step', {
+      reason, ...options.tool ? { tool: options.tool } : {}, ...only ? { only } : {}, outcome,
+      ms: Math.round(performance.now() - stepStarted), filesRead: read, ...repriced ? { repriced } : {},
+      claudeSteps: tripwire.claudeSteps - claudeBefore, toolsCopied: copiedTools, readyChecks,
+      ...options.seconds !== undefined ? { seconds: options.seconds } : {},
+    })
+    return outcome as StepOutcome
+  }
   let held
   try {
     held = await build()
   } catch (error) {
     // A step the disk had no room for rolled back; the commits before it stay and the read after it says what they hold.
-    if (isDiskFull(error, archivePath())) return 'full'
+    if (isDiskFull(error, archivePath())) return traceStep('full')
     // Another process took the lock in the moment between two transactions: it builds on from the last commit.
-    if (!isSqliteBusyError(error) && (error as Error | undefined)?.message !== 'Another archive build is already running') throw error
+    if (!isSqliteBusyError(error) && (error as Error | undefined)?.message !== 'Another archive build is already running') {
+      traceStep('error')
+      traceError('step', error, { reason })
+      throw error
+    }
   }
-  if (!held && !read && !repriced) return 'busy'
-  return read || repriced ? 'built' : 'still'
+  if (!held && !read && !repriced) return traceStep('busy')
+  return traceStep(read || repriced ? 'built' : 'still')
 }
 
 /// Auto mode's background builder: notebook-only's step, quiet (`options`). What it stores is what auto answers read.

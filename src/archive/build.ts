@@ -15,6 +15,7 @@ import { brokenBy, framesUnreadable, pruneBrokenCopies, setAside, type SetAside 
 import { ensureRoom, freeBytes, isDiskFull } from './space.js'
 import { noteBuildStep, noteFallback } from './telemetry.js'
 import { markMemory, timeAsync, timeSync, timedIterator } from './timings.js'
+import { scrub, trace, traceOn } from './trace.js'
 
 type Progress = (progress: ArchiveProgress, workRemained: boolean) => void
 
@@ -35,15 +36,28 @@ export async function buildArchivedTools(maxSeconds = Infinity, background = fal
   const stored = storedProviders()
   const inputs = await toolInputs()
   const steps = toolSteps(inputs)
+  const skipped: Record<string, string> = {}
   for (const name of ARCHIVED_TOOLS) {
     if (name === 'claude' || (only && name !== only)) continue
-    if (stored && !stored.has(name) && !hasCachedEntries(await loadCache(undefined, false, name), name)) continue
+    if (stored && !stored.has(name) && !hasCachedEntries(await loadCache(undefined, false, name), name)) {
+      skipped[name] = 'nothing-stored'
+      continue
+    }
     const adapter = getAdapter(name)
     const step = steps.get(name)
-    if (step?.settled && step.key === derivationKey(adapter) && dateOf(step.started) === dateOf(Date.now())) continue
+    if (step?.settled && step.key === derivationKey(adapter) && dateOf(step.started) === dateOf(Date.now())) {
+      skipped[name] = 'copy-note'
+      continue
+    }
     // A save that changes the section while the copy reads it names a new one, which the next step finds unnoted.
     const copyNote = inputs?.get(name)
     results.push({ name, ...await timeAsync(`tool.copy.${name}`, () => buildArchive(maxSeconds, { ...adapter, background, copyNote })) })
+  }
+  if (traceOn()) {
+    trace('tools', {
+      copied: Object.fromEntries(results.map(built => [built.name, built.filesRead])), skipped,
+      copyNoteHits: Object.values(skipped).filter(why => why === 'copy-note').length, ...background ? { background } : {}, ...only ? { only } : {},
+    })
   }
   return results
 }
@@ -128,6 +142,7 @@ export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapte
     ensureRoom(path)
   } catch (error) {
     noteFallback('no-room')
+    trace('disk', { kind: 'no-room', provider: adapter.provider, freeMiB: Math.floor(((error as { free?: number }).free ?? freeBytes(path)) / (1024 * 1024)) })
     throw error
   }
   let remaining: number | undefined
@@ -135,25 +150,39 @@ export async function buildArchive(maxSeconds = Infinity, adapter: ArchiveAdapte
     remaining = progress.filesRemaining
     onProgress?.(progress, workRemained)
   }
-  const timed = (result: { seconds: number; filesRead: number; filesFound: number; complete: boolean }, rebuilt: boolean) => {
+  const timed = (result: { seconds: number; filesRead: number; filesFound: number; complete: boolean; filesSkipped?: number; errors?: string[]; repricedSources?: number; repriced?: boolean }, rebuilt: boolean) => {
+    if (traceOn()) {
+      trace('build', {
+        provider: adapter.provider, filesFound: result.filesFound, filesRead: result.filesRead, filesSkipped: result.filesSkipped,
+        complete: result.complete, seconds: Math.round(result.seconds * 1000) / 1000, ...rebuilt ? { rebuilt } : {},
+        ...result.repriced ? { repriced: true } : {}, ...result.repricedSources ? { repricedSources: result.repricedSources } : {},
+        ...result.errors?.length ? { errors: result.errors.length, firstError: scrub(result.errors[0]!, 300) } : {},
+      })
+    }
     if (rebuilt) noteFallback('damaged')
     if (adapter.provider === 'claude') noteBuildStep({ ...result, remaining: remaining ?? (result.complete ? 0 : 1), rebuilt })
   }
   const before = setAside(path) ?? (framesUnreadable(path) ? setAside(path, 'frames-unreadable') : undefined)
+  if (before) trace('repair', { provider: adapter.provider, when: 'before-step', reason: before.reason })
   let moved: SetAside | undefined
   try {
     const result = await buildStep(maxSeconds, adapter, watched)
     const failed = [result.redaction, 'compaction' in result ? result.compaction : null].find(step => step && 'error' in step) as { error: string } | undefined
     const reason = !before && failed && brokenBy(new Error(failed.error))
     moved = reason ? setAside(path, reason) : undefined
+    if (moved) trace('repair', { provider: adapter.provider, when: 'after-step', reason: moved.reason })
     if (!moved) {
       timed(result, !!before)
       return before ? { ...result, setAside: before } : result
     }
   } catch (error) {
-    if (isDiskFull(error, path)) noteFallback('disk-full')
+    if (isDiskFull(error, path)) {
+      noteFallback('disk-full')
+      trace('disk', { kind: 'disk-full', provider: adapter.provider, freeMiB: Math.floor(freeBytes(path) / (1024 * 1024)) })
+    }
     const reason = !before && brokenBy(error)
     moved = reason ? setAside(path, reason) : undefined
+    if (moved) trace('repair', { provider: adapter.provider, when: 'after-error', reason: moved.reason })
     if (!moved) throw error
   }
   const rebuilt = await buildStep(maxSeconds, adapter, watched)
@@ -171,7 +200,9 @@ function lookAtBrokenCopies(path: string) {
   if (Date.now() - lookedAt < LOOK_EVERY_MS) return
   lookedAt = Date.now()
   try {
-    const { notice } = pruneBrokenCopies(path, freeBytes(path))
+    const free = freeBytes(path)
+    const { notice, removed, kept } = pruneBrokenCopies(path, free)
+    if (notice || removed.length) trace('disk', { kind: 'broken-copies', removed: removed.length, kept: kept.length, keptMiB: Math.round(kept.reduce((sum, copy) => sum + copy.bytes, 0) / (1024 * 1024)), freeMiB: Math.floor(free / (1024 * 1024)), notice: !!notice })
     if (notice && !told) {
       told = true
       process.stderr.write(notice + '\n')

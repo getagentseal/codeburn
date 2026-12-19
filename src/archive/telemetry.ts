@@ -14,6 +14,7 @@ import {
 import { archivePath } from './database.js'
 import { archiveBytes } from './setting.js'
 import { freeBytes } from './space.js'
+import { trace } from './trace.js'
 
 /// How the archive answered serve requests, per local day, for the usage
 /// snapshot the client sends under its own telemetry consent. serve learns that
@@ -78,6 +79,7 @@ function update(change: (store: Store) => void): void {
     : held.day === day ? held
     : { version: 1, day, on: held.on, ...(held.mode ? { mode: held.mode } : {}), current: empty(), ...(held.day < day ? { closed: held.current } : {}) }
   change(store)
+  trace('telemetry', { day: store.day, mode: store.mode, on: store.on, current: store.current })
   const path = storePath()
   try {
     mkdirSync(dirname(path), { recursive: true })
@@ -262,6 +264,7 @@ export function noteBuildStep(step: { seconds: number; filesRead: number; filesF
       }
     }
     times.files = Math.max(0, step.filesFound - step.remaining)
+    trace('telemetry.build', { ...times })
     const path = timesPath()
     mkdirSync(dirname(path), { recursive: true })
     const temp = `${path}.${process.pid}.tmp`

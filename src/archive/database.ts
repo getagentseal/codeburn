@@ -7,6 +7,7 @@ import { getCodeburnCacheDir } from '../cache-dir.js'
 import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import { FrameReader, frameGeneration, FrameWriter } from './frame-file.js'
 import { NewerNotebookError } from './only.js'
+import { trace } from './trace.js'
 import { ARCHIVE_APPLICATION_ID, migrateV1, migrateV2, migrateV3, migrateV4, migrateV5, migrateV6, migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV13, migrateV16, migrateV18, migrateV19, migrateV20, migrateV21, migrateV22, copyNote, statusTables, SCHEMA_VERSION, schema, stepIndexes, tablesBefore, type FrameRow } from './schema.js'
 
 /// This CodeBurn's place in the order of notebook writers. Add one in every release that changes what a
@@ -35,6 +36,7 @@ function refuseNewerWriter(db: DatabaseSync, schemaName: 'main' | 'stored' = 'ma
 function stampWriter(db: DatabaseSync) {
   const stored = writerVersion(db)
   if (stored > WRITER_VERSION) throw new NewerNotebookError(stored, WRITER_VERSION)
+  if (stored < WRITER_VERSION) trace('version', { kind: 'writer-stamp', from: stored, to: WRITER_VERSION })
   if (stored < WRITER_VERSION) db.exec(`CREATE TABLE IF NOT EXISTS last_writer (id INTEGER PRIMARY KEY CHECK (id = 0), version INTEGER NOT NULL);
     INSERT OR REPLACE INTO last_writer (id, version) VALUES (0, ${WRITER_VERSION})`)
 }
@@ -164,10 +166,12 @@ export function openWriter(path: string, foreignKeys = true, waitMs = WRITER_WAI
     const version = validate(db, path)
     const created = version === 0
     if (created) {
+      trace('version', { kind: 'created', to: SCHEMA_VERSION })
       // Publish an empty snapshot first so readers can query during the first import.
       db.exec(schema)
       db.exec('COMMIT; BEGIN IMMEDIATE')
     } else {
+      if (version < SCHEMA_VERSION) trace('version', { kind: 'schema-upgrade', from: version, to: SCHEMA_VERSION })
       if (version === 1) db.exec(migrateV1)
       if (version <= 2) db.exec(migrateV2)
       if (version <= 3) db.exec(migrateV3)
@@ -208,7 +212,10 @@ export function openWriter(path: string, foreignKeys = true, waitMs = WRITER_WAI
         db.exec(migrateV21)
         db.exec(migrateV22)
       }
-      if (!hasCopyNote(db)) db.exec(copyNote)
+      if (!hasCopyNote(db)) {
+        trace('alter', { what: 'state.copy_note' })
+        db.exec(copyNote)
+      }
       db.exec(stepIndexes)
       if (Number(db.prepare('PRAGMA application_id').get()!.application_id) === 0) {
         db.exec(`PRAGMA application_id = ${ARCHIVE_APPLICATION_ID}`)
@@ -354,7 +361,10 @@ export async function withWriterLease<T>(path: string, work: () => Promise<T>): 
     // transactions and build alongside it.
     opened = openWriter(path, true, 0)
   } catch (error) {
-    if ((error as Error).message === 'Another archive build is already running') return undefined
+    if ((error as Error).message === 'Another archive build is already running') {
+      trace('lock', { state: 'busy' })
+      return undefined
+    }
     throw error
   }
   const lease: Lease = { path, db: opened.db, created: opened.created, held: true }
@@ -363,13 +373,21 @@ export async function withWriterLease<T>(path: string, work: () => Promise<T>): 
     opened.db.exec(`PRAGMA busy_timeout = ${WRITER_WAIT_MS}; COMMIT; BEGIN IMMEDIATE`)
   } catch (error) {
     endLease(lease)
-    if (isSqliteBusyError(error)) return undefined
+    if (isSqliteBusyError(error)) {
+      trace('lock', { state: 'busy' })
+      return undefined
+    }
     throw error
   }
+  const taken = performance.now()
+  trace('lock', { state: 'taken', ...opened.created ? { created: true } : {} })
   try {
     return { value: await leases.run(lease, work) }
   } finally {
+    // `lost`: another process took the lock between two of this build's transactions.
+    const lost = !lease.held
     endLease(lease)
+    trace('lock', { state: 'released', heldMs: Math.round(performance.now() - taken), ...lost ? { lost } : {} })
   }
 }
 

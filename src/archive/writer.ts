@@ -10,6 +10,7 @@ import { commitWriter, openWriter, rows } from './database.js'
 import { defaultAdapter, type ArchiveAdapter, type ArchiveTranslator, type Change } from './adapter.js'
 import { changedStatusSql, deriveStatus } from './status-derive.js'
 import { markMemory, timeAsync, timeSync } from './timings.js'
+import { trace } from './trace.js'
 import { deriveToolStatus } from './tool-status.js'
 import { derive, DiscoveryClaims, trackChanges, updateDays } from './derive.js'
 import { derivedTables, factTables, tables, type FrameInput, type FrameRow, type KnownSource, type SourceRow } from './schema.js'
@@ -346,6 +347,7 @@ export class ArchiveWriter {
     }
     // A call that no longer prices leaves the key unset, so the next step derives everything again.
     const unpriced = this.repricing ? timeSync(`finish.reprice.${this.adapter.provider}`, () => repriceCalls(this.db, this.adapter.provider, frame => this.file.lines(frame))) : 0
+    if (this.repricing) trace('reprice', { kind: 'calls', provider: this.adapter.provider, unpriced })
     const changed = this.replay || this.repricing || this.rowsWritten.frames || this.rowsWritten.sources || reordered || backfill
     const repriceStatusSums = this.repriceThrough !== undefined && !unpriced && this.adapter.provider === 'claude' && !!discoveryOrder
     if (changed || repriceStatusSums) {
@@ -366,6 +368,7 @@ export class ArchiveWriter {
         const repriced = await repriceStatus(this.db, this.rowsWritten, this.repriceThrough!, now, expired)
         this.repriceLeft = repriced.left
         this.repricedSources = repriced.checked
+        trace('reprice', { kind: 'status', provider: this.adapter.provider, checked: repriced.checked, done: repriced.left === undefined })
         if (repriced.left !== undefined) compact.set(REPRICING, { reason: REPRICING, affectedFrom: null, affectedThrough: repriced.left })
       }
       if (this.adapter.provider === 'claude' && discoveryOrder) await timeAsync('finish.statusProjection.claude', () => deriveStatus(this.db, this.rowsWritten, this.fresh, frame => this.file.lines(frame),
