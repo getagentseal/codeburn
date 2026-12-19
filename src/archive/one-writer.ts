@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { constants, setPriority } from 'node:os'
 import { dirname, join } from 'node:path'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { archivePath } from './database.js'
 import { argvSummary, trace, traceError } from './trace.js'
 
@@ -33,11 +35,33 @@ const DEBOUNCE_MS = 500
 const FULL_STEP_MS = 5 * 60_000
 /// A stored answer or claim not touched for an hour is dropped.
 const ANSWER_DROP_MS = 60 * 60_000
+const MB = 1024 * 1024
+/// The writer's heap is collected this long after its last step, then again while a pass still frees this much.
+const SETTLE_FIRST_MS = 5_000
+const SETTLE_MS = 30_000
+const SETTLE_PASSES = 4
+const SETTLE_GAIN_BYTES = 32 * MB
 const CANDIDATE_MS = 2_000
 
 const numberEnv = (name: string, fallback: number) => {
   const value = Number(process.env[name])
   return Number.isFinite(value) && value > 0 ? value : fallback
+}
+
+/// A full collection, without the process having been started with --expose-gc: the pages it frees go back to the OS
+/// only on a collection, and the writer allocates nothing between steps to cause one.
+let gc: (() => void) | null | undefined
+function collectGarbage() {
+  if (gc === undefined) {
+    try {
+      setFlagsFromString('--expose-gc')
+      gc = runInNewContext('gc') as () => void
+      setFlagsFromString('--no-expose-gc')
+    } catch {
+      gc = null
+    }
+  }
+  gc?.()
 }
 
 export function leasePath(): string {
@@ -298,6 +322,7 @@ type Scope = 'all' | Set<string>
 /// Runs the writer until its parent goes or it is told to stop. Returns `busy` when another process holds the lock.
 export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
   const { stepArchive } = await import('./only.js')
+  const { releaseArchiveSums } = await import('./status.js')
   const { withWriterLease } = await import('./database.js')
   const { loadPricing, applyPricingConfig, getPricingGenerationKey } = await import('../models.js')
   const { readConfig } = await import('../config.js')
@@ -372,6 +397,21 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
       sweepAnswers()
     }, numberEnv('CODEBURN_NOTEBOOK_WRITER_FULL_MS', FULL_STEP_MS))
     sweepAnswers()
+    // Once steps stop, what they left is collected and its pages handed back, again while each pass still frees some.
+    let settling: ReturnType<typeof setTimeout> | undefined
+    const settleMs = numberEnv('CODEBURN_NOTEBOOK_WRITER_SETTLE_MS', SETTLE_MS)
+    const settle = (pass: number, delay: number) => {
+      clearTimeout(settling)
+      settling = setTimeout(() => {
+        if (stopping || pending) return
+        const before = process.memoryUsage().rss
+        collectGarbage()
+        const { rss: after, heapTotal, heapUsed, external } = process.memoryUsage()
+        trace('writer.collect', { pass, rssMB: Math.round(after / MB), freedMB: Math.round((before - after) / MB), heapMB: Math.round(heapUsed / MB), heapTotalMB: Math.round(heapTotal / MB), externalMB: Math.round(external / MB) })
+        if (pass + 1 < SETTLE_PASSES && (pass === 0 || before - after >= SETTLE_GAIN_BYTES)) settle(pass + 1, settleMs)
+      }, delay)
+      settling.unref?.()
+    }
 
     let midnight: ReturnType<typeof setTimeout> | undefined
     const atMidnight = () => {
@@ -408,8 +448,12 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
       const committed = stamp !== before
       publish({ stamp, asOf: new Date(began).toISOString(), ...committed ? { commitAt: new Date().toISOString() } : {} })
       lastStepAt = Date.now()
-      trace('writer.step', { scope: scope === 'all' ? 'all' : [...scope].sort(), outcomes, filesRead, committed, ms: lastStepAt - began })
+      // The writer answers nothing: what a step read to check its commit is not read again before the next one.
+      releaseArchiveSums()
+      const { rss, heapUsed } = process.memoryUsage()
+      trace('writer.step', { scope: scope === 'all' ? 'all' : [...scope].sort(), outcomes, filesRead, committed, ms: lastStepAt - began, rssMB: Math.round(rss / MB), heapMB: Math.round(heapUsed / MB) })
       noteWriter('step')
+      settle(0, SETTLE_FIRST_MS)
       // Another process took the lock between two transactions: it is the writer now.
       if (outcomes.includes('busy')) stopping = true
     }
@@ -437,6 +481,7 @@ export async function runNotebookWriter(): Promise<'busy' | 'stopped'> {
       clearInterval(poll)
       clearInterval(full)
       clearTimeout(midnight)
+      clearTimeout(settling)
       watching.close()
       if (readLease()?.pid === process.pid) {
         try { unlinkSync(leasePath()) } catch { /* gone */ }

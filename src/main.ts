@@ -552,6 +552,9 @@ async function runIdentityList(): Promise<void> {
   console.log(`\n${observed}\n${attributed}\nEach call goes to the identity last observed before it; ${UNATTRIBUTED} ones came before the first observation.\n`)
 }
 
+// Per process, not per program: a listener per program built (a serve request each) would keep every program.
+let failLoud = false
+
 // Wrapped in a factory because commander option state is sticky across
 // parses: `codeburn serve` executes many requests in one process and must
 // build a FRESH program per request or one request's --period would leak
@@ -1494,7 +1497,6 @@ async function notebookPaintStart(opts: OptionValues, range: { start: Date }): P
 }
 let notebookWhole = false
 
-let failLoud = false
 /// A command whose parse the notebook cannot answer stops with one plain line, never an old-path answer.
 function failLoudlyInOnlyMode(): void {
   if (failLoud) return

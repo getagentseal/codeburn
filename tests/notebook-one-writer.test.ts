@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -15,6 +15,10 @@ afterEach(() => {
 
 const week = ['status', '--format', 'menubar-json', '--period', 'week', '--provider', 'all', '--no-timeline', '--no-optimize']
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+/// The writer idle after a 10k-log build: its live heap, and its resident set with its code (here run through tsx) and
+/// what the build's worker threads left with the allocator.
+const IDLE_HEAP_MB = 150
+const IDLE_RSS_MB = 700
 
 function run(args: string[], env: Record<string, string> = {}) {
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { env: { ...process.env, ...env } })
@@ -91,6 +95,8 @@ async function serveHelper(env: Record<string, string>) {
   }
   return { ask, close }
 }
+
+const rssMB = (pid: number) => Math.round(Number(execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).trim()) / 1024)
 
 function logs() {
   writeFileSync(file('a'), jsonl(prompt('a1', at(3, 9)), reply('a1r', 30, at(3, 10)), prompt('a2', at(0, 0, 1)), reply('a2r', 20, at(0, 0, 2))))
@@ -294,3 +300,23 @@ it('after a killed writer, a helper\'s answers carry the new writer\'s asOf, nev
   }
   await helper.close()
 }, 180_000)
+
+it('the writer drops what its steps held and hands the pages back once steps stop', async () => {
+  manyLogs(10_000)
+  const writer = await startWriter({ CODEBURN_NOTEBOOK_WRITER_INTERVAL_MS: '1000', CODEBURN_NOTEBOOK_WRITER_SETTLE_MS: '3000' })
+  for (let round = 0; round < 3; round++) {
+    const appended = Date.now()
+    appendFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'projects', 'p0', 's-0.jsonl'), jsonl({ ...reply(`x${round}`, 40, at(0, 0, 20 + round)), sessionId: 's-0' }))
+    await until('the commit', () => traced().some(line => line.ev === 'writer.step' && line.committed === true && Date.parse(String(line.t)) > appended), 20_000)
+    await answer(week, only())
+  }
+  const settled = Date.now()
+  await until('the settled collections', () => traced().filter(line => line.ev === 'writer.collect' && line.pid === writer.pid && Date.parse(String(line.t)) > settled && Number(line.pass) >= 1).length, 60_000)
+  const peak = Math.max(...traced().filter(line => line.ev === 'writer.step' && line.pid === writer.pid).map(line => Number(line.rssMB)))
+  const collected = traced().filter(line => line.ev === 'writer.collect' && line.pid === writer.pid).at(-1)!
+  const idle = rssMB(writer.pid!)
+  if (process.env.ONE_WRITER_MS_FILE) appendFileSync(process.env.ONE_WRITER_MS_FILE, JSON.stringify({ peakMB: peak, idleMB: idle, collected }) + '\n')
+  // Without a render the writer's live heap is its code and a step's leftovers; idle, its pages go back.
+  expect(Number(collected.heapMB)).toBeLessThan(IDLE_HEAP_MB)
+  expect(idle).toBeLessThan(IDLE_RSS_MB)
+}, 300_000)
