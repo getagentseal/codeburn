@@ -605,7 +605,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // reasoning per record, and label mixed sessions estimated.
   // unified-log-v1: per-request usage from logs/unified.jsonl replaces the
   // session-dir rollup for every session the log holds.
-  grok: 'authoritative-usage-v4-unified-log-v1-multiline-bash-v1',
+  // agent-host-usage-v1: per-turn usage from agent-host/sessions/<uuid>/usage.json
+  // replaces both for every session that has one, one call per model call.
+  grok: 'authoritative-usage-v4-unified-log-v1-agent-host-usage-v1-multiline-bash-v1',
   // Estimated from message text: Grok Bot's local mirror records no tokens.
   // import-guess-est-v1: synced Grok Bot rows with no dollar amount are estimated.
   grokbot: 'estimated-usage-v1-import-guess-est-v1',

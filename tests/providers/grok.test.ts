@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm } from 'fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -619,5 +619,251 @@ describe('grok provider - display names', () => {
   it('normalizes tool names', () => {
     expect(provider.toolDisplayName('run_terminal_command')).toBe('Bash')
     expect(provider.toolDisplayName('mystery_tool')).toBe('mystery_tool')
+  })
+})
+
+describe('grok provider - agent-host usage record', () => {
+  const SID_A = '019f0000-0000-7000-8000-00000000000a'
+  const SID_B = '019f0000-0000-7000-8000-00000000000b'
+
+  type UsageTurn = {
+    turnId?: string
+    endedAt?: string
+    model?: string
+    modelCalls?: number
+    input?: number
+    output?: number
+    cachedRead?: number
+    cacheCreation?: number
+    reasoning?: number
+  }
+
+  // One `turns[]` entry as the current CLI writes it. `usage.json` is what
+  // `grok usage <uuid>` prints.
+  function turnRecord(turn: UsageTurn, number: number) {
+    const inputTokens = turn.input ?? 1000
+    const outputTokens = turn.output ?? 100
+    const cachedReadTokens = turn.cachedRead ?? 0
+    const cacheCreationTokens = turn.cacheCreation ?? 0
+    const reasoningTokens = turn.reasoning ?? 0
+    const modelCalls = turn.modelCalls ?? 1
+    const model = turn.model ?? 'grok-4.7'
+    const usage = { inputTokens, outputTokens, cachedReadTokens, cacheCreationTokens, reasoningTokens, totalTokens: inputTokens + outputTokens, modelCalls }
+    return {
+      turnNumber: number,
+      endedAt: turn.endedAt ?? '2026-12-13T13:46:47.093193+00:00',
+      turnId: turn.turnId ?? `turn-${number}`,
+      ...usage,
+      turnCount: 1,
+      primaryModelId: model,
+      modelUsage: { [model]: usage },
+    }
+  }
+
+  // Mirrors the real on-disk layout:
+  // <grok-home>/agent-host/sessions/<uuid>/{usage.json, meta.json}
+  async function writeUsage(opts: {
+    uuid?: string
+    workspace?: string
+    title?: string
+    sessionModel?: string
+    turns?: UsageTurn[]
+    raw?: string
+  } = {}) {
+    const uuid = opts.uuid ?? SID_A
+    const dir = join(tmpDir, 'agent-host', 'sessions', uuid)
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'meta.json'), JSON.stringify({
+      schemaVersion: 1,
+      sessionId: uuid,
+      origin: 'host-native',
+      createdAtMs: 1797863116992,
+      updatedAtMs: 1797864118252,
+      title: opts.title ?? 'Park the spike and wait for review',
+      isArchived: false,
+      workspacePaths: [opts.workspace ?? '/Users/test/myproject'],
+    }))
+    if (opts.raw !== undefined) {
+      await writeFile(join(dir, 'usage.json'), opts.raw)
+      return { dir, uuid }
+    }
+
+    const turns = (opts.turns ?? [{ modelCalls: 2 }]).map((turn, i) => turnRecord(turn, i + 1))
+    const sum = (field: 'inputTokens' | 'outputTokens' | 'cachedReadTokens' | 'cacheCreationTokens' | 'reasoningTokens' | 'modelCalls') =>
+      turns.reduce((total, turn) => total + turn[field], 0)
+    const session = {
+      inputTokens: sum('inputTokens'),
+      outputTokens: sum('outputTokens'),
+      cachedReadTokens: sum('cachedReadTokens'),
+      cacheCreationTokens: sum('cacheCreationTokens'),
+      reasoningTokens: sum('reasoningTokens'),
+      totalTokens: sum('inputTokens') + sum('outputTokens'),
+      modelCalls: sum('modelCalls'),
+      turnCount: turns.length,
+      primaryModelId: opts.sessionModel ?? turns[0]?.primaryModelId ?? 'grok-4.7',
+      modelUsage: {},
+    }
+    await writeFile(join(dir, 'usage.json'), JSON.stringify({ sessionId: uuid, updatedAt: '2026-12-13T14:01:58.054104+00:00', session, turns }))
+    return { dir, uuid }
+  }
+
+  function inferenceDone(sid: string, ts: string, prompt: number, cached: number, completion: number, reasoning: number) {
+    return JSON.stringify({
+      ts, src: 'shell', pid: 4242, lvl: 'info', sid, msg: 'shell.turn.inference_done',
+      ctx: { loop_index: 1, model_elapsed_ms: 1000, attempts: 1, prompt_tokens: prompt, cached_prompt_tokens: cached, completion_tokens: completion, reasoning_tokens: reasoning },
+    })
+  }
+
+  async function writeLog(lines: string[]) {
+    await mkdir(join(tmpDir, 'logs'), { recursive: true })
+    await writeFile(join(tmpDir, 'logs', 'unified.jsonl'), lines.join('\n') + '\n')
+  }
+
+  function provider() {
+    return createGrokProvider(join(tmpDir, 'sessions'))
+  }
+
+  async function parseAll(seen = new Set<string>()) {
+    const calls: ParsedProviderCall[] = []
+    for (const source of await provider().discoverSessions()) {
+      for await (const call of provider().createSessionParser(source, seen).parse()) calls.push(call)
+    }
+    return calls
+  }
+
+  it('discovers one source per session that has a usage record, named by its workspace', async () => {
+    await writeUsage({ uuid: SID_A, workspace: '/Users/test/myproject' })
+    await writeUsage({ uuid: SID_B, workspace: '/Users/test/other' })
+    // A session that never made a model call has a dir but no usage.json.
+    await mkdir(join(tmpDir, 'agent-host', 'sessions', '019f0000-0000-7000-8000-00000000000c'), { recursive: true })
+
+    const sessions = await provider().discoverSessions()
+    expect(sessions.map(s => s.path)).toEqual([
+      join(tmpDir, 'agent-host', 'sessions', SID_A, 'usage.json'),
+      join(tmpDir, 'agent-host', 'sessions', SID_B, 'usage.json'),
+    ])
+    expect(sessions.map(s => s.project)).toEqual(['myproject', 'other'])
+    expect(sessions.every(s => s.provider === 'grok')).toBe(true)
+  })
+
+  it('reports the agent-host dir as a probe root', async () => {
+    expect(await provider().probeRoots!()).toEqual([
+      { path: join(tmpDir, 'sessions'), label: 'sessions' },
+      { path: join(tmpDir, 'logs', 'unified.jsonl'), label: 'unified log' },
+      { path: join(tmpDir, 'agent-host', 'sessions'), label: 'agent-host usage' },
+    ])
+  })
+
+  it('emits one call per model call, splitting the turn evenly with reasoning inside output', async () => {
+    await writeUsage({
+      title: 'Park the spike',
+      turns: [{ turnId: '7f439ca9', endedAt: '2026-12-13T13:46:47.093193+00:00', model: 'grok-4.7', modelCalls: 3, input: 3000, output: 300, cachedRead: 600, cacheCreation: 300, reasoning: 30 }],
+    })
+
+    const calls = await parseAll()
+    expect(calls).toHaveLength(3)
+    for (const call of calls) {
+      // 3000 reported input = 2100 fresh + 600 cached read + 300 cache creation.
+      expect(call).toMatchObject({
+        provider: 'grok',
+        model: 'grok-4.7',
+        inputTokens: 700,
+        cacheReadInputTokens: 200,
+        cachedInputTokens: 200,
+        cacheCreationInputTokens: 100,
+        outputTokens: 90, // 100 reported - 10 reasoning
+        reasoningTokens: 10,
+        costIsEstimated: false,
+        timestamp: '2026-12-13T13:46:47.093Z',
+        turnId: '7f439ca9',
+        sessionId: SID_A,
+        project: 'myproject',
+        projectPath: '/Users/test/myproject',
+        tools: [],
+      })
+      expect(call.outputTokens + call.reasoningTokens).toBe(100)
+      expect(call.costUSD).toBe(calculateCost('grok-4.7', 700, 100, 100, 200, 0))
+    }
+    expect(calls[0]!.userMessage).toBe('Park the spike')
+    expect(calls.slice(1).map(c => c.userMessage)).toEqual(['', ''])
+    expect(new Set(calls.map(c => c.deduplicationKey)).size).toBe(3)
+    expect(calls.every(c => c.deduplicationKey.startsWith(`grok:usage:${SID_A}:7f439ca9:`))).toBe(true)
+  })
+
+  it('puts the remainder on the last call so the parts sum to the provider total', async () => {
+    await writeUsage({ turns: [{ modelCalls: 3, input: 1000, output: 10, reasoning: 0 }] })
+
+    const calls = await parseAll()
+    expect(calls.map(c => c.inputTokens)).toEqual([333, 333, 334])
+    expect(calls.map(c => c.outputTokens)).toEqual([3, 3, 4])
+    expect(calls.reduce((sum, c) => sum + c.costUSD, 0)).toBeCloseTo(calculateCost('grok-4.7', 1000, 10, 0, 0, 0), 12)
+  })
+
+  it('reads a session from its usage record alone, skipping its session dir and its log records', async () => {
+    const sessionsCwd = join('sessions', '%2FUsers%2Ftest')
+    await writeSession({ cwdEncoded: sessionsCwd, uuid: SID_A, completedTurns: [{ promptId: 'p1', usage: authoritativeUsage() }] })
+    await writeLog([
+      inferenceDone(SID_A, '2026-12-13T13:46:18.000Z', 1000, 0, 100, 0),
+      inferenceDone(SID_A, '2026-12-13T13:46:30.000Z', 1200, 1000, 50, 0),
+      inferenceDone(SID_B, '2026-12-13T13:47:18.000Z', 2000, 500, 200, 50),
+    ])
+    await writeUsage({ uuid: SID_A, turns: [{ modelCalls: 2 }] })
+
+    const calls = await parseAll()
+    const a = calls.filter(c => c.sessionId === SID_A)
+    expect(a).toHaveLength(2)
+    expect(a.every(c => c.deduplicationKey.startsWith('grok:usage:'))).toBe(true)
+    expect(a.every(c => c.inputTokens === 500)).toBe(true)
+    // The session without a usage record is still read from the log.
+    const b = calls.filter(c => c.sessionId === SID_B)
+    expect(b).toHaveLength(1)
+    expect(b[0]!.deduplicationKey).toContain('grok:unified:')
+  })
+
+  it('skips turns without usage or without a time, and reads nothing from a malformed record', async () => {
+    await writeUsage({
+      turns: [
+        { turnId: 'empty', input: 0, output: 0 },
+        { turnId: 'undated', endedAt: 'yesterday' },
+        { turnId: 'real', modelCalls: 1 },
+      ],
+    })
+    const calls = await parseAll()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.turnId).toBe('real')
+
+    await rm(join(tmpDir, 'agent-host'), { recursive: true, force: true })
+    await writeUsage({ raw: '{"sessionId":"' + SID_A + '","turns":[' })
+    expect(await parseAll()).toEqual([])
+    await writeUsage({ raw: JSON.stringify({ sessionId: SID_A, session: { inputTokens: 5 } }) })
+    expect(await parseAll()).toEqual([])
+  })
+
+  it('falls back from the turn model to the session model, then to grok-build', async () => {
+    await writeUsage({ turns: [{}, { endedAt: '2026-12-13T13:47:47.093193+00:00' }] })
+    // Turn records carry a model by default; drop it to exercise the fallbacks.
+    const path = join(tmpDir, 'agent-host', 'sessions', SID_A, 'usage.json')
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as { session: { primaryModelId: string }; turns: Array<{ primaryModelId: string }> }
+    for (const turn of parsed.turns) delete turn.primaryModelId
+    parsed.session.primaryModelId = 'grok-4.7'
+    await writeFile(path, JSON.stringify(parsed))
+    expect((await parseAll()).map(c => c.model)).toEqual(['grok-4.7', 'grok-4.7'])
+
+    delete parsed.session.primaryModelId
+    await writeFile(path, JSON.stringify(parsed))
+    expect((await parseAll()).map(c => c.model)).toEqual(['grok-build', 'grok-build'])
+  })
+
+  it('numbers a turn without an id by its position', async () => {
+    await writeUsage({ turns: [{ turnId: '' }, {}] })
+    const calls = await parseAll()
+    expect(calls.map(c => c.turnId)).toEqual(['turn-1', 'turn-2'])
+  })
+
+  it('deduplicates across repeated parses', async () => {
+    await writeUsage({ turns: [{ modelCalls: 2 }] })
+    const seen = new Set<string>()
+    expect(await parseAll(seen)).toHaveLength(2)
+    expect(await parseAll(seen)).toHaveLength(0)
   })
 })

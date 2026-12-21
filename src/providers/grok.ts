@@ -1,4 +1,5 @@
 import { readdir, stat } from 'fs/promises'
+import type { Dirent } from 'fs'
 import { basename, dirname, join } from 'path'
 import { homedir } from 'os'
 
@@ -28,6 +29,17 @@ import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderC
 // with records there is read from the log, one call per request so the
 // long-context tier applies per request; its session dir is then skipped. Session
 // dirs only count for sessions the log no longer holds (rotated or truncated).
+//
+// The current CLI keeps its durable usage record per session at
+// <grok-home>/agent-host/sessions/<uuid>/usage.json (`grok usage <uuid>` prints
+// it): `session` totals plus one `turns[]` entry per completed turn with the
+// provider-recorded token counts, the model that served the turn and its
+// `modelCalls` count. A session that has one is read from it alone, one call per
+// model call, so the call count is the provider's own and a long-context tier is
+// chosen by the average prompt of a turn rather than by the session total. Its
+// session dir and its unified-log records are then skipped: the three stores are
+// alternatives, never summed. The file carries no tool or prompt text, so tools
+// stay empty for these sessions.
 
 const toolNameMap: Record<string, string> = {
   bash: 'Bash',
@@ -52,6 +64,26 @@ const toolNameMap: Record<string, string> = {
 function defaultSessionsDir(): string {
   const home = process.env['GROK_HOME'] ?? join(homedir(), '.grok')
   return join(home, 'sessions')
+}
+
+function agentHostSessionsDir(sessionsDir: string): string {
+  return join(dirname(sessionsDir), 'agent-host', 'sessions')
+}
+
+// `usage.json` lives beside `meta.json`, which carries the session title and
+// the workspace it ran in; neither is in the usage record itself.
+type GrokMeta = {
+  sessionId?: unknown
+  title?: unknown
+  workspacePaths?: unknown
+}
+
+type GrokUsageTurn = {
+  turnId: string
+  timestamp: string
+  model: string
+  usage: GrokUsageValues
+  modelCalls: number
 }
 
 type GrokSummary = {
@@ -377,6 +409,178 @@ function hasPositiveTotals(totals: GrokTokenTotals): boolean {
     || totals.reasoning > 0
 }
 
+// usage.json: each `turns[]` entry carries the top-level fields of a
+// `turn_completed` record plus `turnId`, `endedAt`, `primaryModelId` and
+// `modelCalls`. A turn is accounted from those top-level fields at the turn's
+// model, the way a session is; its `modelUsage` only repeats them (one model per
+// turn in every file the current CLI has written).
+function parseUsageFile(raw: string | null): GrokUsageTurn[] | null {
+  if (raw === null) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed['turns'])) return null
+
+  const session = isRecord(parsed['session']) ? parsed['session'] : null
+  const sessionModel = session?.['primaryModelId']
+  const turns: GrokUsageTurn[] = []
+  parsed['turns'].forEach((entry: unknown, index: number) => {
+    if (!isRecord(entry)) return
+    const usage = parseAuthoritativeUsage(entry)
+    // A turn that cannot be placed in time cannot be reported by period.
+    const timestamp = isoTimestamp(entry['endedAt'])
+    if (!usage || !hasPositiveTopLevelUsage(usage) || !timestamp) return
+    const recordedTurnId = entry['turnId']
+    const recordedModel = entry['primaryModelId']
+    turns.push({
+      // Turns are appended, so the position stands in for a missing id.
+      turnId: typeof recordedTurnId === 'string' && recordedTurnId ? recordedTurnId : `turn-${index + 1}`,
+      timestamp,
+      model: typeof recordedModel === 'string' && recordedModel
+        ? recordedModel
+        : typeof sessionModel === 'string' && sessionModel ? sessionModel : 'grok-build',
+      usage: {
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        cacheReadTokens: usage.cacheReadTokens,
+        cacheCreationTokens: usage.cacheCreationTokens,
+        reasoningTokens: usage.reasoningTokens,
+      },
+      // Tokens without a usable call count are one call.
+      modelCalls: readModelCalls(entry),
+    })
+  })
+  return turns
+}
+
+function isoTimestamp(value: unknown): string {
+  if (typeof value !== 'string' || !value) return ''
+  const milliseconds = Date.parse(value)
+  return Number.isNaN(milliseconds) ? '' : new Date(milliseconds).toISOString()
+}
+
+function readModelCalls(record: Record<string, unknown>): number {
+  const calls = finiteNonNegative(record['modelCalls'])
+  return calls === undefined || calls < 1 ? 1 : Math.floor(calls)
+}
+
+// The per-call split of a turn is not recorded. An even split is close, since
+// every call of a turn re-sends nearly the same context; the remainder goes to
+// the last call so the parts sum back to the provider's total exactly.
+function shareOf(total: number, parts: number, index: number): number {
+  if (parts <= 1) return total
+  const base = Math.floor(total / parts)
+  return index === parts - 1 ? total - base * (parts - 1) : base
+}
+
+function firstWorkspacePath(meta: GrokMeta | null): string | undefined {
+  const paths = meta?.workspacePaths
+  const first = Array.isArray(paths) ? paths[0] : undefined
+  return typeof first === 'string' && first ? first : undefined
+}
+
+async function readUsageMeta(usagePath: string): Promise<{ sessionId: string; title: string; workspace: string | undefined }> {
+  const dir = dirname(usagePath)
+  const meta = await readJson<GrokMeta>(join(dir, 'meta.json'))
+  return {
+    sessionId: basename(dir),
+    title: typeof meta?.title === 'string' ? meta.title : '',
+    workspace: firstWorkspacePath(meta),
+  }
+}
+
+async function usageFileFor(agentHostDir: string, sessionId: string): Promise<string | null> {
+  const path = join(agentHostDir, sessionId, 'usage.json')
+  return (await stat(path).catch(() => null))?.isFile() ? path : null
+}
+
+async function discoverUsageSessions(agentHostDir: string): Promise<SessionSource[]> {
+  let entries: Dirent[]
+  try {
+    entries = await readdir(agentHostDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  // A session with no model call never gets a usage record; the stat keeps it
+  // out of the sources without reading anything.
+  const sources = await mapWithConcurrency(entries, FS_SCAN_CONCURRENCY, async (entry): Promise<SessionSource | null> => {
+    if (!entry.isDirectory()) return null
+    const usagePath = join(agentHostDir, entry.name, 'usage.json')
+    if (!(await stat(usagePath).catch(() => null))?.isFile()) return null
+    const { workspace } = await readUsageMeta(usagePath)
+    return { path: usagePath, project: workspace ? basename(workspace) : 'grok', provider: 'grok' }
+  })
+  return sources.filter((source): source is SessionSource => source !== null)
+}
+
+// One call per model call of each completed turn. `addUsageToTotals` applies the
+// same cache-exclusive input decomposition and per-record reasoning clamp as the
+// session-dir path, so the two agree on what a record's fields mean.
+function createUsageParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
+  return {
+    async *parse(): AsyncGenerator<ParsedProviderCall> {
+      const turns = parseUsageFile(await readSessionFile(source.path))
+      if (!turns) return
+      const { sessionId, title, workspace } = await readUsageMeta(source.path)
+      let first = true
+
+      for (const turn of turns) {
+        const totals = emptyTokenTotals()
+        addUsageToTotals(totals, turn.usage)
+        if (!hasPositiveTotals(totals)) continue
+
+        for (let index = 0; index < turn.modelCalls; index++) {
+          const deduplicationKey = `grok:usage:${sessionId}:${turn.turnId}:${index}`
+          if (seenKeys.has(deduplicationKey)) continue
+          seenKeys.add(deduplicationKey)
+
+          const part = (total: number) => shareOf(total, turn.modelCalls, index)
+          const inputTokens = part(totals.input)
+          const cacheReadInputTokens = part(totals.cacheRead)
+          const cacheCreationInputTokens = part(totals.cacheCreation)
+          // Reasoning is reported inside output; the repo contract wants the
+          // two split (see the session-dir path). The full output is priced
+          // once, which is what the downstream `output + reasoning` recompute
+          // reproduces.
+          const reportedOutput = part(totals.output)
+          const reasoningTokens = part(totals.reasoning)
+          const outputTokens = reportedOutput - reasoningTokens
+
+          yield {
+            provider: source.provider,
+            model: turn.model,
+            inputTokens,
+            outputTokens,
+            cacheCreationInputTokens,
+            cacheReadInputTokens,
+            cachedInputTokens: cacheReadInputTokens,
+            reasoningTokens,
+            webSearchRequests: 0,
+            costUSD: calculateCost(turn.model, inputTokens, reportedOutput, cacheCreationInputTokens, cacheReadInputTokens, 0),
+            costIsEstimated: false,
+            tools: [],
+            bashCommands: [],
+            subagentTypes: [],
+            timestamp: turn.timestamp,
+            speed: 'standard',
+            deduplicationKey,
+            turnId: turn.turnId,
+            // The title names the session, so it rides on its first call only.
+            userMessage: first ? title : '',
+            sessionId,
+            project: workspace ? basename(workspace) : source.project,
+            projectPath: workspace,
+          }
+          first = false
+        }
+      }
+    },
+  }
+}
+
 function createParser(source: SessionSource, seenKeys: Set<string>, unifiedLogPath: string): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
@@ -523,14 +727,17 @@ async function readSessionDirInfo(dir: string | undefined) {
   }
 }
 
-function createUnifiedLogParser(source: SessionSource, seenKeys: Set<string>, sessionsDir: string): SessionParser {
+function createUnifiedLogParser(source: SessionSource, seenKeys: Set<string>, sessionsDir: string, agentHostDir: string): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
       const models = new Map<string, string>()
       const pidModels = new Map<unknown, string>()
       const cwds = new Map<string, string>()
-      const sessionDirs = new Map((await discoverSessions(sessionsDir)).map(s => [basename(dirname(s.path)), dirname(s.path)]))
+      const sessionDirs = new Map((await discoverSessions(sessionsDir, agentHostDir)).map(s => [basename(dirname(s.path)), dirname(s.path)]))
       const dirInfo = new Map<string, Awaited<ReturnType<typeof readSessionDirInfo>>>()
+      // Checked once per parse: the usage record of a session appears when its
+      // first turn completes, which is well before the log is read again.
+      const usageCovered = new Map<string, boolean>()
 
       for await (const line of readSessionLines(source.path)) {
         let record: UnifiedLogLine
@@ -560,6 +767,14 @@ function createUnifiedLogParser(source: SessionSource, seenKeys: Set<string>, se
         }
         const usage = inferenceUsage(record)
         if (!usage) continue
+        // The session's usage record wins over the log, as the log wins over
+        // the session dir.
+        let covered = usageCovered.get(sid)
+        if (covered === undefined) {
+          covered = (await usageFileFor(agentHostDir, sid)) !== null
+          usageCovered.set(sid, covered)
+        }
+        if (covered) continue
         const { prompt, cached, completion, reasoning } = usage
 
         const deduplicationKey = `grok:unified:${sid}:${usage.ts}:${String(ctx['loop_index'] ?? 1)}`
@@ -603,7 +818,10 @@ function createUnifiedLogParser(source: SessionSource, seenKeys: Set<string>, se
   }
 }
 
-async function discoverSessions(sessionsDir: string): Promise<SessionSource[]> {
+// Session dirs that have a usage record are left out here, so a session is
+// never a source twice; the log outranks what remains, which createParser
+// checks when the dir is parsed.
+async function discoverSessions(sessionsDir: string, agentHostDir: string): Promise<SessionSource[]> {
   const sources: SessionSource[] = []
 
   let cwdDirs: string[]
@@ -630,6 +848,8 @@ async function discoverSessions(sessionsDir: string): Promise<SessionSource[]> {
     if (!sessionStat?.isDirectory()) return null
     const summary = await readJson<GrokSummary>(join(sessionPath, 'summary.json'))
     if (!summary) return null
+    // A session with a usage record is read from it alone.
+    if ((await usageFileFor(agentHostDir, summary.info?.id ?? basename(sessionPath))) !== null) return null
     const cwd = summary.info?.cwd ?? safeDecode(cwdName)
     return { path: join(sessionPath, 'updates.jsonl'), project: basename(cwd), provider: 'grok' } as SessionSource
   })
@@ -642,13 +862,18 @@ async function discoverSessions(sessionsDir: string): Promise<SessionSource[]> {
 export function createGrokProvider(sessionsDir?: string): Provider {
   const dir = sessionsDir ?? defaultSessionsDir()
   const unifiedLogPath = join(dirname(dir), 'logs', 'unified.jsonl')
+  const agentHostDir = agentHostSessionsDir(dir)
 
   return {
     name: 'grok',
     displayName: 'Grok Build',
 
     async probeRoots(): Promise<ProbeRoot[]> {
-      return [{ path: dir, label: 'sessions' }, { path: unifiedLogPath, label: 'unified log' }]
+      return [
+        { path: dir, label: 'sessions' },
+        { path: unifiedLogPath, label: 'unified log' },
+        { path: agentHostDir, label: 'agent-host usage' },
+      ]
     },
 
     modelDisplayName(model: string): string {
@@ -661,15 +886,17 @@ export function createGrokProvider(sessionsDir?: string): Provider {
     },
 
     async discoverSessions(): Promise<SessionSource[]> {
-      const sources = await discoverSessions(dir)
+      const sources = await discoverSessions(dir, agentHostDir)
       if (await stat(unifiedLogPath).catch(() => null)) {
         sources.push({ path: unifiedLogPath, project: 'grok', provider: 'grok' })
       }
+      sources.push(...await discoverUsageSessions(agentHostDir))
       return sources
     },
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
-      if (source.path === unifiedLogPath) return createUnifiedLogParser(source, seenKeys, dir)
+      if (source.path === unifiedLogPath) return createUnifiedLogParser(source, seenKeys, dir, agentHostDir)
+      if (dirname(dirname(source.path)) === agentHostDir) return createUsageParser(source, seenKeys)
       return createParser(source, seenKeys, unifiedLogPath)
     },
   }
