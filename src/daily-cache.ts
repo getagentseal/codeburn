@@ -495,7 +495,13 @@ import type { DateRange, ProjectSummary } from './types.js'
 // Astra) and a model whose rate moved are costed at the new list. Only cost
 // moves; call counts are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
 // entry is needed.
-export const DAILY_CACHE_VERSION = 103
+// v104: a Kimi Code usage record whose alias no llm.request names takes its
+// model from the kimi-code/<id> alias, and the bare k3.1-pro ids price. Calls
+// on such wires were saved as `kimicode-unknown` at $0, so a settled day
+// holding them understates its Kimi Code cost; the day is re-derived. Only the
+// model row, the cost and the estimated share move; call counts are unchanged,
+// so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 104
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
