@@ -495,7 +495,13 @@ import type { DateRange, ProjectSummary } from './types.js'
 // Astra) and a model whose rate moved are costed at the new list. Only cost
 // moves; call counts are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
 // entry is needed.
-export const DAILY_CACHE_VERSION = 103
+// v104: Grok Build usage is read from the current CLI's per-session record
+// (agent-host/sessions/<uuid>/usage.json), one call per model call. A build
+// before this saw no usage at all for those sessions, so a settled day holding
+// one reports no Grok tokens, calls or cost; the day is re-derived from the
+// record. Calls only rise there, from zero or from one call per session dir to
+// one per model call, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 104
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
