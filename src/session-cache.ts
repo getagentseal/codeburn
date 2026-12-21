@@ -735,7 +735,10 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // on that folder instead of a path decoded from the wd_ directory name.
   // tool-sequence-v1: calls carry each tool call's path and shell command, so
   // optimize sees commits/PRs and retries per file. Costs are unchanged.
-  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-multiline-bash-v1',
+  // usage-record-model-v1: a usage.record's own `kimi-code/<id>` alias names
+  // the call when the wire holds no llm.request for it, so those calls carry a
+  // priced model instead of `kimicode-unknown`.
+  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-usage-record-model-v1-multiline-bash-v1',
   // subagent-session-id-v1: subagent wire logs take `<session>/<subagent>` as
   // their session id, so cached subagents merged across sessions re-parse.
   kimi: 'subagent-session-id-v1-multiline-bash-v1',

@@ -47,7 +47,7 @@ Token fields map as follows:
 | `inputCacheRead` | cache read and cached input |
 | `inputCacheCreation` | cache write |
 
-`usage.record.model` is only the configured alias. The parser resolves that alias through observed `llm.request` events to obtain the real model ID used for pricing and reports, falling back to the nearest preceding request when the alias is empty or unknown. Kimi Code records no cost, so CodeBurn computes it from the four token categories with `calculateCost` and marks it estimated.
+`usage.record.model` is only the configured alias. The parser resolves that alias through observed `llm.request` events to obtain the real model ID used for pricing and reports, falling back to the nearest preceding request when the alias is empty or unknown. The current CLI writes an `llm.request` for only some sessions. It spells an alias `kimi-code/<model-id>` in `profile.bind`, `llm.request.modelAlias` and `usage.record.model` alike, so an alias in that namespace with no request resolves to the id after the prefix (`kimi-code/k3.1-pro` is `k3.1-pro`, priced through the `kimi-k3.1-pro` alias in `src/models.ts`). An alias outside the namespace stays `kimicode-unknown` without a request: it may be a name the user chose. Kimi Code records no cost, so CodeBurn computes it from the four token categories with `calculateCost` and marks it estimated.
 
 Malformed JSONL lines are skipped independently. A failed session containing retrying `llm.request` events but no `usage.record` events emits no calls and therefore contributes zero usage. Retry `attempt` values are not interpreted.
 
