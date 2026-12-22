@@ -23,7 +23,7 @@
 import type { ClassifiedTurn, ProjectSummary, TaskCategory } from './types.js'
 import { CATEGORY_LABELS } from './types.js'
 import { isBehavioralCall } from './behavioral-weight.js'
-import { callBillableOutputTokens, inferSessionProvider } from './session-output.js'
+import { callBillableOutputTokens, sessionTool } from './session-output.js'
 import { isExpectedFreeModel, modelRowKey } from './models.js'
 import { aggregateModelStats, findModelStat, type ModelStats } from './compare-stats.js'
 import { spendProjectIdentity } from './spend-flow.js'
@@ -186,7 +186,7 @@ export function extractCohortObservations(
         const acc = cohortFor(model)
         acc.push({
           sessionId: session.sessionId,
-          provider: inferSessionProvider(session),
+          provider: sessionTool(session),
           project: session.project || project.project,
           timestamp: turn.timestamp,
           category: turn.category,

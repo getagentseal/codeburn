@@ -7,7 +7,6 @@ import copilotLight from '../assets/providers/copilot-light.svg'
 import crush from '../assets/providers/crush.png'
 import cursorDark from '../assets/providers/cursor-dark.svg'
 import cursorLight from '../assets/providers/cursor-light.svg'
-import cursorAgent from '../assets/providers/cursor-agent.jpg'
 import devin from '../assets/providers/devin.png'
 import droid from '../assets/providers/droid.png'
 import forge from '../assets/providers/forge.png'
@@ -38,7 +37,7 @@ import zerostack from '../assets/providers/zerostack.png'
 
 /* Keys are CLI provider ids (`src/providers`, `allProviderNames()`), not brand
    names: `kimicode` and `cline-cli` ship the same artwork as the sibling id they
-   are a flavour of. Codebuff, DeepSeek Harness, LingTai TUI, OMP, Open Design,
+   are a flavour of, and Grok Build kept the logo it had as Cursor. Codebuff, DeepSeek Harness, LingTai TUI, OMP, Open Design,
    OpenClaude and Quick Desktop have no artwork yet and fall back to the initial. */
 const SINGLE_LOGOS: Record<string, string> = {
   antigravity,
@@ -47,7 +46,6 @@ const SINGLE_LOGOS: Record<string, string> = {
   'cline-cli': cline,
   codewhale,
   crush,
-  'cursor-agent': cursorAgent,
   devin,
   droid,
   forge,
@@ -74,7 +72,8 @@ const THEMED_LOGOS: Record<string, { light: string; dark: string }> = {
   codex: { light: openaiLight, dark: openaiDark },
   copilot: { light: copilotLight, dark: copilotDark },
   cursor: { light: cursorLight, dark: cursorDark },
-  grok: { light: grokLight, dark: grokDark },
+  'cursor-agent': { light: cursorLight, dark: cursorDark },
+  grok: { light: cursorLight, dark: cursorDark },
   grokbot: { light: grokLight, dark: grokDark },
   opencode: { light: opencodeLight, dark: opencodeDark },
   qwen: { light: qwenLight, dark: qwenDark },

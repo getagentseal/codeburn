@@ -1,0 +1,244 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
+import { basename, join } from 'path'
+
+const reads: Array<{ file: string; start: number }> = []
+vi.mock('../src/fs-utils.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/fs-utils.js')>()
+  return {
+    ...actual,
+    readSessionLines: (filePath: string, skip?: unknown, options?: { startByteOffset?: number }) => {
+      reads.push({ file: basename(filePath), start: options?.startByteOffset ?? 0 })
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return (actual.readSessionLines as any)(filePath, skip, options)
+    },
+  }
+})
+
+import { buildOptimizeJsonReport, detectSessionOutliers, findContextBloatCandidates, findLowWorthCandidates } from '../src/optimize.js'
+import { clearSessionCache, parseAllSessions } from '../src/parser.js'
+import { clearLoadCacheMemo, clearShardMemo } from '../src/session-cache.js'
+import type { DateRange, ProjectSummary } from '../src/types.js'
+
+const ENV = ['CLAUDE_CONFIG_DIR', 'CODEBURN_CACHE_DIR', 'CODEBURN_DESKTOP_SESSIONS_DIR', 'CODEBURN_PARSE_WORKERS', 'CODEBURN_PARSE_BURST_MS']
+const SONNET = 'claude-sonnet-4-5'
+const HAIKU = 'claude-haiku-4-5-20251001'
+const WIDE: DateRange = { start: new Date('2026-01-01T00:00:00Z'), end: new Date('2026-12-31T23:59:59Z') }
+const JULY: DateRange = { start: new Date('2026-07-01T00:00:00Z'), end: new Date('2026-07-31T23:59:59Z') }
+
+let root: string
+let dir: string
+let savedEnv: Array<[string, string | undefined]>
+
+beforeEach(async () => {
+  savedEnv = ENV.map(key => [key, process.env[key]])
+  root = await mkdtemp(join(tmpdir(), 'claude-ownership-'))
+  dir = join(root, 'claude', 'projects', 'p')
+  await mkdir(dir, { recursive: true })
+  process.env['CLAUDE_CONFIG_DIR'] = join(root, 'claude')
+  process.env['CODEBURN_CACHE_DIR'] = join(root, 'cache')
+  process.env['CODEBURN_DESKTOP_SESSIONS_DIR'] = join(root, 'desktop')
+  process.env['CODEBURN_PARSE_BURST_MS'] = '0'
+  delete process.env['CODEBURN_PARSE_WORKERS']
+})
+
+afterEach(async () => {
+  startFromDisk()
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  await rm(root, { recursive: true, force: true })
+})
+
+// What a new process starts with. clearSessionCache alone leaves the loaded
+// cache in memory, where files outside the range are still visible.
+function startFromDisk(): void {
+  clearSessionCache()
+  clearLoadCacheMemo()
+  clearShardMemo()
+}
+
+const row = (entry: Record<string, unknown>) => JSON.stringify({ sessionId: 's', cwd: '/tmp/p', ...entry }) + '\n'
+const prompt = (timestamp: string, text: string) => row({ type: 'user', timestamp, message: { role: 'user', content: text } })
+const queued = (timestamp: string, text: string) =>
+  row({ type: 'attachment', timestamp, attachment: { type: 'queued_command', commandMode: 'prompt', prompt: text } })
+const reply = (id: string, timestamp: string, output = 10, usage: Record<string, unknown> = {}) => row({
+  type: 'assistant', timestamp,
+  message: { id, type: 'message', role: 'assistant', model: SONNET, content: [], usage: { input_tokens: 100, output_tokens: output, ...usage } },
+})
+const prLink = (timestamp: string, n: number) => row({ type: 'pr-link', timestamp, prUrl: `https://github.com/o/r/pull/${n}` })
+const savedTotal = (sessionId: string, models: Record<string, [input: number, output: number]>) => row({
+  type: 'cost-state', sessionId, startTime: 1,
+  modelUsage: Object.fromEntries(Object.entries(models).map(([model, [inputTokens, outputTokens]]) => [model, { inputTokens, outputTokens }])),
+})
+
+const write = (name: string, ...rows: string[]) => writeFile(join(dir, `${name}.jsonl`), rows.join(''))
+const append = (name: string, ...rows: string[]) => appendFile(join(dir, `${name}.jsonl`), rows.join(''))
+
+async function load(range?: DateRange): Promise<ProjectSummary[]> {
+  startFromDisk()
+  reads.length = 0
+  return parseAllSessions(range, 'claude')
+}
+
+async function loadFresh(): Promise<ProjectSummary[]> {
+  const cache = process.env['CODEBURN_CACHE_DIR']
+  process.env['CODEBURN_CACHE_DIR'] = join(root, 'cache-fresh')
+  try {
+    return await load()
+  } finally {
+    process.env['CODEBURN_CACHE_DIR'] = cache
+    await rm(join(root, 'cache-fresh'), { recursive: true, force: true })
+  }
+}
+
+const turnsOf = (projects: ProjectSummary[]) => projects.flatMap(p => p.sessions).flatMap(s => s.turns)
+const calls = (projects: ProjectSummary[]) => turnsOf(projects)
+  .flatMap(t => t.assistantCalls.map(c => `${c.deduplicationKey}=${c.usage.outputTokens}`)).sort()
+const prompts = (projects: ProjectSummary[]) => turnsOf(projects)
+  .map(t => [t.userMessage, t.assistantCalls.map(c => c.deduplicationKey).join('+'), ...(t.prRefs ?? []).map(url => url.split('/').at(-1))])
+
+// Files are read in name order here, so each case runs with both.
+const ORDERS = [['1-first', '2-second'], ['2-second', '1-first']] as const
+const WORKERS = ['0', '2'] as const
+const VARIANTS = ORDERS.flatMap(([older, newer]) => WORKERS.map(workers => ({ older, newer, workers })))
+
+describe.each(VARIANTS)('a message two files hold counts once ($older older, $newer newer, $workers workers)', ({ older, newer, workers }) => {
+  beforeEach(() => { process.env['CODEBURN_PARSE_WORKERS'] = workers })
+
+  const M1 = reply('m1', '2026-05-01T10:00:01Z')
+  const START = [prompt('2026-05-01T10:00:00Z', 'one'), M1]
+
+  it('when a session grows in the refresh that first sees its fork', async () => {
+    await write(older, ...START)
+    await load()
+    await append(older, prompt('2026-05-01T11:00:00Z', 'two'), reply('m2', '2026-05-01T11:00:01Z'))
+    await write(newer, ...START, prompt('2026-05-01T11:30:00Z', 'fork'), reply('f1', '2026-05-01T11:30:01Z'))
+
+    expect(calls(await load())).toEqual(['f1=10', 'm1=10', 'm2=10'])
+    expect(calls(await load())).toEqual(['f1=10', 'm1=10', 'm2=10'])
+  })
+
+  it('when that growth makes the session be read in full', async () => {
+    const advisor = { iterations: [{ type: 'advisor_message', model: SONNET, input_tokens: 5, output_tokens: 7 }] }
+    const start = (output: number) => [prompt('2026-05-01T10:00:00Z', 'one'), reply('m1', '2026-05-01T10:00:01Z', output, advisor)]
+    const total = (output: number) => savedTotal(older, { [SONNET]: [105, output + 7], [HAIKU]: [900, 9] })
+    const as = (sessionId: string, rows: string[]) => rows.map(r => JSON.stringify({ ...JSON.parse(r), sessionId }) + '\n')
+    await write(older, ...as(older, start(10)), total(10))
+    expect(calls(await load())).toHaveLength(3)
+    await append(older, ...as(older, start(40).slice(1)), total(40))
+    await write(newer, ...as(newer, start(10)), prompt('2026-05-01T11:30:00Z', 'fork'), reply('f1', '2026-05-01T11:30:01Z'))
+
+    const after = calls(await load())
+    expect(after).toEqual([expect.stringMatching(/^claude-background:.*=9$/), 'f1=10', 'm1:advisor:0=7', 'm1=40'])
+    expect(calls(await load())).toEqual(after)
+  })
+
+  const X = [prompt('2026-05-01T10:00:00Z', 'may'), reply('x', '2026-05-01T10:00:01Z')]
+  it.each([
+    ['a second row of its last message', () => reply('n', '2026-07-10T10:00:02Z', 40)],
+    ['a saved running total', () => savedTotal(newer, { [SONNET]: [100, 10] })],
+  ])('when a resumed session gets %s while the older one is outside the range', async (_what, tail) => {
+    await write(older, ...X)
+    await load(WIDE)
+    await write(newer, ...X, prompt('2026-07-10T10:00:00Z', 'july'), reply('n', '2026-07-10T10:00:01Z'))
+    expect(calls(await load(JULY))).toEqual(['n=10'])
+    await append(newer, tail())
+    const july = calls(await load(JULY))
+    expect(july).toEqual([expect.stringMatching(/^n=/)])
+    expect(calls(await load(WIDE))).toEqual([...july, 'x=10'])
+  })
+
+  it('when the older one cannot be parsed any more after it grew', async () => {
+    const broken = (id: string, timestamp: string) => row({
+      type: 'assistant', timestamp,
+      message: { id, type: 'message', role: 'assistant', model: SONNET, content: [{ type: 'tool_use', id: 't' }], usage: { input_tokens: 1, output_tokens: 1 } },
+    })
+    await write(older, ...START, prompt('2026-05-01T10:30:00Z', 'two'), reply('m2', '2026-05-01T10:30:01Z'))
+    await load()
+    await append(older, broken('z', '2026-05-01T11:00:01Z'))
+    await write(newer, ...START, prompt('2026-05-01T11:30:00Z', 'fork'), reply('f1', '2026-05-01T11:30:01Z'))
+    expect(calls(await load())).toEqual(['f1=10', 'm1=10', 'm2=10'])
+    await append(older, reply('m2', '2026-05-01T10:30:02Z', 40))
+    expect(calls(await load())).toEqual(['f1=10', 'm1=10', 'm2=10'])
+  })
+
+  it('and usage only the older one has stays when the fork holds all its messages', async () => {
+    const as = (sessionId: string, rows: string[]) => rows.map(r => JSON.stringify({ ...JSON.parse(r), sessionId }) + '\n')
+    await write(older, ...as(older, START), savedTotal(older, { [SONNET]: [100, 10], [HAIKU]: [900, 9] }))
+    await write(newer, ...as(newer, START), prompt('2026-05-01T11:30:00Z', 'fork'), reply('f1', '2026-05-01T11:30:01Z'))
+    expect(calls(await load())).toEqual([expect.stringMatching(/^claude-background:.*=9$/), 'f1=10', 'm1=10'])
+  })
+
+  it('and optimize does not judge a session left with only background usage', async () => {
+    const as = (sessionId: string, rows: string[]) => rows.map(r => JSON.stringify({ ...JSON.parse(r), sessionId }) + '\n')
+    await write(older, ...as(older, START), savedTotal(older, { [SONNET]: [100, 10], [HAIKU]: [4_000_000, 9] }))
+    await write(newer, ...as(newer, START))
+    for (const n of [1, 2, 3, 4, 5, 6]) await write(`peer-${n}`, ...as(`peer-${n}`, [prompt(`2026-05-01T12:0${n}:00Z`, 'hi'), reply(`p${n}`, `2026-05-01T12:0${n}:01Z`)]))
+    const projects = await load()
+    const costly = projects.flatMap(p => p.sessions).filter(s => s.totalCostUSD > 3)
+    // The first file read owns the message, so the older one keeps it only when read first.
+    const judged = older === '1-first' ? 1 : 0
+    expect(costly.map(s => s.apiCalls)).toEqual([judged])
+    expect(findLowWorthCandidates(projects)).toHaveLength(judged)
+    expect(findContextBloatCandidates(projects)).toHaveLength(judged)
+    expect(detectSessionOutliers(projects) === null).toBe(judged === 0)
+    const report = buildOptimizeJsonReport(projects, '', { findings: [], costRate: 0, healthScore: 100, healthGrade: 'A', modelRecommendations: [] })
+    expect(report.summary.sessions).toBe(projects.flatMap(p => p.sessions).length)
+  })
+
+  it('when the older one is outside the range and only its saved entry is left', async () => {
+    await write(older, ...X, prLink('2026-05-01T10:00:02Z', 3))
+    await load(WIDE)
+    await rm(join(dir, `${older}.jsonl`))
+    await write(newer, ...X, prompt('2026-07-10T10:00:00Z', 'july'), reply('n', '2026-07-10T10:00:01Z'))
+    expect(calls(await load(JULY))).toEqual(['n=10'])
+    expect(calls(await load(WIDE))).toEqual(['n=10', 'x=10'])
+  })
+})
+
+describe('a refresh between a prompt and its reply', () => {
+  const FIRST = [prompt('2026-05-01T10:00:00Z', 'first'), reply('m1', '2026-05-01T10:00:01Z')]
+
+  it.each([
+    ['typed', prompt],
+    ['queued', queued],
+  ])('keeps a %s prompt and its PR links', async (_kind, ask) => {
+    await write('1', ...FIRST, ask('2026-05-01T10:05:00Z', 'second https://github.com/o/r/pull/7'), prLink('2026-05-01T10:05:01Z', 8))
+    expect(prompts(await load())).toEqual([['first', 'm1']])
+    await append('1', reply('m2', '2026-05-01T10:05:02Z'))
+
+    const grown = await load()
+    expect(prompts(grown)).toEqual([['first', 'm1'], ['second https://github.com/o/r/pull/7', 'm2', '7', '8']])
+    expect(grown).toEqual(await loadFresh())
+  })
+
+  it('reads only the new rows each time', async () => {
+    const start = [...FIRST, prompt('2026-05-01T10:05:00Z', 'second')].join('')
+    const note = row({ type: 'system', timestamp: '2026-05-01T10:05:01Z' })
+    const answer = reply('m2', '2026-05-01T10:05:02Z')
+    await write('1', start)
+    await load()
+    await append('1', note)
+    await load()
+    expect(reads).toEqual([{ file: '1.jsonl', start: start.length }])
+    await append('1', answer)
+    expect(prompts(await load())).toEqual([['first', 'm1'], ['second', 'm2']])
+    expect(reads).toEqual([{ file: '1.jsonl', start: start.length + note.length }])
+    await append('1', reply('m3', '2026-05-01T10:05:03Z'))
+    expect(prompts(await load())).toEqual([['first', 'm1'], ['second', 'm2+m3']])
+    expect(reads).toEqual([{ file: '1.jsonl', start: start.length + note.length + answer.length }])
+  })
+
+  it.each(ORDERS)('keeps the prompt when its first reply is counted in a fork (%s, fork %s)', async (older, newer) => {
+    await write(older, ...FIRST, prompt('2026-05-01T10:05:00Z', 'second'), reply('m2', '2026-05-01T10:05:01Z'))
+    await write(newer, ...FIRST, prompt('2026-05-01T10:05:00Z', 'second'), reply('m2', '2026-05-01T10:05:01Z'))
+    await load()
+    await append(older, reply('m3', '2026-05-01T10:05:03Z'))
+    const grown = await load()
+    expect(prompts(grown).filter(([, ids]) => ids!.includes('m3')).map(([text]) => text)).toEqual(['second'])
+    expect(calls(grown)).toEqual(['m1=10', 'm2=10', 'm3=10'])
+  })
+})

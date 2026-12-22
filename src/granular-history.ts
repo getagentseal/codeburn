@@ -1,5 +1,6 @@
 import stripAnsi from 'strip-ansi'
 
+import { toolOf } from './tools.js'
 import type { DateRange, ProjectSummary } from './types.js'
 
 const FIFTEEN_MINUTES = 15
@@ -383,7 +384,8 @@ export function buildGranularHistory(
           // Session ids are usually globally unique, but a few providers scope
           // them to a workspace. Include the project path so two workspaces do
           // not collapse into one line when they reuse the same local id.
-          const sessionKey = `${call.provider}\0${project.projectPath}\0${session.sessionId}`
+          const provider = toolOf(call.provider)
+          const sessionKey = `${provider}\0${project.projectPath}\0${session.sessionId}`
           const projectName = session.project || project.project || 'Unknown project'
 
           bucket.cost += cost
@@ -397,7 +399,7 @@ export function buildGranularHistory(
           // session-key candidate after all calls are aggregated, so a late
           // cache title can win without putting sanitisation on the call path.
           const labelInfo = sessionLabelInputs.get(sessionKey) ?? {
-            provider: call.provider,
+            provider,
             projectPath: project.projectPath,
             projectNames: new Set<string>(),
             sessionId: session.sessionId,

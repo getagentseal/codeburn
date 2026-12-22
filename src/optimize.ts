@@ -7,6 +7,7 @@ import { basename, join } from 'path'
 import { homedir } from 'os'
 
 import { isReadShapedBashCommand } from './bash-utils.js'
+import { isBackgroundKey } from './claude-background.js'
 import { fileFacts, type FactsPass } from './scan-facts.js'
 import { EDIT_TOOLS } from './classifier.js'
 import { foldParsedLine, readSessionLines, readSessionFileSync } from './fs-utils.js'
@@ -20,7 +21,7 @@ import { detectOneHourCacheUnused } from './optimize-one-hour-cache.js'
 import { recommendModelDefault, type ModelDefaultRecommendation } from './act/model-defaults.js'
 import { appliedFixGlyph, formatAppliedFix, type AppliedFix } from './act/types.js'
 import { isUserStartedSession, userStartedProjects } from './session-population.js'
-import { countSessions, inferSessionProvider, sessionBillableOutputTokens } from './session-output.js'
+import { countSessions, sessionTool, sessionBillableOutputTokens } from './session-output.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
 import { aggregateFileChurn, buildCoachingNotes, scanUserCorrections, medianTimeToFirstEditMs, worstOneShotCategory, type ReworkedFile } from './workflow-insights.js'
 
@@ -3707,13 +3708,16 @@ function sessionTokenTotal(session: ProjectSummary['sessions'][number]): number 
 // should never enter optimize heuristics whose unit is a human work session.
 // Keep that distinction local to optimize instead of deleting sidechains from
 // ProjectSummary, which would under-report the work delegated to subagents.
+// A session left with only Claude Code's background usage, because its messages
+// count in a fork, stays out of them too.
 function isOptimizeSession(session: ProjectSummary['sessions'][number]): boolean {
   return isUserStartedSession(session)
+    && !(session.apiCalls === 0 && session.turns.some(t => t.assistantCalls.some(c => isBackgroundKey(c.deduplicationKey))))
 }
 
 function optimizeSessionCount(projects: ProjectSummary[]): number {
   return projects.reduce(
-    (total, project) => total + project.sessions.filter(isOptimizeSession).length,
+    (total, project) => total + project.sessions.filter(isUserStartedSession).length,
     0,
   )
 }
@@ -4147,7 +4151,7 @@ export function detectLowCacheHitSessions(projects: ProjectSummary[]): WasteFind
       candidates.push({
         project: project.project,
         sessionId: session.sessionId,
-        provider: inferSessionProvider(session),
+        provider: sessionTool(session),
         hitPercent,
         totalInput,
         missedReads: totalInput * LOW_CACHE_HIT_TARGET_PERCENT / 100 - reads,

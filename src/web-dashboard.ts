@@ -9,6 +9,7 @@ import { AddressInfo } from 'net'
 import { hostname } from 'os'
 
 import { loadPricing } from './models.js'
+import { toolOf } from './tools.js'
 import { buildMenubarPayloadForRange } from './usage-aggregator.js'
 import type { MenubarPayload } from './menubar-json.js'
 import { periodInfoFromQuery, UsageQueryError } from './cli-date.js'
@@ -248,7 +249,7 @@ export async function runWebDashboard(opts: {
 
       if (url.pathname === '/api/usage') {
         const period = url.searchParams.get('period') ?? opts.period
-        const provider = url.searchParams.get('provider') ?? opts.provider
+        const provider = toolOf(url.searchParams.get('provider') ?? opts.provider)
         const from = url.searchParams.get('from') ?? opts.from
         const to = url.searchParams.get('to') ?? opts.to
         let payload
@@ -268,7 +269,7 @@ export async function runWebDashboard(opts: {
       // payloads arrive already sanitized (aggregate numbers only).
       if (url.pathname === '/api/devices') {
         const period = url.searchParams.get('period') ?? opts.period
-        const provider = url.searchParams.get('provider') ?? opts.provider
+        const provider = toolOf(url.searchParams.get('provider') ?? opts.provider)
         const from = url.searchParams.get('from') ?? opts.from
         const to = url.searchParams.get('to') ?? opts.to
         let results

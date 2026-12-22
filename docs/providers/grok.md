@@ -8,6 +8,12 @@ Grok Build, xAI's coding CLI. Sessions use the `grok-build` model by default.
 - **Test:** `tests/grok-cli-session-dir.test.ts`, `tests/grok-parser-pipeline.test.ts`, `tests/providers/grok.test.ts`
 - **Desktop app:** the Grok Build desktop app (Cursor until 2026-11-30) is read by the [cursor](cursor.md) provider.
 
+## One tool, three readers
+
+Cursor was renamed Grok Build on 2026-11-30. The `grok`, `cursor` and [cursor-agent](cursor-agent.md) readers each keep their id in the caches, prices, discounts, plans and team sync, so no saved figure moves. Every report, filter and app shows them as one tool: `src/tools.ts` maps a reader to its tool (`toolOf`) and a filter to its readers (`readersOf`). `--provider cursor` and `--provider cursor-agent` still work and answer for all of Grok Build.
+
+`codeburn quota` lists the two logins apart: Grok Build (the app's account at cursor.com) and Grok Build CLI (`grok login`).
+
 ## Where it reads from
 
 Three stores under `$GROK_HOME` (or `~/.grok/`). A turn counts from exactly one of them.

@@ -507,7 +507,34 @@ import type { DateRange, ProjectSummary } from './types.js'
 // agent host's store, where a build before this saw none. cursor gets no entry:
 // its calls fall only by the Grok CLI's rows on a synced bill, and a day a bill
 // covers whole is re-derived anyway; one it covers in part keeps those rows.
-export const DAILY_CACHE_VERSION = 105
+// v106: the copy of a Claude message written at auto-compact without its usage no
+// longer replaces the message, so a day's tokens and cost can rise. A copy whose
+// message is in no transcript was a call and is not one now. claude gets no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts, so
+// a day re-derived regardless could fall to the few still on disk. A settled day
+// that would lose such a call therefore keeps its old figures.
+// v107: a Kimi Code usage record whose alias no llm.request names takes its
+// model from the kimi-code/<id> alias, and the bare k3.1-pro ids price. Calls
+// on such wires were saved as `kimicode-unknown` at $0, so a settled day
+// holding them understates its Kimi Code cost; the day is re-derived. Only the
+// model row, the cost and the estimated share move; call counts are unchanged,
+// so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v108: settled days pick up Pi cache warming and sessions kept in a custom Pi
+// session folder (#1987). Calls only rise, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v109: a Claude message held by two transcripts could be saved under both when
+// one was read while the other was growing or outside the range, and a prompt
+// read before its reply was merged into the prompt before it. Calls and cost
+// fall, turn counts and categories move. claude gets no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts,
+// so a day re-derived regardless could fall to the few still on disk. Recent
+// days are corrected; an older saved day with a repeated message stays as it is.
+// v111: OpenCode and KiloCode turns take their category from the MCP calls made
+// inside code mode, and no longer from built-in tools misread as MCP calls. Only
+// the activity split moves; call counts are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed. v110 is held by another
+// change.
+export const DAILY_CACHE_VERSION = 111
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -575,7 +602,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   goose: 93,
   // 79: a sessions.db estimate stops counting once the session's metrics land.
   quickdesk: 79,
-  // 83: a fork's copied history is counted once, in its parent.
+  // 83: a fork's copied history is counted once, in its parent. Not raised for
+  // #2016: few saved days hold copies it still missed, and any day whose session
+  // files were partly deleted would fall to the ones left.
   pi: 83,
   omp: 83,
 }
@@ -1307,7 +1336,7 @@ function addSliceIntoDay(day: DailyEntry, provider: string, slice: ProviderDaySl
   }
 }
 
-function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
+export function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
   for (const key of ['calls', 'cost', 'savingsUSD', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'editTurns', 'oneShotTurns'] as const) {
     target[key] = (target[key] ?? 0) + (add[key] ?? 0)
   }

@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   backState,
   EMPTY_NAV_HISTORY,
   forwardState,
   navStateKey,
+  persistNavState,
   pushState,
+  readPersistedNavState,
   type NavHistory,
   type NavState,
 } from './navHistory'
@@ -107,5 +109,20 @@ describe('navHistory', () => {
     expect(base).not.toBe(navStateKey(state({ sort: 'recent' })))
     expect(base).not.toBe(navStateKey(state({ visibleCount: 240 })))
     expect(base).toBe(navStateKey(state()))
+  })
+
+  afterEach(() => vi.unstubAllGlobals())
+  it.each(['cursor', 'cursor-agent'])('opens a position saved on %s as Grok Build', former => {
+    const stored = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value) })
+    const on = (provider: string) => state({
+      provider,
+      sessionId: `${provider}\u0000/code/cursor\u0000s1`,
+      filters: { ...EMPTY_FILTERS, providers: [provider], sessions: [{ provider, sessionId: 's1' }] },
+    })
+    persistNavState(on(former))
+    expect(readPersistedNavState()).toEqual(on('grok'))
+    persistNavState(on('codex'))
+    expect(readPersistedNavState()).toEqual(on('codex'))
   })
 })

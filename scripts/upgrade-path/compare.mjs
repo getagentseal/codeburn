@@ -12,6 +12,7 @@
 //       COST_TOLERANCE of drift because the two binaries carry different bundled
 //       LiteLLM price snapshots and only agree when the shared pricing cache in
 //       CODEBURN_CACHE_DIR is warm (which it is, unless the runner is offline).
+//       Cursor is reported as `grok` since it became Grok Build; see readerOf.
 //   grok    changed by design in #1015: usage now comes from the CLI's own
 //       turn_completed records instead of a context-curve estimate. The change
 //       is REPORTED, never asserted — not even directionally. On real corpora
@@ -61,12 +62,17 @@ if (!baseDir || !upDir) {
 
 const TOKEN_FIELDS = ['inputTokens', 'outputTokens', 'reasoningTokens', 'cacheWriteTokens', 'cacheReadTokens']
 
+// This build reports Cursor's usage as `grok`. The corpus runs Claude models in
+// its Cursor chats and Grok models in its Grok sessions, so the model tells the
+// two apart and Cursor keeps its exact check.
+const readerOf = r => (r.provider === 'grok' && !r.model.startsWith('grok') ? 'cursor' : r.provider || 'unknown')
+
 function load(dir) {
   const exported = JSON.parse(readFileSync(join(dir, 'export.json'), 'utf8'))
   const menubar = JSON.parse(readFileSync(join(dir, 'menubar.json'), 'utf8'))
   const byProvider = {}
   for (const r of exported.records ?? []) {
-    const p = r.provider || 'unknown'
+    const p = readerOf(r)
     const acc = (byProvider[p] ??= { calls: 0, cost: 0, ...Object.fromEntries(TOKEN_FIELDS.map(f => [f, 0])) })
     acc.calls++
     acc.cost += r.cost ?? 0
@@ -77,8 +83,10 @@ function load(dir) {
   // `providers` map is keyed by lowercased display name. The per-record sum
   // above stands in when a binary predates providerDetails; it is rounded per
   // record, so it is the coarser of the two.
-  for (const d of menubar.current?.providerDetails ?? []) {
-    if (byProvider[d.id]) byProvider[d.id].cost = d.cost
+  const details = menubar.current?.providerDetails ?? []
+  const joined = !details.some(d => d.id === 'cursor')
+  for (const d of details) {
+    if (byProvider[d.id]) byProvider[d.id].cost = d.id === 'grok' && joined ? d.cost - (byProvider.cursor?.cost ?? 0) : d.cost
   }
   return byProvider
 }

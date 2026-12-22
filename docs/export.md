@@ -190,12 +190,12 @@ The raw ledger: one row per served API call, in the order read. Some rows are ac
 | `sessionId` | string | Session id |
 | `timestamp` | string | Time of the call, ISO 8601, as the tool wrote it (UTC for Claude Code). Optional |
 | `category` | string | Turn category as a lowercase id: `coding`, `debugging`, `feature`, `refactoring`, `testing`, `exploration`, `planning`, `delegation`, `git`, `build/deploy`, `conversation`, `brainstorming`, `general`, or `background` for usage Claude Code billed but left out of its transcripts (always `supplementary`) |
-| `provider` | string | Tool id, for example `claude`, `codex`, `cursor`. Run `codeburn export --provider x` to print the full list |
+| `provider` | string | Tool id, for example `claude`, `codex`, `grok`. Run `codeburn export --provider x` to print the full list |
 | `subagentType` | string | Subagent type. Optional |
 | `model` | string | Raw model id. Optional |
 | `inputTokens` | number | Input tokens |
-| `outputTokens` | number | Output tokens |
-| `reasoningTokens` | number | Reasoning tokens |
+| `outputTokens` | number | Output tokens as the tool logged them. Some tools include reasoning tokens here, others do not |
+| `reasoningTokens` | number | Reasoning tokens as the tool logged them |
 | `cacheWriteTokens` | number | Cache write tokens |
 | `cacheReadTokens` | number | Cache read tokens |
 | `cost` | number | Cost, not rounded |
@@ -205,6 +205,7 @@ The raw ledger: one row per served API call, in the order read. Some rows are ac
 | `estimated` | boolean | `true` when the cost was priced from estimated or missing token counts. Optional |
 | `unpriced` | boolean | `true` for a `$0` row whose model has no known price. Optional |
 | `retained` | boolean | `true` when the session was kept after its transcript was removed. Optional |
+| `totalOutputTokens` | number | Output tokens with reasoning counted once. Adds up to `outputTokens` in `daily`, `models` and `codeburn report` |
 | `listCost` | number | Cost at list price, before your price discount. Only when a price discount is set. Optional |
 | `identity` | string | Same as in `sessions`. Optional |
 
