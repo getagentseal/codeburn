@@ -229,7 +229,8 @@ export type Provider = {
   // holds. The serve step drops them before counting.
   copiedCallKeys?(files: ReadonlyArray<[string, CachedFile]>): Set<string>
   // Optional: the session view (`sessions --id <id> --why`) of one stored
-  // session, built from stored data only. `stored` is every stored session of
-  // this provider.
-  sessionView?(session: SessionSummary, stored: SessionSummary[]): Promise<SessionWhy>
+  // session, built from stored data; one whose own files hold more may add it.
+  // `stored` is every stored session of this provider. Null when what is stored
+  // cannot be laid out.
+  sessionView?(session: SessionSummary, stored: SessionSummary[]): Promise<SessionWhy | null>
 }

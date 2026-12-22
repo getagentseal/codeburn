@@ -238,7 +238,7 @@ describe('renderOverview Cursor local-estimate disclosure (#1545)', () => {
       dedupKey: 'cursor:state-vscdb:1',
     })], { label: 'June 2026', color: false })
 
-    expect(out).toContain("includes $3.14 of Cursor priced from local files, not Cursor's bill")
+    expect(out).toContain("includes $3.14 of Grok Build priced from local files, not from its bill")
     expect(out).toContain('codeburn import cursor')
   })
 
@@ -254,7 +254,7 @@ describe('renderOverview Cursor local-estimate disclosure (#1545)', () => {
       dedupKey: 'cursor-import:abc123',
     })], { label: 'June 2026', color: false })
 
-    expect(out).not.toContain("not Cursor's bill")
+    expect(out).not.toContain('not from its bill')
   })
 
   it('stays silent for non-Cursor providers and names the Cursor-agent variant too', () => {
@@ -279,7 +279,7 @@ describe('renderOverview Cursor local-estimate disclosure (#1545)', () => {
       tokens: { input: 100, output: 20, cacheR: 0, cacheW: 0 },
       dedupKey: 'cursor-agent:session:1',
     })], { label: 'June 2026', color: false })
-    expect(agent).toContain("includes $2.00 of Cursor priced from local files, not Cursor's bill")
+    expect(agent).toContain("includes $2.00 of Grok Build priced from local files, not from its bill")
   })
 })
 

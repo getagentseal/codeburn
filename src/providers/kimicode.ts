@@ -238,6 +238,18 @@ function turnIdFromStep(value: unknown): string {
   return turnStep.split('.', 1)[0] ?? ''
 }
 
+// Kimi Code's own alias namespace. `profile.bind.modelAlias` and
+// `llm.request.modelAlias` spell a model as `kimi-code/<model-id>`, and the
+// usage record repeats that spelling. An `llm.request` names the id behind an
+// alias; the current CLI writes one for only some sessions, so without one the
+// leaf of that namespace is the id itself (`k3`, `k3.1-pro`,
+// `kimi-for-coding`). An alias outside the namespace stays unresolved: it may
+// be a name the user chose.
+function kimiCodeAliasModel(alias: string): string {
+  const prefix = 'kimi-code/'
+  return alias.startsWith(prefix) ? alias.slice(prefix.length) : ''
+}
+
 function inputText(value: unknown): string {
   if (typeof value === 'string') return value
   if (!Array.isArray(value)) return ''
@@ -354,7 +366,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
         if (!usage) continue
 
         const usageAlias = stringValue(record['model'])
-        const realModel = aliasModels.get(usageAlias) ?? (currentRequest?.model || 'kimicode-unknown')
+        const realModel = aliasModels.get(usageAlias)
+          ?? (kimiCodeAliasModel(usageAlias) || currentRequest?.model || 'kimicode-unknown')
         const turnId = currentRequest?.turnId || ''
         const inputTokens = nonNegativeNumber(usage['inputOther'])
         const outputTokens = nonNegativeNumber(usage['output'])

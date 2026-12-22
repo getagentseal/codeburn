@@ -60,6 +60,9 @@ enum UsageDataChangeGuard {
         let cursorAgentHome = path(homeDirectory, ".cursor")
         add(path(cursorAgentHome, "projects"))
         add(path(cursorAgentHome, "ai-tracking", "ai-code-tracking.db"), scanFirstLevelDirectories: false)
+        for chats in [path(homeDirectory, ".grok", "agent-host-daemon"), path(homeDirectory, ".cursor-agents"), path(homeDirectory, ".molten-glass")] {
+            add(path(chats, "sessions"))
+        }
 
         let xdgData = environment["XDG_DATA_HOME"] ?? path(homeDirectory, ".local", "share")
         let xdgConfig = environment["XDG_CONFIG_HOME"] ?? path(homeDirectory, ".config")

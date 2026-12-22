@@ -219,6 +219,10 @@ describe.skipIf(!isSqliteAvailable())('maybeSyncCursor', () => {
     expect(await maybeSyncCursor({ now: NOW, fetchImpl: f, provider: 'grokbot' })).toMatchObject({ added: 3 })
   })
 
+  it('runs for Grok Build, which Cursor became', async () => {
+    expect(await maybeSyncCursor({ now: NOW, fetchImpl: fakeFetch(), provider: 'grok' })).toMatchObject({ added: 3 })
+  })
+
   it('the off switch (env or config) stops automatic syncs, not a forced one', async () => {
     const f = fakeFetch()
     process.env['CODEBURN_CURSOR_SYNC'] = '0'

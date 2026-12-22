@@ -242,7 +242,7 @@ enum CursorSubscriptionService {
         }
 
         return QuotaSummary(
-            providerFilter: .cursor,
+            providerFilter: .grok,
             connection: .connected,
             primary: primary,
             details: details,

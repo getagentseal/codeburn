@@ -115,7 +115,7 @@ final class CursorQuotaTests: XCTestCase {
         let summary = try await CursorSubscriptionService.refresh(deps: deps)
 
         XCTAssertEqual(summary.connection, .connected)
-        XCTAssertEqual(summary.providerFilter, .cursor)
+        XCTAssertEqual(summary.providerFilter, .grok)
         XCTAssertEqual(summary.primary?.label, "Monthly")
         XCTAssertEqual(summary.primary?.percent ?? -1, 0.425, accuracy: 0.0001)
         XCTAssertEqual(summary.details.map(\.label), ["Monthly", "Auto", "API"])

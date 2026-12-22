@@ -1264,7 +1264,7 @@ export function OverviewContent({
                   appear to collapse and recover; snap to the revalidated total. */}
               <CountUp value={heroCost} tokens={heroTokens} animateKey={animateKey} animate={!suppressHeroReplay} estimated={heroEstimated} />
               <div className="ov-hero-sub" title={heroSessionHelp}>{formatCount(heroCalls, 'call')} · {heroSessionLabel}</div>
-              {(provider === 'cursor' || provider === 'cursor-agent') && <CursorSyncLine status={data.cursorSync} />}
+              {provider === 'grok' && <CursorSyncLine status={data.cursorSync} />}
               {combined
                 ? <CombinedDevices usage={combined} />
                 : (

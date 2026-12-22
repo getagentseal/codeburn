@@ -1,6 +1,6 @@
 # Cursor Agent
 
-Agent transcripts from the Cursor CLI (`cursor-agent`) and Cursor IDE agent chats. IDE chats are counted by [cursor](cursor.md), so their transcripts are skipped here.
+Agent transcripts from the Cursor CLI (`cursor-agent`) and Cursor IDE agent chats. IDE chats are counted by [cursor](cursor.md), so their transcripts are skipped here. Shown as [Grok Build](grok.md).
 
 - **Source:** `src/providers/cursor-agent.ts`
 - **Loading:** lazy (`src/providers/index.ts:62-87`)
@@ -38,6 +38,8 @@ Per `<provider>:<conversationId>:<turnIndex>` (`cursor-agent.ts:379`).
 - Token counts are estimated from char count (`CHARS_PER_TOKEN = 4`, `cursor-agent.ts:35`, `:81-84`). The legacy text format never reports real tokens.
 - Every assistant message counts as a turn: agentic loops emit dozens of assistant messages per user message, and each carries the last user message forward. Tool_use inputs are serialized into the output text; input tokens use the full user text, billed once on the first assistant message after it, while the displayed message stays truncated at 500 chars.
 - The text parser is regex-driven and brittle. It is easier to fix a Composer 2 (JSONL) bug than a legacy (text) bug.
+
+- Tools carry their shared names (`Shell` is `Bash`, `StrReplace` is `Edit`), with shell commands, files and helper types from their arguments (`src/providers/cursor-tools.ts`). `store.db` also records which tools failed; transcripts do not.
 
 ## Exact or estimated
 

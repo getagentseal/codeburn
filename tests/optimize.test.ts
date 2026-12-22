@@ -1593,9 +1593,9 @@ describe('provider-scoped remediation copy (#1044)', () => {
 
   it('uses the canonical Provider.displayName, not a title-cased id', () => {
     expect(optimizeRemediationCopy('hermes').agent).toBe('Hermes Agent')
-    expect(optimizeRemediationCopy('cursor').agent).toBe('Cursor')
-    expect(optimizeRemediationCopy('cursor').instructionFile).toBe('project instructions')
-    expect(optimizePasteHeader('session-opener', optimizeRemediationCopy('cursor')))
+    expect(optimizeRemediationCopy('cursor').agent).toBe('Grok Build')
+    expect(optimizeRemediationCopy('grok').instructionFile).toBe('project instructions')
+    expect(optimizePasteHeader('session-opener', optimizeRemediationCopy('grok')))
       .toBe('One-time session opener (do NOT add to project instructions)')
   })
 

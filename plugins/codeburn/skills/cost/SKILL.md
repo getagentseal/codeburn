@@ -4,7 +4,7 @@ description: Show what AI coding tools cost today, from CodeBurn. Use when the u
 allowed-tools: Bash(npx -y codeburn@0.9.29 today)
 ---
 
-Today's AI coding usage, from CodeBurn. It reads the session logs that Claude Code, Codex, Cursor and other tools keep on this machine:
+Today's AI coding usage, from CodeBurn. It reads the session logs that Claude Code, Codex, Grok Build and other tools keep on this machine:
 
 !`npx -y codeburn@0.9.29 today`
 
