@@ -188,6 +188,14 @@ describe('Claude background calls', () => {
     expect(background(await parse())).toBeCloseTo(input ? priced(HAIKU, { in: input }) : 0, 10)
   })
 
+  it('skips a session in a Claude Desktop folder, whose ledger may hold the same calls', async () => {
+    process.env['CODEBURN_DESKTOP_SESSIONS_DIR'] = join(root, 'claude')
+    await write([...oneReply, saved({ [OPUS]: FIRST, [HAIKU]: { in: 5000 } })])
+    const projects = await parse()
+    expect(sessionOf(projects).apiCalls).toBe(1)
+    expect(background(projects)).toBe(0)
+  })
+
   it('keeps counting a session that was compacted into itself', async () => {
     const compacted = JSON.stringify({ type: 'derived-from', sessionId: SID, sessions: [{ type: 'claude_code_session', id: SID, via: 'compact' }] })
     await write([...oneReply, compacted, saved({ [OPUS]: FIRST, [HAIKU]: { in: 5000 } })])
