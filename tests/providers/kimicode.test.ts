@@ -430,6 +430,22 @@ describe('Kimi Code provider', () => {
     expect(calls[0]!.model).toBe('kimi-k2.7-code')
   })
 
+  it('does not give a kimi-code/ alias the model of a request for another alias', async () => {
+    const [wirePath] = await writeSession('second-model', [{ id: 'main', lines: [
+      prompt('The model changes and only the first has a request.', 1782900660000),
+      request('0.1', 'kimi-code/kimi-for-coding', 'kimi-for-coding', 1782900661000),
+      usage('kimi-code/kimi-for-coding', 1782900662000, { input: 100, output: 20 }),
+      usage('kimi-code/k3.1-pro', 1782900663000, { input: 100, output: 20 }),
+    ] }])
+    const provider = createKimicodeProvider(fixtureHome)
+
+    const calls = await collect(provider, {
+      path: wirePath!, project: 'neutral-project', provider: 'kimicode', sourceId: 'main',
+    })
+
+    expect(calls.map(c => c.model)).toEqual(['kimi-for-coding', 'k3.1-pro'])
+  })
+
   it('leaves an alias outside the kimi-code/ namespace unnamed without a request', async () => {
     const [wirePath] = await writeSession('user-alias', [{ id: 'main', lines: [
       prompt('A user-chosen alias names no catalog model.', 1782900700000),

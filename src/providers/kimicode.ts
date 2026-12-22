@@ -367,7 +367,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
 
         const usageAlias = stringValue(record['model'])
         const realModel = aliasModels.get(usageAlias)
-          ?? (currentRequest?.model || kimiCodeAliasModel(usageAlias) || 'kimicode-unknown')
+          ?? (kimiCodeAliasModel(usageAlias) || currentRequest?.model || 'kimicode-unknown')
         const turnId = currentRequest?.turnId || ''
         const inputTokens = nonNegativeNumber(usage['inputOther'])
         const outputTokens = nonNegativeNumber(usage['output'])
