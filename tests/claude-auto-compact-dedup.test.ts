@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
-import { clearSessionCache, dedupeStreamingMessageIds, parseAllSessions, parseApiCall, parseJsonlLine } from '../src/parser.js'
+import { clearSessionCache as clearParsed, dedupeStreamingMessageIds, parseAllSessions, parseApiCall, parseJsonlLine } from '../src/parser.js'
+import { clearLoadCacheMemo, clearShardMemo } from '../src/session-cache.js'
 import { computeSessionUsage, emptyCache } from '../src/guard/usage.js'
 import type { DateRange, JournalEntry } from '../src/types.js'
 import { setHome } from './setup/home.js'
@@ -21,6 +22,13 @@ const CLEANUP_ENV_KEYS = [
 const RANGE: DateRange = {
   start: new Date('2026-07-10T00:00:00.000Z'),
   end: new Date('2026-07-10T23:59:59.999Z'),
+}
+
+// What a new process starts with: only the files on disk.
+function clearSessionCache(): void {
+  clearParsed()
+  clearLoadCacheMemo()
+  clearShardMemo()
 }
 
 function userLine(ts: string, text: string, cwd = '/tmp/compact-proj', branch?: string): string {
@@ -270,6 +278,27 @@ describe('Claude auto-compact zero-usage dedup (#1992)', () => {
       const thirdPass = await parseAllSessions(RANGE, 'claude')
       expect(thirdPass[0]!.totalApiCalls).toBe(1)
       expect(thirdPass[0]!.sessions[0]!.totalCacheReadTokens).toBe(294_000)
+    })
+  })
+
+  it('counts a resumed message once after the copy lands on a saved session while the older one is out of range', async () => {
+    await withTempClaudeEnv(async ({ projectDir }) => {
+      const load = async (range: DateRange) => {
+        clearSessionCache()
+        return parseAllSessions(range, 'claude')
+      }
+      const wide: DateRange = { start: new Date('2026-01-01T00:00:00.000Z'), end: RANGE.end }
+      const old = [userLine('2026-05-10T10:00:00.000Z', 'old'), assistantLine('msg-old', '2026-05-10T10:00:01.000Z', ORIGINAL_USAGE)]
+      await writeFile(join(projectDir, '1-old.jsonl'), old.join('\n') + '\n')
+      await load(wide)
+
+      const resumed = join(projectDir, '2-resumed.jsonl')
+      await writeFile(resumed, [...old, userLine('2026-07-10T10:00:00.000Z', 'new'), assistantLine('msg-new', '2026-07-10T10:00:01.000Z', ORIGINAL_USAGE)].join('\n') + '\n')
+      await load(RANGE)
+      await appendFile(resumed, assistantLine('msg-new', '2026-07-10T10:01:00.000Z', AUTO_COMPACT_ZERO_USAGE) + '\n')
+      await load(RANGE)
+
+      expect((await load(wide)).reduce((sum, p) => sum + p.totalApiCalls, 0)).toBe(2)
     })
   })
 

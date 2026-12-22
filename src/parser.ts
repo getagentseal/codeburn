@@ -2696,7 +2696,7 @@ async function scanProjectDirs(
           // A saved running total is compared with the whole transcript, never a tail.
           const straddles = newEntries !== null && (newEntries.some(e => {
             const id = getMessageId(e)
-            return e.savedTotal !== undefined || (id !== null && cachedIds.has(id))
+            return e.savedTotal !== undefined || (id !== null && cachedIds.has(id) && !isEmptyUsageCopy(e))
           }) || [...toolResultMeta].some(([id, m]) => (m.commits || m.isError || m.interrupted || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
           if (!straddles) {
             const newTurns = newEntries
