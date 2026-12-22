@@ -29,10 +29,28 @@ describe('Splash', () => {
     const el = splashEl()
     expect(el).toBeInTheDocument()
     // Static under vitest / the closed motion gate: no ignite/pulse class,
-    // the static mark instead of the loader video.
+    // the static mark instead of the ember flame.
     expect(el).not.toHaveClass('splash-lit')
-    expect(el?.querySelector('video')).toBeNull()
+    expect(el?.querySelector('canvas')).toBeNull()
     expect(el?.querySelector('.flamemark')).not.toBeNull()
+  })
+
+  it('shows the ember flame in place of the static mark while motion is on', async () => {
+    vi.resetModules()
+    vi.doMock('../lib/motion', async importOriginal => ({
+      ...(await importOriginal<typeof import('../lib/motion')>()),
+      motionEnabled: () => true,
+    }))
+    try {
+      const { Splash: LitSplash } = await import('./Splash')
+      render(<LitSplash hasData={false} hasError={false} />)
+      const el = splashEl()
+      // jsdom has no WebGL, so the flame stands in as its still mark, never the static splash mark.
+      expect(el?.querySelector('.splash-flame .flame-still')).not.toBeNull()
+      expect(el?.querySelector('.splash-mark')).toBeNull()
+    } finally {
+      vi.doUnmock('../lib/motion')
+    }
   })
 
   it('holds the min on-screen time, then crossfades away once data lands', () => {
@@ -107,6 +125,16 @@ describe('Splash', () => {
     expect(document.querySelector('.splash-prov.done')?.getAttribute('title')).toBe('Claude')
     // No active provider left: the line falls back to the generic copy.
     expect(document.querySelector('.splash-status-line')?.textContent).toBe('Indexing your usage history…')
+  })
+
+  it('shows the three stores of Grok Build as one tool', () => {
+    render(<Splash hasData={false} hasError={false} />)
+    act(() => {
+      progressCb?.({ kind: 'providers', cold: true, providers: ['cursor', 'grok', 'cursor-agent'] })
+      progressCb?.({ kind: 'provider', provider: 'cursor-agent', state: 'start' })
+    })
+    expect([...document.querySelectorAll('.splash-prov')].map(el => el.getAttribute('title'))).toEqual(['Grok Build'])
+    expect(document.querySelector('.splash-status-line')?.textContent).toBe('Indexing Grok Build')
   })
 
   it('never reveals the indexing status on a warm launch (providers/ticks without cold)', () => {

@@ -5,17 +5,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MenubarPayload, OptimizeBlock, OptimizeSnapshot, OptimizeJsonReport, YieldJsonReport } from '../lib/types'
 import { Optimize, OptimizeContent } from './Optimize'
 
-const { getOverview, getOptimizeReport, getOptimizeSnapshot, getYield, telemetryTrack } = vi.hoisted(() => ({
+const { getOverview, getOptimizeReport, getOptimizeSnapshot, getYield, stopYield, telemetryTrack } = vi.hoisted(() => ({
   getOverview: vi.fn(),
   getOptimizeReport: vi.fn(),
   getOptimizeSnapshot: vi.fn<(...args: unknown[]) => Promise<OptimizeSnapshot>>(),
   getYield: vi.fn(),
+  stopYield: vi.fn<() => Promise<void>>(async () => {}),
   telemetryTrack: vi.fn<(name: string, props?: Record<string, unknown>) => Promise<boolean>>(),
 }))
 vi.mock('../lib/ipc', async orig => {
   const actual = await orig<typeof import('../lib/ipc')>()
-  return { ...actual, codeburn: { getOverview, getOptimizeReport, getOptimizeSnapshot, getYield, telemetryTrack } }
+  return { ...actual, codeburn: { getOverview, getOptimizeReport, getOptimizeSnapshot, getYield, stopYield, telemetryTrack } }
 })
+
+/** Open a yield tab and press the button, as the page asks for yield only then. */
+async function askYield(): Promise<void> {
+  fireEvent.click(await screen.findByRole('tab', { name: 'Reverts —' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Work it out' }))
+  await screen.findByRole('tab', { name: /^Reverts \$/ })
+}
 
 /** The tab labels and the Fixes list read the stored daily scan, not the
  *  (now --no-optimize) overview poll. */
@@ -134,6 +142,7 @@ describe('Optimize', () => {
     getOptimizeSnapshot.mockReset().mockResolvedValue(snapshot(makePayload().optimize))
     getOptimizeReport.mockReset().mockResolvedValue(makeOptimizeReport())
     getYield.mockReset().mockResolvedValue(makeYield())
+    stopYield.mockClear()
     writeText.mockReset().mockResolvedValue(undefined)
     telemetryTrack.mockReset().mockResolvedValue(true)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -214,9 +223,10 @@ describe('Optimize', () => {
     expect(screen.getByText('$9.10')).toHaveClass('opt-finding-savings')
     expect(screen.getByText('18.2K tokens · estimated')).toBeInTheDocument()
     expect(await screen.findByRole('tab', { name: 'Waste $94.40' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Reverts $107.00' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Abandoned $65.40' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Reverts —' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Not shipped —' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Fixes 3' })).toBeInTheDocument()
+    expect(getYield).not.toHaveBeenCalled()
 
     const row = screen.getByRole('button', { name: /Opus is doing your small talk/ })
     expect(row).toHaveAttribute('aria-expanded', 'false')
@@ -288,13 +298,14 @@ describe('Optimize', () => {
   it('switches to Reverts and Abandoned and shows only the matching yield details', async () => {
     render(<Optimize period="30days" provider="all" />)
     await screen.findByText('Opus is doing your small talk')
+    await askYield()
 
     fireEvent.click(screen.getByRole('tab', { name: 'Reverts $107.00' }))
     expect(screen.getByText('codeburn')).toBeInTheDocument()
     expect(screen.getByText('2 commits · rev-1')).toBeInTheDocument()
     expect(screen.queryByText('sandbox-spike')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Abandoned $65.40' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $65.40' }))
     expect(screen.getByText('sandbox-spike')).toBeInTheDocument()
     expect(screen.getByText('0 commits · abn-1')).toBeInTheDocument()
     expect(screen.getByText('$65.40')).toHaveClass('val')
@@ -302,14 +313,127 @@ describe('Optimize', () => {
     expect(screen.queryByText('desktop-app')).not.toBeInTheDocument()
   })
 
+  it('labels each unshipped row not merged yet or no commit when the CLI gives the split', async () => {
+    const report = makeYield()
+    report.summary.abandoned = {
+      ...report.summary.abandoned,
+      unmerged: { costUSD: 50, sessions: 2, costPercent: 8, sessionPercent: 8 },
+      noCommit: { costUSD: 15.4, sessions: 1, costPercent: 3, sessionPercent: 4 },
+    }
+    report.details = [
+      { sessionId: 'abn-1', project: 'sandbox-spike', category: 'abandoned', commitCount: 0, costUSD: 15.4, state: 'no-commit' },
+      { sessionId: 'abn-2', project: 'open-branch', category: 'abandoned', commitCount: 1, costUSD: 50, state: 'unmerged' },
+    ]
+    getYield.mockResolvedValue(report)
+    render(<Optimize period="30days" provider="all" />)
+    await screen.findByText('Opus is doing your small talk')
+    await askYield()
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Not shipped $65.40' }))
+    expect(screen.getByText('No commit · 0 commits · abn-1')).toBeInTheDocument()
+    expect(screen.getByText('Not merged yet · 1 commit · abn-2')).toBeInTheDocument()
+  })
+
+  it('labels each row with its evidence group, the exact meaning as its title, and lists sessions that could not be judged', async () => {
+    const report = makeYield()
+    report.summary.untracked = { costUSD: 12, sessions: 2, costPercent: 2, sessionPercent: 8 }
+    report.details = [
+      { sessionId: 'rev-1', project: 'codeburn', category: 'reverted', commitCount: 2, costUSD: 55, evidence: 'recorded' },
+      { sessionId: 'rev-2', project: 'agentseal-dash', category: 'reverted', commitCount: 1, costUSD: 52, evidence: 'edited-files' },
+      { sessionId: 'abn-2', project: 'open-branch', category: 'abandoned', commitCount: 1, costUSD: 50, state: 'unmerged', evidence: 'time-window' },
+      { sessionId: 'unt-1', project: 'notes', category: 'untracked', commitCount: 0, costUSD: 7, reason: 'not-committed' },
+      { sessionId: 'unt-2', project: 'scratch', category: 'untracked', commitCount: 0, costUSD: 5 },
+    ]
+    getYield.mockResolvedValue(report)
+    render(<Optimize period="30days" provider="all" />)
+    await screen.findByText('Opus is doing your small talk')
+    await askYield()
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Reverts $107.00' }))
+    expect(screen.getByText('proven')).toHaveAttribute('title', 'The tool recorded this commit when the session made it')
+    expect(screen.getByText('proven').parentElement).toHaveTextContent(/^2 commits, proven · rev-1$/)
+    expect(screen.getByText('matched')).toHaveAttribute('title', 'It edited at least half of the files this commit changed')
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $65.40' }))
+    expect(screen.getByText('inferred').parentElement).toHaveTextContent(/^Not merged yet · 1 commit, inferred · abn-2$/)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Could not judge $12.00' }))
+    expect(screen.getByText('Edited files in a repository, never committed · unt-1')).toBeInTheDocument()
+    expect(screen.getByText('unt-2')).toBeInTheDocument()
+    expect(screen.queryByText('codeburn')).not.toBeInTheDocument()
+  })
+
+  it('shows no evidence label and no could-not-judge tab for a CLI that sends neither', async () => {
+    render(<Optimize period="30days" provider="all" />)
+    await screen.findByText('Opus is doing your small talk')
+    await askYield()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Reverts $107.00' }))
+    expect(screen.getByText('2 commits · rev-1')).toBeInTheDocument()
+    expect(screen.queryByText(/proven|matched|inferred/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /Could not judge/ })).not.toBeInTheDocument()
+  })
+
+  it('lists could-not-judge sessions without a reason when the CLI sends none', async () => {
+    const report = makeYield()
+    report.summary.untracked = { costUSD: 7, sessions: 1, costPercent: 1, sessionPercent: 4 }
+    report.details.push({ sessionId: 'unt-1', project: 'notes', category: 'untracked', commitCount: 0, costUSD: 7 })
+    getYield.mockResolvedValue(report)
+    render(<Optimize period="30days" provider="all" />)
+    await askYield()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Could not judge $7.00' }))
+    expect(screen.getByText('unt-1')).toBeInTheDocument()
+  })
+
+  it('shows nothing for a reason, evidence or state value a newer CLI sends', async () => {
+    const report = makeYield()
+    report.summary.untracked = { costUSD: 7, sessions: 1, costPercent: 1, sessionPercent: 4 }
+    report.details = [
+      { sessionId: 'rev-1', project: 'codeburn', category: 'reverted', commitCount: 2, costUSD: 55, evidence: 'future-route' as never },
+      { sessionId: 'abn-1', project: 'open-branch', category: 'abandoned', commitCount: 1, costUSD: 50, state: 'future-state' as never },
+      { sessionId: 'unt-1', project: 'notes', category: 'untracked', commitCount: 0, costUSD: 7, reason: 'future-reason' as never },
+    ]
+    getYield.mockResolvedValue(report)
+    render(<Optimize period="30days" provider="all" />)
+    await screen.findByText('Opus is doing your small talk')
+    await askYield()
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Reverts $107.00' }))
+    expect(screen.getByText('2 commits · rev-1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $65.40' }))
+    expect(screen.getByText('1 commit · abn-1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Could not judge $7.00' }))
+    expect(screen.getByText('unt-1')).toBeInTheDocument()
+    expect(screen.queryByText(/undefined/)).not.toBeInTheDocument()
+  })
+
+  it('leaves the could-not-judge tab for one that exists when an older CLI\'s data loads', async () => {
+    const report = makeYield()
+    report.summary.untracked = { costUSD: 7, sessions: 1, costPercent: 1, sessionPercent: 4 }
+    report.details.push({ sessionId: 'unt-1', project: 'notes', category: 'untracked', commitCount: 0, costUSD: 7 })
+    getYield.mockReset().mockResolvedValueOnce(report).mockResolvedValue(makeYield())
+    const overview = { data: makePayload(), error: null, loading: false, switching: false, lastSuccessAt: Date.now(), refresh: vi.fn() }
+    render(<OptimizeContent period="30days" overview={overview} refreshToken={0} />)
+    await askYield()
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Could not judge $7.00' }))
+    expect(screen.getByText('unt-1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Work it out again' }))
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /Could not judge/ })).not.toBeInTheDocument())
+    expect(screen.getByRole('tab', { selected: true })).toHaveTextContent(/^Waste/)
+    expect(await screen.findByText('Opus is doing your small talk')).toBeInTheDocument()
+  })
+
   it('renders honest placeholders for unavailable yield totals and tab bodies', async () => {
     getYield.mockReset().mockRejectedValue(new Error('yield failed'))
     render(<Optimize period="30days" provider="all" />)
 
     expect(await screen.findByRole('tab', { name: 'Reverts —' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Abandoned —' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Not shipped —' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Reverts —' }))
-    expect(screen.getByText('Yield data is unavailable right now.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Work it out' }))
+    expect(await screen.findByText('Yield data is unavailable right now.')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Reverts —' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Work it out' })).toBeInTheDocument()
   })
 
   it('keeps the Fixes tab populated and preserves all four empty tab states', async () => {
@@ -328,10 +452,11 @@ describe('Optimize', () => {
     expect(screen.getByRole('tab', { name: 'Fixes 0' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Waste $0.00' }))
     expect(screen.getByText('No waste findings in this range yet.')).toBeInTheDocument()
+    await askYield()
     fireEvent.click(screen.getByRole('tab', { name: 'Reverts $0.00' }))
     expect(screen.getByText('No reverted sessions in this range yet.')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: 'Abandoned $0.00' }))
-    expect(screen.getByText('No abandoned sessions in this range yet.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Not shipped $0.00' }))
+    expect(screen.getByText('No unmerged or uncommitted sessions in this range yet.')).toBeInTheDocument()
   })
 
   it('labels the Fixes tab with the rendered list length, not the menubar-wide findingCount', async () => {
@@ -354,22 +479,58 @@ describe('Optimize', () => {
   it('passes provider and custom range to the optimize report and yield bridges', async () => {
     render(<Optimize period="30days" provider="claude" range={{ from: '2026-07-01', to: '2026-07-11' }} />)
     await screen.findByText('Opus is doing your small talk')
+    await askYield()
     expect(getOptimizeReport).toHaveBeenCalledWith('30days', 'claude', { from: '2026-07-01', to: '2026-07-11' })
     expect(getYield).toHaveBeenCalledWith('30days', 'claude', { from: '2026-07-01', to: '2026-07-11' })
   })
 
-  it('keeps last-good yield totals and rows visible during revalidation', async () => {
-    getYield.mockReset().mockResolvedValueOnce(makeYield()).mockImplementation(() => new Promise<YieldJsonReport>(() => {}))
+  it('keeps the held answer on a manual refresh and asks nothing', async () => {
     const overview = { data: makePayload(), error: null, loading: false, switching: false, lastSuccessAt: Date.now(), refresh: vi.fn() }
     const { rerender } = render(<OptimizeContent period="30days" overview={overview} refreshToken={0} />)
+    await askYield()
 
-    expect(await screen.findByRole('tab', { name: 'Reverts $107.00' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: 'Reverts $107.00' }))
     expect(screen.getByText('codeburn')).toBeInTheDocument()
     rerender(<OptimizeContent period="30days" overview={overview} refreshToken={1} />)
-    await waitFor(() => expect(getYield).toHaveBeenCalledTimes(2))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+    expect(getYield).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('tab', { name: 'Reverts $107.00' })).toBeInTheDocument()
     expect(screen.getByText('codeburn')).toBeInTheDocument()
+  })
+
+  it('asks for yield only when pressed, shows progress with Stop, and Stop ends it', async () => {
+    let release: (value: YieldJsonReport) => void = () => {}
+    getYield.mockImplementation(() => new Promise<YieldJsonReport>(resolve => { release = resolve }))
+    render(<Optimize period="30days" provider="all" />)
+    await screen.findByText('Opus is doing your small talk')
+    expect(getYield).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Reverts —' }))
+    expect(screen.getByText(/can take a while on large repositories/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Work it out' }))
+    expect(getYield).toHaveBeenCalledTimes(1)
+    expect(getYield).toHaveBeenCalledWith('30days', 'all')
+    expect(screen.getByText('Checking your sessions against git…')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(stopYield).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Work it out' })).toBeInTheDocument()
+    await act(async () => { release(makeYield()) })
+    expect(screen.queryByText('codeburn')).not.toBeInTheDocument()
+  })
+
+  it('shows the button for a new period and the held answer on coming back, without asking again', async () => {
+    const overview = { data: makePayload(), error: null, loading: false, switching: false, lastSuccessAt: Date.now(), refresh: vi.fn() }
+    const { rerender } = render(<OptimizeContent period="30days" overview={overview} />)
+    await askYield()
+    expect(screen.getByText('codeburn')).toBeInTheDocument()
+
+    rerender(<OptimizeContent period="week" overview={overview} />)
+    expect(screen.getByRole('button', { name: 'Work it out' })).toBeInTheDocument()
+    expect(screen.queryByText('codeburn')).not.toBeInTheDocument()
+
+    rerender(<OptimizeContent period="30days" overview={overview} />)
+    expect(screen.getByText('codeburn')).toBeInTheDocument()
+    expect(getYield).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -383,22 +544,22 @@ describe('Optimize refresh tiers', () => {
   })
   afterEach(() => { vi.useRealTimers() })
 
-  it('keeps yield off the live cadence here too, and dates it on its own tabs', async () => {
+  it('never asks for yield on a timer, and dates a held answer on its own tabs', async () => {
     vi.useFakeTimers()
     try {
       render(<Optimize period="30days" provider="all" />)
       await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-      expect(getYield).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000) })
+      expect(getYield).not.toHaveBeenCalled()
 
-      // Four minutes of live (60s default) ticks move the overview, not yield.
-      await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000) })
+      fireEvent.click(screen.getByRole('tab', { name: 'Reverts —' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Work it out' }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
       expect(getYield).toHaveBeenCalledTimes(1)
-      // Its own 5-minute tier comes due.
-      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
-      expect(getYield).toHaveBeenCalledTimes(2)
+      await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000) })
+      expect(getYield).toHaveBeenCalledTimes(1)
 
       // A yield-backed tab carries yield's age, not the scan's.
-      fireEvent.click(screen.getByRole('tab', { name: 'Reverts $107.00' }))
       expect(screen.getByText(/^Reverts · as of /)).toBeInTheDocument()
     } finally {
       vi.useRealTimers()

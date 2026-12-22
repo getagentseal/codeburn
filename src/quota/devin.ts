@@ -13,11 +13,12 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { compactAge } from './codex.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
-const NO_CACHE_FOOTER = ['Run the Devin CLI once to sign in.']
-const MALFORMED_FOOTER = ["Devin's cached plan status was not in the expected format."]
-const OUT_OF_DATE_FOOTER = ["Devin's cached quota is from before the last reset; run the Devin CLI to refresh it."]
+const NO_CACHE_FOOTER = stepFooter(['Run the Devin CLI once to sign in.'])
+const MALFORMED_FOOTER = stepFooter(["Devin's cached plan status was not in the expected format. Run the Devin CLI once to refresh it, then refresh."])
+const NEWER_FORMAT_FOOTER = stepFooter(["Devin's quota cache is in a newer format CodeBurn cannot read yet. Update CodeBurn, then refresh."])
+const OUT_OF_DATE_FOOTER = stepFooter(["Devin's cached quota is from before the last reset; run the Devin CLI to refresh it."])
 const MAX_CACHE_BYTES = 16 * 1024 * 1024
 const MAX_RESET_AHEAD_SECS = 400 * 86_400
 const MAX_CLOCK_SKEW_SECS = 300
@@ -199,7 +200,7 @@ export async function fetchDevinQuota(options: Partial<DevinDeps> = {}): Promise
   }
   if (!newest) return { quota: empty('terminalFailure', MALFORMED_FOOTER) }
   if (newest.version !== 1) {
-    return { quota: empty('terminalFailure', ["Devin's quota cache is in a newer format CodeBurn cannot read yet."]) }
+    return { quota: empty('terminalFailure', NEWER_FORMAT_FOOTER) }
   }
   const nowMs = deps.now()
   if (typeof newest.payload !== 'string' || newest.fetchedAtSecs * 1000 > nowMs + MAX_CLOCK_SKEW_SECS * 1000) {

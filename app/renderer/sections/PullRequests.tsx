@@ -9,7 +9,7 @@ import { SectionSkeleton } from '../components/Skeleton'
 import { StaleBanner } from '../components/StaleBanner'
 import { type Polled, usePolled } from '../hooks/usePolled'
 import { formatCount, formatDayShort, formatDuration, formatUsd } from '../lib/format'
-import { codeburn } from '../lib/ipc'
+import { codeburn, normalizeCliError } from '../lib/ipc'
 import { PERIOD_LABELS } from '../lib/period'
 import type { CliError, DateRange, MenubarPayload, Period } from '../lib/types'
 import { prFilters } from '../lib/investigation'
@@ -113,8 +113,9 @@ function rowKeyDown(event: KeyboardEvent<HTMLDivElement>, toggle: () => void): v
   }
 }
 
-/** Standalone entry: self-fetches the overview payload (used in tests). The App
- *  passes its shared overview poll straight into PullRequestsContent instead. */
+/** Standalone entry: self-fetches the pull request payload (used in tests). The
+ *  App passes its shared overview poll, which asks for the list while this page
+ *  is shown, straight into PullRequestsContent instead. */
 export function PullRequests({ period, provider, range = null, onInvestigate }: {
   period: Period
   provider: string
@@ -122,12 +123,18 @@ export function PullRequests({ period, provider, range = null, onInvestigate }: 
   onInvestigate?: (request: InvestigateRequest) => void
 }) {
   const overview = usePolled<MenubarPayload>(
-    () => range ? codeburn.getOverview(period, provider, range) : codeburn.getOverview(period, provider),
+    () => codeburn.getOverview(period, provider, range ?? undefined, undefined, undefined, undefined, true),
     [period, provider, range?.from, range?.to],
   )
   // The key remounts the content on a period/provider/range switch so row state
   // (an open expansion) never survives onto the same PR rendered from new data.
   return <PullRequestsContent key={`${period}|${provider}|${range?.from ?? ''}|${range?.to ?? ''}`} overview={overview} period={period} provider={provider} range={range} onInvestigate={onInvestigate} />
+}
+
+/** The overview poll leaves the list out on every other page, so the payload
+ *  that carries it has its own key: a lean one is never read as "no pull requests". */
+export function pullRequestsMemoKey(overviewKey: string): string {
+  return `pullRequests|${overviewKey}`
 }
 
 export function PullRequestsContent({ overview, period, provider, range = null, onInvestigate }: {
@@ -180,12 +187,15 @@ function PrEmptyNote({ period, provider, range }: { period: Period; provider: st
   useEffect(() => {
     if (!canProbeWider) return
     let cancelled = false
-    void codeburn.getOverview('lifetime', provider).then(payload => {
+    const ask = () => codeburn.getOverview('lifetime', provider, undefined, undefined, true, undefined, true).then(payload => {
       if (cancelled) return
       setWiderCount(payload.current.pullRequests?.rows.length ?? 0)
-    }).catch(() => {
-      if (!cancelled) setWiderCount(null)
+    }).catch(err => {
+      if (cancelled) return
+      if (normalizeCliError(err).kind === 'superseded') void ask()
+      else setWiderCount(null)
     })
+    void ask()
     return () => { cancelled = true }
   }, [canProbeWider, provider])
 

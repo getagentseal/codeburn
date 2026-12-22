@@ -14,6 +14,43 @@ enum CursorSafeStorage {
     private static let lock = NSLock()
     // The token a stored blob opened to, so a background refresh reads each blob once.
     private nonisolated(unsafe) static var opened: (stored: String, jwt: String)?
+    // Bumped by forget(): a read that began under an older generation stores
+    // and returns nothing, so a disconnect cannot be undone by a late read.
+    private nonisolated(unsafe) static var generation: UInt64 = 0
+    // Bumped by one reader's own Disconnect while the shared consent stays.
+    private nonisolated(unsafe) static var cursorGeneration: UInt64 = 0
+    private nonisolated(unsafe) static var grokBotGeneration: UInt64 = 0
+
+    enum Reader: Sendable { case cursor, grokBot }
+
+    /// The generations an operation started with. Every later step compares
+    /// against these, never against the generations current at that step.
+    struct Generations: Sendable {
+        var shared: UInt64
+        var cursor: UInt64
+        var grokBot: UInt64
+        var cli: UInt64
+
+        func reader(_ reader: Reader) -> UInt64 {
+            reader == .cursor ? cursor : grokBot
+        }
+    }
+
+    static var currentGenerations: Generations {
+        let (shared, cursor, grokBot) = lock.withLock { (generation, cursorGeneration, grokBotGeneration) }
+        return Generations(shared: shared, cursor: cursor, grokBot: grokBot, cli: CursorCLISession.currentGeneration)
+    }
+
+    private static func isCurrent(_ since: Generations, for reader: Reader) -> Bool {
+        lock.withLock { matches(since, for: reader) }
+    }
+
+    // Caller holds `lock`.
+    private static func matches(_ since: Generations, for reader: Reader) -> Bool {
+        generation == since.shared
+            && (reader == .cursor ? cursorGeneration : grokBotGeneration) == since.reader(reader)
+    }
+
     // One user refresh unlocks for Cursor and Grok Bot: an allowed read inside
     // this window takes the previous allowed read's answer, a Deny included.
     static let promptReuseSeconds: TimeInterval = 30
@@ -26,37 +63,63 @@ enum CursorSafeStorage {
     static func unlock(
         _ stored: String,
         allowPrompt: Bool,
+        for reader: Reader = .cursor,
+        since: Generations? = nil,
         defaults: UserDefaults = .standard,
         keychain: (() -> String?)? = nil
     ) throws -> String {
         guard stored.hasPrefix(prefix) else { return stored }
+        let since = since ?? currentGenerations
+        guard isCurrent(since, for: reader) else { throw CursorSubscriptionService.FetchError.safeStorageLocked }
         if !allowPrompt, let last = lock.withLock({ opened }), last.stored == stored { return last.jwt }
         let password: () -> String? = keychain ?? readPassword
-        guard allowPrompt || defaults.bool(forKey: consentKey),
-              let jwt = allowPrompt
-                ? promptedRead(stored, password: password)
-                : password().flatMap({ decrypt(stored, password: $0) }) else {
-            defaults.removeObject(forKey: consentKey)
-            throw CursorSubscriptionService.FetchError.safeStorageLocked
+        let jwt: String?
+        if allowPrompt {
+            jwt = promptedRead(stored, for: reader, since: since, password: password)
+        } else if defaults.bool(forKey: consentKey) {
+            jwt = password().flatMap { decrypt(stored, password: $0) }
+        } else {
+            jwt = nil
         }
-        defaults.set(true, forKey: consentKey)
-        lock.withLock { opened = (stored: stored, jwt: jwt) }
-        return jwt
+        return try lock.withLock {
+            guard matches(since, for: reader) else { throw CursorSubscriptionService.FetchError.safeStorageLocked }
+            guard let jwt else {
+                defaults.removeObject(forKey: consentKey)
+                throw CursorSubscriptionService.FetchError.safeStorageLocked
+            }
+            defaults.set(true, forKey: consentKey)
+            opened = (stored: stored, jwt: jwt)
+            return jwt
+        }
     }
 
     static func forget(defaults: UserDefaults) {
-        defaults.removeObject(forKey: consentKey)
-        lock.withLock { opened = nil }
+        lock.withLock {
+            generation &+= 1
+            defaults.removeObject(forKey: consentKey)
+            opened = nil
+        }
         promptLock.withLock { prompted = nil }
     }
 
-    private static func promptedRead(_ stored: String, password: () -> String?) -> String? {
+    static func forget(reader: Reader) {
+        lock.withLock {
+            switch reader {
+            case .cursor: cursorGeneration &+= 1
+            case .grokBot: grokBotGeneration &+= 1
+            }
+        }
+    }
+
+    private static func promptedRead(_ stored: String, for reader: Reader, since: Generations, password: () -> String?) -> String? {
         promptLock.withLock { () -> String? in
+            guard isCurrent(since, for: reader) else { return nil }
             if let last = prompted, last.stored == stored,
                Date().timeIntervalSince(last.at) < promptReuseSeconds {
                 return last.jwt
             }
             let jwt = password().flatMap { decrypt(stored, password: $0) }
+            guard isCurrent(since, for: reader) else { return nil }
             prompted = (stored: stored, jwt: jwt, at: Date())
             return jwt
         }

@@ -13,6 +13,12 @@ const TOP_ACTIVITIES = 10;
 const CHART_HEIGHT = 52;
 const BAR_TRACK_WIDTH = 240;
 
+// St.BoxLayout gained the orientation property in GNOME 48; GNOME 51 removed
+// the older vertical property. Keep the older option for Shell 45–47.
+const VERTICAL_LAYOUT = 'orientation' in St.BoxLayout.prototype
+  ? { orientation: Clutter.Orientation.VERTICAL }
+  : { vertical: true };
+
 function formatSessionCount(sessions, basis) {
   if (basis !== 'identity') {
     if (!sessions) return 'Session count unavailable';
@@ -46,7 +52,8 @@ const PROVIDERS = [
   { id: 'all', label: 'All' },
   { id: 'claude', label: 'Claude' },
   { id: 'codex', label: 'Codex' },
-  { id: 'cursor', label: 'Cursor' },
+  // Saved settings hold this id, and it is the one a CLI from before the rename knows.
+  { id: 'cursor', label: 'Grok Build' },
   { id: 'copilot', label: 'Copilot' },
   { id: 'devin', label: 'Devin' },
   { id: 'opencode', label: 'OpenCode' },
@@ -80,10 +87,12 @@ const CURRENCIES = [
   { code: 'CNY', symbol: '¥' },
 ];
 
+const CURSOR_PATHS = ['.config/Cursor/User/globalStorage/state.vscdb', '.cursor/projects'];
+
 const PROVIDER_PATHS = {
   claude: '.claude/projects',
   codex: '.codex/sessions',
-  cursor: '.config/Cursor/User/globalStorage/state.vscdb',
+  cursor: ['.grok/sessions', '.grok/agent-host-daemon', ...CURSOR_PATHS],
   copilot: '.copilot/session-state',
   devin: '.local/share/devin/cli',
   kimi: '.kimi/sessions',
@@ -305,10 +314,10 @@ class CodeBurnIndicator extends PanelMenu.Button {
 
   _buildPanelButton() {
     const box = new St.BoxLayout({ style_class: 'panel-status-menu-box codeburn-panel' });
-    this._panelIcon = new St.Label({
-      text: '🔥',
+    this._panelIcon = new St.Icon({
+      gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/codeburn-symbolic.svg`),
       y_align: Clutter.ActorAlign.CENTER,
-      style_class: 'codeburn-flame',
+      style_class: 'system-status-icon',
     });
     this._panelLabel = new St.Label({
       text: '...',
@@ -330,7 +339,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
       this._popupHost.add_style_class_name('codeburn-host');
       this.menu.addMenuItem(this._popupHost);
 
-      this._root = new St.BoxLayout({ vertical: true, style_class: 'codeburn-root', x_expand: true });
+      this._root = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-root', x_expand: true });
       this._popupHost.add_child(this._root);
 
       this._buildBrandHeader();
@@ -341,7 +350,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
         vscrollbar_policy: St.PolicyType.AUTOMATIC,
         y_expand: true,
       });
-      this._scrollContent = new St.BoxLayout({ vertical: true, x_expand: true });
+      this._scrollContent = new St.BoxLayout({ ...VERTICAL_LAYOUT, x_expand: true });
       this._scrollView.set_child(this._scrollContent);
       this._root.add_child(this._scrollView);
 
@@ -362,7 +371,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
   }
 
   _buildBrandHeader() {
-    const header = new St.BoxLayout({ vertical: true, style_class: 'codeburn-brand-header' });
+    const header = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-brand-header' });
     const title = new St.BoxLayout({ style_class: 'codeburn-brand-row' });
     title.add_child(new St.Label({ text: 'Code', style_class: 'codeburn-brand-primary' }));
     title.add_child(new St.Label({ text: 'Burn', style_class: 'codeburn-brand-accent' }));
@@ -375,7 +384,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
     const detected = this._availableProviders;
     this._agentTabs = new Map();
     this._agentTabRow = null;
-    this._agentTabHost = new St.BoxLayout({ vertical: true });
+    this._agentTabHost = new St.BoxLayout({ ...VERTICAL_LAYOUT });
     this._scrollContent.add_child(this._agentTabHost);
     if (detected.length === 0) return;
 
@@ -465,7 +474,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
   }
 
   _buildHero() {
-    const hero = new St.BoxLayout({ vertical: true, style_class: 'codeburn-hero' });
+    const hero = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-hero' });
     const topLine = new St.BoxLayout({ style_class: 'codeburn-hero-top' });
     this._heroDot = new St.Widget({ style_class: 'codeburn-hero-dot' });
     this._heroLabel = new St.Label({ text: 'Loading...', style_class: 'codeburn-hero-label' });
@@ -529,7 +538,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
   }
 
   _buildTokenChart() {
-    this._chartContainer = new St.BoxLayout({ vertical: true, style_class: 'codeburn-chart' });
+    this._chartContainer = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-chart' });
     const header = new St.BoxLayout({ style_class: 'codeburn-chart-header' });
     this._chartLabel = new St.Label({ text: 'Tokens', style_class: 'codeburn-chart-label', x_expand: true });
     this._chartTotal = new St.Label({ text: '', style_class: 'codeburn-chart-total' });
@@ -543,7 +552,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
 
   _buildContentArea() {
     this._scrollContent.add_child(new St.Widget({ style_class: 'codeburn-divider' }));
-    this._contentArea = new St.BoxLayout({ vertical: true, style_class: 'codeburn-content' });
+    this._contentArea = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-content' });
     this._scrollContent.add_child(this._contentArea);
   }
 
@@ -565,7 +574,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
   }
 
   _buildLoadingIndicator() {
-    this._loadingBox = new St.BoxLayout({ vertical: true, style_class: 'codeburn-loading', visible: false, x_expand: true });
+    this._loadingBox = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-loading', visible: false, x_expand: true });
     const widths = [0.85, 0.6, 0.92, 0.5, 0.75, 0.45];
     for (const w of widths) {
       const bar = new St.Widget({ style_class: 'codeburn-skeleton-bar', x_expand: false });
@@ -608,7 +617,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
       hscrollbar_policy: St.PolicyType.NEVER,
       vscrollbar_policy: St.PolicyType.AUTOMATIC,
     });
-    const pickerList = new St.BoxLayout({ vertical: true, style_class: 'codeburn-currency-list' });
+    const pickerList = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-currency-list' });
     this._currencyItems = new Map();
     for (const c of CURRENCIES) {
       const item = new St.Button({ label: `${c.symbol} ${c.code}`, style_class: 'codeburn-currency-item', can_focus: true });
@@ -638,7 +647,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
     footer.add_child(refreshBtn);
 
     const reportBtn = new St.Button({ label: 'Full Report', style_class: 'codeburn-footer-btn codeburn-footer-cta', can_focus: true, x_expand: true });
-    reportBtn.connect('clicked', () => this._spawnTerminal(['codeburn', 'report', '--period', this._period, '--provider', this._provider]));
+    reportBtn.connect('clicked', () => this._spawnTerminal(['codeburn', 'report', '--period', this._period, '--provider', this._cliProvider()]));
     footer.add_child(reportBtn);
 
     const prefsBtn = new St.Button({ label: '⚙', style_class: 'codeburn-footer-btn codeburn-prefs-btn', can_focus: true });
@@ -708,14 +717,22 @@ class CodeBurnIndicator extends PanelMenu.Button {
     const home = GLib.get_home_dir();
     const xdgData = GLib.getenv('XDG_DATA_HOME') || `${home}/.local/share`;
     const checks = Object.fromEntries(
-      Object.entries(PROVIDER_PATHS).map(([id, rel]) => [id, `${home}/${rel}`])
+      Object.entries(PROVIDER_PATHS).map(([id, rel]) => [id, [rel].flat().map(path => `${home}/${path}`)])
     );
-    checks.opencode = `${xdgData}/opencode`;
+    checks.opencode = [`${xdgData}/opencode`];
     const out = [];
-    for (const [id, path] of Object.entries(checks)) {
-      if (Gio.File.new_for_path(path).query_exists(null)) out.push(id);
+    for (const [id, paths] of Object.entries(checks)) {
+      if (paths.some(path => Gio.File.new_for_path(path).query_exists(null))) out.push(id);
     }
     return out;
+  }
+
+  // A CLI from before the rename answers `cursor` without what the `grok`
+  // command line used. A current one gives all of Grok Build for either.
+  _cliProvider() {
+    if (this._provider !== 'cursor') return this._provider;
+    const home = GLib.get_home_dir();
+    return CURSOR_PATHS.some(path => Gio.File.new_for_path(`${home}/${path}`).query_exists(null)) ? 'cursor' : 'grok';
   }
 
   // -- Refresh loop --
@@ -768,7 +785,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
     }
 
     try {
-      const payload = await this._dataClient.fetch(this._period, this._provider, this._scope);
+      const payload = await this._dataClient.fetch(this._period, this._cliProvider(), this._scope);
       this._inFlightKeys.delete(key);
       if (this._destroyed || gen !== this._refreshGen) return;
       this._payloadCache.set(key, { payload, fetchedAt: Date.now() });
@@ -862,7 +879,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
 
     for (let i = 0; i < days.length; i++) {
       const h = Math.max(2, Math.round((totals[i] / maxTotal) * CHART_HEIGHT));
-      const col = new St.BoxLayout({ vertical: true, style_class: 'codeburn-chart-col', reactive: true });
+      const col = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-chart-col', reactive: true });
       col.set_width(barW);
       col.set_height(CHART_HEIGHT);
       const spacer = new St.Widget({ style_class: 'codeburn-chart-spacer' });
@@ -933,7 +950,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
     header.add_child(new St.Label({ text: 'Calls / sessions', style_class: 'codeburn-th codeburn-th-right codeburn-th-count' }));
     this._contentArea.add_child(header);
 
-    const rows = new St.BoxLayout({ vertical: true, style_class: 'codeburn-device-rows' });
+    const rows = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-device-rows' });
     const devices = Array.isArray(usage.perDevice) ? usage.perDevice : [];
     for (const device of devices) {
       const row = new St.BoxLayout({ style_class: 'codeburn-device-row' });
@@ -974,7 +991,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
     actHeader.add_child(new St.Label({ text: 'Turns', style_class: 'codeburn-th codeburn-th-right codeburn-th-turns' }));
     actHeader.add_child(new St.Label({ text: '1-shot', style_class: 'codeburn-th codeburn-th-right codeburn-th-turns' }));
     this._contentArea.add_child(actHeader);
-    const rows = new St.BoxLayout({ vertical: true, style_class: 'codeburn-activity-rows' });
+    const rows = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-activity-rows' });
     const activities = Array.isArray(current.topActivities) ? current.topActivities : [];
     if (!activities.length) {
       rows.add_child(new St.Label({ text: 'No activity for this period', style_class: 'codeburn-empty' }));
@@ -994,7 +1011,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
       modHeader.add_child(new St.Label({ text: 'Cost', style_class: 'codeburn-th codeburn-th-right codeburn-th-cost' }));
       modHeader.add_child(new St.Label({ text: 'Calls', style_class: 'codeburn-th codeburn-th-right codeburn-th-calls' }));
       this._contentArea.add_child(modHeader);
-      const mrows = new St.BoxLayout({ vertical: true, style_class: 'codeburn-models-rows' });
+      const mrows = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-models-rows' });
       for (const m of models.slice(0, 3)) mrows.add_child(this._buildModelRow(m));
       this._contentArea.add_child(mrows);
     }
@@ -1218,14 +1235,14 @@ class CodeBurnIndicator extends PanelMenu.Button {
   }
 
   _pulseTile(value, label) {
-    const tile = new St.BoxLayout({ vertical: true, style_class: 'codeburn-pulse-tile', x_expand: true });
+    const tile = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-pulse-tile', x_expand: true });
     tile.add_child(new St.Label({ text: value, style_class: 'codeburn-pulse-value' }));
     tile.add_child(new St.Label({ text: label, style_class: 'codeburn-pulse-label' }));
     return tile;
   }
 
   _buildActivityRow(activity, maxCost) {
-    const row = new St.BoxLayout({ vertical: true, style_class: 'codeburn-activity-row' });
+    const row = new St.BoxLayout({ ...VERTICAL_LAYOUT, style_class: 'codeburn-activity-row' });
     const topLine = new St.BoxLayout({ style_class: 'codeburn-activity-top' });
     topLine.add_child(new St.Label({ text: activity.name, style_class: 'codeburn-activity-name', x_expand: true }));
     const costLabel = new St.Label({ text: this._fmt(activity.cost), style_class: 'codeburn-activity-cost' });

@@ -47,6 +47,13 @@ describe('compare.mjs parity', () => {
     rmSync(d, { recursive: true, force: true })
     return r
   }
+  it('holds Cursor exact when the build reports it as Grok Build', () => {
+    const cursor = { provider: 'cursor', model: 'claude-4.6-sonnet', cost: 1, inputTokens: 100 }
+    expect(runRec(cursor, { ...cursor, provider: 'grok' }).status).toBe(0)
+    const r = runRec(cursor, { ...cursor, provider: 'grok', inputTokens: 99 })
+    expect(r.status).toBe(1)
+    expect(r.stdout).toContain('cursor: inputTokens 100 != 99')
+  })
   const run = (baseTokens: number, upTokens: number) => {
     const d = mkdtempSync(join(tmpdir(), 'cmp-'))
     for (const [dir, t] of [['a', baseTokens], ['b', upTokens]] as const) {

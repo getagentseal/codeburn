@@ -50,7 +50,7 @@ async function doInstall(scope: Scope, statusline: boolean): Promise<void> {
     // leaves the guard row "not measurable".
     try {
       const { captureGuardBaseline } = await import('../act/report.js')
-      const baseline = await captureGuardBaseline({ cwd: process.cwd() })
+      const baseline = await captureGuardBaseline()
       if (baseline) built.plan.baseline = baseline
     } catch { /* baseline is optional */ }
     const record = await runAction(built.plan)

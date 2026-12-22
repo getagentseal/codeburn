@@ -307,6 +307,6 @@ describe('Cursor quota fetch', () => {
     expect(limited.quota.rateLimited).toBe(true)
     expect(limited.retryAfterSeconds).toBe(120)
     expect((await respond(503)).quota.footerLines[0]).toBe('Cursor is temporarily unavailable.')
-    expect((await respond(404)).quota.footerLines[0]).toBe('Cursor returned an unrecognized quota response.')
+    expect((await respond(404)).quota.footerLines[0]).toBe('Cursor answered with error 404.')
   })
 })

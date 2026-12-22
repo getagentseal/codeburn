@@ -30,7 +30,12 @@ enum AntigravityQuotaPresentation {
             return .noCredentials
         case .dormant, .bootstrapping:
             return .loading
-        case .loading, .loaded:
+        case .loading:
+            // Only a user click enters .loading over a cached snapshot (the
+            // cadence refreshes quietly), and that click is waiting on a CLI
+            // run of up to a minute: show the progress, not the old bars.
+            return .loading
+        case .loaded:
             return hasUsage ? .usage(idle: false) : .loading
         case .failed:
             return .failed

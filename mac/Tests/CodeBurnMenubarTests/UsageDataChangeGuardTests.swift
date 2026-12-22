@@ -135,6 +135,23 @@ struct UsageDataChangeGuardTests {
         #expect(empty.modificationDates[defaultRoot.path] != nil)
     }
 
+    @Test("Grok Build's chat folders are watched, one entry per chat")
+    func grokBuildChatsAreWatched() throws {
+        let home = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("CodeBurnMenubarTests.\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let chats = [".grok/agent-host-daemon", ".cursor-agents", ".molten-glass"].map {
+            home.appendingPathComponent("\($0)/sessions/chat-1")
+        }
+        for chat in chats {
+            try FileManager.default.createDirectory(at: chat, withIntermediateDirectories: true)
+        }
+        let snapshot = UsageDataChangeGuard.snapshot(environment: ["CLAUDE_CONFIG_DIR": home.path], homeDirectory: home.path)
+        for chat in chats {
+            #expect(snapshot.modificationDates[chat.path] != nil)
+        }
+    }
+
     private func makeSnapshot(_ seconds: TimeInterval) -> UsageDataSnapshot {
         UsageDataSnapshot(modificationDates: ["provider-root": Date(timeIntervalSince1970: seconds)])
     }

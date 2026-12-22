@@ -1,9 +1,11 @@
 import { readdir, readFile } from 'fs/promises'
 import { basename, join } from 'path'
 
+import { isBackgroundKey } from './claude-background.js'
 import { readSessionLines } from './fs-utils.js'
 import { calculateCost, discountFactors, getShortModelName, NO_DISCOUNT } from './models.js'
 import {
+  claudeBackgroundCalls,
   collectSessionMeta,
   collectToolResultMeta,
   compactEntry,
@@ -14,9 +16,9 @@ import {
   type ToolResultMeta,
 } from './parser.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPrNumber, pushes, readPrNumbers, readsCode, rounds } from './pr-signals.js'
-import { sessionCacheHitPercent } from './sessions-report.js'
+import { cleanSessionProjectLabel, sessionCacheHitPercent } from './sessions-report.js'
 import { estimateTokensFromChars } from './token-estimate.js'
-import type { CostBasis, JournalEntry, ParsedApiCall } from './types.js'
+import type { CallFailure, CostBasis, JournalEntry, ParsedApiCall } from './types.js'
 
 // One Claude Code session, read on demand: where its money went, prompt by
 // prompt and step by step. Money comes from the parser's own dedupe, turn
@@ -63,6 +65,8 @@ export type WhyDetail = {
 export type WhyStep =
   | {
     kind: 'model'; start: number; end: number; model: string; cost: number; basis?: CostBasis; parts: WhyParts; tokens: WhyTokens; startedBy: 'prompt' | 'tool' | 'message'
+    /** The call failed and recorded no tokens (Antigravity), for this reason. */
+    failure?: CallFailure
     cachedPct: number | null; toolCalls: number; answer?: true
   }
   | {
@@ -83,6 +87,10 @@ export type WhyTurn = {
   wallMs: number
   steps: WhyStep[]
   compactions: string[]
+  /// The mode the prompt ran in (Grok Build), unless the normal one.
+  mode?: string
+  /// How often the prompt was run (Grok Build), when more than once.
+  attempts?: number
   truncatedSteps?: number
 }
 type Base = { id: string; turn?: number; step?: number; usd: number | null; share: number | null }
@@ -92,7 +100,10 @@ export type WhyFinding = Base & (
   | { kind: 'coordination'; calls: number; toolCalls: number; model: string; parts: WhyParts; alt: WhyAlt | null }
   | { kind: 'reread'; calls: number; avgTokens: number }
   | { kind: 'failed'; tool: string; label: string; description: string; error: WhyError; userStopped: boolean; afterCalls: number | null }
-  | { kind: 'carry'; estimate: true; source: 'tool' | 'paste'; tool: string; label: string; chars: number; tokens: number; calls: number; writeUsd: number; readUsd: number }
+  | { kind: 'carry'; estimate: true; source: 'tool' | 'paste'; tool: string; label: string; chars: number; tokens: number; calls: number
+    /** No call of the session wrote to the cache: `writeUsd` is the price of new input. */
+    asInput?: true
+    writeUsd: number; readUsd: number }
   | { kind: 'prefix'; estimate: true; tokens: number; cached: number; uncached: number; writeUsd: number; readUsd: number; laterCalls: number; readCalls: number }
   | { kind: 'idle'; timeMs: number; endedBy: 'prompt' | 'tool' | 'message' | 'helper' }
   | { kind: 'slowCall'; timeMs: number; model: string; outputTokens: number }
@@ -109,13 +120,20 @@ export type WhyPrWork = {
   reviewRuns: Array<{ helperId: string; description: string; models: string[]; cost: number; pr: number | null }>
   reviewCost: number
 }
+export type WhyContext = { used: number; window: number | null; parts: Array<{ id: string; label: string; tokens: number }> }
+export type WhyGoal = { objective: string; status: string; activeMs: number; continuations: number }
 export type SessionWhy = {
   sessionId: string
+  /// A helper session: the id of the session that started it.
+  parentId?: string
   title: string
   project: string
   startedAt: string
   endedAt: string
   cost: number
+  /// The part of `cost` no prompt holds: calls Claude Code billed but left out
+  /// of the transcript. Absent when there is none to show.
+  backgroundCost?: number
   calls: number
   parts: WhyParts
   tokens: WhyTokens
@@ -128,6 +146,10 @@ export type SessionWhy = {
   rules: typeof WHY_RULES
   detailsOmitted: boolean
   prWork: WhyPrWork
+  /// What fills the context at the last call (Grok Build), as the tool counts it.
+  context?: WhyContext
+  /// The goal set in the chat (Grok Build).
+  goal?: WhyGoal
 }
 
 // ── redaction and caps ──────────────────────────────────────────────────
@@ -154,16 +176,127 @@ export function redact(text: string): string {
   return SECRET_PATTERNS.reduce((acc, [re, rep]) => acc.replace(re, rep), text)
 }
 
+const MASK_WINDOW = 2000
+
+// Cuts s at n as before, unless a secret found within MASK_WINDOW past the cut
+// starts before it and ends after it: then the text ends where that secret
+// starts, followed by its mask, so the whole secret is masked.
+export function cutAt(s: string, n: number): string {
+  if (s.length <= n) return s
+  const w = s.slice(0, n + MASK_WINDOW)
+  let at = n
+  let mask = ''
+  for (const [re, rep] of SECRET_PATTERNS) {
+    for (const m of w.matchAll(re)) {
+      if (m.index >= at) break
+      if (m.index + m[0].length > n) { at = m.index; mask = rep.replace(/\$(\d)/g, (_, d: string) => m[Number(d)] ?? ''); break }
+    }
+  }
+  return (s.slice(0, at) + mask).slice(0, n)
+}
+
+// Uncapped fields stay whole up to this length; past it they are cut so that
+// masking stays bounded.
+const FIELD_CHARS = 4000
+export const redactField = (s: string) => (s.length > FIELD_CHARS ? redact(cutAt(s, FIELD_CHARS)) + '…' : redact(s))
+
+// redact, also giving each output character's index in text (-1 for mask
+// characters) and which characters of text a mask took the place of.
+function redactTracked(text: string): { out: string; from: number[]; masked: Uint8Array } {
+  let out = text
+  let from = Array.from({ length: text.length }, (_, i) => i)
+  const masked = new Uint8Array(text.length)
+  for (const [re, rep] of SECRET_PATTERNS) {
+    let next = ''
+    const nextFrom: number[] = []
+    let last = 0
+    const keep = (a: number, b: number) => { next += out.slice(a, b); for (let i = a; i < b; i++) nextFrom.push(from[i]!) }
+    for (const m of out.matchAll(new RegExp(re.source, re.flags + 'd'))) {
+      keep(last, m.index)
+      const groups = new Set<number>()
+      for (const part of rep.split(/(\$\d)/)) {
+        const g = /^\$(\d)$/.exec(part)
+        const span = g ? m.indices![Number(g[1])] : undefined
+        if (span) { keep(span[0], span[1]); for (let i = span[0]; i < span[1]; i++) groups.add(i) }
+        else if (!g) { next += part; for (let i = 0; i < part.length; i++) nextFrom.push(-1) }
+      }
+      for (let i = m.index; i < m.index + m[0].length; i++) if (!groups.has(i) && from[i]! >= 0) masked[from[i]!] = 1
+      last = m.index + m[0].length
+    }
+    keep(last, out.length)
+    out = next
+    from = nextFrom
+  }
+  return { out, from, masked }
+}
+
+// A diff shows two texts: the old one (context and removed lines) and the new one
+// (context and added lines), each without its prefixes. The shown diff is masked as
+// a whole, as redact does, and every character that masking the old or the new
+// text masks is masked in it too.
+function redactDiff(shown: string): string {
+  const whole = redactTracked(shown)
+  const more = new Uint8Array(shown.length)
+  let any = false
+  const sides = [{ text: '', at: [] as number[] }, { text: '', at: [] as number[] }]
+  const flush = () => {
+    for (const side of sides) {
+      const { masked } = redactTracked(side.text)
+      side.at.forEach((pos, i) => { if (masked[i] && pos >= 0 && !whole.masked[pos]) { more[pos] = 1; any = true } })
+      side.text = ''
+      side.at = []
+    }
+  }
+  let offset = 0
+  for (const line of shown.split('\n')) {
+    const p = line.charAt(0)
+    if (p === ' ' || p === '-' || p === '+') {
+      for (const [k, side] of sides.entries()) {
+        if (p === (k ? '-' : '+')) continue
+        if (side.at.length) { side.text += '\n'; side.at.push(-1) }
+        side.text += line.slice(1)
+        for (let i = 1; i < line.length; i++) side.at.push(offset + i)
+      }
+    } else flush()
+    offset += line.length + 1
+  }
+  flush()
+  if (!any) return whole.out
+  let out = ''
+  for (let i = 0; i < whole.out.length; i++) {
+    const pos = whole.from[i]!
+    if (pos >= 0 && more[pos]) { if (!(i > 0 && whole.from[i - 1]! >= 0 && more[whole.from[i - 1]!])) out += '••••' }
+    else out += whole.out[i]
+  }
+  return out
+}
+
+// JSON escapes (\n, \") hide line starts and quotes from the patterns, so each
+// string, the last one possibly cut short, is masked as its own text.
+const redactJsonStrings = (j: string) => j.replace(/"((?:[^"\\\n]|\\.)*)("?)/g, (t, body: string, close: string) => {
+  try {
+    const v = JSON.parse(`"${body}"`) as string
+    const r = redact(v)
+    return r === v ? t : JSON.stringify(r).slice(0, close ? undefined : -1)
+  } catch { return t }
+})
+
 const LINE_CHARS = 400
-const capLine = (l: string) => (l.length > LINE_CHARS ? l.slice(0, LINE_CHARS) + '…' : l)
+const capLine = (l: string) => (l.length > LINE_CHARS ? cutAt(l, LINE_CHARS) + '…' : l)
 function capHead(s: string, n: number): string {
   const ls = s.split('\n')
   return (ls.length > n ? [...ls.slice(0, n), `… ${ls.length - n} more lines`] : ls).map(capLine).join('\n')
 }
+const KEY_FENCE = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g
 // Keeps the first lines too: "Exit code N" leads a failed command's output.
+// A private key opened in the dropped lines and closed in the kept ones gets its
+// header back, so the mask covers the kept part of it.
 function capTail(s: string, n = 40): string {
   const ls = s.split('\n')
-  return (ls.length > n ? [...ls.slice(0, 6), `… ${ls.length - n} lines`, ...ls.slice(-(n - 6))] : ls).map(capLine).join('\n')
+  if (ls.length <= n) return ls.map(capLine).join('\n')
+  const tail = ls.slice(-(n - 6))
+  const open = [...ls.slice(0, -(n - 6)).join('\n').matchAll(KEY_FENCE)].at(-1)?.[1] === 'BEGIN' && [...tail.join('\n').matchAll(KEY_FENCE)].some(m => m[1] === 'END')
+  return [...ls.slice(0, 6), `… ${ls.length - n} lines`, ...(open ? ['-----BEGIN PRIVATE KEY-----'] : []), ...tail].map(capLine).join('\n')
 }
 
 // ── pricing ─────────────────────────────────────────────────────────────
@@ -172,9 +305,10 @@ const ZERO_PARTS: WhyParts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
 
 // Tokens priced on a call's behalf take that call's long-context tier, which
 // its whole prompt decides, so the parts priced one at a time add up to its cost.
-function priceFor(c: ParsedApiCall, input: number, output: number, cacheWrite: number, cacheRead: number, webSearch = 0, oneHour = 0, model = c.model): number {
+export function priceFor(c: ParsedApiCall, input: number, output: number, cacheWrite: number, cacheRead: number, webSearch = 0, oneHour = 0, model = c.model): number {
   const safe = (n: number | undefined) => (n !== undefined && Number.isFinite(n) && n > 0 ? n : 0)
-  const prompt = safe(c.usage.inputTokens) + safe(c.usage.cacheReadInputTokens) + Math.max(safe(c.usage.cacheCreationInputTokens), safe(c.cacheCreationOneHourTokens))
+  // A background call sums many requests, so it is priced without a tier.
+  const prompt = isBackgroundKey(c.deduplicationKey) ? 0 : safe(c.usage.inputTokens) + safe(c.usage.cacheReadInputTokens) + Math.max(safe(c.usage.cacheCreationInputTokens), safe(c.cacheCreationOneHourTokens))
   return calculateCost(model, input, output, cacheWrite, cacheRead, webSearch, c.speed, oneHour, c.provider, false, prompt)
 }
 
@@ -191,7 +325,7 @@ export function partsOf(c: ParsedApiCall): WhyParts {
   }
 }
 
-function sumParts(calls: ParsedApiCall[]): { parts: WhyParts; tokens: WhyTokens } {
+export function sumParts(calls: ParsedApiCall[]): { parts: WhyParts; tokens: WhyTokens } {
   const parts = { ...ZERO_PARTS }
   const tokens: WhyTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   for (const c of calls) {
@@ -206,6 +340,9 @@ function sumParts(calls: ParsedApiCall[]): { parts: WhyParts; tokens: WhyTokens 
 }
 
 const costOf = (calls: ParsedApiCall[]) => calls.reduce((s, c) => s + c.costUSD, 0)
+
+export const cacheSavingOf = (calls: ParsedApiCall[]) =>
+  calls.reduce((s, c) => s + priceFor(c, c.usage.cacheReadInputTokens, 0, 0, 0) - priceFor(c, 0, 0, 0, c.usage.cacheReadInputTokens), 0)
 
 // One tier down, offered only as a repricing of the same tokens.
 export function tierDown(model: string): string | null {
@@ -228,11 +365,18 @@ function repriced(calls: ParsedApiCall[]): WhyAlt | null {
 // ── transcript reading ─────────────────────────────────────────────────
 
 type ToolUse = { id: string; name: string; input: Record<string, unknown>; ts: number; label?: string; detail?: WhyDetail | null }
-type Result = { ts: number; isError: boolean; text: string; tur: Record<string, unknown>; chars: number; error?: WhyError }
+type Result = {
+  ts: number; isError: boolean; text: string; tur: Record<string, unknown>; chars: number; error?: WhyError
+  /// The user turned the call down or stopped it, where the text does not say so.
+  userStopped?: boolean
+  /// An edited message took it out of the context again.
+  dropped?: boolean
+}
 type Msg = { firstTs: number; lastTs: number; toolUses: ToolUse[] }
 type HandBack = { ts: number; deliveredTs: number | null; status: string; chars: number }
 type Read = {
   calls: ParsedApiCall[]
+  background: ParsedApiCall[]
   turns: ReturnType<typeof groupIntoTurns>
   msgs: Map<string, Msg>
   results: Map<string, Result>
@@ -281,7 +425,7 @@ async function readTranscript(filePath: string): Promise<Read> {
   const compacted: JournalEntry[] = []
   const toolMeta = new Map<string, ToolResultMeta>()
   const sessionMeta = emptySessionMeta()
-  const r: Read = { calls: [], turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [], handBacks: new Map() }
+  const r: Read = { calls: [], background: [], turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [], handBacks: new Map() }
   for await (const line of readSessionLines(filePath, undefined, { largeLineAsBuffer: true })) {
     const parsed = parseJsonlLine(line)
     if (!parsed) continue
@@ -339,7 +483,9 @@ async function readTranscript(filePath: string): Promise<Read> {
   // The parser starts a turn on any user text, including helper hand-backs and
   // other injected messages; fold those into the prompt they arrived under so
   // the list is the prompts a person typed. Every call still lands in one turn.
-  for (const t of groupIntoTurns(dedupeStreamingMessageIds(compacted), new Set(), toolMeta)) {
+  const deduped = dedupeStreamingMessageIds(compacted)
+  r.background = [...(await claudeBackgroundCalls(filePath, compacted, deduped, sessionMeta)).values()].flat()
+  for (const t of groupIntoTurns(deduped, new Set(), toolMeta)) {
     const prev = r.turns.at(-1)
     if (prev && r.systemTs.has(t.timestamp)) prev.assistantCalls.push(...t.assistantCalls)
     else r.turns.push({ ...t, assistantCalls: [...t.assistantCalls] })
@@ -376,7 +522,7 @@ async function readHelpers(sessionFile: string, spawnLinks: Record<string, strin
     helpers.push({
       id,
       toolUseId,
-      description: typeof meta.description === 'string' ? redact(meta.description) : '',
+      description: typeof meta.description === 'string' ? redactField(meta.description) : '',
       agentType: typeof meta.agentType === 'string' ? meta.agentType : '',
       models: [...new Set(read.calls.map(c => getShortModelName(c.model)))],
       calls: read.calls.length,
@@ -398,7 +544,7 @@ async function readHelpers(sessionFile: string, spawnLinks: Record<string, strin
 // show, worked out now, not its raw tool input and output.
 function slimHelperRead(r: Read): Read {
   for (const m of r.msgs.values()) for (const tu of m.toolUses) {
-    tu.label = redact(toolLabel(tu.name, tu.input))
+    tu.label = redactField(toolLabel(tu.name, tu.input))
     if (tu.name !== 'Agent' && tu.name !== 'Task') tu.input = {}
   }
   for (const res of r.results.values()) {
@@ -469,8 +615,8 @@ function stripSetup(cmd: string): string {
   return c
 }
 
-function toolLabel(name: string, input: Record<string, unknown>): string {
-  if (name === 'Bash') return stripSetup(str(input['command'])).slice(0, 100)
+export function toolLabel(name: string, input: Record<string, unknown>): string {
+  if (name === 'Bash') return cutAt(stripSetup(str(input['command'])), 100)
   if (['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(name)) return basename(str(input['file_path']) || str(input['notebook_path']))
   if (name === 'Agent' || name === 'Task') return str(input['description'])
   if (name === 'Grep' || name === 'Glob') return str(input['pattern'])
@@ -480,27 +626,35 @@ function toolLabel(name: string, input: Record<string, unknown>): string {
   return ''
 }
 
-function toolDetail(name: string, input: Record<string, unknown>, res: Result | undefined): WhyDetail {
+/** A shell step's command as the view shows it: its first 40 lines, masked. */
+export function shellCommandDetail(command: string): string {
+  return redact(capHead(command, 40))
+}
+
+/** An edit's change as the view shows it: its first 60 lines, masked. */
+export const shownDiff = (diff: string) => redactDiff(capHead(diff, 60))
+
+export function toolDetail(name: string, input: Record<string, unknown>, res: Pick<Result, 'isError' | 'text' | 'tur'> | undefined): WhyDetail {
   const out = res?.text ?? ''
   const tur = res?.tur ?? {}
-  if (name === 'Bash') return { command: redact(capHead(str(input['command']), 40)), description: redact(str(input['description'])), output: redact(capTail(out || [str(tur['stdout']), str(tur['stderr'])].filter(Boolean).join('\n'))) }
+  if (name === 'Bash') return { command: shellCommandDetail(str(input['command'])), description: redactField(str(input['description'])), output: redact(capTail(out || [str(tur['stdout']), str(tur['stderr'])].filter(Boolean).join('\n'))) }
   if (name === 'Edit' || name === 'MultiEdit') {
     const patch = Array.isArray(tur['structuredPatch']) ? tur['structuredPatch'] as Array<{ oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }> : []
     const diff = patch.flatMap(h => [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...(Array.isArray(h.lines) ? h.lines : [])]).join('\n')
-    return { path: str(input['file_path']), diff: redact(capHead(diff, 60)), ...(res?.isError ? { output: redact(capTail(out)) } : {}) }
+    return { path: str(input['file_path']), diff: shownDiff(diff), ...(res?.isError ? { output: redact(capTail(out)) } : {}) }
   }
   if (name === 'Write') {
     const c = str(input['content'])
-    return { path: str(input['file_path']), lines: c.split('\n').length, diff: redact(capHead(c.split('\n').slice(0, 14).map(l => '+' + l).join('\n'), 14)) }
+    return { path: str(input['file_path']), lines: c.split('\n').length, diff: redactDiff(capHead(c.split('\n').slice(0, 14).map(l => '+' + l).join('\n'), 14)) }
   }
   if (name === 'Read') {
     const f = (tur['file'] ?? {}) as { numLines?: number }
     return { path: str(input['file_path']), ...(typeof f.numLines === 'number' ? { lines: f.numLines } : {}), ...(res?.isError ? { output: redact(capTail(out)) } : {}) }
   }
-  return { input: redact(capHead(JSON.stringify(input, null, 1).slice(0, 1200), 30)), output: redact(capTail(out.slice(0, 4000))) }
+  return { input: redact(redactJsonStrings(capHead(cutAt(JSON.stringify(input, null, 1), 1200), 30))), output: redact(capTail(cutAt(out, 4000))) }
 }
 
-const DETAIL_BUDGET_CHARS = 6_000_000
+export const DETAIL_BUDGET_CHARS = 6_000_000
 const STILL_RUNNING_MS = 10 * 60_000
 
 // ── the view model ──────────────────────────────────────────────────────
@@ -511,13 +665,13 @@ const USER_STOP = /doesn't want to proceed|Request interrupted|was rejected/
 function promptOf(text: string, system: boolean): WhyTurn['prompt'] {
   if (system || SYSTEM_PROMPT.test(text)) {
     const cmd = /<command-name>([^<]+)<\/command-name>/.exec(text)?.[1]
-    return { text: redact((cmd ?? text.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 200)), kind: 'system' }
+    return { text: redact(cutAt((cmd ?? text.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim(), 200)), kind: 'system' }
   }
   const pasted = /<pasted_content/.test(text)
-  return { text: redact(text.replace(/<\/?pasted_content[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 280)), kind: pasted ? 'pasted' : 'text' }
+  return { text: redact(cutAt(text.replace(/<\/?pasted_content[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(), 280)), kind: pasted ? 'pasted' : 'text' }
 }
 
-function median(values: number[]): number {
+export function median(values: number[]): number {
   const v = values.filter(x => x > 0).sort((a, b) => a - b)
   if (v.length === 0) return 0
   const mid = v.length >> 1
@@ -569,7 +723,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
         const detail = tu.detail ?? null
         if (detail && helper) detail.helper = publicHelper(helper)
         const step: WhyStep = {
-          kind: 'tool', start: tu.ts - start, end: doneTs - start, name: tu.name, label: tu.label ?? redact(toolLabel(tu.name, tu.input)),
+          kind: 'tool', start: tu.ts - start, end: doneTs - start, name: tu.name, label: tu.label ?? redactField(toolLabel(tu.name, tu.input)),
           isError: res?.isError === true, ...(res?.isError ? { error: res.error ?? errorCause(res.text) } : {}), ...(helper ? { helperCost: helper.cost } : {}), detail,
           parent: -1, ...(toolUses.length > 1 ? { parallel: { index: j + 1, of: toolUses.length } } : {}), resultChars: res?.chars ?? 0,
         }
@@ -660,12 +814,12 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
       ...publicHelper(h),
       agentType: h.agentType || str(input['subagent_type']),
       parentId: spawn?.owner?.id ?? null, model: h.models[0] ?? '', background, state,
-      task: redact(str(input['prompt']).split('\n').find(l => l.trim())?.trim().slice(0, 200) ?? ''),
+      task: redact(cutAt(str(input['prompt']).split('\n').find(l => l.trim())?.trim() ?? '', 200)),
       delegatedAt: spawn ? iso(spawn.tu.ts) : null, firstCallAt: models[0] ? iso(base + models[0].start) : null, lastCallAt: models.length ? iso(base + models.at(-1)!.end) : null,
       handedBackAt: back ? iso(back.ts) : null, handedBackIn: k >= 0 ? k + 1 : null,
       taskTokensEst: estimateTokensFromChars(str(input['prompt']).length), reportTokensEst,
       handBackCost: reader ? Math.min(reader.costUSD, priceFor(reader, 0, 0, reportTokensEst, 0)) : 0,
-      cacheSaving: h.callList.reduce((s, c) => s + priceFor(c, c.usage.cacheReadInputTokens, 0, 0, 0) - priceFor(c, 0, 0, 0, c.usage.cacheReadInputTokens), 0),
+      cacheSaving: cacheSavingOf(h.callList),
       requests: h.calls, toolCalls: steps.filter(s => s.kind === 'tool').length, parts, tokens, steps,
     }
   }
@@ -674,14 +828,16 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
     t.helperCost = t.helpers.reduce((s, h) => s + h.cost, 0)
   }
 
-  const total = costOf(read.calls)
+  const billed = [...read.calls, ...read.background]
+  const total = costOf(billed)
+  const backgroundCost = costOf(read.background)
   const helperCost = helpers.reduce((s, h) => s + h.cost, 0)
   const med = median(turns.map(t => t.cost))
   const findings = buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResult, total, helperCost, median: med })
 
   const byModel = new Map<string, number>()
-  for (const c of read.calls) byModel.set(getShortModelName(c.model), (byModel.get(getShortModelName(c.model)) ?? 0) + c.costUSD)
-  const { parts, tokens } = sumParts(read.calls)
+  for (const c of billed) byModel.set(getShortModelName(c.model), (byModel.get(getShortModelName(c.model)) ?? 0) + c.costUSD)
+  const { parts, tokens } = sumParts(billed)
   return {
     sessionId: basename(filePath, '.jsonl'),
     title: redact(read.title),
@@ -689,6 +845,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
     startedAt: turns[0]?.ts ?? '',
     endedAt: read.calls.at(-1)?.timestamp ?? '',
     cost: total,
+    ...(backgroundCost > 0 ? { backgroundCost } : {}),
     calls: read.calls.length,
     parts,
     tokens,
@@ -753,24 +910,29 @@ function buildPrWork(read: Read, helpers: HelperRun[]): WhyPrWork {
   return { opened, reviewRuns, reviewCost: reviewRuns.reduce((n, r) => n + r.cost, 0) }
 }
 
-function publicHelper(h: HelperRun | WhyHelper): WhyHelper {
+export function publicHelper(h: HelperRun | WhyHelper): WhyHelper {
   const { id, description, agentType, models, calls, cost, nested, loose } = h
   return { id, description, agentType, models, calls, cost, nested, loose }
 }
 
-type FindingInput = {
-  read: Read
+export type FindingHelper = Pick<HelperRun, 'id' | 'description' | 'models' | 'calls' | 'callList' | 'nested' | 'loose'>
+export type FindingInput = {
+  read: Pick<Read, 'turns' | 'compactions' | 'pastes'>
   turns: WhyTurn[]
-  helpers: HelperRun[]
+  helpers: FindingHelper[]
   turnOfHelper: Map<string, number>
   allCalls: Array<{ call: ParsedApiCall; ts: number; turn: number; toolUse: boolean }>
   stepResult: Map<WhyStep, Result>
   total: number
   helperCost: number
   median: number
+  /// Only these kinds, for a session whose data cannot support the others.
+  kinds?: ReadonlySet<WhyFinding['kind']>
+  /// The session's tool reports no cache writes: what it sends first is new input.
+  asInput?: boolean
 }
 
-function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResult, total, helperCost, median: med }: FindingInput): WhyFinding[] {
+export function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResult, total, helperCost, median: med, kinds, asInput }: FindingInput): WhyFinding[] {
   const R = WHY_RULES
   const out: WhyFinding[] = []
   const share = (usd: number) => (total > 0 ? usd / total : 0)
@@ -830,7 +992,8 @@ function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResul
   const toolSteps = turns.flatMap(t => t.steps.flatMap((s, k) => (s.kind === 'tool' ? [{ t, s, k, ts: Date.parse(t.ts) + s.start, endTs: Date.parse(t.ts) + s.end }] : [])))
   for (const x of toolSteps) {
     if (!x.s.isError) continue
-    const userStopped = USER_STOP.test(stepResult.get(x.s)?.text ?? '')
+    const result = stepResult.get(x.s)
+    const userStopped = result?.userStopped || USER_STOP.test(result?.text ?? '')
     // Only within the same prompt: a later prompt is new work, not recovery.
     const nextOk = userStopped ? undefined : toolSteps.find(y => y.t === x.t && y.s.name === 'Bash' && !y.s.isError && y.ts > x.endTs)
     const after = nextOk ? allCalls.filter(c => c.turn === x.t.i && c.ts >= x.endTs && c.ts <= nextOk.ts) : null
@@ -848,13 +1011,13 @@ function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResul
     const later = allCalls.filter(c => c.ts >= ts && c.ts < stop)
     if (later.length === 0) return null
     const first = later[0]!.call
-    const writeUsd = priceFor(first, 0, 0, tokens, 0, 0, (first.cacheCreationOneHourTokens ?? 0) > 0 ? tokens : 0)
+    const writeUsd = asInput ? priceFor(first, tokens, 0, 0, 0) : priceFor(first, 0, 0, tokens, 0, 0, (first.cacheCreationOneHourTokens ?? 0) > 0 ? tokens : 0)
     const readUsd = later.slice(1).reduce((s, c) => s + priceFor(c.call, 0, 0, 0, tokens), 0)
-    return { tokens, calls: later.length, writeUsd, readUsd }
+    return { tokens, calls: later.length, writeUsd, readUsd, ...(asInput ? { asInput: true as const } : {}) }
   }
   for (const x of toolSteps) {
     const res = stepResult.get(x.s)
-    if (!res || estimateTokensFromChars(res.text.length) < R.carryTokens) continue
+    if (!res || res.dropped || estimateTokensFromChars(res.text.length) < R.carryTokens) continue
     const c = carry(res.text.length, res.ts)
     if (!c) continue
     out.push({ id: '', kind: 'carry', estimate: true, turn: x.t.i, step: x.k, usd: c.writeUsd + c.readUsd, share: share(c.writeUsd + c.readUsd), source: 'tool', tool: x.s.name, label: x.s.label, chars: res.text.length, ...c })
@@ -893,11 +1056,12 @@ function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResul
     })
   }
 
+  const kept = kinds ? out.filter(f => kinds.has(f.kind)) : out
   const rank = (f: WhyFinding) => (f.kind === 'failed' && !f.userStopped ? 0 : f.kind === 'idle' || f.kind === 'slowCall' || (f.kind === 'failed' && f.userStopped) ? 2 : 1)
   const time = (f: WhyFinding) => ('timeMs' in f ? f.timeMs : 0)
-  out.sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0) || rank(a) - rank(b) || time(b) - time(a))
-  out.forEach((f, i) => { f.id = `f${i + 1}` })
-  return out
+  kept.sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0) || rank(a) - rank(b) || time(b) - time(a))
+  kept.forEach((f, i) => { f.id = `f${i + 1}` })
+  return kept
 }
 
 // ── text output (`codeburn sessions --id <id> --why`) ───────────────────
@@ -998,7 +1162,7 @@ export function findingText(f: WhyFinding, why: SessionWhy): { title: string; li
         title: f.source === 'paste'
           ? `Estimate: a pasted block of ${f.chars.toLocaleString('en-US')} characters (≈${formatWhyTokens(f.tokens)} tokens) stayed in context for ${plural(f.calls, 'call')}`
           : `Estimate: one ${f.tool} result of ${f.chars.toLocaleString('en-US')} characters (≈${formatWhyTokens(f.tokens)} tokens) stayed in context for ${plural(f.calls, 'call')}`,
-        lines: [`${f.label ? `“${f.label}”. ` : ''}One cache write (${usd(f.writeUsd)}) plus a cache read on each of the ${plural(f.calls - 1, 'call')} after it (${usd(f.readUsd)}): about ${usd(f.usd ?? 0)}.`,
+        lines: [`${f.label ? `“${f.label}”. ` : ''}${f.asInput ? 'Sent once as new input' : 'One cache write'} (${usd(f.writeUsd)}) plus a cache read on each of the ${plural(f.calls - 1, 'call')} after it (${usd(f.readUsd)}): about ${usd(f.usd ?? 0)}.`,
           'Everything in context is re-read by every later call; a narrower read or a capped output keeps it smaller.'],
       }
     case 'prefix':
@@ -1044,10 +1208,17 @@ export function renderSessionWhyText(why: SessionWhy): string {
   const day = (iso: string) => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
   const clock = (iso: string) => new Date(iso).toTimeString().slice(0, 5)
   out.push(why.title || why.sessionId)
-  out.push(`${why.project ? basename(why.project) + ' · ' : ''}${why.sessionId.slice(0, 8)} · ${day(why.startedAt)} ${clock(why.startedAt)}–${day(why.endedAt) === day(why.startedAt) ? '' : day(why.endedAt) + ' '}${clock(why.endedAt)}`)
+  out.push(`${why.project ? basename(cleanSessionProjectLabel(why.project)) + ' · ' : ''}${why.sessionId.slice(0, 8)} · ${day(why.startedAt)} ${clock(why.startedAt)}–${day(why.endedAt) === day(why.startedAt) ? '' : day(why.endedAt) + ' '}${clock(why.endedAt)}`)
   out.push('')
   out.push(`${usd(why.cost)} this session${why.helperCount ? `  +${usd(why.helperCost)} in ${plural(why.helperCount, 'helper')}` : ''}  ·  ${plural(why.turns.length, 'prompt')} · ${plural(why.calls, 'call')} · ${formatWhyDuration(Date.parse(why.endedAt) - Date.parse(why.startedAt))}`)
+  if (why.goal) out.push(`Goal (${why.goal.status}, ${formatWhyDuration(why.goal.activeMs)} active${why.goal.continuations ? `, continued ${why.goal.continuations === 1 ? 'once' : `${why.goal.continuations} times`}` : ''}): ${why.goal.objective.replace(/\s+/g, ' ').slice(0, 200)}`)
   out.push(verdictText(why))
+  if (why.context) {
+    const { used, window, parts } = why.context
+    out.push('')
+    out.push(`Context at the last call: ${formatWhyTokens(used)} tokens${window ? ` of ${formatWhyTokens(window)} (${pct(used / window)})` : ''}`)
+    for (const p of parts) out.push(`  ${formatWhyTokens(p.tokens).padStart(9)}  ${pct(p.tokens / used).padStart(4)}  ${p.label}`)
+  }
   out.push('')
   out.push(why.findings.length ? 'Worth a look, ranked by cost' : 'Nothing flagged.')
   for (const f of why.findings) {
@@ -1061,12 +1232,14 @@ export function renderSessionWhyText(why: SessionWhy): string {
   out.push('Spend by prompt')
   out.push(`  ${'#'.padStart(3)}  ${'time'.padEnd(5)}  ${'cost'.padStart(8)}  ${'helpers'.padStart(8)}  ${'wall'.padStart(7)}  prompt`)
   for (const t of why.turns) {
-    out.push(`  ${String(t.i).padStart(3)}  ${clock(t.ts)}  ${usd(t.cost).padStart(8)}  ${(t.helperCost ? usd(t.helperCost) : '').padStart(8)}  ${formatWhyDuration(t.wallMs).padStart(7)}  ${t.prompt.kind === 'system' ? '[system] ' : ''}${t.prompt.text.slice(0, 80)}`)
+    out.push(`  ${String(t.i).padStart(3)}  ${clock(t.ts)}  ${usd(t.cost).padStart(8)}  ${(t.helperCost ? usd(t.helperCost) : '').padStart(8)}  ${formatWhyDuration(t.wallMs).padStart(7)}  ${t.prompt.kind === 'system' ? '[system] ' : ''}${t.mode ? `[${t.mode} mode] ` : ''}${t.attempts ? `[run ${t.attempts} times] ` : ''}${t.prompt.text.slice(0, 80)}`)
   }
+  if (why.backgroundCost) out.push(`  ${usd(why.backgroundCost).padStart(20)}${' '.repeat(21)}Background calls (billed by Claude Code, not in the transcript)`)
   out.push('')
   out.push('How we flag (≈ marks an estimate)')
   for (const r of RULE_TEXT(why.rules)) out.push(`  - ${r}`)
   out.push('  - Totals use the same parser and pricing as `codeburn sessions`, over every call in this transcript.')
+  if (why.backgroundCost) out.push('  - Background calls: what Claude Code\'s own saved total for this session holds beyond its transcripts, such as auto mode checks, web search helpers and prompt suggestions.')
   out.push('  - Prompts are the messages sent to the agent (typed or injected); helper hand-backs, notifications and command output count under the prompt they arrived in.')
   return out.join('\n')
 }
@@ -1094,14 +1267,42 @@ export function fitWhyJson(why: SessionWhy, budget = WHY_JSON_BUDGET_BYTES): Ses
   return why
 }
 
+// Another provider's session, built by the session view that provider offers:
+// from its stored data, else as a refresh would serve it, read in memory without
+// writing, as a session the list shows may not be stored yet.
+async function storedSessionWhy(id: string): Promise<SessionWhy | null> {
+  const { getAllProviders } = await import('./providers/index.js')
+  const { readSessionsInMemory, readStoredSessions } = await import('./parser.js')
+  const { setSqliteReadonlyCopies } = await import('./sqlite.js')
+  setSqliteReadonlyCopies(false)
+  try {
+    const viewers = (await getAllProviders()).filter(provider => provider.sessionView)
+    // Every provider's stored sessions first, so a stored session never costs
+    // another provider's read of its files.
+    for (const read of [readStoredSessions, readSessionsInMemory]) {
+      for (const provider of viewers) {
+        const sessions = (await read(provider.name)).flatMap(p => p.sessions)
+        // A session worked on in two folders is stored once for each.
+        for (const session of sessions.filter(s => s.sessionId === id)) {
+          const view = await provider.sessionView!(session, sessions)
+          if (view) return view
+        }
+      }
+    }
+    return null
+  } finally {
+    setSqliteReadonlyCopies(true)
+  }
+}
+
 export async function runSessionWhy(id: string, format: string): Promise<number> {
   const { findClaudeSession } = await import('./context-tree.js')
-  const ref = await findClaudeSession(id)
-  if (!ref) {
-    process.stderr.write(`codeburn: no Claude Code session matches "${id}". --why reads Claude Code sessions only.\n`)
+  const ref = id ? await findClaudeSession(id) : null
+  const why = ref ? await buildSessionWhy(ref.filePath) : id ? await storedSessionWhy(id) : null
+  if (!why) {
+    process.stderr.write(`codeburn: no session that --why can read matches "${id}".\n`)
     return 1
   }
-  const why = await buildSessionWhy(ref.filePath)
   process.stdout.write((format === 'json' ? JSON.stringify(fitWhyJson(why)) : renderSessionWhyText(why)) + '\n')
   return 0
 }

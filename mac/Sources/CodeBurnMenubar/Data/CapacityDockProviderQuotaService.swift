@@ -6,6 +6,9 @@ import Foundation
 enum CapacityDockProviderRefreshInteraction {
     // Read by adapters that may raise a macOS keychain prompt (Cursor Safe Storage).
     @TaskLocal static var isUserInitiated: Bool = false
+    // Set by the store when its refresh starts, so a Cursor or Grok Bot adapter
+    // entered after a Disconnect still answers for the refresh's own start.
+    @TaskLocal static var startedWith: CursorSafeStorage.Generations?
 
     static func userInitiated<T>(
         operation: () async throws -> T

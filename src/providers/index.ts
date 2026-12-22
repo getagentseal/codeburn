@@ -31,6 +31,7 @@ import { grok } from './grok.js'
 import { grokbot } from './grokbot.js'
 import { isBlockedDatabaseError } from '../sqlite.js'
 import { clearProviderIssue, recordProviderIssue } from '../provider-issues.js'
+import { readersOf } from '../tools.js'
 import type { Provider, SessionSource } from './types.js'
 
 let antigravityProvider: Provider | null = null
@@ -210,9 +211,9 @@ const lazyProviderDisplayNames: Record<string, string> = {
   antigravity: 'Antigravity',
   forge: 'Forge',
   goose: 'Goose',
-  cursor: 'Cursor',
+  cursor: 'Grok Build',
   opencode: 'OpenCode',
-  'cursor-agent': 'Cursor Agent',
+  'cursor-agent': 'Grok Build',
   crush: 'Crush',
   warp: 'Warp',
   'vercel-gateway': 'Vercel AI Gateway',
@@ -303,7 +304,7 @@ export async function discoverAllSessionsWithFailures(
 ): Promise<SessionDiscovery> {
   const allProviders = providerList ?? await getAllProviders()
   const filtered = providerFilter && providerFilter !== 'all'
-    ? allProviders.filter(p => p.name === providerFilter)
+    ? allProviders.filter(p => readersOf(providerFilter).includes(p.name))
     : allProviders
   // Each provider's discovery is its own serial directory walk; run them
   // concurrently and concatenate in registry order so the result stays

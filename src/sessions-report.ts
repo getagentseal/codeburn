@@ -4,8 +4,9 @@ import { flatString } from './content-utils.js'
 import { ESTIMATED_COST_LEGEND, isEstimatedCost, markEstimated } from './format.js'
 import { modelRowKey } from './models.js'
 import { maxOf } from './math-utils.js'
+import { isHostCall } from './providers/agent-host-session.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPr, namedPrNumber, prNumbersIn, pushes, readPrNumbers, readsCode, reviewVerdict, roundStarts, type NamedPr } from './pr-signals.js'
-import { costBasisShares, inferSessionProvider, sessionBillableOutputTokens, type CostBasisShares } from './session-output.js'
+import { costBasisShares, sessionTool, sessionBillableOutputTokens, type CostBasisShares } from './session-output.js'
 import { CATEGORY_LABELS } from './types.js'
 import type { CostBasis, ProjectSummary, SessionSummary, TaskCategory } from './types.js'
 import { resolveWorkUnits, workUnitSessionKey } from './work-units.js'
@@ -40,6 +41,50 @@ export type SessionRow = {
   subagents?: SessionRow[]
   retained?: { since: string }
   identity?: { hash: string; label: string }
+  /// Recorded reasoning effort over this session's in-range calls: the single
+  /// level when every recorded call agrees, `Mixed` when several levels
+  /// appear, `Partially recorded` when some calls recorded none. Absent when
+  /// no call recorded a level (older logs, other providers, source-dead days).
+  effort?: string
+  /// `--why` can lay this session out, for a provider that also has sessions it cannot.
+  hasView?: true
+}
+
+const EFFORT_LABELS: Record<string, string> = {
+  none: 'None',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+  ultra: 'Ultra',
+}
+
+export function effortLabel(level: string): string {
+  return EFFORT_LABELS[level] ?? level
+}
+
+/// Derive a session row's effort label from its calls' recorded levels.
+/// Supplementary accounting calls are excluded: they are not distinct
+/// requests, so their levels must not manufacture a Mixed/Partial label.
+export function sessionEffortLabel(calls: SessionSummary['turns'][number]['assistantCalls']): string | undefined {
+  const levels = new Set<string>()
+  let recorded = 0
+  let unrecorded = 0
+  for (const call of calls) {
+    if (call.supplementaryAccounting) continue
+    if (call.effort) {
+      recorded++
+      levels.add(call.effort)
+    } else {
+      unrecorded++
+    }
+  }
+  if (recorded === 0) return undefined
+  if (levels.size > 1) return 'Mixed'
+  const level = effortLabel([...levels][0]!)
+  return unrecorded > 0 ? 'Partially recorded' : level
 }
 
 function sessionCostLabel(cost: number): string {
@@ -64,7 +109,7 @@ export function aggregateSessions(projects: ProjectSummary[]): SessionRow[] {
     sessionId: session.sessionId,
     title: session.title ?? '',
     project: session.project || project.project,
-    provider: inferSessionProvider(session),
+    provider: sessionTool(session),
     models: Object.keys(session.modelBreakdown),
     cost: session.totalCostUSD,
     savingsUSD: session.totalSavingsUSD,
@@ -83,6 +128,8 @@ export function aggregateSessions(projects: ProjectSummary[]): SessionRow[] {
     costBasis: costBasisShares(session.turns.flatMap(turn => turn.assistantCalls)),
     ...(session.retained ? { retained: session.retained } : {}),
     ...(session.identity ? { identity: session.identity } : {}),
+    ...(session.turns.some(turn => turn.assistantCalls.some(isHostCall)) ? { hasView: true as const } : {}),
+    ...((() => { const effort = sessionEffortLabel(session.turns.flatMap(turn => turn.assistantCalls)); return effort ? { effort } : {} })()),
   })))
 }
 
@@ -208,7 +255,16 @@ function cellValue(row: SessionRow, key: SessionColumnKey): string {
     case 'children': return ''
     case 'project': return cleanSessionProjectLabel(row.project)
     case 'provider': return row.provider
-    case 'models': return sessionModelLabel(row.models)
+    case 'models': {
+      const models = sessionModelLabel(row.models)
+      if (!row.effort) return models
+      // The grid is already width-fought; the recorded effort rides the
+      // Models cell instead of costing a column.
+      const suffix = row.effort === 'Mixed' || row.effort === 'Partially recorded'
+        ? ` · ${row.effort.toLowerCase()} effort`
+        : ` · ${row.effort}`
+      return `${models}${suffix}`
+    }
     case 'cost': return markEstimated(sessionCostLabel(row.cost), row.isEstimated)
     case 'cache': return cacheHitLabel(row.cacheHitPercent)
     case 'saved': return `$${row.savingsUSD.toFixed(2)}`
@@ -345,9 +401,20 @@ function groupWorkUnitRows<T extends SessionRow>(rows: T[], resolution: WorkUnit
     const inputTokens = sum(member => member.inputTokens)
     const cacheReadTokens = sum(member => member.cacheReadTokens)
     const cacheWriteTokens = sum(member => member.cacheWriteTokens)
+    // The folded row sums every member's calls, so its effort label must
+    // cover them all: members disagreeing (or any member unrecorded while
+    // another recorded) widens the root's label instead of inheriting it.
+    const memberEfforts = members.map(member => member.effort)
+    const foldedEffort = memberEfforts.some(e => e === 'Mixed' || e === 'Partially recorded')
+      || new Set(memberEfforts.filter(e => e !== undefined)).size > 1
+      ? 'Mixed'
+      : memberEfforts.some(e => e === undefined) && memberEfforts.some(e => e !== undefined)
+        ? 'Partially recorded'
+        : root.effort
     entries.push({
       row: {
         ...root,
+        ...(foldedEffort ? { effort: foldedEffort } : { effort: undefined }),
         models,
         cost,
         estimatedCost,
@@ -388,7 +455,7 @@ export function foldSubagentRows<T extends SessionRow>(rows: T[], resolution: Wo
 export function foldedSessionRows(projects: ProjectSummary[]): Array<SessionRow & { summary: ProjectSummary }> {
   const resolution = resolveWorkUnits(projects.flatMap(summary => summary.sessions.map(session => ({
     sessionId: session.sessionId,
-    provider: inferSessionProvider(session),
+    provider: sessionTool(session),
     lineage: session.lineage,
   }))))
   return foldSubagentRows(projects.flatMap(summary => aggregateSessions([summary]).map(row => ({ ...row, summary }))), resolution)
@@ -672,7 +739,7 @@ const KEY_SEP = String.fromCharCode(0)
 
 function linkageProvider(session: SessionSummary): string {
   if (session.parentSessionId || session.agentSpawnLinks || session.spawnPrSets) return 'claude'
-  return inferSessionProvider(session)
+  return sessionTool(session)
 }
 function providerSessionKey(session: SessionSummary): string {
   return `${linkageProvider(session)}${KEY_SEP}${session.sessionId}`
@@ -776,9 +843,19 @@ export function buildSubagentIndex(projects: ProjectSummary[]): Map<string, Sess
 // Read on demand rather than at parse: only folded runs and runs that push need
 // it. Keyed by mtime so a long-lived `serve` re-reads only a changed sidecar.
 const agentDescriptions = new Map<string, { mtimeMs: number; description: string }>()
-function agentDescriptionOf(session: SessionSummary): string {
+// `seen` holds what one attribution already read, so a sub-agent that both
+// folds and pushes stats its side file once.
+function agentDescriptionOf(session: SessionSummary, seen?: Map<string, string>): string {
   const path = session.agentMetaPath
   if (!path) return ''
+  const known = seen?.get(path)
+  if (known !== undefined) return known
+  const description = readAgentDescription(path)
+  seen?.set(path, description)
+  return description
+}
+
+function readAgentDescription(path: string): string {
   try {
     const { mtimeMs } = statSync(path)
     const hit = agentDescriptions.get(path)
@@ -798,7 +875,7 @@ function agentDescriptionOf(session: SessionSummary): string {
 // exactly once and a parent-link cycle terminates. A self-linking descendant is
 // skipped: it attributes standalone. `spawnAtMs` stays the TOP child's, since the
 // whole subtree resolves against the top parent.
-function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary[]>, claimed: Set<string>, ambiguous: Set<string>, scanCommands: boolean): ChildFold {
+function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary[]>, claimed: Set<string>, ambiguous: Set<string>, scanCommands: boolean, descriptions?: Map<string, string>): ChildFold {
   claimed.add(child.sessionId)
   const models = new Map<string, number>()
   const categories = new Map<string, number>()
@@ -828,7 +905,7 @@ function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary
     }
     if (turn.category) addToMap(categories, turn.category, turnCost)
   }
-  const description = agentDescriptionOf(child)
+  const description = agentDescriptionOf(child, descriptions)
   const fold: ChildFold = {
     agentId: child.agentId ?? child.sessionId,
     cost: child.totalCostUSD, calls: child.apiCalls, savingsUSD: child.totalSavingsUSD,
@@ -844,7 +921,7 @@ function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary
     // Skip a descendant whose id is ambiguous (two conflicting records share it):
     // fold neither, consistent with the parent-level rule.
     if (claimed.has(gc.sessionId) || selfLinks(gc) || ambiguous.has(providerSessionKey(gc))) continue
-    const gcf = buildChildFold(gc, index, claimed, ambiguous, scanCommands)
+    const gcf = buildChildFold(gc, index, claimed, ambiguous, scanCommands, descriptions)
     fold.cost += gcf.cost; fold.calls += gcf.calls; fold.savingsUSD += gcf.savingsUSD
     fold.foldedSessions += gcf.foldedSessions
     fold.pushed ||= gcf.pushed
@@ -945,7 +1022,7 @@ export type SubagentAttribution = Map<string, ResolvedChild[]>
 
 /// `scanCommands: false` skips the per-call PR signals (pushed, readPrs, ...) for
 /// callers that only need each child's PR set.
-export function resolveSubagentAttribution(projects: ProjectSummary[], scanCommands = true): SubagentAttribution {
+export function resolveSubagentAttribution(projects: ProjectSummary[], scanCommands = true, descriptions?: Map<string, string>): SubagentAttribution {
   const index = buildSubagentIndex(projects)
   // A provider+sessionId key is AMBIGUOUS when it is carried by more than one
   // DISTINCT record (different fingerprint) across ALL candidate sessions and
@@ -979,7 +1056,7 @@ export function resolveSubagentAttribution(projects: ProjectSummary[], scanComma
     const resolved: ResolvedChild[] = []
     for (const child of direct) {
       if (claimed.has(child.sessionId) || selfLinks(child) || ambiguous.has(providerSessionKey(child))) continue
-      resolved.push(resolveChild(parent, buildChildFold(child, index, claimed, ambiguous, scanCommands)))
+      resolved.push(resolveChild(parent, buildChildFold(child, index, claimed, ambiguous, scanCommands, descriptions)))
     }
     if (resolved.length) out.set(k, resolved)
   }
@@ -1098,7 +1175,8 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
     sessions: Set<string>; ownSessions: Set<string>; foldedRuns: number; firstStarted: string; lastEnded: string
     models: Map<string, number>; categories: Map<string, number>
   }>()
-  const attribution = resolveSubagentAttribution(projects)
+  const descriptions = new Map<string, string>()
+  const attribution = resolveSubagentAttribution(projects, true, descriptions)
   const signals = new Map<string, PrSignals>()
   const sig = (url: string): PrSignals => {
     let s = signals.get(url)
@@ -1220,7 +1298,7 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
     }
   }
 
-  const scan = scanPrCommands(projects)
+  const scan = scanPrCommands(projects, descriptions)
   const byNumber = new Map<number, string[]>()
   for (const url of byUrl.keys()) {
     const pr = prParts(url)
@@ -1415,7 +1493,7 @@ const STATE_EVENTS = new Set(['merge', 'close', 'ready', 'reopen'])
 // Every push and state change (merge, close, ready, reopen) in range, from every
 // session. A bare `git push` in a subagent run pushes the branch it last pushed
 // by name; a top-level session moves between checkouts too freely to assume that.
-function scanPrCommands(projects: ProjectSummary[]): PrCommandScan {
+function scanPrCommands(projects: ProjectSummary[], descriptions: Map<string, string>): PrCommandScan {
   const out: PrCommandScan = { pushes: [], events: [] }
   for (const project of projects) for (const session of project.sessions) {
     const side = !!session.isSidechain
@@ -1428,7 +1506,7 @@ function scanPrCommands(projects: ProjectSummary[]): PrCommandScan {
       if (Number.isNaN(ms)) continue
       for (const cmd of cmds) {
         for (const branches of pushes(cmd)) {
-          if (side && mentioned === undefined) mentioned = namedPrNumber(agentDescriptionOf(session))
+          if (side && mentioned === undefined) mentioned = namedPrNumber(agentDescriptionOf(session, descriptions))
           if (side && branches.length) upstream = branches.at(-1)
           out.pushes.push({ ms, branches: branches.length ? branches : upstream ? [upstream] : [], mentioned: mentioned ?? null })
         }

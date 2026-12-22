@@ -3,6 +3,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter as pathDelimiter, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 
 import { describe, expect, it, vi } from 'vitest'
 import { CACHE_SCHEMA_VERSION } from '../src/models.js'
@@ -58,8 +59,13 @@ vi.setConfig({ testTimeout: 60_000 })
 // Fixtures stamped relative to now query "today"; the fixed-date ones pass TZ: 'UTC'.
 const CLI_TZ = noonTz()
 
+// A snapshot hit brings `generated` and the live-session idle times up to the
+// current time, so runs compared byte for byte must share one frozen instant.
+const FROZEN_CLOCK = pathToFileURL(join(process.cwd(), 'tests', 'fixtures', 'frozen-clock.ts')).href
+const frozenClock = () => ({ CODEBURN_TEST_NOW_MS: String(Date.now()) })
+
 function runCli(args: string[], home: string, extraEnv: Record<string, string | undefined> = {}) {
-  return spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], {
+  return spawnSync(process.execPath, ['--import', 'tsx', '--import', FROZEN_CLOCK, 'src/cli.ts', ...args], {
     cwd: process.cwd(),
     env: {
       ...process.env,
@@ -236,6 +242,50 @@ describe('codeburn status --format menubar-json', () => {
       expect(noTimeline.status, `stderr: ${noTimeline.stderr}`).toBe(0)
       const noHistory = (JSON.parse(noTimeline.stdout) as { history: Record<string, unknown> }).history
       expect(noHistory).not.toHaveProperty('timeline')
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves out only current.pullRequests with --no-pull-requests, and never serves one shape for the other', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-pr-'))
+    try {
+      const projectDir = join(home, '.claude', 'projects', 'myapp')
+      await mkdir(projectDir, { recursive: true })
+      const base = new Date(Date.now() - 3600_000)
+      const ts = (offset: number) => new Date(base.getTime() + offset).toISOString().replace(/\.\d+Z$/, 'Z')
+      await writeFile(
+        join(projectDir, 'session.jsonl'),
+        [
+          userLine('s1', ts(0)),
+          assistantLine('s1', ts(60_000), 'msg-1'),
+          JSON.stringify({ type: 'pr-link', timestamp: ts(90_000), sessionId: 's1', prUrl: 'https://github.com/o/r/pull/7' }),
+        ].join('\n'),
+      )
+      const args = ['status', '--format', 'menubar-json', '--period', 'today', '--no-optimize', '--no-timeline']
+      const strip = (stdout: string) => {
+        const payload = JSON.parse(stdout) as { generated?: string; current: { pullRequests?: unknown } }
+        delete payload.generated
+        const pullRequests = payload.current.pullRequests
+        delete payload.current.pullRequests
+        return { pullRequests, rest: JSON.stringify(payload).replace(/"idleSeconds":\d+/g, '"idleSeconds":0') }
+      }
+
+      const full = runCli(args, home)
+      expect(full.status, `stderr: ${full.stderr}`).toBe(0)
+      const lean = runCli([...args, '--no-pull-requests'], home)
+      expect(lean.status, `stderr: ${lean.stderr}`).toBe(0)
+      // Default again, after the lean query wrote its own snapshot.
+      const fullAgain = runCli(args, home)
+      expect(fullAgain.status, `stderr: ${fullAgain.stderr}`).toBe(0)
+
+      const a = strip(full.stdout)
+      const b = strip(lean.stdout)
+      const c = strip(fullAgain.stdout)
+      expect((a.pullRequests as { rows: Array<{ url: string }> }).rows.map(row => row.url)).toEqual(['https://github.com/o/r/pull/7'])
+      expect(b.pullRequests).toBeUndefined()
+      expect(b.rest).toBe(a.rest)
+      expect(c).toEqual(a)
     } finally {
       await rm(home, { recursive: true, force: true })
     }
@@ -814,6 +864,7 @@ describe('codeburn status --format menubar-json', () => {
     const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-snapshot-'))
 
     try {
+      const clock = frozenClock()
       const projectDir = join(home, '.claude', 'projects', 'myapp')
       await mkdir(projectDir, { recursive: true })
 
@@ -828,7 +879,7 @@ describe('codeburn status --format menubar-json', () => {
 
       const args = ['status', '--format', 'menubar-json', '--period', 'today', '--provider', 'all', '--no-optimize']
 
-      const first = runCli(args, home)
+      const first = runCli(args, home, clock)
       expect(first.status, `stderr: ${first.stderr}`).toBe(0)
       const firstPayload = JSON.parse(first.stdout) as { current: { calls: number } }
       expect(firstPayload.current.calls).toBe(1)
@@ -843,7 +894,7 @@ describe('codeburn status --format menubar-json', () => {
 
       // Identical query against an unchanged corpus: served from the
       // snapshot, byte-identical to the first call.
-      const second = runCli(args, home)
+      const second = runCli(args, home, clock)
       expect(second.status, `stderr: ${second.stderr}`).toBe(0)
       expect(second.stdout).toBe(first.stdout)
 
@@ -856,7 +907,7 @@ describe('codeburn status --format menubar-json', () => {
           userLine('s1', ts(120_000)), assistantLine('s1', ts(180_000), 'msg-2'),
         ].join('\n'),
       )
-      const settled = runCli(args, home)
+      const settled = runCli(args, home, clock)
       expect(settled.status, `stderr: ${settled.stderr}`).toBe(0)
       const settledPayload = JSON.parse(settled.stdout) as { current: { calls: number } }
       expect(settledPayload.current.calls).toBe(2)
@@ -1031,8 +1082,9 @@ describe('codeburn status --format menubar-json', () => {
     const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-legacy-basis-empty-'))
 
     try {
+      const clock = frozenClock()
       const args = ['status', '--format', 'menubar-json', '--period', 'today', '--provider', 'all', '--no-optimize']
-      const first = runCli(args, home)
+      const first = runCli(args, home, clock)
       expect(first.status, `stderr: ${first.stderr}`).toBe(0)
       const original = JSON.parse(first.stdout) as { current: { sessions: number, sessionCountBasis?: string, cost: number, calls: number } }
       expect(original.current.sessionCountBasis).toBe('identity')
@@ -1043,7 +1095,7 @@ describe('codeburn status --format menubar-json', () => {
       const plantedKey = await plantRender5MissingBasis(snapshotFiles[0]!)
       expect(plantedKey).toContain(':render-5:')
 
-      const second = runCli(args, home)
+      const second = runCli(args, home, clock)
       expect(second.status, `stderr: ${second.stderr}`).toBe(0)
       const payload = JSON.parse(second.stdout) as { current: { sessions: number, sessionCountBasis?: string, cost: number, calls: number } }
       expect(payload.current.sessionCountBasis).toBe('identity')
@@ -1055,7 +1107,7 @@ describe('codeburn status --format menubar-json', () => {
       expect(rewritten.semanticKey).toContain(CURRENT_RENDER_TAG)
       expect(rewritten.semanticKey).not.toContain(':render-5:')
 
-      const third = runCli(args, home)
+      const third = runCli(args, home, clock)
       expect(third.status, `stderr: ${third.stderr}`).toBe(0)
       expect(third.stdout).toBe(second.stdout)
     } finally {
@@ -1067,6 +1119,7 @@ describe('codeburn status --format menubar-json', () => {
     const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-legacy-basis-live-'))
 
     try {
+      const clock = frozenClock()
       const projectDir = join(home, '.claude', 'projects', 'myapp')
       await mkdir(projectDir, { recursive: true })
       const now = new Date()
@@ -1078,7 +1131,7 @@ describe('codeburn status --format menubar-json', () => {
       )
 
       const args = ['status', '--format', 'menubar-json', '--period', 'today', '--provider', 'all', '--no-optimize']
-      const first = runCli(args, home)
+      const first = runCli(args, home, clock)
       expect(first.status, `stderr: ${first.stderr}`).toBe(0)
       const original = JSON.parse(first.stdout) as {
         current: {
@@ -1110,7 +1163,7 @@ describe('codeburn status --format menubar-json', () => {
         await writeFile(snapshotFiles[0]!, JSON.stringify(record))
       }
 
-      const second = runCli(args, home)
+      const second = runCli(args, home, clock)
       expect(second.status, `stderr: ${second.stderr}`).toBe(0)
       const payload = JSON.parse(second.stdout) as {
         current: {
@@ -1131,7 +1184,7 @@ describe('codeburn status --format menubar-json', () => {
         sessionCountBasis: original.current.topProjects[0]!.sessionCountBasis,
       })
 
-      const third = runCli(args, home)
+      const third = runCli(args, home, clock)
       expect(third.status, `stderr: ${third.stderr}`).toBe(0)
       expect(third.stdout).toBe(second.stdout)
     } finally {
@@ -1226,6 +1279,7 @@ describe('codeburn status --format menubar-json', () => {
     const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-token-render-'))
 
     try {
+      const clock = frozenClock()
       const projectDir = join(home, '.claude', 'projects', 'myapp')
       await mkdir(projectDir, { recursive: true })
       const now = new Date()
@@ -1237,7 +1291,7 @@ describe('codeburn status --format menubar-json', () => {
       )
 
       const args = ['status', '--format', 'menubar-json', '--period', 'today', '--provider', 'all', '--no-optimize']
-      const first = runCli(args, home)
+      const first = runCli(args, home, clock)
       expect(first.status, `stderr: ${first.stderr}`).toBe(0)
       const seeded = JSON.parse(first.stdout) as { current: { topModels: Array<Record<string, unknown>> } }
       expect(seeded.current.topModels[0]?.inputTokens).toBe(500)
@@ -1259,7 +1313,7 @@ describe('codeburn status --format menubar-json', () => {
       ]
       await writeFile(snapshotFiles[0]!, JSON.stringify(record))
 
-      const second = runCli(args, home)
+      const second = runCli(args, home, clock)
       expect(second.status, `stderr: ${second.stderr}`).toBe(0)
       const payload = JSON.parse(second.stdout) as {
         current: { topModels: Array<{ name: string; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }> }
@@ -1276,7 +1330,7 @@ describe('codeburn status --format menubar-json', () => {
 
       const freshRecord = await readFile(snapshotFiles[0]!, 'utf-8')
       expect(JSON.parse(freshRecord).semanticKey).toContain(CURRENT_RENDER_TAG)
-      const third = runCli(args, home)
+      const third = runCli(args, home, clock)
       expect(third.status, `stderr: ${third.stderr}`).toBe(0)
       expect(JSON.parse(third.stdout)).toEqual(payload)
       // No repeated invalidation: a warm record is served, not rebuilt or

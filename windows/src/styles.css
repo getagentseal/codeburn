@@ -1373,6 +1373,7 @@ code { font-family: var(--font-mono); }
 }
 
 /* Plan */
+.plan-insight + .plan-insight { margin-top: 14px; }
 .plan-header { display: flex; align-items: baseline; gap: 6px; }
 .plan-tier { font-size: 13px; font-weight: 600; color: var(--brand-accent); }
 .plan-reset { margin-left: auto; font-size: 10.5px; color: var(--label-2); }
@@ -1821,19 +1822,9 @@ code { font-family: var(--font-mono); }
 }
 
 .burn-flame { position: relative; }
-.burn-flame svg { position: absolute; inset: 0; }
-.burn-flame-glow path { fill: var(--ember-glow); }
-.burn-flame-glow { animation: burnGlow 0.9s ease-in-out infinite alternate; }
-.burn-flame-outline path { fill: none; stroke: var(--brand-accent); stroke-width: 0.9; opacity: 0.25; }
-.burn-clip-rect { animation: burnFill 1.4s ease-in-out infinite alternate; }
-@keyframes burnGlow {
-  from { opacity: 0.20; filter: blur(6px); }
-  to   { opacity: 0.55; filter: blur(14px); }
-}
-@keyframes burnFill {
-  from { y: 16px; height: 0px; }
-  to   { y: 0px; height: 16px; }
-}
+.burn-flame-mark { display: block; filter: brightness(0.72); animation: burnPulse 4.5s ease-in-out infinite alternate; }
+@keyframes burnPulse { to { filter: brightness(1); } }
+@media (prefers-reduced-motion: reduce) { .burn-flame-mark { animation: none; } }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 
 /* ---- footer ---------------------------------------------------------------------- */

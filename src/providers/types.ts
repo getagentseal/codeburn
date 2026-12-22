@@ -1,5 +1,7 @@
 import type { BillingMode } from '../models.js'
-import type { DateRange, ToolCall } from '../types.js'
+import type { CachedFile } from '../session-cache.js'
+import type { SessionWhy } from '../session-why.js'
+import type { CallFailure, DateRange, SessionSummary, ToolCall, ToolStep } from '../types.js'
 
 export type SessionSource = {
   path: string
@@ -29,6 +31,11 @@ export type SessionSource = {
   // estimates are superseded once metrics land). Orphan handling still
   // follows the provider.
   durable?: boolean
+  // Providers that pack many logical sessions into one physical file can pin
+  // each session's cache identity to a row-level version. The file's mtime
+  // then cannot invalidate every session when any one of them is written, and
+  // the date floor judges this session by its own clock instead of the file's.
+  sourceVersion?: number
 }
 
 // Thrown by a parser whose source is temporarily unreadable (a network fetch
@@ -105,6 +112,20 @@ export type ParsedProviderCall = {
   // starts the leg's store-row subtraction interval here instead of at the
   // previous leg. Omitted when the leg contains no compaction.
   compactedAt?: string
+  // Copilot CLI: the stamp of every successful compaction the journal records,
+  // on the session's first journal call only.
+  compactions?: string[]
+  // Copilot CLI: when the prompt this call takes was sent (its user.message
+  // stamp), on the prompt's first call only.
+  promptAt?: string
+  // Copilot CLI journal events only: the API call the event belongs to (one
+  // call can stream several events) and the user prompt that led to it
+  // (`interactionId`, told apart from a later prompt reusing it by that
+  // prompt's stamp). Serve time groups events into calls and calls into turns.
+  apiCallId?: string
+  interactionKey?: string
+  // Copilot CLI helper calls: an opaque id of the helper run that made the call.
+  helperRun?: string
   // Copilot session-store billing metadata. total_nano_aiu is the request's
   // charged AI-credit amount in nano-AIU (1e9 nano-AIU = 1 credit = $0.01);
   // plan math sums finite nanoAiu. request_multiplier stays capture-only
@@ -113,6 +134,12 @@ export type ParsedProviderCall = {
   requestMultiplier?: number
   turnId?: string
   toolSequence?: ToolCall[][]
+  // A tool call of this call failed (count) or was interrupted, as recorded by
+  // the provider; yield reads them as it reads Claude's tool results.
+  toolErrors?: number
+  interrupted?: boolean
+  // The git branch the provider recorded for the session, handed to the turn.
+  gitBranch?: string
   userMessage: string
   sessionId: string
   project?: string
@@ -143,9 +170,19 @@ export type ParsedProviderCall = {
   // Exact provider-recorded cwd, kept separately because projectPath may later
   // canonicalize a linked worktree to its main repository.
   workingDirectory?: string
+  // Reasoning effort the provider recorded for this call, validated against
+  // the provider's own level vocabulary at parse time. Display metadata
+  // only: never inferred from current config or token counts, and absent
+  // means "not recorded", never a default. Omitted when unrecorded.
+  effort?: string
   activeDurationMs?: number
   activeGeneratedTokens?: number
   toolWaitMs?: number
+  // Antigravity: see ParsedApiCall.toolSteps / generationMs.
+  toolSteps?: ToolStep[]
+  failure?: CallFailure
+  projectFromSteps?: true
+  generationMs?: number
 }
 
 // A directory or database file that a provider's discoverSessions() scans.
@@ -182,4 +219,18 @@ export type Provider = {
   // "tool not installed" vs "wrong override" is distinguishable). Providers
   // without it fall back to the paths of whatever sessions were discovered.
   probeRoots?(): Promise<ProbeRoot[]>
+  // Optional: what a source records about the files it was copied from. Kept
+  // as is on its cache entry (CachedFile.copyOrigin) for copiedCallKeys.
+  copyOrigin?(sourcePath: string): unknown
+  // Optional: the session's title as the provider recorded it outside the
+  // source (CachedFile.title).
+  sessionTitle?(sourcePath: string): string | undefined
+  // Optional: the keys of cached calls that copy a call another of these files
+  // holds. The serve step drops them before counting.
+  copiedCallKeys?(files: ReadonlyArray<[string, CachedFile]>): Set<string>
+  // Optional: the session view (`sessions --id <id> --why`) of one stored
+  // session, built from stored data; one whose own files hold more may add it.
+  // `stored` is every stored session of this provider. Null when what is stored
+  // cannot be laid out.
+  sessionView?(session: SessionSummary, stored: SessionSummary[]): Promise<SessionWhy | null>
 }

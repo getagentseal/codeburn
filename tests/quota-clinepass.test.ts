@@ -152,7 +152,7 @@ describe('ClinePass quota fetch', () => {
     expect(limited.quota.rateLimited).toBe(true)
     expect(limited.retryAfterSeconds).toBe(200)
     expect((await respond(503)).quota.footerLines).toEqual(['ClinePass is temporarily unavailable.'])
-    expect((await respond(404)).quota.footerLines).toEqual(['ClinePass quota response was malformed.'])
+    expect((await respond(404)).quota.footerLines).toEqual(['ClinePass answered with error 404.'])
     expect((await respond(200)).quota.footerLines).toEqual(['ClinePass quota response was malformed.'])
   })
 })

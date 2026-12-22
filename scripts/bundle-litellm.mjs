@@ -56,8 +56,9 @@ const MANUAL_ENTRIES = {
   // Mythos 5 launch pricing; not yet in LiteLLM or the models.dev/OpenRouter gap-fill (Fable is).
   'claude-mythos-5':        [10e-6, 50e-6, 12.5e-6, 1e-6],
   // gpt-5.6-codex / gpt-5.6-codex-max (#1077, #1134): STILL not in LiteLLM as
-  // of the 2026-09-29 refresh (the 2026-08-24 repricing reached the gpt-5.6
-  // base row, $5/$30 -> $4/$20, but no codex SKU row exists upstream). Every
+  // of the 2026-12-08 refresh (LiteLLM af4d2c51). The gpt-5.6 base row went
+  // $5/$30 -> $4/$20 on 2026-08-24 and back to $5/$30 when that promotion
+  // ended on 2026-12-01 (LiteLLM #55425); no codex SKU row exists upstream. Every
   // prior Codex-suffixed id LiteLLM DOES carry bills identically to its
   // bare-model sibling of the same generation - gpt-5-codex == gpt-5,
   // gpt-5.1-codex == gpt-5.1-codex-max == gpt-5.1, gpt-5.2-codex == gpt-5.2,
@@ -68,8 +69,8 @@ const MANUAL_ENTRIES = {
   // tests/models.test.ts codex-equals-base assertion can hold. These are full-row mirrors, not
   // hand-picked rates: drop both entries entirely once LiteLLM ships the
   // codex SKUs, rather than editing them in place.
-  'gpt-5.6-codex':          [4e-6, 2e-5, 5e-6, 4e-7, 2, { threshold: 272000, input: 8e-6, output: 3e-5, cacheWrite: 1e-5, cacheRead: 8e-7 }, [2e-6, 1e-5, 2.5e-6, 2e-7, null, { threshold: 272000, input: 4e-6, output: 1.5e-5, cacheWrite: 5e-6, cacheRead: 4e-7 }]],
-  'gpt-5.6-codex-max':      [4e-6, 2e-5, 5e-6, 4e-7, 2, { threshold: 272000, input: 8e-6, output: 3e-5, cacheWrite: 1e-5, cacheRead: 8e-7 }, [2e-6, 1e-5, 2.5e-6, 2e-7, null, { threshold: 272000, input: 4e-6, output: 1.5e-5, cacheWrite: 5e-6, cacheRead: 4e-7 }]],
+  'gpt-5.6-codex':          [5e-6, 3e-5, 6.25e-6, 5e-7, 2, { threshold: 272000, input: 1e-5, output: 4.5e-5, cacheWrite: 1.25e-5, cacheRead: 1e-6 }, [2.5e-6, 1.5e-5, 3.125e-6, 2.5e-7, null, { threshold: 272000, input: 5e-6, output: 2.25e-5, cacheWrite: 6.25e-6, cacheRead: 5e-7 }]],
+  'gpt-5.6-codex-max':      [5e-6, 3e-5, 6.25e-6, 5e-7, 2, { threshold: 272000, input: 1e-5, output: 4.5e-5, cacheWrite: 1.25e-5, cacheRead: 1e-6 }, [2.5e-6, 1.5e-5, 3.125e-6, 2.5e-7, null, { threshold: 272000, input: 5e-6, output: 2.25e-5, cacheWrite: 6.25e-6, cacheRead: 5e-7 }]],
   // LiteLLM dropped `claude-opus-4` upstream (a refresh moves dropped ids to
   // the fallback tier), but the Cursor-style alias `claude-4-opus` resolves
   // against PRIMARY rows - without this pin the bare id falls to the
@@ -217,6 +218,32 @@ function flexOf(entry, cacheWrite, cacheRead, tier) {
   } : null]
 }
 
+// Rows that publish only a `tiered_pricing` array (Qwen on dashscope and its
+// mirrors, #1982) are rewritten into the flat shape: the tier starting at 0
+// gives the base rates, later tiers become `<rate>_above_<n>k_tokens` keys so
+// tierOf reads them like any other context tier. Flat keys the row already
+// publishes win. Mirrored in src/models.ts flattenTieredPricing. Such rows are
+// the last gap-fill source (see below), never primary rows.
+const TIERED_RATE_KEYS = ['input_cost_per_token', 'output_cost_per_token', 'cache_read_input_token_cost', 'cache_creation_input_token_cost']
+
+function flattenTieredPricing(entry) {
+  if (typeof entry.input_cost_per_token === 'number' && typeof entry.output_cost_per_token === 'number') return entry
+  if (!Array.isArray(entry.tiered_pricing)) return entry
+  const flat = new Map()
+  for (const t of entry.tiered_pricing) {
+    if (!t || typeof t !== 'object') continue
+    const start = Array.isArray(t.range) ? t.range[0] : undefined
+    if (typeof start !== 'number' || !Number.isFinite(start) || start < 0 || start % 1000 !== 0) continue
+    if (typeof t.input_cost_per_token !== 'number' || typeof t.output_cost_per_token !== 'number') continue
+    const suffix = start === 0 ? '' : `_above_${start / 1000}k_tokens`
+    for (const key of TIERED_RATE_KEYS) {
+      if (typeof t[key] === 'number') flat.set(key + suffix, t[key])
+    }
+  }
+  if (!flat.has('input_cost_per_token') || !flat.has('output_cost_per_token')) return entry
+  return { ...entry, ...Object.fromEntries([...flat].filter(([key]) => entry[key] === undefined)) }
+}
+
 function toVal(entry) {
   const inp = entry.input_cost_per_token
   const out = entry.output_cost_per_token
@@ -289,13 +316,16 @@ for (const [name, entry] of [...entries.filter(([n]) => isMaker(n)), ...entries.
   if (isMaker(name)) makerClaimed.add(stripped)
 }
 // Among resellers quoting one key, JSON order is no reason to pick one: the
-// key takes the median quote (by input, then output; the lower middle when
-// even), priced quotes before $0 ones, so reordering upstream changes nothing.
+// key takes the median quote (by input, output, cache read, then cache write,
+// numerically, an unpublished cache rate last; the lower middle when even),
+// priced quotes before $0 ones, so reordering upstream changes nothing.
+const cacheRate = (v) => v ?? Infinity
 const lowerMedianQuote = (quotes) => {
   const vals = quotes.map((q) => JSON.parse(q))
   const priced = vals.filter((v) => !isFree(v))
   const pool = (priced.length ? priced : vals).sort((a, b) =>
-    a[0] - b[0] || a[1] - b[1] || completeness(b) - completeness(a) || (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))
+    a[0] - b[0] || a[1] - b[1] || cacheRate(a[3]) - cacheRate(b[3]) || cacheRate(a[2]) - cacheRate(b[2])
+    || (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))
   return pool[Math.floor((pool.length - 1) / 2)]
 }
 for (const [stripped, quotes] of claimants) {
@@ -484,19 +514,25 @@ if (md) {
     if (!md[id]) console.warn(`note: models.dev no longer lists first-party id '${id}' - allowlist may be stale`)
   }
   let added = 0
-  for (const pid of Object.keys(md).sort()) {
-    if (!MODELS_DEV_FIRST_PARTY.has(pid)) continue
-    const models = md[pid].models ?? {}
-    for (const mid of Object.keys(models).sort()) {
-      const c = models[mid].cost
-      if (!c || ROUTER_FAMILIES.has(models[mid].family)) continue
-      const inp = finite(c.input), out = finite(c.output)
-      if (!validRates(inp, out)) continue
-      // models.dev cost is per MILLION tokens; snapshot is per token.
-      const cw = nonNeg(c.cache_write != null ? finite(c.cache_write) : null)
-      const cr = nonNeg(c.cache_read != null ? finite(c.cache_read) : null)
-      if (addGap(bareKey(mid), [inp / 1e6, out / 1e6, cw != null ? cw / 1e6 : null, cr != null ? cr / 1e6 : null, null])) added++
-    }
+  // A first-party provider also resells other makers' models (alibaba-cn lists
+  // `MiniMax/MiniMax-M4`, canonical `minimax/MiniMax-M4`). Every maker's own
+  // listings go first, so a resale listing only fills a key no maker lists.
+  // `-cn` and `-vertex` are the maker's own regions.
+  const listings = Object.keys(md).sort().filter((pid) => MODELS_DEV_FIRST_PARTY.has(pid))
+    .flatMap((pid) => Object.keys(md[pid].models ?? {}).sort().map((mid) => [pid, mid, md[pid].models[mid]]))
+  const resold = ([pid, , m]) => {
+    const maker = m.canonical_model_id?.split('/')[0]
+    return !!maker && maker !== pid.replace(/-(cn|vertex)$/, '')
+  }
+  for (const [, mid, m] of [...listings.filter((l) => !resold(l)), ...listings.filter(resold)]) {
+    const c = m.cost
+    if (!c || ROUTER_FAMILIES.has(m.family)) continue
+    const inp = finite(c.input), out = finite(c.output)
+    if (!validRates(inp, out)) continue
+    // models.dev cost is per MILLION tokens; snapshot is per token.
+    const cw = nonNeg(c.cache_write != null ? finite(c.cache_write) : null)
+    const cr = nonNeg(c.cache_read != null ? finite(c.cache_read) : null)
+    if (addGap(bareKey(mid), [inp / 1e6, out / 1e6, cw != null ? cw / 1e6 : null, cr != null ? cr / 1e6 : null, null])) added++
   }
   console.log(`models.dev (first-party): +${added} models`)
 }
@@ -548,9 +584,27 @@ for (const [k, v] of Object.entries(previousFallback)) {
   fallback[k] = v
   carried += 1
 }
+// --- Pass 5: rows priced only through `tiered_pricing` (last resort) ---
+// They fill a full or bare key that no row above prices, the maker's row
+// first, and never re-price one. The keys they filled are listed in the meta
+// so the next refresh takes upstream's current rates for them instead of
+// carrying the old ones. Mirrored in src/models.ts fetchAndCachePricing.
+const tiered = (previousMeta.tiered ?? []).filter((k) => fallback[k] !== undefined && fallback[k] === previousFallback[k])
+const taken = new Set(Object.keys(fallback).filter((k) => !tiered.includes(k)).map((k) => k.toLowerCase()))
+for (const [name, entry] of [...entries.filter(([n]) => isMaker(n)), ...entries.filter(([n]) => !isMaker(n))]) {
+  if (toVal(entry)) continue
+  const val = toVal(flattenTieredPricing(entry))
+  if (!val || !validRates(val[0], val[1])) continue
+  for (const key of [name, name.replace(/^[^/]+\//, '')]) {
+    if (snapshot[key] !== undefined || taken.has(key.toLowerCase())) continue
+    fallback[key] = val
+    taken.add(key.toLowerCase())
+    if (!tiered.includes(key)) tiered.push(key)
+  }
+}
 if (carried > 0) console.log(`carried ${carried} previous fallback entries forward`)
 console.log(`primary: carried ${carriedIds.length} dropped rows, held ${Object.keys(held).length} reseller keys, kept ${Object.keys(keptTiers).length} tiers, ${Object.keys(outliers).length} off-market maker rows, ${Object.keys(zeroSlots).length} new $0 slots, ${expired.length} holds expired`)
 writeFileSync(snapshotPath, JSON.stringify(snapshot))
 writeFileSync(fallbackPath, JSON.stringify(fallback))
-writeFileSync(metaPath, JSON.stringify({ carried: carriedIds, droppedRouters, held, outliers, expired, keptTiers, zeroSlots }, null, 1) + '\n')
+writeFileSync(metaPath, JSON.stringify({ carried: carriedIds, droppedRouters, held, outliers, expired, keptTiers, zeroSlots, tiered }, null, 1) + '\n')
 console.log(`Bundled ${Object.keys(snapshot).length} primary + ${Object.keys(fallback).length} fallback models`)

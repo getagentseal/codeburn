@@ -90,7 +90,7 @@ function loadDriver(): boolean {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     loadError =
-      'SQLite-based providers (Cursor, OpenCode) need Node 22+ with the node:sqlite module.\n' +
+      'SQLite-based providers (Grok Build, OpenCode) need Node 22+ with the node:sqlite module.\n' +
       `Current Node: ${process.version}.\n` +
       'Upgrade Node (https://nodejs.org) and run codeburn again.\n' +
       `(underlying error: ${message})`
@@ -371,7 +371,15 @@ function readOnlyCachePath(sourcePath: string, fingerprint: DatabaseFingerprint)
   }
 }
 
-function openReadonlyCache(path: string, originalError: unknown): DatabaseSyncInstance {
+let readonlyCopies = true
+
+/// Off while a read must leave CodeBurn's cache folder untouched: a database
+/// that cannot be read in place is then skipped instead of copied.
+export function setSqliteReadonlyCopies(on: boolean): void {
+  readonlyCopies = on
+}
+
+function openReadonlyCache(path: string, originalError: unknown, copy = readonlyCopies): DatabaseSyncInstance {
   const Driver = DatabaseSync
   if (Driver === null) throw new Error(getSqliteLoadError())
 
@@ -395,6 +403,7 @@ function openReadonlyCache(path: string, originalError: unknown): DatabaseSyncIn
     }
   }
 
+  if (!copy) throw originalError
   let cachedPath: string
   try {
     cachedPath = readOnlyCachePath(path, fingerprint)
@@ -527,7 +536,8 @@ export function assertDatabaseReadable(path: string, script = TCC_PROBE): void {
   throw Object.assign(new Error(`macOS blocked access to ${path}`), { codeburnBlocked: true })
 }
 
-export function openDatabase(path: string): SqliteDatabase {
+/// `copy: false` skips a database that cannot be read in place instead of copying it.
+export function openDatabase(path: string, { copy = readonlyCopies }: { copy?: boolean } = {}): SqliteDatabase {
   if (!loadDriver() || DatabaseSync === null) {
     throw new Error(getSqliteLoadError())
   }
@@ -540,7 +550,7 @@ export function openDatabase(path: string): SqliteDatabase {
   } catch (err) {
     if (!isSqliteSidecarError(err)) throw err
     fallbackUsed = true
-    db = openReadonlyCache(path, err)
+    db = openReadonlyCache(path, err, copy)
     warnSqliteReadonlyOnce(path)
   }
   try {
@@ -562,7 +572,7 @@ export function openDatabase(path: string): SqliteDatabase {
         } catch {
           // The failed connection may already have been closed by node:sqlite.
         }
-        db = openReadonlyCache(path, err)
+        db = openReadonlyCache(path, err, copy)
         warnSqliteReadonlyOnce(path)
         try {
           db.exec?.('PRAGMA busy_timeout = 1000')

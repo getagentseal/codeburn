@@ -111,6 +111,7 @@
 "Enter an API key or token below, then press Save & Connect." = "在下方輸入 API 金鑰或權杖，然後點按“儲存並連線”。";
 "Sign in to %@ in a supported browser, then click Retry." = "在受支援的瀏覽器中登入 %@，然後點按“重試”。";
 "Sign in with the %@ app or CLI, then click Retry." = "透過 %@ 應用或命令列工具登入，然後點按“重試”。";
+"Run `grok login` in your terminal, then click Retry." = "在終端中執行 `grok login`，然後點按“重試”。";
 "Sign in with Cline, or enter a ClinePass API key below, then click Retry." = "透過 Cline 登入，或在下方輸入 ClinePass API 金鑰，然後點按“重試”。";
 "Complete %@ OAuth, then click Retry." = "完成 %@ 的 OAuth 授權，然後點按“重試”。";
 "Start the local %@ service, then click Retry." = "啟動本地 %@ 服務，然後點按“重試”。";
@@ -430,7 +431,9 @@
 "%1$@ · hits 100%% %2$@" = "%1$@ · %2$@達到 100%%";
 "%@ · lasts until reset" = "%@ · 可撐到重置";
 "%1$@ · %2$@ at reset" = "%1$@ · 重置時 %2$@";
-"On pace: %1$@ at reset · hits 100%% %2$@" = "符合節奏：重置時 %1$@ · %2$@達到 100%%";
+"On average: %@ at reset" = "平均：重置時 %@";
+"%1$@ · at recent pace, 100%% %2$@" = "%1$@ · 按近期速度，%2$@達到 100%%";
+"%@ · at recent pace, lasts until reset" = "%@ · 按近期速度，可撐到重置";
 "Based on last cycle: %@" = "按上一週期估算：%@";
 "in %lldm" = "%lld 分鐘後";
 "in %lldh" = "%lld 小時後";

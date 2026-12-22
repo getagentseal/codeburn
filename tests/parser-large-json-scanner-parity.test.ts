@@ -75,7 +75,7 @@ function assistantLine(): { line: string; expected: ReturnType<typeof parseJsonl
         role: 'assistant',
         model: 'claude-sonnet-4-5',
         id: 'message-☃',
-        content: [{ type: 'tool_use', id: 'tool-☃', name: 'Bash', input: { command: command.slice(0, 2000) } }],
+        content: [{ type: 'tool_use', id: 'tool-☃', name: 'Bash', input: { command: command.slice(0, 16_000) } }],
         usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 300 },
       },
     },

@@ -10,6 +10,7 @@ import { getVercelGatewayApiKey } from './providers/vercel-gateway.js'
 import { BILLING_FILTER_VALUES, ROUTE_FILTER_VALUES, filterProjectsByBillingRoute } from './billing-filter.js'
 import { AGGREGATE_ONLY_PROVIDER, aggregateOnlyCostUSD, excludesAggregateOnlyProviders, parseAllSessions, filterProjectsByIdentity, filterProjectsByName, filterProjectsByDateRange, mergeProjectSplits, clearSessionCache, setInteractiveScanUI, computeCorpusFingerprint, isSessionHydrationComplete, startProgressKeepalive, stopProgressKeepalive, withLoadWindow, setExactProjectPaths } from './parser.js'
 import { allProviderNames, getAllProviders, safeDiscoverSessions } from './providers/index.js'
+import { toolOf } from './tools.js'
 import { getProvider } from './providers/index.js'
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { convertCost, formatCost } from './currency.js'
@@ -23,7 +24,7 @@ import { behavioralCallWeight } from './behavioral-weight.js'
 import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory } from './types.js'
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
-import { buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
+import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
 import { loadStatusSnapshot, saveStatusSnapshot } from './session-cache.js'
@@ -31,6 +32,7 @@ import { renderDashboard } from './dashboard.js'
 import { renderOverview } from './overview.js'
 import { runWebDashboard } from './web-dashboard.js'
 import { homedir, hostname } from 'os'
+import { assertShareHost } from './sharing/share-host.js'
 import { runShareServer } from './sharing/share-run.js'
 import { addRemote, linkRemote, pullDevices, renderDevices, summarizeDeviceUsage } from './sharing/host.js'
 import { browse } from './sharing/discovery.js'
@@ -46,7 +48,7 @@ import { registerActCommands } from './act/cli.js'
 import { registerGuardCommands } from './guard/cli.js'
 import { registerSyncCommands } from './sync/cli.js'
 import { registerPluginCommands, registerLoadedPluginCommands } from './plugins/cli.js'
-import { runContextCommand } from './context-tree.js'
+import { isContextProvider, runContextCommand } from './context-tree.js'
 import { renderCompare } from './compare.js'
 import { computeBudgetStatus, daysInMonth, diffCalendarDays, type BudgetStatus, type BudgetTier } from './budget.js'
 import {
@@ -478,7 +480,7 @@ function toAliasRows(aliases: Record<string, string>): AliasRow[] {
 }
 
 function assertProvider(value: string, command: string): void {
-  const names = allProviderNames()
+  const names = allProviderNames().filter(name => toolOf(name) === name)
   if (value === 'all' || names.includes(value)) return
   process.stderr.write(
     `codeburn ${command}: unknown provider "${value}". Valid values: all, ${names.join(', ')}.\n`
@@ -589,7 +591,10 @@ const program = new Command()
   .option('--timezone <zone>', 'IANA timezone for date grouping (e.g. Asia/Tokyo, America/New_York)')
   .option('--exact-project', 'A --project/--exclude path matches that folder only, not every checkout of its repository')
 
-program.hook('preAction', async (thisCommand) => {
+program.hook('preAction', async (thisCommand, actionCommand) => {
+  const provider = actionCommand.opts<{ provider?: string }>().provider
+  // A plan is one subscription, and Cursor's and Grok's are still two.
+  if (provider !== undefined && actionCommand.name() !== 'plan') actionCommand.setOptionValue('provider', toolOf(provider))
   setExactProjectPaths(thisCommand.opts<{ exactProject?: boolean }>().exactProject === true)
   const tz = thisCommand.opts<{ timezone?: string }>().timezone ?? process.env['CODEBURN_TZ']
   if (tz) {
@@ -913,7 +918,7 @@ program
   .option('--day <date>', 'Single day to review (YYYY-MM-DD, today, or yesterday). Overrides --period when set')
   .option('--from <date>', 'Start date (YYYY-MM-DD). Overrides --period when set')
   .option('--to <date>', 'End date (YYYY-MM-DD). Overrides --period when set')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, cursor, copilot)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, grok, copilot)', 'all')
   .option('--format <format>', 'Output format: tui, json', 'tui')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
@@ -970,19 +975,26 @@ program
   .command('share [action]')
   .description("Securely share this device's usage with your other devices. Actions: status. Supports --format json for status.")
   .option('--port <number>', 'Port to listen on', parseInteger, 7777)
+  .option('--host <address>', 'Host to listen on', '0.0.0.0')
   .option('--pair', 'Open a pairing window and print a PIN to add a new device')
   .option('--always', 'Keep sharing until stopped (default stops after 10 min idle)')
   .option('--format <format>', 'Output format: text, json', 'text')
   .action(async (action: string | undefined, opts) => {
     assertFormat(opts.format, ['text', 'json'], 'share')
+    try {
+      opts.host = assertShareHost(opts.host)
+    } catch (e) {
+      process.stderr.write(`codeburn share: ${(e as Error).message}\n`)
+      process.exit(1)
+    }
     if (action === 'status') {
-      const share = new ShareController(async () => ({}), opts.port)
+      const share = new ShareController(async () => ({}), opts.port, opts.host)
       const status = await share.status()
       if (opts.format === 'json') {
         console.log(JSON.stringify(status))
         return
       }
-      console.log(`\n  Sharing: ${status.sharing ? 'on' : 'off'}\n  Name: ${status.name}\n  Port: ${status.port}\n  Paired peers: ${status.peers}\n`)
+      console.log(`\n  Sharing: ${status.sharing ? 'on' : 'off'}\n  Name: ${status.name}\n  Host: ${status.host}\n  Port: ${status.port}\n  Paired peers: ${status.peers}\n`)
       return
     }
     if (action !== undefined) {
@@ -993,7 +1005,7 @@ program
       process.stderr.write('codeburn share: --format json is only supported for `share status`.\n')
       process.exit(1)
     }
-    await runShareServer({ port: opts.port, pair: !!opts.pair, always: !!opts.always })
+    await runShareServer({ port: opts.port, host: opts.host, pair: !!opts.pair, always: !!opts.always })
   })
 
 program
@@ -1267,7 +1279,7 @@ program
   .option('--format <format>', 'Output format: terminal, menubar-json, json', 'terminal')
   .option('--scope <scope>', 'Usage scope for menubar-json: local, combined', 'local')
   .option('--combined-details', 'Include sanitized per-device payloads in combined menubar-json output')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, cursor, copilot)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, grok, copilot)', 'all')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
   .option('--period <period>', 'Primary period for menubar-json: today, week, 30days, month, all, lifetime', 'today')
@@ -1277,6 +1289,7 @@ program
   .option('--days <dates>', 'Comma-separated dates (YYYY-MM-DD) for multi-day selection')
   .option('--no-optimize', 'Skip optimize findings (menubar-json only, faster)')
   .option('--no-timeline', 'Skip the granular timeline (menubar-json only, faster)')
+  .option('--no-pull-requests', 'Skip the pull request list (menubar-json only, faster)')
   .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertFormat(opts.format, ['terminal', 'menubar-json', 'json'], 'status')
@@ -1344,6 +1357,9 @@ program
         optimize: opts.optimize !== false,
         timeline: opts.timeline !== false,
         claudeConfigSourceId: opts.claudeConfigSource ?? null,
+        // Only when skipped, so the default query key (and every stored
+        // snapshot written under it) stays exactly as before the flag existed.
+        ...(opts.pullRequests === false ? { pullRequests: false } : {}),
       }
       // The selector renders source labels/options derived from ordered Claude
       // roots, including idle sources. Config order can change those labels
@@ -1394,6 +1410,10 @@ program
         // snapshot taken under the other setting would keep serving the wrong
         // headline until something unrelated moved the corpus.
         includeGatewayInTotals: gatewayIncludedInTotals(),
+        // The payload's history window, streak and today/past split all turn
+        // over at local midnight, and none of them can be rebuilt without the
+        // parse. Named periods already move their range here; custom ones don't.
+        localDay: toDateString(new Date()),
       })
       // Optimize findings (the default; see --no-optimize) depend on mutable
       // project/config/prompt/hook state: ~/.claude and project-level
@@ -1419,10 +1439,9 @@ program
       const useSnapshot = !queryScope.optimize && process.env[SERVE_HYDRATION_ENV] !== '1'
       const corpus = useSnapshot ? await computeCorpusFingerprint(pf) : null
       const snapshot = corpus ? await loadStatusSnapshot(corpus.hash, queryKey, STATUS_SNAPSHOT_SEMANTIC_KEY) : null
-      const payload = (snapshot ?? await buildMenubarPayloadForRange(periodInfo, {
-        ...queryScope,
-        daysSelection,
-      })) as Awaited<ReturnType<typeof buildMenubarPayloadForRange>>
+      const payload = snapshot
+        ? advancePayloadClock(snapshot as Awaited<ReturnType<typeof buildMenubarPayloadForRange>>, daysSelection?.range ?? periodInfo.range)
+        : await buildMenubarPayloadForRange(periodInfo, { ...queryScope, daysSelection })
       // A read-only parse that had to serve stale/skip real files
       // (isSessionHydrationComplete() === false) is a knowingly-degraded
       // result. Persisting it under the CURRENT (already-advanced) corpus
@@ -1546,7 +1565,7 @@ program
 program
   .command('today')
   .description('Today\'s usage dashboard')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, cursor, copilot)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, grok, copilot)', 'all')
   .option('--format <format>', 'Output format: tui, json', 'tui')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
@@ -1565,7 +1584,7 @@ program
 program
   .command('month')
   .description('This month\'s usage dashboard')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, cursor, copilot)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, grok, copilot)', 'all')
   .option('--format <format>', 'Output format: tui, json', 'tui')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
@@ -1588,7 +1607,7 @@ program
   .option('-o, --output <path>', 'Output file path')
   .option('--from <date>', 'Start date (YYYY-MM-DD). Exports a single custom period when set')
   .option('--to <date>', 'End date (YYYY-MM-DD). Exports a single custom period when set')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, cursor, copilot)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, grok, copilot)', 'all')
   .option('--route <route>', `Filter by billing route (${ROUTE_FILTER_VALUES.join('|')}; direct includes unknown)`)
   .option('--billing <mode>', `Filter by billing mode (${BILLING_FILTER_VALUES.join('|')})`)
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
@@ -1797,7 +1816,7 @@ program
           return
         }
         await invalidate(ranges)
-        console.log('\n  Removed the Cursor import. Local Cursor estimates are back for the days it covered.')
+        console.log('\n  Removed the Cursor import. Local Grok Build estimates are back for the days it covered.')
         const { cursorSyncEnabled } = await import('./cursor-sync.js')
         if (await cursorSyncEnabled()) console.log('  Automatic Cursor sync downloads it again within the hour; set "cursorSync": false in config.json or CODEBURN_CURSOR_SYNC=0 to stop it.')
         console.log()
@@ -1827,7 +1846,7 @@ program
       if (summary.coverage.inferred) console.log('            (range taken from the events; pass --from/--to from the export to set it)')
       console.log(`  Events:   ${summary.firstEvent} to ${summary.lastEvent}`)
       console.log(`  Tokens:   ${summary.tokens.toLocaleString()}, Grok Bot ${summary.grokBotTokens.toLocaleString()} in ${summary.grokBotEvents.toLocaleString()} events${pct}`)
-      console.log(`  Local Cursor, Cursor Agent${summary.grokBotEvents > 0 ? ' and Grok Bot' : ''} estimates in that window are replaced by these events.`)
+      console.log(`  Local Grok Build${summary.grokBotEvents > 0 ? ' and Grok Bot' : ''} estimates in that window are replaced by these events.`)
       console.log(`  Stored in ${cursorImportPath()}. Nothing was uploaded.\n`)
     } catch (err) {
       console.error(`\n  codeburn import cursor: ${err instanceof Error ? err.message : String(err)}\n`)
@@ -2550,7 +2569,7 @@ program
   .option('-p, --period <period>', 'Analysis period: today, week, 30days, month, all, lifetime', '30days')
   .option('--from <date>', 'Custom range start (YYYY-MM-DD)')
   .option('--to <date>', 'Custom range end (YYYY-MM-DD)')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, cursor, copilot)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, grok, copilot)', 'all')
   .option('--format <format>', 'Output format: text, json', 'text')
   .option('--json', 'Output findings as JSON (alias for --format json)')
   .option('--apply', 'Interactively apply config-class fixes (backed up, journaled, undoable)')
@@ -2625,10 +2644,10 @@ program
   .option('--list', 'List recent sessions to pick from')
   .option('--full', 'Cover the whole session history instead of the live (post-compaction) window')
   .option('--json', 'JSON output')
-  .option('--provider <provider>', 'Session source: claude or codex', 'claude')
+  .option('--provider <provider>', 'Session source: claude, codex or grok', 'claude')
   .action(async (session: string | undefined, opts: { list?: boolean; full?: boolean; json?: boolean; provider?: string }) => {
-    if (opts.provider !== 'claude' && opts.provider !== 'codex') {
-      console.error('context: --provider must be claude or codex')
+    if (!isContextProvider(opts.provider)) {
+      console.error('context: --provider must be claude, codex or grok')
       process.exitCode = 1
       return
     }
@@ -2732,7 +2751,7 @@ program
   .command('compare')
   .description('Compare two AI models side-by-side')
   .option('-p, --period <period>', 'Analysis period: today, week, 30days, month, all, lifetime', 'all')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, cursor, copilot)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, grok, copilot)', 'all')
   .option('--format <format>', 'Output format: tui, json, cohort-json', 'tui')
   .option('--model-a <model>', 'First model to compare')
   .option('--model-b <model>', 'Second model to compare')
@@ -2854,7 +2873,7 @@ program
   .option('--to-a <date>', 'Reference period A end (YYYY-MM-DD)')
   .option('--from-b <date>', 'Analyzed period B start (YYYY-MM-DD)')
   .option('--to-b <date>', 'Analyzed period B end (YYYY-MM-DD)')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, cursor)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, grok)', 'all')
   .option('--format <format>', 'Output format: json, sessions', 'json')
   .option('--dimension <dimension>', 'Drill-down dimension for --format sessions: project, model')
   .option('--key <key>', 'Canonical contribution key for --format sessions (project path or model id from the report)')
@@ -2979,7 +2998,7 @@ program
   .option('-p, --period <period>', 'Analysis period: today, week, 30days, month, all, lifetime', '30days')
   .option('--from <date>', 'Custom range start (YYYY-MM-DD)')
   .option('--to <date>', 'Custom range end (YYYY-MM-DD)')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, cursor)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, grok)', 'all')
   .option('--route <route>', `Filter by billing route (${ROUTE_FILTER_VALUES.join('|')}; direct includes unknown)`)
   .option('--billing <mode>', `Filter by billing mode (${BILLING_FILTER_VALUES.join('|')})`)
   .option('--format <format>', 'Output format: table, json', 'table')
@@ -3031,7 +3050,7 @@ program
   .option('-p, --period <period>', 'Analysis period: today, week, 30days, month, all, lifetime', '30days')
   .option('--from <date>', 'Custom range start (YYYY-MM-DD)')
   .option('--to <date>', 'Custom range end (YYYY-MM-DD)')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, cursor)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, grok)', 'all')
   .option('--route <route>', `Filter by billing route (${ROUTE_FILTER_VALUES.join('|')}; direct includes unknown)`)
   .option('--billing <mode>', `Filter by billing mode (${BILLING_FILTER_VALUES.join('|')})`)
   .option('--task <category>', 'Filter to one task type (e.g. feature, debugging, refactoring)')
@@ -3182,7 +3201,7 @@ program
   .option('-p, --period <period>', 'Analysis period: today, week, 30days, month, all, lifetime', '30days')
   .option('--from <date>', 'Custom range start (YYYY-MM-DD)')
   .option('--to <date>', 'Custom range end (YYYY-MM-DD)')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, cursor)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, grok)', 'all')
   .option('--route <route>', `Filter by billing route (${ROUTE_FILTER_VALUES.join('|')}; direct includes unknown)`)
   .option('--billing <mode>', `Filter by billing mode (${BILLING_FILTER_VALUES.join('|')})`)
   .option('--format <format>', 'Output format: table, json', 'table')
@@ -3190,8 +3209,8 @@ program
   .option('--by-work-unit', 'Group sessions into provider-recorded work units: one row per orchestration root with its delegated children folded beneath')
   .option('--contributions', 'JSON only: attach per-session contribution segments (day, category, branch, model, PR) to each row')
   .option('--part <i/n>', 'With --contributions: only slice i of n (0-based), as {index, row} entries in report order')
-  .option('--id <id>', 'With --why: the Claude Code session to explain')
-  .option('--why', 'Explain why one session cost what it did: findings, spend by prompt, steps (needs --id; Claude Code only)')
+  .option('--id <id>', 'With --why: the Claude Code, Grok Build, Antigravity or Copilot session to explain')
+  .option('--why', 'Explain why one session cost what it did: findings, spend by prompt, steps (needs --id; Claude Code and Grok Build, or Antigravity and Copilot from their stored data)')
   .option('--no-pager', 'Print the complete table directly instead of opening the interactive browser')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
@@ -3300,10 +3319,10 @@ program
     }
     const rows = aggregateSessions(projects)
     const { resolveWorkUnits } = await import('./work-units.js')
-    const { inferSessionProvider } = await import('./session-output.js')
+    const { sessionTool } = await import('./session-output.js')
     const resolution = resolveWorkUnits(projects.flatMap(project => project.sessions.map(session => ({
       sessionId: session.sessionId,
-      provider: inferSessionProvider(session),
+      provider: sessionTool(session),
       lineage: session.lineage,
     }))))
     if (opts.contributions) {
@@ -3336,9 +3355,9 @@ program
 
 program
   .command('yield')
-  .description('Track which AI spend shipped to main vs reverted/abandoned (experimental)')
+  .description('Track which AI spend shipped to main vs reverted, not merged yet or with no commit (experimental)')
   .option('-p, --period <period>', 'Analysis period: today, week, 30days, month, all, lifetime', 'week')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, cursor)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, grok)', 'all')
   .option('--format <format>', 'Output format: text, json', 'text')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
@@ -3351,7 +3370,7 @@ program
     if (opts.format !== 'json') {
       console.log(`\n  Analyzing yield for ${label}...\n`)
     }
-    const summary = await computeYield(range, process.cwd(), opts.provider, opts.project, opts.exclude)
+    const summary = await computeYield(range, opts.provider, opts.project, opts.exclude)
     if (opts.format === 'json') {
       console.log(JSON.stringify(buildYieldJsonReport(summary, label, range), null, 2))
       return
@@ -3365,7 +3384,7 @@ program
   .option('-p, --period <period>', 'Analysis period: today, week, 30days, month, all, lifetime', '30days')
   .option('--from <date>', 'Custom range start (YYYY-MM-DD)')
   .option('--to <date>', 'Custom range end (YYYY-MM-DD)')
-  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, cursor)', 'all')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, grok)', 'all')
   .option('--format <format>', 'Output format: flow-json, branch-json', 'flow-json')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
@@ -3472,13 +3491,15 @@ program
   .description('Live provider capacity: quota windows for each signed-in coding tool on this machine')
   .option('--format <format>', 'Output format: table, json', 'table')
   .option('--claude-profiles', 'Read each Claude config directory\'s own quota (windows-dock separate mode); without it the payload lists profiles without reading them')
+  .addHelpText('after', '\nIn a terminal, the table reads the login of every listed Claude folder and shows one block per account.')
   .option('--no-color', 'Disable ANSI colors')
   .action(async (opts) => {
-    const { collectQuota, renderQuotaTable } = await import('./quota/index.js')
+    const { collectQuota, quotaCommandOptions, renderQuotaTable } = await import('./quota/index.js')
     const { awaitCredentialWrites } = await import('./quota/security.js')
     try {
-      const report = await collectQuota({ claudeProfileDetail: opts.claudeProfiles && opts.format === 'json' ? 'full' : 'list' })
-      const out = opts.format === 'json'
+      const json = opts.format === 'json'
+      const report = await collectQuota(quotaCommandOptions({ json, claudeProfiles: opts.claudeProfiles, tty: process.stdout.isTTY === true }))
+      const out = json
         ? JSON.stringify(report, null, 2) + '\n'
         : renderQuotaTable(report, { color: opts.color }) + '\n'
       await new Promise<void>(resolve => { process.stdout.write(out, () => resolve()) })
@@ -3494,6 +3515,36 @@ program
     // timeout keeps its child alive long past the output, so leave on purpose
     // once the output has flushed and nothing is mid-rotation.
     process.exit(0)
+  })
+
+program
+  .command('claude-accounts [action] [folder] [label]')
+  .description('Claude accounts `quota` shows: listed config folders and remembered accounts. The listed folders are also the ones the usage reports read. claude-accounts list, add <folder> [label], remove <folder|account> [--yes], rename <folder|account> <label>')
+  .option('--yes', 'With remove: remove the default ~/.claude or the last listed folder')
+  .action(async (action: string | undefined, folder: string | undefined, label: string | undefined, opts: { yes?: boolean }) => {
+    const { addClaudeAccount, claudeAccountsListing, cleanLabel, cleanText, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
+    try {
+      if (!action || action === 'list') {
+        console.log(`\n  Claude accounts:\n${await claudeAccountsListing()}`)
+      } else if (action === 'add' && folder) {
+        console.log(`\n  ${await addClaudeAccount(folder, label)}`)
+      } else if (action === 'remove' && folder) {
+        console.log(`\n  ${await removeClaudeAccount(folder, { yes: opts.yes })}`)
+      } else if (action === 'rename' && folder && label) {
+        console.log(`\n  ${cleanText(await renameClaudeAccount(folder, label))} is now "${cleanLabel(label)}"`)
+      } else {
+        console.error('\n  Usage: codeburn claude-accounts list | add <folder> [label] | remove <folder|account> [--yes] | rename <folder|account> <label>\n')
+        process.exitCode = 1
+        return
+      }
+    } catch (err) {
+      console.error(`\n  ${(err as Error).message}\n`)
+      process.exitCode = 1
+      return
+    }
+    const env = ['CLAUDE_CONFIG_DIRS', 'CLAUDE_CONFIG_DIR'].find(name => process.env[name])
+    if (env) console.log(`  ${env} is set in this shell and takes the place of this list.`)
+    console.log(`  Config: ${getConfigFilePath()}\n`)
   })
 
 registerActCommands(program)

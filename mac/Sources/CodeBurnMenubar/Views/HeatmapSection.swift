@@ -2630,7 +2630,7 @@ private struct AntigravityPlanInsight: View {
                 PlanNoCredentialsView(
                     title: L("No local Antigravity server found"),
                     message: L("Start the Antigravity app, then click Try Again.")
-                ) { Task { await store.bootstrapAntigravity() } }
+                ) { Task { await store.bootstrapAntigravity(userInitiated: true) } }
             case .loading:
                 PlanLoadingView(message: L("Probing the local Antigravity server..."))
             case .failed:
@@ -2646,7 +2646,7 @@ private struct AntigravityPlanInsight: View {
                     title: L("Reconnect Antigravity"),
                     reason: reason,
                     fallback: L("Start the Antigravity app, then click Reconnect.")
-                ) { Task { await store.bootstrapAntigravity() } }
+                ) { Task { await store.bootstrapAntigravity(userInitiated: true) } }
             case let .usage(idle):
                 if let usage = store.antigravityUsage {
                     loadedBody(usage: usage, idle: idle)
@@ -2709,7 +2709,7 @@ private struct AntigravityPlanInsight: View {
     }
 }
 
-private struct WindowProjection {
+struct WindowProjection {
     enum Source { case linear, historicalBaseline }
     let percent: Double
     let willOverflow: Bool
@@ -2723,6 +2723,53 @@ private struct WindowProjection {
     /// Stage-only caption: deficit/reserve without projection. Used on short
     /// windows where a linear extrapolation isn't defensible.
     var compact: Bool = false
+
+    var caption: String {
+        // Deficit-first wording (#726): pace state up front, projection or
+        // ETA after it, and no projection on windows flagged compact.
+        if let delta = deltaPercent {
+            if abs(delta) <= 2 {
+                return withForecast(compact ? L("On pace") : atReset)
+            }
+            let stage = delta > 0
+                ? L("%@%% in deficit", String(format: "%.0f", delta))
+                : L("%@%% in reserve", String(format: "%.0f", -delta))
+            if compact || runsOut || pacesDisagree { return withForecast(stage) }
+            return withForecast(L("%1$@ · %2$@ at reset", stage, projected))
+        }
+        switch source {
+        case .linear: return withForecast(atReset)
+        case .historicalBaseline: return L("Based on last cycle: %@", projected)
+        }
+    }
+
+    private var projected: String { String(format: "%.0f%%", percent) }
+
+    private var runsOut: Bool {
+        if case .runsOut = forecast { true } else { false }
+    }
+
+    /// `percent` averages the whole window and `forecast` follows the last few
+    /// hours. Where one says the quota runs out and the other says it lasts, the
+    /// caption names both paces (#2113).
+    private var pacesDisagree: Bool {
+        guard !compact, forecast != nil else { return false }
+        return runsOut != (percent > 100)
+    }
+
+    private var atReset: String {
+        pacesDisagree ? L("On average: %@ at reset", projected) : L("On pace: %@ at reset", projected)
+    }
+
+    private func withForecast(_ caption: String) -> String {
+        switch forecast {
+        case let .runsOut(hit) where pacesDisagree: L("%1$@ · at recent pace, 100%% %2$@", caption, relativeReset(hit))
+        case let .runsOut(hit): L("%1$@ · hits 100%% %2$@", caption, relativeReset(hit))
+        case .lastsUntilReset where pacesDisagree: L("%@ · at recent pace, lasts until reset", caption)
+        case .lastsUntilReset: L("%@ · lasts until reset", caption)
+        case nil: caption
+        }
+    }
 }
 
 private struct UtilizationRow: View {
@@ -2778,46 +2825,12 @@ private struct ProjectionCaption: View {
                     .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(.tertiary)
             }
-            Text(captionText)
+            Text(projection.caption)
                 .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(projection.willOverflow
                     ? AnyShapeStyle(Theme.brandAccent)
                     : AnyShapeStyle(.tertiary))
             Spacer()
-        }
-    }
-
-    private var captionText: String {
-        let projected = String(format: "%.0f%%", projection.percent)
-        // Deficit-first wording (#726): pace state up front, projection or
-        // ETA after it, and no projection on windows flagged compact.
-        if let delta = projection.deltaPercent {
-            if abs(delta) <= 2 {
-                return withForecast(projection.compact ? L("On pace") : L("On pace: %@ at reset", projected))
-            }
-            let stage = delta > 0
-                ? L("%@%% in deficit", String(format: "%.0f", delta))
-                : L("%@%% in reserve", String(format: "%.0f", -delta))
-            if projection.compact { return withForecast(stage) }
-            if case .runsOut = projection.forecast { return withForecast(stage) }
-            return withForecast(L("%1$@ · %2$@ at reset", stage, projected))
-        }
-        switch projection.source {
-        case .linear:
-            if case let .runsOut(hit) = projection.forecast {
-                return L("On pace: %1$@ at reset · hits 100%% %2$@", projected, relativeReset(hit))
-            }
-            return withForecast(L("On pace: %@ at reset", projected))
-        case .historicalBaseline:
-            return L("Based on last cycle: %@", projected)
-        }
-    }
-
-    private func withForecast(_ caption: String) -> String {
-        switch projection.forecast {
-        case let .runsOut(hit): L("%1$@ · hits 100%% %2$@", caption, relativeReset(hit))
-        case .lastsUntilReset: L("%@ · lasts until reset", caption)
-        case nil: caption
         }
     }
 }

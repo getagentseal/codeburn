@@ -33,7 +33,7 @@ function planRow(planUsage: PlanUsage): string {
 
 describe('plan budget copy', () => {
   it('labels SuperGrok as a budget, not a live window', () => {
-    expect(planBudgetHeadline(usage())).toBe('SuperGrok Heavy: $33.82 API-equivalent / $300.00 budget')
+    expect(planBudgetHeadline(usage())).toBe('SuperGrok Heavy CLI: $33.82 API-equivalent / $300.00 budget')
     const status = planStatusText(usage())
     expect(status).toBe('Well within budget. Not a live provider window. Projected: $40.00. Next budget reset in 13 days.')
   })
@@ -51,7 +51,7 @@ describe('plan budget copy', () => {
       spentApiEquivalentUsd: 8.2,
       status: 'near',
     })
-    expect(planBudgetHeadline(cursor)).toBe('Cursor Pro: $8.20 API-equivalent / $20.00 budget')
+    expect(planBudgetHeadline(cursor)).toBe('Cursor Pro app: $8.20 API-equivalent / $20.00 budget')
     expect(planStatusText(cursor)).toContain('Approaching budget')
   })
 

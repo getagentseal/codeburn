@@ -189,8 +189,8 @@ The raw ledger: one row per served API call, in the order read. Some rows are ac
 | `project` | string | Project folder |
 | `sessionId` | string | Session id |
 | `timestamp` | string | Time of the call, ISO 8601, as the tool wrote it (UTC for Claude Code). Optional |
-| `category` | string | Turn category as a lowercase id: `coding`, `debugging`, `feature`, `refactoring`, `testing`, `exploration`, `planning`, `delegation`, `git`, `build/deploy`, `conversation`, `brainstorming`, `general` |
-| `provider` | string | Tool id, for example `claude`, `codex`, `cursor`. Run `codeburn export --provider x` to print the full list |
+| `category` | string | Turn category as a lowercase id: `coding`, `debugging`, `feature`, `refactoring`, `testing`, `exploration`, `planning`, `delegation`, `git`, `build/deploy`, `conversation`, `brainstorming`, `general`, or `background` for usage Claude Code billed but left out of its transcripts (always `supplementary`) |
+| `provider` | string | Tool id, for example `claude`, `codex`, `grok`. Run `codeburn export --provider x` to print the full list |
 | `subagentType` | string | Subagent type. Optional |
 | `model` | string | Raw model id. Optional |
 | `inputTokens` | number | Input tokens |

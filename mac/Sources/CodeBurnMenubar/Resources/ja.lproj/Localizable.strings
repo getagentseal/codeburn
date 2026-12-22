@@ -111,6 +111,7 @@
 "Enter an API key or token below, then press Save & Connect." = "下にAPIキーまたはトークンを入力し、「保存して接続」を押してください。";
 "Sign in to %@ in a supported browser, then click Retry." = "対応ブラウザで%@にサインインし、「再試行」をクリックしてください。";
 "Sign in with the %@ app or CLI, then click Retry." = "%@のアプリまたはCLIでサインインし、「再試行」をクリックしてください。";
+"Run `grok login` in your terminal, then click Retry." = "ターミナルで `grok login` を実行してから、「再試行」をクリックしてください。";
 "Sign in with Cline, or enter a ClinePass API key below, then click Retry." = "Clineでサインインするか、下にClinePassのAPIキーを入力して、「再試行」をクリックしてください。";
 "Complete %@ OAuth, then click Retry." = "%@のOAuth認証を完了し、「再試行」をクリックしてください。";
 "Start the local %@ service, then click Retry." = "ローカルの%@サービスを起動し、「再試行」をクリックしてください。";
@@ -430,7 +431,9 @@
 "%1$@ · hits 100%% %2$@" = "%1$@ · %2$@に100%%到達";
 "%@ · lasts until reset" = "%@ · リセットまで持つ";
 "%1$@ · %2$@ at reset" = "%1$@ · リセット時点で%2$@";
-"On pace: %1$@ at reset · hits 100%% %2$@" = "順調なペース：リセット時点で%1$@ · %2$@に100%%到達";
+"On average: %@ at reset" = "平均：リセット時点で%@";
+"%1$@ · at recent pace, 100%% %2$@" = "%1$@ · 最近のペースでは%2$@に100%%";
+"%@ · at recent pace, lasts until reset" = "%@ · 最近のペースではリセットまで持つ";
 "Based on last cycle: %@" = "前回のサイクルに基づく：%@";
 "in %lldm" = "%lld分後";
 "in %lldh" = "%lld時間後";

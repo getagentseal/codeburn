@@ -16,11 +16,11 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { fraction, quotaRequestSignal, readSecureFile, sanitizeError } from './security.js'
-import type { QuotaProvider, QuotaWindow } from './types.js'
+import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
 const CODE_ASSIST_ENDPOINT = 'https://cloudcode-pa.googleapis.com/v1internal'
 const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token'
-const EXPIRED_FOOTER = ['Gemini CLI login expired. Run Gemini CLI once, then refresh.']
+const EXPIRED_FOOTER = stepFooter(['Gemini CLI login expired. Run Gemini CLI once, then refresh.'])
 
 type GeminiCredential = {
   access_token?: string
@@ -183,7 +183,7 @@ export async function fetchGeminiQuota(options: Partial<GeminiDeps> & { signal?:
     if (response.status === 429) {
       const raw = response.headers.get('Retry-After')
       const seconds = raw === null ? NaN : Number(raw)
-      return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
+      return { quota: { ...empty('transientFailure'), rateLimited: true }, retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
     }
     // Retired-tier sentinels ride inside the JSON error body of a non-200
     // response, so parse before branching on status.
@@ -198,7 +198,7 @@ export async function fetchGeminiQuota(options: Partial<GeminiDeps> & { signal?:
     if (quotaResponse.status === 429) {
       const raw = quotaResponse.headers.get('Retry-After')
       const seconds = raw === null ? NaN : Number(raw)
-      return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
+      return { quota: { ...empty('transientFailure'), rateLimited: true }, retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
     }
     if (!quotaResponse.ok) {
       return { quota: empty(quotaResponse.status >= 400 && quotaResponse.status < 500 ? 'terminalFailure' : 'transientFailure') }

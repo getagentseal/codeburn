@@ -2,18 +2,18 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.getagentseal/codeburn",
   "title": "CodeBurn",
-  "description": "AI coding spend, tokens and plan quotas across Claude Code, Codex, Cursor and 40+ more tools",
+  "description": "AI coding spend, tokens and plan quotas across Claude Code, Codex, Grok Build and 37 more tools",
   "websiteUrl": "https://codeburn.app",
   "repository": {
     "url": "https://github.com/getagentseal/codeburn",
     "source": "github"
   },
-  "version": "0.9.28",
+  "version": "0.9.29",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "codeburn",
-      "version": "0.9.28",
+      "version": "0.9.29",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

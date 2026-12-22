@@ -118,6 +118,7 @@
 "Enter an API key or token below, then press Save & Connect." = "Enter an API key or token below, then press Save & Connect.";
 "Sign in to %@ in a supported browser, then click Retry." = "Sign in to %@ in a supported browser, then click Retry.";
 "Sign in with the %@ app or CLI, then click Retry." = "Sign in with the %@ app or CLI, then click Retry.";
+"Run `grok login` in your terminal, then click Retry." = "Run `grok login` in your terminal, then click Retry.";
 "Sign in with Cline, or enter a ClinePass API key below, then click Retry." = "Sign in with Cline, or enter a ClinePass API key below, then click Retry.";
 "Complete %@ OAuth, then click Retry." = "Complete %@ OAuth, then click Retry.";
 "Start the local %@ service, then click Retry." = "Start the local %@ service, then click Retry.";
@@ -437,7 +438,9 @@
 "%1$@ · hits 100%% %2$@" = "%1$@ · hits 100%% %2$@";
 "%@ · lasts until reset" = "%@ · lasts until reset";
 "%1$@ · %2$@ at reset" = "%1$@ · %2$@ at reset";
-"On pace: %1$@ at reset · hits 100%% %2$@" = "On pace: %1$@ at reset · hits 100%% %2$@";
+"On average: %@ at reset" = "On average: %@ at reset";
+"%1$@ · at recent pace, 100%% %2$@" = "%1$@ · at recent pace, 100%% %2$@";
+"%@ · at recent pace, lasts until reset" = "%@ · at recent pace, lasts until reset";
 "Based on last cycle: %@" = "Based on last cycle: %@";
 "in %lldm" = "in %lldm";
 "in %lldh" = "in %lldh";

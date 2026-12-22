@@ -79,15 +79,15 @@ describe('aggregateAudit', () => {
     // calls whose SUM would blow far past the threshold. The per-call
     // recompute must tier only the big call; a bucket-sum tier would have
     // repriced all 201 and opened a phantom gap vs attributedCostUSD.
-    const big = makeCall({ inputTokens: 300_000, outputTokens: 1_000 }, 300_000 * 8e-6 + 1_000 * 3e-5, 'gpt-5.6', 'codex')
+    const big = makeCall({ inputTokens: 300_000, outputTokens: 1_000 }, 300_000 * 1e-5 + 1_000 * 4.5e-5, 'gpt-5.6', 'codex')
     const small: ParsedApiCall[] = Array.from({ length: 200 }, (_, i) =>
-      makeCall({ inputTokens: 1_000, outputTokens: 10 }, 1_000 * 4e-6 + 10 * 2e-5, 'gpt-5.6', 'codex'))
+      makeCall({ inputTokens: 1_000, outputTokens: 10 }, 1_000 * 5e-6 + 10 * 3e-5, 'gpt-5.6', 'codex'))
     const rows = await aggregateAudit([makeProject([big, ...small])])
     expect(rows).toHaveLength(1)
     const row = rows[0]!
-    // Expected: the big call at tier rates (in 8e-6, out 3e-5) + the 200
-    // small calls at base (in 4e-6, out 2e-5).
-    const expected = 300_000 * 8e-6 + 1_000 * 3e-5 + 200 * (1_000 * 4e-6 + 10 * 2e-5)
+    // Expected: the big call at tier rates (in 1e-5, out 4.5e-5) + the 200
+    // small calls at base (in 5e-6, out 3e-5).
+    const expected = 300_000 * 1e-5 + 1_000 * 4.5e-5 + 200 * (1_000 * 5e-6 + 10 * 3e-5)
     expect(row.cost.recomputedTotalUSD).toBeCloseTo(expected, 9)
     // attributed priced the same way at parse time, so the invariant holds.
     expect(row.attributedCostUSD).toBeCloseTo(expected, 9)

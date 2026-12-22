@@ -91,7 +91,7 @@ export function storyOf(turn: WhyTurn, idleMs: number): Story {
   for (const h of turn.helpers) {
     if (h.parentId && ids.has(h.parentId)) continue
     const k = turn.steps.findIndex(s => s.kind === 'tool' && s.detail?.helper?.id === h.id)
-    const end = h.handedBackAt ? 'done' : h.state === 'running' ? 'running' : 'stopped'
+    const end = h.handedBackAt ? 'done' : h.state === 'done' ? 'finished' : h.state
     push({
       at: Math.max(0, at(h.delegatedAt ?? h.firstCallAt) - base) || 0, kind: 'delegate', ...(k >= 0 ? { step: k } : {}),
       text: t(`sessions.why.story.delegate.${end}`, {

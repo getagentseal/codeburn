@@ -6,10 +6,11 @@
 //     X-Msh-Device-Id). Numeric fields have shipped as both JSON numbers and
 //     strings, and the reset stamp under several spellings, so decode leniently.
 //
-// Credential: the Kimi CLI's own ~/.kimi-code/credentials/kimi-code.json,
-// read-only. Access tokens live ~15 minutes and ONLY the Kimi CLI refreshes
+// Credential: the Kimi CLI's own file in ~/.kimi-code/credentials/ (kimi-code.json
+// or the per-install kimi-code-env-<id>.json, newest first), read-only. Access tokens live ~15 minutes and ONLY the Kimi CLI refreshes
 // them — we never refresh and never write, so an expired or rejected token is a
 // terminal state whose footer tells the user to run the Kimi CLI once.
+import { readdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -23,15 +24,30 @@ const kimiHome = process.env['KIMI_CODE_HOME'] ?? path.join(os.homedir(), '.kimi
 
 export type KimiDeps = {
   fetch: typeof fetch
-  credentialPath: string
+  credentialsDir: string
+  listCredentials: (dir: string) => Promise<string[]>
   deviceIdPath: string
   readFile: typeof readSecureFile
   now: () => number
 }
 
+// A single path component by construction: no separator can match.
+const CREDENTIAL_NAME = /^kimi-code(-env-[\w.-]+)?\.json$/
+
+async function newestFirst(dir: string): Promise<string[]> {
+  try {
+    const names = (await readdir(dir)).filter(name => CREDENTIAL_NAME.test(name))
+    const stamped = await Promise.all(names.map(async name => ({ name, mtime: await stat(path.join(dir, name)).then(s => s.mtimeMs, () => 0) })))
+    return stamped.sort((a, b) => b.mtime - a.mtime).map(entry => entry.name)
+  } catch {
+    return []
+  }
+}
+
 const defaults: KimiDeps = {
   fetch: globalThis.fetch,
-  credentialPath: path.join(kimiHome, 'credentials', 'kimi-code.json'),
+  credentialsDir: path.join(kimiHome, 'credentials'),
+  listCredentials: newestFirst,
   deviceIdPath: path.join(kimiHome, 'device_id'),
   readFile: readSecureFile,
   now: Date.now,
@@ -52,15 +68,21 @@ function num(value: unknown): number | null {
 
 /** `null` = no usable credential; `'expired'` = present but past its life. */
 async function freshToken(deps: KimiDeps): Promise<string | null | 'expired'> {
-  const raw = await deps.readFile(deps.credentialPath, 64 * 1024)
-  if (!raw) return null
-  const parsed = JSON.parse(raw) as Record<string, unknown>
-  const token = parsed.access_token
-  if (typeof token !== 'string' || !token) return null
-  const expiresAt = num(parsed.expires_at)
-  // 60s skew, matching the menubar: a token about to die is already useless.
-  if (expiresAt === null || expiresAt <= deps.now() / 1000 + 60) return 'expired'
-  return token
+  const listed = (await deps.listCredentials(deps.credentialsDir)).filter(name => CREDENTIAL_NAME.test(name))
+  let expired = false
+  for (const name of listed.length ? listed : ['kimi-code.json']) {
+    const raw = await deps.readFile(path.join(deps.credentialsDir, name), 64 * 1024)
+    if (!raw) continue
+    let parsed: Record<string, unknown>
+    try { parsed = JSON.parse(raw) as Record<string, unknown> } catch { continue }
+    const token = parsed.access_token
+    if (typeof token !== 'string' || !token) continue
+    const expiresAt = num(parsed.expires_at)
+    // 60s skew, matching the menubar: a token about to die is already useless.
+    if (expiresAt !== null && expiresAt > deps.now() / 1000 + 60) return token
+    expired = true
+  }
+  return expired ? 'expired' : null
 }
 
 async function deviceId(deps: KimiDeps): Promise<string | null> {
