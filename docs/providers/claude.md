@@ -124,6 +124,33 @@ surface (see "Model rows and billing routes" in `../architecture.md`). Vertex
 ids (`claude-…@20251001`) are not a route yet; the `@` suffix is stripped and
 they merge with the direct row.
 
+## Background calls
+
+Claude Code bills calls it never writes to a transcript: auto mode checks, the
+small-model calls behind web search and fetch, and prompt suggestions. Recent
+versions save a running total per model in the session file (`cost-state` rows,
+subagents included). `src/claude-background.ts` subtracts every recorded call,
+the session's own and its subagents', from that total. What is left is priced
+with CodeBurn's own table and reported under the category `background`, shown as
+**Background calls**. It adds cost and tokens, never calls or turns. It also
+picks up subagent output that a transcript recorded short.
+
+The rules lean towards counting too little:
+
+- A session file with no `cost-state` row shows no background calls. Its cost
+  may be low, and nothing in the file says by how much.
+- A total below the transcript, or one missing a model the transcript used, is
+  skipped. Resuming a session can reset the total.
+- A fork or copy of another session is skipped, because it carries that
+  session's total. So is a session opened by `/clear` whose total began earlier.
+- A session is skipped when a subagent it started has no transcript file.
+- Sessions in Claude Desktop's own folders are skipped: its usage ledger may
+  already hold these calls.
+
+The rows carry no time, so a session's background calls are dated to its last
+reply before the row. In a session that spans several days, the split between
+those days is approximate; the session total is not affected.
+
 ## Caching
 
 None at the provider level. The daily aggregation cache (`src/daily-cache.ts`) reuses prior computed days.

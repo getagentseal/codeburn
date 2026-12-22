@@ -424,6 +424,7 @@ export type TaskCategory =
   | 'conversation'
   | 'brainstorming'
   | 'general'
+  | 'background'
 
 export type ModelReportRow = {
   provider: string
@@ -857,6 +858,8 @@ export type SessionWhy = {
   startedAt: string
   endedAt: string
   cost: number
+  /** The part of `cost` billed by Claude Code but left out of the transcript. */
+  backgroundCost?: number
   calls: number
   parts: WhyParts
   tokens: WhyTokens

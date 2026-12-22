@@ -374,7 +374,8 @@ export type CohortFacets = {
 }
 
 export function cohortCategoryOptions(): Array<{ id: TaskCategory; label: string }> {
-  return Object.entries(CATEGORY_LABELS).map(([id, label]) => ({ id: id as TaskCategory, label }))
+  // Background calls belong to no prompt, so a cohort of them is always empty.
+  return Object.entries(CATEGORY_LABELS).filter(([id]) => id !== 'background').map(([id, label]) => ({ id: id as TaskCategory, label }))
 }
 
 export function buildCohortComparison(

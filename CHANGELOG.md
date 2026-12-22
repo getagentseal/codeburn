@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- **Background calls: Claude Code usage its transcripts leave out.** Claude Code bills some calls it never writes to a session's transcript, such as auto mode checks, web search helpers and prompt suggestions, so CodeBurn showed less than Claude Code did. CodeBurn now compares the running total Claude Code saves in the session file with the calls it can see and adds the difference as its own activity, "Background calls", with cost and tokens but no calls or turns. The session view shows it too. Sessions without a saved total, forks, and sessions whose total was reset are left as they were. The day a background call lands on is approximate. The first start after updating reads Claude sessions again, and past costs can rise.
+
 ## 0.9.29 - 2026-12-14
 
 Upgrade note: the first start after updating reads all your session history again and rebuilds CodeBurn's saved data once. On one large history this took about 80 s on a quiet machine, and nothing is shown until it finishes. After that CodeBurn returns to normal. Past days can change, because the price list was refreshed and several readers now count differently (see Fixed, money and counts). Days whose session files are gone keep the figures saved for them. The desktop app's Outcome card and the yield tabs on Optimize no longer load by themselves: they show a button, and yield runs when you press it.

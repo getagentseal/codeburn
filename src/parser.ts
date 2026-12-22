@@ -71,6 +71,7 @@ import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
+import { backgroundCalls, holdsOtherSession, isBackgroundKey, readSavedTotal, splitBackgroundTurn } from './claude-background.js'
 import { creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from './copilot-aiu.js'
 import { gatewayIncludedInTotals } from './config.js'
 import { coverageFor, cursorImportPath, dropImportCoveredCalls, loadCursorImport, replacedProviders } from './cursor-import.js'
@@ -1222,6 +1223,11 @@ export function compactEntry(raw: JournalEntry): JournalEntry {
     const prUrl = (raw as Record<string, unknown>)['prUrl']
     if (typeof prUrl === 'string' && prUrl) (entry as Record<string, unknown>)['prUrl'] = prUrl
   }
+  const savedTotal = readSavedTotal(raw)
+  if (savedTotal) entry.savedTotal = savedTotal
+  if (raw.type === 'derived-from' && Array.isArray(raw['sessions'])) {
+    entry.derivedFrom = raw['sessions'].flatMap((s: { id?: unknown } | null) => typeof s?.id === 'string' ? [s.id] : [])
+  }
 
   const att = (raw as Record<string, unknown>)['attachment']
   if (att && typeof att === 'object') {
@@ -1895,7 +1901,48 @@ function withEarlierToolUses(entries: JournalEntry[], idxs: number[]): Assistant
   return { ...last, content: [...missing, ...lastContent] }
 }
 
-export function groupIntoTurns(entries: JournalEntry[], seenMsgIds: Set<string>, toolResultMeta?: Map<string, ToolResultMeta>): ParsedTurn[] {
+function claudeCallsOf(entry: JournalEntry, toolResultMeta?: Map<string, ToolResultMeta>): ParsedApiCall[] {
+  const call = parseApiCall(entry, toolResultMeta)
+  const calls = [...(call ? [call] : []), ...parseAdvisorCalls(entry)]
+  const cwd = typeof entry.cwd === 'string' && entry.cwd.trim() ? entry.cwd.trim() : undefined
+  if (cwd) for (const c of calls) c.cwd = cwd
+  return calls
+}
+
+/// The calls a session's `cost-state` rows show it made beyond its transcripts.
+/// Every subagent transcript is read here because the totals include them.
+export async function claudeBackgroundCalls(
+  filePath: string,
+  entries: JournalEntry[],
+  meta: Pick<SessionMeta, 'agentSpawnLinks' | 'ambiguousSpawnAgentIds'>,
+): Promise<Map<JournalEntry, ParsedApiCall[]>> {
+  const none = new Map<JournalEntry, ParsedApiCall[]>()
+  const sessionId = basename(filePath, '.jsonl')
+  if (!entries.some(entry => entry.savedTotal) || holdsOtherSession(entries, sessionId)) return none
+  // The Desktop usage ledger records calls of its own, which may be these.
+  if (getDesktopSessionsDirs().some(root => filePath.startsWith(root + sep))) return none
+
+  const files = new Set<string>()
+  await collectJsonlInto(join(dirname(filePath), sessionId, 'subagents'), files)
+  const found = new Set([...files].map(file => basename(file, '.jsonl').replace(/^agent-/, '')))
+  if ([...Object.keys(meta.agentSpawnLinks), ...meta.ambiguousSpawnAgentIds].some(id => !found.has(id))) return none
+
+  const subagentCalls: ParsedApiCall[] = []
+  for (const file of files) {
+    const subagentEntries = await parseClaudeEntries(file, { lastCompleteLineOffset: 0 }).catch(() => null)
+    if (!subagentEntries) return none
+    for (const entry of dedupeStreamingMessageIds(subagentEntries)) subagentCalls.push(...claudeCallsOf(entry))
+  }
+  const hidden = backgroundCalls(sessionId, entries, entries.map(entry => claudeCallsOf(entry)), subagentCalls)
+  return new Map([...hidden].map(([entry, calls]) => [entry, calls.map(applyLocalModelSavings)]))
+}
+
+export function groupIntoTurns(
+  entries: JournalEntry[],
+  seenMsgIds: Set<string>,
+  toolResultMeta?: Map<string, ToolResultMeta>,
+  background?: Map<JournalEntry, ParsedApiCall[]>,
+): ParsedTurn[] {
   const turns: ParsedTurn[] = []
   let currentUserMessage = ''
   let currentCalls: ParsedApiCall[] = []
@@ -1959,20 +2006,18 @@ export function groupIntoTurns(entries: JournalEntry[], seenMsgIds: Set<string>,
       const msgId = getMessageId(entry)
       if (msgId && seenMsgIds.has(msgId)) continue
       if (msgId) seenMsgIds.add(msgId)
-      const cwd = typeof entry.cwd === 'string' && entry.cwd.trim() ? entry.cwd.trim() : undefined
-      const call = parseApiCall(entry, toolResultMeta)
-      if (call) {
-        if (cwd) call.cwd = cwd
+      for (const call of claudeCallsOf(entry, toolResultMeta)) {
         currentCalls.push(call)
-        if (call.spawnToolUseIds) for (const id of call.spawnToolUseIds) if (!currentSpawnIds.includes(id)) currentSpawnIds.push(id)
-      }
-      for (const advisorCall of parseAdvisorCalls(entry)) {
-        if (cwd) advisorCall.cwd = cwd
-        currentCalls.push(advisorCall)
+        for (const id of call.spawnToolUseIds ?? []) if (!currentSpawnIds.includes(id)) currentSpawnIds.push(id)
       }
     } else if (entry.type === 'pr-link') {
       const url = (entry as Record<string, unknown>)['prUrl']
       if (typeof url === 'string' && url && !currentPrRefs.includes(url)) currentPrRefs.push(url)
+    }
+    for (const call of background?.get(entry) ?? []) {
+      if (seenMsgIds.has(call.deduplicationKey)) continue
+      seenMsgIds.add(call.deduplicationKey)
+      currentCalls.push(call)
     }
   }
 
@@ -2387,10 +2432,17 @@ async function scanProjectDirs(
   // A stub stands in for its entry. One whose file changed loads its member
   // first, so the append or re-parse below runs exactly as on a full load.
   const stubs = cacheStubs(diskCache, 'claude')
+  // A subagent file seen for the first time (a synced folder can deliver it
+  // after its parent) holds calls the parent's background calls still include.
+  const lateSubagentParents = new Set(discovered.flatMap(({ filePath }, i) => {
+    const at = filePath.lastIndexOf(`${sep}subagents${sep}`)
+    const known = section.files[filePath] ?? stubs?.get(filePath) ?? cacheHiddenFingerprint(diskCache, 'claude', filePath)
+    return at < 0 || !fingerprints[i] || known ? [] : [`${filePath.slice(0, at)}.jsonl`]
+  }))
   if (stubs?.size && !readOnly) {
     await loadCacheStubs(diskCache, 'claude', discovered.flatMap(({ filePath }, i) => {
       const stub = stubs.get(filePath)
-      return stub && fingerprints[i] && reconcileFile(fingerprints[i]!, stub).action !== 'unchanged' ? [filePath] : []
+      return stub && fingerprints[i] && (lateSubagentParents.has(filePath) || reconcileFile(fingerprints[i]!, stub).action !== 'unchanged') ? [filePath] : []
     }))
   }
   const servedStubs: string[][][] = []
@@ -2403,11 +2455,13 @@ async function scanProjectDirs(
 
     const cached = section.files[filePath]
     const stub = cached ? undefined : stubs?.get(filePath)
-    const action = reconcileFile(fp, cached ?? stub)
+    const recount = lateSubagentParents.has(filePath)
+      && (!cached || cached.turns.some(turn => turn.calls.some(call => isBackgroundKey(call.deduplicationKey))))
+    const action = recount ? { action: 'modified' as const } : reconcileFile(fp, cached ?? stub)
     // Cached, but in no month this range reports on, and unchanged: nothing to
     // parse or serve. A changed one re-parses as if uncached, as it always did.
     const hidden = cached || stub || readOnly ? undefined : cacheHiddenFingerprint(diskCache, 'claude', filePath)
-    if (hidden && reconcileFile(fp, { fingerprint: hidden }).action === 'unchanged') {
+    if (hidden && !recount && reconcileFile(fp, { fingerprint: hidden }).action === 'unchanged') {
       hiddenUnchanged.push(filePath)
       continue
     } else if (!readOnly && deferToBackgroundFill(filePath, fp, cached ?? stub)) {
@@ -2609,16 +2663,17 @@ async function scanProjectDirs(
           // re-parse: stated ids, errors and interrupts always, printed ids only
           // while the last cached message (its advisor calls included) has a
           // `git commit` still without them.
-          const lastCalls = cached.turns.at(-1)?.calls ?? []
+          const lastCalls = (cached.turns.at(-1)?.calls ?? []).filter(c => !isBackgroundKey(c.deduplicationKey))
           const lastMessage = lastCalls.at(-1)?.deduplicationKey.replace(/:advisor:\d+$/, '')
           const tailAwaitsPrinted = lastCalls.filter(c => c.deduplicationKey.replace(/:advisor:\d+$/, '') === lastMessage).flatMap(c => c.toolSequence ?? []).flat()
             .some(tool => tool.command !== undefined && runsGitCommit(tool.command) && !tool.printed)
           const appendedCalls = new Set(newEntries?.flatMap(e => e.type === 'assistant'
             ? normalizeContentBlocks((e.message as AssistantMessageContent | undefined)?.content).flatMap(b => b.type === 'tool_use' ? [(b as ToolUseBlock).id] : [])
             : []))
+          // A saved running total is compared with the whole transcript, never a tail.
           const straddles = newEntries !== null && (newEntries.some(e => {
             const id = getMessageId(e)
-            return id !== null && cachedIds.has(id)
+            return e.savedTotal !== undefined || (id !== null && cachedIds.has(id))
           }) || [...toolResultMeta].some(([id, m]) => (m.commits || m.isError || m.interrupted || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
           if (!straddles) {
             const newTurns = newEntries
@@ -2830,7 +2885,7 @@ async function scanProjectDirs(
       // lose every call that lands in the requested day (issue #852). Only
       // `assistantCalls`/`timestamp` are touched — see classifiedTurnSlicedToRange.
       const sliced = dateRange ? classifiedTurnSlicedToRange(classified, dateRange) : classified
-      if (sliced) classifiedTurns.push(sliced)
+      if (sliced) classifiedTurns.push(...splitBackgroundTurn(sliced))
     }
     // Captured from the FULL turn list, which the date slice above can strip of
     // the turn a branch was first seen on. Lets the by-branch report keep this
@@ -3243,8 +3298,9 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   const modelForCost = isAntigravity ? antigravityPricingModel(call.model) : call.model
   // Older Antigravity session shards stored a token-derived price alongside the usage.
   const storedCostUSD = isAntigravity ? undefined : call.costUSD
-  // A statusline call is a usage delta that can span several requests, so no per-request tier.
-  const tierPromptTokens = call.deduplicationKey.startsWith(STATUSLINE_KEY_PREFIX)
+  // A statusline or background call is a usage delta that can span several requests, so no per-request tier.
+  const isBackground = isBackgroundKey(call.deduplicationKey)
+  const tierPromptTokens = isBackground || call.deduplicationKey.startsWith(STATUSLINE_KEY_PREFIX)
     ? 0
     : promptTokensOf(u.inputTokens, u.cacheCreationInputTokens, u.cacheReadInputTokens, u.cacheCreationOneHourTokens)
   const priceAt = (applyDiscount: boolean, output = outputForCost) => calculateCost(
@@ -3303,7 +3359,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     ...(call.route ? { route: call.route } : {}),
     ...(call.billing ? { billing: call.billing } : {}),
     ...(call.effort ? { effort: call.effort } : {}),
-    ...(call.supplementaryAccounting || isHermesObservationKey(call.deduplicationKey)
+    ...(call.supplementaryAccounting || isBackground || isHermesObservationKey(call.deduplicationKey)
       ? { supplementaryAccounting: true }
       : {}),
   })
@@ -3733,7 +3789,9 @@ export async function parseClaudeFileFull(
   const entries = await parseClaudeEntries(filePath, tracker, undefined, { toolResultMeta, sessionMeta })
   if (!entries) return null
 
-  const turns = groupIntoTurns(dedupeStreamingMessageIds(entries), seenMsgIds, toolResultMeta)
+  const deduped = dedupeStreamingMessageIds(entries)
+  const background = await claudeBackgroundCalls(filePath, deduped, sessionMeta)
+  const turns = groupIntoTurns(deduped, seenMsgIds, toolResultMeta, background)
   const cwd = extractCanonicalCwd(entries)
   return {
     lastCompleteLineOffset: tracker.lastCompleteLineOffset,
