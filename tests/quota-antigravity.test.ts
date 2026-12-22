@@ -1,4 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import https from 'node:https'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as cli from '../src/quota/antigravity.js'
 import * as desktop from '../app/electron/quota/antigravity.js'
 import { collectQuota, renderQuotaTable, toCommandProvider } from '../src/quota/index.js'
+import { generateIdentity } from '../src/sharing/identity.js'
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/antigravity-quota-216/${name}.json`, import.meta.url), 'utf8'))
 const summary = fixture('summary')
@@ -129,6 +133,28 @@ describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity 2.
     const quota = await reader.fetchAntigravityQuota({ execFile, request, platform: 'darwin', findAgy: () => null })
     expect(quota.details).toHaveLength(4)
     expect(quota.planLabel).toBe(label)
+  })
+
+  it.each([['a TLS port that refuses', true], ['a plain HTTP port', false]])('sends no plain HTTP to a TLS port: %s', async (_case, secure) => {
+    const { key, cert } = await generateIdentity('agy')
+    let plainRequests = 0
+    const refuse: http.RequestListener = (_req, res) => { res.writeHead(401).end('{}') }
+    const answer: http.RequestListener = (_req, res) => { res.end(JSON.stringify(summary)) }
+    const server = secure
+      ? https.createServer({ key, cert }, refuse).on('tlsClientError', () => { plainRequests++ })
+      : http.createServer(answer)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const listing: cli.ExecFileFn = async file => ({
+        stdout: /(^|\/)ps$/.test(file) ? appLine : `server 1234 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:${(server.address() as AddressInfo).port} (LISTEN)\n`,
+      })
+      const quota = await reader.fetchAntigravityQuota({ execFile: listing, platform: 'darwin', findAgy: () => null })
+      expect(quota.connection).toBe(secure ? 'disconnected' : 'connected')
+      expect(plainRequests).toBe(0)
+    } finally {
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    }
   })
 
   it('falls back to the captured label-based status when the summary has no quota', async () => {
