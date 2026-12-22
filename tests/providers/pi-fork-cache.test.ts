@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setHome } from '../setup/home.js'
@@ -149,5 +149,122 @@ describe('Pi/OMP fork cache invalidation (#2016)', () => {
     clearSessionCache()
     const afterAppear = await parseAllSessions(undefined, 'omp')
     expect(countCalls(afterAppear)).toBe(5)
+  })
+})
+
+// A copied entry keeps its id and timestamp in every file, and counts in the
+// session that started first. Pi names the parent by path, OMP mostly by id.
+describe.each(['pi', 'omp'] as const)('%s copied history', (provider) => {
+  const PARENT = '019b2c3d-0000-7000-8000-00000000aaaa'
+  const FORK = '019b2c3d-0000-7000-8000-00000000bbbb'
+  const OTHER = '019b2c3d-0000-7000-8000-00000000cccc'
+  const copied = [assistantTurn('e1', '2026-06-01T10:01:00Z'), assistantTurn('e2', '2026-06-01T10:02:00Z')]
+  const own = (id: string, minute: number) => assistantTurn(id, `2026-06-01T11:0${minute}:00Z`)
+
+  const sessionsDir = () => join(tmpDir, `.${provider}`, 'agent', 'sessions')
+
+  type Parent = { id: string; path: string }
+  async function write(id: string, startMinute: number, lines: string[], parent?: Parent, dir = '--tmp-proj--'): Promise<Parent> {
+    const path = join(sessionsDir(), dir, `2026-06-01T10-0${startMinute}-00-000Z_${id}.jsonl`)
+    await mkdir(dirname(path), { recursive: true })
+    const header = {
+      type: 'session',
+      id,
+      timestamp: `2026-06-01T10:0${startMinute}:00Z`,
+      cwd: '/tmp/proj',
+      ...(parent ? { parentSession: provider === 'pi' ? parent.path : parent.id } : {}),
+    }
+    await writeFile(path, [JSON.stringify(header), ...lines].join('\n') + '\n')
+    return { id, path }
+  }
+
+  async function callsBySession(): Promise<Record<string, number>> {
+    clearSessionCache()
+    const projects = await parseAllSessions(undefined, provider)
+    return Object.fromEntries(projects.flatMap(project => project.sessions).map(session => [session.sessionId, session.apiCalls]))
+  }
+
+  it('counts in the session it was copied from, also in another project folder', async () => {
+    const parent = await write(PARENT, 0, copied, undefined, '--tmp-zzz--')
+    await write(FORK, 5, [...copied, own('f1', 1)], parent)
+
+    expect(await callsBySession()).toEqual({ [PARENT]: 2, [FORK]: 1 })
+  })
+
+  it('counts once when two forks outlive their parent', async () => {
+    const parent = await write(PARENT, 0, copied)
+    await write(FORK, 5, [...copied, own('f1', 1)], parent)
+    await write(OTHER, 6, [...copied, own('o1', 2)], parent)
+    expect(await callsBySession()).toEqual({ [PARENT]: 2, [FORK]: 1, [OTHER]: 1 })
+
+    await rm(parent.path)
+    expect(await callsBySession()).toEqual({ [FORK]: 3, [OTHER]: 1 })
+
+    await write(PARENT, 0, copied)
+    expect(await callsBySession()).toEqual({ [PARENT]: 2, [FORK]: 1, [OTHER]: 1 })
+  })
+
+  it('counts once when the middle of a chain of forks is deleted', async () => {
+    const parent = await write(PARENT, 0, copied)
+    const middle = await write(FORK, 5, [...copied, own('f1', 1)], parent)
+    await write(OTHER, 6, [...copied, own('f1', 1), own('o1', 2)], middle)
+    expect(await callsBySession()).toEqual({ [PARENT]: 2, [FORK]: 1, [OTHER]: 1 })
+
+    await rm(middle.path)
+    expect(await callsBySession()).toEqual({ [PARENT]: 2, [OTHER]: 2 })
+  })
+
+  it('counts the entries of a parent rewritten at the same size', async () => {
+    const parent = await write(PARENT, 0, copied)
+    await write(FORK, 5, [...copied, own('f1', 1)], parent)
+    expect(await callsBySession()).toEqual({ [PARENT]: 2, [FORK]: 1 })
+
+    await write(PARENT, 0, copied.map(line => line.replace('"id":"e', '"id":"x')))
+    expect(await callsBySession()).toEqual({ [PARENT]: 2, [FORK]: 3 })
+  })
+
+  it('counts separate entries that share an id or a timestamp', async () => {
+    const parent = await write(PARENT, 0, copied)
+    await write(FORK, 5, [assistantTurn('e1', '2026-06-01T11:01:00Z'), assistantTurn('f1', '2026-06-01T10:01:00Z')], parent)
+
+    expect(await callsBySession()).toEqual({ [PARENT]: 2, [FORK]: 2 })
+  })
+})
+
+describe('copied usage entries', () => {
+  const sessions = async (dir: string, files: Record<string, string[]>) => {
+    for (const [name, lines] of Object.entries(files)) {
+      const path = join(tmpDir, dir, `${name}.jsonl`)
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, lines.join('\n') + '\n')
+    }
+  }
+  const usage = (type: 'usage' | 'model_usage', id: string, total: number) => JSON.stringify({
+    type, id, kind: 'cache_warm', timestamp: '2026-06-01T10:02:00Z', provider: 'anthropic', model: 'claude-sonnet-4-5',
+    usage: { input: 0, output: 0, cacheRead: 50000, cacheWrite: 0, cost: { total } },
+  })
+  const header = (id: string, hour: number, parentSession?: string) =>
+    JSON.stringify({ type: 'session', id, timestamp: `2026-06-01T${hour}:00:00Z`, cwd: '/tmp/proj', parentSession })
+
+  it('counts cache warming a Pi fork copied once', async () => {
+    await sessions('.pi/agent/sessions/--tmp-proj--', {
+      '2026-06-01T11_fork': [header('fork', 11, join(tmpDir, '.pi/agent/sessions/--tmp-proj--/2026-06-01T10_parent.jsonl')), usage('usage', 'u1', 0.5), usage('usage', 'u2', 0.25)],
+      '2026-06-01T10_parent': [header('parent', 10), usage('usage', 'u1', 0.5)],
+    })
+
+    const [project] = await parseAllSessions(undefined, 'pi')
+    expect(project!.totalApiCalls).toBe(2)
+    expect(project!.totalCostUSD).toBeCloseTo(0.75, 12)
+  })
+
+  it('keeps the recorded cost when a nested OMP clone holds a copy with zeroed costs', async () => {
+    await sessions('.omp/agent/sessions/--tmp-proj--', {
+      '2026-06-01T10_parent/Clone': [header('clone', 11, 'parent'), usage('model_usage', 'u1', 0)],
+      '2026-06-01T10_parent': [header('parent', 10), usage('model_usage', 'u1', 0.5)],
+    })
+
+    const [project] = await parseAllSessions(undefined, 'omp')
+    expect(project!.totalApiCalls).toBe(1)
+    expect(project!.totalCostUSD).toBeCloseTo(0.5, 12)
   })
 })
