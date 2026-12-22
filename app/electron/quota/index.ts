@@ -2,7 +2,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { fetchAntigravityQuota } from './antigravity'
-import { claudeConfigDir, currentClaudeCredentialKey, fetchClaudeQuota } from './claude'
+import { claudeConfigDir, currentClaudeCredentialKey, fetchClaudeQuota, forgetClaudeLogin, holdsClaudeLogin } from './claude'
 import { fetchCodexQuota } from './codex'
 import { fetchCopilotQuota } from './copilot'
 import { fetchGeminiQuota } from './gemini'
@@ -19,7 +19,8 @@ export { sanitizeError } from './security'
 type Blocked = Partial<Record<ProviderName, string>> & { claudeCredential?: string }
 /** `partial`: good enough to show, but not to keep, because part of the answer did not arrive. */
 type FetchResult = { quota: QuotaProvider; retryAfterSeconds?: number; credentialKey?: string; account?: string; partial?: boolean }
-type FetcherOptions = { signal: AbortSignal; allowKeychain: boolean; background: boolean }
+/** `keepLogin`: only where a history is kept, which goes on when nobody is there to open the Keychain. */
+type FetcherOptions = { signal: AbortSignal; allowKeychain: boolean; background: boolean; keepLogin: boolean }
 type QuotaDeps = {
   claude: (options: FetcherOptions) => Promise<FetchResult>
   codex: (options: FetcherOptions) => Promise<FetchResult>
@@ -114,7 +115,12 @@ export class QuotaService {
     // A provider switched back on is not in a cache built without it, and the
     // switch is no keychain consent, so a changed set re-reads unforced.
     const disabledKey = [...disabled].sort().join(',')
-    if (!options.force && this.cache && this.cache.disabledKey === disabledKey && Math.abs(this.deps.now() - this.cache.at) < this.deps.refreshMs) return this.cache.value
+    const cached = !options.force && this.cache && this.cache.disabledKey === disabledKey && Math.abs(this.deps.now() - this.cache.at) < this.deps.refreshMs ? this.cache.value : null
+    // A page's answer has no reading of a login held for the app's own reads, and an open page always has one ready.
+    if (background && !disabled.has('claude') && holdsClaudeLogin() && (cached || (this.flight && !this.flightAllowKeychain && this.flightDisabledKey === disabledKey))) {
+      await this.fetchAll(false, new Set(PROVIDERS.filter(p => p !== 'claude')), true)
+    }
+    if (cached) return cached
     // Join an in-flight run only when it can already answer this call. A
     // keychain-allowed call may not join a keychain-less poll, and must not
     // invalidate its way past one either: invalidate() aborts that poll, every
@@ -124,8 +130,8 @@ export class QuotaService {
     // on top of a forced run does join it — same answer, and no second macOS
     // keychain prompt.
     if (this.flight && this.flightDisabledKey === disabledKey && (!allowKeychain || this.flightAllowKeychain)) return this.flight
-    // The app reading by itself. It can do less than a page (no keychain, no renewed login), so it never
-    // answers one: a page that joined it, or found its failure in the cache, would lose the numbers it shows.
+    // The app reading by itself. It never opens the keychain or renews a login, so it never
+    // answers a page: one that joined it, or found its failure in the cache, would lose the numbers it shows.
     if (background) return this.fetchAll(false, disabled, true)
     if (options.force) this.invalidate()
     // A keychain-allowed run is the user acting again, so an earlier refusal may ask once more.
@@ -164,6 +170,7 @@ export class QuotaService {
   }
 
   private async fetchAll(allowKeychain: boolean, disabled: Set<ProviderName>, background: boolean): Promise<QuotaProvider[]> {
+    if (disabled.has('claude')) forgetClaudeLogin()
     const fresh: FreshQuota[] = []
     const startingGenerations = { ...this.generations }
     const prior = this.cache?.value ?? []
@@ -201,7 +208,7 @@ export class QuotaService {
       const generation = this.generations[provider]
       const controller = new AbortController()
       this.controllers[provider] = controller
-      const result = await this.deps[provider]({ signal: controller.signal, allowKeychain, background })
+      const result = await this.deps[provider]({ signal: controller.signal, allowKeychain, background, keepLogin: this.onFresh !== null })
       if (generation !== this.generations[provider] || controller.signal.aborted) return unavailable(provider, 'disconnected')
       if (result.retryAfterSeconds !== undefined) {
         const pausedUntil = new Date(this.deps.now() + result.retryAfterSeconds * 1000).toISOString()

@@ -1,10 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { claudeConfigDir, claudeCredentialKey, claudeKeychainService, decodeClaudeUsage, fetchClaudeQuota, planLabel } from './claude'
+import { claudeConfigDir, claudeCredentialKey, claudeKeychainService, decodeClaudeUsage, fetchClaudeQuota, forgetClaudeLogin, planLabel } from './claude'
+import { QuotaService } from './index'
+import type { ClaudeResult } from './claude'
+import type { FreshQuota } from './limit-history'
 import { readKeychainPassword } from './security'
+import type { KeychainOutcome } from './security'
 
 // Every Keychain lookup is answered here; no test reaches /usr/bin/security.
 vi.mock('./security', async importOriginal => ({
@@ -314,6 +318,264 @@ describe('Claude login of a non-default config dir', () => {
     expect((await live.done).quota.connection).toBe('connected')
     expect(live.bearers()).toEqual(['Bearer fresh'])
     expect(keychain).not.toHaveBeenCalled()
+  })
+})
+
+describe('a Keychain login held for the reads of the app itself', () => {
+  const originalPlatform = process.platform
+  const HOUR = 3_600_000, START = 1_760_000_000_000
+  const uuid = (n: number) => `${String(n).repeat(8)}-0000-4000-8000-000000000000`
+  let dir: string, now: number, status: number, token: string, file: string | null
+  const signIn = (n: number | null) => writeFileSync(path.join(dir, '.claude.json'), JSON.stringify(n === null ? {} : { oauthAccount: { accountUuid: uuid(n) } }))
+  const keychain = vi.fn<() => Promise<KeychainOutcome>>()
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(status === 200 ? JSON.stringify({ seven_day: { utilization: 40 } }) : '{}', { status }))
+  const read = (options: object = {}) => fetchClaudeQuota({ configDir: dir, keychain, fetch: fetchMock as unknown as typeof fetch, readFile: async () => file, now: () => now, ...options })
+  const byItself = (options: object = {}) => read({ background: true, ...options })
+  const refresh = () => read({ allowKeychain: true, keepLogin: true })
+  const bearers = () => fetchMock.mock.calls.map(([, init]) => (init.headers as Record<string, string>).Authorization)
+
+  beforeAll(() => Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true }))
+  afterAll(() => Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true }))
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), 'claude-kept-'))
+    ;[now, status, token, file] = [START, 200, 'first', null]
+    signIn(1)
+    fetchMock.mockClear()
+    keychain.mockReset().mockImplementation(async () => ({ status: 'found', value: JSON.stringify({ claudeAiOauth: { accessToken: token, expiresAt: START + 8 * HOUR } }) }))
+  })
+  afterEach(() => { forgetClaudeLogin(); rmSync(dir, { recursive: true, force: true }) })
+
+  it('answers until it expires, without opening the Keychain again', async () => {
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    const { account } = await refresh()
+    expect(account).toMatch(/^[0-9a-f]{12}$/)
+    now = START + 8 * HOUR - 1
+    expect(await byItself()).toMatchObject({ quota: { connection: 'connected', primary: { percent: 0.4 } }, account })
+    now = START + 8 * HOUR
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    now = START
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    expect(bearers()).toEqual(['Bearer first', 'Bearer first'])
+    expect(keychain).toHaveBeenCalledTimes(1)
+  })
+
+  it('is kept only when asked for, and never answers a page', async () => {
+    await read({ allowKeychain: true })
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    await refresh()
+    expect((await read()).quota.connection).toBe('keychainUnchecked')
+    expect((await byItself()).quota.connection).toBe('connected')
+  })
+
+  it('is not used once another account is signed in, nor while nobody can tell', async () => {
+    await refresh()
+    signIn(null)
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    signIn(1)
+    expect((await byItself()).quota.connection).toBe('connected')
+    signIn(2)
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    signIn(1)
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    expect(bearers()).toHaveLength(2)
+  })
+
+  it('is not used for another folder, even of the same account', async () => {
+    await refresh()
+    const work = path.join(dir, 'work')
+    mkdirSync(work)
+    copyFileSync(path.join(dir, '.claude.json'), path.join(work, '.claude.json'))
+    expect((await byItself({ configDir: work })).quota.connection).toBe('keychainUnchecked')
+    expect((await byItself()).quota.connection).toBe('connected')
+  })
+
+  it.each([401, 403])('is forgotten when the service refuses it with %i, and says so as not checked', async refused => {
+    await refresh()
+    status = refused
+    expect((await byItself()).quota).toMatchObject({ connection: 'keychainUnchecked' })
+    status = 200
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(keychain).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([401, 403])('is not kept when the refresh itself is refused with %i', async refused => {
+    await refresh()
+    status = refused
+    await refresh()
+    status = 200
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('is not kept when the renewed one is refused as well', async () => {
+    const refuse = async () => { token = 'renewed'; return new Response('{}', { status: 401 }) }
+    fetchMock.mockImplementationOnce(refuse).mockImplementationOnce(refuse)
+    await refresh()
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    expect(bearers()).toEqual(['Bearer first', 'Bearer renewed'])
+  })
+
+  it('is the renewed one when the first was refused, and none when the second look is denied', async () => {
+    fetchMock.mockImplementationOnce(async () => { token = 'renewed'; return new Response('{}', { status: 401 }) })
+    await refresh()
+    await byItself()
+    expect(bearers()).toEqual(['Bearer first', 'Bearer renewed', 'Bearer renewed'])
+    fetchMock.mockImplementationOnce(async () => { keychain.mockResolvedValue({ status: 'accessDenied' }); return new Response('{}', { status: 401 }) })
+    await refresh()
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+  })
+
+  it.each(['by the refresh', 'by itself'])('waits when told to %s, without stopping the pages', async who => {
+    await refresh()
+    fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify({ retry_after: 3600 }), { status: 429 }))
+    const told = await (who === 'by itself' ? byItself() : refresh())
+    expect(told.retryAfterSeconds).toBe(who === 'by itself' ? undefined : 3600)
+    now += HOUR - 1
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    now += 1
+    expect((await byItself()).quota.connection).toBe('connected')
+  })
+
+  it('files nothing when somebody else signs in during a read, and drops the login', async () => {
+    const switches = async () => { signIn(2); return new Response(JSON.stringify({ seven_day: { utilization: 40 } }), { status: 200 }) }
+    for (const reading of [refresh, byItself]) {
+      signIn(1)
+      await refresh()
+      fetchMock.mockImplementationOnce(switches)
+      const answer = await reading()
+      expect(answer).toMatchObject({ quota: { connection: 'connected' }, partial: true })
+      expect(answer).not.toHaveProperty('account')
+      signIn(1)
+      expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    }
+  })
+
+  it('stays when the settings file is just being written as the answer comes, which files nothing', async () => {
+    await refresh()
+    fetchMock.mockImplementationOnce(async () => { signIn(null); return new Response(JSON.stringify({ seven_day: { utilization: 40 } }), { status: 200 }) })
+    expect(await byItself()).toMatchObject({ quota: { connection: 'connected' }, partial: true })
+    signIn(1)
+    expect((await byItself()).quota.connection).toBe('connected')
+  })
+
+  it('is not kept when Claude is turned off while the Keychain asks', async () => {
+    keychain.mockImplementationOnce(async () => { forgetClaudeLogin(); return { status: 'found', value: JSON.stringify({ claudeAiOauth: { accessToken: 'first' } }) } })
+    expect((await refresh()).quota.connection).toBe('connected')
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+  })
+
+  it('outlives an answer of 500 and a lost connection', async () => {
+    await refresh()
+    status = 500
+    expect((await byItself()).quota.connection).toBe('transientFailure')
+    status = 200
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'))
+    await refresh()
+    expect((await byItself()).quota.connection).toBe('connected')
+  })
+
+  it.each([{ status: 'accessDenied' }, { status: 'notFound' }, { status: 'found', value: '{}' }] as KeychainOutcome[])('is forgotten when the Keychain says $status, without a login', async outcome => {
+    await refresh()
+    keychain.mockResolvedValue(outcome)
+    await refresh()
+    expect((await byItself()).quota.connection).toBe('keychainUnchecked')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives way to the newer one of the next refresh, and to a live file', async () => {
+    await refresh()
+    token = 'second'
+    await refresh()
+    await byItself()
+    file = JSON.stringify({ claudeAiOauth: { accessToken: 'file', expiresAt: START + HOUR } })
+    await byItself()
+    expect(bearers()).toEqual(['Bearer first', 'Bearer second', 'Bearer second', 'Bearer file'])
+  })
+
+  describe('and the history', () => {
+    const others = ['codex', 'gemini', 'copilot', 'antigravity', 'kimi', 'zcode']
+    const setup = () => {
+      const codex = vi.fn(async (): Promise<ClaudeResult> => ({ quota: { provider: 'codex', connection: 'disconnected', primary: null, details: [], planLabel: null, footerLines: [] } }))
+      const service = new QuotaService({
+        claude: options => read(options), codex, claudeCredentialKey: async () => null, grokbotInstalled: () => false, now: () => now,
+        readFile: async () => null, writeFile: async () => undefined,
+      })
+      const fresh: FreshQuota[] = []
+      const keepHistory = () => { service.onFresh = answers => { fresh.push(...answers) } }
+      const watch = (...off: string[]) => service.getQuota({ background: true, disabled: [...others, ...off] })
+      const click = () => service.getQuota({ force: true, allowKeychain: true, disabled: others })
+      return { service, codex, fresh, keepHistory, watch, click }
+    }
+
+    it('goes on by itself, until Claude is turned off', async () => {
+      const { fresh, keepHistory, watch, click } = setup()
+      await click()
+      await watch()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      keepHistory()
+      await click()
+      now += HOUR / 2
+      await watch()
+      expect(fresh.map(one => [one.at, one.account === fresh[0]!.account, one.quota.primary?.percent])).toEqual([[START, true, 0.4], [now, true, 0.4]])
+      await watch('claude')
+      await watch()
+      expect(fresh).toHaveLength(2)
+      expect(keychain).toHaveBeenCalledTimes(2)
+    })
+
+    it('goes on while a page is open, whose answers stay its own', async () => {
+      const { service, fresh, keepHistory, watch, click } = setup()
+      keepHistory()
+      await click()
+      now += HOUR / 2
+      const page = await service.getQuota({ disabled: others })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(await watch()).toBe(page)
+      expect(fresh.map(one => one.at)).toEqual([START, now])
+      expect(await service.getQuota({ disabled: others })).toBe(page)
+      await watch('claude')
+      await watch()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('asks for nothing more beside an open page without such a login, or with Claude turned off', async () => {
+      const { service, watch } = setup()
+      file = JSON.stringify({ claudeAiOauth: { accessToken: 'file', expiresAt: START + HOUR } })
+      await service.getQuota({ disabled: others })
+      await watch()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      file = null
+      await service.getQuota({ disabled: [...others, 'claude'] })
+      await refresh()
+      await watch('claude')
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('goes on when a page is just being answered, but not twice when that is a refresh', async () => {
+      const { service, codex, fresh, keepHistory } = setup()
+      keepHistory()
+      const disabled = others.filter(name => name !== 'codex')
+      const during = async (options: object) => {
+        let release = (): void => {}
+        codex.mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve }); return { quota: { provider: 'codex', connection: 'disconnected', primary: null, details: [], planLabel: null, footerLines: [] } } })
+        const page = service.getQuota({ ...options, disabled })
+        await vi.waitFor(() => expect(codex).toHaveBeenCalled())
+        const byApp = service.getQuota({ background: true, disabled })
+        await new Promise(resolve => setTimeout(resolve, 20))
+        release()
+        await Promise.all([page, byApp])
+        codex.mockClear()
+      }
+      await during({ force: true, allowKeychain: true })
+      expect(fresh.map(one => one.at)).toEqual([START])
+      now += HOUR / 2
+      await during({})
+      expect(fresh.map(one => one.at)).toEqual([START, now])
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
   })
 })
 

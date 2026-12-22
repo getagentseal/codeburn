@@ -61,7 +61,7 @@ describe('QuotaService', () => {
     expect(results.map(row => row.provider)).toEqual(['claude', 'codex', 'gemini', 'copilot', 'antigravity', 'kimi', 'zcode', 'grokbot'])
     for (const fetcher of Object.values(fetchers)) expect(fetcher).toHaveBeenCalledTimes(1)
     // Antigravity is local-only; it must not receive keychain permission.
-    expect(fetchers.antigravity).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), allowKeychain: false, background: false })
+    expect(fetchers.antigravity).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), allowKeychain: false, background: false, keepLogin: false })
   })
 
   describe('answers passed on for the history', () => {
@@ -182,7 +182,7 @@ describe('QuotaService', () => {
     })
     await service.getQuota({ background: true, force: true, allowKeychain: true })
     for (const fetcher of [fetchers.claude, fetchers.codex, fetchers.gemini]) {
-      expect(fetcher).toHaveBeenCalledExactlyOnceWith({ signal: expect.any(AbortSignal), allowKeychain: false, background: true })
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith({ signal: expect.any(AbortSignal), allowKeychain: false, background: true, keepLogin: false })
     }
   })
 
