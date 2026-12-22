@@ -28,7 +28,7 @@ struct MenuBarContent: View {
                                 .padding(.horizontal, 14)
                                 .padding(.bottom, 6)
                         }
-                        if store.selectedProvider == .cursor || store.selectedProvider == .cursorAgent,
+                        if store.selectedProvider == .grok,
                            let sync = store.payload.cursorSync?.line() {
                             CursorSyncLine(text: sync.text, warn: sync.warn)
                         }

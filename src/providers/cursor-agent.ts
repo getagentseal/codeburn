@@ -884,7 +884,7 @@ export function createCursorAgentProvider(baseDirOverride?: string, ideDbPathOve
 
   return {
     name: 'cursor-agent',
-    displayName: 'Cursor Agent',
+    displayName: 'Grok Build',
 
     modelDisplayName(model: string): string {
       if (model === 'cursor-agent-auto') return 'Cursor (auto)'

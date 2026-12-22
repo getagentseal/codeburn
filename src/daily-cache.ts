@@ -1307,7 +1307,7 @@ function addSliceIntoDay(day: DailyEntry, provider: string, slice: ProviderDaySl
   }
 }
 
-function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
+export function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
   for (const key of ['calls', 'cost', 'savingsUSD', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'editTurns', 'oneShotTurns'] as const) {
     target[key] = (target[key] ?? 0) + (add[key] ?? 0)
   }

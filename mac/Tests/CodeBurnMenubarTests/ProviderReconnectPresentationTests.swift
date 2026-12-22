@@ -27,10 +27,10 @@ struct ProviderReconnectPresentationTests {
 
     @Test("unsupported providers receive neutral recovery copy")
     func genericRecoveryCopy() {
-        let presentation = ProviderReconnectPresentation(provider: .cursor)
+        let presentation = ProviderReconnectPresentation(provider: .grok)
 
-        #expect(presentation.title == "Reconnect Cursor")
-        #expect(presentation.defaultReason == "Cursor credentials need to be refreshed.")
-        #expect(presentation.instruction == "Sign in to Cursor again, then retry.")
+        #expect(presentation.title == "Reconnect Grok Build")
+        #expect(presentation.defaultReason == "Grok Build credentials need to be refreshed.")
+        #expect(presentation.instruction == "Sign in to Grok Build again, then retry.")
     }
 }

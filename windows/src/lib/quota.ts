@@ -355,6 +355,22 @@ export function summaryFor(quota: QuotaState, id: string): QuotaSummary | null {
   }
 }
 
+/// The limits one tab stands for, only the signed-in ones when there are any. Grok Build is one
+/// tab with two logins: its app's, read as `cursor`, and its command line's, read as `grok`.
+export function tabSummaries(quota: QuotaState, tab: string): QuotaSummary[] {
+  const all = (tab === 'grok' ? ['cursor', 'grok'] : [tab])
+    .map(id => summaryFor(quota, id))
+    .filter((s): s is QuotaSummary => s !== null)
+  const signedIn = all.filter(s => s.connection !== 'disconnected')
+  return signedIn.length > 0 ? signedIn : all.slice(0, 1)
+}
+
+/// The one of a tab's limits closest to running out, for its capsule and hover card.
+export function tabSummary(quota: QuotaState, tab: string): QuotaSummary | null {
+  const used = (s: QuotaSummary) => s.worst?.usedPct ?? -1
+  return tabSummaries(quota, tab).reduce<QuotaSummary | null>((a, b) => (a && used(a) >= used(b) ? a : b), null)
+}
+
 export function quotaSummaries(quota: QuotaState): QuotaSummary[] {
   return quota.providers
     .map(p => summaryFor(quota, p.id))

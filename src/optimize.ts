@@ -20,7 +20,7 @@ import { detectOneHourCacheUnused } from './optimize-one-hour-cache.js'
 import { recommendModelDefault, type ModelDefaultRecommendation } from './act/model-defaults.js'
 import { appliedFixGlyph, formatAppliedFix, type AppliedFix } from './act/types.js'
 import { isUserStartedSession, userStartedProjects } from './session-population.js'
-import { countSessions, inferSessionProvider, sessionBillableOutputTokens } from './session-output.js'
+import { countSessions, sessionTool, sessionBillableOutputTokens } from './session-output.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
 import { aggregateFileChurn, buildCoachingNotes, scanUserCorrections, medianTimeToFirstEditMs, worstOneShotCategory, type ReworkedFile } from './workflow-insights.js'
 
@@ -4147,7 +4147,7 @@ export function detectLowCacheHitSessions(projects: ProjectSummary[]): WasteFind
       candidates.push({
         project: project.project,
         sessionId: session.sessionId,
-        provider: inferSessionProvider(session),
+        provider: sessionTool(session),
         hitPercent,
         totalInput,
         missedReads: totalInput * LOW_CACHE_HIT_TARGET_PERCENT / 100 - reads,

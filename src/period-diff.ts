@@ -2,7 +2,8 @@ import { getDaysInRange, type DailyCache, type DailyEntry } from './daily-cache.
 import { aggregateProjectsIntoDays } from './day-aggregator.js'
 import type { DateRange, ProjectSummary } from './types.js'
 import { buildPeriodData, canonicalSessionCountKey } from './usage-aggregator.js'
-import { inferSessionProvider } from './session-output.js'
+import { inferSessionProvider, sessionTool } from './session-output.js'
+import { readersOf } from './tools.js'
 import { spendProjectIdentity } from './spend-flow.js'
 
 /// Period-vs-period difference engine (Compare periods). Pure functions only:
@@ -398,7 +399,7 @@ export function historyBasis(
 ): HistoryBasis {
   const dayCost = (entry: DailyEntry): number => {
     if (provider === 'all' || provider === '') return entry.cost
-    return entry.providers[provider]?.cost ?? 0
+    return readersOf(provider).reduce((sum, id) => sum + (entry.providers[id]?.cost ?? 0), 0)
   }
   const detailByDay = (days: DailyEntry[]): Map<string, number> =>
     new Map(days.map(day => [day.date, day.cost]))
@@ -535,7 +536,7 @@ export function diffSessions(
         const splitId = `${inferSessionProvider(session)}\0${session.sessionId}`
         const identity = splitIds.has(splitId) ? `${splitId}\0split` : canonicalSessionCountKey(session, project.projectPath)
         const acc = accs.get(identity) ?? {
-          provider: inferSessionProvider(session),
+          provider: sessionTool(session),
           sessionId: session.sessionId,
           project: project.project,
           title: session.title,

@@ -1373,6 +1373,7 @@ code { font-family: var(--font-mono); }
 }
 
 /* Plan */
+.plan-insight + .plan-insight { margin-top: 14px; }
 .plan-header { display: flex; align-items: baseline; gap: 6px; }
 .plan-tier { font-size: 13px; font-weight: 600; color: var(--brand-accent); }
 .plan-reset { margin-left: auto; font-size: 10.5px; color: var(--label-2); }

@@ -1,6 +1,6 @@
 # Cursor Agent
 
-Agent transcripts from the Cursor CLI (`cursor-agent`) and Cursor IDE agent chats. IDE chats are counted by [cursor](cursor.md), so their transcripts are skipped here.
+Agent transcripts from the Cursor CLI (`cursor-agent`) and Cursor IDE agent chats. IDE chats are counted by [cursor](cursor.md), so their transcripts are skipped here. Shown as [Grok Build](grok.md).
 
 - **Source:** `src/providers/cursor-agent.ts`
 - **Loading:** lazy (`src/providers/index.ts:62-87`)
