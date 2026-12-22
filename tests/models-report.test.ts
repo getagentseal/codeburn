@@ -481,7 +481,7 @@ describe('aggregateModels', () => {
     const top = await aggregateModels([project], { topN: 1 })
     expect(top).toHaveLength(1)
     const above = await aggregateModels([project], { minCost: 0.01 })
-    expect(above.find(r => r.provider === 'cursor')).toBeUndefined()
+    expect(above.find(r => r.provider === 'grok')).toBeUndefined()
   })
 
   // Providers that report reasoning as a bucket SEPARATE from output still get
@@ -639,7 +639,7 @@ describe('estimated cost marker', () => {
 
   it('carries the estimated portion per row without touching cost', async () => {
     const byProvider = new Map((await rows()).map(r => [r.provider, r]))
-    expect(byProvider.get('cursor')).toMatchObject({ costUSD: 6, estimatedCostUSD: 6 })
+    expect(byProvider.get('grok')).toMatchObject({ costUSD: 6, estimatedCostUSD: 6 })
     expect(byProvider.get('kimi-code')).toMatchObject({ costUSD: 4, estimatedCostUSD: 1 })
     expect(byProvider.get('codex')!.costUSD).toBeCloseTo(2.001, 9)
     expect(byProvider.get('codex')!.estimatedCostUSD).toBeCloseTo(0.001, 9)
@@ -649,7 +649,7 @@ describe('estimated cost marker', () => {
   it('marks fully and partly estimated rows in the table and leaves exact rows plain', async () => {
     const plain = stripAnsi(renderTable(await rows(), { terminalWidth: 160 }))
     const line = (provider: string) => plain.split('\n').find(l => l.includes(provider))!
-    expect(line('Cursor ')).toContain('~$6.00')
+    expect(line('Grok Build')).toContain('~$6.00')
     expect(line('Kimi')).toContain('~$4.00')
     expect(line('Codex')).not.toContain('~')
     expect(line('Claude')).not.toContain('~')
@@ -659,7 +659,7 @@ describe('estimated cost marker', () => {
   it('adds estimatedCostUSD and isEstimated to every JSON row', async () => {
     const parsed = JSON.parse(renderJson(await rows())) as Array<{ provider: string; costUSD: number; estimatedCostUSD: number; isEstimated: boolean }>
     const flags = Object.fromEntries(parsed.map(r => [r.provider, r.isEstimated]))
-    expect(flags).toEqual({ cursor: true, 'kimi-code': true, codex: false, claude: false })
+    expect(flags).toEqual({ grok: true, 'kimi-code': true, codex: false, claude: false })
     expect(parsed.find(r => r.provider === 'kimi-code')!.estimatedCostUSD).toBe(1)
   })
 

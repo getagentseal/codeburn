@@ -52,7 +52,7 @@ const PROVIDERS = [
   { id: 'all', label: 'All' },
   { id: 'claude', label: 'Claude' },
   { id: 'codex', label: 'Codex' },
-  { id: 'cursor', label: 'Cursor' },
+  { id: 'grok', label: 'Grok Build' },
   { id: 'copilot', label: 'Copilot' },
   { id: 'devin', label: 'Devin' },
   { id: 'opencode', label: 'OpenCode' },
@@ -89,7 +89,7 @@ const CURRENCIES = [
 const PROVIDER_PATHS = {
   claude: '.claude/projects',
   codex: '.codex/sessions',
-  cursor: '.config/Cursor/User/globalStorage/state.vscdb',
+  grok: ['.grok/sessions', '.grok/agent-host-daemon', '.config/Cursor/User/globalStorage/state.vscdb', '.cursor/projects'],
   copilot: '.copilot/session-state',
   devin: '.local/share/devin/cli',
   kimi: '.kimi/sessions',
@@ -714,12 +714,12 @@ class CodeBurnIndicator extends PanelMenu.Button {
     const home = GLib.get_home_dir();
     const xdgData = GLib.getenv('XDG_DATA_HOME') || `${home}/.local/share`;
     const checks = Object.fromEntries(
-      Object.entries(PROVIDER_PATHS).map(([id, rel]) => [id, `${home}/${rel}`])
+      Object.entries(PROVIDER_PATHS).map(([id, rel]) => [id, [rel].flat().map(path => `${home}/${path}`)])
     );
-    checks.opencode = `${xdgData}/opencode`;
+    checks.opencode = [`${xdgData}/opencode`];
     const out = [];
-    for (const [id, path] of Object.entries(checks)) {
-      if (Gio.File.new_for_path(path).query_exists(null)) out.push(id);
+    for (const [id, paths] of Object.entries(checks)) {
+      if (paths.some(path => Gio.File.new_for_path(path).query_exists(null))) out.push(id);
     }
     return out;
   }

@@ -61,12 +61,12 @@ struct CapacityDockProvider: RawRepresentable, CaseIterable, Identifiable, Hasha
     /// Every payload provider this one tile stands for. A tile is an account the
     /// user recognises; the CLI splits some accounts across more than one provider
     /// row, and a tile that reads only the first row reports zero while the account
-    /// was busy. Cursor is the case in hand: one subscription, but sessions land
-    /// under `cursor` for the editor and `cursor-agent` for the agent.
+    /// was busy.
     var payloadProviderIDs: [String] {
         switch payloadProviderID {
-        // One subscription, two rows: the editor and the agent.
-        case "cursor": ["cursor", "cursor-agent"]
+        // One tool with two logins, so both tiles stand for all of Grok Build.
+        // Older CLIs list it as three rows.
+        case "cursor", "grok": ["grok", "cursor", "cursor-agent"]
         // The tile is the Factory account, which the CLI records under its
         // product name. Without this the Droid tile reads zero while Droid works.
         case "factory": ["droid"]

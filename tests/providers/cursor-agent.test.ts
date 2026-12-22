@@ -58,7 +58,7 @@ describe('cursor-agent provider', () => {
     const provider = all.find((p) => p.name === 'cursor-agent')
 
     expect(provider).toBeDefined()
-    expect(provider?.displayName).toBe('Cursor Agent')
+    expect(provider?.displayName).toBe('Grok Build')
   })
 
   it('maps default model to Cursor (auto) label', () => {

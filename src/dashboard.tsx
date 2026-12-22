@@ -30,6 +30,7 @@ import { BSU, patchStdoutForWindows } from './ink-win.js'
 import { startUserTimingGuard } from './user-timing-guard.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
 import { countSessions } from './session-output.js'
+import { toolOf } from './tools.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
 
 type View = 'dashboard' | 'optimize' | 'compare'
@@ -306,7 +307,7 @@ const PANEL_COLORS = {
 const PROVIDER_COLORS: Record<string, string> = {
   claude: '#FF8C42',
   codex: '#5BF5A0',
-  cursor: '#00B4D8',
+  grok: '#00B4D8',
   'ibm-bob': '#0F62FE',
   opencode: '#A78BFA',
   pi: '#F472B6',
@@ -792,7 +793,7 @@ export function getDashboardMaxWidth(projects: ProjectSummary[], budgets?: Map<s
     rowWidth(Object.keys(modelTotals), 5, modelMetricWidth),
     rowWidth([...categoryLabels, ...skillLabels.map(skill => `  /${skill}`)], 3),
     rowWidth(sessions.flatMap(session => Object.keys(session.mcpBreakdown)), 1),
-    rowWidth(sessions.flatMap(session => Object.keys(session.toolBreakdown).filter(tool => activeProvider === 'cursor' ? tool.startsWith('lang:') : !tool.startsWith('lang:'))), 1),
+    rowWidth(sessions.flatMap(session => Object.keys(session.toolBreakdown).filter(tool => activeProvider === 'grok' || !tool.startsWith('lang:'))), 1),
     rowWidth(sessions.flatMap(session => Object.keys(session.bashBreakdown)), 1),
     rowWidth([...skillLabels, ...agentLabels], 2),
   )
@@ -1301,7 +1302,7 @@ const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   all: 'All',
   claude: 'Claude',
   codex: 'Codex',
-  cursor: 'Cursor',
+  grok: 'Grok Build',
   'ibm-bob': 'IBM Bob',
   opencode: 'OpenCode',
   pi: 'Pi',
@@ -1507,7 +1508,8 @@ function StatusBar({ width, showProvider, view, findingCount, optimizeAvailable,
 
 function DashboardContent({ projects, period, columns, maxContentWidth, activeProvider, budgets, planUsages, label, dayMode, dailyHistoryProjects, dailyHistoryPageSize, scrollableDailyHistory = false, dailyHistoryCursor = 0, dailyHistoryLoading = false, durable }: { projects: ProjectSummary[]; period: Period; columns?: number; maxContentWidth: number; activeProvider?: string; budgets?: Map<string, ContextBudget>; planUsages?: PlanUsage[]; label?: string; dayMode?: boolean; dailyHistoryProjects?: ProjectSummary[]; dailyHistoryPageSize?: number; scrollableDailyHistory?: boolean; dailyHistoryCursor?: number; dailyHistoryLoading?: boolean; durable?: DurableOverview }) {
   const { dashWidth, columnCount, panelWidth, barWidth } = getLayout(columns, maxContentWidth)
-  const isCursor = activeProvider === 'cursor'
+  // Cursor's older chats recorded languages in place of tools.
+  const showsLanguages = activeProvider === 'grok' && projects.some(p => p.sessions.some(s => Object.keys(s.toolBreakdown).some(tool => tool.startsWith('lang:'))))
   const activeLabel = label ?? PERIOD_LABELS[period]
   if (showEmptyState(projects.length, scrollableDailyHistory, (dailyHistoryProjects ?? []).length, dailyHistoryLoading)) return <Panel title="CodeBurn" color={ORANGE} width={dashWidth}><Text dimColor>No usage data found for {activeLabel}.</Text></Panel>
   const projectRows = Math.min(projects.length, getProjectBreakdownRowLimit(period, dayMode))
@@ -1526,16 +1528,13 @@ function DashboardContent({ projects, period, columns, maxContentWidth, activePr
         <IdentityBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
         <ActivityBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
         <ModelBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
-        {isCursor
-          ? <><ToolBreakdown projects={projects} pw={panelWidth} bw={barWidth} title="Languages" filterPrefix="lang:" /><WorkflowInsights projects={projects} pw={panelWidth} /></>
-          : <>
-              <McpBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
-              <ToolBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
-              <BashBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
-              <SkillsAndAgents projects={projects} pw={panelWidth} bw={barWidth} />
-              <WorkflowInsights projects={projects} pw={panelWidth} />
-              <ClaudeAgentTypes projects={projects} pw={panelWidth} bw={barWidth} />
-            </>}
+        {showsLanguages && <ToolBreakdown projects={projects} pw={panelWidth} bw={barWidth} title="Languages" filterPrefix="lang:" />}
+        <McpBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
+        <ToolBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
+        <BashBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
+        <SkillsAndAgents projects={projects} pw={panelWidth} bw={barWidth} />
+        <WorkflowInsights projects={projects} pw={panelWidth} />
+        <ClaudeAgentTypes projects={projects} pw={panelWidth} bw={barWidth} />
       </Box>
     </Box>
   )
@@ -1748,8 +1747,8 @@ export function InteractiveDashboard({ initialProjects, initialDailyHistoryProje
     let cancelled = false
     async function detect() {
       const found: string[] = []
-      for (const p of await getAllProviders()) { const s = await safeDiscoverSessions(p); if (s.length > 0) found.push(p.name) }
-      if (!cancelled) setDetectedProviders(found)
+      for (const p of await getAllProviders()) { const s = await safeDiscoverSessions(p); if (s.length > 0) found.push(toolOf(p.name)) }
+      if (!cancelled) setDetectedProviders([...new Set(found)])
     }
     detect()
     return () => { cancelled = true }

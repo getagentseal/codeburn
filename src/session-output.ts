@@ -1,4 +1,5 @@
 import { billableOutputTokens, modelRowKey, ownValue } from './models.js'
+import { toolOf } from './tools.js'
 import type { CostBasis, SessionSummary } from './types.js'
 
 type UsageLike = {
@@ -99,6 +100,11 @@ export function inferSessionProvider(session: SessionSummary): string {
   if (model.startsWith('gemini')) return 'gemini'
   if (model.includes('/')) return model.split('/', 1)[0] || 'unknown'
   return 'unknown'
+}
+
+/** The tool a session is listed under. */
+export function sessionTool(session: SessionSummary): string {
+  return toolOf(inferSessionProvider(session))
 }
 
 /** Per-call displayed output. Missing usage/fields are 0 so aggregate-only and stub calls cannot crash. */

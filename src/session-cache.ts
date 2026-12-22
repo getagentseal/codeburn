@@ -8,6 +8,7 @@ import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
+import { readersOf } from './tools.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { grokHelperUpdates } from './providers/grok-session-dir.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
@@ -1288,7 +1289,7 @@ export function isCacheComplete(cache: SessionCache, providerFilter?: string, si
     const from = section?.completeFrom
     return from === undefined || (sinceMs !== undefined && sinceMs >= from)
   }
-  if (providerFilter && providerFilter !== 'all') return sectionComplete(providerFilter)
+  if (providerFilter && providerFilter !== 'all') return readersOf(providerFilter).every(sectionComplete)
   return cache.complete === true && Object.keys(cache.providers).every(sectionComplete)
 }
 

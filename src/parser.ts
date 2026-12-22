@@ -78,6 +78,7 @@ import { creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from './copilot-aiu.j
 import { gatewayIncludedInTotals } from './config.js'
 import { cursorImportPath, dropImportCoveredCalls, loadImportCoverage, replacedProviders } from './cursor-import.js'
 import { RetryableSourceError, type ParsedProviderCall, type Provider, type SessionSource } from './providers/types.js'
+import { readersOf } from './tools.js'
 import type {
   ApiUsageIteration,
   AssistantMessageContent,
@@ -7266,7 +7267,7 @@ function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: stri
 function canServeCompleteSnapshot(cache: SessionCache, providerFilter?: string, sinceMs?: number): boolean {
   if (!isCacheComplete(cache, providerFilter, sinceMs)) return false
   const sections = providerFilter && providerFilter !== 'all'
-    ? ([[providerFilter, cache.providers[providerFilter]]] as const).filter((entry): entry is readonly [string, ProviderSection] => entry[1] != null)
+    ? readersOf(providerFilter).map(name => [name, cache.providers[name]] as const).filter((entry): entry is readonly [string, ProviderSection] => entry[1] != null)
     : Object.entries(cache.providers)
   return sections.some(([name]) => hasCachedEntries(cache, name))
     && sections.every(([name, section]) => section.envFingerprint === computeEnvFingerprint(name))
@@ -7595,7 +7596,7 @@ async function runParseInner(
     // time to `otherProjects`.
     if (providerName === 'claude') continue
     // Skip if filtered to a different provider
-    if (providerFilter && providerFilter !== 'all' && providerFilter !== providerName) continue
+    if (providerFilter && providerFilter !== 'all' && !readersOf(providerFilter).includes(providerName)) continue
     const section = diskCache.providers[providerName]
     if (!section || !hasCachedEntries(diskCache, providerName)) continue
     const hasWslCachedSources = Object.keys(section.files).some(isWslUncPath)
@@ -7638,7 +7639,7 @@ async function runParseInner(
   const discoveryFailed = new Set([...discovery.failedProviders, ...permissionSkippedProviders])
   let completenessChanged = false
   if (!readOnly && !deferredForFirstPaint) {
-    const walked = scopedRun ? [providerFilter!] : Object.keys(diskCache.providers)
+    const walked = scopedRun ? readersOf(providerFilter!) : Object.keys(diskCache.providers)
     for (const provider of walked) {
       if (discoveryFailed.has(provider)) continue
       const floor = dateFloorSkippedProviders.has(provider) ? rangeStartMs : undefined

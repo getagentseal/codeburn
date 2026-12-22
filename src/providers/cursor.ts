@@ -1354,7 +1354,7 @@ export function createCursorProvider(dbPathOverride?: string, hostRootsOverride?
   const hostRoots = () => hostRootsOverride ?? (dbPathOverride ? [] : desktopHostRoots())
   return {
     name: 'cursor',
-    displayName: 'Cursor',
+    displayName: 'Grok Build',
 
     modelDisplayName(model: string): string {
       return ownValue(modelDisplayNames, model) ?? model

@@ -2,7 +2,8 @@ import { getDaysInRange, type DailyCache, type DailyEntry } from './daily-cache.
 import { aggregateProjectsIntoDays } from './day-aggregator.js'
 import type { DateRange, ProjectSummary } from './types.js'
 import { buildPeriodData, canonicalSessionCountKey } from './usage-aggregator.js'
-import { inferSessionProvider } from './session-output.js'
+import { sessionTool } from './session-output.js'
+import { readersOf } from './tools.js'
 import { spendProjectIdentity } from './spend-flow.js'
 
 /// Period-vs-period difference engine (Compare periods). Pure functions only:
@@ -398,7 +399,7 @@ export function historyBasis(
 ): HistoryBasis {
   const dayCost = (entry: DailyEntry): number => {
     if (provider === 'all' || provider === '') return entry.cost
-    return entry.providers[provider]?.cost ?? 0
+    return readersOf(provider).reduce((sum, id) => sum + (entry.providers[id]?.cost ?? 0), 0)
   }
   const detailByDay = (days: DailyEntry[]): Map<string, number> =>
     new Map(days.map(day => [day.date, day.cost]))
@@ -517,7 +518,7 @@ export function diffSessions(
   const splitIds = new Set<string>()
   for (const project of [...projectsA, ...projectsB]) {
     for (const session of project.sessions) {
-      if (session.projectSplit) splitIds.add(`${inferSessionProvider(session)}\0${session.sessionId}`)
+      if (session.projectSplit) splitIds.add(`${sessionTool(session)}\0${session.sessionId}`)
     }
   }
 
@@ -532,10 +533,10 @@ export function diffSessions(
         if (dimension === 'project' && spendProjectIdentity(project).id !== key) continue
         const cost = dimension === 'model' ? modelEntry!.costUSD : session.totalCostUSD
         const calls = dimension === 'model' ? modelEntry!.calls : session.apiCalls
-        const splitId = `${inferSessionProvider(session)}\0${session.sessionId}`
+        const splitId = `${sessionTool(session)}\0${session.sessionId}`
         const identity = splitIds.has(splitId) ? `${splitId}\0split` : canonicalSessionCountKey(session, project.projectPath)
         const acc = accs.get(identity) ?? {
-          provider: inferSessionProvider(session),
+          provider: sessionTool(session),
           sessionId: session.sessionId,
           project: project.project,
           title: session.title,

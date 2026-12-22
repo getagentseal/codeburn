@@ -7,6 +7,7 @@ import { Chalk } from 'chalk'
 import { getClaudeConfigDirs } from './providers/claude.js'
 import { resolveClaudeRetentionTarget } from './act/claude-retention.js'
 import { getAllProviders } from './providers/index.js'
+import { readersOf, toolOf } from './tools.js'
 import type { Provider } from './providers/types.js'
 import { dailyCachePath, isTurnResidueOnly, type DailyEntry } from './daily-cache.js'
 import {
@@ -255,7 +256,7 @@ async function collectOneProvider(
 ): Promise<DoctorProviderReport> {
   const base: DoctorProviderReport = {
     provider: provider.name,
-    displayName: provider.displayName,
+    displayName: toolOf(provider.name) === provider.name ? provider.displayName : `${provider.displayName} (${provider.name} data)`,
     status: 'ok',
     probePaths: [],
     envOverrides: collectEnvOverrides(provider.name),
@@ -354,7 +355,7 @@ export async function collectDoctorReport(
 ): Promise<DoctorReport> {
   const all = opts.providers ?? await getAllProviders()
   const filtered = providerFilter && providerFilter !== 'all'
-    ? all.filter(p => p.name === providerFilter)
+    ? all.filter(p => readersOf(providerFilter).includes(p.name))
     : all
   const cache = opts.cache ?? await loadCache()
   const sampleLimit = opts.sampleLimit ?? DEFAULT_SAMPLE_LIMIT

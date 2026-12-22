@@ -2329,7 +2329,7 @@ final class AppStore {
     /// "none running".
     func capacityDockLiveSessions(for provider: CapacityDockProvider) -> [LiveSession]? {
         guard let block = menubarPayload?.liveSessions else { return nil }
-        // The CLI names providers by their own ids ("kimicode", "cursor-agent"),
+        // The CLI names providers by their own ids ("kimicode", "command-code"),
         // not by the dock's raw identifiers ("kimi"); match the payload ids.
         let ids = provider.payloadProviderIDs
         return block.sessions.filter { ids.contains($0.provider) }
@@ -3206,8 +3206,6 @@ enum ProviderFilter: String, CaseIterable, Identifiable {
     case cline = "Cline"
     case codewhale = "CodeWhale"
     case codex = "Codex"
-    case cursor = "Cursor"
-    case cursorAgent = "Cursor Agent"
     case copilot = "Copilot"
     case devin = "Devin"
     case droid = "Droid"
@@ -3227,7 +3225,7 @@ enum ProviderFilter: String, CaseIterable, Identifiable {
     case crush = "Crush"
     case antigravity = "Antigravity"
     case goose = "Goose"
-    case grok = "Grok"
+    case grok = "Grok Build"
     case hermes = "Hermes"
     case zcode = "ZCode"
 
@@ -3241,8 +3239,6 @@ enum ProviderFilter: String, CaseIterable, Identifiable {
 
     var providerKeys: [String] {
         switch self {
-        case .cursor: ["cursor"]
-        case .cursorAgent: ["cursor-agent", "cursor agent"]
         case .cline: ["cline"]
         case .codewhale: ["codewhale"]
         case .kiloCode: ["kilo-code", "kilocode"]
@@ -3250,7 +3246,8 @@ enum ProviderFilter: String, CaseIterable, Identifiable {
         case .openclaw: ["openclaw"]
         case .antigravity: ["antigravity"]
         case .goose: ["goose"]
-        case .grok: ["grok", "grok build"]
+        // Older CLIs list Grok Build under its former names as well.
+        case .grok: ["grok", "grok build", "cursor", "cursor-agent", "cursor agent"]
         case .hermes: ["hermes", "hermes agent"]
         case .lingtaiTui: ["lingtai-tui", "lingtai tui"]
         case .kimiCode: ["kimicode", "kimi code"]
@@ -3265,8 +3262,6 @@ enum ProviderFilter: String, CaseIterable, Identifiable {
         case .cline: "cline"
         case .codewhale: "codewhale"
         case .codex: "codex"
-        case .cursor: "cursor"
-        case .cursorAgent: "cursor-agent"
         case .copilot: "copilot"
         case .devin: "devin"
         case .droid: "droid"
