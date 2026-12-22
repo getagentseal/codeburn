@@ -22,6 +22,7 @@ import {
   type IncludedRow,
   type InvestigationFilters,
 } from '../lib/investigation'
+import { providerLabel } from '../lib/providers'
 import { reportMemoKey } from '../lib/reportMemoKey'
 import { hasSessionView, SessionView } from './SessionView'
 import type { DateRange, Period, SessionDrillRow, SessionRow } from '../lib/types'
@@ -51,11 +52,7 @@ function rowForKey<T extends SessionRow>(rows: T[], key: string): T | undefined 
 function providerName(provider: string, detected: Array<{ id: string; label: string }>): string {
   const known = detected.find(entry => entry.id === provider)
   if (known) return known.label
-  return provider
-    .split(/[-\s]+/)
-    .filter(Boolean)
-    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ')
+  return providerLabel(provider)
 }
 
 function endedAtTime(row: SessionRow): number {

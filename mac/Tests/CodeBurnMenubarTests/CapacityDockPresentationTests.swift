@@ -437,7 +437,7 @@ struct CapacityDockPresentationTests {
     func grokBuildConnectionGuidance() {
         let provider = CapacityDockProvider(rawValue: "grok")!
         #expect(ProviderConnectionGuidance.instruction(for: provider) ==
-            "Sign in with the Grok app or CLI, then click Retry.")
+            "Run `grok login` in your terminal, then click Retry.")
         #expect(ProviderConnectionSubmissionPolicy.resolve(
             credential: CapacityDockProviderCredential(),
             savedCredential: CapacityDockProviderCredential(),

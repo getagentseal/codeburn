@@ -12,14 +12,16 @@
 //       COST_TOLERANCE of drift because the two binaries carry different bundled
 //       LiteLLM price snapshots and only agree when the shared pricing cache in
 //       CODEBURN_CACHE_DIR is warm (which it is, unless the runner is offline).
+//       Cursor is reported as `grok` since it became Grok Build; see readerOf.
 //   grok    changed by design in #1015: usage now comes from the CLI's own
 //       turn_completed records instead of a context-curve estimate. The change
 //       is REPORTED, never asserted — not even directionally. On real corpora
 //       the changelog documents totals rising, but that is a property of real
 //       Grok sessions, and the direction here would only reflect how the
 //       generator happened to size its synthetic context curve against its
-//       synthetic usage records. Both sides must still count the same SESSIONS,
-//       which is the part the corpus can honestly establish.
+//       synthetic usage records. The published CLI made one call per session;
+//       a call is now one recorded model call, so the count is asserted against
+//       the corpus: 3 sessions of 5 turns with one model call each.
 //   dsh     did not exist in the published CLI. Reported; required to be absent
 //       in the baseline and present after the upgrade.
 //   codex   PRICING changed by design in #1075: reasoning tokens are billed
@@ -32,7 +34,7 @@
 //       cost — and the delta is reported instead. Drop it from this list once a
 //       published CLI carries the fix.
 const EXACT = ['claude', 'codex', 'gemini', 'kiro', 'cursor']
-const CHANGED_BY_DESIGN = ['grok']
+const CHANGED_BY_DESIGN = { grok: { calls: 15 } }
 const COST_CHANGED_BY_DESIGN = ['codex']
 // #1830 f846b630: OTel input_tokens is cache-inclusive, so cache reads are now
 // carved out of inputTokens instead of being billed twice. inputTokens and cost
@@ -60,12 +62,17 @@ if (!baseDir || !upDir) {
 
 const TOKEN_FIELDS = ['inputTokens', 'outputTokens', 'reasoningTokens', 'cacheWriteTokens', 'cacheReadTokens']
 
+// This build reports Cursor's usage as `grok`. The corpus runs Claude models in
+// its Cursor chats and Grok models in its Grok sessions, so the model tells the
+// two apart and Cursor keeps its exact check.
+const readerOf = r => (r.provider === 'grok' && !r.model.startsWith('grok') ? 'cursor' : r.provider || 'unknown')
+
 function load(dir) {
   const exported = JSON.parse(readFileSync(join(dir, 'export.json'), 'utf8'))
   const menubar = JSON.parse(readFileSync(join(dir, 'menubar.json'), 'utf8'))
   const byProvider = {}
   for (const r of exported.records ?? []) {
-    const p = r.provider || 'unknown'
+    const p = readerOf(r)
     const acc = (byProvider[p] ??= { calls: 0, cost: 0, ...Object.fromEntries(TOKEN_FIELDS.map(f => [f, 0])) })
     acc.calls++
     acc.cost += r.cost ?? 0
@@ -76,8 +83,10 @@ function load(dir) {
   // `providers` map is keyed by lowercased display name. The per-record sum
   // above stands in when a binary predates providerDetails; it is rounded per
   // record, so it is the coarser of the two.
-  for (const d of menubar.current?.providerDetails ?? []) {
-    if (byProvider[d.id]) byProvider[d.id].cost = d.cost
+  const details = menubar.current?.providerDetails ?? []
+  const joined = !details.some(d => d.id === 'cursor')
+  for (const d of details) {
+    if (byProvider[d.id]) byProvider[d.id].cost = d.id === 'grok' && joined ? d.cost - (byProvider.cursor?.cost ?? 0) : d.cost
   }
   return byProvider
 }
@@ -105,10 +114,11 @@ for (const name of providers) {
   } else if (!b || !u) {
     failures.push(`${name}: present in ${b ? 'baseline' : 'upgraded'} only`)
     verdict = 'MISSING'
-  } else if (CHANGED_BY_DESIGN.includes(name)) {
+  } else if (CHANGED_BY_DESIGN[name]) {
     const bt = TOKEN_FIELDS.reduce((s, f) => s + b[f], 0)
     const ut = TOKEN_FIELDS.reduce((s, f) => s + u[f], 0)
-    if (b.calls !== u.calls) failures.push(`${name}: usage accounting changed in #1015, but the session/call COUNT should not have: ${b.calls} != ${u.calls}`)
+    const { calls } = CHANGED_BY_DESIGN[name]
+    if (u.calls !== calls) failures.push(`${name}: ${u.calls} calls, but the corpus records ${calls} model calls`)
     verdict = 'changed by design'
     notes.push(`${name}: tokens ${bt} -> ${ut}, cost ${fmt(b.cost)} -> ${fmt(u.cost)} (#1015, expected; magnitude here is a property of the fixture, not evidence)`)
   } else {

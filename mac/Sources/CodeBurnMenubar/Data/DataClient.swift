@@ -52,13 +52,14 @@ struct DataClient {
     /// are only observable when two REAL fetches overlap, which needs a fetch
     /// whose completion the test controls rather than a spawned CLI.
     @MainActor
-    static var fetchHookForTesting: (@Sendable (ProviderFilter, Bool) async throws -> MenubarPayload)?
+    static var fetchHookForTesting: (@Sendable (ProviderFilter, String, Bool) async throws -> MenubarPayload)?
 #endif
 
     static func fetch(period: Period,
                       day: String? = nil,
                       days: Set<String> = [],
                       provider: ProviderFilter,
+                      providerArg: String? = nil,
                       includeOptimize: Bool,
                       scope: MenubarScope = .local,
                       claudeConfigSourceId: String? = nil,
@@ -66,7 +67,7 @@ struct DataClient {
                       qualityOfService: QualityOfService = .userInitiated) async throws -> MenubarPayload {
 #if DEBUG
         if let hook = await MainActor.run(body: { fetchHookForTesting }) {
-            return try await hook(provider, bypassResident)
+            return try await hook(provider, providerArg ?? provider.cliArg, bypassResident)
         }
 #endif
         let subcommand = statusSubcommand(
@@ -74,6 +75,7 @@ struct DataClient {
             day: day,
             days: days,
             provider: provider,
+            providerArg: providerArg,
             includeOptimize: includeOptimize,
             scope: scope,
             claudeConfigSourceId: claudeConfigSourceId
@@ -108,6 +110,7 @@ struct DataClient {
                                  day: String? = nil,
                                  days: Set<String> = [],
                                  provider: ProviderFilter,
+                                 providerArg: String? = nil,
                                  includeOptimize: Bool,
                                  scope: MenubarScope = .local,
                                  claudeConfigSourceId: String? = nil) -> [String] {
@@ -116,7 +119,7 @@ struct DataClient {
         var subcommand = [
             "status",
             "--format", "menubar-json",
-            "--provider", effectiveProvider.cliArg,
+            "--provider", effectiveScope == .combined ? effectiveProvider.cliArg : providerArg ?? effectiveProvider.cliArg,
         ]
         if effectiveScope == .combined {
             subcommand.append(contentsOf: ["--scope", effectiveScope.cliArg])

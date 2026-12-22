@@ -1,3 +1,4 @@
+import type { SavedTotal } from './claude-background.js'
 import type { BillingMode } from './models.js'
 
 export const SPEEDS = ['standard', 'fast', 'flex', 'ultrafast'] as const
@@ -95,6 +96,10 @@ export type JournalEntry = {
   /// carried through compaction and validated at call construction.
   effort?: unknown
   perTurnEffort?: unknown
+  /// Claude Code `cost-state` rows: see claude-background.ts.
+  savedTotal?: SavedTotal
+  /// Claude Code `derived-from` rows: the ids of the sessions this one came from.
+  derivedFrom?: string[]
   [key: string]: unknown
 }
 
@@ -269,6 +274,8 @@ export type TaskCategory =
   | 'conversation'
   | 'brainstorming'
   | 'general'
+  /// Calls Claude Code billed but left out of the transcript. Never a prompt's category.
+  | 'background'
 
 export type ClassifiedTurn = ParsedTurn & {
   category: TaskCategory
@@ -481,4 +488,5 @@ export const CATEGORY_LABELS: Record<TaskCategory, string> = {
   conversation: 'Conversation',
   brainstorming: 'Brainstorming',
   general: 'General',
+  background: 'Background calls',
 }

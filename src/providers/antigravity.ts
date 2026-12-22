@@ -13,6 +13,7 @@ import { getCodeburnCacheDir, readExistingTextFile } from '../cache-dir.js'
 import { flatString } from '../content-utils.js'
 import { callsView, continues, rescueEntries } from '../history-rescue.js'
 import { calculateCost, ownValue } from '../models.js'
+import { firstProtoField, parseProtoFields, protoFieldBytes, protoFieldPositiveInteger, protoFieldText, protoTextDecoder, readProtoVarint, type ProtoField } from '../protobuf.js'
 import { daemonHub } from '../quota/antigravity.js'
 import type { CachedCall, CachedFile } from '../session-cache.js'
 import { isSqliteAvailable, isSqliteBusyError, openDatabase } from '../sqlite.js'
@@ -183,18 +184,6 @@ type AntigravityCache = {
   cascades: Record<string, CachedCascade>
 }
 
-type ProtoField = {
-  number: number
-  wireType: number
-  value?: bigint
-  bytes?: Uint8Array
-}
-
-type ProtoVarint = {
-  value: bigint
-  offset: number
-}
-
 type AntigravityGenMetadataRow = {
   idx: number
   data: Uint8Array | string
@@ -261,7 +250,6 @@ export function clearAntigravityCacheStates(): void {
 }
 
 let httpsAgent: https.Agent | undefined
-const protoTextDecoder = new TextDecoder('utf-8', { fatal: false })
 
 const SERVER_PORT_FLAGS = ['https_server_port', 'extension_server_port', 'https-server-port', 'extension-server-port']
 const CSRF_TOKEN_FLAGS = ['csrf_token', 'extension_server_csrf_token', 'csrf-token', 'extension-server-csrf-token']
@@ -808,96 +796,6 @@ export function normalizePricingModel(model: string | undefined): string {
   if (!model) return 'unknown'
   const stripped = model.replace(/-(high|medium|low|agent)$/, '')
   return ownValue(PRICING_ALIASES, stripped) ?? stripped
-}
-
-function readProtoVarint(data: Uint8Array, startOffset: number): ProtoVarint | null {
-  let value = 0n
-  let shift = 0n
-  let offset = startOffset
-
-  while (offset < data.length) {
-    const byte = BigInt(data[offset]!)
-    offset += 1
-    value |= (byte & 0x7fn) << shift
-    if ((byte & 0x80n) === 0n) return { value, offset }
-    shift += 7n
-    if (shift > 70n) return null
-  }
-
-  return null
-}
-
-function parseProtoFields(data: Uint8Array): ProtoField[] {
-  const fields: ProtoField[] = []
-  let offset = 0
-
-  while (offset < data.length) {
-    const key = readProtoVarint(data, offset)
-    if (!key) break
-    offset = key.offset
-
-    const fieldNumber = Number(key.value >> 3n)
-    const wireType = Number(key.value & 0x7n)
-    if (!Number.isSafeInteger(fieldNumber) || fieldNumber <= 0) break
-
-    if (wireType === 0) {
-      const value = readProtoVarint(data, offset)
-      if (!value) break
-      fields.push({ number: fieldNumber, wireType, value: value.value })
-      offset = value.offset
-      continue
-    }
-
-    if (wireType === 1) {
-      if (offset + 8 > data.length) break
-      fields.push({ number: fieldNumber, wireType, bytes: data.subarray(offset, offset + 8) })
-      offset += 8
-      continue
-    }
-
-    if (wireType === 2) {
-      const length = readProtoVarint(data, offset)
-      if (!length) break
-      offset = length.offset
-      const byteLength = Number(length.value)
-      if (!Number.isSafeInteger(byteLength) || byteLength < 0 || offset + byteLength > data.length) break
-      fields.push({ number: fieldNumber, wireType, bytes: data.subarray(offset, offset + byteLength) })
-      offset += byteLength
-      continue
-    }
-
-    if (wireType === 5) {
-      if (offset + 4 > data.length) break
-      fields.push({ number: fieldNumber, wireType, bytes: data.subarray(offset, offset + 4) })
-      offset += 4
-      continue
-    }
-
-    break
-  }
-
-  return fields
-}
-
-function firstProtoField(fields: readonly ProtoField[], fieldNumber: number): ProtoField | undefined {
-  return fields.find(field => field.number === fieldNumber)
-}
-
-function protoFieldText(field: ProtoField | undefined): string | undefined {
-  if (!field?.bytes || field.bytes.length === 0) return undefined
-  const text = protoTextDecoder.decode(field.bytes)
-  if (!text || /[\u0000-\u0008\u000E-\u001F\u007F\uFFFD]/.test(text)) return undefined
-  return text
-}
-
-function protoFieldPositiveInteger(field: ProtoField | undefined): number {
-  if (field?.value === undefined) return 0
-  const value = Number(field.value)
-  return Number.isSafeInteger(value) && value > 0 ? value : 0
-}
-
-function protoFieldBytes(field: ProtoField | undefined): Uint8Array | undefined {
-  return field?.bytes
 }
 
 function isAntigravityResponseId(value: string): boolean {

@@ -1,6 +1,6 @@
 # CodeBurn for VS Code
 
-See where your AI coding spend goes without leaving the editor: by project, model, session, pull request and day, for Claude Code, Codex, Cursor, Copilot, Gemini, OpenCode and every other tool the CodeBurn CLI reads.
+See where your AI coding spend goes without leaving the editor: by project, model, session, pull request and day, for Claude Code, Codex, Grok Build, Copilot, Gemini, OpenCode and every other tool the CodeBurn CLI reads.
 
 CodeBurn reads the session logs these tools already write on your machine. Nothing is uploaded, and the extension sends no telemetry.
 

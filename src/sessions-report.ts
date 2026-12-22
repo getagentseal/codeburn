@@ -4,8 +4,9 @@ import { flatString } from './content-utils.js'
 import { ESTIMATED_COST_LEGEND, isEstimatedCost, markEstimated } from './format.js'
 import { modelRowKey } from './models.js'
 import { maxOf } from './math-utils.js'
+import { isHostCall } from './providers/agent-host-session.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPr, namedPrNumber, prNumbersIn, pushes, readPrNumbers, readsCode, reviewVerdict, roundStarts, type NamedPr } from './pr-signals.js'
-import { costBasisShares, inferSessionProvider, sessionBillableOutputTokens, type CostBasisShares } from './session-output.js'
+import { costBasisShares, sessionTool, sessionBillableOutputTokens, type CostBasisShares } from './session-output.js'
 import { CATEGORY_LABELS } from './types.js'
 import type { CostBasis, ProjectSummary, SessionSummary, TaskCategory } from './types.js'
 import { resolveWorkUnits, workUnitSessionKey } from './work-units.js'
@@ -45,6 +46,8 @@ export type SessionRow = {
   /// appear, `Partially recorded` when some calls recorded none. Absent when
   /// no call recorded a level (older logs, other providers, source-dead days).
   effort?: string
+  /// `--why` can lay this session out, for a provider that also has sessions it cannot.
+  hasView?: true
 }
 
 const EFFORT_LABELS: Record<string, string> = {
@@ -106,7 +109,7 @@ export function aggregateSessions(projects: ProjectSummary[]): SessionRow[] {
     sessionId: session.sessionId,
     title: session.title ?? '',
     project: session.project || project.project,
-    provider: inferSessionProvider(session),
+    provider: sessionTool(session),
     models: Object.keys(session.modelBreakdown),
     cost: session.totalCostUSD,
     savingsUSD: session.totalSavingsUSD,
@@ -125,6 +128,7 @@ export function aggregateSessions(projects: ProjectSummary[]): SessionRow[] {
     costBasis: costBasisShares(session.turns.flatMap(turn => turn.assistantCalls)),
     ...(session.retained ? { retained: session.retained } : {}),
     ...(session.identity ? { identity: session.identity } : {}),
+    ...(session.turns.some(turn => turn.assistantCalls.some(isHostCall)) ? { hasView: true as const } : {}),
     ...((() => { const effort = sessionEffortLabel(session.turns.flatMap(turn => turn.assistantCalls)); return effort ? { effort } : {} })()),
   })))
 }
@@ -451,7 +455,7 @@ export function foldSubagentRows<T extends SessionRow>(rows: T[], resolution: Wo
 export function foldedSessionRows(projects: ProjectSummary[]): Array<SessionRow & { summary: ProjectSummary }> {
   const resolution = resolveWorkUnits(projects.flatMap(summary => summary.sessions.map(session => ({
     sessionId: session.sessionId,
-    provider: inferSessionProvider(session),
+    provider: sessionTool(session),
     lineage: session.lineage,
   }))))
   return foldSubagentRows(projects.flatMap(summary => aggregateSessions([summary]).map(row => ({ ...row, summary }))), resolution)
@@ -735,7 +739,7 @@ const KEY_SEP = String.fromCharCode(0)
 
 function linkageProvider(session: SessionSummary): string {
   if (session.parentSessionId || session.agentSpawnLinks || session.spawnPrSets) return 'claude'
-  return inferSessionProvider(session)
+  return sessionTool(session)
 }
 function providerSessionKey(session: SessionSummary): string {
   return `${linkageProvider(session)}${KEY_SEP}${session.sessionId}`

@@ -108,13 +108,13 @@ describe('cursor first-seen sidecar', () => {
     })
   })
 
-  it('retires v9 results: shell commands split on newlines now, and stored calls hold the old command names', () => {
-    expect(CURSOR_CACHE_VERSION).toBe(10)
-    expect(cursorCacheFileName()).toBe('cursor-results.v10.json')
+  it('retires v10 results: tool calls carry files, helpers and failures now, and stored calls lack them', () => {
+    expect(CURSOR_CACHE_VERSION).toBe(11)
+    expect(cursorCacheFileName()).toBe('cursor-results.v11.json')
   })
 
   it('re-parses session caches whose agent stream was emptied by a value that was not valid JSON', async () => {
     const { PROVIDER_PARSE_VERSIONS } = await import('../src/session-cache.js')
-    expect(PROVIDER_PARSE_VERSIONS['cursor']).toMatch(/-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1$/)
+    expect(PROVIDER_PARSE_VERSIONS['cursor']).toMatch(/-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1-agent-host-v1-tool-details-v1$/)
   })
 })
