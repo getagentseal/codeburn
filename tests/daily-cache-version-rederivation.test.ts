@@ -661,6 +661,35 @@ describe('named Kimi Code models re-derive from a v106 cache (v107)', () => {
   })
 })
 
+describe('a Claude message saved under two sessions re-derives from a v108 cache (v109)', () => {
+  const claudeDay = (date: string, calls: number): DailyEntry => {
+    const entry = day(date, calls)
+    return { ...entry, calls, providers: { claude: { ...entry.providers['grok']!, calls } } }
+  }
+  const rederived = async (daysAgo: number) => {
+    const date = toDateString(new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000))
+    await writeFile(join(cacheRoot, 'daily-cache.v108.json'), JSON.stringify({
+      version: 108,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+      days: [claudeDay(date, 2)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => [claudeDay(date, 1)], 'cfg', () => true)
+    return hydrated.days.find(entry => entry.date === date)?.calls
+  }
+
+  it('drops the second count from a day of the last week', async () => {
+    expect(await rederived(3)).toBe(1)
+  })
+
+  it('keeps an older day as saved, since its transcripts may be partly gone', async () => {
+    expect(await rederived(20)).toBe(2)
+  })
+})
+
 describe('Grok Build\'s new stores re-derive from a v104 cache (v105)', () => {
   const writeV104 = (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v104.json'), JSON.stringify({
     version: 104,

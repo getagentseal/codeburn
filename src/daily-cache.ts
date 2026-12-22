@@ -522,7 +522,14 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v108: settled days pick up Pi cache warming and sessions kept in a custom Pi
 // session folder (#1987). Calls only rise, so no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 108
+// v109: a Claude message held by two transcripts could be saved under both when
+// one was read while the other was growing or outside the range, and a prompt
+// read before its reply was merged into the prompt before it. Calls and cost
+// fall, turn counts and categories move. claude gets no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts,
+// so a day re-derived regardless could fall to the few still on disk. Recent
+// days are corrected; an older saved day with a repeated message stays as it is.
+export const DAILY_CACHE_VERSION = 109
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

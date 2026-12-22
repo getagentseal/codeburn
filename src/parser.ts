@@ -40,6 +40,7 @@ import {
   beginColdHydration,
   cacheEntriesInLoadOrder,
   cacheHiddenFingerprint,
+  cacheHiddenPrPaths,
   cacheStubs,
   cleanupOrphanedTempFiles,
   computeEnvFingerprint,
@@ -1961,25 +1962,29 @@ export async function claudeBackgroundCalls(
   return new Map([...hidden].map(([entry, calls]) => [entry, calls.map(applyLocalModelSavings)]))
 }
 
+/// `resume.openTurn` is the turn to start in, and on return the one the entries
+/// stop in when it is a prompt none of whose calls were kept (see CachedFile.openTurn).
 export function groupIntoTurns(
   entries: JournalEntry[],
   seenMsgIds: Set<string>,
   toolResultMeta?: Map<string, ToolResultMeta>,
   background?: Map<JournalEntry, ParsedApiCall[]>,
+  resume?: Pick<CachedFile, 'openTurn'>,
 ): ParsedTurn[] {
   const turns: ParsedTurn[] = []
-  let currentUserMessage = ''
+  const open = resume?.openTurn
+  let currentUserMessage = open?.userMessage ?? ''
   let currentCalls: ParsedApiCall[] = []
-  let currentTimestamp = ''
-  let currentSessionId = ''
+  let currentTimestamp = open?.timestamp ?? ''
+  let currentSessionId = open?.sessionId ?? ''
   // Git branch of the turn currently being accumulated. Captured at turn start
   // from the user entry (gitBranch is on every user/assistant entry); a
   // continuation turn with no leading user text falls back to its first call.
-  let currentBranch: string | undefined
+  let currentBranch = open?.gitBranch
   // GitHub PR URLs referenced within the turn currently being accumulated. A
   // `pr-link` entry is emitted after the assistant creates/references a PR, so it
   // lands inside the same turn (before the next user message) and attaches here.
-  let currentPrRefs: string[] = []
+  let currentPrRefs = [...open?.prRefs ?? []]
   // Subagent-spawn `tool_use` ids emitted within the current turn (deduped),
   // carried from each call's `spawnToolUseIds`.
   let currentSpawnIds: string[] = []
@@ -2046,6 +2051,15 @@ export function groupIntoTurns(
   }
 
   pushCurrentTurn()
+  if (resume) {
+    resume.openTurn = currentCalls.length > 0 || !currentUserMessage ? undefined : {
+      timestamp: currentTimestamp,
+      sessionId: currentSessionId,
+      userMessage: flatSlice(currentUserMessage, 2000),
+      ...(currentBranch ? { gitBranch: currentBranch } : {}),
+      ...(currentPrRefs.length > 0 ? { prRefs: currentPrRefs } : {}),
+    }
+  }
 
   return turns
 }
@@ -2405,6 +2419,13 @@ export async function readAgentType(filePath: string): Promise<string | undefine
   return /[\\/]subagents[\\/]workflows[\\/]/.test(filePath) ? 'workflow-subagent' : undefined
 }
 
+// Supplementary-only sessions (a rollup with no per-turn calls, or a Claude
+// session left with only background calls because a fork owns its messages) have
+// apiCalls 0 by design but their tokens/cost are real and must serve.
+function hasUsage(session: SessionSummary): boolean {
+  return session.apiCalls > 0 || session.totalCostUSD > 0 || session.totalInputTokens + session.totalOutputTokens + session.totalCacheReadTokens + session.totalCacheWriteTokens + session.totalReasoningTokens > 0
+}
+
 async function scanProjectDirs(
   dirs: Array<{ path: string; name: string; source?: SessionSourceMetadata }>,
   seenMsgIds: Set<string>,
@@ -2557,8 +2578,27 @@ async function scanProjectDirs(
   for (const keys of servedStubs) for (const turn of keys) for (const key of turn) seenMsgIds.add(key)
   // Only a whole-file parse can replay an older transcript's message ids (a
   // fork or resume); an append's new region never does, so it reads no keys.
-  if (hiddenUnchanged.length > 0 && changedFiles.some(f => !f.append)) {
-    for (const keys of await loadCacheHiddenKeys(diskCache, 'claude', hiddenUnchanged)) for (const turn of keys) for (const key of turn) seenMsgIds.add(key)
+  let hiddenKeys: Set<string> | undefined
+  const seedHiddenKeys = async (): Promise<Set<string>> => {
+    if (hiddenKeys) return hiddenKeys
+    const keySet = new Set<string>()
+    const lists = await loadCacheHiddenKeys(diskCache, 'claude', [
+      ...hiddenUnchanged,
+      ...cacheHiddenPrPaths(diskCache, 'claude').filter(path => !allDiscoveredFiles.has(path)),
+    ])
+    for (const keys of lists) for (const turn of keys) for (const key of turn) { keySet.add(key); seenMsgIds.add(key) }
+    return hiddenKeys = keySet
+  }
+  if (changedFiles.some(f => !f.append)) await seedHiddenKeys()
+  // A growing file keeps its cached messages, so a file read before it must not
+  // claim them. `ownKeys` are the ones it was the first to seed: a full re-parse
+  // of the file has to claim those again.
+  const ownKeys = new Map<string, string[]>()
+  for (const { filePath, append } of changedFiles) {
+    if (!append) continue
+    const own = append.cached.turns.flatMap(t => t.calls.map(c => c.deduplicationKey)).filter(key => !seenMsgIds.has(key))
+    for (const key of own) seenMsgIds.add(key)
+    ownKeys.set(filePath, own)
   }
 
   const parseProgress = createScanProgress('parsing changed claude sessions', changedFiles.length)
@@ -2606,6 +2646,7 @@ async function scanProjectDirs(
       canonicalProjectName: canonical?.isWorktree ? projectNameFromPath(canonical.path, info.dirName) : undefined,
       mcpInventory: parsed.mcpInventory,
       turns: parsed.turns,
+      ...(parsed.openTurn ? { openTurn: parsed.openTurn } : {}),
       agentType: parsed.agentType,
       ...(parsed.title ? { title: parsed.title } : {}),
       ...(parsed.prLinks?.length ? { prLinks: parsed.prLinks } : {}),
@@ -2677,11 +2718,10 @@ async function scanProjectDirs(
           // Straddle guard: a streamed assistant message id that first appeared in
           // the committed prefix can be restated inside the appended region
           // (image-heavy turns stream one id across several records over seconds).
-          // The appended region is grouped before this file's cached keys join
-          // seenMsgIds, so the restated id would count twice; suppressing it
-          // instead would freeze the stale first emission. Neither matches a full
-          // re-parse, so on any id overlap the shortcut is abandoned and the file
-          // re-parses from byte 0 (rare: ~0.3% of real files).
+          // seenMsgIds holds this file's cached keys, so the restated id would be
+          // skipped, which freezes the stale first emission. That does not match a
+          // full re-parse, so on any id overlap the shortcut is abandoned and the
+          // file re-parses from byte 0 (rare: ~0.3% of real files).
           const cachedIds = new Set(cached.turns.flatMap(t => t.calls.map(c => c.deduplicationKey)))
           // A result carrying commit ids, an error or an interrupt whose call sits
           // in the cached prefix can reach that call only through the same full
@@ -2701,8 +2741,9 @@ async function scanProjectDirs(
             return e.savedTotal !== undefined || (id !== null && cachedIds.has(id))
           }) || [...toolResultMeta].some(([id, m]) => (m.commits || m.isError || m.interrupted || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
           if (!straddles) {
+            const resume = { openTurn: cached.openTurn }
             const newTurns = newEntries
-              ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta))
+              ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta, undefined, resume))
               : []
 
             const mergedTurns: CachedTurn[] = cached.turns.map(t => ({ ...t, calls: [...t.calls] }))
@@ -2726,11 +2767,6 @@ async function scanProjectDirs(
               }
               for (let i = startIdx; i < newTurns.length; i++) mergedTurns.push(newTurns[i]!)
             }
-
-            // The cached region's dedup keys were not added to seenMsgIds (only
-            // unchanged files pre-seed it), so add them now — a full re-parse would
-            // have, and later files dedup cross-file against them.
-            for (const t of cached.turns) for (const c of t.calls) seenMsgIds.add(c.deduplicationKey)
 
             // First-cwd wins, and the first cwd lives in the cached region whenever
             // one was resolved there; only re-derive if the cached region had none.
@@ -2777,6 +2813,7 @@ async function scanProjectDirs(
               canonicalProjectName,
               mcpInventory,
               turns: mergedTurns,
+              ...(resume.openTurn ? { openTurn: resume.openTurn } : {}),
               agentType: cached.agentType,
               ...(mergedTitle ? { title: mergedTitle } : {}),
               ...(mergedPrLinks.length > 0 ? { prLinks: mergedPrLinks } : {}),
@@ -2796,6 +2833,8 @@ async function scanProjectDirs(
             continue
           }
           // Straddled: fall through to the full re-parse below.
+          const hidden = await seedHiddenKeys()
+          for (const key of ownKeys.get(filePath)!) if (!hidden.has(key)) seenMsgIds.delete(key)
         }
 
         if (parsed === undefined) parsed = await parseClaudeFileFull(filePath, seenMsgIds)
@@ -2808,7 +2847,9 @@ async function scanProjectDirs(
         // same isolation the provider path already has). Record a failure marker keyed
         // by the current fingerprint so it isn't re-read and re-thrown every run; it
         // re-parses only if the file changes.
-        section.files[filePath] = { fingerprint: info.fp, mcpInventory: [], turns: [], failed: true }
+        // A growing file keeps what it had: files read before it skipped those messages.
+        section.files[filePath] = { ...(append?.cached ?? { mcpInventory: [], turns: [] }), fingerprint: info.fp, failed: true }
+        for (const key of ownKeys.get(filePath) ?? []) seenMsgIds.add(key)
         markCacheDirty(diskCache, 'claude', filePath)
         warnProviderParseFailure('claude', filePath, err)
       }
@@ -3018,7 +3059,7 @@ async function scanProjectDirs(
       const only = groups[0]!
       const name = only === fileProject || only.key === projectKey ? projectName : projectMap.get(only.key)?.project ?? only.name
       const session = decorate(buildSessionSummary(sessionId, name, classifiedTurns, mcpInv, source))
-      if (session.apiCalls > 0 || anchorOnly) addToProject({ ...only, name }, session, anchorOnly)
+      if (hasUsage(session) || anchorOnly) addToProject({ ...only, name }, session, anchorOnly)
       continue
     }
     const slices = groups.map(group => {
@@ -3030,7 +3071,7 @@ async function scanProjectDirs(
     const primary = slices.reduce((best, slice) => slice.session.totalCostUSD > best.session.totalCostUSD ? slice : best)
     for (const { project, session } of slices) {
       session.projectSplit = { primaryProject: primary.project.name, primaryProjectPath: primary.project.path, primary: session === primary.session }
-      if (session.apiCalls > 0) addToProject(project, session, false)
+      if (hasUsage(session)) addToProject(project, session, false)
     }
   }
 
@@ -3776,6 +3817,7 @@ export type ClaudeFileParse = {
   workingDirectory?: string
   mcpInventory: string[]
   turns: CachedTurn[]
+  openTurn?: CachedFile['openTurn']
   agentType?: string
   title?: string
   prLinks?: string[]
@@ -3816,13 +3858,15 @@ export async function parseClaudeFileFull(
 
   const deduped = dedupeStreamingMessageIds(entries)
   const background = await claudeBackgroundCalls(filePath, entries, deduped, sessionMeta)
-  const turns = groupIntoTurns(deduped, seenMsgIds, toolResultMeta, background)
+  const resume: Pick<CachedFile, 'openTurn'> = {}
+  const turns = groupIntoTurns(deduped, seenMsgIds, toolResultMeta, background, resume)
   const cwd = extractCanonicalCwd(entries)
   return {
     lastCompleteLineOffset: tracker.lastCompleteLineOffset,
     ...(cwd ? { workingDirectory: cwd } : {}),
     mcpInventory: extractMcpInventory(entries),
     turns: parsedTurnsToCachedTurns(turns),
+    ...(resume.openTurn ? { openTurn: resume.openTurn } : {}),
     agentType: await readAgentType(filePath),
     ...(sessionMeta.title ? { title: sessionMeta.title } : {}),
     ...(sessionMeta.prLinks.length > 0 ? { prLinks: sessionMeta.prLinks } : {}),
@@ -5563,9 +5607,7 @@ export async function parseProviderSources(
     if (agentName) session.agentName = agentName
     if (agentStartedAt) session.agentStartedAt = agentStartedAt
     if (retainedSince) session.retained = { since: retainedSince }
-    // Supplementary-only sessions (e.g. a rollup with no per-turn calls) have
-    // apiCalls 0 by design but their tokens/cost are real and must serve.
-    if (session.apiCalls > 0 || session.totalCostUSD > 0 || session.totalInputTokens + session.totalOutputTokens + session.totalCacheReadTokens + session.totalCacheWriteTokens + session.totalReasoningTokens > 0) {
+    if (hasUsage(session)) {
       const absFromPath = projectPath ? normalizeAbsProjectPathKey(projectPath) : null
       // A Copilot session's folder is for yield and the session view; its
       // project row stays the name it had, so sessions with and without a
