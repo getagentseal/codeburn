@@ -1,10 +1,16 @@
 import { readdir, stat } from 'fs/promises'
+import type { Dirent } from 'fs'
 import { basename, dirname, join } from 'path'
 import { homedir } from 'os'
 
 import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionFile, readSessionLines } from '../fs-utils.js'
-import { calculateCost, getModelCosts, getShortModelName, ownValue } from '../models.js'
+import { calculateCost, getModelCosts, getShortModelName } from '../models.js'
 import { extractBashCommands } from '../bash-utils.js'
+import type { CachedCall, CachedFile, CachedTurn } from '../session-cache.js'
+import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
+import type { CallFailure, ToolStep } from '../types.js'
+import { hostCallDetails, hostMetaTitle, hostMetaWorkspace, readHostMeta, readHostSession, requestedEffort, type HostReply, type HostSession, type HostTurn } from './agent-host-session.js'
+import { grokModelId, grokSessionDir, grokSummary, grokToolName, readGrokSessionDir, type GrokSessionDir } from './grok-session-dir.js'
 import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
 
 // Grok Build (xAI's coding CLI) stores one session per directory at
@@ -20,38 +26,59 @@ import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderC
 // Older sessions only carry
 // `signals.json.contextTokensUsed` and the running `_meta.totalTokens` curve; for
 // those we retain the old compaction-aware estimate and mark its cost estimated.
-// `costUsdTicks` is deliberately ignored because its scale is not documented.
 //
 // <grok-home>/logs/unified.jsonl outlives the session dirs and logs every
 // inference as `shell.turn.inference_done` (prompt_tokens includes
-// cached_prompt_tokens, completion_tokens includes reasoning_tokens). A session
-// with records there is read from the log, one call per request so the
-// long-context tier applies per request; its session dir is then skipped. Session
-// dirs only count for sessions the log no longer holds (rotated or truncated).
-
-const toolNameMap: Record<string, string> = {
-  bash: 'Bash',
-  run_terminal_command: 'Bash',
-  read_file: 'Read',
-  read: 'Read',
-  write_file: 'Write',
-  edit_file: 'Edit',
-  edit: 'Edit',
-  list_dir: 'Glob',
-  glob: 'Glob',
-  grep: 'Grep',
-  search: 'WebSearch',
-  web_search: 'WebSearch',
-  fetch: 'WebFetch',
-  task: 'Agent',
-  search_replace: 'Edit',
-  todo_write: 'TodoWrite',
-  spawn_subagent: 'Agent',
-}
+// cached_prompt_tokens, completion_tokens includes reasoning_tokens), so the
+// long-context tier applies per request. It also names each tool run and each
+// request that failed.
+//
+// A session dir whose turns recorded their usage (or that the log holds) is read
+// as one session with everything it says: prompts, tools, files, the cost Grok
+// recorded. The log then only splits each turn into its requests, and its own
+// copy of them is dropped (recordedElsewhere). A turn's record counts what its
+// helpers used; each helper has a dir of its own, so that part is taken off. A
+// fork's dir repeats the turns it was forked from; those count in the original.
+//
+// A dir without any such record is only an estimate, and skipped while the log
+// holds its session.
+//
+// Grok's background service keeps a record per session at
+// <grok-home>/agent-host/sessions/<uuid>/usage.json: `session` totals plus one
+// `turns[]` entry per completed turn with the provider-recorded token counts, the
+// model that served the turn and its `modelCalls` count. A session that has one is
+// read from it alone, one call per model call, so the call count is the provider's
+// own and a long-context tier is chosen by the average prompt of a turn rather than
+// by the session total. The three stores are alternatives, never summed. The file
+// carries no tool or prompt text; those come from the chat's own database beside
+// it, or from the session dir without one.
 
 function defaultSessionsDir(): string {
   const home = process.env['GROK_HOME'] ?? join(homedir(), '.grok')
   return join(home, 'sessions')
+}
+
+function agentHostSessionsDir(sessionsDir: string): string {
+  return join(dirname(sessionsDir), 'agent-host', 'sessions')
+}
+
+type GrokUsagePart = {
+  model: string
+  usage: GrokUsageValues
+  modelCalls: number
+  /// The cost the provider recorded, when it recorded all of it.
+  costTicks?: number
+  apiMs?: number
+}
+
+type GrokUsageTurn = {
+  turnId: string
+  /// The same in every record that repeats the turn. Its id alone may be a position.
+  key: string
+  timestamp: string
+  /// One per model that served the turn; the first is the turn's own model.
+  parts: GrokUsagePart[]
+  incomplete: boolean
 }
 
 type GrokSummary = {
@@ -270,7 +297,7 @@ function parseUpdates(updates: string): {
     }
 
     if (update?.sessionUpdate === 'tool_call' && typeof update.title === 'string') {
-      tools.push(ownValue(toolNameMap, update.title) ?? update.title)
+      tools.push(grokToolName(update.title))
       if (update.title === 'run_terminal_command' && typeof update.rawInput?.command === 'string') {
         bashCommands.push(...extractBashCommands(update.rawInput.command))
       }
@@ -377,14 +404,504 @@ function hasPositiveTotals(totals: GrokTokenTotals): boolean {
     || totals.reasoning > 0
 }
 
+// `costUsdTicks`, per the CLI's own docs (17-sessions.md, "grok usage").
+const TICKS_PER_USD = 1e10
+
+// An absent cost means unreported, and a partial one is not the turn's cost.
+function recordedTicks(record: Record<string, unknown>): number | undefined {
+  if (record['costIsPartial'] === true || record['usageIsIncomplete'] === true) return undefined
+  return finiteNonNegative(record['costUsdTicks']) || undefined
+}
+
+const usageFields = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens', 'reasoningTokens'] as const
+
+// A turn's top-level fields are what it used; `modelUsage` splits them by model
+// (a helper may run on another one). The split is taken only when it adds up.
+function usageParts(entry: Record<string, unknown>, usage: GrokUsageValues, model: string): GrokUsagePart[] {
+  const part = (id: string, record: Record<string, unknown>, values: GrokUsageValues): GrokUsagePart => ({
+    model: id,
+    usage: values,
+    // Tokens without a usable call count are one call.
+    modelCalls: readModelCalls(record),
+    costTicks: recordedTicks(record),
+    apiMs: finiteNonNegative(record['apiDurationMs']) || undefined,
+  })
+  const whole = part(model, entry, usage)
+  const split = Object.entries(isRecord(entry['modelUsage']) ? entry['modelUsage'] : {}).flatMap(([id, record]) => {
+    const values = isRecord(record) ? parseAuthoritativeUsage(record) : null
+    return values && hasPositiveTopLevelUsage(values) ? [part(id, record as Record<string, unknown>, values)] : []
+  })
+  if (split.length === 1) whole.apiMs ??= split[0]!.apiMs
+  if (whole.costTicks === undefined) for (const p of split) p.costTicks = undefined
+  const addsUp = usageFields.every(field => split.reduce((sum, p) => sum + p.usage[field], 0) === usage[field])
+    && split.reduce((sum, p) => sum + (p.costTicks ?? 0), 0) === (whole.costTicks ?? 0)
+  if (split.length < 2 || !addsUp) return [whole]
+  return split.sort((a, b) => Number(b.model === model) - Number(a.model === model))
+}
+
+// usage.json: each `turns[]` entry carries the top-level fields of a
+// `turn_completed` record plus `turnId`, `endedAt`, `primaryModelId` and
+// `modelCalls`.
+function parseUsageFile(raw: string | null): GrokUsageTurn[] | null {
+  if (raw === null) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed['turns'])) return null
+
+  const session = isRecord(parsed['session']) ? parsed['session'] : null
+  const sessionModel = session?.['primaryModelId']
+  const turns: GrokUsageTurn[] = []
+  parsed['turns'].forEach((entry: unknown, index: number) => {
+    if (!isRecord(entry)) return
+    const usage = parseAuthoritativeUsage(entry)
+    // A turn that cannot be placed in time cannot be reported by period.
+    const timestamp = isoTimestamp(entry['endedAt'])
+    if (!usage || !hasPositiveTopLevelUsage(usage) || !timestamp) return
+    const recordedTurnId = entry['turnId']
+    const recordedModel = entry['primaryModelId']
+    // Turns are appended, so the position stands in for a missing id.
+    const turnId = typeof recordedTurnId === 'string' && recordedTurnId ? recordedTurnId : `turn-${index + 1}`
+    turns.push({
+      turnId,
+      key: `${turnId}@${Date.parse(timestamp)}`,
+      timestamp,
+      parts: usageParts(entry, usage, typeof recordedModel === 'string' && recordedModel
+        ? recordedModel
+        : typeof sessionModel === 'string' && sessionModel ? sessionModel : 'grok-build'),
+      incomplete: entry['usageIsIncomplete'] === true,
+    })
+  })
+  return turns
+}
+
+function isoTimestamp(value: unknown): string {
+  if (typeof value !== 'string' || !value) return ''
+  const milliseconds = Date.parse(value)
+  return Number.isNaN(milliseconds) ? '' : new Date(milliseconds).toISOString()
+}
+
+// Far above any real turn: a corrupt count must not become as many calls.
+const MAX_MODEL_CALLS = 10_000
+
+function readModelCalls(record: Record<string, unknown>): number {
+  const calls = finiteNonNegative(record['modelCalls'])
+  return calls === undefined || calls < 1 ? 1 : Math.min(Math.floor(calls), MAX_MODEL_CALLS)
+}
+
+// The per-call split of a turn is not recorded. An even split is close, since
+// every call of a turn re-sends nearly the same context; the remainder goes to
+// the last call so the parts sum back to the provider's total exactly.
+function shareOf(total: number, parts: number, index: number): number {
+  if (parts <= 1) return total
+  const base = Math.floor(total / parts)
+  return index === parts - 1 ? total - base * (parts - 1) : base
+}
+
+async function usageFileFor(agentHostDir: string, sessionId: string): Promise<string | null> {
+  const path = join(agentHostDir, sessionId, 'usage.json')
+  return (await stat(path).catch(() => null))?.isFile() ? path : null
+}
+
+async function discoverUsageSessions(agentHostDir: string): Promise<SessionSource[]> {
+  let entries: Dirent[]
+  try {
+    entries = await readdir(agentHostDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  // A session with no model call never gets a usage record; the stat keeps it
+  // out of the sources without reading anything.
+  const sources = await mapWithConcurrency(entries, FS_SCAN_CONCURRENCY, async entry => {
+    if (!entry.isDirectory()) return null
+    const path = await usageFileFor(agentHostDir, entry.name)
+    if (!path) return null
+    const meta = readHostMeta(dirname(path))
+    const workspace = hostMetaWorkspace(meta)
+    return { createdAt: Number(meta?.createdAtMs) || 0, source: { path, project: workspace ? basename(workspace) : 'grok', provider: 'grok' } }
+  })
+  // Oldest first, so a turn a fork repeats counts in the session that made it.
+  return sources.filter(found => found !== null).sort((a, b) => a.createdAt - b.createdAt).map(found => found.source)
+}
+
+export type CliUsage = { turn: string; model: string; tokens: number; from: number; to: number }
+
+// A record gives a turn's end and its time in the model, not its start; this
+// much more is left for its tools.
+const TOOL_TIME_MS = 60 * 60_000
+
+/// What each recorded turn of the CLI used of each model, and the time it ran in.
+export async function cliUsage(sessionsDir = defaultSessionsDir()): Promise<CliUsage[]> {
+  const sources = await discoverUsageSessions(agentHostSessionsDir(sessionsDir))
+  const sessions = await mapWithConcurrency(sources, FS_SCAN_CONCURRENCY, async ({ path }) => {
+    let previous = 0
+    return (parseUsageFile(await readSessionFile(path)) ?? []).map(({ key, timestamp, parts }) => {
+      const to = Date.parse(timestamp)
+      const from = Math.max(previous, to - TOOL_TIME_MS - parts.reduce((sum, part) => sum + (part.apiMs ?? 0), 0))
+      previous = to
+      return { key, used: parts.map(({ model, usage }) => ({ turn: `${key}:${model}`, model, tokens: usage.inputTokens + usage.outputTokens, from, to })) }
+    })
+  })
+  // By key: a fork's record repeats the turns it started from.
+  return [...new Map(sessions.flat().map(turn => [turn.key, turn.used])).values()].flat()
+}
+
+// The chat as the CLI stored it beside its usage. A locked database is retried
+// by the caller; one that cannot be read costs the details, never the usage.
+function storedChat(dir: string): HostSession | null {
+  if (!isSqliteAvailable()) return null
+  try {
+    return readHostSession(dir)
+  } catch (err) {
+    if (isSqliteBusyError(err)) throw err
+    return null
+  }
+}
+
+function chatTurnFor(chat: HostSession, turn: GrokUsageTurn): HostTurn | undefined {
+  const ended = Date.parse(turn.timestamp)
+  return chat.turns.find(t => t.requestId === turn.turnId || t.runId === turn.turnId)
+    ?? chat.turns.filter(t => t.at !== undefined && t.at <= ended).at(-1)
+}
+
+type CallBase = Pick<ParsedProviderCall, 'provider' | 'webSearchRequests' | 'sessionId' | 'project' | 'projectPath' | 'workingDirectory' | 'gitBranch'>
+
+// One call per model call of a completed turn. `addUsageToTotals` applies the
+// same cache-exclusive input decomposition and per-record reasoning clamp as the
+// session-dir path, so the two agree on what a record's fields mean.
+function* recordedCalls(
+  turn: GrokUsageTurn, base: CallBase, chat: HostSession | null, chatTurn: HostTurn | undefined, keyOf: (position: number) => string,
+  first: { tools?: string[]; bashCommands?: string[]; subagentTypes?: string[]; userMessage?: string } = {},
+): Generator<ParsedProviderCall> {
+  let position = 0
+  for (const [partIndex, { model, usage, modelCalls, costTicks, apiMs }] of turn.parts.entries()) {
+    const totals = emptyTokenTotals()
+    addUsageToTotals(totals, usage)
+    const effort = chat ? requestedEffort(chat, model) : undefined
+
+    for (let index = 0; index < modelCalls; index++) {
+      const part = (total: number) => shareOf(total, modelCalls, index)
+      const inputTokens = part(totals.input)
+      const cacheReadInputTokens = part(totals.cacheRead)
+      const cacheCreationInputTokens = part(totals.cacheCreation)
+      // Reasoning is reported inside output; the repo contract wants the
+      // two split (see the session-dir path). The full output is priced
+      // once, which is what the downstream `output + reasoning` recompute
+      // reproduces.
+      const outputTokens = part(totals.output - totals.reasoning)
+      const reasoningTokens = part(totals.reasoning)
+
+      // The turn's own model wrote its replies, one per call; a reply past
+      // the recorded count joins the last call.
+      const lastCall = index === modelCalls - 1
+      const replies = chatTurn && partIndex === 0 ? chatTurn.replies.slice(index, lastCall ? undefined : index + 1) : []
+      const opening = position === 0 ? first : {}
+      const prompt = partIndex === 0 && index === 0 ? chatTurn?.prompt : undefined
+
+      yield {
+        ...base,
+        model,
+        inputTokens,
+        outputTokens,
+        cacheCreationInputTokens,
+        cacheReadInputTokens,
+        cachedInputTokens: cacheReadInputTokens,
+        reasoningTokens,
+        ...(costTicks !== undefined
+          ? { costUSD: part(costTicks) / TICKS_PER_USD, costFromBilling: true }
+          : { costUSD: calculateCost(model, inputTokens, outputTokens + reasoningTokens, cacheCreationInputTokens, cacheReadInputTokens, 0) }),
+        // An incomplete record may leave out what helpers used.
+        costIsEstimated: turn.incomplete,
+        speed: 'standard',
+        ...(effort ? { effort } : {}),
+        ...(apiMs !== undefined ? { activeDurationMs: part(apiMs) } : {}),
+        ...(chatTurn && partIndex === 0
+          ? hostCallDetails(chatTurn, replies, { first: index === 0, last: lastCall })
+          : { tools: opening.tools ?? [], bashCommands: opening.bashCommands ?? [], subagentTypes: opening.subagentTypes ?? [] }),
+        timestamp: replies[0]?.at !== undefined ? new Date(replies[0].at).toISOString() : turn.timestamp,
+        deduplicationKey: keyOf(position++),
+        turnId: turn.turnId,
+        userMessage: prompt ?? opening.userMessage ?? '',
+      }
+    }
+  }
+}
+
+function createUsageParser(source: SessionSource, sessionsDir: string): SessionParser {
+  return {
+    async *parse(): AsyncGenerator<ParsedProviderCall> {
+      const turns = parseUsageFile(await readSessionFile(source.path))
+      if (!turns) return
+      const dir = dirname(source.path)
+      const sessionId = basename(dir)
+      const meta = readHostMeta(dir)
+      const workspace = hostMetaWorkspace(meta)
+      const chat = storedChat(dir)
+      const older = chat ? null : await readSessionDirInfo(grokSessionDir(sessionsDir, sessionId))
+      const told = new Set<HostTurn>()
+
+      const base = {
+        provider: source.provider,
+        webSearchRequests: 0,
+        sessionId,
+        project: workspace ? basename(workspace) : source.project,
+        projectPath: workspace,
+        ...(workspace ? { workingDirectory: workspace } : {}),
+        ...(chat?.branch ? { gitBranch: chat.branch } : {}),
+      }
+
+      for (const [index, turn] of turns.entries()) {
+        const match = chat ? chatTurnFor(chat, turn) : undefined
+        const chatTurn = match && !told.has(match) ? match : undefined
+        if (chatTurn) told.add(chatTurn)
+        // Served once: a fork or a resumed session repeats the turns it started from.
+        // Without its prompts a session is named by its title, on its first call only.
+        yield* recordedCalls(turn, base, chat, chatTurn, position => `grok:usage:${turn.key}:${position}`,
+          index === 0 ? { ...older, userMessage: chat ? '' : hostMetaTitle(meta) ?? '' } : {})
+      }
+
+      // A turn that failed before the model answered used nothing and has no record.
+      for (const turn of chat?.turns ?? []) {
+        if (told.has(turn) || !turn.failure || turn.replies.length > 0 || turn.at === undefined) continue
+        yield {
+          ...base,
+          ...NO_USAGE,
+          ...hostCallDetails(turn, [], { first: true, last: true }),
+          model: turn.model ?? chat?.requested?.model ?? 'grok-build',
+          timestamp: new Date(turn.at).toISOString(),
+          deduplicationKey: `grok:usage:${turn.requestId ?? `${sessionId}:${turn.index}`}${FAILED}`,
+          turnId: turn.requestId ?? `turn:${turn.index}`,
+          userMessage: turn.prompt,
+        }
+      }
+    },
+  }
+}
+
+const FAILED = ':failed'
+// Keys of a request in the log, of the same request read with its session dir, of a
+// turn of a session dir the log could not split, and of a turn a fork copied. The
+// last two hold the time the turn covers.
+const LOGGED = 'grok:unified:'
+const IN_DIR = 'grok:session:'
+const EVEN_SPLIT = 'grok:turn:'
+const COPIED = 'grok:copy:'
+const COVERS = /:(\d+)-(\d+):\d+$/
+
+const NO_USAGE = {
+  inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0,
+  costUSD: 0, speed: 'standard' as const,
+}
+
+// Fields of a usage record that add up over what it covers.
+const TOKEN_SUMS = ['inputTokens', 'outputTokens', 'cachedReadTokens', 'cacheCreationTokens', 'reasoningTokens']
+const RECORD_SUMS = [...TOKEN_SUMS, 'modelCalls', 'costUsdTicks', 'apiDurationMs']
+
+// A turn's record without what its helpers used. One that used more than the record
+// holds was not counted in it.
+function withoutHelpers(record: Record<string, unknown>, helpers: ReadonlyArray<Record<string, unknown>>): Record<string, unknown> {
+  const left = { ...record }
+  for (const helper of helpers) {
+    const rest = (field: string) => (finiteNonNegative(left[field]) ?? 0) - (finiteNonNegative(helper[field]) ?? 0)
+    if (TOKEN_SUMS.some(field => rest(field) < 0)) continue
+    for (const field of RECORD_SUMS) if (left[field] !== undefined) left[field] = rest(field)
+    const models = isRecord(helper['modelUsage']) ? helper['modelUsage'] : {}
+    if (isRecord(left['modelUsage'])) left['modelUsage'] = Object.fromEntries(Object.entries(left['modelUsage'])
+      .map(([model, usage]) => [model, isRecord(usage) && isRecord(models[model]) ? withoutHelpers(usage, [models[model]]) : usage] as const)
+      .filter(([, usage]) => isRecord(usage) && usedTokens(usage) > 0))
+  }
+  return left
+}
+
+const hasUsage = (record: Record<string, unknown>) => {
+  const usage = parseAuthoritativeUsage(record)
+  return usage !== null && hasPositiveTopLevelUsage(usage)
+}
+
+const usedTokens = (record: Record<string, unknown>) => ['inputTokens', 'outputTokens'].reduce((sum, field) => sum + (finiteNonNegative(record[field]) ?? 0), 0)
+
+type HelperUse = { id: string; endAt: number; record: Record<string, unknown> }
+
+// What a helper used, as it is counted in its own session: each turn it recorded,
+// else its requests in the log.
+function helperUses(id: string, sessionsDir: string, logged: ReadonlyMap<string, LoggedRequest[]>): HelperUse[] {
+  const dir = grokSessionDir(sessionsDir, id)
+  const helper = dir ? readGrokSessionDir(dir) : null
+  const uses = (helper?.session.turns ?? []).flatMap((turn): HelperUse[] => {
+    const record = helper!.records.get(turn) ?? helper!.rows.get(turn)
+    if (!record || !hasUsage(record)) return []
+    const costUsdTicks = recordedTicks(record) ?? recordedTicks(helper!.rows.get(turn) ?? {})
+      ?? pricedTicks(record, turn.model ?? helper!.session.requested?.model ?? 'grok-build')
+    return [{ id, endAt: turn.endAt ?? 0, record: { ...record, costUsdTicks } }]
+  })
+  if (uses.length > 0) return uses
+  return (logged.get(id) ?? []).flatMap((request): HelperUse[] => {
+    if (!request.usage) return []
+    const { prompt, cached, completion, reasoning } = request.usage
+    const record = { inputTokens: prompt, cachedReadTokens: cached, outputTokens: completion, reasoningTokens: reasoning, modelCalls: 1 }
+    return [{ id, endAt: Date.parse(request.ts), record: { ...record, costUsdTicks: pricedTicks(record, request.model ?? 'grok-build') } }]
+  })
+}
+
+function pricedTicks(record: Record<string, unknown>, model: string): number {
+  const totals = emptyTokenTotals()
+  addUsageToTotals(totals, parseAuthoritativeUsage(record)!)
+  return calculateCost(model, totals.input, totals.output, totals.cacheCreation, totals.cacheRead, 0) * TICKS_PER_USD
+}
+
+// Each reply with the request that wrote it: the one it began in, else the last before it.
+function repliesOf(turn: HostTurn, requests: readonly LoggedRequest[]): HostReply[][] {
+  const groups: HostReply[][] = requests.map(() => [])
+  const starts = requests.map(request => Date.parse(request.ts) - (request.elapsedMs ?? 0))
+  for (const reply of turn.replies) {
+    const index = starts.filter(start => reply.at !== undefined && start <= reply.at).length - 1
+    groups[Math.max(0, index)]!.push(reply)
+  }
+  return groups
+}
+
+const startOf = (request: LoggedRequest) => Date.parse(request.ts) - (request.elapsedMs ?? 0)
+
+// The calls of a session dir whose turns recorded their usage, or whose session the
+// log holds. The log splits a turn into its requests; without it, or with only some
+// of them left there, the turn's record is split evenly.
+async function* sessionDirCalls(source: SessionSource, dir: string, chat: GrokSessionDir, requests: readonly LoggedRequest[], log: ReadonlyMap<string, LoggedRequest[]>): AsyncGenerator<ParsedProviderCall> {
+  const { session, records, rows, spawns, forked } = chat
+  const base: CallBase = {
+    provider: source.provider,
+    webSearchRequests: 0,
+    sessionId: session.id,
+    project: source.project,
+    projectPath: session.workspace,
+    ...(session.workspace ? { workingDirectory: session.workspace } : {}),
+    ...(session.branch ? { gitBranch: session.branch } : {}),
+  }
+  const uses = [...chat.helpers.keys()].flatMap(id => helperUses(id, dirname(dirname(dir)), log))
+  const turnIdOf = (turn: HostTurn) => turn.requestId ?? `turn:${turn.index}`
+
+  const logged = function* (turn: HostTurn | undefined, own: readonly LoggedRequest[], record?: Record<string, unknown>): Generator<ParsedProviderCall> {
+    const models = own.map(request => request.model ?? turn?.model ?? session.requested?.model ?? 'grok-build')
+    const usages = own.map((request, i) => requestUsage(request, models[i]!))
+    const priced = usages.reduce((sum, usage) => sum + usage.costUSD, 0)
+    const used = own.reduce((sum, request) => sum + loggedTokens(request), 0)
+    // The recorded cost, and the price of what was used beyond the record.
+    const ticks = record && recordedTicks(record)
+    const cost = ticks !== undefined ? ticks / TICKS_PER_USD + priced * (used - usedTokens(record!)) / used : undefined
+    const groups = turn ? repliesOf(turn, own) : []
+    for (const [index, request] of own.entries()) {
+      const effort = requestedEffort(session, models[index])
+      const share = priced > 0 ? usages[index]!.costUSD / priced : loggedTokens(request) / used
+      yield {
+        ...base,
+        model: models[index]!,
+        ...usages[index]!,
+        ...(cost !== undefined ? { costUSD: cost * share, costFromBilling: true } : {}),
+        ...(effort ? { effort } : {}),
+        tools: [], bashCommands: [],
+        ...(turn ? hostCallDetails(turn, groups[index]!, { first: index === 0, last: index === own.length - 1 }) : {}),
+        timestamp: new Date(startOf(request)).toISOString(),
+        ...(request.elapsedMs ? { activeDurationMs: request.elapsedMs, generationMs: request.elapsedMs } : {}),
+        ...(request.interrupted ? { interrupted: true } : {}),
+        ...(request.failure ? { failure: request.failure } : {}),
+        deduplicationKey: `${IN_DIR}${requestKey(request)}`,
+        turnId: turn ? turnIdOf(turn) : request.turnId ?? request.ts,
+        userMessage: index === 0 ? turn?.prompt ?? '' : '',
+      }
+    }
+  }
+
+  // The time each turn ran in; one whose start is missing began after the turn before it.
+  let previousEnd = -Infinity
+  const spans = session.turns.map((turn, index) => {
+    const began = previousEnd
+    previousEnd = turn.endAt ?? previousEnd
+    return { turn, began, from: turn.at ?? began, to: turn.endAt ?? session.turns[index + 1]?.at ?? Infinity, own: [] as LoggedRequest[] }
+  })
+  // The log's prompt id is the last one it saw begin, which need not be the one that ran.
+  // A request of no turn here stays with the log.
+  for (const request of requests) {
+    const start = startOf(request)
+    const span = spans.find(({ turn, from, to }) => (turn.at ?? turn.endAt) !== undefined && start >= from && start <= to)
+      ?? spans.find(({ turn }) => turn.requestId !== undefined && turn.requestId === request.turnId)
+    span?.own.push(request)
+  }
+
+  for (const { turn, began, from, own } of spans) {
+    const end = turn.endAt ?? Infinity
+    const row = rows.get(turn)
+    // A turn records the helpers it started that finished before it did; usage.json
+    // those that finished since the turn before, whichever started them.
+    const started = uses.filter(use => use.endAt <= end && spawns.filter(spawn => spawn.id === use.id && (spawn.turn?.at ?? 0) <= use.endAt).at(-1)?.turn === turn)
+    const finished = uses.filter(use => use.endAt > began && use.endAt <= end)
+    const whole = records.get(turn) ?? row
+    const used = own.reduce((sum, request) => sum + loggedTokens(request), 0)
+    let record = whole && (used === usedTokens(whole) ? whole : withoutHelpers(whole, (records.has(turn) ? started : finished).map(use => use.record)))
+    // A record that lacks only a helper still running, or stopped, is whole without it.
+    if (record && spawns.some(spawn => spawn.turn === turn && !started.some(use => use.id === spawn.id))) record = { ...record, usageIsIncomplete: false }
+    // Such a turn's cost is only in usage.json.
+    if (record && row && record['costUsdTicks'] === undefined) {
+      const rest = withoutHelpers(row, finished.map(use => use.record))
+      if (usedTokens(rest) === usedTokens(record)) record = { ...record, costUsdTicks: rest['costUsdTicks'] }
+    }
+
+    const copied = forked !== undefined && (turn.endAt ?? turn.at ?? 0) <= forked.at
+    if (used > 0 && (!record || used >= usedTokens(record))) {
+      yield* logged(turn, own, record)
+      continue
+    }
+    const usage = record && parseAuthoritativeUsage(record)
+    const ended = turn.endAt ?? turn.at ?? (own.length > 0 ? Date.parse(own.at(-1)!.ts) : chat.updatedAt)
+    if (record && usage && hasPositiveTopLevelUsage(usage) && ended !== undefined) {
+      const turnId = turnIdOf(turn)
+      const model = chooseAuthoritativeModel([...usage.modelUsage.keys()].map(grokModelId), turn.model ?? session.requested?.model ?? 'grok-build')
+      const parts = usageParts(record, usage, model).map(part => ({ ...part, model: grokModelId(part.model) }))
+      const time = `${Math.max(0, Math.min(from, ...own.map(startOf)))}-${ended}`
+      const prefix = copied ? `${COPIED}${session.id}:${forked.from}` : `${EVEN_SPLIT}${session.id}:${turn.index}`
+      yield* recordedCalls({ turnId, key: turnId, timestamp: new Date(ended).toISOString(), parts, incomplete: record['usageIsIncomplete'] === true }, base, session, turn,
+        position => `${prefix}:${time}:${position + 1}`)
+      // The record's calls already carry the turn's prompt and tools.
+      yield* logged(undefined, own.filter(request => request.failure))
+      continue
+    }
+    if (copied) continue
+    if (own.length > 0) yield* logged(turn, own)
+    else if (turn.at !== undefined) {
+      // Grok records no usage for a reply that was stopped, or has not finished.
+      yield {
+        ...base,
+        ...NO_USAGE,
+        ...hostCallDetails(turn, turn.replies, { first: true, last: true }),
+        costIsEstimated: true,
+        model: turn.model ?? session.requested?.model ?? 'grok-build',
+        timestamp: new Date(turn.at).toISOString(),
+        // It covers no time, so nothing the log says of the turn is taken for a copy.
+        deduplicationKey: `${EVEN_SPLIT}${session.id}:${turn.index}:${turn.at}-${turn.at}:1`,
+        turnId: turnIdOf(turn),
+        userMessage: turn.prompt,
+      }
+    }
+  }
+}
+
 function createParser(source: SessionSource, seenKeys: Set<string>, unifiedLogPath: string): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
       const dir = dirname(source.path)
       const summary = await readJson<GrokSummary>(join(dir, 'summary.json'))
       if (!summary) return
-      const logged = await loggedSessionIds(unifiedLogPath)
-      if (logged.has(summary.info?.id ?? basename(dir)) || logged.has(basename(dir))) return
+      const logged = await loggedRequests(unifiedLogPath)
+      const requests = logged.get(summary.info?.id ?? basename(dir)) ?? logged.get(basename(dir)) ?? []
+      const chat = readGrokSessionDir(dir)
+      // Records that do not say when they were made can only be added up.
+      const recorded = [...chat?.records ?? [], ...chat?.rows ?? []].filter(([, record]) => hasUsage(record))
+      if (chat && (requests.length > 0 || (recorded.length > 0 && recorded.every(([turn]) => (turn.endAt ?? turn.at) !== undefined)))) {
+        yield* sessionDirCalls(source, dir, chat, requests, logged)
+        return
+      }
+      if (requests.length > 0) return
       const updates = await readSessionFile(source.path)
       if (updates === null) return
 
@@ -468,7 +985,7 @@ type UnifiedLogLine = {
 
 function inferenceUsage(record: UnifiedLogLine): { sid: string; ts: string; prompt: number; cached: number; completion: number; reasoning: number } | null {
   const { sid, ts, ctx } = record
-  if (record.msg !== 'shell.turn.inference_done' || typeof sid !== 'string' || !sid || typeof ts !== 'string' || !isRecord(ctx)) return null
+  if (record.msg !== 'shell.turn.inference_done' || typeof sid !== 'string' || !sid || typeof ts !== 'string' || Number.isNaN(Date.parse(ts)) || !isRecord(ctx)) return null
   const prompt = finiteNonNegative(ctx['prompt_tokens'])
   const completion = finiteNonNegative(ctx['completion_tokens'])
   if (prompt === undefined || completion === undefined || (prompt === 0 && completion === 0)) return null
@@ -482,33 +999,136 @@ function inferenceUsage(record: UnifiedLogLine): { sid: string; ts: string; prom
   }
 }
 
-let loggedSessions: { key: string; sids: Promise<Set<string>> } | undefined
+type LoggedRequest = {
+  sid: string
+  ts: string
+  /// Its number in the turn, from 1.
+  loop: number
+  turnId?: string
+  model?: string
+  cwd?: string
+  elapsedMs?: number
+  usage?: { prompt: number; cached: number; completion: number; reasoning: number }
+  /// Only on a request without usage.
+  failure?: CallFailure
+  interrupted?: boolean
+  tools: Array<{ name: string; step: ToolStep }>
+}
 
-async function readLoggedSessionIds(path: string): Promise<Set<string>> {
-  const sids = new Set<string>()
+let readLog: { key: string; requests: Promise<Map<string, LoggedRequest[]>> } | undefined
+
+async function readLoggedRequests(path: string): Promise<Map<string, LoggedRequest[]>> {
+  const models = new Map<string, string>()
+  const pidModels = new Map<unknown, string>()
+  const cwds = new Map<string, string>()
+  const prompts = new Map<string, string>()
+  const served = new Map<string, LoggedRequest>()
+  const requests = new Map<string, LoggedRequest[]>()
+  const seen = new Set<string>()
+
   for await (const line of readSessionLines(path)) {
-    if (!line.includes('shell.turn.inference_done')) continue
+    let record: UnifiedLogLine
     try {
-      const usage = inferenceUsage(JSON.parse(line) as UnifiedLogLine)
-      if (usage) sids.add(usage.sid)
+      record = JSON.parse(line) as UnifiedLogLine
     } catch {
       continue
     }
+    const sid = record.sid
+    const ctx = record.ctx
+    if (!isRecord(ctx)) continue
+    // A process announces its model before a session that predates the log
+    // file's first line can name one.
+    if (record.msg === 'model catalog: notifying clients' && typeof ctx['current_model_id'] === 'string') {
+      pidModels.set(record.pid, ctx['current_model_id'])
+      continue
+    }
+    if (typeof sid !== 'string' || !sid) continue
+
+    if (record.msg === 'model changed' && typeof ctx['model'] === 'string') {
+      models.set(sid, ctx['model'])
+      continue
+    }
+    if (record.msg === 'session created' && typeof ctx['cwd'] === 'string') {
+      cwds.set(sid, ctx['cwd'])
+      continue
+    }
+    if (record.msg === 'shell.handle_prompt.start' && typeof ctx['prompt_id'] === 'string') {
+      prompts.set(sid, ctx['prompt_id'])
+      continue
+    }
+    const last = served.get(sid)
+    const at = typeof record.ts === 'string' ? Date.parse(record.ts) : NaN
+    const turnId = prompts.get(sid)
+    if (last && record.msg === 'shell.tool.exec_done' && typeof ctx['tool_name'] === 'string') {
+      const ms = finiteNonNegative(ctx['elapsed_ms'])
+      last.tools.push({
+        name: grokToolName(ctx['tool_name']),
+        step: {
+          ...(ms !== undefined && !Number.isNaN(at) ? { at: at - ms, ms } : {}),
+          ...(ctx['success'] === false ? { cause: 'failure' } : {}),
+        },
+      })
+      continue
+    }
+    let request: LoggedRequest
+    if (last && record.msg === 'shell.turn.inference_failed' && !Number.isNaN(at)) {
+      if (ctx['message'] === 'request cancelled') {
+        last.interrupted = true
+        continue
+      }
+      request = { sid, ts: String(record.ts), loop: 0, tools: [], model: models.get(sid) ?? last.model, failure: requestFailure(ctx['status_code']) }
+    } else {
+      const usage = inferenceUsage(record)
+      if (!usage) continue
+      request = {
+        sid, ts: usage.ts, loop: Number(ctx['loop_index'] ?? 1), tools: [], usage,
+        model: models.get(sid) ?? pidModels.get(record.pid), elapsedMs: finiteNonNegative(ctx['model_elapsed_ms']) || undefined,
+      }
+    }
+    const key = `${sid}:${request.ts}:${request.failure ? FAILED : request.loop}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    request.turnId = turnId
+    request.cwd = cwds.get(sid)
+    if (request.usage) served.set(sid, request)
+    const own = requests.get(sid)
+    if (own) own.push(request)
+    else requests.set(sid, [request])
   }
-  return sids
+  return requests
 }
 
 // Every session dir asks; read the log once per version of it.
-async function loggedSessionIds(path: string): Promise<Set<string>> {
+async function loggedRequests(path: string): Promise<Map<string, LoggedRequest[]>> {
   const st = await stat(path).catch(() => null)
-  if (!st) return new Set()
+  if (!st) return new Map()
   const key = `${path}:${st.size}:${st.mtimeMs}`
-  if (loggedSessions?.key !== key) loggedSessions = { key, sids: readLoggedSessionIds(path) }
-  return loggedSessions.sids
+  if (readLog?.key !== key) readLog = { key, requests: readLoggedRequests(path) }
+  return readLog.requests
 }
 
-// createParser skips a session dir the log holds; its summary, tools and
-// commands ride on that session's first logged call instead.
+const loggedTokens = ({ usage }: LoggedRequest) => (usage ? usage.prompt + usage.completion : 0)
+
+/// The end of a logged request's key, the same wherever the request is read from.
+const requestKey = ({ sid, ts, loop, failure }: LoggedRequest) => `${sid}:${ts}${failure ? FAILED : `:${loop}`}`
+
+// What a logged request used, priced at its tokens.
+function requestUsage(request: LoggedRequest, model: string) {
+  if (!request.usage) return NO_USAGE
+  const { prompt, cached, completion, reasoning } = request.usage
+  return {
+    inputTokens: prompt - cached,
+    outputTokens: completion - reasoning,
+    cacheCreationInputTokens: 0,
+    cacheReadInputTokens: cached,
+    cachedInputTokens: cached,
+    reasoningTokens: reasoning,
+    costUSD: calculateCost(model, prompt - cached, completion, 0, cached, 0),
+    speed: 'standard' as const,
+  }
+}
+
+// What a session dir says of a session whose requests are only in the log.
 async function readSessionDirInfo(dir: string | undefined) {
   const summary = dir ? await readJson<GrokSummary>(join(dir, 'summary.json')) : null
   const updates = dir ? await readSessionFile(join(dir, 'updates.jsonl')) : null
@@ -523,86 +1143,61 @@ async function readSessionDirInfo(dir: string | undefined) {
   }
 }
 
-function createUnifiedLogParser(source: SessionSource, seenKeys: Set<string>, sessionsDir: string): SessionParser {
+function createUnifiedLogParser(source: SessionSource, sessionsDir: string): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
-      const models = new Map<string, string>()
-      const pidModels = new Map<unknown, string>()
-      const cwds = new Map<string, string>()
       const sessionDirs = new Map((await discoverSessions(sessionsDir)).map(s => [basename(dirname(s.path)), dirname(s.path)]))
-      const dirInfo = new Map<string, Awaited<ReturnType<typeof readSessionDirInfo>>>()
-
-      for await (const line of readSessionLines(source.path)) {
-        let record: UnifiedLogLine
-        try {
-          record = JSON.parse(line) as UnifiedLogLine
-        } catch {
-          continue
-        }
-        const sid = record.sid
-        const ctx = record.ctx
-        if (!isRecord(ctx)) continue
-        // A process announces its model before a session that predates the log
-        // file's first line can name one.
-        if (record.msg === 'model catalog: notifying clients' && typeof ctx['current_model_id'] === 'string') {
-          pidModels.set(record.pid, ctx['current_model_id'])
-          continue
-        }
-        if (typeof sid !== 'string' || !sid) continue
-
-        if (record.msg === 'model changed' && typeof ctx['model'] === 'string') {
-          models.set(sid, ctx['model'])
-          continue
-        }
-        if (record.msg === 'session created' && typeof ctx['cwd'] === 'string') {
-          cwds.set(sid, ctx['cwd'])
-          continue
-        }
-        const usage = inferenceUsage(record)
-        if (!usage) continue
-        const { prompt, cached, completion, reasoning } = usage
-
-        const deduplicationKey = `grok:unified:${sid}:${usage.ts}:${String(ctx['loop_index'] ?? 1)}`
-        if (seenKeys.has(deduplicationKey)) continue
-        seenKeys.add(deduplicationKey)
-
-        let info = dirInfo.get(sid)
-        const first = !info
-        if (!info) {
-          info = await readSessionDirInfo(sessionDirs.get(sid))
-          dirInfo.set(sid, info)
-        }
-        const namedModel = models.get(sid) ?? pidModels.get(record.pid) ?? info.model
-        const model = namedModel ?? 'grok-build'
-        const cwd = cwds.get(sid) ?? info.cwd
-        yield {
-          provider: source.provider,
-          model,
-          inputTokens: prompt - cached,
-          outputTokens: completion - reasoning,
-          cacheCreationInputTokens: 0,
-          cacheReadInputTokens: cached,
-          cachedInputTokens: cached,
-          reasoningTokens: reasoning,
-          webSearchRequests: 0,
-          costUSD: calculateCost(model, prompt - cached, completion, 0, cached, 0),
-          costIsEstimated: namedModel === undefined,
-          tools: first ? info.tools : [],
-          bashCommands: first ? info.bashCommands : [],
-          subagentTypes: first ? info.subagentTypes : [],
-          timestamp: usage.ts,
-          speed: 'standard',
-          deduplicationKey,
-          userMessage: first ? info.userMessage : '',
-          sessionId: sid,
-          project: cwd ? basename(cwd) : source.project,
-          projectPath: cwd,
+      for (const [sid, requests] of await loggedRequests(source.path)) {
+        const info = await readSessionDirInfo(sessionDirs.get(sid))
+        const logged = requests.reduce((sum, request) => sum + request.tools.length, 0)
+        // The session dir lists a session's tools without their calls; it is
+        // kept only when the log has lost some of them.
+        const lost = logged < info.tools.length || logged === 0
+        for (const [index, request] of requests.entries()) {
+          const model = request.model ?? info.model ?? 'grok-build'
+          const cwd = request.cwd ?? info.cwd
+          const tools = lost ? [] : request.tools
+          const errors = tools.filter(tool => tool.step.cause)
+          const editFailed = errors.filter(tool => tool.name === 'Edit').length
+          yield {
+            provider: source.provider,
+            model,
+            ...requestUsage(request, model),
+            webSearchRequests: 0,
+            ...(request.usage ? { costIsEstimated: request.model === undefined && info.model === undefined } : {}),
+            tools: tools.map(tool => tool.name),
+            bashCommands: [],
+            subagentTypes: [],
+            ...(lost && index === 0 ? { tools: info.tools } : {}),
+            ...(index === 0 ? { bashCommands: info.bashCommands, subagentTypes: info.subagentTypes } : {}),
+            ...(tools.length ? { toolSteps: tools.map(tool => tool.step) } : {}),
+            ...(errors.length ? { toolErrors: errors.length } : {}),
+            ...(editFailed ? { editFailed } : {}),
+            timestamp: request.failure ? new Date(request.ts).toISOString() : request.ts,
+            deduplicationKey: `${LOGGED}${requestKey(request)}`,
+            ...(request.turnId ? { turnId: request.turnId } : {}),
+            ...(request.elapsedMs ? { activeDurationMs: request.elapsedMs } : {}),
+            ...(request.interrupted ? { interrupted: true } : {}),
+            ...(request.failure ? { failure: request.failure } : {}),
+            userMessage: index === 0 ? info.userMessage : '',
+            sessionId: sid,
+            project: cwd ? basename(cwd) : source.project,
+            projectPath: cwd,
+            ...(cwd ? { workingDirectory: cwd } : {}),
+          }
         }
       }
     },
   }
 }
 
+function requestFailure(status: unknown): CallFailure {
+  if (status === 402 || status === 429) return 'quota'
+  return status === 503 ? 'unavailable' : 'API error'
+}
+
+// A session dir is read with the log's requests; an agent host's usage record
+// outranks both. recordedElsewhere drops the copies that leaves.
 async function discoverSessions(sessionsDir: string): Promise<SessionSource[]> {
   const sources: SessionSource[] = []
 
@@ -630,7 +1225,7 @@ async function discoverSessions(sessionsDir: string): Promise<SessionSource[]> {
     if (!sessionStat?.isDirectory()) return null
     const summary = await readJson<GrokSummary>(join(sessionPath, 'summary.json'))
     if (!summary) return null
-    const cwd = summary.info?.cwd ?? safeDecode(cwdName)
+    const cwd = typeof summary.info?.cwd === 'string' ? summary.info.cwd : safeDecode(cwdName)
     return { path: join(sessionPath, 'updates.jsonl'), project: basename(cwd), provider: 'grok' } as SessionSource
   })
 
@@ -639,16 +1234,115 @@ async function discoverSessions(sessionsDir: string): Promise<SessionSource[]> {
   return sources
 }
 
+const coveredTime = (key: string) => COVERS.exec(key)?.slice(1).map(Number) as [number, number] | undefined
+const startedAt = (call: CachedCall) => Date.parse(call.timestamp) - (call.deduplicationKey.startsWith(LOGGED) ? call.activeDurationMs ?? 0 : 0)
+
+// The log's copies of what a session dir was read with: the same request, or one
+// made during a turn whose record was split evenly.
+function loggedInSessionDir(files: ReadonlyArray<[string, CachedFile]>): string[] {
+  const twins = new Set<string>()
+  const covered = new Map<string, Array<[number, number]>>()
+  for (const [path, file] of files) {
+    if (basename(path) !== 'updates.jsonl') continue
+    for (const { sessionId, calls } of file.turns) {
+      for (const { deduplicationKey: key } of calls) if (key.startsWith(IN_DIR)) twins.add(`${LOGGED}${key.slice(IN_DIR.length)}`)
+      const time = calls[0]?.deduplicationKey.startsWith(EVEN_SPLIT) && coveredTime(calls[0].deduplicationKey)
+      if (time) covered.set(sessionId, [...covered.get(sessionId) ?? [], time])
+    }
+  }
+  if (twins.size === 0 && covered.size === 0) return []
+  return files.filter(([path]) => basename(path) === 'unified.jsonl').flatMap(([, file]) => file.turns.flatMap(({ sessionId, calls }) => calls
+    .filter(call => twins.has(call.deduplicationKey)
+      || covered.get(sessionId)?.some(([from, to]) => from < to && startedAt(call) >= from && startedAt(call) <= to))
+    .map(call => call.deduplicationKey)))
+}
+
+// A fork's copies of turns another session still holds: the one it was forked from,
+// or one with the same prompt at the same time. Of two copies the older session's counts.
+function copiedByFork(files: ReadonlyArray<[string, CachedFile]>): string[] {
+  const turns = files.flatMap(([, file]) => file.turns)
+  const isCopy = (turn: CachedTurn) => turn.calls[0]?.deduplicationKey.startsWith(COPIED) === true
+  return turns.filter(isCopy).filter(copy => {
+    const key = copy.calls[0]!.deduplicationKey
+    const [from, to] = coveredTime(key)!
+    const forkedFrom = key.slice(COPIED.length).split(':')[1]
+    return turns.some(turn => turn.sessionId !== copy.sessionId
+      && (turn.sessionId === forkedFrom || (copy.userMessage !== '' && turn.userMessage === copy.userMessage))
+      && (!isCopy(turn) || turn.sessionId < copy.sessionId)
+      && turn.calls.some(call => startedAt(call) >= from && startedAt(call) <= to))
+  }).flatMap(copy => copy.calls.map(call => call.deduplicationKey))
+}
+
+// A session can be in all three stores. Its usage record stands for the turns it
+// holds; those a resumed session ran before the record began are only in the log
+// or the session dir. Settled from what is cached, since a record can appear
+// without the log changing.
+function recordedElsewhere(files: ReadonlyArray<[string, CachedFile]>): Set<string> {
+  const recordBegan = new Map<string, number>()
+  for (const [path, file] of files) {
+    if (basename(path) !== 'usage.json') continue
+    const recorded = file.turns.flatMap(turn => turn.calls).filter(call => !call.deduplicationKey.endsWith(FAILED))
+    if (recorded.length === 0) continue
+    // The call's number ends its key, after the turn's.
+    const turnKey = recorded[0]!.deduplicationKey.replace(/\d+$/, '')
+    const calls = recorded.filter(call => call.deduplicationKey.startsWith(turnKey))
+    const [first, last] = calls.reduce(([min, max], call) => [Math.min(min, Date.parse(call.timestamp)), Math.max(max, Date.parse(call.timestamp))], [Infinity, -Infinity])
+    const modelMs = calls.reduce((sum, call) => sum + (call.activeDurationMs ?? 0), 0)
+    // Calls all at one time carry the turn's end, and it began its time in the model
+    // before that. Without either, the turn cannot be told from an earlier one.
+    recordBegan.set(file.turns[0]!.sessionId, first < last ? first : modelMs > 0 ? last - modelMs : -Infinity)
+  }
+  const copies = new Set([...loggedInSessionDir(files), ...copiedByFork(files)])
+  if (recordBegan.size === 0) return copies
+  for (const [path, file] of files) {
+    if (basename(path) === 'usage.json') continue
+    const prompts = new Map<string, { loop: number; keys: string[]; last: number }>()
+    const settle = (sid: string) => {
+      const prompt = prompts.get(sid)
+      if (prompt && !(prompt.last < recordBegan.get(sid)!)) for (const key of prompt.keys) copies.add(key)
+    }
+    for (const turn of file.turns) {
+      if (!recordBegan.has(turn.sessionId)) continue
+      for (const call of turn.calls) {
+        const at = coveredTime(call.deduplicationKey)?.[1] ?? startedAt(call) + (call.activeDurationMs ?? 0)
+        if (call.deduplicationKey.endsWith(FAILED)) {
+          if (at >= recordBegan.get(turn.sessionId)!) copies.add(call.deduplicationKey)
+          continue
+        }
+        // The log numbers a prompt's requests from 1, and the number ends the key.
+        const loop = Number(call.deduplicationKey.split(':').at(-1))
+        const prompt = prompts.get(turn.sessionId)
+        if (prompt && !(loop <= prompt.loop)) {
+          prompt.keys.push(call.deduplicationKey)
+          prompt.last = at
+          if (!Number.isNaN(loop)) prompt.loop = loop
+        } else {
+          settle(turn.sessionId)
+          prompts.set(turn.sessionId, { loop, keys: [call.deduplicationKey], last: at })
+        }
+      }
+    }
+    for (const sid of prompts.keys()) settle(sid)
+  }
+  return copies
+}
+
 export function createGrokProvider(sessionsDir?: string): Provider {
   const dir = sessionsDir ?? defaultSessionsDir()
   const unifiedLogPath = join(dirname(dir), 'logs', 'unified.jsonl')
+  const agentHostDir = agentHostSessionsDir(dir)
+  const isUsageSource = (path: string) => dirname(dirname(path)) === agentHostDir
 
   return {
     name: 'grok',
     displayName: 'Grok Build',
 
     async probeRoots(): Promise<ProbeRoot[]> {
-      return [{ path: dir, label: 'sessions' }, { path: unifiedLogPath, label: 'unified log' }]
+      return [
+        { path: dir, label: 'sessions' },
+        { path: unifiedLogPath, label: 'unified log' },
+        { path: agentHostDir, label: 'agent-host usage' },
+      ]
     },
 
     modelDisplayName(model: string): string {
@@ -657,7 +1351,7 @@ export function createGrokProvider(sessionsDir?: string): Provider {
     },
 
     toolDisplayName(rawTool: string): string {
-      return ownValue(toolNameMap, rawTool) ?? rawTool
+      return grokToolName(rawTool)
     },
 
     async discoverSessions(): Promise<SessionSource[]> {
@@ -665,12 +1359,26 @@ export function createGrokProvider(sessionsDir?: string): Provider {
       if (await stat(unifiedLogPath).catch(() => null)) {
         sources.push({ path: unifiedLogPath, project: 'grok', provider: 'grok' })
       }
+      sources.push(...await discoverUsageSessions(agentHostDir))
       return sources
     },
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
-      if (source.path === unifiedLogPath) return createUnifiedLogParser(source, seenKeys, dir)
+      if (source.path === unifiedLogPath) return createUnifiedLogParser(source, dir)
+      if (isUsageSource(source.path)) return createUsageParser(source, dir)
       return createParser(source, seenKeys, unifiedLogPath)
+    },
+
+    sessionTitle(sourcePath: string): string | undefined {
+      if (sourcePath === unifiedLogPath) return undefined
+      return isUsageSource(sourcePath) ? hostMetaTitle(readHostMeta(dirname(sourcePath))) : grokSummary(dirname(sourcePath)).title
+    },
+
+    copiedCallKeys: recordedElsewhere,
+
+    async sessionView(session, stored) {
+      const { agentHostSessionWhy, readGrokChat, readHostChat } = await import('./agent-host-session-why.js')
+      return agentHostSessionWhy(session, stored, id => readHostChat(join(agentHostDir, id)) ?? readGrokChat(grokSessionDir(dir, id)))
     },
   }
 }

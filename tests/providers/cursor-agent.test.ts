@@ -383,7 +383,7 @@ describe('cursor-agent provider', () => {
     const calls = await collectCalls(provider, source)
 
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.tools).toEqual(['cursor:read'])
+    expect(calls[0]!.tools).toEqual(['Read'])
     expect(calls[0]!.outputTokens).toBe(
       estimateTokensFromChars(('ok\n' + JSON.stringify(toolInput)).trim().length),
     )
@@ -554,7 +554,7 @@ skipUnlessSqlite('cursor-agent store.db sessions', () => {
     expect(calls[1]!.inputTokens).toBe(0)
     expect(calls[0]!.outputTokens).toBe(estimateTokensFromChars(JSON.stringify({ command: 'npm run build' }).length))
     expect(calls[0]!.reasoningTokens).toBe(estimateTokensFromChars('Looking at the build.'.length))
-    expect(calls[0]!.tools).toEqual(['cursor:shell'])
+    expect(calls[0]!.tools).toEqual(['Bash'])
     expect(calls.every(c => c.model === CURSOR_AGENT_DEFAULT_MODEL)).toBe(true)
     expect(calls.every(c => c.timestamp === '2026-09-03T13:52:00.000Z')).toBe(true)
     expect(calls.every(c => c.costIsEstimated && c.sessionId === STORE_AGENT_ID && c.project === 'app')).toBe(true)

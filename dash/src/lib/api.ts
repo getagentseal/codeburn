@@ -240,7 +240,7 @@ export async function pairDevice(d: DiscoveredDevice): Promise<{ ok: boolean; na
   return res.json() as Promise<{ ok: boolean; name?: string; error?: string }>
 }
 
-export type ContextProvider = 'claude' | 'codex'
+export type ContextProvider = 'claude' | 'codex' | 'grok'
 
 export type ContextSessionInfo = {
   provider: ContextProvider
@@ -276,7 +276,7 @@ export type ContextSnapshot = {
   system: BlockStat
 }
 
-export type ContextRow = { depth: number; label: string; count: number; tokens: number; bold?: boolean }
+export type ContextRow = { depth: number; label: string; count: number | null; tokens: number; bold?: boolean }
 
 export type ContextTree = {
   session: { sessionId: string; project: string; mtimeMs: number; sizeBytes: number }
@@ -287,6 +287,8 @@ export type ContextTree = {
   full: ContextSnapshot
   effectiveRows: ContextRow[]
   fullRows: ContextRow[]
+  /** Set when the exact context is the tool's own count: what it is made of, or empty when only the total is kept. */
+  partRows: ContextRow[] | null
 }
 
 export async function fetchContextSessions(provider: ContextProvider): Promise<ContextSessionInfo[]> {

@@ -747,6 +747,8 @@ export type SessionRow = {
   // The Claude account active when the session started; only when the period
   // holds two or more.
   identity?: { hash: string; label: string }
+  /** `--why` can lay this session out, for a provider that also has sessions it cannot. */
+  hasView?: boolean
 }
 
 // ————— src/session-contributions.ts (drill-through, `sessions --contributions`) —————
@@ -831,6 +833,10 @@ export type WhyTurn = {
   wallMs: number
   steps: WhyStep[]
   compactions?: string[]
+  /** The mode the prompt ran in (Grok Build), unless the normal one. */
+  mode?: string
+  /** How often the prompt was run (Grok Build), when more than once. */
+  attempts?: number
   truncatedSteps?: number
 }
 type WhyBase = { id: string; turn?: number; step?: number; usd: number | null; share: number | null }
@@ -840,7 +846,7 @@ export type WhyFinding = WhyBase & (
   | { kind: 'coordination'; calls: number; toolCalls: number; model: string; parts: WhyParts; alt: WhyAlt | null }
   | { kind: 'reread'; calls: number; avgTokens: number }
   | { kind: 'failed'; tool: string; label: string; description: string; error: WhyError; userStopped: boolean; afterCalls: number | null }
-  | { kind: 'carry'; estimate: true; source: 'tool' | 'paste'; tool: string; label: string; chars: number; tokens: number; calls: number; writeUsd: number; readUsd: number }
+  | { kind: 'carry'; estimate: true; source: 'tool' | 'paste'; tool: string; label: string; chars: number; tokens: number; calls: number; asInput?: true; writeUsd: number; readUsd: number }
   | { kind: 'prefix'; estimate: true; tokens: number; cached: number; uncached: number; writeUsd: number; readUsd: number; laterCalls: number; readCalls: number }
   | { kind: 'idle'; timeMs: number; endedBy: 'prompt' | 'tool' | 'message' | 'helper' }
   | { kind: 'slowCall'; timeMs: number; model: string; outputTokens: number }
@@ -872,6 +878,10 @@ export type SessionWhy = {
   rules: WhyRules
   detailsOmitted: boolean
   prWork?: WhyPrWork
+  /** What fills the context at the last call (Grok Build), as the tool counts it. */
+  context?: { used: number; window: number | null; parts: Array<{ id: string; label: string; tokens: number }> }
+  /** The goal set in the chat (Grok Build). */
+  goal?: { objective: string; status: string; activeMs: number; continuations: number }
 }
 export type WhyPrWork = {
   opened: Array<{ url: string; at: string; head: string | null; followUpRounds: number | null; followUpPushes: number }>

@@ -39,6 +39,8 @@ Per `<provider>:<conversationId>:<turnIndex>` (`cursor-agent.ts:379`).
 - Every assistant message counts as a turn: agentic loops emit dozens of assistant messages per user message, and each carries the last user message forward. Tool_use inputs are serialized into the output text; input tokens use the full user text, billed once on the first assistant message after it, while the displayed message stays truncated at 500 chars.
 - The text parser is regex-driven and brittle. It is easier to fix a Composer 2 (JSONL) bug than a legacy (text) bug.
 
+- Tools carry their shared names (`Shell` is `Bash`, `StrReplace` is `Edit`), with shell commands, files and helper types from their arguments (`src/providers/cursor-tools.ts`). `store.db` also records which tools failed; transcripts do not.
+
 ## Exact or estimated
 
 - **Exact (billed sync).** Cursor's usage export (see [cursor.md](cursor.md)) includes Agent CLI requests: the CLI signs in to the same account and bills it. The export has no field that tells CLI from IDE, so inside synced or imported coverage local `cursor-agent` calls are dropped and the billed rows show under `cursor` (project `Cursor (imported)`). Expect far fewer calls there: Cursor bills one row per request, while the transcript holds one turn per assistant message (3 billed rows against 101 local turns on a real run).

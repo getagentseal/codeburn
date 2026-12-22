@@ -4,6 +4,7 @@ import { flatString } from './content-utils.js'
 import { ESTIMATED_COST_LEGEND, isEstimatedCost, markEstimated } from './format.js'
 import { modelRowKey } from './models.js'
 import { maxOf } from './math-utils.js'
+import { isHostCall } from './providers/agent-host-session.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPr, namedPrNumber, prNumbersIn, pushes, readPrNumbers, readsCode, reviewVerdict, roundStarts, type NamedPr } from './pr-signals.js'
 import { costBasisShares, inferSessionProvider, sessionBillableOutputTokens, type CostBasisShares } from './session-output.js'
 import { CATEGORY_LABELS } from './types.js'
@@ -45,6 +46,8 @@ export type SessionRow = {
   /// appear, `Partially recorded` when some calls recorded none. Absent when
   /// no call recorded a level (older logs, other providers, source-dead days).
   effort?: string
+  /// `--why` can lay this session out, for a provider that also has sessions it cannot.
+  hasView?: true
 }
 
 const EFFORT_LABELS: Record<string, string> = {
@@ -125,6 +128,7 @@ export function aggregateSessions(projects: ProjectSummary[]): SessionRow[] {
     costBasis: costBasisShares(session.turns.flatMap(turn => turn.assistantCalls)),
     ...(session.retained ? { retained: session.retained } : {}),
     ...(session.identity ? { identity: session.identity } : {}),
+    ...(session.turns.some(turn => turn.assistantCalls.some(isHostCall)) ? { hasView: true as const } : {}),
     ...((() => { const effort = sessionEffortLabel(session.turns.flatMap(turn => turn.assistantCalls)); return effort ? { effort } : {} })()),
   })))
 }
