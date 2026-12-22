@@ -35,6 +35,8 @@ beforeEach(async () => {
   mkdirSync(HOME, { recursive: true })
   process.env['HOME'] = HOME
   process.env['USERPROFILE'] = HOME
+  process.env['XDG_CONFIG_HOME'] = join(HOME, '.config')
+  process.env['APPDATA'] = join(HOME, 'AppData', 'Roaming')
   process.env['GROK_HOME'] = join(HOME, '.grok')
   process.env['CODEBURN_CACHE_DIR'] = join(ROOT, 'cache')
   await loadPricing()
