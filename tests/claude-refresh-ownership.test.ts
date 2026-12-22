@@ -150,6 +150,27 @@ describe.each(VARIANTS)('a message two files hold counts once ($older older, $ne
     expect(calls(await load(WIDE))).toEqual([...july, 'x=10'])
   })
 
+  it('when the older one cannot be parsed any more after it grew', async () => {
+    const broken = (id: string, timestamp: string) => row({
+      type: 'assistant', timestamp,
+      message: { id, type: 'message', role: 'assistant', model: SONNET, content: [{ type: 'tool_use', id: 't' }], usage: { input_tokens: 1, output_tokens: 1 } },
+    })
+    await write(older, ...START, prompt('2026-05-01T10:30:00Z', 'two'), reply('m2', '2026-05-01T10:30:01Z'))
+    await load()
+    await append(older, broken('z', '2026-05-01T11:00:01Z'))
+    await write(newer, ...START, prompt('2026-05-01T11:30:00Z', 'fork'), reply('f1', '2026-05-01T11:30:01Z'))
+    expect(calls(await load())).toEqual(['f1=10', 'm1=10', 'm2=10'])
+    await append(older, reply('m2', '2026-05-01T10:30:02Z', 40))
+    expect(calls(await load())).toEqual(['f1=10', 'm1=10', 'm2=10'])
+  })
+
+  it('and usage only the older one has stays when the fork holds all its messages', async () => {
+    const as = (sessionId: string, rows: string[]) => rows.map(r => JSON.stringify({ ...JSON.parse(r), sessionId }) + '\n')
+    await write(older, ...as(older, START), savedTotal(older, { [SONNET]: [100, 10], [HAIKU]: [900, 9] }))
+    await write(newer, ...as(newer, START), prompt('2026-05-01T11:30:00Z', 'fork'), reply('f1', '2026-05-01T11:30:01Z'))
+    expect(calls(await load())).toEqual([expect.stringMatching(/^claude-background:.*=9$/), 'f1=10', 'm1=10'])
+  })
+
   it('when the older one is outside the range and only its saved entry is left', async () => {
     await write(older, ...X, prLink('2026-05-01T10:00:02Z', 3))
     await load(WIDE)

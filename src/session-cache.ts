@@ -169,8 +169,8 @@ export type CachedFile = {
   // fingerprint. Cached so we don't re-read + re-throw it on every refresh; it
   // is re-parsed when the file changes (fingerprint differs) and, for provider
   // sources, once a day after `failedAt`, so a repair that keeps size and
-  // mtime is still picked up. Carries no turns, except for a durable
-  // provider, whose earlier turns stay. (issue #441 follow-up)
+  // mtime is still picked up. Carries no turns, except for a durable provider
+  // or a Claude file that grew, whose earlier turns stay. (issue #441 follow-up)
   failed?: boolean
   failedAt?: string
   // Network sources: consecutive refreshes whose fetch failed retryably. At
