@@ -17,6 +17,7 @@ import {
   computeEnvFingerprint,
   emptyCache,
   fingerprintFile,
+  fingerprintFromSourceVersion,
   loadCache,
   mergeCallByDedupKey,
   reconcileFile,
@@ -592,6 +593,31 @@ describe('fingerprintFile', () => {
     const fp = await fingerprintFile(filePath)
     expect(fp).not.toBeNull()
     expect(fp!.sizeBytes).toBe('jsonl-data'.length)
+  })
+})
+
+// ── fingerprintFromSourceVersion ───────────────────────────────────────
+
+describe('fingerprintFromSourceVersion', () => {
+  it('is stable for the same row version', () => {
+    const version = 1_700_000_500_000
+    expect(fingerprintFromSourceVersion(version)).toEqual(fingerprintFromSourceVersion(version))
+    expect(
+      reconcileFile(fingerprintFromSourceVersion(version), { fingerprint: fingerprintFromSourceVersion(version) }),
+    ).toEqual({ action: 'unchanged' })
+  })
+
+  it('changes when the row version moves', () => {
+    expect(
+      reconcileFile(
+        fingerprintFromSourceVersion(1_700_000_600_000),
+        { fingerprint: fingerprintFromSourceVersion(1_700_000_500_000) },
+      ),
+    ).toEqual({ action: 'modified' })
+  })
+
+  it('uses the row clock as mtimeMs so the date floor can skip old sessions', () => {
+    expect(fingerprintFromSourceVersion(1_700_000_500_000).mtimeMs).toBe(1_700_000_500_000)
   })
 })
 
