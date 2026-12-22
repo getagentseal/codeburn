@@ -51,6 +51,8 @@ export type Current = {
   topActivities: Array<{ name: string; cost: number; turns: number; oneShotRate: number | null }>
   topModels: Array<{ name: string; cost: number; calls: number; savingsUSD: number }>
   providers: Record<string, number>
+  // The same tools with the id `provider=` takes. Absent on older payloads.
+  providerDetails?: Array<{ id: string; label: string; cost: number }>
   topProjects: Array<{ name: string; cost: number; sessions: number; avgCostPerSession?: number; sessionCountBasis?: 'identity' | 'partial' }>
   tools: Array<{ name: string; calls: number }>
   subagents: Array<{ name: string; calls: number; cost: number }>
@@ -150,6 +152,7 @@ function normalizePayload(p?: Payload): Payload | undefined {
       topActivities: c.topActivities ?? [],
       topModels: c.topModels ?? [],
       providers: c.providers ?? {},
+      providerDetails: c.providerDetails,
       topProjects: c.topProjects ?? [],
       tools: c.tools ?? [],
       subagents: c.subagents ?? [],
