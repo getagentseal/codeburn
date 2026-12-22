@@ -1,3 +1,7 @@
+import { spawn } from 'node:child_process'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMenubarSettler, SERVE_PROGRESSIVE_ENV } from '../src/serve.js'
 
@@ -42,4 +46,26 @@ describe('settling the full-answer menubar child', () => {
     settle(poll)
     expect(schedule).toHaveBeenCalledOnce()
   })
+
+  it('starts one clean-up from the real server, however many answers ask for it', async () => {
+    const child = spawn(process.execPath, ['--import', 'tsx', join(__dirname, 'fixtures', 'serve-menubar-settle.ts')], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      env: { ...process.env, [SERVE_PROGRESSIVE_ENV]: '' },
+    })
+    try {
+      const timersSeen: number[] = []
+      for await (const line of createInterface({ input: child.stdout })) {
+        const message = JSON.parse(line) as { id?: number; output?: string }
+        if (message.output !== undefined) timersSeen.push(Number(message.output))
+        else if (!line.includes('"ready"')) continue
+        const period = ['today', 'week', 'month'][timersSeen.length]
+        if (!period) break
+        child.stdin.write(JSON.stringify({ id: timersSeen.length + 1, args: ['status', '--format', 'menubar-json', '--period', period] }) + '\n')
+      }
+      // Each answer counts the timers started before it.
+      expect(timersSeen).toEqual([0, 1, 1])
+    } finally {
+      child.kill('SIGKILL')
+    }
+  }, 30_000)
 })
