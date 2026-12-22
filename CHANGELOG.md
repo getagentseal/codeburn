@@ -10,6 +10,7 @@
 - **Older Cursor chats and Grok sessions show more of what they did**: shell commands, files, helpers and failed tools for Cursor and Cursor Agent, and tools, speed and failed requests from Grok's log. Cursor Agent tools take the common names (`cursor:shell` is `Bash`). Cost and tokens are unchanged.
 
 ### Fixed
+- **Claude tokens are no longer lost when Claude Code writes an empty copy of a message.** At auto-compact it can write the last message again with its usage set to zero, and depending on the order CodeBurn read the two it could keep the copy and drop the real one, in one case about 296,000 tokens. The copy is now ignored, in reports and in `codeburn guard`. The first start after updating reads Claude sessions again. Thanks @viditjain25 and @umleshyadav.
 - **The web dashboard's tool filter works for tools whose name has a space**, such as Grok Build and Kimi Code. Picking one jumped back to all tools.
 - **A report no longer comes up short when another CodeBurn process saves at the same moment.** A load caught between the new save and the removal of the files it replaced read the tools just saved as empty, so a run that only shows stored data listed too few sessions, with the notice that some sources could not be refreshed. The load now sees that a newer save landed and reads again.
 

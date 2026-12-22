@@ -507,7 +507,13 @@ import type { DateRange, ProjectSummary } from './types.js'
 // agent host's store, where a build before this saw none. cursor gets no entry:
 // its calls fall only by the Grok CLI's rows on a synced bill, and a day a bill
 // covers whole is re-derived anyway; one it covers in part keeps those rows.
-export const DAILY_CACHE_VERSION = 105
+// v106: the copy of a Claude message written at auto-compact without its usage no
+// longer replaces the message, so a day's tokens and cost can rise. A copy whose
+// message is in no transcript was a call and is not one now. claude gets no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts, so
+// a day re-derived regardless could fall to the few still on disk. A settled day
+// that would lose such a call therefore keeps its old figures.
+export const DAILY_CACHE_VERSION = 106
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
