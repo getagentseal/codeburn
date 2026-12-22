@@ -507,10 +507,22 @@ import type { DateRange, ProjectSummary } from './types.js'
 // agent host's store, where a build before this saw none. cursor gets no entry:
 // its calls fall only by the Grok CLI's rows on a synced bill, and a day a bill
 // covers whole is re-derived anyway; one it covers in part keeps those rows.
-// v106: settled days pick up Pi `usage` entries (cache warming, extension
-// spend) and sessions kept in a custom Pi session folder (#1987). Calls only
-// rise, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 106
+// v106: the copy of a Claude message written at auto-compact without its usage no
+// longer replaces the message, so a day's tokens and cost can rise. A copy whose
+// message is in no transcript was a call and is not one now. claude gets no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts, so
+// a day re-derived regardless could fall to the few still on disk. A settled day
+// that would lose such a call therefore keeps its old figures.
+// v107: a Kimi Code usage record whose alias no llm.request names takes its
+// model from the kimi-code/<id> alias, and the bare k3.1-pro ids price. Calls
+// on such wires were saved as `kimicode-unknown` at $0, so a settled day
+// holding them understates its Kimi Code cost; the day is re-derived. Only the
+// model row, the cost and the estimated share move; call counts are unchanged,
+// so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v108: settled days pick up Pi cache warming and sessions kept in a custom Pi
+// session folder (#1987). Calls only rise, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 108
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
