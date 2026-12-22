@@ -91,6 +91,23 @@ describe('Claude background calls', () => {
     expect(session.totalCostUSD).toBeCloseTo(priced(OPUS, FIRST), 10)
   })
 
+  it('adds nothing when the total may include a message only another session holds in full', async () => {
+    const real = { in: 120, out: 480, read: 294_000, write: 300, write1h: 300 }
+    const total = saved({ [OPUS]: { in: 220, out: 530, read: 295_000, write: 500, write1h: 500 } })
+    for (const other of ['00000000-0000-4000-8000-000000000000', OTHER]) {
+      for (const copyOf of [SID, other]) {
+        const copy = JSON.parse(reply('mx', '2026-12-01T09:59:05.000Z', OPUS, {}, { sessionId: copyOf }))
+        copy.message.usage.cache_creation.ephemeral_1h_input_tokens = 300
+        await write([JSON.stringify(copy), ...oneReply, total])
+        await write([user('2026-12-01T09:59:00.000Z', 'start', other), reply('mx', '2026-12-01T09:59:05.000Z', OPUS, real, { sessionId: other })], join(projectDir, `${other}.jsonl`))
+        const projects = await parse()
+        expect(background(projects)).toBe(0)
+        expect(projects.reduce((sum, p) => sum + p.totalCostUSD, 0)).toBeCloseTo(priced(OPUS, real) + priced(OPUS, FIRST), 10)
+        await rm(join(projectDir, `${other}.jsonl`))
+      }
+    }
+  })
+
   it('adds nothing for a message a subagent file holds and the session holds only an empty copy of', async () => {
     const real = { in: 120, out: 480, read: 294_000, write: 300, write1h: 300 }
     const copy = JSON.parse(reply('mx', '2026-12-01T09:59:05.000Z', OPUS, {}))

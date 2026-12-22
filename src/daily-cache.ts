@@ -511,7 +511,8 @@ import type { DateRange, ProjectSummary } from './types.js'
 // longer replaces the message, so a day's tokens and cost can rise. A copy whose
 // message is in no transcript was a call and is not one now. claude gets no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts, so
-// a day re-derived regardless could fall to the few still on disk.
+// a day re-derived regardless could fall to the few still on disk. A settled day
+// that would lose such a call therefore keeps its old figures.
 export const DAILY_CACHE_VERSION = 106
 const MIN_SUPPORTED_VERSION = 28
 

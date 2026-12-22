@@ -68,7 +68,9 @@ export type GuardCache = {
 // caches never folded tool calls, so they must cold-reparse.
 // v5: failedCommands counts consecutive failures, not every failure in the
 // session; a live v4 count would deny a command that failed long ago.
-export const GUARD_CACHE_VERSION = 5
+// v6: the empty copy auto-compact can write no longer replaces a message's cost;
+// a v5 cache can hold the lower cost.
+export const GUARD_CACHE_VERSION = 6
 
 export const RECENT_CALLS = 16
 // Results land right after their call, so a deny mark older than this is stale.
