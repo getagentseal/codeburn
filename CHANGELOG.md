@@ -11,6 +11,7 @@
 
 ### Fixed
 - **The web dashboard's tool filter works for tools whose name has a space**, such as Grok Build and Kimi Code. Picking one jumped back to all tools.
+- **A report no longer comes up short when another CodeBurn process saves at the same moment.** A load caught between the new save and the removal of the files it replaced read the tools just saved as empty, so a run that only shows stored data listed too few sessions, with the notice that some sources could not be refreshed. The load now sees that a newer save landed and reads again.
 
 ## 0.9.29 - 2026-12-14
 
