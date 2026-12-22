@@ -18,8 +18,9 @@
 //       the changelog documents totals rising, but that is a property of real
 //       Grok sessions, and the direction here would only reflect how the
 //       generator happened to size its synthetic context curve against its
-//       synthetic usage records. Both sides must still count the same SESSIONS,
-//       which is the part the corpus can honestly establish.
+//       synthetic usage records. The published CLI made one call per session;
+//       a call is now one recorded model call, so the count is asserted against
+//       the corpus: 3 sessions of 5 turns with one model call each.
 //   dsh     did not exist in the published CLI. Reported; required to be absent
 //       in the baseline and present after the upgrade.
 //   codex   PRICING changed by design in #1075: reasoning tokens are billed
@@ -32,7 +33,7 @@
 //       cost — and the delta is reported instead. Drop it from this list once a
 //       published CLI carries the fix.
 const EXACT = ['claude', 'codex', 'gemini', 'kiro', 'cursor']
-const CHANGED_BY_DESIGN = ['grok']
+const CHANGED_BY_DESIGN = { grok: { calls: 15 } }
 const COST_CHANGED_BY_DESIGN = ['codex']
 // #1830 f846b630: OTel input_tokens is cache-inclusive, so cache reads are now
 // carved out of inputTokens instead of being billed twice. inputTokens and cost
@@ -105,10 +106,11 @@ for (const name of providers) {
   } else if (!b || !u) {
     failures.push(`${name}: present in ${b ? 'baseline' : 'upgraded'} only`)
     verdict = 'MISSING'
-  } else if (CHANGED_BY_DESIGN.includes(name)) {
+  } else if (CHANGED_BY_DESIGN[name]) {
     const bt = TOKEN_FIELDS.reduce((s, f) => s + b[f], 0)
     const ut = TOKEN_FIELDS.reduce((s, f) => s + u[f], 0)
-    if (b.calls !== u.calls) failures.push(`${name}: usage accounting changed in #1015, but the session/call COUNT should not have: ${b.calls} != ${u.calls}`)
+    const { calls } = CHANGED_BY_DESIGN[name]
+    if (u.calls !== calls) failures.push(`${name}: ${u.calls} calls, but the corpus records ${calls} model calls`)
     verdict = 'changed by design'
     notes.push(`${name}: tokens ${bt} -> ${ut}, cost ${fmt(b.cost)} -> ${fmt(u.cost)} (#1015, expected; magnitude here is a property of the fixture, not evidence)`)
   } else {
