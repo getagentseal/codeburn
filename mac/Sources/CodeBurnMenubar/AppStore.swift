@@ -1090,39 +1090,40 @@ final class AppStore {
             days: key.days,
             claudeConfigSourceId: key.claudeConfigSourceId
         )
-        let providerArg = key.provider.cliArg(listedIn: cache[allKey]?.payload.current.providerDetails ?? [])
-        let fresh = try await DataClient.fetch(
-            period: key.period,
-            day: key.day,
-            days: key.days,
-            provider: key.provider,
-            providerArg: providerArg,
-            includeOptimize: includeOptimize,
-            scope: key.scope,
-            claudeConfigSourceId: key.claudeConfigSourceId,
-            qualityOfService: qualityOfService
-        )
+        func listedArg() -> String {
+            key.provider.cliArg(listedIn: cache[allKey]?.payload.current.providerDetails ?? [])
+        }
+        func fetch(_ providerArg: String, bypassResident: Bool = false) async throws -> MenubarPayload {
+            try await DataClient.fetch(
+                period: key.period,
+                day: key.day,
+                days: key.days,
+                provider: key.provider,
+                providerArg: providerArg,
+                includeOptimize: includeOptimize,
+                scope: key.scope,
+                claudeConfigSourceId: key.claudeConfigSourceId,
+                bypassResident: bypassResident,
+                qualityOfService: qualityOfService
+            )
+        }
+        var providerArg = listedArg()
+        var fresh = try await fetch(providerArg)
         // The all-provider slice is the evidence providerPayloadContradictsAll
         // reads. It is awaited HERE, after this fetch has already run, so the
         // two parses overlap and only the ACCEPTANCE is ordered. Waiting for it
         // before starting cost a full serialized parse on every tab click.
         await acceptAfter?()
+        // With an older CLI, that slice also says which part to ask for.
+        if key.scope == .local, listedArg() != providerArg {
+            providerArg = listedArg()
+            fresh = try await fetch(providerArg)
+        }
         guard providerPayloadContradictsAll(fresh, for: key) else { return (fresh, false) }
 
         NSLog("CodeBurn: resident %@ payload contradicted its all-provider slice; verifying with a one-shot parse",
               key.provider.rawValue)
-        let verified = try await DataClient.fetch(
-            period: key.period,
-            day: key.day,
-            days: key.days,
-            provider: key.provider,
-            providerArg: providerArg,
-            includeOptimize: includeOptimize,
-            scope: key.scope,
-            claudeConfigSourceId: key.claudeConfigSourceId,
-            bypassResident: true,
-            qualityOfService: qualityOfService
-        )
+        let verified = try await fetch(providerArg, bypassResident: true)
         // A second contradiction is not an error to show the user. The one-shot
         // parse bypassed the resident child, so this IS what the CLI reports for
         // this provider right now; throwing here replaced a real number with an

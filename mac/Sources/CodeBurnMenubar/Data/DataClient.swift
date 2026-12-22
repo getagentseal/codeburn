@@ -52,7 +52,7 @@ struct DataClient {
     /// are only observable when two REAL fetches overlap, which needs a fetch
     /// whose completion the test controls rather than a spawned CLI.
     @MainActor
-    static var fetchHookForTesting: (@Sendable (ProviderFilter, Bool) async throws -> MenubarPayload)?
+    static var fetchHookForTesting: (@Sendable (ProviderFilter, String, Bool) async throws -> MenubarPayload)?
 #endif
 
     static func fetch(period: Period,
@@ -67,7 +67,7 @@ struct DataClient {
                       qualityOfService: QualityOfService = .userInitiated) async throws -> MenubarPayload {
 #if DEBUG
         if let hook = await MainActor.run(body: { fetchHookForTesting }) {
-            return try await hook(provider, bypassResident)
+            return try await hook(provider, providerArg ?? provider.cliArg, bypassResident)
         }
 #endif
         let subcommand = statusSubcommand(

@@ -87,10 +87,12 @@ const CURRENCIES = [
   { code: 'CNY', symbol: '¥' },
 ];
 
+const CURSOR_PATHS = ['.config/Cursor/User/globalStorage/state.vscdb', '.cursor/projects'];
+
 const PROVIDER_PATHS = {
   claude: '.claude/projects',
   codex: '.codex/sessions',
-  cursor: ['.grok/sessions', '.grok/agent-host-daemon', '.config/Cursor/User/globalStorage/state.vscdb', '.cursor/projects'],
+  cursor: ['.grok/sessions', '.grok/agent-host-daemon', ...CURSOR_PATHS],
   copilot: '.copilot/session-state',
   devin: '.local/share/devin/cli',
   kimi: '.kimi/sessions',
@@ -645,7 +647,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
     footer.add_child(refreshBtn);
 
     const reportBtn = new St.Button({ label: 'Full Report', style_class: 'codeburn-footer-btn codeburn-footer-cta', can_focus: true, x_expand: true });
-    reportBtn.connect('clicked', () => this._spawnTerminal(['codeburn', 'report', '--period', this._period, '--provider', this._provider]));
+    reportBtn.connect('clicked', () => this._spawnTerminal(['codeburn', 'report', '--period', this._period, '--provider', this._cliProvider()]));
     footer.add_child(reportBtn);
 
     const prefsBtn = new St.Button({ label: '⚙', style_class: 'codeburn-footer-btn codeburn-prefs-btn', can_focus: true });
@@ -725,6 +727,14 @@ class CodeBurnIndicator extends PanelMenu.Button {
     return out;
   }
 
+  // A CLI from before the rename answers `cursor` without what the `grok`
+  // command line used. A current one gives all of Grok Build for either.
+  _cliProvider() {
+    if (this._provider !== 'cursor') return this._provider;
+    const home = GLib.get_home_dir();
+    return CURSOR_PATHS.some(path => Gio.File.new_for_path(`${home}/${path}`).query_exists(null)) ? 'cursor' : 'grok';
+  }
+
   // -- Refresh loop --
 
   _startRefreshLoop() {
@@ -775,7 +785,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
     }
 
     try {
-      const payload = await this._dataClient.fetch(this._period, this._provider, this._scope);
+      const payload = await this._dataClient.fetch(this._period, this._cliProvider(), this._scope);
       this._inFlightKeys.delete(key);
       if (this._destroyed || gen !== this._refreshGen) return;
       this._payloadCache.set(key, { payload, fetchedAt: Date.now() });
