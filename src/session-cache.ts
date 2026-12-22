@@ -697,8 +697,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // costUSD: undefined, so they must re-parse once.
   // fork-dedup-v1 (#1986): a fork no longer counts the history it copied from
   // its parent, so cached forks hold calls that must leave.
-  // usage-entry-v1 (#1987): counts Pi `usage` entries (cache warming,
-  // extension spend), so cached sessions must re-parse to gain them.
+  // usage-entry-v1 (#1987): counts Pi's cache warming (`usage` entries), so
+  // cached sessions must re-parse to gain it.
   pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1-usage-entry-v1',
   // project-group-by-abs-v1: shared Pi/OMP serve grouping uses abs identity.
   // model-usage-v1: counts OMP side calls (`model_usage` entries: find, judge,

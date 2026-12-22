@@ -8,7 +8,7 @@ Pi agent CLI.
 
 ## Where it reads from
 
-`<agentDir>/sessions/<cwd folder>/`, where `agentDir` is `PI_CODING_AGENT_DIR` (default `~/.pi/agent`). When Pi is set to keep sessions in a custom folder, through `PI_CODING_AGENT_SESSION_DIR` or else the `sessionDir` setting in `<agentDir>/settings.json`, the session files sit directly in that folder; it is read as well, and a file both scans find is listed once (`piSessionRoots`, issue #1987). A leading `~` is expanded; a relative value is skipped, because Pi resolves it from its own working directory. `--session-dir` and a project's `.pi/settings.json` are not read.
+`<agentDir>/sessions/<cwd folder>/`, where `agentDir` is `~/.pi/agent` and, when set, also `PI_CODING_AGENT_DIR`. When Pi is set to keep sessions in a custom folder, through `PI_CODING_AGENT_SESSION_DIR` or else the `sessionDir` setting in `<agentDir>/settings.json`, the session files sit directly in that folder; it is read as well, and a file both scans find is listed once (`piSessionRoots`, issue #1987), also when a symlink or another letter case leads to it. A leading `~` is expanded; a relative value is skipped, because Pi resolves it from its own working directory. `--session-dir` and a project's `.pi/settings.json` are not read. OMP honours the same two variables: files inside `~/.omp/agent/sessions/` are left to the OMP provider, and OMP sessions in any other folder they name show as Pi.
 
 ## Storage format
 
@@ -26,7 +26,7 @@ Forked or branched sessions (and OMP clones) are a new file whose `session` head
 
 ## Quirks
 
-- `usage` entries (Pi 1.8.0+: cache warming, and spend extensions record with `pi.appendUsage()`) count as their own calls, like OMP's `model_usage` entries: the reported `cost.total` when nonzero, else priced from tokens, with the tool column `pi:<kind>` (`pi:usage` without a kind). A pure cache write counts too. The `usage` field on `compaction` and `branch_summary` entries is not counted, because those entries do not name the model that produced the summary.
+- Cache warming (Pi 1.8.0+), written as `usage` entries of kind `cache_warm`, counts as its own calls, like OMP's `model_usage` entries: the reported `cost.total` when nonzero, else priced from tokens, with the tool column `pi:cache_warm`. A pure cache write counts too. `usage` entries of any other kind are not counted: extensions record them with `pi.appendUsage()`, often for a subagent whose own session is saved and counted as well, and the entry does not say whether it is. The `usage` field on `compaction` and `branch_summary` entries is not counted either, because those entries do not name the model that produced the summary.
 
 - Undefined token fields in `message.usage` are coerced to `0` (`pi.ts:156-159`); never `undefined`.
 - The provider name is taken from `source.provider` (`pi.ts:182`), not hard-coded. This matters because `pi.ts` is the parser for **both** Pi and OMP; see [`omp.md`](omp.md).

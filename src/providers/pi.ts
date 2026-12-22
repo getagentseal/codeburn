@@ -60,8 +60,8 @@ type PiEntry = {
   // Session header of a forked or branched session (Pi) or a clone (OMP).
   parentSession?: string
   model?: string
-  // `model_usage` entries (OMP side calls) and `usage` entries (Pi) carry
-  // these at the top level.
+  // `model_usage` entries (OMP side calls) and `usage` entries (Pi cache
+  // warming) carry these at the top level.
   provider?: string
   purpose?: string
   kind?: string
@@ -99,12 +99,12 @@ type PiEntry = {
 // The tool column carries the purpose, such as `find`, so a report can split
 // decision spend from chat spend.
 //
-// Pi (1.8.0+) logs the same kind of spend as `usage` entries: cache warming
-// (`kind: "cache_warm"`) and whatever extensions record with
-// `pi.appendUsage()`, such as a subagent. Each is model-attributed usage that
-// no assistant message carries, so it too counts as its own call, with the
-// tool column `<provider>:<kind>`. Pi names the model as its assistant
-// messages do, so the bare model id is kept and both group under one model.
+// Pi (1.8.0+) logs cache warming as `usage` entries of kind `cache_warm`. The
+// bare model id is kept, as on Pi's assistant messages, so both group under one
+// model. Entries of any other kind are what extensions record with
+// `pi.appendUsage()`, such as a subagent's spend. They are left out: extensions
+// also save subagents as sessions of their own, which count already, and an
+// entry does not say whether that session exists.
 function modelUsageCall(entry: PiEntry, source: SessionSource, sessionId: string, lineIdx: number,
                         sessionTimestamp: string, seenKeys: Set<string>): ParsedProviderCall | null {
   const usage = entry.usage
@@ -125,9 +125,8 @@ function modelUsageCall(entry: PiEntry, source: SessionSource, sessionId: string
   if (seenKeys.has(dedupKey)) return null
   seenKeys.add(dedupKey)
   const reported = usage.cost?.total
-  const costUSD = typeof reported === 'number' && Number.isFinite(reported) && reported !== 0
-    ? reported
-    : calculateCost(model, input, output, cacheWrite, cacheRead, 0)
+  const isReported = typeof reported === 'number' && Number.isFinite(reported) && reported !== 0
+  const costUSD = isReported ? reported : calculateCost(model, input, output, cacheWrite, cacheRead, 0)
   const timestamp = entry.timestamp || sessionTimestamp
   if (!timestamp) return null
   return {
@@ -141,8 +140,9 @@ function modelUsageCall(entry: PiEntry, source: SessionSource, sessionId: string
     reasoningTokens: 0,
     webSearchRequests: 0,
     costUSD,
+    ...(isReported ? { costFromBilling: true } : {}),
     tools: [isUsageEntry
-      ? `${source.provider}:${entry.kind || 'usage'}`
+      ? `${source.provider}:${entry.kind}`
       : entry.purpose ? `omp:${entry.purpose}` : 'omp:side-call'],
     bashCommands: [],
     skills: [],
@@ -187,14 +187,20 @@ async function settingsSessionDir(agentDir: string): Promise<string | undefined>
 // before the move stay in the agent sessions folder, so both are read.
 // `--session-dir` exists only on Pi's command line, and a project's
 // `.pi/settings.json` depends on the working directory, so neither is read.
+// The default agent folder is read even when PI_CODING_AGENT_DIR names another:
+// the variable may be set for one profile only, and OMP honours it too, so
+// setting it must not hide the sessions already there.
 async function piSessionRoots(): Promise<SessionRoot[]> {
-  const agentDir = absolutePiPath(process.env['PI_CODING_AGENT_DIR']) ?? join(homedir(), '.pi', 'agent')
-  const roots: SessionRoot[] = [{ dir: join(agentDir, 'sessions'), flat: false }]
+  const agentDirs = [join(homedir(), '.pi', 'agent')]
+  const envAgentDir = absolutePiPath(process.env['PI_CODING_AGENT_DIR'])
+  if (envAgentDir && envAgentDir !== agentDirs[0]) agentDirs.push(envAgentDir)
   const envSessionDir = process.env['PI_CODING_AGENT_SESSION_DIR']
   // Pi lets the variable win over the setting, even when it is relative.
-  const customDir = envSessionDir ? absolutePiPath(envSessionDir) : await settingsSessionDir(agentDir)
-  if (customDir) roots.push({ dir: customDir, flat: true })
-  return roots
+  const customDirs = envSessionDir ? [absolutePiPath(envSessionDir)] : await Promise.all(agentDirs.map(settingsSessionDir))
+  return [
+    ...agentDirs.map(dir => ({ dir: join(dir, 'sessions'), flat: false })),
+    ...[...new Set(customDirs)].flatMap(dir => dir ? [{ dir, flat: true }] : []),
+  ]
 }
 
 function getOmpSessionsDir(override?: string): string {
@@ -498,7 +504,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, sessionRoots
           continue
         }
 
-        if (entry.type === 'model_usage' || entry.type === 'usage') {
+        if (entry.type === 'model_usage' || (entry.type === 'usage' && entry.kind === 'cache_warm')) {
           const call = modelUsageCall(entry, source, sessionId, lineIdx, sessionTimestamp, seenKeys)
           if (call) yield call
           continue
@@ -646,13 +652,16 @@ export function createPiProvider(sessionsDir?: string): Provider {
 
     async discoverSessions(): Promise<SessionSource[]> {
       const sources: SessionSource[] = []
-      // A custom folder can also be one of the agent sessions folder's own
-      // folders; list each file once.
+      // The folders can overlap, also through a symlink or a different letter
+      // case; list each file once.
       const seenPaths = new Set<string>()
+      // OMP honours the same variables, so they can name its own folder, which
+      // the OMP provider already reads.
+      const ompDir = await realpath(getOmpSessionsDir()).catch(() => getOmpSessionsDir()) + sep
       for (const root of await sessionRoots()) {
         for (const source of await discoverSessionsInDir(root.dir, 'pi', root.flat)) {
-          const key = resolve(source.path)
-          if (seenPaths.has(key)) continue
+          const key = await realpath(source.path).catch(() => resolve(source.path))
+          if (seenPaths.has(key) || key.startsWith(ompDir)) continue
           seenPaths.add(key)
           sources.push(source)
         }

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtemp, mkdir, writeFile, rm, stat, symlink } from 'fs/promises'
 import { basename, join } from 'path'
-import { tmpdir } from 'os'
+import { homedir, tmpdir } from 'os'
 
 import { createPiProvider, createOmpProvider } from '../../src/providers/pi.js'
 import { calculateCost, fallbackRawModelDisplayName } from '../../src/models.js'
@@ -757,8 +757,8 @@ describe('pi provider - forked sessions', () => {
   })
 })
 
-// Pi 1.8.0 `pi.appendUsage()` and cache warming write usage no assistant
-// message carries as `usage` entries (Pi's docs/session-format.md, UsageEntry).
+// Pi 1.8.0 writes cache warming, and what extensions record with
+// `pi.appendUsage()`, as `usage` entries (Pi's docs/session-format.md, UsageEntry).
 function usageEntry(opts: {
   id: string
   kind?: string
@@ -833,17 +833,25 @@ describe('pi provider - usage entries', () => {
     expect(calls[0]!.cacheCreationInputTokens).toBe(12000)
   })
 
-  it('prices a usage entry from its tokens when no cost is reported, and labels an entry without kind', async () => {
-    const calls = await parseLines([sessionMeta(), usageEntry({ id: 'use-3', input: 1000, output: 500, cacheRead: 0, cost: 0 })])
+  it('prices a usage entry from its tokens when no cost is reported', async () => {
+    const calls = await parseLines([sessionMeta(), usageEntry({ id: 'use-3', kind: 'cache_warm', input: 1000, output: 500, cacheRead: 0, cost: 0 })])
 
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.tools).toEqual(['pi:usage'])
     expect(calls[0]!.costUSD).toBeCloseTo(calculateCost('claude-sonnet-4-5', 1000, 500, 0, 0, 0), 12)
     expect(calls[0]!.costUSD).toBeGreaterThan(0)
   })
 
   it('skips a usage entry with no tokens', async () => {
-    const calls = await parseLines([sessionMeta(), usageEntry({ id: 'use-4', cacheRead: 0, cost: 0 })])
+    const calls = await parseLines([sessionMeta(), usageEntry({ id: 'use-4', kind: 'cache_warm', cacheRead: 0, cost: 0 })])
+    expect(calls).toEqual([])
+  })
+
+  it('leaves out what an extension recorded, which a saved subagent session may already hold', async () => {
+    const calls = await parseLines([
+      sessionMeta(),
+      usageEntry({ id: 'use-8', kind: 'subagent', input: 1000, output: 500 }),
+      usageEntry({ id: 'use-9', input: 1000, output: 500 }),
+    ])
     expect(calls).toEqual([])
   })
 
@@ -887,7 +895,11 @@ describe('pi provider - session folders', () => {
   const agentDir = () => join(tmpDir, 'agent')
   const customDir = () => join(tmpDir, 'custom-sessions')
 
+  const savedHome = { HOME: process.env['HOME'], USERPROFILE: process.env['USERPROFILE'] }
+
   beforeEach(() => {
+    process.env['HOME'] = join(tmpDir, 'home')
+    process.env['USERPROFILE'] = join(tmpDir, 'home')
     process.env['PI_CODING_AGENT_DIR'] = agentDir()
     delete process.env['PI_CODING_AGENT_SESSION_DIR']
   })
@@ -895,6 +907,10 @@ describe('pi provider - session folders', () => {
   afterEach(() => {
     delete process.env['PI_CODING_AGENT_DIR']
     delete process.env['PI_CODING_AGENT_SESSION_DIR']
+    for (const [name, value] of Object.entries(savedHome)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
   })
 
   async function discoveredNames(): Promise<string[]> {
@@ -951,12 +967,36 @@ describe('pi provider - session folders', () => {
     expect(await discoveredNames()).toEqual(['a_sess-a.jsonl'])
   })
 
+  it('still reads the default agent folder when PI_CODING_AGENT_DIR names another', async () => {
+    await writeSession(join(homedir(), '.pi', 'agent', 'sessions', '--Users-test-myproject--'), 'a_sess-a.jsonl', [sessionMeta({ id: 'sess-a' }), assistantMessage({})])
+    await writeSession(join(agentDir(), 'sessions', '--Users-test-myproject--'), 'b_sess-b.jsonl', [sessionMeta({ id: 'sess-b' }), assistantMessage({})])
+
+    expect(await discoveredNames()).toEqual(['a_sess-a.jsonl', 'b_sess-b.jsonl'])
+  })
+
+  it('leaves the OMP sessions folder to the OMP provider, also through a symlink', async () => {
+    const ompAgentDir = join(homedir(), '.omp', 'agent')
+    await writeSession(join(ompAgentDir, 'sessions', '--Users-test-myproject--'), 'a_sess-a.jsonl', [sessionMeta({ id: 'sess-a' }), assistantMessage({})])
+    const link = join(tmpDir, 'omp-link')
+    await symlink(ompAgentDir, link, 'junction')
+
+    for (const dir of [ompAgentDir, link]) {
+      process.env['PI_CODING_AGENT_DIR'] = dir
+      expect(await discoveredNames()).toEqual([])
+    }
+    expect(await createOmpProvider().discoverSessions()).toHaveLength(1)
+  })
+
   it('lists a file once when the custom folder is a folder of the agent sessions folder', async () => {
     const projectDir = join(agentDir(), 'sessions', '--Users-test-myproject--')
-    process.env['PI_CODING_AGENT_SESSION_DIR'] = projectDir
     await writeSession(projectDir, 'a_sess-a.jsonl', [sessionMeta({ id: 'sess-a' }), assistantMessage({})])
+    const link = join(tmpDir, 'project-link')
+    await symlink(projectDir, link, 'junction')
 
-    expect(await discoveredNames()).toEqual(['a_sess-a.jsonl'])
+    for (const dir of [projectDir, link]) {
+      process.env['PI_CODING_AGENT_SESSION_DIR'] = dir
+      expect(await discoveredNames()).toEqual(['a_sess-a.jsonl'])
+    }
   })
 
   it('counts the history a fork in the custom folder copied from its parent once', async () => {
