@@ -19,8 +19,7 @@ import { pairingCode } from './sharing/pairing.js'
 import { getSharingDir, loadRemotes, loadShareAlways, saveShareAlways } from './sharing/store.js'
 import { ShareController } from './sharing/share-controller.js'
 import { sanitizeForSharing } from './sharing/sanitize.js'
-import { buildContextTree, findClaudeSession, listRecentTitledSessions, snapshotRows, type ContextTreeResult, type SessionRef } from './context-tree.js'
-import { buildCodexContextTree, findCodexSession, listRecentCodexSessions } from './context-tree-codex.js'
+import { contextSource, isContextProvider, partRows, snapshotRows, type ContextProvider, type ContextTreeResult, type SessionRef } from './context-tree.js'
 
 function readBody(req: import('http').IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -196,7 +195,7 @@ export async function runWebDashboard(opts: {
   // Context trees re-read a whole transcript (up to 100MB), so cache each by
   // file version. Keyed on mtime: an active session invalidates itself.
   const contextTreeCache = new Map<string, Promise<ContextTreeResult>>()
-  const getContextTree = (provider: 'claude' | 'codex', ref: SessionRef): Promise<ContextTreeResult> => {
+  const getContextTree = (provider: ContextProvider, ref: SessionRef): Promise<ContextTreeResult> => {
     const key = `${provider}:${ref.sessionId}:${ref.mtimeMs}`
     const hit = contextTreeCache.get(key)
     if (hit) {
@@ -205,7 +204,7 @@ export async function runWebDashboard(opts: {
       contextTreeCache.set(key, hit)
       return hit
     }
-    const tree = provider === 'claude' ? buildContextTree(ref) : buildCodexContextTree(ref)
+    const tree = contextSource(provider).then(source => source.build(ref))
     contextTreeCache.set(key, tree)
     void tree.catch(() => contextTreeCache.delete(key))
     while (contextTreeCache.size > 12) {
@@ -368,11 +367,11 @@ export async function runWebDashboard(opts: {
       // local file paths.
       if (url.pathname === '/api/context/sessions') {
         const provider = url.searchParams.get('provider') ?? 'claude'
-        if (provider !== 'claude' && provider !== 'codex') {
-          writeJsonError(res, 400, 'provider must be claude or codex')
+        if (!isContextProvider(provider)) {
+          writeJsonError(res, 400, 'provider must be claude, codex or grok')
           return
         }
-        const refs = provider === 'claude' ? await listRecentTitledSessions(15) : await listRecentCodexSessions(15)
+        const refs = await (await contextSource(provider)).list(15)
         const sessions = refs.map((r) => ({ provider, sessionId: r.sessionId, project: r.project, title: r.title, mtimeMs: r.mtimeMs, sizeBytes: r.sizeBytes }))
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
         res.end(JSON.stringify({ sessions }))
@@ -381,15 +380,15 @@ export async function runWebDashboard(opts: {
       if (url.pathname === '/api/context/tree') {
         const provider = url.searchParams.get('provider') ?? 'claude'
         const id = url.searchParams.get('id') ?? ''
-        if ((provider !== 'claude' && provider !== 'codex') || !id) {
-          writeJsonError(res, 400, 'provider (claude|codex) and id are required')
+        if (!isContextProvider(provider) || !id) {
+          writeJsonError(res, 400, 'provider (claude|codex|grok) and id are required')
           return
         }
-        // findClaudeSession/findCodexSession resolve an id prefix the same way
+        // A source's find resolves an id prefix the same way
         // `codeburn context <session>` does (see context-tree.ts's resolveSession) -
         // trust that match instead of re-requiring the full id here, so a prefix
         // that works on the CLI works through the API too.
-        const ref = provider === 'claude' ? await findClaudeSession(id) : await findCodexSession(id)
+        const ref = await (await contextSource(provider)).find(id)
         if (!ref) {
           writeJsonError(res, 404, `no ${provider} session ${id}`)
           return
@@ -400,6 +399,7 @@ export async function runWebDashboard(opts: {
           session: { sessionId: tree.session.sessionId, project: tree.session.project, mtimeMs: tree.session.mtimeMs, sizeBytes: tree.session.sizeBytes },
           effectiveRows: snapshotRows(tree.effective),
           fullRows: snapshotRows(tree.full),
+          partRows: tree.parts ? partRows(tree.parts) : null,
         }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
         res.end(JSON.stringify(payload))

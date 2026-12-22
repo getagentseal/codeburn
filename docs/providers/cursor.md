@@ -1,6 +1,6 @@
 # Cursor
 
-Cursor IDE chat history.
+Cursor IDE chat history, and the chats of the Grok Build desktop app it became on 2026-11-30.
 
 - **Source:** `src/providers/cursor.ts`
 - **Loading:** lazy (`src/providers/index.ts:44-57`). The `node:sqlite` import is the heavy dependency that justifies lazy loading.
@@ -20,6 +20,8 @@ Windows honors `APPDATA`, falling back to `AppData/Roaming` under the home direc
 
 The result cache also checks the resolved database path, so a different data root cannot reuse the previous database's calls just because its size and modification time match. The daily-cache migration backfills historical usage found under corrected editor roots.
 
+The renamed app still uses that folder, but its new chats go to its agent host's store instead (see Agent host chats).
+
 ## Storage format
 
 SQLite. Two parallel sources within the same db:
@@ -29,6 +31,20 @@ SQLite. Two parallel sources within the same db:
 
 The parser tries both and dedupes via `seenKeys`.
 
+### Agent host chats
+
+`~/.grok/agent-host-daemon/sessions/<id>/`, or the same under `~/.cursor-agents` and `~/.molten-glass` (its earlier names) and under a `backends/*` or `hosts/*` folder inside one. Each chat has `meta.json` (title, folders, `latestRootBlobIdHex`) and `session.sqlite`, a content-addressed store of protobuf messages read by `src/providers/agent-host-session.ts`: the root names the turns, a turn names its prompt and steps, and a step is text, thinking or a tool call. `data.sqlite` beside `sessions/` holds the model and options last asked for and a helper chat's parent.
+
+- **Captured:** model, prompt, effort, branch, folder, title, each reply's model and time, every tool with its time, outcome and exit code, shell commands, files, lines added and removed, MCP server and tool, helper types, skills, pull request links, compactions, cancelled and failed turns, and the parent chat.
+- **Tokens are estimated.** The store has no token counts, only the context's size at the last model call and the messages sent. Every call sends the whole context again, so its size at each call is that last size scaled by the messages before it: what is new since the call before counts as input, the rest as cache reads. A model that takes over partway has read nothing yet. Output is text and tool arguments / 4. One call per model reply. Checked against a real bill for one hour of 2026-12-12 (20 chats, 26 billed rows): $31.62 estimated, $31.43 billed at the same rates. Single chats differ more, since output reads low (about half for GPT-5.6) and the context of a chat that changed models reads high.
+- **Edited messages.** Editing a sent message drops the turns from there on out of the chat, but they were paid for. The header's `turns` and `body` give the rows in use now; rows before them are leftovers. A dropped turn's request is still in the earlier `agentHost:prompt` rows and its record is found by request id, so it is counted.
+- **Copied chats.** The app copied older chats in (`ItemTable` `agentHost:legacyMigration`) under their old ids. Their earlier turns stay counted from `state.vscdb`; only turns made after the copy count here, with only the context they added as input.
+- **Forks** repeat the turns they started from under the same request ids, so a turn is served once, from the oldest chat that still holds it. Turns that `state.vscdb` holds are left out of a fork.
+- **Effort** is the last one asked for in the chat; the store keeps none per turn. Fast mode is not applied for the same reason, unless the model id names it.
+- **Session view** (`sessions --id <id> --why`, and the desktop session page): `src/providers/agent-host-session-why.ts` lays out the stored calls and reads the rest from the chat as it is on disk now, so nothing more is cached. It adds each step's input, output, edit and error, matched by tool name and start time; the step that started each helper and what it was asked (`parentToolCallId` in `data.sqlite`); each prompt's mode and how often the app ran it; the chat's goal; and what fills the context. A chat that is gone or cannot be read keeps the stored part: steps, times, outcomes, files and commands.
+- **Context** (`codeburn context --provider grok`, `src/context-tree-grok.ts`): the app counts the context at the last call itself, split into system prompt, tool definitions (one by one), rules, skills, MCP, helpers and conversation. Those are shown as the app counts them, beside the usual estimate per message and tool. The limit is left out when the app's count is past it.
+- **Not shown:** the text of plans apart from the step that wrote them, reasoning the app keeps encrypted, and cloud agent chats. When a chat changes model partway, the app can drop steps it had recorded; a helper started by one of those keeps its task but sits on its prompt instead of a step.
+
 ## Caching
 
 `src/cursor-cache.ts` writes `~/.cache/codeburn/cursor-results.v<n>.json` (override with `$CODEBURN_CACHE_DIR`). The unsuffixed `cursor-results.json` is left for older binaries; a matching-version copy is adopted once and never overwritten. Cache identity includes the resolved database path and the combined modification time and size of `state.vscdb` and its WAL, when present. Atomic write via temp + rename.
@@ -37,6 +53,7 @@ The parser tries both and dedupes via `seenKeys`.
 
 - Bubbles: per `bubbleId` (`cursor.ts:282`).
 - agentKv: per `requestId` (`cursor.ts:429`).
+- Agent host chats: per request id and reply (`cursor:host:<request-id>:<reply>`).
 
 ## Quirks
 
@@ -57,7 +74,7 @@ codeburn import cursor --remove
 
 - **Where it lives.** Events are stored in `~/.cache/codeburn/imports/cursor-usage.v1.json` (or `$CODEBURN_CACHE_DIR`), beside the daily cache, and never swept. Re-importing merges: each row is keyed by a hash of all its fields, so an overlapping export adds only rows not seen before. Nothing is uploaded.
 - **Coverage.** The export has no range of its own. Pass the range you exported with `--from`/`--to` (a date, an ISO time, or the epoch milliseconds in the export URL's `startDate`/`endDate`); a bare `--from`/`--to` date is a whole local day, the same day reports bucket by. Without them the import covers the local days of its first and last event. Either way coverage ends no later than the CSV file's modification time, so usage after the export keeps its local estimate. Events outside `--from`/`--to` are refused. Coverage from several imports is merged.
-- **Replacement.** Inside coverage, local `cursor` (IDE) and `cursor-agent` (CLI) calls are dropped at serve time and the imported events stand for them; outside it the local estimates stay. The export is the account's usage, which includes the Agent CLI. When the export holds Grok Bot events (`grok-bot-*`), the local `grokbot` mirror estimates are replaced the same way: Grok Bot bills the same account. The cached local calls are never touched, so `--remove` restores them.
+- **Replacement.** Inside coverage, local `cursor` (IDE) and `cursor-agent` (CLI) calls are dropped at serve time and the imported events stand for them; outside it the local estimates stay. The export is the account's usage, which includes the Agent CLI. When the export holds Grok Bot events (`grok-bot-*`), the local `grokbot` mirror estimates are replaced the same way: Grok Bot bills the same account. Rows the Grok CLI recorded itself are dropped in favour of its own record (see [grok.md](grok.md)). The replaced calls take their tools, files and commands with them: the export has none. The cached local calls are never touched, so `--remove` restores them.
 - **Rows.** IDE events show under provider Cursor, project `Cursor (imported)`; `grok-bot-*` events under provider Grok Bot, project `Grok Bot (imported)`. Tokens: `Input (w/o Cache Write)` is input, `Input (w/ Cache Write)` cache write, `Cache Read` cache read, `Output Tokens` output. Model `auto` is `cursor-auto` (Cursor (auto), priced as Sonnet 4.5 like the local parser), `cursor-grok-*` drops its prefix, and `grok-bot-*` prices at the grok-4.6 rate like the local Grok Bot provider.
 - **Cost.** A dollar amount in `Cost` is kept as billed (`costFromBilling`, billing `metered`). `Included` and `Free` rows are priced from their tokens at API rates, the same API-equivalent value every local Cursor call gets, and carry billing `subscription`.
 - **Daily cache.** An import or removal drops the Cursor, Cursor Agent and Grok Bot slices of the local days it covers and pulls the watermark back, so the next run re-derives those days.

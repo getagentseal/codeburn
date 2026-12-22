@@ -47,7 +47,7 @@ import { registerActCommands } from './act/cli.js'
 import { registerGuardCommands } from './guard/cli.js'
 import { registerSyncCommands } from './sync/cli.js'
 import { registerPluginCommands, registerLoadedPluginCommands } from './plugins/cli.js'
-import { runContextCommand } from './context-tree.js'
+import { isContextProvider, runContextCommand } from './context-tree.js'
 import { renderCompare } from './compare.js'
 import { computeBudgetStatus, daysInMonth, diffCalendarDays, type BudgetStatus, type BudgetTier } from './budget.js'
 import {
@@ -2640,10 +2640,10 @@ program
   .option('--list', 'List recent sessions to pick from')
   .option('--full', 'Cover the whole session history instead of the live (post-compaction) window')
   .option('--json', 'JSON output')
-  .option('--provider <provider>', 'Session source: claude or codex', 'claude')
+  .option('--provider <provider>', 'Session source: claude, codex or grok', 'claude')
   .action(async (session: string | undefined, opts: { list?: boolean; full?: boolean; json?: boolean; provider?: string }) => {
-    if (opts.provider !== 'claude' && opts.provider !== 'codex') {
-      console.error('context: --provider must be claude or codex')
+    if (!isContextProvider(opts.provider)) {
+      console.error('context: --provider must be claude, codex or grok')
       process.exitCode = 1
       return
     }
@@ -3205,8 +3205,8 @@ program
   .option('--by-work-unit', 'Group sessions into provider-recorded work units: one row per orchestration root with its delegated children folded beneath')
   .option('--contributions', 'JSON only: attach per-session contribution segments (day, category, branch, model, PR) to each row')
   .option('--part <i/n>', 'With --contributions: only slice i of n (0-based), as {index, row} entries in report order')
-  .option('--id <id>', 'With --why: the Claude Code, Antigravity or Copilot session to explain')
-  .option('--why', 'Explain why one session cost what it did: findings, spend by prompt, steps (needs --id; Claude Code, or Antigravity and Copilot from their stored data)')
+  .option('--id <id>', 'With --why: the Claude Code, Grok Build, Antigravity or Copilot session to explain')
+  .option('--why', 'Explain why one session cost what it did: findings, spend by prompt, steps (needs --id; Claude Code and Grok Build, or Antigravity and Copilot from their stored data)')
   .option('--no-pager', 'Print the complete table directly instead of opening the interactive browser')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])

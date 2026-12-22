@@ -498,7 +498,16 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v104: Claude calls the transcript leaves out (claude-background.ts) add cost
 // and tokens under their own category. Cost only rises; call counts are
 // unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 104
+// v105: a Grok Build session is read turn by turn, on the day each turn ran and
+// at the cost Grok recorded, from its session dir or from the background
+// service's record (agent-host/sessions/<uuid>/usage.json). A build before this
+// put a session's usage on its last day, and saw none for one with that record. grok keeps its entry at 65: its log rotates while its session dirs stay,
+// so a day re-derived regardless could fall to the few sessions still on disk.
+// Also v105: chats made in the desktop app since its rename are read from its
+// agent host's store, where a build before this saw none. cursor gets no entry:
+// its calls fall only by the Grok CLI's rows on a synced bill, and a day a bill
+// covers whole is re-derived anyway; one it covers in part keeps those rows.
+export const DAILY_CACHE_VERSION = 105
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

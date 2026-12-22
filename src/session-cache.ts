@@ -1,7 +1,7 @@
 import { readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
 import { existsSync, readFileSync, unlinkSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
-import { basename, dirname, join } from 'path'
+import { basename, dirname, join, relative } from 'path'
 import { StringDecoder } from 'string_decoder'
 
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
@@ -9,6 +9,7 @@ import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cach
 import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
+import { grokHelperUpdates } from './providers/grok-session-dir.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
@@ -389,8 +390,9 @@ export const DURABLE_PROVIDER_NAMES: ReadonlySet<string> = new Set(['copilot'])
 // durable, and antigravity, devin and gemini decide a re-parse from the cached
 // entry itself (cachedFileNeedsProviderReparse in parser.ts). opencode and
 // kilo-code decide whether a repeated turn hides the session totals from the
-// usage of the copy already cached, which a stub's bare keys do not carry.
-const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini', 'opencode', 'kilo-code'])
+// usage of the copy already cached, which a stub's bare keys do not carry. grok
+// drops a log's copy of a turn by the time its usage record began.
+const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini', 'opencode', 'kilo-code', 'grok'])
 
 // Estimated-cost surfacing (#639): providers that set `costIsEstimated` carry a
 // `-est-cost` suffix (or a new entry) so their already-cached sessions reparse
@@ -523,7 +525,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // the whole agent stream.
   // cap-resume-v1: agent-stream ids past the lookup cap were never billed on
   // an unchanged DB.
-  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1',
+  // agent-host-v1: chats made in the renamed desktop app, from its agent host's store.
+  // tool-details-v1: files, commands, helper types and failed tools of older chats.
+  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1-agent-host-v1-tool-details-v1',
   // full-turn-accounting: every assistant message counts as a turn
   // (previously only the first after each user message survived), tool_use
   // inputs join the output text, and input tokens use the full user text
@@ -536,7 +540,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // the session's last write.
   // ide-composer-skip-v1: transcripts of Cursor IDE chats are not read; the
   // cursor provider counts those chats.
-  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1',
+  // tool-details-v1: shared tool names, shell commands, files, helper types and failed tools.
+  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1-tool-details-v1',
   // source-provenance-v1 (#944): CLI sessions were misread as VS Code
   // transcripts (both carry producer 'copilot-agent'), skipping the shutdown
   // input/cache rollup; this bump re-parses them so the missing tokens land.
@@ -607,7 +612,11 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // reasoning per record, and label mixed sessions estimated.
   // unified-log-v1: per-request usage from logs/unified.jsonl replaces the
   // session-dir rollup for every session the log holds.
-  grok: 'authoritative-usage-v4-unified-log-v1-multiline-bash-v1',
+  // agent-host-usage-v1: per-turn usage from agent-host/sessions/<uuid>/usage.json
+  // replaces both for every session that has one, one call per model call.
+  // session-dir-v1: a session dir gives each turn its prompt, tools and recorded
+  // cost, its own requests from the log, and no copy of a fork's or helper's usage.
+  grok: 'authoritative-usage-v4-unified-log-v1-agent-host-usage-v1-multiline-bash-v1-session-dir-v1',
   // Estimated from message text: Grok Bot's local mirror records no tokens.
   // import-guess-est-v1: synced Grok Bot rows with no dollar amount are estimated.
   grokbot: 'estimated-usage-v1-import-guess-est-v1',
@@ -2913,6 +2922,20 @@ async function fingerprintSqliteFile(dbPath: string): Promise<FileFingerprint | 
   }
 }
 
+// The identity of a file read together with others in its folder, any of which
+// can change alone. A missing one hashes as undefined.
+async function withSiblings(filePath: string, own: { dev: number; ino: number; mtimeMs: number; size: number }, names: string[]): Promise<FileFingerprint> {
+  const siblings = await Promise.all(names.map(name => stat(join(dirname(filePath), name)).catch(() => null)))
+  const hash = createHash('sha256').update(`${own.ino}:${own.mtimeMs}:${own.size}`)
+  for (const sibling of siblings) hash.update(`\0${sibling?.ino}:${sibling?.mtimeMs}:${sibling?.size}`)
+  return {
+    dev: own.dev,
+    ino: parseInt(hash.digest('hex').slice(0, 12), 16),
+    mtimeMs: Math.max(own.mtimeMs, ...siblings.map(sibling => sibling?.mtimeMs ?? 0)),
+    sizeBytes: own.size + siblings.reduce((sum, sibling) => sum + (sibling?.size ?? 0), 0),
+  }
+}
+
 let fingerprintCalls = 0
 export function fingerprintFileCount(): number {
   return fingerprintCalls
@@ -2947,16 +2970,17 @@ export async function fingerprintFile(filePath: string): Promise<FileFingerprint
     // Cline-family tasks key on ui_messages.json, but the model and workspace
     // come from api_conversation_history.json, which can appear or change
     // without ui_messages.json moving. A missing sibling hashes as undefined.
-    if (basename(filePath) === 'ui_messages.json') {
-      const sibling = await stat(join(dirname(filePath), 'api_conversation_history.json')).catch(() => null)
-      const hash = createHash('sha256').update(`${s.ino}:${s.mtimeMs}:${s.size}\0${sibling?.ino}:${sibling?.mtimeMs}:${sibling?.size}`)
-      return {
-        dev: s.dev,
-        ino: parseInt(hash.digest('hex').slice(0, 12), 16),
-        mtimeMs: Math.max(s.mtimeMs, sibling?.mtimeMs ?? 0),
-        sizeBytes: s.size + (sibling?.size ?? 0),
-      }
+    if (basename(filePath) === 'ui_messages.json') return withSiblings(filePath, s, ['api_conversation_history.json'])
+    // An agent-host chat: its title and current state are named in meta.json, and
+    // the CLI's usage record takes its tools and prompts from the database.
+    if (basename(filePath) === 'session.sqlite') return withSiblings(filePath, s, ['session.sqlite-wal', 'meta.json'])
+    // A Grok CLI session: its usage record can get a turn the updates never did, its
+    // title comes later than its first turn, and its helpers' usage is taken off its own.
+    if (basename(filePath) === 'updates.jsonl') {
+      const dir = dirname(filePath)
+      return withSiblings(filePath, s, ['usage.json', 'summary.json', ...grokHelperUpdates(dir).map(path => relative(dir, path))])
     }
+    if (basename(filePath) === 'usage.json') return withSiblings(filePath, s, ['session.sqlite', 'session.sqlite-wal', 'meta.json'])
     // A source path that IS a SQLite database (copilot OTel's agent-traces.db)
     // needs the same WAL fold as the virtual-suffix forms below.
     if (SQLITE_DB_PATH.test(filePath)) return fingerprintSqliteFile(filePath)
