@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
+import { shiftDay } from '../src/cli-date.js'
 import type { DailyEntry } from '../src/daily-cache.js'
-import { addDays, buildOverviewBlock, daysBefore, rangeOfDays, type OverviewBlock, type OverviewInput, type OverviewPeriod, type OverviewSplit } from '../src/overview-block.js'
+import { buildOverviewBlock, daysBefore, rangeOfDays, type OverviewBlock, type OverviewInput, type OverviewPeriod, type OverviewSplit } from '../src/overview-block.js'
 import { foldedSessionRows } from '../src/sessions-report.js'
 import type { ClassifiedTurn, ProjectSummary, SessionSummary, TaskCategory } from '../src/types.js'
 
@@ -66,6 +67,8 @@ describe('the period a period is held against', () => {
     ['2026-12-22', '2026-12-22', { from: '2026-12-21', to: '2026-12-21' }],
     ['2026-12-01', '2026-12-22', { from: '2026-11-01', to: '2026-11-22' }],
     ['2026-06-01', '2026-12-22', null],
+    ['2026-06-24', '2026-12-22', null],
+    ['2026-06-26', '2026-12-22', { from: '2025-12-28', to: '2026-06-25' }],
   ])('%s to %s', (from, to, expected) => {
     expect(daysBefore(from, to, '2026-12-22')).toEqual(expected)
   })
@@ -93,16 +96,32 @@ describe('the Overview block', () => {
     expect(block.total).toMatchObject({ cost: 16, tokens: 150, editTurns: 4, oneShotTurns: 2 })
   })
 
-  it('files a prompt that ran past midnight by call, and never above the day once its sessions are gone', () => {
+  it('files a prompt that ran past midnight by call, and under its kind of work once its sessions are gone', () => {
     const days = [day('2026-12-20', 2, { work: { debugging: 9 } }), day('2026-12-21', 7, { work: {} })]
     const live = [project('app', [session([{ work: 'debugging', calls: [{ at: local('2026-12-20', '23:50'), cost: 2 }, { at: local('2026-12-21', '00:20'), cost: 7 }] }])])]
-    const known = build(period('2026-12-20', '2026-12-21', days, live))
-    expectWhole(known)
-    expect(known.splits.work.cells).toEqual([[0, 0, 2, 0], [1, 0, 7, 0]])
-    const expired = build(period('2026-12-20', '2026-12-21', days))
-    expectWhole(expired)
-    expect(cost(expired.splits.work, 'Debugging')).toBe(2)
-    expect(cost(expired.splits.work, null)).toBe(7)
+    for (const block of [build(period('2026-12-20', '2026-12-21', days, live)), build(period('2026-12-20', '2026-12-21', days))]) {
+      expectWhole(block)
+      expect(block.splits.work.rows).toEqual([{ name: 'Debugging', key: 'debugging', cost: 9 }])
+      expect(block.splits.work.cells).toEqual([[0, 0, 2, 0], [1, 0, 7, 0]])
+    }
+  })
+
+  it('takes nothing from other kinds of work for a prompt that ran past midnight', () => {
+    const work = (...days: DailyEntry[]) => Object.fromEntries(build(period('2026-12-18', '2026-12-22', days)).splits.work.rows.map(row => [row.name, row.cost]))
+    // Morning work of 4, a prompt of 6 of which 5 came after midnight, and a day of its own with 1 nobody knows.
+    expect(work(day('2026-12-20', 5, { work: { coding: 4, debugging: 6 } }), day('2026-12-21', 9, { work: { testing: 3 } }))).toEqual({ Coding: 4, Debugging: 6, Testing: 3, null: 1 })
+    // Two nights in a row.
+    expect(work(day('2026-12-19', 1, { work: { coding: 3 } }), day('2026-12-20', 3, { work: { debugging: 4 } }), day('2026-12-21', 3, { work: {} }))).toEqual({ Coding: 3, Debugging: 4 })
+    // Not over a day in between, and not past the end.
+    expect(work(day('2026-12-19', 1, { work: { coding: 3 } }), day('2026-12-21', 3, { work: {} }))).toEqual({ Coding: 1, null: 3 })
+    expect(work(day('2026-12-22', 1, { work: { coding: 3 } }))).toEqual({ Coding: 1 })
+  })
+
+  it('knows the kind of work after midnight from sessions of the evening before', () => {
+    const evening = [project('app', [session([{ work: 'debugging', calls: [{ at: local('2026-12-20', '23:50'), cost: 2 }, { at: local('2026-12-21', '00:20'), cost: 5 }] }])])]
+    const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 2, { work: { debugging: 7 } }), day('2026-12-21', 9, { work: { coding: 3 } })], evening))
+    expectWhole(block)
+    expect(Object.fromEntries(block.splits.work.rows.map(row => [row.name, row.cost]))).toEqual({ Debugging: 7, Coding: 3, null: 1 })
   })
 
   it('keeps branches within a day whose sessions were priced again since', () => {
@@ -160,6 +179,13 @@ describe('the Overview block', () => {
     expect(build(period('1970-01-01', '2026-12-22', days), null, { firstDay: '2026-07-10' }).before).toBeNull()
   })
 
+  it('does not start its chart at a day from a broken clock', () => {
+    const block = build(period('1970-01-01', '2026-12-22', [day('1970-01-02', 1), day('2026-12-08', 5), day('2026-12-20', 2)]))
+    expectWhole(block)
+    expect(block.buckets[0]).toBe('2026-12-08')
+    expect(block.total.cost).toBe(8)
+  })
+
   it('compares only with a period it has seen in full', () => {
     const now = period('2026-12-20', '2026-12-21', [day('2026-12-20', 1)]), old = period('2026-12-18', '2026-12-19', [day('2026-12-19', 1)])
     expect(build(now, old, { firstDay: '2026-12-18' }).before?.cost).toBe(1)
@@ -200,6 +226,7 @@ describe('the Overview block', () => {
     expectWhole(block)
     expect(block.splits.model.rows).toEqual([{ name: 'Sonnet 5', cost: 3, tokens: 30 }, { name: null, cost: 7, tokens: 0 }])
     expect(cost(block.splits.work, 'Testing')).toBe(3)
+    expect(block.splits.tool).toEqual({ rows: [{ name: 'Claude Code', key: 'claude', cost: 10 }], cells: [[0, 0, 10, 0]] })
     expect(block.total).toMatchObject({ cost: 10, tokens: 30 })
   })
 
@@ -228,6 +255,17 @@ describe('the Overview block', () => {
     expect(sessions.list.filter(row => row[8])).toHaveLength(120)
   })
 
+  it('marks an estimate, counts the prompts of a person and names the costliest model', () => {
+    const at = local('2026-12-20', '09:00')
+    const main = { ...session([{ calls: [{ at, cost: 1 }, { at, cost: 3, model: 'Haiku 5.5' }] }, { calls: [{ at, cost: 1 }] }], { id: 'main' }), totalEstimatedCostUSD: 5 }
+    const helper = { ...session([{ calls: [{ at, cost: 2 }] }], { id: 'main/helper', helper: true }), lineage: { parentSessionId: 'main', role: 'child', evidence: 'provider-recorded' } } as SessionSummary
+    const { sessions } = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 14)], [project('app', [main, helper, session([{ calls: [{ at, cost: 7 }] }], { id: 'other' })])]))
+    const row = sessions.list.find(([id]) => id === 'main')!
+    expect(sessions.models[row[3]]).toBe('Haiku 5.5')
+    expect([row[5], row[6], row[7]]).toEqual([7, 2, 1])
+    expect(sessions.half).toBe(1)
+  })
+
   it('names a session without a title by the first prompt somebody typed', () => {
     const at = local('2026-12-10', '10:00:00'), prompts = (...texts: string[]) => session(texts.map(prompt => ({ prompt, calls: [{ at, cost: 1 }] })))
     const title = (s: SessionSummary) => build(period('2026-12-10', '2026-12-10', [day('2026-12-10', 1)], [project('app', [s])])).sessions.list[0]![8]
@@ -243,13 +281,21 @@ describe('the Overview block', () => {
     expect(title(prompts('', '<command-name>/clear</command-name>'))).toBeUndefined()
   })
 
-  it('compares halves only where both lie inside the period', () => {
-    const days = Array.from({ length: 200 }, (_, i) => day(addDays('2026-06-06', i), 10))
-    const long = (from: string) => build(period(from, '2026-12-22', days.filter(d => d.date >= from)), null, { firstDay: '2026-06-06' })
-    expect(long('2026-06-22')).toMatchObject({ before: { from: '2026-06-22', cost: 920 }, recent: { cost: 920 } })
-    expect(long('2026-06-22').before).not.toHaveProperty('sessions')
-    expect(long('2026-06-23')).toMatchObject({ before: null })
-    expect(long('2026-06-23')).not.toHaveProperty('recent')
+  it('holds six months against their own halves, however long the calendar makes them', () => {
+    const days = Array.from({ length: 220 }, (_, i) => day(shiftDay('2026-05-17', i), 10))
+    const long = (from: string) => build(period(from, '2026-12-22', days.filter(d => d.date >= from)), null, { firstDay: from })
+    expect(long('2026-06-01')).toMatchObject({ before: { from: '2026-06-22', to: '2026-09-21', cost: 920 }, recent: { from: '2026-09-22', to: '2026-12-22', cost: 920 } })
+    expect(long('2026-06-24')).toMatchObject({ before: { from: '2026-06-24', to: '2026-09-22', cost: 910 }, recent: { from: '2026-09-23', cost: 910 } })
+    expect(long('2026-06-01').before).not.toHaveProperty('sessions')
+    expect(long('2026-06-26')).toMatchObject({ before: null })
+    expect(long('2026-06-26')).not.toHaveProperty('recent')
+  })
+
+  it('keeps what nobody recorded however little it is, and nothing below that', () => {
+    const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 0.0149, { projects: { app: 0.0109 } }), day('2026-12-21', 1, { projects: { app: 1 - 1e-8 } })]))
+    expect(cost(block.splits.project, null)).toBe(0.004)
+    expect(sum(block.splits.project)).toBeCloseTo(block.total.cost, 6)
+    expect(cost(build(period('2026-12-21', '2026-12-22', [day('2026-12-21', 1, { projects: { app: 1 - 1e-8 } })])).splits.project, null)).toBeUndefined()
   })
 
   it('scales names that say more than their day', () => {

@@ -1,5 +1,6 @@
 import stripAnsi from 'strip-ansi'
 
+import { parseDateRangeFlags, shiftDay } from './cli-date.js'
 import { toDateString, type DailyEntry, type ProjectDayStats } from './daily-cache.js'
 import { aggregateProjectsIntoDays } from './day-aggregator.js'
 import { isBehavioralTurn } from './behavioral-weight.js'
@@ -26,6 +27,10 @@ const TITLED_SESSIONS = 120
 const WEEKS_ABOVE_DAYS = 60
 const EACH_DAY_UP_TO = 8
 const HALF_DAYS = 92
+/// Six months run from 181 to 215 days, by the calendar. They are always held against their own halves.
+const LONGEST_COMPARED = 180
+/// No tool CodeBurn reads is older. An earlier day comes from a broken clock, and the chart does not start there.
+const FIRST_POSSIBLE_DAY = '2020-01-01'
 
 export type OverviewAmount = { cost: number; tokens?: number }
 export type OverviewRow = OverviewAmount & {
@@ -50,6 +55,8 @@ export type OverviewSplit = {
 export type OverviewTotals = {
   from: string
   to: string
+  /// The hour and minute the last day was read to, when it is held against a day that is still running.
+  until?: string
   cost: number
   tokens: number
   calls: number
@@ -71,7 +78,7 @@ export type OverviewBlock = {
   firstDay: string | null
   total: OverviewTotals
   before: OverviewTotals | null
-  /// Set when the period has nothing before it: its last three months are then held against the three before.
+  /// Set for long periods: their last three months are held against the three before.
   recent?: OverviewTotals
   /// In no bucket: an hour is known only while the session file exists.
   unplaced?: OverviewAmount
@@ -87,6 +94,7 @@ export type OverviewBlock = {
 
 export type OverviewPeriod = {
   range: DateRange
+  until?: string
   /// The days behind the headline, expired sessions included.
   days: DailyEntry[]
   /// Sessions that still exist.
@@ -132,14 +140,7 @@ const workLabel = (raw: string): string => CATEGORY_LABELS[raw as TaskCategory] 
 const dayTokens = (d: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }): number =>
   (d.inputTokens ?? 0) + (d.outputTokens ?? 0) + (d.cacheReadTokens ?? 0) + (d.cacheWriteTokens ?? 0)
 
-export function addDays(day: string, n: number): string {
-  const [y, m, d] = day.split('-').map(Number)
-  return toDateString(new Date(y!, m! - 1, d! + n))
-}
-export function rangeOfDays(from: string, to: string): DateRange {
-  const [y, m, d] = from.split('-').map(Number), [y2, m2, d2] = to.split('-').map(Number)
-  return { start: new Date(y!, m! - 1, d!), end: new Date(y2!, m2! - 1, d2!, 23, 59, 59, 999) }
-}
+export const rangeOfDays = (from: string, to: string): DateRange => parseDateRangeFlags(from, to)!
 function dayCount(from: string, to: string): number {
   const at = (day: string): number => { const [y, m, d] = day.split('-').map(Number); return Date.UTC(y!, m! - 1, d!) }
   return Math.round((at(to) - at(from)) / 86_400_000) + 1
@@ -150,13 +151,13 @@ const weekday = (day: string): number => { const [y, m, d] = day.split('-').map(
 export function daysBefore(from: string, to: string, today: string): { from: string; to: string } | null {
   const days = dayCount(from, to)
   if (to === today && from.endsWith('-01') && from.slice(0, 7) === today.slice(0, 7) && days > 1) {
-    const last = addDays(from, -1)
+    const last = shiftDay(from, -1)
     const start = `${last.slice(0, 7)}-01`
-    const end = addDays(start, days - 1)
+    const end = shiftDay(start, days - 1)
     return { from: start, to: end < last ? end : last }
   }
-  if (days > 2 * HALF_DAYS) return null
-  return { from: addDays(from, -days), to: addDays(from, -1) }
+  if (days > LONGEST_COMPARED) return null
+  return { from: shiftDay(from, -days), to: shiftDay(from, -1) }
 }
 
 function callTokens(call: ParsedApiCall): number {
@@ -212,13 +213,12 @@ function callsWithin(all: Call[], period: OverviewPeriod, input: OverviewInput):
 class Split {
   readonly rows = new Map<string, Row>()
 
-  add(id: string, name: string | null, bucket: number | null, cost: number, tokens: number, extra: { key?: string; project?: string } = {}): void {
+  add(id: string, name: string | null, bucket: number, cost: number, tokens: number, extra: { key?: string; project?: string } = {}): void {
     if (!cost && !tokens) return
     let row = this.rows.get(id)
     if (!row) this.rows.set(id, row = { name, ...extra, cost: 0, tokens: 0, cells: new Map() })
     row.cost += cost
     row.tokens += tokens
-    if (bucket === null) return
     const cell = row.cells.get(bucket) ?? { cost: 0, tokens: 0 }
     cell.cost += cost
     cell.tokens += tokens
@@ -242,7 +242,7 @@ class Split {
       row.cost = 0
       row.tokens = 0
       for (const cell of row.cells.values()) { row.cost += cell.cost; row.tokens += cell.tokens }
-      if (row.name === null && row.cost < 0.005 && row.tokens < 1) this.rows.delete(id)
+      if (row.name === null && row.cost < 1e-6 && row.tokens < 1) this.rows.delete(id)
     }
   }
 
@@ -288,13 +288,14 @@ const SPLITS = ['model', 'project', 'tool', 'work', 'branch'] as const
 
 function byDay(days: DailyEntry[]): Map<string, DailyEntry> { return new Map(days.map(day => [day.date, day])) }
 
-/// `bucketOf` null means the buckets are hours, which only sessions that still exist can fill.
 function splitUp(period: OverviewPeriod, calls: Call[], liveDays: DailyEntry[], input: OverviewInput, bucketOf: (day: string) => number, buckets: number): Splits {
   const splits = Object.fromEntries(SPLITS.map(name => [name, new Split()])) as Splits
   const sums: Sum[] = Array.from({ length: buckets }, () => ({ cost: 0, tokens: 0 }))
   const detail = input.projectFilter ? byDay(liveDays) : null
   // The stored day files a whole prompt under the day it began, so its kinds of work can miss or exceed the day's
-  // own cost. Sessions that still exist say it call by call.
+  // own cost. Sessions that still exist say it call by call. For the rest, what a day's kinds say beyond its cost
+  // was spent after midnight, and goes to the next day as far as that day has room.
+  let late = new Map<string, number>(), next = ''
   const known = new Map(period.days.map(day => [day.date, { cost: 0, of: new Map<string, number>() }]))
   for (const call of calls) {
     const held = known.get(call.day)
@@ -308,11 +309,20 @@ function splitUp(period: OverviewPeriod, calls: Call[], liveDays: DailyEntry[], 
     sums[at]!.cost += day.cost
     sums[at]!.tokens += rich ? dayTokens(rich) : 0
     for (const [raw, m] of Object.entries(rich?.models ?? {})) splits.model.add(modelRowKey(raw), modelRowKey(raw), at, m.cost, dayTokens(m))
-    const work = known.get(day.date), stored = Object.entries(day.categories)
-    if (input.projectFilter || (work?.of.size && Math.abs(work.cost - day.cost) < 0.005)) for (const [raw, cost] of work?.of ?? []) splits.work.add(raw, workLabel(raw), at, cost, 0, { key: raw })
-    else {
-      const sum = stored.reduce((a, [, c]) => a + c.cost, 0), scale = sum > day.cost ? day.cost / sum : 1
-      for (const [raw, c] of stored) splits.work.add(raw, workLabel(raw), at, c.cost * scale, 0, { key: raw })
+    const work = known.get(day.date)!, stored = Object.entries(day.categories).map(([raw, c]): [string, number] => [raw, c.cost])
+    if (day.date !== next) late = new Map()
+    next = shiftDay(day.date, 1)
+    const put = (kinds: Iterable<[string, number]>, scale = 1): void => { for (const [raw, cost] of kinds) splits.work.add(raw, workLabel(raw), at, cost * scale, 0, { key: raw }) }
+    if (input.projectFilter || (work.of.size && Math.abs(work.cost - day.cost) < 0.005)) {
+      put(work.of)
+      late = new Map(stored.map(([raw, cost]) => [raw, Math.max(0, cost - (work.of.get(raw) ?? 0))]))
+    } else {
+      const sum = stored.reduce((a, [, cost]) => a + cost, 0), waiting = [...late.values()].reduce((a, cost) => a + cost, 0)
+      const own = sum > day.cost ? day.cost / sum : 1, room = Math.max(0, day.cost - sum), taken = waiting > room ? room / waiting : 1
+      put(stored, own)
+      put(late, taken)
+      late = new Map([...late].map(([raw, cost]) => [raw, cost * (1 - taken)]))
+      for (const [raw, cost] of stored) late.set(raw, (late.get(raw) ?? 0) + cost * (1 - own))
     }
     for (const [id, slice] of Object.entries(day.providers)) {
       const tool = toolOf(id)
@@ -323,7 +333,7 @@ function splitUp(period: OverviewPeriod, calls: Call[], liveDays: DailyEntry[], 
       if (project) splits.project.add(project.key, project.name, at, stats.cost, 0, { key: project.key })
     }
   }
-  for (const name of SPLITS) splits[name].fill(sums, name !== 'project' && name !== 'work')
+  for (const name of SPLITS) splits[name].fill(sums, name !== 'project' && name !== 'work' && (name !== 'tool' || !input.projectFilter))
   return splits
 }
 
@@ -359,6 +369,7 @@ function totals(period: OverviewPeriod, liveDays: DailyEntry[], input: OverviewI
   return {
     from: toDateString(period.range.start),
     to: toDateString(period.range.end),
+    ...(period.until ? { until: period.until } : {}),
     cost: sum(period.days, 'cost'),
     tokens: rich.reduce((a, day) => a + dayTokens(day), 0),
     calls: sum(period.days, 'calls'),
@@ -434,7 +445,7 @@ function flowOf(calls: Call[], total: number): OverviewBlock['flow'] {
 
 function hoursOf(period: OverviewPeriod, calls: Call[]): OverviewBlock['hours'] {
   const from = toDateString(period.range.start), to = toDateString(period.range.end), count = dayCount(from, to)
-  const days = count <= EACH_DAY_UP_TO ? Array.from({ length: count }, (_, i) => addDays(from, i)) : undefined
+  const days = count <= EACH_DAY_UP_TO ? Array.from({ length: count }, (_, i) => shiftDay(from, i)) : undefined
   const cells = new Map<string, [number, number, number]>()
   let known = 0
   const rows = new Map(days?.map((day, i) => [day, i]))
@@ -491,14 +502,14 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
   const { period, before } = input
   const from = toDateString(period.range.start), to = toDateString(period.range.end)
   // "Lifetime" starts in 1970; its chart starts where the data does.
-  const first = period.days[0]?.date ?? addDays(to, 1 - EACH_DAY_UP_TO)
-  const start = dayCount(from, to) > 2 * HALF_DAYS && first > from ? first : from
+  const first = period.days.find(day => day.date >= FIRST_POSSIBLE_DAY)?.date ?? shiftDay(to, 1 - EACH_DAY_UP_TO)
+  const start = dayCount(from, to) > LONGEST_COMPARED && first > from ? first : from
   const count = dayCount(start, to), one = count === 1, week = count > WEEKS_ABOVE_DAYS
-  const monday = addDays(start, -weekday(start))
+  const monday = shiftDay(start, -weekday(start))
   const buckets: Array<string | number> = one ? Array.from({ length: 24 }, (_, i) => i)
-    : week ? Array.from({ length: Math.floor((dayCount(monday, to) - 1) / 7) + 1 }, (_, i) => addDays(monday, i * 7))
-      : Array.from({ length: count }, (_, i) => addDays(start, i))
-  const bucketOf = one ? (): number => 0 : (day: string): number => week ? Math.floor((dayCount(monday, day) - 1) / 7) : dayCount(start, day) - 1
+    : week ? Array.from({ length: Math.floor((dayCount(monday, to) - 1) / 7) + 1 }, (_, i) => shiftDay(monday, i * 7))
+      : Array.from({ length: count }, (_, i) => shiftDay(start, i))
+  const bucketOf = one ? (): number => 0 : (day: string): number => Math.max(0, week ? Math.floor((dayCount(monday, day) - 1) / 7) : dayCount(start, day) - 1)
   const live = input.projectFilter ? aggregateProjectsIntoDays(period.projects) : []
   const everyCall = callsOf(period), calls = callsWithin(everyCall, period, input)
   const splits = splitUp(period, calls, live, input, bucketOf, one ? 1 : buckets.length)
@@ -516,12 +527,11 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
   }
   let earlier: OverviewTotals | null = null, recent: OverviewTotals | undefined
   if (before && input.firstDay && input.firstDay <= toDateString(before.range.start)) earlier = held(before, 'before')
-  else if (!before) {
-    const today = to, mid = addDays(today, 1 - HALF_DAYS), old = part(period, addDays(mid, -HALF_DAYS), addDays(mid, -1))
-    const oldest = toDateString(old.range.start)
-    if (oldest >= from && input.firstDay && input.firstDay <= oldest) {
-      earlier = held(old, 'before')
-      recent = held(part(period, mid, today), 'recent')
+  else if (dayCount(from, to) > LONGEST_COMPARED) {
+    const half = Math.min(HALF_DAYS, Math.floor(dayCount(from, to) / 2)), mid = shiftDay(to, 1 - half), oldest = shiftDay(mid, -half)
+    if (input.firstDay && input.firstDay <= oldest) {
+      earlier = held(part(period, oldest, shiftDay(mid, -1)), 'before')
+      recent = held(part(period, mid, to), 'recent')
     }
   }
   const placed = one ? byHour(calls, splits) : null
@@ -531,7 +541,7 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
     buckets,
     firstDay: input.firstDay,
     total, before: earlier, ...(recent ? { recent } : {}),
-    ...(placed && (total.cost - placed.cost > 0.005 || total.tokens - placed.tokens >= 1) ? { unplaced: { cost: round(Math.max(0, total.cost - placed.cost)), tokens: Math.max(0, Math.round(total.tokens - placed.tokens)) } } : {}),
+    ...(placed && (total.cost - placed.cost > 1e-6 || total.tokens - placed.tokens >= 1) ? { unplaced: { cost: round(Math.max(0, total.cost - placed.cost)), tokens: Math.max(0, Math.round(total.tokens - placed.tokens)) } } : {}),
     splits: { model: splits.model.out(true), project: splits.project.out(false), tool: splits.tool.out(tokens), work: splits.work.out(false), branch: splits.branch.out(true) },
     models: perModel(period),
     flow: flowOf(calls, total.cost),

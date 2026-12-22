@@ -304,6 +304,19 @@ describe('codeburn status --format menubar-json', () => {
     }
   })
 
+  it('keeps saved answers with and without --overview apart', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-overview-saved-'))
+    try {
+      const projectDir = join(home, '.claude', 'projects', 'myapp'), at = (ago: number) => new Date(Date.now() - ago).toISOString()
+      await mkdir(projectDir, { recursive: true })
+      await writeFile(join(projectDir, 'session.jsonl'), [userLine('s1', at(120_000)), assistantLine('s1', at(60_000), 'msg-1')].join('\n'))
+      const ask = (...args: string[]) => Object.keys(JSON.parse(runCli(['status', '--format', 'menubar-json', '--period', 'week', '--no-optimize', ...args], home).stdout) as object).includes('overview')
+      expect([ask(), ask('--overview'), ask()]).toEqual([false, true, false])
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('filters menubar payloads to a selected review day with --day', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-day-'))
 
@@ -729,6 +742,7 @@ describe('codeburn status --format menubar-json', () => {
         '--period', 'today',
         '--provider', 'all',
         '--no-optimize',
+        '--overview',
       ], home)
 
       expect(combinedResult.status, `stderr: ${combinedResult.stderr}`).toBe(0)
@@ -814,6 +828,8 @@ describe('codeburn status --format menubar-json', () => {
         local: true,
         payload: { current: { cost: payload.current.cost } },
       })
+      expect(payload).toHaveProperty('overview')
+      expect(payload.combinedDevices![0]!.payload).not.toHaveProperty('overview')
 
       const localResult = runCli([
         'status',

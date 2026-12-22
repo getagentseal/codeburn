@@ -21,13 +21,13 @@ import { buildPrAttribution, aggregateByBranch, foldedSessionRows } from './sess
 import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider, sessionTool } from './session-output.js'
 import { readersOf, toolOf } from './tools.js'
-import { getDateRange } from './cli-date.js'
+import { getDateRange, shiftDay } from './cli-date.js'
 import { activityStreak } from './streak.js'
 import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, addSliceInto, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory, extendGranularHistory } from './granular-history.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
-import { addDays, buildOverviewBlock, daysBefore, rangeOfDays, type OverviewBlock, type OverviewPeriod } from './overview-block.js'
+import { buildOverviewBlock, daysBefore, rangeOfDays, type OverviewBlock, type OverviewPeriod } from './overview-block.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
 import { AGGREGATE_ONLY_PROVIDER, excludeAggregateOnlyProjects, excludesAggregateOnlyProviders } from './parser.js'
 
@@ -1720,14 +1720,24 @@ export function advancePayloadClock(payload: MenubarPayload, timelineRange: Date
   return payload
 }
 
-/// A prompt sent before a period and answered within it is filed under the day before, at no cost.
-function daysWithin(range: DateRange, projects: ProjectSummary[]): DailyEntry[] {
-  const from = toDateString(range.start), to = toDateString(range.end)
-  return aggregateProjectsIntoDays(projects).filter(day => day.date >= from && day.date <= to)
-}
-
 type Placed = Map<string, { key: string; name: string }>
 type OverviewRead = Omit<OverviewPeriod, 'dayProject' | 'liveProject'>
+
+/// The day before one that is still running, up to the same time of day. Null when its calls do not account for
+/// what that day cost: then nobody knows how much of it was spent by now.
+function untilNow(yesterday: OverviewRead, now: Date): OverviewRead | null {
+  const { range, projects, days } = yesterday
+  const calls = projects.flatMap(project => project.sessions).flatMap(session => session.turns).flatMap(turn => turn.assistantCalls)
+  const known = calls.reduce((a, call) => a + call.costUSD, 0), total = days.reduce((a, day) => a + day.cost, 0)
+  if (Math.abs(known - total) > Math.max(0.005, total / 100) || calls.some(call => call.provider === AGGREGATE_ONLY_PROVIDER)) return null
+  const end = new Date(range.start)
+  end.setHours(now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds())
+  const part = { start: range.start, end }, left = filterProjectsByDateRange(projects, part)
+  return {
+    range: part, projects: left, days: daysInRange(aggregateProjectsIntoDays(left), part), sessions: uniquePeriodSessionCount(left, []).sessions,
+    until: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+  }
+}
 
 async function overviewBlock(o: {
   period: OverviewRead
@@ -1735,6 +1745,7 @@ async function overviewBlock(o: {
   placed: Placed
   sessions: ReturnType<typeof foldedSessionRows>
   today: string
+  now: Date
   home: string
   projectFilter: boolean
   excludedTool: string | null
@@ -1744,13 +1755,14 @@ async function overviewBlock(o: {
 }): Promise<OverviewBlock> {
   const from = toDateString(o.period.range.start), to = toDateString(o.period.range.end)
   const earlier = daysBefore(from, to, o.today)
-  const week = from === to ? await o.read(rangeOfDays(addDays(to, -6), to)) : undefined
+  const week = from === to ? await o.read(rangeOfDays(shiftDay(to, -6), to)) : undefined
   let before: OverviewRead | null = null
   if (earlier && o.firstDay && o.firstDay <= earlier.from) {
     const range = rangeOfDays(earlier.from, earlier.to)
     if (week) {
       const projects = filterProjectsByDateRange(week.projects, range), days = week.days.filter(day => day.date === earlier.from)
       before = { range, days, projects, sessions: uniquePeriodSessionCount(projects, days).sessions }
+      if (to === o.today) before = untilNow(before, o.now)
     } else before = await o.read(range)
   }
   // An earlier period can hold more folders of a project, and so name or join it differently. What this period
@@ -2238,20 +2250,22 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
 
   const overview = opts.overview && !daysSelection
     ? await overviewBlock({
-      period: { range: periodInfo.range, days: cacheDaysForPeriod ?? daysWithin(periodInfo.range, scanProjects), projects: scanProjects, sessions: currentData.sessions },
+      period: { range: periodInfo.range, days: cacheDaysForPeriod ?? daysInRange(aggregateProjectsIntoDays(scanProjects), periodInfo.range), projects: scanProjects, sessions: currentData.sessions },
       placed: placedInPeriod,
       sessions: sessionRows,
       today: todayStr,
+      now,
       home,
       projectFilter: (opts.project?.length ?? 0) > 0 || (opts.exclude?.length ?? 0) > 0,
       excludedTool: isAllProviders && !effectivelyScoped && excludesGatewayFromTotals(pf) ? AGGREGATE_ONLY_PROVIDER : null,
       toolNames: displayNameByName,
       // Of the whole machine: a project that began last week was at zero before, not unknown.
-      firstDay: [...cache.days, ...dailyHistory].find(day => day.cost > 0 || day.calls > 0)?.date ?? null,
+      // Not while the files are still being read: the days before them would look empty.
+      firstDay: hydration?.complete === false ? null : [...cache.days, ...dailyHistory].find(day => day.cost > 0 || day.calls > 0)?.date ?? null,
       read: effectivelyScoped
         ? async range => {
           const projects = filterProjectsByClaudeConfigSource(fp(await parseAllSessions(range, 'claude')), claudeConfigs!.selectedId!)
-          return { range, days: daysWithin(range, projects), projects, sessions: buildPeriodData('', projects).sessions }
+          return { range, days: daysInRange(aggregateProjectsIntoDays(projects), range), projects, sessions: buildPeriodData('', projects).sessions }
         }
         : async range => {
           const other = await buildDurablePeriod({ range, label: '' }, { provider: pf, project: opts.project, exclude: opts.exclude }, { cache, todayAllDays: todayAllDays ?? [] })
