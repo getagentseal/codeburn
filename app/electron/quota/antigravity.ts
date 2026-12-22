@@ -287,6 +287,8 @@ async function probePort(deps: AntigravityDeps, port: number, csrf?: string): Pr
     const parsed = status?.status === 200 ? parseJson(status.text) : null
     const windows = summaryWindows.length > 0 ? summaryWindows : decodeAntigravityStatus(parsed)
     if (windows.length > 0) return { windows, planLabel: planFromStatus(parsed) }
+    // Plain HTTP sent to a TLS port logs a handshake error in agy's own terminal.
+    if (summary || status) return null
   }
   return null
 }
