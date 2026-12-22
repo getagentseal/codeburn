@@ -431,7 +431,9 @@
 "%1$@ · hits 100%% %2$@" = "%1$@ · %2$@에 100%% 도달";
 "%@ · lasts until reset" = "%@ · 초기화까지 유지";
 "%1$@ · %2$@ at reset" = "%1$@ · 초기화 시점 %2$@";
-"On pace: %1$@ at reset · hits 100%% %2$@" = "예상 순항: 초기화 시점 %1$@ · %2$@에 100%% 도달";
+"On average: %@ at reset" = "평균 기준: 초기화 시점 %@";
+"%1$@ · at recent pace, 100%% %2$@" = "%1$@ · 최근 속도로는 %2$@에 100%%";
+"%@ · at recent pace, lasts until reset" = "%@ · 최근 속도로는 초기화까지 유지";
 "Based on last cycle: %@" = "지난 주기 기준: %@";
 "in %lldm" = "%lld분 후";
 "in %lldh" = "%lld시간 후";

@@ -431,7 +431,9 @@
 "%1$@ · hits 100%% %2$@" = "%1$@ · %2$@達到 100%%";
 "%@ · lasts until reset" = "%@ · 可撐到重置";
 "%1$@ · %2$@ at reset" = "%1$@ · 重置時 %2$@";
-"On pace: %1$@ at reset · hits 100%% %2$@" = "符合節奏：重置時 %1$@ · %2$@達到 100%%";
+"On average: %@ at reset" = "平均：重置時 %@";
+"%1$@ · at recent pace, 100%% %2$@" = "%1$@ · 按近期速度，%2$@達到 100%%";
+"%@ · at recent pace, lasts until reset" = "%@ · 按近期速度，可撐到重置";
 "Based on last cycle: %@" = "按上一週期估算：%@";
 "in %lldm" = "%lld 分鐘後";
 "in %lldh" = "%lld 小時後";

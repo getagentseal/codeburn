@@ -17,6 +17,7 @@
 - **Pi counts cache warming and sessions kept in a custom session folder.** Pi 1.8.0 writes cache warming as `usage` entries, which were skipped; each now counts as its own call, at the cost Pi recorded. Sessions in `PI_CODING_AGENT_SESSION_DIR`, the `sessionDir` setting, or the `sessions` folder of `PI_CODING_AGENT_DIR` were not found at all and are now read. What an extension records with `pi.appendUsage()` is still left out, because a subagent's own session may already hold it. Saved days are recalculated once. Thanks @pratyushdeosingh.
 - **A report no longer comes up short when another CodeBurn process saves at the same moment.** A load caught between the new save and the removal of the files it replaced read the tools just saved as empty, so a run that only shows stored data listed too few sessions, with the notice that some sources could not be refreshed. The load now sees that a newer save landed and reads again.
 - **Antigravity conversations Orca keeps on Windows are counted.** They are read from `%APPDATA%\orca`, as they already were on macOS from its own folder. Thanks @masterAllen.
+- **The Mac Plan tab no longer shows two forecasts that contradict each other.** A window could read "97% at reset · hits 100% in 2d": the first figure averages the whole window, the second follows the last few hours. When they disagree, the caption now names both paces. Closes #2113. Thanks @psiberfunk.
 
 ## 0.9.29 - 2026-12-14
 
