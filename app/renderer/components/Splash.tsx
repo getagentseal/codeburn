@@ -8,6 +8,7 @@ import { motionClass, motionEnabled, reducedMotion } from '../lib/motion'
 import { codeburn } from '../lib/ipc'
 import type { ScanProgressEvent } from '../lib/types'
 import { displayVersion } from '../lib/platform'
+import { providerLabel, toolOf } from '../lib/providers'
 import { t } from '../i18n'
 
 const MIN_ON_SCREEN_MS = 600
@@ -35,15 +36,17 @@ function reduceProgress(state: Progress, event: ScanProgressEvent): Progress {
   switch (event.kind) {
     case 'providers': {
       const status: Record<string, ProvStatus> = {}
-      for (const p of event.providers) status[p] = state.status[p] ?? 'pending'
-      return { ...state, order: event.providers, status, cold: state.cold || event.cold === true }
+      const order = [...new Set(event.providers.map(toolOf))]
+      for (const p of order) status[p] = state.status[p] ?? 'pending'
+      return { ...state, order, status, cold: state.cold || event.cold === true }
     }
     case 'provider': {
-      const order = state.order.includes(event.provider) ? state.order : [...state.order, event.provider]
+      const tool = toolOf(event.provider)
+      const order = state.order.includes(tool) ? state.order : [...state.order, tool]
       // 'skipped' (a permission-locked provider) is terminal like 'done' so it
       // settles the strip instead of showing as perpetually active.
       const next: ProvStatus = event.state === 'done' || event.state === 'skipped' ? 'done' : 'active'
-      return { ...state, order, status: { ...state.status, [event.provider]: next } }
+      return { ...state, order, status: { ...state.status, [tool]: next } }
     }
     case 'tick':
       return { ...state, claudeDone: event.done, claudeTotal: event.total }
@@ -57,10 +60,6 @@ function reduceProgress(state: Progress, event: ScanProgressEvent): Progress {
     default:
       return state
   }
-}
-
-function providerLabel(id: string): string {
-  return id.split(/[-\s]+/).filter(Boolean).map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ')
 }
 
 /**

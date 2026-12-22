@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEv
 import type { MenubarPayload } from '../lib/payload'
 import type { CurrencyState } from '../lib/currency'
 import { formatCompactCurrency, formatCurrency, isEstimatedCost, plural } from '../lib/currency'
-import { severity, summaryFor, type QuotaState, type QuotaSummary } from '../lib/quota'
+import { severity, tabSummary, type QuotaState, type QuotaSummary } from '../lib/quota'
 import { WATCHED_TOOLS, watchedSource } from '../lib/watched'
 import { ChevronRight } from './Icons'
 import { QuotaPopover } from './QuotaPopover'
@@ -178,7 +178,7 @@ export function AgentTabStrip({ selected, onSelect, payload, currency, quota }: 
   const enter = (tab: ProviderTab, event: ReactMouseEvent<HTMLElement>) => {
     setHovered(tab.id)
     window.clearTimeout(hoverTimer.current)
-    if (clickDismissed.current || summaryFor(quota, tab.id) === null) return
+    if (clickDismissed.current || tabSummary(quota, tab.id) === null) return
     // Centre the card under its tab, then keep it inside the popover's gutters.
     const chip = event.currentTarget.getBoundingClientRect()
     const strip = row.current?.getBoundingClientRect()
@@ -196,7 +196,7 @@ export function AgentTabStrip({ selected, onSelect, payload, currency, quota }: 
   }
 
   const preview = hovered ? previewFor(hovered, tabs, currency) : null
-  const card = quotaCard ? summaryFor(quota, quotaCard.provider) : null
+  const card = quotaCard ? tabSummary(quota, quotaCard.provider) : null
 
   return (
     <div className="agent-tabs-wrap" onMouseLeave={leave}>
@@ -216,7 +216,7 @@ export function AgentTabStrip({ selected, onSelect, payload, currency, quota }: 
           <div className="agent-tabs-content" ref={content}>
             {tabs.map(tab => {
               const active = selected === tab.id
-              const summary = summaryFor(quota, tab.id)
+              const summary = tabSummary(quota, tab.id)
               return (
                 <button
                   key={tab.id}

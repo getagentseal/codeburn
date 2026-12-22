@@ -723,8 +723,6 @@ const BUILTIN_ALIASES: Record<string, string> = {
   // so it takes grok-4.6's 200k-prompt tier like the local Cursor rows do.
   'grok-4.6-high':                 'grok-4.6',
   'grok-4.6-high-fast':            'grok-4.6',
-  'cursor-grok-4.6-high':          'grok-4.6',
-  'cursor-grok-4.6-high-fast':     'grok-4.6',
   'GPT-5.3 Codex (low reasoning)': 'gpt-5.3-codex',
   'GPT-5.3 Codex (medium reasoning)': 'gpt-5.3-codex',
   'GPT-5.3 Codex (high reasoning)': 'gpt-5.3-codex',
@@ -1232,6 +1230,8 @@ function resolveAlias(model: string): string {
   if (Object.hasOwn(BUILTIN_ALIASES, model)) return BUILTIN_ALIASES[model]!
   const lowercase = model.toLowerCase()
   if (lowercase !== model && Object.hasOwn(BUILTIN_ALIASES, lowercase)) return BUILTIN_ALIASES[lowercase]!
+  // Grok as Cursor hosts it, at any version and effort: `cursor-grok-4.7-high`.
+  if (lowercase.startsWith('cursor-grok-')) return resolveAlias(model.slice('cursor-'.length))
   return model
 }
 function getCanonicalName(model: string): string {

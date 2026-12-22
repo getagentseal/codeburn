@@ -1797,6 +1797,11 @@ button.pcmp-row-on { background: rgba(128, 128, 128, 0.18); }
 .sv-more:hover { color: var(--ink); }
 .sv-empty { margin: 0; padding: var(--sp-5); color: var(--mut); font-size: var(--fs-meta); }
 .sv-note, .sv-error { margin: 0; color: var(--mut); font-size: var(--fs-meta); }
+.sv-ctx .pbody { display: flex; flex-direction: column; gap: var(--sp-2); }
+.sv-ctx-row { display: grid; grid-template-columns: 200px minmax(0, 1fr) 64px 44px; align-items: center; column-gap: var(--sp-4); font-size: var(--fs-meta); }
+.sv-ctx-row i { display: block; height: 4px; overflow: hidden; border-radius: 2px; background: var(--fill); }
+.sv-ctx-row b { display: block; min-width: 2px; height: 100%; background: var(--accent); }
+.sv-ctx-row .tk { color: var(--mut); font-family: var(--mono); text-align: right; }
 
 .sv-rules { margin-top: calc(var(--sp-4) * -1); color: var(--mut2); font-size: var(--fs-meta); }
 .sv-rules summary { width: fit-content; cursor: pointer; }

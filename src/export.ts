@@ -12,6 +12,7 @@ import { multipleIdentities } from './claude-identity.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
 import { callBillableOutputTokens, costBasisShares, countSessions, sessionModelBillableOutputTokens, type CostBasisShares } from './session-output.js'
 import { findUnpricedModels, hasPriceDiscounts } from './models.js'
+import { toolOf } from './tools.js'
 
 function escCsv(s: string): string {
   const sanitized = /^[\t\r=+\-@]/.test(s) ? `'${s}` : s
@@ -187,7 +188,7 @@ function buildRecordRows(projects: ProjectSummary[], split = false): Row[] {
             sessionId: session.sessionId,
             timestamp: call.timestamp || turn.timestamp || undefined,
             category: turn.category,
-            provider: call.provider,
+            provider: toolOf(call.provider),
             subagentType: session.agentType?.trim() || undefined,
             model: call.model || undefined,
             inputTokens: call.usage.inputTokens,

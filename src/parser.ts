@@ -14,6 +14,8 @@ import { estimateTokensFromChars } from './token-estimate.js'
 import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider, safeDiscoverSessions } from './providers/index.js'
 import { CLI_TOOL_NAMES, copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
+import { HOST_SESSION_DB, hostSessionLineage } from './providers/agent-host-session.js'
+import { grokSessionLineage } from './providers/grok-session-dir.js'
 import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, resetAntigravitySideData, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
 import { markSeenUsage } from './providers/session-message.js'
@@ -74,8 +76,9 @@ import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
 import { backgroundCalls, holdsOtherSession, isBackgroundKey, readSavedTotal, splitBackgroundTurn } from './claude-background.js'
 import { creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from './copilot-aiu.js'
 import { gatewayIncludedInTotals } from './config.js'
-import { coverageFor, cursorImportPath, dropImportCoveredCalls, loadCursorImport, replacedProviders } from './cursor-import.js'
+import { cursorImportPath, dropImportCoveredCalls, loadImportCoverage, replacedProviders } from './cursor-import.js'
 import { RetryableSourceError, type ParsedProviderCall, type Provider, type SessionSource } from './providers/types.js'
+import { readersOf } from './tools.js'
 import type {
   ApiUsageIteration,
   AssistantMessageContent,
@@ -3880,8 +3883,8 @@ function cachedFileNeedsProviderReparse(providerName: string, sourcePath: string
   // reparses. A sessions.db source's fingerprint folds in the WAL already.
   if (providerName === 'devin') return sourcePath.endsWith('.json')
 
-  // A Grok session dir parses to nothing while logs/unified.jsonl holds its
-  // session, which its fingerprint does not track. Once the log rotates or is
+  // A Grok session dir whose turns cannot be told apart parses to nothing while
+  // logs/unified.jsonl holds its session, which its fingerprint does not track. Once the log rotates or is
   // truncated past it, the dir has to count again.
   if (providerName === 'grok') return cached.turns.length === 0
 
@@ -3901,9 +3904,9 @@ function sessionTitleOf(provider: Provider, sourcePath: string): string | undefi
   }
 }
 
-/// Per-source lineage resolver. Kimi Code and Antigravity record parent/child
-/// evidence on disk outside Claude's own transcript; the rest of the
-/// providers return `undefined` so the install path is a no-op for them
+/// Per-source lineage resolver. Kimi Code, Antigravity and Grok Build
+/// record parent/child evidence on disk outside Claude's own transcript;
+/// the rest of the providers return `undefined` so the install path is a no-op for them
 /// (no `state.json` re-reads, no extra I/O on codex/copilot/etc.). The
 /// Claude install path is handled inline by `installClaudeFile`, which
 /// already owns the parent's `agentSpawnLinks` and the child's
@@ -3913,6 +3916,8 @@ async function resolveProviderLineage(
   source: SessionSource,
 ): Promise<SessionLineage | undefined> {
   if (providerName === 'antigravity') return antigravityLineageForSource(source.path)
+  if (basename(source.path) === HOST_SESSION_DB || (providerName === 'grok' && basename(source.path) === 'usage.json')) return hostSessionLineage(dirname(source.path))
+  if (providerName === 'grok' && basename(source.path) === 'updates.jsonl') return grokSessionLineage(dirname(source.path))
   if (providerName !== 'kimicode') return undefined
   const agentId = source.sourceId || basename(dirname(source.path))
   return kimicodeLineageForSource(source.path, agentId)
@@ -4485,8 +4490,8 @@ export async function parseProviderSources(
         const canonicalCalls = await Promise.all(providerCalls.map(canonicalizeProviderCallProject))
         const turns = providerCallsToCachedTurns(canonicalCalls)
         const prLinks = [...new Set(canonicalCalls.flatMap(call => call.prLinks ?? []))]
-        // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code and
-        // Antigravity are the non-Claude providers that record evidence on disk;
+        // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code,
+        // Antigravity and the Grok Build agent host record evidence on disk;
         // every other provider returns `undefined` here, so the install path
         // stays a no-op for them.
         const sourceLineage = await resolveProviderLineage(providerName, source)
@@ -5163,9 +5168,7 @@ export async function parseProviderSources(
   // An imported Cursor usage export replaces this provider's local estimates
   // for the time it covers. Decided here, at serve time, so the cached local
   // calls stay intact and removing the import restores them.
-  const importCoverage = replacedProviders().includes(providerName)
-    ? await loadCursorImport().then(store => store && coverageFor(store), () => null)
-    : null
+  const importCoverage = replacedProviders().includes(providerName) ? await loadImportCoverage(providerName) : null
   // A metered Quick Desktop call supersedes its session's sessions.db estimate
   // here, whatever was parsed when: metrics can land without sessions.db
   // changing, and the metered call outlives its metrics file in the cache.
@@ -7264,7 +7267,7 @@ function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: stri
 function canServeCompleteSnapshot(cache: SessionCache, providerFilter?: string, sinceMs?: number): boolean {
   if (!isCacheComplete(cache, providerFilter, sinceMs)) return false
   const sections = providerFilter && providerFilter !== 'all'
-    ? ([[providerFilter, cache.providers[providerFilter]]] as const).filter((entry): entry is readonly [string, ProviderSection] => entry[1] != null)
+    ? readersOf(providerFilter).map(name => [name, cache.providers[name]] as const).filter((entry): entry is readonly [string, ProviderSection] => entry[1] != null)
     : Object.entries(cache.providers)
   return sections.some(([name]) => hasCachedEntries(cache, name))
     && sections.every(([name, section]) => section.envFingerprint === computeEnvFingerprint(name))
@@ -7593,7 +7596,7 @@ async function runParseInner(
     // time to `otherProjects`.
     if (providerName === 'claude') continue
     // Skip if filtered to a different provider
-    if (providerFilter && providerFilter !== 'all' && providerFilter !== providerName) continue
+    if (providerFilter && providerFilter !== 'all' && !readersOf(providerFilter).includes(providerName)) continue
     const section = diskCache.providers[providerName]
     if (!section || !hasCachedEntries(diskCache, providerName)) continue
     const hasWslCachedSources = Object.keys(section.files).some(isWslUncPath)
@@ -7636,7 +7639,7 @@ async function runParseInner(
   const discoveryFailed = new Set([...discovery.failedProviders, ...permissionSkippedProviders])
   let completenessChanged = false
   if (!readOnly && !deferredForFirstPaint) {
-    const walked = scopedRun ? [providerFilter!] : Object.keys(diskCache.providers)
+    const walked = scopedRun ? readersOf(providerFilter!) : Object.keys(diskCache.providers)
     for (const provider of walked) {
       if (discoveryFailed.has(provider)) continue
       const floor = dateFloorSkippedProviders.has(provider) ? rangeStartMs : undefined

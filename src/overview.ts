@@ -8,6 +8,7 @@ import { findUnpricedModels, modelRowKey, unpricedModelHint } from './models.js'
 import { callBillableOutputTokens, countSessions, sessionBillableOutputTokens, sessionModelBillableOutputTokens } from './session-output.js'
 import { markEstimated, excludedGatewayNote, isEstimatedCost, ESTIMATED_COST_LEGEND } from './format.js'
 import { AGGREGATE_ONLY_PROVIDER } from './parser.js'
+import { toolOf } from './tools.js'
 import { maxOf } from './math-utils.js'
 import { formatSessionCount, SESSION_COUNT_HELP, type SessionCountBasis } from './session-count-label.js'
 import { CURSOR_IMPORT_KEY_PREFIX } from './cursor-import.js'
@@ -213,10 +214,11 @@ export function renderOverview(
           const usage = call.usage
           const billableOut = callBillableOutputTokens(call)
           const tk = (usage?.inputTokens ?? 0) + billableOut + (usage?.cacheReadInputTokens ?? 0) + (usage?.cacheCreationInputTokens ?? 0)
-          const pv = byProvider.get(call.provider) ?? { cost: 0, tokens: 0 }
+          const tool = toolOf(call.provider)
+          const pv = byProvider.get(tool) ?? { cost: 0, tokens: 0 }
           pv.cost += call.costUSD
           pv.tokens += tk
-          byProvider.set(call.provider, pv)
+          byProvider.set(tool, pv)
           if (CURSOR_LOCAL_PROVIDERS.has(call.provider)
             && !(call.deduplicationKey ?? '').startsWith(CURSOR_IMPORT_KEY_PREFIX)) {
             cursorLocalEstimateUSD += call.costUSD
@@ -225,7 +227,7 @@ export function renderOverview(
             const dd = byDay.get(day) ?? { cost: 0, tokens: 0, providers: new Set<string>() }
             dd.cost += call.costUSD
             dd.tokens += tk
-            dd.providers.add(call.provider)
+            dd.providers.add(tool)
             byDay.set(day, dd)
           }
         }
@@ -435,11 +437,11 @@ export function renderOverview(
   const gatewayNote = excludedGatewayNote(durable?.excludedGateway?.costUSD ?? 0)
   if (gatewayNote) out.push(c.dim(`  ${gatewayNote}`))
 
-  // #1545: say so when Cursor dollars in this period are local estimates
+  // #1545: say so when Grok Build's Cursor dollars in this period are local estimates
   // rather than Cursor's bill, instead of letting the figure look exact.
   if (cursorLocalEstimateUSD > 0) {
     out.push(c.dim(
-      `  includes ${formatCost(cursorLocalEstimateUSD)} of Cursor priced from local files, not Cursor's bill — ` +
+      `  includes ${formatCost(cursorLocalEstimateUSD)} of Grok Build priced from local files, not from its bill — ` +
       'codeburn import cursor <file.csv> replaces it with the dashboard\'s own totals',
     ))
   }

@@ -4,7 +4,7 @@ import { behavioralCallWeight } from './behavioral-weight.js'
 import { dateKey } from './day-aggregator.js'
 import { spendProjectIdentity } from './spend-flow.js'
 import type { ProjectSummary, SessionSummary } from './types.js'
-import { callBillableOutputTokens, inferSessionProvider, modelBreakdownKey } from './session-output.js'
+import { callBillableOutputTokens, sessionTool, modelBreakdownKey } from './session-output.js'
 import { foldSubagentRows } from './sessions-report.js'
 import type { SessionRow } from './sessions-report.js'
 import type { WorkUnitResolution } from './work-units.js'
@@ -174,7 +174,7 @@ export function withContributions(rows: SessionRow[], projects: ProjectSummary[]
   for (const project of projects) {
     const projectId = spendProjectIdentity({ project: project.project, projectPath: project.projectPath }).id
     for (const session of project.sessions) {
-      const key = keyFor(inferSessionProvider(session), session.project || project.project, session.sessionId)
+      const key = keyFor(sessionTool(session), session.project || project.project, session.sessionId)
       drillSessions.set(key, drillSessions.has(key) ? null : { session, projectId })
     }
   }

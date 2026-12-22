@@ -8,7 +8,7 @@
 /// src/providers/<tool>.ts), spelled the way the reader's OS spells them. A provider that
 /// resolves several roots is named by the one a reader can act on.
 
-import { appDataPath, homePath } from './platform'
+import { homePath } from './platform'
 
 export type WatchedTool = {
   /// The CLI provider id, which is also what `--provider` takes.
@@ -23,7 +23,7 @@ export type WatchedTool = {
 export const WATCHED_TOOLS: WatchedTool[] = [
   { id: 'claude', label: 'Claude', tool: 'Claude Code', path: homePath('.claude', 'projects') },
   { id: 'codex', label: 'Codex', tool: 'Codex CLI', path: homePath('.codex', 'sessions') },
-  { id: 'cursor', label: 'Cursor', tool: 'Cursor', path: appDataPath('Cursor', 'User', 'globalStorage') },
+  { id: 'grok', label: 'Grok Build', tool: 'Grok Build', path: homePath('.grok') },
   { id: 'copilot', label: 'Copilot', tool: 'GitHub Copilot', path: homePath('.copilot') },
   { id: 'opencode', label: 'OpenCode', tool: 'OpenCode', path: homePath('.local', 'share', 'opencode') },
   { id: 'pi', label: 'Pi', tool: 'Pi', path: homePath('.pi', 'agent', 'sessions') },
