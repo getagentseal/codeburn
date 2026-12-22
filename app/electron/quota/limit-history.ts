@@ -1,4 +1,4 @@
-import { chmod } from 'node:fs/promises'
+import { chmod, lstat } from 'node:fs/promises'
 
 import { atomicWriteSecureFile, readSecureFile, sanitizeError } from './security'
 import type { QuotaProvider } from './types'
@@ -6,7 +6,15 @@ import type { QuotaProvider } from './types'
 const VERSION = 1
 const DAY_MS = 24 * 60 * 60_000
 const KEEP_MS = 90 * DAY_MS
-const MAX_BYTES = 32 * 1024 * 1024
+/** One write drops no more than this beyond the oldest reading: a clock that is wrong for a while costs
+ *  hours of the history, not all of it. */
+const FORGET_MS = 6 * 60 * 60_000
+/** Above this the oldest readings go first. It reads back more than it writes, so a file never locks itself out. */
+const WRITE_BYTES = 16 * 1024 * 1024
+const READ_BYTES = 4 * WRITE_BYTES
+const MAX_NAME = 80
+/** Per service, so that a window named differently on every read cannot fill the file. */
+const MAX_SERIES = 100
 /** A service stamps the same reset a little differently on every read. */
 const SAME_RESET_MS = 2 * 60_000
 /** Two reads further apart than this say nothing about the time between them. The app reads every 30
@@ -46,19 +54,24 @@ function sameReset(a: number | null, b: number | null): boolean {
   return a === null || b === null ? a === b : Math.abs(a - b) <= SAME_RESET_MS
 }
 
+const windowName = (name: string): string => name.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim().slice(0, MAX_NAME)
+
 function add(all: LimitSeries[], { quota, account, at }: FreshQuota): void {
   const done = new Set<string>()
   // Two windows can share a name; the fuller one is the limit that bites.
   for (const row of [...quota.details].sort((a, b) => b.percent - a.percent)) {
-    const window = row.name ?? row.label
-    if (done.has(window)) continue
+    const window = windowName(row.name ?? row.label)
+    if (done.has(window) || !Number.isFinite(row.percent)) continue
     done.add(window)
     let series = all.find(s => s.provider === quota.provider && s.account === (account ?? null) && s.window === window)
-    if (!series) all.push(series = { provider: quota.provider, account: account ?? null, window, readings: [] })
+    if (!series) {
+      if (all.filter(s => s.provider === quota.provider).length >= MAX_SERIES) continue
+      all.push(series = { provider: quota.provider, account: account ?? null, window, readings: [] })
+    }
     // Not simply the last one: a clock that ran ahead leaves readings later than now.
     const before = series.readings.findLastIndex(r => r.at <= at)
     const last = series.readings[before]
-    const usedFraction = Math.round(row.percent * 10_000) / 10_000
+    const usedFraction = Math.min(1, Math.max(0, Math.round(row.percent * 10_000) / 10_000))
     const reset = resetTime(row.resetsAt)
     const resetsAt = last && sameReset(last.resetsAt, reset) ? last.resetsAt : reset
     if (last && at - last.until <= STILL_READING_MS && last.usedFraction === usedFraction && last.resetsAt === resetsAt) last.until = Math.max(last.until, at)
@@ -68,7 +81,8 @@ function add(all: LimitSeries[], { quota, account, at }: FreshQuota): void {
 
 /** A copy put back from a backup can be readable by others, which `readSecureFile` refuses. */
 async function readPrivate(file: string, maxBytes?: number): Promise<string | null> {
-  await chmod(file, 0o600).catch(() => undefined)
+  // Not through a link: that would change the rights of whatever it points at.
+  if ((await lstat(file).catch(() => null))?.isFile()) await chmod(file, 0o600).catch(() => undefined)
   return readSecureFile(file, maxBytes)
 }
 
@@ -92,24 +106,27 @@ export class LimitHistory {
     // From the file every time, so that deleting it deletes the history.
     let series = await this.load()
     if (!series) return
-    const now = Math.max(...fresh.map(one => one.at))
-    let previous = -Infinity
-    for (const s of series) for (const r of s.readings) if (r.until <= now) previous = Math.max(previous, r.until)
     for (const one of fresh) add(series, one)
-    // Only once two reads agree on the day: a clock that jumps ahead would drop everything.
-    if (now - previous <= DAY_MS) {
-      for (const s of series) s.readings = s.readings.filter(r => r.until >= now - KEEP_MS)
-      series = series.filter(s => s.readings.length > 0)
+    const oldest = Math.min(...series.map(s => s.readings[0]?.until ?? Infinity))
+    const from = Math.min(Math.max(...fresh.map(one => one.at)) - KEEP_MS, oldest + FORGET_MS)
+    for (const s of series) s.readings = s.readings.filter(r => r.until >= from)
+    series = series.filter(s => s.readings.length > 0)
+    const write = (): string => `${JSON.stringify({ version: VERSION, series })}\n`
+    let text = write()
+    while (Buffer.byteLength(text) > WRITE_BYTES && series.some(s => s.readings.length >= 10)) {
+      for (const s of series) s.readings.splice(0, Math.floor(s.readings.length / 10))
+      text = write()
     }
-    await this.io.writeFile(this.file, `${JSON.stringify({ version: VERSION, series })}\n`)
+    await this.io.writeFile(this.file, text)
   }
 
   /** Null for a file a newer app wrote, which is left alone. A file that cannot be read throws, so it
-   *  is tried again next time instead of being written over; one that is not JSON holds no history. */
+   *  is tried again next time instead of being written over. One that is not JSON holds no history, and
+   *  is set aside for somebody who wants to look. */
   private async load(): Promise<LimitSeries[] | null> {
-    const raw = await this.io.readFile(this.file, MAX_BYTES)
+    const raw = await this.io.readFile(this.file, READ_BYTES)
     let saved: { version?: unknown; series?: unknown } | null = null
-    try { saved = raw === null ? null : JSON.parse(raw) } catch { /* damaged */ }
+    try { saved = raw === null ? null : JSON.parse(raw) } catch { await this.io.writeFile(`${this.file}.damaged`, raw!) }
     if (typeof saved?.version === 'number' && saved.version > VERSION) return null
     return saved?.version === VERSION && Array.isArray(saved.series) ? saved.series.flatMap(parseSeries) : []
   }

@@ -48,11 +48,11 @@ Providers you are not signed in to are listed with `available: false` and no err
 
 A provider only says how much of a limit is used right now, so the desktop app keeps its own history. While the app is open it reads the limits every 30 minutes, with or without a window, and saves how much was used, since when, and when the limit resets. The first read comes a minute after the start.
 
-- Readings older than 90 days are dropped. The history is one file, `limit-history.json`, in the desktop app's own data folder, readable only by you. It is never sent anywhere.
+- Readings older than 90 days are dropped, a few hours of them at a time, so that a computer clock that is wrong for a while cannot empty the history. The history is one file, `limit-history.json`, in the desktop app's own data folder, readable only by you. It is never sent anywhere.
 - A tool turned off under Settings > Plans is not read. Nor is one that asked CodeBurn to wait.
 - These reads never open the macOS Keychain and never renew a login. A login that only the Keychain holds, which is usual for Claude on a Mac, is therefore recorded only when you refresh the Plans page yourself.
 - Accounts are told apart by a hash. Names, emails, account ids and tokens are not saved. Logins that do not say whose they are share one history per tool; in the Snap package that includes Claude.
-- Time the app was closed or the computer slept stays a gap. A file that is missing or damaged means no history, not zero use.
+- Time the app was closed or the computer slept stays a gap. A file that is missing or damaged means no history, not zero use. A damaged file is kept beside it as `limit-history.json.damaged`.
 
 ## Claude accounts
 

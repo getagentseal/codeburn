@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -80,7 +80,7 @@ describe('LimitHistory', () => {
     await history.record([read(NOW - 100 * DAY, [row(0.5)], 'kimi'), read(NOW - 100 * DAY, [row(0.1)])])
     await history.record([read(NOW - 89 * DAY, [row(0.2)])])
     await history.record([read(NOW, [row(0.3)])])
-    await history.record([read(NOW + 30 * MIN, [row(0.4)])])
+    for (const at of [30, 60]) await history.record([read(NOW + at * MIN, [row(0.4)])])
     expect((await saved()).map(s => [s.provider, s.readings.map(r => r.usedFraction)])).toEqual([['codex', [0.2, 0.3, 0.4]]])
   })
 
@@ -96,12 +96,12 @@ describe('LimitHistory', () => {
     expect(points((await saved())[0]!)).toEqual([[0, 61, 0.41], [152, 152, 0.41]])
   })
 
-  it('survives one read with the clock months ahead', async () => {
+  it('loses hours, not the history, while the clock is a year ahead', async () => {
     const history = new LimitHistory(file)
-    for (let day = 0; day < 5; day++) await history.record([read(NOW + day * DAY, [row(day / 10)])])
-    await history.record([read(NOW + 200 * DAY, [row(0.8)])])
-    await history.record([read(NOW + 4 * DAY + 30 * MIN, [row(0.5)])])
-    expect((await saved())[0]!.readings.map(r => r.usedFraction)).toEqual([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.8])
+    for (let day = 0; day < 89; day++) await history.record([read(NOW + day * DAY, [row(day / 100)])])
+    for (const at of [0, 5]) await history.record([read(NOW + 365 * DAY + at * MIN, [row(0.9 + at / 100)])])
+    await history.record([read(NOW + 88 * DAY + 30 * MIN, [row(0.99)])])
+    expect((await saved())[0]!.readings.filter(r => r.at < NOW + 89 * DAY)).toHaveLength(88)
   })
 
   it('starts over when its file is deleted, and writes nothing when there is nothing to add', async () => {
@@ -199,10 +199,51 @@ describe('LimitHistory', () => {
     expect(await readFile(file, 'utf8')).not.toMatch(/Plus|Credits/)
   })
 
-  it('holds 90 days of a reading every five minutes well inside what it reads back', async () => {
-    const readings = Array.from({ length: 90 * 288 }, (_, i) => ({ at: NOW - i * 5 * MIN, until: NOW - i * 5 * MIN, usedFraction: 0.1234, resetsAt: NOW })).reverse()
-    const series = ['5-hour', 'Weekly', 'Weekly · Opus', 'Weekly · Sonnet'].flatMap(window => ['claude', 'codex', 'kimi'].map(provider => ({ provider, account: 'aaa', window, readings })))
-    const text = JSON.stringify({ version: 1, series })
-    expect(text.length).toBeLessThan(32 * 1024 * 1024)
+  it('makes room in a file that has grown too large, and goes on', async () => {
+    const readings = Array.from({ length: 90 * 288 }, (_, i) => ({ at: NOW - (90 * 288 - i) * 5 * MIN, until: NOW - (90 * 288 - i) * 5 * MIN, usedFraction: 0.1234, resetsAt: NOW }))
+    const series = Array.from({ length: 16 }, (_, i) => ({ provider: 'claude', account: 'aaa', window: `Weekly ${i}`, readings }))
+    await writeFile(file, JSON.stringify({ version: 1, series }), { mode: 0o600 })
+    expect((await stat(file)).size).toBeGreaterThan(32 * 1024 * 1024)
+    await new LimitHistory(file).record([read(NOW, [row(0.5)])])
+    expect((await stat(file)).size).toBeLessThan(16 * 1024 * 1024)
+    const left = await saved()
+    expect(left).toHaveLength(17)
+    expect(left[0]!.readings.at(-1)).toEqual(readings.at(-1))
+    expect(left[0]!.readings.length).toBeGreaterThan(8_000)
+  })
+
+  it('files a window under a short clean name, and no more of them than make sense', async () => {
+    const history = new LimitHistory(file)
+    await history.record([read(NOW, [row(0.1, RESET, `\u001b[31mWeekly\n${'x'.repeat(5000)}`)])])
+    expect((await saved())[0]!.window).toMatch(/^\[31mWeekly x+$/)
+    expect((await saved())[0]!.window).toHaveLength(80)
+    await history.record([read(NOW, Array.from({ length: 300 }, (_, i) => row(0.1, RESET, `Window ${i}`))), read(NOW, [row(0.2)], 'kimi')])
+    expect((await saved()).map(s => s.provider).filter(name => name === 'kimi')).toHaveLength(1)
+    expect(await saved()).toHaveLength(101)
+  })
+
+  it('takes use above the limit as the whole limit, and no figure as no reading', async () => {
+    const history = new LimitHistory(file)
+    await history.record([read(NOW, [row(1.2), row(Number.NaN, RESET, '5-hour')])])
+    expect(await saved()).toHaveLength(1)
+    await history.record([read(NOW + 30 * MIN, [row(1.2)])])
+    expect((await saved()).map(points)).toEqual([[[0, 30, 1]]])
+  })
+
+  it('sets a damaged file aside', async () => {
+    await writeFile(file, '{"version":1,"series":[{"prov', { mode: 0o600 })
+    await new LimitHistory(file).record([read(NOW, [row(0.5)])])
+    expect(await readFile(`${file}.damaged`, 'utf8')).toBe('{"version":1,"series":[{"prov')
+    expect(points((await saved())[0]!)).toEqual([[0, 0, 0.5]])
+  })
+
+  it.skipIf(process.platform === 'win32')('leaves the file behind a link as it is', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const other = path.join(dir, 'other.json')
+    await writeFile(other, '{}', { mode: 0o644 })
+    await symlink(other, file)
+    await new LimitHistory(file).record([read(NOW, [row(0.5)])])
+    expect((await stat(other)).mode & 0o777).toBe(0o644)
+    expect(await readFile(other, 'utf8')).toBe('{}')
   })
 })

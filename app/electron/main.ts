@@ -304,6 +304,12 @@ function createWindow(): BrowserWindow {
   return win
 }
 
+/** Hands every answer of a service to the history, except for tools turned off. */
+export function keepLimitHistory(folder: string): void {
+  const history = new LimitHistory(path.join(folder, 'limit-history.json'))
+  quotaService.onFresh = fresh => { void history.record(fresh.filter(one => !limitWatch.isOff(one.quota.provider))) }
+}
+
 function bootstrap(): void {
   process.on('unhandledRejection', reason => {
     console.error('Unhandled promise rejection in main process:', reason)
@@ -406,8 +412,7 @@ function bootstrap(): void {
         for (const win of BrowserWindow.getAllWindows()) win.webContents.send(MAC_MENUBAR_PROGRESS_CHANNEL, phase)
       },
     })
-    const limitHistory = new LimitHistory(path.join(app.getPath('userData'), 'limit-history.json'))
-    quotaService.onFresh = fresh => { void limitHistory.record(fresh.filter(one => !limitWatch.isOff(one.quota.provider))) }
+    keepLimitHistory(app.getPath('userData'))
     registerHandlers()
     // Power source, pushed to the renderer so the live cadence halves on
     // battery and restores on AC.
