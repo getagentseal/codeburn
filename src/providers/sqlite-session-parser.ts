@@ -112,9 +112,15 @@ function v2ContentItemToPart(item: unknown): PartData | null {
       && typeof (state as Record<string, unknown>)['input'] === 'object'
       ? (state as Record<string, unknown>)['input'] as Record<string, unknown>
       : {}
-    return { type: 'tool', tool: typeof c['name'] === 'string' ? c['name'] : '', state: { input } }
+    const metadata = (state as PartData['state'] | null)?.metadata
+    return { type: 'tool', tool: typeof c['name'] === 'string' ? c['name'] : '', opencode2: true, state: { input, metadata } }
   }
   return null
+}
+
+// The stored result is left out: two copies of one part can differ in it.
+function partKey(part: PartData): string {
+  return JSON.stringify([part.type, part.text, part.tool, part.state?.input])
 }
 
 function v2RowsToLegacyShape(rows: V2MessageRow[], extraParts?: Map<string, PartData[]>): { messages: MessageRow[]; partsByMsg: Map<string, PartData[]> } {
@@ -160,12 +166,12 @@ function v2RowsToLegacyShape(rows: V2MessageRow[], extraParts?: Map<string, Part
     // OpenCode 2.4+ writes parts to `session_part` and leaves content empty;
     // those rows come before any inline content (upstream history order).
     const parts: PartData[] = [...(extraParts?.get(row.id) ?? [])]
-    const tableKeys = new Set(parts.map(p => JSON.stringify(p)))
+    const tableKeys = new Set(parts.map(partKey))
     const content = payload['content']
     if (Array.isArray(content)) {
       for (const item of content) {
         const part = v2ContentItemToPart(item)
-        if (part && !tableKeys.has(JSON.stringify(part))) parts.push(part)
+        if (part && !tableKeys.has(partKey(part))) parts.push(part)
       }
     }
 
