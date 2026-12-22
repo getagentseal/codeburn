@@ -27,6 +27,7 @@ import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederi
 import { buildGranularHistory, extendGranularHistory } from './granular-history.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
+import { addDays, buildOverviewBlock, daysBefore, rangeOfDays, type OverviewBlock, type OverviewPeriod } from './overview-block.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
 import { AGGREGATE_ONLY_PROVIDER, excludeAggregateOnlyProjects, excludesAggregateOnlyProviders } from './parser.js'
 
@@ -339,6 +340,9 @@ export type AggregateOpts = {
   /// Build `current.pullRequests`. Defaults to true; the desktop Overview poll
   /// passes `--no-pull-requests` and asks for the list only on its own page.
   pullRequests?: boolean
+  /// Build `overview`, everything the desktop Overview draws. Off by default:
+  /// it reads the period before this one as well.
+  overview?: boolean
 }
 
 type ConfigOption = { id: string; label: string; path: string }
@@ -953,7 +957,12 @@ export const HEADLINE_PERIODS = ['today', 'week', '30days', 'month', 'all', 'lif
 export type HeadlinePeriod = typeof HEADLINE_PERIODS[number]
 export type PeriodTotals = Partial<Record<HeadlinePeriod, { cost: number; calls: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }>>
 
-export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: AggregateOpts = {}): Promise<DurablePeriod> {
+export async function buildDurablePeriod(
+  periodInfo: PeriodInfo,
+  opts: AggregateOpts = {},
+  /// Another period's answer from the same moment, so a past period reads neither the cache nor today again.
+  held?: Pick<DurablePeriod, 'cache' | 'todayAllDays'>,
+): Promise<DurablePeriod> {
   const pf = opts.provider ?? 'all'
   const daysSelection = opts.daysSelection ?? null
   const seenProjects: ProjectFilterTarget[] = []
@@ -975,7 +984,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   // migrating cache; it loads the durable cache as-is (unless that provider is
   // pending re-derive or the zone changed) and overlays the selected
   // provider's surviving source data below.
-  const cache = pf === 'all' ? await hydrateCache() : await loadDailyCacheForProvider(pf)
+  const cache = held?.cache ?? (pf === 'all' ? await hydrateCache() : await loadDailyCacheForProvider(pf))
 
   // The unscoped path parses all providers. A provider-scoped path parses only
   // that provider and overlays its fresh slices onto the durable cache below.
@@ -1004,7 +1013,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
       // JSON daily turn count while the per-call cost/calls still bucket to today.
       todayAllDays = rangeEndStr >= todayStr
         ? aggregateProjectsIntoDays(filterProjectsByDays(raw, new Set([todayStr]))).filter(d => d.date === todayStr)
-        : aggregateProjectsIntoDays(fp(await parseAllSessions(todayRange, 'all', { includeAggregateOnly: true }))).filter(d => d.date === todayStr)
+        : (held?.todayAllDays ?? aggregateProjectsIntoDays(fp(await parseAllSessions(todayRange, 'all', { includeAggregateOnly: true })))).filter(d => d.date === todayStr)
     }
   } else {
     // Provider-filtered: one provider-scoped parse feeds both today's union
@@ -1367,6 +1376,8 @@ export function buildPayloadProjects(
   cacheDays: DailyEntry[] | null,
   home: string,
   sessionCountCacheDays: DailyEntry[] | null = cacheDays,
+  /// Filled with the row each identity (or cached slug) ended up in.
+  placed?: Map<string, { key: string; name: string }>,
 ): PayloadProject[] {
   // Money still comes from the complete day set. Only rows actually eligible
   // for cache-only accounting can make the corresponding project count partial.
@@ -1641,7 +1652,7 @@ export function buildPayloadProjects(
   const repoNames = new Map<string, number>()
   for (const key of groups.keys()) if (!key.startsWith('\0')) repoNames.set(originRepoName(key), (repoNames.get(originRepoName(key)) ?? 0) + 1)
 
-  return [...groups].map(([key, members]) => {
+  const list = [...groups].map(([key, members]) => {
     members.sort((a, b) => b.cost - a.cost)
     const lead = members[0]!
     const repo = key.startsWith('\0') ? null : key
@@ -1659,7 +1670,7 @@ export function buildPayloadProjects(
     const sessions = members.reduce((sum, m) => sum + m.sessions, 0) - shared
     const sessionCountBasis = members.some(m => m.sessionCountBasis === 'partial') ? 'partial' as const : lead.sessionCountBasis
     const details = sessionDetailsOf(members.flatMap(m => m.acc.sessions))
-    return {
+    const row = {
       id: lead.acc.id,
       name: temporary ? TEMPORARY_NAME
         : repo ? (repoNames.get(originRepoName(repo))! > 1 ? repo.split('/').slice(-2).join('/') : originRepoName(repo))
@@ -1678,7 +1689,14 @@ export function buildPayloadProjects(
       ...(members.length > 1 ? { checkouts: members.slice(0, MAX_CHECKOUTS).map(m => ({ id: m.acc.id, cost: m.cost, ...(byFolderName.has(m) ? { matchedByFolderName: true } : {}) })), checkoutCount: members.length } : {}),
       ...(details.length ? { sessionDetails: details } : {}),
     }
+    for (const m of members) placed?.set(m.acc.id, { key: row.path, name: row.name })
+    return row
   }).sort((a, b) => b.cost - a.cost)
+  for (const [slug, ids] of cacheIdentities) {
+    const row = !placed?.has(slug) && ids.size === 1 ? placed?.get([...ids][0]!) : undefined
+    if (row) placed!.set(slug, row)
+  }
+  return list
 }
 
 /**
@@ -1700,6 +1718,62 @@ export function advancePayloadClock(payload: MenubarPayload, timelineRange: Date
     })), now.getTime(), windowSeconds)
   }
   return payload
+}
+
+/// A prompt sent before a period and answered within it is filed under the day before, at no cost.
+function daysWithin(range: DateRange, projects: ProjectSummary[]): DailyEntry[] {
+  const from = toDateString(range.start), to = toDateString(range.end)
+  return aggregateProjectsIntoDays(projects).filter(day => day.date >= from && day.date <= to)
+}
+
+type Placed = Map<string, { key: string; name: string }>
+type OverviewRead = Omit<OverviewPeriod, 'dayProject' | 'liveProject'>
+
+async function overviewBlock(o: {
+  period: OverviewRead
+  /// Where the project list beside it put each identity of this period.
+  placed: Placed
+  sessions: ReturnType<typeof foldedSessionRows>
+  today: string
+  home: string
+  projectFilter: boolean
+  excludedTool: string | null
+  toolNames: ReadonlyMap<string, string>
+  firstDay: string | null
+  read: (range: DateRange) => Promise<OverviewRead>
+}): Promise<OverviewBlock> {
+  const from = toDateString(o.period.range.start), to = toDateString(o.period.range.end)
+  const earlier = daysBefore(from, to, o.today)
+  const week = from === to ? await o.read(rangeOfDays(addDays(to, -6), to)) : undefined
+  let before: OverviewRead | null = null
+  if (earlier && o.firstDay && o.firstDay <= earlier.from) {
+    const range = rangeOfDays(earlier.from, earlier.to)
+    if (week) {
+      const projects = filterProjectsByDateRange(week.projects, range), days = week.days.filter(day => day.date === earlier.from)
+      before = { range, days, projects, sessions: uniquePeriodSessionCount(projects, days).sessions }
+    } else before = await o.read(range)
+  }
+  // An earlier period can hold more folders of a project, and so name or join it differently. What this period
+  // knows keeps the name it has in the project list.
+  const all: Placed = new Map(), renamed: Placed = new Map()
+  const reads = [o.period, before, week].filter((period): period is OverviewRead => Boolean(period))
+  buildPayloadProjects(reads.flatMap(period => period.projects), reads.flatMap(period => period.days), o.home, [], all)
+  for (const [id, row] of all) if (o.placed.has(id) && !renamed.has(row.key)) renamed.set(row.key, o.placed.get(id)!)
+  const idOf = (project: string, projectPath: string | undefined): string => spendProjectIdentity({ project, ...(projectPath ? { projectPath } : {}) }).id
+  const placeNow = (project: string, projectPath: string | undefined): { key: string; name: string } | undefined => o.placed.get(idOf(project, projectPath)) ?? o.placed.get(project)
+  const placeThen = (project: string, projectPath: string | undefined): { key: string; name: string } | undefined => {
+    const id = idOf(project, projectPath), row = all.get(id) ?? all.get(project)
+    return (projectPath && o.placed.get(id)) || (row && (renamed.get(row.key) ?? row))
+  }
+  const named = (period: OverviewRead, place: typeof placeNow): OverviewPeriod => ({
+    ...period,
+    dayProject: (key, stats) => { const own = projectDayIdentity(key, stats); return place(own.project, own.projectPath) },
+    liveProject: summary => place(summary.project, summary.projectPath),
+  })
+  return buildOverviewBlock({
+    period: named(o.period, placeNow), before: before && named(before, placeThen), ...(week ? { week: named(week, placeThen) } : {}), sessions: o.sessions,
+    firstDay: o.firstDay, projectFilter: o.projectFilter, excludedTool: o.excludedTool, toolNames: o.toolNames,
+  })
 }
 
 /**
@@ -1965,7 +2039,8 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // (cache ?? live) otherwise. Days recorded before the projects rollup existed
   // have totals but no project split, so this list can sum to less than the
   // headline — an honest gap.
-  currentData.projects = buildPayloadProjects(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays)
+  const placedInPeriod: Placed = new Map()
+  currentData.projects = buildPayloadProjects(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays, placedInPeriod)
 
   const effMap = aggregateModelEfficiency(scanProjects)
   currentData.modelEfficiency = [...effMap.entries()].map(([name, eff]) => ({
@@ -1976,7 +2051,8 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
 
   const retryTax = buildRetryTax(effMap.values())
 
-  currentData.topSessions = foldedSessionRows(mergeProjectSplits(scanProjects)).map(row => ({
+  const sessionRows = foldedSessionRows(mergeProjectSplits(scanProjects))
+  currentData.topSessions = sessionRows.map(row => ({
     project: friendlyProject(row.summary),
     cost: row.cost,
     savingsUSD: row.savingsUSD,
@@ -2160,6 +2236,30 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     }
   })()
 
+  const overview = opts.overview && !daysSelection
+    ? await overviewBlock({
+      period: { range: periodInfo.range, days: cacheDaysForPeriod ?? daysWithin(periodInfo.range, scanProjects), projects: scanProjects, sessions: currentData.sessions },
+      placed: placedInPeriod,
+      sessions: sessionRows,
+      today: todayStr,
+      home,
+      projectFilter: (opts.project?.length ?? 0) > 0 || (opts.exclude?.length ?? 0) > 0,
+      excludedTool: isAllProviders && !effectivelyScoped && excludesGatewayFromTotals(pf) ? AGGREGATE_ONLY_PROVIDER : null,
+      toolNames: displayNameByName,
+      // Of the whole machine: a project that began last week was at zero before, not unknown.
+      firstDay: [...cache.days, ...dailyHistory].find(day => day.cost > 0 || day.calls > 0)?.date ?? null,
+      read: effectivelyScoped
+        ? async range => {
+          const projects = filterProjectsByClaudeConfigSource(fp(await parseAllSessions(range, 'claude')), claudeConfigs!.selectedId!)
+          return { range, days: daysWithin(range, projects), projects, sessions: buildPeriodData('', projects).sessions }
+        }
+        : async range => {
+          const other = await buildDurablePeriod({ range, label: '' }, { provider: pf, project: opts.project, exclude: opts.exclude }, { cache, todayAllDays: todayAllDays ?? [] })
+          return { range, days: other.days, projects: other.liveProjects, sessions: other.data.sessions }
+        },
+    })
+    : undefined
+
   const optimize = opts.optimize === false ? null : await scanAndDetect(scanProjects, scanRange, opts.provider)
   const granularRange = opts.daysSelection?.range ?? scanRange
   const granularHistory = opts.timeline === false ? undefined : buildGranularHistory(scanProjects, granularRange)
@@ -2177,6 +2277,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // unrelated providers just to count days, so it omits the field and consumers
   // keep the last one they were given.
   if (durablePeriodTotals) payload.periodTotals = durablePeriodTotals
+  if (overview) payload.overview = overview
   if (isAllProviders) {
     payload.streak = activityStreak(
       [...getDaysInRange(cache, historyStartStr, yesterdayStr), ...(await getTodayAllDays()).filter(d => d.date === todayStr)],

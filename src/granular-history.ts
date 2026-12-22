@@ -126,7 +126,7 @@ function shortSessionId(sessionId: string): string {
   return trimmed.length > 12 ? `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}` : trimmed || 'unknown'
 }
 
-function cleanSessionTitle(title: string | undefined): string | undefined {
+export function cleanSessionTitle(title: string | undefined): string | undefined {
   if (title === undefined) return undefined
 
   // Match the control-character range used by the model-name sanitizer. ANSI

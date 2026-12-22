@@ -1290,6 +1290,7 @@ program
   .option('--no-optimize', 'Skip optimize findings (menubar-json only, faster)')
   .option('--no-timeline', 'Skip the granular timeline (menubar-json only, faster)')
   .option('--no-pull-requests', 'Skip the pull request list (menubar-json only, faster)')
+  .option('--overview', 'Add the splits over time and the comparison with the period before (menubar-json only)')
   .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertFormat(opts.format, ['terminal', 'menubar-json', 'json'], 'status')
@@ -1305,6 +1306,10 @@ program
     }
     if (opts.days && (opts.day || opts.from || opts.to)) {
       process.stderr.write('error: --days cannot be combined with --day, --from, or --to\n')
+      process.exit(1)
+    }
+    if (opts.overview && (opts.format !== 'menubar-json' || opts.days)) {
+      process.stderr.write('error: --overview requires --format menubar-json and cannot be combined with --days\n')
       process.exit(1)
     }
     if (opts.format === 'menubar-json' && opts.scope === 'combined' && opts.days) {
@@ -1360,6 +1365,7 @@ program
         // Only when skipped, so the default query key (and every stored
         // snapshot written under it) stays exactly as before the flag existed.
         ...(opts.pullRequests === false ? { pullRequests: false } : {}),
+        ...(opts.overview ? { overview: true } : {}),
       }
       // The selector renders source labels/options derived from ordered Claude
       // roots, including idle sources. Config order can change those labels
@@ -1480,7 +1486,7 @@ program
               // would follow combinedDevices back into the root payload.
               const detail = device.payload as unknown as typeof payload | undefined
               const detailPayload = detail === undefined ? undefined : (() => {
-                const { combined: _combined, combinedDevices: _combinedDevices, ...rest } = detail
+                const { combined: _combined, combinedDevices: _combinedDevices, overview: _overview, ...rest } = detail
                 return rest as typeof payload
               })()
               return {

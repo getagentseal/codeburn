@@ -37,7 +37,7 @@ function fullSession(primary: boolean): SessionSummary {
     ambiguousSpawnAgentIds: ['z'], firstTimestamp: TS, lastTimestamp: TS, totalCostUSD: 1, totalSavingsUSD: 0, totalEstimatedCostUSD: 0,
     totalInputTokens: 10, totalOutputTokens: 5, totalReasoningTokens: 0, totalCacheReadTokens: 0, totalCacheWriteTokens: 0,
     apiCalls: 1, turns: [{ ...turn }], prLinks: ['https://github.com/o/r/pull/1'], prRefsAtRangeStart: ['https://github.com/o/r/pull/1'],
-    title: 't', everHadBranch: true, projectSplit: { primaryProject: 'p', primaryProjectPath: '/tmp/p', primary },
+    title: 't', openingPrompt: 'o', everHadBranch: true, projectSplit: { primaryProject: 'p', primaryProjectPath: '/tmp/p', primary },
     modelBreakdown: {}, toolBreakdown: {}, mcpBreakdown: {}, bashBreakdown: {},
     categoryBreakdown: {} as SessionSummary['categoryBreakdown'], skillBreakdown: {}, subagentBreakdown: {},
     mcpInventory: ['mcp__a__b'], lineage: { role: 'child', parentSessionId: 'parent', evidence: 'provider-recorded' },

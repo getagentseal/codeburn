@@ -76,6 +76,7 @@ import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
 import { backgroundCalls, holdsOtherSession, isBackgroundKey, readSavedTotal, splitBackgroundTurn } from './claude-background.js'
 import { creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from './copilot-aiu.js'
 import { gatewayIncludedInTotals } from './config.js'
+import { typedText } from './opening-prompt.js'
 import { cursorImportPath, dropImportCoveredCalls, loadImportCoverage, replacedProviders } from './cursor-import.js'
 import { RetryableSourceError, type ParsedProviderCall, type Provider, type SessionSource } from './providers/types.js'
 import { readersOf } from './tools.js'
@@ -2894,6 +2895,7 @@ async function scanProjectDirs(
     // the turn a branch was first seen on. Lets the by-branch report keep this
     // session's in-range unbranched spend as `null` instead of discarding it.
     const everHadBranch = carriedBranch !== undefined
+    const openingPrompt = cachedFile.title ? undefined : cachedFile.turns.find(turn => typedText(turn.userMessage))?.userMessage
 
     // Built from the FULL (pre-slice) turn list: each subagent-spawn tool_use id ->
     // the PR set active at the turn that emitted it. Lets a subagent fold into the
@@ -2933,6 +2935,7 @@ async function scanProjectDirs(
       }
       if (prRefsAtRangeStart?.length) session.prRefsAtRangeStart = prRefsAtRangeStart
       if (cachedFile.title) session.title = cachedFile.title
+      else if (openingPrompt) session.openingPrompt = openingPrompt
       if (cachedFile.retainedSince && !allDiscoveredFiles.has(filePath)) session.retained = { since: cachedFile.retainedSince }
       // Sidechain linkage: carry the parent id (the transcript's internal
       // `sessionId`, authoritative even when it disagrees with the owning directory
@@ -5205,6 +5208,8 @@ export async function parseProviderSources(
   // Uses seenKeys (shared across providers) for cross-provider dedup.
   const sessionMap = new Map<string, { project: string; projectPath?: string; workingDirectory?: string; turns: ClassifiedTurn[]; prLinks?: Set<string>; title?: string; lineage?: SessionLineage; agentName?: string; agentStartedAt?: string; source?: SessionSourceMetadata; retainedSince?: string }>()
 
+  const openingPrompts = new Map<string, string>()
+
   for (const key of copiedKeys) seenKeys.add(key)
 
   for (const source of servedSources) {
@@ -5237,6 +5242,7 @@ export async function parseProviderSources(
       if (hasDup) continue
 
       for (const c of turn.calls) seenKeys.add(c.deduplicationKey)
+      if (!cachedFile.title && !openingPrompts.has(turn.sessionId) && typedText(turn.userMessage)) openingPrompts.set(turn.sessionId, turn.userMessage)
 
       let slicedTurn = turn
       if (dateRange) {
@@ -5533,6 +5539,10 @@ export async function parseProviderSources(
     }
     if (workingDirectory) session.workingDirectory = workingDirectory
     if (title) session.title = title
+    else {
+      const openingPrompt = openingPrompts.get(turns[0]?.sessionId ?? sessionId)
+      if (openingPrompt) session.openingPrompt = openingPrompt
+    }
     if (lineage) session.lineage = lineage
     if (agentName) session.agentName = agentName
     if (agentStartedAt) session.agentStartedAt = agentStartedAt
@@ -5994,6 +6004,7 @@ function carryLinkageFields(rebuilt: SessionSummary, original: SessionSummary): 
   if (original.spawnPrSets) rebuilt.spawnPrSets = original.spawnPrSets
   if (original.ambiguousSpawnAgentIds?.length) rebuilt.ambiguousSpawnAgentIds = original.ambiguousSpawnAgentIds
   if (original.title) rebuilt.title = original.title
+  if (original.openingPrompt) rebuilt.openingPrompt = original.openingPrompt
   if (original.agentType) rebuilt.agentType = original.agentType
   if (original.agentMetaPath) rebuilt.agentMetaPath = original.agentMetaPath
   if (original.agentName) rebuilt.agentName = original.agentName

@@ -1,0 +1,286 @@
+import { describe, expect, it } from 'vitest'
+
+import type { DailyEntry } from '../src/daily-cache.js'
+import { addDays, buildOverviewBlock, daysBefore, rangeOfDays, type OverviewBlock, type OverviewInput, type OverviewPeriod, type OverviewSplit } from '../src/overview-block.js'
+import { foldedSessionRows } from '../src/sessions-report.js'
+import type { ClassifiedTurn, ProjectSummary, SessionSummary, TaskCategory } from '../src/types.js'
+
+type Part = { cost: number; tokens?: number }
+function day(date: string, cost: number, o: { tokens?: number; models?: Record<string, Part>; work?: Record<string, number>; tools?: Record<string, Part>; projects?: Record<string, number> | null } = {}): DailyEntry {
+  const tokens = o.tokens ?? 0
+  const entry: DailyEntry = {
+    date, cost, savingsUSD: 0, calls: 1, sessions: 1, inputTokens: tokens, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, editTurns: 2, oneShotTurns: 1,
+    models: Object.fromEntries(Object.entries(o.models ?? { 'Opus 4.8': { cost, tokens } }).map(([k, v]) => [k, { calls: 1, cost: v.cost, savingsUSD: 0, inputTokens: v.tokens ?? 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }])),
+    categories: Object.fromEntries(Object.entries(o.work ?? { coding: cost }).map(([k, v]) => [k, { turns: 1, cost: v, savingsUSD: 0, editTurns: 2, oneShotTurns: 1 }])),
+    providers: Object.fromEntries(Object.entries(o.tools ?? { claude: { cost, tokens } }).map(([k, v]) => [k, { calls: 1, cost: v.cost, savingsUSD: 0, ...(v.tokens === undefined ? {} : { inputTokens: v.tokens }) }])),
+  }
+  if (o.projects !== null) entry.projects = Object.fromEntries(Object.entries(o.projects ?? { app: cost }).map(([k, v]) => [k, { cost: v, calls: 1, savingsUSD: 0, sessions: 1, path: `/w/${k}` }]))
+  return entry
+}
+
+type CallSpec = { at: string; cost: number; tokens?: number; model?: string; tool?: string }
+type TurnSpec = { calls: CallSpec[]; prompt?: string; work?: TaskCategory; branch?: string; edits?: boolean; retries?: number }
+let made = 0
+function session(turns: TurnSpec[], o: { id?: string; title?: string; helper?: boolean } = {}): SessionSummary {
+  const id = o.id ?? `s${++made}`, calls = turns.flatMap(t => t.calls), breakdown: SessionSummary['modelBreakdown'] = {}
+  for (const c of calls) {
+    const m = breakdown[c.model ?? 'Opus 4.8'] ??= { calls: 0, costUSD: 0, savingsUSD: 0, tokens: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 } }
+    m.costUSD += c.cost
+  }
+  return {
+    sessionId: id, project: 'app', title: o.title, firstTimestamp: calls[0]!.at, lastTimestamp: calls.at(-1)!.at, isSidechain: o.helper,
+    totalCostUSD: calls.reduce((a, c) => a + c.cost, 0), totalSavingsUSD: 0, totalInputTokens: 0, totalOutputTokens: 0, totalCacheReadTokens: 0, totalCacheWriteTokens: 0, apiCalls: calls.length,
+    modelBreakdown: breakdown, toolBreakdown: {}, mcpBreakdown: {}, bashBreakdown: {}, categoryBreakdown: {} as SessionSummary['categoryBreakdown'], skillBreakdown: {}, subagentBreakdown: {},
+    turns: turns.map((t): ClassifiedTurn => ({
+      userMessage: t.prompt ?? '', timestamp: t.calls[0]!.at, sessionId: id, category: t.work ?? 'coding', retries: t.retries ?? 0, hasEdits: t.edits ?? false, ...(t.branch ? { gitBranch: t.branch } : {}),
+      assistantCalls: t.calls.map(c => ({ provider: c.tool ?? 'claude', deduplicationKey: c.at, model: c.model ?? 'Opus 4.8', costUSD: c.cost, timestamp: c.at, usage: { inputTokens: c.tokens ?? 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 } })) as ClassifiedTurn['assistantCalls'],
+    })),
+  } as unknown as SessionSummary
+}
+const project = (name: string, sessions: SessionSummary[]): ProjectSummary => ({ project: name, projectPath: `/w/${name}`, sessions, totalCostUSD: 0, totalSavingsUSD: 0, totalApiCalls: 0 }) as unknown as ProjectSummary
+const period = (from: string, to: string, days: DailyEntry[], projects: ProjectSummary[] = []): OverviewPeriod => ({ range: rangeOfDays(from, to), days, projects, sessions: projects.reduce((a, p) => a + p.sessions.length, 0),
+  dayProject: (_, stats) => stats.path ? { key: stats.path, name: stats.path.slice(3) } : undefined,
+  liveProject: p => ({ key: p.projectPath, name: p.project }),
+})
+const build = (now: OverviewPeriod, before: OverviewPeriod | null = null, o: Partial<OverviewInput> = {}): OverviewBlock => buildOverviewBlock({
+  period: now, before, sessions: foldedSessionRows(now.projects), firstDay: '2026-01-01', projectFilter: false, excludedTool: null, toolNames: new Map([['claude', 'Claude Code'], ['codex', 'Codex']]),
+  ...o,
+})
+const local = (date: string, time: string): string => new Date(`${date}T${time}`).toISOString()
+const sum = (split: OverviewSplit, field: 'cost' | 'tokens' = 'cost', side?: 'before' | 'recent'): number => [...split.rows, ...(split.others ? [split.others] : [])].reduce((a, row) => a + ((side ? row[side] : row)?.[field] ?? 0), 0)
+const cost = (split: OverviewSplit, name: string | null): number | undefined => split.rows.find(row => row.name === name)?.cost
+function expectWhole(block: OverviewBlock): void {
+  for (const [name, split] of Object.entries(block.splits)) {
+    expect(sum(split), name).toBeCloseTo(block.total.cost, 2)
+    if (block.before) expect(sum(split, 'cost', 'before'), `${name} before`).toBeCloseTo(block.before.cost, 2)
+    if (block.recent) expect(sum(split, 'cost', 'recent'), `${name} recent`).toBeCloseTo(block.recent.cost, 2)
+    expect(split.cells.reduce((a, cell) => a + cell[2], 0) + (block.unplaced?.cost ?? 0), `${name} over time`).toBeCloseTo(block.total.cost, 2)
+  }
+  for (const name of ['model', 'tool', 'branch'] as const) if (block.splits[name].rows[0]?.tokens !== undefined) expect(sum(block.splits[name], 'tokens'), `${name} tokens`).toBeCloseTo(block.total.tokens, -1)
+  expect(block.flow.cells.reduce((a, cell) => a + cell[3], 0) + block.flow.missing).toBeCloseTo(block.total.cost, 2)
+}
+
+describe('the period a period is held against', () => {
+  it.each([
+    ['2026-12-15', '2026-12-22', { from: '2026-12-07', to: '2026-12-14' }],
+    ['2026-12-22', '2026-12-22', { from: '2026-12-21', to: '2026-12-21' }],
+    ['2026-12-01', '2026-12-22', { from: '2026-11-01', to: '2026-11-22' }],
+    ['2026-06-01', '2026-12-22', null],
+  ])('%s to %s', (from, to, expected) => {
+    expect(daysBefore(from, to, '2026-12-22')).toEqual(expected)
+  })
+  it('stops at the end of a shorter month', () => {
+    expect(daysBefore('2026-03-01', '2026-03-31', '2026-03-31')).toEqual({ from: '2026-02-01', to: '2026-02-28' })
+  })
+  it('reads a whole past month as a plain run of days', () => {
+    expect(daysBefore('2026-11-01', '2026-11-30', '2026-12-22')).toEqual({ from: '2026-10-02', to: '2026-10-31' })
+  })
+})
+
+describe('the Overview block', () => {
+  it('names what nobody recorded instead of leaving a split short', () => {
+    const block = build(
+      period('2026-12-20', '2026-12-21', [day('2026-12-20', 10, { tokens: 100, projects: null, work: { coding: 4 }, tools: { claude: { cost: 10 } } }), day('2026-12-21', 6, { tokens: 50, projects: { app: 6 } })]),
+      period('2026-12-18', '2026-12-19', [day('2026-12-18', 3, { projects: null }), day('2026-12-19', 1)]),
+    )
+    expectWhole(block)
+    expect(cost(block.splits.project, null)).toBe(10)
+    expect(cost(block.splits.work, null)).toBe(6)
+    expect(cost(block.splits.branch, null)).toBe(16)
+    expect(cost(block.splits.model, null)).toBeUndefined()
+    expect(block.splits.tool.rows.find(row => row.name === null)).toMatchObject({ cost: 0, tokens: 100 })
+    expect(block.splits.project.rows.some(row => row.tokens !== undefined)).toBe(false)
+    expect(block.total).toMatchObject({ cost: 16, tokens: 150, editTurns: 4, oneShotTurns: 2 })
+  })
+
+  it('files a prompt that ran past midnight by call, and never above the day once its sessions are gone', () => {
+    const days = [day('2026-12-20', 2, { work: { debugging: 9 } }), day('2026-12-21', 7, { work: {} })]
+    const live = [project('app', [session([{ work: 'debugging', calls: [{ at: local('2026-12-20', '23:50'), cost: 2 }, { at: local('2026-12-21', '00:20'), cost: 7 }] }])])]
+    const known = build(period('2026-12-20', '2026-12-21', days, live))
+    expectWhole(known)
+    expect(known.splits.work.cells).toEqual([[0, 0, 2, 0], [1, 0, 7, 0]])
+    const expired = build(period('2026-12-20', '2026-12-21', days))
+    expectWhole(expired)
+    expect(cost(expired.splits.work, 'Debugging')).toBe(2)
+    expect(cost(expired.splits.work, null)).toBe(7)
+  })
+
+  it('keeps branches within a day whose sessions were priced again since', () => {
+    const live = [project('app', [session([{ branch: 'main', calls: [{ at: local('2026-12-20', '10:00'), cost: 30 }] }, { branch: 'fix', calls: [{ at: local('2026-12-20', '11:00'), cost: 10 }] }])])]
+    const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 20), day('2026-12-21', 5)], live))
+    expectWhole(block)
+    expect(cost(block.splits.branch, 'main')).toBe(15)
+    expect(cost(block.splits.branch, null)).toBe(5)
+  })
+
+  it('carries a branch from turn to turn and tells the same name in two projects apart', () => {
+    const at = (h: string): string => local('2026-12-20', h)
+    const live = [
+      project('app', [session([{ calls: [{ at: at('09:00'), cost: 1 }] }, { branch: 'main', calls: [{ at: at('10:00'), cost: 2 }] }, { calls: [{ at: at('11:00'), cost: 4 }] }])]),
+      project('site', [session([{ branch: 'main', calls: [{ at: at('12:00'), cost: 8 }] }])]),
+    ]
+    const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 15), day('2026-12-21', 0)], live))
+    expect(block.splits.branch.rows).toEqual([
+      { name: 'main', project: 'site', cost: 8, tokens: 0 },
+      { name: 'main', project: 'app', cost: 6, tokens: 0 },
+      { name: null, cost: 1, tokens: 0 },
+    ])
+  })
+
+  it('puts a single day in hours and says what has none', () => {
+    const live = [project('app', [session([{ calls: [{ at: local('2026-12-20', '09:10'), cost: 3, tokens: 30 }, { at: local('2026-12-20', '14:59'), cost: 1, tokens: 10 }, { at: local('2026-12-21', '00:01'), cost: 50 }] }])])]
+    const today = period('2026-12-20', '2026-12-20', [day('2026-12-20', 10, { tokens: 100 })], live)
+    const block = build(today, null, { week: period('2026-12-14', '2026-12-20', [day('2026-12-18', 2), day('2026-12-20', 10)], live) })
+    expectWhole(block)
+    expect(block.bucket).toBe('hour')
+    expect(block.splits.model.cells).toEqual([[9, 0, 3, 30], [14, 0, 1, 10]])
+    expect(block.unplaced).toEqual({ cost: 6, tokens: 60 })
+    expect(cost(block.splits.model, 'Opus 4.8')).toBe(10)
+    expect(block.hours).toEqual({ from: '2026-12-14', to: '2026-12-20', days: ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20'], cells: [[6, 9, 3], [6, 14, 1]], missing: 8 })
+  })
+
+  it('uses weeks from Monday above 60 days, across a clock change', () => {
+    const days = Array.from({ length: 90 }, (_, i) => { const d = new Date(2026, 9, 1 + i); return day(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, 1) })
+    const block = build(period('2026-10-01', '2026-12-29', days))
+    expectWhole(block)
+    expect(block.bucket).toBe('week')
+    expect(block.buckets.slice(0, 2)).toEqual(['2026-09-28', '2026-10-05'])
+    expect(block.buckets.at(-1)).toBe('2026-12-28')
+    expect(block.splits.model.cells.map(cell => cell[2])).toEqual([4, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 2])
+  })
+
+  it('holds a long period against its own earlier months, and starts its chart where the data does', () => {
+    const days = [day('2026-07-10', 5, { models: { Old: { cost: 5 } } }), day('2026-08-01', 1), day('2026-12-01', 8)]
+    const block = build(period('1970-01-01', '2026-12-22', days), null, { firstDay: '2026-06-01' })
+    expectWhole(block)
+    expect(block.buckets[0]).toBe('2026-07-06')
+    expect(block.before).toMatchObject({ from: '2026-06-22', to: '2026-09-21', cost: 6 })
+    expect(block.recent).toMatchObject({ from: '2026-09-22', to: '2026-12-22', cost: 8 })
+    expect(block.splits.model.rows.find(row => row.name === 'Old')).toEqual({ name: 'Old', cost: 5, tokens: 0, before: { cost: 5, tokens: 0 } })
+    expect(build(period('1970-01-01', '2026-12-22', days), null, { firstDay: '2026-07-10' }).before).toBeNull()
+  })
+
+  it('compares only with a period it has seen in full', () => {
+    const now = period('2026-12-20', '2026-12-21', [day('2026-12-20', 1)]), old = period('2026-12-18', '2026-12-19', [day('2026-12-19', 1)])
+    expect(build(now, old, { firstDay: '2026-12-18' }).before?.cost).toBe(1)
+    expect(build(now, old, { firstDay: '2026-12-19' }).before).toBeNull()
+    expect(build(now, period('2026-12-18', '2026-12-19', [])).before).toMatchObject({ cost: 0 })
+  })
+
+  it('keeps what is gone now in the comparison', () => {
+    const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 4)]), period('2026-12-18', '2026-12-19', [day('2026-12-19', 9, { models: { 'Opus 4.8': { cost: 2 }, 'GPT-5.5': { cost: 7 } } })]))
+    expectWhole(block)
+    expect(block.splits.model.rows.map(row => [row.name, row.cost, row.before?.cost])).toEqual([['Opus 4.8', 4, 2], ['GPT-5.5', 0, 7]])
+  })
+
+  it('folds a long tail, in the rows and in the chart', () => {
+    const projects = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`p${String(i).padStart(3, '0')}`, 100 - i])), total = 5050
+    const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', total + 5, { projects })]), period('2026-12-18', '2026-12-19', [day('2026-12-18', total, { projects })]))
+    expectWhole(block)
+    expect(block.splits.project.rows).toHaveLength(81)
+    expect(block.splits.project.others).toEqual({ count: 20, cost: 210, before: { cost: 210 } })
+    expect(block.splits.project.cells).toEqual([[0, -1, 5050 - 772, 0], ...Array.from({ length: 8 }, (_, i) => [0, i, 100 - i, 0]), [0, 80, 5, 0]])
+  })
+
+  it('leaves a tool that is not in the total out of the tools', () => {
+    const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 5, { tools: { claude: { cost: 5 }, 'vercel-gateway': { cost: 40 } } })]), null, { excludedTool: 'vercel-gateway' })
+    expectWhole(block)
+    expect(block.splits.tool.rows).toEqual([{ name: 'Claude Code', key: 'claude', cost: 5, tokens: 0 }])
+  })
+
+  it('shows readers of one tool as that tool', () => {
+    const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 5, { tools: { cursor: { cost: 2 }, grok: { cost: 3 } } })]), null, { toolNames: new Map([['grok', 'Grok Build']]) })
+    expect(block.splits.tool.rows).toEqual([{ name: 'Grok Build', key: 'grok', cost: 5, tokens: 0 }])
+  })
+
+  it('takes models, work and tokens from sessions under a project filter', () => {
+    const live = [project('app', [session([{ work: 'testing', calls: [{ at: local('2026-12-20', '09:00'), cost: 3, tokens: 30, model: 'Sonnet 5' }] }])])]
+    const sliced = { ...day('2026-12-20', 10), models: {}, categories: {}, inputTokens: 0 }
+    const block = build(period('2026-12-20', '2026-12-21', [sliced], live), null, { projectFilter: true })
+    expectWhole(block)
+    expect(block.splits.model.rows).toEqual([{ name: 'Sonnet 5', cost: 3, tokens: 30 }, { name: null, cost: 7, tokens: 0 }])
+    expect(cost(block.splits.work, 'Testing')).toBe(3)
+    expect(block.total).toMatchObject({ cost: 10, tokens: 30 })
+  })
+
+  it('says what a prompt costs on each model, without the prompts of helpers', () => {
+    const at = local('2026-12-20', '09:00')
+    const live = [project('app', [
+      session([
+        { work: 'coding', edits: true, calls: [{ at, cost: 4 }, { at, cost: 2, model: 'Haiku 5.5' }] },
+        { work: 'coding', edits: true, retries: 2, calls: [{ at, cost: 1 }] },
+        { work: 'testing', calls: [{ at, cost: 1 }] },
+      ]),
+      session([{ work: 'exploration', calls: [{ at, cost: 5, model: 'Haiku 5.5' }] }], { helper: true }),
+    ])]
+    const [opus, haiku] = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 13)], live)).models.sort((a, b) => b.prompts - a.prompts)
+    expect(opus).toEqual({ name: 'Opus 4.8', prompts: 3, promptCost: 8, editTurns: 2, oneShotTurns: 1, work: { name: 'Coding', share: 0.833333 } })
+    expect(haiku).toEqual({ name: 'Haiku 5.5', prompts: 0, promptCost: 0, editTurns: 0, oneShotTurns: 0, work: { name: 'Exploration', share: 0.714286 } })
+  })
+
+  it('sends the costliest sessions, titles for the first of them, and how many make up half', () => {
+    const at = local('2026-12-20', '09:00')
+    const live = [project('app', Array.from({ length: 700 }, (_, i) => session([{ calls: [{ at, cost: i === 0 ? 700 : 1 }] }], { id: `id${i}`, title: `Fix\n the  ${i}` })))]
+    const { sessions } = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 1399)], live))
+    expect(sessions).toMatchObject({ count: 700, cost: 1399, half: 1, tools: ['claude'], projects: ['app'], models: ['Opus 4.8'] })
+    expect(sessions.list).toHaveLength(600)
+    expect(sessions.list[0]).toEqual(['id0', 0, 0, 0, Math.floor(Date.parse(at) / 60_000), 700, 1, 0, 'Fix the 0'])
+    expect(sessions.list.filter(row => row[8])).toHaveLength(120)
+  })
+
+  it('names a session without a title by the first prompt somebody typed', () => {
+    const at = local('2026-12-10', '10:00:00'), prompts = (...texts: string[]) => session(texts.map(prompt => ({ prompt, calls: [{ at, cost: 1 }] })))
+    const title = (s: SessionSummary) => build(period('2026-12-10', '2026-12-10', [day('2026-12-10', 1)], [project('app', [s])])).sessions.list[0]![8]
+    expect(title(prompts('', '<system-reminder>rules</system-reminder>', 'This session is being continued from a previous conversation that ran out of context.', '[Image: original 1440x900, displayed at 1152x720.]', ' Fix the\n retry <b>test</b> ', 'and push'))).toBe('Fix the retry <b>test</b>')
+    expect(title(prompts('<pasted_content id="1">Traceback</pasted_content> why?'))).toBe('why?')
+    expect(title(prompts('<pasted_content id="1">Traceback</pasted_content>'))).toBe('Traceback')
+    expect(title(prompts('Base directory for this skill: /w/x', 'Stop hook feedback: run the tests', '<div> is off center'))).toBe('<div> is off center')
+    expect(title(prompts('use password=hunter2hunter2 for the test'))).toBe('use password=•••• for the test')
+    const token = `sk-ant-\u001b[0mapi03-${'FAKE'.repeat(8)}`
+    expect(title(prompts(`use ${token} please`))).toBe('use sk-•••• please')
+    expect(title(session([{ calls: [{ at, cost: 1 }] }], { title: `Use ${token}` }))).toBe('Use sk-••••')
+    expect(title({ ...prompts('yes'), openingPrompt: 'Build the login page' })).toBe('Build the login page')
+    expect(title(prompts('', '<command-name>/clear</command-name>'))).toBeUndefined()
+  })
+
+  it('compares halves only where both lie inside the period', () => {
+    const days = Array.from({ length: 200 }, (_, i) => day(addDays('2026-06-06', i), 10))
+    const long = (from: string) => build(period(from, '2026-12-22', days.filter(d => d.date >= from)), null, { firstDay: '2026-06-06' })
+    expect(long('2026-06-22')).toMatchObject({ before: { from: '2026-06-22', cost: 920 }, recent: { cost: 920 } })
+    expect(long('2026-06-22').before).not.toHaveProperty('sessions')
+    expect(long('2026-06-23')).toMatchObject({ before: null })
+    expect(long('2026-06-23')).not.toHaveProperty('recent')
+  })
+
+  it('scales names that say more than their day', () => {
+    const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 6, { models: { A: { cost: 8 }, B: { cost: 4 } } })]))
+    expect([cost(block.splits.model, 'A'), cost(block.splits.model, 'B')]).toEqual([4, 2])
+    expectWhole(block)
+  })
+
+  it('leaves out the hour of a tool that only knows its days, and tokens nobody can place', () => {
+    const at = local('2026-12-20', '12:00:00')
+    const now = period('2026-12-20', '2026-12-20', [day('2026-12-20', 9, { tokens: 500, tools: { claude: { cost: 0, tokens: 500 }, 'vercel-gateway': { cost: 9 } } })], [project('app', [session([{ calls: [{ at, cost: 9, tool: 'vercel-gateway' }] }])])])
+    const block = build(now)
+    expect(block.unplaced).toEqual({ cost: 9, tokens: 500 })
+    expect(block.hours).toMatchObject({ cells: [], missing: 9 })
+    expect(build(period('2026-12-20', '2026-12-20', [day('2026-12-20', 0, { tokens: 500 })])).unplaced).toEqual({ cost: 0, tokens: 500 })
+  })
+
+  it('keeps the kind of work of a day that cost next to nothing', () => {
+    expect(cost(build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 0.004), day('2026-12-21', 0.004)])).splits.work, 'Coding')).toBe(0.008)
+  })
+
+  it('never lists the model of messages no model wrote', () => {
+    const at = local('2026-12-20', '09:00:00')
+    const now = period('2026-12-20', '2026-12-21', [day('2026-12-20', 1)], [project('app', [session([{ calls: [{ at, cost: 1 }, { at, cost: 0, model: '<synthetic>' }] }])])])
+    expect(build(now).models.map(model => model.name)).toEqual(['Opus 4.8'])
+  })
+
+  it('answers an empty period without inventing anything', () => {
+    expect(build(period('1970-01-01', '2026-12-22', []), null, { firstDay: null }).buckets).toHaveLength(8)
+    const block = build(period('2026-12-20', '2026-12-21', []), null, { firstDay: null })
+    expect(block).toMatchObject({ total: { cost: 0, tokens: 0 }, before: null, firstDay: null, models: [], sessions: { count: 0, half: 0, list: [] }, flow: { cells: [], missing: 0 } })
+    for (const split of Object.values(block.splits)) expect(split).toEqual({ rows: [], cells: [] })
+  })
+})

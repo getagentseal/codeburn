@@ -407,6 +407,9 @@ export type SessionSummary = {
   /// Human title from the transcript or the optional Codex session index.
   /// Codex names are refreshed at report time, independently of usage caches.
   title?: string
+  /// First prompt somebody typed, from the full transcript, so a session is called the same in every period.
+  /// Only without a `title`.
+  openingPrompt?: string
   /// True when the session observed a git branch on ANY turn of its FULL
   /// (pre-date-filter) transcript. Set before turns are sliced to a range so the
   /// by-branch report can still tell a branch-bearing Claude session (whose

@@ -144,6 +144,7 @@ export type ProviderCost = {
 }
 import { findingUSD, type OptimizeResult } from './optimize.js'
 import { getCurrency } from './currency.js'
+import type { OverviewBlock } from './overview-block.js'
 import type { GranularHistory } from './granular-history.js'
 import { getShortModelName, modelRowKey } from './models.js'
 import type { ReworkedFile } from './workflow-insights.js'
@@ -277,6 +278,8 @@ export type MenubarPayload = {
   /// client falls back to that period's own payload. Omitted entirely on scoped
   /// or filtered requests.
   periodTotals?: Partial<Record<'today' | 'week' | '30days' | 'month' | 'all' | 'lifetime', { cost: number; calls: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }>>
+  /// Everything the desktop Overview draws. Only with `--overview`.
+  overview?: OverviewBlock
   /// Consecutive days with any activity, ending today or yesterday. One value
   /// for the machine: computed across every provider and independent of the
   /// selected period and provider filter, so every surface shows the same

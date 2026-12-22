@@ -1,0 +1,542 @@
+import stripAnsi from 'strip-ansi'
+
+import { toDateString, type DailyEntry, type ProjectDayStats } from './daily-cache.js'
+import { aggregateProjectsIntoDays } from './day-aggregator.js'
+import { isBehavioralTurn } from './behavioral-weight.js'
+import { cleanSessionTitle } from './granular-history.js'
+import { modelRowKey } from './models.js'
+import { typedText } from './opening-prompt.js'
+import { AGGREGATE_ONLY_PROVIDER } from './parser.js'
+import { callBillableOutputTokens } from './session-output.js'
+import { cutAt, redact } from './session-why.js'
+import type { foldedSessionRows } from './sessions-report.js'
+import { toolOf } from './tools.js'
+import { CATEGORY_LABELS, type DateRange, type ParsedApiCall, type ProjectSummary, type SessionSummary, type TaskCategory } from './types.js'
+
+/// Everything the desktop Overview draws, in one compact answer. Each split adds
+/// up to the period's total: what no split can place is the row named null,
+/// "Not recorded", because session files expire while the totals are kept.
+
+/// Splits with this many names of their own in the chart; the rest is index -1.
+const CHART_NAMES = 8
+const FLOW_NAMES = 7
+const MAX_ROWS = 80
+const MAX_SESSIONS = 600
+const TITLED_SESSIONS = 120
+const WEEKS_ABOVE_DAYS = 60
+const EACH_DAY_UP_TO = 8
+const HALF_DAYS = 92
+
+export type OverviewAmount = { cost: number; tokens?: number }
+export type OverviewRow = OverviewAmount & {
+  /// Null is the part nobody recorded.
+  name: string | null
+  /// What a filter needs: the tool's id, the project's path, the raw kind of work.
+  key?: string
+  /// Branches only: the project the branch is in.
+  project?: string
+  before?: OverviewAmount
+  /// Only when the period is held against its own first half.
+  recent?: OverviewAmount
+}
+/// [bucket, index in `rows` or -1 for all others, cost, tokens]
+export type OverviewCell = [number, number, number, number]
+export type OverviewSplit = {
+  rows: OverviewRow[]
+  /// Names beyond the listed rows, summed.
+  others?: OverviewAmount & { count: number; before?: OverviewAmount; recent?: OverviewAmount }
+  cells: OverviewCell[]
+}
+export type OverviewTotals = {
+  from: string
+  to: string
+  cost: number
+  tokens: number
+  calls: number
+  sessions?: number
+  inputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  outputTokens: number
+  editTurns: number
+  oneShotTurns: number
+}
+/// [id, tool, project (-1 when unknown), model (-1 when unknown), start in minutes since 1970, cost, prompts, 1 when the cost is estimated, title of the costliest ones]
+export type OverviewSession = [string, number, number, number, number, number, number, 0 | 1, string?]
+export type OverviewBlock = {
+  bucket: 'hour' | 'day' | 'week'
+  /// First day of each bucket, or the hour of the day (0 to 23).
+  buckets: Array<string | number>
+  /// First day CodeBurn knows anything about.
+  firstDay: string | null
+  total: OverviewTotals
+  before: OverviewTotals | null
+  /// Set when the period has nothing before it: its last three months are then held against the three before.
+  recent?: OverviewTotals
+  /// In no bucket: an hour is known only while the session file exists.
+  unplaced?: OverviewAmount
+  splits: { model: OverviewSplit; project: OverviewSplit; tool: OverviewSplit; work: OverviewSplit; branch: OverviewSplit }
+  models: Array<{ name: string; prompts: number; promptCost: number; editTurns: number; oneShotTurns: number; work: { name: string; share: number } | null }>
+  /// Model to project to kind of work. An index of -1 is all others.
+  flow: { models: string[]; projects: string[]; work: string[]; cells: Array<[number, number, number, number]>; missing: number }
+  /// Cost by hour of the day: one row for each day in `days`, or, without it, for each weekday from Monday.
+  hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number]>; missing: number }
+  /// Costliest first. `half` is how many of them make up half of the cost.
+  sessions: { count: number; cost: number; half: number; tools: string[]; projects: string[]; models: string[]; list: OverviewSession[] }
+}
+
+export type OverviewPeriod = {
+  range: DateRange
+  /// The days behind the headline, expired sessions included.
+  days: DailyEntry[]
+  /// Sessions that still exist.
+  projects: ProjectSummary[]
+  /// Missing for a part of a period: its sessions were never counted on their own.
+  sessions?: number
+  dayProject: (key: string, stats: ProjectDayStats) => { key: string; name: string } | undefined
+  liveProject: (project: ProjectSummary) => { key: string; name: string } | undefined
+}
+export type OverviewInput = {
+  period: OverviewPeriod
+  before: OverviewPeriod | null
+  /// The week that ends on the day shown, when the period is a single day.
+  week?: OverviewPeriod
+  /// The period's sessions with their helpers folded in.
+  sessions: ReturnType<typeof foldedSessionRows>
+  firstDay: string | null
+  /// A project filter leaves the stored days without models, kinds of work and tokens.
+  projectFilter: boolean
+  /// Held out of the total, so also out of the tools.
+  excludedTool: string | null
+  toolNames: ReadonlyMap<string, string>
+}
+
+type Sum = { cost: number; tokens: number }
+type Row = Sum & { name: string | null; key?: string; project?: string; before?: Sum; recent?: Sum; cells: Map<number, Sum> }
+type Call = {
+  day: string
+  /// Null for a tool that only knows its days.
+  hour: number | null
+  cost: number
+  tokens: number
+  model: string
+  tool: string
+  project: { key: string; name: string } | undefined
+  category: TaskCategory
+  branch: string | null
+}
+
+const round = (value: number): number => Math.round(value * 1e6) / 1e6
+const amount = (sum: Sum, tokens: boolean): OverviewAmount => ({ cost: round(sum.cost), ...(tokens ? { tokens: Math.round(sum.tokens) } : {}) })
+const workLabel = (raw: string): string => CATEGORY_LABELS[raw as TaskCategory] ?? raw
+const dayTokens = (d: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }): number =>
+  (d.inputTokens ?? 0) + (d.outputTokens ?? 0) + (d.cacheReadTokens ?? 0) + (d.cacheWriteTokens ?? 0)
+
+export function addDays(day: string, n: number): string {
+  const [y, m, d] = day.split('-').map(Number)
+  return toDateString(new Date(y!, m! - 1, d! + n))
+}
+export function rangeOfDays(from: string, to: string): DateRange {
+  const [y, m, d] = from.split('-').map(Number), [y2, m2, d2] = to.split('-').map(Number)
+  return { start: new Date(y!, m! - 1, d!), end: new Date(y2!, m2! - 1, d2!, 23, 59, 59, 999) }
+}
+function dayCount(from: string, to: string): number {
+  const at = (day: string): number => { const [y, m, d] = day.split('-').map(Number); return Date.UTC(y!, m! - 1, d!) }
+  return Math.round((at(to) - at(from)) / 86_400_000) + 1
+}
+const weekday = (day: string): number => { const [y, m, d] = day.split('-').map(Number); return (new Date(y!, m! - 1, d!).getDay() + 6) % 7 }
+
+/// The days a period is held against. Null for a period with no fair counterpart before it.
+export function daysBefore(from: string, to: string, today: string): { from: string; to: string } | null {
+  const days = dayCount(from, to)
+  if (to === today && from.endsWith('-01') && from.slice(0, 7) === today.slice(0, 7) && days > 1) {
+    const last = addDays(from, -1)
+    const start = `${last.slice(0, 7)}-01`
+    const end = addDays(start, days - 1)
+    return { from: start, to: end < last ? end : last }
+  }
+  if (days > 2 * HALF_DAYS) return null
+  return { from: addDays(from, -days), to: addDays(from, -1) }
+}
+
+function callTokens(call: ParsedApiCall): number {
+  return call.usage.inputTokens + callBillableOutputTokens(call) + call.usage.cacheReadInputTokens + call.usage.cacheCreationInputTokens
+}
+
+const QUARTER_MS = 900_000
+
+/// Every call of the sessions that still exist, with its local day and hour. No time zone moves by less than a quarter of an hour.
+function callsOf({ projects, liveProject }: OverviewPeriod): Call[] {
+  const clock = new Map<number, { day: string; hour: number }>(), list: Call[] = []
+  const when = (ms: number): { day: string; hour: number } => {
+    const quarter = Math.floor(ms / QUARTER_MS)
+    let held = clock.get(quarter)
+    if (!held) { const date = new Date(ms); clock.set(quarter, held = { day: toDateString(date), hour: date.getHours() }) }
+    return held
+  }
+  for (const summary of projects) {
+    const project = liveProject(summary)
+    for (const session of summary.sessions) {
+      let branch: string | null = null
+      for (const turn of session.turns) {
+        if (turn.gitBranch) branch = turn.gitBranch
+        for (const call of turn.assistantCalls) {
+          const own = Date.parse(call.timestamp)
+          const { day, hour } = when(Number.isNaN(own) ? Date.parse(turn.timestamp || session.firstTimestamp) || 0 : own)
+          list.push({ day, hour: call.provider === AGGREGATE_ONLY_PROVIDER ? null : hour, cost: call.costUSD, tokens: callTokens(call), model: modelRowKey(call.model, call.route), tool: toolOf(call.provider), project, category: turn.category, branch })
+        }
+      }
+    }
+  }
+  return list
+}
+
+/// The calls of a period's days, never above what the day itself adds up to: a session priced again since its
+/// day was stored would otherwise put more into a chart than the total beside it.
+function callsWithin(all: Call[], period: OverviewPeriod, input: OverviewInput): Call[] {
+  const days = new Map(period.days.map(day => [day.date, { day, cost: 0, tokens: 0 }]))
+  const calls = all.filter(call => {
+    const held = days.get(call.day)
+    if (held) { held.cost += call.cost; held.tokens += call.tokens }
+    return held !== undefined
+  })
+  const over = (known: number, total: number): number => known > total * (1 + 1e-9) ? total / known : 1
+  const scale = new Map([...days].map(([date, held]) => [date, { cost: over(held.cost, held.day.cost), tokens: input.projectFilter ? 1 : over(held.tokens, dayTokens(held.day)) }]))
+  return calls.map(call => {
+    const by = scale.get(call.day)!
+    return by.cost === 1 && by.tokens === 1 ? call : { ...call, cost: call.cost * by.cost, tokens: call.tokens * by.tokens }
+  })
+}
+
+/// One split of a period: named sums, and where each lies in time.
+class Split {
+  readonly rows = new Map<string, Row>()
+
+  add(id: string, name: string | null, bucket: number | null, cost: number, tokens: number, extra: { key?: string; project?: string } = {}): void {
+    if (!cost && !tokens) return
+    let row = this.rows.get(id)
+    if (!row) this.rows.set(id, row = { name, ...extra, cost: 0, tokens: 0, cells: new Map() })
+    row.cost += cost
+    row.tokens += tokens
+    if (bucket === null) return
+    const cell = row.cells.get(bucket) ?? { cost: 0, tokens: 0 }
+    cell.cost += cost
+    cell.tokens += tokens
+    row.cells.set(bucket, cell)
+  }
+
+  /// Makes the names of every bucket add up to that bucket's own total. What they leave open is the row named
+  /// null. Names that say more than the total (a session priced again since its day was stored) are scaled to it.
+  fill(totals: Sum[], tokens: boolean): void {
+    totals.forEach((total, at) => {
+      const cells = [...this.rows.values()].flatMap(row => row.cells.get(at) ?? [])
+      const gap = { cost: 0, tokens: 0 }
+      for (const field of tokens ? ['cost', 'tokens'] as const : ['cost'] as const) {
+        const known = cells.reduce((a, cell) => a + cell[field], 0)
+        if (known <= total[field]) gap[field] = total[field] - known
+        else for (const cell of cells) cell[field] *= total[field] / known
+      }
+      if (gap.cost > 1e-9 || gap.tokens > 0) this.add('', null, at, gap.cost, gap.tokens)
+    })
+    for (const [id, row] of this.rows) {
+      row.cost = 0
+      row.tokens = 0
+      for (const cell of row.cells.values()) { row.cost += cell.cost; row.tokens += cell.tokens }
+      if (row.name === null && row.cost < 0.005 && row.tokens < 1) this.rows.delete(id)
+    }
+  }
+
+  compare(other: Split, field: 'before' | 'recent'): void {
+    for (const [id, theirs] of other.rows) {
+      let mine = this.rows.get(id)
+      if (!mine) this.rows.set(id, mine = { name: theirs.name, ...(theirs.key !== undefined ? { key: theirs.key } : {}), ...(theirs.project ? { project: theirs.project } : {}), cost: 0, tokens: 0, cells: new Map() })
+      mine[field] = { cost: theirs.cost, tokens: theirs.tokens }
+    }
+  }
+
+  out(tokens: boolean): OverviewSplit {
+    const weight = (row: Row): number => Math.max(row.cost, row.before?.cost ?? 0)
+    const named = [...this.rows.values()].filter(row => row.name !== null).sort((a, b) => b.cost - a.cost || weight(b) - weight(a) || b.tokens - a.tokens)
+    const listed = named.slice(0, MAX_ROWS), rest = named.slice(MAX_ROWS)
+    const none = [...this.rows.values()].filter(row => row.name === null)
+    const rows = [...listed, ...none]
+    const cells = new Map<string, OverviewCell>()
+    for (const row of [...rows, ...rest]) {
+      const at = rows.indexOf(row), index = row.name !== null && (at < 0 || at >= CHART_NAMES) ? -1 : at
+      for (const [bucket, cell] of row.cells) {
+        const held = cells.get(`${bucket} ${index}`)
+        if (held) { held[2] += cell.cost; held[3] += cell.tokens }
+        else cells.set(`${bucket} ${index}`, [bucket, index, cell.cost, cell.tokens])
+      }
+    }
+    const sides = (list: Row[]): Pick<OverviewRow, 'before' | 'recent'> => {
+      const side = (field: 'before' | 'recent'): OverviewAmount | undefined => list.some(row => row[field])
+        ? amount({ cost: list.reduce((a, row) => a + (row[field]?.cost ?? 0), 0), tokens: list.reduce((a, row) => a + (row[field]?.tokens ?? 0), 0) }, tokens) : undefined
+      const before = side('before'), recent = side('recent')
+      return { ...(before ? { before } : {}), ...(recent ? { recent } : {}) }
+    }
+    return {
+      rows: rows.map(row => ({ name: row.name, ...(row.key !== undefined && row.key !== row.name ? { key: row.key } : {}), ...(row.project ? { project: row.project } : {}), ...amount(row, tokens), ...sides([row]) })),
+      ...(rest.length ? { others: { count: rest.length, ...amount({ cost: rest.reduce((a, r) => a + r.cost, 0), tokens: rest.reduce((a, r) => a + r.tokens, 0) }, tokens), ...sides(rest) } } : {}),
+      cells: [...cells.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([bucket, index, cost, count]) => [bucket, index, round(cost), Math.round(count)]),
+    }
+  }
+}
+
+type Splits = Record<keyof OverviewBlock['splits'], Split>
+const SPLITS = ['model', 'project', 'tool', 'work', 'branch'] as const
+
+function byDay(days: DailyEntry[]): Map<string, DailyEntry> { return new Map(days.map(day => [day.date, day])) }
+
+/// `bucketOf` null means the buckets are hours, which only sessions that still exist can fill.
+function splitUp(period: OverviewPeriod, calls: Call[], liveDays: DailyEntry[], input: OverviewInput, bucketOf: (day: string) => number, buckets: number): Splits {
+  const splits = Object.fromEntries(SPLITS.map(name => [name, new Split()])) as Splits
+  const sums: Sum[] = Array.from({ length: buckets }, () => ({ cost: 0, tokens: 0 }))
+  const detail = input.projectFilter ? byDay(liveDays) : null
+  // The stored day files a whole prompt under the day it began, so its kinds of work can miss or exceed the day's
+  // own cost. Sessions that still exist say it call by call.
+  const known = new Map(period.days.map(day => [day.date, { cost: 0, of: new Map<string, number>() }]))
+  for (const call of calls) {
+    const held = known.get(call.day)
+    if (!held) continue
+    held.cost += call.cost
+    held.of.set(call.category, (held.of.get(call.category) ?? 0) + call.cost)
+    if (call.branch) splits.branch.add(`${call.project?.key ?? ''}\0${call.branch}`, call.branch, bucketOf(call.day), call.cost, call.tokens, call.project ? { project: call.project.name } : {})
+  }
+  for (const day of period.days) {
+    const at = bucketOf(day.date), rich = detail ? detail.get(day.date) : day
+    sums[at]!.cost += day.cost
+    sums[at]!.tokens += rich ? dayTokens(rich) : 0
+    for (const [raw, m] of Object.entries(rich?.models ?? {})) splits.model.add(modelRowKey(raw), modelRowKey(raw), at, m.cost, dayTokens(m))
+    const work = known.get(day.date), stored = Object.entries(day.categories)
+    if (input.projectFilter || (work?.of.size && Math.abs(work.cost - day.cost) < 0.005)) for (const [raw, cost] of work?.of ?? []) splits.work.add(raw, workLabel(raw), at, cost, 0, { key: raw })
+    else {
+      const sum = stored.reduce((a, [, c]) => a + c.cost, 0), scale = sum > day.cost ? day.cost / sum : 1
+      for (const [raw, c] of stored) splits.work.add(raw, workLabel(raw), at, c.cost * scale, 0, { key: raw })
+    }
+    for (const [id, slice] of Object.entries(day.providers)) {
+      const tool = toolOf(id)
+      if (tool !== input.excludedTool) splits.tool.add(tool, input.toolNames.get(tool) ?? tool, at, slice.cost, dayTokens(slice), { key: tool })
+    }
+    for (const [key, stats] of Object.entries(day.projects ?? {})) {
+      const project = period.dayProject(key, stats)
+      if (project) splits.project.add(project.key, project.name, at, stats.cost, 0, { key: project.key })
+    }
+  }
+  for (const name of SPLITS) splits[name].fill(sums, name !== 'project' && name !== 'work')
+  return splits
+}
+
+/// The rows of a single day come from the stored day, so they hold what expired too; its hours come from the sessions.
+function byHour(calls: Call[], splits: Splits): Sum {
+  for (const name of SPLITS) for (const row of splits[name].rows.values()) row.cells.clear()
+  const placed = { cost: 0, tokens: 0 }
+  const put = (split: Split, id: string, call: Call, hour: number): void => {
+    let row = split.rows.get(id) ?? split.rows.get('')
+    if (!row) split.rows.set('', row = { name: null, cost: 0, tokens: 0, cells: new Map() })
+    const cell = row.cells.get(hour) ?? { cost: 0, tokens: 0 }
+    cell.cost += call.cost
+    cell.tokens += call.tokens
+    row.cells.set(hour, cell)
+  }
+  for (const call of calls) {
+    const { hour } = call
+    if (hour === null) continue
+    placed.cost += call.cost
+    placed.tokens += call.tokens
+    put(splits.model, call.model, call, hour)
+    put(splits.tool, call.tool, call, hour)
+    put(splits.work, call.category, call, hour)
+    put(splits.project, call.project?.key ?? '', call, hour)
+    put(splits.branch, call.branch ? `${call.project?.key ?? ''}\0${call.branch}` : '', call, hour)
+  }
+  return placed
+}
+
+function totals(period: OverviewPeriod, liveDays: DailyEntry[], input: OverviewInput): OverviewTotals {
+  const rich = input.projectFilter ? liveDays : period.days
+  const sum = (days: DailyEntry[], field: 'cost' | 'calls' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'editTurns' | 'oneShotTurns'): number => days.reduce((a, day) => a + day[field], 0)
+  return {
+    from: toDateString(period.range.start),
+    to: toDateString(period.range.end),
+    cost: sum(period.days, 'cost'),
+    tokens: rich.reduce((a, day) => a + dayTokens(day), 0),
+    calls: sum(period.days, 'calls'),
+    ...(period.sessions === undefined ? {} : { sessions: period.sessions }),
+    inputTokens: sum(rich, 'inputTokens'),
+    cacheReadTokens: sum(rich, 'cacheReadTokens'),
+    cacheWriteTokens: sum(rich, 'cacheWriteTokens'),
+    outputTokens: sum(rich, 'outputTokens'),
+    editTurns: rich.reduce((a, day) => a + Object.values(day.categories).reduce((b, c) => b + c.editTurns, 0), 0),
+    oneShotTurns: rich.reduce((a, day) => a + Object.values(day.categories).reduce((b, c) => b + c.oneShotTurns, 0), 0),
+  }
+}
+
+const isHelper = (session: SessionSummary): boolean => Boolean(session.isSidechain || session.agentName || session.lineage?.role === 'child')
+
+/// What a prompt costs on each model: a turn counts for the model that answered it first. Helpers get no prompts of their own.
+function perModel(period: OverviewPeriod): OverviewBlock['models'] {
+  type Stats = { prompts: number; promptCost: number; editTurns: number; oneShotTurns: number; cost: number; work: Map<string, number> }
+  const models = new Map<string, Stats>()
+  const of = (name: string): Stats => {
+    let held = models.get(name)
+    if (!held) models.set(name, held = { prompts: 0, promptCost: 0, editTurns: 0, oneShotTurns: 0, cost: 0, work: new Map() })
+    return held
+  }
+  for (const summary of period.projects) for (const session of summary.sessions) {
+    const helper = isHelper(session)
+    for (const turn of session.turns) {
+      let cost = 0
+      for (const call of turn.assistantCalls) {
+        const model = of(modelRowKey(call.model, call.route))
+        model.cost += call.costUSD
+        model.work.set(turn.category, (model.work.get(turn.category) ?? 0) + call.costUSD)
+        cost += call.costUSD
+      }
+      const lead = turn.assistantCalls.map(call => modelRowKey(call.model, call.route)).find(name => name !== '<synthetic>')
+      if (!lead) continue
+      const model = of(lead)
+      if (!helper) model.promptCost += cost
+      if (!isBehavioralTurn(turn)) continue
+      if (!helper) model.prompts += 1
+      if (turn.hasEdits) { model.editTurns += 1; if (turn.retries === 0) model.oneShotTurns += 1 }
+    }
+  }
+  return [...models].filter(([name]) => name !== '<synthetic>').sort(([, a], [, b]) => b.cost - a.cost).slice(0, MAX_ROWS).map(([name, m]) => {
+    const [top] = [...m.work].sort((a, b) => b[1] - a[1])
+    return { name, prompts: m.prompts, promptCost: round(m.promptCost), editTurns: m.editTurns, oneShotTurns: m.oneShotTurns, work: top && m.cost > 0 ? { name: workLabel(top[0]), share: round(top[1] / m.cost) } : null }
+  })
+}
+
+function flowOf(calls: Call[], total: number): OverviewBlock['flow'] {
+  const cells = new Map<string, { at: [string, string, string]; cost: number }>()
+  const sums = [new Map<string, number>(), new Map<string, number>(), new Map<string, number>()] as const
+  let known = 0
+  for (const call of calls) {
+    if (!call.cost) continue
+    const at: [string, string, string] = [call.model, call.project?.name ?? '', workLabel(call.category)]
+    at.forEach((name, i) => sums[i]!.set(name, (sums[i]!.get(name) ?? 0) + call.cost))
+    const id = at.join('\0'), held = cells.get(id)
+    if (held) held.cost += call.cost
+    else cells.set(id, { at, cost: call.cost })
+    known += call.cost
+  }
+  const [models, projects, work] = sums.map(m => [...m].filter(([name]) => name).sort((a, b) => b[1] - a[1]).slice(0, FLOW_NAMES).map(([name]) => name)) as [string[], string[], string[]]
+  const folded = new Map<string, [number, number, number, number]>()
+  for (const { at, cost } of cells.values()) {
+    const to: [number, number, number] = [models.indexOf(at[0]), projects.indexOf(at[1]), work.indexOf(at[2])]
+    const id = to.join(' '), held = folded.get(id)
+    if (held) held[3] += cost
+    else folded.set(id, [...to, cost])
+  }
+  return { models, projects, work, cells: [...folded.values()].sort((a, b) => b[3] - a[3]).map(([m, p, w, cost]) => [m, p, w, round(cost)]), missing: round(Math.max(0, total - known)) }
+}
+
+function hoursOf(period: OverviewPeriod, calls: Call[]): OverviewBlock['hours'] {
+  const from = toDateString(period.range.start), to = toDateString(period.range.end), count = dayCount(from, to)
+  const days = count <= EACH_DAY_UP_TO ? Array.from({ length: count }, (_, i) => addDays(from, i)) : undefined
+  const cells = new Map<string, [number, number, number]>()
+  let known = 0
+  const rows = new Map(days?.map((day, i) => [day, i]))
+  for (const call of calls) {
+    if (!call.cost || call.hour === null) continue
+    let row = rows.get(call.day)
+    if (row === undefined) rows.set(call.day, row = weekday(call.day))
+    const id = `${row} ${call.hour}`, held = cells.get(id)
+    if (held) held[2] += call.cost
+    else cells.set(id, [row, call.hour, call.cost])
+    known += call.cost
+  }
+  const total = period.days.reduce((a, day) => a + day.cost, 0)
+  return { from, to, ...(days ? { days } : {}), cells: [...cells.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([row, hour, cost]) => [row, hour, round(cost)]), missing: round(Math.max(0, total - known)) }
+}
+
+/// Control codes go first, or they could split a secret so that it isn't recognised.
+const nameOf = (text: string | undefined): string | undefined => text ? cleanSessionTitle(redact(cutAt(stripAnsi(text), 1000))) : undefined
+
+/// A tool's own title, else the first prompt somebody typed.
+function sessionName(title: string | undefined, session: SessionSummary | undefined): string | undefined {
+  const own = nameOf(title)
+  if (own || !session) return own
+  for (const message of [session.openingPrompt ?? '', ...session.turns.map(turn => turn.userMessage)]) {
+    const text = typedText(message)
+    if (text) return nameOf(text)
+  }
+  return undefined
+}
+
+function sessionsOf(input: OverviewInput): OverviewBlock['sessions'] {
+  const rows = [...input.sessions].sort((a, b) => b.cost - a.cost || b.startedAt.localeCompare(a.startedAt))
+  const cost = rows.reduce((a, row) => a + row.cost, 0)
+  let half = 0
+  for (let sum = 0; half < rows.length && sum < cost / 2; half++) sum += rows[half]!.cost
+  const tools: string[] = [], projects: string[] = [], models: string[] = []
+  const at = (names: string[], name: string | null | undefined): number => name == null ? -1 : names.includes(name) ? names.indexOf(name) : names.push(name) - 1
+  const list = rows.slice(0, MAX_SESSIONS).map((row, i): OverviewSession => {
+    const own = row.summary.sessions.find(session => session.sessionId === row.sessionId)
+    const model = Object.entries(own?.modelBreakdown ?? {}).sort(([, a], [, b]) => b.costUSD - a.costUSD)[0]?.[0] ?? row.models[0]
+    const title = i < TITLED_SESSIONS ? sessionName(row.title, own) : undefined
+    const packed: OverviewSession = [
+      row.sessionId, at(tools, row.provider), at(projects, input.period.liveProject(row.summary)?.name), at(models, model),
+      Math.floor((Date.parse(row.startedAt) || 0) / 60_000), round(row.cost), row.turns - (row.subagents ?? []).reduce((a, sub) => a + sub.turns, 0),
+      row.isEstimated ? 1 : 0,
+    ]
+    if (title) packed.push(title)
+    return packed
+  })
+  return { count: rows.length, cost: round(cost), half, tools, projects, models, list }
+}
+
+export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
+  const { period, before } = input
+  const from = toDateString(period.range.start), to = toDateString(period.range.end)
+  // "Lifetime" starts in 1970; its chart starts where the data does.
+  const first = period.days[0]?.date ?? addDays(to, 1 - EACH_DAY_UP_TO)
+  const start = dayCount(from, to) > 2 * HALF_DAYS && first > from ? first : from
+  const count = dayCount(start, to), one = count === 1, week = count > WEEKS_ABOVE_DAYS
+  const monday = addDays(start, -weekday(start))
+  const buckets: Array<string | number> = one ? Array.from({ length: 24 }, (_, i) => i)
+    : week ? Array.from({ length: Math.floor((dayCount(monday, to) - 1) / 7) + 1 }, (_, i) => addDays(monday, i * 7))
+      : Array.from({ length: count }, (_, i) => addDays(start, i))
+  const bucketOf = one ? (): number => 0 : (day: string): number => week ? Math.floor((dayCount(monday, day) - 1) / 7) : dayCount(start, day) - 1
+  const live = input.projectFilter ? aggregateProjectsIntoDays(period.projects) : []
+  const everyCall = callsOf(period), calls = callsWithin(everyCall, period, input)
+  const splits = splitUp(period, calls, live, input, bucketOf, one ? 1 : buckets.length)
+  const total = totals(period, live, input)
+
+  const part = (whole: OverviewPeriod, a: string, b: string): OverviewPeriod => {
+    const inside = (day: string): boolean => day >= a && day <= b
+    return { ...whole, range: rangeOfDays(a, b), days: whole.days.filter(day => inside(day.date)), sessions: undefined }
+  }
+  const held = (other: OverviewPeriod, field: 'before' | 'recent'): OverviewTotals => {
+    const days = input.projectFilter ? aggregateProjectsIntoDays(other.projects).filter(day => other.days.some(own => own.date === day.date)) : []
+    const theirs = splitUp(other, callsWithin(other.projects === period.projects ? everyCall : callsOf(other), other, input), days, input, () => 0, 1)
+    for (const name of SPLITS) splits[name].compare(theirs[name], field)
+    return totals(other, days, input)
+  }
+  let earlier: OverviewTotals | null = null, recent: OverviewTotals | undefined
+  if (before && input.firstDay && input.firstDay <= toDateString(before.range.start)) earlier = held(before, 'before')
+  else if (!before) {
+    const today = to, mid = addDays(today, 1 - HALF_DAYS), old = part(period, addDays(mid, -HALF_DAYS), addDays(mid, -1))
+    const oldest = toDateString(old.range.start)
+    if (oldest >= from && input.firstDay && input.firstDay <= oldest) {
+      earlier = held(old, 'before')
+      recent = held(part(period, mid, today), 'recent')
+    }
+  }
+  const placed = one ? byHour(calls, splits) : null
+  const tokens = !input.projectFilter
+  return {
+    bucket: one ? 'hour' : week ? 'week' : 'day',
+    buckets,
+    firstDay: input.firstDay,
+    total, before: earlier, ...(recent ? { recent } : {}),
+    ...(placed && (total.cost - placed.cost > 0.005 || total.tokens - placed.tokens >= 1) ? { unplaced: { cost: round(Math.max(0, total.cost - placed.cost)), tokens: Math.max(0, Math.round(total.tokens - placed.tokens)) } } : {}),
+    splits: { model: splits.model.out(true), project: splits.project.out(false), tool: splits.tool.out(tokens), work: splits.work.out(false), branch: splits.branch.out(true) },
+    models: perModel(period),
+    flow: flowOf(calls, total.cost),
+    hours: input.week ? hoursOf(input.week, callsWithin(callsOf(input.week), input.week, input)) : hoursOf(period, calls),
+    sessions: sessionsOf(input),
+  }
+}
+

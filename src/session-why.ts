@@ -15,6 +15,7 @@ import {
   parseJsonlLine,
   type ToolResultMeta,
 } from './parser.js'
+import { SYSTEM_PROMPT } from './opening-prompt.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPrNumber, pushes, readPrNumbers, readsCode, rounds } from './pr-signals.js'
 import { cleanSessionProjectLabel, sessionCacheHitPercent } from './sessions-report.js'
 import { estimateTokensFromChars } from './token-estimate.js'
@@ -659,7 +660,6 @@ const STILL_RUNNING_MS = 10 * 60_000
 
 // ── the view model ──────────────────────────────────────────────────────
 
-const SYSTEM_PROMPT = /^\s*(<task-notification|<command-|<local-command|<system-reminder|<bash-|Another Claude session sent|\[Request interrupted|Caveat:)/
 const USER_STOP = /doesn't want to proceed|Request interrupted|was rejected/
 
 function promptOf(text: string, system: boolean): WhyTurn['prompt'] {

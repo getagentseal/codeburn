@@ -358,6 +358,9 @@ describe('codeburn serve --stdio', () => {
     const res = await request(353, ['status', '--format', 'menubar-json', '--period', 'today', '--no-timeline', '--no-optimize', '--no-pull-requests'])
     expect(res).toMatchObject({ ok: true })
     expect((JSON.parse(res['output'] as string) as { current: Record<string, unknown> }).current).not.toHaveProperty('pullRequests')
+    const full = await request(354, ['status', '--format', 'menubar-json', '--period', 'today', '--no-timeline', '--no-optimize', '--no-pull-requests', '--overview'])
+    expect(full).toMatchObject({ ok: true })
+    expect(JSON.parse(full['output'] as string)).toHaveProperty('overview.splits.model')
   }, 60_000)
 
   // `report` is the interactive dashboard on every format but json, and a TUI

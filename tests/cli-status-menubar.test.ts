@@ -291,6 +291,19 @@ describe('codeburn status --format menubar-json', () => {
     }
   })
 
+  it('refuses --overview where there is nothing to add it to', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-overview-'))
+    try {
+      for (const args of [['--format', 'json'], ['--format', 'menubar-json', '--days', '2026-12-01,2026-12-05']]) {
+        const run = runCli(['status', '--overview', ...args], home)
+        expect(run.status).toBe(1)
+        expect(run.stderr).toContain('--overview requires --format menubar-json and cannot be combined with --days')
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('filters menubar payloads to a selected review day with --day', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-day-'))
 
