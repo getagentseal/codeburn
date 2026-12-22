@@ -21,6 +21,7 @@
 - **A report no longer comes up short when another CodeBurn process saves at the same moment.** A load caught between the new save and the removal of the files it replaced read the tools just saved as empty, so a run that only shows stored data listed too few sessions, with the notice that some sources could not be refreshed. The load now sees that a newer save landed and reads again.
 - **Antigravity conversations Orca keeps on Windows are counted.** They are read from `%APPDATA%\orca`, as they already were on macOS from its own folder. Thanks @masterAllen.
 - **The Mac Plan tab no longer shows two forecasts that contradict each other.** A window could read "97% at reset · hits 100% in 2d": the first figure averages the whole window, the second follows the last few hours. When they disagree, the caption now names both paces. Closes #2113. Thanks @psiberfunk.
+- **Export rows can be added up to match `report`.** Some tools log reasoning tokens inside their output and others beside it, so summing `outputTokens` over the per-call `records` of `codeburn export` could fall short of `report`. Each record now also has `totalOutputTokens`, which counts reasoning once. Closes #2086. Thanks @dyphn1.
 
 ## 0.9.29 - 2026-12-14
 
