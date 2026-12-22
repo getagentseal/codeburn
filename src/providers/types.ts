@@ -31,6 +31,11 @@ export type SessionSource = {
   // estimates are superseded once metrics land). Orphan handling still
   // follows the provider.
   durable?: boolean
+  // Providers that pack many logical sessions into one physical file can pin
+  // each session's cache identity to a row-level version. The file's mtime
+  // then cannot invalidate every session when any one of them is written, and
+  // the date floor judges this session by its own clock instead of the file's.
+  sourceVersion?: number
 }
 
 // Thrown by a parser whose source is temporarily unreadable (a network fetch
@@ -167,6 +172,11 @@ export type ParsedProviderCall = {
   // Exact provider-recorded cwd, kept separately because projectPath may later
   // canonicalize a linked worktree to its main repository.
   workingDirectory?: string
+  // Reasoning effort the provider recorded for this call, validated against
+  // the provider's own level vocabulary at parse time. Display metadata
+  // only: never inferred from current config or token counts, and absent
+  // means "not recorded", never a default. Omitted when unrecorded.
+  effort?: string
   activeDurationMs?: number
   activeGeneratedTokens?: number
   toolWaitMs?: number
@@ -221,7 +231,8 @@ export type Provider = {
   // holds. The serve step drops them before counting.
   copiedCallKeys?(files: ReadonlyArray<[string, CachedFile]>): Set<string>
   // Optional: the session view (`sessions --id <id> --why`) of one stored
-  // session, built from stored data only. `stored` is every stored session of
-  // this provider.
-  sessionView?(session: SessionSummary, stored: SessionSummary[]): Promise<SessionWhy>
+  // session, built from stored data; one whose own files hold more may add it.
+  // `stored` is every stored session of this provider. Null when what is stored
+  // cannot be laid out.
+  sessionView?(session: SessionSummary, stored: SessionSummary[]): Promise<SessionWhy | null>
 }

@@ -12,7 +12,7 @@ export type Scope = 'local' | 'combined'
 
 export type DateRange = { from: string; to: string }
 
-export type CliErrorKind = 'not-found' | 'nonzero' | 'bad-json' | 'timeout' | 'too-large' | 'bad-args'
+export type CliErrorKind = 'not-found' | 'nonzero' | 'bad-json' | 'timeout' | 'too-large' | 'bad-args' | 'superseded'
 
 /** Structured failure surfaced across the IPC boundary as plain data. */
 export interface CliError {
@@ -424,6 +424,7 @@ export type TaskCategory =
   | 'conversation'
   | 'brainstorming'
   | 'general'
+  | 'background'
 
 export type ModelReportRow = {
   provider: string
@@ -746,6 +747,8 @@ export type SessionRow = {
   // The Claude account active when the session started; only when the period
   // holds two or more.
   identity?: { hash: string; label: string }
+  /** `--why` can lay this session out, for a provider that also has sessions it cannot. */
+  hasView?: boolean
 }
 
 // ————— src/session-contributions.ts (drill-through, `sessions --contributions`) —————
@@ -830,6 +833,10 @@ export type WhyTurn = {
   wallMs: number
   steps: WhyStep[]
   compactions?: string[]
+  /** The mode the prompt ran in (Grok Build), unless the normal one. */
+  mode?: string
+  /** How often the prompt was run (Grok Build), when more than once. */
+  attempts?: number
   truncatedSteps?: number
 }
 type WhyBase = { id: string; turn?: number; step?: number; usd: number | null; share: number | null }
@@ -839,7 +846,7 @@ export type WhyFinding = WhyBase & (
   | { kind: 'coordination'; calls: number; toolCalls: number; model: string; parts: WhyParts; alt: WhyAlt | null }
   | { kind: 'reread'; calls: number; avgTokens: number }
   | { kind: 'failed'; tool: string; label: string; description: string; error: WhyError; userStopped: boolean; afterCalls: number | null }
-  | { kind: 'carry'; estimate: true; source: 'tool' | 'paste'; tool: string; label: string; chars: number; tokens: number; calls: number; writeUsd: number; readUsd: number }
+  | { kind: 'carry'; estimate: true; source: 'tool' | 'paste'; tool: string; label: string; chars: number; tokens: number; calls: number; asInput?: true; writeUsd: number; readUsd: number }
   | { kind: 'prefix'; estimate: true; tokens: number; cached: number; uncached: number; writeUsd: number; readUsd: number; laterCalls: number; readCalls: number }
   | { kind: 'idle'; timeMs: number; endedBy: 'prompt' | 'tool' | 'message' | 'helper' }
   | { kind: 'slowCall'; timeMs: number; model: string; outputTokens: number }
@@ -857,6 +864,8 @@ export type SessionWhy = {
   startedAt: string
   endedAt: string
   cost: number
+  /** The part of `cost` billed by Claude Code but left out of the transcript. */
+  backgroundCost?: number
   calls: number
   parts: WhyParts
   tokens: WhyTokens
@@ -869,6 +878,10 @@ export type SessionWhy = {
   rules: WhyRules
   detailsOmitted: boolean
   prWork?: WhyPrWork
+  /** What fills the context at the last call (Grok Build), as the tool counts it. */
+  context?: { used: number; window: number | null; parts: Array<{ id: string; label: string; tokens: number }> }
+  /** The goal set in the chat (Grok Build). */
+  goal?: { objective: string; status: string; activeMs: number; continuations: number }
 }
 export type WhyPrWork = {
   opened: Array<{ url: string; at: string; head: string | null; followUpRounds: number | null; followUpPushes: number }>
@@ -1376,7 +1389,7 @@ export interface CodeburnBridge {
   // so an older preload that ignores it degrades to interactive priority.
   // `scope` selects local-device usage ('local', default) or paired-device
   // aggregate ('combined'); optional so an older preload degrades to local.
-  getOverview(period: Period, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string): Promise<MenubarPayload>
+  getOverview(period: Period, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string, pullRequests?: boolean): Promise<MenubarPayload>
   getTimeline(period: Period, provider: string, range?: DateRange): Promise<MenubarPayload>
   getPlans(period: Period, background?: boolean): Promise<StatusJson>
   getActReport(): Promise<ActReportJson>
@@ -1402,6 +1415,8 @@ export interface CodeburnBridge {
   /** Sessions behind one project/model contribution, joined across A and B. */
   getPeriodCompareSessions(rangeA: DateRange, rangeB: DateRange, provider: string, dimension: 'project' | 'model', key: string): Promise<PeriodSessionDiff>
   getYield(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<YieldJsonReport>
+  /** End the running `getYield` process, if any. */
+  stopYield(): Promise<void>
   getSpendFlow(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SpendFlow>
   /** Spend per canonical project × branch (`spend --format branch-json`). */
   getBranchSpend(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<BranchSpendReport>
@@ -1429,6 +1444,9 @@ export interface CodeburnBridge {
   /** Scope every report to one project path until cleared or the app restarts.
    *  Absent on the IDE host, which has its own workspace scope. */
   setTransientProject?(projectPath: string | null): Promise<void>
+  /** The period, tool and range on screen. Background reads made for another
+   *  one are dropped before they are sent. Absent on the IDE host. */
+  setSelection?(period: Period, provider: string, range?: DateRange): Promise<void>
   setPriceOverride(model: string, rates: PriceRates): Promise<ActionResult>
   removePriceOverride(model: string): Promise<ActionResult>
   setCurrency(code: string): Promise<ActionResult>

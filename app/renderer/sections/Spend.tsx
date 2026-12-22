@@ -14,6 +14,7 @@ import { type Polled, usePolled } from '../hooks/usePolled'
 import { formatCount, formatUsd, shortenProjectPath } from '../lib/format'
 import { codeburn } from '../lib/ipc'
 import { contiguousDailyWindow, dataStartKey, localDateKey } from '../lib/period'
+import { providerLabel } from '../lib/providers'
 import { reportMemoKey } from '../lib/reportMemoKey'
 import { projectFilters } from '../lib/investigation'
 import { formatSessionCount, sessionCountHelp } from '../lib/session-count-label'
@@ -36,13 +37,8 @@ function formatProjectDay(date: string): string {
 
 const SPEND_CHART_DAYS = 15
 
-function providerLabel(provider: string): string {
-  if (provider === 'all') return t('spend.provider.allModels')
-  return provider
-    .split(/[-\s]+/)
-    .filter(Boolean)
-    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ')
+function chartLabel(provider: string): string {
+  return provider === 'all' ? t('spend.provider.allModels') : providerLabel(provider)
 }
 
 function SpendPunchcard({ period, provider, range }: { period: Period; provider: string; range: DateRange | null }) {
@@ -186,7 +182,7 @@ function SpendPage({
       {staleError && <StaleBanner error={staleError} />}
       <div className="spend-top-row">
         <Panel title={t('spend.chart.title')} className="spend-chart-panel">
-          {chartHasSpend ? <StackedBars daily={chartDaily} fallbackLabel={providerLabel(provider)} animateKey={animateKey} dataStart={dataStart} /> : <EmptyNote>{t('spend.chart.empty')}</EmptyNote>}
+          {chartHasSpend ? <StackedBars daily={chartDaily} fallbackLabel={chartLabel(provider)} animateKey={animateKey} dataStart={dataStart} /> : <EmptyNote>{t('spend.chart.empty')}</EmptyNote>}
         </Panel>
         <ProjectBreakdown projects={projects} onInvestigate={onInvestigate} />
       </div>

@@ -946,6 +946,8 @@ td:first-child { font-size: var(--fs-body); font-weight: var(--fw-medium); }
 .ov-outcome-metrics span { color: var(--mut); font-size: var(--fs-label); line-height: 1.25; }
 .ov-outcome-metrics strong { overflow: hidden; color: var(--ink); font-family: var(--mono); font-size: var(--fs-kpi); font-weight: var(--fw-kpi); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .ov-outcome-split { margin-top: 9px; color: var(--mut); font-size: var(--fs-label); font-variant-numeric: tabular-nums; line-height: 1.4; }
+.yield-ask { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-3); }
+.yield-again { margin-top: var(--sp-3); }
 .ov-priced-chip { flex: 0 0 auto; margin-left: auto; display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 8px; background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); font-size: var(--fs-label); font-weight: var(--fw-kpi); font-variant-numeric: tabular-nums; line-height: 1.4; }
 .ov-workflow-rework { margin-top: 10px; color: var(--mut); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; line-height: 1.4; }
 .ov-workflow-rework strong { color: var(--ink); font-family: var(--mono); font-weight: 600; }
@@ -1316,15 +1318,19 @@ html.page-hidden *::after {
 .splash {
   position: fixed; inset: 0; z-index: 3000;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px;
-  /* Fixed dark boot canvas in both themes: the binary-flame art is dark-bodied
-     and needs a dark ground (the alpha loader video floats over the gradient).
+  /* Fixed dark boot canvas in both themes: the ember flame is drawn for a dark
+     ground, as on the website, and floats over the gradient.
      Text colors are fixed to match the canvas, not the theme. */
   background:
     radial-gradient(120% 80% at 50% 42%, color-mix(in srgb, #f2701c 8%, #171310), #171310 70%);
   opacity: 1; transition: opacity 250ms ease;
 }
 .splash-out { opacity: 0; }
-.splash-video { display: block; }
+.splash-flame { display: block; }
+.flame-still { display: inline-flex; filter: brightness(0.72); }
+/* The website flame's idle and lit gains, half its 9 s light sweep each way. */
+.flame-still-pulse { animation: flame-still-pulse 4.5s ease-in-out infinite alternate; }
+@keyframes flame-still-pulse { to { filter: brightness(1); } }
 .splash-mark { position: relative; display: flex; align-items: center; justify-content: center; }
 .splash-mark::before {
   content: ''; position: absolute; inset: -40% -40%; z-index: -1; border-radius: 50%;
@@ -1791,6 +1797,11 @@ button.pcmp-row-on { background: rgba(128, 128, 128, 0.18); }
 .sv-more:hover { color: var(--ink); }
 .sv-empty { margin: 0; padding: var(--sp-5); color: var(--mut); font-size: var(--fs-meta); }
 .sv-note, .sv-error { margin: 0; color: var(--mut); font-size: var(--fs-meta); }
+.sv-ctx .pbody { display: flex; flex-direction: column; gap: var(--sp-2); }
+.sv-ctx-row { display: grid; grid-template-columns: 200px minmax(0, 1fr) 64px 44px; align-items: center; column-gap: var(--sp-4); font-size: var(--fs-meta); }
+.sv-ctx-row i { display: block; height: 4px; overflow: hidden; border-radius: 2px; background: var(--fill); }
+.sv-ctx-row b { display: block; min-width: 2px; height: 100%; background: var(--accent); }
+.sv-ctx-row .tk { color: var(--mut); font-family: var(--mono); text-align: right; }
 
 .sv-rules { margin-top: calc(var(--sp-4) * -1); color: var(--mut2); font-size: var(--fs-meta); }
 .sv-rules summary { width: fit-content; cursor: pointer; }

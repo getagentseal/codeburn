@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { isColdHydrating } from './components/CliErrorPanel'
 import { EmptyNote } from './components/EmptyState'
@@ -11,9 +11,10 @@ import { SplashThenNudge } from './components/StarNudge'
 import { UpdateBanner } from './components/UpdateBanner'
 import { rangeLabel, TopBar } from './components/TopBar'
 import { Window } from './components/Window'
-import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoTimestamp, primePolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
+import { stopYield } from './hooks/useYieldOnRequest'
+import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoSavedAt, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
 import { readDailyBudget } from './lib/budget'
-import { formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
+import { asOfLabel, formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
 import {
   EMPTY_FILTERS,
   filtersActive,
@@ -48,7 +49,7 @@ import { OverviewContent, type InvestigateRequest } from './sections/Overview'
 import { OptimizeContent } from './sections/Optimize'
 import { Models } from './sections/Models'
 import { INITIAL_VISIBLE, Sessions, type SessionSort } from './sections/Sessions'
-import { PullRequestsContent } from './sections/PullRequests'
+import { PullRequestsContent, pullRequestsMemoKey } from './sections/PullRequests'
 import { Compare } from './sections/Compare'
 import { PeriodCompare } from './sections/PeriodCompare'
 import { Plans } from './sections/Plans'
@@ -184,13 +185,13 @@ export function selectedReportMemoKeys(
   activeOverviewKey: string,
   disabledProviders: Iterable<string> = readDisabledProviders(),
 ): string[] {
-  if (section === 'overview' || section === 'pullRequests') return [activeOverviewKey]
+  if (section === 'overview') return [activeOverviewKey]
+  if (section === 'pullRequests') return [pullRequestsMemoKey(activeOverviewKey)]
   if (section === 'sessions') return [reportMemoKey('sessions', period, provider, range)]
   if (section === 'spend') return [activeOverviewKey, reportMemoKey('spendflow', period, provider, range)]
   if (section === 'optimize') return [
     activeOverviewKey,
     reportMemoKey('optimize', period, provider, range),
-    reportMemoKey('yield', period, provider, range),
   ]
   if (section === 'models') return [reportMemoKey('models', period, provider, range, 'false')]
   if (section === 'compare') return [reportMemoKey('comparemodels', period, provider, range)]
@@ -464,13 +465,27 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // a provider/config filter, so onScopeChange forces provider='all' and clears
   // the config scope before this poll runs. Passing scope='local' produces the
   // same flag-free argv as before, so local users are unaffected.
+  // Layout, not passive: it must reach main before any section's fetch for the
+  // new selection, and child passive effects run before this component's.
+  const rangeFrom = customRange?.from
+  const rangeTo = customRange?.to
+  useLayoutEffect(() => {
+    void codeburn.setSelection?.(period, provider, rangeFrom && rangeTo ? { from: rangeFrom, to: rangeTo } : undefined).catch(() => {})
+  }, [period, provider, rangeFrom, rangeTo])
+  useEffect(() => stopYield, [period, provider, rangeFrom, rangeTo])
   const activeOverviewKey = overviewMemoKey(provider, period, customRange, claudeConfigSource, scope, new Date())
   // Provider membership is period/range-specific. Keep the catalog tied to the
   // exact unscoped local overview that produced it so a scoped view cannot leak
   // providers from a different time horizon while its own payload is loading.
   const allProviderOverviewKey = overviewMemoKey('all', period, customRange, null, 'local', new Date())
-  const overview = usePolled<MenubarPayload>(
-    () => scope === 'combined'
+  // Only the Pull Requests page draws the list, so the shared poll asks for it
+  // while that page is shown, under its own key, and runs lean everywhere else.
+  const withPullRequests = section === 'pullRequests'
+  const overviewPollKey = withPullRequests ? pullRequestsMemoKey(activeOverviewKey) : activeOverviewKey
+  const polledOverview = usePolled<MenubarPayload>(
+    () => withPullRequests
+      ? codeburn.getOverview(period, scope === 'combined' ? 'all' : provider, customRange ?? undefined, scope === 'combined' ? undefined : claudeConfigSource, undefined, scope === 'combined' ? 'combined' : undefined, true)
+      : scope === 'combined'
       ? codeburn.getOverview(period, 'all', customRange ?? undefined, undefined, undefined, 'combined')
       : claudeConfigSource
       ? codeburn.getOverview(period, provider, customRange ?? undefined, claudeConfigSource)
@@ -478,8 +493,24 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       ? codeburn.getOverview(period, provider, customRange)
       : codeburn.getOverview(period, provider),
     [period, provider, customRange?.from, customRange?.to, claudeConfigSource, scope],
-    { memoKey: activeOverviewKey },
+    { memoKey: overviewPollKey },
   )
+  // Until the list arrives, the shell keeps showing this selection's lean
+  // payload; only the page's rows wait for the full one.
+  const leanForShell = withPullRequests && (!polledOverview.data || (polledMemoTimestamp(activeOverviewKey) ?? 0) > (polledMemoTimestamp(overviewPollKey) ?? 0))
+    ? readPolledMemo<MenubarPayload>(activeOverviewKey)
+    : undefined
+  useEffect(() => {
+    if (!withPullRequests || !polledOverview.data || polledOverview.dataKey !== overviewPollKey) return
+    // The lean copy keeps the list payload's own fetch time. A payload restored
+    // from disk has none in this run, and an older one must not replace a newer
+    // Overview answer.
+    const fetchedAt = polledMemoTimestamp(overviewPollKey)
+    if (fetchedAt == null || fetchedAt <= (polledMemoTimestamp(activeOverviewKey) ?? -Infinity)) return
+    const { pullRequests: _list, ...current } = polledOverview.data.current
+    primePolledMemo(activeOverviewKey, { ...polledOverview.data, current }, fetchedAt)
+  }, [activeOverviewKey, overviewPollKey, polledOverview.data, polledOverview.dataKey, withPullRequests])
+  const overview = leanForShell ? { ...polledOverview, data: leanForShell, dataKey: activeOverviewKey } : polledOverview
   const refreshOverview = overview.refresh
   // A compact, privacy-minimized last exact headline makes a returning launch or
   // an as-yet-unwarmed period useful immediately. It is never presented as the
@@ -493,9 +524,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     // React renders once with the previous hook result before the dependency-
     // change effect clears or swaps it. Never persist that previous payload
     // beneath the newly selected period/provider key.
-    if (!overview.data || overview.dataKey !== activeOverviewKey || customRange || scope !== 'local' || transientProject) return
-    writeOverviewHeadline(activeOverviewKey, overview.data, overview.lastSuccessAt ?? Date.now())
-  }, [activeOverviewKey, customRange, overview.data, overview.dataKey, overview.lastSuccessAt, scope, transientProject])
+    if (!overview.data || overview.lastSuccessAt == null || overview.dataKey !== overviewPollKey || customRange || scope !== 'local' || transientProject) return
+    writeOverviewHeadline(activeOverviewKey, overview.data, overview.lastSuccessAt)
+  }, [activeOverviewKey, customRange, overview.data, overview.dataKey, overview.lastSuccessAt, overviewPollKey, scope, transientProject])
 
   useEffect(() => {
     if (overview.data || !headlineSnapshot?.currency) return
@@ -566,9 +597,16 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     }
     void (async () => {
       let modelCategories: Map<string, string> | undefined
-      try {
-        modelCategories = topCategoryByModel(await codeburn.getModels(period, 'all', false))
-      } catch { /* degrade: emit the snapshot without per-model topCategory */ }
+      // A superseded read was never sent: ask again, behind whatever is on screen now.
+      for (;;) {
+        try {
+          modelCategories = topCategoryByModel(await codeburn.getModels(period, 'all', false, undefined, true))
+        } catch (err) {
+          if (normalizeCliError(err).kind === 'superseded') continue
+          /* degrade: emit the snapshot without per-model topCategory */
+        }
+        break
+      }
       trackEvent('usage_snapshot', usageSnapshotProps(payload, modelCategories))
     })()
   }, [overview.data, provider, customRange, claudeConfigSource, scope, period, transientProject])
@@ -692,10 +730,6 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         {
           key: reportMemoKey('models', targetPeriod, provider, null, 'false'),
           load: () => codeburn.getModels(targetPeriod, provider, false, undefined, true),
-        },
-        {
-          key: reportMemoKey('yield', targetPeriod, provider),
-          load: () => codeburn.getYield(targetPeriod, provider, undefined, true),
         },
         {
           key: reportMemoKey('plans', targetPeriod),
@@ -974,6 +1008,14 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const reportLastSuccessAt = selectedReportKeys.length > 0 && selectedReportTimestamps.every((value): value is number => value != null)
     ? Math.min(...selectedReportTimestamps)
     : null
+  // Until this run has fetched every part of the page, a figure restored from
+  // storage is labelled with the time it was fetched, never as refreshed.
+  const headlineSavedAt = !overview.data && headlineSnapshot ? headlineSnapshot.capturedAt : null
+  const selectedReportTimes = selectedReportKeys.map((key, index) =>
+    selectedReportTimestamps[index] ?? polledMemoSavedAt(key) ?? (key === activeOverviewKey ? headlineSavedAt : null))
+  const selectedSavedAt = reportLastSuccessAt == null && selectedReportKeys.length > 0 && selectedReportTimes.every((value): value is number => value != null)
+    ? Math.min(...selectedReportTimes)
+    : null
   // The headline on screen is the generation's, so the clock describes the
   // generation. Without this the footer aged with whichever period's detail
   // payload happened to be oldest, which is not what the numbers came from.
@@ -1043,7 +1085,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 // was when that position was committed.
                 <Sessions period={period} provider={provider} range={customRange} refreshToken={refreshToken} detectedProviders={visibleProviderEntries} onProviderChange={onProviderSelect} ready={ready} filters={filters} onFiltersChange={next => commitNav({ filters: next, visibleCount: INITIAL_VISIBLE })} openSessionId={openSessionId} onSessionOpen={key => commitNav({ sessionId: key })} onSessionClose={() => commitNav({ sessionId: null })} sort={nav.sort as SessionSort} onSortChange={value => commitNav({ sort: value, visibleCount: INITIAL_VISIBLE })} visibleCount={nav.visibleCount} onVisibleCountChange={value => commitNav({ visibleCount: value })} />
               ) : section === 'pullRequests' ? (
-                <PullRequestsContent overview={overview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
+                <PullRequestsContent overview={polledOverview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
               ) : section === 'spend' ? (
                 <SpendContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'optimize' ? (
@@ -1068,7 +1110,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               { k: shortcutLabel(','), label: t('shell.nav.settings') },
               { k: shortcutLabel('R'), label: t('shell.action.refresh') },
             ]}
-            right={<RefreshedAt lastSuccessAt={selectedLastSuccessAt} refreshing={refreshing} />}
+            right={<RefreshedAt lastSuccessAt={selectedLastSuccessAt} savedAt={selectedSavedAt} refreshing={refreshing} />}
           />
         )}
       </div>
@@ -1082,13 +1124,13 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
  *  for a label one row wide. Props re-renders (a new lastSuccessAt) still land
  *  immediately; the interval only repaints elapsed time. The RefreshMark it
  *  renders keeps the fixed icon and screen-reader state main's footer added. */
-function RefreshedAt({ lastSuccessAt, refreshing }: { lastSuccessAt: number | null; refreshing: boolean }) {
+function RefreshedAt({ lastSuccessAt, savedAt, refreshing }: { lastSuccessAt: number | null; savedAt: number | null; refreshing: boolean }) {
   const [, setTick] = useState(0)
   useEffect(() => {
     const id = window.setInterval(() => setTick(tick => tick + 1), 1000)
     return () => window.clearInterval(id)
   }, [])
-  return <RefreshMark refreshing={refreshing} label={refreshedLabel(lastSuccessAt, refreshing, Date.now())} />
+  return <RefreshMark refreshing={refreshing} label={asOfLabel(savedAt) ?? refreshedLabel(lastSuccessAt, refreshing, Date.now())} />
 }
 
 /** Footer refresh state. The icon is always in the DOM at a fixed 12px so the

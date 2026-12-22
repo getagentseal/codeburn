@@ -13,7 +13,7 @@ export const MENUBAR_QUOTA_PROVIDERS = [
   'Codex',
   'Claude',
   'ClinePass',
-  'Cursor',
+  'Grok Build',
   'Gemini',
   'Antigravity',
   'Copilot',
@@ -22,6 +22,6 @@ export const MENUBAR_QUOTA_PROVIDERS = [
   'ZCode',
   'Kimi Code',
   'Command Code',
-  'Grok',
+  'Grok Build CLI',
   'Grok Bot',
 ] as const

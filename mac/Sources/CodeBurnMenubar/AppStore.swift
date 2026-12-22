@@ -1082,36 +1082,48 @@ final class AppStore {
         qualityOfService: QualityOfService,
         acceptAfter: (@Sendable () async -> Void)? = nil
     ) async throws -> (payload: MenubarPayload, contradictsAll: Bool) {
-        let fresh = try await DataClient.fetch(
+        let allKey = PayloadCacheKey(
+            scope: .local,
             period: key.period,
+            provider: .all,
             day: key.day,
             days: key.days,
-            provider: key.provider,
-            includeOptimize: includeOptimize,
-            scope: key.scope,
-            claudeConfigSourceId: key.claudeConfigSourceId,
-            qualityOfService: qualityOfService
+            claudeConfigSourceId: key.claudeConfigSourceId
         )
+        func listedArg() -> String {
+            key.provider.cliArg(listedIn: cache[allKey]?.payload.current.providerDetails ?? [])
+        }
+        func fetch(_ providerArg: String, bypassResident: Bool = false) async throws -> MenubarPayload {
+            try await DataClient.fetch(
+                period: key.period,
+                day: key.day,
+                days: key.days,
+                provider: key.provider,
+                providerArg: providerArg,
+                includeOptimize: includeOptimize,
+                scope: key.scope,
+                claudeConfigSourceId: key.claudeConfigSourceId,
+                bypassResident: bypassResident,
+                qualityOfService: qualityOfService
+            )
+        }
+        var providerArg = listedArg()
+        var fresh = try await fetch(providerArg)
         // The all-provider slice is the evidence providerPayloadContradictsAll
         // reads. It is awaited HERE, after this fetch has already run, so the
         // two parses overlap and only the ACCEPTANCE is ordered. Waiting for it
         // before starting cost a full serialized parse on every tab click.
         await acceptAfter?()
+        // With an older CLI, that slice also says which part to ask for.
+        if key.scope == .local, listedArg() != providerArg {
+            providerArg = listedArg()
+            fresh = try await fetch(providerArg)
+        }
         guard providerPayloadContradictsAll(fresh, for: key) else { return (fresh, false) }
 
         NSLog("CodeBurn: resident %@ payload contradicted its all-provider slice; verifying with a one-shot parse",
               key.provider.rawValue)
-        let verified = try await DataClient.fetch(
-            period: key.period,
-            day: key.day,
-            days: key.days,
-            provider: key.provider,
-            includeOptimize: includeOptimize,
-            scope: key.scope,
-            claudeConfigSourceId: key.claudeConfigSourceId,
-            bypassResident: true,
-            qualityOfService: qualityOfService
-        )
+        let verified = try await fetch(providerArg, bypassResident: true)
         // A second contradiction is not an error to show the user. The one-shot
         // parse bypassed the resident child, so this IS what the CLI reports for
         // this provider right now; throwing here replaced a real number with an
@@ -2329,7 +2341,7 @@ final class AppStore {
     /// "none running".
     func capacityDockLiveSessions(for provider: CapacityDockProvider) -> [LiveSession]? {
         guard let block = menubarPayload?.liveSessions else { return nil }
-        // The CLI names providers by their own ids ("kimicode", "cursor-agent"),
+        // The CLI names providers by their own ids ("kimicode", "command-code"),
         // not by the dock's raw identifiers ("kimi"); match the payload ids.
         let ids = provider.payloadProviderIDs
         return block.sessions.filter { ids.contains($0.provider) }
@@ -2555,14 +2567,34 @@ final class AppStore {
             return
         }
         capacityDockProviderRefreshGenerations[provider.id, default: 0] &+= 1
+        let disconnectGeneration = capacityDockProviderRefreshGenerations[provider.id, default: 0]
+        // Before any await, so no refresh can start in between and use the
+        // sign-in, and a failing delete cannot skip it.
+        if explicit {
+            ProviderExplicitDisconnect.mark(provider.id, defaults: capacityDockDefaults)
+            forgetSignIn(of: provider)
+        }
+        var deleteError: Error?
         do {
             try await capacityDockCredentialRemover(provider.id)
         } catch {
             // The generation invalidates any read that began before the user's
-            // disconnect. If deletion itself fails, keep the last-known summary
-            // and credential, but never leave the row permanently loading.
+            // disconnect. If deletion itself fails, clearing an override keeps
+            // the last-known summary and credential, but never leaves the row
+            // permanently loading. An explicit Disconnect still empties the row.
+            guard explicit else {
+                capacityDockProvidersLoading.remove(provider.id)
+                throw error
+            }
+            deleteError = error
+        }
+        // A Save or Connect during the delete is newer than this Disconnect;
+        // its row and dock selection stand.
+        guard capacityDockProviderRefreshGenerations[provider.id, default: 0] == disconnectGeneration,
+              !explicit || ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults) else {
             capacityDockProvidersLoading.remove(provider.id)
-            throw error
+            if let deleteError { throw deleteError }
+            return
         }
         capacityDockProviderSummaries[provider.id] = nil
         capacityDockProviderErrors[provider.id] = nil
@@ -2574,8 +2606,27 @@ final class AppStore {
         // silently reconnected by the next scheduled refresh, undoing the
         // user's explicit disconnect.
         capacityDockProviderDeselector(provider)
-        if explicit { ProviderExplicitDisconnect.mark(provider.id, defaults: capacityDockDefaults) }
-        if explicit, provider.id == "cursor" { CursorSafeStorage.forget(defaults: capacityDockDefaults) }
+        if let deleteError { throw deleteError }
+    }
+
+    private func forgetSignIn(of provider: CapacityDockProvider) {
+        switch provider.id {
+        case "cursor":
+            CursorSafeStorage.forget(reader: .cursor)
+            CursorSafeStorage.forget(defaults: capacityDockDefaults)
+            CursorCLISession.forget(defaults: capacityDockDefaults)
+        case "grokbot":
+            CursorSafeStorage.forget(reader: .grokBot)
+            // Grok Bot reads Cursor's Safe Storage item; Cursor's own
+            // connection keeps that consent alive.
+            let cursorConnected = !ProviderExplicitDisconnect.isSet("cursor", defaults: capacityDockDefaults)
+                && (CapacityDockProvider(rawValue: "cursor").map(capacityDockProviderIsConnected) ?? false)
+            if !cursorConnected {
+                CursorSafeStorage.forget(defaults: capacityDockDefaults)
+            }
+        default:
+            break
+        }
     }
 
     func connectCapacityDockProvider(_ provider: CapacityDockProvider) async {
@@ -2597,8 +2648,10 @@ final class AppStore {
         guard provider.legacyFilter == nil,
               provider.catalogEntry.hasLiveCodeBurnQuotaAdapter,
               !capacityDockProvidersLoading.contains(provider.id),
-              !(quiet && ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults)) else { return }
+              !((quiet || !CapacityDockProviderRefreshInteraction.isUserInitiated)
+                && ProviderExplicitDisconnect.isSet(provider.id, defaults: capacityDockDefaults)) else { return }
         let generation = capacityDockProviderRefreshGenerations[provider.id, default: 0]
+        let startedWith = CursorSafeStorage.currentGenerations
         capacityDockProvidersLoading.insert(provider.id)
         defer {
             if capacityDockProviderRefreshGenerations[provider.id, default: 0] == generation {
@@ -2608,10 +2661,10 @@ final class AppStore {
 
         do {
             let credential = try await capacityDockCredentialLoader(provider.id)
-            let summary = try await capacityDockProviderQuotaService.fetch(
-                provider: provider,
-                credential: credential
-            )
+            guard capacityDockProviderRefreshGenerations[provider.id, default: 0] == generation else { return }
+            let summary = try await CapacityDockProviderRefreshInteraction.$startedWith.withValue(startedWith) {
+                try await capacityDockProviderQuotaService.fetch(provider: provider, credential: credential)
+            }
             guard capacityDockProviderRefreshGenerations[provider.id, default: 0] == generation else {
                 return
             }
@@ -3165,8 +3218,6 @@ enum ProviderFilter: String, CaseIterable, Identifiable {
     case cline = "Cline"
     case codewhale = "CodeWhale"
     case codex = "Codex"
-    case cursor = "Cursor"
-    case cursorAgent = "Cursor Agent"
     case copilot = "Copilot"
     case devin = "Devin"
     case droid = "Droid"
@@ -3186,7 +3237,7 @@ enum ProviderFilter: String, CaseIterable, Identifiable {
     case crush = "Crush"
     case antigravity = "Antigravity"
     case goose = "Goose"
-    case grok = "Grok"
+    case grok = "Grok Build"
     case hermes = "Hermes"
     case zcode = "ZCode"
 
@@ -3200,8 +3251,6 @@ enum ProviderFilter: String, CaseIterable, Identifiable {
 
     var providerKeys: [String] {
         switch self {
-        case .cursor: ["cursor"]
-        case .cursorAgent: ["cursor-agent", "cursor agent"]
         case .cline: ["cline"]
         case .codewhale: ["codewhale"]
         case .kiloCode: ["kilo-code", "kilocode"]
@@ -3209,12 +3258,20 @@ enum ProviderFilter: String, CaseIterable, Identifiable {
         case .openclaw: ["openclaw"]
         case .antigravity: ["antigravity"]
         case .goose: ["goose"]
-        case .grok: ["grok", "grok build"]
+        // Older CLIs list Grok Build under its former names as well.
+        case .grok: ["grok", "grok build", "cursor", "cursor-agent", "cursor agent"]
         case .hermes: ["hermes", "hermes agent"]
         case .lingtaiTui: ["lingtai-tui", "lingtai tui"]
         case .kimiCode: ["kimicode", "kimi code"]
         default: [rawValue.lowercased()]
         }
+    }
+
+    /// A CLI from before Cursor became Grok Build lists its parts apart and
+    /// answers for one at a time, so ask for the one that holds the most spend.
+    func cliArg(listedIn details: [ProviderDetail]) -> String {
+        guard self == .grok else { return cliArg }
+        return details.filter { providerKeys.contains($0.id) }.max { $0.cost < $1.cost }?.id ?? cliArg
     }
 
     var cliArg: String {
@@ -3224,8 +3281,6 @@ enum ProviderFilter: String, CaseIterable, Identifiable {
         case .cline: "cline"
         case .codewhale: "codewhale"
         case .codex: "codex"
-        case .cursor: "cursor"
-        case .cursorAgent: "cursor-agent"
         case .copilot: "copilot"
         case .devin: "devin"
         case .droid: "droid"

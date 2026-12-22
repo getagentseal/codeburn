@@ -651,6 +651,8 @@ describe('resolveCanonicalModelId', () => {
     expect(resolveCanonicalModelId('k3')).toBe('kimi-k3')
     expect(resolveCanonicalModelId('k3-agent')).toBe('kimi-k3')
     expect(resolveCanonicalModelId('kimi-k3')).toBe('kimi-k3')
+    expect(resolveCanonicalModelId('k3.1-pro')).toBe(resolveCanonicalModelId('kimi-k3.1-pro'))
+    expect(resolveCanonicalModelId('k3.1-pro-highspeed')).toBe(resolveCanonicalModelId('kimi-k3.1-pro-highspeed'))
     expect(resolveCanonicalModelId('accounts/fireworks/models/glm-5p2')).toBe('glm-5p2')
     expect(resolveCanonicalModelId('glm-5p2')).toBe('glm-5p2')
     expect(resolveCanonicalModelId('cliproxy/claude-fable-5-1')).toBe('claude-fable-5-1')
@@ -1855,9 +1857,14 @@ describe('observed provider model aliases', () => {
     ])
   })
 
-  it('does not map dated Qwen3 Max to a reseller price without provider context', () => {
-    expect(getModelCosts('qwen3-max-2026-01-23')).toBeNull()
-    expect(calculateCost('qwen3-max-2026-01-23', 1_000_000, 1_000_000, 0, 0, 0)).toBe(0)
+  it('does not map a dated Qwen id to a reseller price without provider context', () => {
+    expect(getModelCosts('qwen3-235b-a22b-instruct-2507')).toBeNull()
+    expect(calculateCost('qwen3-235b-a22b-instruct-2507', 1_000_000, 1_000_000, 0, 0, 0)).toBe(0)
+  })
+
+  it('prices dated Qwen3 Max from the maker\'s own row, not a reseller\'s', () => {
+    expect(getModelCosts('qwen3-max-2026-01-23')).toEqual(getModelCosts('dashscope/qwen3-max-2026-01-23'))
+    expect(getModelCosts('qwen3-max-2026-01-23')).not.toEqual(getModelCosts('qwen/qwen3-max'))
   })
 })
 

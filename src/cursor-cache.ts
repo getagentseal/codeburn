@@ -28,7 +28,11 @@ import type { ParsedProviderCall } from './providers/types.js'
 // stream, so v8 results lack its tools, estimates and agent-only sessions.
 // Also v9: v8 results were stored while agent-stream ids were still left
 // past the lookup cap, so an unchanged DB never resolved them.
-export const CURSOR_CACHE_VERSION = 9
+// Version 10: multi-line shell commands split on newlines (#1930); stored calls
+// hold the old command names, and only a version bump re-parses an unchanged DB.
+// Version 11: tool calls carry files, commands, helper types and failures;
+// stored calls lack them, and a dormant DB is not read again without a bump.
+export const CURSOR_CACHE_VERSION = 11
 export const CURSOR_LEGACY_CACHE_FILE = 'cursor-results.json'
 export function cursorCacheFileName(version = CURSOR_CACHE_VERSION): string {
   return `cursor-results.v${version}.json`

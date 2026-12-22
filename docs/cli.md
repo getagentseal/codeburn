@@ -59,9 +59,9 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 | `codeburn gateway-totals` | Show whether Vercel AI Gateway spend counts toward totals (`include`, `exclude`) |
 | `codeburn doctor` | Per-provider detection status: paths probed, sessions found, parse health (`--json`, `--provider`) |
 | `codeburn audit` | Per provider-model token source table: where every number comes from |
-| `codeburn context` | What fills a session's context window: interactive browser (Claude Code and Codex) |
+| `codeburn context` | What fills a session's context window: interactive browser (Claude Code, Codex and Grok Build) |
 | `codeburn context <id> --json` | The same context tree, scriptable |
-| `codeburn sessions --id <id> --why` | Why one session cost what it did: findings, spend by prompt, and each prompt's model calls and tools (`--format json` for the desktop view). Claude Code sessions are read from their transcript; Antigravity and Copilot sessions from CodeBurn's stored data, or from their files when not stored yet, without writing to the cache |
+| `codeburn sessions --id <id> --why` | Why one session cost what it did: findings, spend by prompt, and each prompt's model calls and tools (`--format json` for the desktop view). Claude Code sessions are read from their transcript; Antigravity, Copilot and Grok Build sessions from CodeBurn's stored data, or from their files when not stored yet, without writing to the cache. Grok Build chats also show what their files still hold: each step's input and output, helpers' tasks, goals and what fills the context |
 | `codeburn optimize` | Scan for waste and print copy-paste fixes (last 30 days) |
 | `codeburn optimize -p week` | Scope the waste scan to the last 7 days |
 | `codeburn compare` | Side-by-side model comparison |
@@ -76,6 +76,8 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 | `codeburn act list` | Every change CodeBurn has applied, newest first |
 | `codeburn act undo <id>` | Roll a change back (`--last` for the most recent, `--force` if files drifted) |
 | `codeburn act report` | Realized vs estimated savings for applied fixes |
+| `codeburn act set-retention <days>` | Set Claude Code transcript retention (`cleanupPeriodDays`) in `settings.json`; journaled, undo with `act undo` |
+| `codeburn act clear-retention` | Remove `cleanupPeriodDays`, back to Claude Code's default retention; journaled |
 | `codeburn guard install` | Budget-cap hooks for Claude Code (`--global`, `--statusline`) |
 | `codeburn guard status` | Show caps, install locations, and flagged projects |
 | `codeburn guard allow` | Lift the hard cap for the current session |
@@ -202,7 +204,7 @@ When a tool deletes a session's transcript, the session's spend stays in every t
 
 ## Diagnosing detection
 
-When a tool shows zero (or a number that looks wrong), `codeburn doctor` explains why. It runs fully offline and read-only, and never writes to caches or config.
+When a tool shows zero (or a number that looks wrong), `codeburn doctor` explains why. It runs fully offline and read-only, and never writes to caches or config. One exception it only reports: Claude Code deletes transcripts after `cleanupPeriodDays` (default 30 days), so doctor warns when per-session detail will age out — daily totals survive in CodeBurn's cache either way. To keep transcripts, run `codeburn act set-retention 3650`, which writes the key into Claude Code's `settings.json` as a journaled, undoable action (`codeburn act clear-retention` removes it again); doctor itself never makes that edit.
 
 ```bash
 codeburn doctor                     # every provider, human-readable table

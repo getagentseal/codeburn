@@ -11,7 +11,9 @@ import https from 'https'
 import { extractBashCommands, printedIds, resultCommitIds, runsGitCommit } from '../bash-utils.js'
 import { getCodeburnCacheDir, readExistingTextFile } from '../cache-dir.js'
 import { flatString } from '../content-utils.js'
+import { callsView, continues, rescueEntries } from '../history-rescue.js'
 import { calculateCost, ownValue } from '../models.js'
+import { firstProtoField, parseProtoFields, protoFieldBytes, protoFieldPositiveInteger, protoFieldText, protoTextDecoder, readProtoVarint, type ProtoField } from '../protobuf.js'
 import { daemonHub } from '../quota/antigravity.js'
 import type { CachedCall, CachedFile } from '../session-cache.js'
 import { isSqliteAvailable, isSqliteBusyError, openDatabase } from '../sqlite.js'
@@ -25,11 +27,12 @@ type AntigravityConversationRoot = {
 }
 
 // Orca launches `agy acp` with its own --gemini-dir and --app-data-dir, so its
-// sessions sit outside ~/.gemini. Same layout as the default roots. Only the
-// macOS location is known; other platforms are not covered.
+// sessions sit outside ~/.gemini. Same layout as the default roots.
 function orcaConversationRoots(home: string): AntigravityConversationRoot[] {
-  if (process.platform !== 'darwin') return []
-  const orca = join(home, 'Library', 'Application Support', 'orca')
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return []
+  const orca = process.platform === 'win32'
+    ? join(process.env['APPDATA'] || join(home, 'AppData', 'Roaming'), 'orca')
+    : join(home, 'Library', 'Application Support', 'orca')
   const dirs = [join(orca, 'antigravity-chat', 'antigravity-acp')]
   try {
     for (const hash of readdirSync(join(orca, 'agy-sessions'))) dirs.push(join(orca, 'agy-sessions', hash))
@@ -78,7 +81,7 @@ function conversationRoots(): readonly AntigravityConversationRoot[] {
     },
   ]
 }
-const CACHE_VERSION = 17
+const CACHE_VERSION = 18
 export const STATUSLINE_KEY_PREFIX = 'antigravity-statusline:'
 
 export const ANTIGRAVITY_CACHE_VERSION = CACHE_VERSION
@@ -181,18 +184,6 @@ type AntigravityCache = {
   cascades: Record<string, CachedCascade>
 }
 
-type ProtoField = {
-  number: number
-  wireType: number
-  value?: bigint
-  bytes?: Uint8Array
-}
-
-type ProtoVarint = {
-  value: bigint
-  offset: number
-}
-
 type AntigravityGenMetadataRow = {
   idx: number
   data: Uint8Array | string
@@ -259,7 +250,6 @@ export function clearAntigravityCacheStates(): void {
 }
 
 let httpsAgent: https.Agent | undefined
-const protoTextDecoder = new TextDecoder('utf-8', { fatal: false })
 
 const SERVER_PORT_FLAGS = ['https_server_port', 'extension_server_port', 'https-server-port', 'extension-server-port']
 const CSRF_TOKEN_FLAGS = ['csrf_token', 'extension_server_csrf_token', 'csrf-token', 'extension-server-csrf-token']
@@ -549,6 +539,15 @@ async function adoptPreviousVersionCascade(cacheDir: string, state: AntigravityC
   return adopted
 }
 
+function rescueCascades(cacheDir: string, cascades: Array<[string, CachedCascade]>, reason: string): Promise<void> {
+  return rescueEntries(cacheDir, cascades.map(([id, cascade]) => ({ tool: 'antigravity', family: 'antigravity-results', version: CACHE_VERSION, path: id, reason, read: () => JSON.stringify(cascade) })))
+}
+
+// A re-read that does not carry on from the cached conversation.
+async function keepReplacedCascade(cacheDir: string, id: string, cached: CachedCascade | undefined, calls: ParsedProviderCall[]): Promise<void> {
+  if (cached && !continues('antigravity', callsView(cached.calls), callsView(calls))) await rescueCascades(cacheDir, [[id, cached]], 'source-replaced')
+}
+
 async function flushCache(liveCascadeIds?: Set<string>, cacheDir = currentCacheDir()): Promise<void> {
   const state = cacheStates.get(cacheDir)
   if (!state) return
@@ -559,11 +558,11 @@ async function flushCache(liveCascadeIds?: Set<string>, cacheDir = currentCacheD
   // dirty writes. Mark the cache dirty when an eviction happens so the
   // file write below proceeds.
   if (liveCascadeIds) {
-    for (const id of Object.keys(memCache.cascades)) {
-      if (!liveCascadeIds.has(id)) {
-        delete memCache.cascades[id]
-        state.dirty = true
-      }
+    const gone = Object.keys(memCache.cascades).filter(id => !liveCascadeIds.has(id))
+    await rescueCascades(cacheDir, gone.map(id => [id, memCache.cascades[id]!]), 'conversation-gone')
+    for (const id of gone) {
+      delete memCache.cascades[id]
+      state.dirty = true
     }
   }
   if (!state.dirty) return
@@ -797,96 +796,6 @@ export function normalizePricingModel(model: string | undefined): string {
   if (!model) return 'unknown'
   const stripped = model.replace(/-(high|medium|low|agent)$/, '')
   return ownValue(PRICING_ALIASES, stripped) ?? stripped
-}
-
-function readProtoVarint(data: Uint8Array, startOffset: number): ProtoVarint | null {
-  let value = 0n
-  let shift = 0n
-  let offset = startOffset
-
-  while (offset < data.length) {
-    const byte = BigInt(data[offset]!)
-    offset += 1
-    value |= (byte & 0x7fn) << shift
-    if ((byte & 0x80n) === 0n) return { value, offset }
-    shift += 7n
-    if (shift > 70n) return null
-  }
-
-  return null
-}
-
-function parseProtoFields(data: Uint8Array): ProtoField[] {
-  const fields: ProtoField[] = []
-  let offset = 0
-
-  while (offset < data.length) {
-    const key = readProtoVarint(data, offset)
-    if (!key) break
-    offset = key.offset
-
-    const fieldNumber = Number(key.value >> 3n)
-    const wireType = Number(key.value & 0x7n)
-    if (!Number.isSafeInteger(fieldNumber) || fieldNumber <= 0) break
-
-    if (wireType === 0) {
-      const value = readProtoVarint(data, offset)
-      if (!value) break
-      fields.push({ number: fieldNumber, wireType, value: value.value })
-      offset = value.offset
-      continue
-    }
-
-    if (wireType === 1) {
-      if (offset + 8 > data.length) break
-      fields.push({ number: fieldNumber, wireType, bytes: data.subarray(offset, offset + 8) })
-      offset += 8
-      continue
-    }
-
-    if (wireType === 2) {
-      const length = readProtoVarint(data, offset)
-      if (!length) break
-      offset = length.offset
-      const byteLength = Number(length.value)
-      if (!Number.isSafeInteger(byteLength) || byteLength < 0 || offset + byteLength > data.length) break
-      fields.push({ number: fieldNumber, wireType, bytes: data.subarray(offset, offset + byteLength) })
-      offset += byteLength
-      continue
-    }
-
-    if (wireType === 5) {
-      if (offset + 4 > data.length) break
-      fields.push({ number: fieldNumber, wireType, bytes: data.subarray(offset, offset + 4) })
-      offset += 4
-      continue
-    }
-
-    break
-  }
-
-  return fields
-}
-
-function firstProtoField(fields: readonly ProtoField[], fieldNumber: number): ProtoField | undefined {
-  return fields.find(field => field.number === fieldNumber)
-}
-
-function protoFieldText(field: ProtoField | undefined): string | undefined {
-  if (!field?.bytes || field.bytes.length === 0) return undefined
-  const text = protoTextDecoder.decode(field.bytes)
-  if (!text || /[\u0000-\u0008\u000E-\u001F\u007F\uFFFD]/.test(text)) return undefined
-  return text
-}
-
-function protoFieldPositiveInteger(field: ProtoField | undefined): number {
-  if (field?.value === undefined) return 0
-  const value = Number(field.value)
-  return Number.isSafeInteger(value) && value > 0 ? value : 0
-}
-
-function protoFieldBytes(field: ProtoField | undefined): Uint8Array | undefined {
-  return field?.bytes
 }
 
 function isAntigravityResponseId(value: string): boolean {
@@ -2151,6 +2060,7 @@ export async function snapshotAntigravityStatusLinePayload(input: unknown): Prom
     const userMessage = await extractAntigravityUserPrompt(cascadeId, source.path)
     const snapshotCalls = buildCallsFromGeneratorMetadata(cascadeId, metadata, modelMap, userMessage)
     assignStableTimestamps(snapshotCalls, cached?.calls, new Date(s.mtimeMs).toISOString())
+    await keepReplacedCascade(cacheDir, cascadeId, cached, snapshotCalls)
     cache.cascades[cascadeId] = {
       mtimeMs: s.mtimeMs,
       sizeBytes: s.size,
@@ -2659,6 +2569,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
           applyAntigravityProject(call, source, placed)
         }
 
+        await keepReplacedCascade(currentCacheDir(), cascadeId, cached, sqliteResults)
         cache.cascades[cascadeId] = {
           mtimeMs: s.mtimeMs,
           sizeBytes: s.size,
@@ -2716,6 +2627,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
         applyAntigravityProject(call, source, workspace)
       }
 
+      await keepReplacedCascade(currentCacheDir(), cascadeId, cached, results)
       cache.cascades[cascadeId] = {
         mtimeMs: s.mtimeMs,
         sizeBytes: s.size,

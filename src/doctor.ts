@@ -5,7 +5,9 @@ import { dirname, join } from 'path'
 import { Chalk } from 'chalk'
 
 import { getClaudeConfigDirs } from './providers/claude.js'
+import { resolveClaudeRetentionTarget } from './act/claude-retention.js'
 import { getAllProviders } from './providers/index.js'
+import { readersOf, toolOf } from './tools.js'
 import type { Provider } from './providers/types.js'
 import { dailyCachePath, isTurnResidueOnly, type DailyEntry } from './daily-cache.js'
 import {
@@ -72,6 +74,9 @@ export type ClaudeRetentionNote = {
   /// True when cleanupPeriodDays is explicitly set in settings.json.
   configured: boolean
   settingsPath: string
+  /// False when `codeburn act set-retention` would not edit settingsPath (a
+  /// WSL home, or another config dir holding the first settings file).
+  actWritesSettings: boolean
 }
 
 export type DoctorSessionCacheIssue = {
@@ -251,7 +256,7 @@ async function collectOneProvider(
 ): Promise<DoctorProviderReport> {
   const base: DoctorProviderReport = {
     provider: provider.name,
-    displayName: provider.displayName,
+    displayName: toolOf(provider.name) === provider.name ? provider.displayName : `${provider.displayName} (${provider.name} data)`,
     status: 'ok',
     probePaths: [],
     envOverrides: collectEnvOverrides(provider.name),
@@ -350,7 +355,7 @@ export async function collectDoctorReport(
 ): Promise<DoctorReport> {
   const all = opts.providers ?? await getAllProviders()
   const filtered = providerFilter && providerFilter !== 'all'
-    ? all.filter(p => p.name === providerFilter)
+    ? all.filter(p => readersOf(providerFilter).includes(p.name))
     : all
   const cache = opts.cache ?? await loadCache()
   const sampleLimit = opts.sampleLimit ?? DEFAULT_SAMPLE_LIMIT
@@ -436,7 +441,9 @@ function collectSessionCacheIssues(cache: SessionCache): DoctorSessionCacheIssue
 }
 
 async function collectClaudeRetention(): Promise<ClaudeRetentionNote | undefined> {
-  for (const dir of await getClaudeConfigDirs()) {
+  const dirs = await getClaudeConfigDirs()
+  const actTarget = (await resolveClaudeRetentionTarget(dirs))?.settingsPath
+  for (const dir of dirs) {
     const settingsPath = join(dir, 'settings.json')
     let raw: string
     try {
@@ -448,12 +455,12 @@ async function collectClaudeRetention(): Promise<ClaudeRetentionNote | undefined
       const parsed: unknown = JSON.parse(raw)
       const days = (parsed as Record<string, unknown> | null)?.['cleanupPeriodDays']
       if (typeof days === 'number' && Number.isFinite(days)) {
-        return { effectiveDays: days, configured: true, settingsPath }
+        return { effectiveDays: days, configured: true, settingsPath, actWritesSettings: settingsPath === actTarget }
       }
-      return { effectiveDays: CLAUDE_DEFAULT_CLEANUP_DAYS, configured: false, settingsPath }
+      return { effectiveDays: CLAUDE_DEFAULT_CLEANUP_DAYS, configured: false, settingsPath, actWritesSettings: settingsPath === actTarget }
     } catch {
       // Unparseable settings: report the default; Claude Code would apply it too.
-      return { effectiveDays: CLAUDE_DEFAULT_CLEANUP_DAYS, configured: false, settingsPath }
+      return { effectiveDays: CLAUDE_DEFAULT_CLEANUP_DAYS, configured: false, settingsPath, actWritesSettings: settingsPath === actTarget }
     }
   }
   return undefined
@@ -569,7 +576,9 @@ export function renderDoctorTable(
       out.push(
         c.yellow(line) + ' ' +
         `Daily totals survive in CodeBurn's cache, but per-session detail older than that is gone for good. ` +
-        `To keep it, set "cleanupPeriodDays": 3650 in ${r.settingsPath}.`,
+        (r.actWritesSettings
+          ? `To keep it, run: codeburn act set-retention 3650 (writes "cleanupPeriodDays": 3650 in ${r.settingsPath}, undo with codeburn act undo).`
+          : `To keep it, set "cleanupPeriodDays": 3650 in ${r.settingsPath} by hand; codeburn act set-retention does not edit that file.`),
       )
     } else {
       out.push(c.dim(line + ' Long transcript retention: per-session detail is preserved.'))

@@ -1,3 +1,4 @@
+import type { SavedTotal } from './claude-background.js'
 import type { BillingMode } from './models.js'
 
 export const SPEEDS = ['standard', 'fast', 'flex', 'ultrafast'] as const
@@ -89,6 +90,16 @@ export type JournalEntry = {
   promptId?: string
   message?: AssistantMessageContent | { role: 'user'; content: string | ContentBlock[] }
   isSidechain?: boolean
+  /// Claude Code: reasoning effort recorded on this assistant entry (root
+  /// level, not inside `message`). `perTurnEffort` is the turn override: a
+  /// non-null value wins, null/absent falls back to `effort`. Raw values are
+  /// carried through compaction and validated at call construction.
+  effort?: unknown
+  perTurnEffort?: unknown
+  /// Claude Code `cost-state` rows: see claude-background.ts.
+  savedTotal?: SavedTotal
+  /// Claude Code `derived-from` rows: the ids of the sessions this one came from.
+  derivedFrom?: string[]
   [key: string]: unknown
 }
 
@@ -209,6 +220,10 @@ export type ParsedApiCall = {
   /// effective route's default; absent here means the provider stated no
   /// fact, never that the call is unbilled.
   billing?: BillingMode
+  /// Reasoning effort the provider recorded for this call (see
+  /// ParsedProviderCall.effort). Display metadata only; absent means the
+  /// log recorded no usable level for this call.
+  effort?: string
 }
 
 /// Antigravity and Copilot CLI: what the conversation recorded about one entry of a call's
@@ -259,6 +274,8 @@ export type TaskCategory =
   | 'conversation'
   | 'brainstorming'
   | 'general'
+  /// Calls Claude Code billed but left out of the transcript. Never a prompt's category.
+  | 'background'
 
 export type ClassifiedTurn = ParsedTurn & {
   category: TaskCategory
@@ -471,4 +488,5 @@ export const CATEGORY_LABELS: Record<TaskCategory, string> = {
   conversation: 'Conversation',
   brainstorming: 'Brainstorming',
   general: 'General',
+  background: 'Background calls',
 }

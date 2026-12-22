@@ -89,8 +89,8 @@ enum GrokBotSubscriptionService {
         var isInstalled: @Sendable () -> Bool
         var loadAccessToken: @Sendable () throws -> String?
         var fetch: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
-        var unlock: @Sendable (String, Bool) throws -> String = {
-            try CursorSafeStorage.unlock($0, allowPrompt: $1)
+        var unlock: @Sendable (String, Bool, CursorSafeStorage.Generations) throws -> String = {
+            try CursorSafeStorage.unlock($0, allowPrompt: $1, for: .grokBot, since: $2)
         }
 
         static let live = Deps(
@@ -115,6 +115,7 @@ enum GrokBotSubscriptionService {
 
     @MainActor
     static func refresh(deps: Deps = .live) async throws -> QuotaSummary {
+        let since = CapacityDockProviderRefreshInteraction.startedWith ?? CursorSafeStorage.currentGenerations
         guard deps.isInstalled() else { throw FetchError.notInstalled }
 
         let accessToken: String
@@ -127,9 +128,10 @@ enum GrokBotSubscriptionService {
             let raw = try await Task.detached {
                 let loaded = try loadAccessToken()?.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let loaded, !loaded.isEmpty else { return nil as String? }
-                return try unlock(loaded, allowPrompt)
+                return try unlock(loaded, allowPrompt, since)
             }.value
-            guard let loaded = raw else { throw FetchError.noCredentials }
+            guard let loaded = raw,
+                  CursorSafeStorage.currentGenerations.grokBot == since.grokBot else { throw FetchError.noCredentials }
             accessToken = loaded
         } catch let error as FetchError {
             throw error

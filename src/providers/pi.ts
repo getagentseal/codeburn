@@ -1,13 +1,12 @@
 import type { Dirent } from 'node:fs'
-import { lstat, readdir, realpath, stat } from 'fs/promises'
-import { basename, join, sep } from 'path'
+import { lstat, readdir, readFile, realpath, stat } from 'fs/promises'
+import { basename, isAbsolute, join, resolve, sep } from 'path'
 import { homedir } from 'os'
 
 import { readSessionFile, readSessionLines } from '../fs-utils.js'
 import { calculateCost, ownValue } from '../models.js'
 import { extractBashCommands } from '../bash-utils.js'
 import { normalizeContentBlocks } from '../content-utils.js'
-import type { CachedParentDependency, FileFingerprint } from '../session-cache.js'
 import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
 
 const toolNameMap: Record<string, string> = {
@@ -61,9 +60,11 @@ type PiEntry = {
   // Session header of a forked or branched session (Pi) or a clone (OMP).
   parentSession?: string
   model?: string
-  // `model_usage` entries (OMP side calls) carry these at the top level.
+  // `model_usage` entries (OMP side calls) and `usage` entries (Pi cache
+  // warming) carry these at the top level.
   provider?: string
   purpose?: string
+  kind?: string
   stopReason?: string
   usage?: {
     input?: number
@@ -97,27 +98,35 @@ type PiEntry = {
 // never duplicate an assistant message, so each one counts as its own call.
 // The tool column carries the purpose, such as `find`, so a report can split
 // decision spend from chat spend.
+//
+// Pi (1.8.0+) logs cache warming as `usage` entries of kind `cache_warm`. The
+// bare model id is kept, as on Pi's assistant messages, so both group under one
+// model. Entries of any other kind are what extensions record with
+// `pi.appendUsage()`, such as a subagent's spend. They are left out: extensions
+// also save subagents as sessions of their own, which count already, and an
+// entry does not say whether that session exists.
 function modelUsageCall(entry: PiEntry, source: SessionSource, sessionId: string, lineIdx: number,
                         sessionTimestamp: string, seenKeys: Set<string>): ParsedProviderCall | null {
   const usage = entry.usage
   if (!usage) return null
+  const isUsageEntry = entry.type === 'usage'
   const input = usage.input ?? 0
   const output = usage.output ?? 0
   const cacheRead = usage.cacheRead ?? 0
   const cacheWrite = usage.cacheWrite ?? 0
-  if (input === 0 && output === 0 && cacheRead === 0) return null
+  // A Pi usage entry can be a pure cache write (warming a cold cache).
+  if (input === 0 && output === 0 && cacheRead === 0 && (!isUsageEntry || cacheWrite === 0)) return null
   const bare = entry.model ?? ''
   // OMP writes routed ids such as `~typesafe/jev-latest` beside provider
   // `openrouter`. The provider prefix keeps them distinct and priceable.
-  const model = !entry.provider || bare.startsWith(`${entry.provider}/`) ? bare : `${entry.provider}/${bare}`
+  const model = isUsageEntry || !entry.provider || bare.startsWith(`${entry.provider}/`) ? bare : `${entry.provider}/${bare}`
   if (!model) return null
-  const dedupKey = `${source.provider}:${source.path}:model_usage:${entry.id || entry.timestamp || String(lineIdx)}`
+  const dedupKey = `${source.provider}:${source.path}:${entry.type}:${entry.id || entry.timestamp || String(lineIdx)}`
   if (seenKeys.has(dedupKey)) return null
   seenKeys.add(dedupKey)
   const reported = usage.cost?.total
-  const costUSD = typeof reported === 'number' && Number.isFinite(reported) && reported !== 0
-    ? reported
-    : calculateCost(model, input, output, cacheWrite, cacheRead, 0)
+  const isReported = typeof reported === 'number' && Number.isFinite(reported) && reported !== 0
+  const costUSD = isReported ? reported : calculateCost(model, input, output, cacheWrite, cacheRead, 0)
   const timestamp = entry.timestamp || sessionTimestamp
   if (!timestamp) return null
   return {
@@ -131,7 +140,10 @@ function modelUsageCall(entry: PiEntry, source: SessionSource, sessionId: string
     reasoningTokens: 0,
     webSearchRequests: 0,
     costUSD,
-    tools: [entry.purpose ? `omp:${entry.purpose}` : 'omp:side-call'],
+    ...(isReported ? { costFromBilling: true } : {}),
+    tools: [isUsageEntry
+      ? `${source.provider}:${entry.kind}`
+      : entry.purpose ? `omp:${entry.purpose}` : 'omp:side-call'],
     bashCommands: [],
     skills: [],
     timestamp,
@@ -142,8 +154,53 @@ function modelUsageCall(entry: PiEntry, source: SessionSource, sessionId: string
   }
 }
 
-function getPiSessionsDir(override?: string): string {
-  return override ?? join(homedir(), '.pi', 'agent', 'sessions')
+// A folder of session files. Pi and OMP keep one folder per working directory
+// under their sessions folder; a Pi custom session folder (`flat`) holds the
+// session files directly.
+type SessionRoot = { dir: string; flat: boolean }
+
+// Pi expands a leading `~` in these paths and otherwise uses them as given, so
+// a relative path is taken from Pi's own working directory, which is unknown
+// here. Only an absolute path (after `~`) is used.
+function absolutePiPath(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  const expanded = trimmed === '~' ? homedir() : /^~[\\/]/.test(trimmed) ? join(homedir(), trimmed.slice(2)) : trimmed
+  return isAbsolute(expanded) ? resolve(expanded) : undefined
+}
+
+async function settingsSessionDir(agentDir: string): Promise<string | undefined> {
+  try {
+    const raw = await readFile(join(agentDir, 'settings.json'), 'utf8')
+    const settings = JSON.parse(raw.replace(/^\uFEFF/, '')) as { sessionDir?: unknown } | null
+    return absolutePiPath(settings?.sessionDir)
+  } catch {
+    return undefined
+  }
+}
+
+// Pi keeps its config in PI_CODING_AGENT_DIR (default ~/.pi/agent) and its
+// sessions in `<agentDir>/sessions/<cwd folder>/`. PI_CODING_AGENT_SESSION_DIR,
+// or else the `sessionDir` setting in `<agentDir>/settings.json`, moves new
+// sessions to a custom folder, written there directly (#1987). Sessions saved
+// before the move stay in the agent sessions folder, so both are read.
+// `--session-dir` exists only on Pi's command line, and a project's
+// `.pi/settings.json` depends on the working directory, so neither is read.
+// The default agent folder is read even when PI_CODING_AGENT_DIR names another:
+// the variable may be set for one profile only, and OMP honours it too, so
+// setting it must not hide the sessions already there.
+async function piSessionRoots(): Promise<SessionRoot[]> {
+  const agentDirs = [join(homedir(), '.pi', 'agent')]
+  const envAgentDir = absolutePiPath(process.env['PI_CODING_AGENT_DIR'])
+  if (envAgentDir && envAgentDir !== agentDirs[0]) agentDirs.push(envAgentDir)
+  const envSessionDir = process.env['PI_CODING_AGENT_SESSION_DIR']
+  // Pi lets the variable win over the setting, even when it is relative.
+  const customDirs = envSessionDir ? [absolutePiPath(envSessionDir)] : await Promise.all(agentDirs.map(settingsSessionDir))
+  return [
+    ...agentDirs.map(dir => ({ dir: join(dir, 'sessions'), flat: false })),
+    ...[...new Set(customDirs)].flatMap(dir => dir ? [{ dir, flat: true }] : []),
+  ]
 }
 
 function getOmpSessionsDir(override?: string): string {
@@ -182,8 +239,40 @@ async function readSessionEntry(filePath: string): Promise<PiEntry | null> {
   return null
 }
 
-async function discoverSessionsInDir(sessionsDir: string, providerName: string): Promise<SessionSource[]> {
+async function sessionSource(filePath: string, dirName: string, providerName: string,
+                             agentName?: string): Promise<SessionSource | null> {
+  const entry = await readSessionEntry(filePath)
+  if (!entry) return null
+  // Prefer the session header cwd when present. Keep basename(project) for
+  // display, but retain the absolute cwd on sourcePath so parse/grouping
+  // never have to infer identity from the sole observed leaf name (#1260).
+  const rawCwd = typeof entry.cwd === 'string' ? entry.cwd.trim() : ''
+  const cwd = rawCwd || dirName
+  const absCwd = looksAbsolutePath(cwd) ? cwd : undefined
+  return {
+    path: filePath,
+    project: basename(cwd) || cwd,
+    provider: providerName,
+    ...(absCwd ? { sourcePath: absCwd } : {}),
+    ...(agentName ? {
+      agentName,
+      ...(typeof entry.timestamp === 'string' ? { agentStartedAt: entry.timestamp } : {}),
+    } : {}),
+  }
+}
+
+async function discoverSessionsInDir(sessionsDir: string, providerName: string, flat = false): Promise<SessionSource[]> {
   const sources: SessionSource[] = []
+
+  if (flat) {
+    const files = await readdir(sessionsDir, { withFileTypes: true }).catch(() => [] as Dirent[])
+    for (const file of files) {
+      if (!file.isFile() || !file.name.endsWith('.jsonl')) continue
+      const source = await sessionSource(join(sessionsDir, file.name), basename(sessionsDir), providerName)
+      if (source) sources.push(source)
+    }
+    return sources
+  }
 
   let projectDirs: string[]
   try {
@@ -205,24 +294,8 @@ async function discoverSessionsInDir(sessionsDir: string, providerName: string):
     }
 
     const addSession = async (filePath: string, agentName?: string): Promise<void> => {
-      const entry = await readSessionEntry(filePath)
-      if (!entry) return
-      // Prefer the session header cwd when present. Keep basename(project) for
-      // display, but retain the absolute cwd on sourcePath so parse/grouping
-      // never have to infer identity from the sole observed leaf name (#1260).
-      const rawCwd = typeof entry.cwd === 'string' ? entry.cwd.trim() : ''
-      const cwd = rawCwd || dirName
-      const absCwd = looksAbsolutePath(cwd) ? cwd : undefined
-      sources.push({
-        path: filePath,
-        project: basename(cwd) || cwd,
-        provider: providerName,
-        ...(absCwd ? { sourcePath: absCwd } : {}),
-        ...(agentName ? {
-          agentName,
-          ...(typeof entry.timestamp === 'string' ? { agentStartedAt: entry.timestamp } : {}),
-        } : {}),
-      })
+      const source = await sessionSource(filePath, dirName, providerName, agentName)
+      if (source) sources.push(source)
     }
 
     for (const entry of entries) {
@@ -291,17 +364,22 @@ async function indexSessionIds(sessionsDir: string): Promise<Map<string, string>
 
 // The parent path comes from inside a file, so it is read only when it is a
 // regular `.jsonl` file (not a symlink, FIFO or device) whose real path lies
-// inside this provider's sessions root. Neither Pi nor OMP writes a parent
-// under the other's root.
-async function validParentPath(candidate: string, sessionsDir: string): Promise<string | null> {
+// inside one of this provider's session roots. Neither Pi nor OMP writes a
+// parent under the other's root.
+async function validParentPath(candidate: string, sessionsDirs: string[]): Promise<string | null> {
   if (!candidate.endsWith('.jsonl')) return null
   const st = await lstat(candidate).catch(() => null)
   if (!st?.isFile()) return null
-  const [real, root] = await Promise.all([realpath(candidate).catch(() => null), realpath(sessionsDir).catch(() => null)])
-  return real && root && real.startsWith(root + sep) ? real : null
+  const real = await realpath(candidate).catch(() => null)
+  if (!real) return null
+  for (const sessionsDir of sessionsDirs) {
+    const root = await realpath(sessionsDir).catch(() => null)
+    if (root && real.startsWith(root + sep)) return real
+  }
+  return null
 }
 
-type ParentInfo = { headerId: string | undefined; keys: Set<string>; fingerprint: FileFingerprint }
+type ParentInfo = { headerId: string | undefined; keys: Set<string> }
 type RunState = { idIndexes: Map<string, Promise<Map<string, string>>>; parents: Map<string, Promise<ParentInfo | null>> }
 
 // Keyed on the run's dedup set: the parse loop hands every source of one run
@@ -319,13 +397,9 @@ function runState(seenKeys: Set<string>): RunState {
 }
 
 async function readParentInfo(parentPath: string): Promise<ParentInfo | null> {
-  const [content, st] = await Promise.all([readSessionFile(parentPath), stat(parentPath).catch(() => null)])
-  if (content === null || st === null) return null
-  const info: ParentInfo = {
-    headerId: undefined,
-    keys: new Set(),
-    fingerprint: { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, sizeBytes: st.size },
-  }
+  const content = await readSessionFile(parentPath)
+  if (content === null) return null
+  const info: ParentInfo = { headerId: undefined, keys: new Set() }
   for (const line of content.split('\n')) {
     if (!line.trim()) continue
     try {
@@ -342,49 +416,45 @@ async function readParentInfo(parentPath: string): Promise<ParentInfo | null> {
   return info
 }
 
-type ParentResolution = {
-  keys: Set<string>
-  dependency: CachedParentDependency | undefined
-}
-
 async function readParentEntryKeys(parentSession: string | undefined, forkPath: string,
-                                   sessionsDir: string, seenKeys: Set<string>): Promise<ParentResolution> {
+                                   sessionRoots: () => Promise<SessionRoot[]>, seenKeys: Set<string>): Promise<Set<string>> {
   const none = new Set<string>()
   const parent = typeof parentSession === 'string' ? parentSession.trim() : ''
-  if (!parent) return { keys: none, dependency: undefined }
+  if (!parent) return none
   const state = runState(seenKeys)
+  const roots = await sessionRoots()
   const byId = !looksAbsolutePath(parent)
   let candidate: string | undefined = parent
   if (byId) {
-    let index = state.idIndexes.get(sessionsDir)
-    if (!index) {
-      index = indexSessionIds(sessionsDir)
-      state.idIndexes.set(sessionsDir, index)
+    // OMP names a parent by id; it has one sessions folder and no flat root.
+    candidate = undefined
+    for (const { dir: sessionsDir, flat } of roots) {
+      if (flat) continue
+      let index = state.idIndexes.get(sessionsDir)
+      if (!index) {
+        index = indexSessionIds(sessionsDir)
+        state.idIndexes.set(sessionsDir, index)
+      }
+      candidate = (await index).get(parent)
+      if (candidate) break
     }
-    candidate = (await index).get(parent)
   }
-  const missing: ParentResolution = { keys: none, dependency: { parentSession: parent, sessionsDir } }
-  if (!candidate) return missing
-  const parentPath = await validParentPath(candidate, sessionsDir)
-  if (!parentPath || parentPath === await realpath(forkPath).catch(() => forkPath)) return missing
+  if (!candidate) return none
+  const parentPath = await validParentPath(candidate, roots.map(root => root.dir))
+  if (!parentPath || parentPath === await realpath(forkPath).catch(() => forkPath)) return none
   let info = state.parents.get(parentPath)
   if (!info) {
     info = readParentInfo(parentPath)
     state.parents.set(parentPath, info)
   }
   const parentInfo = await info
-  if (!parentInfo || (byId && parentInfo.headerId !== parent)) return missing
-  return {
-    keys: parentInfo.keys,
-    dependency: { path: parentPath, fingerprint: parentInfo.fingerprint },
-  }
+  if (!parentInfo || (byId && parentInfo.headerId !== parent)) return none
+  return parentInfo.keys
 }
 
-function createParser(source: SessionSource, seenKeys: Set<string>, sessionsDir: string): SessionParser {
-  let recordedParentDependency: CachedParentDependency | undefined
+function createParser(source: SessionSource, seenKeys: Set<string>, sessionRoots: () => Promise<SessionRoot[]>): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
-      recordedParentDependency = undefined
       const content = await readSessionFile(source.path)
       if (content === null) return
       // Last-resort timestamp so a call whose entry/user/session timestamps are
@@ -421,13 +491,12 @@ function createParser(source: SessionSource, seenKeys: Set<string>, sessionsDir:
             const headerCwd = entry.cwd.trim()
             if (looksAbsolutePath(headerCwd)) sessionCwd = headerCwd
           }
-          const parentResult = await readParentEntryKeys(entry.parentSession, source.path, sessionsDir, seenKeys)
-          inheritedKeys = parentResult.keys
-          recordedParentDependency = parentResult.dependency
+          inheritedKeys = await readParentEntryKeys(entry.parentSession, source.path, sessionRoots, seenKeys)
           continue
         }
         if (typeof entry.id === 'string' && inheritedKeys.has(copyKey(entry))
-            && (entry.type === 'model_usage' || (entry.type === 'message' && entry.message?.role === 'assistant'))) {
+            && (entry.type === 'model_usage' || entry.type === 'usage'
+              || (entry.type === 'message' && entry.message?.role === 'assistant'))) {
           continue
         }
         if (entry.type === 'model_change') {
@@ -435,7 +504,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, sessionsDir:
           continue
         }
 
-        if (entry.type === 'model_usage') {
+        if (entry.type === 'model_usage' || (entry.type === 'usage' && entry.kind === 'cache_warm')) {
           const call = modelUsageCall(entry, source, sessionId, lineIdx, sessionTimestamp, seenKeys)
           if (call) yield call
           continue
@@ -551,18 +620,19 @@ function createParser(source: SessionSource, seenKeys: Set<string>, sessionsDir:
         pendingUserMessage = ''
       }
     },
-    parentDependency: () => recordedParentDependency,
   }
 }
 
 export function createPiProvider(sessionsDir?: string): Provider {
-  const dir = getPiSessionsDir(sessionsDir)
+  // Read on each call, not at module load, so the environment of the run applies.
+  const sessionRoots = (): Promise<SessionRoot[]> =>
+    sessionsDir ? Promise.resolve([{ dir: sessionsDir, flat: false }]) : piSessionRoots()
 
   return {
     name: 'pi',
 
     async probeRoots(): Promise<ProbeRoot[]> {
-      return [{ path: dir, label: 'sessions' }]
+      return (await sessionRoots()).map(root => ({ path: root.dir, label: root.flat ? 'custom sessions' : 'sessions' }))
     },
     displayName: 'Pi',
 
@@ -581,11 +651,26 @@ export function createPiProvider(sessionsDir?: string): Provider {
     },
 
     async discoverSessions(): Promise<SessionSource[]> {
-      return discoverSessionsInDir(dir, 'pi')
+      const sources: SessionSource[] = []
+      // The folders can overlap, also through a symlink or a different letter
+      // case; list each file once.
+      const seenPaths = new Set<string>()
+      // OMP honours the same variables, so they can name its own folder, which
+      // the OMP provider already reads.
+      const ompDir = await realpath(getOmpSessionsDir()).catch(() => getOmpSessionsDir()) + sep
+      for (const root of await sessionRoots()) {
+        for (const source of await discoverSessionsInDir(root.dir, 'pi', root.flat)) {
+          const key = await realpath(source.path).catch(() => resolve(source.path))
+          if (seenPaths.has(key) || key.startsWith(ompDir)) continue
+          seenPaths.add(key)
+          sources.push(source)
+        }
+      }
+      return sources
     },
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
-      return createParser(source, seenKeys, dir)
+      return createParser(source, seenKeys, sessionRoots)
     },
   }
 }
@@ -594,6 +679,7 @@ export const pi = createPiProvider()
 
 export function createOmpProvider(sessionsDir?: string): Provider {
   const dir = getOmpSessionsDir(sessionsDir)
+  const sessionRoots = (): Promise<SessionRoot[]> => Promise.resolve([{ dir, flat: false }])
 
   return {
     name: 'omp',
@@ -616,7 +702,7 @@ export function createOmpProvider(sessionsDir?: string): Provider {
     },
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
-      return createParser(source, seenKeys, dir)
+      return createParser(source, seenKeys, sessionRoots)
     },
   }
 }

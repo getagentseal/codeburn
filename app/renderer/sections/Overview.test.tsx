@@ -16,16 +16,21 @@ function polled(data: MenubarPayload, lastSuccessAt = Date.now()): Polled<Menuba
 // Mock the typed bridge so the section fetches our payload instead of spawning
 // the CLI. `normalizeCliError` (used by usePolled) is kept from the real module.
 // `vi.hoisted` lets the hoisted `vi.mock` factory reference the spy safely.
-const { getOverview, getActReport, getYield, getOptimizeSnapshot } = vi.hoisted(() => ({
+const { getOverview, getActReport, getYield, stopYield, getOptimizeSnapshot } = vi.hoisted(() => ({
   getOverview: vi.fn<(period: string, provider: string) => Promise<MenubarPayload>>(),
   getActReport: vi.fn<() => Promise<ActReportJson>>(),
   getYield: vi.fn<(period: string, provider: string) => Promise<YieldJsonReport>>(),
+  stopYield: vi.fn<() => Promise<void>>(async () => {}),
   getOptimizeSnapshot: vi.fn<(...args: unknown[]) => Promise<OptimizeSnapshot>>(),
 }))
 vi.mock('../lib/ipc', async orig => {
   const actual = await orig<typeof import('../lib/ipc')>()
-  return { ...actual, codeburn: { getOverview, getActReport, getYield, getOptimizeSnapshot } }
+  return { ...actual, codeburn: { getOverview, getActReport, getYield, stopYield, getOptimizeSnapshot } }
 })
+
+async function askYield(): Promise<void> {
+  fireEvent.click(await screen.findByRole('button', { name: 'Work it out' }))
+}
 
 /** The on-disk daily scan the overview poll no longer carries. */
 function snapshot(optimize: OptimizeBlock, computedAt = new Date().toISOString()): OptimizeSnapshot {
@@ -185,6 +190,7 @@ describe('Overview', () => {
     getOverview.mockReset()
     getActReport.mockReset()
     getYield.mockReset()
+    stopYield.mockClear()
     getOptimizeSnapshot.mockReset()
     getActReport.mockResolvedValue({ totals: { realizedCostUSD: 84.2, measuredActions: 11 } })
     getYield.mockResolvedValue(makeYieldReport())
@@ -399,6 +405,7 @@ describe('Overview', () => {
     getOverview.mockResolvedValue(payload)
 
     render(<Overview period="30days" provider="all" />)
+    await askYield()
 
     expect(await screen.findByLabelText('Efficiency grade B')).toHaveTextContent('B')
     const outcome = screen.getByText('Cost per outcome').closest('.ov-panel')
@@ -431,6 +438,7 @@ describe('Overview', () => {
     getYield.mockResolvedValue(report)
 
     render(<Overview period="30days" provider="all" />)
+    await askYield()
 
     const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
     await waitFor(() => expect(outcome.querySelectorAll('.ov-outcome-split')).toHaveLength(2))
@@ -448,6 +456,7 @@ describe('Overview', () => {
     getYield.mockResolvedValue(report)
 
     render(<Overview period="30days" provider="all" />)
+    await askYield()
 
     const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
     await waitFor(() => expect(outcome.querySelectorAll('.ov-outcome-split')).toHaveLength(2))
@@ -463,6 +472,7 @@ describe('Overview', () => {
     getYield.mockResolvedValue(report)
 
     render(<Overview period="30days" provider="all" />)
+    await askYield()
 
     const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
     await waitFor(() => expect(outcome.querySelectorAll('.ov-outcome-split')).toHaveLength(2))
@@ -477,6 +487,7 @@ describe('Overview', () => {
     getYield.mockResolvedValue(report)
 
     render(<Overview period="30days" provider="all" />)
+    await askYield()
 
     const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
     await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent(/^productive 80% · reverted 13% · not merged or not committed 7%$/))
@@ -491,6 +502,7 @@ describe('Overview', () => {
     getYield.mockResolvedValue(report)
 
     render(<Overview period="30days" provider="all" />)
+    await askYield()
 
     const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
     await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent('not merged or not committed 7% · could not judge 17%'))
@@ -507,6 +519,7 @@ describe('Overview', () => {
     getYield.mockResolvedValue(report)
 
     render(<Overview period="30days" provider="all" />)
+    await askYield()
 
     const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
     await waitFor(() => expect(outcome.querySelector('.ov-outcome-split')).toHaveTextContent(/^productive 80% · reverted 13% · not merged yet 5% · no commit 2%$/))
@@ -722,10 +735,10 @@ describe('Overview', () => {
     expect(await screen.findByText(/Locate the codeburn CLI/i)).toBeInTheDocument()
   })
 
-  it('shows the Cursor sync line under the hero only for a Cursor filter', async () => {
+  it('shows the Cursor sync line under the hero only for the Grok Build filter', async () => {
     const payload = makePayload(new Date())
     payload.cursorSync = { enabled: true, state: 'error', lastSuccessAt: null, errorCode: 'login', error: 'Cursor login expired, open Cursor to sign in again' }
-    const { container, rerender } = render(<OverviewContent period="30days" provider="cursor" overview={polled(payload)} />)
+    const { container, rerender } = render(<OverviewContent period="30days" provider="grok" overview={polled(payload)} />)
     const line = await screen.findByText('Cursor login expired, open Cursor to sign in again')
     expect(line).toHaveClass('cursor-sync-line', 'warn')
     expect(line.closest('.ov-hero-figures')).not.toBeNull()
@@ -1267,6 +1280,7 @@ describe('Overview', () => {
     getOverview.mockResolvedValue(makePayload(now))
 
     render(<Overview period="30days" provider="all" />)
+    await askYield()
 
     // Cost per outcome sources raw-USD yield values: $/commit = 150/6 = 25 → €22.50,
     // $/productive session = 120/3 = 40 → €36.00 (rate applied exactly once).
@@ -1345,16 +1359,57 @@ describe('Overview', () => {
     expect(container.querySelector('[data-countup-animation]')).toHaveAttribute('data-countup-animation', 'enabled')
   })
 
-  it('asks for yield only after the overview for the same period and tool has resolved', async () => {
-    getOptimizeSnapshot.mockResolvedValue(snapshot({ findingCount: 0, savingsUSD: 0, topFindings: [] }))
-    const pending: Polled<MenubarPayload> = { data: null, error: null, loading: true, switching: false, lastSuccessAt: null, refresh: vi.fn() }
-    const { rerender } = render(<OverviewContent period="30days" provider="all" overview={pending} ready />)
-    await act(async () => { await Promise.resolve() })
-    expect(getYield).not.toHaveBeenCalled()
+  it('never asks for yield by itself, on mount or on a period or tool switch', async () => {
+    const overview = polled(makePayload(new Date()))
+    const { rerender } = render(<OverviewContent period="30days" provider="all" overview={overview} />)
+    const outcome = (await screen.findByText('Cost per outcome')).closest('.ov-panel') as HTMLElement
+    expect(within(outcome).getByText(/can take a while on large repositories/)).toBeInTheDocument()
+    expect(within(outcome).getByRole('button', { name: 'Work it out' })).toBeInTheDocument()
 
-    rerender(<OverviewContent period="30days" provider="all" overview={polled(makePayload(new Date()))} ready />)
-    await waitFor(() => expect(getYield).toHaveBeenCalledTimes(1))
+    rerender(<OverviewContent period="week" provider="all" overview={overview} />)
+    rerender(<OverviewContent period="week" provider="claude" overview={overview} />)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+    expect(getYield).not.toHaveBeenCalled()
+  })
+
+  it('asks once when pressed, shows the answer with its time, and holds it for that period and tool', async () => {
+    const overview = polled(makePayload(new Date()))
+    const { rerender } = render(<OverviewContent period="30days" provider="all" overview={overview} />)
+    await askYield()
+
+    const outcome = () => screen.getByText('Cost per outcome').closest('.ov-panel') as HTMLElement
+    expect(await within(outcome()).findByText('$25.00')).toBeInTheDocument()
+    expect(getYield).toHaveBeenCalledTimes(1)
     expect(getYield).toHaveBeenCalledWith('30days', 'all')
+    expect(within(outcome()).getByText(/^as of /)).toBeInTheDocument()
+    expect(within(outcome()).getByRole('button', { name: 'Work it out again' })).toBeInTheDocument()
+
+    rerender(<OverviewContent period="week" provider="all" overview={overview} />)
+    expect(within(outcome()).getByRole('button', { name: 'Work it out' })).toBeInTheDocument()
+    expect(within(outcome()).queryByText('$25.00')).not.toBeInTheDocument()
+
+    rerender(<OverviewContent period="30days" provider="all" overview={overview} />)
+    expect(within(outcome()).getByText('$25.00')).toBeInTheDocument()
+    expect(getYield).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(within(outcome()).getByRole('button', { name: 'Work it out again' }))
+    await waitFor(() => expect(getYield).toHaveBeenCalledTimes(2))
+  })
+
+  it('shows progress with Stop while it runs, and Stop ends it and brings the button back', async () => {
+    let release: (value: YieldJsonReport) => void = () => {}
+    getYield.mockImplementation(() => new Promise<YieldJsonReport>(resolve => { release = resolve }))
+    render(<OverviewContent period="30days" provider="all" overview={polled(makePayload(new Date()))} />)
+    await askYield()
+
+    const outcome = screen.getByText('Cost per outcome').closest('.ov-panel') as HTMLElement
+    expect(within(outcome).getByText('Checking your sessions against git…')).toBeInTheDocument()
+    fireEvent.click(within(outcome).getByRole('button', { name: 'Stop' }))
+    expect(stopYield).toHaveBeenCalledTimes(1)
+    expect(within(outcome).getByRole('button', { name: 'Work it out' })).toBeInTheDocument()
+
+    await act(async () => { release(makeYieldReport()) })
+    expect(within(outcome).queryByText('$25.00')).not.toBeInTheDocument()
   })
 })
 
@@ -1375,6 +1430,7 @@ describe('Overview workflow card', () => {
     getOverview.mockReset()
     getActReport.mockReset()
     getYield.mockReset()
+    stopYield.mockClear()
     getActReport.mockResolvedValue({ totals: { realizedCostUSD: 0, measuredActions: 0 } })
     getYield.mockResolvedValue(makeYieldReport())
   })
@@ -1525,7 +1581,7 @@ describe('Overview refresh tiers', () => {
     expect(await screen.findByText('$4.25')).toBeInTheDocument()
   })
 
-  it('re-asks act, yield and the scan on a manual refresh, and forces a fresh scan', async () => {
+  it('re-asks act and the scan on a manual refresh, and forces a fresh scan, but never yield', async () => {
     getOptimizeSnapshot.mockResolvedValue(snapshot({ findingCount: 1, savingsUSD: 2, topFindings: [] }))
     const overview = polled(makePayload(new Date()))
     const { rerender } = render(<OverviewContent period="30days" provider="all" overview={overview} refreshToken={0} />)
@@ -1540,7 +1596,7 @@ describe('Overview refresh tiers', () => {
     await waitFor(() => expect(getOptimizeSnapshot).toHaveBeenCalledTimes(2))
     expect(getOptimizeSnapshot.mock.calls[1]![5]).toBe(0) // forced recompute
     expect(getActReport.mock.calls.length).toBe(actCalls + 1)
-    expect(getYield.mock.calls.length).toBe(yieldCalls + 1)
+    expect(getYield.mock.calls.length).toBe(yieldCalls)
   })
 
   it('does not re-ask act or yield on live cadence ticks', async () => {
@@ -1554,7 +1610,7 @@ describe('Overview refresh tiers', () => {
       const actCalls = getActReport.mock.calls.length
       const yieldCalls = getYield.mock.calls.length
       expect(actCalls).toBe(1)
-      expect(yieldCalls).toBe(1)
+      expect(yieldCalls).toBe(0)
 
       // Four minutes of live ticks (the default 60s cadence) move neither, and
       // the daily scan is never on a timer at all.
@@ -1563,12 +1619,8 @@ describe('Overview refresh tiers', () => {
       expect(getYield.mock.calls.length).toBe(yieldCalls)
       expect(getOptimizeSnapshot).toHaveBeenCalledTimes(1)
 
-      // Yield's own 5-minute tier comes due; act's 10-minute one does not.
-      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
-      expect(getYield.mock.calls.length).toBe(yieldCalls + 1)
-      expect(getActReport.mock.calls.length).toBe(actCalls)
-
-      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(6 * 60_000) })
+      expect(getYield.mock.calls.length).toBe(yieldCalls)
       expect(getActReport.mock.calls.length).toBe(actCalls + 1)
       expect(getOptimizeSnapshot).toHaveBeenCalledTimes(1)
     } finally {

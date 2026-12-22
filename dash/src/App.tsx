@@ -540,12 +540,9 @@ export function App() {
 
   const providerOptions = useMemo(
     () =>
-      c0
-        ? Object.entries(c0.providers)
-            .filter(([, v]) => v > 0)
-            .sort((a, b) => b[1] - a[1])
-            .map(([k]) => k)
-        : [],
+      (c0?.providerDetails ?? Object.entries(c0?.providers ?? {}).map(([id, cost]) => ({ id, label: id, cost })))
+        .filter((p) => p.cost > 0)
+        .sort((a, b) => b.cost - a.cost),
     [c0],
   )
 
@@ -558,7 +555,7 @@ export function App() {
   // If the selected provider isn't present on the current view, reset to all
   // (otherwise a healthy device shows empty under a filter it has no data for).
   useEffect(() => {
-    if (provider !== 'all' && c0 && !providerOptions.includes(provider)) setProvider('all')
+    if (provider !== 'all' && c0 && !providerOptions.some((p) => p.id === provider)) setProvider('all')
   }, [provider, providerOptions, c0])
 
   // Follow the OS theme live while the user has no explicit preference, so
@@ -665,8 +662,8 @@ export function App() {
             >
               <option value="all">All tools</option>
               {providerOptions.map((p) => (
-                <option key={p} value={p}>
-                  {p}
+                <option key={p.id} value={p.id}>
+                  {p.label}
                 </option>
               ))}
             </select>

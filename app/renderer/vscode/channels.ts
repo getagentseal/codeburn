@@ -6,7 +6,7 @@ export const FORWARDED_METHODS = [
   'getQuota', 'getOverview', 'getTimeline', 'getPlans', 'getActReport', 'getModels',
   'getSessions', 'getSessionsContributions', 'getSessionWhy', 'getCompareModels', 'getCompare',
   'getPeriodCompare', 'getPeriodCompareSessions', 'getCompareCohortModels', 'getCompareCohort',
-  'getYield', 'getSpendFlow', 'getBranchSpend', 'getOptimizeReport', 'getOptimizeSnapshot',
+  'getYield', 'stopYield', 'getSpendFlow', 'getBranchSpend', 'getOptimizeReport', 'getOptimizeSnapshot',
   'getDevices', 'getDevicesScan', 'getShareStatus', 'getIdentity', 'getAliases', 'getProxyPaths',
   'getAudit', 'getPriceOverrides', 'getProjectFilter', 'setProjectFilter', 'getUnfilteredProjects',
   'setPriceOverride', 'removePriceOverride', 'setCurrency', 'resetCurrency', 'addAlias', 'removeAlias',

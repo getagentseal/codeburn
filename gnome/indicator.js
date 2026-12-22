@@ -52,7 +52,8 @@ const PROVIDERS = [
   { id: 'all', label: 'All' },
   { id: 'claude', label: 'Claude' },
   { id: 'codex', label: 'Codex' },
-  { id: 'cursor', label: 'Cursor' },
+  // Saved settings hold this id, and it is the one a CLI from before the rename knows.
+  { id: 'cursor', label: 'Grok Build' },
   { id: 'copilot', label: 'Copilot' },
   { id: 'devin', label: 'Devin' },
   { id: 'opencode', label: 'OpenCode' },
@@ -86,10 +87,12 @@ const CURRENCIES = [
   { code: 'CNY', symbol: '¥' },
 ];
 
+const CURSOR_PATHS = ['.config/Cursor/User/globalStorage/state.vscdb', '.cursor/projects'];
+
 const PROVIDER_PATHS = {
   claude: '.claude/projects',
   codex: '.codex/sessions',
-  cursor: '.config/Cursor/User/globalStorage/state.vscdb',
+  cursor: ['.grok/sessions', '.grok/agent-host-daemon', ...CURSOR_PATHS],
   copilot: '.copilot/session-state',
   devin: '.local/share/devin/cli',
   kimi: '.kimi/sessions',
@@ -311,10 +314,10 @@ class CodeBurnIndicator extends PanelMenu.Button {
 
   _buildPanelButton() {
     const box = new St.BoxLayout({ style_class: 'panel-status-menu-box codeburn-panel' });
-    this._panelIcon = new St.Label({
-      text: '🔥',
+    this._panelIcon = new St.Icon({
+      gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/codeburn-symbolic.svg`),
       y_align: Clutter.ActorAlign.CENTER,
-      style_class: 'codeburn-flame',
+      style_class: 'system-status-icon',
     });
     this._panelLabel = new St.Label({
       text: '...',
@@ -644,7 +647,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
     footer.add_child(refreshBtn);
 
     const reportBtn = new St.Button({ label: 'Full Report', style_class: 'codeburn-footer-btn codeburn-footer-cta', can_focus: true, x_expand: true });
-    reportBtn.connect('clicked', () => this._spawnTerminal(['codeburn', 'report', '--period', this._period, '--provider', this._provider]));
+    reportBtn.connect('clicked', () => this._spawnTerminal(['codeburn', 'report', '--period', this._period, '--provider', this._cliProvider()]));
     footer.add_child(reportBtn);
 
     const prefsBtn = new St.Button({ label: '⚙', style_class: 'codeburn-footer-btn codeburn-prefs-btn', can_focus: true });
@@ -714,14 +717,22 @@ class CodeBurnIndicator extends PanelMenu.Button {
     const home = GLib.get_home_dir();
     const xdgData = GLib.getenv('XDG_DATA_HOME') || `${home}/.local/share`;
     const checks = Object.fromEntries(
-      Object.entries(PROVIDER_PATHS).map(([id, rel]) => [id, `${home}/${rel}`])
+      Object.entries(PROVIDER_PATHS).map(([id, rel]) => [id, [rel].flat().map(path => `${home}/${path}`)])
     );
-    checks.opencode = `${xdgData}/opencode`;
+    checks.opencode = [`${xdgData}/opencode`];
     const out = [];
-    for (const [id, path] of Object.entries(checks)) {
-      if (Gio.File.new_for_path(path).query_exists(null)) out.push(id);
+    for (const [id, paths] of Object.entries(checks)) {
+      if (paths.some(path => Gio.File.new_for_path(path).query_exists(null))) out.push(id);
     }
     return out;
+  }
+
+  // A CLI from before the rename answers `cursor` without what the `grok`
+  // command line used. A current one gives all of Grok Build for either.
+  _cliProvider() {
+    if (this._provider !== 'cursor') return this._provider;
+    const home = GLib.get_home_dir();
+    return CURSOR_PATHS.some(path => Gio.File.new_for_path(`${home}/${path}`).query_exists(null)) ? 'cursor' : 'grok';
   }
 
   // -- Refresh loop --
@@ -774,7 +785,7 @@ class CodeBurnIndicator extends PanelMenu.Button {
     }
 
     try {
-      const payload = await this._dataClient.fetch(this._period, this._provider, this._scope);
+      const payload = await this._dataClient.fetch(this._period, this._cliProvider(), this._scope);
       this._inFlightKeys.delete(key);
       if (this._destroyed || gen !== this._refreshGen) return;
       this._payloadCache.set(key, { payload, fetchedAt: Date.now() });

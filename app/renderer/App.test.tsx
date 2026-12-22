@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { App, overviewMemoKey, refreshedLabel, selectedReportMemoKeys, topCategoryByModel, usageSnapshotProps } from './App'
 import { sanitizeProps } from '../electron/telemetry'
-import { __resetPolledMemo, hasPolledMemo, primePolledMemo } from './hooks/usePolled'
+import { __resetPolledMemo, hasPolledMemo, primePolledMemo, readPolledMemo } from './hooks/usePolled'
 import { reportMemoKey } from './lib/reportMemoKey'
 import { setActiveCurrency } from './lib/format'
 import { readOverviewHeadline, writeOverviewHeadline } from './lib/overviewSnapshot'
@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   getPlans: vi.fn(),
   getActReport: vi.fn(),
   getYield: vi.fn(),
+  stopYield: vi.fn(),
   getDevices: vi.fn(),
   getDevicesScan: vi.fn(),
   getIdentity: vi.fn(),
@@ -43,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   getProjectFilter: vi.fn<() => Promise<{ project: string[]; exclude: string[] }>>(),
   getUnfilteredProjects: vi.fn(),
   setTransientProject: vi.fn<(projectPath: string | null) => Promise<void>>(),
+  setSelection: vi.fn<(period: string, provider: string, range?: DateRange) => Promise<void>>(),
   getAliases: vi.fn(),
   setCurrency: vi.fn(),
   resetCurrency: vi.fn(),
@@ -166,6 +168,7 @@ function installDefaultMocks() {
   mocks.getProjectFilter.mockResolvedValue({ project: [], exclude: [] })
   mocks.getUnfilteredProjects.mockResolvedValue({ projects: [{ name: 'site', path: '/w/site', cost: 3, sessions: 2 }] })
   mocks.setTransientProject.mockResolvedValue(undefined)
+  mocks.setSelection.mockResolvedValue(undefined)
   mocks.getSessions.mockResolvedValue([])
   mocks.getCompareModels.mockResolvedValue([])
   mocks.getQuota.mockResolvedValue([
@@ -327,10 +330,13 @@ describe('App shortcuts', () => {
   it('maps the footer to the selected report instead of reusing Overview freshness', () => {
     expect(selectedReportMemoKeys('sessions', 'week', 'claude', null, 'overview-key'))
       .toEqual(['sessions|week|claude|-||'])
+    // The Overview payload leaves the list out, so the page has its own payload.
+    expect(selectedReportMemoKeys('pullRequests', 'week', 'claude', null, 'overview-key'))
+      .toEqual(['pullRequests|overview-key'])
     expect(selectedReportMemoKeys('spend', 'week', 'claude', null, 'overview-key'))
       .toEqual(['overview-key', 'spendflow|week|claude|-||'])
     expect(selectedReportMemoKeys('optimize', 'week', 'claude', null, 'overview-key'))
-      .toEqual(['overview-key', 'optimize|week|claude|-||', 'yield|week|claude|-||'])
+      .toEqual(['overview-key', 'optimize|week|claude|-||'])
     expect(selectedReportMemoKeys('models', 'week', 'claude', null, 'overview-key'))
       .toEqual(['models|week|claude|-|false|'])
     expect(selectedReportMemoKeys('compare', 'week', 'claude', null, 'overview-key'))
@@ -371,67 +377,65 @@ describe('App shortcuts', () => {
     expect(mocks.getYield).not.toHaveBeenCalled()
   })
 
-  it('holds yield for a newly selected period until that period overview resolves', async () => {
+  it('never asks for yield by itself, on boot, a period switch or a tool switch', async () => {
     __resetPolledMemo()
-    let resolveWeek!: (value: MenubarPayload) => void
-    const pendingWeek = new Promise<MenubarPayload>(resolve => { resolveWeek = resolve })
-    mocks.getOverview.mockImplementation((period: string) =>
-      period === 'week' ? pendingWeek : Promise.resolve(overviewPayload()))
-    const weekYields = () => mocks.getYield.mock.calls.filter(call => call[0] === 'week' && call[3] !== true)
-
     render(<App />)
-    await waitFor(() => expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all'))
+    expect(await screen.findByRole('button', { name: 'Work it out' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('tab', { name: '7D' }))
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('week', 'all'))
-    await act(async () => { await Promise.resolve() })
-    expect(weekYields()).toHaveLength(0)
+    fireEvent.click(screen.getByText('All providers'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Claude' }))
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('week', 'claude'))
+    // Past the prefetch start, which used to warm yield for the new period.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1_700)) })
 
-    await act(async () => { resolveWeek(overviewPayload()) })
-    await waitFor(() => expect(weekYields()).toHaveLength(1))
-    expect(weekYields()[0]).toEqual(['week', 'all'])
+    expect(mocks.getYield).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Work it out' })).toBeInTheDocument()
   })
 
-  it('sends one yield for a period left and re-selected within the fresh window', async () => {
+  it('ends a running yield when the period or tool changes, and holds a finished one for its scope', async () => {
     __resetPolledMemo()
-    const installedYield: unknown = await mocks.getYield()
-    const log: string[] = []
-    mocks.getOverview.mockImplementation((period: string) => {
-      log.push(`O:${period}`)
-      if (period === 'week') return new Promise<MenubarPayload>(() => {})
-      return Promise.resolve(overviewPayload()).then(value => { log.push(`Odone:${period}`); return value })
-    })
-    mocks.getYield.mockImplementation((period: string, _provider: string, _range?: unknown, background?: boolean) => {
-      if (background !== true) log.push(`Y:${period}`)
-      return Promise.resolve(installedYield)
-    })
-
+    mocks.stopYield.mockResolvedValue(undefined)
+    const answer: unknown = await mocks.getYield()
+    mocks.getYield.mockReset().mockImplementation(() => new Promise(() => {}))
     render(<App />)
-    await waitFor(() => expect(log).toContain('Y:30days'))
-    await act(async () => { await Promise.resolve() })
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Work it out' }))
+    expect(mocks.getYield).toHaveBeenCalledTimes(1)
+    expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all')
     fireEvent.click(screen.getByRole('tab', { name: '7D' }))
-    await waitFor(() => expect(log).toContain('O:week'))
+    await waitFor(() => expect(mocks.stopYield).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('button', { name: 'Work it out' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Work it out' }))
+    expect(mocks.getYield).toHaveBeenLastCalledWith('week', 'all')
+    fireEvent.click(screen.getByText('All providers'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Claude' }))
+    await waitFor(() => expect(mocks.stopYield).toHaveBeenCalledTimes(2))
+
+    mocks.getYield.mockResolvedValue(answer)
+    fireEvent.click(await screen.findByRole('button', { name: 'Work it out' }))
+    expect(await screen.findByRole('button', { name: 'Work it out again' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: '30D' }))
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
-
-    expect(log.filter(entry => entry === 'Y:30days')).toHaveLength(1)
-    expect(log).not.toContain('Y:week')
-    expect(log.indexOf('Odone:30days')).toBeLessThan(log.indexOf('Y:30days'))
+    expect(await screen.findByRole('button', { name: 'Work it out' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: '7D' }))
+    expect(await screen.findByRole('button', { name: 'Work it out again' })).toBeInTheDocument()
+    expect(mocks.getYield).toHaveBeenCalledTimes(3)
+    expect(mocks.stopYield).toHaveBeenCalledTimes(2)
   })
 
-  it('never asks for yield for a newly selected period whose overview timed out', async () => {
-    __resetPolledMemo()
-    mocks.getOverview.mockImplementation((period: string) => period === 'week'
-      ? Promise.reject({ kind: 'timeout', message: 'no output for 600000ms' })
-      : Promise.resolve(overviewPayload()))
-
+  it('reports the newly selected period to main before anything is fetched for it', async () => {
     render(<App />)
-    await waitFor(() => expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all'))
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'all'))
 
     fireEvent.click(screen.getByRole('tab', { name: '7D' }))
-    expect(await screen.findByText("Couldn't read data")).toBeInTheDocument()
-    expect(mocks.getYield.mock.calls.filter(call => call[0] === 'week')).toHaveLength(0)
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('week', 'all'))
+
+    const reported = mocks.setSelection.mock.calls.findIndex(([period, provider, range]) => period === 'week' && provider === 'all' && range === undefined)
+    const fetched = mocks.getOverview.mock.calls.findIndex(([period]) => period === 'week')
+    expect(reported).toBeGreaterThanOrEqual(0)
+    expect(mocks.setSelection.mock.invocationCallOrder[reported]).toBeLessThan(mocks.getOverview.mock.invocationCallOrder[fetched]!)
   })
 
   it('applies the persisted theme on app boot before Settings mounts', async () => {
@@ -1007,6 +1011,7 @@ describe('overview idle warming', () => {
     for (const mock of Object.values(mocks)) mock.mockReset()
     mocks.getOverview.mockResolvedValue(manyProviderPayload())
     mocks.setTransientProject.mockResolvedValue(undefined)
+    mocks.setSelection.mockResolvedValue(undefined)
     mocks.getActReport.mockResolvedValue({ totals: { realizedCostUSD: 0, measuredActions: 0 } })
     mocks.getYield.mockResolvedValue({
       period: { label: 'Last 30 days', start: '', end: '' },
@@ -1063,9 +1068,8 @@ describe('overview idle warming', () => {
       expect(mocks.getSpendFlow.mock.calls.some(call => call[0] === '30days' && call[3] === true)).toBe(true)
       expect(mocks.getModels.mock.calls.some(call => call[0] === '30days' && call[4] === true)).toBe(true)
       expect(mocks.getPlans.mock.calls.some(call => call[0] === '30days' && call[1] === true)).toBe(true)
-      // Yield is polled by the visible Overview itself, so the sweep finds it
-      // already in the memo and skips it — warm either way.
-      expect(hasPolledMemo(reportMemoKey('yield', '30days', 'all'))).toBe(true)
+      // Yield runs only when the user asks for it, never in the sweep.
+      expect(mocks.getYield).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }
@@ -1283,13 +1287,12 @@ describe('freshness: hidden-window polling', () => {
       expect(mocks.getOverview.mock.calls.length).toBe(atHideOverview)
 
       // Back to visible after well over one cadence hidden: an immediate catch-up
-      // refresh fires so the returning view is never stale. The slow yield tier
-      // came due while hidden, so it catches up exactly ONCE, not once per
-      // missed slow interval.
+      // refresh fires so the returning view is never stale. Yield is never on a
+      // timer, so it does not catch up.
       setVisibility('visible')
       await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
       await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-      expect(mocks.getYield.mock.calls.length).toBe(atHideYield + 1)
+      expect(mocks.getYield.mock.calls.length).toBe(atHideYield)
       expect(mocks.getOverview.mock.calls.length).toBeGreaterThan(atHideOverview)
 
       // The resumed timer is single: one cadence adds exactly the baseline count,
@@ -1457,6 +1460,17 @@ describe('usage_snapshot dispatch', () => {
       costBucket: '10-50',
     })))
     expect(mocks.getModels).toHaveBeenCalled()
+  })
+
+  it('asks for the by-model join in the background, and asks again when it is superseded', async () => {
+    mocks.getOverview.mockResolvedValue(overviewPayload())
+    mocks.getModels.mockRejectedValueOnce({ kind: 'superseded', message: 'codeburn read superseded' }).mockResolvedValue([])
+
+    render(<App />)
+
+    await waitFor(() => expect(mocks.telemetryTrack).toHaveBeenCalledWith('usage_snapshot', expect.objectContaining({ period: 'Last 30 days' })))
+    expect(mocks.getModels).toHaveBeenCalledWith('30days', 'all', false, undefined, true)
+    expect(mocks.telemetryTrack.mock.calls.filter(([name]) => name === 'usage_snapshot')).toHaveLength(1)
   })
 
   it('sends nothing when the snapshot field is explicitly null and the payload is empty', async () => {
@@ -1688,5 +1702,167 @@ describe('refresh indicators', () => {
 
     await waitFor(() => expect(container.querySelector('.refresh-mark.spinning')).toBeNull())
     expect(container.querySelector('.refresh-mark')).not.toBeNull()
+  })
+})
+
+// Foreground status requests on the Pull Requests page, per trigger. The
+// prefetcher's background warms (fifth argument true) are not counted.
+describe('pull request list requests', () => {
+  const withRows = (): MenubarPayload => {
+    const base = overviewPayload()
+    return { ...base, current: { ...base.current, pullRequests: {
+      rows: [{ url: 'https://github.com/o/r/pull/1', label: 'o/r#1', cost: 1, savingsUSD: 0, sessions: 1, calls: 2, firstStarted: '2026-07-01T10:00:00Z', lastEnded: '2026-07-01T11:00:00Z', models: ['sonnet'], categories: [] }],
+      distinctCost: 1, distinctSessions: 1,
+    } } }
+  }
+  // The seventh argument of each foreground call since the last read: true asks for the list.
+  let seen = 0
+  const take = () => {
+    const calls = mocks.getOverview.mock.calls.filter(call => call[4] !== true)
+    const fresh = calls.slice(seen).map(call => (call as unknown[])[6] === true ? 'full' : 'lean')
+    seen = calls.length
+    return fresh
+  }
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+
+  beforeEach(() => {
+    installDefaultMocks()
+    mocks.getOverview.mockReset()
+    mocks.getOverview.mockResolvedValue(withRows())
+    localStorage.clear()
+    localStorage.setItem('codeburn.refreshInterval', '30s')
+    localStorage.setItem('codeburn.defaultPeriod', '30days')
+    __resetPolledMemo()
+    setPlatform('darwin')
+    setVisibility('visible')
+    seen = 0
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    clearPlatform()
+  })
+
+  it('asks for the list only while its page is shown, once per trigger', async () => {
+    vi.useFakeTimers()
+    render(<App />)
+    await settle()
+    const boot = take()
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(screen.getByRole('link', { name: 'o/r#1' })).toBeInTheDocument()
+    const firstOpen = take()
+
+    fireEvent.keyDown(document, { key: 'r', metaKey: true })
+    await settle()
+    const manualRefresh = take()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    const intervalTick = take()
+
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    await settle()
+    const toOverview = take()
+    fireEvent.keyDown(document, { key: 'r', metaKey: true })
+    await settle()
+    const overviewRefresh = take()
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    const backToPullRequests = take()
+
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    await settle()
+    take()
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+    const overviewTick = take()
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    const reopenAfter30s = take()
+
+    const steps = { boot, firstOpen, manualRefresh, intervalTick, toOverview, overviewRefresh, backToPullRequests, overviewTick, reopenAfter30s }
+    // Measured with this test on main 8afda100, where every call carried the list.
+    const mainCounts = { boot: 1, firstOpen: 0, manualRefresh: 1, intervalTick: 1, toOverview: 0, overviewRefresh: 1, backToPullRequests: 0, overviewTick: 1, reopenAfter30s: 0 }
+    // The cost of loading rows on demand: opening the page fetches its rows,
+    // returning to the Overview revalidates its lean payload, and reopening the
+    // page revalidates the list, each only when that key is older than 30s.
+    expect(Object.fromEntries(Object.entries(steps).map(([step, calls]) => [step, calls.length])))
+      .toEqual({ ...mainCounts, firstOpen: 1, toOverview: 1, reopenAfter30s: 1 })
+    expect(steps).toEqual({
+      boot: ['lean'],
+      firstOpen: ['full'],
+      manualRefresh: ['full'],
+      intervalTick: ['full'],
+      toOverview: ['lean'],
+      overviewRefresh: ['lean'],
+      backToPullRequests: [],
+      overviewTick: ['lean'],
+      reopenAfter30s: ['full'],
+    })
+  })
+
+  it('keeps the shell on the lean payload while the list is pending, and never draws it as an empty list', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('codeburn.dailyBudget', JSON.stringify({ kind: 'usd', value: 14 }))
+    const lean = withConfigs(overviewPayload())
+    lean.hydration = { complete: false, indexedFiles: 24, totalFiles: 100 }
+    let resolveFull: (value: MenubarPayload) => void = () => {}
+    const full = new Promise<MenubarPayload>(resolve => { resolveFull = resolve })
+    mocks.getOverview.mockImplementation((...args: unknown[]) => args[6] === true ? full : Promise.resolve(lean))
+    const indexing = 'Indexing history · 24/100 files · You can keep using CodeBurn; totals update as indexing completes.'
+    const budget = "Today's spend is at 88% of your daily budget"
+    const shell = () => ({
+      picker: screen.queryByLabelText('Claude config source') != null,
+      indexing: screen.queryByText(indexing) != null,
+      budget: screen.queryByText(budget) != null,
+    })
+    render(<App />)
+    await settle()
+    expect(shell()).toEqual({ picker: true, indexing: true, budget: true })
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(shell()).toEqual({ picker: true, indexing: true, budget: true })
+    expect(screen.getByText('Scanning pull requests…')).toBeInTheDocument()
+    expect(screen.queryByText(/mentioned a pull request URL/)).toBeNull()
+
+    await act(async () => { resolveFull({ ...withRows(), claudeConfigs: lean.claudeConfigs, hydration: lean.hydration }); await vi.advanceTimersByTimeAsync(1_000) })
+    expect(screen.getByRole('link', { name: 'o/r#1' })).toBeInTheDocument()
+    expect(shell()).toEqual({ picker: true, indexing: true, budget: true })
+  })
+
+  it('never draws the lean Overview payload as an empty list', async () => {
+    vi.useFakeTimers()
+    mocks.getOverview.mockImplementation((...args: unknown[]) => args[6] === true ? new Promise(() => {}) : Promise.resolve(overviewPayload()))
+    render(<App />)
+    await settle()
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(screen.queryByText(/mentioned a pull request URL/)).toBeNull()
+    expect(screen.getByText('Scanning pull requests…')).toBeInTheDocument()
+  })
+
+  it('returns to the Overview on the numbers the list payload brought, without the list', async () => {
+    vi.useFakeTimers()
+    const newer = withRows()
+    newer.current = { ...newer.current, cost: 99.99 }
+    let leanCalls = 0
+    mocks.getOverview.mockImplementation((...args: unknown[]) => {
+      if (args[6] === true) return Promise.resolve(newer)
+      return ++leanCalls === 1 ? Promise.resolve(overviewPayload()) : new Promise(() => {})
+    })
+    render(<App />)
+    await settle()
+    expect(screen.getAllByText(/12\.34/).length).toBeGreaterThan(0)
+
+    fireEvent.keyDown(document, { key: '3', metaKey: true })
+    await settle()
+    expect(screen.getByRole('link', { name: 'o/r#1' })).toBeInTheDocument()
+
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    expect(screen.getAllByText(/99\.99/).length).toBeGreaterThan(0)
+    const lean = readPolledMemo<MenubarPayload>(overviewMemoKey('all', '30days', null, null, 'local', new Date()))
+    expect(lean?.current.cost).toBe(99.99)
+    expect(lean?.current.pullRequests).toBeUndefined()
   })
 })

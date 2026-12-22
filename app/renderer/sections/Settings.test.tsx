@@ -613,7 +613,7 @@ describe('Settings', () => {
 
   it('toggles the Cursor sync config key and shows the last sync under it', async () => {
     mocks.getOverview.mockResolvedValue({
-      current: { providers: { cursor: 3.5 }, providerDetails: [{ id: 'cursor', label: 'Cursor', cost: 3.5 }] },
+      current: { providers: { 'grok build': 3.5 }, providerDetails: [{ id: 'grok', label: 'Grok Build', cost: 3.5 }] },
       cursorSync: { enabled: true, state: 'no-login', lastSuccessAt: null, errorCode: 'login', error: 'Cursor login expired, open Cursor to sign in again' },
     } as unknown as MenubarPayload)
     mocks.getCursorSync.mockResolvedValue(true)
@@ -637,7 +637,7 @@ describe('Settings', () => {
 
   it('shows the env override and disables the Cursor sync switch', async () => {
     mocks.getOverview.mockResolvedValue({
-      current: { providers: { cursor: 3.5 }, providerDetails: [{ id: 'cursor', label: 'Cursor', cost: 3.5 }] },
+      current: { providers: { 'grok build': 3.5 }, providerDetails: [{ id: 'grok', label: 'Grok Build', cost: 3.5 }] },
       cursorSync: { enabled: false, state: 'off', lastSuccessAt: null },
     } as unknown as MenubarPayload)
     mocks.getCursorSync.mockResolvedValue(true)
@@ -661,6 +661,7 @@ describe('Settings', () => {
         ],
       },
     } as unknown as MenubarPayload)
+    mocks.getCursorSync.mockResolvedValue(true)
     const user = userEvent.setup()
     const { container } = render(<Settings period="week" />)
     await user.click(screen.getByRole('button', { name: 'Providers' }))

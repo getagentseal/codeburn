@@ -771,6 +771,29 @@ describe.skipIf(skipReason !== null)('cursor real context tokens (#575)', () => 
     expect(sqlLog).toEqual([])
   })
 
+  it('re-reads an unchanged DB once when v9 results hold shell commands split the old way, leaving calls, tokens and cost as they were', async () => {
+    const composerId = '55550000-1111-2222-3333-444455556666'
+    const dbPath = buildDb((db) => {
+      insertBubble(db, { composerId, bubbleUuid: 'b1', type: 1, text: 'do stuff', requestId: 'req-nl' })
+      insertBubble(db, { composerId, bubbleUuid: 'b2', type: 2, text: 'done', model: 'gpt-5', inputTokens: 120, outputTokens: 80 })
+      insertAgentKv(db, { blobId: 'akv-1', role: 'user', content: 'do stuff', requestId: 'req-nl' })
+      insertAgentKv(db, { blobId: 'akv-2', role: 'assistant', content: [{ type: 'tool-call', toolName: 'Shell', args: { command: 'npm test\ngit status' } }] })
+    })
+    const fresh = await collectCalls(createCursorProvider(dbPath), dbPath)
+    expect(fresh.flatMap(c => c.bashCommands)).toEqual(['npm', 'git'])
+
+    rmSync(join(getCodeburnCacheDir(), cursorCacheFileName()))
+    const fp = statSync(dbPath)
+    const stale = fresh.map(c => ({ ...c, bashCommands: c.bashCommands.length ? ['npm'] : [] }))
+    writeFileSync(join(getCodeburnCacheDir(), 'cursor-results.v9.json'), JSON.stringify({
+      version: 9, dbPath: resolve(dbPath), dbMtimeMs: fp.mtimeMs, dbSizeBytes: fp.size, lookbackFloor: '1970-01-01T00:00:00.000Z', calls: stale,
+    }))
+
+    const reread = await collectCalls(createCursorProvider(dbPath), dbPath)
+    expect(reread.flatMap(c => c.bashCommands)).toEqual(['npm', 'git'])
+    expect(reread.map(({ bashCommands: _, ...rest }) => rest)).toEqual(fresh.map(({ bashCommands: _, ...rest }) => rest))
+  })
+
   it('bills an agent-only stream past the lookup cap on the next parse of an unchanged DB', async () => {
     const dbPath = buildDb((db) => {
       insertAgentKvStreams(db, 'req-unbilled', 9000)

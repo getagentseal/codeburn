@@ -1,13 +1,16 @@
 import { readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
 import { existsSync, readFileSync, unlinkSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
-import { basename, dirname, join } from 'path'
+import { basename, dirname, join, relative } from 'path'
 import { StringDecoder } from 'string_decoder'
 
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
+import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
+import { readersOf } from './tools.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
+import { grokHelperUpdates } from './providers/grok-session-dir.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
@@ -109,6 +112,10 @@ export type CachedCall = {
   // would. Absent means the provider stated no fact; a value outside the two
   // modes fails validation rather than being coerced into one.
   billing?: BillingMode
+  // Reasoning effort the provider recorded for this call (see
+  // ParsedProviderCall.effort). Persisted so a warm read shows the same
+  // label a cold parse would; omitted when unrecorded.
+  effort?: string
 }
 
 export type CachedTurn = {
@@ -137,13 +144,12 @@ export type FileFingerprint = {
   sizeBytes: number
 }
 
-// Tracks a fork's parent session file across cache hits so deleting, editing,
-// or newly creating the parent invalidates the fork's cached entry.
-export type CachedParentDependency = {
-  path?: string
-  fingerprint?: FileFingerprint
-  parentSession?: string
-  sessionsDir?: string
+/** Cache identity for a source whose provider supplies its own row-level
+ *  version instead of a physical file's stat (many sessions in one SQLite
+ *  store). `mtimeMs` is the row's own timestamp, so the date floor and the
+ *  first-paint deferral judge the session, not the store that holds it. */
+export function fingerprintFromSourceVersion(version: number): FileFingerprint {
+  return { dev: 0, ino: version, mtimeMs: version, sizeBytes: 0 }
 }
 
 export type CachedFile = {
@@ -183,9 +189,6 @@ export type CachedFile = {
   title?: string
   prLinks?: string[]
   isSidechain?: boolean
-  // Pi/OMP forks: parent session dependency tracked so warm cache invalidates
-  // when the parent file is created, modified, or deleted.
-  parentDependency?: CachedParentDependency
   // Subagent-attribution linkage (Claude only). On a SIDECHAIN file,
   // `parentSessionId` is the spawning session's id (the transcript's internal
   // `sessionId`). On a PARENT file, `agentSpawnLinks` maps each spawned subagent
@@ -366,7 +369,7 @@ export const PROVIDER_ENV_VARS: Record<string, string[]> = {
   grokbot: ['CODEBURN_GROKBOT_DIR', 'APPDATA'],
   crush: ['XDG_DATA_HOME', 'CRUSH_GLOBAL_DATA', 'LOCALAPPDATA'],
   warp: ['WARP_DB_PATH', 'XDG_STATE_HOME', 'LOCALAPPDATA'],
-  antigravity: ['CODEBURN_CACHE_DIR'],
+  antigravity: ['APPDATA', 'CODEBURN_CACHE_DIR'],
   'kilo-code': ['XDG_DATA_HOME'],
   kimi: ['KIMI_SHARE_DIR', 'KIMI_MODEL_NAME'],
   kiro: ['KIRO_HOME'],
@@ -376,6 +379,7 @@ export const PROVIDER_ENV_VARS: Record<string, string[]> = {
   'ibm-bob': ['XDG_CONFIG_HOME', 'APPDATA'],
   quickdesk: ['QUICKWORK_HOME'],
   kimicode: ['KIMI_CODE_HOME'],
+  pi: ['PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR'],
   zerostack: ['ZS_DATA_DIR', 'XDG_DATA_HOME'],
   // The gateway credential is a deliberate user override and MUST move the
   // fingerprint: a read-only refresh (the refresh-lock fallback) serves the
@@ -394,8 +398,11 @@ export const DURABLE_PROVIDER_NAMES: ReadonlySet<string> = new Set(['copilot'])
 // cached entries no report shows. hermes seeds its ledger cursors from every
 // cached call, quickdesk has durable sources before its section is stamped
 // durable, and antigravity, devin and gemini decide a re-parse from the cached
-// entry itself (cachedFileNeedsProviderReparse in parser.ts).
-const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini'])
+// entry itself (cachedFileNeedsProviderReparse in parser.ts). opencode and
+// kilo-code decide whether a repeated turn hides the session totals from the
+// usage of the copy already cached, which a stub's bare keys do not carry. grok
+// drops a log's copy of a turn by the time its usage record began.
+const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini', 'opencode', 'kilo-code', 'grok'])
 
 // Estimated-cost surfacing (#639): providers that set `costIsEstimated` carry a
 // `-est-cost` suffix (or a new entry) so their already-cached sessions reparse
@@ -437,7 +444,13 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // result-flags-edit-paths-v1: an error or interrupt result written after its call
   // was cached, and the commit ids of a result line over 32 KB, reach their call;
   // MultiEdit and notebook edits keep their file path.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1',
+  // recorded-effort-v1: the reasoning effort recorded on each assistant entry
+  // (perTurnEffort override, else effort) rides on the call as display
+  // metadata. Cached calls hold no effort, so they must re-parse to gain it.
+  // background-calls-v1: usage in Claude Code's saved running total that no
+  // transcript row records becomes calls of its own.
+  // empty-copy-v1: a copy of a message written without its usage is dropped.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -504,8 +517,13 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cumulative-restart-v1: a cumulative-only total below the previous one is a
   // counter restart and an omitted field is unchanged, so cached negative or
   // overcounted token deltas re-parse.
+  // recorded-effort-v1: the effort recorded on each turn_context rides on the
+  // calls that turn produced, bound by turn_id. Cached calls hold no effort,
+  // so they must re-parse to gain it.
   // Compose every suffix so cached sessions receive all accounting fixes.
-  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1',
+  // recorded-effort-v2: an oversized turn_context reads its payload-level effort,
+  // not a missing one or a nested object's; v1 calls can hold the wrong level.
+  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1-recorded-effort-v2',
   // reported-cost-v1: cached Crush calls stored costUSD: undefined and must
   // re-parse to keep the recorded session cost.
   crush: 'reported-cost-v1',
@@ -518,7 +536,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // the whole agent stream.
   // cap-resume-v1: agent-stream ids past the lookup cap were never billed on
   // an unchanged DB.
-  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1',
+  // agent-host-v1: chats made in the renamed desktop app, from its agent host's store.
+  // tool-details-v1: files, commands, helper types and failed tools of older chats.
+  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1-agent-host-v1-tool-details-v1',
   // full-turn-accounting: every assistant message counts as a turn
   // (previously only the first after each user message survived), tool_use
   // inputs join the output text, and input tokens use the full user text
@@ -531,7 +551,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // the session's last write.
   // ide-composer-skip-v1: transcripts of Cursor IDE chats are not read; the
   // cursor provider counts those chats.
-  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1',
+  // tool-details-v1: shared tool names, shell commands, files, helper types and failed tools.
+  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1-tool-details-v1',
   // source-provenance-v1 (#944): CLI sessions were misread as VS Code
   // transcripts (both carry producer 'copilot-agent'), skipping the shutdown
   // input/cache rollup; this bump re-parses them so the missing tokens land.
@@ -602,13 +623,20 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // reasoning per record, and label mixed sessions estimated.
   // unified-log-v1: per-request usage from logs/unified.jsonl replaces the
   // session-dir rollup for every session the log holds.
-  grok: 'authoritative-usage-v4-unified-log-v1-multiline-bash-v1',
+  // agent-host-usage-v1: per-turn usage from agent-host/sessions/<uuid>/usage.json
+  // replaces both for every session that has one, one call per model call.
+  // session-dir-v1: a session dir gives each turn its prompt, tools and recorded
+  // cost, its own requests from the log, and no copy of a fork's or helper's usage.
+  grok: 'authoritative-usage-v4-unified-log-v1-agent-host-usage-v1-multiline-bash-v1-session-dir-v1',
   // Estimated from message text: Grok Bot's local mirror records no tokens.
   // import-guess-est-v1: synced Grok Bot rows with no dollar amount are estimated.
   grokbot: 'estimated-usage-v1-import-guess-est-v1',
   // sqlite-utc-timestamp-v1: zoneless SQLite timestamps are UTC, so cached
   // sessions stamped as local time re-parse.
-  goose: 'sqlite-utc-timestamp-v1-multiline-bash-v1',
+  // usage-ledger-v1: schema-15+ databases yield one call per usage_ledger
+  // row (per-call dates, cache tokens) instead of one lump
+  // from the session accumulators, so cached lumps must re-parse.
+  goose: 'sqlite-utc-timestamp-v1-multiline-bash-v1-usage-ledger-v1',
   // v0-v4 generations, embedded attempt streams, retry accounting, and the
   // version-specific inherited-prefix rules all change cached DSH calls.
   dsh: 'session-formats-v0-v4-attempts-v6-multiline-bash-v1',
@@ -677,7 +705,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // costUSD: undefined, so they must re-parse once.
   // fork-dedup-v1 (#1986): a fork no longer counts the history it copied from
   // its parent, so cached forks hold calls that must leave.
-  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1',
+  // usage-entry-v1 (#1987): counts Pi's cache warming (`usage` entries), so
+  // cached sessions must re-parse to gain it.
+  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1-usage-entry-v1',
   // project-group-by-abs-v1: shared Pi/OMP serve grouping uses abs identity.
   // model-usage-v1: counts OMP side calls (`model_usage` entries: find, judge,
   // cache warming), so cached sessions must re-parse to gain them.
@@ -703,11 +733,17 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cannot price rides on the cached call as `fallbackCostUSD`, the session-level
   // rollup uses the bare model id, and `google-vertex`/`google-vertex-anthropic`
   // ride as the `vertex` route. Cached calls hold none of these.
+  // part-totals-v1: turns that hold parts but no usage no longer hide the
+  // session's own token totals, so cached parses that dropped them re-parse.
+  // seen-usage-v1: a turn another source already counted blocks the session
+  // totals only when the copy counted there recorded usage.
+  // rollup-not-a-call-v1: session totals beside calls the session already has
+  // are supplementary accounting, not a request.
   // cached-prompt-v1: promptTokenCount includes the cached tokens, which
   // were billed again as fresh input.
   // output-thoughts-v1: thoughts already inside candidates are not added again.
   qwen: 'cached-prompt-v1-output-thoughts-v1-multiline-bash-v1',
-  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1',
+  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1',
   // snapshot-db-v1: sessions.db estimates are replaced on re-parse, so an
   // estimate superseded by metrics no longer stays cached beside them.
   quickdesk: 'emf-sqlite-v2-est-cost-snapshot-db-v1',
@@ -723,13 +759,18 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // on that folder instead of a path decoded from the wd_ directory name.
   // tool-sequence-v1: calls carry each tool call's path and shell command, so
   // optimize sees commits/PRs and retries per file. Costs are unchanged.
-  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-multiline-bash-v1',
+  // usage-record-model-v1: a usage.record's own `kimi-code/<id>` alias names
+  // the call when the wire holds no llm.request for it, so those calls carry a
+  // priced model instead of `kimicode-unknown`.
+  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-usage-record-model-v1-multiline-bash-v1',
   // subagent-session-id-v1: subagent wire logs take `<session>/<subagent>` as
   // their session id, so cached subagents merged across sessions re-parse.
   kimi: 'subagent-session-id-v1-multiline-bash-v1',
   // archived-subtree-v1: KiloCode shares the SQLite parser and the same schema.
   // billing-routes-v2: its warm cache must move with both shared route fields.
-  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-reported-cost-v1-multiline-bash-v1',
+  // part-totals-v1, seen-usage-v1, rollup-not-a-call-v1: same shared parser
+  // changes as opencode.
+  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-reported-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1',
   // billing-cost-v1: Warp's own billing record (total_provider_cost_in_cents,
   // total_charged_usage, credits_spent) now rides on each call as
   // `costFromBilling` and is preserved by providerCallToCachedCall. Entries
@@ -985,6 +1026,11 @@ type CacheState = {
   /** Every cached file with a call in this range is held in full; null when
    *  nothing was stubbed. */
   covered: { startMs: number; endMs: number } | null
+  /** provider -> path -> why: entries dropped since the last save, kept by the
+   *  next save from the piece that still holds them. A replaced entry (its
+   *  source re-read in full) is kept only when the re-read lost a call it held;
+   *  `prior` is the entry as loaded, when it was in memory. */
+  evicted: Map<string, Map<string, { reason: string; replaced?: { prior: CachedFile | undefined } }>>
 }
 const cacheStates = new WeakMap<SessionCache, CacheState>()
 
@@ -1004,6 +1050,7 @@ function stateOf(cache: SessionCache): CacheState {
       hidden: new Map(),
       seq: new WeakMap(),
       covered: null,
+      evicted: new Map(),
     }
     cacheStates.set(cache, state)
   }
@@ -1022,6 +1069,29 @@ function markPathDirty(state: CacheState, provider: string, path: string): void 
  *  file (a write, a delete or a re-parse); omitting it dirties every file. */
 export function markCacheDirty(cache: SessionCache, provider: string, filePath?: string): void {
   markPathDirty(stateOf(cache), provider, filePath ?? ALL_PATHS)
+}
+
+/** Record that `path` leaves `provider`'s cache for good (its source is gone),
+ *  so the next save keeps its stored copy in the history rescue area. */
+export function noteCacheEviction(cache: SessionCache, provider: string, path: string, reason: string): void {
+  notePath(cache, provider, path, { reason })
+}
+
+/** Record that `path` is about to be re-read in full, replacing its entry
+ *  (`prior`, when held in memory). The next save keeps the stored copy when the
+ *  new entry lacks a call the old one held: the source shrank, was emptied or
+ *  was replaced. Comparing keys needs no read unless `prior` was not loaded. */
+export function noteCacheReplacement(cache: SessionCache, provider: string, path: string, prior: CachedFile | undefined): void {
+  const held = stateOf(cache).evicted.get(provider)?.get(path)
+  if (held?.replaced) return
+  notePath(cache, provider, path, { reason: 'source-replaced', replaced: { prior } })
+}
+
+function notePath(cache: SessionCache, provider: string, path: string, note: { reason: string; replaced?: { prior: CachedFile | undefined } }): void {
+  const evicted = stateOf(cache).evicted
+  let paths = evicted.get(provider)
+  if (!paths) { paths = new Map(); evicted.set(provider, paths) }
+  paths.set(path, note)
 }
 
 /** True when any provider section changed since the last save. */
@@ -1234,7 +1304,7 @@ export function isCacheComplete(cache: SessionCache, providerFilter?: string, si
     const from = section?.completeFrom
     return from === undefined || (sinceMs !== undefined && sinceMs >= from)
   }
-  if (providerFilter && providerFilter !== 'all') return sectionComplete(providerFilter)
+  if (providerFilter && providerFilter !== 'all') return readersOf(providerFilter).every(sectionComplete)
   return cache.complete === true && Object.keys(cache.providers).every(sectionComplete)
 }
 
@@ -1307,16 +1377,6 @@ function isOptionalStringRecord(v: unknown): boolean {
 // Validates the optional SessionLineage payload. Only `provider-recorded`
 // is accepted; a stray role/evidence value (e.g. an inferred-link stub the
 // brief forbids) must fail the shard validation rather than silently leak.
-function isOptionalParentDependency(v: unknown): boolean {
-  if (v === undefined) return true
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return false
-  const o = v as Record<string, unknown>
-  return isOptionalString(o['path'])
-    && (o['fingerprint'] === undefined || validateFingerprint(o['fingerprint']))
-    && isOptionalString(o['parentSession'])
-    && isOptionalString(o['sessionsDir'])
-}
-
 function isOptionalLineage(v: unknown): boolean {
   if (v === undefined) return true
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false
@@ -1413,6 +1473,7 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalString(o['route'])
     && isOptionalString(o['costRung'])
     && (o['billing'] === undefined || parseBillingMode(o['billing'] as string) !== undefined)
+    && isOptionalString(o['effort'])
     && validateUsage(o['usage'])
 }
 
@@ -1451,7 +1512,6 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalStringRecord(o['agentSpawnLinks'])
     && (o['ambiguousSpawnAgentIds'] === undefined || isStringArray(o['ambiguousSpawnAgentIds']))
     && isOptionalLineage(o['lineage'])
-    && isOptionalParentDependency(o['parentDependency'])
     && isOptionalString(o['retainedSince'])
     && isOptionalBool(o['durable'])
     && Array.isArray(o['turns'])
@@ -2007,7 +2067,7 @@ export async function loadShardMemoized(dir: string, name: string): Promise<Reco
 /// `only` loads that one provider's section, for a read that never saves; such
 /// a partial view is not memoized, and a cache not in the current layout reads
 /// as empty instead of being migrated.
-export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?: string): Promise<SessionCache> {
+export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?: string, retries = 2): Promise<SessionCache> {
   if (process.env['CODEBURN_CACHE_SCOPE'] === 'all') scope = undefined
   const dir = sessionCacheDir()
   let envelope = await readEnvelope(dir)
@@ -2021,7 +2081,11 @@ export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?
   const scopeKey = scope ? `${scope.fromMonth}..${scope.toMonth}` : 'all'
   if (!only && cacheMemo && cacheMemo.dir === dir && cacheMemo.nonce === envelope.nonce
     && (cacheMemo.scope === 'all' || cacheMemo.scope === scopeKey)) {
+    const state = stateOf(cacheMemo.cache)
+    // Unsaved changes live only in this object, so it is not swapped for a fresh read.
+    const unsaved = state.dirtyPaths.size > 0
     if (scope) await coverRange(cacheMemo.cache, scope.startMs ?? -Infinity, scope.endMs ?? Infinity)
+    if (retries > 0 && !unsaved && await supersededMidLoad(state)) return loadCache(scope, dropStale, only, retries - 1)
     return cacheMemo.cache
   }
   // Released before the new view is read, so the two are never held at once.
@@ -2070,9 +2134,19 @@ export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?
     reads.push(loadProvider(state, provider, section, meta.index, full ? null : scope!, stubbed ? ranged : null, dropStale && stale && !durable))
   }
   await Promise.all(reads)
+  // Returned, not awaited: this partial view is freed before the next is read.
+  if (retries > 0 && await supersededMidLoad(state)) return loadCache(scope, dropStale, only, retries - 1)
   state.scope = scopeKey
   if (!only) cacheMemo = { dir, nonce: envelope.nonce, scope: scopeKey, cache }
   return cache
+}
+
+// A publish that lands mid-load unlinks files the envelope read first still
+// names, so what they held reads as absent. The new envelope has it.
+async function supersededMidLoad(state: CacheState): Promise<boolean> {
+  if (state.dirtyPaths.size === 0) return false
+  const live = await readEnvelope(state.dir)
+  return live !== null && live.nonce !== state.nonce
 }
 
 // The months of `rows` a query over `scope` reports on: a v9 shard's span was
@@ -2291,7 +2365,7 @@ async function migrateMonthShardCache(dir: string): Promise<boolean> {
     for (const name of written) await retryCacheFileMutation(() => unlink(join(dir, name)))
     return false
   }
-  await retryCacheFileMutation(() => rm(v9, { recursive: true, force: true }))
+  await retireOldLayout(v9, 9, () => rm(v9, { recursive: true, force: true }))
   return true
 }
 
@@ -2316,7 +2390,7 @@ async function migrateProviderShardCache(): Promise<SessionCache | null> {
       if (validateProviderSection(parsed)) cache.providers[provider] = parsed
     } catch { /* one unreadable v8 shard costs that provider, as it already did */ }
   }))
-  return publishRelaidCache(cache, () => rm(dir, { recursive: true, force: true }))
+  return publishRelaidCache(cache, () => retireOldLayout(dir, 8, () => rm(dir, { recursive: true, force: true })))
 }
 
 // One-time, lossless re-layout of the v7 single-file cache. v7 never wrote a
@@ -2332,8 +2406,14 @@ async function migrateSingleFileCache(): Promise<SessionCache | null> {
   if (!validateCache(parsed, 7)) return null
   return publishRelaidCache(
     { version: CACHE_VERSION, providers: parsed.providers, complete: parsed.complete === true },
-    () => unlink(v7Path),
+    () => retireOldLayout(v7Path, 7, () => unlink(v7Path)),
   )
+}
+
+// A superseded layout can hold entries the re-layout did not carry (one that
+// failed validation), so it moves to the rescue area instead of being deleted.
+function retireOldLayout(path: string, version: number, remove: () => Promise<unknown>): Promise<void> {
+  return rescueFiles(getCodeburnCacheDir(), [path], { family: 'session-cache', version, reason: 'superseded' }, () => retryCacheFileMutation(async () => { await remove() }))
 }
 
 // Every section is marked dirty so the save writes every piece; the old layout
@@ -2465,7 +2545,7 @@ function nextOrder(base: Map<string, IndexRow>, rows: Map<string, IndexRow>, loa
 // piece, the rest come from memory. A piece whose lines all come out the same
 // keeps its published name (#1032). Returns each written row's byte span; a
 // row the published piece no longer holds has none.
-async function writePiece(dir: string, provider: string, day: string, from: string | undefined, rows: Array<[string, IndexRow]>, files: Record<string, CachedFile>, fromMemory: Map<string, IndexRow>, written: string[]): Promise<{ name: string; spans: Map<string, [number, number]> }> {
+async function writePiece(dir: string, provider: string, day: string, from: string | undefined, rows: Array<[string, IndexRow]>, files: Record<string, CachedFile>, fromMemory: Map<string, IndexRow>, written: string[], capture?: Map<string, string | undefined>): Promise<{ name: string; spans: Map<string, [number, number]> }> {
   const copied = new Map<string, IndexRow>()
   const pending = new Map<string, CachedFile>()
   for (const [path, row] of rows) {
@@ -2480,6 +2560,7 @@ async function writePiece(dir: string, provider: string, day: string, from: stri
     if (from) {
       try {
         for await (const line of shardLines(join(dir, from))) {
+          if (capture?.has(line.key)) capture.set(line.key, line.value)
           const file = pending.get(line.key)
           const row = copied.get(line.key)
           if (file) {
@@ -2528,7 +2609,7 @@ type ProviderSave = ProviderBase & { retire: string[]; lost: Set<string> }
 
 // One provider's part of a save: rows changed in memory (dirty paths) over the
 // rows of `base`, the pieces those changes touch rewritten, the rest kept.
-async function saveProvider(dir: string, state: CacheState, cache: SessionCache, provider: string, section: ProviderSection, base: ProviderBase, reset: boolean, written: string[]): Promise<ProviderSave> {
+async function saveProvider(dir: string, state: CacheState, cache: SessionCache, provider: string, section: ProviderSection, base: ProviderBase, reset: boolean, written: string[], capture?: Map<string, string | undefined>): Promise<ProviderSave> {
   const dirty = state.dirtyPaths.get(provider)
   const all = dirty?.has(ALL_PATHS) === true
   const isDirty = (path: string): boolean => all || dirty?.has(path) === true
@@ -2565,7 +2646,7 @@ async function saveProvider(dir: string, state: CacheState, cache: SessionCache,
   for (const [day, dayRows] of byDay) {
     const from = priorPieces[day]
     if (from && !touched.has(day)) { pieces[day] = from; continue }
-    const piece = await writePiece(dir, provider, day, from, dayRows, section.files, fromMemory, written)
+    const piece = await writePiece(dir, provider, day, from, dayRows, section.files, fromMemory, written, capture)
     pieces[day] = piece.name
     if (from && piece.name !== from) retire.push(from)
     for (const [path] of dayRows) {
@@ -2599,6 +2680,96 @@ async function saveProvider(dir: string, state: CacheState, cache: SessionCache,
   return { index, pieces, rows: finalRows, hash, retire, lost }
 }
 
+// The entries a save must keep, by provider: every one noted as evicted that
+// is still gone, and every replaced one whose re-read does not carry on from
+// it. Decided from memory where the old entry was loaded; otherwise its stored
+// text decides, so it is wanted too. The save fills in each stored text as it
+// streams the pieces it rewrites anyway, so keeping them costs no extra read.
+function textsToKeep(state: CacheState, cache: SessionCache): Map<string, Map<string, string | undefined>> {
+  const out = new Map<string, Map<string, string | undefined>>()
+  for (const [provider, paths] of state.evicted) {
+    const stubs = stubsOf(state, cache, provider)
+    const wanted = new Map<string, string | undefined>()
+    for (const [path, { replaced }] of paths) {
+      const current = cache.providers[provider]?.files[path]
+      if (replaced ? replaced.prior && entryContinues(provider, replaced.prior, current) : current || stubs?.has(path)) continue
+      wanted.set(path, undefined)
+    }
+    if (wanted.size > 0) out.set(provider, wanted)
+  }
+  return out
+}
+
+// Kept before the envelope that drops them is published. A text the save did
+// not stream (its piece was retired whole, or the section was reset) is read
+// from the piece the base names, one open per piece. An entry the base does not
+// hold (another process already dropped it, or it was never saved) has
+// nothing to keep.
+async function rescueEvicted(dir: string, cache: SessionCache, bases: Map<string, ProviderBase>, captures: Map<string, Map<string, string | undefined>>): Promise<void> {
+  const entries: EvictedEntry[] = []
+  for (const [provider, wanted] of captures) {
+    const base = bases.get(provider)
+    const state = stateOf(cache)
+    const unread = new Map<string, Array<[string, IndexRow]>>()
+    for (const [path, text] of wanted) {
+      const row = base?.rows.get(path)
+      const piece = row && base!.pieces[row.day]
+      if (text === undefined && row && piece) pushTo(unread, piece, [path, row])
+    }
+    for (const [piece, rows] of unread) for (const [path, text] of await readMemberTexts(join(dir, piece), rows)) wanted.set(path, text)
+    for (const [path, text] of wanted) {
+      if (!base?.rows.has(path)) continue
+      const note = state.evicted.get(provider)?.get(path)
+      if (note?.replaced && !note.replaced.prior && text !== undefined) {
+        try {
+          if (entryContinues(provider, JSON.parse(text) as CachedFile, cache.providers[provider]?.files[path])) continue
+        } catch { /* unreadable as an entry: kept as stored */ }
+      }
+      entries.push({ tool: provider, family: 'session-cache', version: CACHE_VERSION, path, reason: note?.reason ?? 'source-gone', read: () => { if (text === undefined) throw new Error('stored entry unreadable'); return text } })
+    }
+  }
+  if (entries.length > 0) await rescueEntries(dirname(dir), entries)
+}
+
+async function readMemberTexts(piece: string, rows: Array<[string, IndexRow]>): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  try {
+    const handle = await open(piece, 'r')
+    try {
+      for (const [path, row] of rows) {
+        const buf = Buffer.alloc(row.length)
+        const { bytesRead } = await handle.read(buf, 0, row.length, row.offset)
+        const split = bytesRead === row.length ? splitMemberLine(buf.toString('utf-8')) : null
+        if (split && split[0] === path) out.set(path, split[1])
+      }
+    } finally {
+      await handle.close()
+    }
+  } catch { /* unreadable: each wanted entry is counted as a failed rescue */ }
+  return out
+}
+
+function entryView(file: CachedFile | undefined): ConversationView {
+  const turns = file?.turns ?? []
+  return {
+    calls: turns.flatMap(turn => turn.calls.map(c => ({
+      key: c.deduplicationKey,
+      model: c.model,
+      timestamp: c.timestamp,
+      tokens: [c.usage.inputTokens, c.usage.outputTokens, c.usage.cacheCreationInputTokens, c.usage.cacheReadInputTokens, c.usage.cachedInputTokens, c.usage.reasoningTokens, c.usage.webSearchRequests, c.usage.cacheCreationOneHourTokens],
+    }))),
+    starts: turns,
+  }
+}
+
+function entryContinues(provider: string, before: CachedFile, after: CachedFile | undefined): boolean {
+  try {
+    return continues(provider, entryView(before), entryView(after))
+  } catch {
+    return false
+  }
+}
+
 export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Promise<boolean>): Promise<boolean> {
   const dir = sessionCacheDir()
   if (!existsSync(dir)) await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -2613,6 +2784,8 @@ export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Pr
       const live = await readEnvelope(dir)
       const rebased = live !== null && live.nonce !== state.nonce
       const saves = new Map<string, ProviderSave>()
+      const bases = new Map<string, ProviderBase>()
+      const captures = textsToKeep(state, cache)
       for (const [provider, section] of Object.entries(cache.providers)) {
         const base = rebased
           ? await readIndex(dir, live!.providers[provider]?.index) ?? emptyBase()
@@ -2621,8 +2794,10 @@ export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Pr
         // A fingerprint change discards the section outright (see
         // getOrCreateProviderSection), so nothing is carried from the base.
         const reset = baseFingerprint !== undefined && baseFingerprint !== section.envFingerprint
-        saves.set(provider, await saveProvider(dir, state, cache, provider, section, base, reset, written))
+        saves.set(provider, await saveProvider(dir, state, cache, provider, section, base, reset, written, captures.get(provider)))
+        bases.set(provider, base)
       }
+      await rescueEvicted(dir, cache, bases, captures)
 
       // One optimistic retry when a publish landed while this one was being
       // built: redone from that publish. The remaining window is the envelope
@@ -2667,14 +2842,18 @@ export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Pr
       // by cleanupOrphanedTempFiles.
       const retired = new Set<string>()
       for (const save of saves.values()) for (const name of save.retire) retired.add(name)
+      // A provider no longer saved (a retired one) takes its cached sessions
+      // with it, so its files move to the rescue area rather than being deleted.
+      const dropped: string[] = []
       for (const [provider, base] of state.base) {
         if (saves.has(provider)) continue
-        if (base.index) retired.add(base.index)
-        for (const name of Object.values(base.pieces)) retired.add(name)
+        if (base.index) dropped.push(base.index)
+        for (const name of Object.values(base.pieces)) dropped.push(name, keysFileName(name))
       }
 
       state.dirty = false
       state.dirtyPaths.clear()
+      state.evicted.clear()
       state.base.clear()
       state.fingerprints.clear()
       state.nonce = envelope.nonce
@@ -2703,6 +2882,7 @@ export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Pr
         await retryCacheFileMutation(() => unlink(join(dir, name)))
         if (!name.startsWith('index.')) await retryCacheFileMutation(() => unlink(join(dir, keysFileName(name))))
       }
+      await rescueFiles(dirname(dir), dropped.map(name => join(dir, name)), { family: 'session-cache', version: CACHE_VERSION, reason: 'provider-retired' }, path => retryCacheFileMutation(() => unlink(path)))
       return true
     } catch (err) {
       for (const name of written) await retryCacheFileMutation(() => unlink(join(dir, name)))
@@ -2772,6 +2952,20 @@ async function fingerprintSqliteFile(dbPath: string): Promise<FileFingerprint | 
   }
 }
 
+// The identity of a file read together with others in its folder, any of which
+// can change alone. A missing one hashes as undefined.
+async function withSiblings(filePath: string, own: { dev: number; ino: number; mtimeMs: number; size: number }, names: string[]): Promise<FileFingerprint> {
+  const siblings = await Promise.all(names.map(name => stat(join(dirname(filePath), name)).catch(() => null)))
+  const hash = createHash('sha256').update(`${own.ino}:${own.mtimeMs}:${own.size}`)
+  for (const sibling of siblings) hash.update(`\0${sibling?.ino}:${sibling?.mtimeMs}:${sibling?.size}`)
+  return {
+    dev: own.dev,
+    ino: parseInt(hash.digest('hex').slice(0, 12), 16),
+    mtimeMs: Math.max(own.mtimeMs, ...siblings.map(sibling => sibling?.mtimeMs ?? 0)),
+    sizeBytes: own.size + siblings.reduce((sum, sibling) => sum + (sibling?.size ?? 0), 0),
+  }
+}
+
 let fingerprintCalls = 0
 export function fingerprintFileCount(): number {
   return fingerprintCalls
@@ -2806,16 +3000,17 @@ export async function fingerprintFile(filePath: string): Promise<FileFingerprint
     // Cline-family tasks key on ui_messages.json, but the model and workspace
     // come from api_conversation_history.json, which can appear or change
     // without ui_messages.json moving. A missing sibling hashes as undefined.
-    if (basename(filePath) === 'ui_messages.json') {
-      const sibling = await stat(join(dirname(filePath), 'api_conversation_history.json')).catch(() => null)
-      const hash = createHash('sha256').update(`${s.ino}:${s.mtimeMs}:${s.size}\0${sibling?.ino}:${sibling?.mtimeMs}:${sibling?.size}`)
-      return {
-        dev: s.dev,
-        ino: parseInt(hash.digest('hex').slice(0, 12), 16),
-        mtimeMs: Math.max(s.mtimeMs, sibling?.mtimeMs ?? 0),
-        sizeBytes: s.size + (sibling?.size ?? 0),
-      }
+    if (basename(filePath) === 'ui_messages.json') return withSiblings(filePath, s, ['api_conversation_history.json'])
+    // An agent-host chat: its title and current state are named in meta.json, and
+    // the CLI's usage record takes its tools and prompts from the database.
+    if (basename(filePath) === 'session.sqlite') return withSiblings(filePath, s, ['session.sqlite-wal', 'meta.json'])
+    // A Grok CLI session: its usage record can get a turn the updates never did, its
+    // title comes later than its first turn, and its helpers' usage is taken off its own.
+    if (basename(filePath) === 'updates.jsonl') {
+      const dir = dirname(filePath)
+      return withSiblings(filePath, s, ['usage.json', 'summary.json', ...grokHelperUpdates(dir).map(path => relative(dir, path))])
     }
+    if (basename(filePath) === 'usage.json') return withSiblings(filePath, s, ['session.sqlite', 'session.sqlite-wal', 'meta.json'])
     // A source path that IS a SQLite database (copilot OTel's agent-traces.db)
     // needs the same WAL fold as the virtual-suffix forms below.
     if (SQLITE_DB_PATH.test(filePath)) return fingerprintSqliteFile(filePath)
@@ -2978,12 +3173,15 @@ export async function cleanupOrphanedTempFiles(): Promise<void> {
     // the old layout is a separate, unsynchronised step, so a crash in between
     // leaves 100MB+ of superseded cache behind forever. Age-guarded for the
     // same reason the piece sweep is: an OLD binary may still be writing there.
-    await unlinkIfOlderThan(join(getCodeburnCacheDir(), priorCacheFile(7)), UNREFERENCED_SHARD_MAX_AGE_MS, now)
-    for (const name of [PRIOR_SHARD_DIR_NAME, MONTH_SHARD_DIR_NAME]) {
+    const v7 = join(getCodeburnCacheDir(), priorCacheFile(7))
+    try {
+      if (now - (await stat(v7)).mtimeMs > UNREFERENCED_SHARD_MAX_AGE_MS) await retireOldLayout(v7, 7, () => unlink(v7))
+    } catch {}
+    for (const [name, version] of [[PRIOR_SHARD_DIR_NAME, 8], [MONTH_SHARD_DIR_NAME, 9]] as const) {
       const old = join(getCodeburnCacheDir(), name)
       try {
         const s = await stat(join(old, ENVELOPE_FILE))
-        if (now - s.mtimeMs > UNREFERENCED_SHARD_MAX_AGE_MS) await rm(old, { recursive: true, force: true })
+        if (now - s.mtimeMs > UNREFERENCED_SHARD_MAX_AGE_MS) await retireOldLayout(old, version, () => rm(old, { recursive: true, force: true }))
       } catch {}
     }
   }

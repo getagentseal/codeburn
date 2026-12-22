@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { gitInvocations, gitInvocationsIn, gitSubcommand, type GitInvocation } from '../src/bash-utils.js'
 import { clearSessionCache, parseAllSessions, sessionMemoPublicationCount, setParseReuseValidator } from '../src/parser.js'
-import { antigravityFileUriPath, antigravityLineageForSource, antigravitySideData, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
+import { antigravityCacheFileName, antigravityFileUriPath, clearAntigravityCacheStates, antigravityLineageForSource, antigravitySideData, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
 import type { ParsedProviderCall } from '../src/providers/types.js'
 import { isSqliteAvailable } from '../src/sqlite.js'
 import { BASH_COMMAND_CAP, FILE_PATH_CAP } from '../src/types.js'
@@ -330,6 +330,33 @@ describe('Antigravity tool calls', () => {
       [{ tool: 'Bash', command: 'curl --api-key=secret123 https://example.com' }],
     ])
     expect(call!.bashCommands).toEqual(['git', 'curl', 'git', 'curl'])
+  })
+
+  it('re-reads an unchanged conversation once when v17 results hold shell commands split the old way, leaving calls, tokens and cost as they were', async () => {
+    if (!isSqliteAvailable()) return
+    const dbPath = await makeDb({ gens: [[1, 2]], steps: [shell(1, 'npm test\ngit status'), shell(2, 'ls')] })
+    const parseOnce = async () => {
+      const parser = createAntigravityProvider().createSessionParser({ path: dbPath, project: 'antigravity-cli', provider: 'antigravity' }, new Set())
+      const out: ParsedProviderCall[] = []
+      for await (const call of parser.parse()) out.push(call)
+      await flushAntigravityCache()
+      return out
+    }
+    const fresh = await parseOnce()
+    expect(fresh.flatMap(c => c.bashCommands)).toEqual(['npm', 'git', 'ls'])
+
+    const cacheDir = join(home, 'cache')
+    const file = join(cacheDir, antigravityCacheFileName())
+    const written = JSON.parse(await readFile(file, 'utf-8')) as { cascades: Record<string, { calls: ParsedProviderCall[] }> }
+    for (const entry of Object.values(written.cascades)) entry.calls = entry.calls.map(c => ({ ...c, bashCommands: c.bashCommands.length ? ['npm', 'ls'] : [] }))
+    await rm(file)
+    await writeFile(join(cacheDir, 'antigravity-results.v17.json'), JSON.stringify({ ...written, version: 17 }))
+    clearAntigravityCacheStates()
+    clearSessionCache()
+
+    const reread = await parseOnce()
+    expect(reread.flatMap(c => c.bashCommands)).toEqual(['npm', 'git', 'ls'])
+    expect(reread.map(({ bashCommands: _, ...rest }) => rest)).toEqual(fresh.map(({ bashCommands: _, ...rest }) => rest))
   })
 
   it('caps file paths and working directories like file paths, and commands like a Claude Code command', async () => {

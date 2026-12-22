@@ -210,7 +210,7 @@ export const TIERED_PRICING_PROVIDERS: ReadonlySet<string> = new Set(['codex', '
 // source published replaces its base rate; omitted slots keep the base.
 export function tieredCostsFor(model: string, baseCosts: ModelCosts, promptTokens: number, provider?: string): ModelCosts {
   if (exactPriceOverrideFor(model)) return baseCosts
-  if (resolveCanonicalModelId(model) === 'grok-4.6' && promptTokens >= GROK_4_6_PROMPT_TOKEN_THRESHOLD) {
+  if (resolveCanonicalModelId(settingsIdOf(model)) === 'grok-4.6' && promptTokens >= GROK_4_6_PROMPT_TOKEN_THRESHOLD) {
     return GROK_4_6_HIGH_PROMPT_COSTS
   }
   const tier = provider !== undefined && TIERED_PRICING_PROVIDERS.has(provider)
@@ -266,7 +266,8 @@ let fallbackCosts = bundledFallbackCosts
 
 let pricingCache: Map<string, ModelCosts> = applyBuiltinPriceOverrides(loadSnapshot())
 let sortedPricingKeys: string[] | null = null
-let lowercasePricingIndex: Map<string, ModelCosts> | null = null
+type PriceHit = { costs: ModelCosts, key: string, source: 'override' | 'table' | 'fallback', prefix?: boolean }
+let lowercasePricingIndex: Map<string, PriceHit> | null = null
 
 function getSortedPricingKeys(): string[] {
   if (sortedPricingKeys === null) {
@@ -285,7 +286,7 @@ function getSortedPricingKeys(): string[] {
 // instead of returning null, which suppresses the unknown-model warning and
 // hides real spend. A case-EXACT query still finds the stub via the normal
 // pipeline; only the fuzzy case-insensitive path skips them.
-function getLowercasePricingIndex(): Map<string, ModelCosts> {
+function getLowercasePricingIndex(): Map<string, PriceHit> {
   if (lowercasePricingIndex === null) {
     lowercasePricingIndex = new Map()
     const priced = (c: ModelCosts) => c.inputCostPerToken > 0 || c.outputCostPerToken > 0
@@ -293,10 +294,10 @@ function getLowercasePricingIndex(): Map<string, ModelCosts> {
     // fills names that resolve to nothing through the normal pipeline.
     for (const [key, costs] of pricingCache) {
       const lk = key.toLowerCase()
-      if (priced(costs) && !lowercasePricingIndex.has(lk)) lowercasePricingIndex.set(lk, costs)
+      if (priced(costs) && !lowercasePricingIndex.has(lk)) lowercasePricingIndex.set(lk, { costs, key, source: 'table' })
     }
     for (const [lk, costs] of fallbackCosts) {
-      if (priced(costs) && !lowercasePricingIndex.has(lk)) lowercasePricingIndex.set(lk, costs)
+      if (priced(costs) && !lowercasePricingIndex.has(lk)) lowercasePricingIndex.set(lk, { costs, key: lk, source: 'fallback' })
     }
   }
   return lowercasePricingIndex
@@ -596,6 +597,7 @@ function setPricingCache(pricing: Map<string, ModelCosts>, tiered: Map<string, M
   lowercasePricingIndex = null
   knownNamespaces = null
   shortNameMemo.clear()
+  priceMemo.clear()
 }
 
 export async function loadPricing(): Promise<void> {
@@ -721,8 +723,6 @@ const BUILTIN_ALIASES: Record<string, string> = {
   // so it takes grok-4.6's 200k-prompt tier like the local Cursor rows do.
   'grok-4.6-high':                 'grok-4.6',
   'grok-4.6-high-fast':            'grok-4.6',
-  'cursor-grok-4.6-high':          'grok-4.6',
-  'cursor-grok-4.6-high-fast':     'grok-4.6',
   'GPT-5.3 Codex (low reasoning)': 'gpt-5.3-codex',
   'GPT-5.3 Codex (medium reasoning)': 'gpt-5.3-codex',
   'GPT-5.3 Codex (high reasoning)': 'gpt-5.3-codex',
@@ -758,6 +758,11 @@ const BUILTIN_ALIASES: Record<string, string> = {
   // Kimi Code wires report the bare `k3` id in llm.request.model; without an
   // alias those calls priced at $0 and the provider looked absent in the UI.
   'k3':                            'kimi-k3',
+  // K3.1 Pro is recorded by its bare id too (Kimi Code's `kimi-code/k3.1-pro`
+  // alias leaf, OpenCode's Kimi plan), and the catalog indexes it with the
+  // vendor prefix.
+  'k3.1-pro':                      'kimi-k3.1-pro',
+  'k3.1-pro-highspeed':            'kimi-k3.1-pro-highspeed',
   // Kimi desktop/IDE embedded runtime serves `k3-agent` / `k2d6-agent`.
   'k3-agent':                      'kimi-k3',
   'k2d6-agent':                    'kimi-k2p6',
@@ -809,8 +814,8 @@ const BUILTIN_ALIASES: Record<string, string> = {
   // Cursor house composer models use Cursor-published rates in
   // BUILTIN_PRICE_OVERRIDES; keep them out of this alias map so they do not
   // inherit Claude Sonnet proxy pricing.
-  // Cursor's "fast" routing variant of GPT-5 is the same model behind a
-  // lower-latency endpoint; price as base GPT-5 until LiteLLM tracks it.
+  // Cursor's "fast" routing variant of GPT-5 keeps GPT-5's name; its speed
+  // word prices it at GPT-5's fast rate.
   'gpt-5-fast':                     'gpt-5',
   'gpt-4.1':                        'gpt-4.1',
   'gpt-5.2-low':                    'gpt-5',
@@ -851,6 +856,7 @@ let lowercasePriceOverrideIndex: Map<string, ModelCosts> | null = null
 export function setModelAliases(aliases: Record<string, string>): void {
   userAliases = aliases
   shortNameMemo.clear()
+  priceMemo.clear()
 }
 
 function priceOverrideRatePerToken(usdPerMillion: number | undefined): number | null {
@@ -878,6 +884,7 @@ export function setPriceOverrides(overrides: Record<string, PriceOverrideRates>)
     ))
   }
   userPriceOverrides = next
+  priceMemo.clear()
   userPriceOverridesConfig = nextConfig
   sortedPriceOverrideKeys = null
   lowercasePriceOverrideIndex = null
@@ -953,6 +960,10 @@ export function hasPriceDiscounts(): boolean {
 export function discountFactors(model: string, provider: string | undefined): DiscountFactors {
   const canonicalName = getCanonicalName(model)
   const ids = [model, model.replace(/@.*$/, '').replace(/-\d{8}$/, ''), canonicalName, resolveAlias(canonicalName)]
+  const plain = stripThinkingTag(model)
+  if (plain !== model && !ids.some(id => [id, ...DISCOUNT_KINDS.map(kind => `${id}:${kind}`)].some(scope => Object.hasOwn(userDiscounts, scope)))) {
+    return discountFactors(plain, provider)
+  }
   const factor = (scopes: string[]) => {
     const hit = scopes.find(scope => Object.hasOwn(userDiscounts, scope))
     return hit === undefined ? 1 : 1 - userDiscounts[hit]! / 100
@@ -979,8 +990,9 @@ export function getLocalSavingsBaseline(rawModel: string): string | undefined {
   // exposes the prototype chain (`__proto__` would resolve to Object.prototype).
   // Use Object.hasOwn so a hostile JSONL model name cannot piggyback into
   // Object.prototype either through the alias map or here.
-  if (!Object.hasOwn(userLocalModelSavings, rawModel)) return undefined
-  return userLocalModelSavings[rawModel]
+  if (Object.hasOwn(userLocalModelSavings, rawModel)) return userLocalModelSavings[rawModel]
+  const plain = stripThinkingTag(rawModel)
+  return plain !== rawModel && Object.hasOwn(userLocalModelSavings, plain) ? userLocalModelSavings[plain] : undefined
 }
 
 /// Compute the hypothetical baseline cost for a local call. The baseline
@@ -1123,6 +1135,8 @@ export function isBuiltInFlatRateModel(model: string): boolean {
 
 export function isFlatRateModel(model: string): boolean {
   if (!model) return false
+  const plain = stripThinkingTag(model)
+  if (plain !== model && !isFlatRateRemoved(model) && !isUserFlatRateModel(model)) return isFlatRateModel(plain)
   if (isFlatRateRemoved(model)) return false
   return isUserFlatRateModel(model) || isBuiltInFlatRateModel(model)
 }
@@ -1221,6 +1235,8 @@ function resolveAlias(model: string): string {
   if (Object.hasOwn(BUILTIN_ALIASES, model)) return BUILTIN_ALIASES[model]!
   const lowercase = model.toLowerCase()
   if (lowercase !== model && Object.hasOwn(BUILTIN_ALIASES, lowercase)) return BUILTIN_ALIASES[lowercase]!
+  // Grok as Cursor hosts it, at any version and effort: `cursor-grok-4.7-high`.
+  if (lowercase.startsWith('cursor-grok-')) return resolveAlias(model.slice('cursor-'.length))
   return model
 }
 function getCanonicalName(model: string): string {
@@ -1380,9 +1396,10 @@ const KIMI_CODING_K2_8_FROM = Date.parse('2026-09-11T00:00:00Z')
 /// them still wins, and a missing or unparseable timestamp keeps the forward
 /// default.
 export function pricingModelAt(model: string, timestamp: string | undefined): string {
-  const id = model.toLowerCase()
+  const plain = settingsIdOf(model)
+  const id = plain.toLowerCase()
   if (id !== 'codex-auto-review' && id !== 'kimi-for-coding' && id !== 'kimi-code') return model
-  if (Object.hasOwn(userAliases, model) || userPriceOverrides.has(model)) return model
+  if ([model, plain].some(m => Object.hasOwn(userAliases, m) || userPriceOverrides.has(m))) return model
   const at = Date.parse(timestamp ?? '')
   if (id === 'codex-auto-review') return at < AUTO_REVIEW_LUNA_FROM ? 'gpt-5.4' : model
   if (at < KIMI_CODING_K2_5_FROM) return 'kimi-k2-thinking'
@@ -1394,20 +1411,27 @@ export function pricingModelAt(model: string, timestamp: string | undefined): st
 /// Kimi Code's alias served K2.8 Preview from 11 Sep 2026, priced as K2.7 Code.
 /// A missing or unparseable timestamp gets the forward default, so it counts.
 export function isStandInPricedAt(model: string, timestamp: string | undefined): boolean {
-  const id = model.toLowerCase()
+  const plain = settingsIdOf(model)
+  const id = plain.toLowerCase()
   if (id !== 'kimi-for-coding' && id !== 'kimi-code') return false
-  if (Object.hasOwn(userAliases, model) || userPriceOverrides.has(model)) return false
+  if ([model, plain].some(m => Object.hasOwn(userAliases, m) || userPriceOverrides.has(m))) return false
   const at = Date.parse(timestamp ?? '')
   return !(at < KIMI_CODING_K2_8_FROM)
 }
 
 export function getModelCosts(model: string): ModelCosts | null {
+  return resolvePrice(model)?.costs ?? null
+}
+
+function lookupPrice(model: string): PricedModel | null {
   // Try with provider prefix preserved (azure/gpt-5.4, openrouter/anthropic/claude-opus-4.6)
   const withPrefix = model.replace(/@.*$/, '').replace(/-\d{8}$/, '')
   const canonicalName = getCanonicalName(model)
   const canonical = resolveAlias(canonicalName)
+  const table = (key: string): PriceHit => ({ costs: pricingCache.get(key)!, key, source: 'table' })
+  const userSet = (costs: ModelCosts | null): PriceHit | null => costs && { costs, key: '', source: 'override' }
 
-  const override = getPriceOverrideExact(model, withPrefix, canonicalName, canonical)
+  const override = userSet(getPriceOverrideExact(model, withPrefix, canonicalName, canonical))
   if (override) return override
 
   // An explicit alias for a bare (un-prefixed) model name is authoritative: it
@@ -1416,24 +1440,24 @@ export function getModelCosts(model: string): ModelCosts | null {
   // `claude-4-opus` key; without this, that would shadow the curated alias
   // `claude-4-opus -> claude-opus-4` ($15 official Anthropic price).
   if (canonical !== canonicalName && withPrefix === canonicalName && pricingCache.has(canonical)) {
-    return pricingCache.get(canonical)!
+    return table(canonical)
   }
 
-  if (pricingCache.has(withPrefix)) return pricingCache.get(withPrefix)!
+  if (pricingCache.has(withPrefix)) return table(withPrefix)
 
-  if (pricingCache.has(canonical)) return pricingCache.get(canonical)!
+  if (pricingCache.has(canonical)) return table(canonical)
 
   for (const candidate of routedModelCandidates(model)) {
     const aliased = resolveAlias(candidate)
     // A user's declared price for the bare id must win over the catalog row a
     // routed spelling of it would otherwise hit.
-    const candidateOverride = getPriceOverrideExact(candidate, aliased)
+    const candidateOverride = userSet(getPriceOverrideExact(candidate, aliased))
     if (candidateOverride) return candidateOverride
-    if (pricingCache.has(aliased)) return pricingCache.get(aliased)!
-    if (pricingCache.has(candidate)) return pricingCache.get(candidate)!
+    if (pricingCache.has(aliased)) return table(aliased)
+    if (pricingCache.has(candidate)) return table(candidate)
   }
 
-  const prefixOverride = getPriceOverridePrefix(canonical)
+  const prefixOverride = userSet(getPriceOverridePrefix(canonical))
   if (prefixOverride) return prefixOverride
 
   // Iterate keys longest-first so a model id like `gpt-5-mini` matches the
@@ -1446,13 +1470,15 @@ export function getModelCosts(model: string): ModelCosts | null {
     // has its own priced fallback row (`chat-bison`). A priced sibling still
     // wins: fallback rows are resale or carried figures, often staler than it.
     if (hit.inputCostPerToken === 0 && hit.outputCostPerToken === 0) {
-      const own = fallbackCosts.get(withPrefix.toLowerCase()) ?? fallbackCosts.get(canonical.toLowerCase())
-      if (own) return own
+      for (const key of [withPrefix.toLowerCase(), canonical.toLowerCase()]) {
+        const own = fallbackCosts.get(key)
+        if (own) return { costs: own, key, source: 'fallback' }
+      }
     }
-    return hit
+    return { ...table(prefixKey), prefix: true }
   }
 
-  const caseInsensitiveOverride = getPriceOverrideCaseInsensitive(canonical, withPrefix)
+  const caseInsensitiveOverride = userSet(getPriceOverrideCaseInsensitive(canonical, withPrefix))
   if (caseInsensitiveOverride) return caseInsensitiveOverride
 
   // Case-insensitive fallback: gap-filled keys from OpenRouter are lowercase
@@ -1467,17 +1493,174 @@ export function getModelCosts(model: string): ModelCosts | null {
 
   const withPrefixVariant = stripKnownPricingVariantSuffix(withPrefix)
   if (withPrefixVariant && withPrefixVariant !== withPrefix) {
-    const variantCosts = getModelCosts(withPrefixVariant)
-    if (variantCosts) return variantCosts
+    const variant = resolvePrice(withPrefixVariant)
+    if (variant) return variant
   }
 
   const canonicalVariant = stripKnownPricingVariantSuffix(canonical)
   if (canonicalVariant && canonicalVariant !== canonical && canonicalVariant !== withPrefixVariant) {
-    const variantCosts = getModelCosts(canonicalVariant)
-    if (variantCosts) return variantCosts
+    const variant = resolvePrice(canonicalVariant)
+    if (variant) return variant
   }
 
   return null
+}
+
+// A speed word in an id. `fast`, `ultrafast` and `priority` name a service tier
+// the price data publishes a multiplier for; the other words are parts of model
+// names (gpt-4-turbo, llama-3.1-8b-instant) and never carry a multiplier, so a
+// tier word wins wherever it stands. Read from the last path segment after an
+// `@...` suffix and a `:thinking`/`:cloud` suffix are cut off. No price file has
+// a `:thinking` or `:cloud` row, so a tagged id prices as its untagged form; an
+// `@` version stays on the base. Any other `:tag` (`:batch`) prices on its own,
+// so such an id is left as is.
+const TIER_WORD_RE = /[-.](fast-mode|ultrafast|fast|priority)(?=$|[-.[])/i
+const NAME_WORD_RE = /[-.](turbo|highspeed|instant|lightning)(?=$|[-.[])/i
+type SpeedTier = 'standard' | 'fast' | 'ultrafast'
+const TIER_RANK: Record<SpeedTier, number> = { standard: 0, fast: 1, ultrafast: 2 }
+
+type SpeedWord = { tier: SpeedTier | null, word: string, plain: string, untagged: string, base: string }
+
+// xAI's Grok 4 Fast and Grok 4.1 Fast are models of their own, not a speed tier
+// of Grok 4; the source prices them under their reasoning ids. A price mapping
+// only: unlike an alias, it leaves their names as they are.
+const SPEED_NAMED_MODEL_ROWS: Record<string, string> = {
+  'grok-4-fast': 'grok-4-fast-reasoning',
+  'grok-4.1-fast': 'xai/grok-4.1-fast-reasoning',
+}
+
+function speedWordOf(model: string): SpeedWord | null {
+  const slash = model.lastIndexOf('/')
+  const leaf = model.slice(slash + 1)
+  const at = leaf.indexOf('@')
+  let core = at < 0 ? leaf : leaf.slice(0, at)
+  const tag = /:\w+$/.exec(core)
+  if (tag && !/^:(thinking|cloud)$/i.test(tag[0])) return null
+  if (tag) core = core.slice(0, tag.index)
+  const version = at < 0 ? '' : leaf.slice(at)
+  const match = TIER_WORD_RE.exec(core) ?? NAME_WORD_RE.exec(core)
+  if (!match) return null
+  const word = match[1]!.toLowerCase()
+  const tier = word === 'ultrafast' ? 'ultrafast' : word === 'fast' || word === 'fast-mode' || word === 'priority' ? 'fast' : null
+  const head = model.slice(0, slash + 1)
+  return {
+    tier,
+    word: word === 'fast-mode' ? 'fast' : word,
+    plain: head + core,
+    untagged: head + core + version,
+    base: head + core.slice(0, match.index) + core.slice(match.index + match[0].length) + version,
+  }
+}
+
+const keyHasWord = (key: string, word: string) =>
+  key.slice(key.lastIndexOf('/') + 1).replace(/@.*$/, '').replace(/:(thinking|cloud)$/i, '').toLowerCase().split(/[-.]/).includes(word)
+
+/// A resolved price. `ownTier` is the tier an own row of a speed id already
+/// is; `idTier` and `base` are set when the id is priced from its base row at
+/// the id's speed; `estimated` marks a figure the source does not publish.
+type PricedModel = PriceHit & { ownTier?: SpeedTier, idTier?: SpeedTier, base?: string, estimated?: boolean }
+
+// Every cached call is re-priced on read, so a history resolves the same few
+// ids millions of times. The answer depends only on the price table, aliases
+// and overrides, which clear it when they change.
+const priceMemo = new Map<string, PricedModel | null>()
+const PRICE_MEMO_MAX = 10_000
+
+function resolvePrice(model: string): PricedModel | null {
+  let priced = priceMemo.get(model)
+  if (priced === undefined) {
+    priced = computePrice(model)
+    if (priceMemo.size >= PRICE_MEMO_MAX) priceMemo.clear()
+    priceMemo.set(model, priced)
+  }
+  return priced
+}
+
+// A `:thinking` tag at the end of an id, or just before its `@` version. No
+// price file has such a row, so the tag carries no price. A `:cloud` id is a
+// local runner's cloud model and keeps its own lookup.
+function stripThinkingTag(model: string): string {
+  return model.replace(/:thinking(?=(@[^/]*)?$)/i, '')
+}
+
+// The id a `:thinking` id is priced from: its untagged form, unless the user
+// set a price or an alias for the tagged id itself.
+function settingsIdOf(model: string): string {
+  const plain = stripThinkingTag(model)
+  if (plain === model || ownPriceOverride(model) || [model, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return model
+  return plain
+}
+
+function computePrice(model: string): PricedModel | null {
+  const priceId = settingsIdOf(model)
+  if (priceId !== model) return resolvePrice(priceId)
+  // No price file has a tagged row, so a table hit for a tagged id is never its own.
+  const tagged = stripThinkingTag(model) !== model ? ownPriceOverride(model) : null
+  if (tagged) return { costs: tagged, key: '', source: 'override' }
+  const hit = lookupPrice(model)
+  const speed = speedWordOf(model)
+  if (!speed || hit?.source === 'override') return hit
+  if ([model, speed.plain, getCanonicalName(model)].some(id => Object.hasOwn(userAliases, id))) return hit
+  if (speed.tier && speed.untagged !== model) return resolvePrice(speed.untagged)
+  // A user override that prices the lower-case id, and then that id without its
+  // maker prefix, prices every spelling of it, ahead of a row found only by letter
+  // case or maker prefix.
+  const lowerId = model.toLowerCase()
+  const plainId = lowerId === model ? lowerId.replace(/^([^/]+)\//, (m, maker: string) => MAKER_PREFIXES.has(maker) ? '' : m) : lowerId
+  const plainPriced = speed.tier && plainId !== model ? resolvePrice(plainId) : null
+  if (plainPriced?.source === 'override') return plainPriced
+  const row = speed.tier ? SPEED_NAMED_MODEL_ROWS[getCanonicalName(speed.plain).toLowerCase()] : undefined
+  if (row && pricingCache.has(row)) return { costs: pricingCache.get(row)!, key: row, source: 'table', ownTier: 'fast' }
+  const own = (h: PriceHit): PricedModel => ({ ...h, ownTier: speed.tier ?? 'standard' })
+  // A tier id is looked up without its `:tag` and `@` suffixes; a name-word id keeps today's lookup.
+  const target = speed.tier ? speed.plain : model
+  const found = target === model ? hit : lookupPrice(target)
+  if (found?.source === 'override') return found
+  const foundHasWord = !!found && (found.source === 'table' || !speed.tier) && keyHasWord(found.key, speed.word)
+  if (found && foundHasWord && !found.prefix) return own(found)
+  const byCase = ownSnapshotRow(target)
+  if (byCase) return own(byCase)
+  if (found && foundHasWord) return own(found)
+  // Model-name words keep today's rates; only a base row reached by prefix is marked.
+  if (!speed.tier) return hit?.prefix ? { ...hit, estimated: true } : hit
+
+  const base = lookupPrice(speed.base)
+  if (base?.source === 'override') return base
+  if (base?.source === 'table' && hasBillableRate(base.costs)) return { ...base, idTier: speed.tier, base: speed.base }
+  return hit
+}
+
+/// The id's own snapshot row in any letter case: its full name without tags,
+/// its name without a known namespace, or that name under its maker's prefix.
+function ownSnapshotRow(model: string): PriceHit | undefined {
+  const lowerIndex = getLowercasePricingIndex()
+  const lower = getCanonicalName(model).toLowerCase()
+  const full = model.replace(/@.*$/, '').replace(/-\d{8}$/, '').replace(/\[[^\]]*\]$/, '').toLowerCase()
+  for (const key of [full, lower, ...[...MAKER_PREFIXES].map(maker => `${maker}/${lower}`)]) {
+    const row = lowerIndex.get(key)
+    if (row?.source === 'table') return row
+  }
+  return undefined
+}
+
+function billedTier(priced: PricedModel, speed: string): SpeedTier {
+  const call: SpeedTier = speed === 'fast' || speed === 'ultrafast' ? speed : 'standard'
+  const id = priced.idTier ?? 'standard'
+  if (TIER_RANK[id] >= TIER_RANK[call]) return id
+  return TIER_RANK[call] > TIER_RANK[priced.ownTier ?? 'standard'] ? call : 'standard'
+}
+
+/// True when a call's figure rests on a rate the price source does not publish:
+/// a speed id priced from its base row with no multiplier for that speed, or a
+/// call a reader marks fast or ultrafast on a row with no multiplier for it,
+/// read at the tier and long-context rates the call is billed at.
+export function speedPriceIsEstimated(model: string, speed: string, promptTokens = 0, provider?: string): boolean {
+  const priced = resolvePrice(model)
+  if (!priced || priced.source === 'override' || !hasBillableRate(priced.costs)) return false
+  if (priced.estimated) return true
+  const tier = billedTier(priced, speed)
+  const costs = tieredCostsFor(priced.base ?? model, priced.costs, promptTokens, provider)
+  return tier === 'fast' ? costs.fastMultiplier === 1 : tier === 'ultrafast' && !costs.ultrafastMultiplier
 }
 
 // Warn at most once per unknown model name per process. Without this, a model
@@ -1491,7 +1674,8 @@ const warnedUnknownModels = new Set<string>()
 /// LM Studio loads, etc. are billed locally and don't have public pricing.
 /// Users still get $0 in cost reports for them (correct — local inference is
 /// effectively free); the warning was just noise.
-function looksLikeLocalModel(name: string): boolean {
+function looksLikeLocalModel(model: string): boolean {
+  const name = stripThinkingTag(model)
   // Bedrock foundation-model ids end in a `-[v]<major>:<minor>` version
   // (`anthropic.claude-haiku-4-5-20251001-v1:0`, `openai.gpt-oss-120b-1:0`).
   // That colon is a version, not an Ollama tag: such a model is metered, and
@@ -1532,6 +1716,16 @@ function hasBillableRate(costs: ModelCosts): boolean {
 // resolve AFTER table hits and so cannot prove the $0 was intentional; a
 // zero-rate stub shadowed by one still gets flagged (the honest direction).
 function exactPriceOverrideFor(model: string): ModelCosts | null {
+  return ownExactPriceOverride(settingsIdOf(model))
+}
+
+function ownPriceOverride(model: string): ModelCosts | null {
+  return ownExactPriceOverride(model)
+    ?? getPriceOverrideCaseInsensitive(getCanonicalName(model), model.replace(/@.*$/, '').replace(/-\d{8}$/, ''))
+    ?? getLowercasePriceOverrideIndex().get(model.toLowerCase()) ?? null
+}
+
+function ownExactPriceOverride(model: string): ModelCosts | null {
   const withPrefix = model.replace(/@.*$/, '').replace(/-\d{8}$/, '')
   const canonicalName = getCanonicalName(model)
   const canonical = resolveAlias(canonicalName)
@@ -1630,6 +1824,21 @@ export function cacheWriteCostPerToken(model: string, costs: ModelCosts): number
   return costs.inputCostPerToken
 }
 
+/// The rates calculateCost bills a call at before any speed multiplier: the
+/// resolved row, at the long-context tier its prompt falls in unless a user
+/// override priced it.
+export function billedCostsFor(model: string, promptTokens: number, provider?: string): ModelCosts | null {
+  const priced = resolvePrice(model)
+  if (!priced) return null
+  return priced.source === 'override' ? priced.costs : tieredCostsFor(priced.base ?? model, priced.costs, promptTokens, provider)
+}
+
+/// The prompt size that picks a call's long-context tier.
+export function promptTokensOf(inputTokens: number, cacheCreationTokens: number, cacheReadTokens: number, oneHourCacheCreationTokens = 0): number {
+  const safe = (n: number) => (Number.isFinite(n) && n > 0 ? n : 0)
+  return safe(inputTokens) + safe(cacheReadTokens) + Math.max(safe(cacheCreationTokens), safe(oneHourCacheCreationTokens))
+}
+
 export function calculateCost(
   model: string,
   inputTokens: number,
@@ -1644,8 +1853,8 @@ export function calculateCost(
   // A slice of a call (one token class) is priced at the whole call's tier.
   tierPromptTokens?: number,
 ): number {
-  const costs = getModelCosts(model)
-  if (!costs) {
+  const priced = resolvePrice(model)
+  if (!priced) {
     if (shouldWarnAboutUnknownModel(model)) {
       warnedUnknownModels.add(model)
       // Strip control characters and cap length: model names come from JSONL
@@ -1664,9 +1873,13 @@ export function calculateCost(
   const safeOneHourCacheCreation = safe(oneHourCacheCreationTokens)
   const safeCacheCreation = Math.max(safe(cacheCreationTokens), safeOneHourCacheCreation)
   const safeFiveMinuteCacheCreation = Math.max(0, safeCacheCreation - safeOneHourCacheCreation)
-  const promptTokens = tierPromptTokens ?? safe(inputTokens) + safe(cacheReadTokens) + safeCacheCreation
-  const tieredCosts = tieredCostsFor(model, speed === 'flex' ? costs.flex ?? costs : costs, promptTokens, provider)
-  const multiplier = speed === 'fast' ? tieredCosts.fastMultiplier : speed === 'ultrafast' ? tieredCosts.ultrafastMultiplier ?? 1 : 1
+  const promptTokens = tierPromptTokens ?? promptTokensOf(inputTokens, cacheCreationTokens, cacheReadTokens, oneHourCacheCreationTokens)
+  const costs = priced.costs
+  const tierModel = priced.base ?? model
+  const standardCosts = priced.source === 'override' ? costs : tieredCostsFor(tierModel, costs, promptTokens, provider)
+  const tieredCosts = speed === 'flex' && costs.flex ? tieredCostsFor(tierModel, costs.flex, promptTokens, provider) : standardCosts
+  const tier = billedTier(priced, speed)
+  const multiplier = tier === 'fast' ? standardCosts.fastMultiplier : tier === 'ultrafast' ? standardCosts.ultrafastMultiplier ?? 1 : 1
 
   // Clamp negative inputs to 0. A corrupt JSONL that emits a negative token
   // count would otherwise produce a negative cost that silently subtracts

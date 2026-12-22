@@ -4,6 +4,7 @@ import { join } from 'path'
 import { getCodeburnCacheDir } from './cache-dir.js'
 import { CODEX_CACHE_VERSION } from './codex-cache.js'
 import { CURSOR_CACHE_VERSION } from './cursor-cache.js'
+import { rescueFiles } from './history-rescue.js'
 import { CACHE_VERSION } from './session-cache.js'
 
 const SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000
@@ -38,7 +39,8 @@ export function isSupersededCacheFile(name: string): boolean {
   return version === undefined || Number(version) < current
 }
 
-/// Delete cache files a version bump left behind — a single superseded
+/// Move cache files a version bump left behind to the history rescue area
+/// (they may hold the last copy of a session) — a single superseded
 /// session-cache runs to 100MB+ and nothing ever reclaimed them. Deliberately
 /// timid: known filenames only, strictly older versions only, plain files
 /// only (never a directory or a symlink), inside the resolved cache dir only,
@@ -58,7 +60,8 @@ export async function sweepSupersededCacheFiles(now = Date.now()): Promise<void>
       const path = join(dir, entry.name)
       const stats = await lstat(path).catch(() => null)
       if (!stats?.isFile() || now - stats.mtimeMs < STALE_AFTER_MS) continue
-      await unlink(path).catch(() => {})
+      const match = CACHE_FILENAME.exec(entry.name)!
+      await rescueFiles(dir, [path], { family: match[1]!, version: Number(match[2] ?? match[3] ?? 0), reason: 'superseded' }, p => unlink(p))
     }
   } catch {
     // Housekeeping never fails a save.
