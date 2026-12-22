@@ -3851,7 +3851,8 @@ export function findLowWorthCandidates(projects: ProjectSummary[]): LowWorthCand
       const retries = sessionRetryCount(session)
       const reasons: string[] = []
 
-      if (editTurns === 0 && session.totalCostUSD >= WORTH_IT_NO_EDIT_MIN_COST_USD) {
+      // A session with only background or rollup usage says nothing about edits.
+      if (editTurns === 0 && session.apiCalls > 0 && session.totalCostUSD >= WORTH_IT_NO_EDIT_MIN_COST_USD) {
         reasons.push('no edit turns')
       }
       if (retries >= WORTH_IT_MIN_RETRIES) {
