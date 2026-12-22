@@ -2055,7 +2055,7 @@ export async function loadShardMemoized(dir: string, name: string): Promise<Reco
 /// `only` loads that one provider's section, for a read that never saves; such
 /// a partial view is not memoized, and a cache not in the current layout reads
 /// as empty instead of being migrated.
-export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?: string): Promise<SessionCache> {
+export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?: string, retries = 2): Promise<SessionCache> {
   if (process.env['CODEBURN_CACHE_SCOPE'] === 'all') scope = undefined
   const dir = sessionCacheDir()
   let envelope = await readEnvelope(dir)
@@ -2069,7 +2069,11 @@ export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?
   const scopeKey = scope ? `${scope.fromMonth}..${scope.toMonth}` : 'all'
   if (!only && cacheMemo && cacheMemo.dir === dir && cacheMemo.nonce === envelope.nonce
     && (cacheMemo.scope === 'all' || cacheMemo.scope === scopeKey)) {
+    const state = stateOf(cacheMemo.cache)
+    // Unsaved changes live only in this object, so it is not swapped for a fresh read.
+    const unsaved = state.dirtyPaths.size > 0
     if (scope) await coverRange(cacheMemo.cache, scope.startMs ?? -Infinity, scope.endMs ?? Infinity)
+    if (retries > 0 && !unsaved && await supersededMidLoad(state)) return loadCache(scope, dropStale, only, retries - 1)
     return cacheMemo.cache
   }
   // Released before the new view is read, so the two are never held at once.
@@ -2118,9 +2122,19 @@ export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?
     reads.push(loadProvider(state, provider, section, meta.index, full ? null : scope!, stubbed ? ranged : null, dropStale && stale && !durable))
   }
   await Promise.all(reads)
+  // Returned, not awaited: this partial view is freed before the next is read.
+  if (retries > 0 && await supersededMidLoad(state)) return loadCache(scope, dropStale, only, retries - 1)
   state.scope = scopeKey
   if (!only) cacheMemo = { dir, nonce: envelope.nonce, scope: scopeKey, cache }
   return cache
+}
+
+// A publish that lands mid-load unlinks files the envelope read first still
+// names, so what they held reads as absent. The new envelope has it.
+async function supersededMidLoad(state: CacheState): Promise<boolean> {
+  if (state.dirtyPaths.size === 0) return false
+  const live = await readEnvelope(state.dir)
+  return live !== null && live.nonce !== state.nonce
 }
 
 // The months of `rows` a query over `scope` reports on: a v9 shard's span was

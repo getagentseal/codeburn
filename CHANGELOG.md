@@ -12,6 +12,7 @@
 ### Fixed
 - **The web dashboard's tool filter works for tools whose name has a space**, such as Grok Build and Kimi Code. Picking one jumped back to all tools.
 - **Pi counts `usage` entries and sessions kept in a custom session folder.** Cache warming and spend that extensions record with `pi.appendUsage()` (Pi 1.8.0) are written as `usage` entries, which were skipped; each now counts as its own call. Sessions in `PI_CODING_AGENT_SESSION_DIR`, the `sessionDir` setting, or the `sessions` folder of `PI_CODING_AGENT_DIR` were not found at all and are now read. Saved days are recalculated once. Closes #1987.
+- **A report no longer comes up short when another CodeBurn process saves at the same moment.** A load caught between the new save and the removal of the files it replaced read the tools just saved as empty, so a run that only shows stored data listed too few sessions, with the notice that some sources could not be refreshed. The load now sees that a newer save landed and reads again.
 
 ## 0.9.29 - 2026-12-14
 
