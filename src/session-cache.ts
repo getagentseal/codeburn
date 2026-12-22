@@ -144,6 +144,14 @@ export type FileFingerprint = {
   sizeBytes: number
 }
 
+/** Cache identity for a source whose provider supplies its own row-level
+ *  version instead of a physical file's stat (many sessions in one SQLite
+ *  store). `mtimeMs` is the row's own timestamp, so the date floor and the
+ *  first-paint deferral judge the session, not the store that holds it. */
+export function fingerprintFromSourceVersion(version: number): FileFingerprint {
+  return { dev: 0, ino: version, mtimeMs: version, sizeBytes: 0 }
+}
+
 export type CachedFile = {
   fingerprint: FileFingerprint
   lastCompleteLineOffset?: number
@@ -365,7 +373,7 @@ export const PROVIDER_ENV_VARS: Record<string, string[]> = {
   grokbot: ['CODEBURN_GROKBOT_DIR', 'APPDATA'],
   crush: ['XDG_DATA_HOME', 'CRUSH_GLOBAL_DATA', 'LOCALAPPDATA'],
   warp: ['WARP_DB_PATH', 'XDG_STATE_HOME', 'LOCALAPPDATA'],
-  antigravity: ['CODEBURN_CACHE_DIR'],
+  antigravity: ['APPDATA', 'CODEBURN_CACHE_DIR'],
   'kilo-code': ['XDG_DATA_HOME'],
   kimi: ['KIMI_SHARE_DIR', 'KIMI_MODEL_NAME'],
   kiro: ['KIRO_HOME'],
@@ -375,6 +383,7 @@ export const PROVIDER_ENV_VARS: Record<string, string[]> = {
   'ibm-bob': ['XDG_CONFIG_HOME', 'APPDATA'],
   quickdesk: ['QUICKWORK_HOME'],
   kimicode: ['KIMI_CODE_HOME'],
+  pi: ['PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR'],
   zerostack: ['ZS_DATA_DIR', 'XDG_DATA_HOME'],
   // The gateway credential is a deliberate user override and MUST move the
   // fingerprint: a read-only refresh (the refresh-lock fallback) serves the
@@ -702,7 +711,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // costUSD: undefined, so they must re-parse once.
   // fork-dedup-v1 (#1986): a fork no longer counts the history it copied from
   // its parent, so cached forks hold calls that must leave.
-  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1',
+  // usage-entry-v1 (#1987): counts Pi's cache warming (`usage` entries), so
+  // cached sessions must re-parse to gain it.
+  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1-usage-entry-v1',
   // project-group-by-abs-v1: shared Pi/OMP serve grouping uses abs identity.
   // model-usage-v1: counts OMP side calls (`model_usage` entries: find, judge,
   // cache warming), so cached sessions must re-parse to gain them.
@@ -754,7 +765,10 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // on that folder instead of a path decoded from the wd_ directory name.
   // tool-sequence-v1: calls carry each tool call's path and shell command, so
   // optimize sees commits/PRs and retries per file. Costs are unchanged.
-  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-multiline-bash-v1',
+  // usage-record-model-v1: a usage.record's own `kimi-code/<id>` alias names
+  // the call when the wire holds no llm.request for it, so those calls carry a
+  // priced model instead of `kimicode-unknown`.
+  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-usage-record-model-v1-multiline-bash-v1',
   // subagent-session-id-v1: subagent wire logs take `<session>/<subagent>` as
   // their session id, so cached subagents merged across sessions re-parse.
   kimi: 'subagent-session-id-v1-multiline-bash-v1',

@@ -27,11 +27,12 @@ type AntigravityConversationRoot = {
 }
 
 // Orca launches `agy acp` with its own --gemini-dir and --app-data-dir, so its
-// sessions sit outside ~/.gemini. Same layout as the default roots. Only the
-// macOS location is known; other platforms are not covered.
+// sessions sit outside ~/.gemini. Same layout as the default roots.
 function orcaConversationRoots(home: string): AntigravityConversationRoot[] {
-  if (process.platform !== 'darwin') return []
-  const orca = join(home, 'Library', 'Application Support', 'orca')
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return []
+  const orca = process.platform === 'win32'
+    ? join(process.env['APPDATA'] || join(home, 'AppData', 'Roaming'), 'orca')
+    : join(home, 'Library', 'Application Support', 'orca')
   const dirs = [join(orca, 'antigravity-chat', 'antigravity-acp')]
   try {
     for (const hash of readdirSync(join(orca, 'agy-sessions'))) dirs.push(join(orca, 'agy-sessions', hash))

@@ -513,14 +513,23 @@ import type { DateRange, ProjectSummary } from './types.js'
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts, so
 // a day re-derived regardless could fall to the few still on disk. A settled day
 // that would lose such a call therefore keeps its old figures.
-// v108: a Claude message held by two transcripts could be saved under both when
+// v107: a Kimi Code usage record whose alias no llm.request names takes its
+// model from the kimi-code/<id> alias, and the bare k3.1-pro ids price. Calls
+// on such wires were saved as `kimicode-unknown` at $0, so a settled day
+// holding them understates its Kimi Code cost; the day is re-derived. Only the
+// model row, the cost and the estimated share move; call counts are unchanged,
+// so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v108: settled days pick up Pi cache warming and sessions kept in a custom Pi
+// session folder (#1987). Calls only rise, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v109: a Claude message held by two transcripts could be saved under both when
 // one was read while the other was growing or outside the range, and a prompt
 // read before its reply was merged into the prompt before it. Calls and cost
 // fall, turn counts and categories move. claude gets no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts,
 // so a day re-derived regardless could fall to the few still on disk. Recent
 // days are corrected; an older saved day with a repeated message stays as it is.
-export const DAILY_CACHE_VERSION = 108
+export const DAILY_CACHE_VERSION = 109
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

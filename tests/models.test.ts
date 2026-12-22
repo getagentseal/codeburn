@@ -651,6 +651,8 @@ describe('resolveCanonicalModelId', () => {
     expect(resolveCanonicalModelId('k3')).toBe('kimi-k3')
     expect(resolveCanonicalModelId('k3-agent')).toBe('kimi-k3')
     expect(resolveCanonicalModelId('kimi-k3')).toBe('kimi-k3')
+    expect(resolveCanonicalModelId('k3.1-pro')).toBe(resolveCanonicalModelId('kimi-k3.1-pro'))
+    expect(resolveCanonicalModelId('k3.1-pro-highspeed')).toBe(resolveCanonicalModelId('kimi-k3.1-pro-highspeed'))
     expect(resolveCanonicalModelId('accounts/fireworks/models/glm-5p2')).toBe('glm-5p2')
     expect(resolveCanonicalModelId('glm-5p2')).toBe('glm-5p2')
     expect(resolveCanonicalModelId('cliproxy/claude-fable-5-1')).toBe('claude-fable-5-1')
