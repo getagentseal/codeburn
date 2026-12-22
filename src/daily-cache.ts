@@ -519,7 +519,10 @@ import type { DateRange, ProjectSummary } from './types.js'
 // holding them understates its Kimi Code cost; the day is re-derived. Only the
 // model row, the cost and the estimated share move; call counts are unchanged,
 // so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 107
+// v108: settled days pick up Pi cache warming and sessions kept in a custom Pi
+// session folder (#1987). Calls only rise, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 108
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
