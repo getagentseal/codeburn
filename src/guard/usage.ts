@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { readSessionLines } from '../fs-utils.js'
-import { collectToolResultMeta, parseApiCall, parseAdvisorCalls, parseJsonlLine, type ToolResultMeta } from '../parser.js'
+import { collectToolResultMeta, isEmptyUsageCopy, parseApiCall, parseAdvisorCalls, parseJsonlLine, type ToolResultMeta } from '../parser.js'
 import { BASH_TOOLS, EDIT_TOOLS } from '../classifier.js'
 import type { JournalEntry } from '../types.js'
 import { allowPath, sessionCachePath, sessionsDir } from './store.js'
@@ -68,7 +68,9 @@ export type GuardCache = {
 // caches never folded tool calls, so they must cold-reparse.
 // v5: failedCommands counts consecutive failures, not every failure in the
 // session; a live v4 count would deny a command that failed long ago.
-export const GUARD_CACHE_VERSION = 5
+// v6: the empty copy auto-compact can write no longer replaces a message's cost;
+// a v5 cache can hold the lower cost.
+export const GUARD_CACHE_VERSION = 6
 
 export const RECENT_CALLS = 16
 // Results land right after their call, so a deny mark older than this is stale.
@@ -342,7 +344,7 @@ export async function computeSessionUsage(
     largeLineAsBuffer: true,
   })) {
     const entry = parseJsonlLine(line)
-    if (!entry) continue
+    if (!entry || isEmptyUsageCopy(entry)) continue
     foldToolResults(cache, entry)
     const call = parseApiCall(entry)
     if (!call) continue

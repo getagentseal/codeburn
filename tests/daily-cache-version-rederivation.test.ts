@@ -635,15 +635,15 @@ describe('speed-id settings and estimated marks re-derive from a v101 cache (v10
   })
 })
 
-describe('a Claude message saved under two sessions re-derives from a v105 cache (v106)', () => {
+describe('a Claude message saved under two sessions re-derives from a v107 cache (v108)', () => {
   const claudeDay = (date: string, calls: number): DailyEntry => {
     const entry = day(date, calls)
     return { ...entry, calls, providers: { claude: { ...entry.providers['grok']!, calls } } }
   }
   const rederived = async (daysAgo: number) => {
     const date = toDateString(new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000))
-    await writeFile(join(cacheRoot, 'daily-cache.v105.json'), JSON.stringify({
-      version: 105,
+    await writeFile(join(cacheRoot, 'daily-cache.v107.json'), JSON.stringify({
+      version: 107,
       savingsConfigHash: 'cfg',
       tzKey: currentTzKey(),
       lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),

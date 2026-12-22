@@ -1838,7 +1838,21 @@ export function parseAdvisorCalls(entry: JournalEntry): ParsedApiCall[] {
   return calls
 }
 
-export function dedupeStreamingMessageIds(entries: JournalEntry[]): JournalEntry[] {
+/// True for the copy of a message Claude Code can write at auto-compact: the four
+/// top-level counts are 0 and only the cache-write split is filled in. A real
+/// response repeats the split's sum in its top-level count.
+export function isEmptyUsageCopy(entry: JournalEntry): boolean {
+  if (entry.type !== 'assistant') return false
+  const usage = (entry.message as AssistantMessageContent | undefined)?.usage
+  if (!usage) return false
+  const counts = [usage.input_tokens, usage.output_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens]
+  return counts.every(count => safeNumber(count) === 0) && extractClaudeCacheCreation(usage).totalTokens > 0
+}
+
+/// One entry per message id. An empty copy is dropped wherever it is, so it can
+/// not replace the message, here or in another file, whichever is read first.
+export function dedupeStreamingMessageIds(rows: JournalEntry[]): JournalEntry[] {
+  const entries = rows.filter(entry => !isEmptyUsageCopy(entry))
   const firstIdxById = new Map<string, number>()
   const lastIdxById = new Map<string, number>()
   const idxsById = new Map<string, number[]>()
@@ -1915,14 +1929,16 @@ function claudeCallsOf(entry: JournalEntry, toolResultMeta?: Map<string, ToolRes
 
 /// The calls a session's `cost-state` rows show it made beyond its transcripts.
 /// Every subagent transcript is read here because the totals include them.
+/// `entries` are the deduplicated `rows` the calls are keyed by.
 export async function claudeBackgroundCalls(
   filePath: string,
+  rows: JournalEntry[],
   entries: JournalEntry[],
   meta: Pick<SessionMeta, 'agentSpawnLinks' | 'ambiguousSpawnAgentIds'>,
 ): Promise<Map<JournalEntry, ParsedApiCall[]>> {
   const none = new Map<JournalEntry, ParsedApiCall[]>()
   const sessionId = basename(filePath, '.jsonl')
-  if (!entries.some(entry => entry.savedTotal) || holdsOtherSession(entries, sessionId)) return none
+  if (!entries.some(entry => entry.savedTotal) || holdsOtherSession(rows, sessionId)) return none
   // The Desktop usage ledger records calls of its own, which may be these.
   if (getDesktopSessionsDirs().some(root => filePath.startsWith(root + sep))) return none
 
@@ -1937,6 +1953,10 @@ export async function claudeBackgroundCalls(
     if (!subagentEntries) return none
     for (const entry of dedupeStreamingMessageIds(subagentEntries)) subagentCalls.push(...claudeCallsOf(entry))
   }
+  // The total may include a message whose only copy here is an empty one. Another
+  // session's file may hold and count it, so the rest of the total is left out.
+  const held = new Set([...entries.map(getMessageId), ...subagentCalls.map(call => call.deduplicationKey)])
+  if (rows.some(row => isEmptyUsageCopy(row) && !held.has(getMessageId(row)))) return none
   const hidden = backgroundCalls(sessionId, entries, entries.map(entry => claudeCallsOf(entry)), subagentCalls)
   return new Map([...hidden].map(([entry, calls]) => [entry, calls.map(applyLocalModelSavings)]))
 }
@@ -2690,7 +2710,8 @@ async function scanProjectDirs(
           const tracker = { lastCompleteLineOffset: append.readFromOffset }
           const toolResultMeta = new Map<string, ToolResultMeta>()
           const sessionMeta = emptySessionMeta()
-          const newEntries = await parseClaudeEntries(filePath, tracker, append.readFromOffset, { toolResultMeta, sessionMeta })
+          const newEntries = (await parseClaudeEntries(filePath, tracker, append.readFromOffset, { toolResultMeta, sessionMeta }))
+            ?.filter(entry => !isEmptyUsageCopy(entry)) ?? null
           const cached = append.cached
 
           // Straddle guard: a streamed assistant message id that first appeared in
@@ -3835,7 +3856,7 @@ export async function parseClaudeFileFull(
   if (!entries) return null
 
   const deduped = dedupeStreamingMessageIds(entries)
-  const background = await claudeBackgroundCalls(filePath, deduped, sessionMeta)
+  const background = await claudeBackgroundCalls(filePath, entries, deduped, sessionMeta)
   const resume: Pick<CachedFile, 'openTurn'> = {}
   const turns = groupIntoTurns(deduped, seenMsgIds, toolResultMeta, background, resume)
   const cwd = extractCanonicalCwd(entries)
